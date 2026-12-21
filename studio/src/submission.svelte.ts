@@ -1,4 +1,5 @@
 import { ApiError, requireRecordIdentity } from './api';
+import { readExactJSON } from './exactJson';
 import { settleAttempt } from './attemptStorage';
 import { draftRefusal, type DraftRefusal } from './draftRefusal';
 import { reviewDecided } from './reviewSummary';
@@ -89,7 +90,7 @@ export class Submission {
     this.clearConfirmation();
     let preview: JobPreview;
     try {
-      preview = await client.request<JobPreview>('/jobs/preview', draft);
+      preview = await client.request<JobPreview>('/jobs/preview', draft, 'POST', readExactJSON);
     } catch (error) {
       const refusal = draftRefusal(error);
       if (!refusal) throw error;

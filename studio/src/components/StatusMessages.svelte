@@ -59,6 +59,12 @@
       >Export this draft</button
     >
   </div>{/if}
+{#if autosave.exportError}<div class="notice error" role="alert">
+    <span>{autosave.exportError}</span><button
+      onclick={() => autosave.dismissExportError()}
+      aria-label="Dismiss draft export error">×</button
+    >
+  </div>{/if}
 {#if autosave.conflict}<div class="notice warning" role="alert">
     <span>Another tab saved a newer draft. Automatic saves are paused.</span><button
       onclick={() => autosave.keep(draft)}>Export this tab, then keep it</button

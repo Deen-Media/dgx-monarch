@@ -55,3 +55,25 @@ test('new presets, sessions and workflows capture the current workspace', () => 
     workflow: otherWorkspace.draft.workflow,
   });
 });
+
+test('editing metadata on saved records preserves BigInt seeds above 2**53 - 1', () => {
+  const bigSeed = 9007199254740993n;
+  const saved: RecordData = {
+    name: 'Exact workflow',
+    workflow: { '1': { class_type: 'KSampler', inputs: { seed: bigSeed } } },
+    grid_request: {
+      draft: { workflow: { '1': { inputs: { seed: bigSeed } } }, values: { 'root:1:seed': bigSeed } },
+      axes: [{ name: 'root:1:seed', values: [bigSeed] }],
+    },
+  };
+  const updated = { ...recordContent('workflows', saved, otherWorkspace), name: 'Renamed' };
+  assert.equal(
+    (updated.workflow as Record<string, { inputs: { seed: unknown } }>)['1'].inputs.seed,
+    bigSeed,
+  );
+  const expUpdated = { ...recordContent('experiments', saved, otherWorkspace), name: 'Renamed exp' };
+  assert.equal(
+    (expUpdated.grid_request as { axes: Array<{ values: unknown[] }> }).axes[0].values[0],
+    bigSeed,
+  );
+});

@@ -1,4 +1,5 @@
 import { DRIVER_NOT_RUNNING } from './firstRun.ts';
+import { writeBody } from './exactJson.ts';
 
 export interface Binding {
   id: string;
@@ -179,6 +180,10 @@ export function bindingError(b: Binding, value: unknown): string | null {
     return 'A value is required.';
   const type = bindingType(b);
   if (['INT', 'INTEGER', 'FLOAT', 'NUMBER'].includes(type)) {
+    if (typeof value === 'bigint')
+      return ['INT', 'INTEGER'].includes(type)
+        ? 'Enter a whole number within the browser safe integer range.'
+        : 'Enter a finite number.';
     if (typeof value !== 'number' || !Number.isFinite(value)) return 'Enter a finite number.';
     if (['INT', 'INTEGER'].includes(type) && !Number.isSafeInteger(value))
       return 'Enter a whole number within the browser safe integer range.';
@@ -221,7 +226,7 @@ export function displayUnknown(value: unknown): string {
   return value === undefined || value === null
     ? 'Unknown'
     : typeof value === 'object'
-      ? JSON.stringify(value)
+      ? writeBody(value)
       : String(value);
 }
 export function restoreDraft(value: unknown): Draft {

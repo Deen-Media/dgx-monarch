@@ -434,3 +434,139 @@ def test_group_write_counts_only_when_the_group_holds_another_user(driver, monke
     monkeypatch.setattr(driver_service.grp, "getgrgid", lambda gid: (_ for _ in ()).throw(KeyError(gid)))
     with pytest.raises(StudioError, match="owner-controlled"):
         service.inspect()
+
+
+@pytest.mark.parametrize("change", ["origin", "coupling", "unchanged"])
+def test_manual_stop_rechecks_the_active_binding_without_a_queue_request(driver, monkeypatch, change):
+    import socket
+
+    from dgx_monarch.studio import comfy
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("unexpected transport or process")
+
+    monkeypatch.setattr(comfy.aiohttp.ClientSession, "request", unexpected)
+    monkeypatch.setattr(socket, "getaddrinfo", unexpected)
+    monkeypatch.setattr(socket.socket, "connect", unexpected)
+    monkeypatch.setattr(socket.socket, "connect_ex", unexpected)
+    monkeypatch.setattr(subprocess, "Popen", unexpected)
+    for name in ("kill", "killpg", "system"):
+        monkeypatch.setattr(os, name, unexpected)
+    address = "192.0.2.15"
+    service = bound(driver, f"http://{address}:8421", ["--listen", address, "--port", "8421"])
+    _, fields, _, root = driver
+    fields.update(ActiveState="active", SubState="running", MainPID="901", InvocationID="reviewed")
+    monkeypatch.setattr(service, "_process", lambda *args: {"pid": 901, "start_ticks": 7})
+    reviewed = service.inspect()
+    commands = []
+
+    def command(argv, **kwargs):
+        commands.append(argv)
+        fields.update(ActiveState="inactive", SubState="dead", MainPID="0", InvocationID="")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(subprocess, "run", command)
+    if change == "origin":
+        exec_start(fields, reviewed["config"]["executable"],
+                   [str(root / "main.py"), "--listen", address, "--port", "8422"])
+    elif change == "coupling":
+        fields["RequiredBy"] = "dependent.service"
+    else:
+        state, receipt = asyncio.run(service.perform("stop", reviewed))
+        assert commands == [["systemctl", "--user", "stop", "--", service.unit]]
+        assert state == "succeeded" and receipt["verification"] == "verified"
+        return
+    with pytest.raises(StudioError) as refused:
+        asyncio.run(service.perform("stop", reviewed))
+    assert refused.value.code == "driver_service_identity" and not commands
+    assert ("not the --driver origin" if change == "origin" else "coupled") in str(refused.value)
+
+
+def test_driver_service_refuses_writable_interpreter_ancestors_and_untrusted_symlink_hop(driver, tmp_path, monkeypatch):
+    """DriverService.inspect walks interpreter symlinks and refuses writable pyvenv parents or non-sticky ancestors."""
+    service, fields, _, source_root = driver
+    anc = tmp_path / "anc"
+    venv_bin = anc / "venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    real_py = tmp_path / "real-driver-python"
+    real_py.write_text("synthetic interpreter")
+    real_py.chmod(0o755)
+    link_py = venv_bin / "python"
+    link_py.symlink_to(real_py)
+    exec_start(fields, str(link_py), [str(source_root / "main.py"), "--listen", "127.0.0.1"])
+
+    assert service.inspect()["config"]["interpreter"] == str(real_py)
+
+    for target_dir in (venv_bin, venv_bin.parent):
+        for bad_mode in (0o777, 0o1777):
+            target_dir.chmod(bad_mode)
+            try:
+                with pytest.raises(StudioError, match="Driver Python interpreter is not owner-controlled"):
+                    service.inspect()
+            finally:
+                target_dir.chmod(0o755)
+
+    anc.chmod(0o777)
+    try:
+        with pytest.raises(StudioError, match="Driver Python interpreter is not owner-controlled"):
+            service.inspect()
+    finally:
+        anc.chmod(0o755)
+
+    from pathlib import Path
+
+    orig_lstat = Path.lstat
+
+    def _foreign_symlink(self: Path):
+        st = orig_lstat(self)
+        if self == link_py:
+            return os.stat_result((
+                st.st_mode, st.st_ino, st.st_dev, st.st_nlink, 65534, st.st_gid,
+                st.st_size, st.st_atime, st.st_mtime, st.st_ctime,
+            ))
+        return st
+
+    monkeypatch.setattr(Path, "lstat", _foreign_symlink)
+    with pytest.raises(StudioError, match="Driver Python interpreter is not owner-controlled"):
+        service.inspect()
+    monkeypatch.setattr(Path, "lstat", orig_lstat)
+
+    # DriverService validates pyvenv.cfg (writable, symlinked, untrusted home) and binds it in config_digest.
+    good_home = tmp_path / "driver-base" / "bin"
+    good_home.mkdir(parents=True)
+    cfg = venv_bin.parent / "pyvenv.cfg"
+    cfg.write_text(f"home = {good_home}\n")
+    cfg.chmod(0o644)
+    reviewed = service.inspect()
+    assert reviewed["config"]["interpreter_environment"][1]["sha256"]
+
+    cfg.write_text(f"home = {good_home}\ninclude-system-site-packages = true\n")
+    with pytest.raises(StudioError, match="changed after review"):
+        asyncio.run(service.perform("start", reviewed))
+
+    cfg.chmod(0o666)
+    with pytest.raises(StudioError, match="not owner-controlled"):
+        service.inspect()
+    cfg.chmod(0o644)
+
+    bad_home = tmp_path / "driver-bad-base" / "bin"
+    bad_home.mkdir(parents=True)
+    bad_home.chmod(0o777)
+    try:
+        cfg.write_text(f"home = {bad_home}\n")
+        with pytest.raises(StudioError, match="not owner-controlled"):
+            service.inspect()
+    finally:
+        bad_home.chmod(0o755)
+
+    cfg.write_text(f"home = {good_home.parent}/./bin\n")
+    with pytest.raises(StudioError, match="invalid path"):
+        service.inspect()
+
+    cfg.unlink()
+    alt_cfg = tmp_path / "alt-pyvenv.cfg"
+    alt_cfg.write_text(f"home = {good_home}\n")
+    alt_cfg.chmod(0o644)
+    cfg.symlink_to(alt_cfg)
+    with pytest.raises(StudioError, match="not owner-controlled"):
+        service.inspect()

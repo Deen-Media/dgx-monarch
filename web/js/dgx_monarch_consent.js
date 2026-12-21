@@ -4,7 +4,7 @@
 // labels; new consent kinds need no client-side copy.
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { consentPanelModel, consentSignature } from "./dgx_monarch_consent_model.js";
+import { ACCEPTED_TTL_MS, cardIsRenderable, consentPanelModel, consentSignature } from "./dgx_monarch_consent_model.js";
 import { button, el } from "./dgx_monarch_ui.js";
 
 const POLL_MS = 2500;
@@ -21,6 +21,8 @@ const ACTION_POST_TIMEOUT_MS = 270000;
 
 let consentState = { payload: null, error: null };
 let consentInFlight = false;
+let consentRefreshQueued = false;
+let consentPollGen = 0;
 // Suppresses only this zone's re-render while a POST is in flight, so a card
 // cannot be destroyed between mousedown and click. The panel's own refresh is
 // never blocked: its progress bar and host cards keep updating through a click.
@@ -33,6 +35,7 @@ let activeZone = null;
 let activeSummary = null;
 let activeBody = null;
 let accuracyOpened = false;
+let visibilityBound = false;
 // Keys arrive from the consent payload. Null-prototype maps keep special
 // property names such as "__proto__" inert even against a malformed server.
 const justAccepted = Object.create(null);
@@ -71,7 +74,10 @@ export function consentZones() {
 
 function localState(key) {
     if (!Object.hasOwn(busyState, key)) {
-        busyState[key] = { busy: false, label: null, error: null, notice: null };
+        busyState[key] = {
+            busy: false, label: null, error: null, notice: null,
+            labelId: null, labelRev: null, action: null, acceptedCardId: null,
+        };
     }
     return busyState[key];
 }
@@ -84,7 +90,11 @@ async function postConsent(body, timeoutMs = POST_TIMEOUT_MS) {
         signal: AbortSignal.timeout(timeoutMs),
     });
     const payload = await response.json().catch(() => ({}));
-    if (!response.ok || !payload.ok) throw new Error(payload.detail || `HTTP ${response.status}`);
+    if (!response.ok || !payload.ok) {
+        const err = new Error(payload.detail || `HTTP ${response.status}`);
+        if (typeof payload.notice === "string" && payload.notice) err.notice = payload.notice;
+        throw err;
+    }
     return payload;
 }
 
@@ -117,21 +127,36 @@ async function answer(key, body, onDone, verbsKey) {
         // come last and the longest notice, with the memo's path, passes 400.
         if (payload && typeof payload.notice === "string" && payload.notice) {
             state.notice = payload.notice.slice(0, 800);
-            state.labelId = body.id || null;
+            const saved = payload.consent && typeof payload.consent === "object" ? payload.consent : null;
+            state.labelId = saved && typeof saved.id === "string"
+                ? saved.id
+                : (typeof body.id === "string" ? body.id : null);
+            state.labelRev = (saved && typeof saved.grant_revision === "string"
+                ? saved.grant_revision
+                : (typeof body.grant_revision === "string" ? body.grant_revision : ""));
+            state.action = saved ? "saved" : (body.action || null);
+            state.acceptedCardId = saved && typeof body.id === "string" ? body.id : null;
         }
         if (onDone) onDone(payload);
     } catch (error) {
         state.label = null;
         state.error = `Could not ${verbs[1]}: ${detail(error)}`;
-        // Tie the failure to this card's id. The driver gives the card a new id
-        // when it raises it again after the old one was answered, expired or
-        // dropped, and a stale error must not sit under the new card.
-        state.labelId = body.id || null;
+        if (error && typeof error.notice === "string" && error.notice) {
+            state.notice = error.notice.slice(0, 800);
+        }
+        // Tie the failure to this card's or active grant's identity so a stale
+        // error never sits under a replaced card or a re-granted active row.
+        state.labelId = typeof body.id === "string" ? body.id : null;
+        state.labelRev = typeof body.grant_revision === "string" ? body.grant_revision : "";
+        state.action = body.action || null;
+        state.acceptedCardId = null;
     } finally {
+        consentPollGen += 1;
         state.busy = false;
         consentBusy -= 1;
+        if (consentState.payload) forgetStaleLabels(consentState.payload);
         renderZones(true);
-        refreshConsents();
+        refreshConsents({ force: true });
     }
 }
 
@@ -184,7 +209,14 @@ function cardNode(row) {
                 : card.style === "accuracy"
                     ? `Accuracy waiver recorded: ${card.title}`
                     : `Allowed: ${card.title}`;
-            justAccepted[card.key] = { card, at: Date.now(), message };
+            const saved = payload && payload.consent && typeof payload.consent === "object" ? payload.consent : null;
+            justAccepted[card.key] = {
+                card, at: Date.now(), message,
+                ...(saved ? {
+                    grantId: typeof saved.id === "string" ? saved.id : "",
+                    grantRev: typeof saved.grant_revision === "string" ? saved.grant_revision : "",
+                } : {}),
+            };
             delete alwaysChecked[card.key];
             announced.delete(card.id);
         }, card.runs ? "runs" : undefined);
@@ -212,6 +244,9 @@ function cardNode(row) {
     box.appendChild(controls);
     if (row.error) {
         box.appendChild(el("div", `font-size:11px;color:${ACCURACY};margin-top:4px;`, row.error));
+    }
+    if (row.notice) {
+        box.appendChild(el("div", `font-size:11px;color:${ACCURACY};margin-top:4px;`, row.notice));
     }
     return box;
 }
@@ -275,11 +310,16 @@ function activeRowNode(row) {
         delete justAccepted[row.key];
     });
     line.appendChild(revoke);
-    const failed = busyState[row.key] && busyState[row.key].error;
-    if (!failed) return line;
+    const rowState = Object.hasOwn(busyState, row.key) ? busyState[row.key] : null;
+    const matchesIdentity = !rowState || rowState.labelId === null || rowState.labelId === undefined
+        || (rowState.labelId === row.id && (rowState.labelRev || "") === (row.grantRevision || ""));
+    const failed = matchesIdentity && rowState && rowState.error;
+    const noted = matchesIdentity && rowState && rowState.notice;
+    if (!failed && !noted) return line;
     const wrap = el("div", "");
     wrap.appendChild(line);
-    wrap.appendChild(el("div", `font-size:11px;color:${ACCURACY};`, failed));
+    if (failed) wrap.appendChild(el("div", `font-size:11px;color:${ACCURACY};`, failed));
+    if (noted) wrap.appendChild(el("div", `font-size:11px;color:${ACCURACY};`, noted));
     return wrap;
 }
 
@@ -290,6 +330,7 @@ function standingToggle(key, action, toggle) {
     const box = document.createElement("input");
     box.type = "checkbox";
     box.checked = toggle.checked;
+    box.indeterminate = Boolean(toggle.unknown && !toggle.checked && !toggle.env);
     box.disabled = toggle.busy || toggle.env;
     box.onchange = () => answer(key, { action, value: box.checked });
     label.appendChild(box);
@@ -297,6 +338,9 @@ function standingToggle(key, action, toggle) {
     wrap.appendChild(label);
     if (toggle.env) {
         wrap.appendChild(el("div", "font-size:11px;opacity:.6;", toggle.envNote));
+    } else if (toggle.unknown) {
+        wrap.appendChild(el("div", `font-size:11px;color:${ACCURACY};`,
+            "stored setting unknown (not confirmed off)"));
     }
     const state = busyState[key];
     const note = state && !state.busy && (state.error || state.notice || state.label);
@@ -310,6 +354,7 @@ function toggleNode(model) {
     const wrap = el("div", "");
     wrap.appendChild(standingToggle(AUTO_KEY, "auto_rescue", {
         checked: model.autoRescue, busy: model.autoRescueBusy, env: model.autoRescueEnv,
+        unknown: model.storedStateUnknown,
         title: "When stock residency cannot fit a checkpoint, load it with slab residency "
             + "without asking. Every rescue is still byte-verified, and the ledger records each "
             + "checkpoint it rescues. Accuracy waivers are never automatic.",
@@ -318,6 +363,7 @@ function toggleNode(model) {
     }));
     wrap.appendChild(standingToggle(AUTO_CLEAR_KEY, "auto_clear", {
         checked: model.autoClear, busy: model.autoClearBusy, env: model.autoClearEnv,
+        unknown: model.storedStateUnknown,
         title: "When a model loaded earlier is in the way of the next one, reset the "
             + "attached mesh and run again without asking, once per load. The load is priced "
             + "again on the fresh Workers and still refuses if it does not fit.",
@@ -344,7 +390,10 @@ function renderZones(force) {
     for (const row of model.rows) {
         if (row.type === "card") cards.appendChild(cardNode(row));
         else if (row.type === "accepted") cards.appendChild(acceptedNode(row));
-        else if (row.type === "error") {
+        else if (row.type === "malformed") {
+            cards.appendChild(el("div", `font-size:11px;color:${ACCURACY};margin:6px 0;`,
+                `consent payload warning: ${row.detail}`));
+        } else if (row.type === "error") {
             cards.appendChild(el("div", "font-size:11px;opacity:.7;margin:6px 0;",
                 `consent state unavailable: ${row.detail}`));
         }
@@ -363,15 +412,23 @@ function renderZones(force) {
     const waived = model.accuracyActive
         ? ` · ${model.accuracyActive} accuracy waiver${model.accuracyActive > 1 ? "s" : ""}`
         : "";
-    activeSummary.textContent = `Consents and waivers (${model.activeCount}${waived})`;
-    activeSummary.style.color = model.accuracyActive ? ACCURACY : "";
+    const unknownTag = model.memoProblem ? " · stored state unknown" : "";
+    activeSummary.textContent = model.memoProblem && !model.activeCount
+        ? "Consents and waivers (stored state unknown)"
+        : `Consents and waivers (${model.activeCount}${waived}${unknownTag})`;
+    activeSummary.style.color = (model.accuracyActive || model.memoProblem) ? ACCURACY : "";
     const body = document.createDocumentFragment();
+    if (model.memoProblem) {
+        body.appendChild(el("div", `font-size:11px;color:${ACCURACY};margin-bottom:4px;`,
+            `Stored consent state unknown: ${model.memoProblem}`));
+    }
     for (const row of model.active) body.appendChild(activeRowNode(row));
     for (const note of model.notices) {
         body.appendChild(el("div", `font-size:11px;color:${ACCURACY};`, note.text));
     }
     if (!model.activeCount) {
-        body.appendChild(el("div", "font-size:11px;opacity:.6;", "no active consents"));
+        body.appendChild(el("div", "font-size:11px;opacity:.6;",
+            model.memoProblem ? "stored consents unknown" : "no active consents"));
     }
     body.appendChild(toggleNode(model));
     activeBody.replaceChildren(body);
@@ -379,11 +436,11 @@ function renderZones(force) {
 
 function announce() {
     const payload = consentState.payload || {};
-    const pending = Array.isArray(payload.pending) ? payload.pending : [];
-    const live = new Set(pending.map((card) => card && card.id));
+    const pending = (Array.isArray(payload.pending) ? payload.pending : []).filter(cardIsRenderable);
+    const live = new Set(pending.map((card) => card.id));
     for (const id of Array.from(announced)) if (!live.has(id)) announced.delete(id);
     for (const card of pending) {
-        if (!card || !card.id || announced.has(card.id)) continue;
+        if (announced.has(card.id)) continue;
         announced.add(card.id);
         const toast = app.extensionManager?.toast;
         if (toast && typeof toast.add === "function") {
@@ -406,49 +463,108 @@ function announce() {
 }
 
 function forgetStaleLabels(payload) {
-    // Clear the label and error once the card they were recorded against is
-    // gone or has a new id (the driver raised it again after the old one was
-    // answered, expired or dropped), so the button says what it does, not what
-    // went wrong with the old card.
-    // A notice may outlive its row (a revoke removes the row it answers), so
-    // only a card or a grant served again under that key with another id
-    // clears it: a stale notice never sits under a new card.
+    // Clear the label and error once the card or active grant they were
+    // recorded against is gone or has a new identity. A notice may outlive its
+    // row (a revoke removes the row it answers), so only a card or grant served
+    // again under that key with another id clears it.
     const served = Object.create(null);
+    const servedActive = Object.create(null);
     const again = Object.create(null);
-    for (const card of (payload && payload.pending) || []) served[card.key] = card.id;
-    for (const row of [...((payload && payload.pending) || []), ...((payload && payload.active) || [])]) {
-        if (row && row.key) again[row.key] = row.id;
+    const pendingList = Array.isArray(payload && payload.pending) ? payload.pending : [];
+    const activeList = Array.isArray(payload && payload.active) ? payload.active : [];
+    for (const card of pendingList) {
+        if (!card || typeof card !== "object" || typeof card.key !== "string" || !card.key) continue;
+        served[card.key] = card.id;
+        again[card.key] = { id: card.id || "", rev: "" };
+    }
+    for (const row of activeList) {
+        if (!row || typeof row !== "object" || typeof row.key !== "string" || !row.key) continue;
+        const entry = {
+            id: typeof row.id === "string" ? row.id : "",
+            rev: typeof row.grant_revision === "string" ? row.grant_revision : "",
+        };
+        servedActive[row.key] = entry;
+        again[row.key] = entry;
     }
     for (const [key, state] of Object.entries(busyState)) {
-        if (!state || state.busy || !state.labelId) continue;
-        if ((state.label || state.error) && served[key] !== state.labelId) {
-            state.label = null;
-            state.error = null;
+        if (!state || state.busy) continue;
+        if (state.labelId !== null && state.labelId !== undefined && (state.label || state.error)) {
+            const keepPending = state.action !== "revoke"
+                && Object.hasOwn(served, key) && served[key] === state.labelId;
+            const keepActive = state.action === "revoke"
+                && Object.hasOwn(servedActive, key)
+                && servedActive[key].id === (state.labelId || "")
+                && servedActive[key].rev === (state.labelRev || "");
+            if (!keepPending && !keepActive) {
+                state.label = null;
+                state.error = null;
+            }
         }
-        if (state.notice && Object.hasOwn(again, key) && again[key] !== state.labelId) state.notice = null;
-        if (!(state.label || state.error || state.notice)) state.labelId = null;
+        if (state.notice && Object.hasOwn(again, key)) {
+            const sameIdentity = again[key].id === (state.labelId || "")
+                && again[key].rev === (state.labelRev || "");
+            const staleAcceptedPending = state.action === "saved"
+                && !Object.hasOwn(servedActive, key)
+                && Object.hasOwn(served, key)
+                && state.acceptedCardId !== null
+                && served[key] === state.acceptedCardId;
+            if (!sameIdentity && !staleAcceptedPending) state.notice = null;
+        }
+        if (!(state.label || state.error || state.notice)) {
+            state.labelId = null;
+            state.labelRev = null;
+            state.action = null;
+            state.acceptedCardId = null;
+            delete busyState[key];
+        }
+    }
+    const now = Date.now();
+    for (const [key, entry] of Object.entries(justAccepted)) {
+        const replacedPending = entry && entry.card
+            && Object.hasOwn(served, key) && served[key] !== entry.card.id;
+        const replacedActive = entry && entry.grantRev !== undefined
+            && Object.hasOwn(servedActive, key)
+            && (servedActive[key].id !== (entry.grantId || "")
+                || servedActive[key].rev !== (entry.grantRev || ""));
+        if (!entry || typeof entry.at !== "number" || now - entry.at > ACCEPTED_TTL_MS
+            || replacedPending || replacedActive) {
+            delete justAccepted[key];
+        }
     }
     for (const [key, entry] of Object.entries(alwaysChecked)) {
-        if (!entry || served[key] !== entry.id) delete alwaysChecked[key];
+        if (!entry || !Object.hasOwn(served, key) || served[key] !== entry.id) delete alwaysChecked[key];
     }
 }
 
 
-async function refreshConsents() {
-    if (consentInFlight) return;
+async function refreshConsents(options) {
+    const forced = Boolean(options && options.force);
+    if (!forced && typeof document !== "undefined" && document.hidden === true) return;
+    if (consentInFlight) {
+        if (forced) consentRefreshQueued = true;
+        return;
+    }
     consentInFlight = true;
+    const gen = consentPollGen;
     try {
         const response = await api.fetchApi("/dgxm/consents", {
             signal: AbortSignal.timeout(GET_TIMEOUT_MS),
         });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        consentState = { payload: await response.json(), error: null };
+        const data = await response.json();
+        if (gen !== consentPollGen) return;
+        consentState = { payload: data, error: null };
         forgetStaleLabels(consentState.payload);
     } catch (error) {
+        if (gen !== consentPollGen) return;
         // Keep the last good payload so a failed poll does not drop a card mid-read.
         consentState = { payload: consentState.payload, error: short(error) };
     } finally {
         consentInFlight = false;
+        if (consentRefreshQueued) {
+            consentRefreshQueued = false;
+            refreshConsents({ force: true });
+        }
     }
     announce();
     renderZones(false);
@@ -472,10 +588,17 @@ export function setConsentRedrawHook(hook) {
 export function startConsentPolling() {
     if (pollTimer) return;
     ensureZones();
-    refreshConsents();
+    refreshConsents({ force: true });
     // Never cleared, like the panel's tab decoration: a user whose sidebar is
-    // closed still gets the badge and the toast.
+    // closed still gets the badge and the toast. Hidden tabs skip ticks and
+    // refresh once when visible again.
     pollTimer = setInterval(refreshConsents, POLL_MS);
+    if (!visibilityBound && typeof document !== "undefined" && typeof document.addEventListener === "function") {
+        visibilityBound = true;
+        document.addEventListener("visibilitychange", () => {
+            if (!document.hidden) refreshConsents({ force: true });
+        });
+    }
 }
 
 app.registerExtension({

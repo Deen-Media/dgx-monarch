@@ -41,7 +41,43 @@ export function readNumberText(text: string, badInput = false, exact = false): N
 
 /** Show the stored value, or nothing when no finite number is stored; never a default. */
 export function displayNumber(value: unknown): string {
+  if (typeof value === 'bigint') return value.toString();
   return typeof value === 'number' && Number.isFinite(value) ? String(value) : '';
+}
+
+/**
+ * Why Generate waits while a numeric input shows text that is not the draft's stored value.
+ * `shown` is that text, blank when the browser reports none, and null when the box matches.
+ */
+export function numberBoxBlocker(
+  label: string,
+  shown: string | null,
+  stored: unknown,
+  integer: boolean,
+  min?: number,
+): string {
+  if (shown === null) return '';
+  const held = displayNumber(stored) || 'empty';
+  const kind = integer
+    ? min !== undefined
+      ? `a whole number from ${min} to ${Number.MAX_SAFE_INTEGER}`
+      : 'a whole number within the browser safe integer range'
+    : min !== undefined
+      ? `a finite number of ${min} or above`
+      : 'a finite number';
+  return `${label} shows ${shown.trim() || 'no finished number'}, while the draft holds ${held}. Enter ${kind}, or leave the box to keep the stored value.`;
+}
+
+/**
+ * The note shown after a numeric box loses focus with text it did not commit, so returning to
+ * the stored value is never silent. `left` is that rejected text, or null for none.
+ */
+export function numberBoxNote(label: string, left: string | null, stored: unknown): string {
+  if (left === null) return '';
+  const text = left.trim();
+  const held = displayNumber(stored) || 'empty';
+  const what = text ? `did not take ${text}` : 'held no finished number when it was left';
+  return `${label} ${what}: keeping ${held}, as the box now shows.`;
 }
 
 export interface NumberFieldOptions {
@@ -81,6 +117,7 @@ export function committedValue(
 
 interface NumberInputElement {
   value: string;
+  disabled?: boolean;
   validity?: { badInput?: boolean };
   ownerDocument?: { activeElement?: unknown } | null;
   addEventListener(type: string, listener: () => void): void;
@@ -96,35 +133,58 @@ interface NumberInputElement {
 export function numberField(node: NumberInputElement, options: NumberFieldOptions) {
   let current = options;
   let focused = node.ownerDocument?.activeElement === node;
+  let settled = false;
   const show = () => {
-    if (!focused) node.value = displayNumber(current.value);
+    if (!focused || settled) {
+      node.value = displayNumber(current.value);
+      settled = false;
+    }
   };
   const entry = () => readNumberText(node.value, node.validity?.badInput, current.integer === 'exact');
   /** The box's text when it does not stand for the stored value, else null. */
   const pending = () => {
+    if (node.disabled) return null;
     const text = entry();
     const stored =
-      text.kind === 'number'
-        ? text.value === current.value
-        : text.kind === 'empty' && !!current.nullable && current.value === null;
+      typeof current.value === 'bigint'
+        ? !node.validity?.badInput && node.value.trim() === current.value.toString()
+        : text.kind === 'number'
+          ? text.value === current.value
+          : text.kind === 'empty' &&
+            (current.value === null || current.value === undefined) &&
+            (!!current.nullable || !focused);
     return stored ? null : node.value;
   };
   const read = () => {
     const next = committedValue(entry(), current);
-    if (next !== undefined) current.commit(next);
+    if (next !== undefined) {
+      if (event === 'change') settled = true;
+      current.commit(next);
+      if (settled) {
+        queueMicrotask(() => {
+          if (settled) show();
+        });
+      }
+    }
     // A value just committed is the stored value, whether or not the options show it yet.
     current.unsettled?.(next !== undefined ? null : pending(), false);
+  };
+  const track = () => {
+    settled = false;
+    current.unsettled?.(pending(), false);
   };
   const focus = () => {
     focused = true;
   };
   const blur = () => {
     focused = false;
+    settled = false;
     show();
     current.unsettled?.(null, true);
   };
   const event = options.event ?? 'input';
   node.addEventListener(event, read);
+  if (event === 'change') node.addEventListener('input', track);
   node.addEventListener('focus', focus);
   node.addEventListener('blur', blur);
   show();
@@ -135,8 +195,10 @@ export function numberField(node: NumberInputElement, options: NumberFieldOption
       current.unsettled?.(pending(), false);
     },
     destroy() {
+      settled = false;
       current.unsettled?.(null, false);
       node.removeEventListener(event, read);
+      if (event === 'change') node.removeEventListener('input', track);
       node.removeEventListener('focus', focus);
       node.removeEventListener('blur', blur);
     },

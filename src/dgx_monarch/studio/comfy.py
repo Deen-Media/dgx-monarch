@@ -2,13 +2,17 @@
 from __future__ import annotations
 
 import errno
+import json
+import socket
 import unicodedata
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import PurePosixPath
 from typing import Any
 from urllib.parse import urlsplit
 
 import aiohttp
+from aiohttp.abc import AbstractResolver
 
 from .. import finite_json
 from ..constants import RECYCLE_HTTP_DEADLINE_S
@@ -170,6 +174,49 @@ class MediaStream:
         self.response.release()
 
 
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Ambiguous driver queue")
+    return fields
+
+
+async def _bounded_body(response: aiohttp.ClientResponse, path: str, budget: int, refused: bool) -> bytearray:
+    raw = bytearray()
+    async for chunk in response.content.iter_chunked(65536):
+        raw.extend(chunk)
+        if refused and len(raw) > ERROR_BODY_BYTES:
+            break
+        if len(raw) > budget:
+            raise StudioError("driver_response_limit", f"Driver response from {_route(path)} exceeds "
+                              f"its {budget // (1024 * 1024)} MiB budget.", 502)
+    if refused:
+        raise rejection(path, response.status, bytes(raw[:ERROR_BODY_BYTES]))
+    return raw
+
+
+class _QueueResolver(AbstractResolver):
+    """Only the reviewed loopback peer, keeping the URL host for HTTP and TLS."""
+
+    def __init__(self, peer: str, port: int):
+        self.peer, self.port = peer, port
+        self.family = socket.AF_INET6 if peer == "::1" else socket.AF_INET
+
+    async def resolve(self, host: str, port: int = 0, family: socket.AddressFamily = socket.AF_INET) -> list[Any]:
+        if (host, port, family) != ("localhost", self.port, self.family):
+            raise OSError("Unexpected queue destination")
+        return [{"hostname": host, "host": self.peer, "port": port, "family": family,
+                 "proto": socket.IPPROTO_TCP, "flags": socket.AI_NUMERICHOST}]
+
+    async def close(self) -> None:
+        pass
+
+
+def loopback_session(peer: str, port: int) -> aiohttp.ClientSession:
+    resolver = _QueueResolver(peer, port)
+    return aiohttp.ClientSession(connector=aiohttp.TCPConnector(resolver=resolver, family=resolver.family))
+
+
 class ComfyClient:
     def __init__(self, url: str):
         parts = urlsplit(url)
@@ -290,6 +337,17 @@ class ComfyClient:
         value, _size = await self._exchange(method, path, data)
         return value
 
+    @asynccontextmanager
+    async def update_queue(self) -> AsyncIterator[Any]:
+        """Keep response teardown outside the interval between the final read and stop."""
+        if self.session is None:
+            raise StudioError("driver_offline", "The driver connection is not initialized.", 503)
+        timeout = aiohttp.ClientTimeout(total=request_timeout("GET", "/queue"))
+        async with self.session.request("GET", self.origin + "/queue", allow_redirects=False, timeout=timeout) as response:
+            raw = await _bounded_body(response, "/queue", MAX_BODY_BYTES, response.status != 200)
+            # A second empty field must never hide an earlier nonempty one.
+            yield json.loads(raw, object_pairs_hook=_unique_fields)
+
     async def _exchange(self, method: str, path: str, data: Any, *,
                         history_limit: int = HISTORY_WINDOW) -> tuple[Any, int]:
         """Return the parsed body and its size in bytes."""
@@ -304,17 +362,7 @@ class ComfyClient:
             async with self.session.request(method, self.origin + path, json=data if method == "POST" else None,
                                             params=params, headers=headers, allow_redirects=False,
                                             timeout=timeout) as response:
-                refused = response.status >= 300
-                raw = bytearray()
-                async for chunk in response.content.iter_chunked(65536):
-                    raw.extend(chunk)
-                    if refused and len(raw) > ERROR_BODY_BYTES:
-                        break
-                    if len(raw) > budget:
-                        raise StudioError("driver_response_limit", f"Driver response from {_route(path)} exceeds "
-                                          f"its {budget // (1024 * 1024)} MiB budget.", 502)
-                if refused:
-                    raise rejection(path, response.status, bytes(raw[:ERROR_BODY_BYTES]))
+                raw = await _bounded_body(response, path, budget, response.status >= 300)
                 # ComfyUI queue deletion returns an empty successful response.
                 return (finite_json.loads(raw) if raw else {}), len(raw)
         except StudioError:

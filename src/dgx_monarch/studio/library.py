@@ -19,6 +19,7 @@ from .contracts import (
     timestamp,
 )
 from .library_export import export_library, portable_reference
+from .library_values import project_ids, record_values, same_json
 from .store import Store
 
 FORMAT = "dgxm.studio.library"
@@ -61,17 +62,6 @@ def _browser_bytes(record: dict[str, Any]) -> int:
 def _imported(change: dict[str, Any]) -> dict[str, Any]:
     """The record an import change writes."""
     return {**change["extensions"], "id": change["id"], "revision": change["revision"] + 1, "data": change["data"]}
-
-
-def project_ids(data: dict[str, Any]) -> list[str]:
-    values = data.get("project_ids")
-    if values is None:
-        draft = data.get("draft", {})
-        legacy = data.get("project_id") or (draft.get("project_id") if isinstance(draft, dict) else None)
-        values = [legacy] if legacy else []
-    if not isinstance(values, list) or len(values) > 64 or any(not isinstance(value, str) for value in values):
-        raise StudioError("project_membership", "Project membership must be an array of up to 64 project IDs.")
-    return list(dict.fromkeys(bounded_key(value, "project id") for value in values))
 
 
 def _remap_draft(draft: Any, mapping: dict[str, str], styles: dict[str, str]) -> None:
@@ -277,25 +267,34 @@ class Library:
                     if exc.code != "not_found":
                         raise
                     current = None
-                extensions = {key: value for key, value in record.items() if key not in {"id", "revision", "data"}}
-                existing_extensions = {key: value for key, value in (current or {}).items() if key not in {"id", "revision", "data"}}
-                action = "create" if current is None else "skip" if current["data"] == data and extensions == existing_extensions else "conflict"
+                incoming = record_values(record, data=data)
+                existing_values = record_values(current) if current is not None else None
+                if current is None:
+                    action = "create"
+                elif same_json(existing_values, incoming):
+                    action = "skip"
+                else:
+                    action = "conflict"
                 key = kind + ":" + record["id"]
                 choice = choices.get(key)
                 if choice is not None:
                     if (not isinstance(choice, dict) or not isinstance(choice.get("action"), str)
                             or choice["action"] not in {"skip", "replace"}):
                         raise StudioError("library_choice", "Conflict choices must select skip or replace with a revision.")
-                    if current is None or choice.get("revision") != current["revision"]:
+                    if (current is None or type(choice.get("revision")) is not int
+                            or choice["revision"] != current["revision"]):
                         raise StudioError("revision_conflict", "Conflict resolution is stale; review the current library.", 409)
                     action = choice["action"]
-                change = {"kind": kind, "id": identity, "source_id": record["id"], "data": data,
-                          "extensions": extensions,
+                change = {"kind": kind, "id": identity, "source_id": record["id"], **incoming,
                           "action": action, "revision": current["revision"] if current else 0}
+                if choice is not None and action == "skip":
+                    change["explicit_skip"] = True
                 changes.append(change)
-                if action == "conflict" and current is not None:
+                if action == "conflict" and current is not None and existing_values is not None:
+                    show_extensions = existing_values["extensions"] or incoming["extensions"]
                     conflicts.append({"key": key, "kind": kind, "id": identity, "revision": current["revision"],
-                                      "current": current["data"], "incoming": data})
+                                      "current": existing_values if show_extensions else current["data"],
+                                      "incoming": incoming if show_extensions else data})
             for kind in RECORD_KINDS:
                 count = self.store.db.execute("SELECT count(*) FROM objects WHERE kind=?", (kind,)).fetchone()[0]
                 if count + sum(row["kind"] == kind and row["action"] == "create" for row in changes) > RECORD_LIMIT:
@@ -404,10 +403,19 @@ class Library:
             if not plan["ready"] or plan["expires_at"] < timestamp():
                 raise StudioError("library_preview", "Resolve conflicts and review a current import plan.", 409)
             for change in plan["changes"]:
-                row = self.store.db.execute("SELECT revision FROM objects WHERE kind=? AND id=?",
-                                            (change["kind"], change["id"])).fetchone()
-                if (row[0] if row else 0) != change["revision"]:
+                # Older reviews used the same action for an automatic match and
+                # a deliberate Keep. Only a validated choice can skip a difference.
+                compare = change["action"] == "skip" and change.get("explicit_skip") is not True
+                row = self.store.db.execute(
+                    "SELECT revision, CASE WHEN ? THEN document END FROM objects WHERE kind=? AND id=?",
+                    (compare, change["kind"], change["id"])).fetchone()
+                if type(change["revision"]) is not int or (row[0] if row else 0) != change["revision"]:
                     raise StudioError("revision_conflict", "Library changed after review; no records were imported.", 409)
+                if compare:
+                    incoming = {"data": change["data"], "extensions": change["extensions"]}
+                    if row is None or not same_json(record_values(json.loads(row[1])), incoming):
+                        raise StudioError("library_preview", "This review does not confirm whether to keep a differing "
+                                          "record. No records were imported.", 409)
             auxiliary = _auxiliary_rows(plan)
             for kind, values in auxiliary.items():
                 self._check_capacity(kind, values, AUXILIARY_LIMIT, AUXILIARY_BYTES)

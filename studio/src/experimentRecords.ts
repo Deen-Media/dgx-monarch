@@ -1,5 +1,6 @@
 import { restoreDraft } from './model.ts';
 import type { RecordData } from './contracts';
+import { lostDigits, writeBody } from './exactJson.ts';
 
 /** Restore only an editable definition. A saved outcome never becomes an executable job. */
 export function experimentDefinition(data: RecordData) {
@@ -22,15 +23,32 @@ export function experimentDefinition(data: RecordData) {
     excluded.some((value) => !Number.isSafeInteger(value) || value < 0)
   )
     throw new Error('Invalid saved grid exclusions.');
+  let baseSeed = 0;
+  if (request.base_seed !== undefined && request.base_seed !== null) {
+    if (typeof request.base_seed === 'bigint')
+      throw new Error(
+        `Saved base seed ${request.base_seed} is outside the safe integer range of 0 to ${Number.MAX_SAFE_INTEGER}.`,
+      );
+    if (
+      lostDigits(request.base_seed) ||
+      typeof request.base_seed !== 'number' ||
+      !Number.isSafeInteger(request.base_seed) ||
+      request.base_seed < 0
+    )
+      throw new Error(
+        `Saved base seed must be a whole number from 0 to ${Number.MAX_SAFE_INTEGER}.`,
+      );
+    baseSeed = request.base_seed;
+  }
   return {
     draft: restoreDraft(request.draft),
     axisA: axes[0].name,
-    valuesA: JSON.stringify(axes[0].values),
+    valuesA: writeBody(axes[0].values),
     axisB: axes[1]?.name ?? '',
-    valuesB: axes[1] ? JSON.stringify(axes[1].values) : '',
+    valuesB: axes[1] ? writeBody(axes[1].values) : '',
     seedPolicy: String(request.seed_policy ?? 'fixed'),
     seedBinding: String(request.seed_binding ?? ''),
-    baseSeed: typeof request.base_seed === 'number' ? request.base_seed : 0,
+    baseSeed,
     excluded: excluded.map((value) => value + 1).join(','),
   };
 }

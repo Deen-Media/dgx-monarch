@@ -25,9 +25,12 @@ function contextLabel(value) {
         .join(", ");
 }
 
-function cardIsRenderable(card) {
-    return Boolean(card && typeof card === "object" && card.key && card.id
-        && card.primary && typeof card.primary.label === "string");
+export function cardIsRenderable(card) {
+    return Boolean(card && typeof card === "object"
+        && typeof card.key === "string" && card.key.length > 0
+        && typeof card.id === "string" && card.id.length > 0
+        && card.primary && typeof card.primary === "object"
+        && typeof card.primary.label === "string");
 }
 
 // state: { payload: <GET /dgxm/consents body>|null, error: string|null }
@@ -62,8 +65,12 @@ export function consentPanelModel(state = {}, ui = {}) {
     }
 
     const cards = [];
+    let malformedPending = 0;
     for (const card of Array.isArray(payload.pending) ? payload.pending : []) {
-        if (!cardIsRenderable(card)) continue;
+        if (!cardIsRenderable(card)) {
+            malformedPending += 1;
+            continue;
+        }
         const done = acceptedByKey.get(card.key);
         if (done) {
             // The same id is the card just accepted, served by a poll that
@@ -83,21 +90,29 @@ export function consentPanelModel(state = {}, ui = {}) {
             // The error stays out of the label: the button says what it does,
             // and the line under it says what went wrong and how to fix it.
             error: typeof local.error === "string" && local.error ? local.error : null,
+            notice: typeof local.notice === "string" && local.notice ? local.notice : null,
         });
     }
 
     const accepted = Array.from(acceptedByKey.values());
     accepted.sort((a, b) => b.at - a.at);
     const rows = accepted.concat(cards);
+    if (malformedPending > 0) {
+        rows.push({
+            type: "malformed",
+            detail: `${malformedPending} malformed consent card${malformedPending > 1 ? "s" : ""} omitted`,
+        });
+    }
     if (state.error) rows.push({ type: "error", detail: String(state.error) });
     if (!rows.length) rows.push({ type: "empty" });
 
     // Stale rows (checkpoint replaced since the grant) sort last: they are
     // history, and the fresh authorizations are what a user revokes.
     const active = (Array.isArray(payload.active) ? payload.active : [])
-        .filter((row) => row && typeof row === "object" && row.key)
+        .filter((row) => row && typeof row === "object"
+            && typeof row.key === "string" && row.key.length > 0)
         .map((row) => ({
-            key: String(row.key),
+            key: row.key,
             id: typeof row.id === "string" ? row.id : "",
             grantRevision: typeof row.grant_revision === "string" ? row.grant_revision : "",
             kind: typeof row.kind === "string" ? row.kind : "consent",
@@ -127,12 +142,19 @@ export function consentPanelModel(state = {}, ui = {}) {
         .filter((note) => !note.key.startsWith("#") && !listed.has(note.key)
             && typeof note.text === "string" && note.text);
 
+    const memoProblem = typeof payload.memo_problem === "string" && payload.memo_problem
+        ? payload.memo_problem
+        : null;
+
     return {
         rows,
         badge: cards.length,
+        malformedPending,
         active,
         activeCount: active.length,
         notices,
+        memoProblem,
+        storedStateUnknown: Boolean(memoProblem),
         // Live accuracy waivers; renderZones in dgx_monarch_consent.js says why
         // they open the section.
         accuracyActive: active.filter((row) => row.style === "accuracy" && !row.stale).length,
@@ -169,9 +191,10 @@ export function consentSignature(model, busy = {}) {
     const active = Array.isArray(state.active) ? state.active : [];
     return JSON.stringify([
         rows.map((row) => [row.type, row.key || "", row.detail || "", row.label || "",
-            row.error || "", row.busy ? 1 : 0, row.message || "", row.card || null]),
+            row.error || "", row.notice || "", row.busy ? 1 : 0, row.message || "", row.card || null]),
         active.map((row) => [row, ...localText(local, row.key)]),
         Array.isArray(state.notices) ? state.notices : [],
+        typeof state.memoProblem === "string" ? state.memoProblem : "",
         state.autoRescue, state.autoRescueBusy, state.autoRescueEnv,
         ...localText(local, "#auto_rescue"),
         state.autoClear, state.autoClearBusy, state.autoClearEnv,

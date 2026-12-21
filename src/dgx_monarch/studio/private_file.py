@@ -6,6 +6,11 @@ path is still that file with that content: the entry first moves to a
 private name beside it, and an entry that turns out to be another file goes
 back by link, which replaces nothing. Standard library only, so the
 aiohttp-free CLI can import it.
+
+The private directory and unpredictable staging names belong to the
+companion. Moving an entry there isolates it from writers using the public
+name. It cannot stop a writer holding an open descriptor from changing
+bytes after the final check.
 """
 from __future__ import annotations
 
@@ -13,7 +18,8 @@ import errno
 import os
 import secrets
 import stat
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 # The errors os.link gives where the file system has no hard links.
@@ -21,16 +27,29 @@ _NO_LINK = frozenset({errno.EPERM, errno.EOPNOTSUPP, errno.EXDEV, errno.EMLINK})
 
 
 class EntryChanged(Exception):
-    """The entry at path was not the file read earlier, so nothing replaced or removed it.
+    """The expected entry or its contents changed.
 
-    ``kept`` is None when that entry is back at path, or its private name
-    when it could not go back: another entry took the path meanwhile, or the
-    file system has no hard links.
+    ``kept`` names a displaced file that could not go back. Other possible
+    recovery locations carry no such claim about where the file came from.
+    Only the link or exclusive open of the destination sets ``collision``.
     """
 
-    def __init__(self, path: Path, kept: Path | None) -> None:
+    def __init__(self, path: Path, kept: Path | None, *, collision: FileExistsError | None = None) -> None:
         super().__init__(f"{path} changed" if kept is None else f"{path} changed and is now at {kept}")
         self.path, self.kept = path, kept
+        self.collision = collision
+
+
+@contextmanager
+def _closing(descriptor: int) -> Iterator[None]:
+    """Attempt close once, without replacing an earlier failure."""
+    try:
+        yield
+    except BaseException:
+        with suppress(BaseException):
+            os.close(descriptor)
+        raise
+    os.close(descriptor)
 
 
 def read_private_entry(path: Path, limit: int) -> tuple[bytes, os.stat_result] | None:
@@ -51,7 +70,7 @@ def read_private_entry(path: Path, limit: int) -> tuple[bytes, os.stat_result] |
         if exc.errno == errno.ELOOP:
             raise ValueError(f"{path} is a symlink") from exc
         raise
-    try:
+    with _closing(descriptor):
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode):
             raise ValueError(f"{path} is not a regular file")
@@ -67,8 +86,6 @@ def read_private_entry(path: Path, limit: int) -> tuple[bytes, os.stat_result] |
             if size > limit:
                 raise ValueError(f"{path} is larger than {limit} bytes")
         return b"".join(chunks), info
-    finally:
-        os.close(descriptor)
 
 
 def read_private_file(path: Path, limit: int) -> tuple[bytes, int] | None:
@@ -79,6 +96,66 @@ def read_private_file(path: Path, limit: int) -> tuple[bytes, int] | None:
 
 def _beside(path: Path, suffix: str) -> Path:
     return path.parent / f".{path.name}.{secrets.token_hex(8)}.{suffix}"
+
+
+def _matches(path: Path, identity: tuple[int, int], content: bytes) -> bool:
+    try:
+        found = read_private_entry(path, len(content))
+        if found is None or found[0] != content or (found[1].st_dev, found[1].st_ino) != identity:
+            return False
+        current = os.lstat(path)
+        return (current.st_dev, current.st_ino, current.st_size) == (*identity, len(content))
+    except (FileNotFoundError, ValueError):
+        return False
+
+
+def _locations(error: BaseException) -> tuple[Path, ...]:
+    return getattr(error, "_studio_locations", ())
+
+
+def _notice(error: BaseException, path: Path) -> str:
+    if path in getattr(error, "_studio_unverified", ()):
+        return " Studio could not verify the recovery location."
+    return f" Check {path} for a retained file."
+
+
+def retention_notice(error: BaseException) -> str:
+    """Only the recovery information, for callers that substitute their own error text."""
+    return "".join(_notice(error, path) for path in _locations(error))
+
+
+def _retained(error: BaseException, path: Path) -> None:
+    """Record possible partial progress, skipping a name known to have gone away."""
+    locations = _locations(error)
+    if path in locations:
+        return
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return
+    except BaseException:
+        # Keep track of partial progress without advertising an unverified name.
+        error.__dict__.setdefault("_studio_unverified", set()).add(path)
+    error.__dict__["_studio_locations"] = (*locations, path)
+    message = _notice(error, path)
+    if isinstance(error, OSError) and error.strerror is not None:
+        error.strerror = (error.strerror or str(error)) + message
+    elif isinstance(error, (EntryChanged, OSError)):
+        error.args = (str(error) + message,)
+    elif hasattr(error, "add_note"):
+        error.add_note(message.strip())
+    else:
+        error.args += (message.strip(),)
+
+
+def remove_entry(path: Path, identity: tuple[int, int], content: bytes) -> None:
+    """Remove the verified private name once. An unlink can take effect before raising."""
+    aside = take_aside(path, identity, content)
+    try:
+        os.unlink(aside)
+    except BaseException as error:
+        _retained(error, aside)
+        raise
 
 
 def take_aside(path: Path, read: tuple[int, int], content: bytes) -> Path:
@@ -96,65 +173,203 @@ def take_aside(path: Path, read: tuple[int, int], content: bytes) -> Path:
     if (before.st_dev, before.st_ino) != read:
         raise EntryChanged(path, None)
     aside = _beside(path, "old")
-    os.rename(path, aside)
+    # Reserve the private name exclusively. Never rename over a prior recovery file.
+    slot = _open_excl(aside)
     try:
-        found = read_private_entry(aside, len(content))
-        same = found is not None and found[0] == content and (found[1].st_dev, found[1].st_ino) == read
-    except (OSError, ValueError):
-        same = False
-    if same:
-        return aside
+        with _closing(slot):
+            reserved = os.fstat(slot)
+            identity = reserved.st_dev, reserved.st_ino
+            if not _matches(aside, identity, b""):
+                raise EntryChanged(path, None)
+            try:
+                os.rename(path, aside)
+            except BaseException:
+                # Rename may have moved even a substituted source before raising.
+                # Only the empty reservation, still pinned by slot, is disposable.
+                with suppress(BaseException):
+                    if _matches(aside, identity, b""):
+                        os.unlink(aside)
+                raise
+        if _matches(aside, read, content):
+            return aside
+    except BaseException as error:
+        _retained(error, aside)
+        raise
     try:
-        os.link(aside, path, follow_symlinks=False)
-    except OSError:
-        raise EntryChanged(path, aside) from None
-    with suppress(OSError):
-        os.unlink(aside)
+        _put_back(aside, path)
+    except EntryChanged:
+        raise
+    except BaseException as error:
+        _retained(error, aside)
+        raise
     raise EntryChanged(path, None)
 
 
-def _write_excl(path: Path, data: bytes) -> os.stat_result:
-    descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-    ok = False
+def _displaced(aside: Path, path: Path) -> bool:
+    """Check that the private entry exists and has no link at the original name."""
+    moved = os.lstat(aside)
     try:
+        current = os.lstat(path)
+    except FileNotFoundError:
+        return True
+    return (moved.st_dev, moved.st_ino) != (current.st_dev, current.st_ino)
+
+
+def _put_back(aside: Path, path: Path) -> None:
+    """Release the private name only after confirming the public link."""
+    try:
+        os.link(aside, path, follow_symlinks=False)
+    except OSError as error:
+        if error.errno in _NO_LINK or isinstance(error, FileExistsError):
+            displaced = False
+            with suppress(BaseException):
+                displaced = _displaced(aside, path)
+            if displaced:
+                raise EntryChanged(path, aside) from None
+        raise
+    if not os.path.samestat(os.lstat(aside), os.lstat(path)):
+        changed = EntryChanged(path, None)
+        _retained(changed, aside)
+        raise changed
+    os.unlink(aside)
+
+
+def _rollback(path: Path, info: os.stat_result, prefix: bytes, error: BaseException) -> None:
+    """Remove only our acknowledged prefix, while the original descriptor pins the inode."""
+    identity = info.st_dev, info.st_ino
+    location = path
+    try:
+        if not _matches(path, identity, prefix):
+            _retained(error, path)
+            return
+        location = take_aside(path, identity, prefix)
+        os.unlink(location)
+    except BaseException as cleanup:
+        # If the move committed but never returned, location is still the public name.
+        for retained in _locations(cleanup):
+            _retained(error, retained)
+        if isinstance(cleanup, EntryChanged) and cleanup.kept is not None:
+            _retained(error, cleanup.kept)
+        _retained(error, location)
+
+
+def _open_excl(path: Path) -> int:
+    return os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+
+
+def _write_excl(path: Path, data: bytes) -> os.stat_result:
+    return _write_new(path, data, _open_excl(path))
+
+
+def _write_new(path: Path, data: bytes, descriptor: int) -> os.stat_result:
+    info = None
+    count = 0
+    try:
+        info = os.fstat(descriptor)
         os.fchmod(descriptor, 0o600)
         view = memoryview(data)
-        while view:
-            view = view[os.write(descriptor, view):]
+        while count < len(data):
+            size = os.write(descriptor, view[count:])
+            if size <= 0:
+                raise OSError(errno.EIO, "Private file write made no progress.")
+            count += size
         os.fsync(descriptor)
-        stat_result = os.fstat(descriptor)
-        ok = True
-        return stat_result
-    finally:
+        written = os.fstat(descriptor)
+    except BaseException as error:
         try:
-            os.close(descriptor)
+            if info is None:
+                _retained(error, path)
+            else:
+                _rollback(path, info, data[:count], error)
         finally:
-            if not ok:
-                with suppress(OSError):
-                    os.unlink(path)
-
-
-def _publish(temporary: Path, path: Path, data: bytes, written: os.stat_result) -> os.stat_result:
-    """Give the written temporary file the name path without replacing an entry there; FileExistsError if taken."""
+            with suppress(BaseException):
+                os.close(descriptor)
+        raise
     try:
-        os.link(temporary, path)
-    except OSError as exc:
-        if exc.errno not in _NO_LINK:
-            raise
-        return _write_excl(path, data)
+        os.close(descriptor)
+    except BaseException as error:
+        # The descriptor may already be gone. Neither retry close nor remove by name.
+        _retained(error, path)
+        raise
     return written
 
 
-def create_private(path: Path, data: bytes) -> tuple[int, int]:
-    """Create a new mode 0600 file at path without overwriting an existing entry; return (st_dev, st_ino)."""
+def _publish(temporary: Path, path: Path, data: bytes, written: os.stat_result,
+             *, classify_collision: bool) -> os.stat_result:
+    """Publish without replacing an occupant. Distinguish a collision from a later write error."""
+    if not _matches(temporary, (written.st_dev, written.st_ino), data):
+        raise EntryChanged(path, None)
+    try:
+        try:
+            os.link(temporary, path)
+            return written
+        except OSError as exc:
+            if exc.errno not in _NO_LINK:
+                raise
+        descriptor = _open_excl(path)
+    except FileExistsError as exc:
+        if classify_collision:
+            raise EntryChanged(path, None, collision=exc) from None
+        raise
+    # Only a collision before open can retire an earlier dead token on failure.
+    return _write_new(path, data, descriptor)
+
+
+def _published_identity(path: Path, written: os.stat_result, data: bytes) -> tuple[int, int]:
+    identity = written.st_dev, written.st_ino
+    if not _matches(path, identity, data):
+        raise EntryChanged(path, None)
+    return identity
+
+
+@contextmanager
+def _staged(path: Path, data: bytes) -> Iterator[tuple[Path, os.stat_result]]:
+    """A private staging entry remains ours only while its identity and bytes agree."""
     temporary = _beside(path, "tmp")
     written = _write_excl(temporary, data)
+    failure: BaseException | None = None
     try:
-        written = _publish(temporary, path, data, written)
+        yield temporary, written
+    except BaseException as error:
+        failure = error
+        raise
     finally:
-        with suppress(FileNotFoundError):
+        try:
+            if not _matches(temporary, (written.st_dev, written.st_ino), data):
+                raise EntryChanged(path, None)
             os.unlink(temporary)
-    return written.st_dev, written.st_ino
+        except BaseException as cleanup:
+            if failure is None:
+                _retained(cleanup, temporary)
+                raise
+            _retained(failure, temporary)
+
+
+def create_private(path: Path, data: bytes) -> tuple[int, int]:
+    """Create a mode 0600 file and preserve the original FileExistsError if the name is taken."""
+    return _create(path, data, classify_collision=False)
+
+
+def claim_private(path: Path, data: bytes) -> tuple[int, int]:
+    """Tell the sign-in caller when the destination itself was occupied."""
+    return _create(path, data, classify_collision=True)
+
+
+def _create(path: Path, data: bytes, *, classify_collision: bool) -> tuple[int, int]:
+    with _staged(path, data) as (temporary, staged):
+        written = _publish(temporary, path, data, staged, classify_collision=classify_collision)
+    return _published_identity(path, written, data)
+
+
+def _restore(aside: Path, path: Path, read: tuple[int, int], content: bytes) -> bool:
+    """Restore only by no-replace link. Keep the private copy on any uncertainty."""
+    if not _matches(aside, read, content):
+        return False
+    try:
+        os.link(aside, path, follow_symlinks=False)
+    except OSError:
+        return False
+    return _matches(path, read, content)
 
 
 def swap_private(path: Path, data: bytes, read: tuple[int, int], content: bytes) -> tuple[int, int]:
@@ -163,35 +378,39 @@ def swap_private(path: Path, data: bytes, read: tuple[int, int], content: bytes)
     The new file is written and synced first; then the earlier file is taken
     aside (take_aside), the new one is linked in, and the earlier one is
     removed. A file another program put at path is never replaced:
-    EntryChanged. When one appears after the earlier file moved, or the new
-    file cannot be published, the earlier file (a token of a launch that
-    ended) goes back by link if it can, and is removed otherwise. A path
-    found empty takes the new file as a fresh one.
+    EntryChanged. A collision before publication retires the earlier dead
+    token. A failed write instead restores it by link or keeps it under
+    its private name. A path found empty takes the new file as a fresh one.
     """
-    temporary = _beside(path, "tmp")
-    written = _write_excl(temporary, data)
+    aside: Path | None = None
     try:
-        try:
-            aside: Path | None = take_aside(path, read, content)
-        except FileNotFoundError:
-            aside = None
-        try:
-            written = _publish(temporary, path, data, written)
-        except FileExistsError:
-            raise EntryChanged(path, None) from None
-        except BaseException:
-            if aside is not None:
-                with suppress(OSError):
-                    os.link(aside, path, follow_symlinks=False)
-            raise
-        finally:
-            if aside is not None:
-                with suppress(OSError):
-                    os.unlink(aside)
-    finally:
-        with suppress(FileNotFoundError):
-            os.unlink(temporary)
-    return written.st_dev, written.st_ino
+        with _staged(path, data) as (temporary, staged):
+            try:
+                aside = take_aside(path, read, content)
+            except FileNotFoundError as missing:
+                if _locations(missing):
+                    raise
+            written = _publish(temporary, path, data, staged, classify_collision=True)
+        if aside is None:
+            return _published_identity(path, written, data)
+        _published_identity(path, written, data)
+    except BaseException as error:
+        if aside is not None:
+            with suppress(BaseException):
+                occupied = isinstance(error, EntryChanged) and error.collision is not None
+                if occupied or _restore(aside, path, read, content):
+                    if _matches(aside, read, content):
+                        os.unlink(aside)
+            _retained(error, aside)
+        raise
+    try:
+        if not _matches(aside, read, content):
+            raise EntryChanged(path, None)
+        os.unlink(aside)
+    except BaseException as error:
+        _retained(error, aside)
+        raise
+    return _published_identity(path, written, data)
 
 
 def replace_private(path: Path, data: bytes) -> tuple[int, int]:

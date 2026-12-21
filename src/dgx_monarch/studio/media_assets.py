@@ -7,7 +7,6 @@ import binascii
 import hashlib
 import io
 import json
-import warnings
 from collections import OrderedDict
 from typing import Any
 
@@ -42,15 +41,17 @@ _DOWNSCALE = "Downscale the image to at most 16 megapixels (4096 x 4096 pixels) 
 
 def _image(data: bytes) -> Image.Image:
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", Image.DecompressionBombWarning)
-            source = Image.open(io.BytesIO(data))
-            if source.format not in {"PNG", "JPEG", "WEBP"}:
-                raise StudioError("image_limit", "Use a PNG, JPEG or WebP image.", 413)
-            if source.width * source.height > IMAGE_PIXELS:
-                raise StudioError("image_limit", _DOWNSCALE, 413)
-            source.load()
-            return ImageOps.exif_transpose(source).convert("RGBA")
+        source = Image.open(io.BytesIO(data))
+        if source.format not in {"PNG", "JPEG", "WEBP"}:
+            raise StudioError("image_limit", "Use a PNG, JPEG or WebP image.", 413)
+        pixels = source.width * source.height
+        if pixels > IMAGE_PIXELS:
+            raise StudioError("image_limit", _DOWNSCALE, 413)
+        pillow_limit = Image.MAX_IMAGE_PIXELS
+        if isinstance(pillow_limit, int) and pixels > pillow_limit:
+            raise StudioError("invalid_image", "The input is not a complete supported image.")
+        source.load()
+        return ImageOps.exif_transpose(source).convert("RGBA")
     except StudioError:
         raise
     except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError,

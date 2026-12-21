@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseExactJSON } from './exactJson.ts';
+import { parseExactJSON, readExactJSON } from './exactJson.ts';
 import {
   StudioClient,
   ApiError,
@@ -211,4 +211,24 @@ test('the import limit comes from the published request ceiling', () => {
   );
   // The limit counts encoded bytes, not characters.
   assert.throws(() => checkRequestBody({ text: 'é'.repeat(600) }, 1024, 'W'), /needs a/);
+});
+
+test('StudioClient sends BigInt payloads as exact numeric literals and reads exact replies', async () => {
+  let sent = '';
+  globalThis.fetch = async (_input, options) => {
+    sent = String(options?.body ?? '');
+    return new Response(sent, { status: 200 });
+  };
+  try {
+    const reply = await new StudioClient('tok').request<{ workflow: { '1': { inputs: { seed: unknown } } } }>(
+      '/workflows/inspect',
+      { workflow: { '1': { inputs: { seed: 9007199254740993n } } } },
+      'POST',
+      readExactJSON,
+    );
+    assert.equal(sent, '{"workflow":{"1":{"inputs":{"seed":9007199254740993}}}}');
+    assert.equal(reply.workflow['1'].inputs.seed, 9007199254740993n);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });

@@ -24,6 +24,7 @@ from .contracts import (
     timestamp,
 )
 from .job_observations import model_identities, observation, prompt_ended, requested_topology
+from .library_values import optional_project_id
 from .preview_drafts import prepare_preview
 from .reconcile import job_for_prompt, reconcile_cycle
 from .runtime_observations import RuntimeObservations
@@ -193,7 +194,8 @@ class Jobs:
                     "versions": {"dgx_monarch": __version__, "driver": runtime.get("reported", {}).get("comfyui_version", "unknown")},
                     "runtime_observation": deepcopy(runtime), "model_identities": model_identities(prompt),
                     "requested_topology": requested_topology(prompt),
-                    "project_id": request.get("project_id"), "parent_artifact_ids": request.get("parent_artifact_ids", []),
+                    "project_id": optional_project_id(request.get("project_id")),
+                    "parent_artifact_ids": request.get("parent_artifact_ids", []),
                     "model_fingerprints": "unavailable", "effective_topology": "pending_backend_admission"}
         # A warning asks a person to decide before the job runs. A review raises none yet, so
         # Generate submits at once; the checks that run at dispatch are not warnings.

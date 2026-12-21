@@ -17,7 +17,8 @@
     SaveRecord,
     ReportError,
   } from '../contracts';
-  import { exportJSON } from '../files';
+  import { exportText } from '../files';
+  import { readExactJSON, showExactJSON, writeExactJSON } from '../exactJson';
   let {
     allRecords,
     draft,
@@ -106,6 +107,9 @@
       if (projectFilter && recordKind !== 'projects') params.set('project_id', projectFilter);
       const result = await client.request<{ records: StoredRecord[]; next_offset: number | null }>(
         `/records/${recordKind}?${params}`,
+        undefined,
+        'GET',
+        readExactJSON,
       );
       if (ticket !== sequence) return;
       const retained = retainRecordPage(append ? records : [], result.records);
@@ -138,6 +142,13 @@
   $effect(() => {
     if (!selectedRecord) membership = draft.project_id ? [draft.project_id] : [];
   });
+  function exportRecord(record: StoredRecord) {
+    try {
+      exportText(writeExactJSON(record), `${record.id}.json`);
+    } catch (cause) {
+      fail(cause);
+    }
+  }
   async function createRecord() {
     busy = true;
     try {
@@ -241,7 +252,7 @@
                     : 'Load into draft'}</button
             ><button
               disabled={busy || loading}
-              onclick={() => exportJSON(record, `${record.id}.json`)}>Export</button
+              onclick={() => exportRecord(record)}>Export</button
             ><button
               disabled={busy || loading}
               onclick={() => {
@@ -256,7 +267,7 @@
           </div>
           <details>
             <summary>Record content</summary>
-            <pre>{JSON.stringify(record.data, null, 2)}</pre>
+            <pre>{showExactJSON(record.data)}</pre>
           </details>
         </div>{/each}{#if loading && !records.length}<p role="status">
           Loading saved {recordKind}…

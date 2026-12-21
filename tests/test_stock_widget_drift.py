@@ -261,5 +261,61 @@ function Other() {}
 Other.prototype = {};
 globalThis.extension.beforeRegisterNodeDef(Other, { name: 'SaveVideo', category: 'image/video', input: {} });
 assert.equal(Other.prototype.onConfigure, undefined);
+
+// Own-key handling keeps __proto__ and Object.prototype keys inert across
+// schema defaults, onConfigure restoration and onSerialize output.
+const hostileSchema = JSON.parse(
+    '{"name":"DGXMonarchProbe","category":"DGX Monarch/test","input":{"required":'
+    + '{"__proto__":["COMBO",{"default":"trap","options":["trap"]}],'
+    + '"toString":["FLOAT",{"default":7}],"codec":["COMBO",{"default":"none","options":["none","h264"]}]}'
+    + ',"optional":{}},"input_order":{"required":["toString","codec"],"optional":[]}}'
+);
+function Hostile() {}
+Hostile.prototype = {};
+globalThis.extension.beforeRegisterNodeDef(Hostile, hostileSchema);
+const hostile = new Hostile();
+hostile.type = 'DGXMonarchProbe';
+hostile.id = 99;
+hostile.widgets = [
+    { name: 'toString', value: 1, options: {} },
+    { name: 'codec', value: 'none', options: { values: ['none', 'h264'] } },
+    { name: 'constructor', value: 'keep', options: {} },
+];
+const hostileSave = JSON.parse(
+    '{"dgxm_widgets":{"__proto__":{"polluted":true},"codec":"h264","hasOwnProperty":"bogus"}}'
+);
+hostile.onConfigure(hostileSave);
+assert.equal(({}).polluted, undefined);
+assert.equal(Object.prototype.polluted, undefined);
+assert.deepEqual(values(hostile), { toString: 7, codec: 'h264', constructor: 'keep' });
+
+// Serializing a widget named __proto__ writes an own data property without mutating Object.prototype.
+hostile.widgets.push({ name: '__proto__', value: { tainted: true }, options: {} });
+const hostileOut = {};
+hostile.onSerialize(hostileOut);
+assert.equal(Object.prototype.tainted, undefined);
+assert.equal(Object.getPrototypeOf(hostileOut.dgxm_widgets), Object.prototype);
+assert.equal(Object.hasOwn(hostileOut.dgxm_widgets, '__proto__'), true);
+assert.deepEqual(hostileOut.dgxm_widgets['__proto__'], { tainted: true });
+assert.equal(hostileOut.dgxm_widgets.codec, 'h264');
+
+// Round-trip the serialized hostile map through JSON into a fresh node's onConfigure.
+const restored = new Hostile();
+restored.type = 'DGXMonarchProbe';
+restored.id = 100;
+restored.widgets = [
+    { name: 'toString', value: 1, options: {} },
+    { name: 'codec', value: 'none', options: { values: ['none', 'h264'] } },
+    { name: 'constructor', value: 'keep', options: {} },
+    { name: '__proto__', value: 'initial', options: {} },
+];
+restored.onConfigure(JSON.parse(JSON.stringify(hostileOut)));
+assert.equal(Object.prototype.tainted, undefined);
+assert.deepEqual(values(restored), {
+    toString: 7,
+    codec: 'h264',
+    constructor: 'keep',
+    ['__proto__']: { tainted: true },
+});
 console.log('heal green');
 """

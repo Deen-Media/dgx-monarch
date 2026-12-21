@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readExactJSON } from './exactJson.ts';
 import { retainRecordPage, RECORD_BYTE_LIMIT, recordBytes } from './recordRetention.ts';
 import { componentFunctions } from './renderHarness.js';
 const record = (id: string, notes = '') => ({ id, revision: 1, data: { notes } });
@@ -35,6 +36,7 @@ test('the project library keeps its rows while the same listing reloads', async 
   const harness = new Function(
     'client',
     'retainRecordPage',
+    'readExactJSON',
     `'use strict';
     let sequence = 0, loadedFor = '', loading = false, loadError = '', nextOffset = null;
     let windowNotice = '', records = [], recordKind = 'presets', projectFilter = '';
@@ -58,6 +60,7 @@ test('the project library keeps its rows while the same listing reloads', async 
         }),
     },
     retainRecordPage,
+    readExactJSON,
   );
   let pending = view.load();
   replies.shift()!({ records: [record('a')], next_offset: null });
@@ -80,4 +83,18 @@ test('the project library keeps its rows while the same listing reloads', async 
   replies.shift()!({ records: [record('s')], next_offset: null });
   await pending;
   assert.deepEqual(view.state().ids, ['s']);
+});
+
+test('window sizing handles records with BigInt seeds across the 8 MiB boundary', () => {
+  const bigSeed = 9007199254740993n;
+  const first = [
+    { id: 'w1', revision: 1, data: { workflow: { '1': { inputs: { seed: bigSeed } } }, notes: 'a'.repeat(5 * 1024 * 1024) } },
+  ];
+  const next = [
+    { id: 'w2', revision: 1, data: { workflow: { '1': { inputs: { seed: bigSeed } } }, notes: 'b'.repeat(5 * 1024 * 1024) } },
+  ];
+  assert.ok(recordBytes(first[0]) > 5 * 1024 * 1024);
+  const retained = retainRecordPage(first, next);
+  assert.equal(retained.replaced, true);
+  assert.equal((retained.records[0].data.workflow as { '1': { inputs: { seed: unknown } } })['1'].inputs.seed, bigSeed);
 });

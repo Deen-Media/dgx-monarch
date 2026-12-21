@@ -6,6 +6,7 @@ from typing import Any
 
 from . import SCHEMA_VERSION
 from .contracts import RECORD_KINDS, RECORD_LIMIT, StudioError
+from .library_values import optional_project_id, project_ids
 from .store import Store
 
 # Import refuses a collection longer than this, so export never writes one.
@@ -52,8 +53,9 @@ def _refusal(kind: str, project: str | None, *, rows: bool, byte_limit: int) -> 
 
 
 def export_library(store: Store, project: str | None, *, byte_limit: int) -> dict[str, Any]:
-    from .library import FORMAT, project_ids
+    from .library import FORMAT
 
+    project = optional_project_id(project)
     if project:
         store.get("projects", project)
     records: dict[str, list[dict[str, Any]]] = {kind: [] for kind in sorted(RECORD_KINDS)}
@@ -73,10 +75,10 @@ def export_library(store: Store, project: str | None, *, byte_limit: int) -> dic
                     if project:
                         if kind == "projects":
                             selected = row["id"] == project
-                        elif kind == "library_metadata":
-                            selected = project_ids(row) == [project]
                         else:
-                            selected = project in project_ids(row["data"] if kind in RECORD_KINDS else row)
+                            data = row["data"] if kind in RECORD_KINDS else row
+                            members = project_ids(data, requested=project)
+                            selected = members == [project] if kind == "library_metadata" else project in members
                         if not selected:
                             continue
                     if len(target) == EXPORT_ROWS:

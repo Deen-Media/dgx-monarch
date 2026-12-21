@@ -183,3 +183,41 @@ test('payload comparison sorts nested keys and keeps arrays in order', () => {
   assert.equal(draftPayload({ b: 1, a: { d: 2, c: [3, 1] } }), '{"a":{"c":[3,1],"d":2},"b":1}');
   assert.notEqual(draftPayload({ a: [1, 2] }), draftPayload({ a: [2, 1] }));
 });
+
+test('keep and exportDraft write exact BigInts and refuse mixed rounded numbers without clearing conflict', () => {
+  const { autosave, store, downloads } = setup();
+  autosave.restore('', null);
+  const exact = { ...emptyDraft(), workflowName: 'Flux', values: { seed: 9007199254740993n } };
+  const mixed = {
+    ...emptyDraft(),
+    workflowName: 'Flux',
+    values: { seed: 9007199254740993n, other: 9007199254740992 },
+  };
+  autosave.save(exact, true);
+  autosave.observe(DRAFT_KEY, record(draft(5)));
+  assert.equal(autosave.conflict, true);
+  store.set(DRAFT_KEY, record(draft(5)));
+
+  // Mixed BigInt + rounded Number must refuse, keep the conflict unresolved, and download nothing.
+  assert.equal(autosave.keep(mixed), false);
+  assert.equal(downloads.length, 0);
+  assert.equal(autosave.conflict, true);
+  assert.match(autosave.exportError, /precision|safe integer|round|wrote nothing/i);
+  assert.deepEqual(JSON.parse(store.get(DRAFT_KEY)!).draft.values, { seed: 5 });
+
+  assert.equal(autosave.exportDraft(mixed), false);
+  assert.equal(downloads.length, 0);
+  assert.ok(autosave.exportError.length > 0);
+  autosave.dismissExportError();
+  assert.equal(autosave.exportError, '');
+
+  // A clean BigInt draft exports as an unquoted JSON integer and resolves the conflict.
+  assert.equal(autosave.exportDraft(exact), true);
+  assert.match(downloads[0].text, /"seed": 9007199254740993\b/);
+  assert.doesNotMatch(downloads[0].text, /"9007199254740993"/);
+  assert.equal(autosave.keep(exact), true);
+  assert.equal(autosave.conflict, false);
+  assert.equal(autosave.exportError, '');
+  assert.match(downloads[1].text, /"seed": 9007199254740993\b/);
+  assert.match(store.get(DRAFT_KEY) ?? '', /"seed":9007199254740993\b/);
+});

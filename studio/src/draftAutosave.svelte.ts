@@ -1,22 +1,28 @@
 import { restoreDraft } from './model';
 import type { Draft } from './model';
 import { exportText } from './files';
+import { readExactJSON, writeBody, writeExactJSON } from './exactJson';
 
 export const DRAFT_KEY = 'dgxm.studio.draft.v1';
 export const STORAGE_UNAVAILABLE =
   'Browser storage is full or blocked, so this draft is not being saved in this browser. Export it to keep your changes; Studio tries again on your next edit.';
 
+function sortKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortKeys);
+  if (value && typeof value === 'object') {
+    if ('toJSON' in value && typeof value.toJSON === 'function') return sortKeys(value.toJSON());
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [key, sortKeys((value as Record<string, unknown>)[key])]),
+    );
+  }
+  return value;
+}
+
 /** Sorted-key JSON of a draft, so two tabs holding the same draft compare equal. */
 export function draftPayload(draft: unknown): string {
-  return JSON.stringify(draft, (_key, value) =>
-    value && typeof value === 'object' && !Array.isArray(value)
-      ? Object.fromEntries(
-          Object.keys(value)
-            .sort()
-            .map((key) => [key, value[key]]),
-        )
-      : value,
-  );
+  return writeBody(sortKeys(draft));
 }
 
 /**
@@ -31,6 +37,8 @@ export class DraftAutosave {
   retained = $state(false);
   /** The last write failed; '' after a write succeeds. */
   storageError = $state('');
+  /** The last draft export refused to write rounded numbers; '' after a clean export or dismiss. */
+  exportError = $state('');
   private saved = '';
   private payload = '';
   /** The exact stored text that failed to restore. */
@@ -59,7 +67,7 @@ export class DraftAutosave {
     if (!dirty || this.conflict || this.retained) return;
     const payload = draftPayload(draft);
     if (payload === this.payload) return;
-    const value = JSON.stringify({
+    const value = writeBody({
       schema_version: '1.0',
       draft,
       updated_at: new Date().toISOString(),
@@ -87,7 +95,7 @@ export class DraftAutosave {
     }
     let payload = '';
     try {
-      payload = draftPayload(restoreDraft(JSON.parse(value).draft));
+      payload = draftPayload(restoreDraft((readExactJSON(value) as { draft?: unknown }).draft));
     } catch {
       // An unreadable record from another tab is still a change to resolve.
     }
@@ -104,7 +112,7 @@ export class DraftAutosave {
     if (!raw) throw new Error('No saved draft is stored in this browser.');
     let draft: Draft;
     try {
-      draft = restoreDraft(JSON.parse(raw).draft);
+      draft = restoreDraft((readExactJSON(raw) as { draft?: unknown }).draft);
     } catch (error) {
       throw new Error(
         `The newer draft could not be restored: ${error instanceof Error ? error.message : String(error)}`,
@@ -113,15 +121,25 @@ export class DraftAutosave {
     this.saved = raw;
     this.payload = draftPayload(draft);
     this.conflict = false;
+    this.exportError = '';
     return draft;
   }
 
-  /** Export this tab's draft, then make it the stored draft. */
-  keep(draft: Draft) {
-    this.download(JSON.stringify(draft, null, 2), 'monarch-this-tab.json');
+  /** Export this tab's draft exactly, then make it the stored draft. */
+  keep(draft: Draft): boolean {
+    let text: string;
+    try {
+      text = writeExactJSON(draft);
+    } catch (cause) {
+      this.exportError = cause instanceof Error ? cause.message : String(cause);
+      return false;
+    }
+    this.download(text, 'monarch-this-tab.json');
+    this.exportError = '';
     this.conflict = false;
     this.payload = '';
     this.save(draft, true);
+    return true;
   }
 
   /** Download the retained text exactly as found, even when it does not parse. */
@@ -129,9 +147,23 @@ export class DraftAutosave {
     this.download(this.kept, 'monarch-saved-draft.json');
   }
 
-  /** Download this tab's draft when it cannot be saved here. */
-  exportDraft(draft: Draft) {
-    this.download(JSON.stringify(draft, null, 2), 'monarch-draft.json');
+  /** Download this tab's draft exactly when it cannot be saved here. */
+  exportDraft(draft: Draft): boolean {
+    let text: string;
+    try {
+      text = writeExactJSON(draft);
+    } catch (cause) {
+      this.exportError = cause instanceof Error ? cause.message : String(cause);
+      return false;
+    }
+    this.download(text, 'monarch-draft.json');
+    this.exportError = '';
+    return true;
+  }
+
+  /** Clear the last draft export refusal notice. */
+  dismissExportError() {
+    this.exportError = '';
   }
 
   /** Let the next edit replace the retained record. */
@@ -139,5 +171,6 @@ export class DraftAutosave {
     this.retained = false;
     this.kept = '';
     this.payload = '';
+    this.exportError = '';
   }
 }

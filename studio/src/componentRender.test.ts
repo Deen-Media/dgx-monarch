@@ -325,7 +325,7 @@ const runApply = new Function(
   return (async () => {
     const departed = false;
     let recoveryBlocked = false, preview = reviewed, busy = false, confirmed = checked,
-      error = '', pending = false, requestKey = 'kept-key';
+      error = '', pending = false, requestKey = 'kept-key', unsettled = {};
     const sent = [], reviewStorageKey = 'review', settleAttempt = () => '';
     const rememberReview = () => {}, onrefresh = () => {}, requireRecordIdentity = (value) => value;
     const planShown = () => true, offered = () => true;

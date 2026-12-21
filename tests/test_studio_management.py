@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import subprocess
 import threading
-from contextlib import nullcontext
+from contextlib import asynccontextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import asdict
 from types import SimpleNamespace
@@ -320,7 +320,8 @@ def driver_identity(tmp_path, repo, state="active"):
     if not link.is_symlink():
         link.symlink_to(repo)
     identity = {"state": state, "config_digest": "driver-config",
-                "config": {"source_files": [{"path": str(comfy / "main.py")}]}}
+                "config": {"source_files": [{"path": str(comfy / "main.py")}],
+                           "listen": {"scheme": "http", "addresses": ["127.0.0.1"], "port": 8188}}}
     return identity, {"link": str(link), "resolved": str(repo.resolve())}
 
 
@@ -350,6 +351,12 @@ def test_update_confirmation_compares_all_reviewed_release_hashes():
 class IdleQueue:
     """The driver client an update asks before it stops ComfyUI: the queue reads empty."""
 
+    origin = Driver.origin
+
+    @asynccontextmanager
+    async def update_queue(self):
+        yield await self.request("GET", "/queue")
+
     async def request(self, method, path, data=None):
         assert (method, path) == ("GET", "/queue")
         return {"queue_running": [], "queue_pending": []}
@@ -364,6 +371,9 @@ def test_update_restores_only_after_exact_success(store, config, tmp_path, monke
     calls, checkpoints = [], []
     identity = reviewed["driver_identity"]
     class OwnerDriver:
+        async def stop_for_update(self, reviewed_identity, origin):
+            assert origin == Driver.origin
+            return await self.perform("stop", reviewed_identity)
         async def perform(self, action, reviewed_identity):
             calls.append(action)
             state = "succeeded" if stop_ok else "unknown"

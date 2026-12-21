@@ -171,14 +171,23 @@ def test_a_busy_card_reports_its_local_progress_label():
 
 def test_proto_named_card_is_an_ordinary_own_busy_key():
     proto_card = {**CARD, "id": "p-proto", "key": "__proto__"}
-    (busy,) = _run_model([
+    proto_active = {
+        "key": "__proto__", "id": "c-proto", "kind": "rescue-slab",
+        "class": "C", "artifact": "a.safetensors", "stale": False,
+    }
+    (busy, active_busy) = _run_model([
         {"state": {"payload": {"pending": [proto_card], "active": []}},
          "ui": {"now": 1000,
                 "busy": {"__proto__": {"busy": True, "label": "allowing"}}}},
+        {"state": {"payload": {"pending": [], "active": [proto_active]}},
+         "ui": {"now": 1000,
+                "busy": {"__proto__": {"busy": True, "label": "revoking"}}}},
     ])
     assert busy["rows"][0]["key"] == "__proto__"
     assert busy["rows"][0]["busy"] is True
     assert busy["rows"][0]["label"] == "allowing"
+    assert active_busy["active"][0]["key"] == "__proto__"
+    assert active_busy["active"][0]["busy"] is True
 
 
 def test_two_accuracy_waivers_on_one_checkpoint_are_told_apart_by_their_context():
@@ -295,3 +304,47 @@ def test_a_notice_whose_row_is_gone_is_listed_apart_and_redraws_the_panel():
     quiet, noted, toggled = _signatures([state([], {}), state([], {"k-1": busy["k-1"]}),
                                          state([], {"#auto_rescue": busy["#auto_rescue"]})])
     assert len({quiet, noted, toggled}) == 3
+
+
+def test_memo_problem_surfaces_diagnostic_unknown_state_and_changes_signature():
+    denied = "Could not read consent memo: PermissionError: [Errno 13] Permission denied"
+    corrupt = "Could not read consent memo: JSONDecodeError: Expecting value"
+    base_payload = {"pending": [], "active": [], "auto_rescue": False, "auto_clear": False}
+    denied_payload = {**base_payload, "memo_problem": denied, "auto_rescue_env": True}
+    corrupt_payload = {**base_payload, "memo_problem": corrupt, "auto_clear_env": True}
+    m_base, m_denied, m_corrupt = _run_model([
+        {"state": {"payload": base_payload}, "ui": {"now": 1000}},
+        {"state": {"payload": denied_payload}, "ui": {"now": 1000}},
+        {"state": {"payload": corrupt_payload}, "ui": {"now": 1000}},
+    ])
+    assert m_base["memoProblem"] is None and m_base["storedStateUnknown"] is False
+    assert m_denied["memoProblem"] == denied and m_denied["storedStateUnknown"] is True
+    assert m_denied["autoRescue"] is True and m_denied["autoRescueEnv"] is True
+    assert m_denied["autoClear"] is False and m_denied["autoClearEnv"] is False
+    assert m_corrupt["memoProblem"] == corrupt and m_corrupt["storedStateUnknown"] is True
+    assert m_corrupt["autoClear"] is True and m_corrupt["autoClearEnv"] is True
+    s_base, s_denied, s_corrupt = _signatures([
+        {"state": {"payload": base_payload}, "ui": {"now": 1000, "busy": {}}},
+        {"state": {"payload": denied_payload}, "ui": {"now": 1000, "busy": {}}},
+        {"state": {"payload": corrupt_payload}, "ui": {"now": 1000, "busy": {}}},
+    ])
+    assert len({s_base, s_denied, s_corrupt}) == 3
+
+
+def test_malformed_pending_cards_emit_a_warning_row_and_count():
+    (mixed, only_bad) = _run_model([
+        {"state": {"payload": {"pending": [
+            {"id": "p-1", "key": "k-1"},
+            None,
+            CARD,
+        ], "active": []}}, "ui": {"now": 1000}},
+        {"state": {"payload": {"pending": [{"key": "k-bad"}], "active": []}}, "ui": {"now": 1000}},
+    ])
+    assert mixed["badge"] == 1
+    assert mixed["malformedPending"] == 2
+    assert [row["type"] for row in mixed["rows"]] == ["card", "malformed"]
+    assert "2 malformed consent cards omitted" in mixed["rows"][1]["detail"]
+    assert only_bad["badge"] == 0
+    assert only_bad["malformedPending"] == 1
+    assert [row["type"] for row in only_bad["rows"]] == ["malformed"]
+    assert "1 malformed consent card omitted" in only_bad["rows"][0]["detail"]

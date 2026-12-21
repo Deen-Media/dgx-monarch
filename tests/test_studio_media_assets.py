@@ -139,3 +139,77 @@ def test_thumbnail_backstop_refuses_declared_and_streamed_sources(monkeypatch, d
         asyncio.run(MediaAssets(_Store(), _Client(response)).preview("large"))
     assert (error.value.code, error.value.status) == ("thumbnail_limit", 413)
     assert response.released
+
+
+def test_image_decode_leaves_global_warning_filters_untouched_and_checks_pixels_before_load(monkeypatch):
+    """Concurrent decodes do not mutate warnings.filters, and oversized headers refuse before Image.load()."""
+    import threading
+    import warnings
+    from concurrent.futures import ThreadPoolExecutor
+
+    from PIL import ImageOps, UnidentifiedImageError
+
+    from dgx_monarch.studio import media_assets
+
+    baseline_filters = list(warnings.filters)
+    barrier = threading.Barrier(2, timeout=5.0)
+    seen_filters: list[list] = []
+
+    class _FakeImg:
+        def __init__(self, *, width: int, height: int, fail_load: bool = False):
+            self.format = "PNG"
+            self.width = width
+            self.height = height
+            self._fail_load = fail_load
+            self.loaded = False
+
+        def load(self):
+            self.loaded = True
+            seen_filters.append(list(warnings.filters))
+            barrier.wait()
+            if self._fail_load:
+                raise UnidentifiedImageError("broken stream")
+
+        def convert(self, _mode):
+            return self
+
+    def _fake_open(stream):
+        payload = stream.getvalue()
+        if payload == b"too-big":
+            return _FakeImg(width=5000, height=5000)
+        return _FakeImg(width=16, height=16, fail_load=(payload == b"bad"))
+
+    monkeypatch.setattr(media_assets.Image, "open", _fake_open)
+    monkeypatch.setattr(ImageOps, "exif_transpose", lambda img: img)
+
+    # 1. Oversized image header refuses before source.load() runs.
+    with pytest.raises(StudioError) as err:
+        media_assets._image(b"too-big")
+    assert (err.value.code, err.value.status) == ("image_limit", 413)
+    assert list(warnings.filters) == baseline_filters
+
+    # 2. Interleaved concurrent success + failure decodes never alter warnings.filters.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        ok_future = pool.submit(media_assets._image, b"good")
+        bad_future = pool.submit(media_assets._image, b"bad")
+        ok_img = ok_future.result(timeout=5.0)
+        assert ok_img.loaded is True
+        with pytest.raises(StudioError) as bad_err:
+            bad_future.result(timeout=5.0)
+        assert bad_err.value.code == "invalid_image"
+
+    assert len(seen_filters) == 2
+    assert all(snap == baseline_filters for snap in seen_filters)
+    assert list(warnings.filters) == baseline_filters
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        warnings.warn("unrelated warning", UserWarning, stacklevel=1)
+    assert [str(item.message) for item in caught] == ["unrelated warning"]
+
+    # Lower configured Pillow MAX_IMAGE_PIXELS is still enforced without mutating warnings.filters.
+    monkeypatch.setattr(media_assets.Image, "MAX_IMAGE_PIXELS", 4)
+    filters_before = list(warnings.filters)
+    with pytest.raises(StudioError) as err:
+        media_assets._image(b"good")
+    assert err.value.code == "invalid_image"
+    assert list(warnings.filters) == filters_before

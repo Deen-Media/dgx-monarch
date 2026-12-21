@@ -1,5 +1,6 @@
 import type { StudioClient } from './api';
 import type { Inspection, Workflow } from './contracts';
+import { readExactJSON, showExactJSON } from './exactJson.ts';
 import { droppedInspection, type InspectionGuard } from './inspectionGuard.ts';
 import { stampIssues } from './issueRefresh.ts';
 import type { Binding, Draft } from './model';
@@ -97,6 +98,8 @@ export async function inspectDraft(
   const result = await client.request<Inspection>(
     '/workflows/inspect',
     priorValues ? { workflow, values: priorValues } : { workflow },
+    'POST',
+    readExactJSON,
   );
   const bindings = result.bindings ?? [];
   const original = result.workflow ?? workflow;
@@ -124,7 +127,7 @@ export async function inspectDraft(
       values,
       ...(operation ? { operation } : {}),
     },
-    rawWorkflow: JSON.stringify(original, null, 2),
+    rawWorkflow: showExactJSON(original),
     controlTab: bindings.some((binding) => binding.prominent) ? 'inputs' : 'advanced',
   };
 }

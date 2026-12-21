@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ApiError, type StudioClient } from './api.ts';
+import { ApiError, StudioClient } from './api.ts';
 import type { RecordData, StoredRecord } from './contracts.ts';
 import {
   persistRecord,
@@ -155,4 +155,63 @@ test('ExperimentLibrary keeps one record identity across a retried save', async 
   library.rename('Beta');
   await library.save();
   assert.equal(server.rows.size, 2, 'a confirmed save starts a new form session');
+});
+
+test('putRecord sends and reconciles 9007199254740993 exactly and distinguishes it from 9007199254740992', async () => {
+  const realFetch = globalThis.fetch;
+  const sentBodies: string[] = [];
+  let storedJson = '';
+  let conflictNext = false;
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (init?.method === 'PUT') {
+      sentBodies.push(String(init.body));
+      if (conflictNext) {
+        return new Response(
+          '{"error":{"code":"revision_conflict","message":"A newer version exists."}}',
+          { status: 409 },
+        );
+      }
+      storedJson = `{"id":"wf-big","revision":1,"data":${JSON.stringify(JSON.parse(String(init.body)).data)}}`;
+      // Preserve exact numeric digits in companion reply without JS double rounding.
+      const dataPart = String(init.body).replace(/^\{"revision":\d+,"data":/, '').replace(/\}$/, '');
+      storedJson = `{"id":"wf-big","revision":1,"data":${dataPart}}`;
+      return new Response(storedJson, { status: 200 });
+    }
+    return new Response(`{"records":[${storedJson}],"next_offset":null}`, { status: 200 });
+  };
+  try {
+    const client = new StudioClient('tok');
+    const data: RecordData = {
+      name: 'Exact',
+      workflow: { '1': { class_type: 'KSampler', inputs: { seed: 9007199254740993n } } },
+    };
+    const first = await putRecord(client, 'workflows', data, 'wf-big', 0);
+    assert.match(sentBodies[0], /"seed":9007199254740993\b/);
+    assert.equal(
+      (first.record.data.workflow as Record<string, { inputs: { seed: unknown } }>)['1'].inputs.seed,
+      9007199254740993n,
+    );
+    // Retrying the exact same BigInt content after a lost reply reconciles cleanly.
+    conflictNext = true;
+    const replayed = await putRecord(client, 'workflows', data, 'wf-big', 0);
+    assert.equal(replayed.replayed, true);
+    assert.equal(
+      (replayed.record.data.workflow as Record<string, { inputs: { seed: unknown } }>)['1'].inputs.seed,
+      9007199254740993n,
+    );
+    // A differing neighbor seed (9007199254740992 vs 9007199254740993) is refused as saved earlier.
+    await assert.rejects(
+      putRecord(
+        client,
+        'workflows',
+        { name: 'Exact', workflow: { '1': { class_type: 'KSampler', inputs: { seed: 9007199254740992n } } } },
+        'wf-big',
+        0,
+      ),
+      (cause: unknown) => cause instanceof ApiError && cause.code === RECORD_SAVED_EARLIER,
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });

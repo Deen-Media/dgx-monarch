@@ -16,6 +16,7 @@ import shlex
 import socket
 import stat
 import subprocess
+from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -24,6 +25,7 @@ from ..cli.private_group import has_access_list
 from ..cli.proc_identity import LOOP_MODULE
 from ..config_schema import DRIVER_UNIT_PATTERN, WORKER_UNITS
 from .contracts import StudioError, digest
+from .interpreter_trust import verify_python_environment
 
 # Couplings that would carry a stop, restart or start of the driver to another service, or undo a stop:
 # the driver's own forward ones, and the reverse ones systemd records on the driver for another service's
@@ -317,13 +319,13 @@ class DriverService:
         mismatch = origin_mismatch(endpoint, self.origin) if self.origin is not None else None
         if mismatch:
             raise _refuse(mismatch)
-        try:
-            interpreter = executable.resolve(strict=True)
-            interpreter_stat = interpreter.stat()
-            if interpreter_stat.st_uid not in {0, self.uid} or _others_can_write(interpreter_stat, interpreter):
-                raise _refuse("Driver Python interpreter is not owner-controlled.")
-        except OSError as exc:
-            raise _refuse("Driver Python interpreter is unavailable.") from exc
+        interpreter, interpreter_stat, interpreter_env = verify_python_environment(
+            executable,
+            frozenset({0, self.uid}),
+            others_can_write=_others_can_write,
+            untrusted_error=_refuse,
+            unavailable_error=_refuse,
+        )
         source = []
         for filename, markers in _MARKERS.items():
             record, content = _record(main.parent / filename, frozenset({self.uid}))
@@ -346,32 +348,87 @@ class DriverService:
                   "source_files": source, "exec_digest": digest(argv), "listen": endpoint,
                   "executable": str(executable), "interpreter": str(interpreter),
                   "interpreter_identity": [interpreter_stat.st_dev, interpreter_stat.st_ino, interpreter_stat.st_mtime_ns],
+                  "interpreter_environment": interpreter_env,
                   "service_policy": {name: fields[name] for name in ("UnitFileState", "Restart", "KillMode")}}
         return {"schema_version": 1, "role": "comfyui_driver", "config": config,
                 "config_digest": digest(config), "state": state[0], "substate": state[1],
                 "process": process, "invocation_id": fields["InvocationID"]}
 
-    async def perform(self, action: str, reviewed: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    def _check_action(self, action: str, reviewed: dict[str, Any]) -> dict[str, Any]:
         if action not in _ACTIONS:
             raise _refuse("Unsupported driver service action.")
-        before = await asyncio.to_thread(self.inspect)
+        before = self.inspect()
         if before != reviewed:
             raise _refuse("Driver unit, source, state, or process changed after review; review again.")
         if action == "start" and before["state"] != "inactive":
             raise _refuse("Start requires a reviewed stopped driver.")
         if action in {"stop", "restart"} and before["state"] != "active":
             raise _refuse("Stop or restart requires a reviewed running driver.")
-        code: int | None = None
+        return before
+
+    @staticmethod
+    def _issue(action: str, unit: str) -> int | None:
         try:
-            result = await asyncio.to_thread(
-                subprocess.run, ["systemctl", "--user", action, "--", self.unit],
+            result = subprocess.run(
+                ["systemctl", "--user", action, "--", unit],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 timeout=30, check=False,
             )
-            code = result.returncode
+            return result.returncode
         except (OSError, subprocess.TimeoutExpired):
-            pass
-        receipt: dict[str, Any] = {"source": "owner_service", "unit": self.unit, "action": action,
+            return None
+
+    async def perform(self, action: str, reviewed: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        before = await asyncio.to_thread(self._check_action, action, reviewed)
+        unit = self.unit
+        code = await asyncio.to_thread(self._issue, action, unit)
+        return await self._verify(action, unit, reviewed, before, code)
+
+    async def stop_for_update(self, reviewed: dict[str, Any], origin: str) -> tuple[str, dict[str, Any]]:
+        """Keep the final queue observation and the stop in one worker submission."""
+        import aiohttp
+
+        from .comfy import ComfyClient
+        from .update_queue import QueueRefusal, require_idle
+
+        unit = self.unit
+        issued = False
+
+        async def stop() -> tuple[dict[str, Any], int | None]:
+            nonlocal issued
+            # The companion session belongs to its own event loop. Keep this
+            # session open until dispatch so closing it cannot delay the stop.
+            client = ComfyClient(origin)
+            async with AsyncExitStack() as responses:
+                before = self._check_action("stop", reviewed)
+                if self.origin != origin or self.unit != unit:
+                    raise _refuse("Driver binding changed before the queue check.")
+                await require_idle(client, origin, before, responses, worker=True)
+                if self.origin != origin or self.unit != unit:
+                    raise _refuse("Driver binding changed during the queue check.")
+                issued = True
+                return before, self._issue("stop", unit)
+
+        def dispatch() -> tuple[dict[str, Any], int | None]:
+            # A cancelled queue read on this loop is distinct from cancellation
+            # of the caller, which waits for this worker to settle.
+            try:
+                return asyncio.run(stop())
+            except (OSError, ValueError, RuntimeError, aiohttp.ClientError, asyncio.CancelledError) as exc:
+                if not issued:
+                    if isinstance(exc, StudioError):
+                        raise
+                    raise QueueRefusal() from exc
+                # Response teardown can fail after the command. Do not describe
+                # that as a refusal or authorize cleanup from readback alone.
+                return reviewed, None
+
+        before, code = await asyncio.to_thread(dispatch)
+        return await self._verify("stop", unit, reviewed, before, code)
+
+    async def _verify(self, action: str, unit: str, reviewed: dict[str, Any], before: dict[str, Any],
+                      code: int | None) -> tuple[str, dict[str, Any]]:
+        receipt: dict[str, Any] = {"source": "owner_service", "unit": unit, "action": action,
                                    "reviewed_identity": reviewed, "exit_code": code}
         try:
             after = await asyncio.to_thread(self.inspect)

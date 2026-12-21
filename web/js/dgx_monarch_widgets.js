@@ -79,11 +79,11 @@ function coerce(widget, value) {
 }
 
 function widgetDefaults(nodeData) {
-    const defaults = {};
+    const defaults = Object.create(null);
     for (const group of ["required", "optional"]) {
         for (const [name, spec] of Object.entries(nodeData.input?.[group] ?? {})) {
             const [type, config] = Array.isArray(spec) ? spec : [spec, undefined];
-            if (config && "default" in config) defaults[name] = config.default;
+            if (config && Object.hasOwn(config, "default")) defaults[name] = config.default;
             else if (Array.isArray(type)) defaults[name] = type[0];
         }
     }
@@ -116,8 +116,13 @@ app.registerExtension({
         nodeType.prototype.onSerialize = function (o) {
             onSerialize?.apply(this, arguments);
             if (!this.widgets?.length) return;
-            o.dgxm_widgets = {};
-            for (const w of this.widgets) o.dgxm_widgets[w.name] = w.value;
+            const saved = {};
+            for (const w of this.widgets) {
+                Object.defineProperty(saved, w.name, {
+                    value: w.value, enumerable: true, writable: true, configurable: true,
+                });
+            }
+            o.dgxm_widgets = saved;
         };
 
         const onConfigure = nodeType.prototype.onConfigure;
@@ -125,13 +130,13 @@ app.registerExtension({
             onConfigure?.apply(this, arguments);
             const widgets = this.widgets ?? [];
             if (!widgets.length) return;
-            const byName = {};
+            const byName = Object.create(null);
             for (const w of widgets) byName[w.name] = w;
 
             const restore = (entries, why) => {
                 const named = new Set();
                 for (const [name, value] of entries) {
-                    const w = byName[name];
+                    const w = Object.hasOwn(byName, name) ? byName[name] : undefined;
                     if (!w) continue;
                     named.add(name);
                     const v = coerce(w, value);
@@ -139,12 +144,12 @@ app.registerExtension({
                     // A value the combo does not offer (a removed option, say)
                     // may be a shifted value from the positional pass, so it
                     // falls back to the default when widgetDefaults has one.
-                    else if (w.name in defaults) w.value = defaults[w.name];
+                    else if (Object.hasOwn(defaults, w.name)) w.value = defaults[w.name];
                 }
                 // Widgets the save never knew about got shifted values from
                 // the positional pass, so put their defaults back.
                 for (const w of widgets) {
-                    if (!named.has(w.name) && w.name in defaults) {
+                    if (!named.has(w.name) && Object.hasOwn(defaults, w.name)) {
                         w.value = defaults[w.name];
                     }
                 }
