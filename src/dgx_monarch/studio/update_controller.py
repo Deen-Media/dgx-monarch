@@ -51,32 +51,27 @@ def config_digest(path: Path) -> str:
 
 
 def binding(driver: dict[str, Any] | None) -> dict[str, Any]:
+    from .interpreter_trust import verify_python_environment
     from .management_update import writers_trusted
 
     executable = Path(driver["config"]["executable"] if driver else sys.executable)
-    # A venv's python is a link: the stat and the access list come from one descriptor on the file it names.
-    descriptor = os.open(executable, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
-    try:
-        info = os.fstat(descriptor)
-        trusted = writers_trusted(info, descriptor)
-    finally:
-        os.close(descriptor)
-    if (not executable.is_absolute() or not stat.S_ISREG(info.st_mode) or info.st_uid not in {0, os.getuid()}
-            or not trusted):
-        raise StudioError("update_interpreter", "Update controller requires the reviewed owner-controlled Python interpreter.", 409)
-    environment = []
-    for path in (executable.parent / "pyvenv.cfg", executable.parent.parent / "pyvenv.cfg"):
-        entry: dict[str, Any] = {"path": str(path), "sha256": None}
-        if path.exists() or path.is_symlink():
-            metadata = path.lstat()
-            # The same rule as the selected checkout: a default-umask venv
-            # (0664 under a group that holds only its owner) stays trusted.
-            if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid not in {0, os.getuid()}
-                    or not writers_trusted(metadata, path) or metadata.st_size > 65536):
-                raise StudioError("update_interpreter", "The Python environment configuration is not owner-controlled.", 409)
-            entry["sha256"] = config_digest(path)
-        environment.append(entry)
-    return {"executable": str(executable), "resolved": str(executable.resolve()),
+
+    def _interpreter_error(_msg: str) -> StudioError:
+        return StudioError(
+            "update_interpreter", "Update controller requires the reviewed owner-controlled Python interpreter.", 409)
+
+    def _config_error(msg: str) -> StudioError:
+        return StudioError("update_interpreter", msg, 409)
+
+    resolved, info, environment = verify_python_environment(
+        executable,
+        frozenset({0, os.getuid()}),
+        others_can_write=lambda st, where: not writers_trusted(st, where),
+        untrusted_error=_interpreter_error,
+        unavailable_error=_interpreter_error,
+        config_error=_config_error,
+    )
+    return {"executable": str(executable), "resolved": str(resolved),
             "identity": [info.st_dev, info.st_ino, info.st_mtime_ns],
             "environment": environment, "source_manifest": dgx_source_manifest_sha256(SOURCE)}
 
@@ -96,10 +91,42 @@ def prepare(directory: Path, config: Path | None, repo: Path, reviewed: dict[str
         raise StudioError("update_changed", "Controller source changed after review; private controller retained.", 409)
     info = root.stat()
     return {"path": str(root), "manifest_sha256": digest, "identity": [info.st_dev, info.st_ino],
-            "executable": reviewed["controller"]["executable"], "lock_fd": lock_fd}
+            "executable": reviewed["controller"]["executable"], "controller": dict(reviewed["controller"]),
+            "lock_fd": lock_fd}
 
 
 def run(prepared: dict[str, Any]) -> UpdateResult:
+    from .interpreter_trust import verify_python_environment
+    from .management_update import writers_trusted
+
+    expected_controller = prepared.get("controller")
+    if not isinstance(expected_controller, dict):
+        raise StudioError("update_interpreter", "Update controller lacks its reviewed interpreter binding.", 409)
+    executable = Path(prepared["executable"])
+
+    def _interpreter_error(_msg: str) -> StudioError:
+        return StudioError(
+            "update_interpreter", "Update controller requires the reviewed owner-controlled Python interpreter.", 409)
+
+    def _config_error(msg: str) -> StudioError:
+        return StudioError("update_interpreter", msg, 409)
+
+    resolved, info, environment = verify_python_environment(
+        executable,
+        frozenset({0, os.getuid()}),
+        others_can_write=lambda st, where: not writers_trusted(st, where),
+        untrusted_error=_interpreter_error,
+        unavailable_error=_interpreter_error,
+        config_error=_config_error,
+    )
+    current_controller = {
+        "executable": str(executable),
+        "resolved": str(resolved),
+        "identity": [info.st_dev, info.st_ino, info.st_mtime_ns],
+        "environment": environment,
+    }
+    if any(current_controller[k] != expected_controller.get(k) for k in current_controller):
+        raise StudioError("update_changed", "Update controller interpreter changed after review.", 409)
     root = Path(prepared["path"])
     env = dict(os.environ)
     env.pop("PYTHONPATH", None)

@@ -36,9 +36,12 @@ def fp8_setting(value: Any) -> dict[str, str] | None:
     """
     from ..fp8_compute import DEFAULT_SOURCE, MODES, WORKER_ARG_SOURCE
 
-    if (isinstance(value, dict) and set(value) == {"value", "source"} and value["value"] in MODES
-            and value["source"] in {DEFAULT_SOURCE, WORKER_ARG_SOURCE}):
-        return {"value": value["value"], "source": value["source"]}
+    if not isinstance(value, dict) or set(value) != {"value", "source"}:
+        return None
+    mode, source = value["value"], value["source"]
+    if (isinstance(mode, str) and isinstance(source, str)
+            and mode in MODES and source in {DEFAULT_SOURCE, WORKER_ARG_SOURCE}):
+        return {"value": mode, "source": source}
     return None
 
 

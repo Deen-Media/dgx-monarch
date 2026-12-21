@@ -271,3 +271,53 @@ def test_replay_joins_only_page_prompts_without_materializing_job_history(store,
     assert original_get("jobs", "job")["monarch"]["event_count"] == 1
     asyncio.run(consumer.poll())
     assert original_get("jobs", "job")["monarch"]["event_count"] == 1
+
+
+def test_runtime_observations_drops_duplicate_jobs_prompt_index_and_uses_store_index(tmp_path):
+    """Fresh and upgraded stores keep jobs_by_prompt and runtime_pending_prompt without duplicate runtime_jobs_prompt."""
+    def _indexes(st: Store) -> set[str]:
+        rows = st.db.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()
+        return {row[0] for row in rows}
+
+    def _plan_uses_jobs_by_prompt(st: Store) -> bool:
+        lookup = st.db.execute(
+            "EXPLAIN QUERY PLAN SELECT id, document FROM objects "
+            "WHERE kind='jobs' AND json_extract(document,'$.prompt_id') IN (?)",
+            ("p-1",),
+        ).fetchall()
+        join = st.db.execute(
+            "EXPLAIN QUERY PLAN SELECT event.document, job.id FROM objects AS event JOIN objects AS job "
+            "ON job.kind='jobs' AND json_extract(job.document,'$.prompt_id')="
+            "json_extract(event.document,'$.event.prompt_id') WHERE event.kind='runtime_events' "
+            "AND json_extract(event.document,'$.job_id') IS NULL ORDER BY event.updated LIMIT 512",
+        ).fetchall()
+        join_text = " ".join(str(row[-1]) for row in join)
+        return any("jobs_by_prompt" in str(row[-1]) for row in lookup) and "jobs_by_prompt" in join_text
+
+    fresh = Store(tmp_path / "fresh")
+    try:
+        RuntimeObservations(fresh, object())
+        RuntimeObservations(fresh, object())
+        names = _indexes(fresh)
+        assert {"jobs_by_prompt", "runtime_pending_prompt"}.issubset(names)
+        assert "runtime_jobs_prompt" not in names
+        assert _plan_uses_jobs_by_prompt(fresh)
+    finally:
+        fresh.close()
+
+    upgraded = Store(tmp_path / "upgraded")
+    try:
+        with upgraded.lock:
+            upgraded.db.execute(
+                "CREATE INDEX runtime_jobs_prompt ON objects "
+                "(json_extract(document,'$.prompt_id')) WHERE kind='jobs'",
+            )
+        assert "runtime_jobs_prompt" in _indexes(upgraded)
+        RuntimeObservations(upgraded, object())
+        RuntimeObservations(upgraded, object())
+        names = _indexes(upgraded)
+        assert {"jobs_by_prompt", "runtime_pending_prompt"}.issubset(names)
+        assert "runtime_jobs_prompt" not in names
+        assert _plan_uses_jobs_by_prompt(upgraded)
+    finally:
+        upgraded.close()

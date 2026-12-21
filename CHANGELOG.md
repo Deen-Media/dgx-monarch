@@ -406,6 +406,10 @@ sections after them list every change.
   loaded on either Worker; the other forms, and `dp2+fsdp`, `uly2+fsdp` and
   `cfg2+fsdp` on four Sparks or more, have not run on hardware
   ([VALIDATION](docs/VALIDATION.md#release-test-v5-07cc636)).
+- Studio rechecks the queue immediately before stopping ComfyUI for a
+  verified or legacy update. Both checks use the reviewed listener and
+  refuse a name-only binding. Pause submissions during the update because
+  another prompt can still arrive after the final check.
 - A Studio update refuses, before it stops ComfyUI, while ComfyUI's queue
   holds a prompt or does not answer, and refuses a receipt path that is taken
   or cannot be written; each asks for a new review. `dgxm studio down` and

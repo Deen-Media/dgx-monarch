@@ -187,12 +187,23 @@ dgx_monarch source differs from that checkout. The default verified mode runs
 the existing verified transaction. Legacy mode runs the original in-place
 update, and its review first refuses a cluster whose Workers run from release
 slots. Both modes run in a frozen controller with the driver unit's interpreter.
-Before it stops a running driver unit, Studio reads ComfyUI's queue and
-refuses, leaving ComfyUI running, while a prompt runs or waits there or when
-the queue does not answer. It starts the driver again only after the update
-succeeds or the backend refuses before it changes anything; any other outcome
-leaves the driver stopped and keeps the controller and the backend's reason for
-recovery. A receipt path is checked at review, again before the driver stops
+Before stopping a running driver unit, Studio checks ComfyUI's queue and
+checks it again after verifying the service identity. A running or queued
+prompt or an unreadable queue stops the update and leaves ComfyUI running.
+For a `localhost` origin both checks use the same loopback address served
+by the unit, preferring IPv4 when the unit serves both families. The HTTP
+host and TLS name stay `localhost`. A listener specified only by name
+does not establish an address family, so Studio refuses the automatic
+stop. Manual controls are unchanged.
+Pause submissions from all clients during the update because ComfyUI can
+still accept a prompt between the final queue snapshot and the stop.
+Studio starts the driver again only after a successful update or a backend
+refusal before changing the checkout, packages or Workers. In both cases
+the stopped driver identity must still match. A legacy fetch can move
+remote-tracking refs before the backend refuses a changed target.
+For any other update outcome, Studio leaves the driver stopped and keeps
+the controller and the backend's reason for recovery.
+A receipt path is checked at review, again before the driver stops
 and once more in the controller, and a path that is taken or cannot be written
 refuses before any change. A path taken after those checks never changes the
 outcome: the update reads as it ended, the driver starts again as above, and

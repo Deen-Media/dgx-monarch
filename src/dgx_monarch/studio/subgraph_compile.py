@@ -7,6 +7,7 @@ aliases for unique instances. Shared definitions use explicit instance paths.
 from __future__ import annotations
 
 import copy
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
@@ -28,6 +29,15 @@ class Context:
     host: dict[str, Any] | None = None
     children: dict[str, Context] = field(default_factory=dict)
     overrides: dict[tuple[str, str], Any] = field(default_factory=dict)
+    unique: bool = False
+    scope: str = field(init=False)
+
+    def __post_init__(self) -> None:
+        if self.parent is None:
+            self.scope = self.gid
+        else:
+            prefix = self.parent.scope if self.parent.path else "@instance/" + quote(self.parent.gid, safe="")
+            self.scope = prefix + "/" + quote(self.path[-1], safe="")
 
     def execution_id(self, nid: str) -> str:
         if not self.path:
@@ -35,11 +45,25 @@ class Context:
         return "__studio_subgraph__" + "/".join(quote(part, safe="") for part in (*self.path, nid))
 
     def binding(self, nid: str, name: str) -> str:
-        root = self
-        while root.parent is not None:
-            root = root.parent
-        scope = ("@instance/" + "/".join(quote(part, safe="") for part in (root.gid, *self.path))) if self.path else self.gid
-        return binding_id(scope, nid, name)
+        return binding_id(self.scope, nid, name)
+
+    def keys(self, nid: str, name: str) -> tuple[str, ...]:
+        """Only a single reachable instance can accept a definition edit."""
+        key = self.binding(nid, name)
+        if self.path and self.unique:
+            return key, binding_id(self.gid, nid, name)
+        return (key,)
+
+    def lookup(self, nid: str, edits: Mapping[str, Any], linked: set[str]) -> Callable[[str], Any]:
+        """Expand choices with this instance's edits, then its promoted defaults."""
+        def edit(name: str) -> Any:
+            if name in linked:
+                return MISSING
+            for key in self.keys(nid, name):
+                if key in edits:
+                    return edits[key]
+            return self.overrides.get((nid, name), MISSING)
+        return edit
 
 
 class Compiler:
@@ -48,16 +72,19 @@ class Compiler:
         self.info, self.values = info, values
         self.graphs = graph_index(workflow)
         self.contexts: list[Context] = []
+        expanded = 0
 
         def expand(gid: str, path: tuple[str, ...], ancestry: frozenset[str],
                    parent: Context | None = None, host: dict[str, Any] | None = None) -> Context:
+            nonlocal expanded
             if gid in ancestry or len(path) > 32:
                 raise WorkflowError("Recursive subgraph definitions cannot execute")
             graph = self.graphs[gid]
+            expanded += len(graph["nodes"])
+            if expanded > 10000:
+                raise WorkflowError("Expanded workflow exceeds 10000 nodes")
             context = Context(gid, graph["graph"], graph["nodes"], _link_rows(graph["graph"]), path, parent, host)
             self.contexts.append(context)
-            if sum(len(item.nodes) for item in self.contexts) > 10000:
-                raise WorkflowError("Expanded workflow exceeds 10000 nodes")
             for nid, node in context.nodes.items():
                 if node.get("mode", 0) in {2, 4}:
                     continue
@@ -71,18 +98,22 @@ class Compiler:
         counts: dict[str, int] = {}
         for context in self.contexts:
             counts[context.gid] = counts.get(context.gid, 0) + 1
+        scopes = {context.scope: context.gid for context in self.contexts if context.path}
+        if scopes.keys() & counts.keys():
+            raise WorkflowError("Subgraph definition and instance binding identities overlap")
         for key in values:
-            if counts.get(key.rsplit(":", 2)[0], 0) > 1:
+            scope, *parts = key.rsplit(":", 2)
+            if counts.get(scope, 0) > 1:
                 raise WorkflowError("Shared subgraph binding is ambiguous; select an instance-specific binding")
-        self.counts = counts
+            if scope in scopes and ":".join([scopes[scope], *parts]) in values:
+                raise WorkflowError("Both instance and legacy values were supplied for the same input")
         for context in reversed(self.contexts):
+            context.unique = counts[context.gid] == 1
             self.promoted_values(context)
 
     def value(self, context: Context, nid: str, name: str, default: Any) -> Any:
-        specific, legacy = context.binding(nid, name), binding_id(context.gid, nid, name)
-        if specific in self.values and legacy in self.values and specific != legacy:
-            raise WorkflowError("Both instance and legacy values were supplied for the same input")
-        return self.values.get(specific, self.values.get(legacy, default))
+        keys = context.keys(nid, name)
+        return next((self.values[key] for key in keys if key in self.values), default)
 
     def proxy_target(self, context: Context, nid: str, name: str, depth: int = 0) -> tuple[Context, str, str]:
         if depth > 32:
@@ -204,12 +235,14 @@ class Compiler:
                 raise WorkflowError("Reroute needs one input")
             return self.linked(context, nid, 0, sockets[0], seen)
         if node["type"] == "PrimitiveNode":
+            from .workflow_compile import primitive_value
+
             serialized = node.get("widgets_values", [])
             if slot != 0 or not isinstance(serialized, list) or not 1 <= len(serialized) <= 2:
                 raise WorkflowError("Unsupported primitive serialization")
             if len(serialized) == 2 and serialized[1] not in {"fixed", "increment", "decrement", "randomize"}:
                 raise WorkflowError("Unsupported primitive control")
-            return copy.deepcopy(self.value(context, nid, "value", serialized[0]))
+            return primitive_value(self.value(context, nid, "value", serialized[0]))
         return [context.execution_id(nid), slot]
 
     def compile(self) -> dict[str, Any]:
@@ -235,24 +268,22 @@ class Compiler:
                 if len(by_name) != len(sockets):
                     raise WorkflowError("Duplicate or unsupported subgraph input sockets")
 
-                def edit(name: str, context: Context = context, nid: str = nid) -> Any:
-                    return self.value(context, nid, name, context.overrides.get((nid, name), MISSING))
-
-                fields = resolve_inputs(definition, {**serialized, **dict.fromkeys(linked, LINKED)}, edit,
-                                        fill_defaults=True)
+                fields = resolve_inputs(definition, {**serialized, **dict.fromkeys(linked, LINKED)},
+                                        context.lookup(nid, self.values, linked), fill_defaults=True)
                 # Unlinked helper sockets carry nothing; an undeclared link cannot be typed.
                 if linked - {name for name, _, _ in fields}:
                     raise WorkflowError("Duplicate or unsupported subgraph input sockets")
                 inputs: dict[str, Any] = {}
                 for name, spec, _ in fields:
                     schema = field_schema(name, spec)
-                    key = context.binding(nid, name)
                     index, socket = by_name.get(name, (-1, {}))
                     value = self.linked(context, nid, index, socket, frozenset())
-                    if value is not _MISSING and key in self.values:
+                    if name in linked and any(key in self.values for key in context.keys(nid, name)):
                         raise WorkflowError("Connected input cannot be overridden")
                     if value is _MISSING:
                         value = self.value(context, nid, name, context.overrides.get((nid, name), serialized.get(name, schema.get("default", _MISSING))))
+                        if isinstance(value, list) and schema["type"] in SCALAR_TYPES:
+                            raise WorkflowError("A scalar widget cannot supply a link")
                     if value is not _MISSING:
                         inputs[name] = copy.deepcopy(value)
                 execution_id = context.execution_id(nid)

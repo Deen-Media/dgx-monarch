@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { StudioClient } from './api.ts';
+import { StudioClient } from './api.ts';
+import { readExactJSON } from './exactJson.ts';
 import { findRecord, loadRecordCatalog } from './recordCatalog.ts';
 import { recordProjects, persistRecord } from './recordPersistence.ts';
 
@@ -62,7 +63,9 @@ test('saving preserves reviewed identity and revision in a single PUT', async ()
     ),
     result,
   );
-  assert.deepEqual(calls, [['/records/presets/stable', { revision: 2, data: result.data }, 'PUT']]);
+  assert.deepEqual(calls, [
+    ['/records/presets/stable', { revision: 2, data: result.data }, 'PUT', readExactJSON],
+  ]);
   assert.equal(refreshed, true);
 });
 
@@ -120,4 +123,35 @@ test('read-back pages by identity, stops at the match and refuses a stalled curs
     request: async () => ({ records: [{ id: 'a', revision: 1, data: {} }], next_offset: 0 }),
   } as unknown as StudioClient;
   await assert.rejects(findRecord(stalled, 'styles', 'kept'), /non-advancing library page/);
+});
+
+test('loadRecordCatalog and findRecord preserve 9007199254740993 across paginated HTTP replies', async () => {
+  const realFetch = globalThis.fetch;
+  const pages = [
+    '{"records":[{"id":"wf-1","revision":1,"data":{"name":"Page 1","workflow":{"1":{"class_type":"KSampler","inputs":{"seed":9007199254740993}}}}}],"next_offset":200}',
+    '{"records":[{"id":"wf-2","revision":2,"data":{"name":"Page 2","workflow":{"1":{"class_type":"KSampler","inputs":{"seed":9007199254740995}}}}}],"next_offset":null}',
+  ];
+  let idx = 0;
+  globalThis.fetch = async () => new Response(pages[idx++], { status: 200 });
+  try {
+    const client = new StudioClient('tok');
+    const all = await loadRecordCatalog(client, 'workflows');
+    assert.equal(all.length, 2);
+    assert.equal(
+      (all[0].data.workflow as Record<string, { inputs: { seed: unknown } }>)['1'].inputs.seed,
+      9007199254740993n,
+    );
+    assert.equal(
+      (all[1].data.workflow as Record<string, { inputs: { seed: unknown } }>)['1'].inputs.seed,
+      9007199254740995n,
+    );
+    idx = 0;
+    const found = await findRecord(client, 'workflows', 'wf-2');
+    assert.equal(
+      (found?.data.workflow as Record<string, { inputs: { seed: unknown } }>)['1'].inputs.seed,
+      9007199254740995n,
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });

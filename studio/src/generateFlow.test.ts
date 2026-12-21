@@ -231,7 +231,7 @@ test('every frozen record stays closed, renders only when opened and scrolls in 
   const dialog = source('./components/SubmissionReview.svelte');
   assert.match(
     dialog,
-    /\{#if recordFor === preview\.id\}<pre>\{JSON\.stringify\(preview, null, 2\)\}<\/pre>\{\/if\}/,
+    /\{#if recordFor === preview\.id\}<pre>\{showExactJSON\(preview\)\}<\/pre>\{\/if\}/,
   );
   // Queue's job details reach the same record after submission, closed until opened.
   const queue = source('./components/JobProvenance.svelte');

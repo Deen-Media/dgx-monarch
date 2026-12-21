@@ -400,4 +400,5 @@ def test_launch_imports_no_optional_dependency():
     assert result.returncode == 0, result.stderr
     assert set(json.loads(result.stdout)) <= {
         "dgx_monarch.studio.launch", "dgx_monarch.studio.sign_in", "dgx_monarch.studio.driver_service",
-        "dgx_monarch.studio.contracts", "dgx_monarch.studio.private_file"}
+        "dgx_monarch.studio.contracts", "dgx_monarch.studio.private_file",
+        "dgx_monarch.studio.interpreter_trust"}

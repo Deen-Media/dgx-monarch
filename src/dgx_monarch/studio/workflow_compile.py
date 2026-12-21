@@ -44,6 +44,13 @@ def _link_rows(graph: Mapping[str, Any]) -> dict[str, tuple[str, int, str, int]]
     return links
 
 
+def primitive_value(value: Any) -> Any:
+    """Only a real graph connection can produce a prompt link."""
+    if not isinstance(value, (str, int, float, bool)):
+        raise WorkflowError("PrimitiveNode requires a scalar widget value")
+    return value
+
+
 def _cycle_check(prompt: Mapping[str, Any]) -> None:
     active: set[str] = set()
     done: set[str] = set()
@@ -133,9 +140,13 @@ def compile_graph(workflow: Mapping[str, Any], info: Mapping[str, Any],
                 identity = binding_id("root", nid, name)
                 return copy.deepcopy(values[identity]) if identity in values else MISSING
 
-            for name, _, _ in resolve_inputs(info.get(node["class_type"], {}), node["inputs"], edit,
-                                             fill_defaults=False):
+            for name, spec, _ in resolve_inputs(info.get(node["class_type"], {}), node["inputs"], edit,
+                                                fill_defaults=False):
                 if (value := edit(name)) is not MISSING:
+                    # Once merged, an edit would be indistinguishable from
+                    # a connection already present in the API prompt.
+                    if is_link(value) and field_schema(name, spec)["type"] in SCALAR_TYPES:
+                        raise WorkflowError(f"{nid}.{name}: A scalar widget cannot supply a link")
                     node["inputs"][name] = value
         return _validate_prompt(prompt, info)
     if len(graphs) > 1 or any(node.get("mode", 0) in {2, 4} for node in nodes.values()):
@@ -163,7 +174,7 @@ def compile_graph(workflow: Mapping[str, Any], info: Mapping[str, Any],
             if len(serialized) > 2 or (len(serialized) == 2 and serialized[1] not in
                                       {"fixed", "increment", "decrement", "randomize"}):
                 raise WorkflowError("Custom primitive widgets require an explicit adapter")
-            return copy.deepcopy(values.get(binding_id(gid, source_id, "value"), serialized[0]))
+            return primitive_value(values.get(binding_id(gid, source_id, "value"), serialized[0]))
         if kind == "Reroute":
             sockets = source.get("inputs", [])
             if slot != 0 or len(sockets) != 1 or sockets[0].get("link") is None:
@@ -217,6 +228,8 @@ def compile_graph(workflow: Mapping[str, Any], info: Mapping[str, Any],
                     raise WorkflowError("Input link endpoint mismatch")
                 inputs[name] = source_value(link[0], link[1], frozenset())
             elif identity in values:
+                if is_link(values[identity]) and schema["type"] in SCALAR_TYPES:
+                    raise WorkflowError(f"{nid}.{name}: A scalar widget cannot supply a link")
                 inputs[name] = copy.deepcopy(values[identity])
             elif name in serialized:
                 inputs[name] = serialized[name]

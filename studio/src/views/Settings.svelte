@@ -26,6 +26,14 @@
     disconnect: () => void;
     fail: ReportError;
   } = $props();
+  /** Export the current draft with exact integers, surfacing refusals through fail. */
+  function exportDraft() {
+    try {
+      exportJSON(draft, 'monarch-draft.json');
+    } catch (error) {
+      fail(error);
+    }
+  }
   /** Load a draft file; one whose whole number the draft would change is refused by name. */
   async function importDraftFile(input: { files: ArrayLike<File> | null; value: string }) {
     try {
@@ -65,8 +73,7 @@
         ><input type="checkbox" bind:checked={showTelemetry} /> Spark telemetry panel</label
       ><label class="check-line"
         ><input type="checkbox" bind:checked={showConsole} /> Event console</label
-      ><button onclick={() => exportJSON(draft, 'monarch-draft.json')}
-        >Export recoverable draft</button
+      ><button onclick={exportDraft}>Export recoverable draft</button
       ><label class="button import-label"
         >Import draft<input
           type="file"

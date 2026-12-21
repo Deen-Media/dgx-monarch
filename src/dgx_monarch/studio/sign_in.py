@@ -17,11 +17,13 @@ import stat
 import subprocess
 import sys
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Literal
 
 from .contracts import StudioError
 from .private_file import EntryChanged as EntryChanged
+from .private_file import claim_private, remove_entry, retention_notice
 from .private_file import create_private as create_private
 from .private_file import read_private_entry as read_private_entry
 from .private_file import read_private_file as read_private_file
@@ -160,11 +162,41 @@ def read_token_file(path: Path) -> tuple[str, int] | None:
     return found[0].rstrip("\n"), found[1].st_mtime_ns
 
 
+def _say_cleanup(message: str) -> None:
+    # A closed or broken error stream must not replace the error being unwound.
+    with suppress(Exception):
+        stream = sys.stderr
+        if stream is not None:
+            print(message, file=stream, flush=True)
+
+
 def say_kept(exc: EntryChanged) -> None:
     """Name, on stderr, a file another program put at a path that was moved aside and could not go back."""
     if exc.kept is not None:
-        print(f"Studio moved a file it did not write from {exc.path} to {exc.kept} and could not put it back.",
-              file=sys.stderr, flush=True)
+        _say_cleanup(f"Studio moved a file it did not write from {exc.path} to {exc.kept} and could not put it back.")
+    if notice := retention_notice(exc):
+        _say_cleanup(notice.strip())
+
+
+def _cleanup_failure(path: Path, error: OSError) -> None:
+    """Report the operating system code without printing arbitrary exception text."""
+    code = errno.errorcode.get(error.errno, "unknown system error") if error.errno is not None else "unknown system error"
+    reason = "Storage fault" if error.errno == errno.EIO else "File operation failed"
+    _say_cleanup(f"{reason} ({code}) during Studio cleanup of {path}.{retention_notice(error)}")
+
+
+def remove_private_file(path: Path, identity: tuple[int, int], content: bytes) -> bool:
+    """Share ownership checks and cleanup diagnostics between shutdown and leftover removal."""
+    try:
+        remove_entry(path, identity, content)
+    except EntryChanged as exc:
+        say_kept(exc)
+        return False
+    except OSError as exc:
+        if not isinstance(exc, FileNotFoundError) or retention_notice(exc):
+            _cleanup_failure(path, exc)
+        return False
+    return True
 
 
 def remove_matching(path: Path, pattern: re.Pattern[str]) -> bool:
@@ -180,13 +212,12 @@ def remove_matching(path: Path, pattern: re.Pattern[str]) -> bool:
         found = read_private_entry(path, max(_PAGE_LIMIT, _TOKEN_LIMIT))
         if found is None or pattern.fullmatch(found[0].decode("utf-8", "replace")) is None:
             return False
-        os.unlink(take_aside(path, (found[1].st_dev, found[1].st_ino), found[0]))
-    except EntryChanged as exc:
-        say_kept(exc)
+        return remove_private_file(path, (found[1].st_dev, found[1].st_ino), found[0])
+    except OSError as exc:
+        _cleanup_failure(path, exc)
         return False
-    except (OSError, ValueError):
+    except ValueError:
         return False
-    return True
 
 
 def write_private_file(path: Path, text: str, state: Path, *, earlier: re.Pattern[str],
@@ -197,8 +228,10 @@ def write_private_file(path: Path, text: str, state: Path, *, earlier: re.Patter
     symlink. A file already at path is replaced only when it is private and
     fully matches earlier (an earlier launch's file); anything else raises
     StudioError("token_file", taken), and so does a file another program
-    puts at path while this one is written (private_file.swap_private). In
-    the state directory only OWNER_FILE may be written, and the state
+    puts at path while this one is written (private_file.swap_private).
+    A FileExistsError outside the destination claim reports an incomplete
+    write without saying who owns the path. In the state directory only
+    OWNER_FILE may be written, and the state
     directory's own sign-in.html when earlier is SIGN_IN_PAGE: that is the
     companion writing its page. Every other name there, each of STATE_FILES
     and any file a later release adds, is refused.
@@ -210,13 +243,17 @@ def write_private_file(path: Path, text: str, state: Path, *, earlier: re.Patter
         raise StudioError("token_file", taken)
     try:
         if old is None:
-            return create_private(path, data)
+            return claim_private(path, data)
         return swap_private(path, data, (old[1].st_dev, old[1].st_ino), old[0].encode("ascii"))
     except FileExistsError as exc:
-        raise StudioError("token_file", taken) from exc
+        # The destination claim reports EntryChanged. Other operations can
+        # also raise EEXIST, even after the new file became visible.
+        message = "Studio could not confirm the private file write (EEXIST)."
+        raise StudioError("token_file", message + retention_notice(exc)) from exc
     except EntryChanged as exc:
         kept = "" if exc.kept is None else f" Studio moved that file to {exc.kept} and could not put it back."
-        raise StudioError("token_file", taken + kept) from exc
+        cause = exc.collision if old is None and exc.collision is not None else exc
+        raise StudioError("token_file", taken + kept + retention_notice(exc)) from cause
 
 
 def check_target(path: Path, state: Path, *, page: bool = False) -> None:

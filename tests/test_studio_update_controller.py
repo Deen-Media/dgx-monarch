@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 from dataclasses import asdict
@@ -65,6 +66,8 @@ def test_existing_loader_runs_frozen_source_and_refuses_tampering(tmp_path, monk
 
 def test_binding_preserves_original_venv_executable(tmp_path, monkeypatch):
     source_fixture(tmp_path, monkeypatch)
+    base_home = tmp_path / "reviewed-base/bin"
+    base_home.mkdir(parents=True)
     venv = tmp_path / "venv/bin"
     venv.mkdir(parents=True)
     executable = venv / "python"
@@ -73,10 +76,11 @@ def test_binding_preserves_original_venv_executable(tmp_path, monkeypatch):
     assert identity["executable"] == str(executable)
     assert identity["resolved"] == str(Path(controller.sys.executable).resolve())
     config = venv.parent / "pyvenv.cfg"
-    config.write_text("home = /reviewed/python")
+    config.write_text(f"home = {base_home}\n")
     config.chmod(0o644)
     changed = controller.binding({"config": {"executable": str(executable)}})
     assert changed != identity and changed["environment"][1]["sha256"]
+    assert changed["environment"][1]["paths"] == [{"key": "home", "resolved": str(base_home.resolve())}]
 
 
 @pytest.mark.parametrize(("mode", "members", "trusted"), [
@@ -85,13 +89,19 @@ def test_binding_applies_checkout_trust_rule_to_default_umask_venv(tmp_path, mon
     from dgx_monarch.studio import management_update
 
     source_fixture(tmp_path, monkeypatch)
+    base_home = tmp_path / "reviewed-base/bin"
+    base_home.mkdir(parents=True)
+    (tmp_path / "reviewed-base").chmod(0o755)
+    base_home.chmod(0o755)
     venv = tmp_path / "default-umask-venv"
     (venv / "bin").mkdir(parents=True)
+    venv.chmod(0o755)
+    (venv / "bin").chmod(0o755)
     executable = venv / "bin/python"
     executable.write_text("synthetic interpreter identity; never executed")
     executable.chmod(0o755)
     config = venv / "pyvenv.cfg"
-    config.write_text("home = /reviewed/python")
+    config.write_text(f"home = {base_home}\n")
     config.chmod(mode)
     owner = SimpleNamespace(pw_name="owner", pw_gid=config.stat().st_gid)
     monkeypatch.setattr(management_update.pwd, "getpwuid", lambda uid: owner)
@@ -100,7 +110,11 @@ def test_binding_applies_checkout_trust_rule_to_default_umask_venv(tmp_path, mon
     driver = {"config": {"executable": str(executable)}}
     if trusted:
         identity = controller.binding(driver)
-        assert identity["environment"][1] == {"path": str(config), "sha256": controller.config_digest(config)}
+        assert identity["environment"][1] == {
+            "path": str(config),
+            "sha256": controller.config_digest(config),
+            "paths": [{"key": "home", "resolved": str(base_home.resolve())}],
+        }
     else:
         with pytest.raises(StudioError, match="not owner-controlled"):
             controller.binding(driver)
@@ -127,10 +141,14 @@ def test_binding_refuses_interpreter_writable_by_another_account(tmp_path, monke
 
 def test_controller_runs_exact_interpreter_retains_result_until_checkpoint(tmp_path, monkeypatch):
     config, reviewed = source_fixture(tmp_path, monkeypatch)
+    venv_python = tmp_path / "reviewed/comfy-venv/bin/python"
+    venv_python.parent.mkdir(parents=True)
+    venv_python.write_text("synthetic interpreter identity; never executed")
+    venv_python.chmod(0o755)
+    reviewed["controller"] = controller.binding({"config": {"executable": str(venv_python)}})
     with UpdateLock(tmp_path, state_root=tmp_path / "locks") as lock:
         prepared = controller.prepare(tmp_path / "state", config, tmp_path, reviewed, "localhost:8188", False, lock.fileno())
         root = Path(prepared["path"])
-        prepared["executable"] = "/reviewed/comfy-venv/bin/python"
         observed = {}
         class FakeProcess:
             pid = 1234
@@ -144,7 +162,7 @@ def test_controller_runs_exact_interpreter_retains_result_until_checkpoint(tmp_p
         monkeypatch.setattr(controller.subprocess, "Popen", popen)
         result = controller.run(prepared)
         assert result.succeeded and result.receipt == {"retained": True}
-        assert observed["argv"][0] == "/reviewed/comfy-venv/bin/python"
+        assert observed["argv"][0] == str(venv_python)
         assert observed["kwargs"]["pass_fds"] == (lock.fileno(),)
         assert os.fstat(lock.fileno()).st_size == 0
         assert observed["kwargs"]["start_new_session"] is True
@@ -172,6 +190,173 @@ def test_controller_receipt_failure_still_waits_for_child(tmp_path, monkeypatch)
     with pytest.raises(OSError, match="publication failed"):
         controller.run(prepared)
     assert calls == ["settled"] and Path(prepared["path"]).exists()
+
+
+def test_binding_and_run_refuse_writable_pyvenv_parents_untrusted_symlink_and_post_prepare_drift(tmp_path, monkeypatch):
+    """Interpreter verification walks ancestors/symlinks strictly and re-checks before Popen."""
+    config, reviewed = source_fixture(tmp_path, monkeypatch)
+    base = tmp_path / "anc" / "venv" / "bin"
+    base.mkdir(parents=True)
+    real_py = tmp_path / "real-python"
+    real_py.write_text("synthetic interpreter")
+    real_py.chmod(0o755)
+    link_py = base / "python"
+    link_py.symlink_to(real_py)
+    driver = {"config": {"executable": str(link_py)}}
+
+    # Baseline trusted path succeeds.
+    bound = controller.binding(driver)
+    assert bound["resolved"] == str(real_py)
+
+    # 1. Writable pyvenv.cfg parents (bin or venv) refuse even with sticky bit set.
+    for target_dir in (base, base.parent):
+        for bad_mode in (0o777, 0o1777):
+            target_dir.chmod(bad_mode)
+            try:
+                with pytest.raises(StudioError, match="owner-controlled Python interpreter") as err:
+                    controller.binding(driver)
+                assert err.value.code == "update_interpreter"
+            finally:
+                target_dir.chmod(0o755)
+
+    # 2. Non-sticky world-writable higher ancestor refuses.
+    anc_dir = tmp_path / "anc"
+    anc_dir.chmod(0o777)
+    try:
+        with pytest.raises(StudioError, match="owner-controlled Python interpreter"):
+            controller.binding(driver)
+    finally:
+        anc_dir.chmod(0o755)
+
+    # 3. Symlink owned by another user refuses.
+    orig_lstat = Path.lstat
+
+    def _foreign_link_lstat(self: Path):
+        st = orig_lstat(self)
+        if self == link_py:
+            return os.stat_result((
+                st.st_mode, st.st_ino, st.st_dev, st.st_nlink, 65534, st.st_gid,
+                st.st_size, st.st_atime, st.st_mtime, st.st_ctime,
+            ))
+        return st
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "lstat", _foreign_link_lstat)
+        with pytest.raises(StudioError, match="owner-controlled Python interpreter"):
+            controller.binding(driver)
+
+    # 4. Post-prepare drift (new pyvenv.cfg or swapped interpreter) refuses inside run() before Popen.
+    other_home = tmp_path / "other-base" / "bin"
+    other_home.mkdir(parents=True)
+    reviewed["controller"] = controller.binding(driver)
+    prepared = controller.prepare(tmp_path / "state", config, tmp_path, reviewed, "localhost:8188", False, 123)
+    spawned: list[object] = []
+    monkeypatch.setattr(controller.subprocess, "Popen", lambda *a, **kw: spawned.append(a))
+
+    cfg = base.parent / "pyvenv.cfg"
+    cfg.write_text(f"home = {other_home}\n")
+    cfg.chmod(0o644)
+    with pytest.raises(StudioError, match="changed after review") as drift_err:
+        controller.run(prepared)
+    assert drift_err.value.code == "update_changed"
+    assert spawned == []
+
+    # 5. pyvenv.cfg with untrusted/writable/relative home, symlinked config, or concurrent mutation refuses.
+    bad_home = tmp_path / "writable-base" / "bin"
+    bad_home.mkdir(parents=True)
+    bad_home.chmod(0o777)
+    try:
+        cfg.write_text(f"home = {bad_home}\n")
+        with pytest.raises(StudioError, match="not owner-controlled"):
+            controller.binding(driver)
+    finally:
+        bad_home.chmod(0o755)
+
+    cfg.write_text("home = relative/bin\n")
+    with pytest.raises(StudioError, match="invalid path"):
+        controller.binding(driver)
+
+    cfg.write_text(f"home = {other_home.parent}/./bin\n")
+    with pytest.raises(StudioError, match="invalid path"):
+        controller.binding(driver)
+
+    cfg.unlink()
+    real_cfg = tmp_path / "target-pyvenv.cfg"
+    real_cfg.write_text(f"home = {other_home}\n")
+    real_cfg.chmod(0o644)
+    cfg.symlink_to(real_cfg)
+    with pytest.raises(StudioError, match="not owner-controlled"):
+        controller.binding(driver)
+    cfg.unlink()
+
+    cfg.write_text(f"home = {other_home}\n")
+    cfg.chmod(0o644)
+    from dgx_monarch.studio import interpreter_trust
+
+    orig_os_read = interpreter_trust.os.read
+
+    def _mutate_during_read(fd: int, size: int) -> bytes:
+        chunk = orig_os_read(fd, size)
+        if chunk and cfg.exists():
+            cfg.write_text(f"home = {other_home}\n# mutated\n")
+        return chunk
+
+    with monkeypatch.context() as mp:
+        mp.setattr(interpreter_trust.os, "read", _mutate_during_read)
+        with pytest.raises(StudioError, match="changed while reading"):
+            controller.binding(driver)
+    cfg.unlink()
+
+    # 6. Root-owned sticky higher ancestor requires exact 0o1777 (0o1775 refuses) and symlink cycles refuse.
+    import stat as _stat
+
+    from dgx_monarch.studio import management_update
+
+    orig_fstat = interpreter_trust.os.fstat
+    anc_ino = anc_dir.stat().st_ino
+    shared_gid = 65500
+
+    def _root_sticky_fstat(fd: int, mode: int):
+        st = orig_fstat(fd)
+        if st.st_ino == anc_ino:
+            return os.stat_result((
+                _stat.S_IFDIR | mode, st.st_ino, st.st_dev, st.st_nlink, 0, shared_gid,
+                st.st_size, st.st_atime, st.st_mtime, st.st_ctime,
+            ))
+        return st
+
+    orig_getgrgid = management_update.grp.getgrgid
+
+    def _shared_group(gid: int):
+        if gid == shared_gid:
+            return SimpleNamespace(gr_mem=["other-owner"])
+        return orig_getgrgid(gid)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(management_update.grp, "getgrgid", _shared_group)
+        mp.setattr(interpreter_trust.os, "fstat", lambda fd: _root_sticky_fstat(fd, 0o1775))
+        with pytest.raises(StudioError, match="owner-controlled Python interpreter"):
+            controller.binding(driver)
+    with monkeypatch.context() as mp:
+        mp.setattr(management_update.grp, "getgrgid", _shared_group)
+        mp.setattr(interpreter_trust.os, "fstat", lambda fd: _root_sticky_fstat(fd, 0o1777))
+        assert controller.binding(driver)["resolved"] == str(real_py)
+
+    cyc_a = base / "cyc_a"
+    cyc_b = base / "cyc_b"
+    cyc_a.symlink_to(cyc_b)
+    cyc_b.symlink_to(cyc_a)
+    with pytest.raises(StudioError, match="owner-controlled Python interpreter"):
+        controller.binding({"config": {"executable": str(cyc_a)}})
+
+    alt_py = tmp_path / "alt-python"
+    alt_py.write_text("replaced interpreter")
+    alt_py.chmod(0o755)
+    os.replace(alt_py, real_py)
+    with pytest.raises(StudioError, match="changed after review") as swap_err:
+        controller.run(prepared)
+    assert swap_err.value.code == "update_changed"
+    assert spawned == []
 
 
 def test_changed_controller_source_refuses_preparation(tmp_path, monkeypatch):
@@ -413,10 +598,13 @@ def test_real_child_process_stderr_reaches_the_bounded_receipt(tmp_path, monkeyp
         "    settled = {'exit_code': 2, 'code': 'legacy_refused', 'message': 'refused', 'receipt': {'mode': 'legacy'}}\n"
         "    (root / 'result.json').write_text(json.dumps(settled))\n"
         "    return 2\n")
-    reviewed["controller"] = controller.binding(None)
+    # Wrap sys.executable under tmp_path so the test does not depend on host /opt directory modes.
+    wrapper = tmp_path / "run-python"
+    wrapper.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} \"$@\"\n")
+    wrapper.chmod(0o755)
+    reviewed["controller"] = controller.binding({"config": {"executable": str(wrapper)}})
     with UpdateLock(tmp_path, state_root=tmp_path / "locks") as lock:
         prepared = controller.prepare(tmp_path / "state", config, tmp_path, reviewed, None, False, lock.fileno())
-        prepared["executable"] = sys.executable
         result = controller.run(prepared)
     assert result.exit_code == 2 and controller.settlement("legacy", result) == "refused"
     assert controller.stderr_tail(prepared) == ["refusing to update (release_slot_worker). Nothing was fetched or changed."]

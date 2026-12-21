@@ -1,5 +1,6 @@
 import { restoreDraft } from './model.ts';
 import { readAttempt } from './attemptStorage.ts';
+import { readExactJSON } from './exactJson.ts';
 import type { Draft } from './model.ts';
 
 const LAYOUT_KEY = 'dgxm.studio.layout.v1';
@@ -75,7 +76,7 @@ export function initialWorkspace() {
     errors.push('Browser storage is unavailable, so no saved draft was read.');
   }
   try {
-    draft = saved ? restoreDraft(JSON.parse(saved).draft) : null;
+    draft = saved ? restoreDraft((readExactJSON(saved) as { draft?: unknown }).draft) : null;
   } catch {
     // The caller retains `saved` and pauses autosave until the user exports or replaces it.
     draft = null;

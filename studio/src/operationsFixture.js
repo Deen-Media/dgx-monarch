@@ -59,7 +59,7 @@ export function panel(saved = new Map(), request = null, options = OPTIONS) {
     `'use strict';
     let action = '', parameters = {}, preview = null, confirmed = false, consent = null,
       appliedId = '', error = '', busy = false, pending = false, recoveryBlocked = false,
-      requestKey = '', reviewTicket = 0, reviewedFor = '', refreshed = 0;
+      requestKey = '', reviewTicket = 0, reviewedFor = '', refreshed = 0, unsettled = {};
     const reviewStorageKey = 'review', departed = false;
     const crypto = { randomUUID: nextKey };
     const { writeBody, readExactJSON, showExactJSON } = exact;
@@ -79,8 +79,12 @@ export function panel(saved = new Map(), request = null, options = OPTIONS) {
       choose: (id) => { action = id; parameters = defaults(id); preview = null; },
       force: (next) => { preview = next; },
       field: (name, value) => { parameters = { ...parameters, [name]: value }; },
+      setUnsettled: (key, reason) => {
+        if (reason) unsettled = { ...unsettled, [key]: reason };
+        else { const next = { ...unsettled }; delete next[key]; unsettled = next; }
+      },
       tick: () => { confirmed = true; },
-      state: () => ({ action, parameters, preview, busy, pending, error, requestKey, refreshed }),
+      state: () => ({ action, parameters, preview, busy, pending, error, requestKey, refreshed, unsettled }),
     };`,
   )(options, calls, request, ApiError, () => `key-${++uuid}`, exact, recovery);
   return { view, calls, saved };

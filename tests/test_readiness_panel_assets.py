@@ -66,8 +66,8 @@ def test_browser_actions_are_bounded_and_recycle_outcome_remains_visible():
     # A poll during the POST replaces the button, so the handler redraws once
     # after the outcome lands. It does not wait on a timer, and the outcome
     # label stays until the next click.
-    assert "refresh(root)" in recycle_handler
-    assert (recycle_handler.index("refresh(root)")
+    assert "if (activeRoot) refresh(activeRoot, { force: true })" in recycle_handler
+    assert (recycle_handler.index("if (activeRoot) refresh(activeRoot, { force: true })")
             > recycle_handler.index("actionState.recycle.busy = false"))
 
 

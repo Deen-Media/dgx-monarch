@@ -35,6 +35,11 @@ import { MEMORY, STATUS, formatMetric, availableMemoryStatus, slabReading } from
 
 const POLL_MS = 2500;
 let refreshInFlight = false;
+let refreshPending = false;
+let refreshPendingForce = false;
+let activeRoot = null;
+let sidebarManaged = false;
+let visibilityBound = false;
 // Page lifetime: the last rail byte counters per host, for the GB/s between polls.
 const railRates = createRailRateTracker();
 const actionState = {
@@ -274,16 +279,40 @@ function replaceWithUnknown(root, zones) {
     root.replaceChildren(down);
 }
 
-async function refresh(root) {
-    if (refreshInFlight) return;
+function mountZonesPlaceholder(root, zones) {
+    const frag = document.createDocumentFragment();
+    frag.appendChild(brandHeader(root));
+    frag.appendChild(zones.pending);
+    frag.appendChild(zones.active);
+    root.replaceChildren(frag);
+}
+
+async function refresh(root, options) {
+    if (!root || root !== activeRoot) return;
+    if (!(options && options.force) && typeof document !== "undefined" && document.hidden === true) return;
+    if (refreshInFlight) {
+        refreshPending = true;
+        if (options && options.force) refreshPendingForce = true;
+        return;
+    }
     refreshInFlight = true;
     const zones = consentZones();
     try {
         await refreshOnce(root, zones);
     } catch (e) {
-        replaceWithUnknown(root, zones);
+        if (root === activeRoot) replaceWithUnknown(root, zones);
     } finally {
         refreshInFlight = false;
+        if (refreshPending && activeRoot) {
+            const nextRoot = activeRoot;
+            const nextForce = refreshPendingForce;
+            refreshPending = false;
+            refreshPendingForce = false;
+            refresh(nextRoot, nextForce ? { force: true } : undefined);
+        } else if (!activeRoot) {
+            refreshPending = false;
+            refreshPendingForce = false;
+        }
     }
 }
 
@@ -292,6 +321,7 @@ async function refreshOnce(root, zones) {
         "/dgxm/telemetry", { signal: AbortSignal.timeout(5000) });
     if (!resp.ok) throw new Error(`telemetry HTTP ${resp.status}`);
     const t = await resp.json();
+    if (sidebarManaged && root !== activeRoot) return;
     const frag = document.createDocumentFragment();
 
     frag.appendChild(brandHeader(root));
@@ -422,9 +452,10 @@ async function refreshOnce(root, zones) {
             actionState.free.label = "free failed";
         }
         freeBtn.textContent = actionState.free.label;
+        if (activeRoot) refresh(activeRoot, { force: true });
         setTimeout(() => {
             actionState.free = { busy: false, label: "Free driver memory" };
-            refresh(root);
+            if (activeRoot) refresh(activeRoot, { force: true });
         }, 2000);
     };
     actions.appendChild(freeBtn);
@@ -490,17 +521,19 @@ async function refreshOnce(root, zones) {
         recycleBtn.textContent = actionState.recycle.label;
         // A poll during the POST may have replaced this button with a disabled
         // copy. Redraw once now so the visible button shows the outcome.
-        refresh(root);
+        if (activeRoot) refresh(activeRoot, { force: true });
     };
     actions.appendChild(recycleBtn);
     frag.appendChild(actions);
 
+    if (sidebarManaged && root !== activeRoot) return;
     root.replaceChildren(frag);
 }
 
 let decorateTimer = null;
 
 function decorateTabButton() {
+    if (typeof document !== "undefined" && document.hidden === true) return;
     // Replace the tab button's contents while preserving its listeners and
     // aria-label tooltip. Reapply after theme or tab redraws; the selector
     // limits updates to this tab's buttons.
@@ -553,6 +586,14 @@ app.registerExtension({
             setTimeout(decorateTabButton, 250);
             decorateTimer = setInterval(decorateTabButton, 2000);
         }
+        if (!visibilityBound && typeof document !== "undefined" && typeof document.addEventListener === "function") {
+            visibilityBound = true;
+            document.addEventListener("visibilitychange", () => {
+                if (document.hidden) return;
+                decorateTabButton();
+                if (activeRoot) refresh(activeRoot, { force: true });
+            });
+        }
         // The consent poll also runs for the app's lifetime: the user who most
         // needs the badge and the toast has the panel closed. The call is
         // idempotent, so the consent module's own setup() may have started it.
@@ -572,12 +613,18 @@ app.registerExtension({
                 // own would otherwise use the frontend default, which is larger
                 // than every sized block around it.
                 const root = el("div", "padding:8px;font-family:inherit;font-size:12px;");
+                sidebarManaged = true;
+                activeRoot = root;
                 container.appendChild(root);
-                refresh(root);
+                mountZonesPlaceholder(root, consentZones());
+                refresh(root, { force: true });
                 if (timer) clearInterval(timer);
                 timer = setInterval(() => refresh(root), POLL_MS);
             },
             destroy: () => {
+                activeRoot = null;
+                refreshPending = false;
+                refreshPendingForce = false;
                 if (timer) clearInterval(timer);
                 timer = null;
             },

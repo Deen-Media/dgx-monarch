@@ -6,6 +6,7 @@ from typing import Any
 
 from .comfy import safe_descriptor
 from .contracts import StudioError, digest, timestamp
+from .library_values import optional_project_id
 from .store import Store
 
 MEDIA_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm", ".mov"})
@@ -26,6 +27,14 @@ def import_artifacts(store: Store, job_id: str, outputs: Any, *, state: str | No
     created_source = "driver_completion" if completed_at is not None else "companion_observation"
     submission = job["submission"]
     requested = submission.get("requested") or {}
+    try:
+        project = optional_project_id(submission.get("project_id"))
+    except StudioError as exc:
+        if exc.code != "invalid_key":
+            raise
+        # Keep the output of an old malformed submission available without
+        # assigning it to a project or changing the original job.
+        project = None
     for node_id, output in outputs.items():
         if not isinstance(output, dict):
             continue
@@ -47,7 +56,7 @@ def import_artifacts(store: Store, job_id: str, outputs: Any, *, state: str | No
                             "created_at": observed_at if completed_at is None else completed_at,
                             "observed_at": observed_at, "created_at_source": created_source,
                             "intermediate": descriptor["type"] == "temp",
-                            "operation": requested.get("operation", "workflow"), "project_id": submission.get("project_id"),
+                            "operation": requested.get("operation", "workflow"), "project_id": project,
                             "status": state or job["state"], "model_ids": submission.get("model_identities", []),
                             "search_text": str(submission.get("effective", {})) + " " + descriptor["filename"],
                             "provenance": {"submission_digest": submission.get("digest"), "prompt_id": prompt_id or job.get("prompt_id"),

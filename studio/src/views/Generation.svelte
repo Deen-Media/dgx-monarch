@@ -97,10 +97,63 @@
   let graphNote = $derived(workflowGraph(draft.workflow, catalog.object_info).note);
   // A field the draft cannot submit keeps Generate off; the summary names it, by the name the
   // field shows, its node when another field shows that name too, and why.
-  let invalid = $derived(fieldIssues(bindings, draft.values, draft.workflow, names));
-  let issues = $derived(
-    summaryIssues(invalid, inspectionIssues(bindingErrors, bindings, draft.workflow, names)),
+  let unsettled = $state<Record<string, string>>({});
+  let unsettledControls = $state<Record<string, string>>({});
+  function setUnsettled(id: string, reason: string | null) {
+    if (reason) {
+      if (unsettled[id] !== reason) unsettled = { ...unsettled, [id]: reason };
+    } else if (id in unsettled) {
+      const next = { ...unsettled };
+      delete next[id];
+      unsettled = next;
+    }
+  }
+  function setControlUnsettled(key: string, reason: string | null) {
+    if (reason) {
+      if (unsettledControls[key] !== reason)
+        unsettledControls = { ...unsettledControls, [key]: reason };
+    } else if (key in unsettledControls) {
+      const next = { ...unsettledControls };
+      delete next[key];
+      unsettledControls = next;
+    }
+  }
+  let durations = $derived(
+    durationGroups(draft.workflow, bindings, catalog.object_info).filter(synchronized),
   );
+  let invalid = $derived(fieldIssues(bindings, draft.values, draft.workflow, names, unsettled));
+  const liveBindingIds = $derived(new Set(bindings.map((b) => b.id)));
+  const liveDurationKeys = $derived(new Set(durations.map((g) => g.key)));
+  const controlKeyLive = (key: string) => {
+    if (key.startsWith('layout:') && key.endsWith(':order')) {
+      return liveBindingIds.has(key.slice('layout:'.length, -':order'.length));
+    }
+    if (key.startsWith('duration:')) {
+      const rest = key.slice('duration:'.length);
+      const cut = rest.lastIndexOf(':');
+      return cut > 0 && liveDurationKeys.has(rest.slice(0, cut));
+    }
+    if (key.startsWith('lora:')) return draft.lora_stack.length > 0;
+    return true;
+  };
+  $effect(() => {
+    let stale = false;
+    const next: Record<string, string> = {};
+    for (const [key, reason] of Object.entries(unsettledControls)) {
+      if (controlKeyLive(key)) next[key] = reason;
+      else stale = true;
+    }
+    if (stale) unsettledControls = next;
+  });
+  let controlIssues = $derived(
+    Object.entries(unsettledControls)
+      .filter(([key]) => controlKeyLive(key))
+      .map(([, text]) => ({ text })),
+  );
+  let issues = $derived([
+    ...controlIssues,
+    ...summaryIssues(invalid, inspectionIssues(bindingErrors, bindings, draft.workflow, names)),
+  ]);
   // An edit can resolve a workflow issue, so Create checks the draft again once edits settle.
   let checking = $state(false);
   $effect(() =>
@@ -127,9 +180,6 @@
   let operations = $derived(operationChoices(traits, draft.operation));
   let operationNeed = $derived(operations.find((o) => o.id === draft.operation)?.need ?? null);
   let metadata = $derived(inputMetadata(draft.workflow, bindings, catalog.object_info));
-  let durations = $derived(
-    durationGroups(draft.workflow, bindings, catalog.object_info).filter(synchronized),
-  );
   // Duration follows the last size field it shows, or ends the list when none shows.
   let durationAnchor = $derived(
     [...visibleBindings].reverse().find((b) => ['width', 'height'].includes(b.input_name ?? ''))
@@ -145,7 +195,13 @@
   // Under Edit, the image input that Send to edit fills must hold an image the driver offers.
   let editNeed = $derived(editImageNeed(draft, bindings, catalog.object_info));
   let generateOff = $derived(
-    busy || !draft.workflow || !!invalid.length || pending || stopped || !!editNeed,
+    busy ||
+      !draft.workflow ||
+      !!invalid.length ||
+      !!controlIssues.length ||
+      pending ||
+      stopped ||
+      !!editNeed,
   );
   // The footer names the issues under Generate unless the driver or a submit line takes the place.
   let summarized = $derived(!stopped && !confirmation && issues.length > 0);
@@ -252,8 +308,13 @@
       /></label
     ><button
       disabled={!draft.workflow}
-      onclick={() => exportJSON(draft.workflow, `${draft.workflowName || 'workflow'}.json`)}
-      >Export</button
+      onclick={() => {
+        try {
+          exportJSON(draft.workflow, `${draft.workflowName || 'workflow'}.json`);
+        } catch (e) {
+          fail(e);
+        }
+      }}>Export</button
     ><button onclick={undo} disabled={!undo}>Undo</button>
   </div>
   <div class="input-row">
@@ -310,6 +371,7 @@
             {group}
             values={draft.values}
             onchange={(values) => changeDraft({ values })}
+            onunsettled={setControlUnsettled}
           />{/each}{/snippet}
       {#each visibleBindings as binding (binding.id)}<Field
           {binding}
@@ -324,6 +386,7 @@
               ? 'Chosen for each job: the Random policy replaces this value.'
               : ''}
           onchange={(value) => fieldChange(binding, value)}
+          onunsettled={(reason) => setUnsettled(binding.id, reason)}
         />{#if binding.id === durationAnchor}{@render durationControls()}{/if}{/each}
       {#if draft.workflow && !durationAnchor}{@render durationControls()}{/if}
       {#if bindingErrors.length}<div
@@ -353,6 +416,7 @@
         {refreshCatalog}
         {connections}
         {changeDraft}
+        onunsettled={setControlUnsettled}
       />{:else if controlTab === 'workflow'}<WorkflowLayout
         {draft}
         bind:bindings
@@ -360,6 +424,7 @@
         {changeDraft}
         {inspect}
         {fail}
+        onunsettled={setControlUnsettled}
       />
     {/if}
   </div>
@@ -389,7 +454,7 @@
       >{:else if editNeed}<small class="warning">{editNeed}</small
       >{:else if summarized}<IssueSummary
         {issues}
-        blocking={invalid.length}
+        blocking={invalid.length + controlIssues.length}
         {checking}
         bind:controlTab
       />{:else if !draft.workflow}<small>Choose or import a workflow to continue.</small

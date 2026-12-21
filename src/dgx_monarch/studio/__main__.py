@@ -8,7 +8,7 @@ import os
 import secrets
 import sqlite3
 import time
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -110,11 +110,7 @@ def _remove_private_file(path: Path, identity: tuple[int, int], text: str) -> No
     # A token is valid for one launch. Remove the file this launch wrote while it still holds what this
     # launch wrote: it moves aside and is checked there before it goes, so a replacement, or a file
     # another program rewrote in place, stays.
-    with suppress(OSError):
-        try:
-            os.unlink(sign_in.take_aside(path, identity, text.encode("ascii")))
-        except sign_in.EntryChanged as exc:
-            sign_in.say_kept(exc)
+    sign_in.remove_private_file(path, identity, text.encode("ascii"))
 
 
 def _mismatch(exc: StudioError, store: Any, state: Path, asked: str) -> str:

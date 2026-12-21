@@ -353,29 +353,49 @@ def test_rail_rates_use_the_tui_math_on_a_monotonic_clock():
         const tracker = fabric.createRailRateTracker();
         const first = tracker.update("a", {r0: {rx_bytes: 1e9, tx_bytes: 4e9}}, 100, 1000);
         const second = tracker.update("a", {r0: {rx_bytes: 6e9, tx_bytes: 2e9}}, 102.5, 3500);
-        out = {first, second};
+        const recovered = tracker.update("a", {r0: {rx_bytes: 6e9, tx_bytes: 2e9}}, 104.5, 5500);
+        const resetLine = fabric.railLineParts(fabric.railRows(second, null));
+        const idleLine = fabric.railLineParts(fabric.railRows(recovered, null));
+        out = {first, second, recovered, resetLine, idleLine};
     """)
     # A first sample has no interval yet; a counter that went backwards
-    # (a reset) reads 0, never a negative rate.
+    # (a reset) reads unknown (null -> "-") per presentation contract, never 0 or negative.
+    # The next fresh reading with unchanged TX recovers to genuine idle zero.
     assert out["first"] == {"r0": {"rx_gbs": None, "tx_gbs": None}}
-    assert out["second"] == {"r0": {"rx_gbs": 2.0, "tx_gbs": 0}}
+    assert out["second"] == {"r0": {"rx_gbs": 2.0, "tx_gbs": None}}
+    assert out["recovered"] == {"r0": {"rx_gbs": 0, "tx_gbs": 0}}
+    assert out["resetLine"] == [{"text": "rails r0 rx 2.00 tx - GB/s", "alert": False}]
+    assert out["idleLine"] == [{"text": "rails r0 rx 0.00 tx 0.00 GB/s", "alert": False}]
 
 
-def test_rail_rates_floor_the_interval_and_keep_hosts_and_rails_apart():
+def test_rail_rates_treat_nonpositive_intervals_as_unknown_and_keep_hosts_and_rails_apart():
+    from dgx_monarch.studio.presentation import presentation_contract
+
     out = _run_fabric("""
         const tracker = fabric.createRailRateTracker();
         tracker.update("a", {r0: {rx_bytes: 0, tx_bytes: 0}}, 1, 1000);
         tracker.update("b", {r0: {rx_bytes: 5e9, tx_bytes: 5e9}}, 1, 1000);
         const sameInstant = tracker.update("a", {r0: {rx_bytes: 1e6, tx_bytes: 0},
                                                  r1: {rx_bytes: 9, tx_bytes: 9}}, 2, 1000);
+        const backwards = tracker.update("a", {r0: {rx_bytes: 2e6, tx_bytes: 0}}, 3, 900);
         const other = tracker.update("b", {r0: {rx_bytes: 6e9, tx_bytes: 5e9}}, 2, 2000);
-        out = {sameInstant, other};
+        out = {sameInstant, backwards, other};
     """)
-    # dt floors at 1 ms: 1e6 bytes over 1e-3 s is 1 GB/s. A new rail starts
-    # without a rate, and host b's counters never mix with host a's.
+    # A fresh nonpositive interval reads unknown rather than clamping dt to 1 ms.
+    # A new rail starts without a rate, and host b's counters never mix with host a's.
+    rail_contract = presentation_contract()["rail_rate"]
+    assert rail_contract["counter_reset"] == "unknown"
+    assert rail_contract["nonpositive_interval"] == "unknown"
     assert out["sameInstant"] == {
-        "r0": {"rx_gbs": 1.0, "tx_gbs": 0}, "r1": {"rx_gbs": None, "tx_gbs": None}}
+        "r0": {"rx_gbs": None, "tx_gbs": None}, "r1": {"rx_gbs": None, "tx_gbs": None}}
+    assert out["backwards"] == {"r0": {"rx_gbs": None, "tx_gbs": None}}
     assert out["other"] == {"r0": {"rx_gbs": 1.0, "tx_gbs": 0}}
+    subms = _run_fabric("""
+        const tracker = fabric.createRailRateTracker();
+        tracker.update("a", {r0: {rx_bytes: 0, tx_bytes: 0}}, 1, 1000);
+        out = tracker.update("a", {r0: {rx_bytes: 1e6, tx_bytes: 0}}, 2, 1000.5);
+    """)
+    assert subms == {"r0": {"rx_gbs": 1.0, "tx_gbs": 0}}
 
 
 def test_a_repeated_reading_keeps_its_rates_instead_of_reading_idle():
@@ -639,8 +659,12 @@ def test_the_panel_rates_equal_dgxm_tops_for_the_same_two_readings():
         "out = samples.map(([at, rails]) => tracker.update('box', rails, at, at * 1000)).at(-1);")
     aliases = {"rocep1s0f0": "f0", "roceP2p1s0f0": "P2p"}
     assert set(tui) == {aliases[dev] for dev in panel}
-    for dev, rate in panel.items():
-        assert rate == pytest.approx(tui[aliases[dev]])
+    # Non-reset counters match dgxm top; a counter reset (1_000 -> 500) reads
+    # unknown (None) in the panel per the presentation contract, while top clamps to 0.
+    assert panel["rocep1s0f0"]["rx_gbs"] == pytest.approx(tui["f0"]["rx_gbs"])
+    assert panel["rocep1s0f0"]["tx_gbs"] is None
+    assert tui["f0"]["tx_gbs"] == 0.0
+    assert panel["roceP2p1s0f0"] == pytest.approx(tui["P2p"])
 
 
 def test_the_panel_and_dgxm_top_agree_on_stamped_readings():

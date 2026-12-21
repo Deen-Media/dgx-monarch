@@ -1,6 +1,7 @@
 import { bindingType, fieldLabel, type Binding } from './model.ts';
 import { seedText } from './recordedSettings.ts';
 import type { JobPreview } from './contracts';
+import { writeBody } from './exactJson.ts';
 
 export interface ReviewText {
   label: string;
@@ -243,7 +244,7 @@ export function reviewSummary(
           `${entry.class_type} (node ${entry.node_id}): ${Object.entries(entry.parameters)
             .map(
               ([key, value]) =>
-                `${key} ${typeof value === 'object' ? JSON.stringify(value) : String(value)}`,
+                `${key} ${typeof value === 'object' ? writeBody(value) : String(value)}`,
             )
             .join(', ')}`,
       ),

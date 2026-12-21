@@ -1,6 +1,7 @@
 """Source-bound Studio updates and explicitly reviewed driver restoration."""
 from __future__ import annotations
 
+import asyncio
 import grp
 import os
 import pwd
@@ -30,6 +31,7 @@ from .management_config import absolute
 from .management_repository import RepositoryOps
 from .store import private_directory
 from .threads import blocking, settle
+from .update_queue import QueueRefusal, check_initial_queue
 
 _DRIVER_STOP = ("If the bound driver service runs, Studio refuses unless ComfyUI's queue reads empty, then stops the "
                 "service and checks it again.")
@@ -48,17 +50,13 @@ UPDATE_LOCKED = ("Another dgxm update holds this checkout's update lock, or the 
                  "nothing changed; review the update again once that update ends.")
 RECEIPT_TAKEN = ("The receipt path cannot take a new receipt ({reason}), so nothing changed; review the update "
                  "again with a new path or none.")
-DRIVER_BUSY = ("ComfyUI has {running} running and {queued} queued prompts, so Studio did not stop it and nothing "
-               "changed; review the update again once its queue is empty.")
-DRIVER_UNREAD = ("Studio could not read ComfyUI's queue, so it did not stop the driver and nothing changed; review "
-                 "the update again once ComfyUI answers, or stop the driver service yourself first.")
 RECEIPT_NOT_WRITTEN = ("The receipt file was not written; this operation record keeps the update's receipt under "
                        "update.")
 RECEIPT_UNKNOWN = "Studio cannot tell whether the receipt file was written; look for it at this path."
 DRIVER_SERVICE_REQUIRED = ("Update requires the ComfyUI driver service selected with --driver-service, which binds "
                            "the driver's interpreter and checkout.")
-RESTART_POLICY = ("Restore the stopped driver only after the update succeeds or the backend refuses before it changes "
-                  "anything, and only while the stopped driver identity still matches.")
+RESTART_POLICY = ("Restore the stopped driver only after the update succeeds or the backend refuses before changing "
+                  "the checkout, packages or Workers, and only while the stopped driver identity still matches.")
 
 
 def writers_trusted(info: os.stat_result, where: Path | str | int) -> bool:
@@ -204,24 +202,6 @@ class Updates:
         # The driver client reads ComfyUI's queue before a stop; without one a running driver is never stopped.
         self.client = client
 
-    async def driver_busy(self) -> StudioError | None:
-        """The refusal while ComfyUI runs or queues a prompt, or when its queue cannot be read; None when empty.
-
-        A Monarch render is a ComfyUI prompt and stays in queue_running until it
-        ends, so an empty queue means no render or queued prompt to cut off.
-        """
-        try:
-            queue = await self.client.request("GET", "/queue") if self.client is not None else None
-        except StudioError:
-            queue = None
-        running = queue.get("queue_running") if isinstance(queue, dict) else None
-        pending = queue.get("queue_pending") if isinstance(queue, dict) else None
-        if not isinstance(running, list) or not isinstance(pending, list):
-            return StudioError("update_driver_busy", DRIVER_UNREAD, 409)
-        if running or pending:
-            return StudioError("update_driver_busy", DRIVER_BUSY.format(running=len(running), queued=len(pending)), 409)
-        return None
-
     def selected_config(self) -> Path:
         if self.config is None:
             raise StudioError("update_config", "Update requires the cluster configuration selected with --config at "
@@ -342,27 +322,53 @@ class Updates:
             except StudioError as exc:
                 return refused(exc)
             receipt["controller"] = prepared
-            checkpoint({**receipt, "phase": "controller_prepared"})
             stopped = None
             driver_identity = reviewed["driver_identity"]
-            if driver_identity["state"] == "active":
-                # Read the queue as late as possible: a prompt sent after review must not be cut off.
-                busy = await self.driver_busy()
-                if busy is not None:
+            active = driver_identity["state"] == "active"
+            origin = self.origin
+
+            async def discard() -> bool:
+                try:
+                    await blocking(update_controller.cleanup, prepared)
+                    return True
+                except (StudioError, OSError):
+                    return False
+
+            # Before dispatch even a lost checkpoint leaves no service effect.
+            try:
+                checkpoint({**receipt, "phase": "controller_prepared"})
+                if active:
+                    await check_initial_queue(self.client, origin, driver_identity)
+                    checkpoint({**receipt, "phase": "driver_stop_requested", "driver_identity": driver_identity})
+                else:
+                    checkpoint({**receipt, "phase": mode + "_update_requested"})
+            except QueueRefusal as busy:
+                return "failed", {**refused(busy)[1], "controller_cleaned": await discard()}
+            except (Exception, asyncio.CancelledError):
+                await discard()
+                raise
+
+            if active:
+                async def stop() -> tuple[str, dict[str, Any]]:
                     try:
-                        await blocking(update_controller.cleanup, prepared)
-                        cleaned = True
-                    except (StudioError, OSError):
-                        cleaned = False
-                    return "failed", {**refused(busy)[1], "controller_cleaned": cleaned}
-                checkpoint({**receipt, "phase": "driver_stop_requested", "driver_identity": driver_identity})
-                state, stop_receipt = await settle(driver.perform("stop", driver_identity))
+                        return await driver.stop_for_update(driver_identity, origin)
+                    except QueueRefusal as busy:
+                        return "failed", {**refused(busy)[1], "controller_cleaned": await discard()}
+                    except StudioError:
+                        # The service refused the reviewed binding before dispatch.
+                        await discard()
+                        raise
+
+                # Hold the checkout lock through dispatch, readback or definite refusal cleanup.
+                state, stop_receipt = await settle(stop())
+                if state == "failed":
+                    return state, stop_receipt
                 receipt["driver_stop"] = stop_receipt
                 checkpoint(receipt)
                 if state != "succeeded":
                     return "unknown", {**receipt, "recovery": "Driver stop is uncertain; update and restoration were not attempted."}
                 stopped = stop_receipt["observed_identity"]
-            checkpoint({**receipt, "phase": mode + "_update_requested"})
+                checkpoint({**receipt, "phase": mode + "_update_requested"})
 
             result = await blocking(update_controller.run, prepared)
             outcome = update_controller.settlement(mode, result)
@@ -402,5 +408,6 @@ class Updates:
             await blocking(update_controller.cleanup, prepared)
             if outcome == "refused":
                 return "failed", {**receipt, "controller_cleaned": True,
-                                  "recovery": "The backend refused before it changed anything; see its reason."}
+                                  "recovery": "The backend refused the update before changing the checkout, packages "
+                                              "or Workers. See its reason."}
             return "succeeded", {**receipt, "controller_cleaned": True}

@@ -244,3 +244,301 @@ def test_a_revoke_answer_with_a_notice_outlives_its_row_until_the_key_is_served_
         assert REVOKE_NOTICE not in shown["active"]
     assert third["posted"] == [{"action": "revoke", "key": GRANT, "id": "c-3"}]
     assert "no active consents" in plain["active"]
+
+
+def test_memo_problem_displays_unknown_state_keeps_env_notes_and_recovers_to_empty():
+    """A failed memo read surfaces the exact diagnostic and unknown stored state,
+    keeps explicit environment indicators, recovers even when the next valid
+    payload is empty, and never triggers a POST while polling."""
+    denied = "Could not read consent memo: PermissionError: [Errno 13] Permission denied"
+    corrupt = "Could not read consent memo: JSONDecodeError: Expecting value"
+    s_denied, s_corrupt, s_recovered = _run_panel([
+        {"payload": {**_payload(), "memo_problem": denied, "auto_rescue_env": True}},
+        {"payload": {**_payload(), "memo_problem": corrupt, "auto_clear_env": True}},
+        {"payload": _payload()},
+    ])
+    assert denied in s_denied["active"]
+    assert "stored consents unknown" in s_denied["active"]
+    assert "DGXM_AUTO_RESCUE turns this on" in s_denied["active"]
+    assert "stored setting unknown (not confirmed off)" in s_denied["active"]
+    assert "no active consents" not in s_denied["active"]
+    assert s_denied["posted"] == []
+
+    assert corrupt in s_corrupt["active"]
+    assert "DGXM_ALLOW_CLEAR_RETRY turns this on" in s_corrupt["active"]
+    assert s_corrupt["posted"] == []
+
+    assert denied not in s_recovered["active"]
+    assert corrupt not in s_recovered["active"]
+    assert "stored consents unknown" not in s_recovered["active"]
+    assert "no active consents" in s_recovered["active"]
+    assert s_recovered["posted"] == []
+
+
+def test_failed_revoke_keeps_reason_only_for_matching_active_grant_revision():
+    """A failed revoke shows its reason under the matching (id, grant_revision)
+    and clears once a renewed revision or replacement grant arrives."""
+    first, failed, renewed, different = _run_panel([
+        {"payload": _payload(active=[grant("c-1", "panel", grant_revision="rev-1")]),
+         "click": {"zone": "active", "label": "Revoke"},
+         "reply": {"status": 500, "body": {"ok": False, "detail": "disk full"}}},
+        {"payload": _payload(active=[grant("c-1", "panel", grant_revision="rev-1")])},
+        {"payload": _payload(active=[grant("c-1", "panel", grant_revision="rev-2")])},
+        {"payload": _payload(active=[grant("c-2", "panel", grant_revision="rev-1")])},
+    ])
+    assert first["posted"] == [{"action": "revoke", "key": GRANT, "id": "c-1", "grant_revision": "rev-1"}]
+    assert "Could not revoke: disk full" in failed["active"]
+    assert "Could not revoke: disk full" not in renewed["active"]
+    assert "Could not revoke: disk full" not in different["active"]
+
+
+def test_malformed_pending_entries_warn_without_hiding_valid_siblings():
+    (shown,) = _run_panel([
+        {"payload": _payload(pending=[{"id": "p-bad", "key": "k-bad"}, None, card("p-good")]),
+         "click": {"zone": "pending", "label": "Load with slab residency"}},
+    ])
+    assert "2 malformed consent cards omitted" in shown["pending"]
+    assert "Load a_checkpoint.safetensors with slab residency" in shown["pending"]
+    assert shown["posted"] == [{"action": "accept", "key": KEY, "id": "p-good"}]
+
+
+SCENARIO_DRIVER = r"""
+import { registerHooks } from 'node:module';
+const scenario = process.argv[1];
+const panel = process.argv[2];
+registerHooks({
+  resolve(specifier, context, next) {
+    const name = specifier.match(/\/scripts\/(app|api)\.js$/)?.[1];
+    if (name) return { url: `data:text/javascript,export const ${name} = globalThis.fake_${name};`,
+                       shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+class Node {
+  constructor(tag) { Object.assign(this, { tag, children: [], style: {}, textContent: '' }); }
+  appendChild(child) { this.children.push(...(child.tag === '#fragment' ? child.children : [child])); return child; }
+  replaceChildren(...nodes) { this.children = []; for (const node of nodes) this.appendChild(node); }
+}
+const listeners = new Map();
+const doc = {
+  hidden: false,
+  createElement: (tag) => new Node(tag),
+  createDocumentFragment: () => new Node('#fragment'),
+  addEventListener: (ev, fn) => {
+    if (!listeners.has(ev)) listeners.set(ev, []);
+    listeners.get(ev).push(fn);
+  },
+  dispatch(ev) { for (const fn of listeners.get(ev) || []) fn(); },
+};
+globalThis.document = doc;
+let poll = null;
+const toasts = [];
+globalThis.setInterval = (run) => { poll = run; return 1; };
+globalThis.fake_app = { registerExtension() {}, extensionManager: { toast: { add: (t) => toasts.push(t) } } };
+const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
+const settle = async () => { for (let i = 0; i < 30; i++) await new Promise((r) => setTimeout(r, 0)); };
+const walk = (node) => [node, ...node.children.flatMap(walk)];
+const text = (zone) => walk(zone).map((node) => node.textContent).filter(Boolean).join(' | ');
+const okResp = (body, status = 200) => ({ ok: status < 400, status, json: async () => structuredClone(body) });
+
+const KEY = '8b1f4c' + '0'.repeat(26);
+const GRANT = 'c4e2a9' + '0'.repeat(26);
+const CARD = {
+  id: 'p-1', key: KEY, kind: 'rescue-slab', class: 'C', style: 'capacity',
+  title: 'Allow slab', artifact: 'a.safetensors', risk: 'r',
+  primary: { label: 'Allow', action: 'accept' }, dismissible: true, occurrences: 1, seen_at: 1,
+};
+const ROW = (id, rev) => ({
+  key: GRANT, id, ...(rev !== undefined ? { grant_revision: rev } : {}),
+  kind: 'rescue-slab', artifact: 'b.safetensors', granted_at: '2026-08-04 13:22:07',
+  consent_source: 'panel', stale: false,
+});
+
+if (scenario === 'stale_get_race') {
+  const gets = [];
+  const posts = [];
+  let postReply = okResp({ ok: true, already: false });
+  globalThis.fake_api = {
+    fetchApi(path, opts = {}) {
+      if (opts.method === 'POST') { posts.push(JSON.parse(opts.body)); return Promise.resolve(postReply); }
+      const d = deferred(); gets.push(d); return d.promise;
+    },
+  };
+  const { consentZones, startConsentPolling } = await import(panel);
+  startConsentPolling();
+  gets.shift().resolve(okResp({ pending: [], active: [ROW('c-1', 'rev-1')], auto_rescue: false }));
+  await settle();
+  // Start a GET before clicking Revoke; resolve it AFTER Revoke completes.
+  poll();
+  const staleGet = gets.shift();
+  const revokeBtn = walk(consentZones().active).find((n) => n.tag === 'button' && n.textContent === 'Revoke');
+  revokeBtn.onclick();
+  await settle();
+  staleGet.resolve(okResp({
+    pending: [],
+    active: [{ ...ROW('c-stale', 'rev-stale'), artifact: 'stale.safetensors' }],
+    auto_rescue: false,
+  }));
+  await settle();
+  const afterStale = text(consentZones().active);
+  const queuedGet = gets.shift();
+  queuedGet.resolve(okResp({ pending: [], active: [], auto_rescue: false }));
+  await settle();
+  process.stdout.write(JSON.stringify({
+    posts,
+    queuedGetIssued: Boolean(queuedGet),
+    afterStale,
+    finalActive: text(consentZones().active),
+  }));
+} else if (scenario === 'saved_warning_and_late_notice') {
+  let payload = { pending: [CARD], active: [], auto_rescue: false };
+  let postReply = { ok: true, status: 200, consent: { id: 'g-9', grant_revision: 'rev-9' }, notice: 'Saved but unsynced.' };
+  globalThis.fake_api = {
+    async fetchApi(path, opts = {}) {
+      if (opts.method === 'POST') return okResp(postReply);
+      return okResp(payload);
+    },
+  };
+  const { consentZones, startConsentPolling } = await import(panel);
+  startConsentPolling();
+  await settle();
+  const allowBtn = walk(consentZones().pending).find((n) => n.tag === 'button' && n.textContent === 'Allow');
+  payload = { pending: [], active: [ROW('g-9', 'rev-9')], auto_rescue: false };
+  payload.active[0].key = KEY;
+  allowBtn.onclick();
+  await settle();
+  const withSaved = text(consentZones().active);
+  // Renewed grant under same key clears the saved warning and never resurrects it once gone.
+  payload = { pending: [], active: [{ ...ROW('g-9', 'rev-10'), key: KEY }], auto_rescue: false };
+  poll();
+  await settle();
+  const afterRenewal = text(consentZones().active);
+  payload = { pending: [], active: [], auto_rescue: false };
+  poll();
+  await settle();
+  const afterGone = text(consentZones().active);
+  process.stdout.write(JSON.stringify({ withSaved, afterRenewal, afterGone }));
+} else if (scenario === 'hidden_tab_and_malformed_toast') {
+  let getCount = 0;
+  const badObjKey = { key: Object.create(null), id: 'p-obj', primary: { label: 'Bad' } };
+  let payload = { pending: [{ id: 'p-bad', key: 'k-bad' }, badObjKey, CARD], active: [], auto_rescue: false };
+  globalThis.fake_api = {
+    async fetchApi() { getCount += 1; return okResp(payload); },
+  };
+  const { startConsentPolling } = await import(panel);
+  startConsentPolling();
+  await settle();
+  const initialGets = getCount;
+  doc.hidden = true;
+  poll();
+  poll();
+  await settle();
+  const hiddenGets = getCount;
+  doc.hidden = false;
+  doc.dispatch('visibilitychange');
+  await settle();
+  process.stdout.write(JSON.stringify({
+    initialGets,
+    hiddenGets,
+    afterVisibleGets: getCount,
+    toastCount: toasts.length,
+    toastDetail: toasts[0]?.detail || '',
+  }));
+} else if (scenario === 'concurrent_replacement_and_error_notice') {
+  const postD = deferred();
+  let nextGetPayload = { pending: [], active: [ROW('c-1', 'rev-1')], auto_rescue: false };
+  let failNextGet = false;
+  globalThis.fake_api = {
+    fetchApi(path, opts = {}) {
+      if (opts.method === 'POST') return postD.promise;
+      if (failNextGet) return Promise.resolve(okResp({ detail: 'down' }, 503));
+      return Promise.resolve(okResp(nextGetPayload));
+    },
+  };
+  const { consentZones, startConsentPolling } = await import(panel);
+  startConsentPolling();
+  await settle();
+  const revokeBtn = walk(consentZones().active).find((n) => n.tag === 'button' && n.textContent === 'Revoke');
+  revokeBtn.onclick();
+  await settle();
+  // Concurrent GET replaces active grant with rev-2 while rev-1 revoke POST is still in flight.
+  nextGetPayload = { pending: [], active: [ROW('c-1', 'rev-2')], auto_rescue: false };
+  poll();
+  await settle();
+  // Now follow-up GET fails, and rev-1 revoke POST fails with a 409; rev-2 must NOT display rev-1's error!
+  failNextGet = true;
+  postD.resolve(okResp({ ok: false, detail: 'rev-1 stale conflict', notice: 'Power-cut warning on rev-1.' }, 409));
+  await settle();
+  const activeWithReplacement = text(consentZones().active);
+  process.stdout.write(JSON.stringify({ activeWithReplacement }));
+} else if (scenario === 'non_success_notice_preserved') {
+  const payload = { pending: [CARD], active: [], auto_rescue: false };
+  globalThis.fake_api = {
+    async fetchApi(path, opts = {}) {
+      if (opts.method === 'POST') {
+        return okResp({ ok: false, detail: 'teardown timed out', notice: 'Toggle saved without sync.' }, 503);
+      }
+      return okResp(payload);
+    },
+  };
+  const { consentZones, startConsentPolling } = await import(panel);
+  startConsentPolling();
+  await settle();
+  const allowBtn = walk(consentZones().pending).find((n) => n.tag === 'button' && n.textContent === 'Allow');
+  allowBtn.onclick();
+  await settle();
+  process.stdout.write(JSON.stringify({ pendingText: text(consentZones().pending) }));
+}
+"""
+
+
+def _run_scenario(name: str) -> dict:
+    node = shutil.which("node")
+    if node is None:  # pragma: no cover - environment dependent
+        pytest.skip("node not installed; consent panel scenario skipped")
+    probe = subprocess.run([node, "--input-type=module", "-e",
+                            "import('node:module').then((m) => process.exit(m.registerHooks ? 0 : 1))"],
+                           capture_output=True, timeout=30, check=False)
+    if probe.returncode != 0:  # pragma: no cover - environment dependent
+        pytest.skip("node lacks module.registerHooks (Node 22.15 or later)")
+    result = subprocess.run(
+        [node, "--input-type=module", "-e", SCENARIO_DRIVER, name, PANEL.as_uri()],
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    if result.returncode != 0:  # pragma: no cover - surfaced only on a real break
+        raise AssertionError(f"node scenario failed: {result.stderr.strip()}")
+    return json.loads(result.stdout)
+
+
+def test_stale_get_started_before_revoke_cannot_restore_row_or_consume_next_read():
+    out = _run_scenario("stale_get_race")
+    assert out["posts"] == [{"action": "revoke", "key": GRANT, "id": "c-1", "grant_revision": "rev-1"}]
+    assert out["queuedGetIssued"] is True
+    assert "stale.safetensors" not in out["afterStale"]
+    assert "no active consents" in out["finalActive"]
+    assert "b.safetensors" not in out["finalActive"]
+
+
+def test_saved_grant_warning_binds_to_returned_grant_and_never_reappears_after_renewal():
+    out = _run_scenario("saved_warning_and_late_notice")
+    assert "Saved but unsynced." in out["withSaved"]
+    assert "Saved but unsynced." not in out["afterRenewal"]
+    assert "Saved but unsynced." not in out["afterGone"]
+
+
+def test_hidden_tab_skips_consent_polls_refreshes_on_visibility_and_skips_malformed_toasts():
+    out = _run_scenario("hidden_tab_and_malformed_toast")
+    assert out["initialGets"] == 1
+    assert out["hiddenGets"] == 1
+    assert out["afterVisibleGets"] == 2
+    assert out["toastCount"] == 1
+    assert "Allow slab" in out["toastDetail"]
+
+
+def test_concurrent_replacement_during_failing_post_clears_stale_error_and_preserves_non_ok_notice():
+    replaced = _run_scenario("concurrent_replacement_and_error_notice")
+    assert "rev-1 stale conflict" not in replaced["activeWithReplacement"]
+    assert "Power-cut warning on rev-1." not in replaced["activeWithReplacement"]
+    non_ok = _run_scenario("non_success_notice_preserved")
+    assert "teardown timed out" in non_ok["pendingText"]
+    assert "Toggle saved without sync." in non_ok["pendingText"]

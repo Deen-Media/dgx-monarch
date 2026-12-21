@@ -77,6 +77,7 @@ export function fieldIssues(
   values: Record<string, unknown>,
   workflow?: Json | null,
   names?: FieldNames,
+  unsettled?: Record<string, string>,
 ): FieldIssue[] {
   const rank = (binding: Binding) => [
     binding.prominent || binding.display?.prominent ? 0 : 1,
@@ -84,7 +85,10 @@ export function fieldIssues(
   ];
   return bindings
     .filter((binding) => binding.resolved !== false)
-    .map((binding) => ({ binding, message: bindingError(binding, values[binding.id]) }))
+    .map((binding) => ({
+      binding,
+      message: unsettled?.[binding.id] || bindingError(binding, values[binding.id]),
+    }))
     .filter((row): row is { binding: Binding; message: string } => !!row.message)
     .sort((a, b) => {
       const [x, y] = [rank(a.binding), rank(b.binding)];

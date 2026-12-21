@@ -132,6 +132,9 @@ NOT_REFUSAL_CLASSES = frozenset({
     # Studio validates HTTP records and graph serialization. These errors do
     # not grant or override model, topology, capacity, or consent authority.
     "StudioError",
+    # studio/update_queue.py: internal update-stop queue check refusal converted
+    # into a StudioError at the update controller boundary.
+    "QueueRefusal",
     # The entry at a token file path is not the file Studio read
     # (studio/private_file.py): the writer turns it into a StudioError; the
     # exit cleanup, `dgxm studio down` and a start's removal of a killed

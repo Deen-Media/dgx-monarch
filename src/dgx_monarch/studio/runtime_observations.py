@@ -191,8 +191,7 @@ class RuntimeObservations:
             store.db.execute("CREATE INDEX IF NOT EXISTS runtime_pending_prompt ON objects "
                              "(json_extract(document,'$.event.prompt_id')) WHERE kind='runtime_events' "
                              "AND json_extract(document,'$.job_id') IS NULL")
-            store.db.execute("CREATE INDEX IF NOT EXISTS runtime_jobs_prompt ON objects "
-                             "(json_extract(document,'$.prompt_id')) WHERE kind='jobs'")
+            store.db.execute("DROP INDEX IF EXISTS runtime_jobs_prompt")
 
     def _cursor(self) -> dict:
         try:

@@ -1,5 +1,5 @@
 import type { StudioClient } from './api.ts';
-import { readAxisJSON, readExactJSON } from './exactJson.ts';
+import { readAxisJSON, readExactJSON, writeBody } from './exactJson.ts';
 import { exactInteger } from './numberField.ts';
 
 export interface Cell {
@@ -60,7 +60,7 @@ const FIELD_TEXT_LIMIT = 64 * 1024;
 
 /** The definition a frozen review belongs to. Any edited field changes it. */
 export function gridDefinitionKey(draft: unknown, fields: GridFields): string {
-  return JSON.stringify({
+  return writeBody({
     draft,
     ...Object.fromEntries(GRID_FIELD_KEYS.map((key) => [key, fields[key]])),
   });
@@ -81,17 +81,22 @@ export function restoredGridFields(value: unknown): GridFields | null {
   ) as unknown as GridFields;
 }
 
+function sortKeys(item: unknown): unknown {
+  if (Array.isArray(item)) return item.map(sortKeys);
+  if (item && typeof item === 'object') {
+    if ('toJSON' in item && typeof item.toJSON === 'function') return sortKeys(item.toJSON());
+    return Object.fromEntries(
+      Object.keys(item)
+        .sort()
+        .map((key) => [key, sortKeys((item as Record<string, unknown>)[key])]),
+    );
+  }
+  return item;
+}
+
 /** JSON with object keys sorted, so equal drafts give equal text whatever their key order. */
 function sortedText(value: unknown): string {
-  return JSON.stringify(value, (_key, item: unknown) =>
-    item && typeof item === 'object' && !Array.isArray(item)
-      ? Object.fromEntries(
-          Object.keys(item)
-            .sort()
-            .map((key) => [key, (item as Record<string, unknown>)[key]]),
-        )
-      : item,
-  );
+  return writeBody(sortKeys(value));
 }
 
 /**

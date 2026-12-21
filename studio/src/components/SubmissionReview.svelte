@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Submission } from '../submission.svelte';
+  import { showExactJSON } from '../exactJson';
   import { adjustTarget } from '../draftRefusal';
   import { CHECKS, reviewSummary, startReviewClock, submitBlock } from '../reviewSummary';
   let {
@@ -148,7 +149,7 @@
       ontoggle={(event) => (recordFor = event.currentTarget.open ? preview.id : '')}
     >
       <summary>Immutable submission record (JSON)</summary>
-      {#if recordFor === preview.id}<pre>{JSON.stringify(preview, null, 2)}</pre>{/if}
+      {#if recordFor === preview.id}<pre>{showExactJSON(preview)}</pre>{/if}
     </details>
     <div class="dialog-actions">
       <button onclick={() => previewDialog.close()}

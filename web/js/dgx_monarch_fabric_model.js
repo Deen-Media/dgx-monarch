@@ -54,9 +54,10 @@ export function activeTopology(workers) {
     return `Topology ${names[0]}` + (worlds.size === 1 ? ` · world ${[...worlds][0]}` : "");
 }
 
-// Per-rail RX and TX GB/s between two readings, with the math of _rail_rates
-// in src/dgx_monarch/tui/data.py: the byte delta over the elapsed seconds, the
-// elapsed time floored at 1 ms, and a negative or non-finite rate read as 0.
+// Per-rail RX and TX GB/s between two readings: byte delta over elapsed
+// seconds, rejecting nonpositive intervals and counter resets as unknown
+// (null) per presentation.py derived_rate rules, and keeping the 1 ms floor on
+// positive intervals so monotonic samples agree with tui/data.py._rail_rates.
 // `stamp` is the reading's payload stamp (stats.t), `readAt` the box's
 // wall-clock stamp of when it read the counters (stats.rails_t) and `readMono`
 // its monotonic stamp taken at the same instant (stats.rails_m), all in
@@ -97,10 +98,16 @@ export function createRailRateTracker() {
                     rates[dev] = { rx_gbs: null, tx_gbs: null };
                     continue;
                 }
-                const dt = Math.max(1e-3, span === null ? (nowMs - previous.t) / 1000 : span);
+                const dt = span === null ? (nowMs - previous.t) / 1000 : span;
+                if (!Number.isFinite(dt) || dt <= 0) {
+                    rates[dev] = { rx_gbs: null, tx_gbs: null };
+                    continue;
+                }
+                const elapsed = Math.max(dt, 1e-3);
                 const rate = (delta) => {
-                    const gbs = delta / dt / 1e9;
-                    return Number.isFinite(gbs) ? Math.max(0, gbs) : 0;
+                    if (!Number.isFinite(delta) || delta < 0) return null;
+                    const gbs = delta / elapsed / 1e9;
+                    return Number.isFinite(gbs) ? gbs : null;
                 };
                 rates[dev] = { rx_gbs: rate(rx - before.rx), tx_gbs: rate(tx - before.tx) };
             }

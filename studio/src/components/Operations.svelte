@@ -109,10 +109,22 @@
     if (!text) return 'No error details were provided.';
     return /[.!?]["'”’\])}]*$/.test(text) ? text : `${text}.`;
   }
+  let unsettled = $state<Record<string, string>>({});
+  const unsettledReasons = $derived(Object.values(unsettled));
+  function setUnsettled(key: string, reason: string | null) {
+    if (reason) {
+      if (unsettled[key] !== reason) unsettled = { ...unsettled, [key]: reason };
+    } else if (key in unsettled) {
+      const next = { ...unsettled };
+      delete next[key];
+      unsettled = next;
+    }
+  }
   /** Whether Apply is off: no plan for the selection on screen, no confirmation, or a request running. */
   function applyOff() {
     return (
       recoveryBlocked ||
+      Object.keys(unsettled).length > 0 ||
       !offered() ||
       !preview ||
       !planShown() ||
@@ -157,6 +169,7 @@
     // pending apply holds the request back.
     reviewTicket++;
     busy = false;
+    unsettled = {};
     action = next.action;
     parameters = { ...defaults(next.action), ...next.parameters };
     preview = null;
@@ -167,7 +180,7 @@
     if (request && request.id !== appliedId && !pending) open(request);
   });
   async function review() {
-    if (recoveryBlocked || pending || busy || !offered()) return;
+    if (recoveryBlocked || pending || busy || Object.keys(unsettled).length > 0 || !offered()) return;
     busy = true;
     error = '';
     preview = null;
@@ -340,6 +353,7 @@
           onchange={() => {
             preview = null;
             confirmed = false;
+            unsettled = {};
             parameters = defaults(action);
             if (action !== CONSENT_OPERATION) consent = null;
           }}
@@ -383,6 +397,7 @@
                 parameters = { ...parameters, [field.name]: value };
                 preview = null;
               }}
+              onunsettled={setUnsettled}
             />{/each}
           {#if !(current.parameters ?? []).length}<small
               >This action has no editable parameters.</small
@@ -394,9 +409,11 @@
       </fieldset>
       <button
         class="primary"
-        disabled={recoveryBlocked || pending || !offered() || busy}
+        disabled={recoveryBlocked || pending || !offered() || busy || unsettledReasons.length > 0}
         onclick={review}>{busy ? 'Checking…' : 'Review operation'}</button
       >
+      {#if unsettledReasons.length}<small class="warning" role="status">{unsettledReasons[0]}</small
+        >{/if}
       {#if pending}<p role="status">
           Operation outcome is pending. Retry the retained plan to reconcile the same request before
           choosing another operation.

@@ -126,6 +126,45 @@ _REQUIRED_RESOURCES = frozenset({"studio/data/parity.json", "studio/data/present
 _ASSET_PATH = r"studio/static/assets/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\.(?:js|css)"
 _RESOURCE_LIMIT = 2048
 _RESOURCE_BYTES = 32 * 1024 * 1024  # the strict reader's per-file cap
+_MANIFEST_BYTES = 1024 * 1024  # packaged resource_hashes.py cap before parsing
+
+
+def _capped_read(entry: Any, name: str, limit: int) -> bytes:
+    """Read one packaged file up to ``limit`` bytes, refusing oversize or in-read growth."""
+    import os
+
+    chunks: list[bytes] = []
+    total = 0
+    with entry.open("rb") as handle:
+        fd: int | None = None
+        before: os.stat_result | None = None
+        try:
+            raw_fd = handle.fileno()
+            if isinstance(raw_fd, int):
+                fd = raw_fd
+                before = os.fstat(raw_fd)
+        except (AttributeError, OSError):
+            fd, before = None, None
+        if before is not None and before.st_size > limit:
+            raise RuntimeError(f"{name} is larger than {limit} bytes")
+        while True:
+            step = min(65536, limit - total + 1)
+            chunk = handle.read(step)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > limit:
+                raise RuntimeError(f"{name} is larger than {limit} bytes")
+            if before is not None and total > before.st_size:
+                raise RuntimeError(f"{name} changed during validation")
+            chunks.append(chunk)
+        if fd is not None and before is not None:
+            after = os.fstat(fd)
+            if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns) != (
+                before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns
+            ):
+                raise RuntimeError(f"{name} changed during validation")
+    return b"".join(chunks)
 
 
 def _capped_sha256(entry: Any, name: str) -> str:
@@ -134,7 +173,7 @@ def _capped_sha256(entry: Any, name: str) -> str:
 
     digest, total = hashlib.sha256(), 0
     with entry.open("rb") as handle:
-        while chunk := handle.read(1024 * 1024):
+        while chunk := handle.read(min(1024 * 1024, _RESOURCE_BYTES - total + 1)):
             total += len(chunk)
             if total > _RESOURCE_BYTES:
                 raise RuntimeError(f"{name} is larger than {_RESOURCE_BYTES} bytes")
@@ -159,8 +198,9 @@ def check_packaged_studio_resources(root: Any = None) -> dict[str, str]:
     manifest = package.joinpath("studio", "resource_hashes.py")
     if not manifest.is_file():
         raise RuntimeError("the manifest studio/resource_hashes.py is missing")
+    raw_manifest = _capped_read(manifest, "studio/resource_hashes.py", min(_MANIFEST_BYTES, _RESOURCE_BYTES))
     try:
-        tree = ast.parse(manifest.read_text(encoding="utf-8"), filename="resource_hashes.py")
+        tree = ast.parse(raw_manifest.decode("utf-8"), filename="resource_hashes.py")
     except (SyntaxError, UnicodeError) as exc:
         raise RuntimeError("the manifest is not valid literal Python") from exc
     statements = [node for node in tree.body if not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)

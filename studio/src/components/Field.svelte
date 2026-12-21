@@ -1,8 +1,9 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { fieldLabel, bindingType, bindingOptions, bindingError, fieldChoices } from '../model';
+  import { showExactJSON } from '../exactJson';
   import type { Binding } from '../model';
-  import { numberField } from '../numberField';
+  import { numberBoxBlocker, numberBoxNote, numberField } from '../numberField';
   import type { InputMeta } from '../frameCounts';
   import type { FieldPresentation } from '../fieldPresentation';
   import { growText } from '../textGrowth';
@@ -13,6 +14,7 @@
     locked = '',
     meta,
     onchange,
+    onunsettled,
     presentation,
     compact = false,
   }: {
@@ -25,14 +27,36 @@
     /** The input's node, unit and relation to other inputs, such as a clip frame count. */
     meta?: InputMeta;
     onchange: (value: unknown) => void;
+    /** Told while a numeric box shows uncommitted text, and null once it matches the draft. */
+    onunsettled?: (reason: string | null) => void;
     /** The field's name and prompt role; without one the field shows its input name. */
     presentation?: FieldPresentation;
     /** The Inputs tab: no raw type such as STRING, and an empty negative prompt folded away. */
     compact?: boolean;
   } = $props();
   let type = $derived(bindingType(binding));
+  let isInt = $derived(type === 'INT' || type === 'INTEGER');
   let options = $derived(bindingOptions(binding));
   let error = $derived(bindingError(binding, value));
+  let shown = $state<string | null>(null);
+  let leftText = $state<string | null>(null);
+  let lastValue = $state<unknown>(undefined);
+  $effect(() => {
+    if (!Object.is(value, lastValue)) {
+      lastValue = value;
+      leftText = null;
+    }
+  });
+  function commitNumber(next: number | null) {
+    leftText = null;
+    onchange(next);
+  }
+  function fieldShown(text: string | null, left: boolean) {
+    if (left) leftText = shown;
+    else if (text !== null) leftText = null;
+    shown = text;
+    onunsettled?.(text === null ? null : numberBoxBlocker(label, text, value, isInt));
+  }
   // A value the list no longer offers, such as a model file that is gone, selects the placeholder:
   // a select whose value matches no option shows a blank box. The placeholder's own value is one
   // no option carries, so an empty-text option is never doubled.
@@ -44,6 +68,9 @@
   }
   let fieldId = $derived(`field-${binding.id}`);
   let label = $derived(presentation?.label ?? fieldLabel(binding));
+  let boxError = $derived(numberBoxBlocker(label, shown, value, isInt));
+  let boxNote = $derived(numberBoxNote(label, leftText, value));
+  let shownError = $derived(boxError || error);
   let tag = $derived(
     [compact ? '' : type.toLowerCase(), meta?.unit ?? ''].filter(Boolean).join(' · '),
   );
@@ -52,7 +79,7 @@
   let prompt = $derived(presentation?.role === 'prompt');
   let unfolded = $state(false);
   let folded = $derived(
-    compact && presentation?.role === 'negative' && !unfolded && !error && (value ?? '') === '',
+    compact && presentation?.role === 'negative' && !unfolded && !shownError && (value ?? '') === '',
   );
   let area = $state<HTMLTextAreaElement>();
   async function unfold() {
@@ -62,7 +89,7 @@
   }
 </script>
 
-<div class="field" class:field-invalid={!!error}>
+<div class="field" class:field-invalid={!!shownError}>
   {#if folded}<button
       type="button"
       class="field-opener"
@@ -104,9 +131,15 @@
       type="number"
       min={binding.schema?.min ?? binding.min}
       max={binding.schema?.max ?? binding.max}
-      step={binding.schema?.step ?? binding.step ?? (type === 'INT' ? 1 : 'any')}
-      use:numberField={{ value, commit: onchange, nullable: true }}
-      aria-invalid={!!error}
+      step={binding.schema?.step ?? binding.step ?? (isInt ? 1 : 'any')}
+      use:numberField={{
+        value,
+        commit: commitNumber,
+        nullable: true,
+        integer: isInt ? 'exact' : false,
+        unsettled: fieldShown,
+      }}
+      aria-invalid={!!shownError}
     />
   {:else if ['BOOLEAN', 'BOOL'].includes(type)}
     <input
@@ -131,7 +164,7 @@
   {:else}
     <input
       id={fieldId}
-      value={typeof value === 'object' ? JSON.stringify(value) : String(value ?? '')}
+      value={typeof value === 'object' ? showExactJSON(value) : String(value ?? '')}
       readonly
       aria-invalid={!!error}
     />
@@ -140,5 +173,6 @@
   {#if note}<small class="field-note">{note}</small>{/if}
   {#if meta?.note}<small class="field-note">{meta.note}</small>{/if}
   {#if binding.description && !folded}<small>{binding.description}</small>{/if}
-  {#if error}<small class="error" role="status">{error}</small>{/if}
+  {#if boxNote}<small class="warning" role="status">{boxNote}</small>{/if}
+  {#if shownError}<small class="error" role="status">{shownError}</small>{/if}
 </div>

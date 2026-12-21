@@ -1,16 +1,24 @@
 import { ApiError, type StudioClient } from './api.ts';
 import type { RecordData, RecordKind, StoredRecord } from './contracts';
+import { readExactJSON, writeBody } from './exactJson.ts';
 import { findRecord } from './recordCatalog.ts';
 
 /** Client code for a kept identity that an earlier attempt already saved with other content. */
 export const RECORD_SAVED_EARLIER = 'record_saved_earlier';
 
-const canonical = (value: unknown): string =>
-  JSON.stringify(value, (_key, item) =>
-    item && typeof item === 'object' && !Array.isArray(item)
-      ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b)))
-      : item,
-  );
+function sortKeys(item: unknown): unknown {
+  if (Array.isArray(item)) return item.map(sortKeys);
+  if (item && typeof item === 'object') {
+    if ('toJSON' in item && typeof item.toJSON === 'function') return sortKeys(item.toJSON());
+    return Object.fromEntries(
+      Object.entries(item)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, value]) => [key, sortKeys(value)]),
+    );
+  }
+  return item;
+}
+const canonical = (value: unknown): string => writeBody(sortKeys(value));
 /** The companion keeps every field the client sends and may add its own, such as grid snapshots. */
 const holds = (stored: RecordData, sent: RecordData) =>
   Object.entries(sent).every(([key, value]) => canonical(stored[key]) === canonical(value));
@@ -33,6 +41,7 @@ export async function putRecord(
       `/records/${kind}/${encodeURIComponent(id)}`,
       { revision, data },
       'PUT',
+      readExactJSON,
     );
     return { record, replayed: false };
   } catch (cause) {
