@@ -126,3 +126,21 @@ def refuse_stranded_cfg(row: int, family: str, topo: Any, batch_size: int, world
         f"batch size that is a multiple of {topo.dp}. {owned}There is "
         "no waiver for this refusal: auto resolves measured rows only.",
     ))
+
+
+def refuse_ring_fsdp(row: int, family: str, topo: Any, world: int) -> None:
+    """Refuse, class K, an auto FSDP route that would combine FSDP with ring."""
+    from .adapters.base import UnsupportedModelError
+
+    raise UnsupportedModelError(refusal(
+        RefusalClass.KNOWN_WRONG,
+        f"auto matched table row {row} for {family} at world {world} with "
+        f"fits_resident=False, which would form {topo.describe()}; ring "
+        "sequence parallelism cannot combine with FSDP because a model reload "
+        "changes ring attention output, so no supported automatic route exists. "
+        "There is no waiver for this refusal. Pick an explicit FSDP preset "
+        "without ring that fits this model's attention heads, world size and "
+        "batch (such as uly2+fsdp only where the model and world support pure "
+        "Ulysses degree 2), use a world size or batch that does not fold into "
+        "ring, or choose a resident topology without FSDP.",
+    ))

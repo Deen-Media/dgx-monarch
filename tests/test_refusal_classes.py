@@ -168,6 +168,11 @@ NOT_REFUSAL_CLASSES = frozenset({
     # parsed, by it or by ComfyUI: ``_verdict`` reads it as no verdict and the
     # refusal a user sees, if any, is ComfyUI's own load error.
     "QuantMetadataError",
+    # Storage/lock timing and sync subclasses of ConsentStoreError (consent_memo_file.py)
+    # and internal safetensors pin-config decode error (attention_pin_scope.py).
+    "MemoSyncError",
+    "MemoTimeoutError",
+    "SafetensorsPinReadError",
     "ClusterConfigError",
     "ClusterSmokeError",
     # The pre-dial attach refusal (worker_proc_id.py): a lifecycle fault the

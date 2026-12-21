@@ -791,7 +791,13 @@ def test_the_post_route_gives_a_clear_the_recycle_deadline(monkeypatch):
         raw = json.dumps(body).encode()
 
         class _Content:
+            def __init__(self):
+                self._sent = False
+
             async def read(self, _n):
+                if self._sent:
+                    return b""
+                self._sent = True
                 return raw
 
         return types.SimpleNamespace(headers={}, scheme="http", content_length=len(raw),

@@ -179,9 +179,11 @@ def build_descriptor(
         identity = file_identity(path)
     except OSError:
         identity = ""
+    loras = [str(entry.get("name", "")) for entry in (lora_stack or [])
+             if isinstance(entry, dict) and str(entry.get("name", ""))]
     dtype = model_options.get("weight_dtype") or model_options.get("dtype")
     fingerprint = consent_descriptor.memo_context_fingerprint(
-        unet_name=name, weight_dtype=None if dtype is None else str(dtype))
+        unet_name=name, weight_dtype=None if dtype is None else str(dtype), lora_names=loras)
     kind = consent_descriptor.KIND_RESCUE_SLAB
     measured = dict(fit.measured())
     measured["host"] = host()
@@ -196,6 +198,7 @@ def build_descriptor(
         consent_id=consent_descriptor.consent_id(kind, identity, fingerprint),
         unet_name=name,
         memo_context=narrow,
+        lora_names=loras,
         file_identity=identity or "unreadable",
         context_fingerprint=fingerprint,
         family_hint=family_hint,

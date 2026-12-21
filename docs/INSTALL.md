@@ -1250,8 +1250,8 @@ Read this before the first update from 1.4.0, in this order. An install on
    and a sweep reference rendered on the old commit reads as rendered on
    another build ([SWEEP](SWEEP.md#5-reading-results)). Fleet KSampler takes
    its residency grant from that PASS and cannot run the Gate itself, so
-   until one single-model DGX Monarch KSampler render on a topology without
-   `+fsdp` passes the Gate on the new commit, a Fleet job runs with
+   until one single-model DGX Monarch KSampler render on a topology resolving
+   without FSDP passes the Gate on the new commit, a Fleet job runs with
    `slab_weights` and `lora_low_rss` off, or refuses under comfy-managed
    residency. A capacity-rescue consent does not ask again: its key holds no
    ComfyUI commit, and each render stamps the commit it runs on, which a

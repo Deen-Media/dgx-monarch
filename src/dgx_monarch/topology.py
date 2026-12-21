@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, replace
 from .log import get_logger
 from .refusal import RefusalClass, refusal
 from .topology_cfg_evidence import cfg_evidence_for, cfg_row_is_eligible
-from .topology_fold import padded_ulysses_fold, refuse_stranded_cfg
+from .topology_fold import padded_ulysses_fold, refuse_ring_fsdp, refuse_stranded_cfg
 from .topology_table import _FALLBACK_RULE, AUTO_TABLE, AutoRule
 
 log = get_logger(__name__)
@@ -125,6 +125,12 @@ def topology_from_preset(preset: str, world: int) -> Topology:
     topo = Topology(world=world, **PRESETS[preset])  # type: ignore[arg-type]
     topo = topo.with_derived_dp()
     topo.validate()
+    declared_dp = int(PRESETS[preset].get("dp", 1))
+    if topo.dp != declared_dp:
+        log.info(
+            "topology preset %r on world %d resolves with derived dp=%d (%s)",
+            preset, world, topo.dp, topo.describe(),
+        )
     return topo
 
 
@@ -438,6 +444,8 @@ def choose_auto_topology(
         else:
             topo = replace(topo, ring=topo.ring * topo.dp, dp=1)
             note = f"{note}; batch {batch_size} cannot split dp; folded into ring{topo.ring}"
+    if topo.fsdp and topo.ring > 1:
+        refuse_ring_fsdp(chosen.row, family, topo, world)
     if views:
         from .adapters.flux_views import refuse_auto_views
 

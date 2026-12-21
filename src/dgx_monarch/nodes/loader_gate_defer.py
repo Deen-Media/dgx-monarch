@@ -22,6 +22,7 @@ load this module removes.
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from typing import Any
 
@@ -98,7 +99,8 @@ def _consumers(nodes: Mapping[str, Mapping], live: frozenset[str], source: str):
 def _lora_entry(node: Mapping) -> tuple[str, float]:
     inputs = node.get("inputs") or {}
     name, strength = inputs.get("lora_name"), inputs.get("strength_model")
-    if not isinstance(name, str) or isinstance(strength, bool) or not isinstance(strength, (int, float)):
+    if (not isinstance(name, str) or isinstance(strength, bool)
+            or not isinstance(strength, (int, float)) or not math.isfinite(strength)):
         raise LookupError("a LoRA widget is linked or unreadable")
     return name, float(strength)
 
@@ -116,7 +118,8 @@ def _endpoints(nodes, live, loader: str) -> list[tuple[str, str, list[tuple[str,
         for key, name in _consumers(nodes, live, source):
             kind = nodes[key].get("class_type")
             if kind == _LORA and name == "model":
-                pending.append((key, [*stack, _lora_entry(nodes[key])]))
+                entry = _lora_entry(nodes[key])
+                pending.append((key, stack if entry[1] == 0.0 else [*stack, entry]))
             elif kind in _PASSTHROUGH and name == "model":
                 pending.append((key, stack))
             elif (kind in _GATED or kind == _EXPLICIT_GATE) and name in ("model", "model_negative"):
@@ -139,7 +142,9 @@ def _chain_to_loader(nodes: Mapping[str, Mapping], link: object) -> tuple[Mappin
         if kind in _LOADERS:
             return node, stack[::-1]
         if kind == _LORA:
-            stack.append(_lora_entry(node))
+            entry = _lora_entry(node)
+            if entry[1] != 0.0:
+                stack.append(entry)
         elif kind not in _PASSTHROUGH:
             raise LookupError(f"{kind} sits on the model chain")
         link = (node.get("inputs") or {}).get("model")

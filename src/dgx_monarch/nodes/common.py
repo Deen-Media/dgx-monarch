@@ -10,7 +10,6 @@ This module holds what every node imports, plus thin wrappers onto
 """
 from __future__ import annotations
 
-import sys
 import threading
 from dataclasses import InitVar, dataclass, field, replace
 from typing import TYPE_CHECKING, Any
@@ -41,7 +40,6 @@ from ..transfer_utils import (
     raise_with_distinct_cause,
     reconcile_error,
     safe_call,
-    safe_note,
 )
 from . import auto_gate as _auto_gate_impl
 from . import auto_streams, consent_waiver, gate_inconclusive, gate_process_state, render_preflight
@@ -320,6 +318,9 @@ def run_render(model: ModelSpec, request: dict, latent: dict, cfg_value: float |
     model, _bound_handle = _bind_packed_render_model(
         model, latent, cfg_value)
     auto_streams.preflight_explicit_ulysses_dual_heads(model, None, request)
+    from . import attention_waiver_preflight
+
+    attention_waiver_preflight.preflight_before_gate(model, request, latent, cfg_value)
 
     # Prove the path before dispatching the user's full render. A failed
     # ceremony sets the policy to stock first, so no pixels from the disproved
@@ -334,6 +335,7 @@ def run_render(model: ModelSpec, request: dict, latent: dict, cfg_value: float |
     if gate_result not in gate_inconclusive.NO_QUARANTINE_VERDICTS:
         _quarantine_unproven_paths(model, uncond=request.get("uncond_model"))
     handoff = PendingRenderHandoff()
+    escaping: BaseException | None = None
     try:
         # The submit prices again if a door dropped a DiT that price credited (its own setup can).
         with render_preflight.residency_record.credited_at(credited_at):
@@ -342,6 +344,7 @@ def run_render(model: ModelSpec, request: dict, latent: dict, cfg_value: float |
                 handoff=handoff, _claimed_adoption_context=adoption_context_claim)
         return pending.result()
     except BaseException as primary:
+        escaping = primary
         cleanup_error: BaseException | None = None
         for attempt in range(2):
             try:
@@ -370,6 +373,7 @@ def run_render(model: ModelSpec, request: dict, latent: dict, cfg_value: float |
             winner, cause = reconcile_error(
                 primary, cleanup_error, "render cleanup also failed")
             if winner is not primary:
+                escaping = winner
                 raise_with_distinct_cause(winner, cause)
         raise
     finally:
@@ -378,10 +382,12 @@ def run_render(model: ModelSpec, request: dict, latent: dict, cfg_value: float |
             try:
                 handoff.clear(interrupted_pending)
             except BaseException as cleanup_exc:
-                active = sys.exception()
-                if active is None:
+                if escaping is None:
                     raise
-                safe_note(active, "render handoff clear failed", cleanup_exc)
+                winner, cause = reconcile_error(
+                    escaping, cleanup_exc, "render handoff clear failed")
+                if winner is not escaping:
+                    raise_with_distinct_cause(winner, cause)
 
 
 # Forward these names to ``nodes/gate_process_state`` at read time. Its
@@ -444,15 +450,10 @@ def _release_auto_gate_claim(token: tuple[str, ...]) -> BaseException | None:
     return _auto_gate_impl.release_auto_gate_claim(token)
 
 
-def _auto_gate_context(
-    model: ModelSpec,
-    request_kind: str,
-    latent: dict | None = None,
-    cfg_value: float | None = None,
-    uncond_model: dict | None = None,
-) -> tuple[str, tuple[str, ...]] | None:
-    return _auto_gate_impl.auto_gate_context(
-        model, request_kind, latent, cfg_value, uncond_model)
+def _auto_gate_context(model: ModelSpec, request_kind: str, latent: dict | None = None,
+                       cfg_value: float | None = None, uncond_model: dict | None = None,
+                       ) -> tuple[str, tuple[str, ...]] | None:
+    return _auto_gate_impl.auto_gate_context(model, request_kind, latent, cfg_value, uncond_model)
 
 
 def auto_gate_required(
@@ -473,6 +474,9 @@ def _maybe_auto_gate(model: ModelSpec, request: dict, latent: dict,
                      cfg_value: float | None, steps_hint: int) -> str | None:
     model, _bound_handle = _bind_packed_render_model(
         model, latent, cfg_value)
+    from . import attention_waiver_preflight
+
+    attention_waiver_preflight.preflight_before_gate(model, request, latent, cfg_value)
     return _auto_gate_impl.maybe_auto_gate(
         model, request, latent, cfg_value, steps_hint)
 

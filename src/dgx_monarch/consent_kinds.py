@@ -157,12 +157,10 @@ _SPECS: tuple[KindSpec, ...] = (
     KindSpec(
         kind="waive-known-wrong:sol-attn",
         style="accuracy",
-        # The title names no tau: the tau is part of the kernel name the
-        # operator picked, and one card per tau would be a card per widget
-        # value for the same measured wrongness. It names no kernel either,
-        # because a checkpoint or LoRA that pins comfy-kitchen's Sol or int8
-        # kernel per block raises this card too (attention_pins.py); that
-        # card's detail line names the pinned kernel and its module count.
+        # The card title stays kernel-neutral while memo_context["kernel"]
+        # binds the exact effective approximate kernel set and exact parameters
+        # (widget Sol tau, pinned Sol tau, int8, mixed pins), so distinct
+        # approximate kernels and parameter changes never share permission.
         title="Render {artifact} with an approximate attention kernel",
         risk=("This kernel is approximate by construction and is not identity "
               "preserving: under sol-attn the same seed gives a different "
@@ -173,11 +171,10 @@ _SPECS: tuple[KindSpec, ...] = (
         env_var="DGXM_WAIVE_KNOWN_WRONG",
         auto_eligible=False,
         default_guard="sol_attn",
-        context_fields=("combo_key", "topology", "world"),
-        # Wired: the kernel wrapper raises this card on every render that has
-        # no grant, and so does the sample path for a pinned kernel that would
-        # run. Scoped to the resolved topology and world because routing
-        # density depends on the shape each rank sees.
+        context_fields=("combo_key", "topology", "world", "kernel"),
+        # Wired: the kernel wrapper and driver preflight raise this card on
+        # every render without a matching grant, scoped to combination,
+        # topology, world, and exact effective kernel set/parameters.
         wired=True,
         measured="a different composition, measured 2026-08-15",
         # A pinned kernel was never measured: its card rests on construction,

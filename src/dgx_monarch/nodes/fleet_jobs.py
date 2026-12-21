@@ -7,6 +7,7 @@ from .. import capacity_reply
 from . import residency_record
 
 MAX_FLEET_JOBS = 1024
+MAX_FLEET_SEED = 0xFFFFFFFFFFFFFFFF
 
 
 class WaveResidency:
@@ -75,8 +76,16 @@ def build_jobs(prompts_text: str, positive_list, negative_list, base_seed: int):
         raise ValueError(
             f"negative list has {len(negatives)} entries but there are {len(jobs)} "
             "jobs; provide one negative (broadcast) or exactly one per job")
+    if isinstance(base_seed, bool) or not isinstance(base_seed, int):
+        raise ValueError(f"fleet: noise_seed must be an integer, got {type(base_seed).__name__}")
+    if base_seed < 0 or base_seed > MAX_FLEET_SEED:
+        raise ValueError(f"fleet: noise_seed {base_seed} is outside 0..{MAX_FLEET_SEED}")
+    if jobs and base_seed + len(jobs) - 1 > MAX_FLEET_SEED:
+        raise ValueError(
+            f"fleet: seed span {base_seed}..{base_seed + len(jobs) - 1} exceeds 0..{MAX_FLEET_SEED}"
+        )
     for i, job in enumerate(jobs):
         job["negative"] = negatives[i] if len(negatives) > 1 else (
             negatives[0] if negatives else None)
-        job["seed"] = int(base_seed) + i
+        job["seed"] = base_seed + i
     return jobs

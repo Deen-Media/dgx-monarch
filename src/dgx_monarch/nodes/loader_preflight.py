@@ -513,27 +513,30 @@ def preflight_loader_footprint(
             path=path, unet_name=unet_name, options=options,
             combo=(combo, artifacts), scope=scope)
         if grant is not None and rescue is not None:
-            consent_projection.project_scoped(
-                mesh, live_args if isinstance(live_args, dict) else {}, grant, unet_name)
-            consent_projection.audit_non_memo_grant(
-                grant, combo_key=combo, artifacts=artifacts, unet_name=unet_name,
-                path=path, context=memo_context(unet_name, options))
-            remember(_CLEARED_UNETS, memo_key)
-            graph_load_price.note_admitted(terms, site, prompt)
-            log.info("loader footprint preflight: consent %r present for %s, "
-                     "loading slab-resident", RESCUE_KIND, unet_name)
-            return consent_rescue.RescueLoad(
-                combo_key=combo, artifacts=consent_rescue.artifacts_digest(artifacts),
-                unet_name=unet_name, grant=grant,
-                path=path, consent_id=str(getattr(grant, "id", "")),
-                worker_args={**worker_args, "slab_weights": True},
-                measured={
-                    "probe": LOADER_GUARD,
-                    "checkpoint_bytes": int(weight_bytes),
-                    "mem_available_bytes": int(avail),
-                    "driver_projection_bytes": int(settled.projected),
-                    "headroom_bytes": int(rescue_settled.usable - rescue_settled.projected),
-                })
+            ok, file_ids = consent_projection.verify_grant_snapshot(grant, path, ())
+            if not ok:
+                consent_projection.release_projection(mesh, unet_name)
+            else:
+                consent_projection.project_scoped(
+                    mesh, live_args if isinstance(live_args, dict) else {}, grant, unet_name,
+                    combo_key=combo, artifacts=consent_rescue.artifacts_digest(artifacts), file_identities=file_ids)
+                consent_projection.audit_non_memo_grant(
+                    grant, combo_key=combo, artifacts=artifacts, unet_name=unet_name,
+                    path=path, context=memo_context(unet_name, options))
+                remember(_CLEARED_UNETS, memo_key)
+                graph_load_price.note_admitted(terms, site, prompt)
+                log.info("loader footprint preflight: consent %r present for %s, "
+                         "loading slab-resident", RESCUE_KIND, unet_name)
+                return consent_rescue.RescueLoad(
+                    combo_key=combo, artifacts=consent_rescue.artifacts_digest(artifacts),
+                    unet_name=unet_name, grant=grant,
+                    path=path, consent_id=str(getattr(grant, "id", "")),
+                    worker_args={**worker_args, "slab_weights": True},
+                    measured={
+                        "probe": LOADER_GUARD, "checkpoint_bytes": int(weight_bytes),
+                        "mem_available_bytes": int(avail), "driver_projection_bytes": int(settled.projected),
+                        "headroom_bytes": int(rescue_settled.usable - rescue_settled.projected),
+                    })
 
         # The head's Worker shares this box: an old model it holds may be in the way.
         held = loader_relief.held_after_refusal(

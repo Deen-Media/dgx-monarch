@@ -120,11 +120,35 @@ def recycle_attached_mesh(only: Any = None) -> tuple[dict[str, Any], int]:
     mesh: when it is not attached any more, nothing is reset and the status
     says the fleet changed.
     """
+    import time
+
     from .. import mesh as mesh_mod
+    from .. import mesh_recycle
     from ..mesh import _MESH_LOCK, _MESHES
 
-    with _MESH_LOCK:  # snapshot under lock; recycle is idempotent anyway
+    deadline = mesh_recycle.current_recycle_deadline()
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0 or not _MESH_LOCK.acquire(timeout=remaining):
+            return ({
+                "ok": False,
+                "status": "timed_out",
+                "retryable": False,
+                "detail": "clear request ran out of time before teardown started; nothing was stopped",
+            }, 503)
+    else:
+        _MESH_LOCK.acquire()
+    try:
         attached = list(_MESHES.values())
+    finally:
+        _MESH_LOCK.release()
+    if deadline is not None and time.monotonic() >= deadline:
+        return ({
+            "ok": False,
+            "status": "timed_out",
+            "retryable": False,
+            "detail": "clear request ran out of time before teardown started; nothing was stopped",
+        }, 503)
     if not attached and only is None and mesh_mod._TRANSPORT_POISON is not None:
         return _poisoned_reset(mesh_mod)  # the panel's Reset; a card's clear names its own fleet
     if not attached:

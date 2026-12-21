@@ -87,3 +87,80 @@ def checkpoint_only(patcher: Any) -> bool:
                 (found.kernel, found.tau, found.keep) != (want.kernel, want.tau, want.keep)):
             return False
     return True
+
+
+def _attention_source_binds_spark(path: Any) -> bool | None:
+    """Inspect ``comfy/ldm/modules/attention.py`` by AST without importing ComfyUI or torch."""
+    import ast
+
+    from .attention_pins import SPARK_KEYWORD
+
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
+        return None
+    found: bool | None = None
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == "attention_comfy_kitchen_sol":
+            args = node.args
+            names = {arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
+            found = SPARK_KEYWORD in names
+    return found
+
+
+def installed_comfy_binds_spark() -> bool:
+    """Whether the installed ComfyUI checkout binds ``comfy_kitchen_spark``."""
+    import inspect
+    import sys
+    from pathlib import Path
+
+    from .attention_pins import SPARK_KEYWORD
+
+    mod = sys.modules.get("comfy.ldm.modules.attention")
+    if mod is not None:
+        sol = getattr(mod, "attention_comfy_kitchen_sol", None)
+        if sol is None:
+            return True
+        try:
+            return SPARK_KEYWORD in inspect.signature(sol).parameters
+        except (TypeError, ValueError):
+            return True
+
+    candidates: list[Path] = []
+    comfy_mod = sys.modules.get("comfy")
+    for root in getattr(comfy_mod, "__path__", ()) or ():
+        if isinstance(root, str) and root:
+            candidates.append(Path(root) / "ldm" / "modules" / "attention.py")
+    fp = sys.modules.get("folder_paths")
+    fp_file = getattr(fp, "__file__", None)
+    if isinstance(fp_file, str) and fp_file:
+        candidates.append(Path(fp_file).resolve().parent / "comfy" / "ldm" / "modules" / "attention.py")
+    for entry in sys.path:
+        if isinstance(entry, str) and entry:
+            candidates.append(Path(entry) / "comfy" / "ldm" / "modules" / "attention.py")
+
+    seen: set[Path] = set()
+    for path in candidates:
+        try:
+            resolved = path.resolve()
+            if resolved in seen or not resolved.is_file():
+                continue
+        except OSError:
+            continue
+        seen.add(resolved)
+        result = _attention_source_binds_spark(resolved)
+        if result is not None:
+            return result
+    return True
+
+
+def spark_checker() -> Any:
+    """Return a per-pass memoized predicate for installed ComfyUI Spark support."""
+    cached: list[bool] = []
+
+    def _check() -> bool:
+        if not cached:
+            cached.append(installed_comfy_binds_spark())
+        return cached[0]
+
+    return _check

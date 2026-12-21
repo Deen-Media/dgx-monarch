@@ -129,7 +129,7 @@ def ltx(monkeypatch, tmp_path, box):
     """LTX 2.3 under an explicit uly2: the driver footprint (#52) charges a
     pending 22 GiB DiT; the box reads 8 GiB, the DiT already inside it."""
     path = tmp_path / LTX
-    path.write_bytes(b"x")
+    path.write_bytes(b"\x02\x00\x00\x00\x00\x00\x00\x00{}")
     fake = types.ModuleType("folder_paths")
     fake.get_full_path = lambda _kind, _name: str(path)  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "folder_paths", fake)

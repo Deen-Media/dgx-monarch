@@ -113,8 +113,11 @@ class PendingRender:
 
     def __init__(self, handle: Any, future: Any, progress: Any, topo: Any,
                  latent: dict, timeout: float, render_id: str, finish: Any,
-                 session_close: Any = None, telemetry_token: object | None = None, execution_scope: Any = None):
-        self._execution_scope = execution_scope
+                 session_close: Any = None, telemetry_token: object | None = None,
+                 execution_scope: Any = None, residency_mode: str | None = None,
+                 capability_context: Any = None):
+        self._execution_scope, self._residency_mode = execution_scope, residency_mode
+        self._capability_context = capability_context
         self._handle = handle
         self._future = future
         self._progress = progress
@@ -432,8 +435,9 @@ class PendingRender:
             surfaced = exc
             surfaced_cause: BaseException | None = None
             try:
-                consent_observe.observe_refusal(
-                    exc, getattr(self._handle, "active_worker_args", None))
+                args = getattr(self._handle, "active_worker_args", None)
+                consent_observe.observe_for_dispatch(
+                    exc, args, residency_mode=self._residency_mode, capability_context=self._capability_context)
             except BaseException as observe_exc:
                 safe_note(exc, "worker refusal observation failed", observe_exc)
             timed_out = phase == "collect" and isinstance(exc, TimeoutError)

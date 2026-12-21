@@ -367,3 +367,47 @@ def test_a_basic_scheduler_keeps_the_eager_load(pro_loader):
                     "inputs": {"model": ["4", 0], "scheduler": "beta", "steps": 8, "denoise": 1.0}}
     _load(model, prompt)
     assert seen["placed"] == [("load_model", UNET)] and seen["deferred"] == []
+
+
+def test_zero_strength_lora_is_skipped_in_both_defer_stack_walks(monkeypatch):
+    from dgx_monarch.nodes import loader_gate_defer
+
+    nodes = {
+        "1": {"class_type": "DGXMonarchUNETLoader", "inputs": {"unet_name": UNET}},
+        "2": {"class_type": "DGXMonarchLoraLoader",
+              "inputs": {"model": ["1", 0], "lora_name": "zero.safetensors", "strength_model": 0}},
+        "3": {"class_type": "DGXMonarchLoraLoader",
+              "inputs": {"model": ["2", 0], "lora_name": "active.safetensors", "strength_model": 0.75}},
+        "4": {"class_type": "DGXMonarchLoraLoader",
+              "inputs": {"model": ["3", 0], "lora_name": "zero_f.safetensors", "strength_model": 0.0}},
+        "5": {"class_type": "DGXMonarchKSampler", "inputs": {"model": ["4", 0]}},
+    }
+    found = loader_gate_defer._endpoints(nodes, frozenset(nodes), "1")
+    assert found == [("5", "model", [("active.safetensors", 0.75)])]
+    loader, stack = loader_gate_defer._chain_to_loader(nodes, ["4", 0])
+    assert loader is nodes["1"]
+    assert stack == [("active.safetensors", 0.75)]
+
+    # Positive control: with finite strengths, ceremony_drops_load defers the eager load.
+    class _StubModel:
+        def with_lora(self, _name, _strength):
+            return self
+
+    monkeypatch.setattr(loader_gate_defer, "_bound", lambda _spec, _handle: _StubModel())
+    monkeypatch.setattr(loader_gate_defer, "_ceremony_will_run", lambda _model, _uncond: True)
+    assert loader_gate_defer.ceremony_drops_load(object(), object(), nodes, "1") is True
+
+    # Linked or nonfinite/non-numeric strengths stay conservative (raise LookupError and fall back to eager load).
+    for bad_strength in (["9", 0], float("nan"), float("inf"), float("-inf")):
+        bad = {
+            **nodes,
+            "2": {
+                "class_type": "DGXMonarchLoraLoader",
+                "inputs": {"model": ["1", 0], "lora_name": "dyn.safetensors", "strength_model": bad_strength},
+            },
+        }
+        with pytest.raises(LookupError):
+            loader_gate_defer._endpoints(bad, frozenset(bad), "1")
+        with pytest.raises(LookupError):
+            loader_gate_defer._chain_to_loader(bad, ["4", 0])
+        assert loader_gate_defer.ceremony_drops_load(object(), object(), bad, "1") is False

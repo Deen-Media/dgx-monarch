@@ -138,8 +138,9 @@ def _fleet_worker_policy(spec: ModelSpec, handle) -> _FleetAuthorization:
             "Fleet can turn slab_weights and lora_low_rss off for one call, but comfy-managed residency "
             "is a bootstrap policy that one call cannot turn off, so no safe residency is left to fall "
             "back to. Nothing was loaded and nothing was quarantined. What works instead: render this "
-            "combination once through a normal DGX Monarch KSampler so the first-use ceremony can prove "
-            "it, then Fleet takes that exact PASS; or turn the Init node's comfy_managed widget off (or remove "
+            "combination once through a normal single-model DGX Monarch KSampler on a topology resolving "
+            "without FSDP so the first-use ceremony can prove it, then Fleet takes that exact PASS; or turn "
+            "the Init node's comfy_managed widget off (or remove "
             "comfy_managed from cluster.toml), reset the attached mesh (the panel's Reset attached mesh button), "
             "and restart the Worker service with `dgxm restart` only if the reset cannot confirm actor teardown.",
             troubleshooting=residency_mode.TROUBLESHOOTING))

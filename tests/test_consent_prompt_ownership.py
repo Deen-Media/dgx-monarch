@@ -42,7 +42,8 @@ def test_unattributed_repeat_before_list_remains_a_manual_question(
     desc = pending.ConsentDescriptor(
         kind="waive-known-wrong:sol-attn", path=str(path), artifact=name,
         combo_key="a" * 24, artifacts="b" * 64,
-        memo_context={"combo_key": "a" * 24, "topology": "fsdp", "world": 2})
+        memo_context={"combo_key": "a" * 24, "topology": "fsdp", "world": 2,
+                      "kernel": "pin:comfy_kitchen_sol:tau=0.7"})
     context = Obj(prompt_id="A")
     queue = Obj(get_current_queue_volatile=lambda: (list(enumerate(running)), []))
     server = Obj(last_prompt_id="A", prompt_queue=queue)
@@ -241,7 +242,8 @@ def question(tmp_path, monkeypatch, effects):
     desc = pending.ConsentDescriptor(
         kind="waive-known-wrong:sol-attn", path=str(path), artifact=path.name,
         combo_key="a" * 24, artifacts="b" * 64,
-        memo_context={"combo_key": "a" * 24, "topology": "fsdp", "world": 2})
+        memo_context={"combo_key": "a" * 24, "topology": "fsdp", "world": 2,
+                      "kernel": "pin:comfy_kitchen_sol:tau=0.7"})
 
     def publish(owner):
         monkeypatch.setattr(pending, "raising_prompt_id", lambda: owner)

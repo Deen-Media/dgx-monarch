@@ -284,7 +284,7 @@ def verify_request_artifacts(
     deadline: float | None = None,
 ) -> None:
     """Verify request artifacts against the selected READY setup generation."""
-    from . import dual_bake_wait
+    from . import accuracy_waiver, consent_stack_identity, dual_bake_wait
 
     guard = dual_bake_wait.active(handle, deadline) if deadline is not None else None
     if dual_bake_wait.has_proof(request) and guard is None:
@@ -297,12 +297,17 @@ def verify_request_artifacts(
     residency_grant = request.get("_dgxm_fleet_residency_grant")
     normal_grant = request.get("_dgxm_normal_residency_grant")
     artifact_binding = request.get("_dgxm_artifact_binding")
+    has_waivers = (
+        accuracy_waiver.REQUEST_KEY in request
+        or accuracy_waiver.EXTRA_REQUEST_KEY in request
+        or consent_stack_identity.has_dispatch_waivers(request.get("_dgxm_render_id"))
+    )
     marker = request.get("_dgxm_artifact_preflight")
     # Read once: the marker names the generation this proof ran under, so a
     # setup that lands during the proof leaves the next dispatch to prove again.
     proved_generation = handle.setup_generation
     if (guard is None and residency_grant is None and normal_grant is None
-            and artifact_binding is None and marker == {
+            and artifact_binding is None and not has_waivers and marker == {
         "generation": proved_generation,
         "worker_index": worker_index,
     }):
@@ -320,6 +325,7 @@ def verify_request_artifacts(
         if guard:
             guard.current()
     mesh_safety.assert_request_artifact_binding(request, expected)
+    consent_stack_identity.assert_dispatch_waivers(request, expected)
     active_worker_args = dict(getattr(handle, "active_worker_args", {}) or {})
     mesh_safety.assert_normal_render_residency_mode(
         request, active_worker_args)
@@ -414,6 +420,7 @@ def verify_request_artifacts(
             raise
         results = [result]
     mesh_safety.assert_artifact_parity(results, expected)
+    consent_stack_identity.assert_dispatch_waivers(request, expected)
     if guard:
         guard.current()
     request["_dgxm_artifact_sets"] = expected

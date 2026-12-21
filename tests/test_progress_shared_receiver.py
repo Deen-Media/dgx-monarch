@@ -156,3 +156,97 @@ def test_a_leader_message_after_close_is_dropped(inert_channel):
     time.sleep(0.05)
     assert seen == []
     assert not receiver._thread.is_alive()
+
+
+def test_step_callback_and_progress_bar_exceptions_log_once_and_keep_receiving(
+    inert_channel, monkeypatch,
+):
+    """An ordinary exception in on_step or ProgressBar.update_absolute logs once
+    and leaves the pump alive so later messages still advance activity."""
+    import logging
+    import sys
+    import types
+
+    from dgx_monarch import progress
+
+    clock = [10.0]
+    monkeypatch.setattr(progress.time, "monotonic", lambda: clock[0])
+
+    captured: list[str] = []
+
+    class _CaptureHandler(logging.Handler):
+        def emit(self, record):
+            captured.append(record.getMessage())
+
+    handler = _CaptureHandler(level=logging.WARNING)
+    progress.log.addHandler(handler)
+    try:
+        seen: list[int] = []
+        step1_done = threading.Event()
+        step2_done = threading.Event()
+
+        def flaky_step(msg):
+            seen.append(msg["step"])
+            if msg["step"] == 1:
+                step1_done.set()
+            elif msg["step"] == 2:
+                step2_done.set()
+            raise RuntimeError("callback boom")
+
+        receiver = _open(inert_channel, flaky_step)
+        t0 = receiver._last_activity
+        clock[0] = 11.0
+        receiver.port.send({"step": 1, "total": 4})
+        assert step1_done.wait(timeout=2.0)
+        t1 = receiver._last_activity
+        assert t1 > t0
+        clock[0] = 12.0
+        receiver.port.send({"step": 2, "total": 4})
+        assert step2_done.wait(timeout=2.0)
+        t2 = receiver._last_activity
+        assert t2 > t1
+        assert seen == [1, 2]
+        assert receiver._thread.is_alive()
+        receiver.__exit__(None, None, None)
+        warnings = [m for m in captured if "progress step callback failed" in m]
+        assert len(warnings) == 1
+
+        # Now exercise the ProgressBar.update_absolute branch too.
+        captured.clear()
+        bar_calls: list[int] = []
+        bar1_done = threading.Event()
+        bar2_done = threading.Event()
+
+        class _FlakyBar:
+            def __init__(self, _total):
+                pass
+
+            def update_absolute(self, step, _total):
+                bar_calls.append(step)
+                if step == 1:
+                    bar1_done.set()
+                elif step == 2:
+                    bar2_done.set()
+                raise RuntimeError("bar boom")
+
+        monkeypatch.setitem(sys.modules, "comfy.utils", types.SimpleNamespace(ProgressBar=_FlakyBar))
+        clock[0] = 20.0
+        receiver = _open(inert_channel, None)
+        b0 = receiver._last_activity
+        clock[0] = 21.0
+        receiver.port.send({"step": 1, "total": 4})
+        assert bar1_done.wait(timeout=2.0)
+        b1 = receiver._last_activity
+        assert b1 > b0
+        clock[0] = 22.0
+        receiver.port.send({"step": 2, "total": 4})
+        assert bar2_done.wait(timeout=2.0)
+        b2 = receiver._last_activity
+        assert b2 > b1
+        assert bar_calls == [1, 2]
+        assert receiver._thread.is_alive()
+        receiver.__exit__(None, None, None)
+        warnings = [m for m in captured if "progress step callback failed" in m]
+        assert len(warnings) == 1
+    finally:
+        progress.log.removeHandler(handler)

@@ -1345,3 +1345,77 @@ def test_a_dm_cfg2_rank_that_prices_only_its_own_slot_still_answers(slots):
         1, {"host": "box1", "rank": 1, "world": 2, "setup": True, "quotes": _reply_rows(*slots)},
         0.1, slots=frozenset({"cond", "uncond"}), world=2)
     assert answer.silent == "" and [quote.slot for quote in answer.quotes] == list(slots)
+
+
+@pytest.mark.parametrize(("patch", "expected"), [
+    ({"setup": False}, "claimed a capacity price without completing setup"),
+    ({"setup": "true"}, "reported an invalid setup state"),
+    ({"setup": 1}, "reported an invalid setup state"),
+    ({"setup": None}, "reported an invalid setup state"),
+    ({"world": None}, "did not report a valid fleet world size"),
+    ({"world": 0}, "did not report a valid fleet world size"),
+    ({"world": -1}, "did not report a valid fleet world size"),
+    ({"world": True}, "did not report a valid fleet world size"),
+    ({"world": False}, "did not report a valid fleet world size"),
+    ({"world": "2"}, "did not report a valid fleet world size"),
+    ({"rank": None}, "answered with an invalid rank"),
+    ({"rank": True}, "answered with an invalid rank"),
+    ({"rank": "0"}, "answered with an invalid rank"),
+])
+@pytest.mark.parametrize("verdict", ["fits", "refuse", "unpriced"])
+def test_malformed_setup_world_or_rank_envelope_with_positive_price_reads_as_silent(
+        patch, expected, verdict):
+    """setup=False with a positive price, or missing/bool/text world or rank against known setup, refuses."""
+    row = (RankPrice(verdict="unpriced", rung="vouched_auto", reason="size unknown", slot="cond").to_row()
+           if verdict == "unpriced"
+           else _price(verdict, rung="stock_fits", avail_gib=200.0 if verdict == "fits" else 10.0).to_row())
+    reply = {"host": "box0", "rank": 0, "world": 2, "setup": True, "quotes": [row]}
+    reply.update(patch)
+    answer = capacity_agreement._answer_from(0, reply, 0.05, slots={"cond": 1}, world=2)
+    assert answer.silent == expected and answer.quotes == ()
+    with pytest.raises(FleetQuoteUnavailableError):
+        decide([answer, _fits(1)], 2)
+
+
+def test_missing_world_against_known_setup_refuses_while_unset_no_claim_and_independent_world_one_pass():
+    """Omitted world against a known setup refuses; genuine unset no_claim and Fleet world 1 pass."""
+    fit_row = _price("fits").to_row()
+    # Missing world key against known setup world=2 is an unanswered contradiction.
+    no_world = capacity_agreement._answer_from(
+        0, {"host": "box0", "rank": 0, "setup": True, "quotes": [fit_row]}, 0.05,
+        slots={"cond": 1}, world=2)
+    assert no_world.silent == "did not report a valid fleet world size" and no_world.quotes == ()
+
+    # Genuine no_claim on an unset Worker (setup=False, world=None, rank=None) when setup world is unknown passes.
+    unset = capacity_agreement._answer_from(
+        0, {"host": "box0", "rank": None, "world": None, "setup": False, "quotes": _reply_rows("cond")},
+        0.05, slots={"cond": 1}, world=None)
+    assert unset.silent == "" and len(unset.quotes) == 1 and unset.quotes[0].verdict == "no_claim"
+
+    # Non-positive world against unknown setup world refuses; setup=False with no_claim and matching world passes.
+    zero_world = capacity_agreement._answer_from(
+        0, {"host": "box0", "rank": 0, "world": 0, "setup": True, "quotes": [fit_row]}, 0.05,
+        slots={"cond": 1}, world=None)
+    assert zero_world.silent == "did not report a valid fleet world size" and zero_world.quotes == ()
+    unset_known = capacity_agreement._answer_from(
+        0, {"host": "box0", "rank": 0, "world": 2, "setup": False, "quotes": _reply_rows("cond")}, 0.05,
+        slots={"cond": 1}, world=2)
+    assert unset_known.silent == "" and unset_known.quotes[0].verdict == "no_claim"
+
+    # Older supported shape (no setup key, integer world matching setup) passes.
+    legacy = capacity_agreement._answer_from(
+        0, {"host": "box0", "rank": 0, "world": 2, "quotes": [fit_row]}, 0.05,
+        slots={"cond": 1}, world=2)
+    assert legacy.silent == "" and len(legacy.quotes) == 1
+
+    # Valid independent Fleet physical actor (index 1 reporting group rank 0, world 1) passes.
+    fleet_actor = capacity_agreement._answer_from(
+        1, {"host": "box1", "rank": 0, "world": 1, "setup": True, "quotes": [fit_row]}, 0.05,
+        slots={"cond": 1}, world=1, independent=True)
+    assert fleet_actor.silent == "" and fleet_actor.rank == 1 and len(fleet_actor.quotes) == 1
+
+    # Independent Fleet physical actor reporting rank 1 instead of 0 refuses as wrong rank.
+    wrong_fleet = capacity_agreement._answer_from(
+        1, {"host": "box1", "rank": 1, "world": 1, "setup": True, "quotes": [fit_row]}, 0.05,
+        slots={"cond": 1}, world=1, independent=True)
+    assert wrong_fleet.silent == "answered as another rank" and wrong_fleet.quotes == ()

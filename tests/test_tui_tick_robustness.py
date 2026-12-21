@@ -212,14 +212,14 @@ def test_rail_rate_ignores_a_wall_clock_stamp_without_a_monotonic_one(monkeypatc
 def test_retained_pool_scan_keeps_last_complete_value_when_budget_expires(monkeypatch):
     from dgx_monarch import telemetry
 
-    monkeypatch.setattr(telemetry, "_POOL_CACHE", {"t": 0.0, "gib": 12.5})
+    monkeypatch.setattr(telemetry, "_POOL_CACHE", {"t": float("-inf"), "gib": 12.5})
+    monkeypatch.setattr(telemetry, "_POOL_INFLIGHT", False)
     monkeypatch.setattr(telemetry, "_POOL_SCAN_BUDGET_S", 0.0)
-    monkeypatch.setattr(telemetry.time, "time", lambda: 100.0)
-    monkeypatch.setattr(telemetry.time, "monotonic", lambda: 1.0)
+    monkeypatch.setattr(telemetry.time, "monotonic", lambda: 100.0)
     monkeypatch.setattr(
         telemetry.subprocess,
         "run",
-        lambda *_args, **_kwargs: types.SimpleNamespace(stdout="123\n"),
+        lambda *_args, **_kwargs: types.SimpleNamespace(stdout="123\n", returncode=0),
     )
     monkeypatch.setattr(
         "builtins.open",
@@ -229,6 +229,164 @@ def test_retained_pool_scan_keeps_last_complete_value_when_budget_expires(monkey
 
     assert telemetry._retained_pool_gib() == 12.5
     assert telemetry._POOL_CACHE == {"t": 100.0, "gib": 12.5}
+
+
+def test_retained_pool_uses_monotonic_clock_preserves_last_good_on_failures_and_valid_empty_zero(
+    monkeypatch,
+):
+    import threading
+
+    from dgx_monarch import telemetry
+
+    clock = [20.0]
+    monkeypatch.setattr(telemetry, "_POOL_CACHE", {"t": float("-inf"), "gib": 9.25})
+    monkeypatch.setattr(telemetry, "_POOL_INFLIGHT", False)
+    monkeypatch.setattr(telemetry, "_POOL_SCAN_BUDGET_S", 5.0)
+    monkeypatch.setattr(telemetry.time, "monotonic", lambda: clock[0])
+    # Wall-clock jumps backwards must not disturb the monotonic 10 s cache.
+    monkeypatch.setattr(telemetry.time, "time", lambda: 1.0)
+
+    # Nonzero nvidia-smi exit preserves last complete reading and backs off within the 10 s window.
+    run_calls = 0
+
+    def fail_nvidia_smi(*_a, **_k):
+        nonlocal run_calls
+        run_calls += 1
+        return types.SimpleNamespace(stdout="", returncode=1)
+
+    monkeypatch.setattr(telemetry.subprocess, "run", fail_nvidia_smi)
+    assert telemetry._retained_pool_gib() == 9.25
+    assert telemetry._POOL_CACHE == {"t": 20.0, "gib": 9.25}
+    clock[0] = 25.0
+    assert telemetry._retained_pool_gib() == 9.25
+    assert run_calls == 1
+
+    # Advance past 10 s: unreadable smaps on second PID preserves last complete value (no subtotal).
+    clock[0] = 31.0
+    monkeypatch.setattr(
+        telemetry.subprocess, "run",
+        lambda *_a, **_k: types.SimpleNamespace(stdout="101\n102\n", returncode=0),
+    )
+    closed: list[str] = []
+
+    class _FakeSmaps:
+        def __init__(self, path: str, lines: list[str]) -> None:
+            self._path = path
+            self._lines = lines
+
+        def __enter__(self):
+            return iter(self._lines)
+
+        def __exit__(self, *_a):
+            closed.append(self._path)
+
+    def fake_open(path, *_a, **_k):
+        if path == "/proc/101/smaps":
+            return _FakeSmaps(path, ["7f0000-7f1000 rw-p 00000000 00:00 0\n", "Rss: 5242880 kB\n"])
+        raise PermissionError("denied")
+
+    monkeypatch.setattr("builtins.open", fake_open)
+    assert telemetry._retained_pool_gib() == 9.25
+    assert closed == ["/proc/101/smaps"]
+
+    # Advance past 10 s: duplicate PIDs are deduplicated and concurrent callers run a single scan.
+    clock[0] = 42.0
+    scan_started = threading.Event()
+    release_scan = threading.Event()
+    scan_runs = 0
+    opened_paths: list[str] = []
+
+    def concurrent_nvidia_smi(*_a, **_k):
+        nonlocal scan_runs
+        scan_runs += 1
+        scan_started.set()
+        assert release_scan.wait(timeout=2.0)
+        return types.SimpleNamespace(stdout="101\n101\n", returncode=0)
+
+    def dedup_open(path, *_a, **_k):
+        opened_paths.append(path)
+        return _FakeSmaps(path, ["7f0000-7f1000 rw-p 00000000 00:00 0\n", "Rss: 5242880 kB\n"])
+
+    monkeypatch.setattr(telemetry.subprocess, "run", concurrent_nvidia_smi)
+    monkeypatch.setattr("builtins.open", dedup_open)
+    concurrent_out: list[float] = []
+    t1 = threading.Thread(target=lambda: concurrent_out.append(telemetry._retained_pool_gib()))
+    t1.start()
+    assert scan_started.wait(timeout=2.0)
+    # Second caller sees _POOL_INFLIGHT and immediately gets cached value without starting a second scan.
+    assert telemetry._retained_pool_gib() == 9.25
+    release_scan.set()
+    t1.join(timeout=2.0)
+    assert scan_runs == 1
+    assert opened_paths == ["/proc/101/smaps"]
+    assert concurrent_out == [5.0]
+    assert telemetry._POOL_CACHE == {"t": 42.0, "gib": 5.0}
+
+    # Advance past 10 s: clean empty compute-app list legitimately records 0.0.
+    clock[0] = 53.0
+    monkeypatch.setattr(
+        telemetry.subprocess, "run",
+        lambda *_a, **_k: types.SimpleNamespace(stdout="", returncode=0),
+    )
+    assert telemetry._retained_pool_gib() == 0.0
+    assert telemetry._POOL_CACHE == {"t": 53.0, "gib": 0.0}
+
+
+def test_nvml_first_init_is_synchronized_across_concurrent_callers(monkeypatch):
+    import sys
+    import threading
+
+    from dgx_monarch import telemetry
+
+    calls = 0
+    started = threading.Event()
+    release = threading.Event()
+
+    class _FakeNvml:
+        NVML_CLOCK_SM = 0
+        NVML_TEMPERATURE_GPU = 0
+
+        @staticmethod
+        def nvmlInit():
+            nonlocal calls
+            calls += 1
+            started.set()
+            release.wait(timeout=5.0)
+
+        @staticmethod
+        def nvmlDeviceGetHandleByIndex(_i):
+            return "h0"
+
+        @staticmethod
+        def nvmlDeviceGetUtilizationRates(_h):
+            return types.SimpleNamespace(gpu=10)
+
+        @staticmethod
+        def nvmlDeviceGetClockInfo(_h, _c):
+            return 1500
+
+        @staticmethod
+        def nvmlDeviceGetPowerUsage(_h):
+            return 25000
+
+        @staticmethod
+        def nvmlDeviceGetTemperature(_h, _t):
+            return 45
+
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.setattr(telemetry, "_NVML", None)
+    monkeypatch.setitem(sys.modules, "pynvml", _FakeNvml)
+    results: list[dict] = []
+    t1 = threading.Thread(target=lambda: results.append(telemetry._gpu_stats()))
+    t2 = threading.Thread(target=lambda: results.append(telemetry._gpu_stats()))
+    t1.start()
+    assert started.wait(timeout=5.0)
+    t2.start()
+    release.set()
+    t1.join(timeout=5.0)
+    t2.join(timeout=5.0)
+    assert calls == 1
+    assert len(results) == 2 and all(r["util_pct"] == 10 for r in results)
 
 
 def test_tick_publishes_unknown_if_normalization_raises(monkeypatch):

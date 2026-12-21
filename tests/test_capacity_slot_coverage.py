@@ -99,3 +99,29 @@ def test_slot_owners_mirrors_the_workers_split_preset_test(topology, owners):
     assert capacity_reply.slot_owners(topology, _PAIR_REQUEST) == owners
     one = capacity_agreement.quote_request([{"unet_name": "a.safetensors", "slot": "uncond"}])
     assert capacity_reply.slot_owners(topology, one) is None
+
+
+def test_swapped_owners_surplus_and_repeated_requests_refuse_before_shortfall(monkeypatch):
+    """Swapped dm-cfg2 owners, surplus slots, and repeated-slot shortfalls refuse unavailable."""
+    # Swapped owners under split cfg2 (rank 0 priced uncond, rank 1 priced cond) refuses unavailable.
+    with pytest.raises(FleetQuoteUnavailableError, match="the head returned no price for the requested cond"):
+        _agree(monkeypatch, [_answer(0, "uncond", verdict=capacity_quote.VERDICT_REFUSE),
+                             _answer(1, "cond")], topology=_SPLIT)
+
+    # Repeated cond request (2 cond specs) answered only once refuses before capacity shortfall.
+    repeated = capacity_agreement.quote_request([
+        {"unet_name": "a.safetensors", "slot": "cond"},
+        {"unet_name": "b.safetensors", "slot": "cond"},
+    ])
+    with pytest.raises(FleetQuoteUnavailableError) as exc:
+        _agree(monkeypatch, [_answer(0, "cond", verdict=capacity_quote.VERDICT_REFUSE),
+                             _answer(1, "cond", "cond")], request=repeated)
+    assert not isinstance(exc.value, FleetCapacityError)
+
+    # Surplus unasked slot in reply triggers inventory_problem.
+    assert capacity_reply.inventory_problem(
+        {"world": 2}, ["cond", "uncond"], slots={"cond": 1}, world=2
+    ) == "returned a quote row for a slot this request did not ask for"
+    assert capacity_reply.inventory_problem(
+        {"world": "2"}, ["cond"], slots={"cond": 1}, world=2
+    ) == "did not report a valid fleet world size"

@@ -490,3 +490,51 @@ def test_file_identity_matches_the_family_memo_definition(tmp_path):
         check=True, capture_output=True, text=True,
     )
     assert result.stdout.strip() == consent_store.file_identity(path)
+
+
+def test_descriptor_rejects_bool_version_and_deeply_nested_json():
+    from dgx_monarch import consent_descriptor
+
+    valid = consent_descriptor.ConsentDescriptor(
+        version=1, kind=consent_descriptor.KIND_RESCUE_SLAB,
+        consent_id="a" * 32, unet_name="m.safetensors",
+        file_identity="1:2:3:4:5", context_fingerprint="0" * 16,
+        family_hint="wan", measured={"need_gib": 1.0},
+        human_reason="needs slab", evidence=consent_descriptor.EVIDENCE_BYTE_VERIFIED,
+        panel_action="Allow", env_fallback=consent_descriptor.ENV_SLAB_RESCUE,
+        memo_context={"combo_key": "k"},
+    )
+    encoded = consent_descriptor.encode(valid)
+    assert consent_descriptor.parse(encoded) == valid
+    # Boolean True equals 1 in Python, but version must be an exact int.
+    bool_ver = encoded.replace('"version":1', '"version":true')
+    assert consent_descriptor.parse(bool_ver) is None
+    # Deeply nested JSON inside the descriptor must return None cleanly, never RecursionError.
+    deep = "[" * 1500 + "]" * 1500
+    nested = f"{consent_descriptor.DESCRIPTOR_BEGIN}{deep}{consent_descriptor.DESCRIPTOR_END}"
+    assert consent_descriptor.parse(nested) is None
+
+
+def test_memo_sync_error_distinguishes_post_replace_failure_from_pre_replace_failure(
+    tmp_path, monkeypatch,
+):
+    from dgx_monarch import consent_memo_file
+
+    path = _checkpoint(tmp_path)
+    rec = _record(path)
+    key = consent_store.record_key(rec)
+
+    def fail_sync(_path):
+        raise OSError(5, "parent sync failed")
+
+    monkeypatch.setattr(consent_memo_file, "fsync_parent", fail_sync)
+    with pytest.raises(consent_store.MemoSyncError):
+        consent_store.grant(rec, key)
+    # The replacement landed on disk even though parent directory sync failed.
+    assert consent_store.lookup(rec.kind, path, rec.memo_context) is not None
+
+    with pytest.raises(consent_store.MemoSyncError) as exc_info:
+        consent_store.remove_grant(key)
+    removed, stored = exc_info.value.outcome
+    assert removed is True and stored is not None and stored.id == rec.id and stored.grant_revision
+    assert consent_store.lookup(rec.kind, path, rec.memo_context) is None

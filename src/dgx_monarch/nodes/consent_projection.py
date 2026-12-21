@@ -43,13 +43,16 @@ class ProjectionState:
 
     policy: dict
     checkpoint: str = ""
+    combo_key: str = ""
+    artifacts: str = ""
+    file_identities: tuple[str, ...] = ()
     present: bool = False
     previous: Any = None
 
     def release(self) -> None:
-        self.checkpoint = ""
-        self.present = False
-        self.previous = None
+        self.checkpoint = self.combo_key = self.artifacts = ""
+        self.file_identities = ()
+        self.present, self.previous = False, None
 
 
 # Session lifetime: record one non-memo WAIVER per kind, combination, channel
@@ -122,27 +125,64 @@ def quarantine_request(mesh: Any, requested: dict[str, Any], absent: object) -> 
         state.release()
 
 
+def _stack_file_identities(path: str, loras: Sequence[Any] = (), *, strict: bool = False) -> tuple[str, ...]:
+    if not path:
+        return ()
+    from .. import consent_stack_identity, consent_store
+
+    try:
+        lora_paths = consent_stack_identity.resolve_lora_paths(loras)
+        return (consent_store.file_identity(path), *(consent_store.file_identity(lp) for lp in lora_paths))
+    except OSError:
+        if strict:
+            raise
+        return ()
+
+
+def verify_grant_snapshot(grant: Any, path: str, loras: Sequence[Any] = ()) -> tuple[bool, tuple[str, ...]]:
+    """Verify current files still match a resolved grant's snapshot before projecting."""
+    if grant is None:
+        return False, _stack_file_identities(path, loras)
+    file_id = getattr(grant, "file_identity", None)
+    if isinstance(file_id, str) and file_id:
+        expected = (file_id, *(str(item) for item in (getattr(grant, "lora_identities", ()) or ())))
+        try:
+            current = _stack_file_identities(path, loras, strict=True)
+        except OSError:
+            return False, ()
+        return (True, expected) if current and current == expected else (False, ())
+    return True, _stack_file_identities(path, loras)
+
+
 def project_scoped(mesh: Any, worker_args: dict, grant: Any, unet_name: str, *,
-                   covered: frozenset[str] = frozenset()) -> bool:
-    """Project one grant and restore policy before unrelated checkpoints.
+                   covered: frozenset[str] = frozenset(), combo_key: str = "",
+                   artifacts: str = "", file_identities: Sequence[str] = ()) -> bool:
+    """Project one grant and restore policy before unrelated checkpoints or stacks.
 
     ``covered`` keeps a dual-model graph's first projection active while its
     second loader runs. Without restoration, the cached MeshSpec could apply one
-    checkpoint's consent to later unrelated loads.
+    checkpoint or LoRA stack's consent to later unrelated or modified loads.
     """
     state = _state(mesh, worker_args)
+    identities = tuple(file_identities)
     if grant is not None:
         present = QUARANTINE_LEVER in worker_args
         previous = worker_args.get(QUARANTINE_LEVER)
         changed = project(worker_args, grant, unet_name)
         if changed:
-            state.present = present
-            state.previous = previous
+            state.present, state.previous = present, previous
         if changed or state.checkpoint:
-            state.checkpoint = unet_name
+            state.checkpoint, state.combo_key, state.artifacts, state.file_identities = (
+                unet_name, combo_key, artifacts, identities)
         return changed
     name = state.checkpoint
-    if not name or name == unet_name or name in covered:
+    if not name or (name != unet_name and name in covered):
+        return False
+    if name == unet_name and (
+        (not state.combo_key or not combo_key or state.combo_key == combo_key)
+        and (not state.artifacts or not artifacts or state.artifacts == artifacts)
+        and (not state.file_identities or not identities or state.file_identities == identities)
+    ):
         return False
     _restore(state)
     log.info("the slab-residency consent for %s does not cover %s. "
@@ -158,6 +198,38 @@ def _restore(state: ProjectionState) -> None:
     state.release()
 
 
+def withdraw_stale_projection(model: Any) -> bool:
+    """Restore policy when a projected grant no longer matches this model's stack or files."""
+    mesh = getattr(model, "mesh", None)
+    worker_args, state = getattr(mesh, "worker_args", None), getattr(mesh, "_projection_state", None)
+    if (not isinstance(worker_args, dict) or not isinstance(state, ProjectionState)
+            or state.policy is not worker_args or not state.checkpoint):
+        return False
+    if worker_args.get(QUARANTINE_LEVER) is not True:
+        state.release()
+        return False
+    unet_name = getattr(model, "unet_name", None)
+    try:
+        import folder_paths
+
+        path = folder_paths.get_full_path("diffusion_models", unet_name) if isinstance(unet_name, str) else None
+        if not path or unet_name != state.checkpoint:
+            _restore(state)
+            return True
+        options, loras = getattr(model, "options", None) or {}, getattr(model, "loras", ()) or ()
+        combo, artifacts = combo_identity(unet_name, options, str(path), loras)
+        identities = _stack_file_identities(str(path), loras, strict=True)
+    except Exception:
+        _restore(state)
+        return True
+    if ((state.combo_key and combo != state.combo_key)
+            or (state.artifacts and artifacts_digest(artifacts) != state.artifacts)
+            or (state.file_identities and identities != state.file_identities)):
+        _restore(state)
+        return True
+    return False
+
+
 def restore_before_price(mesh: Any, unet_name: str, covered: frozenset[str]) -> None:
     """Undo an unrelated projection without looking up or spending a new grant."""
     state = getattr(mesh, "_projection_state", None)
@@ -168,7 +240,7 @@ def restore_before_price(mesh: Any, unet_name: str, covered: frozenset[str]) -> 
 
 def _projection_grant(model_or_mesh: Any, unet_name: str, options: Any,
                       loras: Sequence[Any] = ()) -> tuple[Any, str, Any, str] | None:
-    """(grant, combo key, artifacts, path) for one checkpoint, or None."""
+    """(grant, combo key, artifacts, path) for one stack, or None."""
     import folder_paths
 
     path = folder_paths.get_full_path("diffusion_models", unet_name)
@@ -181,6 +253,30 @@ def _projection_grant(model_or_mesh: Any, unet_name: str, options: Any,
     return grant, combo, artifacts, str(path)
 
 
+def _apply_resolved_projection(
+    mesh: Any, worker_args: dict, grant: Any, unet_name: str,
+    combo: str, artifacts: Any, path: str, loras: Sequence[Any] = (),
+    *, covered: frozenset[str] = frozenset(),
+) -> tuple[bool, bool]:
+    """Apply a resolved grant after snapshot verification; return ``(ok, changed)``."""
+    ok, identities = verify_grant_snapshot(grant, path, loras)
+    if grant is not None and not ok:
+        state = _state(mesh, worker_args)
+        if state.checkpoint:
+            _restore(state)
+        log.warning("rescue consent snapshot changed before projection for %s", unet_name)
+        return False, False
+    if grant is None and not identities and _state(mesh, worker_args).file_identities:
+        _restore(_state(mesh, worker_args))
+        return True, False
+    art_sig = artifacts_digest(artifacts) if artifacts is not None else ""
+    changed = project_scoped(
+        mesh, worker_args, grant, unet_name, covered=covered,
+        combo_key=combo, artifacts=art_sig, file_identities=identities,
+    )
+    return True, changed
+
+
 def project_for_render(model: Any) -> bool:
     """Project standing rescue before topology and quarantine resolution."""
     try:
@@ -189,14 +285,17 @@ def project_for_render(model: Any) -> bool:
         unet_name = getattr(model, "unet_name", None)
         if not isinstance(worker_args, dict) or not isinstance(unet_name, str):
             return False
-
         options = getattr(model, "options", None) or {}
         loras = getattr(model, "loras", ()) or ()
         resolved = _projection_grant(mesh, unet_name, options, loras)
         if resolved is None:
+            withdraw_stale_projection(model)
             return False
         grant, combo, artifacts, path = resolved
-        changed = project_scoped(mesh, worker_args, grant, unet_name)
+        ok, changed = _apply_resolved_projection(
+            mesh, worker_args, grant, unet_name, combo, artifacts, path, loras)
+        if not ok:
+            return False
         if worker_args.get(QUARANTINE_LEVER) is True:
             audit_non_memo_grant(grant, combo_key=combo, artifacts=artifacts,
                                  unet_name=unet_name, path=path,
@@ -204,18 +303,14 @@ def project_for_render(model: Any) -> bool:
                                  loras=len(loras))
         return changed
     except Exception as exc:  # never block a render on the consent store
+        withdraw_stale_projection(model)
         log.warning("rescue consent not projected (%r)", exc)
         return False
 
 
 def project_for_loader(mesh: Any, unet_name: str, options: Any,
                        covered: frozenset[str] = frozenset()) -> RescueLoad | None:
-    """Project standing rescue before eager load, or restore prior policy.
-
-    Worker capacity checks can raise a card even when driver estimates do not.
-    Projecting here ensures that consent reaches the immediate load. Return the
-    evidence needed for a CAPACITY_CERTIFIED row when the grant is honored.
-    """
+    """Project standing rescue before eager load, or restore prior policy."""
     try:
         worker_args = getattr(mesh, "worker_args", None)
         if not isinstance(worker_args, dict) or not isinstance(unet_name, str):
@@ -227,8 +322,9 @@ def project_for_loader(mesh: Any, unet_name: str, options: Any,
     if resolved is None:
         return None
     grant, combo, artifacts, path = resolved
-    project_scoped(mesh, worker_args, grant, unet_name, covered=covered)
-    if grant is None or worker_args.get(QUARANTINE_LEVER) is not True:
+    ok, _changed = _apply_resolved_projection(
+        mesh, worker_args, grant, unet_name, combo, artifacts, path, covered=covered)
+    if not ok or grant is None or worker_args.get(QUARANTINE_LEVER) is not True:
         return None
     context = memo_context(unet_name, options)
     audit_non_memo_grant(grant, combo_key=combo, artifacts=artifacts,
@@ -312,15 +408,7 @@ def audit_non_memo_grant(grant: Any, *, combo_key: str, artifacts: Any, unet_nam
     # checkpoint replacement carries a new id that later rows cite, so each id
     # needs its own grant row, and one id still writes one row.
     token = (kind, combo_key, source, consent_id)
-    # Claim the token before the slow ledger write. A recycle that clears the
-    # map during the write then leaves the next generation free to write its
-    # own row; adding the token after the write would carry it across. The
-    # claim is one store of this call's own object, inside the try whose
-    # finally releases it, so an interruption anywhere cannot leave a claim
-    # with no row behind it. The release checks that the object is still this
-    # call's: after a recycle, a newer call may own the token and have written
-    # its row, and removing that claim would make the next bypass write the
-    # row again.
+    # Claim the token before the slow ledger write; finally releases only this call's own claim.
     claim = object()
     recorded = None
     try:
@@ -364,28 +452,10 @@ def reset_grant_audit() -> None:
 
 
 def capacity_consent_authorization(
-    model: Any,
-    requested: dict,
-    model_request: dict,
-    identity: dict,
-    combo_key: str,
-    context: dict,
-    lookup: GateLedgerLookup,
-    token: tuple[str, ...],
-    process_verdict: str | None,
+    model: Any, requested: dict, model_request: dict, identity: dict, combo_key: str,
+    context: dict, lookup: GateLedgerLookup, token: tuple[str, ...], process_verdict: str | None,
 ) -> Any:
-    """Preserve the class-U rescue exemption at the final residency authorization boundary.
-
-    A gate cannot prove cross-residency identity when stock cannot load the
-    checkpoint, so the ordinary no-PASS fallback must not erase an explicit
-    capacity rescue. This exemption applies only when slab residency was already
-    projected for this checkpoint, with no LoRA stack and no second model.
-
-    The normal authorization envelope retains dispatch, driver, and worker
-    rechecks. It carries no gate token or ledger authority: consent grants
-    residency for one dispatch, never a verdict. Return ``None`` when stock
-    fallback remains required.
-    """
+    """Preserve the class-U rescue exemption at the final residency authorization boundary."""
     from .. import __version__
     from ..mesh_residency import (
         CAPACITY_CONSENT_CONTRACT,
@@ -410,7 +480,6 @@ def capacity_consent_authorization(
         log.warning("normal render has no exact Gate PASS for the current %s state in %s; "
                     "forcing stock residency for this dispatch", state, where)
         if requested.get("slab_weights") is True:
-            # A stock refusal then names this, not the setting the user made.
             from .refusal_lead import note_forced_stock
 
             note_forced_stock(state, where)
@@ -419,20 +488,11 @@ def capacity_consent_authorization(
                 "capacity-rescue consent keeps slab residency for this dispatch (the "
                 "consent lets the load fit; it proves nothing about accuracy)", state, where)
     return NormalRenderAuthorization(
-        requested,
-        model_request,
-        {
-            "capability": CAPACITY_RESCUE_CONSENT_CAPABILITY,
-            "consent_contract": CAPACITY_CONSENT_CONTRACT,
-            "dgx_monarch": __version__,
-            "consent": dict(wire),
-            "comfy": identity["comfy"],
-            "artifact_digest": identity["digest"],
-            "combo_key": combo_key,
-            "model_request": copy.deepcopy(model_request),
-            "uncond_model_request": None,
-            "artifact_sets": [copy.deepcopy(identity)],
-            "capability_context": copy.deepcopy(context),
-        },
+        requested, model_request,
+        {"capability": CAPACITY_RESCUE_CONSENT_CAPABILITY, "consent_contract": CAPACITY_CONSENT_CONTRACT,
+         "dgx_monarch": __version__, "consent": dict(wire), "comfy": identity["comfy"],
+         "artifact_digest": identity["digest"], "combo_key": combo_key,
+         "model_request": copy.deepcopy(model_request), "uncond_model_request": None,
+         "artifact_sets": [copy.deepcopy(identity)], "capability_context": copy.deepcopy(context)},
         RESIDENCY_MODE_CAPACITY_CONSENT,
     )

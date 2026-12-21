@@ -359,17 +359,16 @@ def authorize_normal_render(
     carries the exact detailed artifact and capability snapshot so driver and
     worker preflight can reject any later byte, policy, or model drift.
     """
+    from ..mesh_safety import fleet_policy_is_risky
+    from .consent_projection import withdraw_stale_projection
+
+    withdraw_stale_projection(model)
     requested = dict(model.mesh.worker_args)
     model_request = copy.deepcopy(model.request_dict())
-    effective = resolve_effective_worker_args(
-        model, handle, requested_worker_args=requested)
-    from ..mesh_safety import fleet_policy_is_risky
-
+    effective = resolve_effective_worker_args(model, handle, requested_worker_args=requested)
     fsdp_proof_required = topology_requires_fsdp_proof(resolved_topology, model_request.get("loras"))
     fsdp_lora = topology_resolves_fsdp(resolved_topology) and not fsdp_proof_required
 
-    # Only a dual PASS, keyed on both slots, can grant a dual-model render its
-    # residency (nodes/gate_dual.py); a primary-only PASS never reaches it.
     if uncond_model_request is not None:
         from .gate_dual import authorize_dual
 

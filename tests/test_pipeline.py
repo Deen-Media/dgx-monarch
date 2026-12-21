@@ -1057,3 +1057,119 @@ def test_overlapping_pipelined_dispatches_each_settle_only_their_own_slots(monke
     assert (cond.state, cond.names) == (
         residency_record.MAY_HOLD, frozenset({"a.safetensors", "b.safetensors"}))
     residency_record.reset()
+
+
+def test_pipeline_sampler_serializes_concurrent_progress_bar_updates(monkeypatch):
+    import sys
+    import threading
+    import types
+
+    from dgx_monarch.nodes import samplers
+
+    updates: list[tuple[int, int]] = []
+    in_update = False
+    overlapped = False
+    contended = False
+    check_lock = threading.Lock()
+    first_entered = threading.Event()
+    second_contended = threading.Event()
+    first_call_done = False
+
+    real_lock = threading.Lock
+
+    class _ContentionLock:
+        def __init__(self):
+            self._inner = real_lock()
+
+        def __enter__(self):
+            nonlocal contended
+            if not self._inner.acquire(blocking=False):
+                contended = True
+                second_contended.set()
+                self._inner.acquire()
+            return self
+
+        def __exit__(self, *_a):
+            self._inner.release()
+
+    class _CheckingBar:
+        def __init__(self, total):
+            self.total = total
+
+        def update_absolute(self, value, total):
+            nonlocal in_update, overlapped, first_call_done
+            hold_first = False
+            with check_lock:
+                if in_update:
+                    overlapped = True
+                    second_contended.set()
+                in_update = True
+                if not first_call_done and value > 4:
+                    first_call_done = True
+                    hold_first = True
+            try:
+                if hold_first:
+                    first_entered.set()
+                    # Block deterministically until sibling either contends on bar_lock or overlaps.
+                    assert second_contended.wait(timeout=2.0)
+                updates.append((value, total))
+            finally:
+                with check_lock:
+                    in_update = False
+
+    from dgx_monarch import adoption_evidence
+
+    monkeypatch.setattr(samplers, "threading", types.SimpleNamespace(Lock=_ContentionLock))
+    monkeypatch.setitem(sys.modules, "comfy.utils", types.SimpleNamespace(ProgressBar=_CheckingBar))
+    monkeypatch.setattr(adoption_evidence, "require_inactive_context", lambda *_a: None)
+    monkeypatch.setattr(samplers, "conditioning_for_wire", lambda c: c)
+    monkeypatch.setattr(samplers, "krea2_ref_preflight_summary", lambda *_a: None)
+    monkeypatch.setattr(samplers, "text_rows_equal", lambda *_a: False)
+    monkeypatch.setattr(samplers, "_restore_requested_levers", lambda *_a: None)
+    monkeypatch.setattr(samplers, "_aggregate_render_outputs", lambda outs, _label: {"samples": outs})
+    monkeypatch.setattr(samplers, "_sampler_result", lambda batched: (batched,))
+
+    gate_calls = [True, False]
+    monkeypatch.setattr(samplers, "auto_gate_required", lambda *_a: gate_calls.pop(0) if gate_calls else False)
+    monkeypatch.setattr(samplers, "run_render", lambda *_a, **_k: {"samples": "seed0"})
+
+    captured_on_step: list = []
+
+    class _FakePipe:
+        def __init__(self, depth, on_step):
+            self.depth = depth
+            self.on_step = on_step
+            self.pushed = []
+            captured_on_step.append(on_step)
+
+        def push(self, _model, request, *_a, **_k):
+            self.pushed.append(request["noise_seed"])
+
+        def drain(self):
+            def worker(idx):
+                if idx == 1:
+                    assert first_entered.wait(timeout=2.0)
+                for _ in range(4):
+                    self.on_step({"step": 1, "total": 4})
+
+            threads = [threading.Thread(target=worker, args=(i,)) for i in range(len(self.pushed))]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=5.0)
+            return [{"samples": f"seed{s}"} for s in self.pushed]
+
+    monkeypatch.setattr(samplers, "RenderPipeline", _FakePipe)
+    model = SimpleNamespace(mesh=SimpleNamespace(pipeline_depth=2))
+    samplers.DGXMonarchKSamplerPipeline().sample(
+        model=model, seeds="1,2,3", steps=4, cfg=4.0, sampler_name="euler",
+        scheduler="normal", positive=[], negative=[], latent_image={"samples": "lat"}, denoise=1.0,
+    )
+    assert contended is True
+    assert overlapped is False
+    values = [v for v, _ in updates]
+    assert values == sorted(values)
+    assert values[0] == 4
+    assert values[-1] == 12
+    assert all(total == 12 for _, total in updates)
+    assert len(updates) == 9  # 1 sequential seed + 8 concurrent steps (2 seeds * 4 steps)

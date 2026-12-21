@@ -877,6 +877,7 @@ def _h3_rig(monkeypatch, tmp_path, *, preset: str) -> SimpleNamespace:
     monkeypatch.setitem(sys.modules, "folder_paths", folder_paths)
     monkeypatch.setattr(render_preflight, "sniff_checkpoint",
                         lambda _path: ("minimax_h3", "int8"))
+    monkeypatch.setattr("dgx_monarch.attention_pin_scope.read_safetensors_pin_configs", lambda _path: {})
     monkeypatch.setattr(driver_footprint, "file_size_bytes", lambda _path: DIT_BYTES)
     residency_record.reset()
     rpc: list = []

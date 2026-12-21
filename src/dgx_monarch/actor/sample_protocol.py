@@ -266,9 +266,7 @@ def run_sample(
                     rescue_consent=worker_env.sample_rescue_consent(request), sample_request=request)
                 worker_env.assert_resident_artifact_identity(
                     worker, "uncond", expected_artifacts[1])
-                # The driver keys every grant of a dual-model render on the
-                # conditional checkpoint (consent_waiver.stamp_request), so a card
-                # this rank raises names that checkpoint, not the one it holds.
+                # Non-pin accuracy cards on the uncond rank still bind the conditional stack.
                 accuracy_waiver.bind_model(
                     model_spec["unet_name"], model_spec.get("options"), model_spec.get("loras"),
                     getattr(worker, "topology", {}), getattr(worker, "world", 0), dispatch=True)
@@ -301,34 +299,37 @@ def run_sample(
                             worker, "uncond", expected_artifacts[1])
         if request.get("sage_kernel") and int(worker.topology.get("ulysses", 1)) * int(
                 worker.topology.get("ring", 1)) > 1:
-            # After the load, still inside the guard: only the loaded family's head dimension
-            # says which kernel runs (SAGE_AUTO is TORCH_FLASH at 256). A fresh load's
-            # injection checked it already; a reuse is checked here, where a Sage kernel
-            # whose package this rank lacks refuses on every rank before any collective.
             from ..adapters.attention_capability import raise_if_unbuilt
 
             raise_if_unbuilt(getattr(worker._attn, "effective_kernel", None) or request["sage_kernel"], None)
-        # Class K, and the driver retires the sample lease consumed: the bar
-        # refuses a sharded nvfp4 render of a family measured past the fidelity
-        # floor, the install's record is rank identical, and grants are live.
-        # Inside the load guard, so a refusing rank's peer refuses too rather
-        # than waiting out the group timeout; on the sample path, because a
-        # class-K grant lives for one dispatch and a load carries none.
         if quant_activation_scale.plan_for_topology(
                 worker.topology, dual_model_cfg=dm2_slot is not None):
             for loaded in (patcher, uncond_patcher):
                 if loaded is not None:
                     quant_activation_scale.assert_shard_quant_scale_covered(
                         loaded.model.diffusion_model)
-        # Class K too, under the same rules: a block pin the checkpoint or a
-        # LoRA sets runs where no sequence parallelism drops it, and an
-        # approximate one needs the Sol-Attn waiver (attention_pins.py).
-        pins = attention_pins.render_summary(worker, (patcher, uncond_patcher))
+        # Class K: each slot's block pins require a waiver bound to that slot's identity.
+        world_size = int(getattr(worker, "world", 0) or 0)
+        alone = world_size < 2
         resident = getattr(worker.store, "uncond" if dm2_slot == "uncond" else "current", None)
-        attention_pins.assert_waived(
-            pins, worker.topology, family=getattr(resident, "family", None),
-            alone=int(getattr(worker, "world", 0) or 0) < 2,
-            pinned_by=request["uncond_model"]["unet_name"] if dm2_slot == "uncond" else None)
+        pin_checks: list[tuple[Any, Any, str | None, str | None, dict[str, Any] | None]]
+        if dm2_slot != "uncond":
+            cond_slot = "cond" if (dm2_slot == "cond" or uncond_patcher is not None) else None
+            pin_checks = [(patcher, resident, None, cond_slot, None)]
+            if uncond_patcher is not None and isinstance(request.get("uncond_model"), dict):
+                uspec = request["uncond_model"]
+                pin_checks.append((uncond_patcher, getattr(worker.store, "uncond", None),
+                                   uspec["unet_name"], "uncond", uspec))
+        else:
+            uspec = request["uncond_model"]
+            pin_checks = [(patcher, resident, uspec["unet_name"], "uncond", uspec)]
+        for slot_patcher, slot_res, pinned_by, slot_name, card_model in pin_checks:
+            attention_pins.assert_waived(
+                attention_pins.render_summary(worker, (slot_patcher,)), worker.topology,
+                family=getattr(slot_res, "family", None), alone=alone, pinned_by=pinned_by,
+                slot=slot_name, card_model=card_model, world=world_size)
+        pins = attention_pins.render_summary(
+            worker, (patcher,) if uncond_patcher is None else (patcher, uncond_patcher))
         # Class P, inside the guard: ComfyUI nodes, sampling, and Ulysses head divisibility.
         context_windows_render.assert_supported(request, getattr(resident, "family", None))
         model_sampling_render.assert_resident_supported(request, resident, worker.store)
@@ -336,8 +337,7 @@ def run_sample(
         if worker.topology.get("ring", 1) > 1:
             worker._attn.prepare_native_attention()
         if readiness is not None:
-            rank_readiness.note_shared_scale(
-                quant_activation_scale.wrapped_linears(patcher, uncond_patcher))
+            rank_readiness.note_shared_scale(quant_activation_scale.wrapped_linears(patcher, uncond_patcher))
     except RenderCancelledError:
         if readiness is not None:  # crossed in the readiness slot, which the peers read as their cancel
             cancel_agreement.cross_cancel(worker)

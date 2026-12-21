@@ -44,6 +44,7 @@ def _finish_render(
     expected_adoption_request_sha256: str | None = None,
     expected_adoption_render_id_sha256: str | None = None,
     expected_adoption_setup_generation: int | None = None,
+    expected_render_id: str | None = None,
     telemetry_token: object | None = None,
 ) -> dict:
     """Cross-rank identity gate plus leader latent materialization."""
@@ -127,4 +128,5 @@ def _finish_render(
         out["_dgxm_denoised"] = denoised
     if adoption_evidence:
         out[_ADOPTION_EVIDENCE_RESULT_KEY] = adoption_evidence
-    return consent_waiver.stamp_result(out, results, latent)
+    return consent_waiver.stamp_result(
+        out, results, latent, expected_run_id=expected_render_id)

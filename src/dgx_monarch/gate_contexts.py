@@ -57,6 +57,30 @@ def ledger_summary(entries: list[dict[str, Any]]) -> dict[str, Any]:
             "latest": sorted(latest, key=lambda entry: entry.get("time", ""))[-8:]}
 
 
+def _resolved_topology_text(raw: Any) -> str:
+    """Format a capability context's ``resolved_topology`` for display, or ""."""
+    if isinstance(raw, str):
+        return raw.strip()
+    if not isinstance(raw, dict):
+        return ""
+    keys = ("ulysses", "ring", "cfg", "dp", "fsdp")
+    if any(key not in raw for key in keys):
+        return ""
+    parts: list[str] = []
+    for key, prefix in (("ulysses", "uly"), ("ring", "ring"), ("cfg", "cfg"), ("dp", "dp")):
+        val = raw[key]
+        if type(val) is not int or val < 1:
+            return ""
+        if val > 1:
+            parts.append(f"{prefix}{val}")
+    fsdp = raw["fsdp"]
+    if type(fsdp) is not bool:
+        return ""
+    if fsdp:
+        parts.append("fsdp")
+    return "+".join(parts) if parts else "single"
+
+
 def context_label(context: str | dict[str, Any] | None) -> str:
     """A few words for one context, as a ledger row stores it or as built: its
     preset (or Fleet) and its residency settings."""
@@ -70,8 +94,15 @@ def context_label(context: str | dict[str, Any] | None) -> str:
         return "an unreadable context"
     raw = value.get("worker_args")
     worker_args: dict[str, Any] = raw if isinstance(raw, dict) else {}
-    where = ("Fleet" if value.get("capability") else
-             f"topology {value.get('topology_preset', '?')}")
+    if value.get("capability"):
+        where = "Fleet"
+    else:
+        preset = value.get("topology_preset", "?")
+        where = f"topology {preset}"
+        if preset == "auto":
+            resolved = _resolved_topology_text(value.get("resolved_topology"))
+            if resolved:
+                where = f"{where} ({resolved})"
     if value.get("proof_scope"):
         where += " (FSDP clean reload)"
     slab, rss = (_SLAB.get(value, "auto") if isinstance(value, (bool, str)) else "auto"

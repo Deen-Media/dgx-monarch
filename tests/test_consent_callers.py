@@ -308,7 +308,8 @@ def test_an_explicit_global_drain_still_answers_all_clear_questions(cards, tmp_p
     waiver = pending.register_pending(pending.ConsentDescriptor(
         kind="waive-known-wrong:sol-attn", path=str(tmp_path / FIRST), artifact=FIRST,
         combo_key="a" * 24, artifacts="b" * 64,
-        memo_context={"combo_key": "a" * 24, "topology": "fsdp", "world": 2}))
+        memo_context={"combo_key": "a" * 24, "topology": "fsdp", "world": 2,
+                      "kernel": "pin:comfy_kitchen_sol:tau=0.7"}))
     cards("B", object(), OTHER)
     assert waiver and len(pending.pending_cards()) == 3
     recycle_drain.drop_residency_memos()

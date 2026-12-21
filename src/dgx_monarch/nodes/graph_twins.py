@@ -116,13 +116,10 @@ def shipped_files() -> frozenset[tuple[str, str]]:
 
 
 def _pins_attention(path: str) -> bool:
-    """Whether the file pins an attention kernel (attention_pins.py), from its header."""
-    from ..safetensors_header import read_safetensors_header
+    """Whether the file pins an approximate attention kernel (attention_pins.py), from its header."""
+    from ..attention_pin_scope import file_has_approximate_pin
 
-    try:
-        return any(name.endswith(_PIN_SUFFIX) for name in read_safetensors_header(path).tensors)
-    except Exception:  # an unreadable header could pin anything
-        return True
+    return file_has_approximate_pin(path)
 
 
 def _loras_pin(loras: tuple[str, ...]) -> bool:

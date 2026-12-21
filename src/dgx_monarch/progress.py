@@ -101,6 +101,7 @@ class ProgressReceiver:
 
         def pump():
             done = 0
+            step_error_logged = False
             while True:
                 try:
                     msg = self._receiver.recv().get(timeout=3600)
@@ -125,10 +126,15 @@ class ProgressReceiver:
                         token=self._step_token)
                 except Exception:
                     pass
-                if self._on_step is not None:
-                    self._on_step(msg)
-                elif pbar is not None:
-                    pbar.update_absolute(msg.get("step", 0), msg.get("total", self._total))
+                try:
+                    if self._on_step is not None:
+                        self._on_step(msg)
+                    elif pbar is not None:
+                        pbar.update_absolute(msg.get("step", 0), msg.get("total", self._total))
+                except Exception as exc:
+                    if not step_error_logged:
+                        step_error_logged = True
+                        log.warning("progress step callback failed; continuing stream: %r", exc)
 
         self._thread = threading.Thread(target=pump, name="dgxm-progress", daemon=True)
         self._thread.start()

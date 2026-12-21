@@ -29,14 +29,19 @@ import hashlib
 import json
 import os
 import secrets
+import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from . import consent_memo_file as memo_file
+from . import consent_stack_identity as stack_id
 from .consent_memo_file import ConsentStoreError as ConsentStoreError
+from .consent_memo_file import MemoSyncError as MemoSyncError
+from .consent_memo_file import MemoTimeoutError as MemoTimeoutError
 from .consent_memo_file import MemoUndecodableError as MemoUndecodableError
+from .consent_memo_file import write_deadline as write_deadline
 from .consent_record import ConsentRecord as ConsentRecord
 from .log import get_logger
 
@@ -91,26 +96,36 @@ def canonical_context(context: dict[str, Any]) -> str:
     return serialized
 
 
-def memo_key(kind: str, path: str, context: dict[str, Any]) -> str:
-    """Opaque key for one (kind, file identity, narrow context) authorization."""
-    return identity_key(kind, file_identity(path), context)
+def memo_key(kind: str, path: str, context: dict[str, Any],
+             lora_paths: Sequence[str] = ()) -> str:
+    """Opaque key for one (kind, file identities, narrow context) authorization."""
+    return identity_key(
+        kind, file_identity(path), context, stack_id.stack_identities(lora_paths, file_identity))
 
 
-def identity_key(kind: str, identity: str, context: dict[str, Any]) -> str:
-    """Bind the exact snapshot that the caller inspected."""
-    payload = f"{kind}\x00{identity}\x00{canonical_context(context)}"
+def identity_key(kind: str, identity: str, context: dict[str, Any],
+                 lora_identities: Sequence[str] = ()) -> str:
+    """Bind the exact file snapshot(s) that the caller inspected."""
+    tail = "\x00" + "\x00".join(lora_identities) if lora_identities else ""
+    payload = f"{kind}\x00{identity}\x00{canonical_context(context)}{tail}"
     return hashlib.sha256(payload.encode()).hexdigest()[:32]
 
 
 def record_key(record: ConsentRecord) -> str:
-    return identity_key(record.kind, record.file_identity, record.memo_context)
+    return identity_key(record.kind, record.file_identity, record.memo_context, record.lora_identities)
 
 
 def _bound(key: str, raw: object) -> ConsentRecord | None:
+    from .consent_kinds import consent_context
+
     record = ConsentRecord.from_json(raw)
-    if record is None or not record.combo_key or record.memo_context.get("combo_key") != record.combo_key:
+    if (record is None or not record.combo_key
+            or record.memo_context.get("combo_key") != record.combo_key
+            or len(record.lora_paths) != record.loras
+            or len(record.lora_identities) != record.loras):
         return None
     try:
+        consent_context(record.kind, **record.memo_context)
         return record if record_key(record) == key else None
     except (TypeError, ValueError, RecursionError):
         return None
@@ -176,8 +191,11 @@ def _read_unlocked() -> dict[str, Any]:
 
 def read() -> dict[str, Any]:
     """The whole memo file. A read failure degrades to empty, never to a grant."""
-    with _LOCK:
+    memo_file.acquire_thread_lock(_LOCK, memo_file.current_deadline(), MEMO_PATH)
+    try:
         return _read_unlocked()
+    finally:
+        _LOCK.release()
 
 
 def read_strict() -> dict[str, Any]:
@@ -211,7 +229,8 @@ def _prune(memo: dict[str, Any]) -> None:
             continue
         if now - record.granted_epoch < STALE_PRUNE_S:
             continue
-        if _current_identity(record.path) != record.file_identity:
+        if not stack_id.current_stack_matches(
+            record.path, record.file_identity, record.lora_paths, record.lora_identities, file_identity):
             consents.pop(key, None)
     while len(consents) > CONSENT_LIMIT:
         consents.pop(next(iter(consents)))
@@ -219,9 +238,13 @@ def _prune(memo: dict[str, Any]) -> None:
 
 def _mutate(apply: Callable[[dict[str, Any]], bool]) -> None:
     """Read, modify and durably replace the memo, or raise ConsentStoreError."""
+    deadline = memo_file.current_deadline()
+    if memo_file.deadline_exceeded(deadline):
+        raise MemoTimeoutError(f"consent memo {MEMO_PATH!r} timed out before writing")
     try:
         os.makedirs(os.path.dirname(MEMO_PATH), mode=0o700, exist_ok=True)
-        with _LOCK:
+        memo_file.acquire_thread_lock(_LOCK, deadline, MEMO_PATH)
+        try:
             lock_fd = -1
             try:
                 try:
@@ -230,37 +253,44 @@ def _mutate(apply: Callable[[dict[str, Any]], bool]) -> None:
                     fcntl = None  # type: ignore[assignment]
                 if fcntl is not None:
                     lock_fd = os.open(f"{MEMO_PATH}.lock", os.O_CREAT | os.O_RDWR, 0o600)
-                    fcntl.flock(lock_fd, fcntl.LOCK_EX)
+                    memo_file.acquire_file_lock(fcntl, lock_fd, deadline, MEMO_PATH)
                 try:
                     memo = _load_strict()
                 except MemoUndecodableError as exc:
-                    # Read whole and not a memo: no grant in it can be honored, so dropping
-                    # them all fails safe. The bytes are kept for whoever looks.
+                    # Read whole and not a memo: drop all grants and keep the bytes aside.
                     _set_aside_undecodable(exc)
                     memo = _empty()
                 if not apply(memo):
                     return
                 _prune(memo)
+                if memo_file.deadline_exceeded(deadline):
+                    raise MemoTimeoutError(f"consent memo {MEMO_PATH!r} timed out before writing")
                 memo_file.write_atomic(MEMO_PATH, memo)
             finally:
                 if lock_fd >= 0:
-                    os.close(lock_fd)
+                    active_exc = sys.exc_info()[0]
+                    try:
+                        os.close(lock_fd)
+                    except OSError as close_exc:
+                        if active_exc is None:
+                            raise
+                        log.warning("consent memo lock close failed after error: %s", close_exc)
+        finally:
+            _LOCK.release()
     except ConsentStoreError:
         raise  # an unreadable memo: its text already names the file and the step
     except (OSError, TypeError, ValueError) as exc:
         raise ConsentStoreError(f"consent memo {MEMO_PATH!r} could not be written: {exc}") from exc
 
 
-def lookup(kind: str, path: str, context: dict[str, Any]) -> ConsentRecord | None:
-    """The live authorization for this exact (kind, file, context), or None.
-
-    Every failure mode (missing file, unreadable memo, malformed row, a
-    checkpoint that no longer stats) returns None. Missing evidence is never a
-    grant.
-    """
+def lookup(kind: str, path: str, context: dict[str, Any], *,
+           lora_paths: Sequence[str] = ()) -> ConsentRecord | None:
+    """The live authorization for this exact (kind, files, context), or None."""
     try:
         rows = read()["consents"]
-        key = memo_key(kind, path, context)
+        key = memo_key(kind, path, context, lora_paths)
+    except MemoTimeoutError:
+        raise
     except (OSError, TypeError, ValueError, RecursionError):
         return None
     return _bound(key, rows.get(key))
@@ -283,7 +313,9 @@ def grant(record: ConsentRecord, key: str) -> ConsentRecord | None:
         nonlocal existing
         raw = record.as_json()
         if record.grant_revision is not None:
-            if _bound(key, raw) is None or file_identity(record.path) != record.file_identity:
+            if (_bound(key, raw) is None or not stack_id.current_stack_matches(
+                    record.path, record.file_identity, record.lora_paths,
+                    record.lora_identities, file_identity)):
                 raise GrantChanged
             existing = _bound(key, memo["consents"].get(key))
             if existing is not None:
@@ -324,7 +356,11 @@ def remove_grant(
         removed = True
         return True
 
-    _mutate(apply)
+    try:
+        _mutate(apply)
+    except MemoSyncError as exc:
+        exc.outcome = (removed, record)
+        raise
     return removed, record
 
 
@@ -345,7 +381,11 @@ def revoke_where(match: Callable[[str, ConsentRecord], bool]) -> list[tuple[str,
                 removed.append((key, record))
         return bool(removed)
 
-    _mutate(apply)
+    try:
+        _mutate(apply)
+    except MemoSyncError as exc:
+        exc.outcome = removed
+        raise
     return removed
 
 
@@ -370,54 +410,47 @@ def list_active(memo: dict[str, Any] | None = None) -> list[dict[str, Any]]:
         if record is None:
             continue
         rows.append({
-            "id": record.id,
-            **record.revision_fields(),
-            "key": key,
-            "kind": record.kind,
-            "class": record.waiver_class,
-            "artifact": record.artifact,
-            "granted_at": record.granted_at,
+            "id": record.id, **record.revision_fields(), "key": key,
+            "kind": record.kind, "class": record.waiver_class,
+            "artifact": record.artifact, "granted_at": record.granted_at,
             "consent_source": record.consent_source,
             # Expose narrow context fields that distinguish grants for one checkpoint:
-            # topology/world for accuracy or loader dtype for residency. Omit the
-            # opaque combination hash so the operator can identify the row to revoke.
-            "context": {name: str(value)
-                        for name, value in (record.memo_context or {}).items()
+            # topology/world/kernel for accuracy or loader dtype for residency.
+            "context": {name: str(value) for name, value in (record.memo_context or {}).items()
                         if name != "combo_key"},
-            "stale": _current_identity(record.path) != record.file_identity,
+            "stale": not stack_id.current_stack_matches(
+                record.path, record.file_identity, record.lora_paths,
+                record.lora_identities, file_identity),
         })
     return rows
 
 
 def headless_memo(kind: str, path: str, context: dict[str, Any], *, source: str,
-                  target_guard: str, waiver_class: str, reason: str) -> ConsentRecord:
-    """The process memo a headless source grants for this exact question.
-
-    The same fields a panel accept persists, the checkpoint's artifact columns
-    included as a card's carry them, made once per memo key and source and
-    remade when the checkpoint's identity changes. Raises ``OSError`` when the
-    checkpoint does not stat, which the resolver reads as no grant.
-    """
+                  target_guard: str, waiver_class: str, reason: str,
+                  lora_paths: Sequence[str] = ()) -> ConsentRecord:
+    """The process memo a headless source grants for this exact question."""
     from .gate_audit_vocab import new_consent_id, waiver_key
 
+    ordered_loras = tuple(str(lp) for lp in lora_paths)
     identity = file_identity(path)
-    slot = (identity_key(kind, identity, context), source)
+    lora_ids = stack_id.stack_identities(ordered_loras, file_identity)
+    slot = (identity_key(kind, identity, context, lora_ids), source)
     with _LOCK:
         record = _HEADLESS.get(slot)
-    if record is not None and record.file_identity == identity:
+    if record is not None and record.file_identity == identity and record.lora_identities == lora_ids:
         return record
-    # Outside the lock: the sample reads up to 3 MiB of the checkpoint.
     from .gate_artifacts import UNRESOLVED_SIGNATURES
     from .gate_ledger import artifact_set_signature, artifact_signature
 
-    signature = artifact_signature(path)
-    if signature in UNRESOLVED_SIGNATURES or file_identity(path) != identity:
+    signatures = [artifact_signature(path), *(artifact_signature(lp) for lp in ordered_loras)]
+    if (any(sig in UNRESOLVED_SIGNATURES for sig in signatures)
+            or not stack_id.current_stack_matches(path, identity, ordered_loras, lora_ids, file_identity)):
         raise OSError(f"{os.path.basename(path)} has no stable artifact identity")
-    artifacts = artifact_set_signature([signature])
+    artifacts = artifact_set_signature(signatures)
     combo = str(context.get("combo_key", "") or "")
     with _LOCK:
         record = _HEADLESS.get(slot)
-        if record is not None and record.file_identity == identity:
+        if record is not None and record.file_identity == identity and record.lora_identities == lora_ids:
             return record
         record = ConsentRecord(
             id=new_consent_id(), grant_revision=new_revision(), kind=kind, target_guard=target_guard,
@@ -426,9 +459,9 @@ def headless_memo(kind: str, path: str, context: dict[str, Any], *, source: str,
             granted_at=time.strftime("%Y-%m-%d %H:%M:%S"), granted_epoch=time.time(),
             consent_source=source, reason=reason, ledger_key=waiver_key(kind, combo),
             combo_key=combo or None, artifacts=artifacts.current,
-            artifacts_legacy=artifacts.legacy,
-            artifacts_legacy_complete=artifacts.legacy_complete,
-            unet_name=os.path.basename(path))
+            artifacts_legacy=artifacts.legacy, artifacts_legacy_complete=artifacts.legacy_complete,
+            unet_name=os.path.basename(path), loras=len(ordered_loras),
+            lora_paths=ordered_loras, lora_identities=lora_ids)
         _HEADLESS[slot] = record
         while len(_HEADLESS) > CONSENT_LIMIT:
             _HEADLESS.pop(next(iter(_HEADLESS)))

@@ -382,13 +382,14 @@ def _answer_from(rank: int, reply: Any, elapsed: float, *,
                           elapsed_s=elapsed)
     host = str(reply.get("host") or "")
     reported = reply.get("rank")
+    if reported is not None and type(reported) is not int:
+        return RankAnswer(rank, host, elapsed_s=elapsed, silent="answered with an invalid rank")
     # Fleet Workers report group rank zero. Keep the physical index on the answer.
     if type(reported) is int and reported != (0 if independent else rank):
         message = ("Fleet actor %d answered as rank %d instead of zero" if independent
                    else "cross-rank capacity: rank %d answered as rank %d")
         safe_call(log.warning, message, rank, reported)
-        return RankAnswer(rank, host, elapsed_s=elapsed,
-                          silent="answered as another rank")
+        return RankAnswer(rank, host, elapsed_s=elapsed, silent="answered as another rank")
     if isinstance(reply.get("stalled"), dict):  # a stuck read holds the Worker's I/O thread: it could not price
         from .actor.worker_io import stalled_words
         return RankAnswer(rank, host, elapsed_s=elapsed, silent=stalled_words(reply["stalled"]),
@@ -502,22 +503,22 @@ def collect(handle: Any, request: dict, world: int, *,
 
 def agree_sample(handle: Any, request: dict, *, deadline: float | None = None, setup_token: Any = None) -> None:
     """Agree the render's checkpoints before parity and dispatch."""
+    from functools import partial
+
     from . import dual_bake_prequote, mesh_builds
 
-    mesh_builds.refuse_two_builds(handle)  # before any rank loads or waits on a peer
-    dual_bake_prequote.agree(handle, request, deadline=deadline, setup_token=setup_token, price=agree_or_refuse)
+    mesh_builds.refuse_two_builds(handle)
+    mode = request.get("_dgxm_normal_residency_mode") if isinstance(request, Mapping) else None
+    price = (partial(agree_or_refuse, residency_mode=mode) if isinstance(mode, str) else agree_or_refuse)
+    dual_bake_prequote.agree(handle, request, deadline=deadline, setup_token=setup_token, price=price)
 
 
 def agree_load(handle: Any, unet_name: str, options: dict | None,
                lora_stack: list | None, slot: str, keep: Any = ()) -> None:
-    """Agree one eager loader-node load before any rank allocates.
-
-    ``keep`` names the checkpoints the same graph loads, so a model the graph's
-    other loader placed seconds earlier is never offered as an old model.
-    """
+    """Agree one eager loader-node load before any rank allocates."""
     from . import mesh_builds
 
-    mesh_builds.refuse_two_builds(handle)  # a fleet on two builds is refused before its first load
+    mesh_builds.refuse_two_builds(handle)
     agree_or_refuse(
         handle,
         quote_request([{"unet_name": unet_name, "options": options,
@@ -529,20 +530,19 @@ def agree_or_refuse(handle: Any, request: dict, *,
                     unet_name: str = "this checkpoint",
                     deadline: float | None = None, recheck: Callable[[], None] | None = None,
                     deadline_s: float = CAPACITY_QUOTE_DEADLINE_S,
-                    keep: frozenset[str] = frozenset()) -> None:
+                    keep: frozenset[str] = frozenset(),
+                    residency_mode: str | None = None) -> None:
     """Agree before allocation on multi-rank groups. A failed price never evicts or latches."""
     world = int(getattr(handle, "world", 0) or 0)
     if world < 2 or getattr(handle, "workers", None) is None:
         return
-    if deadline is None:
-        answers = collect(handle, request, world, deadline_s=deadline_s)
-    else:
-        answers = collect(handle, request, world, deadline=deadline)
+    answers = (collect(handle, request, world, deadline_s=deadline_s)
+               if deadline is None else collect(handle, request, world, deadline=deadline))
     if recheck is not None:
         recheck()
     if deadline is not None and time.monotonic() >= deadline:
         raise TimeoutError("capacity agreement exceeded the shared deadline")
-    with _observe_refusal(handle):
+    with _observe_refusal(handle, residency_mode):
         decide(answers, world, unet_name=unet_name, deadline_s=deadline_s,
                allow_clear=clear_replay.supports_request(answers, request, handle),
                keep=keep | old_model.named_in(request.get("specs")) | old_model.graph_names(),
@@ -550,17 +550,18 @@ def agree_or_refuse(handle: Any, request: dict, *,
 
 
 @contextmanager
-def _observe_refusal(handle: Any) -> Iterator[None]:
+def _observe_refusal(handle: Any, residency_mode: str | None = None) -> Iterator[None]:
     """Observe once at the driver. An observation failure never replaces a refusal."""
     try:
         yield
     except BaseException as exc:
         if isinstance(exc, old_model.OldModelRefusal):
-            exc.fleet = handle  # its card may reset this fleet and no later one
-        from .consent_observe import observe_refusal
+            exc.fleet = handle
+        from .consent_observe import observe_for_dispatch
 
         try:
-            observe_refusal(exc, getattr(handle, "active_worker_args", None))
+            args = getattr(handle, "active_worker_args", None)
+            observe_for_dispatch(exc, args, residency_mode=residency_mode)
         except BaseException as observe_exc:
             safe_note(exc, "cross-rank capacity offer observation failed", observe_exc)
         raise

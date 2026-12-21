@@ -36,11 +36,9 @@ STANDING_REASON = ("Capacity rescue is allowed without asking: when stock reside
 # inside the route's own 20 s (consent_routes._ACTION_TIMEOUT_S), and by the
 # route's deadline, so a change whose route gave up while it waited never acts.
 # An ON checks the deadline again between its row and its memo, with the same
-# margin. The memo write after it (consent_store) is not bounded, so an ON can
-# still land late, when another writer holds the memo's lock or when its own
-# fsyncs on a slow disk outlast the margin. An OFF posted meanwhile waits its
-# turn: if the ON still waits when that wait ends, the OFF is refused and the
-# user turns rescue off again; otherwise the OFF turns rescue off.
+# margin, and bounds the memo thread and file locks to the route deadline. An
+# OFF posted meanwhile waits its turn without a memo deadline so turning rescue
+# off still stands if the request timed out waiting on the memo lock.
 _LOCK = threading.Lock()
 _LOCK_WAIT_S = 5.0
 _DEADLINE_MARGIN_S = 1.0
@@ -59,24 +57,27 @@ def _row(value: bool, source: str) -> str | None:
         revoked_by="user" if not value else None)
 
 
-def _save(value: bool) -> tuple[bool, str | None]:
+def _save(value: bool, deadline: float | None = None) -> tuple[bool, str | None]:
     """Write the toggle: (whether it now reads ``value``, the store's error or None).
 
-    The store raises when the memo's directory did not sync after its replace,
-    and the memo then already reads the new value, so the memo as read decides,
-    not the error. A memo whose bytes are not a memo reads as off: it holds no
-    grant, and the next write sets it aside. One the OS will not let the store
-    read may hold either value, so the toggle did not change."""
+    A pre-replace ``ConsentStoreError`` (including timeout) always reports
+    ``False``. Only ``MemoSyncError`` (raised after ``os.replace`` landed)
+    re-checks for torn/undecodable bytes; if the replaced file is intact or
+    temporarily unreadable after commit, the replacement stands.
+    """
     try:
-        consent_store.set_auto_rescue(value)
-    except consent_store.ConsentStoreError as exc:
+        with consent_store.write_deadline(deadline if value else None):
+            consent_store.set_auto_rescue(value)
+    except consent_store.MemoSyncError as exc:
         try:
             now = consent_store.read_strict()["auto_rescue"] is True
         except consent_store.MemoUndecodableError:
             now = False
         except consent_store.ConsentStoreError:
-            return False, str(exc)
+            return True, str(exc)
         return now is value, str(exc)
+    except consent_store.ConsentStoreError as exc:
+        return False, str(exc)
     return True, None
 
 
@@ -101,7 +102,7 @@ def _change(value: bool, source: str, deadline: float | None) -> tuple[int, dict
                         "by the time its grant row was written, so the toggle did not change, and the ledger shows "
                         "a standing grant that nothing honours, the safe direction", source)
             return 503, {"ok": False, "detail": "the request ran out of time, so the toggle did not change"}
-    took, unsaved = _save(value)
+    took, unsaved = _save(value, deadline)
     if not took:
         return 503, {"ok": False, "detail": f"the toggle could not be saved and did not change: {unsaved}"}
     told = [] if unsaved is None else [

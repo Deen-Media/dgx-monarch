@@ -51,8 +51,11 @@ ULY2 = {"ulysses": 2, "ring": 1, "cfg": 1, "dp": 1, "fsdp": False}
 @pytest.fixture
 def rig(tmp_path, monkeypatch):
     """A driver and a worker on one box: a checkpoint, a consent store and a ledger."""
+    import struct
+
     checkpoint = tmp_path / UNET
-    checkpoint.write_bytes(b"weights" * 64)
+    header = json.dumps({"blocks.0.w": {"dtype": "BF16", "shape": [32], "data_offsets": [0, 64]}}).encode("utf-8")
+    checkpoint.write_bytes(struct.pack("<Q", len(header)) + header + b"\x00" * 64)
     output = tmp_path / "output"
     output.mkdir()
     folder_paths = types.ModuleType("folder_paths")
@@ -85,10 +88,10 @@ def _forget_unreadable_env():
     accuracy_waiver._ENV_UNREADABLE.clear()
 
 
-def _model():
+def _model(attention="TORCH_FLASH"):
     # The world that matters is the one on the wire, threaded to `stamp_request`
     # separately; nothing under test reads a world off the model.
-    mesh = types.SimpleNamespace(worker_args={}, attention="TORCH_FLASH")
+    mesh = types.SimpleNamespace(worker_args={}, attention=attention)
     return types.SimpleNamespace(unet_name=UNET, options={}, loras=(), mesh=mesh)
 
 
@@ -96,13 +99,13 @@ def _topo(topology=RING2):
     return types.SimpleNamespace(**topology)
 
 
-def _grant_from_the_panel(rig, kind, topology=RING2, world=2, guard=None):
+def _grant_from_the_panel(rig, kind, topology=RING2, world=2, guard=None, kernel=None):
     """Grant a waiver the way the panel does: card, then one click."""
     from dgx_monarch.nodes.consent_rescue import artifacts_digest, combo_identity
 
     combo, artifacts = combo_identity(UNET, {}, rig.checkpoint)
     context = accuracy_waiver.waiver_context(
-        combo_key=combo, topology=topology, world=world)
+        combo_key=combo, topology=topology, world=world, kernel=kernel)
     card = consent_pending.register_pending(consent_pending.ConsentDescriptor(
         kind=kind, path=rig.checkpoint, memo_context=context, combo_key=combo,
         artifacts=artifacts_digest(artifacts), unet_name=UNET,
@@ -906,13 +909,15 @@ def test_a_value_naming_one_wired_kind_never_warns_from_another_kinds_arm(
     unreadable while the sol waiver lands (a false warning, recorded 2026-08-18).
     """
     monkeypatch.setenv("DGXM_WAIVE_KNOWN_WRONG", SOL_ATTN)
-    context = accuracy_waiver.waiver_context(
+    ring_context = accuracy_waiver.waiver_context(
         combo_key="c", topology=ULY2, world=2)
+    sol_context = accuracy_waiver.waiver_context(
+        combo_key="c", topology=ULY2, world=2, kernel="widget:sol_attn:tau=0.7")
     with caplog.at_level("WARNING"):
         assert consent_pending.resolve(
-            kind=RING_KIND, path=rig.checkpoint, context=context) is None
+            kind=RING_KIND, path=rig.checkpoint, context=ring_context) is None
         granted = consent_pending.resolve(
-            kind=SOL_KIND, path=rig.checkpoint, context=context)
+            kind=SOL_KIND, path=rig.checkpoint, context=sol_context)
     assert granted is not None and granted.consent_source == "env"
     assert not [record for record in caplog.records
                 if "names nothing this build can waive" in record.getMessage()]
@@ -924,7 +929,8 @@ def test_the_whole_driver_loop_grants_only_the_kind_the_value_names(
     monkeypatch.setenv("DGXM_WAIVE_KNOWN_WRONG", SOL_ATTN)
     with caplog.at_level("WARNING"):
         grants = consent_waiver.live_grants(
-            path=rig.checkpoint, combo_key="c", topo=_topo(ULY2), world=2)
+            path=rig.checkpoint, combo_key="c", topo=_topo(ULY2), world=2,
+            sol_kernel="widget:sol_attn:tau=0.7")
     assert list(grants) == [SOL_KIND]
     assert not [record for record in caplog.records
                 if "names nothing this build can waive" in record.getMessage()]
@@ -935,7 +941,8 @@ def test_a_typo_beside_a_good_name_is_still_reported(rig, monkeypatch, caplog):
     monkeypatch.setenv("DGXM_WAIVE_KNOWN_WRONG", f"{SOL_ATTN},ring_pda")
     with caplog.at_level("WARNING"):
         grants = consent_waiver.live_grants(
-            path=rig.checkpoint, combo_key="c", topo=_topo(ULY2), world=2)
+            path=rig.checkpoint, combo_key="c", topo=_topo(ULY2), world=2,
+            sol_kernel="widget:sol_attn:tau=0.7")
     assert list(grants) == [SOL_KIND]
     said = [record.getMessage() for record in caplog.records
             if "names nothing this build can waive" in record.getMessage()]
@@ -1179,12 +1186,12 @@ def test_a_typed_refusal_does_not_wedge_the_fleet_before_the_waiver_is_spent(
 SOL_KIND = "waive-known-wrong:sol-attn"
 
 
-def _sol_refusal():
+def _sol_refusal(tau=1.0):
     """The refusal the kernel wrapper raises with no grant in scope."""
     from dgx_monarch.adapters import sol_attention
 
     with pytest.raises(UnsupportedModelError) as raised:
-        sol_attention._assert_waived("minimax_h3")
+        sol_attention._assert_waived("minimax_h3", tau)
     return raised.value
 
 
@@ -1246,10 +1253,13 @@ def test_the_sol_attn_waiver_walks_refuse_card_consent_requeue_stamp_render(
         "the waiver is the very next dispatch")
 
     # 4. CONSENT. One click on the card the refusal raised.
-    _grant_from_the_panel(rig, SOL_KIND, topology=ULY2, guard=H3_SOL_ATTN)
+    _grant_from_the_panel(
+        rig, SOL_KIND, topology=ULY2, guard=H3_SOL_ATTN,
+        kernel="widget:sol_attn:tau=1.0")
 
     # 5. RE-QUEUE AND STAMP. The driver puts the grant on the wire.
-    request = _worker_request(rig, _model(), topology=ULY2, render_id="sol-2")
+    request = _worker_request(
+        rig, _model("SOL_ATTN_TAU1.0"), topology=ULY2, render_id="sol-2")
     assert list(request[accuracy_waiver.REQUEST_KEY]) == [SOL_KIND]
 
     # 6. RENDER. The worker activates it and the guard now proceeds, twice,
@@ -1259,8 +1269,8 @@ def test_the_sol_attn_waiver_walks_refuse_card_consent_requeue_stamp_render(
     _bind_worker(topology=ULY2)
     from dgx_monarch.adapters import sol_attention
 
-    sol_attention._assert_waived("minimax_h3")
-    sol_attention._assert_waived("minimax_h3")
+    sol_attention._assert_waived("minimax_h3", 1.0)
+    sol_attention._assert_waived("minimax_h3", 1.0)
 
     # 7. STAMPED. One entry, not two: the ledger records the dispatch, not the
     #    call count.
@@ -1274,17 +1284,20 @@ def test_a_revoked_sol_waiver_refuses_the_next_render(rig):
     """Grants are read per call, so a revocation lands on the next render."""
     from dgx_monarch.adapters import sol_attention
 
-    _grant_from_the_panel(rig, SOL_KIND, topology=ULY2, guard=H3_SOL_ATTN)
-    request = _worker_request(rig, _model(), topology=ULY2, render_id="sol-3")
+    _grant_from_the_panel(
+        rig, SOL_KIND, topology=ULY2, guard=H3_SOL_ATTN,
+        kernel="widget:sol_attn:tau=1.0")
+    request = _worker_request(
+        rig, _model("SOL_ATTN_TAU1.0"), topology=ULY2, render_id="sol-3")
     accuracy_waiver.clear()
     assert accuracy_waiver.activate(request) == 1
     _bind_worker(topology=ULY2)
-    sol_attention._assert_waived("minimax_h3")
+    sol_attention._assert_waived("minimax_h3", 1.0)
 
     accuracy_waiver.clear()  # the next dispatch carries no grant
     _bind_worker(topology=ULY2)
     with pytest.raises(UnsupportedModelError):
-        sol_attention._assert_waived("minimax_h3")
+        sol_attention._assert_waived("minimax_h3", 1.0)
 
 
 SHARD_KIND = "waive-known-wrong:shard-quant"
@@ -1331,8 +1344,9 @@ def test_the_ring_pad_and_sol_attn_grants_live_until_revoked_too(rig, kind, guar
     """The ring_pad and sol_attn grants have the same lifetime: nothing consumes
     the memo, so every dispatch of the combination, topology and world carries
     the grant, and the revoke ends it on the next."""
-    card, _combo = _grant_from_the_panel(rig, kind, topology=RING2, guard=guard)
-    model = _model()
+    kernel = "widget:sol_attn:tau=1.0" if kind == SOL_KIND else None
+    model = _model("SOL_ATTN_TAU1.0" if kind == SOL_KIND else "TORCH_FLASH")
+    card, _combo = _grant_from_the_panel(rig, kind, topology=RING2, guard=guard, kernel=kernel)
     ids = []
     for number in range(3):
         request = _worker_request(rig, model, topology=RING2, render_id=f"k-{number}")
@@ -1353,8 +1367,9 @@ def test_the_ring_pad_and_sol_attn_grants_live_until_revoked_too(rig, kind, guar
     ("waive-known-wrong:sol-attn", H3_SOL_ATTN),
 ])
 def test_the_ring_pad_and_sol_attn_grants_stop_at_their_topology_and_world(rig, kind, guard):
-    _grant_from_the_panel(rig, kind, topology=RING2, guard=guard)
-    model = _model()
+    kernel = "widget:sol_attn:tau=1.0" if kind == SOL_KIND else None
+    model = _model("SOL_ATTN_TAU1.0" if kind == SOL_KIND else "TORCH_FLASH")
+    _grant_from_the_panel(rig, kind, topology=RING2, guard=guard, kernel=kernel)
     assert accuracy_waiver.REQUEST_KEY in _worker_request(
         rig, model, topology=RING2, render_id="s-a")
     consent_waiver.retire_audit("s-a")
@@ -1386,9 +1401,21 @@ def test_a_checkpoint_pin_grant_and_its_use_row_carry_the_pin_guard(rig):
     run, so the grant, the dispatch stamp, the worker's proceed and the
     driver's permanent use row are driven through the real modules here.
     """
+    import struct
+    from pathlib import Path
+
     from dgx_monarch import attention_pins
 
-    _grant_from_the_panel(rig, SOL_KIND, topology=CFG2, guard=PIN_SOL_ATTN)
+    cfg_raw = json.dumps({"attention": "comfy_kitchen_sol", "tau": 0.7}).encode()
+    hdr = json.dumps({
+        "blocks.0.attn.comfy_attention.config": {
+            "dtype": "U8", "shape": [len(cfg_raw)], "data_offsets": [0, len(cfg_raw)],
+        },
+    }).encode()
+    Path(rig.checkpoint).write_bytes(struct.pack("<Q", len(hdr)) + hdr + cfg_raw)
+    _grant_from_the_panel(
+        rig, SOL_KIND, topology=CFG2, guard=PIN_SOL_ATTN,
+        kernel="pin:comfy_kitchen_sol:tau=0.7")
     accuracy_waiver.activate(_worker_request(rig, _model(), topology=CFG2, render_id="r-pin"))
     _bind_worker(topology=CFG2)
     pinned = {"comfy_kitchen_sol tau=0.7": 40}
@@ -1401,6 +1428,7 @@ def test_a_checkpoint_pin_grant_and_its_use_row_carry_the_pin_guard(rig):
     assert grant["target_guard"] == PIN_SOL_ATTN and grant["waiver_kind"] == SOL_KIND
     assert use["target_guard"] == PIN_SOL_ATTN and use["verdict"] == "WAIVER"
     assert use["run_id"] == "r-pin" and use["stamp"].startswith("rendered-under-waiver")
+    assert use["memo_context"] == grant["memo_context"]
 
 
 def test_a_use_row_whose_directory_will_not_sync_says_it_is_in_the_ledger(rig, monkeypatch, caplog):
@@ -1428,3 +1456,40 @@ def test_a_use_row_whose_directory_will_not_sync_says_it_is_in_the_ledger(rig, m
     assert "was not written" not in said
     use = [row for row in GateLedger(rig.output).entries() if row.get("action") == "use"]
     assert [row["run_id"] for row in use] == ["r-unsynced"]
+
+
+def test_foreign_run_id_stamp_cannot_spend_or_retire_another_renders_audit_facts(rig, monkeypatch):
+    """Overlapping dispatches carry distinct render IDs: a foreign stamp in
+    render B's results must not write a use row or retire render A's facts."""
+    monkeypatch.setenv("DGXM_WAIVE_KNOWN_WRONG", "ring_pad")
+    req_a = _worker_request(rig, _model(), render_id="render-a")
+    _worker_request(rig, _model(), render_id="render-b")
+    assert "render-a" in consent_waiver._PENDING_AUDIT
+    assert "render-b" in consent_waiver._PENDING_AUDIT
+
+    accuracy_waiver.activate(req_a)
+    _bind_worker()
+    base.assert_ulysses_only_padding(2, 1)
+    foreign_stamps = accuracy_waiver.stamps()
+
+    # Render B carries render A's stamp in its worker results and an inherited stamp from an older run.
+    source = {consent_waiver.STAMPED_RESULT_KEY: [{"run_id": "earlier-run", "guard": "ring_pad"}]}
+    out_b: dict = {}
+    consent_waiver.stamp_result(
+        out_b, [{"waived": foreign_stamps}], source, expected_run_id="render-b",
+    )
+    # Foreign stamp was ignored: render-a's audit facts stay intact and no use row was written.
+    assert "render-a" in consent_waiver._PENDING_AUDIT
+    assert [r for r in GateLedger(rig.output).entries() if r.get("action") == "use"] == []
+    # Inherited stamp from the input latent still propagates cleanly.
+    assert out_b[consent_waiver.STAMPED_RESULT_KEY] == [
+        {"run_id": "earlier-run", "guard": "ring_pad", "inherited": True},
+    ]
+
+    # When render A finishes with its own expected_run_id, its stamp is recorded and retired once.
+    out_a: dict = {}
+    consent_waiver.stamp_result(out_a, [{"waived": foreign_stamps}], expected_run_id="render-a")
+    assert "render-a" not in consent_waiver._PENDING_AUDIT
+    assert "render-b" in consent_waiver._PENDING_AUDIT
+    use = [r for r in GateLedger(rig.output).entries() if r.get("action") == "use"]
+    assert [r["run_id"] for r in use] == ["render-a"]

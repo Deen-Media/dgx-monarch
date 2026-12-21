@@ -354,10 +354,14 @@ def live_grant(*, path: str, unet_name: str, options: Mapping[str, Any] | None,
     operator-approved context.
     """
     try:
+        from ..consent_stack_identity import resolve_lora_paths
+
         combo_key_value, artifacts = (
             combo if combo is not None else combo_identity(unet_name, options, path, loras))
+        lora_paths = resolve_lora_paths(loras)
         context = memo_context(unet_name, options, loras)
-        grant = consent_pending.resolve(kind=RESCUE_KIND, path=path, context=context)
+        grant = (consent_pending.resolve(kind=RESCUE_KIND, path=path, context=context, lora_paths=lora_paths)
+                 if lora_paths else consent_pending.resolve(kind=RESCUE_KIND, path=path, context=context))
         if grant is None:
             return None
         granted_scope = grant.capability_context

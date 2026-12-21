@@ -209,7 +209,8 @@ def test_an_exact_pinned_kernel_is_recorded_and_asks_nothing(monkeypatch):
 def test_a_granted_sol_waiver_lets_the_pin_run_and_stamps_once():
     accuracy_waiver.activate(None)
     accuracy_waiver._scope().grants[SOL_KIND] = {
-        "id": "a" * 32, "kind": SOL_KIND, "consent_source": "panel"}
+        "id": "a" * 32, "kind": SOL_KIND, "consent_source": "panel",
+        "kernel": "pin:comfy_kitchen_sol:tau=0.7"}
     summary = attention_pins.render_summary(_worker(cfg=2), [make_patcher([Block(sol())])])
     attention_pins.assert_waived(summary, {"cfg": 2})
     attention_pins.assert_waived(summary, {"cfg": 2})

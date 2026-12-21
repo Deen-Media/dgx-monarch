@@ -30,6 +30,9 @@ docs/THREAT_MODEL.md lists every route above.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import importlib
+import sys
 import threading
 import time
 from collections.abc import Mapping
@@ -179,7 +182,7 @@ def _workers() -> list:
     (panel, dgxm top, scrapers). At most one refresh is in flight; the others
     serve the cached snapshot. A failed refresh never overwrites a good
     snapshot: it only bumps the timestamp, so retries back off for one TTL."""
-    from ..mesh import _MESHES  # driver-local registry; read-only peek
+    mesh_mod = sys.modules.get("dgx_monarch.mesh") or importlib.import_module("dgx_monarch.mesh")
 
     with _CACHE_LOCK:
         if time.monotonic() - _CACHE["t"] < _CACHE_TTL_S or _CACHE["inflight"]:
@@ -190,7 +193,9 @@ def _workers() -> list:
     results: list = []
     ok = True
     try:
-        handle = next(iter(_MESHES.values()), None)
+        mesh_lock = getattr(mesh_mod, "_MESH_LOCK", None)
+        with (mesh_lock if mesh_lock is not None else contextlib.nullcontext()):
+            handle = next(iter(mesh_mod._MESHES.values()), None)
         if handle is not None and getattr(handle, "setup_key", None) is not None:
             # A poll that meets a dead fleet sets off its cleanup and returns at once.
             with reconcile_running.caller_does_not_wait():
@@ -270,10 +275,13 @@ def _telemetry_uncached() -> dict:
     from ..monarch_capabilities import diagnostic_identity
     from ..service_observations import services
 
-    workers, status_poll = _worker_snapshot()
-    for worker in workers if isinstance(workers, list) else ():
-        if isinstance(worker, dict) and "events" in worker:
-            worker["events"] = telemetry.public_event_tail(worker.get("events"), 32)
+    raw_workers, status_poll = _worker_snapshot()
+    workers = [
+        ({**worker, "events": telemetry.public_event_tail(worker.get("events"), 32)}
+         if isinstance(worker, dict) and "events" in worker
+         else (dict(worker) if isinstance(worker, dict) else worker))
+        for worker in (raw_workers if isinstance(raw_workers, list) else ())
+    ]
     snapshot = {
         "t": time.time(),
         "comfy": comfy_commit(),
