@@ -410,7 +410,13 @@ endpoints:
   another), and before the sampler a cancelled rank crosses a cancel vote in the
   exchange its peers reach first, which they read as their own cancel
   (`actor/cancel_agreement.py`). No rank is left inside a collective by a
-  cancel; the driver still treats an interrupted render's lease as abandoned.
+  cancel. When every expected rank returns a clean affirmative cancellation
+  reply for the exact render ID, world, distinct rank set, and setup generation
+  after healthy post-failure cleanup (`actor/cancellation.py`,
+  `sample_drain.py`), the driver retires the sample lease as consumed once and
+  leaves the mesh clean; any single wrapped error, failed cleanup, poisoned
+  CUDA context, silence, crash, or mixed, duplicate, or stale reply still
+  abandons the lease.
 - `status()`: VRAM/UMA snapshot, resident model key, topology, NCCL initialized.
   It never waits on the GPU thread: it reads torch's device figures on the
   actor's event loop, only while the GPU lock is free, and while a load or a
@@ -2788,16 +2794,21 @@ optimizations before dispatching the requested render.
   `StaleSetupGenerationError`, `RetiredRenderHandleError`,
   `PriorTeardownUnknownError`, `DefunctFleetError`, `FleetLostError`,
   Monarch's `SupervisionError`,
-  `capacity_quote_errors.FleetQuoteStalledError`, and the Worker's own
+  `capacity_quote_errors.FleetQuoteStalledError`,
+  `actor.failure.CudaContextPoisonedError`, and the Worker's own
   `actor.worker_io.IoThreadStalled`. That last one is a Worker's answer about a
-  read stuck on its I/O thread. It reaches the driver inside Monarch's endpoint
-  error (`ActorError`), from the file identity every proof render checks on
-  each rank, and it is the only type the ceremony reads through that wrapper:
-  the thread it names reads bounded sample windows and headers of the model
-  files, capacity and status, and never loads the weights or runs the path
-  under test, so a read stuck on slow or dead storage is a fault of that host.
-  Every other endpoint error is the Worker's answer about the call and stays
-  an ordinary abort. Every dispatch on two or more ranks asks the load's price
+  read stuck on its I/O thread, and `CudaContextPoisonedError` is a Worker's
+  pre-endpoint refusal raised before any GPU work runs because an earlier render
+  already poisoned that Worker's CUDA context. Both reach the driver inside
+  Monarch's endpoint error (`ActorError`), and they are the only two types the
+  ceremony reads through that wrapper: `IoThreadStalled` comes from the file
+  identity every proof render checks on each rank (a thread that reads bounded
+  sample windows and headers, never loading weights or running the path under
+  test), and `CudaContextPoisonedError` refuses before the endpoint body runs at
+  all. A fresh sticky kernel fault during the ceremony itself still reaches the
+  driver as a plain `RuntimeError`, never `CudaContextPoisonedError`, so it
+  keeps today's rule and denies the model. Every other endpoint error is the
+  Worker's answer about the call and stays an ordinary abort. Every dispatch on two or more ranks asks the load's price
   before that file identity, so a fault of the fleet can also stop a proof
   render at its price: a held I/O thread answers "stalled" there at once, and
   a lost Worker's wait raises there as anywhere. The price keeps each rank's
@@ -2836,7 +2847,11 @@ optimizations before dispatching the requested render.
   (`gate_ledger_io.READ_LOCK_DEADLINE_S`), then read without it, so a stopped
   or stalled writer never holds a render; a torn row then reads as damage once.
   Every append syncs the ledger's directory inside the lock, after its row,
-  and fails when the sync fails. The process remembers nothing about a ledger
+  and fails when the sync fails. When an append creates missing ancestor
+  directories, each created directory entry is synced in its parent before
+  opening the ledger file under a bounded parent lock
+  (`gate_ledger_io.DIR_LOCK_DEADLINE_S`), and symlinked directories or ledger
+  targets are refused on both reads and appends. The process remembers nothing about a ledger
   between appends and holds no descriptor of one, so no case needs telling
   apart: a ledger deleted and made again, or moved or hard-linked away and
   back, by this process or another, has its name synced like any other, and a
@@ -4855,10 +4870,13 @@ hardware had rendered it with 39.9 GiB left at its lowest. Credited, stage 2
 needs 34.3 GiB. The Worker's own ladder prices after its drop, so it never
 needs the credit. The identity gate's stock reference leg can leave such a
 resident. Since 1.5 a slab PASS, once its rows are written, drops the stock
-copy that leg loaded with the Workers' own unload when every rank's status reports that one model held
-whole (`nodes/gate_cross_mode.return_to_proved_residency`), so the user's
+copy that leg loaded with the Workers' own unload when every rank's status reports
+matching identity, setup generation, and whole device residency for each expected
+slot, including dual-model ceremonies whose conditional and unconditional slots are
+both proved whole (`nodes/gate_cross_mode.return_to_proved_residency`), so the user's
 render loads the slab residency the gate proved. A copy a rank holds only in
-part, or beside a second model, stays, because the store-wide unload would
+part, with an unexpected second model, or with incomplete, stale, changed, or
+conflicting proof stays, because the store-wide unload would
 offload its device part to the host: the policy returns from off to `auto`
 over it, the store keeps it (`actor/store_residency.policy_keeps_resident`),
 and the user's render reuses it, so slab residency engages at the next fresh

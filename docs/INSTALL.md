@@ -1182,18 +1182,40 @@ OOM kill of one process.
 turn swap off and keep it off across reboots:
 
 ```bash
-sudo swapoff -a && sudo sed -i 's|^/swap\.img\([[:space:]]\)|#/swap.img\1|' /etc/fstab \
-  && printf 'vm.swappiness=10\n' | sudo tee /etc/sysctl.d/99-dgxm-swap.conf \
+sudo bash -c 'set -euo pipefail
+  f=/etc/sysctl.d/99-dgxm-swap.conf
+  if [ -L "$f" ]; then echo "Refusing symlink $f" >&2; exit 1; fi
+  if [ -e "$f" ]; then
+    [ -f "$f" ] && printf "vm.swappiness=10\n" | cmp -s - "$f" \
+      || { echo "Refusing unexpected $f" >&2; exit 1; }
+  else
+    (set -C; printf "vm.swappiness=10\n" > "$f")
+  fi' \
+  && sudo swapoff -a \
+  && sudo sed -i 's|^/swap\.img\([[:space:]]\)|#/swap.img\1|' /etc/fstab \
   && sudo sysctl -q -p /etc/sysctl.d/99-dgxm-swap.conf && swapon --show
 ```
 
-`swapon --show` prints nothing once swap is off. The fstab edit comments out
-only the line for `/swap.img` itself, and the swappiness goes into a file of
-this guide's own name, so no other setting is touched. To undo, uncomment the
-fstab line, run `sudo swapon -a`, and delete `/etc/sysctl.d/99-dgxm-swap.conf`
-to restore the default swappiness at the next boot. An earlier version of this
-guide wrote `/etc/sysctl.d/99-swap.conf` instead: if that file holds only
-`vm.swappiness=10`, delete it too.
+`swapon --show` prints nothing once swap is off. The script checks or creates
+`/etc/sysctl.d/99-dgxm-swap.conf` exclusively before disabling swap or editing
+`/etc/fstab`, refusing symlinks, non-regular files and any existing file whose
+content differs from `vm.swappiness=10`. The fstab edit comments out only the
+line for `/swap.img` itself, so no other setting is touched. To undo, uncomment
+only that line, re-enable swap, and remove the sysctl file only when it is a
+regular non-symlink file holding exactly `vm.swappiness=10` (including the
+legacy `/etc/sysctl.d/99-swap.conf` name written by an earlier version of this
+guide):
+
+```bash
+sudo sed -i 's|^#/swap\.img\([[:space:]]\)|/swap.img\1|' /etc/fstab \
+  && sudo swapon -a \
+  && sudo bash -c 'set -euo pipefail
+    for f in /etc/sysctl.d/99-dgxm-swap.conf /etc/sysctl.d/99-swap.conf; do
+      if [ ! -L "$f" ] && [ -f "$f" ] && printf "vm.swappiness=10\n" | cmp -s - "$f"; then
+        rm -- "$f"
+      fi
+    done'
+```
 
 ## Updating
 

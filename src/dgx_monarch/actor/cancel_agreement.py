@@ -65,23 +65,64 @@ def at_step(cancel_event: Any) -> bool:
     if not kind:
         return local
     if kind == _WORLD:
+        if partial_load_guard._distributed_world() <= 1:
+            try:
+                cancel_event._dgxm_unsafe_cancel_cleanup = True
+            except Exception:
+                pass
+            return local
         return partial_load_guard.all_ranks_verdict(not local) != 1
+    if cond_batch_agreement._world() <= 1:
+        try:
+            cancel_event._dgxm_unsafe_cancel_cleanup = True
+        except Exception:
+            pass
+        return local
     # One int64 MIN over the group: 1 while no rank of it is cancelled.
     group = cond_batch_agreement._call_group(kind)
+    if group is None:
+        try:
+            cancel_event._dgxm_unsafe_cancel_cleanup = True
+        except Exception:
+            pass
+        return local
     return cond_batch_agreement.leanest_free_memory(int(not local), group) != 1
 
 
-def cross_cancel(worker: Any) -> None:
+def cross_cancel(worker: Any, exc: BaseException | None = None) -> bool:
     """Cross ``CANCELLED`` in the exchange the peers reach first; best effort, never raises.
 
     That is the readiness exchange where the topology takes one, else (FSDP)
-    the guard's flag; both are one element, the shape of this vote.
+    the guard's flag; both are one element, the shape of this vote. Marks
+    ``exc._dgxm_unsafe_cancel_cleanup`` when a required multi-rank exchange
+    could not complete so the rank never issues an affirmative cancel reply.
     """
     world = int(getattr(worker, "world", 0) or 0)
-    if world < 2 or partial_load_guard._distributed_world() <= 1:
-        return
+    if world < 2:
+        return True
+    if partial_load_guard._distributed_world() <= 1:
+        log.warning(
+            "the cancel was not crossed (process group unavailable); "
+            "a peer may wait until the fleet is recycled",
+        )
+        if exc is not None:
+            try:
+                exc._dgxm_unsafe_cancel_cleanup = True  # type: ignore[attr-defined]
+            except Exception:
+                pass
+        return False
     log.info("render cancelled on this rank before sampling; crossing the cancel so every peer stops too")
     try:
         partial_load_guard._all_ranks_min([partial_load_guard.CANCELLED])
-    except Exception as exc:
-        log.warning("the cancel was not crossed (%r); a peer may wait until the fleet is recycled", exc)
+        return True
+    except Exception as collective_exc:
+        log.warning(
+            "the cancel was not crossed (%r); a peer may wait until the fleet is recycled",
+            collective_exc,
+        )
+        if exc is not None:
+            try:
+                exc._dgxm_unsafe_cancel_cleanup = True  # type: ignore[attr-defined]
+            except Exception:
+                pass
+        return False

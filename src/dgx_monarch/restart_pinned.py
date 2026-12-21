@@ -42,8 +42,36 @@ def _held(handle: Any) -> str:
     return ""
 
 
+class PriceWait:
+    """Delivery-watched wait step that checks SupervisionError once for a full restart."""
+
+    def __init__(self, handle: Any, started: float, deadline_s: float, *, what: str = "the price") -> None:
+        self.handle = handle
+        self.started = started
+        self.deadline_s = deadline_s
+        self.what = what
+        self._checked = False
+
+    def __call__(self, future: Any, step_s: float) -> Any:
+        from . import mesh_helpers
+        from . import restart_reattach as rr
+
+        try:
+            return mesh_helpers.get_off_loop(future, step_s)
+        except TimeoutError:
+            raise
+        except Exception as exc:
+            if not self._checked and rr._supervised(exc):
+                self._checked = True
+                rr.refuse_if_restarted(
+                    self.handle, exc, time.monotonic() - self.started,
+                    self.deadline_s, what=self.what)
+            mesh_helpers.mark_defunct_preserving_primary(self.handle, exc)
+            raise
+
+
 @driver_exit.quiet_at_exit()
-def refuse_pinned(handle: Any, refused: WorkerDeliveryError) -> NoReturn:
+def refuse_pinned(handle: Any, refused: WorkerDeliveryError, *, loaded_nothing: bool | None = None) -> NoReturn:
     """Refuse a pinned session's restart, retiring the stale fleet first when safe.
 
     ``refused`` carries the restart check's reading, or is a delivery failure read here
@@ -55,14 +83,15 @@ def refuse_pinned(handle: Any, refused: WorkerDeliveryError) -> NoReturn:
     from . import restart_reattach as rr
 
     started = time.monotonic()
+    not_loaded = bool(getattr(refused, "_dgxm_loaded_nothing", True)) if loaded_nothing is None else loaded_nothing
     moves = getattr(refused, "moves", None)
     checked = isinstance(moves, rr.Moves)
     if handle is None:
         raise refused
     if not isinstance(moves, rr.Moves):
-        rr._stand_down_at_exit(refused)  # no id reading over ssh once the driver is exiting
+        rr._stand_down_at_exit(refused, loaded_nothing=not_loaded)  # no id reading over ssh once the driver is exiting
         moves = rr.read_moves(getattr(handle, "config", None), timeout=rr.PRECHECK_PROBE_S)
-    rr._stand_down_at_exit(refused)  # at exit, after a reading too: no lock wait, the exit's refusal
+    rr._stand_down_at_exit(refused, loaded_nothing=not_loaded)  # at exit, after a reading too: no lock wait, the exit's refusal
     held = _held(handle) if moves.verdict == rr.ALL else moves.verdict
     if held:
         from . import mesh_helpers, mesh_teardown
@@ -76,18 +105,19 @@ def refuse_pinned(handle: Any, refused: WorkerDeliveryError) -> NoReturn:
                        f"{mesh_teardown.cleanup_running_sentence(handle)}.", refused)
         raise refused
     try:
-        teardown = rr._retire(handle, moves, refused)
+        teardown = rr._retire(handle, moves, refused, loaded_nothing=not_loaded)
     except WorkerDeliveryError:
         rr._record("refused", moves, started, reason="pinned_not_retired")
         raise
-    rr._stand_down_at_exit(refused)  # an exit during the liveness probe: the exit's refusal
+    rr._stand_down_at_exit(refused, loaded_nothing=not_loaded)  # an exit during the liveness probe: the exit's refusal
     rr._record("retired", moves, started, teardown=teardown, reason="pinned_session")
+    load_note = "Nothing was loaded. " if not_loaded else ""
     rr._refuse(
         f"every Worker loop serves a new proc id (on {rr._labels(handle, moves.moved)}): "
         "the loops restarted under this attached mesh (`dgxm restart`, a crash that "
         "systemd restarted, or a reboot) and its actors are gone. This render runs in a "
         "session pinned to that mesh (a pipelined render, an identity-gate leg or the "
         "Identity Gate node), so it cannot attach again inside its run; this driver "
-        f"retired the stale mesh instead ({_RETIRED.get(teardown, teardown)}). Nothing "
-        "was loaded. The Worker loops restarted; queue again: the next render attaches "
+        f"retired the stale mesh instead ({_RETIRED.get(teardown, teardown)}). {load_note}"
+        "The Worker loops restarted; queue again: the next render attaches "
         "a fresh mesh by the new ids.", refused)

@@ -330,3 +330,87 @@ def test_a_replaced_binding_and_a_failed_reading_both_ask_for_a_restart(native_m
         with pytest.raises(RuntimeError, match="identity is unavailable; this process keeps") as refused:
             call()
         assert "restart ComfyUI" in str(refused.value)
+
+
+def test_binding_inserted_mid_read_triggers_fresh_reading_without_caching_stale_denial(
+    native_modules, tmp_path, monkeypatch,
+):
+    """If monarch._rust_bindings lands in sys.modules between ownership check and publication,
+    _loaded_identity must not cache the stale unowned reading; it takes a fresh second read."""
+    import sys
+
+    from dgx_monarch import TORCHMONARCH_PIN
+
+    for name in ("monarch", "monarch._rust_bindings"):
+        Path(native_modules[name].__file__).write_bytes(b"module")
+    _installed(monkeypatch, native_modules, TORCHMONARCH_PIN)
+    monkeypatch.setattr(capabilities, "_MAPS", str(tmp_path / "absent"))
+    monkeypatch.setitem(sys.modules, "monarch", native_modules["monarch"])
+    monkeypatch.delitem(sys.modules, "monarch._rust_bindings", raising=False)
+    monkeypatch.setattr(capabilities, "_LOADED", None)
+
+    real_origin = capabilities._origin
+    origin_calls = 0
+
+    def inject_binding_during_first_origin(module, distribution):
+        nonlocal origin_calls
+        origin_calls += 1
+        result = real_origin(module, distribution)
+        if origin_calls == 1:
+            # Another thread finishes importing monarch._rust_bindings before publication.
+            monkeypatch.setitem(sys.modules, "monarch._rust_bindings", native_modules["monarch._rust_bindings"])
+        return result
+
+    monkeypatch.setattr(capabilities, "_origin", inject_binding_during_first_origin)
+    assert capabilities.loaded_version() == TORCHMONARCH_PIN
+    assert origin_calls == 3  # 1 on first incomplete pass + 2 on fresh complete second pass
+    assert capabilities._LOADED == (TORCHMONARCH_PIN, True, None, False)
+
+    # Unstable readings (module disappearing or changing on both attempts) refuse and never return owned=True.
+    monkeypatch.setattr(capabilities, "_LOADED", None)
+    monkeypatch.setitem(sys.modules, "monarch._rust_bindings", native_modules["monarch._rust_bindings"])
+
+    def vanish_binding_every_read(module, distribution):
+        result = real_origin(module, distribution)
+        if module is native_modules["monarch._rust_bindings"]:
+            monkeypatch.delitem(sys.modules, "monarch._rust_bindings", raising=False)
+        return result
+
+    monkeypatch.setattr(capabilities, "_origin", vanish_binding_every_read)
+    with pytest.raises(RuntimeError, match="not owned"):
+        capabilities.assert_supported_runtime()
+    assert capabilities._LOADED is None
+
+    # A binding replaced on every read refuses as unavailable instead of admitting a stale owned reading.
+    replacement_a = SimpleNamespace(__file__=native_modules["monarch._rust_bindings"].__file__)
+    replacement_b = SimpleNamespace(__file__=native_modules["monarch._rust_bindings"].__file__)
+    monkeypatch.setitem(sys.modules, "monarch._rust_bindings", native_modules["monarch._rust_bindings"])
+    swaps = [replacement_a, replacement_b]
+
+    def swap_binding_every_read(module, distribution):
+        result = real_origin(module, distribution)
+        if module is sys.modules.get("monarch._rust_bindings") and swaps:
+            monkeypatch.setitem(sys.modules, "monarch._rust_bindings", swaps.pop(0))
+        return result
+
+    monkeypatch.setattr(capabilities, "_origin", swap_binding_every_read)
+    with pytest.raises(RuntimeError, match="identity is unavailable"):
+        capabilities.assert_supported_runtime()
+    assert capabilities._LOADED is None
+
+    # First published _LOADED reading is preserved even if a concurrent reader finishes later.
+    first_reading = (TORCHMONARCH_PIN, True, None, False)
+    monkeypatch.setattr(capabilities, "_LOADED", None)
+    monkeypatch.setitem(
+        sys.modules, "monarch._rust_bindings", native_modules["monarch._rust_bindings"])
+
+    def publish_earlier_mid_read(module, distribution):
+        result = real_origin(module, distribution)
+        if module is native_modules["monarch._rust_bindings"]:
+            capabilities._LOADED = first_reading
+        return result
+
+    monkeypatch.setattr(capabilities, "_origin", publish_earlier_mid_read)
+    monkeypatch.setattr(capabilities, "_binding_replaced", lambda _m: True)
+    assert capabilities.loaded_version() == TORCHMONARCH_PIN
+    assert capabilities._LOADED is first_reading

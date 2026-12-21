@@ -22,6 +22,8 @@ across a healed retry, so it never reaches a Worker.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 from ..log import get_logger
@@ -67,14 +69,14 @@ _BYTES_EQUAL_ULYSSES = {
     # tensor bytes equal in the instrumented 1024 run.
     ("chroma", "bf16"): ("2026-10-02", ONE_GPU,
                          "Chroma1-HD BF16 checkpoint at 1024 and 1536 square"),
-    # Campaign K, 2026-10-14: Chroma1-HD FP8-mixed and INT8 ConvRot at 1152 to
-    # 1280 square, uly2 on Torch Flash bit-identical in every cell. auto keeps an
-    # FP8 pair on cfg2 all the same where cfg2 runs, since its uly2 there runs
-    # SAGE (row 21).
+    # Campaign K, 2026-10-14: Chroma1-HD FP8-mixed and INT8 ConvRot at 1152,
+    # 1216 and 1280 square, uly2 on Torch Flash bit-identical in every cell.
+    # auto keeps an FP8 pair on cfg2 all the same where cfg2 runs, since its
+    # uly2 there runs SAGE (row 21).
     ("chroma", "fp8"): ("2026-10-14", DP2_ROW_0,
-                        "Chroma1-HD FP8-mixed checkpoint at 1152 to 1280 square"),
+                        "Chroma1-HD FP8-mixed checkpoint at 1152, 1216 and 1280 square"),
     ("chroma", "int8"): ("2026-10-14", DP2_ROW_0,
-                         "Chroma1-HD INT8 ConvRot checkpoint at 1152 to 1280 square"),
+                         "Chroma1-HD INT8 ConvRot checkpoint at 1152, 1216 and 1280 square"),
     # 2026-11-24 BF16 at 1024 under auto (uly2), with a zeroed negative.
     ("qwen_image21", "bf16"): ("2026-11-24", ONE_GPU,
                                "Qwen-Image 2.1 BF16 checkpoint at 1024 square"),
@@ -88,6 +90,18 @@ _BYTES_EQUAL_ULYSSES = {
 # a Pipeline sweep is one prompt of several renders, so it gets one browser
 # notice and a log line for every render.
 _shown_for_prompt: str | None = None
+_submission_announced: ContextVar[list[bool] | None] = ContextVar(
+    "dgxm_cfg_pair_announced", default=None)
+
+
+@contextmanager
+def submission_scope():
+    """Deduplicate cfg2 equal-pair announcements across retries of one submission."""
+    token = _submission_announced.set([False])
+    try:
+        yield
+    finally:
+        _submission_announced.reset(token)
 
 
 def text(family: str, quant: str) -> str:
@@ -113,6 +127,9 @@ def announce(model: Any, topology: Any, equal_pair: bool) -> bool:
     """
     global _shown_for_prompt
     try:
+        scope = _submission_announced.get()
+        if scope is not None and scope[0]:
+            return False
         if not equal_pair or int(getattr(topology, "cfg", 1)) <= 1 \
                 or int(getattr(topology, "sequence_parallel", 1)) > 1:
             return False
@@ -122,6 +139,8 @@ def announce(model: Any, topology: Any, equal_pair: bool) -> bool:
         prompt = _prompt_id()
         if not chosen or (prompt is not None and prompt == _shown_for_prompt):
             log.info("%s", message)
+            if scope is not None:
+                scope[0] = True
             return True
         from .. import first_render
 
@@ -129,6 +148,8 @@ def announce(model: Any, topology: Any, equal_pair: bool) -> bool:
         first_render.notice("cfg2-equal-pair", message, f"cfg2 equal pair: {family} {quant}",
                             severity="warn", summary="DGX Monarch: cfg2 on an equal pair")
         _shown_for_prompt = prompt
+        if scope is not None:
+            scope[0] = True
         return True
     except Exception as exc:  # a notice must never fail a render
         log.debug("cfg2 equal-pair notice skipped: %r", exc)

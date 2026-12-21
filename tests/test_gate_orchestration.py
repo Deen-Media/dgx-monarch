@@ -3401,7 +3401,7 @@ def test_known_commit_pass_can_be_session_cached_when_persistence_fails(
 
     monkeypatch.setattr(common, "_auto_gate_context", lambda *_args: ("stale", token))
     monkeypatch.setattr(gate_mod, "run_identity_ceremony", ceremony)
-    monkeypatch.setattr(ledger_mod.os, "makedirs", fail_makedirs)
+    monkeypatch.setattr(ledger_mod.gate_ledger_io, "_open_dir_nofollow", fail_makedirs)
     common._AUTO_GATE_ACTIVE.on = False
     common._AUTO_GATE_SESSION.clear()
     request = {"kind": "ksampler", "steps": 2}

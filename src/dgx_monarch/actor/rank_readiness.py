@@ -45,32 +45,32 @@ class SharedScaleDisagreementError(RuntimeError):
     """Typed cross-rank refusal: the ranks wrap different counts of NVFP4 Linears."""
 
 
-def note_shared_scale(wrapped: int) -> None:
-    """Note this rank's count of Linears under the shared scale for the next exchange.
+def note_shared_scale(wrapped: Any) -> None:
+    """Note this rank's shared-scale reduction plan (or legacy count) for the next exchange.
 
     Each wrapped Linear issues one max all-reduce per call
-    (adapters/quant_activation_scale.py), so two ranks with different counts
-    would issue different collectives and the render would stall at the first
-    one the other never issues. The driver sends every rank the same switch;
-    this check is the second line behind it.
+    (adapters/quant_activation_scale.py), so ranks with different counts,
+    projections, order, slots, or reducer groups would issue mismatched
+    collectives and stall or corrupt scales.
     """
-    _NOTED.wrapped = int(wrapped)
+    _NOTED.wrapped = wrapped
 
 
-def _agree_on_shared_scale(wrapped: int) -> None:
-    """Refuse, class P, on every rank alike when the ranks' counts differ."""
-    low, negative_high = partial_load_guard.all_ranks_min([wrapped, -wrapped])
-    if low == -negative_high:
+def _agree_on_shared_scale(plan: Any) -> None:
+    """Refuse, class P, on every rank alike when shared-scale plans differ."""
+    from ..adapters.quant_scale_plan import disagreement_reason, encode_plan_words
+
+    reduced = partial_load_guard.all_ranks_min(encode_plan_words(plan))
+    cause = disagreement_reason(reduced)
+    if cause is None:
         return
     raise SharedScaleDisagreementError(refusal(
         RefusalClass.PHYSICS,
-        f"the ranks hold different counts of nvfp4 Linears under the shared activation "
-        f"scale ({low} on one rank, {-negative_high} on another), so they would issue "
-        "different max all-reduces and the render would stall at the first. This is a "
-        "dgx-monarch fault, not a workflow setting: the driver sends every Worker the same "
-        "shared_act_scale. Reset the attached mesh so the model loads again and report both "
-        "Workers' journals. Use topology 'single' (mode=local with gpus_per_host=1) until "
-        "it is fixed.",
+        f"{cause}, so they would issue different max all-reduces and the render would "
+        "stall at the first mismatch. This is a dgx-monarch fault, not a workflow "
+        "setting: the driver sends every Worker the same shared_act_scale. Reset the "
+        "attached mesh so the model loads again and report both Workers' journals. "
+        "Use topology 'single' (mode=local with gpus_per_host=1) until it is fixed.",
     ))
 
 
@@ -79,17 +79,17 @@ def exchange_ready(local_ready: bool) -> bool:
 
     One primitive for every topology's exchange, so the two shapes cannot drift
     into two different collectives. When every rank is ready, every rank then
-    crosses its shared-scale count (``note_shared_scale``) in one more small
-    exchange and refuses on disagreement; a rank that was not ready issues
+    crosses its shared-scale plan identity (``note_shared_scale``) in one more
+    small exchange and refuses on disagreement; a rank that was not ready issues
     neither, and neither does any peer, since all read the same flag.
     Off-group (world 1, no process group) it answers the local flag and issues
     nothing.
     """
-    wrapped = int(getattr(_NOTED, "wrapped", 0))
+    plan = getattr(_NOTED, "wrapped", 0)
     _NOTED.wrapped = 0
     ready = partial_load_guard.all_ranks_true(local_ready)
     if ready:
-        _agree_on_shared_scale(wrapped)
+        _agree_on_shared_scale(plan)
     return ready
 
 

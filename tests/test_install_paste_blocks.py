@@ -161,3 +161,139 @@ def test_no_install_block_removes_a_tree_after_a_command_it_does_not_check():
                 earlier = commands[:index]
                 assert not earlier or earlier[-1].rstrip().endswith(("&&", "\\", "else")) or any(
                     command.lstrip().startswith("if ") for command in earlier), body
+
+
+def _swap_blocks() -> tuple[str, str]:
+    text = INSTALL.read_text(encoding="utf-8")
+    start = text.index("\n### Swap on unified-memory hosts\n")
+    end = text.find("\n## ", start + 1)
+    section = text[start:end if end >= 0 else None]
+    blocks = re.findall(r"^ *```bash\n(.*?)^ *```$", section, flags=re.MULTILINE | re.DOTALL)
+    assert len(blocks) == 2
+    return blocks[0], blocks[1]
+
+
+def _run_swap_block(
+    tmp_path: Path,
+    script: str,
+    *,
+    fstab_text: str = "/swap.img none swap sw 0 0\n/swap.img.bak none swap sw 0 0\n/swap.img2 none swap sw 0 0\n",
+    fail_swapoff: bool = False,
+) -> tuple[subprocess.CompletedProcess[str], Path, Path, Path]:
+    """Run an INSTALL.md swap block exclusively against disposable fake commands and paths."""
+    etc = tmp_path / "etc"
+    sysctl_dir = etc / "sysctl.d"
+    sysctl_dir.mkdir(parents=True, exist_ok=True)
+    fstab = etc / "fstab"
+    if not fstab.exists():
+        fstab.write_text(fstab_text, encoding="ascii")
+    log_file = tmp_path / "calls.log"
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir(exist_ok=True)
+    # Disposable shims: no real system files, swap, or privileged calls ever execute.
+    (fake_bin / "sudo").write_text('#!/bin/bash\nexec "$@"\n', encoding="ascii")
+    swapoff_rc = "1" if fail_swapoff else "0"
+    (fake_bin / "swapoff").write_text(
+        f'#!/bin/bash\necho "swapoff $*" >> "{log_file}"\nexit {swapoff_rc}\n', encoding="ascii")
+    (fake_bin / "swapon").write_text(
+        f'#!/bin/bash\necho "swapon $*" >> "{log_file}"\nexit 0\n', encoding="ascii")
+    (fake_bin / "sysctl").write_text(
+        f'#!/bin/bash\necho "sysctl $*" >> "{log_file}"\nexit 0\n', encoding="ascii")
+    for name in ("sudo", "swapoff", "swapon", "sysctl"):
+        (fake_bin / name).chmod(0o755)
+    rewritten = (
+        script
+        .replace("/etc/sysctl.d", str(sysctl_dir))
+        .replace("/etc/fstab", str(fstab))
+    )
+    env = {"PATH": f"{fake_bin}:{os.defpath}", "HOME": str(tmp_path)}
+    result = subprocess.run(["bash", "-c", rewritten], capture_output=True, text=True, env=env, timeout=30)
+    return result, sysctl_dir, fstab, log_file
+
+
+def test_swap_paste_block_fresh_repeat_near_matches_and_owned_undo(tmp_path):
+    """Fresh setup, idempotent repeat, fstab near-match preservation, and conditional undo."""
+    apply_block, undo_block = _swap_blocks()
+    res, sysctl_dir, fstab, log_file = _run_swap_block(tmp_path, apply_block)
+    assert res.returncode == 0, res.stderr
+    conf = sysctl_dir / "99-dgxm-swap.conf"
+    assert conf.is_file() and not conf.is_symlink()
+    assert conf.read_text(encoding="ascii") == "vm.swappiness=10\n"
+    fstab_after = fstab.read_text(encoding="ascii")
+    assert "#/swap.img none swap sw 0 0\n" in fstab_after
+    assert "\n/swap.img.bak none swap sw 0 0\n" in fstab_after
+    assert "\n/swap.img2 none swap sw 0 0\n" in fstab_after
+    calls = log_file.read_text(encoding="ascii").splitlines()
+    assert calls == ["swapoff -a", f"sysctl -q -p {conf}", "swapon --show"]
+
+    # Repeat run succeeds without truncating or rewriting existing matching config.
+    inode_before = conf.stat().st_ino
+    res2, _, _, _ = _run_swap_block(tmp_path, apply_block)
+    assert res2.returncode == 0, res2.stderr
+    assert conf.stat().st_ino == inode_before
+    assert conf.read_text(encoding="ascii") == "vm.swappiness=10\n"
+
+    # Conditional undo removes owned 99-dgxm-swap.conf and owned legacy 99-swap.conf,
+    # uncomments only /swap.img, and preserves near-match commented lines.
+    legacy = sysctl_dir / "99-swap.conf"
+    legacy.write_text("vm.swappiness=10\n", encoding="ascii")
+    fstab.write_text(
+        "#/swap.img none swap sw 0 0\n#/swap.img.bak none swap sw 0 0\n", encoding="ascii")
+    res_undo, _, _, _ = _run_swap_block(tmp_path, undo_block)
+    assert res_undo.returncode == 0, res_undo.stderr
+    assert not conf.exists() and not legacy.exists()
+    assert fstab.read_text(encoding="ascii") == (
+        "/swap.img none swap sw 0 0\n#/swap.img.bak none swap sw 0 0\n")
+
+
+@pytest.mark.parametrize("kind", ["different_file", "live_symlink", "dangling_symlink", "directory"])
+def test_swap_paste_block_refuses_unsafe_target_before_any_mutation(tmp_path, kind):
+    """Pre-existing differing file, symlink, or directory stops before swapoff or fstab edit."""
+    apply_block, _undo_block = _swap_blocks()
+    sysctl_dir = tmp_path / "etc" / "sysctl.d"
+    sysctl_dir.mkdir(parents=True)
+    conf = sysctl_dir / "99-dgxm-swap.conf"
+    target = tmp_path / "outside.conf"
+    if kind == "different_file":
+        conf.write_text("vm.swappiness=20\n", encoding="ascii")
+    elif kind == "live_symlink":
+        target.write_text("vm.swappiness=10\n", encoding="ascii")
+        conf.symlink_to(target)
+    elif kind == "dangling_symlink":
+        conf.symlink_to(tmp_path / "missing.conf")
+    elif kind == "directory":
+        conf.mkdir()
+
+    initial_fstab = "/swap.img none swap sw 0 0\n"
+    res, _, fstab, log_file = _run_swap_block(tmp_path, apply_block, fstab_text=initial_fstab)
+    assert res.returncode != 0
+    assert not log_file.exists()  # swapoff/sysctl/swapon never ran
+    assert fstab.read_text(encoding="ascii") == initial_fstab  # fstab untouched
+    if kind == "different_file":
+        assert conf.read_text(encoding="ascii") == "vm.swappiness=20\n"
+    elif kind == "live_symlink":
+        assert conf.is_symlink() and target.read_text(encoding="ascii") == "vm.swappiness=10\n"
+
+
+def test_swap_paste_block_stops_on_swapoff_failure_and_undo_keeps_unowned_files(tmp_path):
+    """A failing swapoff stops before editing fstab; undo preserves modified files and symlinks."""
+    apply_block, undo_block = _swap_blocks()
+    initial_fstab = "/swap.img none swap sw 0 0\n"
+    res, sysctl_dir, fstab, log_file = _run_swap_block(
+        tmp_path, apply_block, fstab_text=initial_fstab, fail_swapoff=True)
+    assert res.returncode != 0
+    assert fstab.read_text(encoding="ascii") == initial_fstab
+    assert log_file.read_text(encoding="ascii").splitlines() == ["swapoff -a"]
+
+    # Undo refuses to delete a symlink (even to matching content) or a modified legacy file.
+    target = tmp_path / "real.conf"
+    target.write_text("vm.swappiness=10\n", encoding="ascii")
+    conf = sysctl_dir / "99-dgxm-swap.conf"
+    conf.unlink()
+    conf.symlink_to(target)
+    legacy = sysctl_dir / "99-swap.conf"
+    legacy.write_text("vm.swappiness=10\nvm.vfs_cache_pressure=50\n", encoding="ascii")
+    res_undo, _, _, _ = _run_swap_block(tmp_path, undo_block, fstab_text="#/swap.img none swap sw 0 0\n")
+    assert res_undo.returncode == 0, res_undo.stderr
+    assert conf.is_symlink() and target.exists()
+    assert legacy.read_text(encoding="ascii") == "vm.swappiness=10\nvm.vfs_cache_pressure=50\n"

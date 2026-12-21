@@ -11,6 +11,7 @@ import copy
 import importlib
 import importlib.metadata
 import platform
+import threading
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -181,6 +182,7 @@ _MAPS = "/proc/self/maps"
 # read's error, and whether the mapped native binding is no longer the file
 # on disk. Set once, by the first reading taken after ``monarch`` is
 # imported, and never read again from disk.
+_LOADED_LOCK = threading.Lock()
 _LOADED: tuple[str | None, bool, BaseException | None, bool] | None = None
 
 
@@ -188,27 +190,38 @@ def _loaded_identity() -> tuple[str | None, bool, BaseException | None, bool]:
     import sys
 
     global _LOADED
-    if _LOADED is not None:
-        return _LOADED
-    version: str | None = None
-    try:
-        distribution = importlib.metadata.distribution("torchmonarch")
-        version = str(distribution.version)
-        owned = all(
-            sys.modules.get(name) is not None
-            and bool(_origin(sys.modules[name], distribution)["distribution_owned"])
-            for name in ("monarch", "monarch._rust_bindings"))
-        replaced = owned and _binding_replaced(sys.modules["monarch._rust_bindings"]) is True
-        reading: tuple[str | None, bool, BaseException | None, bool] = (version, owned, None, replaced)
-    except Exception as exc:
-        reading = (version, False, exc, False)
-    # A reading taken before the import describes no loaded code, so only a
-    # reading taken after it is kept, refusing or not: after the binding's too,
-    # since a reading taken while another thread is inside that import reads
-    # the binding as not owned and must not stay.
-    if all(name in sys.modules for name in ("monarch", "monarch._rust_bindings")):
-        _LOADED = reading
-    return reading
+    with _LOADED_LOCK:
+        if _LOADED is not None:
+            return _LOADED
+    for _attempt in range(2):
+        before = {name: sys.modules.get(name) for name in ("monarch", "monarch._rust_bindings")}
+        version: str | None = None
+        try:
+            distribution = importlib.metadata.distribution("torchmonarch")
+            version = str(distribution.version)
+            owned = all(
+                before[name] is not None
+                and bool(_origin(before[name], distribution)["distribution_owned"])
+                for name in ("monarch", "monarch._rust_bindings"))
+            binding = before["monarch._rust_bindings"]
+            replaced = owned and binding is not None and _binding_replaced(binding) is True
+            reading: tuple[str | None, bool, BaseException | None, bool] = (
+                version, owned, None, replaced)
+        except Exception as exc:
+            reading = (version, False, exc, False)
+        after = {name: sys.modules.get(name) for name in ("monarch", "monarch._rust_bindings")}
+        # Keep only a stable reading whose both modules were present and
+        # identical before and after inspection; never overwrite an earlier
+        # published reading, and refuse readings that remain unstable after retry.
+        if all(before[name] is not None and after[name] is before[name]
+               for name in ("monarch", "monarch._rust_bindings")):
+            with _LOADED_LOCK:
+                if _LOADED is None:
+                    _LOADED = reading
+                return _LOADED
+        if all(after[name] is before[name] for name in ("monarch", "monarch._rust_bindings")):
+            return reading
+    return (None, False, RuntimeError("Monarch modules changed while reading runtime identity"), False)
 
 
 def _binding_replaced(module: Any) -> bool | None:

@@ -299,12 +299,69 @@ def test_the_tightest_cgroup_limit_on_the_way_up_is_the_headroom(tmp_path):
 
 @pytest.mark.parametrize("levels", [
     {"": {}, "user.slice": {"memory.max": "max", "memory.current": "100"}},  # no limit anywhere
-    {"": {}, "x": {"memory.max": str(_GIB)}},                               # no current to weigh it by
+    {"": {}, "user.slice": {}},                                              # missing limit files
 ])
 def test_no_cgroup_limit_or_no_reading_is_no_headroom(tmp_path, levels):
     proc, root = _cgroups(tmp_path, levels)
     assert context_room.cgroup_headroom(proc, root) is None
     assert context_room.cgroup_headroom(str(tmp_path / "absent"), root) is None
+
+
+@pytest.mark.parametrize("limit_file", ["memory.max", "memory.high"])
+def test_missing_usage_beside_a_finite_limit_leaves_no_room_and_writes_nothing(
+        tmp_path, monkeypatch, limit_file):
+    """A finite cgroup limit whose usage file is missing fails closed to 0 headroom."""
+    from dgx_monarch.actor import cgroup_room
+
+    monkeypatch.setattr(cgroup_room, "_WARNED", set(), raising=False)
+    proc, root = _cgroups(tmp_path, {"": {}, "x": {limit_file: str(_GIB)}})
+    assert context_room.cgroup_headroom(proc, root) == 0
+    monkeypatch.setattr(context_room, "meminfo", lambda: (int(4 * _GIB), int(60 * _GIB)))
+    monkeypatch.setattr(context_room, "cgroup_headroom", lambda: cgroup_room.cgroup_headroom(proc, root))
+    assert context_room.room_reading() == (int(4 * _GIB), 0)
+    taken: list[int] = []
+    outcome = context_room.make_room(shares=lambda: True, take=taken.append, preload=lambda: None)
+    assert outcome.state == "skipped" and taken == []
+
+
+def test_step_loop_re_reads_cgroup_usage_and_stops_when_usage_rises_or_vanishes(
+        tmp_path, monkeypatch):
+    """Changed usage or a disappearing usage file between steps stops the make-room loop."""
+    from dgx_monarch.actor import cgroup_room
+
+    monkeypatch.setattr(cgroup_room, "_WARNED", set(), raising=False)
+    proc, root = _cgroups(tmp_path, {
+        "": {},
+        "worker.slice": {"memory.max": str(30 * _GIB), "memory.current": str(4 * _GIB)},
+    })
+    usage_file = tmp_path / "cgroup" / "worker.slice" / "memory.current"
+    monkeypatch.setattr(context_room, "meminfo", lambda: (int(4 * _GIB), int(60 * _GIB)))
+    monkeypatch.setattr(context_room, "cgroup_headroom", lambda: cgroup_room.cgroup_headroom(proc, root))
+
+    # Rising usage: 26 GiB room -> step 1 writes 1 GiB, then usage jumps to 24.5 GiB (5.5 GiB left).
+    # Next step would leave 4.5 GiB < 5.0 GiB floor, so the loop stops after 1 GiB.
+    box1 = _Box(int(4 * _GIB), int(60 * _GIB))
+
+    def take_and_rise(nbytes: int):
+        h = box1.take(nbytes)
+        usage_file.write_text(f"{int(24.5 * _GIB)}\n")
+        return h
+
+    out1 = context_room.make_room(shares=lambda: True, take=take_and_rise, preload=lambda: None)
+    assert out1.state == "made_room" and box1.taken == [_GIB] and box1.live == 0
+
+    # Usage file disappears after step 1 -> next read returns 0 headroom and stops cleanly.
+    usage_file.write_text(f"{4 * _GIB}\n")
+    box2 = _Box(int(4 * _GIB), int(60 * _GIB))
+
+    def take_and_remove_usage(nbytes: int):
+        h = box2.take(nbytes)
+        usage_file.unlink()
+        return h
+
+    out2 = context_room.make_room(shares=lambda: True, take=take_and_remove_usage, preload=lambda: None)
+    assert out2.state == "made_room" and box2.taken == [_GIB] and box2.live == 0
+    assert context_room.room_reading() == (int(4 * _GIB), 0)
 
 
 def test_the_step_never_writes_past_a_cgroup_limit_the_host_reading_would_allow(monkeypatch):

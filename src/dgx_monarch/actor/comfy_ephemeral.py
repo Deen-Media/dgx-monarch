@@ -61,11 +61,19 @@ def ephemeral_models_released() -> Iterator[None]:
             release_ephemeral_models()
         except BaseException as release_error:
             if primary is None:
+                try:
+                    release_error._dgxm_unsafe_cancel_cleanup = True  # type: ignore[attr-defined]
+                except Exception:
+                    pass
                 if not isinstance(release_error, Exception):
                     raise
                 raise RuntimeError(RELEASE_FAILED_AFTER_SAMPLE.format(
                     error=failure_summary(release_error))) from release_error
             strongest, cause = reconcile_error(
                 primary, release_error, "ephemeral model release also failed")
+            try:
+                strongest._dgxm_unsafe_cancel_cleanup = True  # type: ignore[attr-defined]
+            except Exception:
+                pass
             if strongest is not primary:
                 raise_with_distinct_cause(strongest, cause)

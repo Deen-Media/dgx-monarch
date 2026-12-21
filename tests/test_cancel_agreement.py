@@ -60,6 +60,7 @@ def test_an_unbound_render_reads_its_own_flag_and_crosses_nothing(monkeypatch):
 
 def test_a_bound_render_stops_when_any_rank_is_cancelled(monkeypatch):
     peer_cancelled = {"value": False}
+    monkeypatch.setattr(partial_load_guard, "_distributed_world", lambda: 2)
     monkeypatch.setattr(partial_load_guard, "all_ranks_verdict",
                         lambda go_on: int(go_on and not peer_cancelled["value"]))
     event = threading.Event()

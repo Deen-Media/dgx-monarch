@@ -114,6 +114,39 @@ def adoption_verdict(value: int) -> int:
     return _all_ranks_min([value])[0]
 
 
+def fsdp_plan_verdict(value: int) -> int:
+    """MIN-reduce one FSDP load-plan vote without consuming post-load failure voting.
+
+    Non-negative verdicts (RELOAD=0, SWAP=1, REUSE=2) continue into loading or
+    sampling and leave ``_EXCHANGED.done`` unchanged so a subsequent reload or
+    commit failure still votes once in ``sample_fleet``. Terminal refusal or
+    cancellation verdicts (< 0), or transport failure, mark ``_EXCHANGED.done``.
+    """
+    if _distributed_world() <= 1:
+        return value
+    import torch
+    import torch.distributed as dist
+
+    if value < 0:
+        _EXCHANGED.done = True
+    device: str | torch.device = "cpu"
+    try:
+        if dist.get_backend() == "nccl" and torch.cuda.is_available():
+            device = torch.device("cuda", torch.cuda.current_device())
+    except Exception:
+        device = "cpu"
+    try:
+        sent = torch.tensor([int(value)], dtype=torch.int32, device=device)
+        dist.all_reduce(sent, op=dist.ReduceOp.MIN)
+        verdict = int(sent.item())
+    except BaseException:
+        _EXCHANGED.done = True
+        raise
+    if verdict < 0:
+        _EXCHANGED.done = True
+    return verdict
+
+
 # A rank whose ComfyUI sampling preparation raised votes this, under "partial" (0) and "whole" (1),
 # so the MIN carries it to every rank and each healthy one refuses instead of waiting (``vote_prepare_failed``).
 PREPARE_FAILED = -1

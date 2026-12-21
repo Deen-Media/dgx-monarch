@@ -200,13 +200,16 @@ def test_a_worker_never_reads_its_own_variable_for_the_switch(monkeypatch):
 
 
 def test_the_readiness_exchange_refuses_ranks_that_wrap_differently(monkeypatch):
-    """Every rank reads the same MIN of (count, -count), so all refuse together."""
+    """Every rank reads the same MIN of (count, -count, plan chunks), so all refuse together."""
+    from dgx_monarch.adapters.quant_scale_plan import encode_plan_words
+
     monkeypatch.setattr(partial_load_guard, "all_ranks_true", lambda flag: flag)
-    peers = {"wrapped": 0}
-    monkeypatch.setattr(partial_load_guard, "all_ranks_min",
-                        lambda values: [min(values[0], peers["wrapped"]),
-                                        min(values[1], -peers["wrapped"])])
-    peers["wrapped"] = 198
+    peers = {"plan": 0}
+    monkeypatch.setattr(
+        partial_load_guard, "all_ranks_min",
+        lambda values: [min(a, b) for a, b in zip(values, encode_plan_words(peers["plan"]), strict=True)],
+    )
+    peers["plan"] = 198
     rank_readiness.note_shared_scale(198)
     assert rank_readiness.ready_or_raise() is None
     rank_readiness.note_shared_scale(0)
@@ -215,6 +218,114 @@ def test_the_readiness_exchange_refuses_ranks_that_wrap_differently(monkeypatch)
     tag = parse_refusal_tag(str(caught.value))
     assert tag is not None and tag.refusal_class is RefusalClass.PHYSICS
     assert "0 on one rank, 198 on another" in str(caught.value)
+
+
+def test_shared_scale_plan_agreement_refuses_equal_count_mismatches_and_tracks_runtime_order(
+        monkeypatch):
+    """Equal totals with changed projection, permutation, slot, or reducer refuse before reduction."""
+    import torch
+
+    from dgx_monarch.adapters.quant_scale_plan import encode_plan_words
+
+    class _Nvfp4Lin(torch.nn.Module):
+        layout_type = "TensorCoreNVFP4Layout"
+
+        def __init__(self, label: str, trace: list[str] | None = None):
+            super().__init__()
+            self.label = label
+            self.trace = trace
+            self.input_scale = None
+            self.weight_function = []
+            self.bias_function = []
+
+        def forward(self, x):
+            if self.trace is not None:
+                self.trace.append(self.label)
+            return x
+
+    class _Model(torch.nn.Module):
+        def __init__(self, names: tuple[str, ...], trace: list[str] | None = None):
+            super().__init__()
+            for name in names:
+                setattr(self, name, _Nvfp4Lin(name, trace))
+            self._order = names
+
+        def forward(self, x):
+            for name in self._order:
+                x = getattr(self, name)(x)
+            return x
+
+    def _build(names: tuple[str, ...], topo: dict, *, enabled: bool = True, trace: list[str] | None = None):
+        monkeypatch.setattr(qas, "enabled_now", lambda: enabled)
+        model = _Model(names, trace)
+        reducers = {"sp": lambda t: t, "cfg": lambda t: t}
+        qas.install(model, topo, family="flux", reducers=reducers)
+        return types.SimpleNamespace(model=types.SimpleNamespace(diffusion_model=model))
+
+    def _exchange(plan_a, plan_b):
+        monkeypatch.setattr(partial_load_guard, "all_ranks_true", lambda flag: True)
+        words_a, words_b = encode_plan_words(plan_a), encode_plan_words(plan_b)
+        reduced = [min(a, b) for a, b in zip(words_a, words_b, strict=True)]
+        monkeypatch.setattr(partial_load_guard, "all_ranks_min", lambda _vals: reduced)
+        outcomes = []
+        for plan in (plan_a, plan_b):
+            rank_readiness.note_shared_scale(plan)
+            try:
+                rank_readiness.ready_or_raise()
+                outcomes.append("ok")
+            except rank_readiness.SharedScaleDisagreementError as exc:
+                assert parse_refusal_tag(str(exc)).refusal_class is RefusalClass.PHYSICS
+                outcomes.append(str(exc))
+        return outcomes
+
+    uly2 = {"ulysses": 2, "ring": 1, "cfg": 1, "dp": 1}
+    uly2_cfg2 = {"ulysses": 2, "ring": 1, "cfg": 2, "dp": 1}
+
+    # Same plan across distinct objects passes, and runtime forward traces match order.
+    trace_a, trace_b = [], []
+    pa = _build(("proj_q", "proj_k"), uly2, trace=trace_a)
+    pb = _build(("proj_q", "proj_k"), uly2, trace=trace_b)
+    plan_a, plan_b = qas.wrapped_plan(pa, None), qas.wrapped_plan(pb, None)
+    assert plan_a.wrapped == 2 and plan_a == plan_b
+    assert _exchange(plan_a, plan_b) == ["ok", "ok"]
+    pa.model.diffusion_model(torch.ones(2, 2))
+    pb.model.diffusion_model(torch.ones(2, 2))
+    assert trace_a == trace_b == ["proj_q", "proj_k"]
+
+    # 1. Changed projection with equal total (2 == 2) refuses on both ranks.
+    p_other = _build(("proj_q", "proj_v"), uly2)
+    plan_other = qas.wrapped_plan(p_other, None)
+    assert plan_other.wrapped == 2 and plan_other.digest != plan_a.digest
+    assert all("different ordered reduction plans" in out for out in _exchange(plan_a, plan_other))
+
+    # 2. Permutation with equal total (2 == 2) refuses and runtime traces diverge.
+    trace_perm = []
+    p_perm = _build(("proj_k", "proj_q"), uly2, trace=trace_perm)
+    plan_perm = qas.wrapped_plan(p_perm, None)
+    assert plan_perm.wrapped == 2 and plan_perm.digest != plan_a.digest
+    assert all("different ordered reduction plans" in out for out in _exchange(plan_a, plan_perm))
+    p_perm.model.diffusion_model(torch.ones(2, 2))
+    assert trace_perm == ["proj_k", "proj_q"] != trace_a
+
+    # 3. Changed slot with equal total (2+0 vs 1+1) refuses on both ranks.
+    p_split_cond = _build(("proj_q",), uly2)
+    p_split_uncond = _build(("proj_k",), uly2)
+    plan_slot = qas.wrapped_plan(p_split_cond, p_split_uncond)
+    assert plan_slot.wrapped == 2 and plan_slot.digest != plan_a.digest
+    assert all("different ordered reduction plans" in out for out in _exchange(plan_a, plan_slot))
+
+    # 4. Changed reducer group with equal total (sp vs sp+cfg) refuses on both ranks.
+    p_cfg = _build(("proj_q", "proj_k"), uly2_cfg2)
+    plan_cfg = qas.wrapped_plan(p_cfg, None)
+    assert plan_cfg.wrapped == 2 and plan_cfg.digest != plan_a.digest
+    assert all("different ordered reduction plans" in out for out in _exchange(plan_a, plan_cfg))
+
+    # 5. Disabled scales (0 wrapped on both ranks) pass cleanly.
+    p_off_a = _build(("proj_q", "proj_k"), uly2, enabled=False)
+    p_off_b = _build(("proj_q", "proj_k"), uly2, enabled=False)
+    plan_off_a, plan_off_b = qas.wrapped_plan(p_off_a, None), qas.wrapped_plan(p_off_b, None)
+    assert plan_off_a.wrapped == 0 and plan_off_a == plan_off_b
+    assert _exchange(plan_off_a, plan_off_b) == ["ok", "ok"]
 
 
 def test_a_rank_that_failed_its_load_crosses_no_scale_exchange(monkeypatch):
@@ -233,7 +344,7 @@ def test_a_rank_that_failed_its_load_crosses_no_scale_exchange(monkeypatch):
 
 
 def test_the_sample_path_notes_its_count_before_the_exchange():
-    """Read from the source: the count is noted right before the readiness call."""
+    """Read from the source: the plan is noted right before the readiness call."""
     import inspect
 
     from dgx_monarch.actor import sample_protocol
@@ -241,7 +352,7 @@ def test_the_sample_path_notes_its_count_before_the_exchange():
     source = inspect.getsource(sample_protocol)
     noted = source.index("rank_readiness.note_shared_scale(")
     assert noted < source.index("readiness.ready_or_raise()")
-    assert "quant_activation_scale.wrapped_linears(patcher, uncond_patcher)" in source
+    assert "quant_activation_scale.wrapped_plan(patcher, uncond_patcher)" in source
 
 
 def test_wrapped_linears_reads_each_models_coverage():

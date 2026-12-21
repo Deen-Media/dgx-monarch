@@ -227,7 +227,8 @@ NO_MATERIAL_BASIS_KEY = "no_material_basis"
 
 
 def gate_finished(result: dict | None, capacity_stop: bool = False,
-                  fleet_fault: bool = False) -> None:
+                  fleet_fault: bool = False,
+                  fleet_outcome: dict[str, bool] | None = None) -> None:
     """Close the identity-check window and report elapsed time without raising.
 
     ``capacity_stop`` marks a ceremony that ran no proof render because the
@@ -240,13 +241,36 @@ def gate_finished(result: dict | None, capacity_stop: bool = False,
     _CEREMONY.active, _CEREMONY.proofs, _CEREMONY.where = False, 0, ""
     _tell_tracker("close")
     if not isinstance(result, dict) and fleet_fault:
+        denial_stands = bool((fleet_outcome or {}).get("denial_stands", False))
+        capped = bool((fleet_outcome or {}).get("capped", False))
+        fsdp = bool((fleet_outcome or {}).get("fsdp", False))
+        verdict_part = (
+            "The ledger could not confirm its retest withdrawal, and it changed no residency setting"
+            if denial_stands
+            else "It recorded no verdict and changed no residency setting"
+        )
+        render_part = (
+            "under FSDP there is no stock fallback, so this render surfaces the fault"
+            if fsdp
+            else "your render follows the gate ledger as it stood"
+        )
+        next_part = (
+            "automatic checks are now paused for this combination until you run the Identity Gate node"
+            if capped
+            else "the next render of this combination checks again"
+        )
+        note_text = (
+            "gate stopped by a Worker fault, withdrawal unconfirmed"
+            if denial_stands
+            else "gate stopped by a Worker fault, automatic checks paused"
+            if capped
+            else "gate stopped by a Worker fault, nothing recorded"
+        )
         notice(
             "gate_done",
-            "auto-gate: the identity gate stopped on a fault of the Worker fleet, not on "
-            "your model. It recorded no verdict and changed no residency setting; your "
-            "render follows the gate ledger as it stood, and the next render of this "
-            "combination checks again. The driver log names the fault",
-            "gate stopped by a Worker fault, nothing recorded",
+            f"auto-gate: the identity gate stopped on a fault of the Worker fleet, not on "
+            f"your model. {verdict_part}; {render_part}, and {next_part}. The driver log names the fault",
+            note_text,
             severity="warn",
         )
         return

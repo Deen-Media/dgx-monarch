@@ -475,12 +475,14 @@ def test_record_concurrent_writers_preserve_every_row(tmp_path):
 def test_record_write_failure_logs_and_leaves_no_durable_row(
     tmp_path, monkeypatch, caplog,
 ):
+    from dgx_monarch import gate_ledger_io
+
     led = GateLedger(str(tmp_path))
 
-    def fail_makedirs(*_args, **_kwargs):
+    def fail_dir_open(*_args, **_kwargs):
         raise OSError("read-only ledger directory")
 
-    monkeypatch.setattr(ledger_mod.os, "makedirs", fail_makedirs)
+    monkeypatch.setattr(gate_ledger_io, "_open_dir_nofollow", fail_dir_open)
     led.record("k", "sig", "commit", "PASS")
 
     assert "gate ledger not writable" in caplog.text
@@ -726,12 +728,14 @@ def test_retest_guard_missing_runtime_identity_cannot_resurrect_older_pass(
 def test_retest_guard_write_failure_is_not_best_effort(
     tmp_path, monkeypatch,
 ):
+    from dgx_monarch import gate_ledger_io
+
     led = GateLedger(str(tmp_path))
 
-    def fail_makedirs(*_args, **_kwargs):
+    def fail_dir_open(*_args, **_kwargs):
         raise OSError("read-only ledger directory")
 
-    monkeypatch.setattr(ledger_mod.os, "makedirs", fail_makedirs)
+    monkeypatch.setattr(gate_ledger_io, "_open_dir_nofollow", fail_dir_open)
     with pytest.raises(
         ledger_mod.GateLedgerWriteError, match="could not durably begin"
     ):
@@ -768,7 +772,7 @@ def test_existing_ledger_read_error_is_not_clean_unknown(
 
     from dgx_monarch import gate_ledger_io  # the locked read lives there
 
-    monkeypatch.setattr(gate_ledger_io, "open", unreadable, raising=False)
+    monkeypatch.setattr(gate_ledger_io, "_open_nofollow_read", unreadable)
     with pytest.raises(ledger_mod.GateLedgerReadError, match="could not read"):
         led.lookup("k", "sig", "commit")
 
@@ -1325,20 +1329,27 @@ def test_the_first_append_to_a_fresh_directory_syncs_the_directory(tmp_path, mon
     """
     directory = tmp_path / "fresh"
     gate = GateLedger(str(directory))
-    synced: list[bool] = []
+    synced: list[tuple[bool, int]] = []
     real_fsync = os.fsync
 
     def record_kind(fd):
-        synced.append(os.fstat(fd).st_mode & 0o170000 == 0o040000)
+        st = os.fstat(fd)
+        synced.append((st.st_mode & 0o170000 == 0o040000, st.st_ino))
         return real_fsync(fd)
 
     monkeypatch.setattr(ledger_mod.os, "fsync", record_kind)
     assert gate.record("combo", "sig", "commit", "PASS")
-    assert synced == [False, True]
+    assert [is_dir for is_dir, _ino in synced] == [True, True, False, True]
+    assert [ino for is_dir, ino in synced if is_dir] == [
+        os.stat(tmp_path).st_ino,
+        os.stat(tmp_path).st_ino,
+        os.stat(directory).st_ino,
+    ]
 
     synced.clear()
     assert gate.record("combo", "sig", "commit", "FAIL")
-    assert synced == [False, True]
+    assert [is_dir for is_dir, _ino in synced] == [False, True]
+    assert [ino for is_dir, ino in synced if is_dir] == [os.stat(directory).st_ino]
 
 
 # What ``record`` answers for a row written whose directory sync then failed.
@@ -1355,13 +1366,21 @@ def test_a_first_row_whose_directory_will_not_sync_is_not_reported_durable(
     directory again, so while the sync keeps failing the retry answers the same,
     where it used to answer True with no sync. It answered False before the answer
     told a written row apart."""
-    gate = GateLedger(str(tmp_path / "fresh"))
-    real_open, real_fsync = os.open, os.fsync
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    gate = GateLedger(str(fresh))
+    from dgx_monarch import gate_ledger_io
 
-    def refuse_open(path, flags, *args):
+    real_open, real_fsync = os.open, os.fsync
+    real_fsync_dir = gate_ledger_io.fsync_directory
+
+    def failing_open(path, flags, *args, **kwargs):
         if flags & getattr(os, "O_DIRECTORY", 0):
             raise OSError("no directory handle here")
-        return real_open(path, flags, *args)
+        return real_open(path, flags, *args, **kwargs)
+
+    def refuse_sync_open(_directory):
+        raise OSError("no directory handle here")
 
     def refuse_fsync(fd):
         if os.fstat(fd).st_mode & 0o170000 == 0o040000:
@@ -1369,18 +1388,36 @@ def test_a_first_row_whose_directory_will_not_sync_is_not_reported_durable(
         return real_fsync(fd)
 
     if failure == "open":
-        monkeypatch.setattr(ledger_mod.os, "open", refuse_open)
+        with monkeypatch.context() as mp:
+            mp.setattr(gate_ledger_io.os, "open", failing_open)
+            with pytest.raises(OSError, match="no directory handle here"):
+                real_fsync_dir(str(fresh))
+        monkeypatch.setattr(gate_ledger_io, "fsync_directory", refuse_sync_open)
     else:
         monkeypatch.setattr(ledger_mod.os, "fsync", refuse_fsync)
     assert gate.record("combo", "sig", "commit", "PASS") == NAME_NOT_DURABLE
     assert gate.lookup("combo", "sig", "commit") == "pass"
     assert gate.record("combo", "sig", "commit", "FAIL") == NAME_NOT_DURABLE
 
+    # When the directory cannot be opened or parent sync fails before creation, nothing is written.
+    uncreated = tmp_path / "uncreated"
+    gate_new = GateLedger(str(uncreated))
+    if failure == "open":
+        with monkeypatch.context() as mp:
+            mp.setattr(gate_ledger_io.os, "open", failing_open)
+            assert gate_new.record("combo", "sig", "commit", "PASS") is False
+            assert not uncreated.exists()
+    else:
+        assert gate_new.record("combo", "sig", "commit", "PASS") is False
+        assert not uncreated.exists()
+
 
 def test_a_retry_after_a_failed_directory_sync_syncs_until_one_succeeds(tmp_path, monkeypatch):
     """Every append syncs the ledger's directory: the retry after a failed sync, and
     the appends after one that worked (reversed on purpose: those used to skip it)."""
-    gate = GateLedger(str(tmp_path / "fresh"))
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    gate = GateLedger(str(fresh))
     real_fsync, directory_syncs, failing = os.fsync, [], [True]
 
     def fsync(fd):
@@ -1407,16 +1444,18 @@ def test_a_ledger_deleted_and_written_again_syncs_its_new_name(tmp_path, monkeyp
 
     def fsync(fd):
         if os.fstat(fd).st_mode & 0o170000 == 0o040000:
-            directory_syncs.append(fd)
+            directory_syncs.append(os.fstat(fd).st_ino)
         return real_fsync(fd)
 
     monkeypatch.setattr(ledger_mod.os, "fsync", fsync)
     assert gate.record("combo", "sig", "commit", "PASS")
     assert gate.record("combo", "sig", "commit", "PASS")
-    assert len(directory_syncs) == 2
+    fresh_ino = os.stat(tmp_path / "fresh").st_ino
+    parent_ino = os.stat(tmp_path).st_ino
+    assert directory_syncs == [parent_ino, parent_ino, fresh_ino, fresh_ino]
     os.unlink(gate.path)
     assert gate.record("combo", "sig", "commit", "FAIL")
-    assert len(directory_syncs) == 3
+    assert directory_syncs == [parent_ino, parent_ino, fresh_ino, fresh_ino, fresh_ino]
 
 
 def _directory_syncs(monkeypatch, failing):
@@ -1442,7 +1481,9 @@ def test_a_recreated_ledger_whose_directory_will_not_sync_is_not_durable_on_the_
     about the old file says nothing about the new one. No identity of the file is
     read, so a filesystem that gives the new file the old one's inode changes
     nothing (that was a second case here while the process kept a memory)."""
-    gate = GateLedger(str(tmp_path / "fresh"))
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    gate = GateLedger(str(fresh))
     failing = [False]
     syncs = _directory_syncs(monkeypatch, failing)
     assert gate.record("combo", "sig", "commit", "PASS") is True
@@ -1462,7 +1503,9 @@ def test_a_ledger_moved_aside_and_made_again_by_another_writer_syncs_its_new_nam
     empty: a writer whose own directory sync never ran made it. Its name is not
     known durable here, so the append syncs the directory, and fails while that
     sync fails."""
-    gate = GateLedger(str(tmp_path / "fresh"))
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    gate = GateLedger(str(fresh))
     failing = [False]
     syncs = _directory_syncs(monkeypatch, failing)
     assert gate.record("combo", "sig", "commit", "PASS") is True
@@ -1498,7 +1541,9 @@ def test_a_ledger_taken_away_and_put_back_syncs_the_name_it_now_has(
     entry was made by the move or the link back. The append syncs the directory
     again, is not reported durable while that sync fails, and its retry syncs once
     more."""
-    gate = GateLedger(str(tmp_path / "fresh"))
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    gate = GateLedger(str(fresh))
     failing = [False]
     syncs = _directory_syncs(monkeypatch, failing)
     assert gate.record("combo", "sig", "commit", "PASS") is True
@@ -1537,7 +1582,8 @@ def test_no_append_leaves_a_descriptor_or_a_memory_of_the_ledger_behind(tmp_path
     failing[0] = True
     assert gates[1].record("combo", "sig", "commit", "FAIL") == NAME_NOT_DURABLE
     assert open_descriptors() == before
-    assert len(syncs) == len(gates) + 2
+    # Each newly created out-<i> syncs parent marker + parent mkdir + out-<i> (3 * 12), plus 2 appends.
+    assert len(syncs) == 3 * len(gates) + 2
     state = {name: value for name, value in vars(gate_ledger_io).items()
              if isinstance(value, (dict, list, set)) and not name.startswith("__")}
     assert state == {}, state  # no table a ledger could be remembered in
@@ -1715,7 +1761,7 @@ def test_the_first_writer_syncs_the_new_name_before_it_lets_go_of_the_lock(
     real_flock, real_sync = fcntl.flock, gate_ledger_io.fsync_directory
 
     def flock(fd, operation):
-        if operation == fcntl.LOCK_UN:
+        if operation == fcntl.LOCK_UN and (os.fstat(fd).st_mode & 0o170000) == 0o100000:
             events.append("unlock")
         return real_flock(fd, operation)
 
@@ -1727,6 +1773,646 @@ def test_the_first_writer_syncs_the_new_name_before_it_lets_go_of_the_lock(
     monkeypatch.setattr(gate_ledger_io, "fsync_directory", sync)
     assert GateLedger(str(tmp_path / "fresh")).record("combo", "sig", "commit", "PASS")
     assert events == ["directory synced", "unlock"]
+
+
+def test_ledger_nested_ancestor_creation_syncs_every_created_parent_and_refuses_symlinks_or_swaps(
+    tmp_path, monkeypatch,
+):
+    import threading
+
+    from dgx_monarch import gate_ledger_io
+
+    # 1. Nested multi-level creation syncs each newly created parent in order before file write, then leaf dir.
+    deep = tmp_path / "lvl1" / "lvl2" / "lvl3"
+    synced_dir_inos: list[int] = []
+    real_fsync = os.fsync
+
+    def spy_fsync(fd):
+        st = os.fstat(fd)
+        if st.st_mode & 0o170000 == 0o040000:
+            synced_dir_inos.append(st.st_ino)
+        return real_fsync(fd)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(gate_ledger_io.os, "fsync", spy_fsync)
+        assert GateLedger(str(deep)).record("combo", "sig", "commit", "PASS") is True
+    assert synced_dir_inos == [
+        os.stat(tmp_path).st_ino,
+        os.stat(tmp_path).st_ino,
+        os.stat(tmp_path / "lvl1").st_ino,
+        os.stat(tmp_path / "lvl1").st_ino,
+        os.stat(tmp_path / "lvl1" / "lvl2").st_ino,
+        os.stat(tmp_path / "lvl1" / "lvl2").st_ino,
+        os.stat(deep).st_ino,
+    ]
+
+    # 2. Failed post-mkdir parent sync leaves the parent's per-child marker so a retry while
+    # parent sync still fails cannot bypass durability; once parent sync succeeds, retry clears it.
+    retry_dir = tmp_path / "retry1" / "retry2"
+    retry2_marker = tmp_path / "retry1" / gate_ledger_io._marker_name("retry2")
+    retry1_sync_seen = [0]
+
+    def fail_mid_parent(fd):
+        st = os.fstat(fd)
+        if (
+            st.st_mode & 0o170000 == 0o040000
+            and (tmp_path / "retry1").exists()
+            and st.st_ino == os.stat(tmp_path / "retry1").st_ino
+        ):
+            retry1_sync_seen[0] += 1
+            # Let the first (pre-mkdir marker) sync succeed, then fail the second (post-mkdir) and third (retry).
+            if retry1_sync_seen[0] in (2, 3):
+                raise OSError(5, "mid ancestor sync failed")
+        return real_fsync(fd)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(gate_ledger_io.os, "fsync", fail_mid_parent)
+        assert GateLedger(str(retry_dir)).record("combo", "sig", "commit", "PASS") is False
+        assert retry_dir.is_dir() and retry2_marker.exists()
+        # Second attempt sees retry1's per-child marker and still fails closed.
+        assert GateLedger(str(retry_dir)).record("combo", "sig", "commit", "PASS") is False
+        assert retry2_marker.exists()
+        assert GateLedger(str(retry_dir)).lookup("combo", "sig", "commit") == "unknown"
+        # Third attempt syncs retry1, clears the marker, and persists the row durably.
+        assert GateLedger(str(retry_dir)).record("combo", "sig", "commit", "PASS") is True
+        assert not retry2_marker.exists()
+        assert GateLedger(str(retry_dir)).lookup("combo", "sig", "commit") == "pass"
+
+    # 3. Concurrent creator holds LOCK_EX on parent across post-mkdir fsync so a peer cannot publish early.
+    import fcntl
+
+    conc_parent = tmp_path / "conc_parent"
+    conc_parent.mkdir()
+    conc_parent_ino = os.stat(conc_parent).st_ino
+    conc_target = conc_parent / "child"
+    in_parent_sync = threading.Event()
+    peer_waiting_on_lock = threading.Event()
+    release_parent_sync = threading.Event()
+    peer_result: list[tuple[str, object]] = []
+    real_flock = fcntl.flock
+    conc_sync_calls = [0]
+
+    def spy_flock(fd, op):
+        if (op & fcntl.LOCK_SH) == fcntl.LOCK_SH and os.fstat(fd).st_ino == conc_parent_ino and in_parent_sync.is_set():
+            peer_waiting_on_lock.set()
+        return real_flock(fd, op)
+
+    def slow_parent_sync(fd):
+        st = os.fstat(fd)
+        if st.st_mode & 0o170000 == 0o040000 and st.st_ino == conc_parent_ino:
+            conc_sync_calls[0] += 1
+            if conc_sync_calls[0] == 1:
+                return real_fsync(fd)
+            if conc_sync_calls[0] == 2:
+                in_parent_sync.set()
+                assert release_parent_sync.wait(timeout=5.0)
+            raise OSError(5, "parent sync failed under lock")
+        return real_fsync(fd)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(fcntl, "flock", spy_flock)
+        mp.setattr(gate_ledger_io.os, "fsync", slow_parent_sync)
+        t_creator = threading.Thread(
+            target=lambda: peer_result.append(("creator", GateLedger(str(conc_target)).record("k", "s", "c", "PASS"))),
+        )
+        t_creator.start()
+        assert in_parent_sync.wait(timeout=2.0)
+        t_peer = threading.Thread(
+            target=lambda: peer_result.append(("peer", GateLedger(str(conc_target)).record("k", "s", "c", "FAIL"))),
+        )
+        t_peer.start()
+        # Peer reaches LOCK_SH on conc_parent and blocks while creator still holds LOCK_EX.
+        assert peer_waiting_on_lock.wait(timeout=2.0)
+        t_peer.join(timeout=0.1)
+        assert t_peer.is_alive()
+        release_parent_sync.set()
+        t_creator.join(timeout=2.0)
+        t_peer.join(timeout=2.0)
+        assert not t_creator.is_alive() and not t_peer.is_alive()
+    assert len(peer_result) == 2
+    assert ("creator", False) in peer_result
+    assert ("peer", False) in peer_result
+
+    # 4. Symlinked ledger file, symlinked dir, intermediate symlink, and '..' traversal all refuse before writing.
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside_existing = outside / "existing_sub"
+    outside_existing.mkdir()
+    outside_target = outside / "target.jsonl"
+    outside_target.write_text("", encoding="utf-8")
+
+    sym_file_dir = tmp_path / "symfile_dir"
+    sym_file_dir.mkdir()
+    sym_gate = GateLedger(str(sym_file_dir))
+    os.symlink(str(outside_target), sym_gate.path)
+    assert sym_gate.record("combo", "sig", "commit", "PASS") is False
+    assert outside_target.read_text(encoding="utf-8") == ""
+
+    sym_dir = tmp_path / "sym_dir"
+    os.symlink(str(outside), str(sym_dir), target_is_directory=True)
+    assert GateLedger(str(sym_dir)).record("combo", "sig", "commit", "PASS") is False
+    assert not (outside / os.path.basename(sym_gate.path)).exists()
+    assert GateLedger(str(sym_dir / "child")).record("combo", "sig", "commit", "PASS") is False
+    assert not (outside / "child").exists()
+    # Intermediate symlink whose target subdirectory already exists must still be refused.
+    assert GateLedger(str(sym_dir / "existing_sub")).record("combo", "sig", "commit", "PASS") is False
+    assert not (outside_existing / os.path.basename(sym_gate.path)).exists()
+    # Traversal with '..' past a symlink must be refused before normalization can fold it away.
+    parent_a = tmp_path / "parent_a"
+    parent_a.mkdir()
+    os.symlink(str(outside_existing), str(parent_a / "link"), target_is_directory=True)
+    traversal_path = os.path.join(str(parent_a), "link", "..", "ledger_out")
+    assert GateLedger(traversal_path).record("combo", "sig", "commit", "PASS") is False
+    assert not (parent_a / "ledger_out").exists()
+    assert not (outside / "ledger_out").exists()
+
+    # 5. Path moved away after file fsync (before or during directory sync) returns False, NOT NAME_NOT_DURABLE.
+    swap_dir = tmp_path / "swap_dir"
+    swap_dir.mkdir()
+    swap_gate = GateLedger(str(swap_dir))
+    swapped = [False]
+
+    def swap_after_file_sync(fd):
+        res = real_fsync(fd)
+        if not swapped[0] and (os.fstat(fd).st_mode & 0o170000) != 0o040000:
+            swapped[0] = True
+            os.rename(swap_gate.path, swap_gate.path + ".moved")
+        return res
+
+    with monkeypatch.context() as mp:
+        mp.setattr(gate_ledger_io.os, "fsync", swap_after_file_sync)
+        assert swap_gate.record("combo", "sig", "commit", "PASS") is False
+        assert swap_gate.lookup("combo", "sig", "commit") == "unknown"
+
+    # 6. Directory flock OSError fails closed without creating or writing.
+    lock_fail_dir = tmp_path / "lock_fail" / "nested"
+
+    def fail_dir_flock(fd, op):
+        if (os.fstat(fd).st_mode & 0o170000) == 0o040000 and (op & ~fcntl.LOCK_NB) in (fcntl.LOCK_SH, fcntl.LOCK_EX):
+            raise OSError(37, "no locks available")
+        return real_flock(fd, op)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(fcntl, "flock", fail_dir_flock)
+        assert GateLedger(str(lock_fail_dir)).record("combo", "sig", "commit", "PASS") is False
+        assert not (tmp_path / "lock_fail").exists()
+
+    # 7. Directory ABA swap during directory sync still syncs original held dir_fd A (never B),
+    # and a non-restored A -> B replacement fails closed as False.
+    aba_dir = tmp_path / "aba_dir"
+    aba_dir.mkdir()
+    aba_orig_ino = os.stat(aba_dir).st_ino
+    aba_aside = tmp_path / "aba_aside"
+    aba_gate = GateLedger(str(aba_dir))
+    synced_aba_inos: list[int] = []
+    real_fsync_dir = gate_ledger_io.fsync_directory
+
+    def aba_sync_wrapper(directory):
+        os.rename(aba_dir, aba_aside)
+        aba_dir.mkdir()
+        try:
+            return real_fsync_dir(directory)
+        finally:
+            os.rmdir(aba_dir)
+            os.rename(aba_aside, aba_dir)
+
+    def record_dir_fsync(fd):
+        st = os.fstat(fd)
+        if (st.st_mode & 0o170000) == 0o040000:
+            synced_aba_inos.append(st.st_ino)
+        return real_fsync(fd)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(gate_ledger_io, "fsync_directory", aba_sync_wrapper)
+        mp.setattr(gate_ledger_io.os, "fsync", record_dir_fsync)
+        assert aba_gate.record("combo", "sig", "commit", "PASS") is True
+    assert synced_aba_inos == [aba_orig_ino]
+
+    def permanent_dir_swap(directory):
+        os.rename(aba_dir, aba_aside)
+        aba_dir.mkdir()
+        return real_fsync_dir(directory)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(gate_ledger_io, "fsync_directory", permanent_dir_swap)
+        assert aba_gate.record("combo", "sig", "commit", "FAIL") is False
+
+    # 8. No descriptor leak when fallback parent sync fails without fcntl.
+    nofcntl_dir = tmp_path / "nofcntl_existing"
+    nofcntl_dir.mkdir()
+    fds_before = sorted(os.listdir("/proc/self/fd"))
+
+    def fail_all_dir_fsync(fd):
+        if (os.fstat(fd).st_mode & 0o170000) == 0o040000:
+            raise OSError(5, "fallback ancestor sync failed")
+        return real_fsync(fd)
+
+    with monkeypatch.context() as mp:
+        mp.setitem(sys.modules, "fcntl", None)
+        mp.setattr(gate_ledger_io.os, "fsync", fail_all_dir_fsync)
+        for _ in range(3):
+            assert GateLedger(str(nofcntl_dir)).record("combo", "sig", "commit", "PASS") is False
+    assert sorted(os.listdir("/proc/self/fd")) == fds_before
+
+    # 9. Failed post-mkdir parent sync never deletes a concurrent replacement directory by name.
+    rep_parent = tmp_path / "rep_parent"
+    rep_parent.mkdir()
+    rep_parent_ino = os.stat(rep_parent).st_ino
+    rep_child = rep_parent / "child"
+    rep_aside = tmp_path / "rep_orig_child"
+    replacement_ino: list[int] = []
+    rep_sync_calls = [0]
+
+    def swap_during_parent_sync(fd):
+        st = os.fstat(fd)
+        if (st.st_mode & 0o170000) == 0o040000 and st.st_ino == rep_parent_ino:
+            rep_sync_calls[0] += 1
+            if rep_sync_calls[0] == 1:
+                return real_fsync(fd)
+            os.rename(rep_child, rep_aside)
+            rep_child.mkdir()
+            replacement_ino.append(os.stat(rep_child).st_ino)
+            raise OSError(5, "parent sync failed after external replacement")
+        return real_fsync(fd)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(gate_ledger_io.os, "fsync", swap_during_parent_sync)
+        assert GateLedger(str(rep_child)).record("combo", "sig", "commit", "PASS") is False
+    assert len(replacement_ino) == 1
+    assert rep_child.is_dir() and os.stat(rep_child).st_ino == replacement_ino[0]
+
+    # 10. A concurrent empty directory appearing right before os.mkdir is preserved (same inode)
+    # and its parent is still synced even without fcntl.
+    race_parent = tmp_path / "race_parent"
+    race_parent.mkdir()
+    race_parent_ino = os.stat(race_parent).st_ino
+    race_child = race_parent / "child"
+    raced_ino: list[int] = []
+    race_parent_syncs = [0]
+
+    def appear_before_mkdir(fd):
+        st = os.fstat(fd)
+        if (st.st_mode & 0o170000) == 0o040000 and st.st_ino == race_parent_ino:
+            race_parent_syncs[0] += 1
+            res = real_fsync(fd)
+            if race_parent_syncs[0] == 1 and not race_child.exists():
+                race_child.mkdir()
+                raced_ino.append(os.stat(race_child).st_ino)
+            return res
+        return real_fsync(fd)
+
+    with monkeypatch.context() as mp:
+        mp.setitem(sys.modules, "fcntl", None)
+        mp.setattr(gate_ledger_io.os, "fsync", appear_before_mkdir)
+        assert GateLedger(str(race_child)).record("combo", "sig", "commit", "PASS") is True
+    assert len(raced_ino) == 1
+    assert os.stat(race_child).st_ino == raced_ino[0]
+    assert race_parent_syncs[0] >= 2
+    assert GateLedger(str(race_child)).lookup("combo", "sig", "commit") == "pass"
+
+    # 11. KeyboardInterrupt after os.mkdir before post-mkdir parent fsync leaves the parent marker
+    # intact so a subsequent writer must still sync the parent before trusting the directory.
+    intr_parent = tmp_path / "intr_parent"
+    intr_parent.mkdir()
+    intr_parent_ino = os.stat(intr_parent).st_ino
+    intr_child = intr_parent / "child"
+    intr_marker = intr_parent / gate_ledger_io._marker_name("child")
+    intr_syncs = [0]
+
+    def interrupt_after_mkdir(fd):
+        st = os.fstat(fd)
+        if (st.st_mode & 0o170000) == 0o040000 and st.st_ino == intr_parent_ino:
+            intr_syncs[0] += 1
+            if intr_syncs[0] == 2:
+                raise KeyboardInterrupt("interrupted before post-mkdir parent sync")
+        return real_fsync(fd)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(gate_ledger_io.os, "fsync", interrupt_after_mkdir)
+        with pytest.raises(KeyboardInterrupt):
+            GateLedger(str(intr_child)).record("combo", "sig", "commit", "PASS")
+    assert intr_child.is_dir() and intr_marker.exists()
+    followup_parent_syncs: list[int] = []
+
+    def count_followup_sync(fd):
+        st = os.fstat(fd)
+        if (st.st_mode & 0o170000) == 0o040000 and st.st_ino == intr_parent_ino:
+            followup_parent_syncs.append(st.st_ino)
+        return real_fsync(fd)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(gate_ledger_io.os, "fsync", count_followup_sync)
+        assert GateLedger(str(intr_child)).record("combo", "sig", "commit", "PASS") is True
+    assert followup_parent_syncs == [intr_parent_ino]
+    assert not intr_marker.exists()
+
+    # 12. Lockless interleaving: Writer B seeing Writer A's pre-mkdir marker never clears it
+    # prematurely and always syncs the parent after opening the child that Writer A created.
+    il_parent = tmp_path / "il_parent"
+    il_parent.mkdir()
+    il_parent_ino = os.stat(il_parent).st_ino
+    il_child = il_parent / "child"
+    il_marker = il_parent / gate_ledger_io._marker_name("child")
+    il_marker.mkdir(mode=0o700)
+    real_open = os.open
+    post_open_parent_syncs: list[int] = []
+    child_created_on_open = [False]
+
+    def appear_just_before_open(path, flags, *args, **kwargs):
+        if path == "child" and not child_created_on_open[0]:
+            child_created_on_open[0] = True
+            il_child.mkdir()
+        return real_open(path, flags, *args, **kwargs)
+
+    def track_post_open_sync(fd):
+        st = os.fstat(fd)
+        if (st.st_mode & 0o170000) == 0o040000 and st.st_ino == il_parent_ino and child_created_on_open[0]:
+            post_open_parent_syncs.append(st.st_ino)
+        return real_fsync(fd)
+
+    with monkeypatch.context() as mp:
+        mp.setitem(sys.modules, "fcntl", None)
+        mp.setattr(gate_ledger_io.os, "open", appear_just_before_open)
+        mp.setattr(gate_ledger_io.os, "fsync", track_post_open_sync)
+        assert GateLedger(str(il_child)).record("combo", "sig", "commit", "PASS") is True
+    # Initial open plus both _still_named walks see the retained marker and sync il_parent.
+    assert post_open_parent_syncs == [il_parent_ino] * 3
+    assert il_marker.exists()
+
+    # 13. Concurrent directory swap during post-mkdir parent sync fails closed and keeps marker.
+    sw_parent = tmp_path / "sw_parent"
+    sw_parent.mkdir()
+    sw_parent_ino = os.stat(sw_parent).st_ino
+    sw_child = sw_parent / "child"
+    sw_aside = tmp_path / "sw_aside"
+    sw_marker = sw_parent / gate_ledger_io._marker_name("child")
+    sw_syncs = [0]
+
+    def swap_during_successful_sync(fd):
+        st = os.fstat(fd)
+        if (st.st_mode & 0o170000) == 0o040000 and st.st_ino == sw_parent_ino:
+            sw_syncs[0] += 1
+            res = real_fsync(fd)
+            if sw_syncs[0] == 2:
+                os.rename(sw_child, sw_aside)
+                sw_child.mkdir()
+            return res
+        return real_fsync(fd)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(gate_ledger_io.os, "fsync", swap_during_successful_sync)
+        assert GateLedger(str(sw_child)).record("combo", "sig", "commit", "PASS") is False
+    assert sw_marker.exists()
+    assert GateLedger(str(sw_child)).lookup("combo", "sig", "commit") == "unknown"
+
+    # 14. KeyboardInterrupt inside _unlock_fd after opening child leaks no file descriptor.
+    ul_dir = tmp_path / "ul_dir"
+    ul_dir.mkdir()
+    ul_fds_before = sorted(os.listdir("/proc/self/fd"))
+    real_unlock_fd = gate_ledger_io._unlock_fd
+    ul_interrupted = [False]
+
+    def interrupt_unlock(fd):
+        real_unlock_fd(fd)
+        if not ul_interrupted[0] and (os.fstat(fd).st_mode & 0o170000) == 0o040000:
+            ul_interrupted[0] = True
+            raise KeyboardInterrupt("interrupted while unlocking parent dir")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(gate_ledger_io, "_unlock_fd", interrupt_unlock)
+        with pytest.raises(KeyboardInterrupt):
+            GateLedger(str(ul_dir)).record("combo", "sig", "commit", "PASS")
+    assert ul_interrupted[0]
+    assert sorted(os.listdir("/proc/self/fd")) == ul_fds_before
+
+    # 15. Parent-sync ABA swap (A -> B during parent fsync -> A before lstat) triggers follow-up
+    # parent sync of restored A, and fails closed keeping the marker if that follow-up sync fails.
+    aba_p1 = tmp_path / "aba_p1"
+    aba_p1.mkdir()
+    aba_p1_ino = os.stat(aba_p1).st_ino
+    aba_c1 = aba_p1 / "child"
+    aba_c1_aside = tmp_path / "aba_c1_aside"
+    aba_m1 = aba_p1 / gate_ledger_io._marker_name("child")
+    aba_p1_syncs = [0]
+
+    def aba_once_then_clean(fd):
+        st = os.fstat(fd)
+        if (st.st_mode & 0o170000) == 0o040000 and st.st_ino == aba_p1_ino:
+            aba_p1_syncs[0] += 1
+            if aba_p1_syncs[0] == 2:
+                os.rename(aba_c1, aba_c1_aside)
+                aba_c1.mkdir()
+                try:
+                    return real_fsync(fd)
+                finally:
+                    os.rmdir(aba_c1)
+                    os.rename(aba_c1_aside, aba_c1)
+        return real_fsync(fd)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(gate_ledger_io.os, "fsync", aba_once_then_clean)
+        assert GateLedger(str(aba_c1)).record("combo", "sig", "commit", "PASS") is True
+    # First sync persisted marker, second saw ABA swap, third cleanly synced restored child A.
+    assert aba_p1_syncs[0] == 3
+    assert not aba_m1.exists()
+
+    aba_p2 = tmp_path / "aba_p2"
+    aba_p2.mkdir()
+    aba_p2_ino = os.stat(aba_p2).st_ino
+    aba_c2 = aba_p2 / "child"
+    aba_c2_aside = tmp_path / "aba_c2_aside"
+    aba_m2 = aba_p2 / gate_ledger_io._marker_name("child")
+    aba_p2_syncs = [0]
+
+    def aba_then_fail_followup(fd):
+        st = os.fstat(fd)
+        if (st.st_mode & 0o170000) == 0o040000 and st.st_ino == aba_p2_ino:
+            aba_p2_syncs[0] += 1
+            if aba_p2_syncs[0] == 2:
+                os.rename(aba_c2, aba_c2_aside)
+                aba_c2.mkdir()
+                try:
+                    return real_fsync(fd)
+                finally:
+                    os.rmdir(aba_c2)
+                    os.rename(aba_c2_aside, aba_c2)
+            if aba_p2_syncs[0] >= 3:
+                raise OSError(5, "follow-up parent sync failed after ABA")
+        return real_fsync(fd)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(gate_ledger_io.os, "fsync", aba_then_fail_followup)
+        assert GateLedger(str(aba_c2)).record("combo", "sig", "commit", "PASS") is False
+    assert aba_p2_syncs[0] == 3
+    assert aba_m2.exists()
+    assert GateLedger(str(aba_c2)).lookup("combo", "sig", "commit") == "unknown"
+
+    # 16. Pre-existing FIFO, symlink, or non-empty file at marker path fails closed immediately
+    # without blocking or unlinking the unexpected object (both missing-child and existing-child).
+    import stat
+
+    fifo_parent = tmp_path / "fifo_parent"
+    fifo_parent.mkdir()
+    fifo_marker = fifo_parent / gate_ledger_io._marker_name("child")
+    os.mkfifo(str(fifo_marker))
+    assert GateLedger(str(fifo_parent / "child")).record("combo", "sig", "commit", "PASS") is False
+    assert stat.S_ISFIFO(os.lstat(fifo_marker).st_mode)
+    (fifo_parent / "child").mkdir()
+    assert GateLedger(str(fifo_parent / "child")).record("combo", "sig", "commit", "PASS") is False
+    assert stat.S_ISFIFO(os.lstat(fifo_marker).st_mode)
+
+    sym_mk_parent = tmp_path / "sym_mk_parent"
+    sym_mk_parent.mkdir()
+    (sym_mk_parent / "child").mkdir()
+    decoy = tmp_path / "decoy_marker_target"
+    decoy.write_text("keep", encoding="utf-8")
+    sym_mk = sym_mk_parent / gate_ledger_io._marker_name("child")
+    os.symlink(str(decoy), str(sym_mk))
+    assert GateLedger(str(sym_mk_parent / "child")).record("combo", "sig", "commit", "PASS") is False
+    assert os.path.islink(sym_mk) and decoy.read_text(encoding="utf-8") == "keep"
+
+    nonempty_parent = tmp_path / "nonempty_mk_parent"
+    nonempty_parent.mkdir()
+    (nonempty_parent / "child").mkdir()
+    nonempty_mk = nonempty_parent / gate_ledger_io._marker_name("child")
+    nonempty_mk.write_bytes(b"payload")
+    assert GateLedger(str(nonempty_parent / "child")).record("combo", "sig", "commit", "PASS") is False
+    assert nonempty_mk.read_bytes() == b"payload"
+
+    empty_file_parent = tmp_path / "empty_file_mk_parent"
+    empty_file_parent.mkdir()
+    (empty_file_parent / "child").mkdir()
+    empty_file_mk = empty_file_parent / gate_ledger_io._marker_name("child")
+    empty_file_mk.write_bytes(b"")
+    assert GateLedger(str(empty_file_parent / "child")).record("combo", "sig", "commit", "PASS") is False
+    assert empty_file_mk.is_file() and empty_file_mk.read_bytes() == b""
+
+    nonempty_dir_parent = tmp_path / "nonempty_dir_mk_parent"
+    nonempty_dir_parent.mkdir()
+    (nonempty_dir_parent / "child").mkdir()
+    nonempty_dir_mk = nonempty_dir_parent / gate_ledger_io._marker_name("child")
+    nonempty_dir_mk.mkdir(mode=0o700)
+    (nonempty_dir_mk / "keep.txt").write_text("keep", encoding="utf-8")
+    assert GateLedger(str(nonempty_dir_parent / "child")).record("combo", "sig", "commit", "PASS") is False
+    assert (nonempty_dir_mk / "keep.txt").read_text(encoding="utf-8") == "keep"
+
+    # 17. Equal-timestamp parent-sync ABA (identical fstat timestamps before and after A to B to A)
+    # is still caught by kernel inotify so restored A receives a clean follow-up parent fsync
+    # before marker removal, and fails closed keeping the marker if that follow-up sync fails.
+    from types import SimpleNamespace
+
+    real_fstat = os.fstat
+
+    def frozen_fstat(fd):
+        st = real_fstat(fd)
+        return SimpleNamespace(
+            st_mode=st.st_mode, st_ino=st.st_ino, st_dev=st.st_dev, st_nlink=st.st_nlink,
+            st_uid=st.st_uid, st_gid=st.st_gid, st_size=st.st_size,
+            st_mtime_ns=1_000_000_000, st_ctime_ns=1_000_000_000,
+        )
+
+    eq_p1 = tmp_path / "eq_aba_p1"
+    eq_p1.mkdir()
+    eq_p1_ino = os.stat(eq_p1).st_ino
+    eq_c1 = eq_p1 / "child"
+    eq_c1_aside = tmp_path / "eq_c1_aside"
+    eq_m1 = eq_p1 / gate_ledger_io._marker_name("child")
+    eq_p1_syncs = [0]
+
+    def eq_aba_once(fd):
+        st = real_fstat(fd)
+        if (st.st_mode & 0o170000) == 0o040000 and st.st_ino == eq_p1_ino:
+            eq_p1_syncs[0] += 1
+            if eq_p1_syncs[0] == 2:
+                os.rename(eq_c1, eq_c1_aside)
+                eq_c1.mkdir()
+                try:
+                    return real_fsync(fd)
+                finally:
+                    os.rmdir(eq_c1)
+                    os.rename(eq_c1_aside, eq_c1)
+        return real_fsync(fd)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(gate_ledger_io.os, "fstat", frozen_fstat)
+        mp.setattr(gate_ledger_io.os, "fsync", eq_aba_once)
+        assert GateLedger(str(eq_c1)).record("combo", "sig", "commit", "PASS") is True
+    assert eq_p1_syncs[0] == 3
+    assert not eq_m1.exists()
+
+    eq_p2 = tmp_path / "eq_aba_p2"
+    eq_p2.mkdir()
+    eq_p2_ino = os.stat(eq_p2).st_ino
+    eq_c2 = eq_p2 / "child"
+    eq_c2_aside = tmp_path / "eq_c2_aside"
+    eq_m2 = eq_p2 / gate_ledger_io._marker_name("child")
+    eq_p2_syncs = [0]
+
+    def eq_aba_fail_followup(fd):
+        st = real_fstat(fd)
+        if (st.st_mode & 0o170000) == 0o040000 and st.st_ino == eq_p2_ino:
+            eq_p2_syncs[0] += 1
+            if eq_p2_syncs[0] == 2:
+                os.rename(eq_c2, eq_c2_aside)
+                eq_c2.mkdir()
+                try:
+                    return real_fsync(fd)
+                finally:
+                    os.rmdir(eq_c2)
+                    os.rename(eq_c2_aside, eq_c2)
+            if eq_p2_syncs[0] >= 3:
+                raise OSError(5, "follow-up parent sync failed after equal-timestamp ABA")
+        return real_fsync(fd)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(gate_ledger_io.os, "fstat", frozen_fstat)
+        mp.setattr(gate_ledger_io.os, "fsync", eq_aba_fail_followup)
+        assert GateLedger(str(eq_c2)).record("combo", "sig", "commit", "PASS") is False
+    assert eq_p2_syncs[0] == 3
+    assert eq_m2.is_dir()
+    assert GateLedger(str(eq_c2)).lookup("combo", "sig", "commit") == "unknown"
+
+    # 18. External replacement of marker right before rmdir cleanup never deletes an unrelated
+    # nonempty file, symlink, FIFO, or populated directory; append fails closed.
+    real_rmdir = os.rmdir
+    for kind in ("file", "symlink", "fifo", "populated_dir"):
+        rp_parent = tmp_path / f"rp_cleanup_{kind}"
+        rp_parent.mkdir()
+        rp_child = rp_parent / "child"
+        rp_marker = rp_parent / gate_ledger_io._marker_name("child")
+        rp_decoy = tmp_path / f"rp_decoy_{kind}"
+        rp_decoy.write_text("decoy-safe", encoding="utf-8")
+        replaced = [False]
+
+        def replace_before_rmdir(path, *args, _kind=kind, _marker=rp_marker,
+                                 _decoy=rp_decoy, _flag=replaced, **kwargs):
+            if path == _marker.name and not _flag[0]:
+                _flag[0] = True
+                if _kind == "populated_dir":
+                    (_marker / "victim.txt").write_bytes(b"important-data")
+                else:
+                    real_rmdir(_marker)
+                    if _kind == "file":
+                        _marker.write_bytes(b"unrelated-nonempty-file")
+                    elif _kind == "symlink":
+                        os.symlink(str(_decoy), str(_marker))
+                    elif _kind == "fifo":
+                        os.mkfifo(str(_marker))
+            return real_rmdir(path, *args, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(gate_ledger_io.os, "rmdir", replace_before_rmdir)
+            assert GateLedger(str(rp_child)).record("combo", "sig", "commit", "PASS") is False
+        assert replaced[0]
+        if kind == "file":
+            assert rp_marker.read_bytes() == b"unrelated-nonempty-file"
+        elif kind == "symlink":
+            assert os.path.islink(rp_marker) and rp_decoy.read_text(encoding="utf-8") == "decoy-safe"
+        elif kind == "fifo":
+            assert stat.S_ISFIFO(os.lstat(rp_marker).st_mode)
+        else:
+            assert (rp_marker / "victim.txt").read_bytes() == b"important-data"
+        assert GateLedger(str(rp_child)).lookup("combo", "sig", "commit") == "unknown"
 
 
 def test_a_reader_waits_for_a_live_writer_and_never_reads_its_half_row(tmp_path):
@@ -1896,3 +2582,120 @@ def test_comfy_commit_is_unknown_only_when_the_checkout_has_no_git(tmp_path, mon
     # Git state under the data root is not the ComfyUI commit either.
     _git_branch_head(data, "b" * 40)
     assert ledger_mod.comfy_commit() == "unknown"
+
+
+def test_ledger_reads_refuse_symlinks_traversal_and_non_regular_files(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside_sub = outside / "sub"
+    outside_sub.mkdir()
+    forged_dir = outside / "forged"
+    forged_dir.mkdir()
+    forged_gate = GateLedger(str(forged_dir))
+    assert forged_gate.record("combo", "sig", "commit", "PASS") is True
+    forged_sub = GateLedger(str(outside_sub))
+    assert forged_sub.record("combo", "sig", "commit", "PASS") is True
+
+    # Missing directory and missing file still read as absent ("unknown").
+    assert GateLedger(str(tmp_path / "missing_dir")).lookup("combo", "sig", "commit") == "unknown"
+    empty_dir = tmp_path / "empty_dir"
+    empty_dir.mkdir()
+    assert GateLedger(str(empty_dir)).lookup("combo", "sig", "commit") == "unknown"
+
+    # Symlinked final ledger file pointing to forged ledger refuses fail-closed.
+    sym_file_dir = tmp_path / "sym_file_dir"
+    sym_file_dir.mkdir()
+    sym_file_gate = GateLedger(str(sym_file_dir))
+    os.symlink(forged_gate.path, sym_file_gate.path)
+    with pytest.raises(ledger_mod.GateLedgerReadError, match="could not read"):
+        sym_file_gate.lookup("combo", "sig", "commit")
+
+    # Dangling symlink at final ledger name also refuses fail-closed instead of reading unknown.
+    dangling_dir = tmp_path / "dangling_dir"
+    dangling_dir.mkdir()
+    dangling_gate = GateLedger(str(dangling_dir))
+    os.symlink(str(outside / "does_not_exist.jsonl"), dangling_gate.path)
+    with pytest.raises(ledger_mod.GateLedgerReadError, match="could not read"):
+        dangling_gate.lookup("combo", "sig", "commit")
+
+    # Symlinked parent directory and intermediate symlinked ancestor refuse fail-closed.
+    sym_parent = tmp_path / "sym_parent"
+    os.symlink(str(forged_dir), str(sym_parent), target_is_directory=True)
+    with pytest.raises(ledger_mod.GateLedgerReadError, match="could not read"):
+        GateLedger(str(sym_parent)).lookup("combo", "sig", "commit")
+
+    sym_ancestor = tmp_path / "sym_ancestor"
+    os.symlink(str(outside), str(sym_ancestor), target_is_directory=True)
+    with pytest.raises(ledger_mod.GateLedgerReadError, match="could not read"):
+        GateLedger(str(sym_ancestor / "sub")).lookup("combo", "sig", "commit")
+
+    # '..' traversal past a symlink refuses fail-closed.
+    parent_a = tmp_path / "parent_a"
+    parent_a.mkdir()
+    os.symlink(str(outside_sub), str(parent_a / "link"), target_is_directory=True)
+    traversal_dir = os.path.join(str(parent_a), "link", "..", "forged")
+    with pytest.raises(ledger_mod.GateLedgerReadError, match="could not read"):
+        GateLedger(traversal_dir).lookup("combo", "sig", "commit")
+
+    # Non-regular files (FIFO and directory) at the ledger name refuse immediately without blocking.
+    fifo_dir = tmp_path / "fifo_dir"
+    fifo_dir.mkdir()
+    fifo_gate = GateLedger(str(fifo_dir))
+    os.mkfifo(fifo_gate.path)
+    with pytest.raises(ledger_mod.GateLedgerReadError, match="could not read"):
+        fifo_gate.lookup("combo", "sig", "commit")
+
+    dir_at_file = tmp_path / "dir_at_file"
+    dir_at_file.mkdir()
+    dir_at_file_gate = GateLedger(str(dir_at_file))
+    os.mkdir(dir_at_file_gate.path)
+    with pytest.raises(ledger_mod.GateLedgerReadError, match="could not read"):
+        dir_at_file_gate.lookup("combo", "sig", "commit")
+
+
+def test_stalled_parent_dir_lock_is_bounded_and_never_blocks_sibling_reads(
+    tmp_path, monkeypatch,
+):
+    import fcntl
+    import time as time_mod
+
+    from dgx_monarch import gate_ledger_io
+
+    shared = tmp_path / "shared"
+    sibling = shared / "existing"
+    sibling.mkdir(parents=True)
+    sibling_gate = GateLedger(str(sibling))
+    assert sibling_gate.record("combo", "sig", "commit", "PASS") is True
+
+    monkeypatch.setattr(gate_ledger_io, "DIR_LOCK_DEADLINE_S", 0.15)
+    parent_fd = os.open(str(shared), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        fcntl.flock(parent_fd, fcntl.LOCK_EX)
+        # Sibling reads (existing and missing) take no parent lock and return immediately.
+        read_start = time_mod.monotonic()
+        assert sibling_gate.lookup("combo", "sig", "commit") == "pass"
+        assert GateLedger(str(shared / "missing")).lookup("combo", "sig", "commit") == "unknown"
+        assert time_mod.monotonic() - read_start < 0.5
+
+        # Best-effort record on an existing or new sibling directory fails at the bounded deadline.
+        rec_start = time_mod.monotonic()
+        assert sibling_gate.record("combo", "sig", "commit", "FAIL") is False
+        rec_elapsed = time_mod.monotonic() - rec_start
+        assert 0.10 <= rec_elapsed < 5.0
+        new_start = time_mod.monotonic()
+        assert GateLedger(str(shared / "new_sibling")).record("combo", "sig", "commit", "PASS") is False
+        assert 0.10 <= time_mod.monotonic() - new_start < 5.0
+
+        # Strict retest guard fails closed with GateLedgerWriteError at the bounded deadline.
+        strict_start = time_mod.monotonic()
+        with pytest.raises(ledger_mod.GateLedgerWriteError, match="could not durably begin"):
+            sibling_gate.begin_retest_required("combo", "sig", "commit", [{"kind": "normal"}])
+        strict_elapsed = time_mod.monotonic() - strict_start
+        assert 0.10 <= strict_elapsed < 5.0
+    finally:
+        fcntl.flock(parent_fd, fcntl.LOCK_UN)
+        os.close(parent_fd)
+
+    # Once the stalled writer releases the parent lock, sibling writes succeed again.
+    assert sibling_gate.record("combo", "sig", "commit", "FAIL") is True
+    assert sibling_gate.lookup("combo", "sig", "commit") == "fail"

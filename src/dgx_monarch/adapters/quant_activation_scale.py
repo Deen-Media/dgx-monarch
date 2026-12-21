@@ -28,6 +28,8 @@ from ..log import get_logger
 from ..refusal import RefusalClass, refusal
 from . import cfg_dispatch
 from .base import UnsupportedModelError
+from .quant_scale_plan import SharedScalePlanIdentity as SharedScalePlanIdentity
+from .quant_scale_plan import wrapped_plan as wrapped_plan
 from .quant_scale_trace import trace_line
 from .shared_scale_switch import (  # noqa: F401  (the switch, reached here too)
     ENABLE_ARG,
@@ -70,12 +72,7 @@ SHARD_QUANT_GUARDS: Mapping[str, str] = MappingProxyType({
 
 
 def wrapped_linears(*patchers: Any) -> int:
-    """How many Linears carry the shared scale on the models these patchers hold.
-
-    The readiness exchange crosses it (actor/rank_readiness.py): two ranks that
-    disagree would issue different max all-reduces, and the one that issues
-    more would wait for a peer that never joins.
-    """
+    """How many Linears carry the shared scale on the models these patchers hold."""
     total = 0
     for patcher in patchers:
         model = getattr(getattr(patcher, "model", None), "diffusion_model", None)
@@ -295,7 +292,7 @@ def _wrap(module: Any, path: str, plan: SharedScalePlan, divisor: float,
     logged = [not trace]
 
     def forward(self, input, *args, **kwargs):
-        if not comfy_would_quantize(self, input):
+        if getattr(self, "input_scale", None) is not None or not comfy_would_quantize(self, input):
             return original(input, *args, **kwargs)
         record: list[torch.Tensor] | None = None if logged[0] else []
         if not plan:  # trace only (switch off, or one GPU): read comfy's whole input

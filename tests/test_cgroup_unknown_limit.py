@@ -68,6 +68,37 @@ UNKNOWN = [
      None, "memory/w/memory.limit_in_bytes"),
     (V1, {"memory/w/memory.limit_in_bytes": str(8 * GIB), "memory/w/memory.usage_in_bytes": str(GIB)},
      "memory/w/memory.usage_in_bytes", "memory/w/memory.usage_in_bytes"),
+    # Missing usage file beside a set finite limit (v2 max, v2 high, v1, ancestors, hybrid).
+    (V2, {"worker.slice/memory.max": str(10 * GIB)},
+     None, "worker.slice/memory.current"),
+    (V2, {"worker.slice/memory.max": "max", "worker.slice/memory.high": str(10 * GIB)},
+     None, "worker.slice/memory.current"),
+    (V2, {"worker.slice/memory.max": str(10 * GIB), "worker.slice/memory.current": "max"},
+     None, "worker.slice/memory.current"),
+    (V1, {"memory/w/memory.limit_in_bytes": str(8 * GIB)},
+     None, "memory/w/memory.usage_in_bytes"),
+    (V1, {"memory/w/memory.limit_in_bytes": str(8 * GIB), "memory/w/memory.usage_in_bytes": "max"},
+     None, "memory/w/memory.usage_in_bytes"),
+    (V1, {"memory/w/memory.limit_in_bytes": "max", "memory/w/memory.usage_in_bytes": str(GIB)},
+     None, "memory/w/memory.limit_in_bytes"),
+    ("0::/parent.slice/worker.slice\n",
+     {"parent.slice/memory.max": str(12 * GIB),
+      "parent.slice/worker.slice/memory.max": str(10 * GIB),
+      "parent.slice/worker.slice/memory.current": str(2 * GIB)},
+     None, "parent.slice/memory.current"),
+    ("4:memory:/parent/w\n",
+     {"memory/parent/memory.limit_in_bytes": str(12 * GIB),
+      "memory/parent/w/memory.limit_in_bytes": str(10 * GIB),
+      "memory/parent/w/memory.usage_in_bytes": str(2 * GIB)},
+     None, "memory/parent/memory.usage_in_bytes"),
+    (V2 + V1,
+     {"worker.slice/memory.max": str(10 * GIB), "worker.slice/memory.current": str(2 * GIB),
+      "memory/w/memory.limit_in_bytes": str(8 * GIB)},
+     None, "memory/w/memory.usage_in_bytes"),
+    (V2 + V1,
+     {"worker.slice/memory.max": str(10 * GIB),
+      "memory/w/memory.limit_in_bytes": str(8 * GIB), "memory/w/memory.usage_in_bytes": str(GIB)},
+     None, "worker.slice/memory.current"),
 ]
 
 
@@ -88,6 +119,17 @@ def test_an_unreadable_proc_self_cgroup_leaves_no_room(tmp_path, monkeypatch):
     proc, root = _tree(tmp_path, {}, V2)
     _deny(monkeypatch, proc)
     assert cgroup_room.cgroup_headroom(proc, root) == 0
+
+
+def test_traversal_path_in_proc_cgroup_leaves_no_room_and_absent_controller_sets_no_limit(tmp_path):
+    for sub in ("t2", "t1", "absent_ctrl"):
+        (tmp_path / sub).mkdir()
+    proc_v2, root_v2 = _tree(tmp_path / "t2", {}, "0::/../../escape\n")
+    assert cgroup_room.cgroup_headroom(proc_v2, root_v2) == 0
+    proc_v1, root_v1 = _tree(tmp_path / "t1", {}, "4:memory:/../escape\n")
+    assert cgroup_room.cgroup_headroom(proc_v1, root_v1) == 0
+    proc_none, root_none = _tree(tmp_path / "absent_ctrl", {}, "2:cpu,cpuacct:/worker.slice\n")
+    assert cgroup_room.cgroup_headroom(proc_none, root_none) is None
 
 
 @pytest.mark.parametrize(("proc_text", "files", "unreadable"), [

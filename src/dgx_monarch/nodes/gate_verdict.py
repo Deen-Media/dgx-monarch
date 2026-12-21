@@ -290,8 +290,9 @@ def publish_ceremony_verdict(
     if verdict == "PASS" and not fsdp_reload_proof:
         # After the rows: the verdict is the evidence, the drop is optional, and a
         # hung or interrupted unload must not delay or lose the PASS row.
-        return_to_proved_residency(handle, slab_proof, cross_mode, model.unet_name,
-                                   runtime["log"])
+        return_to_proved_residency(
+            handle, slab_proof, cross_mode, model.unet_name, runtime["log"],
+            expected_uncond=frozen_request.get("uncond_model") is not None)
     return result
 
 

@@ -195,17 +195,28 @@ def _refuse(text: str, cause: BaseException | None) -> NoReturn:
         troubleshooting=TROUBLESHOOTING)) from cause
 
 
+def _wait_opening(what: str) -> str:
+    if what == "the price":
+        return "this render needs every rank to price the load before any rank allocates"
+    return f"this render ran {what} on this fleet"
+
+
+def _wait_load_note(what: str) -> str:
+    if what == "the price":
+        return "Nothing was loaded on any rank. "
+    return ""
+
+
 def refuse_undelivered(handle: Any, failed: list[str], waited_s: float,
-                       deadline_s: float) -> NoReturn:
-    """End the price wait: a message to this fleet's actors was undeliverable."""
+                       deadline_s: float, *, what: str = "the price") -> NoReturn:
+    """End a watched wait: a message to this fleet's actors was undeliverable."""
     _refuse(
-        "this render needs every rank to price the load before any rank "
-        f"allocates, and Monarch reported a message to this fleet's Worker actor "
-        f"on {_labels(handle, failed)} undeliverable, so the price wait ended "
+        f"{_wait_opening(what)}, and Monarch reported a message to this fleet's Worker actor "
+        f"on {_labels(handle, failed)} undeliverable, so {what} wait ended "
         f"{waited_s:.1f} s into its {deadline_s:.0f} s deadline. That happens when "
         "the Worker loop on that box restarted under this attached mesh "
         "(`dgxm restart`, a crash that systemd restarted, or a reboot): its actors "
-        "are gone. Nothing was loaded on any rank. A sampler render that owns its "
+        f"are gone. {_wait_load_note(what)}A sampler render that owns its "
         "session, and the UNET Loader's eager load, read every loop's id next and, "
         "when every loop restarted, attach again by the new ids and carry on; a "
         "pipelined render, an identity-gate leg or the Identity Gate node then "
@@ -229,7 +240,8 @@ def _supervised(exc: BaseException) -> bool:
 
 def refuse_if_restarted(handle: Any, failure: BaseException, waited_s: float,
                         deadline_s: float, *, cutoff: float | None = None,
-                        current: Callable[[], bool] | None = None) -> Moves:
+                        current: Callable[[], bool] | None = None,
+                        what: str = "the price") -> Moves:
     """End the price on a SupervisionError when every loop restarted; else return the reading.
 
     Reads every loop's id once, with ``PRECHECK_PROBE_S`` per host. When each
@@ -240,7 +252,8 @@ def refuse_if_restarted(handle: Any, failure: BaseException, waited_s: float,
     exit refusal, as it does for any reading the exit overtook.
     """
     started = time.monotonic()
-    _stand_down_at_exit(failure)  # no id reading over ssh once the driver is exiting
+    not_loaded = what == "the price"
+    _stand_down_at_exit(failure, loaded_nothing=not_loaded)  # no id reading over ssh once the driver is exiting
     config = getattr(handle, "config", None)
     if cutoff is None:
         moves = read_moves(config, timeout=PRECHECK_PROBE_S)
@@ -249,7 +262,7 @@ def refuse_if_restarted(handle: Any, failure: BaseException, waited_s: float,
         if left <= 0:
             return Moves(unknown=("price deadline reached",))
         moves = read_moves(config, timeout=min(PRECHECK_PROBE_S, left), cutoff=cutoff)
-    _stand_down_at_exit(failure)
+    _stand_down_at_exit(failure, loaded_nothing=not_loaded)
     if cutoff is not None and time.monotonic() > cutoff:
         moves = Moves(unknown=("price deadline exceeded",))
     log.info("%s", attach_trace.line(
@@ -258,20 +271,19 @@ def refuse_if_restarted(handle: Any, failure: BaseException, waited_s: float,
         wall_s=time.monotonic() - started))
     if moves.verdict != ALL:
         return moves
-    _stand_down_at_exit(failure)
+    _stand_down_at_exit(failure, loaded_nothing=not_loaded)
     if current is not None and not current():
         return Moves(unknown=("changed setup during pricing",))
     if cutoff is not None and time.monotonic() > cutoff:
         return Moves(unknown=("price deadline exceeded",))
     raise WorkerDeliveryError(refusal(
         RefusalClass.CAPACITY,
-        "this render needs every rank to price the load before any rank "
-        "allocates, and Monarch reported this fleet's Worker actors failed "
-        f"(SupervisionError) {waited_s:.1f} s into the price's {deadline_s:.0f} s "
+        f"{_wait_opening(what)}, and Monarch reported this fleet's Worker actors failed "
+        f"(SupervisionError) {waited_s:.1f} s into {what}'s {deadline_s:.0f} s "
         f"deadline, while every Worker loop serves a new proc id (on "
         f"{_labels(handle, moves.moved)}): the loops restarted under this attached "
         "mesh (`dgxm restart`, a crash that systemd restarted, or a reboot) and its "
-        "actors are gone. Nothing was loaded on any rank. A sampler render that "
+        f"actors are gone. {_wait_load_note(what)}A sampler render that "
         "owns its session, and the UNET Loader's eager load, attach again by the "
         "new ids and carry on. This refusal reaching you means that step did not "
         "run here (a pipelined render, an identity-gate leg or the Identity Gate "
@@ -325,7 +337,7 @@ def _refuse_moves(handle: Any, moves: Moves, refused: BaseException) -> NoReturn
         "`dgxm restart`.", refused)
 
 
-def _refuse_retire(handle: Any, moves: Moves, cause: BaseException | None) -> NoReturn:
+def _refuse_retire(handle: Any, moves: Moves, cause: BaseException | None, *, loaded_nothing: bool = True) -> NoReturn:
     from . import mesh_teardown
 
     evidence = getattr(handle, "_liveness_evidence", None)
@@ -334,15 +346,16 @@ def _refuse_retire(handle: Any, moves: Moves, cause: BaseException | None) -> No
                      for address, answer in getattr(evidence, "per_host", ()) or ())
     seen = (f"the liveness check answered {evidence.answer} ({fold})"
             if evidence is not None else "its stop has no confirmed outcome")
+    load_note = "Nothing was loaded. " if loaded_nothing else ""
     _refuse(
         f"every Worker loop serves a new proc id (on {_labels(handle, moves.moved)}), "
         f"but this driver could not retire the stale mesh: {seen}, so no "
         "replacement was attached beside processes that may still hold memory. "
-        f"Nothing was loaded. {mesh_teardown.block_cause_sentence(handle)} "
+        f"{load_note}{mesh_teardown.block_cause_sentence(handle)} "
         "`dgxm restart` also sweeps survivors (docs/TROUBLESHOOTING.md #51).", cause)
 
 
-def _retire(handle: Any, moves: Moves, refused: BaseException) -> str:
+def _retire(handle: Any, moves: Moves, refused: BaseException, *, loaded_nothing: bool = True) -> str:
     """Retire the stale fleet through the deliberate teardown; return how it ended.
 
     A cleanup the driver is already running on this fleet (the fault hook's, a
@@ -354,7 +367,7 @@ def _retire(handle: Any, moves: Moves, refused: BaseException) -> str:
     from .mesh_safety import PriorTeardownUnknownError
 
     cleanup_wait.join_running(handle)
-    _stand_down_at_exit(refused)
+    _stand_down_at_exit(refused, loaded_nothing=loaded_nothing)
     was_defunct = bool(getattr(handle, "defunct", False))
     report = (f"worker restart: the Worker loops on {_labels(handle, moves.moved)} serve "
               "new proc ids, and messages to this fleet's actors were undeliverable")
@@ -366,36 +379,37 @@ def _retire(handle: Any, moves: Moves, refused: BaseException) -> str:
         residency_doors.announce(residency_doors.UNLOADED)
     if not completed:
         if deliberate or deferred:
-            _refuse_retire(handle, moves, refused)
-        _stand_down_at_exit(refused)
+            _refuse_retire(handle, moves, refused, loaded_nothing=loaded_nothing)
+        _stand_down_at_exit(refused, loaded_nothing=loaded_nothing)
         try:
             handle.shutdown(timeout_s=STOP_BOUND_S, _reconcile_token=token, _refuse_at_exit=True)
         except PriorTeardownUnknownError as exc:
-            _stand_down_at_exit(refused)
+            _stand_down_at_exit(refused, loaded_nothing=loaded_nothing)
             # A stop that ended timed out after a death (the cleanup's own) is the
             # case the liveness release below exists for; any other is refused.
             if mesh_teardown.block_cause(handle) != mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH:
-                _refuse_retire(handle, moves, exc)
+                _refuse_retire(handle, moves, exc, loaded_nothing=loaded_nothing)
         except Exception as exc:
-            _stand_down_at_exit(refused)
+            _stand_down_at_exit(refused, loaded_nothing=loaded_nothing)
             # Expected: nothing at the old ids acknowledges the stop. The latch
             # it leaves names the after-death cause, which the proof below reads.
             log.info("restart_reattach: the stale mesh's stop did not confirm (%s); "
                      "checking that its processes are gone", type(exc).__name__)
-    _stand_down_at_exit(refused)  # no liveness probe over ssh, no attach
+    _stand_down_at_exit(refused, loaded_nothing=loaded_nothing)  # no liveness probe over ssh, no attach
     if getattr(handle, "teardown_complete", False):
         return "stop_confirmed"
     if mesh_liveness.try_release(handle):
         return "liveness_release"
-    _stand_down_at_exit(refused)  # a probe the exit overtook: the exit's refusal, not its answer's
-    _refuse_retire(handle, moves, refused)
+    _stand_down_at_exit(refused, loaded_nothing=loaded_nothing)  # a probe the exit overtook: the exit's refusal, not its answer's
+    _refuse_retire(handle, moves, refused, loaded_nothing=loaded_nothing)
 
 
-def _stand_down_at_exit(refused: BaseException) -> None:
+def _stand_down_at_exit(refused: BaseException, *, loaded_nothing: bool = True) -> None:
     """Once the driver is exiting, end the detour: Monarch's exit step stops every mesh."""
     if driver_exit.exiting():
+        tail = ", and nothing was loaded." if loaded_nothing else "."
         _refuse(f"{driver_exit.REFUSAL_OPENING} this render stops here: Monarch's exit "
-                "step stops the Worker actors, and nothing was loaded.", refused)
+                f"step stops the Worker actors{tail}", refused)
 
 
 def _record(outcome: str, moves: Moves, started: float, *, seq: int = 0,
@@ -478,4 +492,9 @@ def retry_after_heal(retry: Callable[[], Any], refused: BaseException) -> Any:
     return retry()
 
 
-from .restart_pinned import refuse_pinned as refuse_pinned  # noqa: E402  # re-exported for render_submit
+from .restart_pinned import (  # noqa: E402  # re-exported for callers
+    PriceWait as PriceWait,
+)
+from .restart_pinned import (  # noqa: E402  # re-exported for render_submit
+    refuse_pinned as refuse_pinned,
+)

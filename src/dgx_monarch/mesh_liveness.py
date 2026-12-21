@@ -24,6 +24,7 @@ thread use even when procfs hangs; later probes then return unknown.
 """
 from __future__ import annotations
 
+import functools
 import json
 import queue
 import re
@@ -318,17 +319,66 @@ def probe_fleet(handle: Any, *, now: Callable[[], float] = time.monotonic,
         from .cli import lifecycle
 
         runner = lifecycle.run_on_host
-    per_host: list[tuple[str, str]] = []
-    loops: list[tuple[str, tuple[str, ...] | None]] = []
-    for host in hosts:
+    per_host: list[tuple[str, str]] = [(str(host.address), UNKNOWN) for host in hosts]
+    loops: list[tuple[str, tuple[str, ...] | None]] = [(str(host.address), None) for host in hosts]
+    wall_deadline = stamp + fleet_budget
+    if len(hosts) == 1:
+        host = hosts[0]
         remaining = fleet_budget - (now() - started)
-        fields = None
-        if remaining <= 0.0:
-            per_host.append((str(host.address), UNKNOWN))
-        else:
+        if remaining > 0.0:
             host_answer, fields = _ask_host(config, host, runner, min(PROBE_HOST_BUDGET_S, remaining))
-            per_host.append((str(host.address), host_answer))
-        loops.append((str(host.address), None if fields is None else fields["loop_gens"]))
+            if time.monotonic() < wall_deadline:
+                per_host[0] = (str(host.address), host_answer)
+                loops[0] = (str(host.address), None if fields is None else fields["loop_gens"])
+        answers = [answer for _address, answer in per_host]
+        answer = ALIVE if ALIVE in answers else (GONE if all(e == GONE for e in answers) else UNKNOWN)
+        return LivenessEvidence(answer, tuple(per_host), stamp, loops=tuple(loops))
+
+    lock = threading.Lock()
+    changed = threading.Condition(lock)
+    finished: set[int] = set()
+    launched: list[int] = []
+
+    def probe_one(idx: int, host: Any, host_budget: float) -> None:
+        host_answer = UNKNOWN
+        fields: dict[str, Any] | None = None
+        try:
+            host_answer, fields = _ask_host(config, host, runner, host_budget)
+        except Exception:
+            host_answer, fields = UNKNOWN, None
+        with changed:
+            if idx not in finished and time.monotonic() < wall_deadline:
+                per_host[idx] = (str(host.address), host_answer)
+                loops[idx] = (str(host.address), None if fields is None else fields["loop_gens"])
+            finished.add(idx)
+            changed.notify_all()
+
+    for idx, host in enumerate(hosts):
+        remaining = fleet_budget - (now() - started)
+        if remaining <= 0.0:
+            continue
+        thread = threading.Thread(
+            target=driver_exit.carrying_quiet(
+                functools.partial(probe_one, idx, host, min(PROBE_HOST_BUDGET_S, remaining)),
+            ),
+            name=f"dgxm-liveness-{idx}",
+            daemon=True,
+        )
+        try:
+            thread.start()
+        except Exception:
+            continue
+        launched.append(idx)
+
+    with changed:
+        while len(finished) < len(launched):
+            wait_s = wall_deadline - time.monotonic()
+            if wait_s <= 0.0:
+                break
+            changed.wait(timeout=wait_s)
+        # Freeze results at the fleet deadline so a late silent probe cannot mutate output.
+        for idx in launched:
+            finished.add(idx)
     answers = [answer for _address, answer in per_host]
     if ALIVE in answers:
         answer = ALIVE

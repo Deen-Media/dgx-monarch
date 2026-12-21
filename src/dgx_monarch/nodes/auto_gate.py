@@ -334,11 +334,11 @@ def maybe_auto_gate(
                 if not released:
                     if fsdp_proof_required:
                         _deny_automatic_fsdp("claim", None, model)
-                    log.error(
-                        "auto-gate claim wait timed out; forcing stock residency")
+                    log.error("auto-gate claim wait timed out; forcing stock residency")
                     return "ERROR"
                 completed = _process_gate_verdict_locked(token)
-                if completed is None and _gate_retest.waited_on_withdrawal(token, fsdp=fsdp_proof_required, model=model):
+                if completed is None and _gate_retest.waited_on_withdrawal(
+                        token, fsdp=fsdp_proof_required or fsdp_resolved, model=model):
                     return gate_inconclusive.FLEET_FAULT_DISPATCH_VERDICT  # it recorded nothing
                 completed = completed or "ERROR"
                 if fsdp_proof_required and completed != "PASS":
@@ -437,7 +437,8 @@ def maybe_auto_gate(
             safe_call(gate_finished, ceremony_result,
                       isinstance(active_primary, CeremonyCapacityStop)
                       and not (fsdp_proof_required or fsdp_resolved),
-                      _gate_retest.recorded_nothing(active_primary))
+                      _gate_retest.recorded_nothing(active_primary),
+                      _gate_retest.outcome_of(active_primary, fsdp=bool(fsdp_proof_required or fsdp_resolved)))
             if (
                 fsdp_return_guard.get("cleanup_required", False)
                 and not fsdp_return_guard.get("accepted", False)

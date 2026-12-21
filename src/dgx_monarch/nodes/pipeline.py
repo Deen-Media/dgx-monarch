@@ -1,8 +1,11 @@
 """Bounded cross-render pipeline with terminal result ownership."""
 from __future__ import annotations
 
+import contextlib
+import threading
 import time
 from collections import deque
+from collections.abc import Iterator
 from typing import Any
 
 from .. import env_seconds
@@ -56,6 +59,38 @@ def _close_pipeline_session_retry(session: RenderSession) -> None:
         raise error
 
 
+# Render lifetime: thread-local shared progress-receiver join deadline cleared when the cleanup scope exits.
+_JOIN_DEADLINE_STATE = threading.local()
+
+
+def _shared_join_deadline(budget_s: float = 2.0):
+    """Anchor one shared progress-receiver join deadline on the first close."""
+    anchored: list[float] = []
+
+    def deadline() -> float:
+        if not anchored:
+            anchored.append(time.monotonic() + budget_s)
+        return anchored[0]
+
+    return deadline
+
+
+@contextlib.contextmanager
+def _shared_join_scope(budget_s: float = 2.0) -> Iterator[Any]:
+    previous = getattr(_JOIN_DEADLINE_STATE, "deadline", None)
+    shared = _shared_join_deadline(budget_s)
+    _JOIN_DEADLINE_STATE.deadline = shared
+    try:
+        yield shared
+    finally:
+        _JOIN_DEADLINE_STATE.deadline = previous
+
+
+def _active_join_deadline() -> Any:
+    current = getattr(_JOIN_DEADLINE_STATE, "deadline", None)
+    return _shared_join_deadline() if current is None else current
+
+
 def _cancel_and_drain_inflight(inflight: deque) -> None:
     """Best-effort bounded cancellation before unconditional abandonment."""
     cancellation: BaseException | None = None
@@ -69,6 +104,7 @@ def _cancel_and_drain_inflight(inflight: deque) -> None:
                 cancellation = prefer_error(
                     cancellation, exc, "additional pipeline cancellation failed")
     deadline = time.monotonic() + env_seconds.seconds(PIPELINE_ABORT_ENV, _PIPELINE_ABORT_TIMEOUT_S)
+    shared_join = _active_join_deadline()
     index = 0
     while index < len(inflight):
         if time.monotonic() >= deadline:
@@ -78,8 +114,11 @@ def _cancel_and_drain_inflight(inflight: deque) -> None:
             break
         pending = inflight[index]
         terminal = False
+        bound_deadline = isinstance(pending, PendingRender)
+        if bound_deadline:
+            pending._progress_join_deadline = shared_join
         try:
-            if isinstance(pending, PendingRender):
+            if bound_deadline:
                 pending.result(drain_deadline=deadline)
             else:
                 pending.result()
@@ -90,6 +129,9 @@ def _cancel_and_drain_inflight(inflight: deque) -> None:
             terminal = getattr(pending, "_state", None) == "closed"
         else:
             terminal = True
+        finally:
+            if bound_deadline:
+                pending._progress_join_deadline = None
         if terminal:
             del inflight[index]
         else:
@@ -101,6 +143,18 @@ def _cancel_and_drain_inflight(inflight: deque) -> None:
 def _abandon_all_inflight(inflight: deque) -> None:
     """Idempotently retire every reachable pending before deque publication."""
     first_error: BaseException | None = None
+    for pending in inflight:
+        signal = getattr(getattr(pending, "_progress", None), "signal_close", None)
+        if signal is not None:
+            try:
+                signal()
+            except BaseException as exc:
+                if not isinstance(exc, Exception):
+                    first_error = prefer_error(
+                        first_error, exc, "pipeline progress close signaling was interrupted")
+    shared_join = _active_join_deadline()
+    if inflight:
+        shared_join()  # anchor now that every receiver was signaled concurrently
     index = 0
     while index < len(inflight):
         pending = inflight[index]
@@ -113,17 +167,24 @@ def _abandon_all_inflight(inflight: deque) -> None:
             continue
         retired = False
         attempt_error: BaseException | None = None
-        for _attempt in range(2):
-            try:
-                abandon()
-            except BaseException as exc:
-                attempt_error = prefer_error(
-                    attempt_error, exc, "pipeline abort abandonment retry failed")
-                safe_call(log.error,
-                    "pipeline abort abandonment attempt failed: %r", exc)
-            else:
-                retired = True
-                break
+        bound_deadline = isinstance(pending, PendingRender)
+        if bound_deadline:
+            pending._progress_join_deadline = shared_join
+        try:
+            for _attempt in range(2):
+                try:
+                    abandon()
+                except BaseException as exc:
+                    attempt_error = prefer_error(
+                        attempt_error, exc, "pipeline abort abandonment retry failed")
+                    safe_call(log.error,
+                        "pipeline abort abandonment attempt failed: %r", exc)
+                else:
+                    retired = True
+                    break
+        finally:
+            if bound_deadline:
+                pending._progress_join_deadline = None
         if retired:
             # Remove only a terminal entry. If deque deletion is interrupted,
             # an outer abort retry safely repeats idempotent abandonment.
@@ -196,21 +257,22 @@ class RenderPipeline:
             return
         primary: BaseException | None = None
         error_cause: BaseException | None = None
-        try:
-            _cancel_and_drain_inflight(self._inflight)
-        except BaseException as exc:
-            primary = exc
-        for _attempt in range(2):
+        with _shared_join_scope():
             try:
-                _abort_cleanup(self, primary)
-            except BaseException as cleanup_exc:
-                previous = primary
-                primary, cause = reconcile_error(
-                    primary, cleanup_exc, "pipeline abort cleanup retry failed")
-                if primary is not previous:
-                    error_cause = cause
-            else:
-                break
+                _cancel_and_drain_inflight(self._inflight)
+            except BaseException as exc:
+                primary = exc
+            for _attempt in range(2):
+                try:
+                    _abort_cleanup(self, primary)
+                except BaseException as cleanup_exc:
+                    previous = primary
+                    primary, cause = reconcile_error(
+                        primary, cleanup_exc, "pipeline abort cleanup retry failed")
+                    if primary is not previous:
+                        error_cause = cause
+                else:
+                    break
         if primary is not None:
             raise_with_distinct_cause(primary, error_cause)
 

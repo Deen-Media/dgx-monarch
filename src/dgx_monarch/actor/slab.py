@@ -284,10 +284,9 @@ class WeightSlab(QuantReabsorb):
         total = self.arena.capacity + (self.annex.capacity if self.annex else 0)
         return round(total / (1 << 30), 2)
 
-    @property
-    def stray_bytes(self) -> int:
-        """Bytes of quantized weights that sit in cudaMalloc beside this slab."""
-        return sum(self._strays.values())
+    def _stray_gib(self) -> float | None:
+        total = self.stray_bytes
+        return None if total is None else round(total / (1 << 30), 2)
 
     def _region_for_stray(self, name: str, tensor: torch.Tensor) -> _Region | None:
         region = self.key_map.get(name) or self.regions.get(name)
@@ -326,6 +325,7 @@ class WeightSlab(QuantReabsorb):
         quant_weights: list[str] = []
         annex_need = 0
         self._strays = {}                      # recomputed per pass
+        self._components.clear()
         quant_moved_bytes = 0
         for name, param in module.named_parameters():
             t = param.data
@@ -390,7 +390,7 @@ class WeightSlab(QuantReabsorb):
                 "reabsorbed_gib": round(moved_bytes / (1 << 30), 2),
                 "quant_reabsorbed_gib": round(quant_moved_bytes / (1 << 30), 2),
                 "skipped": skipped,
-                "quant_stray_gib": round(self.stray_bytes / (1 << 30), 2)}
+                "quant_stray_gib": self._stray_gib()}
 
     def close(self) -> None:
         """Unmap and free; call only after the referencing model is gone."""
@@ -443,7 +443,7 @@ class WeightSlab(QuantReabsorb):
             "slab_gib": self.total_gib,
             "slab_read_s": round(self.read_seconds, 1),
             "slab_cast_keys": len(self.cast_keys),
-            "slab_quant_stray_gib": round(self.stray_bytes / (1 << 30), 2),
+            "slab_quant_stray_gib": self._stray_gib(),
             "slab_cert": self.certificate.public() if self.certificate else None,
         }
 

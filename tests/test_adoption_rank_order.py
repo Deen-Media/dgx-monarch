@@ -184,11 +184,14 @@ def test_whole_model_evidence_drift_leaves_no_unmatched_vote(monkeypatch, compil
 @pytest.mark.parametrize("fsdp", [True, False])
 @pytest.mark.parametrize("evidence", [True, False])
 def test_adoption_reaches_preparation_and_releases_once(monkeypatch, fsdp, evidence):
+    from dgx_monarch.adapters import quant_scale_plan
+
+    empty_plan = tuple(quant_scale_plan.encode_plan_words(quant_scale_plan.wrapped_plan()))
     peer = None
     for rank in (0, 1):
         with monkeypatch.context() as patch:
             events, sent = _run(patch, rank, fsdp=fsdp, evidence=evidence, peer=peer)
-        prefix = ["cond"] + ([] if fsdp else [(1,), (0, 0)]) + [(1,)]
+        prefix = ["cond"] + ([] if fsdp else [(1,), empty_plan]) + [(1,)]
         if evidence:
             prefix.extend(["read", "verified", (1,)])
         assert events == [*prefix, "prepare", sent[-1], "passed", "released", "stopped"]
@@ -204,8 +207,11 @@ def test_single_rank_drift_stays_local(monkeypatch):
 
 @pytest.mark.parametrize("rank, slot", [(0, "cond"), (1, "uncond")])
 def test_split_residency_skips_combined_evidence(monkeypatch, rank, slot):
+    from dgx_monarch.adapters import quant_scale_plan
+
+    empty_plan = tuple(quant_scale_plan.encode_plan_words(quant_scale_plan.wrapped_plan()))
     events, sent = _run(monkeypatch, rank, fsdp=False, split=True, drift=True)
-    assert events == [slot, (1,), (0, 0), (1,), (1,), "prepare", sent[-1], "passed", "released", "stopped"]
+    assert events == [slot, (1,), empty_plan, (1,), (1,), "prepare", sent[-1], "passed", "released", "stopped"]
     assert len(sent[-1]) == 6
 
 

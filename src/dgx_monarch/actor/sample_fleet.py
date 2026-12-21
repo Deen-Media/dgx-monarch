@@ -28,7 +28,7 @@ def run_sample_in_fleet(worker: Any, request: dict, progress_port: Any, cancel_e
             from .sampling import RenderCancelledError
 
             if isinstance(exc, RenderCancelledError):
-                cancel_agreement.cross_cancel(worker)
+                cancel_agreement.cross_cancel(worker, exc)
             else:
                 partial_load_guard.vote_prepare_failed(False)
         raise

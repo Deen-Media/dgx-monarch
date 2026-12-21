@@ -137,7 +137,11 @@ def _fall_through(fleet) -> None:
 def _return_to_slab(fleet) -> None:
     from dgx_monarch.nodes import gate_cross_mode
 
-    whole = [{"memory": {"full_load": True}, "models": {"uncond": None}}]
+    fleet.world = 1
+    fleet.setup_generation = 1
+    whole = [{"rank": 0, "world": 1, "setup_generation": 1,
+              "memory": {"full_load": True},
+              "models": {"cond": {"residency": "stock", "full_load": True}, "uncond": None}}]
     inner = fleet.call_all
     fleet.call_all = lambda endpoint, *a, **k: whole if endpoint == "status" else inner(endpoint, *a, **k)
     gate_cross_mode.return_to_proved_residency(

@@ -130,6 +130,7 @@ def cleanup_on_failure(func):
                 raise
             failure: BaseException = primary
             failure_cause: BaseException | None = None
+            cleanup_failed = False
             try:
                 import comfy.model_management as mm
 
@@ -138,6 +139,7 @@ def cleanup_on_failure(func):
                     store.cleanup_active()
                 mm.soft_empty_cache()
             except BaseException as cleanup_exc:
+                cleanup_failed = True
                 failure, failure_cause = reconcile_error(
                     failure,
                     cleanup_exc,
@@ -153,6 +155,7 @@ def cleanup_on_failure(func):
             try:
                 gc.collect()
             except BaseException as gc_exc:
+                cleanup_failed = True
                 failure, failure_cause = reconcile_error(
                     failure,
                     gc_exc,
@@ -162,6 +165,11 @@ def cleanup_on_failure(func):
             # context once per failure so the next endpoint refuses typed
             # instead of computing on a dead context or blocking its peer.
             _note_poison_if_context_dead(self)
+            if cleanup_failed or getattr(self, "_cuda_context_poisoned", False):
+                try:
+                    failure._dgxm_unsafe_cancel_cleanup = True  # type: ignore[attr-defined]
+                except Exception:
+                    pass
             mark_rank(self, failure)
             if failure is primary and failure_cause is None:
                 raise

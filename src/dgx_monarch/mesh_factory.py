@@ -8,6 +8,12 @@ from typing import Any
 from . import driver_exit, proc_stops, retired_meshes
 from .error_utils import raise_with_distinct_cause, reconcile_error, safe_note
 from .mesh_runtime import get_off_loop, kept_root_log_level
+from .mesh_spawn_diag import (
+    lead_with_worker_words,
+    observe_spawn_faults,
+    recover_worker_words,
+    worker_words,
+)
 from .mesh_stop import RECONCILE_GROUP_S, cleanup_stop_s, stop_procs
 
 Fleet = tuple[Any, Any, Any, bool]
@@ -260,54 +266,13 @@ def owned_spawned_proc(
     return None
 
 
-_ABORTED = "actor explicitly aborted due to: "
-_TRACEBACK = "Traceback (most recent call last):"
-
-
-def worker_words(text: str) -> str | None:
-    """The failing actor's own exception line inside a Monarch supervision text.
-
-    Under direct spawn Monarch reports a GPUWorker constructor that raised from
-    ``initialized`` as "error spawning actor mesh: statuses: Failed(supervisor
-    proxy ...", with the Worker's traceback nested inside; managed spawn
-    reported it from the first call. Both nest it after ``_ABORTED``. Returns the line that
-    closes the last traceback there, or None when the text holds none.
-    """
-    lines = text.splitlines()
-    start = max((index for index, line in enumerate(lines) if _ABORTED in line), default=None)
-    if start is None:
-        return None
-    head = lines[start].split(_ABORTED, 1)[1].strip()
-    if head and head != _TRACEBACK:
-        return head
-    base = len(lines[start]) - len(lines[start].lstrip())
-    words = None
-    for line in lines[start + 1:]:
-        stripped = line.strip()
-        indent = len(line) - len(line.lstrip())
-        if not stripped:
-            continue
-        if indent < base:
-            break
-        if indent > base:
-            continue
-        if stripped == _TRACEBACK:
-            words = None
-        elif words is None and not stripped.startswith(("During handling", "The above exception")):
-            words = stripped
-    return words
-
-
-def lead_with_worker_words(text: str) -> str:
-    words = worker_words(text)
-    return text if not words or text.startswith(words) else f"{words}; Monarch reported: {text}"
-
-
 class WorkerSpawnError(RuntimeError):
     def __init__(self, original: BaseException, cleanup: BaseException | None,
                  local_transport_initialized: bool = False,
-                 rollback_confirmed: bool = False):
-        self.original_text = lead_with_worker_words(safe_failure_message(original))
+                 rollback_confirmed: bool = False,
+                 fallback_words: str | None = None):
+        self.original_text = lead_with_worker_words(
+            safe_failure_message(original), fallback_words)
         self.cleanup_text = (safe_failure_evidence(cleanup)
                              if cleanup is not None else "")
         super().__init__(self.original_text)
@@ -351,10 +316,12 @@ def left_nothing_running(handoff: FleetHandoff, exc: WorkerSpawnError) -> bool:
     return True
 
 
-def _mesh_name(workers: Any) -> str | None:
+def _mesh_name(workers: Any, timeout_s: float = 5.0) -> str | None:
     """The new mesh's name, read once at bring-up for the fault hook (retired_meshes)."""
+    if timeout_s <= 0:
+        return None
     try:
-        return get_off_loop(workers._name, 5.0, "dgxm-mesh-name")
+        return get_off_loop(workers._name, timeout_s, "dgxm-mesh-name")
     except Exception:
         return None
 
@@ -417,6 +384,9 @@ def spawn_worker_fleet(config, use_cluster: bool, gpus_per_host: int,
     capture = handoff.proc_meshes.append
     handoff.spawn_host, handoff.spawn_host_isolated = _isolated_spawn_host(hosts)
     procs = None
+    workers = None
+    spawn_faults = None
+    deadline = 0.0
     proc_name = proc_stops.fresh_name()  # its controller's reports name it (proc_stops)
     try:
         deadline = time.monotonic() + config.monarch.startup_timeout_s
@@ -460,6 +430,7 @@ def spawn_worker_fleet(config, use_cluster: bool, gpus_per_host: int,
         proc_stops.remember(procs, proc_name)
         wait_initialized(procs, deadline, "dgxm-procs-ready")
         handoff.spawn_settled = True  # an error from the wait above names one rank only
+        spawn_faults = observe_spawn_faults()
         with phase("spawn"):
             workers = procs.spawn("dgxm_worker", GPUWorker)
         wait_worker_ready(workers, deadline)
@@ -494,7 +465,27 @@ def spawn_worker_fleet(config, use_cluster: bool, gpus_per_host: int,
         elif handoff.proc_ownership_unconfirmed:
             cleanup_error = RuntimeError(
                 "spawned ProcMesh ownership is unconfirmed; no foreign process was stopped")
+        fallback_words: str | None = None
+        if (
+            spawn_faults is not None
+            and workers is not None
+            and isinstance(exc, Exception)
+            and (cleanup_error is None or isinstance(cleanup_error, Exception))
+            and worker_words(safe_failure_message(exc)) is None
+        ):
+            try:
+                fallback_words = recover_worker_words(
+                    spawn_faults, workers, deadline, _mesh_name)
+            except Exception:
+                fallback_words = None
+            except BaseException as cancel_exc:
+                exc, _ = reconcile_error(
+                    exc, cancel_exc, "spawn diagnostic collection interrupted")
         raise WorkerSpawnError(
             exc, cleanup_error,
             local_transport_initialized=not use_cluster,
-            rollback_confirmed=rollback_confirmed) from exc
+            rollback_confirmed=rollback_confirmed,
+            fallback_words=fallback_words) from exc
+    finally:
+        if spawn_faults is not None:
+            spawn_faults.close()

@@ -162,6 +162,12 @@ def test_the_notice_claims_a_bytes_equal_layout_only_for_fp8_storage():
             "and 1024 square bytes equal to one GPU") in cfg_pair_notice.text("qwen_image", "fp8")
     assert ("uly2 on the Torch Flash kernel rendered the tested Krea2 Turbo FP8 checkpoint at 1536 "
             "square bytes equal to one GPU") in cfg_pair_notice.text("krea2", "fp8")
+    assert ("Chroma1-HD FP8-mixed checkpoint at 1152, 1216 and 1280 square bytes equal to one GPU"
+            in cfg_pair_notice.text("chroma", "fp8"))
+    assert ("Chroma1-HD INT8 ConvRot checkpoint at 1152, 1216 and 1280 square bytes equal to one GPU"
+            in cfg_pair_notice.text("chroma", "int8"))
+    assert "1152 to 1280" not in cfg_pair_notice.text("chroma", "fp8")
+    assert "1152 to 1280" not in cfg_pair_notice.text("chroma", "int8")
     for family in ("qwen_image", "krea2", "boogu"):
         for kind in (BLOCK_SCALED_FP8, CAST_FP8):
             message = cfg_pair_notice.text(family, kind)

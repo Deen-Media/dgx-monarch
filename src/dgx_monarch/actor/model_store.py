@@ -17,7 +17,7 @@ from ..constants import TRANSITION_REUSE
 from ..log import get_logger
 from ..mesh_safety import stock_load_preflight  # noqa: F401 - read by store_load
 from ..residency_mode import normalize_options as normalize_options
-from ..transfer_utils import failure_summary
+from ..transfer_utils import failure_summary, raise_with_distinct_cause, reconcile_error
 from . import (
     in_place_fallback,
     lora_shape_guard,
@@ -225,145 +225,123 @@ class ModelStore:
         fsdp_launch: bool = False,
         rescue_consent: dict | None = None,
     ) -> tuple[Any, str]:
-        """Make `slot` hold (unet_name, options, loras); return (patcher, transition).
+        """Make `slot` hold (unet_name, options, loras); return (patcher, transition)."""
+        from .fsdp_load_plan import PLAN_RELOAD, PLAN_REUSE, coordinator_scope
 
-        on_base_loaded(base_patcher, quant_kind, lora_stack,
-        precision_evidence) runs exactly once per fresh base load at the adapter
-        injection point.
-        """
-        if slab_lifetime.cleanup_pending():
-            raise RuntimeError(
-                "a previous model load could not be cleaned up; explicitly unload "
-                "or reset the Attached mesh before loading or reusing a model"
-            )
-        if slot in self._drop_failed:
-            raise RuntimeError(
-                f"model store [{slot}]: a previous unload failed; retry the unload "
-                "or reset the Attached mesh before loading or reusing a model"
-            )
+        with coordinator_scope(fsdp_launch) as fsdp_plan:
+            if slab_lifetime.cleanup_pending():
+                raise RuntimeError(
+                    "a previous model load could not be cleaned up; explicitly unload "
+                    "or reset the Attached mesh before loading or reusing a model"
+                )
+            if slot in self._drop_failed:
+                raise RuntimeError(
+                    f"model store [{slot}]: a previous unload failed; retry the unload "
+                    "or reset the Attached mesh before loading or reusing a model"
+                )
 
-        # Validate worker-bound loader options before artifact reads, strict
-        # FSDP proof, store-key construction, or model lifecycle effects.
-        quant_kind = _quant_kind_from_options(options)
-        # The load path reads it through store_load; keeping it here means every
-        # ensure, reuse included, fails on an unimportable comfy before it
-        # touches store state.
-        import comfy.sd as comfy_sd  # noqa: F401
+            quant_kind = _quant_kind_from_options(options)
+            import comfy.sd as comfy_sd  # noqa: F401
 
-        stock_open.match(self, slot, unet_name, options, lora_stack, fsdp_launch, rescue_consent)
-        requested_identity = request_artifact_identity(unet_name, lora_stack)
-        stock_open.guard()
-        fsdp_preflight_path = None
-        fsdp_checkpoint_proof = None
-        if fsdp_launch:
-            fsdp_preflight_path = resolve_model_path("diffusion_models", unet_name)
-            fsdp_checkpoint_proof = store_detect.validate_fsdp_request_checkpoint(
-                fsdp_preflight_path,
-                options,
-                lora_stack,
-            )
-            store_identity.assert_stable_identity(
-                request_artifact_identity(unet_name, lora_stack),
-                requested_identity,
-                "proving the worker-local FSDP checkpoint header",
-            )
+            stock_open.match(self, slot, unet_name, options, lora_stack, fsdp_launch, rescue_consent)
+            requested_identity = request_artifact_identity(unet_name, lora_stack)
+            stock_open.guard()
+            fsdp_preflight_path = None
+            fsdp_checkpoint_proof = None
+            if fsdp_launch:
+                fsdp_preflight_path = resolve_model_path("diffusion_models", unet_name)
+                fsdp_checkpoint_proof = store_detect.validate_fsdp_request_checkpoint(
+                    fsdp_preflight_path, options, lora_stack)
+                store_identity.assert_stable_identity(
+                    request_artifact_identity(unet_name, lora_stack),
+                    requested_identity,
+                    "proving the worker-local FSDP checkpoint header",
+                )
 
-        stored = self.uncond if slot == "uncond" else self.current
-        base_key, request_key = self.make_keys(unet_name, options, lora_stack, quant_kind)
-        authoritative_slab_retry = False
+            stored = self.uncond if slot == "uncond" else self.current
+            base_key, request_key = self.make_keys(unet_name, options, lora_stack, quant_kind)
+            authoritative_slab_retry = False
 
-        if in_place_fallback.holds_base(stored, base_key) and (
-            store_identity.base_artifact_identity(stored.artifact_identity)
-            != store_identity.base_artifact_identity(requested_identity)
-            or not store_detect.fsdp_reuse_matches_proof(stored, fsdp_checkpoint_proof)
-        ):
-            # Any bounded or exact identity drift routes stale state to a clean load.
-            log.warning(
-                "model store [%s]: checkpoint or ComfyUI identity changed for %s; "
-                "discarding the resident base before reuse", slot, unet_name,
-            )
-            stored = None
-
-        if in_place_fallback.holds_base(stored, base_key):
-            # Same checkpoint: detection already ran at load time, and the
-            # option-derived kind can be weaker (scaled-fp8 checkpoints load
-            # through default options). Compare with the detected kind so an
-            # identical re-request reuses instead of hot-swapping forever.
-            request_key = (*base_key, lora_signature(lora_stack), stored.quant_kind)
-            if stored.slab_auto_retry:
-                log.info("model store [%s]: reloading the first stock load into slab", slot)
-                authoritative_slab_retry = True
-                stored = None
-            elif stock_open.requires_fresh(self, stored, unet_name, options, lora_stack, requested_identity):
-                # Its deferred clones refer to a reader the new stack cannot keep.
-                # Use normal fresh-load pricing and drop before any new model read.
+            if in_place_fallback.holds_base(stored, base_key) and (
+                store_identity.base_artifact_identity(stored.artifact_identity)
+                != store_identity.base_artifact_identity(requested_identity)
+                or not store_detect.fsdp_reuse_matches_proof(stored, fsdp_checkpoint_proof)
+            ):
+                log.warning(
+                    "model store [%s]: checkpoint or ComfyUI identity changed for %s; "
+                    "discarding the resident base before reuse", slot, unet_name,
+                )
                 stored = None
 
-        if stored is not None and stored.request_key == request_key \
-                and stored.artifact_identity == requested_identity \
-                and not in_place_fallback.must_reload(self, stored):  # baked in place, no gate PASS sent
-            stock_open.adopted(slot, stored, reuse=True)
-            reload_note = ""
-            if slot in self._gpu_evicted:
-                self._gpu_evicted.discard(slot)  # this reuse re-materializes it
-                reload_note = " (GPU reload: a prior model change unloaded every model's GPU weights)"
-            log.info("model store [%s]: %s%s -- %s", slot, TRANSITION_REUSE, reload_note, unet_name)
-            return stored.active_patcher, TRANSITION_REUSE
+            if in_place_fallback.holds_base(stored, base_key):
+                request_key = (*base_key, lora_signature(lora_stack), stored.quant_kind)
+                if stored.slab_auto_retry:
+                    log.info("model store [%s]: reloading the first stock load into slab", slot)
+                    authoritative_slab_retry = True
+                    stored = None
+                elif stock_open.requires_fresh(self, stored, unet_name, options, lora_stack, requested_identity):
+                    stored = None
 
-        if in_place_fallback.holds_base(stored, base_key):  # before either swap (#129)
-            lora_quant_guard.assert_lora_quant_supported(stored.family, stored.quant_kind, lora_stack)
-        if in_place_fallback.holds_base(stored, base_key) and self.lora_low_rss \
-                and (stored.unbake is not None or not stored.lora_sig):
-            # Low-RSS hot-swap restores verified bytes and re-bakes in place. An
-            # ordinary failure drops the slot and falls through to a full load; an
-            # interruption drops it and propagates. A no-LoRA base needs no restore
-            # (store_bake.lazy_swap).
-            stored = None  # release ensure's pin; the transition reads the slot
-            result = store_bake.lazy_swap_transition(
-                self, slot, unet_name, lora_stack, base_key, requested_identity,
-                request_artifact_identity=request_artifact_identity, logger=log)
-            if result is not None:
-                return result
+            if stored is not None and stored.request_key == request_key \
+                    and stored.artifact_identity == requested_identity \
+                    and not in_place_fallback.must_reload(self, stored):
+                if fsdp_plan.require_proceed(PLAN_REUSE) == PLAN_RELOAD:
+                    stored = None
+                else:
+                    stock_open.adopted(slot, stored, reuse=True)
+                    reload_note = ""
+                    if slot in self._gpu_evicted:
+                        self._gpu_evicted.discard(slot)
+                        reload_note = " (GPU reload: a prior model change unloaded every model's GPU weights)"
+                    log.info("model store [%s]: %s%s -- %s", slot, TRANSITION_REUSE, reload_note, unet_name)
+                    return stored.active_patcher, TRANSITION_REUSE
 
-        if in_place_fallback.holds_base(stored, base_key) and not self.lora_low_rss \
-                and not stored.base_baked:
-            # Hot-swap (clone the pristine base, re-apply loras), or None when the swap would
-            # copy the model off the GPU first: then a fresh load. Skipped in low_rss:
-            # _merge_and_free consumed the base (baked, backup freed), so it cannot be
-            # re-cloned, even after the policy flips. A stack change then falls through to a
-            # full reload from disk (exact), the low_rss recovery contract with no lazy un-bake.
-            result = store_bake.hot_swap_transition(
-                self, stored, slot, unet_name, lora_stack, base_key, requested_identity,
-                request_artifact_identity=request_artifact_identity, logger=log)
-            if result is not None:
-                return result
+            if in_place_fallback.holds_base(stored, base_key):
+                lora_quant_guard.assert_lora_quant_supported(stored.family, stored.quant_kind, lora_stack)
+            if in_place_fallback.holds_base(stored, base_key) and self.lora_low_rss \
+                    and (stored.unbake is not None or not stored.lora_sig):
+                stored = None
+                result = store_bake.lazy_swap_transition(
+                    self, slot, unet_name, lora_stack, base_key, requested_identity,
+                    request_artifact_identity=request_artifact_identity, logger=log,
+                    fsdp_plan=fsdp_plan if fsdp_launch else None)
+                if result is not None:
+                    return result
 
-        try:  # a stack the declined swap left held (in_place_fallback.note_stack_read) never outlives this call
-            # Release ensure's local pin before dropping the old slot: USP injection creates a model
-            # reference cycle, so a live local would defeat _drop's gc.collect() and keep two full DiTs.
-            set_aside, stored = stored is None and self._stored(slot) is not None, None
-            # A fresh load would follow, and nothing is dropped yet: where the classic bake's price misses
-            # and the gate allows it, the stack is baked in place (actor/in_place_fallback.py). Not on a
-            # slot this call set aside above (an identity that drifted, a slab retry).
-            result = None if fsdp_launch or set_aside else in_place_fallback.take(
-                self, slot, unet_name, options, lora_stack, base_key, requested_identity, log,
-                request_artifact_identity, lambda: self.ensure(
-                    unet_name, options, None, slot, on_base_loaded, fsdp_launch, rescue_consent))
-            if result is not None:
-                return result
-            return store_load.fresh_load(
-                self, slot, unet_name, options, lora_stack, quant_kind, requested_identity, base_key,
-                on_base_loaded, fsdp_launch, fsdp_preflight_path, fsdp_checkpoint_proof,
-                authoritative_slab_retry, rescue_consent, request_artifact_identity=request_artifact_identity,
-                resolve_model_path=resolve_model_path, logger=log)
-        finally:
-            in_place_fallback.forget_stack_read(self)
+            if in_place_fallback.holds_base(stored, base_key) and not self.lora_low_rss \
+                    and not stored.base_baked:
+                result = store_bake.hot_swap_transition(
+                    self, stored, slot, unet_name, lora_stack, base_key, requested_identity,
+                    request_artifact_identity=request_artifact_identity, logger=log)
+                if result is not None:
+                    return result
 
-    def _lazy_swap(self, stored, active, unet_name: str):
+            try:
+                set_aside, stored = stored is None and self._stored(slot) is not None, None
+                result = None if fsdp_launch or set_aside else in_place_fallback.take(
+                    self, slot, unet_name, options, lora_stack, base_key, requested_identity, log,
+                    request_artifact_identity, lambda: self.ensure(
+                        unet_name, options, None, slot, on_base_loaded, fsdp_launch, rescue_consent))
+                if result is not None:
+                    return result
+                fsdp_plan.require_proceed(PLAN_RELOAD)
+                return store_load.fresh_load(
+                    self, slot, unet_name, options, lora_stack, quant_kind, requested_identity, base_key,
+                    on_base_loaded, fsdp_launch, fsdp_preflight_path, fsdp_checkpoint_proof,
+                    authoritative_slab_retry, rescue_consent, request_artifact_identity=request_artifact_identity,
+                    resolve_model_path=resolve_model_path, logger=log)
+            finally:
+                in_place_fallback.forget_stack_read(self)
+
+    def _lazy_swap(self, stored, active, unet_name: str, *, before_write: Any = None):
         if getattr(stored.base_patcher, "_dgxm_fsdp", False):
             from . import fsdp_lora
 
+            if before_write is not None:
+                return fsdp_lora.lazy_swap(self, stored, active, unet_name, before_write=before_write)
             return fsdp_lora.lazy_swap(self, stored, active, unet_name)
+        if before_write is not None:
+            before_write()
         return store_bake.lazy_swap(self, stored, active, unet_name)
 
     _audit_swap_dtypes = staticmethod(store_bake.audit_swap_dtypes)
@@ -432,12 +410,23 @@ class ModelStore:
         resident_ledger.flush_dropped(mm, slot, everything)
 
     def cleanup_active(self) -> None:
+        first_error: BaseException | None = None
+        first_cause: BaseException | None = None
         for stored in (self.current, self.uncond):
             if stored is not None:
                 try:
                     stored.active_patcher.cleanup()
-                except Exception:
-                    pass
+                except BaseException as exc:
+                    if first_error is None:
+                        first_error = exc
+                    else:
+                        first_error, first_cause = reconcile_error(
+                            first_error, exc, "second active patcher cleanup also failed",
+                        )
+        if first_error is not None:
+            if first_cause is None:
+                raise first_error
+            raise_with_distinct_cause(first_error, first_cause)
 
     def unload_all(self) -> None:
         resident_ledger.pin_store_for_unload(self.current, self.uncond)
@@ -460,6 +449,8 @@ class ModelStore:
         def describe(stored: StoredModel | None):
             if stored is None:
                 return None
+            patcher = stored.active_patcher
+            model = getattr(patcher, "model", None)
             return {
                 "request_key": repr(stored.request_key),
                 "family": stored.family,
@@ -467,6 +458,7 @@ class ModelStore:
                 **stored.precision_evidence.public(),
                 "loras": list(stored.lora_sig),
                 "swaps_in_place": store_bake.swaps_in_place(stored, self.lora_low_rss),
+                "full_load": None if model is None else not bool(getattr(model, "model_lowvram", False)),
                 **store_residency.describe(stored),
             }
 

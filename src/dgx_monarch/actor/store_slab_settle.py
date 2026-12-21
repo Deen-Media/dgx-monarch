@@ -56,12 +56,14 @@ class SwapSettle:
 
         mm.soft_empty_cache()
         if self.slab is not None:
+            total = self.slab.stray_bytes
+            detail = ", quant stray bytes unknown" if total is None else ""
+            if total:
+                detail = f", quant strays {total / (1 << 30):.2f} GiB stay in cudaMalloc"
             safe_call(
                 log.info,
                 "slab residency after the swap: %d key(s) checked, %.2f GiB returned to the slab%s",
-                self.keys, self.moved / (1 << 30),
-                f", quant strays {self.slab.stray_bytes / (1 << 30):.2f} GiB stay in cudaMalloc"
-                if self.slab.stray_bytes else "")
+                self.keys, self.moved / (1 << 30), detail)
 
 
 def slab_misfits(stored, active) -> list[str]:
@@ -70,8 +72,8 @@ def slab_misfits(stored, active) -> list[str]:
     Such a key would stay in cudaMalloc beside its idle region, a second copy no
     price saw made, so the swap does not run: the store loads fresh, and the
     load's own walls price the bake whole (``store_slab_admit.admit_bake``). A
-    key that already holds bytes outside the slab is not new: the fresh load
-    priced that copy, and each swap replaces it with one of the same size.
+    measured outside payload can cover its replacement while it remains
+    live and large enough. Scale bytes never pay for payload growth.
     """
     slab = getattr(stored, "slab", None)
     patches = getattr(active, "patches", None)
@@ -80,10 +82,16 @@ def slab_misfits(stored, active) -> list[str]:
             or not callable(getattr(slab, "baked_payload_fits", None))):
         return []
     misfits = []
+    outside = slab.outside_payloads(dm)
+    recipes = getattr(getattr(stored, "unbake", None), "quant", {})
     for key in patches:
         if not key.startswith(DIFFUSION_PREFIX):
             continue
         name = key[len(DIFFUSION_PREFIX):]
-        if not slab.strays(name) and not slab.baked_payload_fits(dm, name):
+        # Covered keys restore before baking. Novel keys bake the live wrapper.
+        recipe = recipes.get(key)
+        if recipe is not None and recipe.module_key != key.rpartition(".")[0]:
+            misfits.append(key)
+        elif not slab.baked_payload_fits(dm, name, outside=outside.get(name), restore=recipe):
             misfits.append(key)
     return misfits
