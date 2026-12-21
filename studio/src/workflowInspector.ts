@@ -52,6 +52,69 @@ export function freshGraphNotice(
 
 /** The input types a number box edits (Field.svelte), which a cleared box leaves null. */
 const NUMBER_TYPES = ['INT', 'INTEGER', 'FLOAT', 'NUMBER'];
+/** Floating-point input types whose whole-valued JSON numbers remain JavaScript numbers. */
+const FLOAT_TYPES = ['FLOAT', 'NUMBER'];
+
+/** Restore a whole-valued float that exact JSON parsed as BigInt back to a finite number. */
+function floatNumber(value: unknown): unknown {
+  if (typeof value !== 'bigint') return value;
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? numeric : value;
+}
+
+function floatBound(value: unknown): number | undefined {
+  return floatNumber(value) as number | undefined;
+}
+
+function floatList(items: unknown[] | undefined): unknown[] | undefined {
+  return items?.map(floatNumber);
+}
+
+/** Restore finite BigInt fields on FLOAT and NUMBER bindings parsed by readExactJSON. */
+function restoreFloatBinding(binding: Binding): Binding {
+  if (!FLOAT_TYPES.includes(bindingType(binding))) return binding;
+  const schema = binding.schema
+    ? {
+        ...binding.schema,
+        ...(binding.schema.default !== undefined
+          ? { default: floatNumber(binding.schema.default) }
+          : {}),
+        ...(binding.schema.min !== undefined ? { min: floatBound(binding.schema.min) } : {}),
+        ...(binding.schema.max !== undefined ? { max: floatBound(binding.schema.max) } : {}),
+        ...(binding.schema.step !== undefined ? { step: floatBound(binding.schema.step) } : {}),
+        ...(binding.schema.choices ? { choices: floatList(binding.schema.choices) } : {}),
+      }
+    : undefined;
+  const validation = binding.validation
+    ? {
+        ...binding.validation,
+        ...(binding.validation.min !== undefined
+          ? { min: floatBound(binding.validation.min) }
+          : {}),
+        ...(binding.validation.max !== undefined
+          ? { max: floatBound(binding.validation.max) }
+          : {}),
+        ...(binding.validation.step !== undefined
+          ? { step: floatBound(binding.validation.step) }
+          : {}),
+        ...(binding.validation.options
+          ? { options: floatList(binding.validation.options) }
+          : {}),
+      }
+    : undefined;
+  return {
+    ...binding,
+    ...(binding.value !== undefined ? { value: floatNumber(binding.value) } : {}),
+    ...(binding.default !== undefined ? { default: floatNumber(binding.default) } : {}),
+    ...(binding.min !== undefined ? { min: floatBound(binding.min) } : {}),
+    ...(binding.max !== undefined ? { max: floatBound(binding.max) } : {}),
+    ...(binding.step !== undefined ? { step: floatBound(binding.step) } : {}),
+    ...(binding.options ? { options: floatList(binding.options) } : {}),
+    ...(binding.enum ? { enum: floatList(binding.enum) } : {}),
+    ...(schema ? { schema } : {}),
+    ...(validation ? { validation } : {}),
+  };
+}
 
 /**
  * Each resolved binding's value: the draft's edit first (by ID, then by a legacy alias), then the
@@ -66,12 +129,14 @@ export function bindingValues(bindings: Binding[], priorValues?: Draft['values']
           alias = binding.aliases
             ?.map((key) => priorValues?.[key])
             .find((value) => value !== undefined);
+        const type = bindingType(binding);
         // A number box the user emptied holds null, and stays empty: the graph's number coming
         // back unasked would lift the "Enter a finite number." block and render with it.
         const cleared = own === null || (own === undefined && alias === null);
-        if (cleared && NUMBER_TYPES.includes(bindingType(binding))) return [binding.id, null];
+        if (cleared && NUMBER_TYPES.includes(type)) return [binding.id, null];
         const edit = own ?? alias;
-        return [binding.id, edit ?? binding.value ?? binding.schema?.default ?? binding.default];
+        const value = edit ?? binding.value ?? binding.schema?.default ?? binding.default;
+        return [binding.id, FLOAT_TYPES.includes(type) ? floatNumber(value) : value];
       }),
   );
 }
@@ -101,7 +166,7 @@ export async function inspectDraft(
     'POST',
     readExactJSON,
   );
-  const bindings = result.bindings ?? [];
+  const bindings = (result.bindings ?? []).map(restoreFloatBinding);
   const original = result.workflow ?? workflow;
   const values = bindingValues(bindings, priorValues);
   // A graph the inspection could not read lists no inputs, so its operations stay unknown and only

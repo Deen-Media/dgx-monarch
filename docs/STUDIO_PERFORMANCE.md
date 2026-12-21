@@ -14,7 +14,7 @@ overhead.
 | Asset | Bytes | Gzip bytes |
 |---|---:|---:|
 | `index.html` | 450 | 309 |
-| `index-BayRohxP.js` | 384,338 | 135,511 |
+| `index-BBHsbGZR.js` | 385,522 | 135,847 |
 | `index-DZRUgSeS.css` | 42,709 | 9,864 |
 
 The preceding bundle used `index-FSDPTsIv.js` (370,674 bytes, 131,279

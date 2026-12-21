@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 from dataclasses import asdict
@@ -597,7 +598,11 @@ def test_real_child_process_stderr_reaches_the_bounded_receipt(tmp_path, monkeyp
         "    settled = {'exit_code': 2, 'code': 'legacy_refused', 'message': 'refused', 'receipt': {'mode': 'legacy'}}\n"
         "    (root / 'result.json').write_text(json.dumps(settled))\n"
         "    return 2\n")
-    reviewed["controller"] = controller.binding({"config": {"executable": sys.executable}})
+    # Wrap sys.executable under tmp_path so the test does not depend on host /opt directory modes.
+    wrapper = tmp_path / "run-python"
+    wrapper.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} \"$@\"\n")
+    wrapper.chmod(0o755)
+    reviewed["controller"] = controller.binding({"config": {"executable": str(wrapper)}})
     with UpdateLock(tmp_path, state_root=tmp_path / "locks") as lock:
         prepared = controller.prepare(tmp_path / "state", config, tmp_path, reviewed, None, False, lock.fileno())
         result = controller.run(prepared)

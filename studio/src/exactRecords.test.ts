@@ -193,6 +193,89 @@ test('loading a 9007199254740993 workflow keeps exact digits through inspection,
   }
 });
 
+test('large whole-valued FLOAT and NUMBER bindings stay valid numbers through inspect, autosave and Create', async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(
+      '{"workflow":{"1":{"class_type":"Custom","inputs":{"scale":1e+16,"limit":1e+20,"choice":1e+16,"big":1e+21}}},"bindings":[' +
+        '{"id":"root:1:scale","node_id":"1","input_name":"scale","type":"FLOAT","prominent":true,"value":1e+16,"schema":{"type":"FLOAT","default":1e+16,"min":-1e+20,"max":1e+20}},' +
+        '{"id":"root:1:limit","node_id":"1","input_name":"limit","type":"NUMBER","prominent":true,"value":1e+20,"schema":{"type":"NUMBER","default":1e+20,"min":0,"max":1e+20}},' +
+        '{"id":"root:1:choice","node_id":"1","input_name":"choice","type":"FLOAT","prominent":true,"value":1e+16,"schema":{"type":"FLOAT","choices":[1e+16,2e+16]}},' +
+        '{"id":"root:1:big","node_id":"1","input_name":"big","type":"FLOAT","prominent":true,"value":1e+21,"schema":{"type":"FLOAT"}}' +
+        '],"connections":[],"errors":[]}',
+      { status: 200 },
+    );
+  try {
+    const client = new StudioClient('tok');
+    const workflow = { '1': { class_type: 'Custom', inputs: { scale: 1e16 } } };
+    const inspected = await inspectDraft(client, workflow, 'Large Float WF');
+    assert.equal(inspected.patch.values['root:1:scale'], 1e16);
+    assert.equal(typeof inspected.patch.values['root:1:scale'], 'number');
+    assert.equal(inspected.patch.values['root:1:limit'], 1e20);
+    assert.equal(inspected.patch.values['root:1:choice'], 1e16);
+    assert.equal(inspected.patch.values['root:1:big'], 1e21);
+    assert.equal(inspected.bindings[0].value, 1e16);
+    assert.equal(inspected.bindings[0].schema?.min, -1e20);
+    assert.equal(inspected.bindings[0].schema?.max, 1e20);
+    assert.deepEqual(inspected.bindings[2].schema?.choices, [1e16, 2e16]);
+    assert.match(inspected.rawWorkflow, /"scale": 10000000000000000\b/);
+
+    // Autosave stores exact JSON digits; restoring and re-inspecting keeps FLOAT inputs valid numbers.
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => void store.set(key, value),
+      removeItem: (key: string) => void store.delete(key),
+    } as unknown as Storage;
+    const savedDraft = { ...emptyDraft(), ...inspected.patch };
+    const autosave = new DraftAutosave(() => storage);
+    autosave.save(savedDraft, true);
+    const realLocal = globalThis.localStorage;
+    Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+    let restoredDraft;
+    try {
+      restoredDraft = initialWorkspace().draft!;
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', { value: realLocal, configurable: true });
+    }
+    assert.equal(restoredDraft.values['root:1:scale'], 10000000000000000n);
+    const reinspected = await inspectDraft(client, restoredDraft.workflow!, 'Large Float WF', restoredDraft.values);
+    assert.equal(reinspected.patch.values['root:1:scale'], 1e16);
+    assert.equal(typeof reinspected.patch.values['root:1:scale'], 'number');
+
+    // Rendered Create view keeps Review settings and Generate enabled for valid large FLOAT values.
+    const body = await renderComponent('./views/Generation.svelte', {
+      client,
+      draft: { ...emptyDraft(), ...reinspected.patch },
+      bindings: reinspected.bindings,
+      rawWorkflow: reinspected.rawWorkflow,
+      controlTab: 'inputs',
+      bindingErrors: [],
+      catalog: {},
+      connections: [],
+      workflows: [],
+      workflowId: '',
+      requestLimit: 4 * 1024 * 1024,
+      dirty: true,
+      busy: false,
+      pending: false,
+      driverState: 'connected',
+      changeDraft() {},
+      inspect: async () => {},
+      fail() {},
+      prepareJob: async () => {},
+      rebind: async () => {},
+      refreshCatalog: async () => {},
+    });
+    assert.doesNotMatch(body, /Enter a finite number\./);
+    assert.doesNotMatch(body, /Choose an available value\./);
+    assert.doesNotMatch(body, /<button[^>]*class="review-settings"[^>]*disabled/);
+    assert.doesNotMatch(body, /<button[^>]*class="primary generate"[^>]*disabled/);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 test('Create integer fields use exact parsing, refuse rounded inputs, disable Generate while unsettled, and note blur revert', async () => {
   const fieldSource = readFileSync(new URL('./components/Field.svelte', import.meta.url), 'utf8');
   assert.match(fieldSource, /integer:\s*isInt\s*\?\s*'exact'\s*:\s*false/);

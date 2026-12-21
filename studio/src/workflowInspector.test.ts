@@ -443,3 +443,48 @@ test('an edited workflow or a picked one says what it dropped and when the stack
   assert.equal(app.view().notice, STACK_TAKES_OVER);
   assert.deepEqual(app.view().draft.lora_stack, stack, 'the stack itself stays');
 });
+
+test('bindingValues restores finite BigInt values on FLOAT and NUMBER inputs while keeping INT BigInt exact', () => {
+  const bindings = [
+    { id: 'root:1:scale', resolved: true, value: 10000000000000000n, schema: { type: 'FLOAT' } },
+    {
+      id: 'root:1:fallback',
+      resolved: true,
+      schema: { type: 'NUMBER', default: -100000000000000000000n },
+    },
+    { id: 'root:1:legacy', resolved: true, type: 'FLOAT', default: 10000000000000000n },
+    {
+      id: 'root:1:prior',
+      resolved: true,
+      aliases: ['1.prior'],
+      value: 1,
+      schema: { type: 'FLOAT' },
+    },
+    { id: 'root:1:huge', resolved: true, value: 10n ** 400n, schema: { type: 'FLOAT' } },
+    { id: 'root:1:seed', resolved: true, value: 9007199254740993n, schema: { type: 'INT' } },
+    { id: 'root:1:count', resolved: true, value: 9007199254740995n, type: 'INTEGER' },
+  ];
+  const values = bindingValues(bindings, { '1.prior': 100000000000000000000n });
+  assert.equal(values['root:1:scale'], 1e16);
+  assert.equal(typeof values['root:1:scale'], 'number');
+  assert.equal(values['root:1:fallback'], -1e20);
+  assert.equal(values['root:1:legacy'], 1e16);
+  assert.equal(values['root:1:prior'], 1e20);
+  assert.equal(values['root:1:huge'], 10n ** 400n);
+  assert.equal(values['root:1:seed'], 9007199254740993n);
+  assert.equal(values['root:1:count'], 9007199254740995n);
+
+  assert.equal(bindingError(bindings[0], values['root:1:scale']), null);
+  assert.equal(bindingError(bindings[1], values['root:1:fallback']), null);
+  assert.equal(bindingError(bindings[2], values['root:1:legacy']), null);
+  assert.equal(bindingError(bindings[3], values['root:1:prior']), null);
+  assert.equal(bindingError(bindings[4], values['root:1:huge']), 'Enter a finite number.');
+  assert.equal(
+    bindingError(bindings[5], values['root:1:seed']),
+    'Enter a whole number within the browser safe integer range.',
+  );
+  assert.equal(
+    bindingError(bindings[6], values['root:1:count']),
+    'Enter a whole number within the browser safe integer range.',
+  );
+});
