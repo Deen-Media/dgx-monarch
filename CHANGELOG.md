@@ -1655,11 +1655,18 @@ sections after them list every change.
   keyed by checkpoint, topology and world, not by kernel and share, so a
   grant made for another kernel would have let spark run. Sequence-parallel
   topologies drop the pin as before, and on one GPU the checkpoint's own pin
-  runs as stock runs it; the refusal names both. The sweep matrix reads a
-  spark pin as ComfyUI 0.48.0 and later bind it, so on 0.45 to 0.47, which
-  skip spark, it predicts a pin, and for a kept share not between 0 and 100 a load
-  failure, that the load does not give
+  runs as stock runs it; the refusal names both. The sweep matrix reads spark
+  support from `comfy/ldm/modules/attention.py` under `comfy_dir`. On ComfyUI
+  0.45 to 0.47 it skips spark and falls through to the next kernel or none. On
+  0.48.0 and later it binds valid shares and drops a set whose kept share is not
+  between 0 and 100. Where `comfy_dir` does not establish spark support, it
+  drops a set whose pin reaches spark rather than assuming modern support, while
+  resolving non-spark sets normally
   ([TROUBLESHOOTING #117](docs/TROUBLESHOOTING.md#117-a-render-refuses-because-the-checkpoint-or-a-lora-pins-an-attention-kernel)).
+- The sweep workflow converter (`benchmark/sweep/convert.py`) now rejects
+  malformed workflow roots, `nodes` or `links` lists, node objects, sockets,
+  and widget lists with named errors, removes stale converted graphs for failed
+  or deleted templates, and preserves neighboring valid graphs.
 - A Worker now reads the right kind off a loaded file of four formats it took
   for another. A file of ComfyUI's 3, 5 or 6 bit grouped formats
   (`w3a8_int8`, `w5a8_int8`, `w6a8_int8`) reads `w4a8` once loaded, as its

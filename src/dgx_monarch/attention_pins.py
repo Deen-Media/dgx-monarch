@@ -34,6 +34,7 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
+from types import SimpleNamespace
 from typing import Any, Final
 
 from . import attention_pin_scope as _pin_scope
@@ -41,6 +42,7 @@ from .attention_pins_record import MODEL_KEY as MODEL_KEY
 from .attention_pins_record import MODELS_FIELD as MODELS_FIELD
 from .attention_pins_record import RECORD_FIELDS as RECORD_FIELDS
 from .attention_pins_record import RESULT_KEY as RESULT_KEY
+from .attention_pins_record import comfy_supports_spark as comfy_supports_spark
 from .attention_pins_record import describe as describe
 from .attention_pins_record import merge as merge
 
@@ -138,21 +140,21 @@ def _declared(config: Any) -> list[tuple[str, float | None, float | None]]:
     return out
 
 
-def _comfy_binds_spark(module: Any) -> bool:
-    """Whether the ComfyUI that built ``module`` knows the spark method."""
+def _comfy_binds_spark(module: Any) -> bool | None:
+    """Whether the ComfyUI that built ``module`` knows spark, or None when unavailable."""
     import inspect
     import sys
 
     sol = getattr(sys.modules.get(type(module).__module__), "attention_comfy_kitchen_sol", None)
     if sol is None:
-        return True
+        return None
     try:
         return SPARK_KEYWORD in inspect.signature(sol).parameters
     except (TypeError, ValueError):
-        return True
+        return None
 
 
-def block_pin(module: Any, *, _spark_check: Any = None) -> BlockPin | None:
+def block_pin(module: Any, *, _spark_check: Any = None, binds_spark: bool | None = None) -> BlockPin | None:
     """Read one ``comfy_attention`` module, or None when it pins nothing."""
     config = getattr(module, CONFIG_ATTR, None)
     if config is None:
@@ -175,17 +177,19 @@ def block_pin(module: Any, *, _spark_check: Any = None) -> BlockPin | None:
                            else (getattr(target, "__name__", "unknown"), None, None))
         return BlockPin(name, tau, bound=True, keep=keep)
     for name, tau, keep in declared:
-        if name in KNOWN_KERNELS and (
-            name != SPARK or (_comfy_binds_spark(module) if _spark_check is None else _spark_check())
-        ):
-            return BlockPin(name, tau, bound=False, keep=keep)
+        if name not in KNOWN_KERNELS:
+            continue
+        if name == SPARK:
+            known = (binds_spark if binds_spark is not None
+                     else (_comfy_binds_spark(module) if _spark_check is None else _spark_check()))
+            if known is False:
+                continue
+        return BlockPin(name, tau, bound=False, keep=keep)
     return None
 
 
 def header_block_pin(config: Any, *, _spark_check: Any = None) -> BlockPin | None:
     """Predict one header pin against the installed ComfyUI's Spark support."""
-    from types import SimpleNamespace
-
     from .attention_pins_source import installed_comfy_binds_spark
 
     check = installed_comfy_binds_spark if _spark_check is None else _spark_check
@@ -450,6 +454,7 @@ def assert_waived(summary: PinSummary | None, topology: Mapping[str, Any] | None
                   world: object = None) -> None:
     """Refuse an approximate pinned kernel unless an exact slot/kernel waiver covers it."""
     from . import accuracy_waiver
+    from .adapters.base import UnsupportedModelError
     from .attention_pins_source import ALONE_SOURCE
     from .refusal import RefusalClass, refusal
 
@@ -466,20 +471,15 @@ def assert_waived(summary: PinSummary | None, topology: Mapping[str, Any] | None
     total = (f", {_modules(sum(approximate.values()))} in all" if len(approximate) > 1 else "")
     kernels = sorted({name.split(" ", 1)[0] for name in approximate})
     risks = "; ".join(_KERNEL_RISK.get(name, f"{name} is a kernel this project has not "
-                                       "classified, so it counts as approximate")
-                      for name in kernels)
-    from .adapters.base import UnsupportedModelError
-
+                                       "classified, so it counts as approximate") for name in kernels)
     detail = card_detail(approximate, label, pinned_by)
-    tail = (
-        accuracy_waiver.card_tail_for(
+    if isinstance(card_model, Mapping) and card_model.get("unet_name"):
+        tail = accuracy_waiver.card_tail_for(
             SOL_ATTN_PIN_GUARD, unet_name=str(card_model.get("unet_name") or ""),
             options=card_model.get("options"), lora_stack=list(card_model.get("loras") or ()),
-            topology=topology, world=world, family_hint=family, detail=detail, kernel=kernel_scope,
-        )
-        if isinstance(card_model, Mapping) and card_model.get("unet_name")
-        else accuracy_waiver.card_tail(SOL_ATTN_PIN_GUARD, family_hint=family, detail=detail, kernel=kernel_scope)
-    )
+            topology=topology, world=world, family_hint=family, detail=detail, kernel=kernel_scope)
+    else:
+        tail = accuracy_waiver.card_tail(SOL_ATTN_PIN_GUARD, family_hint=family, detail=detail, kernel=kernel_scope)
     raise UnsupportedModelError(refusal(
         RefusalClass.KNOWN_WRONG,
         "this model pins an approximate kernel on its attention modules: "

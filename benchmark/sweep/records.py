@@ -62,17 +62,28 @@ def _misshapen(record: dict) -> str:
     """The first field whose shape no reader of a record could take, or "".
 
     The runner, the resume plan and the report read ``cell``, ``pin`` and
-    ``fidelity`` as tables, ``legs`` as a table of tables, and ``findings``
-    and ``notes`` as lists. A record edited by hand into another shape would
-    end a report or a resume in a traceback, so it reads as unreadable
-    instead, and its neighbours are still read. A field that is absent or
-    null has no shape to be wrong.
+    ``fidelity`` as tables, ``fidelity.audio`` as a table whose ``candidate``
+    and ``reference`` entries are lists of tables, ``legs`` as a table of
+    tables, and ``findings`` and ``notes`` as lists. A record edited by hand
+    into another shape would end a report or a resume in a traceback, so it
+    reads as unreadable instead, and its neighbours are still read. A field
+    that is absent or null has no shape to be wrong.
     """
     for key in ("cell", "pin", "fidelity", "legs"):
         if record.get(key) is not None and not isinstance(record[key], dict):
             return key
     if any(not isinstance(leg, dict) for leg in (record.get("legs") or {}).values()):
         return "legs"
+    fidelity = record.get("fidelity") or {}
+    audio = fidelity.get("audio")
+    if audio is not None:
+        if not isinstance(audio, dict):
+            return "fidelity.audio"
+        for side in ("candidate", "reference"):
+            shapes = audio.get(side)
+            if shapes is not None and (not isinstance(shapes, list)
+                                       or any(not isinstance(item, dict) for item in shapes)):
+                return f"fidelity.audio.{side}"
     for key in ("findings", "notes"):
         if record.get(key) is not None and not isinstance(record[key], list):
             return key

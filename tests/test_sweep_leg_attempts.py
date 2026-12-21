@@ -214,3 +214,17 @@ def test_skip_crashed_references_retries_a_twin_crash_a_fresh_fleet_answers(monk
     record["legs"]["resident"]["exception_type"] = "MeshAttachError"
     digest = run.graph_digest(tmp_path / "out", "t")
     assert not run.resumable(record, PIN, digest, "render", TWIN, skip_crashed=True)
+
+
+def test_a_lost_poll_reruns_once_then_settles_as_a_named_finding(monkeypatch, tmp_path):
+    lost_poll = (4.0, None, "poll transport TimeoutError: timed out", "p")
+    first = _run(monkeypatch, tmp_path, [RENDER, lost_poll, RENDER])
+    assert first["legs"]["warm"]["outcome"] == "cell-error"
+    assert first["unanswered"] == {"legs": {"warm": "cell-error"}, "attempts": 1}
+    assert first["verdict"] == "FINDING" and not run.settled(first)
+    run.keep_attempt(tmp_path / "out", "abc123")
+    second = _run(monkeypatch, tmp_path, [RENDER, lost_poll, RENDER])
+    assert second["unanswered"] == {"legs": {"warm": "cell-error"}, "attempts": 2}
+    assert "warm leg cell-error: a leg gave no answer on 2 attempts in a row" in " ".join(
+        second["findings"])
+    assert second["verdict"] == "FINDING" and run.settled(second)

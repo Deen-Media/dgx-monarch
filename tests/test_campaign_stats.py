@@ -384,3 +384,44 @@ def _raised(index, campaigns):
     except index.HeaderMismatch as refusal:
         return refusal
     raise AssertionError("no refusal")
+
+
+def test_both_report_formats_separate_scored_missing_and_skipped_together():
+    report = _load("campaign_stats_report")
+    index = _load("campaign_stats_index")
+    rows = [
+        {"attempt": "0", "cell_id": "c1", "cell.family": "flux2", "verdict": "PASS",
+         "observed": "render", "fidelity.bar": "step-nrms", "fidelity.nrms": "0.02"},
+        {"attempt": "0", "cell_id": "c2", "cell.family": "flux2", "verdict": "CHECK",
+         "observed": "render", "fidelity.bar": "step-nrms", "fidelity.nrms": ""},
+        {"attempt": "0", "cell_id": "c3", "cell.family": "flux2", "verdict": "PASS",
+         "observed": "render", "fidelity.skipped": "resident reference refuse:C"},
+        {"attempt": "1", "cell_id": "c3", "cell.family": "flux2", "verdict": "PASS",
+         "observed": "render", "fidelity.skipped": "resident reference refuse:C"},
+    ]
+    md = "\n".join(report.family_overview(report.primary(rows), "Fixture"))
+    assert '| <a id="flux2-fixture"></a>flux2 | 3 | 2 | 0 | 1 | 0 | 0 | 1 | 1 | 1 |' in md
+    summary = json.loads(index.summary_json({"fixture": rows}))
+    fid = summary["fixture"]["groups"][0]["fidelity"]
+    assert fid["scored"] == 1 and fid["missing"] == 1 and fid["skipped"] == 1
+
+
+def test_published_september_pages_match_eleven_primary_and_four_attempt_skips():
+    report = _load("campaign_stats_report")
+    expected_primary = {
+        "stable_source_2026-09": ("stable-source-2026-09.md", 3),
+        "followon_2026-09": ("followon-2026-09.md", 3),
+        "sweep349_2026-09": ("sweep349-2026-09.md", 5),
+    }
+    total_primary_skips = 0
+    total_attempt_skips = 0
+    for campaign, (page_name, want_primary) in expected_primary.items():
+        rows = campaign_stats.read_export(REPO / campaign_stats.REPORTS / f"{campaign}{campaign_stats.EXPORT_SUFFIX}")
+        prim_skips = sum(report.skipped_compare(r) for r in report.primary(rows))
+        att_skips = sum(report.skipped_compare(r) for r in rows if r.get("attempt") != "0")
+        assert prim_skips == want_primary
+        total_primary_skips += prim_skips
+        total_attempt_skips += att_skips
+        page = (REPO / "docs" / "campaign-results" / page_name).read_text(encoding="utf-8")
+        assert f"**Correction (2026-12-01).** Until this date the table below left the {want_primary} primary records" in page
+    assert total_primary_skips == 11 and total_attempt_skips == 4

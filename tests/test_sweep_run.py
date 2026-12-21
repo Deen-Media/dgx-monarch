@@ -126,6 +126,34 @@ def test_a_history_transport_error_is_labelled_and_drained_by_the_known_prompt(
     assert leg["drain"] == "drained" and drained == ["p1"]
 
 
+def test_a_timeout_is_drained_by_the_known_prompt(monkeypatch, tmp_path):
+    monkeypatch.setattr(run, "Sampler", _FakeSampler)
+    monkeypatch.setattr(run, "queue_and_wait", lambda *args, **kwargs: (5.0, None, "timeout", "p1"))
+    drained: list[str] = []
+    monkeypatch.setattr(run, "drain", lambda _driver, prompt_id: drained.append(prompt_id) or "drained")
+    monkeypatch.setattr(run, "frames_for", lambda output_dir, prefix: [])
+
+    leg = run.run_leg(_cell(), {"driver": "http://fake", "comfy_dir": tmp_path}, "client",
+                      "cold", {}, "prefix", 10.0, [""], tmp_path)
+
+    assert leg["outcome"] == "timeout"
+    assert leg["drain"] == "drained" and drained == ["p1"]
+
+
+@pytest.mark.parametrize("blank_id", ["", "  \t"])
+def test_run_leg_does_not_drain_a_blank_prompt_id(monkeypatch, tmp_path, blank_id):
+    monkeypatch.setattr(run, "Sampler", _FakeSampler)
+    monkeypatch.setattr(run, "queue_and_wait", lambda *args, **kwargs: (0.0, None, "timeout", blank_id))
+    drained: list[str] = []
+    monkeypatch.setattr(run, "drain", lambda _driver, prompt_id: drained.append(prompt_id) or "drained")
+    monkeypatch.setattr(run, "frames_for", lambda output_dir, prefix: [])
+
+    leg = run.run_leg(_cell(), {"driver": "http://fake", "comfy_dir": tmp_path}, "client",
+                      "cold", {}, "prefix", 10.0, [""], tmp_path)
+
+    assert leg["outcome"] == "timeout" and "drain" not in leg and "prompt_id" not in leg and drained == []
+
+
 def _cell(**over) -> dict:
     cell = {"id": "abc123", "label": "refuse:untyped", "capacity_risk": True,
             "waiver": False, "waiver_guards": []}

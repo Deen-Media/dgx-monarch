@@ -539,7 +539,7 @@ def run_leg(cell: dict, config: dict, client_id: str, leg: str, patched: dict,
     prompt_id = ""
     try:
         wall, entry, state, prompt_id = queue_and_wait(driver, patched, client_id, timeout)
-        if prompt_id:
+        if isinstance(prompt_id, str) and prompt_id.strip():
             record["prompt_id"] = prompt_id
         outcome, message = classify_history(entry, state == "timeout")
         # What the history says the cache served, kept per leg so the warm leg
@@ -549,7 +549,7 @@ def run_leg(cell: dict, config: dict, client_id: str, leg: str, patched: dict,
         if state and state != "timeout":
             outcome, message = "cell-error", state
         record["exception_type"] = error_text(entry or {}, "exception_type")[:400]
-        if state and prompt_id:
+        if state and isinstance(prompt_id, str) and prompt_id.strip():
             # A prompt that timed out or lost its poll may still be running, and
             # the next leg would queue behind it and inherit its wall.
             record["drain"] = drain(driver, prompt_id)
@@ -707,7 +707,8 @@ def stale_reference(record: dict, reference: dict, out: Path | None) -> str:
             "name it to re-render before this cell")
 
 
-def reference_files_moved(reference: dict, leg: str, output_dir: Path, out: Path | None) -> str:
+def reference_files_moved(reference: dict, leg: str, output_dir: Path, out: Path | None,
+                          *, validated: list[list[dict]] | None = None) -> str:
     """Why the reference leg's files on disk are not the ones its record names, or "".
 
     ComfyUI's output folder is shared by every wave and a cell id is the same
@@ -715,18 +716,26 @@ def reference_files_moved(reference: dict, leg: str, output_dir: Path, out: Path
     cell, replaces the files this wave's reference record describes; the pin
     and graph checks in stale_reference cannot see that. A record whose leg
     did not render, or that predates the digests, vouches for no file, so it
-    is not read as verified either.
+    is not read as verified either. When ``validated`` is passed, a copy of the
+    verified ``frame_digests`` list is appended so the caller does not re-read
+    the reference record from disk before scoring.
     """
     if reference.get("kind") == "resident-leg" or out is None:
         return ""  # this cell's own leg, saved in this run
     name = reference["cell"]
-    done = read_record(out / "cells" / f"{name}.json") or {}
+    done = read_record(out / "cells" / f"{name}.json")
+    if done is None:
+        return (f"reference cell {name}'s record cannot be read; name it to "
+                "re-render before this cell")
     leg_record = (done.get("legs") or {}).get(leg) or {}
     if leg_record.get("outcome") != "render":
         return (f"reference cell {name}'s {leg} leg did not render in its record "
                 f"({leg_record.get('outcome') or 'not run'}); name it to re-render before "
                 "this cell")
-    return _files_unvouched(name, leg, leg_record, output_dir)
+    why = _files_unvouched(name, leg, leg_record, output_dir)
+    if not why and validated is not None:
+        validated.append(copy.deepcopy(leg_record["frame_digests"]))
+    return why
 
 
 def _files_unvouched(name: str, leg: str, leg_record: dict, output_dir: Path) -> str:
@@ -742,6 +751,7 @@ def _files_unvouched(name: str, leg: str, leg_record: dict, output_dir: Path) ->
         return (f"reference cell {name}'s record names no files for its {leg} leg (it was "
                 "written before records kept them); name it to re-render before this cell")
     whole = all(isinstance(entry, dict) and isinstance(entry.get("sha256"), str)
+                and type(entry.get("bytes")) is int and entry["bytes"] >= 0
                 and isinstance(entry.get("file"), str) and entry["file"]
                 and Path(entry["file"]).name == entry["file"] for entry in recorded)
     if not whole or file_digests([output_dir / entry["file"] for entry in recorded]) != recorded:
@@ -782,10 +792,12 @@ def references_to_rerender(runnable: list[dict], cells: list[dict], out: Path,
     return needed
 
 
-def _recorded_files(leg_record: object) -> list[dict] | None:
+def _recorded_files(leg_record: object) -> list[dict] | dict[str, str] | None:
     """The file entries a leg's record holds, or None for a leg that kept none."""
-    found = leg_record.get("frame_digests") if isinstance(leg_record, dict) else None
-    return found if isinstance(found, list) else None
+    if not isinstance(leg_record, dict) or "frame_digests" not in leg_record:
+        return None
+    found = leg_record["frame_digests"]
+    return found if isinstance(found, list) else {"invalid": type(found).__name__}
 
 
 def _fidelity(record: dict, cell: dict, output_dir: Path, floor: float,
@@ -797,24 +809,35 @@ def _fidelity(record: dict, cell: dict, output_dir: Path, floor: float,
     else:
         leg = "probe" if reference.get("probe_steps") and cell["probe"] else "warm"
         against = f"sweep_{reference['cell']}_{leg}"
+    validated: list[list[dict]] = []
     if stale := (stale_reference(record, reference, out)
-                 or reference_files_moved(reference, leg, output_dir, out)):
+                 or reference_files_moved(reference, leg, output_dir, out, validated=validated)):
         fidelity: dict = {"error": stale}
     else:
         # Each side is read by the names its own leg's record holds, and each
-        # file is held against its entry there (compare_outputs). A leg with
-        # no such list is read by its prefix.
+        # file is held against its entry there (compare_outputs). A cell
+        # reference keeps the digest list validated above so a record removed
+        # or corrupted before decode never downgrades to prefix resolution.
         legs = record.get("legs") or {}
         if reference.get("kind") == "resident-leg":
-            theirs = _recorded_files(legs.get("resident"))
+            theirs: list[dict] | dict[str, str] | None = _recorded_files(legs.get("resident"))
         elif out is not None:
-            ref_done = read_record(out / "cells" / f"{reference['cell']}.json") or {}
-            theirs = _recorded_files((ref_done.get("legs") or {}).get(leg))
+            if validated:
+                theirs = validated[0]
+            else:
+                ref_done = read_record(out / "cells" / f"{reference['cell']}.json")
+                theirs = (_recorded_files((ref_done.get("legs") or {}).get(leg))
+                          if isinstance(ref_done, dict) else None)
         else:
             theirs = None
-        fidelity = compare_outputs(
-            output_dir, f"sweep_{cell['id']}_{leg}", against, cell["audio"],
-            candidate_digests=_recorded_files(legs.get(leg)), reference_digests=theirs)
+        if reference.get("kind") != "resident-leg" and out is not None and not isinstance(theirs, list):
+            fidelity = {"error": (f"reference cell {reference['cell']}'s record cannot be read or "
+                                  f"names no files for its {leg} leg; name it to re-render before "
+                                  "this cell")}
+        else:
+            fidelity = compare_outputs(
+                output_dir, f"sweep_{cell['id']}_{leg}", against, cell["audio"],
+                candidate_digests=_recorded_files(legs.get(leg)), reference_digests=theirs)
     bar = WAIVED_BAR if waived_leg_bar(record, cell, reference["bar"]) else reference["bar"]
     fidelity["bar"] = bar
     record["fidelity"] = fidelity

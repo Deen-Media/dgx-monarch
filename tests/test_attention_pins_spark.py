@@ -11,6 +11,7 @@ from __future__ import annotations
 import functools
 import sys
 import types
+from pathlib import Path
 
 import pytest
 import torch
@@ -174,3 +175,76 @@ def test_the_sweep_predicts_comfyuis_spark_load(entry, fails):
 
     assert matrix._comfy_load_fails(entry) is fails
     assert matrix._comfy_load_fails([entry, {"attention": "comfy_kitchen_int8"}]) is fails
+
+
+def _write_fake_comfy_attention(root: Path, *, with_spark: bool) -> Path:
+    path = root / "comfy" / "ldm" / "modules" / "attention.py"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sig = "q, k, v, heads, *, tau=1.0, spark_topk_ratio=0.0, **kwargs" if with_spark else "q, k, v, heads, *, tau=1.0, **kwargs"
+    path.write_text(f"def attention_comfy_kitchen_sol({sig}):\n    return None\n", encoding="utf-8")
+    return root
+
+
+def test_spark_capability_distinguishes_modern_older_and_unavailable_evidence(tmp_path, monkeypatch):
+    # Unavailable header namespace returns None, not True.
+    header = types.SimpleNamespace(config={"attention": SPARK, "keep_percent": 30})
+    assert attention_pins._comfy_binds_spark(header) is None
+    assert attention_pins.comfy_supports_spark(None) is None
+    assert attention_pins.comfy_supports_spark(tmp_path / "missing") is None
+    no_fn = tmp_path / "no_fn"
+    p = no_fn / "comfy" / "ldm" / "modules" / "attention.py"
+    p.parent.mkdir(parents=True)
+    p.write_text("x = 1\n", encoding="utf-8")
+    assert attention_pins.comfy_supports_spark(no_fn) is None
+
+    old_tree = _write_fake_comfy_attention(tmp_path / "old045", with_spark=False)
+    new_tree = _write_fake_comfy_attention(tmp_path / "new049", with_spark=True)
+    assert attention_pins.comfy_supports_spark(old_tree) is False
+    assert attention_pins.comfy_supports_spark(new_tree) is True
+
+    # Live module detection matches.
+    modern = types.ModuleType("comfy_049_attention")
+
+    def modern_sol(q, k, v, heads, *, tau=1.0, spark_topk_ratio=0.0, **kwargs):
+        raise AssertionError("not run")
+
+    class ModernAttn(torch.nn.Module):
+        def __init__(self, config):
+            super().__init__()
+            self.config, self.function = config, None
+
+    ModernAttn.__module__ = modern.__name__
+    modern.attention_comfy_kitchen_sol = modern_sol
+    monkeypatch.setitem(sys.modules, modern.__name__, modern)
+    assert attention_pins._comfy_binds_spark(ModernAttn({"attention": SPARK})) is True
+
+
+@pytest.mark.parametrize("share", [0, 30, 100, -5, 150, "20", True])
+@pytest.mark.parametrize("with_sol", [False, True])
+def test_older_vs_supporting_spark_configs_at_all_shares(share, with_sol):
+    repo = str(__import__("pathlib").Path(__file__).resolve().parents[1])
+    if repo not in sys.path:
+        sys.path.insert(0, repo)
+    from benchmark.sweep import matrix
+
+    spark_entry = {"attention": SPARK, "keep_percent": share}
+    cfg = [spark_entry, {"attention": "comfy_kitchen_sol", "tau": 0.7}] if with_sol else spark_entry
+    header = types.SimpleNamespace(config=cfg)
+
+    # Older ComfyUI (0.45-0.47): ignores spark regardless of share, falls through to none or Sol.
+    assert matrix._comfy_load_fails(cfg, binds_spark=False) is False
+    old_pin = attention_pins.block_pin(header, binds_spark=False)
+    if with_sol:
+        assert old_pin == attention_pins.BlockPin("comfy_kitchen_sol", 0.7, bound=False)
+    else:
+        assert old_pin is None
+
+    # Supporting ComfyUI (0.48+): rejects endpoints/out-of-range/non-numeric, binds 30.
+    valid_share = (share == 30)
+    assert matrix._comfy_load_fails(cfg, binds_spark=True) is (not valid_share)
+    if valid_share:
+        assert attention_pins.block_pin(header, binds_spark=True) == attention_pins.BlockPin(
+            SPARK, bound=False, keep=30.0)
+
+    # Unavailable target evidence: load prediction fails closed on any config reaching spark.
+    assert matrix._comfy_load_fails(cfg, binds_spark=None) is True

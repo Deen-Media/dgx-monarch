@@ -105,3 +105,35 @@ def describe(record: Mapping[str, Any] | None) -> str:
         return "pinned: " + "; ".join(clauses)
     clause = _clause(record)
     return f"pinned: {clause}" if clause else ""
+
+
+def comfy_supports_spark(
+    comfy_dir: Any = None,
+    *,
+    spark_keyword: str = "spark_topk_ratio",
+) -> bool | None:
+    """Whether ``comfy_dir``'s attention module binds ``comfy_kitchen_spark``, or None if unreadable.
+
+    Reads ``comfy/ldm/modules/attention.py`` as AST without importing ComfyUI, checking
+    the last top-level ``attention_comfy_kitchen_sol`` definition for ``spark_keyword``.
+    """
+    import ast
+    from pathlib import Path
+
+    if not comfy_dir:
+        return None
+    try:
+        path = Path(comfy_dir).expanduser() / "comfy" / "ldm" / "modules" / "attention.py"
+        if not path.is_file():
+            return None
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    except (OSError, SyntaxError, TypeError, UnicodeDecodeError, ValueError):
+        return None
+    target: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "attention_comfy_kitchen_sol":
+            target = node
+    if target is None:
+        return None
+    params = {arg.arg for arg in (*target.args.posonlyargs, *target.args.args, *target.args.kwonlyargs)}
+    return spark_keyword in params

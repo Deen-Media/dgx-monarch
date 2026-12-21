@@ -40,14 +40,19 @@ class RecordMismatch(ValueError):
     """A file is not the one its leg's record names, or the record names it badly."""
 
 
-def _recorded(digests: list[dict] | None, side: str) -> dict[str, dict] | None:
+def _recorded(digests: object, side: str) -> dict[str, dict] | None:
     """A leg record's file entries by name, or None where the caller gave no record."""
     if digests is None:
         return None
+    if not isinstance(digests, list):
+        raise RecordMismatch(f"the {side} leg's record names files the compare cannot read "
+                             f"({type(digests).__name__})")
     by_name: dict[str, dict] = {}
     for entry in digests:
         name = entry.get("file") if isinstance(entry, dict) else None
-        if not isinstance(name, str) or not name or Path(name).name != name or name in by_name:
+        if (not isinstance(name, str) or not name or Path(name).name != name or name in by_name
+                or type(entry.get("bytes")) is not int or entry["bytes"] < 0
+                or not isinstance(entry.get("sha256"), str) or not entry["sha256"]):
             raise RecordMismatch(f"the {side} leg's record names a file the compare cannot read "
                                  f"({str(name)[:80]!r})")
         by_name[name] = entry
@@ -206,27 +211,36 @@ def compare_frames(candidate: list[Path], reference: list[Path], *,
     those bytes. A frame the record does not name, or whose bytes are not the
     recorded ones, is an error.
     """
-    import numpy as np
-
+    try:
+        mine = _recorded(candidate_digests, "candidate")
+        theirs = _recorded(reference_digests, "reference")
+    except RecordMismatch as exc:
+        return {"error": str(exc)}
     if not candidate or not reference:
         return {"error": f"missing frames ({len(candidate)} vs {len(reference)})"}
     if len(candidate) != len(reference):
         return {"error": f"frame count {len(candidate)} != reference {len(reference)}",
                 "frames": len(candidate), "reference_frames": len(reference)}
     try:
-        mine = _recorded(candidate_digests, "candidate")
-        theirs = _recorded(reference_digests, "reference")
+        checked_pairs = [
+            (left, _checked(left, mine, "candidate"), right, _checked(right, theirs, "reference"))
+            for left, right in zip(candidate, reference, strict=True)
+        ]
     except RecordMismatch as exc:
         return {"error": str(exc)}
+    except OSError as exc:
+        return {"error": f"frame not scored: {type(exc).__name__}: {exc}"}
+    try:
+        import numpy as np
+    except ImportError as exc:
+        return {"error": f"frame not scored: {type(exc).__name__}: {exc}"}
     total = reference_energy = 0.0
     samples = max_abs = 0
-    for left, right in zip(candidate, reference, strict=True):
+    for left, left_raw, right, right_raw in checked_pairs:
         try:
-            first, first_depth = _pixels(left, raw=_checked(left, mine, "candidate"))
-            second, second_depth = _pixels(right, raw=_checked(right, theirs, "reference"))
-        except RecordMismatch as exc:
-            return {"error": str(exc)}
-        except (OSError, ValueError) as exc:
+            first, first_depth = _pixels(left, raw=left_raw)
+            second, second_depth = _pixels(right, raw=right_raw)
+        except (ImportError, OSError, ValueError) as exc:
             return {"error": f"frame not scored: {type(exc).__name__}: {exc}"}
         if first_depth != second_depth:
             return {"error": f"bit depth {first_depth} ({left.name}) != reference "
@@ -307,13 +321,13 @@ def compare_audio(candidate: list[Path], reference: list[Path], *,
     SHA-256 by its name, and decoded from those bytes, as the frames are.
     That check needs no audio library, so it answers before the decode.
     """
-    if not candidate or not reference:
-        return {"error": f"missing audio ({len(candidate)} vs {len(reference)})"}
     try:
-        named = _recorded(candidate_digests, "candidate")
-        mine_raw = [_checked(path, named, "candidate") for path in candidate]
-        named = _recorded(reference_digests, "reference")
-        their_raw = [_checked(path, named, "reference") for path in reference]
+        cand_named = _recorded(candidate_digests, "candidate")
+        ref_named = _recorded(reference_digests, "reference")
+        if not candidate or not reference:
+            return {"error": f"missing audio ({len(candidate)} vs {len(reference)})"}
+        mine_raw = [_checked(path, cand_named, "candidate") for path in candidate]
+        their_raw = [_checked(path, ref_named, "reference") for path in reference]
     except RecordMismatch as exc:
         return {"error": str(exc)}
     except OSError as exc:

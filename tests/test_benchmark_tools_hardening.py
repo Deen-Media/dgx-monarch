@@ -60,29 +60,50 @@ class _Clock:
 BUSY = {"queue_running": [[1, "p1"]], "queue_pending": [[2, "p2"]]}
 
 
-@pytest.mark.parametrize("bound_s, request_s", [(2.0, 0.5), (12.0, 0.5), (7.0, 3.0), (0.3, 0.01)])
+@pytest.mark.parametrize("bound_s, request_s", [
+    (2.0, 0.5), (12.0, 0.5), (7.0, 3.0), (0.3, 0.01), (0.05, 0.01),
+])
 def test_no_request_and_no_pause_of_the_queue_wait_outlasts_what_is_left(
         monkeypatch, bound_s, request_s):
     clock = _Clock(monkeypatch, request_s, BUSY)
     assert clock.wait(bound_s) == ["p1", "p2"]
     assert clock.timeouts and clock.sleeps
-    # Each request may take what is left of the bound and no more (0.1 s at the least).
-    assert all(timeout <= max(0.1, left) + 1e-9
+    # Every request runs before expiry and takes no more than what is left.
+    assert all(left > 0 and 0 < timeout <= left + 1e-9
                for timeout, left in zip(clock.timeouts, clock.left, strict=True))
     assert all(0 < pause <= 5.0 for pause in clock.sleeps)
-    # The wait as a whole ends within one request of its bound.
-    assert clock.now - (clock.deadline - bound_s) <= bound_s + request_s + 1e-9
+    # The wait as a whole does not overrun its bound when requests fit inside it.
+    assert clock.now - (clock.deadline - bound_s) <= bound_s + 1e-9
+
+
+def test_a_short_busy_wait_makes_one_request_sleeps_the_rest_and_stops_at_expiry(monkeypatch):
+    clock = _Clock(monkeypatch, 0.01, BUSY)
+    assert clock.wait(0.3) == ["p1", "p2"]
+    assert clock.timeouts == [pytest.approx(0.3)]
+    assert clock.sleeps == [pytest.approx(0.29)]
+    assert clock.left == [pytest.approx(0.3)]
+    assert clock.now == pytest.approx(clock.deadline)
+
+
+def test_a_sub_tenth_bound_never_clamps_up_or_sends_an_expired_request(monkeypatch):
+    clock = _Clock(monkeypatch, 0.01, BUSY)
+    assert clock.wait(0.05) == ["p1", "p2"]
+    assert clock.timeouts == [pytest.approx(0.05)]
+    assert clock.sleeps == [pytest.approx(0.04)]
+    assert clock.now == pytest.approx(clock.deadline)
 
 
 def test_a_long_bound_keeps_the_usual_request_timeout_and_pause(monkeypatch):
     clock = _Clock(monkeypatch, 0.5, BUSY)
     assert clock.wait(600.0) == ["p1", "p2"]
     assert clock.timeouts[0] == 60.0 and clock.sleeps[0] == 5.0
+    assert all(left > 0 and 0 < timeout <= min(60.0, left) + 1e-9
+               for timeout, left in zip(clock.timeouts, clock.left, strict=True))
 
 
 def test_an_empty_queue_ends_the_wait_at_once(monkeypatch):
     clock = _Clock(monkeypatch, 0.5, {"queue_running": [], "queue_pending": []})
-    assert clock.wait(30.0) == [] and clock.sleeps == [] and len(clock.timeouts) == 1
+    assert clock.wait(30.0) == [] and clock.sleeps == [] and clock.timeouts == [30.0]
 
 
 def test_a_bound_of_zero_asks_once_with_the_usual_timeout(monkeypatch):

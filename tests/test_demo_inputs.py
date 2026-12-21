@@ -37,7 +37,7 @@ MEDIA_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm", ".m
 NOTES = ("Note", "MarkdownNote")  # prose, where a link may end in a media suffix
 # The frames a template takes from each clip: WanSCAILToVideo and
 # WanAnimate2ToVideo read 81, FlowRVS's Image From Batch reads 17.
-MIN_FRAMES = {"driving_video.mp4": 81, "driving_video_mask.mp4": 81,
+MIN_FRAMES = {"driving_video.mp4": 81, "scail2_driving_video_mask.mp4": 81,
               "wan_animate2_driving.mp4": 81, "source_video.mp4": 17}
 # Where a graph states the frame size it works at: the width and height widgets
 # of its Wan video node or of its Scale Image node, and the Qwen Image 2.1
@@ -323,8 +323,48 @@ SCAIL_MASKS = _scail_mask_grounds()
 
 
 def test_the_shipped_scail2_graph_loads_two_masks_each_on_one_ground():
-    assert set(SCAIL_MASKS) == {"driving_video_mask.mp4", "reference_character_mask.png"}
+    assert set(SCAIL_MASKS) == {"scail2_driving_video_mask.mp4", "scail2_reference_character_mask.png"}
     assert all(len(grounds) == 1 for grounds in SCAIL_MASKS.values()), SCAIL_MASKS
+
+
+def test_the_testing_scail2_graph_loads_distinct_synthetic_blue_reference_and_white_driving_masks(
+        tmp_path):
+    """The sweep's testing SCAIL-2 graph keeps its own blue-on-black reference apart from LTX's mask."""
+    generated = ROOT / "tests" / "fixtures" / "workflows" / "generated"
+    testing_scail = generated / "dgx-monarch-test-wan-scail2.json"
+    grounds = _scail_mask_grounds([testing_scail])
+    assert grounds == {"dgxm_test_mask.mp4": {"white"}, "dgxm_test_scail2_mask.png": {"black"}}
+
+    ltx_doc = json.loads((generated / "dgx-monarch-test-ltx25-guide-mask.json").read_text(encoding="utf-8"))
+    ltx_masks = [
+        node["widgets_values"][0]
+        for node in _nodes(ltx_doc)
+        if node.get("type") == "LoadImage" and "mask" in str((node.get("widgets_values") or [""])[0])
+    ]
+    assert ltx_masks == ["dgxm_test_portrait_mask.png"]
+
+    sys.path.insert(0, str(ROOT))
+    try:
+        from benchmark.sweep import media
+    finally:
+        sys.path.remove(str(ROOT))
+
+    jobs = dict(media.JOBS)
+    scail_ref = tmp_path / "dgxm_test_scail2_mask.png"
+    ltx_ref = tmp_path / "dgxm_test_portrait_mask.png"
+    jobs["dgxm_test_scail2_mask.png"](str(scail_ref))
+    jobs["dgxm_test_portrait_mask.png"](str(ltx_ref))
+
+    with Image.open(scail_ref) as image:
+        arr = np.asarray(image.convert("RGB"), dtype=int)
+    on = arr > SCAIL_ON
+    assert not on[4, 4].any() and arr[4, 4].max() <= 25
+    assert on[arr.shape[0] // 2, arr.shape[1] // 2].tolist() == [False, False, True]
+
+    with Image.open(ltx_ref) as image:
+        ltx_arr = np.asarray(image.convert("RGB"), dtype=int)
+    assert ltx_arr[4, 4].max() <= 25
+    assert (ltx_arr[ltx_arr.shape[0] // 2, ltx_arr.shape[1] // 2] > SCAIL_ON).all()
 
 
 def _scail_graph(tmp_path: Path, chain: list[dict], links: list[list]) -> list[Path]:

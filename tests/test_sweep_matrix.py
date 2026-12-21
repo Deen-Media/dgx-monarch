@@ -2419,29 +2419,34 @@ def test_the_pin_read_takes_comfys_config_tensors_through_the_runtime_reader(tmp
     assert matrix.checkpoint_pins([tmp_path / "missing.safetensors"]) == {}
 
 
-@pytest.mark.parametrize(("tensor", "reason"), [
-    (torch.tensor(list(b"not json"), dtype=torch.uint8), "is not JSON"),
-    (_config_tensor([5, PIN_INT8]), "not an object ahead of every kernel"),
-    (_config_tensor(None), "not an object ahead of every kernel"),
-    (_config_tensor("comfy_kitchen_int8"), "not an object ahead of every kernel"),
-    # Stock refuses unless 0 < keep_percent < 100, so both ends refuse.
+@pytest.mark.parametrize(("tensor", "reason", "binds_spark"), [
+    (torch.tensor(list(b"not json"), dtype=torch.uint8), "is not JSON", None),
+    (_config_tensor([5, PIN_INT8]), "not an object ahead of every kernel", None),
+    (_config_tensor(None), "not an object ahead of every kernel", None),
+    (_config_tensor("comfy_kitchen_int8"), "not an object ahead of every kernel", None),
+    # Stock 0.48+ refuses unless 0 < keep_percent < 100, so both ends refuse.
     (_config_tensor({"attention": "comfy_kitchen_spark", "keep_percent": 0}),
-     "or a spark share not between 0 and 100"),
+     "or a spark share not between 0 and 100", True),
     (_config_tensor({"attention": "comfy_kitchen_spark", "keep_percent": 100}),
-     "or a spark share not between 0 and 100"),
+     "or a spark share not between 0 and 100", True),
+    # Without target ComfyUI evidence a spark config cannot be predicted.
+    (_config_tensor({"attention": "comfy_kitchen_spark", "keep_percent": 30}),
+     "target ComfyUI spark support is unavailable", None),
     (torch.tensor(list(json.dumps(PIN_INT8).encode()), dtype=torch.int8),
-     "is I8, not the uint8 JSON ComfyUI writes"),
+     "is I8, not the uint8 JSON ComfyUI writes", None),
 ])
-def test_a_pin_config_whose_load_the_matrix_cannot_predict_is_named(tmp_path, tensor, reason):
+def test_a_pin_config_whose_load_the_matrix_cannot_predict_is_named(
+        tmp_path, tensor, reason, binds_spark):
     """ComfyUI's load raises on a config that is not JSON, on an entry that is
     not an object ahead of the kernel it binds, and (0.48.0 and later) on a
-    spark share not between 0 and 100, so no guard runs and no
-    label holds; ComfyUI writes uint8 alone, so another dtype is no config it
+    spark share not between 0 and 100, so no guard runs and no label holds;
+    without target ComfyUI spark evidence a spark config is refused rather than
+    assumed modern; ComfyUI writes uint8 alone, so another dtype is no config it
     wrote."""
     path = tmp_path / "odd_int8.safetensors"
     _pinned_checkpoint(path, {}, extra={"blocks.0.attn.comfy_attention.config": tensor})
     with pytest.raises(matrix.PinConfigError, match=reason) as caught:
-        matrix.checkpoint_pins([path])
+        matrix.checkpoint_pins([path], binds_spark=binds_spark)
     assert "odd_int8.safetensors: blocks.0.attn.comfy_attention.config" in str(caught.value)
 
 
@@ -2995,3 +3000,172 @@ def test_ideogram4_refuses_a_ulysses_degree_that_does_not_divide_its_heads(tmp_p
     (graphs / "ig4.json").write_text(json.dumps(_graph("ideogram4_bf16.safetensors")))
     cells, _pruned, _unmatched = matrix.build_cells(pair)
     assert _pick(cells, "ig4", "uly2")["label"] == "render"
+
+
+def _write_comfy_attention_stub(comfy_dir: Path, *, with_spark: bool) -> None:
+    path = comfy_dir / "comfy" / "ldm" / "modules" / "attention.py"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sig = ("q, k, v, heads, *, tau=1.0, spark_topk_ratio=0.0, **kwargs"
+           if with_spark else "q, k, v, heads, *, tau=1.0, **kwargs")
+    path.write_text(f"def attention_comfy_kitchen_sol({sig}):\n    return None\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("share", [0, 30, 100, -5, 150])
+@pytest.mark.parametrize("with_sol", [False, True])
+def test_spark_pins_consult_target_comfy_capability_across_shares_and_fallback(
+        tmp_path, share, with_sol):
+    spark_entry = {"attention": "comfy_kitchen_spark", "keep_percent": share}
+    cfg = [spark_entry, {"attention": "comfy_kitchen_sol", "tau": 0.7}] if with_sol else spark_entry
+
+    # 1. Older ComfyUI (0.45-0.47): skips spark at every share, falls through to none or Sol.
+    old_cfg = _pin_rig(tmp_path / "old", {"target": ({"blocks.0.attn": cfg}, torch.int8),
+                                          "plain": ({}, torch.int8)})
+    _write_comfy_attention_stub(old_cfg["comfy_dir"], with_spark=False)
+    old_cells, old_pruned, _ = matrix.build_cells(old_cfg)
+    assert not [line for line in old_pruned if line.startswith("target: ")]
+    old_local = _local(old_cells, "target")
+    if with_sol:
+        assert old_local["checkpoint_pins"] == {"comfy_kitchen_sol tau=0.7": 1}
+        assert (_pick(old_cells, "target", "cfg2")["label"],
+                _pick(old_cells, "target", "cfg2")["waiver"],
+                _pick(old_cells, "target", "cfg2")["waiver_guards"]) == (
+            "refuse:K", True, ["sol_attn:checkpoint_pin"])
+        assert _pick(old_cells, "target", "uly2")["reference"]["bar"] == matrix.WAIVED_BAR
+    else:
+        assert old_local["checkpoint_pins"] == {}
+        assert _pick(old_cells, "target", "cfg2")["label"] == "render"
+        assert _pick(old_cells, "target", "uly2")["reference"]["bar"] == "step-nrms"
+
+    # 2. Supporting ComfyUI (0.48+): rejects endpoints/out-of-range, binds 30 unwaivable.
+    new_cfg = _pin_rig(tmp_path / "new", {"target": ({"blocks.0.attn": cfg}, torch.int8),
+                                          "plain": ({}, torch.int8)})
+    _write_comfy_attention_stub(new_cfg["comfy_dir"], with_spark=True)
+    new_cells, new_pruned, _ = matrix.build_cells(new_cfg)
+    if share == 30:
+        assert not [line for line in new_pruned if line.startswith("target: ")]
+        new_local = _local(new_cells, "target")
+        assert new_local["checkpoint_pins"] == {"comfy_kitchen_spark keep=30%": 1}
+        assert (_pick(new_cells, "target", "cfg2")["label"],
+                _pick(new_cells, "target", "cfg2")["waiver"],
+                _pick(new_cells, "target", "cfg2")["waiver_guards"]) == ("refuse:K", False, [])
+        assert _pick(new_cells, "target", "uly2")["reference"]["bar"] == matrix.WAIVED_BAR
+    else:
+        assert not [cell for cell in new_cells if cell["template"] == "target"]
+        assert any(line.startswith("target: ") and "spark share not between 0 and 100" in line
+                   for line in new_pruned)
+
+    # 3. Unavailable target evidence: refuses spark configs rather than assuming modern support.
+    unk_cfg = _pin_rig(tmp_path / "unk", {"target": ({"blocks.0.attn": cfg}, torch.int8),
+                                          "sol": ({"blocks.0.attn": PIN_INT8}, torch.int8)})
+    unk_cells, unk_pruned, _ = matrix.build_cells(unk_cfg)
+    assert not [cell for cell in unk_cells if cell["template"] == "target"]
+    assert any(line.startswith("target: ") and "target ComfyUI spark support is unavailable" in line
+               for line in unk_pruned)
+    assert _local(unk_cells, "sol")["checkpoint_pins"] == {"comfy_kitchen_int8": 1}
+
+
+def test_older_comfy_still_prunes_a_non_object_entry_after_skipped_spark(tmp_path):
+    old_cfg = _pin_rig(tmp_path / "old_bad", {
+        "bad": ({"blocks.0.attn": [{"attention": "comfy_kitchen_spark", "keep_percent": 30}, 5]}, torch.int8),
+        "plain": ({}, torch.int8),
+    })
+    _write_comfy_attention_stub(old_cfg["comfy_dir"], with_spark=False)
+    cells, pruned, _ = matrix.build_cells(old_cfg)
+    assert not [cell for cell in cells if cell["template"] == "bad"]
+    assert any(line.startswith("bad: ") and "not an object ahead of every kernel" in line for line in pruned)
+    assert _local(cells, "plain")["label"] == "render"
+
+
+def test_spark_matrix_matches_real_stock_comfy_loader_when_available(tmp_path):
+    """Compare matrix pruning, labels, refusals and bars directly against the real ComfyUI loader."""
+    from checkout_dir_helpers import optional_comfy_dir
+    from dgx_monarch import attention_pins
+    from module_location_helpers import from_checkout
+
+    comfy_dir = optional_comfy_dir(default=None)
+    if comfy_dir is None:
+        pytest.skip("no COMFYUI_DIR/COMFY_DIR set for stock loader comparison")
+    if not (comfy_dir / "comfy" / "ldm" / "modules" / "attention.py").is_file():
+        pytest.skip("configured ComfyUI directory lacks comfy/ldm/modules/attention.py")
+
+    def is_comfy_module(name: str) -> bool:
+        return name in ("folder_paths", "comfy") or name.startswith(("comfy.", "comfy_"))
+
+    preserved = {name: mod for name, mod in sys.modules.items() if is_comfy_module(name)}
+    for name in preserved:
+        sys.modules.pop(name, None)
+    original_path = list(sys.path)
+    original_argv = sys.argv
+    if str(comfy_dir) not in sys.path:
+        sys.path.insert(0, str(comfy_dir))
+    try:
+        sys.argv = ["pytest-spark-matrix", "--cpu"]
+        try:
+            options = pytest.importorskip("comfy.options")
+            options.enable_args_parsing()
+            stock_attention = pytest.importorskip("comfy.ldm.modules.attention")
+        finally:
+            sys.argv = original_argv
+        if not hasattr(stock_attention, "ComfyAttention"):
+            pytest.skip("configured ComfyUI lacks ComfyAttention")
+
+        stock_has_spark = attention_pins.comfy_supports_spark(comfy_dir)
+        assert stock_has_spark in (True, False)
+        assert attention_pins._comfy_binds_spark(stock_attention.ComfyAttention()) is stock_has_spark
+
+        kitchen = stock_attention.comfy_kitchen
+        saved_sol_available = kitchen.sol_attn_is_available
+        kitchen.sol_attn_is_available = lambda *_args, **_kwargs: True
+        try:
+            for idx, (share, with_sol) in enumerate(
+                (s, sol_flag) for s in (0, 30, 100, -5, 150, "20") for sol_flag in (False, True)
+            ):
+                spark_entry = {"attention": "comfy_kitchen_spark", "keep_percent": share}
+                cfg = [spark_entry, {"attention": "comfy_kitchen_sol", "tau": 0.7}] if with_sol else spark_entry
+                module = stock_attention.ComfyAttention()
+                state = {"config": _config_tensor(cfg)}
+                stock_failed = False
+                try:
+                    module._load_from_state_dict(state, "", {}, True, [], [], [])
+                except (ValueError, TypeError):
+                    stock_failed = True
+                stock_pin = None if stock_failed else attention_pins.block_pin(module)
+
+                rig = _pin_rig(tmp_path / f"case_{idx}", {"target": ({"blocks.0.attn": cfg}, torch.int8),
+                                                          "plain": ({}, torch.int8)})
+                rig["comfy_dir"] = comfy_dir
+                cells, pruned, _ = matrix.build_cells(rig)
+                pruned_target = any(line.startswith("target: ") for line in pruned)
+                assert pruned_target is stock_failed, (share, with_sol, stock_has_spark, pruned)
+                if stock_failed:
+                    assert not [cell for cell in cells if cell["template"] == "target"]
+                    continue
+                local = _local(cells, "target")
+                expected_pins = {stock_pin.label: 1} if stock_pin is not None else {}
+                assert local["checkpoint_pins"] == expected_pins, (share, with_sol, stock_pin)
+                if stock_pin is None:
+                    assert _pick(cells, "target", "cfg2")["label"] == "render"
+                    assert _pick(cells, "target", "uly2")["reference"] == {
+                        "kind": "cell", "cell": local["id"], "bar": "step-nrms", "probe_steps": 1}
+                elif stock_pin.kernel == attention_pins.SPARK:
+                    assert (_pick(cells, "target", "cfg2")["label"],
+                            _pick(cells, "target", "cfg2")["waiver"],
+                            _pick(cells, "target", "cfg2")["waiver_guards"]) == ("refuse:K", False, [])
+                    assert _pick(cells, "target", "uly2")["reference"] == {
+                        "kind": "cell", "cell": local["id"], "bar": matrix.WAIVED_BAR, "probe_steps": 1}
+                else:
+                    assert (_pick(cells, "target", "cfg2")["label"],
+                            _pick(cells, "target", "cfg2")["waiver"],
+                            _pick(cells, "target", "cfg2")["waiver_guards"]) == (
+                        "refuse:K", True, ["sol_attn:checkpoint_pin"])
+                    assert _pick(cells, "target", "uly2")["reference"] == {
+                        "kind": "cell", "cell": local["id"], "bar": matrix.WAIVED_BAR, "probe_steps": 1}
+        finally:
+            kitchen.sol_attn_is_available = saved_sol_available
+    finally:
+        gone = [name for name, mod in list(sys.modules.items())
+                if is_comfy_module(name) or from_checkout(mod, str(comfy_dir))]
+        for name in gone:
+            sys.modules.pop(name, None)
+        sys.modules.update(preserved)
+        sys.path[:] = original_path

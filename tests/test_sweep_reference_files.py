@@ -32,6 +32,10 @@ PIN = {"comfy_commit": "c" * 40, "source_digest": "d" * 16, "torch": "2.15.0",
 REF, DEP = "rrrrrrrrrrrr", "dddddddddddd"
 
 
+def _file_entry(name: str) -> dict:
+    return {"filename": name, "subfolder": "", "type": "output"}
+
+
 def _png(path: Path, value: int) -> None:
     Image.fromarray(np.full((8, 8, 3), value, dtype=np.uint8)).save(path)
 
@@ -104,6 +108,8 @@ def test_a_reference_leg_with_no_recorded_render_is_not_scored(tmp_path, legs, w
 
 
 def test_a_leg_records_the_files_it_saved(tmp_path, monkeypatch):
+    import hashlib
+
     class Sampler:
         def __init__(self, hosts, path, label=""):
             self.summary = {}
@@ -116,20 +122,90 @@ def test_a_leg_records_the_files_it_saved(tmp_path, monkeypatch):
 
     output = tmp_path / "output"
     output.mkdir()
-    _png(output / "sweep_abc_cold_00001_.png", 7)
-    rendered = {
-        "status": {"status_str": "success", "completed": True, "messages": []},
-        "outputs": {"9": {"images": [{"filename": "sweep_abc_cold_00001_.png", "subfolder": "", "type": "output"}]}},
-    }
+    stale = output / "sweep_abc_cold_00001_.png"
+    target = output / "sweep_abc_cold_00002_.png"
+    _png(stale, 10)
+    assert stale.exists() and not target.exists()
+    written: dict[str, bytes] = {}
+
+    def run_queue(*_args, **_kwargs):
+        assert not target.exists()
+        _png(target, 77)
+        written["raw"] = target.read_bytes()
+        rendered = {
+            "status": {"status_str": "success", "completed": True, "messages": []},
+            "outputs": {"9": {"images": [_file_entry(target.name)]}},
+        }
+        return 1.0, rendered, "", "p-origin"
+
     monkeypatch.setattr(run, "Sampler", Sampler)
-    monkeypatch.setattr(run, "queue_and_wait", lambda *args, **kwargs: (1.0, rendered, "", "p"))
+    monkeypatch.setattr(run, "queue_and_wait", run_queue)
     leg = run.run_leg({"id": "abc"}, {"driver": "http://fake", "comfy_dir": tmp_path}, "client",
                       "cold", {}, "sweep_abc_cold", 10.0, [""], tmp_path)
+    expected = {"file": target.name, "bytes": len(written["raw"]),
+                "sha256": hashlib.sha256(written["raw"]).hexdigest()}
+    assert leg["prompt_id"] == "p-origin"
     assert leg["frames"] == 1
-    [entry] = leg["frame_digests"]
-    assert entry["file"] == "sweep_abc_cold_00001_.png"
-    assert entry["bytes"] == (output / entry["file"]).stat().st_size
-    assert len(entry["sha256"]) == 64
+    assert leg["frame_digests"] == [expected]
+
+
+def test_a_leg_with_audio_writes_targets_during_queue_and_ignores_stale_siblings(
+        tmp_path, monkeypatch):
+    import hashlib
+
+    output, _wave = _waves(tmp_path)
+    _png(output / "sweep_c2_warm_00001_.png", 10)
+    (output / "sweep_c2_warm_00001_.flac").write_bytes(b"stale-audio")
+    frame_target = output / "sweep_c2_warm_00002_.png"
+    audio_target = output / "sweep_c2_warm_00002_.flac"
+    assert not frame_target.exists() and not audio_target.exists()
+    written: dict[str, bytes] = {}
+
+    def run_queue(*_args, **_kwargs):
+        assert not frame_target.exists() and not audio_target.exists()
+        _png(frame_target, 88)
+        audio_target.write_bytes(b"fresh-synthetic-audio")
+        written["frame"] = frame_target.read_bytes()
+        written["audio"] = audio_target.read_bytes()
+        rendered = {
+            "status": {"status_str": "success", "completed": True, "messages": []},
+            "outputs": {
+                "9": {"images": [_file_entry(frame_target.name)]},
+                "10": {"audio": [_file_entry(audio_target.name)]},
+            },
+        }
+        return 1.0, rendered, "", "p-av-origin"
+
+    monkeypatch.setattr(run, "Sampler", _Sampler)
+    monkeypatch.setattr(run, "queue_and_wait", run_queue)
+    leg = run.run_leg({"id": "c2"}, {"driver": "http://fake", "comfy_dir": tmp_path / "ComfyUI"},
+                      "client", "warm", {}, "sweep_c2_warm", 10.0, [""], tmp_path)
+    assert leg["prompt_id"] == "p-av-origin"
+    assert leg["frames"] == 1
+    assert leg["frame_digests"] == [
+        {"file": frame_target.name, "bytes": len(written["frame"]),
+         "sha256": hashlib.sha256(written["frame"]).hexdigest()},
+        {"file": audio_target.name, "bytes": len(written["audio"]),
+         "sha256": hashlib.sha256(written["audio"]).hexdigest()},
+    ]
+
+
+@pytest.mark.parametrize("outputs, expected, expected_frames", [
+    ({"9": {"images": [_file_entry("sweep_c3_warm_00002_.png")]}},
+     ["sweep_c3_warm_00002_.png", "sweep_c3_warm_00001_.flac", "sweep_c3_warm_00002_.flac"], 1),
+    ({"10": {"audio": [_file_entry("sweep_c3_warm_00002_.flac")]}},
+     ["sweep_c3_warm_00001_.png", "sweep_c3_warm_00002_.png", "sweep_c3_warm_00002_.flac"], 2),
+])
+def test_unnamed_per_kind_prefix_fallback_keeps_named_kind_exact(
+        tmp_path, monkeypatch, outputs, expected, expected_frames):
+    output, _wave = _waves(tmp_path)
+    _png(output / "sweep_c3_warm_00001_.png", 7)
+    _png(output / "sweep_c3_warm_00002_.png", 9)
+    (output / "sweep_c3_warm_00001_.flac").write_bytes(b"audio-1")
+    (output / "sweep_c3_warm_00002_.flac").write_bytes(b"audio-2")
+    leg = _run_leg(tmp_path, monkeypatch, "c3", outputs)
+    assert [entry["file"] for entry in leg["frame_digests"]] == expected
+    assert leg["frames"] == expected_frames
 
 
 def _pair(tmp_path: Path) -> tuple[dict, dict, Path, Path]:
@@ -246,10 +322,6 @@ class _Sampler:
 
     def close(self):
         pass
-
-
-def _file_entry(name: str) -> dict:
-    return {"filename": name, "subfolder": "", "type": "output"}
 
 
 def _run_leg(tmp_path: Path, monkeypatch, cell_id: str, outputs: dict, out: Path | None = None) -> dict:
@@ -532,3 +604,144 @@ def test_a_frame_digest_is_found_by_file_name_among_frames_and_audio(tmp_path):
     unnamed = compare.compare_frames([output / "a_00001_.png"], [output / "b_00001_.png"],
                                      reference_digests=entries[:1])
     assert "is not one its leg's record names" in unnamed["error"]
+
+
+def _damage_record(wave: Path, mode: str) -> None:
+    record_path = wave / "cells" / f"{REF}.json"
+    if mode == "remove":
+        record_path.unlink()
+    else:
+        record_path.write_text("{corrupt json")
+
+
+@pytest.mark.parametrize("damage", ["remove", "corrupt"])
+def test_removing_or_corrupting_the_reference_record_after_check_never_scores_replaced_frame(
+        tmp_path, monkeypatch, damage):
+    output, wave = _waves(tmp_path)
+    reference = output / f"sweep_{REF}_warm_00001_.png"
+    _png(reference, 7)
+    _png(output / f"sweep_{DEP}_warm_00001_.png", 7)
+    _reference_record(wave, output)
+
+    def swap():
+        _damage_record(wave, damage)
+        _png(reference, 200)
+
+    _swap_after_check(monkeypatch, swap)
+    record = _score(output, wave)
+    assert "changed between check and decode" in record["fidelity"]["error"]
+    assert "nrms" not in record["fidelity"] and "identical" not in record["fidelity"]
+    assert record["verdict"] == "CHECK"
+
+
+@pytest.mark.parametrize("damage", ["remove", "corrupt"])
+def test_removing_or_corrupting_the_reference_record_after_check_never_scores_replaced_audio(
+        tmp_path, monkeypatch, damage):
+    output, wave = _waves(tmp_path)
+    _audio_pair(output)
+    _reference_record(wave, output)
+    sound = output / f"sweep_{REF}_warm_00001_.flac"
+
+    def swap():
+        _damage_record(wave, damage)
+        sound.write_bytes(b"replaced-audio-bytes")
+
+    _swap_after_check(monkeypatch, swap)
+    record = {"pin": PIN, "graph_digest": "G-A", "findings": [], "notes": [],
+              "verdict": "PASS", "legs": {}}
+    from benchmark.sweep import compare
+
+    monkeypatch.setattr(compare, "_read_audio", lambda path, raw=None: (
+        np.linspace(0.0, 1.0, 2048).reshape(-1, 1),
+        {"file": path.name, "rate": 8, "channels": 1, "frames": 2048, "seconds": 256.0}))
+    cell = {"id": DEP, "probe": False, "audio": True,
+            "reference": {"kind": "cell", "cell": REF, "bar": "bit-identical"}}
+    run._fidelity(record, cell, output, 0.10, wave)
+    run.settle_verdict(record)
+    assert "changed between check and decode" in record["fidelity"]["audio"]["error"]
+    assert "identical" not in record["fidelity"]["audio"]
+    assert record["verdict"] == "CHECK"
+
+
+@pytest.mark.parametrize("replaced", [True, False])
+def test_missing_soundfile_still_enforces_validated_digests_after_record_removal(
+        tmp_path, monkeypatch, replaced):
+    import builtins
+
+    output, wave = _waves(tmp_path)
+    _audio_pair(output)
+    _reference_record(wave, output)
+    sound = output / f"sweep_{REF}_warm_00001_.flac"
+
+    def swap():
+        _damage_record(wave, "remove")
+        if replaced:
+            sound.write_bytes(b"replaced-without-soundfile")
+
+    _swap_after_check(monkeypatch, swap)
+    real_import = builtins.__import__
+
+    def no_soundfile(name, *args, **kwargs):
+        if name == "soundfile":
+            raise ImportError("no soundfile")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_soundfile)
+    record = {"pin": PIN, "graph_digest": "G-A", "findings": [], "notes": [],
+              "verdict": "PASS", "legs": {}}
+    cell = {"id": DEP, "probe": False, "audio": True,
+            "reference": {"kind": "cell", "cell": REF, "bar": "bit-identical"}}
+    run._fidelity(record, cell, output, 0.10, wave)
+    run.settle_verdict(record)
+    audio_err = record["fidelity"]["audio"]["error"]
+    if replaced:
+        assert "changed between check and decode" in audio_err
+    else:
+        assert "soundfile is not installed" in audio_err
+    assert "identical" not in record["fidelity"]["audio"] and record["verdict"] == "CHECK"
+
+
+@pytest.mark.parametrize("replaced", [True, False])
+def test_missing_pillow_still_enforces_validated_digests_after_record_removal(
+        tmp_path, monkeypatch, replaced):
+    import builtins
+
+    output, wave = _waves(tmp_path)
+    reference = output / f"sweep_{REF}_warm_00001_.png"
+    _png(reference, 7)
+    _png(output / f"sweep_{DEP}_warm_00001_.png", 7)
+    _reference_record(wave, output)
+
+    def swap():
+        _damage_record(wave, "remove")
+        if replaced:
+            _png(reference, 200)
+
+    _swap_after_check(monkeypatch, swap)
+    real_import = builtins.__import__
+
+    def no_pil(name, *args, **kwargs):
+        if name == "PIL" or name.startswith("PIL."):
+            raise ImportError("no PIL")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_pil)
+    record = _score(output, wave)
+    err = record["fidelity"]["error"]
+    if replaced:
+        assert "changed between check and decode" in err
+    else:
+        assert "ImportError" in err
+    assert "nrms" not in record["fidelity"] and record["verdict"] == "CHECK"
+
+
+def test_bypassed_validation_with_missing_record_never_downgrades_to_prefix_resolution(
+        tmp_path, monkeypatch):
+    output, wave = _waves(tmp_path)
+    _png(output / f"sweep_{REF}_warm_00001_.png", 200)
+    _png(output / f"sweep_{DEP}_warm_00001_.png", 200)
+    monkeypatch.setattr(run, "stale_reference", lambda *_args, **_kwargs: "")
+    monkeypatch.setattr(run, "reference_files_moved", lambda *_args, **_kwargs: "")
+    record = _score(output, wave)
+    assert "cannot be read or names no files" in record["fidelity"]["error"]
+    assert "nrms" not in record["fidelity"] and record["verdict"] == "CHECK"

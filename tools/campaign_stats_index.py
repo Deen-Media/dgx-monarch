@@ -268,7 +268,9 @@ def summary_json(campaigns: dict[str, list[Row]]) -> str:
                 "nrms": _dist(rep.num(r.get("fidelity.nrms")) for r in members),
                 "max_abs": _dist(rep.num(r.get("fidelity.max_abs")) for r in members),
                 "identical": sum(1 for r in members if r.get("fidelity.identical") == "true"),
-                "scored": sum(1 for r in members if r.get("fidelity.nrms")),
+                "scored": sum(1 for r in members if rep.num(r.get("fidelity.nrms")) is not None),
+                "missing": sum(1 for r in members
+                               if r.get("fidelity.bar") and rep.num(r.get("fidelity.nrms")) is None),
                 "skipped": sum(1 for r in members if rep.skipped_compare(r))}
             memory: dict = {}
             for leg in rep.LEGS:

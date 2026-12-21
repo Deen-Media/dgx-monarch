@@ -165,12 +165,15 @@ runtime's own pin guard (`attention_pins.py`), so these labels read basis
   configured LoRA carries one, with a pruned note. A checkpoint config whose
   load the matrix cannot predict drops its artifact set with a note naming
   the file and key: one that is not the uint8 JSON ComfyUI writes, one past
-  the read bound, and one ComfyUI's own load fails on (not JSON, an entry
-  that is not an object ahead of every kernel it binds, or a spark entry whose
-  kept share is not a number between 0 and 100). The matrix reads headers as
-  ComfyUI 0.48.0 and later load them; 0.45 to 0.47 do not know spark and
-  skip a spark entry, so on them it predicts a spark failure, and a spark pin,
-  that the load does not give.
+  the read bound, one ComfyUI's own load fails on (not JSON, an entry that is
+  not an object ahead of every kernel it binds, or on 0.48.0 and later a spark
+  entry whose kept share is not a number between 0 and 100), and a spark entry
+  when the configured `comfy_dir` does not establish whether the target ComfyUI
+  supports spark. The matrix reads `comfy/ldm/modules/attention.py` in
+  `comfy_dir` as the runtime reader reads the loaded ComfyUI module: on 0.45 to
+  0.47 spark entries are skipped and loading falls through to none or the next
+  supported kernel (such as Sol), while 0.48.0 and later reject out-of-range
+  spark shares and bind valid spark pins.
 
 **How a render is scored.** A two-rank cell is compared against the
 single-GPU render of the same graph and seed, at a one-step probe. Full

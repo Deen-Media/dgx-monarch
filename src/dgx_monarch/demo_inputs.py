@@ -13,6 +13,7 @@ name their files as before. Set ``DGXM_DEMO_INPUTS=off`` to place nothing.
 from __future__ import annotations
 
 import os
+import secrets
 from pathlib import Path
 
 from .log import get_logger
@@ -61,16 +62,20 @@ def place_demo_inputs(input_dir: Path | None = None) -> list[str]:
             if os.path.lexists(destination):
                 continue
             data = source.read_bytes()
+            temp = target / f".dgxm-demo-{os.getpid()}-{secrets.token_hex(8)}.tmp"
             try:
-                handle = destination.open("xb")  # exclusive: a racing writer wins
+                handle = temp.open("xb")  # exclusive private temp: a racing writer cannot collide
             except FileExistsError:
                 continue
             try:
-                with handle:  # the close flushes the last bytes, so it sits inside the guard
-                    handle.write(data)
-            except BaseException:
-                destination.unlink(missing_ok=True)  # never leave a truncated copy
-                raise
+                with handle as stream:  # the close flushes the last bytes, so it sits inside the guard
+                    stream.write(data)
+                try:
+                    os.link(temp, destination)  # atomic no-replace publication
+                except FileExistsError:
+                    continue
+            finally:
+                temp.unlink(missing_ok=True)  # remove only our own temp copy
             placed.append(source.name)
     except Exception as exc:
         where = target if target is not None else "ComfyUI's input folder"

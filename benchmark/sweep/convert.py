@@ -242,10 +242,13 @@ def _linked_source(nodes: dict, links: dict, node_id: str, socket: dict,
                    seen: frozenset) -> object:
     """What the link into ``socket`` reads in the prompt: [node id, output slot],
     or the value of a PrimitiveNode folded in."""
-    link = links.get(socket["link"])
+    link_id = socket["link"]
+    if not isinstance(link_id, (int, str)) or isinstance(link_id, bool):
+        raise ValueError(f"node {node_id} input {socket.get('name')!r} has malformed link id")
+    link = links.get(link_id)
     if link is None:
         raise ValueError(f"node {node_id} input {socket.get('name')!r} names link "
-                         f"{socket['link']}, which the workflow does not hold")
+                         f"{link_id}, which the workflow does not hold")
     return _edge_source(nodes, links, str(link[1]), link[2], seen)
 
 
@@ -271,18 +274,25 @@ def _edge_source(nodes: dict, links: dict, node_id: str, slot: int, seen: frozen
     if node.get("mode") == MUTED:
         raise ValueError(f"node {node_id} ({kind}) is muted and feeds a node that runs")
     if node.get("mode") == BYPASSED:
-        outputs, sockets = node.get("outputs") or [], node.get("inputs") or []
-        wanted = outputs[slot].get("type") if 0 <= slot < len(outputs) else None
+        raw_outputs, raw_sockets = node.get("outputs"), node.get("inputs")
+        outputs = [] if raw_outputs is None else raw_outputs
+        sockets = [] if raw_sockets is None else raw_sockets
+        if not isinstance(outputs, list) or not isinstance(sockets, list):
+            raise ValueError(f"node {node_id} ({kind}) has malformed sockets")
+        wanted = (outputs[slot].get("type")
+                  if 0 <= slot < len(outputs) and isinstance(outputs[slot], dict) else None)
         through = [socket for socket in sockets
-                   if wanted is not None and socket.get("type") == wanted
-                   and socket.get("link") is not None]
+                   if isinstance(socket, dict) and wanted is not None
+                   and socket.get("type") == wanted and socket.get("link") is not None]
         if len(through) != 1:
             raise ValueError(f"node {node_id} ({kind}) is bypassed, and its output {slot} has "
                              f"{len(through)} linked inputs of type {wanted} to pass on, not one")
         return _linked_source(nodes, links, node_id, through[0], seen)
     if kind == "Reroute":
-        sockets = node.get("inputs") or []
-        if slot != 0 or len(sockets) != 1 or sockets[0].get("link") is None:
+        raw_sockets = node.get("inputs")
+        sockets = [] if raw_sockets is None else raw_sockets
+        if (slot != 0 or not isinstance(sockets, list) or len(sockets) != 1
+                or not isinstance(sockets[0], dict) or sockets[0].get("link") is None):
             raise ValueError(f"node {node_id} (Reroute) has no one connected input to pass on")
         return _linked_source(nodes, links, node_id, sockets[0], seen)
     if kind == "PrimitiveNode":
@@ -309,19 +319,53 @@ def _primitive_value(node_id: str, node: dict, slot: int) -> object:
 
 def convert(ui: dict, names: WidgetNames) -> dict:
     """UI workflow dict to the API graph the /prompt endpoint takes."""
-    links = {link[0]: link for link in ui.get("links", [])}
-    nodes = {str(node["id"]): node for node in ui["nodes"]}
+    if not isinstance(ui, dict):
+        raise ValueError(f"workflow root must be an object, got {type(ui).__name__}")
+    raw_nodes = ui.get("nodes")
+    if not isinstance(raw_nodes, list):
+        raise ValueError("workflow 'nodes' must be a list")
+    raw_links = ui.get("links", [])
+    if not isinstance(raw_links, list):
+        raise ValueError("workflow 'links' must be a list")
+    links: dict = {}
+    for link in raw_links:
+        if (not isinstance(link, list) or len(link) < 3
+                or not isinstance(link[0], (int, str)) or isinstance(link[0], bool)
+                or link[1] is None or isinstance(link[1], (bool, list, dict))
+                or not isinstance(link[2], int) or isinstance(link[2], bool)):
+            raise ValueError("workflow link entry must be a list with id, source node, and integer slot")
+        links[link[0]] = link
+    nodes: dict[str, dict] = {}
+    for node in raw_nodes:
+        if not isinstance(node, dict):
+            raise ValueError(f"workflow node entry must be an object, got {type(node).__name__}")
+        node_id = node.get("id")
+        if node_id is None or isinstance(node_id, (bool, list, dict)):
+            raise ValueError("workflow node is missing a valid id")
+        if not isinstance(node.get("type"), str) or not node["type"]:
+            raise ValueError(f"node {node_id} is missing a string type")
+        nodes[str(node_id)] = node
     api: dict[str, dict] = {}
-    for node in ui["nodes"]:
+    for node in raw_nodes:
         node_class = node["type"]
         if node_class in SKIP_TYPES or node.get("mode") in (MUTED, BYPASSED):
             continue
+        raw_inputs = node.get("inputs")
+        if raw_inputs is not None and not isinstance(raw_inputs, list):
+            raise ValueError(f"node {node['id']} ({node_class}) 'inputs' must be a list")
         inputs: dict = {}
-        for slot in node.get("inputs") or []:
+        for slot in raw_inputs or []:
+            if not isinstance(slot, dict):
+                raise ValueError(f"node {node['id']} ({node_class}) has a non-object input slot")
             if slot.get("link") is not None:
+                if not isinstance(slot.get("name"), str) or not slot["name"]:
+                    raise ValueError(f"node {node['id']} ({node_class}) linked input is missing a name")
                 inputs[slot["name"]] = _linked_source(nodes, links, str(node["id"]), slot,
                                                       frozenset())
-        values = list(node.get("widgets_values") or [])
+        raw_values = node.get("widgets_values")
+        if raw_values is not None and not isinstance(raw_values, list):
+            raise ValueError(f"node {node['id']} ({node_class}) 'widgets_values' must be a list")
+        values = list(raw_values or [])
         order = names(node_class)
         linked = dict(inputs)
         absent = stock_widget_drift.missing(node_class, order)
@@ -497,7 +541,7 @@ def convert_dir(template_dirs: list[Path], out_dir: Path,
         for path in sorted(directory.glob("*.json")):
             try:
                 api = convert(json.loads(path.read_text()), names)
-            except (KeyError, OSError, ValueError) as exc:
+            except (KeyError, OSError, TypeError, ValueError) as exc:
                 failed.append(f"{path.stem}: {type(exc).__name__}: {exc}")
                 if path.stem not in graphs:
                     (out_dir / f"{path.stem}.json").unlink(missing_ok=True)

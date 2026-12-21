@@ -2,8 +2,8 @@
 
 A plain run keeps every file already there, so a writer that dies part way
 (ffmpeg on an MP4, a kill during a PNG save) must leave nothing the next run
-would keep. Every test writes into its own folder and fakes the writers; none
-runs ffmpeg or touches the live ComfyUI input folder.
+would keep. Every test writes into its own folder; none runs ffmpeg or touches
+the live ComfyUI input folder.
 """
 from __future__ import annotations
 
@@ -156,3 +156,121 @@ def test_a_fixture_has_the_mode_a_plain_open_gives_under_the_umask(tmp_path, uma
     finally:
         os.umask(old)
     assert target.stat().st_mode & 0o777 == mode
+
+
+def _walk_to_loader(document: dict, node: dict, socket: str, stop_types: tuple[str, ...]) -> dict:
+    by_id = {entry["id"]: entry for entry in document["nodes"]}
+    links = {entry[0]: entry for entry in document.get("links", [])}
+    link_id = next((inp.get("link") for inp in node.get("inputs", []) if inp.get("name") == socket), None)
+    assert link_id is not None, (node["type"], socket)
+    current = by_id[links[link_id][1]]
+    seen: set[int] = set()
+    while current["type"] not in stop_types:
+        assert current["id"] not in seen
+        seen.add(current["id"])
+        linked = [inp["link"] for inp in current.get("inputs", []) if inp.get("link") is not None]
+        assert len(linked) == 1, current
+        current = by_id[links[linked[0]][1]]
+    return current
+
+
+def test_testing_scail2_and_ltx_workflows_route_distinct_masks_with_matching_channels(tmp_path):
+    """SCAIL-2's synthetic reference is blue on black while LTX's guide mask stays red-channel grayscale."""
+    import json
+
+    import numpy as np
+    from PIL import Image
+
+    generated = REPO / "tests" / "fixtures" / "workflows" / "generated"
+    scail_doc = json.loads((generated / "dgx-monarch-test-wan-scail2.json").read_text(encoding="utf-8"))
+    ltx_doc = json.loads((generated / "dgx-monarch-test-ltx25-guide-mask.json").read_text(encoding="utf-8"))
+
+    scail_node = next(n for n in scail_doc["nodes"] if n["type"] == "WanSCAILToVideo")
+    assert scail_node["widgets_values"][-1] is True  # replacement_mode
+    scail_drive = _walk_to_loader(scail_doc, scail_node, "pose_video_mask", ("LoadVideo",))
+    scail_ref = _walk_to_loader(scail_doc, scail_node, "reference_image_mask", ("LoadImage",))
+    scail_drive_name = scail_drive["widgets_values"][0]
+    scail_ref_name = scail_ref["widgets_values"][0]
+
+    ltx_guide = next(n for n in ltx_doc["nodes"] if n["type"] == "LTXVAddGuide")
+    ltx_to_mask = _walk_to_loader(ltx_doc, ltx_guide, "attention_mask", ("ImageToMask",))
+    assert ltx_to_mask["widgets_values"][0] == "red"
+    ltx_loader = _walk_to_loader(ltx_doc, ltx_to_mask, "image", ("LoadImage",))
+    ltx_mask_name = ltx_loader["widgets_values"][0]
+
+    assert scail_ref_name == "dgxm_test_scail2_mask.png"
+    assert scail_drive_name == "dgxm_test_mask.mp4"
+    assert ltx_mask_name == "dgxm_test_portrait_mask.png"
+    assert scail_ref_name != ltx_mask_name
+
+    jobs = dict(media.JOBS)
+    assert {scail_drive_name, scail_ref_name, ltx_mask_name} <= set(jobs)
+
+    # Write and inspect both synthetic PNG masks numerically in tmp_path.
+    ltx_path = tmp_path / ltx_mask_name
+    scail_ref_path = tmp_path / scail_ref_name
+    jobs[ltx_mask_name](str(ltx_path))
+    jobs[scail_ref_name](str(scail_ref_path))
+
+    with Image.open(ltx_path) as image:
+        ltx_rgb = np.asarray(image.convert("RGB"), dtype=int)
+    height, width = ltx_rgb.shape[:2]
+    assert ltx_rgb[4, 4].max() <= 25
+    ltx_center = ltx_rgb[height // 2, width // 2]
+    assert ltx_center[0] >= 230 and ltx_center[0] == ltx_center[1] == ltx_center[2]
+    assert int(ltx_center[0]) - int(ltx_rgb[4, 4, 0]) >= 205
+
+    with Image.open(scail_ref_path) as image:
+        scail_rgb = np.asarray(image.convert("RGB"), dtype=int)
+    s_height, s_width = scail_rgb.shape[:2]
+    assert scail_rgb[4, 4].max() <= 25
+    scail_center = scail_rgb[s_height // 2, s_width // 2]
+    assert scail_center[0] <= 25 and scail_center[1] <= 25 and scail_center[2] >= 230
+
+    # Check the synthetic driving video frames share the same blue identity on a white ground.
+    frames = list(media._mask_frames())
+    assert len(frames) == media.FRAMES
+    v_width, v_height = media.VIDEO
+    box_w, box_h = v_width // 4, v_height // 2
+    top = (v_height - box_h) // 2
+    for index in (0, len(frames) // 2, len(frames) - 1):
+        frame = frames[index].astype(int)
+        assert frame[4, 4].min() >= 230
+        left = int(index / (media.FRAMES - 1) * (v_width - box_w))
+        subject = frame[top + box_h // 2, left + box_w // 2]
+        assert subject[0] <= 25 and subject[1] <= 25 and subject[2] >= 230
+
+
+def test_concurrent_writers_for_one_fixture_use_distinct_partials_and_leave_clean_target(tmp_path):
+    """Two threads writing the same fixture simultaneously never collide on one partial."""
+    import threading
+
+    barrier = threading.Barrier(2)
+    partials: list[str] = []
+    errors: list[BaseException] = []
+    target = tmp_path / "dgxm_test_scail2_mask.png"
+
+    def run_writer(payload: bytes) -> None:
+        def write(partial: str) -> None:
+            partials.append(partial)
+            Path(partial).write_bytes(payload)
+            barrier.wait(timeout=5.0)
+
+        try:
+            media.write_whole(str(target), write)
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=run_writer, args=(b"writer-a",)),
+        threading.Thread(target=run_writer, args=(b"writer-b",)),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10.0)
+        assert not thread.is_alive()
+    assert not errors
+    assert len(set(partials)) == 2
+    assert target.read_bytes() in (b"writer-a", b"writer-b")
+    assert [p.name for p in tmp_path.iterdir()] == ["dgxm_test_scail2_mask.png"]

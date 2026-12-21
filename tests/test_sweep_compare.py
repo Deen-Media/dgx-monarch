@@ -276,3 +276,41 @@ def test_on_the_bit_identical_bar_audio_whose_samples_differ_says_so(tmp_path):
     (note,) = record["notes"]
     assert note.startswith("audio: samples differ; lowest channel envelope correlation "), note
     assert note.endswith("; the bit-identical bar holds the frames only"), note
+
+
+@pytest.mark.parametrize("damage", ["remove", "corrupt"])
+def test_corrupt_or_removed_reference_record_with_replaced_audio_never_scores_prefix(
+        tmp_path, monkeypatch, damage):
+    from benchmark.sweep import run
+
+    output, wave = tmp_path / "output", tmp_path / "wave"
+    output.mkdir()
+    (wave / "cells").mkdir(parents=True)
+    _audio_pair(output, _tone(1.0), _tone(1.0))
+    ref_digests = run.file_digests(run.leg_files(None, output, "sweep_ref456_probe"))
+    pin = {"comfy_commit": "c" * 40, "source_digest": "d" * 16, "torch": "2.15.0",
+           "nccl": "2.32.3", "world": 2}
+    run.write_record(wave, "ref456", {
+        "cell": {"id": "ref456"}, "pin": pin, "graph_digest": "G-1", "observed": "render",
+        "legs": {"probe": {"outcome": "render", "frames": 1, "frame_digests": ref_digests}},
+    })
+    real = run.reference_files_moved
+
+    def swap_after(*args, **kwargs):
+        answer = real(*args, **kwargs)
+        rec_path = wave / "cells" / "ref456.json"
+        if damage == "remove":
+            rec_path.unlink()
+        else:
+            rec_path.write_text("{broken")
+        _write(output / "sweep_ref456_probe_00001_.wav", _tone(1.0, rising=False))
+        return answer
+
+    monkeypatch.setattr(run, "reference_files_moved", swap_after)
+    record = {"pin": pin, "graph_digest": "G-1", "verdict": "PASS",
+              "findings": [], "notes": [], "legs": {}}
+    run._fidelity(record, _audio_cell(), output, 0.10, wave)
+    assert run.settle_verdict(record) == "CHECK"
+    assert "changed between check and decode" in record["fidelity"]["audio"]["error"]
+    assert "envelope_correlation" not in record["fidelity"]["audio"]
+    assert "identical" not in record["fidelity"]["audio"]

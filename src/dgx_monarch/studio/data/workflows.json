@@ -56067,7 +56067,7 @@
       }
     },
     {
-      "digest": "1c6acd4b7eaab9b67ef766a9d381ba32ccf5ef25fa643a79516f24a0114b10ad",
+      "digest": "f703acda0dc963f9671ee57ee665eefb91b70f9447564a7cb6e6b863658840a1",
       "id": "workflow.dgx-monarch-wan-scail2",
       "name": "dgx-monarch-wan-scail2",
       "source": "example_workflows/dgx-monarch-wan-scail2.json",
@@ -56828,7 +56828,7 @@
             ],
             "type": "LoadVideo",
             "widgets_values": [
-              "driving_video_mask.mp4",
+              "scail2_driving_video_mask.mp4",
               "image"
             ]
           },
@@ -56967,7 +56967,7 @@
             ],
             "type": "LoadImage",
             "widgets_values": [
-              "reference_character_mask.png",
+              "scail2_reference_character_mask.png",
               "image"
             ]
           },
