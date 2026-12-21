@@ -221,25 +221,31 @@ def compare_frames(candidate: list[Path], reference: list[Path], *,
     if len(candidate) != len(reference):
         return {"error": f"frame count {len(candidate)} != reference {len(reference)}",
                 "frames": len(candidate), "reference_frames": len(reference)}
-    try:
-        checked_pairs = [
-            (left, _checked(left, mine, "candidate"), right, _checked(right, theirs, "reference"))
-            for left, right in zip(candidate, reference, strict=True)
-        ]
-    except RecordMismatch as exc:
-        return {"error": str(exc)}
-    except OSError as exc:
-        return {"error": f"frame not scored: {type(exc).__name__}: {exc}"}
+    import_exc: ImportError | None = None
     try:
         import numpy as np
+        import PIL.Image  # noqa: F401
     except ImportError as exc:
-        return {"error": f"frame not scored: {type(exc).__name__}: {exc}"}
+        import_exc = exc
+        np = None
     total = reference_energy = 0.0
     samples = max_abs = 0
-    for left, left_raw, right, right_raw in checked_pairs:
+    for left, right in zip(candidate, reference, strict=True):
+        try:
+            left_raw = _checked(left, mine, "candidate")
+            right_raw = _checked(right, theirs, "reference")
+        except RecordMismatch as exc:
+            return {"error": str(exc)}
+        except OSError as exc:
+            return {"error": f"frame not scored: {type(exc).__name__}: {exc}"}
+        if import_exc is not None:
+            left_raw = right_raw = None
+            continue
         try:
             first, first_depth = _pixels(left, raw=left_raw)
+            left_raw = None
             second, second_depth = _pixels(right, raw=right_raw)
+            right_raw = None
         except (ImportError, OSError, ValueError) as exc:
             return {"error": f"frame not scored: {type(exc).__name__}: {exc}"}
         if first_depth != second_depth:
@@ -252,6 +258,8 @@ def compare_frames(candidate: list[Path], reference: list[Path], *,
         reference_energy += float((second.astype(np.float64) ** 2).sum())
         samples += diff.size
         max_abs = max(max_abs, int(np.abs(diff).max()))
+    if import_exc is not None:
+        return {"error": f"frame not scored: {type(import_exc).__name__}: {import_exc}"}
     rms = (total / samples) ** 0.5
     reference_rms = (reference_energy / samples) ** 0.5 or 1.0
     return {"frames": len(candidate), "nrms": round(rms / reference_rms, 6),

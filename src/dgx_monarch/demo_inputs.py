@@ -12,6 +12,7 @@ name their files as before. Set ``DGXM_DEMO_INPUTS=off`` to place nothing.
 """
 from __future__ import annotations
 
+import errno
 import os
 import secrets
 from pathlib import Path
@@ -22,6 +23,59 @@ log = get_logger(__name__)
 
 SOURCE = Path(__file__).resolve().parents[2] / "example_workflows" / "input"
 OFF_VALUES = frozenset({"0", "off", "false", "no"})
+_NO_HARDLINK_ERRNOS = frozenset(
+    code
+    for code in (
+        getattr(errno, "EPERM", None),
+        getattr(errno, "EOPNOTSUPP", None),
+        getattr(errno, "ENOTSUP", None),
+        getattr(errno, "ENOSYS", None),
+        getattr(errno, "EXDEV", None),
+    )
+    if code is not None
+)
+
+
+def _write_exclusive(destination: Path, data: bytes) -> bool:
+    """Create ``destination`` exclusively without replacing or following links.
+
+    Used as a fallback on filesystems (such as exFAT or network shares) whose
+    ``os.link`` does not support hard links. Returns True when this call wrote
+    ``destination``, or False when an entry already existed there.
+    """
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    try:
+        fd = os.open(destination, flags, 0o666)
+    except FileExistsError:
+        return False
+    identity: tuple[int, int] | None = None
+    try:
+        stat_info = os.fstat(fd)
+        identity = (stat_info.st_dev, stat_info.st_ino)
+        with os.fdopen(fd, "wb") as stream:
+            fd = -1
+            stream.write(data)
+    except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if identity is not None:
+            try:
+                current = os.lstat(destination)
+                if (current.st_dev, current.st_ino) == identity:
+                    destination.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+    return True
 
 
 def shipped() -> list[Path]:
@@ -57,25 +111,37 @@ def place_demo_inputs(input_dir: Path | None = None) -> list[str]:
             return []
         if not target.is_dir():  # ComfyUI makes its own input folder; a share not yet mounted stays empty
             raise NotADirectoryError("it is not a folder, and the pack never creates one")
+        hardlinks = True
         for source in shipped():
             destination = target / source.name
             if os.path.lexists(destination):
                 continue
             data = source.read_bytes()
-            temp = target / f".dgxm-demo-{os.getpid()}-{secrets.token_hex(8)}.tmp"
-            try:
-                handle = temp.open("xb")  # exclusive private temp: a racing writer cannot collide
-            except FileExistsError:
-                continue
-            try:
-                with handle as stream:  # the close flushes the last bytes, so it sits inside the guard
-                    stream.write(data)
+            if hardlinks:
+                temp = target / f".dgxm-demo-{os.getpid()}-{secrets.token_hex(8)}.tmp"
                 try:
-                    os.link(temp, destination)  # atomic no-replace publication
+                    handle = temp.open("xb")  # exclusive private temp: a racing writer cannot collide
                 except FileExistsError:
                     continue
-            finally:
-                temp.unlink(missing_ok=True)  # remove only our own temp copy
+                linked = False
+                try:
+                    with handle as stream:  # the close flushes the last bytes, so it sits inside the guard
+                        stream.write(data)
+                    try:
+                        os.link(temp, destination)  # atomic no-replace publication
+                        linked = True
+                    except FileExistsError:
+                        continue
+                    except OSError as exc:
+                        if exc.errno not in _NO_HARDLINK_ERRNOS:
+                            raise
+                        hardlinks = False
+                finally:
+                    temp.unlink(missing_ok=True)  # remove only our own temp copy
+                if not linked and not _write_exclusive(destination, data):
+                    continue
+            elif not _write_exclusive(destination, data):
+                continue
             placed.append(source.name)
     except Exception as exc:
         where = target if target is not None else "ComfyUI's input folder"

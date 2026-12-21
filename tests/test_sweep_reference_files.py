@@ -745,3 +745,90 @@ def test_bypassed_validation_with_missing_record_never_downgrades_to_prefix_reso
     record = _score(output, wave)
     assert "cannot be read or names no files" in record["fidelity"]["error"]
     assert "nrms" not in record["fidelity"] and record["verdict"] == "CHECK"
+
+
+def test_frame_compare_streams_each_pair_without_preloading_all_frames(tmp_path, monkeypatch):
+    from benchmark.sweep import compare
+
+    candidates, references = [], []
+    for index in range(1, 5):
+        left = tmp_path / f"cand_{index:05d}_.png"
+        right = tmp_path / f"ref_{index:05d}_.png"
+        _png(left, 10 * index)
+        _png(right, 10 * index)
+        candidates.append(left)
+        references.append(right)
+    cand_digests = run.file_digests(candidates)
+    ref_digests = run.file_digests(references)
+    events: list[tuple[str, str]] = []
+    real_checked = compare._checked
+    real_pixels = compare._pixels
+
+    def traced_checked(path, recorded, side):
+        events.append(("check", path.name))
+        raw = real_checked(path, recorded, side)
+        # Replace immediately after verification to confirm decode still reads checked bytes.
+        _png(path, 250)
+        return raw
+
+    def traced_pixels(path, *, raw=None):
+        events.append(("decode", path.name))
+        return real_pixels(path, raw=raw)
+
+    monkeypatch.setattr(compare, "_checked", traced_checked)
+    monkeypatch.setattr(compare, "_pixels", traced_pixels)
+    result = compare.compare_frames(
+        candidates, references, candidate_digests=cand_digests, reference_digests=ref_digests,
+    )
+    assert result["identical"] is True and result["frames"] == 4
+    expected = [
+        event
+        for index in range(1, 5)
+        for event in (
+            ("check", f"cand_{index:05d}_.png"),
+            ("check", f"ref_{index:05d}_.png"),
+            ("decode", f"cand_{index:05d}_.png"),
+            ("decode", f"ref_{index:05d}_.png"),
+        )
+    ]
+    assert events == expected
+
+
+@pytest.mark.parametrize("missing_pkg", ["PIL", "numpy"])
+@pytest.mark.parametrize("tamper_second", [True, False])
+def test_missing_image_backend_still_checks_later_frames_without_retaining_earlier_ones(
+    tmp_path, monkeypatch, missing_pkg, tamper_second,
+):
+    import builtins
+
+    from benchmark.sweep import compare
+
+    candidates, references = [], []
+    for index in (1, 2):
+        left = tmp_path / f"cand_{index:05d}_.png"
+        right = tmp_path / f"ref_{index:05d}_.png"
+        _png(left, 20 * index)
+        _png(right, 20 * index)
+        candidates.append(left)
+        references.append(right)
+    cand_digests = run.file_digests(candidates)
+    ref_digests = run.file_digests(references)
+    if tamper_second:
+        _png(references[1], 240)
+
+    real_import = builtins.__import__
+
+    def block_pkg(name, *args, **kwargs):
+        if name == missing_pkg or name.startswith(f"{missing_pkg}."):
+            raise ImportError(f"no {missing_pkg}")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", block_pkg)
+    result = compare.compare_frames(
+        candidates, references, candidate_digests=cand_digests, reference_digests=ref_digests,
+    )
+    if tamper_second:
+        assert result == {"error": "reference file ref_00002_.png changed between check and decode"}
+    else:
+        assert result["error"].startswith("frame not scored: ImportError:")
+    assert "nrms" not in result
