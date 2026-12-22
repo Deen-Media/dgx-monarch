@@ -423,10 +423,15 @@ stops those services. Run `dgxm status` after a lifecycle action and use
 
 `dgxm up` succeeds only once the exact Worker process owns its configured
 listener and its orphan-actor sweep has settled; `down` also settles the
-stopped service's actor sweep. Transport loss, a timeout, a missing terminal
-marker or an unavailable sweep produces an unknown result and a nonzero exit status. `restart` syncs and starts nothing unless `down` definitely
-succeeded. `status` exits nonzero for a dirty or replacement-blocked Attached
-mesh even when every per-host process and listener row is healthy.
+stopped service's actor sweep. Transport loss, a timeout or a missing terminal
+marker produces an unknown result. `up`, `down`, `restart` and
+`install-service` then exit 75, where a definite failure exits 1; an actor sweep
+that could not run also exits 1.
+Read `dgxm status` before you decide what to do next. `restart` copies the
+package to every host first and stops nothing when a copy fails. When a stop
+does not finish on every host, it starts again the Workers it began to stop.
+`status` exits nonzero for a dirty or replacement-blocked Attached mesh even
+when every per-host process and listener row is healthy.
 
 ## Model files required by each template
 
@@ -743,8 +748,8 @@ systemctl --user show dgxm-worker.service \
 If this fails with `Failed to connect to bus: No medium found`, the shell may
 lack the login session's `XDG_RUNTIME_DIR` or `DBUS_SESSION_BUS_ADDRESS`.
 An agent shell can have this problem while the Worker service is healthy.
-In that case, a `dgxm status` warning such as `STRAY nohup loop` is not enough
-evidence to restart, remove, or replace the service.
+In that case `dgxm status` prints `systemd, unit state unknown`, which is no
+reason to restart, remove, or replace the service.
 
 Repeat the read-only query through an existing approved SSH or login session
 on that host, as the same user who owns the service. Keep normal SSH host-key
@@ -2051,7 +2056,7 @@ retain the normal sync path. A unit whose only difference is a well-formed
 the current policy
 ([TROUBLESHOOTING #113](TROUBLESHOOTING.md#113-lifecycle-commands-refuse-with-policy_stale-after-a-policy-edit)).
 When a host's check goes unanswered, as after an SSH transport error, restart
-refuses before it stops any Worker: that host could not be stopped either,
+exits 75 before it stops any Worker: that host could not be stopped either,
 and the others would be left down. Restart also runs the start's own checks
 before any stop (a failed process lookup, another account's loop on the
 address, and for a unit the user manager running it from another file or
@@ -2217,7 +2222,11 @@ Uninstall in two steps, and start the second only after the first exits 0.
    it finished. On success it prints `worker services and units removed`
    and then asks you to remove the checkout, or, with nothing to remove, it
    prints `no cluster config was found`. Any other status is a refusal or an
-   incomplete removal, and the lines above it name the cause; one that names
+   incomplete removal, and the lines above it name the cause. Status 75
+   means a host did not answer, or did not confirm its Worker stop or its
+   unit removal: the config is kept, so run it again once that host answers.
+   When a host does not answer the first check, no Worker is stopped on any
+   host. A cause that names
    `dgxm-studio.service` asks you to run `dgxm studio down` first. Keep the
    checkout until it succeeds, since the `dgxm` command runs from it: clear
    the cause and run `dgxm uninstall` again. Step 2 checks again on its own

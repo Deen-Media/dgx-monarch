@@ -3287,6 +3287,42 @@ sections after them list every change.
 
 ### Operations
 
+- `dgxm up`, `dgxm down`, `dgxm restart`, `dgxm install-service` and
+  `dgxm uninstall` exit 75 when a host did not confirm the outcome, as
+  `dgxm status` and `dgxm doctor` do, where they exited 1 as for a definite
+  failure. `dgxm uninstall` then says the outcome is unknown, names the host and
+  keeps the config file. A host that is off, whose configured Python is missing
+  or whose lifecycle lock cannot be taken used to read as one with a foreign
+  unit, and a unit removal that timed out as a failed one
+  ([INSTALL](docs/INSTALL.md#uninstalling)). An install whose connection drops
+  or whose answer does not come in time reads UNKNOWN, not FAILED, and says that
+  the package there was updated and its Worker may run or be stopped.
+- `dgxm gate` starts no poll and no pause after its `--timeout` and gives each
+  only the time that is left. A success that arrives late does not count.
+- `dgxm diagnostics` holds its deadline while it resolves a name. A stalled
+  resolver no longer keeps the capture open, and repeated polls share the one
+  lookup.
+- `dgxm status` no longer calls a Worker loop stray, with the advice to run
+  `dgxm down`, when it could not ask the systemd user manager. It asks again
+  through the account's runtime folder when the shell names none, as over plain
+  ssh, and otherwise prints `systemd, unit state unknown`.
+- `dgxm doctor`'s `frontend/backend skew` row reports a ComfyUI that is still
+  starting as unobserved, with its pid and port, where it said no ComfyUI was
+  running.
+- `dgxm doctor`'s `RDMA rails` row counts the rails the fabric profile names, so
+  one ACTIVE rail is healthy on a generic profile. For a missing rail it names
+  the cable and the port at the other end first, then a reboot of that box. A
+  port that has a link but is not ACTIVE reads as not configured, where it was
+  taken for failed link training.
+- An actor sweep that cannot get a handle on a process, as when the host is out
+  of file descriptors, signals nothing for that process, says so and counts it
+  as left. It fell back to the bare process number, which another process may
+  have taken by then.
+- `dgxm sol-install` discards a staged plan under the same folder rule that
+  created it. A staging folder that only this account's own group can write no
+  longer refuses the plan or keeps it.
+- An update whose receipt folder is missing no longer risks closing another
+  open file when the close of its parent folder fails.
 - Fleet shutdown no longer stalls when its helper thread collects a read
   token that has already retired. Collecting an old token or registering
   another callback during cleanup no longer repeats a delivery in progress.
@@ -3332,7 +3368,8 @@ sections after them list every change.
 - `dgxm install-service` runs a start's checks on each host (the Worker loop
   lookups, another account's loop, the user manager's view after a checked
   reload) before it syncs the package, and a host where one fails reads
-  `FAILED (...); nothing was changed there`. It checks the user manager again
+  `FAILED (...)`, or `UNKNOWN (...)` when the check got no answer, and
+  `nothing was changed there`. It checks the user manager again
   after its reload and restarts the unit, so a unit running under an earlier
   address is replaced; when that check or the reload fails after the new unit
   is written, the host says the unit is in place but was not enabled or

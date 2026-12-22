@@ -15,10 +15,11 @@ never rewritten.
 """
 from __future__ import annotations
 
+import glob
 import inspect
 import os
 import textwrap
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 
 def nccl_selected(selector: str, names: Iterable[str]) -> list[str]:
@@ -137,3 +138,79 @@ def fixup_fabric_ifaces(env: dict[str, str], sys_root: str = "/sys") -> tuple[di
         f"fabric profile interface {want!r} is {state} on this host; the cable may be in the other "
         f"QSFP port set. Rails that are up, {rails}, replace the configured socket, UCX and HCA names"
     )
+
+
+def expected_rdma_rails(fabric_profile: str, fabric_env: Mapping[str, str]) -> int:
+    """Minimum ACTIVE RDMA rails expected by ``fabric_profile`` and its resolved environment."""
+    floor = 2 if fabric_profile == "dgx-spark-pair" else 1
+    hca = fabric_env.get("NCCL_IB_HCA", "").strip()
+    if hca and not hca.startswith("^"):
+        cleaned = hca[1:] if hca.startswith("=") else hca
+        entries = [entry.strip() for entry in cleaned.split(",") if entry.strip()]
+        if entries:
+            return max(floor, len(entries))
+    return floor
+
+
+def grade_rdma_rails(
+    fabric_profile: str, fabric_env: Mapping[str, str], sys_root: str = "/sys",
+) -> tuple[str, str, str]:
+    """Grade this host's RDMA port states against the profile and each port's physical link.
+
+    An Ethernet (RoCE) port without a link reads DOWN and Disabled whether its
+    cable is out or its link training failed at boot, so a missing rail names
+    both causes. A port that reads LinkUp but not ACTIVE has a link and is not
+    configured: InfiniBand reads so while no subnet manager runs.
+    """
+    no_link = ("check the QSFP cable and the port at the other end first; if both are good, the rail "
+               "failed link training at boot, and only a reboot of the box it is down on brings it back")
+    unconfigured = ("have a link but are not ACTIVE, so they are not configured; on InfiniBand this "
+                    "usually means that no subnet manager runs")
+    try:
+        ib_root = os.path.join(sys_root, "class", "infiniband")
+        active: list[str] = []
+        down_phys_up: list[str] = []
+        for state_path in sorted(glob.glob(os.path.join(ib_root, "*", "ports", "*", "state"))):
+            dev = os.path.relpath(state_path, ib_root).split(os.sep, 1)[0]
+            with open(state_path) as handle:
+                state = handle.read().strip()
+            with open(os.path.join(os.path.dirname(state_path), "phys_state")) as handle:
+                phys = handle.read().strip()
+            if "ACTIVE" in state:
+                active.append(dev)
+            elif "LinkUp" in phys:
+                down_phys_up.append(dev)
+        expected = expected_rdma_rails(fabric_profile, fabric_env)
+        if len(active) >= expected and not down_phys_up:
+            return ("ok", "RDMA rails", f"{len(active)} ACTIVE ({', '.join(sorted(active))})")
+        if active and down_phys_up:
+            return (
+                "WARN",
+                "RDMA rails",
+                f"{len(active)} ACTIVE ({', '.join(sorted(active))}); "
+                f"{len(down_phys_up)} port(s) ({', '.join(sorted(down_phys_up))}) {unconfigured}",
+            )
+        if active:
+            return (
+                "WARN",
+                "RDMA rails",
+                f"only {len(active)} of {expected} expected rail(s) ACTIVE "
+                f"({', '.join(sorted(active))}) and no other port has a link; {no_link}",
+            )
+        if glob.glob(os.path.join(ib_root, "*")):
+            if down_phys_up:
+                return (
+                    "FAIL",
+                    "RDMA rails",
+                    f"no ACTIVE rails; port(s) ({', '.join(sorted(down_phys_up))}) {unconfigured}",
+                )
+            return ("FAIL", "RDMA rails", f"no ACTIVE rails and no port has a link; {no_link}")
+        return (
+            "FAIL",
+            "RDMA rails",
+            "no RDMA devices visible; if lspci shows the PCI bridge but no Mellanox NIC, "
+            "the CX7 failed PCIe retraining after an update, and only a full power cycle "
+            "(not a reboot) recovers it",
+        )
+    except Exception as exc:
+        return ("WARN", "RDMA rails", f"probe failed: {exc!r}")

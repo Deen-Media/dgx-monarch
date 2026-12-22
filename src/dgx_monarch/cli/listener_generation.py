@@ -75,8 +75,8 @@ def _gen_unit():
             capture_output=True, text=True, timeout=5)
     except Exception:
         return "unknown", "unknown", "unknown"
-    if _row.returncode:
-        return "absent", "absent", "absent"
+    if _row.returncode:  # no answer; a manager that answers exits 0 for a unit it does not know too
+        return "unknown", "unknown", "unknown"
     _fields = {}
     for _entry in _row.stdout.splitlines():
         _key, _sep, _value = _entry.partition("=")

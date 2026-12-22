@@ -177,7 +177,9 @@ def private_plan(token: str, create: bool = False) -> Path:
             except FileExistsError:
                 pass
         info = root.lstat()
-        if not stat.S_ISDIR(info.st_mode) or root.is_symlink() or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        # The staging folder itself may be group writable by the account's own private group (private_group).
+        writable = others_can_write(info, str(root)) if part == "sol-install" else bool(info.st_mode & 0o022)
+        if not stat.S_ISDIR(info.st_mode) or root.is_symlink() or info.st_uid != os.geteuid() or writable:
             raise SolInstallError("unsafe staging directory")
     if root.stat().st_mode & 0o077:
         raise SolInstallError("plan staging is not private")

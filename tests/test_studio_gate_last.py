@@ -209,7 +209,7 @@ def test_gate_last_imports_no_network_comfy_or_torch():
             imported.update(alias.name.split(".")[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             imported.add((node.module or "").split(".")[0])
-    assert imported <= {"__future__", "json", "collections", "copy", "pathlib", "typing"}
+    assert imported <= {"__future__", "json", "collections", "copy", "pathlib", "time", "typing"}
 
 
 def test_cli_keeps_its_gate_helper_names():

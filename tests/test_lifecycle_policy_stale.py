@@ -469,7 +469,7 @@ def test_an_unanswered_source_probe_refuses_the_restart_before_any_stop(monkeypa
         return subprocess.CompletedProcess([], answer, '', '')
 
     events = _record_lifecycle(monkeypatch, runner)
-    assert lifecycle.restart(BASE, sync=False) is False
+    assert lifecycle.restart(BASE, sync=False) is None
     assert events == []
     out = capsys.readouterr().out
     assert 'could not be stopped either' in out

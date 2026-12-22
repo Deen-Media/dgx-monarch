@@ -559,3 +559,46 @@ def test_every_new_receipt_directory_ancestor_is_fsynced(
         for path in (existing, existing / "first", existing / "first" / "second")
     }
     assert required <= synced
+
+
+def test_a_failed_close_on_a_missing_folder_never_closes_a_reused_descriptor(tmp_path, monkeypatch):
+    """The preflight gives the number up before it closes it, as the walk below it does."""
+    import errno
+
+    from dgx_monarch.cli import receipt_files
+    from dgx_monarch.cli.receipt_preflight import check_receipt_destination
+
+    existing = tmp_path / "existing"
+    existing.mkdir(mode=0o700)
+    identity = (existing.stat().st_dev, existing.stat().st_ino)
+    closed_after_reuse: list[int] = []
+    reused: list[int] = []
+    real_close = os.close
+
+    def close_and_reuse(fd: int) -> None:
+        if reused:
+            closed_after_reuse.append(fd)
+        info = os.fstat(fd)
+        real_close(fd)
+        if not reused and (info.st_dev, info.st_ino) == identity:
+            # Another thread takes the freed number, and the close then reports an error.
+            other = os.open(os.devnull, os.O_RDONLY)
+            if other != fd:
+                os.dup2(other, fd)
+                real_close(other)
+            reused.append(fd)
+            raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(receipt_files.os, "close", close_and_reuse)
+    try:
+        with pytest.raises(OSError) as raised:
+            check_receipt_destination(existing / "missing" / "deeper" / "update.json")
+        assert raised.value.errno == errno.EIO
+        assert closed_after_reuse == []
+        assert stat.S_ISCHR(os.fstat(reused[0]).st_mode)
+    finally:
+        for fd in reused:
+            try:
+                real_close(fd)
+            except OSError:
+                pass  # closed twice, which the assertion above reports

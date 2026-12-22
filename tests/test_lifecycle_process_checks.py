@@ -443,7 +443,7 @@ def test_restart_whose_manager_does_not_answer_stops_nothing(monkeypatch, tmp_pa
     _stop_here(monkeypatch, home, tools)
     config, _host = _fleet(sys.executable)
 
-    assert lifecycle.restart(config, sync=False) is False
+    assert lifecycle.restart(config, sync=False) is None
     out = capsys.readouterr().out
     assert f"worker: UNKNOWN ({MANAGER_VIEW_UNKNOWN_DETAIL})" in out
     assert out.rstrip().endswith("restart refused before stopping any Worker service")
@@ -724,9 +724,9 @@ def test_install_whose_reload_after_publishing_fails_says_the_unit_is_in_place_a
     _install_here(monkeypatch, home, tools)
     config, _host = _fleet()
 
-    assert lifecycle.install_systemd(config) is False
+    assert lifecycle.install_systemd(config) is None
     output = capsys.readouterr().out
-    assert f"FAILED ({MANAGER_VIEW_UNKNOWN_DETAIL})" in output
+    assert f"UNKNOWN ({MANAGER_VIEW_UNKNOWN_DETAIL})" in output
     assert "The new unit file is in place, but the unit was not enabled or started" in output
     assert unit.is_file()
     words = calls.read_text().split()

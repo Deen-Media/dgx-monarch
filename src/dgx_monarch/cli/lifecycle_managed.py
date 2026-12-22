@@ -12,7 +12,7 @@ from collections.abc import Callable
 from ..config import ClusterConfig, HostConfig
 from ..log import get_logger
 from . import private_group
-from .lifecycle_host import LifecycleResult
+from .lifecycle_host import LifecycleResult, combine_result
 from .lifecycle_lock import locked_script
 from .lifecycle_systemd import (
     MANAGED_SRC_REL,
@@ -384,8 +384,8 @@ def probe_refusal(host_name: str, kind: str | None, result: subprocess.Completed
             + (f"; stderr: {tail}" if tail else ""))
 
 
-def restart_preflight(config: ClusterConfig, runner: Runner) -> bool:
-    """Probe every host's source before a restart stops any Worker service.
+def restart_preflight(config: ClusterConfig, runner: Runner) -> LifecycleResult:
+    """Probe every host's source before a restart stops any Worker service; None when one did not answer.
 
     ``up`` would refuse a stale or foreign source only after the stop and leave
     that Worker down, so refuse here instead. A host whose probe got no answer
@@ -393,13 +393,15 @@ def restart_preflight(config: ClusterConfig, runner: Runner) -> bool:
     while that one stays unknown: an unanswered probe refuses too, as the
     check before an attach refuses a host it could not observe.
     """
-    refusals = [refusal[1] for host in config.hosts
+    refusals = [refusal for host in config.hosts
                 if (refusal := start_check_refusal(config, host, runner)) is not None]
-    for line in refusals:
+    ready: LifecycleResult = True
+    for verdict, line in refusals:
+        ready = combine_result(ready, verdict)
         print(f"  {line}")
     if refusals:
         print("restart refused before stopping any Worker service")
-    return not refusals
+    return ready
 
 
 def start_check_refusal(

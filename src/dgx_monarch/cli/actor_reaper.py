@@ -18,6 +18,7 @@ these candidates are reported but never signalled, to protect live renders.
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -305,25 +306,35 @@ def _still_alive(
     return [t for t in remaining if pi.alive(t.pid, t.starttime, proc_root)]
 
 
+# pidfd_open errors that mean the kernel has no pidfds, not that this call failed.
+_PIDFD_UNSUPPORTED = frozenset({errno.ENOSYS, errno.ENODEV, errno.EOPNOTSUPP, errno.ENOTSUP})
+# Starts the stderr line for a target that got no SIGKILL; ``actor_sweep`` reads it.
+UNHELD_PREFIX = "actor_reaper: no handle on process "
+
+
 def _signal(
     target: ActorProc, sig: int, killer: Callable[[int, int], None],
     *, proc_root: str, uid: int,
-) -> None:
+) -> OSError | None:
     """Recheck identity, UID and marker against procfs, then signal.
 
     A process may exit and its PID may be reused between the initial scan and this
     call. Never signal using the scan's identity evidence alone. On the real
     process table the process is held by a pidfd opened before the check, so
     the signal reaches the process that was checked or nothing, never a later
-    process that took its number.
+    process that took its number. A resource or permission error on that open
+    signals nothing and is returned: the target stays counted as left, never
+    as killed, and the sweep fails.
     """
     handle = None
     if killer is os.kill and proc_root == pi.PROC_ROOT and hasattr(os, "pidfd_open"):
         try:
             handle = os.pidfd_open(target.pid)
         except ProcessLookupError:
-            return  # gone already, which is the goal
-        except OSError:
+            return None  # gone already, which is the goal
+        except OSError as exc:
+            if exc.errno not in _PIDFD_UNSUPPORTED:
+                return exc
             handle = None  # a kernel without pidfds: the numeric signal below
     if handle is not None:
         try:
@@ -333,14 +344,15 @@ def _signal(
             pass  # it exited after the check
         finally:
             os.close(handle)
-        return
+        return None
     if not pi.confirmed(target.pid, target.starttime, uid, proc_root):
-        return
+        return None
     try:
         killer(target.pid, sig)
     except OSError:
         # It exited between confirmation and the signal, which is the goal.
         pass
+    return None
 
 
 def run_sweep(
@@ -385,11 +397,18 @@ def run_sweep(
     for target in targets:
         _signal(target, signal.SIGTERM, killer, proc_root=proc_root, uid=uid)
     survivors = _still_alive(targets, term_wait_s, proc_root, sleep)
+    unheld: dict[int, OSError] = {}
     for target in survivors:
-        _signal(target, signal.SIGKILL, killer, proc_root=proc_root, uid=uid)
+        failed = _signal(target, signal.SIGKILL, killer, proc_root=proc_root, uid=uid)
+        if failed is not None:
+            unheld[target.pid] = failed
     left = _still_alive(survivors, kill_wait_s, proc_root, sleep)
+    for target in left:
+        if target.pid in unheld:
+            print(f"{UNHELD_PREFIX}{target.pid} ({unheld[target.pid].strerror}), so it was not killed",
+                  file=sys.stderr)
     summary.update(
-        reaped=len(targets) - len(left), killed=len(survivors), left=len(left))
+        reaped=len(targets) - len(left), killed=len(survivors) - len(unheld), left=len(left))
     actor_ledger.prune_dead_rows(ledger_file, proc_root=proc_root)
     return summary
 

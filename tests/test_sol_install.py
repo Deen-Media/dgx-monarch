@@ -620,3 +620,72 @@ def test_absent_header_share_roots_are_not_created_or_accepted(tmp_path, monkeyp
     assert not (prefix / "include").exists() and not (prefix / "share").exists()
     with pytest.raises(RuntimeError, match="escapes"):
         payload.inventory_path(distribution, "../../../include/new.h")
+
+
+def test_the_plan_and_its_discard_accept_the_same_staging_folder(tmp_path, monkeypatch, capsys):
+    """A 0775 staging folder passes both only through this account's private group and no access list.
+
+    The lock folders above it stay strictly private for both.
+    """
+    import errno
+    import grp
+    import pwd
+
+    from dgx_monarch.cli import sol_staging
+
+    home = tmp_path / "home"
+    staging = home / ".local/state/dgx-monarch/sol-install"
+    staging.mkdir(parents=True)
+    for folder in (home, home / ".local", home / ".local/state", home / ".local/state/dgx-monarch"):
+        folder.chmod(0o700)
+    staging.chmod(0o775)
+    token = "a" * 32
+    access_list = [False]
+    members: list[str] = []
+
+    def getxattr(_where, _name, **_kwargs):
+        if access_list[0]:
+            return b"acl"
+        raise OSError(errno.ENODATA, "no data")
+
+    user, gid = pwd.getpwuid(os.geteuid()).pw_name, staging.lstat().st_gid
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setattr(pwd, "getpwall", lambda: [SimpleNamespace(pw_name=user, pw_gid=gid)])
+    monkeypatch.setattr(grp, "getgrgid", lambda _gid: SimpleNamespace(gr_mem=members))
+    monkeypatch.setattr(os, "getxattr", getxattr)
+
+    def discard():
+        """Run the generated host source as the host does: compiled alone, with its own imports."""
+        body = sol_staging.discard_script(config(), [token]).split("<<'DGXM_SOL_STAGING'\n", 1)[1]
+        scope: dict = {}
+        try:
+            source = compile(body.rsplit("\nDGXM_SOL_STAGING", 1)[0], "staging", "exec", dont_inherit=True)
+            exec(source, scope)  # noqa: S102
+        except SystemExit as stopped:
+            assert stopped.code == 1
+        finally:
+            if isinstance(scope.get("lock_fd"), int):
+                os.close(scope["lock_fd"])
+        return json.loads(capsys.readouterr().out.strip().removeprefix(sol_staging.MARKER))
+
+    created = payload.private_plan(token, create=True)
+    assert created == staging / token
+    assert discard() == {"status": "ok", "outcome": {token: "removed"}}
+    assert not created.exists()
+
+    access_list[0] = True
+    with pytest.raises(RuntimeError, match="unsafe staging"):
+        payload.private_plan(token, create=True)
+    assert discard() == {"status": "ok", "outcome": {token: "unsafe"}}
+
+    access_list[0] = False
+    members.append("other-user")
+    with pytest.raises(RuntimeError, match="unsafe staging"):
+        payload.private_plan(token, create=True)
+    assert discard() == {"status": "ok", "outcome": {token: "unsafe"}}
+
+    members.clear()
+    (home / ".local/state/dgx-monarch").chmod(0o775)
+    with pytest.raises(RuntimeError, match="unsafe staging"):
+        payload.private_plan(token, create=True)
+    assert discard() == {"status": "failed"}

@@ -142,7 +142,7 @@ def run(args: object) -> int:
             lifecycle_ok = True
             installed_service = False
             if input("install and start the worker services as systemd user units now? [y/N] ").strip().lower() == "y":
-                lifecycle_ok = lifecycle.install_systemd(config)
+                lifecycle_ok = lifecycle.install_systemd(config) is True
                 installed_service = lifecycle_ok
             elif input(
                 "start the worker service now (through its systemd unit if one exists, else nohup)? [Y/n] "

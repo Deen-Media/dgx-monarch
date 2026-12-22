@@ -19,6 +19,7 @@ from ..config import ClusterConfig, HostConfig, tcp_endpoint
 from . import probe_certainty
 
 _UNIT_NAME = "dgxm-worker.service"
+_RUNTIME_USER_ROOT = "/run/user"
 
 
 class FleetHealth(NamedTuple):
@@ -112,14 +113,53 @@ def passive_worker_health(
 
     proc_path, endpoint = _proc_listener_target(host.address)
     pattern = shlex.quote(loop_regex(host))
+    runtime_root = shlex.quote(_RUNTIME_USER_ROOT)
+    # A loop beside the unit is stray only when the manager says the unit does
+    # not run. A shell with no session bus address asks again through the
+    # account's runtime folder; with no answer at all the unit state is unknown.
+    # A unit that cannot start, as beside a loop that holds its port, waits for
+    # its next try as activating, sub-state auto-restart: it does not run either.
     script = owned_listener_probe_shell(host, loop_regex(host)) + f"""
+dgxm_unit_ask() {{
+  DGXM_UNIT_OUT=$(systemctl --user is-active "$1" 2>/dev/null)
+  DGXM_UNIT_RC=$?
+  case "$DGXM_UNIT_RC:$DGXM_UNIT_OUT" in
+    0:active|0:reloading|0:refreshing|3:inactive|3:failed|3:deactivating|3:maintenance|4:inactive) ;;
+    3:activating)
+      case "$(systemctl --user show "$1" --property=SubState --value 2>/dev/null)" in
+        auto-restart|auto-restart-queued) DGXM_UNIT_OUT=auto-restart ;;
+      esac
+      ;;
+    *) return 1 ;;
+  esac
+  printf '%s\\n' "$DGXM_UNIT_OUT"
+}}
+dgxm_unit_state() {{
+  dgxm_unit_ask "$1" && return 0
+  if [ -z "${{XDG_RUNTIME_DIR:-}}" ]; then
+    DGXM_FALLBACK_UID=$(id -u 2>/dev/null || true)
+    case "$DGXM_FALLBACK_UID" in
+      ''|*[!0-9]*) DGXM_FALLBACK_UID="" ;;
+    esac
+    if [ -n "$DGXM_FALLBACK_UID" ] && [ -d {runtime_root}/"$DGXM_FALLBACK_UID" ]; then
+      (export XDG_RUNTIME_DIR={runtime_root}/"$DGXM_FALLBACK_UID"; dgxm_unit_ask "$1") && return 0
+    fi
+  fi
+  printf 'unknown\\n'
+  return 1
+}}
 UNIT="$HOME/.config/systemd/user/{_UNIT_NAME}"
 if [ -f "$UNIT" ]; then
   echo MODE=systemd
-  if ! systemctl --user is-active --quiet {_UNIT_NAME} && \
-      dgxm_loop_pids {pattern} >/dev/null; then
-    echo STRAY_NOHUP=1
-  fi
+  DGXM_UNIT_STATE=$(dgxm_unit_state {_UNIT_NAME} || true)
+  echo "UNIT_STATE=$DGXM_UNIT_STATE"
+  case "$DGXM_UNIT_STATE" in
+    inactive|failed|auto-restart)
+      if dgxm_loop_pids {pattern} >/dev/null; then
+        echo STRAY_NOHUP=1
+      fi
+      ;;
+  esac
 else
   echo MODE=nohup
 fi
@@ -189,6 +229,8 @@ fi
     mode = fields.get("MODE", "unknown")
     if fields.get("STRAY_NOHUP") == "1":
         mode = "systemd, STRAY nohup loop; run dgxm down then up"
+    elif mode == "systemd" and fields.get("UNIT_STATE") == "unknown":
+        mode = "systemd, unit state unknown"
     if fields.get("FOREIGN_LOOP") == "1":
         mode += f"; {FOREIGN_LOOP_MODE}"
     elif running is True and listening is True and owner is False:

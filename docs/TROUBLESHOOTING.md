@@ -1612,7 +1612,10 @@ unknown, so run doctor again once ComfyUI answers. For a process that gives
 no reading, only one that runs from a ComfyUI checkout (`comfy/` and
 `nodes.py` beside its `main.py`) counts as found; another program started as
 `python main.py --port N` stays out of the row. A reply that carries ComfyUI's
-`system` field is always read, wherever the process runs from.
+`system` field is always read, wherever the process runs from. A ComfyUI of
+this account that is still starting and has not opened its port reads
+`unobserved` too, with its pid and port: wait until it serves, then run doctor
+again.
 
 ## 20. "value... is not available" on a DGX Monarch node after an update
 
@@ -5275,12 +5278,11 @@ session layer, and rerun the read after telemetry is back. Do not treat
 by design; the meanings and aggregation rules are in
 [CONCEPTS.md](CONCEPTS.md#operator-words).
 
-**Worker lifecycle:** `dgxm up`, `down` and `restart` print `<host>: UNKNOWN
-(the systemd user manager did not answer (daemon-reload or show failed), ...)`
-for a host with a Worker unit whose user manager failed a `daemon-reload` or
-answered `systemctl --user show` without a load state; `install-service`
-prints the same words after `FAILED`. Nothing was stopped or started there,
-and `restart` stops no Worker on any host. Check that host's user manager
+**Worker lifecycle:** `dgxm up`, `down`, `restart` and `install-service` print
+`<host>: UNKNOWN (the systemd user manager did not answer (daemon-reload or show
+failed), ...)` for a host with a Worker unit whose user manager failed a
+`daemon-reload` or answered `systemctl --user show` without a load state.
+Nothing was stopped or started there, and `restart` stops no Worker on any host. Check that host's user manager
 (`systemctl --user status` in a login shell there; a shell without
 `XDG_RUNTIME_DIR` reaches no user manager), then rerun the command.
 
@@ -5883,8 +5885,14 @@ percent of render time when measured
 
 ### ConnectX-7 / cross-Spark fabric
 
-* Dead rail after boot (link trains DOWN, phys LinkUp): reboot the affected
-  box. There is no software fix; do not spend time on driver restarts.
+* Dead rail after boot: the port reads DOWN and Disabled, both when its cable
+  is out and when it failed link training, so the reading cannot tell the two
+  apart. Check the QSFP cable and the port at the other end first. If both are
+  good, reboot the box whose rail stayed down. There is no software fix for a
+  failed training; do not spend time on driver restarts. `dgxm doctor`'s
+  `RDMA rails` row gives the same two steps. An InfiniBand port that reads
+  LinkUp but not ACTIVE has a link and is not configured, usually because no
+  subnet manager runs; a reboot does not help there.
 * NIC vanished entirely (lspci shows the bridge but no Mellanox device;
   dmesg: "retraining non-functional downstream link"): full power cycle,
   not a reboot.
@@ -6410,7 +6418,11 @@ full for one systemd read from the runtime directory or one the user manager
 listed. `REFUSED_FOREIGN_FRAGMENT` names the file the user manager runs the
 unit from when that is not `~/.config/systemd/user/dgxm-worker.service`, as
 with a redirected `XDG_CONFIG_HOME` or a copy in another unit folder. None
-of them starts or stops a Worker. Uninstall
+of them starts or stops a Worker. A host that is off or does not answer reads
+`UNKNOWN (the unit check did not answer: ...)` instead, and so does one whose
+configured Python is missing or whose lifecycle lock cannot be taken: the line
+gives the exit code and the end of the error, and nothing was changed there.
+Uninstall
 runs that ownership proof, widened to accept the setup token, before it stops
 a worker or clears a generation record, so a refused uninstall leaves the host
 as it found it.
@@ -6427,18 +6439,21 @@ dgxm-worker.service` if it is yours, or remove the file and reinstall.
 Before it syncs the package or writes anything on a host, install runs the
 checks a start runs: the Worker loop lookup, another account's loop on the
 Worker's address, and the user manager's view after a checked
-`daemon-reload`. A failed one reads `FAILED (<reason>); nothing was changed
-there`, the reason being that the loop lookup failed (check procps), that
+`daemon-reload`. It reads `FAILED (<reason>); nothing was changed there` when
 another account runs a Worker loop on this address (stop it under that
-account, or give this host's Worker another address), or that the systemd
-user manager did not answer
+account, or give this host's Worker another address), and `UNKNOWN (<reason>);
+nothing was changed there` when the loop lookup failed (check procps) or the
+systemd user manager did not answer
 ([#76](#76-an-operator-workflow-refuses-reports-unknown-or-leaves-worker-services-stopped)).
 Install checks the user manager again after its reload, before it stops or
 starts any loop, and starts the unit with `restart`, so a unit already running
 under an earlier address is replaced. When that second check refuses, or the
 manager fails that reload, the new unit file is in place but not enabled or
 started and no loop was stopped, and the host says so: remove what it names or
-fix the manager, then rerun `dgxm install-service`.
+fix the manager, then rerun `dgxm install-service`. When the connection drops or
+the answer does not come in time after the copy, the host reads `UNKNOWN (the
+install did not confirm its end: ...)`, because its Worker may run or be
+stopped: read `dgxm status`, then rerun the install.
 
 **The drop-in refusal.** systemd reads `dgxm-worker.service.d/*.conf` after
 the unit. An override can replace `ExecStart=` while the unit body remains

@@ -5,13 +5,96 @@ import http.client
 import json
 import socket
 import sys
+import threading
 import time
+from typing import Any
 from urllib.parse import urlsplit
 
 from .. import diagnostic_session
 
 _MAX_RESPONSE_BYTES = 2_097_152
 _LATE = "diagnostics fetch exceeded its deadline"
+_MAX_INFLIGHT_RESOLVES = 4
+_RESOLVER_CONDITION = threading.Condition()
+
+
+class _ResolveLookup:
+    def __init__(self, key: tuple[str, int]) -> None:
+        self.key = key
+        self.done = threading.Event()
+        self.result: list[Any] | None = None
+        self.error: BaseException | None = None
+
+
+_INFLIGHT_RESOLVES: dict[tuple[str, int], _ResolveLookup] = {}
+
+
+def _run_resolve(lookup: _ResolveLookup, host: str, port: int) -> None:
+    try:
+        lookup.result = list(socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM))
+    except BaseException as exc:
+        lookup.error = exc
+    finally:
+        with _RESOLVER_CONDITION:
+            if _INFLIGHT_RESOLVES.get(lookup.key) is lookup:
+                del _INFLIGHT_RESOLVES[lookup.key]
+            lookup.done.set()
+            _RESOLVER_CONDITION.notify_all()
+
+
+def _resolve_addresses(host: str, port: int, deadline: float) -> list[Any]:
+    """Resolve ``(host, port)`` within ``deadline`` without accumulating stalled lookups.
+
+    A resolver call cannot be interrupted, so it runs in a thread of its own. A
+    repeated fetch joins the lookup already running for its address, and at most
+    ``_MAX_INFLIGHT_RESOLVES`` lookups run at once.
+    """
+    key = (host, port)
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(_LATE)
+        if not _RESOLVER_CONDITION.acquire(timeout=remaining):
+            raise TimeoutError(_LATE)
+        try:
+            lookup = _INFLIGHT_RESOLVES.get(key)
+            if lookup is None:
+                if len(_INFLIGHT_RESOLVES) >= _MAX_INFLIGHT_RESOLVES:
+                    wait_budget = deadline - time.monotonic()
+                    if wait_budget <= 0:
+                        raise TimeoutError(_LATE)
+                    if not _RESOLVER_CONDITION.wait(timeout=wait_budget):
+                        raise TimeoutError(_LATE)
+                    continue
+                lookup = _ResolveLookup(key)
+                _INFLIGHT_RESOLVES[key] = lookup
+                thread = threading.Thread(
+                    target=_run_resolve,
+                    args=(lookup, host, port),
+                    name="dgxm-diag-resolve",
+                    daemon=True,
+                )
+                try:
+                    thread.start()
+                except BaseException:
+                    if _INFLIGHT_RESOLVES.get(key) is lookup:
+                        del _INFLIGHT_RESOLVES[key]
+                    _RESOLVER_CONDITION.notify_all()
+                    raise
+        finally:
+            _RESOLVER_CONDITION.release()
+        wait_budget = deadline - time.monotonic()
+        if wait_budget <= 0:
+            raise TimeoutError(_LATE)
+        if not lookup.done.wait(timeout=wait_budget):
+            raise TimeoutError(_LATE)
+        if deadline - time.monotonic() <= 0:
+            raise TimeoutError(_LATE)
+        if lookup.error is not None:
+            raise lookup.error
+        if lookup.result is None:
+            raise TimeoutError(_LATE)
+        return list(lookup.result)
 
 
 class _DeadlineSocket(socket.socket):
@@ -38,14 +121,15 @@ class _DeadlineConnection(http.client.HTTPConnection):
         self._deadline = deadline
 
     def connect(self) -> None:
-        """Try each resolved address in turn with only what remains of the deadline.
+        """Resolve and try each address in turn with only what remains of the deadline.
 
-        ``socket.create_connection`` gives every address the whole timeout, so a
-        name with several unreachable addresses took that many windows.
+        ``socket.create_connection`` gives every address the whole timeout, and a
+        blocking resolver call bypasses socket timeouts altogether. One shared
+        deadline bounds resolution and every connect attempt.
         """
         last: OSError | None = None
-        for family, kind, proto, _name, address in socket.getaddrinfo(
-                self.host, self.port, 0, socket.SOCK_STREAM):
+        for family, kind, proto, _name, address in _resolve_addresses(
+                self.host, self.port, self._deadline):
             remaining = self._deadline - time.monotonic()
             if remaining <= 0:
                 break
@@ -58,6 +142,11 @@ class _DeadlineConnection(http.client.HTTPConnection):
                 bounded.close()
                 last = exc
                 continue
+            remaining = self._deadline - time.monotonic()
+            if remaining <= 0:
+                bounded.close()
+                raise TimeoutError(_LATE)
+            bounded.settimeout(remaining)
             bounded.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             self.sock = bounded
             return
@@ -69,9 +158,8 @@ class _DeadlineConnection(http.client.HTTPConnection):
 def fetch_telemetry(host: str, timeout_s: float) -> object:
     """Fetch fixed-path JSON without redirects, with a byte and time budget.
 
-    One deadline bounds the connects to every resolved address, the request,
-    the headers and the body. Resolving the name is the one step it does not
-    bound; the driver is named by an address or a local name in practice.
+    One deadline bounds name resolution, connects to every resolved address,
+    the request, the headers and the body.
     """
     parsed = urlsplit(f"http://{host}")
     if (not parsed.hostname or parsed.username or parsed.password or parsed.path

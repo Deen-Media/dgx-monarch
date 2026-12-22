@@ -3,7 +3,12 @@
 A frontend newer than the backend supports can blank the canvas while API
 requests still return 200 (docs/TROUBLESHOOTING.md #19).
 """
+import os
+import signal
+import socket
+import subprocess
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -298,3 +303,159 @@ def test_a_comfyui_tree_is_read_from_the_process(monkeypatch, tmp_path):
     processes[4] = SimpleNamespace(cmdline=unreadable, cwd=unreadable)
     monkeypatch.setitem(sys.modules, "psutil", SimpleNamespace(Process=lambda pid: processes[pid]))
     assert [comfy_ports.comfy_tree(pid) for pid in (1, 2, 3, 4)] == [True, True, False, None]
+
+
+def test_a_comfyui_that_has_not_opened_its_port_is_unobserved_not_absent(monkeypatch, tmp_path):
+    """This account's ComfyUI still loading warns with its pid and port, never "no running ComfyUI"."""
+    import os
+
+    from dgx_monarch.cli import comfy_ports, doctor
+
+    comfy_dir, other_dir = tmp_path / "ComfyUI", tmp_path / "other"
+    for folder in (comfy_dir, other_dir):
+        folder.mkdir()
+        (folder / "main.py").write_text("", encoding="utf-8")
+    (comfy_dir / "comfy").mkdir()
+    (comfy_dir / "nodes.py").write_text("", encoding="utf-8")
+    script = str(comfy_dir / "main.py")
+    me = os.geteuid()
+    refused = OSError("refused")
+
+    def denied(*_args, **_kwargs):
+        raise PermissionError("denied")
+
+    def process(pid, args, cwd, *, uid=me, ports=()):
+        argv = ["python", *args]
+        return SimpleNamespace(
+            info={"pid": pid, "cmdline": argv}, cmdline=lambda: argv, cwd=lambda: str(cwd),
+            uids=lambda: SimpleNamespace(real=uid, effective=uid, saved=uid),
+            net_connections=lambda kind="tcp": [
+                SimpleNamespace(status="LISTEN", laddr=SimpleNamespace(port=port)) for port in ports],
+        )
+
+    def row_for(processes, answers=()):
+        by_pid = {proc.info["pid"]: proc for proc in processes}
+        monkeypatch.setitem(sys.modules, "psutil", SimpleNamespace(
+            CONN_LISTEN="LISTEN", Error=RuntimeError,
+            process_iter=lambda _attrs: list(processes), Process=lambda pid: by_pid[pid]))
+        _answers(monkeypatch, {8188: refused, 8191: refused, 8195: refused, **dict(answers)})
+        return doctor._frontend_skew_row()
+
+    # The default port, by path and by a bare script name; then both spellings of --port.
+    for args, port in (([script], 8188), (["main.py"], 8188), (["main.py", "--port", "8195"], 8195),
+                       (["main.py", "--port=8195"], 8195)):
+        row = row_for([process(101, args, comfy_dir)])
+        assert row["status"] == _WARN, args
+        assert "unobserved" in row["detail"] and "pid 101" in row["detail"] and str(port) in row["detail"]
+        assert "start the driver" not in row["detail"]
+
+    # Another program's main.py, another account's ComfyUI and an unreadable process stay out.
+    unreadable = SimpleNamespace(info={"pid": 102, "cmdline": ["python", "main.py", "--port", "8197"]},
+                                 cmdline=denied, cwd=denied, uids=denied, net_connections=denied)
+    outsiders = [unreadable, process(103, [script, "--port", "8198"], comfy_dir, uid=me + 1),
+                 process(104, ["main.py", "--port", "8196"], other_dir)]
+    row = row_for(outsiders)
+    assert row["status"] == _OK and row["detail"].startswith("no running ComfyUI found")
+    assert comfy_ports.starting_comfy_processes() == ((8196, 104),)
+
+    # A healthy instance hides neither a starting one on another port nor one on its own port.
+    healthy = process(200, [script], comfy_dir, ports=(8188,))
+    for args, port in ((["main.py", "--port", "8195"], 8195), ([script], 8188)):
+        row = row_for([healthy, process(201, args, comfy_dir)],
+                      {8188: {"system": _system(installed="1.45.20")}})
+        assert row["status"] == _WARN
+        assert "pid 201" in row["detail"] and str(port) in row["detail"]
+        assert "also probed 127.0.0.1:8188: ok" in row["detail"]
+
+
+@pytest.fixture
+def comfy_folder(tmp_path):
+    folder = tmp_path / "ComfyUI"
+    (folder / "comfy").mkdir(parents=True)
+    (folder / "nodes.py").write_text("", encoding="utf-8")
+    return folder
+
+
+@pytest.mark.parametrize("beside", [
+    # What scripts/comfy-driver.sh --with-top keeps running above ComfyUI.
+    ["python", "-m", "dgx_monarch.cli.comfy_top", "--socket", "s", "--", "python", "main.py", "--port", "8188"],
+    ["uv", "run", "python", "main.py", "--port", "8188"],
+    ["timeout", "60", "python", "main.py"],
+    ["vim", "main.py"], ["tail", "-f", "main.py"],
+    ["python", "-c", "pass", "main.py"], ["python", "-Im", "pytest", "main.py"], ["python", "-", "main.py"],
+    ["python", "tool.py", "main.py"],
+], ids=lambda argv: argv[0] + argv[1])
+@pytest.mark.parametrize("serving", [True, False])
+def test_a_launcher_or_an_editor_that_names_main_py_is_not_a_starting_comfyui(
+    monkeypatch, comfy_folder, beside, serving,
+):
+    from dgx_monarch.cli import doctor
+
+    def process(pid, argv, ports=()):
+        return SimpleNamespace(
+            info={"pid": pid, "cmdline": argv}, cmdline=lambda: argv, cwd=lambda: str(comfy_folder),
+            uids=lambda: SimpleNamespace(real=1, effective=os.geteuid(), saved=1), parents=lambda: [],
+            children=lambda recursive=False: [], net_connections=lambda kind="tcp": [
+                SimpleNamespace(status="LISTEN", laddr=SimpleNamespace(port=port)) for port in ports])
+
+    processes = {101: process(101, beside)}
+    if serving:
+        processes[102] = process(102, ["python", "main.py", "--port", "8188"], ports=(8188,))
+    monkeypatch.setitem(sys.modules, "psutil", SimpleNamespace(
+        CONN_LISTEN="LISTEN", Error=RuntimeError, process_iter=lambda _attrs: list(processes.values()),
+        Process=processes.__getitem__))
+    refused = OSError("refused")
+    _answers(monkeypatch, {8188: {"system": _system(installed="1.45.20")} if serving else refused, 8191: refused})
+    row = doctor._frontend_skew_row()
+    assert row["status"] == _OK, row["detail"]
+    assert "starting" not in row["detail"]
+
+
+def test_a_python_whose_own_script_is_main_py_is_the_only_starting_comfyui():
+    from dgx_monarch.cli.comfy_ports import _starting_comfy_candidate
+
+    for argv in (["python", "main.py"], ["/venv/bin/python3.12", "-u", "-X", "dev", "-Wignore", "/x/ComfyUI/main.py"],
+                 ["python3", "-s", "-W", "error", "main.py", "--port", "8195", "-m", "-c"],
+                 ["python", "--check-hash-based-pycs", "always", "main.py"]):
+        assert _starting_comfy_candidate(argv) is True, argv
+    for argv in ([], None, ["python"], ["python", "-X"], ["main.py"], ["python", "/x/ComfyUI/main.py.bak"]):
+        assert _starting_comfy_candidate(argv) is False, argv
+
+
+@pytest.mark.parametrize("shape", ["alone", "launcher", "forked"])
+def test_a_process_above_or_below_a_listening_comfyui_is_not_starting(tmp_path, comfy_folder, shape):
+    """Real processes: only the one that nothing of its family listens for is starting."""
+    import psutil
+
+    from dgx_monarch.cli import comfy_ports
+
+    go = tmp_path / "go"
+    (comfy_folder / "main.py").write_text(
+        "import os, signal, socket, sys, time\n"
+        "port, shape, go = int(sys.argv[2]), sys.argv[3], sys.argv[4]\n"
+        "signal.alarm(60)\n"
+        "child = 0 if shape == 'alone' else os.fork()\n"
+        "if not child: signal.alarm(60)\n"
+        "print(os.getpid(), flush=True)\n"
+        "if (shape == 'launcher') != bool(child) and shape != 'alone':\n"
+        "    server = socket.create_server(('127.0.0.1', port))\n"
+        "    open(go, 'w').close()\n"
+        "time.sleep(60)\n", encoding="utf-8")
+    with socket.create_server(("127.0.0.1", 0)) as free:
+        port = free.getsockname()[1]
+    main = subprocess.Popen([sys.executable, "main.py", "--port", str(port), shape, str(go)], cwd=comfy_folder,
+                            stdout=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        own = {int(main.stdout.readline()) for _ in range(1 if shape == "alone" else 2)}
+        assert main.pid in own
+        deadline = time.monotonic() + 30
+        while shape != "alone" and not go.exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        assert all(psutil.Process(pid).cmdline()[1] == "main.py" for pid in own)
+        starting = {pid for _port, pid in comfy_ports.starting_comfy_processes()} & own
+        assert starting == (own if shape == "alone" else set())
+    finally:
+        os.killpg(main.pid, signal.SIGKILL)
+        main.wait(timeout=10)
+        main.stdout.close()

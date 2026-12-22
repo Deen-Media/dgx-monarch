@@ -5212,7 +5212,8 @@ Seven seams are held outside the behavioral suite:
    - `dgxm up / down / status / restart`: Worker service lifecycle (idempotent;
      systemd-backed when its user unit is installed, with a nohup fallback).
      `up` and `down` also sweep worker actor processes that outlived their
-     client, by exact procfs identity, never by pattern. Mutating lifecycle
+     client, by exact procfs identity, never by pattern. An outcome a host
+     did not confirm exits 75 (install-service and uninstall too), a definite failure 1. Mutating lifecycle
      legs cooperate on the target user's per-host lock; its exact scope and
      limitations are canonical in [INSTALL.md](INSTALL.md#guided-multi-node-setup).
    - `dgxm reap`: the same sweep on demand, including on a local-mode box

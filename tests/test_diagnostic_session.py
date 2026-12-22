@@ -593,3 +593,139 @@ def test_http_fetch_reads_only_fixed_endpoint_and_rejects_oversize(monkeypatch):
         server.server_close()
         thread.join(timeout=2)
     assert not thread.is_alive()
+
+
+def test_a_stalled_resolver_ends_with_the_capture_and_never_connects_late(monkeypatch):
+    """Repeated polls join one stalled lookup, record fetch_failed, and connect nowhere when it returns."""
+    import socket
+
+    monkeypatch.setattr(sessions, "_FETCH_WINDOW_S", 0.15)
+    monkeypatch.setattr(sessions, "_POLL_INTERVAL_S", 0.05)
+    release = threading.Event()
+    finished = threading.Event()
+    lookups: list[str] = []
+    connects: list[object] = []
+
+    def stalled_getaddrinfo(host, *_args, **_kwargs):
+        lookups.append(host)
+        try:
+            release.wait(5.0)
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.1", 8188))]
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(socket, "getaddrinfo", stalled_getaddrinfo)
+    monkeypatch.setattr(socket.socket, "connect", lambda self, addr: connects.append(addr))
+    started = time.monotonic()
+    try:
+        capture = sessions.collect(
+            lambda timeout: diagnostics_command.fetch_telemetry("stalled-resolver.invalid:8188", timeout),
+            duration_s=0.65,
+        )
+        elapsed = time.monotonic() - started
+        report = capture.report()["capture"]
+        assert elapsed < 2.0
+        assert report["partial"] is True and report["stop_reason"] == "deadline"
+        assert report["gaps"].get("fetch_failed", 0) >= 2
+        assert lookups == ["stalled-resolver.invalid"]
+    finally:
+        release.set()
+        assert finished.wait(2.0)
+
+    with diagnostics_command._RESOLVER_CONDITION:
+        assert diagnostics_command._RESOLVER_CONDITION.wait_for(
+            lambda: not diagnostics_command._INFLIGHT_RESOLVES, timeout=2.0)
+    assert connects == []
+
+
+def test_at_most_four_stalled_lookups_run_at_once(monkeypatch):
+    import socket
+
+    release, lock = threading.Event(), threading.Lock()
+    running: list[str] = []
+    most: list[int] = []
+
+    def stalled(host, *_args, **_kwargs):
+        with lock:
+            running.append(host)
+            most.append(len(running))
+        release.wait(5.0)
+        with lock:
+            running.remove(host)
+        return []
+
+    def ask(number):
+        with pytest.raises(TimeoutError):
+            diagnostics_command._resolve_addresses(f"stalled-{number}.invalid", 8188, time.monotonic() + 0.5)
+
+    monkeypatch.setattr(socket, "getaddrinfo", stalled)
+    threads = [threading.Thread(target=ask, args=(number,)) for number in range(6)]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(5.0)
+    finally:
+        release.set()
+    with diagnostics_command._RESOLVER_CONDITION:
+        assert diagnostics_command._RESOLVER_CONDITION.wait_for(
+            lambda: not diagnostics_command._INFLIGHT_RESOLVES, timeout=5.0)
+    assert max(most) == 4
+
+
+def test_an_address_resolved_after_the_deadline_is_not_connected(monkeypatch):
+    import socket
+
+    clock = [100.0]
+    connects: list[object] = []
+
+    def slow_resolve(*_args, **_kwargs):
+        clock[0] += 2.5
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.9", 8188))]
+
+    monkeypatch.setattr(diagnostics_command.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(socket, "getaddrinfo", slow_resolve)
+    monkeypatch.setattr(socket.socket, "connect", lambda self, addr: connects.append(addr))
+    with pytest.raises(TimeoutError):
+        diagnostics_command.fetch_telemetry("slow-clock.invalid:8188", 2.0)
+    assert connects == []
+
+
+def test_a_connect_that_ends_after_the_deadline_sends_nothing(monkeypatch):
+    import socket
+
+    clock, sent = [100.0], []
+
+    def slow_connect(_self, _address):
+        clock[0] += 2.5
+
+    monkeypatch.setattr(diagnostics_command.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_k: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.9", 8188))])
+    monkeypatch.setattr(socket.socket, "connect", slow_connect)
+    monkeypatch.setattr(socket.socket, "sendall", lambda _self, data, *_a: sent.append(data))
+    with pytest.raises(TimeoutError, match="exceeded its deadline"):
+        diagnostics_command.fetch_telemetry("slow-connect.invalid:8188", 2.0)
+    assert sent == []
+
+
+def test_waiting_for_the_resolver_lock_counts_against_the_deadline(monkeypatch):
+    held = threading.Event()
+    release = threading.Event()
+
+    def hold_lock():
+        with diagnostics_command._RESOLVER_CONDITION:
+            held.set()
+            release.wait(2.0)
+
+    holder = threading.Thread(target=hold_lock, daemon=True)
+    holder.start()
+    assert held.wait(2.0)
+    try:
+        started = time.monotonic()
+        with pytest.raises(TimeoutError):
+            diagnostics_command._resolve_addresses("locked.invalid", 8188, started + 0.05)
+        assert time.monotonic() - started < 1.0
+    finally:
+        release.set()
+        holder.join(timeout=2.0)

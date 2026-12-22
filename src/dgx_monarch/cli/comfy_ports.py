@@ -120,6 +120,145 @@ def comfy_candidate_count() -> int | None:
     return count
 
 
+def _argv_port(args: list[str]) -> int | None:
+    """Return ComfyUI's configured port from argv, default 8188, or None if invalid."""
+    seen = False
+    chosen: int | None = None
+    for index, arg in enumerate(args):
+        if arg == "--port":
+            value = args[index + 1] if index + 1 < len(args) else ""
+        elif arg.startswith("--port="):
+            value = arg[len("--port="):]
+        else:
+            continue
+        seen = True
+        try:
+            port = int(value)
+        except (TypeError, ValueError):
+            chosen = None
+            continue
+        chosen = port if 1 <= port <= 65535 else None
+    return chosen if seen else 8188
+
+
+def _same_user(proc: object) -> bool:
+    """True only when a process's effective UID matches this account."""
+    try:
+        uids_fn = getattr(proc, "uids", None)
+        uids = uids_fn() if callable(uids_fn) else getattr(proc, "info", {}).get("uids")
+    except Exception:
+        return False
+    if uids is None:
+        return False
+    effective = getattr(uids, "effective", uids[1] if isinstance(uids, (tuple, list)) and len(uids) > 1 else None)
+    return isinstance(effective, int) and effective == os.geteuid()
+
+
+def process_listens_on(pid: int, port: int) -> bool:
+    """True when ``pid``, or a process above or below it, owns a TCP LISTEN socket on ``port``.
+
+    A launcher that waits for ComfyUI and a helper that ComfyUI forked never
+    listen themselves; the ComfyUI they belong to does.
+    """
+    try:
+        import psutil
+
+        def listens(process) -> bool:
+            try:
+                return any(
+                    conn.status == psutil.CONN_LISTEN and conn.laddr and conn.laddr.port == port
+                    for conn in process.net_connections(kind="tcp")
+                )
+            except Exception:
+                return False
+
+        process = psutil.Process(pid)
+        return listens(process) or any(map(listens, (*process.parents(), *process.children(recursive=True))))
+    except Exception:
+        return False
+
+
+# Python options whose value is the next argument.
+_PYTHON_VALUE_OPTIONS = frozenset({"-W", "-X", "--check-hash-based-pycs"})
+
+
+def _starting_comfy_candidate(cmdline: object) -> bool:
+    """Admit a Python process whose own script is ``main.py``, before the checkout and the port are checked.
+
+    A launcher such as ``uv run`` or ``timeout``, a module that starts ComfyUI
+    after ``--``, and an editor or pager on the file all name ``main.py`` too,
+    and none of them ever opens the port.
+    """
+    args = [str(a) for a in cmdline or []] if isinstance(cmdline, (list, tuple)) else []
+    if not args or not os.path.basename(args[0]).lower().startswith("python"):
+        return False
+    rest = iter(args[1:])
+    for arg in rest:
+        if not arg.startswith("-"):
+            return os.path.basename(arg) == "main.py"
+        if arg in _PYTHON_VALUE_OPTIONS:
+            next(rest, None)
+        elif arg == "-" or (not arg.startswith(("--", "-W", "-X")) and set(arg) & {"c", "m"}):
+            return False  # a program from stdin, or code or a module, not a script
+    return False
+
+
+def starting_comfy_processes() -> tuple[tuple[int, int], ...]:
+    """Return ``(port, pid)`` pairs for same-user ComfyUI processes whose port nothing of theirs listens on yet."""
+    found: list[tuple[int, int]] = []
+    try:
+        import psutil
+
+        for proc in psutil.process_iter(["cmdline", "pid"]):
+            try:
+                cmdline = proc.info.get("cmdline")
+                pid = proc.info.get("pid")
+                if not isinstance(pid, int) or not _starting_comfy_candidate(cmdline):
+                    continue
+                if not _same_user(proc):
+                    continue
+                if any(
+                    conn.status == psutil.CONN_LISTEN and conn.laddr
+                    for conn in proc.net_connections(kind="tcp")
+                ):
+                    continue
+                port = _argv_port([str(arg) for arg in cmdline or []])
+                if port is not None and not process_listens_on(pid, port):
+                    found.append((port, pid))
+            except (psutil.Error, OSError):
+                continue
+    except Exception:
+        pass
+    return tuple(sorted(found))
+
+
+def starting_frontend_verdicts(
+    starting: Iterable[tuple[int, int]],
+    answered: set[int],
+    existing_labels: set[str],
+    warn_status: str,
+    *,
+    listens_on=process_listens_on,
+) -> list[tuple[str, str, str]]:
+    """Build unobserved frontend-skew verdicts for starting ComfyUI processes."""
+    verdicts: list[tuple[str, str, str]] = []
+    seen = set(existing_labels)
+    for port, pid in starting:
+        if port in answered and listens_on(pid, port):
+            continue
+        label = f"127.0.0.1:{port}"
+        if label in seen:
+            label = f"{label} (pid {pid})"
+        seen.add(label)
+        verdicts.append((
+            warn_status,
+            label,
+            f"unobserved: ComfyUI (pid {pid}) is starting and port {port} is not open yet, "
+            "so its served frontend is unknown; wait for it to finish starting and re-run doctor",
+        ))
+    return verdicts
+
+
 def find_comfy_ports() -> dict[int, int | None]:
     """Discover candidate local ComfyUI listen ports, not confirmations.
 

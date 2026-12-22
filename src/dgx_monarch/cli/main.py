@@ -118,17 +118,22 @@ def cmd_setup(args) -> int:
     return run(args)
 
 
+def _lifecycle_exit(result: bool | None) -> int:
+    """The exit code of a Worker operation; None, an unconfirmed outcome, is never a plain failure."""
+    return 0 if result is True else (probe_certainty.UNKNOWN_EXIT if result is None else 1)
+
+
 def cmd_up(args) -> int:
     config = _require_config(args)
     # Run the start refusals that need no host before the pin probe, which reaches every host.
     if not lifecycle.start_preflight(config):
         return 1
     pincheck.warn_on_pin_mismatch(config, TORCHMONARCH_PIN)
-    return 0 if lifecycle.up(config, sync=not args.no_sync) else 1
+    return _lifecycle_exit(lifecycle.up(config, sync=not args.no_sync))
 
 
 def cmd_down(args) -> int:
-    return 0 if lifecycle.down(_require_config(args)) else 1
+    return _lifecycle_exit(lifecycle.down(_require_config(args)))
 
 
 def cmd_restart(args) -> int:
@@ -136,7 +141,7 @@ def cmd_restart(args) -> int:
     if not lifecycle.start_preflight(config):
         return 1
     pincheck.warn_on_pin_mismatch(config, TORCHMONARCH_PIN)
-    return 0 if lifecycle.restart(config, sync=not args.no_sync) else 1
+    return _lifecycle_exit(lifecycle.restart(config, sync=not args.no_sync))
 
 
 def cmd_reap(args) -> int:
@@ -175,7 +180,6 @@ def _cmd_gate_impl(args) -> int:
     pull it from /history, swap the sampler for the Identity Gate node in the
     API copy, queue, and report the verdict."""
     import json
-    import time
     import urllib.request
     import uuid
 
@@ -230,17 +234,11 @@ def _cmd_gate_impl(args) -> int:
                                  headers={"Content-Type": "application/json"})
     pid = fetch(req, 60)["prompt_id"]
     print(f"gating the last prompt (id {pid}) ...")
-    # The monotonic clock: a wall clock stepped by NTP neither ends nor stretches the wait.
-    deadline = time.monotonic() + args.timeout
-    while time.monotonic() < deadline:
-        h = fetch(f"{base}/history/{pid}", 15)
-        if h:
-            ok = h[pid].get("status", {}).get("status_str") == "success"
-            break
-        time.sleep(3)
-    else:
+    h = gate_last.wait_for_run(lambda left: fetch(f"{base}/history/{pid}", left), args.timeout)
+    if h is None:
         print("gate timed out; check the driver log, or raise --timeout")
         return 2
+    ok = h[pid].get("status", {}).get("status_str") == "success"
     report = _find_gate_report(args.report_dir, run_id)
     if not ok or report is None:
         print("gate run failed; check the driver log")
@@ -333,7 +331,7 @@ def cmd_top(args) -> int:
 
 
 def cmd_install_service(args) -> int:
-    return 0 if lifecycle.install_systemd(_require_config(args)) else 1
+    return _lifecycle_exit(lifecycle.install_systemd(_require_config(args)))
 
 
 def cmd_update(args) -> int:
@@ -371,7 +369,7 @@ def cmd_uninstall(args) -> int:
             return 1
     config = _load_config(args)
     acted = config is not None and bool(config.hosts)
-    ok = True
+    ok: bool | None = True
     if config is not None and config.hosts and config.source:
         source = Path(config.source).expanduser().absolute()
         try:
@@ -394,25 +392,35 @@ def cmd_uninstall(args) -> int:
     elif ok:
         print("worker services and units removed. The node pack, venvs and models were left alone;")
         print("remove the custom_nodes/dgx-monarch checkout to finish uninstalling.")
+    elif ok is None:
+        print(
+            "uninstall outcome unknown: a host did not answer or did not confirm its Worker stop or unit "
+            "removal, so the config was kept; review the lines above, then run dgxm uninstall again once that "
+            "host answers.",
+            file=sys.stderr,
+        )
     else:
         print(
             "uninstall incomplete: a worker service, unit or the config file could not be removed; "
             "review the errors above and retry.",
             file=sys.stderr,
         )
-    return 0 if ok else 1
+    return _lifecycle_exit(ok)
 
 
-def _uninstall_cluster(config, source, snapshot) -> bool:
+def _uninstall_cluster(config, source, snapshot) -> bool | None:
     """Refuse a foreign unit first, then remove services and the bound config.
 
     The ownership refusal has to come before `down`, or the worker is already
-    stopped and the generation record already cleared when it fires.
+    stopped and the generation record already cleared when it fires. None means
+    a host did not answer that check, or a stop or a removal was not confirmed.
     """
-    if not lifecycle.units_are_removable(config):
-        return False
-    if lifecycle.down(config) is not True:
-        return False
+    removable = lifecycle.units_are_removable(config)
+    if removable is not True:
+        return removable
+    stopped = lifecycle.down(config)
+    if stopped is not True:
+        return stopped
     ok = lifecycle.uninstall_systemd(config)
     if ok and source is not None and snapshot is not None:
         if input(f"remove {source}? [y/N] ").strip().lower() == "y" and not remove_exact_config(snapshot):

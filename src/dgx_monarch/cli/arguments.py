@@ -227,7 +227,7 @@ def build_parser(commands: Mapping[str, Command]) -> argparse.ArgumentParser:
     p_gate.set_defaults(func=commands["gate"], gate_action="last")
 
     p_restart = sub.add_parser(
-        "restart", help="run down, then up; nothing starts if the stop fails"
+        "restart", help="run down, then up; if a stop fails, the Workers it stopped are started again"
     )
     p_restart.add_argument("--no-sync", action="store_true")
     p_restart.set_defaults(func=commands["restart"])

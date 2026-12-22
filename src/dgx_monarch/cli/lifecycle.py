@@ -390,8 +390,10 @@ def status(config: ClusterConfig) -> list[dict[str, str]]:
 def restart(config: ClusterConfig, sync: bool = True) -> LifecycleResult:
     # Start refusals, the config-only ones and then each host's source verdict,
     # come before the stop, so a refused restart leaves the workers running.
-    if not start_preflight(config) or not restart_preflight(config, run_on_host):
+    if not start_preflight(config):
         return False
+    if (ready := restart_preflight(config, run_on_host)) is not True:
+        return ready
     if sync:
         # The package goes out before any stop, so a copy that fails stops nothing.
         for host in config.hosts:

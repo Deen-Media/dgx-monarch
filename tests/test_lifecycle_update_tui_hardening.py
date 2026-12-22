@@ -78,7 +78,7 @@ def test_install_systemd_reports_published_unit_when_lookup_fails_after_publish(
         return subprocess.CompletedProcess([], 75, f"UNIT_PUBLISHED\n{loop_lookup.LOOKUP_UNKNOWN}\n", "")
 
     monkeypatch.setattr(lifecycle, "run_on_host", fake_run)
-    assert lifecycle_units.install_systemd(cfg) is False
+    assert lifecycle_units.install_systemd(cfg) is None
     out = capsys.readouterr().out
     assert "nothing was changed there" not in out
     assert "new unit file is in place" in out

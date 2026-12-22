@@ -1434,3 +1434,75 @@ def test_reap_reports_a_local_box_whose_process_table_cannot_be_listed(monkeypat
     out = capsys.readouterr().out
     assert "local: actor sweep FAILED (cannot list the process table" in out
     assert "unaccounted for" in out
+
+
+def _signal_with_pidfd_open(monkeypatch, err, *, confirmed=True) -> list[tuple[int, int]]:
+    """Signal one target whose pidfd_open fails with ``err``; return the numeric kills."""
+    target = actor_reaper.ActorProc(
+        pid=43210, starttime=12345, ppid=1, gib=0.0, rss_gib=0.0,
+        established=0, provenance=actor_reaper.ORPHAN, age_s=0.0, orphan_s=None, argv_tail="",
+    )
+    kills: list[tuple[int, int]] = []
+
+    def fail_open(_pid: int) -> int:
+        raise OSError(err, os.strerror(err))
+
+    monkeypatch.setattr(os, "kill", lambda pid, sig: kills.append((pid, sig)))
+    monkeypatch.setattr(os, "pidfd_open", fail_open, raising=False)
+    monkeypatch.setattr(pi, "confirmed", lambda *_args: confirmed)
+    actor_reaper._signal(target, signal.SIGTERM, os.kill, proc_root=pi.PROC_ROOT, uid=UID)
+    return kills
+
+
+@pytest.mark.parametrize("err", [errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EPERM])
+def test_a_failed_pidfd_open_never_falls_back_to_a_numeric_signal(monkeypatch, err):
+    """Out of descriptors is not a kernel without pidfds: the number may name another process."""
+    assert _signal_with_pidfd_open(monkeypatch, err) == []
+
+
+@pytest.mark.parametrize(("err", "reason"), [(errno.EMFILE, "Too many open files"), (errno.EPERM, "not permitted")])
+@pytest.mark.parametrize("others", [0, 1])
+def test_an_actor_that_no_signal_could_reach_is_not_said_to_have_survived_one(
+    monkeypatch, tmp_path, capsys, err, reason, others,
+):
+    """From the real sweep to the line a person reads. Only what got a SIGKILL and lives needs a reboot."""
+    import subprocess
+
+    from dgx_monarch.cli import actor_sweep
+    from dgx_monarch.config import HostConfig
+
+    root = make_proc_root(tmp_path)
+    make_proc(root, 100, ppid=1, starttime=900)
+    if others:
+        make_proc(root, 101, ppid=1, starttime=901)
+    sent: list[tuple[int, int]] = []
+    handles: dict[int, int] = {}
+
+    def open_handle(pid: int) -> int:
+        if pid == 100:
+            raise OSError(err, os.strerror(err))
+        handle = os.open(os.devnull, os.O_RDONLY)
+        handles[handle] = pid
+        return handle
+
+    # The made-up process folder stands in for the real one, so the sweep takes the handle route.
+    monkeypatch.setattr(pi, "PROC_ROOT", str(root))
+    monkeypatch.setattr(os, "pidfd_open", open_handle, raising=False)
+    monkeypatch.setattr(signal, "pidfd_send_signal", lambda fd, sig: sent.append((handles[fd], sig)), raising=False)
+    summary = sweep(root, killer=os.kill)
+    assert (summary["reaped"], summary["killed"], summary["left"]) == (0, others, 1 + others)
+    assert sent == [(101, signal.SIGTERM), (101, signal.SIGKILL)][:2 * others]
+
+    stderr = capsys.readouterr().err
+    assert f"no handle on process 100 ({os.strerror(err)}), so it was not killed" in stderr and reason in stderr
+    result = subprocess.CompletedProcess([], 1, "ACTOR_SWEEP " + actor_reaper.summary_fields(summary) + "\n", stderr)
+    assert actor_sweep.report_result(HostConfig("worker", LOOP_ADDRESS), result) is False
+    said = capsys.readouterr().out
+    assert "1 actor process(es) were not killed" in said and reason in said
+    assert ("survived SIGKILL" in said and "reboot" in said) is bool(others)
+
+
+@pytest.mark.parametrize("err", [errno.ENOSYS, errno.ENODEV, errno.EOPNOTSUPP])
+def test_a_kernel_without_pidfds_still_signals_a_confirmed_target(monkeypatch, err):
+    assert _signal_with_pidfd_open(monkeypatch, err) == [(43210, signal.SIGTERM)]
+    assert _signal_with_pidfd_open(monkeypatch, err, confirmed=False) == []

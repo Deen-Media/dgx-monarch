@@ -273,7 +273,8 @@ def test_verified_update_default_tracks_the_remote_default_branch(monkeypatch):
     assert seen == ["origin/HEAD"]
 
 
-def test_init_propagates_worker_setup_failure(monkeypatch, tmp_path):
+@pytest.mark.parametrize("outcome", [False, None])
+def test_init_propagates_worker_setup_failure(monkeypatch, tmp_path, outcome):
     monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
     answers = iter([
         "worker", "10.0.0.2", "1", "",  # one host
@@ -281,7 +282,7 @@ def test_init_propagates_worker_setup_failure(monkeypatch, tmp_path):
         "trusted_fabric", "y",            # security acknowledgement, install
     ])
     monkeypatch.setattr("builtins.input", lambda _prompt="": next(answers))
-    monkeypatch.setattr(cli.lifecycle, "install_systemd", lambda _config: False)
+    monkeypatch.setattr(cli.lifecycle, "install_systemd", lambda _config: outcome)
     dest = tmp_path / "cluster.toml"
     assert cli.cmd_init(SimpleNamespace(config=str(dest))) == 1
     assert dest.is_file()
@@ -535,3 +536,86 @@ def test_package_version_has_one_source_of_truth():
     assert data["tool"]["setuptools"]["dynamic"]["version"] == {
         "attr": "dgx_monarch.__version__"
     }
+
+
+@pytest.mark.parametrize("command", ["up", "down", "restart"])
+@pytest.mark.parametrize(("outcome", "code"), [(True, 0), (False, 1), (None, 75)])
+def test_a_worker_command_exits_75_when_its_outcome_is_unknown(monkeypatch, command, outcome, code):
+    """An unconfirmed start or stop is neither a success nor a plain failure, as in `dgxm status`."""
+    config = ClusterConfig(hosts=(HostConfig("w1", "tcp://192.0.2.2:26600"),))
+    monkeypatch.setattr(cli, "_require_config", lambda _args: config)
+    monkeypatch.setattr(cli.lifecycle, "start_preflight", lambda _config: True)
+    monkeypatch.setattr(cli.pincheck, "warn_on_pin_mismatch", lambda *_args: None)
+    monkeypatch.setattr(cli.lifecycle, command, lambda *_args, **_kwargs: outcome)
+    assert getattr(cli, f"cmd_{command}")(SimpleNamespace(no_sync=True)) == code
+
+
+@pytest.mark.parametrize(
+    ("timeout_s", "polls", "code", "poll_timeouts", "sleeps"),
+    [
+        # An empty poll leaves 0.2 s of a 1 s budget: one short sleep and no later request.
+        (1, [(0.8, False)], 2, [1.0], [0.2]),
+        # A success that arrives after the budget does not count.
+        (1, [(1.05, True)], 2, [1.0], []),
+        # The second poll waits only for what is left.
+        (5, [(0.4, False), (0.5, True)], 0, [5.0, 1.6], [3.0]),
+        # The last poll still waits for its answer when the budget ends: that is the timeout, not a lost driver.
+        (4, [(0.6, False), (0.6, True)], 2, [4.0, 0.4], [3.0]),
+    ],
+)
+def test_a_gate_wait_stays_inside_its_timeout(
+    monkeypatch, tmp_path, capsys, timeout_s, polls, code, poll_timeouts, sleeps,
+):
+    import io
+    import json
+    import time
+    import urllib.request
+
+    from dgx_monarch.cli import gate_last
+
+    monkeypatch.setattr(gate_last, "latest_entry", lambda _history: ("p", {}))
+    monkeypatch.setattr(gate_last, "source_graph", lambda _entry: {})
+    monkeypatch.setattr(gate_last, "identity_gate", lambda _graph, _run: ({}, {"1": {}}))
+    monkeypatch.setattr(cli, "_find_gate_report", lambda _dir, _run: {"verdict": "PASS"})
+    now = [0.0]
+    asked: list[float] = []
+    slept: list[float] = []
+    steps = iter(polls)
+
+    def urlopen(target, timeout=None):
+        url = getattr(target, "full_url", target)
+        body: dict = {"prompt_id": "gate-run"}
+        if "/history/" in url:
+            asked.append(timeout)
+            cost, done = next(steps)
+            if cost > timeout + 0.1:  # as a socket does; the 1.05 s answer above arrives just in time to be read
+                now[0] += timeout
+                raise TimeoutError("timed out")
+            now[0] += cost
+            body = {"gate-run": {"status": {"status_str": "success"}}} if done else {}
+        return io.BytesIO(json.dumps(body).encode())
+
+    def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        now[0] += seconds
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(time, "sleep", sleep)
+    args = SimpleNamespace(gate_action="last", host="127.0.0.1:8195", report_dir=str(tmp_path),
+                           timeout=timeout_s, apply=False)
+    assert cli.cmd_gate(args) == code
+    assert asked == pytest.approx(poll_timeouts)
+    assert slept == pytest.approx(sleeps)
+    said = capsys.readouterr()
+    assert ("gate timed out" in said.out) is (code == 2) and "could not reach ComfyUI" not in said.err
+
+
+def test_a_gate_poll_that_fails_before_the_timeout_is_a_connection_fault():
+    from dgx_monarch.cli import gate_last
+
+    def refused(_left):
+        raise ConnectionRefusedError("refused")
+
+    with pytest.raises(ConnectionRefusedError):
+        gate_last.wait_for_run(refused, 60)

@@ -128,8 +128,13 @@ def report_result(host: Any, result: Any, *, dry_run: bool = False) -> bool:
         return True
     print(f"    {host.name}: actor sweep {actor_reaper.summary_fields(summary)}")
     if summary["left"] and not dry_run:
-        print(f"    {host.name}: {summary['left']} actor process(es) survived SIGKILL, so they "
-              "are stuck in the kernel; a reboot is the only remedy")
+        unheld = [line for line in stderr.splitlines() if line.startswith(actor_reaper.UNHELD_PREFIX)]
+        if unheld:
+            print(f"    {host.name}: {len(unheld)} actor process(es) were not killed, because that host "
+                  "could not open a handle on them (the reason is below); clear that, then run dgxm reap")
+        if summary["left"] > len(unheld):
+            print(f"    {host.name}: {summary['left'] - len(unheld)} actor process(es) survived SIGKILL, so "
+                  "they are stuck in the kernel; a reboot is the only remedy")
     if code:
         note = stderr.splitlines()[-1] if stderr else "non-zero exit after the summary"
         print(f"    {host.name}: actor sweep FAILED (exit {code}: {note}), so stray "
