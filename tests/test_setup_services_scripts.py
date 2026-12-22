@@ -670,6 +670,57 @@ def test_each_setup_process_scan_sees_an_actor_behind_a_zombie_leader(tmp_path: 
         assert probe.stdout.strip() == "UNKNOWN"
 
 
+@pytest.mark.parametrize("script", ["ownership", "activation", "probe"])
+@pytest.mark.parametrize("fault", ["unreadable-status", "no-thread-folder"])
+def test_a_process_setup_cannot_read_is_unknown_and_never_absent(tmp_path: Path, script: str, fault: str) -> None:
+    """The process is there, with an empty command line: what cannot be read may be a Worker or an actor."""
+    def add(env: dict[str, str]) -> None:
+        _zombie_leader_actor(env)
+        leader = Path(env["DGXM_TEST_PROC"]) / "456"
+        if fault == "unreadable-status":
+            (leader / "stat").unlink()
+        else:
+            shutil.rmtree(leader / "task")
+
+    if script == "ownership":
+        env, _digest, address, _site = _prepare(tmp_path, local=True)
+        add(env)
+        result = _run(scripts.build_ownership_script(sys.executable, address, 1, local_source=True), env)
+        payload = json.loads(next(line.removeprefix(scripts.STATE_MARKER) for line in result.stdout.splitlines()
+                                  if line.startswith(scripts.STATE_MARKER)))
+        assert payload["worker_absent"] is None and payload["actors_absent"] is None
+    elif script == "activation":
+        prepared = _prepare(tmp_path, local=False)
+        add(prepared[0])
+        published = _activate(prepared, start=False, local=False)
+        assert published.returncode == 34 and "PUBLISHED" not in published.stdout
+    else:
+        env, digest, _address, _candidate = _stage(tmp_path, start=False, local=False)
+        add(env)
+        probe = _run(scripts.build_probe_activation_script(sys.executable, TOKEN, 1, digest), env)
+        assert probe.stdout.strip() == "UNKNOWN"
+
+
+def test_only_a_process_that_is_gone_reads_as_gone(tmp_path: Path) -> None:
+    """The scans skip FileNotFoundError as an exited process and count any other error as unknown."""
+    from dgx_monarch.cli.setup_process_inspection import _proc_identity_bytes
+
+    entry = tmp_path / "456"
+    with pytest.raises(FileNotFoundError):
+        _proc_identity_bytes(entry, "cmdline")
+    entry.mkdir()
+    with pytest.raises(OSError) as raised:
+        _proc_identity_bytes(entry, "cmdline")
+    assert not isinstance(raised.value, FileNotFoundError)
+    (entry / "cmdline").write_bytes(b"")
+    # A status that says nothing does not make the empty command line a kernel thread's.
+    (entry / "stat").write_text("", encoding="ascii")
+    with pytest.raises(OSError, match="incomplete process status"):
+        _proc_identity_bytes(entry, "cmdline")
+    (entry / "stat").write_text("456 (kworker) S 2 0", encoding="ascii")
+    assert _proc_identity_bytes(entry, "cmdline") == b""
+
+
 def test_status_parser_rejects_noise_around_an_allowlisted_word() -> None:
     result = subprocess.CompletedProcess(["fake"], 0, "sensitive-path\nMATCH\n", "")
     assert platform._word(result, frozenset({"MATCH"})) is None

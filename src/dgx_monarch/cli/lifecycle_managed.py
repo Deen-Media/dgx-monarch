@@ -453,6 +453,15 @@ def start_failure_detail(host_name: str, result: subprocess.CompletedProcess[str
     return f"    stdout: {result.stdout.strip()}\n    stderr: {result.stderr.strip()}"
 
 
+def stop_failure_notes(result: subprocess.CompletedProcess[str]) -> list[str]:
+    """Why systemd did not stop the unit, in its own words, and the two next steps; nothing for another end."""
+    if "FAILED_SYSTEMD_STOP" not in result.stdout.splitlines():
+        return []
+    said = " ".join(stderr_tail(line) for line in (result.stderr or "").strip().splitlines()[-2:])
+    return [f"systemctl --user stop {UNIT_NAME} failed: {said or 'it gave no reason'}",
+            f"systemctl --user status {UNIT_NAME} on that host says why; dgxm install-service writes the unit anew"]
+
+
 def prepare_source_sync(
     config: ClusterConfig, host: HostConfig, local: bool, runner: Runner,
 ) -> tuple[bool, LifecycleResult]:

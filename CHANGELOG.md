@@ -3296,7 +3296,8 @@ sections after them list every change.
   unit, and a unit removal that timed out as a failed one
   ([INSTALL](docs/INSTALL.md#uninstalling)). An install whose connection drops
   or whose answer does not come in time reads UNKNOWN, not FAILED, and says that
-  the package there was updated and its Worker may run or be stopped.
+  the package there was updated (on the command's own host, that it is up to
+  date) and its Worker may run or be stopped.
 - `dgxm gate` starts no poll and no pause after its `--timeout` and gives each
   only the time that is left. A success that arrives late does not count.
 - `dgxm diagnostics` holds its deadline while it resolves a name. A stalled
@@ -3323,6 +3324,37 @@ sections after them list every change.
   longer refuses the plan or keeps it.
 - An update whose receipt folder is missing no longer risks closing another
   open file when the close of its parent folder fails.
+- Worker commands take only a clear answer from the systemd user manager. An
+  answer that misses, repeats or contradicts a property is UNKNOWN and stops
+  nothing on that host. After a stop, a start or a unit removal, a manager that
+  does not answer is UNKNOWN too, where it read as a stopped unit, and a unit
+  that is still stopping is not reported down.
+- `dgxm up`, `dgxm down` and `dgxm install-service` refuse a unit the manager
+  would run from another file whether or not it could load that file, and say
+  when the unit is masked. They also refuse when the unit file is in place but
+  the manager does not read that folder. Each refusal comes before that host's
+  Worker stops; these commands take one host after the other, so the Workers of
+  the hosts before it are already stopped or restarted. `dgxm restart` and
+  `dgxm uninstall` check the unit on every host first, and stop no Worker on any
+  host when one refuses. `dgxm up` no longer stops a running Worker for a unit
+  of its own that the manager could not load; `dgxm down` still stops it and
+  `dgxm install-service` repairs it.
+- On each host `dgxm up` checks the unit again after its own reload and
+  `dgxm install-service` after the enable, before either stops a loop there.
+  When an install is refused after the package was copied, it says how far that
+  host got instead of "nothing was changed".
+- The cleanup of a failed start checks the unit again first, and stops,
+  signals and records nothing when the manager then runs another unit file
+  under that name.
+- An update that puts a prior Worker back ends when a read contradicts the
+  restored installation, such as another unit file or a drop-in, where it
+  waited and could then report the Worker started.
+- The check that a Worker owns its port compares whole socket names, so a file
+  whose name holds such text is never taken for it, and a file it could not
+  read reads as unknown.
+- Guided setup counts a process it cannot read as unknown, where a process
+  with an empty command line and no readable status read as neither a Worker
+  nor an actor.
 - Fleet shutdown no longer stalls when its helper thread collects a read
   token that has already retired. Collecting an old token or registering
   another callback during cleanup no longer repeats a delivery in progress.
@@ -3346,8 +3378,8 @@ sections after them list every change.
   process lookup that fails (pgrep or pkill exiting with a fault) reads as
   UNKNOWN, never as a stopped loop: `dgxm down` no longer reports a host down
   on a lookup that failed. `dgxm up` refuses a Worker loop of another account
-  on the same address before it stops anything, and says that one account per
-  Worker host is supported.
+  on the same address before it stops anything on that host, and says that one
+  account per Worker host is supported.
 - `dgxm status` and Doctor call a Worker healthy only when its own loop owns
   the listening socket; a port held by another process reads `foreign` and
   fails the row.
@@ -3377,6 +3409,10 @@ sections after them list every change.
 - A Worker unit that a stop left `failed` is cleared and reported, in
   `dgxm down`, a failed start's settlement, guided setup's compensation and
   the verified update's stop, instead of being read as still running.
+- When systemd refuses to stop the Worker unit, `dgxm down` prints its reason and
+  the next steps, where it said only that the stop failed. For a masked unit it
+  gives the unmask step alone, and for a unit file the user manager does not
+  read it says when the stop command helps.
 - `dgxm restart` refuses before any stop when a host's check gets no answer
   or when its start would refuse (the same checks the start runs, the user
   manager's view of the unit included), and copies the package before any

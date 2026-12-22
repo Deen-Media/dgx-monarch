@@ -59,7 +59,9 @@ def start_restored(request: dict[str, Any], installation: dict[str, Any], genera
     while time.monotonic() < deadline:
         try:
             current = installation["snapshot"](unit, base / "src", request["python_bin"], request["address"])
-        except (OSError, ValueError, subprocess.SubprocessError):
+        except (OSError, installation["NotReady"], subprocess.SubprocessError):
+            # Only a Worker that is not up yet is read again; a read that
+            # contradicts the restored installation ends the restore.
             time.sleep(0.2)
             continue
         if {key: value for key, value in current.items() if key not in {"pid", "birth"}} != {key: value for key, value in prior.items() if key not in {"pid", "birth"}}:

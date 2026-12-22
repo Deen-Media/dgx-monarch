@@ -378,7 +378,7 @@ def test_nohup_start_sets_private_umask_before_log_redirect(monkeypatch):
     assert "${PYTHONPATH:-}" not in scripts[0]
     assert "dgxm_owned_listener_ready" in scripts[0]
     # One readlink over every descriptor of the loop.
-    assert 'readlink -- "$DGXM_PROC_ROOT/$DGXM_LOOP_PID/fd/"*' in scripts[0]
+    assert 'readlink -z -- "$DGXM_PROC_ROOT/$DGXM_LOOP_PID/fd/"*' in scripts[0]
     assert scripts[0].index("worker-generation") < scripts[0].index("nohup")
 
 
@@ -657,7 +657,9 @@ def test_an_install_that_did_not_confirm_its_end_is_unknown_and_not_failed(monke
     said = capsys.readouterr().out
     assert "worker: UNKNOWN (the install did not confirm its end: " in said and "FAILED" not in said
     assert "The package there was updated" in said and "rerun dgxm install-service" in said
-    assert "its Worker may run or be stopped; read dgxm status" in said
+    # Only a script that ended by itself says how far it got; a lost one may have gone on.
+    assert ("no unit was changed" in said) is (answer == 75)
+    assert ("its Worker may run or be stopped; read dgxm status" in said) is (answer != 75)
     assert "worker-b: systemd unit active" in said
 
 
@@ -744,7 +746,7 @@ def test_uninstall_systemd_requires_removal_readback(monkeypatch):
     )
     assert not lifecycle.uninstall_systemd(ClusterConfig(hosts=(host,)))
     assert '[ -e "$UNIT" ]' in scripts[0]
-    assert "systemctl --user is-active --quiet" in scripts[0]
+    assert scripts[0].index('rm -f -- "$UNIT"') < scripts[0].index("systemctl --user is-active dgxm-worker.service")
     assert scripts[0].index("worker-generation") < scripts[0].index("disable --now")
 
 
@@ -2085,6 +2087,8 @@ def test_failed_start_quarantine_records_only_stable_inactive_settlement(tmp_pat
     systemctl.write_text(
         "#!/bin/sh\n"
         "if [ \"$2\" = stop ]; then exit 0; fi\n"
+        "case \"$*\" in *--property=FragmentPath*)\n"
+        "  echo \"FragmentPath=$HOME/.config/systemd/user/dgxm-worker.service\"; exit 0;; esac\n"
         "printf 'ActiveState=inactive\\nSubState=dead\\nMainPID=0\\nJob=0\\n'\n",
         encoding="utf-8",
     )

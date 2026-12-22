@@ -1135,10 +1135,11 @@ publishes as an owned link to its release slot.
 a regular, non-symlink unit whose first line is the dgx-monarch managed-unit
 marker or whose bytes match the pre-marker canonical unit for this
 configuration. A symlink or any other `dgxm-worker.service` is kept and
-refused before any source sync or lifecycle change. Install also refuses
-while a drop-in for the unit exists in one of the user's own systemd unit
-directories, the shared `service.d` included, or in any directory the user
-manager lists other than the distribution's own under `/usr/lib`, because a
+refused before any source sync or lifecycle change on that host; uninstall
+checks every host first. Install also refuses while a drop-in for the unit
+exists in one of the user's own systemd unit directories, the shared
+`service.d` included, or in any directory the user manager lists other than
+the distribution's own under `/usr/lib`, because a
 drop-in can replace `ExecStart`, and while the manager runs the unit from
 another file; each refusal names the files it found. `dgxm down` and `dgxm up`
 hold a unit to the same ownership proof before they stop or start it; a Worker
@@ -2225,13 +2226,12 @@ Uninstall in two steps, and start the second only after the first exits 0.
    incomplete removal, and the lines above it name the cause. Status 75
    means a host did not answer, or did not confirm its Worker stop or its
    unit removal: the config is kept, so run it again once that host answers.
-   When a host does not answer the first check, no Worker is stopped on any
-   host. A cause that names
-   `dgxm-studio.service` asks you to run `dgxm studio down` first. Keep the
-   checkout until it succeeds, since the `dgxm` command runs from it: clear
-   the cause and run `dgxm uninstall` again. Step 2 checks again on its own
-   and removes nothing while a dgx-monarch service unit is still installed on
-   this machine.
+   When a host refuses or does not answer the first check, no Worker is stopped
+   on any host. A cause that names `dgxm-studio.service` asks you to run
+   `dgxm studio down` first. Keep the checkout until it succeeds, since the
+   `dgxm` command runs from it: clear the cause and run `dgxm uninstall` again.
+   Step 2 checks again on its own and removes nothing while a dgx-monarch
+   service unit is still installed on this machine.
 
 2. Remove the node pack. It deletes any local work in the checkout, so look
    first with `git -C "$COMFY_DIR/custom_nodes/dgx-monarch" status --short`.
@@ -2254,10 +2254,11 @@ Uninstall holds the shared config lock across service/unit removal, rereads the
 config, and asks separately before its checked unlink. Lock contention or
 observed config drift refuses; the trusted-account limit on the final
 check-to-unlink window, described under guided setup, still applies. If any
-host's unit is not one it owns, uninstall refuses before any worker stops. It
-removes no unit or config unless `dgxm down` definitely succeeds on every host;
-a failed or unknown stop leaves the installation in place for inspection.
-Models and venvs are left alone.
+host's unit is not one it owns, or not the file that host's user manager runs
+(another file, a masked unit, or a folder the manager does not read), uninstall
+refuses before a Worker stops on any host. It removes no unit or config unless
+`dgxm down` definitely succeeds on every host; a failed or unknown stop leaves
+the installation in place for inspection. Models and venvs are left alone.
 
 ---
 See [VALIDATION.md](VALIDATION.md) for setup, repair and cluster test results

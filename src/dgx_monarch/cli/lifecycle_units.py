@@ -27,6 +27,7 @@ from .lifecycle_systemd import (
     UNIT_NAME,
     UNIT_REFUSALS,
     manager_unit_check_shell,
+    read_unit_state_shell,
 )
 from .lifecycle_systemd import systemd_worker_unit as _systemd_worker_unit
 from .lifecycle_systemd import unit_ownership_probe as _unit_ownership_probe
@@ -39,8 +40,8 @@ from .loop_lookup import FOREIGN_ACCOUNT_DETAIL, FOREIGN_ACCOUNT_LOOP, LOOKUP_UN
 from .worker_health import loop_regex
 
 _INSTALL_UNSEEN = (
-    "The package there was updated. How far the unit got is not known, so its Worker may run or be stopped; "
-    "read dgxm status, then rerun dgxm install-service."
+    "How far the unit got is not known, so its Worker may run or be stopped; read dgxm status, then rerun "
+    "dgxm install-service."
 )
 
 _Answer = subprocess.CompletedProcess[str] | OSError | subprocess.TimeoutExpired
@@ -107,8 +108,8 @@ def install_systemd(config: ClusterConfig) -> LifecycleResult:
                 host,
                 lc.locked_script(
                     config.python_bin, "set -eu\n" + _unit_ownership_probe(legacy_unit)
-                    + manager_unit_check_shell(refuse_dropins=True)
-                    + start_checks_shell(pattern, UNIT_NAME),
+                    + manager_unit_check_shell(refuse_dropins=True, broken_ok=True)
+                    + start_checks_shell(pattern, UNIT_NAME, replaces_unit=True),
                 ),
                 timeout=30,
             )
@@ -137,30 +138,38 @@ def install_systemd(config: ClusterConfig) -> LifecycleResult:
             ok = combine_result(ok, synced)
             print(f"  {host.name}: {sync_verdict(synced, 'unit not installed')}")
             continue
-        # The checks run again under the lock, and once more after the reload,
-        # when the manager reads the new file: it must be the file systemd runs,
-        # with no drop-in, before any loop is stopped or started. `restart`, not
-        # `enable --now`, so a unit already running under an old address or
-        # policy is replaced by the new one.
+        # This command's own host runs the package it was started from, so nothing was copied there.
+        package = f"The package there {'is up to date' if lc._is_local(host) else 'was updated'}"
+        # The checks run again under the lock, and once more after the reload
+        # and after the enable, which reloads too, when the manager reads the
+        # new file: it must be the file systemd runs, with no drop-in, before
+        # any loop is stopped or started. `restart`, not `enable --now`, so a
+        # unit already running under an old address or policy is replaced by
+        # the new one.
         # The start's own checks (process lookups, another account's loop, the
         # manager's view) run before the first change, as in a start and a restart.
         script = f"""
 set -eu
 {_unit_ownership_probe(legacy_unit)}
-{start_checks_shell(pattern, UNIT_NAME)}
+{start_checks_shell(pattern, UNIT_NAME, replaces_unit=True)}
 {invalidate_generation_command_shell()} || exit $?
 {_unit_publish_script(unit)}
 echo UNIT_PUBLISHED
 systemctl --user daemon-reload >/dev/null 2>&1 || {{ echo {MANAGER_VIEW_UNKNOWN}; exit 75; }}
 {manager_unit_check_shell(refuse_dropins=True)}
+systemctl --user enable {UNIT_NAME}
+echo UNIT_ENABLED
+{manager_unit_check_shell(refuse_dropins=True)}
 # A nohup loop from `dgxm up` would hold the bind address and crash-loop the
-# Clear the unit first to avoid EADDRINUSE (idempotent install).
+# unit. Clear it first to avoid EADDRINUSE (idempotent install).
 dgxm_loop_signal {shlex.quote(pattern)} || {{ echo {LOOKUP_UNKNOWN}; exit 75; }}
 sleep 0.5
-systemctl --user enable {UNIT_NAME}
 systemctl --user restart {UNIT_NAME}
+echo UNIT_RESTARTED
 sleep 1
-echo "STATE=$(systemctl --user is-active {UNIT_NAME})"
+{read_unit_state_shell(UNIT_NAME)}
+if [ "$DGXM_UNIT_STATE" = unknown ]; then echo {MANAGER_VIEW_UNKNOWN}; exit 75; fi
+echo "STATE=$DGXM_UNIT_SAID"
 echo "LINGER=$(loginctl show-user "$USER" --property=Linger --value 2>/dev/null || echo unknown)"
 """
         try:
@@ -168,7 +177,7 @@ echo "LINGER=$(loginctl show-user "$USER" --property=Linger --value 2>/dev/null 
         except (OSError, subprocess.TimeoutExpired) as exc:
             ok = combine_result(ok, None)
             print(f"  {host.name}: UNKNOWN (the install did not confirm its end: {_why_no_answer(exc)})")
-            print(f"    {_INSTALL_UNSEEN}")
+            print(f"    {package}. {_INSTALL_UNSEEN}")
             continue
         state = linger = ""
         for line in result.stdout.splitlines():
@@ -185,28 +194,34 @@ echo "LINGER=$(loginctl show-user "$USER" --property=Linger --value 2>/dev/null 
             )
             continue
         lines = result.stdout.splitlines()
+        # The package went out before this script ran, so a refusal here is
+        # never "nothing was changed": say what did change and what did not.
+        reached = (
+            "The new unit file is in place and the unit was restarted, so its Worker may run"
+            if "UNIT_RESTARTED" in lines
+            else "The new unit file is in place and enabled, but the unit was not started and no loop was stopped"
+            if "UNIT_ENABLED" in lines
+            else "The new unit file is in place, but the unit was not enabled or started and no loop was stopped"
+            if "UNIT_PUBLISHED" in lines
+            else f"{package}; no unit was changed and no Worker was stopped or started"
+        )
         if ended := _check_ended(lines):
             ok = combine_result(ok, ended[0])
-            if "UNIT_PUBLISHED" in lines:
-                print(f"  {host.name}: {ended[1]}")
-                print("    The new unit file is in place, but the unit was not enabled or started and no "
-                      "loop was stopped; fix the host fault, then rerun dgxm install-service.")
-            else:
-                print(f"  {host.name}: {ended[1]}; nothing was changed there")
+            print(f"  {host.name}: {ended[1]}")
+            print(f"    {reached}; fix the host fault, then rerun dgxm install-service.")
             continue
         if any(line.startswith(UNIT_REFUSALS) for line in lines):
             ok = combine_result(ok, False)
-            print(f"  {host.name}: {_unit_refusal(result.stdout)}")
-            if "UNIT_PUBLISHED" in result.stdout.splitlines():
-                print("    The new unit file is in place but was not enabled or started, and no loop "
-                      "was stopped; after the fix, rerun dgxm install-service.")
-            else:
-                print("    Nothing was changed there.")
+            print(f"  {host.name}: {_unit_refusal(result.stdout, after_sync=True)}")
+            print(f"    {reached}; after the fix, rerun dgxm install-service.")
             continue
         if why := _why_no_answer(result):
             ok = combine_result(ok, None)
+            # Exit 75 is the script's own end, so what it printed is all it did.
+            ended_itself = result.returncode == probe_certainty.UNKNOWN_EXIT
             print(f"  {host.name}: UNKNOWN (the install did not confirm its end: {why})")
-            print(f"    {_INSTALL_UNSEEN}")
+            print(f"    {reached}; rerun dgxm install-service."
+                  if ended_itself else f"    {package}. {_INSTALL_UNSEEN}")
             continue
         ok = combine_result(ok, active)
         print(f"  {host.name}: systemd unit {'active' if active else 'FAILED'}")
@@ -217,11 +232,12 @@ echo "LINGER=$(loginctl show-user "$USER" --property=Linger --value 2>/dev/null 
 
 
 def units_are_removable(config: ClusterConfig) -> LifecycleResult:
-    """Check every host's unit ownership before stopping or removing anything; None when one did not answer.
+    """Check the unit on every host before stopping or removing anything; None when one did not answer.
 
-    Run this before ``down`` so a foreign-unit refusal leaves Workers and their
-    generation records intact. ``uninstall_systemd`` checks ownership again before
-    removal.
+    Run this before ``down``, which takes one host after the other: a refusal
+    on a later host would come after the earlier Workers were stopped. So it
+    asks all that ``down`` and ``uninstall_systemd`` ask of a unit, who wrote it
+    and what the manager runs under its name. Both ask again on each host.
     """
     from . import lifecycle as lc
 
@@ -231,7 +247,9 @@ def units_are_removable(config: ClusterConfig) -> LifecycleResult:
     ok: LifecycleResult = True
     for host in config.hosts:
         legacy_unit = _systemd_worker_unit(config, host, marked=False)
-        probe_script = "set -eu\n" + _unit_ownership_probe(legacy_unit, allow_setup_token=True)
+        probe_script = (
+            "set -eu\n" + _unit_ownership_probe(legacy_unit, allow_setup_token=True)
+            + 'if [ -f "$UNIT" ]; then\n' + manager_unit_check_shell(refuse_dropins=False, broken_ok=True) + "fi\n")
         try:
             probe = lc.run_on_host(
                 config, host, lc.locked_script(config.python_bin, probe_script), timeout=30)
@@ -240,7 +258,8 @@ def units_are_removable(config: ClusterConfig) -> LifecycleResult:
             print(f"  {host.name}: {_no_answer(exc)}")
             continue
         if probe.returncode != 0 or probe.stdout.strip() not in {"UNIT_ABSENT", "UNIT_OWNED"}:
-            unanswered = _no_answer(probe)
+            ended = _check_ended(probe.stdout.splitlines())
+            unanswered = f"{ended[1]}; nothing was changed there" if ended else _no_answer(probe)
             ok = combine_result(ok, None if unanswered else False)
             print(f"  {host.name}: {unanswered or _unit_refusal(probe.stdout)}")
     return ok

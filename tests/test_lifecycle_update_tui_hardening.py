@@ -277,8 +277,9 @@ def test_owned_listener_probe_requires_exact_socket_line_and_fails_closed_on_unr
     real_readlink = shutil.which("readlink")
     readlink = tools / "readlink"
     readlink.write_text(
-        "#!/bin/sh\nstatus=0\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    --) ;;\n    */fd/4) status=1;;\n"
-        f"    *) {real_readlink} -- \"$arg\" || status=1;;\n  esac\ndone\nexit $status\n", encoding="ascii")
+        "#!/bin/sh\nstatus=0\nzero=\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    --) ;;\n    -z) zero=-z;;\n"
+        "    */fd/4) status=1;;\n"
+        f"    *) {real_readlink} $zero -- \"$arg\" || status=1;;\n  esac\ndone\nexit $status\n", encoding="ascii")
     readlink.chmod(0o700)
     res3 = subprocess.run(
         ["bash", "-s"], input=shell + "\ndgxm_owned_listener_ready; echo RC=$?\n",

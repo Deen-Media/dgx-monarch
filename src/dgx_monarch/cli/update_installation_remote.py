@@ -112,7 +112,7 @@ def unit_state(unit: Path, *, allow_stale: bool = False) -> dict[str, str]:
     command = ["systemctl", "--user", "show", unit.name, "--no-pager"]
     result = subprocess.run([*command, *("--property=" + key for key in properties)], capture_output=True, text=True, timeout=10)
     if result.returncode:
-        raise ValueError("unit state unavailable")
+        raise NotReady("unit state unavailable")
     fields = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
     listed = fields.get("DropInPaths")
     if fields.get("FragmentPath") != str(unit) or listed is None or any(not path.startswith(VENDOR_DROPIN_DIRS) for path in listed.split()) or fields.get("NeedDaemonReload") not in (("no", "yes") if allow_stale else ("no",)):
@@ -173,13 +173,22 @@ def has_child_processes(process: Path) -> bool:
     return False
 
 
+class NotReady(ValueError):
+    """The Worker cannot be described yet, and a later read may differ without any fault.
+
+    A read that contradicts the installation (another unit file or a drop-in,
+    another owner, source or dependency path) is a plain ValueError: waiting
+    must never turn it into a success.
+    """
+
+
 def snapshot(unit: Path, live: Path, python_bin: str, address: str) -> dict[str, object]:
     for parent in (unit.parent, unit.parent.parent, unit.parent.parent.parent):
         checked(parent, directory=True)
     state = unit_state(unit)
     pid = state.get("MainPID", "")
     if not pid.isdigit() or int(pid) <= 0 or state.get("ActiveState") != "active" or state.get("SubState") != "running" or state.get("Job") not in ("", "0"):
-        raise ValueError("Worker must be observed running before update")
+        raise NotReady("Worker must be observed running before update")
     process = Path("/proc") / pid
     if process.stat().st_uid != os.geteuid():
         raise ValueError("Worker owner differs")
@@ -188,7 +197,8 @@ def snapshot(unit: Path, live: Path, python_bin: str, address: str) -> dict[str,
     data = read(unit)
     suffix = worker_suffix(data, address)
     if not argv or argv[-len(suffix):] != suffix or argv[1:-len(suffix)] not in ([], ["-S", "-P", "-s", "-B"]) or Path(argv[0]).resolve() != interpreter.resolve() or (process / "exe").resolve() != interpreter.resolve():
-        raise ValueError("Worker command differs from configured installation")
+        # A process systemd has only just forked still shows systemd's own command.
+        raise NotReady("Worker command differs from configured installation")
     birth = (process / "stat").read_text().rsplit(") ", 1)[1].split()[19]
     paths = [value.removeprefix(b"PYTHONPATH=").decode() for value in (process / "environ").read_bytes().split(b"\0") if value.startswith(b"PYTHONPATH=")]
     if len(paths) != 1 or not paths[0].startswith("/"):
@@ -213,12 +223,12 @@ def snapshot(unit: Path, live: Path, python_bin: str, address: str) -> dict[str,
         raise ValueError("Worker cgroup unavailable")
     members = (Path("/sys/fs/cgroup") / group.lstrip("/") / "cgroup.procs").read_text().split()
     if members != [pid]:
-        raise ValueError("Worker cgroup contains other processes")
+        raise NotReady("Worker cgroup contains other processes")
     if has_child_processes(process):
-        raise ValueError("Worker has child actors")
+        raise NotReady("Worker has child actors")
     result: dict[str, object] = {"unit": base64.b64encode(data).decode(), "mode": stat.S_IMODE(unit.lstat().st_mode), "sha256": hashlib.sha256(data).hexdigest(), "site": str(source), "site_packages": site_packages, "user": pwd.getpwuid(os.geteuid()).pw_name, "home": str(Path.home()), "live": link_state(live), "pid": pid, "birth": birth}
     if read(unit) != data or unit_state(unit) != state or (process / "stat").read_text().rsplit(") ", 1)[1].split()[19] != birth:
-        raise ValueError("Worker changed during capture")
+        raise NotReady("Worker changed during capture")
     return result
 
 

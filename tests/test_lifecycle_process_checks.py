@@ -20,7 +20,11 @@ from dgx_monarch.cli.lifecycle_generation import (
     _OPERATIONS_LIBRARY,
     require_generation_shell,
 )
-from dgx_monarch.cli.lifecycle_systemd import MANAGER_VIEW_UNKNOWN_DETAIL
+from dgx_monarch.cli.lifecycle_systemd import (
+    MANAGER_VIEW_UNKNOWN,
+    MANAGER_VIEW_UNKNOWN_DETAIL,
+    unit_remove_script,
+)
 from dgx_monarch.cli.loop_lookup import FOREIGN_ACCOUNT_LOOP, LOOKUP_UNKNOWN
 from dgx_monarch.cli.worker_health import _proc_listener_target, passive_worker_health
 from dgx_monarch.config import ClusterConfig, HostConfig
@@ -190,11 +194,28 @@ def _unit(home: Path, text: str) -> Path:
     return unit
 
 
-def _manager(tmp_path: Path, show: str) -> tuple[Path, Path]:
-    """A stand-in systemctl whose ``show`` answers ``show`` and that records every call."""
+def _manager(tmp_path: Path, show: str, *, is_active: str | None = None) -> tuple[Path, Path]:
+    """A stand-in systemctl that records every call and answers as a working manager does.
+
+    ``show`` prints, of the text ``show``, the properties the call asks for, and
+    every other line as it stands. ``is-active`` says inactive (exit 3) until a
+    start or a restart, and active until a stop, or runs ``is_active`` instead.
+    """
     tools = tmp_path / "bin"
     calls = tmp_path / "calls"
-    _tool(tools, "systemctl", f'echo "$*" >> "{calls}"\ncase " $* " in *" show "*) printf "{show}";; esac\nexit 0\n')
+    state = tmp_path / "unit-state"
+    state_answer = is_active or f'if [ -e "{state}" ]; then echo active; else echo inactive; exit 3; fi'
+    _tool(tools, "systemctl", f'echo "$*" >> "{calls}"\ncase " $* " in\n'
+          f'  *" show "*) printf "{show}" | while IFS= read -r line; do\n'
+          '      case "$line" in LoadState=*|FragmentPath=*|DropInPaths=*)\n'
+          '        case " $* " in *" --property=${line%%=*} "*) ;; *) continue;; esac;;\n'
+          '      esac\n'
+          '      printf "%s\\n" "$line"\n'
+          '    done;;\n'
+          f'  *" is-active "*) {state_answer};;\n'
+          f'  *" start "*|*" restart "*) : > "{state}";;\n'
+          f'  *" stop "*) rm -f -- "{state}";;\n'
+          'esac\nexit 0\n')
     _tool(tools, "pkill", "exit 1\n")
     _tool(tools, "pgrep", "exit 1\n")
     return tools, calls
@@ -206,7 +227,7 @@ def _stop_here(monkeypatch, home: Path, tools: Path) -> None:
     monkeypatch.setattr(actor_sweep, "sweep_script", lambda *_a, **_k: f"\necho '{SWEEP_OK}'\n")
     monkeypatch.setattr(lifecycle, "run_on_host", lambda _c, _h, script, timeout=60: subprocess.run(
         ["bash", "-s"], input=script, capture_output=True, text=True, timeout=timeout,
-        env={"HOME": str(home), "PATH": f"{tools}:/usr/bin:/bin"}))
+        env={"HOME": str(home), "USER": "operator", "PATH": f"{tools}:/usr/bin:/bin"}))
 
 
 @pytest.mark.parametrize("head", ["# dgxm-managed-unit-v1\n", "# dgxm-setup-token=s-0123456789abcdef ordinal=1 "
@@ -241,7 +262,11 @@ def test_a_stop_refuses_a_unit_it_cannot_show_is_its_own_before_any_change(
 
     assert lifecycle.down(config) is False
     output = capsys.readouterr().out
-    assert f"worker: FAILED {refusal}" in output and "systemctl --user stop dgxm-worker.service" in output
+    assert f"worker: FAILED {refusal}" in output and "its Worker was left as it was" in output
+    way = "; if that unit is yours, stop it with systemctl --user stop dgxm-worker.service"
+    # Where the manager runs another file, the refusal itself says what to do with that file.
+    more = ", or remove the file and run dgxm install-service" if refusal == "REFUSED_FOREIGN_UNIT" else ""
+    assert f"    worker: its Worker was left as it was{way}{more}\n" in output
     assert "stop" not in (calls.read_text() if calls.exists() else "").split()
     assert marker.read_text(encoding="ascii") == "prior-authority\n"
 
@@ -345,8 +370,12 @@ def test_install_refuses_another_accounts_loop_before_any_change(monkeypatch, tm
 
 def test_install_notes_a_drop_in_the_distribution_ships_and_goes_on(monkeypatch, tmp_path, capsys):
     home = _private_home(tmp_path)
-    tools, calls = _manager(tmp_path, "LoadState=not-found\\nFragmentPath=\\n"
-                                      "DropInPaths=/usr/lib/systemd/user/service.d/10-timeout-abort.conf\\n")
+    unit = home / ".config/systemd/user/dgxm-worker.service"
+    tools, calls = _manager(tmp_path, "")
+    _tool(tools, "systemctl", f'echo "$*" >> "{calls}"\ncase " $* " in *" show "*)\n'
+          f'  if [ -f "{unit}" ]; then printf "LoadState=loaded\\nFragmentPath={unit}\\n"\n'
+          '  else printf "LoadState=not-found\\nFragmentPath=\\n"; fi\n'
+          '  printf "DropInPaths=/usr/lib/systemd/user/service.d/10-timeout-abort.conf\\n";; esac\nexit 0\n')
     _install_here(monkeypatch, home, tools)
     config, _host = _fleet()
 
@@ -449,6 +478,413 @@ def test_restart_whose_manager_does_not_answer_stops_nothing(monkeypatch, tmp_pa
     assert out.rstrip().endswith("restart refused before stopping any Worker service")
     words = calls.read_text().split()
     assert "stop" not in words and "start" not in words
+
+
+@pytest.mark.parametrize(("is_active", "outcome"), [
+    ("exit 1", None), ("echo active", False), ("echo deactivating; exit 3", False), ("echo inactive; exit 3", True),
+], ids=["no-answer", "active", "still-stopping", "stopped"])
+def test_a_stop_reports_down_only_when_the_manager_says_the_unit_stopped(
+    monkeypatch, tmp_path, capsys, is_active, outcome,
+):
+    """No answer after the stop is unknown, and any state but a stopped one is a unit that still runs."""
+    home = _private_home(tmp_path)
+    unit = _unit(home, "# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n")
+    tools, calls = _manager(tmp_path, f"LoadState=loaded\\nFragmentPath={unit}\\nDropInPaths=\\n",
+                            is_active=is_active)
+    _stop_here(monkeypatch, home, tools)
+    config, _host = _fleet()
+
+    assert lifecycle.down(config) is outcome
+    output = capsys.readouterr().out
+    assert ("worker: down" in output) is (outcome is True)
+    assert (MANAGER_VIEW_UNKNOWN_DETAIL in output) is (outcome is None)
+    assert "stop" in calls.read_text().split()
+
+
+def test_a_start_whose_unit_state_cannot_be_read_is_unknown_and_not_undone(monkeypatch, tmp_path, capsys):
+    """The unit may run: a start that cannot read its state neither reports it nor stops it again."""
+    home = _private_home(tmp_path)
+    unit = _unit(home, "# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n")
+    tools, calls = _manager(tmp_path, f"LoadState=loaded\\nFragmentPath={unit}\\nDropInPaths=\\n", is_active="exit 1")
+    _stop_here(monkeypatch, home, tools)
+    config, _host = _fleet(sys.executable)
+
+    assert lifecycle.up(config, sync=False) is None
+    assert f"worker: UNKNOWN ({MANAGER_VIEW_UNKNOWN_DETAIL})" in capsys.readouterr().out
+    words = calls.read_text().split()
+    assert words.count("start") == 1 and words.count("stop") == 1
+
+
+@pytest.mark.parametrize("command", ["up", "down"])
+@pytest.mark.parametrize("answer", [
+    "LoadState=loaded\\nFragmentPath={unit}\\n",
+    "LoadState=loaded\\nFragmentPath={unit}\\nDropInPaths=\\nDropInPaths=\\n",
+    "LoadState=loaded\\nLoadState=loaded\\nFragmentPath={unit}\\nDropInPaths=\\n",
+    "LoadState=not-found\\nFragmentPath={unit}\\nDropInPaths=\\n",
+    "LoadState=loaded\\nFragmentPath=\\nDropInPaths=\\n",
+    "LoadState=bogus\\nFragmentPath={unit}\\nDropInPaths=\\n",
+    "LoadState=loaded\\nFragmentPath={unit}\\nUnexpected=1\\nDropInPaths=\\n",
+], ids=["no-drop-in-line", "two-drop-in-lines", "two-load-lines", "not-found-with-a-file", "loaded-without-a-file",
+        "unknown-load-state", "unasked-line"])
+def test_an_incomplete_or_contradictory_manager_answer_is_unknown_and_changes_nothing(
+    monkeypatch, tmp_path, capsys, command, answer,
+):
+    home = _private_home(tmp_path)
+    unit = _unit(home, "# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n")
+    marker = home / ".local/state/dgx-monarch/worker-generation"
+    marker.write_text("prior-authority\n", encoding="ascii")
+    tools, calls = _manager(tmp_path, answer.format(unit=unit))
+    _stop_here(monkeypatch, home, tools)
+    config, _host = _fleet(sys.executable)
+
+    assert (lifecycle.up(config, sync=False) if command == "up" else lifecycle.down(config)) is None
+    assert f"worker: UNKNOWN ({MANAGER_VIEW_UNKNOWN_DETAIL})" in capsys.readouterr().out
+    words = calls.read_text().split()
+    assert "stop" not in words and "start" not in words
+    assert marker.read_text(encoding="ascii") == "prior-authority\n"
+
+
+@pytest.mark.parametrize("listed", ["relative/path.conf", "[unprintable]",
+                                    "/usr/lib/systemd/user/service.d/10-timeout-abort.conf [unprintable]"])
+def test_a_start_whose_manager_lists_a_drop_in_it_cannot_name_is_unknown(monkeypatch, tmp_path, capsys, listed):
+    """A drop-in whose path the answer does not carry cannot be told from one that is allowed."""
+    home = _private_home(tmp_path)
+    unit = _unit(home, "# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n")
+    tools, calls = _manager(tmp_path, f"LoadState=loaded\\nFragmentPath={unit}\\nDropInPaths={listed}\\n")
+    _stop_here(monkeypatch, home, tools)
+    config, _host = _fleet(sys.executable)
+
+    assert lifecycle.up(config, sync=False) is None
+    assert f"worker: UNKNOWN ({MANAGER_VIEW_UNKNOWN_DETAIL})" in capsys.readouterr().out
+    words = calls.read_text().split()
+    assert "stop" not in words and "start" not in words
+
+
+def test_a_drop_in_path_is_read_as_text_and_never_as_a_file_pattern(monkeypatch, tmp_path, capsys):
+    home = _private_home(tmp_path)
+    unit = _unit(home, "# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n")
+    folder = tmp_path / "dropins"
+    folder.mkdir()
+    for name in ("z1.conf", "z2.conf"):
+        (folder / name).write_text("[Service]\n", encoding="ascii")
+    tools, calls = _manager(tmp_path, f"LoadState=loaded\\nFragmentPath={unit}\\nDropInPaths={folder}/z*.conf\\n")
+    _stop_here(monkeypatch, home, tools)
+    config, _host = _fleet(sys.executable)
+
+    assert lifecycle.up(config, sync=False) is False
+    output = capsys.readouterr().out
+    assert f"{folder}/z*.conf" in output
+    assert "z1.conf" not in output and "z2.conf" not in output
+    words = calls.read_text().split()
+    assert "stop" not in words and "start" not in words
+
+
+@pytest.mark.parametrize("command", ["up", "down", "install"])
+@pytest.mark.parametrize(("load", "fragment"), [
+    ("bad-setting", "/etc/systemd/user/dgxm-worker.service"), ("error", "/etc/systemd/user/dgxm-worker.service"),
+    ("stub", "/etc/systemd/user/dgxm-worker.service"), ("masked", "/dev/null"),
+])
+def test_another_unit_file_is_refused_whatever_its_load_state(monkeypatch, tmp_path, capsys, command, load, fragment):
+    """The manager would run that file, or none, whether or not it could load it."""
+    home = _private_home(tmp_path)
+    text = "# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n"
+    unit = _unit(home, text)
+    tools, calls = _manager(tmp_path, f"LoadState={load}\\nFragmentPath={fragment}\\nDropInPaths=\\n")
+    _install_here(monkeypatch, home, tools)
+    config, _host = _fleet(sys.executable)
+
+    run = {"up": lambda: lifecycle.up(config, sync=False), "down": lambda: lifecycle.down(config),
+           "install": lambda: lifecycle.install_systemd(config)}[command]
+    assert run() is False
+    output = capsys.readouterr().out
+    assert "REFUSED_FOREIGN_FRAGMENT" in output
+    assert ("systemctl --user unmask dgxm-worker.service" in output) is (load == "masked")
+    # A mask leaves one next step, the refusal's own: the loop may run outside systemd.
+    assert ("if that unit is yours, stop it with" in output) is (command == "down" and load != "masked")
+    assert (": its Worker was left as it was\n" in output) is (command == "down" and load == "masked")
+    assert not {"stop", "start", "enable", "restart"} & set(calls.read_text().split())
+    assert unit.read_text(encoding="utf-8") == text
+
+
+@pytest.mark.parametrize(("command", "outcome"), [("down", True), ("up", None)])
+def test_our_own_unit_that_the_manager_could_not_load_can_be_stopped_but_not_started(
+    monkeypatch, tmp_path, command, outcome,
+):
+    """A start would stop the loop that runs and then fail; a stop still ends it."""
+    home = _private_home(tmp_path)
+    unit = _unit(home, "# dgxm-managed-unit-v1\n[Service]\nExecStart=not-absolute\n")
+    tools, calls = _manager(tmp_path, f"LoadState=bad-setting\\nFragmentPath={unit}\\nDropInPaths=\\n")
+    _stop_here(monkeypatch, home, tools)
+    config, _host = _fleet(sys.executable)
+
+    assert (lifecycle.up(config, sync=False) if command == "up" else lifecycle.down(config)) is outcome
+    assert ("stop" in calls.read_text().split()) is (command == "down")
+
+
+@pytest.mark.parametrize(("said", "reason"), [
+    ("Failed to stop dgxm-worker.service: Unit has a bad unit file setting.\\nSee user logs for details.\\n",
+     "Failed to stop dgxm-worker.service: Unit has a bad unit file setting. See user logs for details."),
+    ("", "it gave no reason"),
+], ids=["with-a-reason", "without-one"])
+def test_a_stop_that_systemd_refuses_prints_the_reason_and_the_two_next_steps(
+    monkeypatch, tmp_path, capsys, said, reason,
+):
+    home = _private_home(tmp_path)
+    unit = _unit(home, "# dgxm-managed-unit-v1\n[Service]\nRestart=always\n")
+    tools, _calls = _manager(tmp_path, f"LoadState=bad-setting\\nFragmentPath={unit}\\nDropInPaths=\\n")
+    manager = (tools / "systemctl").read_text()
+    _tool(tools, "systemctl", f'case " $* " in *" stop "*) printf "{said}" >&2; exit 1;; esac\n' + manager)
+    _stop_here(monkeypatch, home, tools)
+    config, _host = _fleet()
+
+    assert lifecycle.down(config) is False
+    assert capsys.readouterr().out.endswith(
+        "  worker: FAILED (host reported a stop failure)\n"
+        f"    worker: systemctl --user stop dgxm-worker.service failed: {reason}\n"
+        "    worker: systemctl --user status dgxm-worker.service on that host says why; "
+        "dgxm install-service writes the unit anew\n")
+
+
+@pytest.mark.parametrize("command", ["up", "restart", "down", "install", "first-install", "remove"])
+def test_a_unit_file_the_manager_does_not_read_is_refused_before_any_worker_is_stopped(
+    monkeypatch, tmp_path, capsys, command,
+):
+    """A redirected config folder: our file is there, the manager knows no such unit, and a loop runs.
+
+    A start would end that loop and then have nothing to start.
+    """
+    home = _private_home(tmp_path)
+    unit = home / ".config/systemd/user/dgxm-worker.service"
+    if command != "first-install":
+        _unit(home, "# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n")
+    tools, calls = _manager(tmp_path, "LoadState=not-found\\nFragmentPath=\\nDropInPaths=\\n")
+    _tool(tools, "pkill", f'echo pkill >> "{calls}"\nexit 0\n')
+    _install_here(monkeypatch, home, tools)
+    config, _host = _fleet(sys.executable)
+
+    if command == "remove":
+        result = _remove_unit(home, tools)
+        assert result.returncode == 1 and "REFUSED_FOREIGN_FRAGMENT not-read" in result.stdout.splitlines()
+    else:
+        run = {"up": lambda: lifecycle.up(config, sync=False), "down": lambda: lifecycle.down(config),
+               "restart": lambda: lifecycle.restart(config, sync=False)}.get(
+                   command, lambda: lifecycle.install_systemd(config))
+        assert run() is False
+        output = capsys.readouterr().out
+        assert "the user manager does not read ~/.config/systemd/user/dgxm-worker.service" in output
+        assert "XDG_CONFIG_HOME" in output
+        assert ("its Worker was left as it was; systemctl --user stop dgxm-worker.service ends it only when "
+                "systemd started it\n" in output) is (command == "down")
+        assert ("The new unit file is in place, but the unit was not enabled or started" in output) is (
+            command == "first-install")
+    assert not {"stop", "start", "enable", "disable", "restart", "pkill"} & set(calls.read_text().split())
+    assert unit.is_file()
+
+
+@pytest.mark.parametrize("command", ["down", "install", "uninstall"])
+def test_a_masked_unit_is_named_as_masked_where_the_mask_is_the_link_systemctl_makes(
+    monkeypatch, tmp_path, capsys, command,
+):
+    """``systemctl --user mask`` on a host with no unit file links its path to /dev/null."""
+    home = _private_home(tmp_path)
+    unit = _unit(home, "")
+    unit.unlink()
+    unit.symlink_to("/dev/null")
+    tools, calls = _manager(tmp_path, "LoadState=masked\\nFragmentPath=/dev/null\\nDropInPaths=\\n")
+    _install_here(monkeypatch, home, tools)
+    config, _host = _fleet(sys.executable)
+
+    run = {"down": lifecycle.down, "install": lifecycle.install_systemd,
+           "uninstall": lifecycle.units_are_removable}[command]
+    assert run(config) is False
+    output = capsys.readouterr().out
+    assert "is masked" in output and "systemctl --user unmask dgxm-worker.service" in output
+    assert "REFUSED_FOREIGN_UNIT" not in output
+    assert not calls.exists() or not {"stop", "start", "enable", "restart"} & set(calls.read_text().split())
+    assert unit.is_symlink()
+
+
+OWN_UNIT = "# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n"
+
+
+def _two_hosts(monkeypatch, tmp_path, second: str, *, unit_there: bool = True) -> tuple[ClusterConfig, dict[str, Path]]:
+    """Two hosts, each with its own home, unit and manager: ``one`` is healthy, ``second`` is what ``two`` shows.
+
+    Returns the config and each host's folder, which holds its ``home`` and the ``calls`` its manager got.
+    """
+    folders = {name: tmp_path / name for name in ("one", "two")}
+    for name, folder in folders.items():
+        folder.mkdir()
+        unit = _unit(_private_home(folder), OWN_UNIT)
+        _manager(folder, f"LoadState=loaded\\nFragmentPath={unit}\\nDropInPaths=\\n" if name == "one"
+                 else second.replace("UNIT", str(unit)))
+        if name == "two" and not unit_there:
+            unit.unlink()
+    _stop_here(monkeypatch, folders["one"] / "home", folders["one"] / "bin")
+    monkeypatch.setattr(lifecycle, "run_on_host", lambda _c, host, script, timeout=60: subprocess.run(
+        ["bash", "-s"], input=script, capture_output=True, text=True, timeout=timeout,
+        env={"HOME": str(folders[host.name] / "home"), "USER": "operator",
+             "PATH": f"{folders[host.name] / 'bin'}:/usr/bin:/bin"}))
+    hosts = (HostConfig("one", "tcp://192.0.2.10:26600"), HostConfig("two", "tcp://192.0.2.11:26600"))
+    return ClusterConfig(hosts=hosts, transport_security="trusted_fabric", python_bin=sys.executable), folders
+
+
+def _touched(folder: Path) -> set[str]:
+    """What the manager of one host was told to do, apart from the questions it was asked."""
+    calls = folder / "calls"
+    return {"stop", "start", "restart", "enable", "disable"} & set(calls.read_text().split() if calls.exists() else ())
+
+
+NOT_THE_UNIT_IT_RUNS = {
+    "another-file": ("LoadState=loaded\\nFragmentPath=/elsewhere/dgxm-worker.service\\nDropInPaths=\\n",
+                     "systemd runs dgxm-worker.service from /elsewhere/dgxm-worker.service"),
+    "masked": ("LoadState=masked\\nFragmentPath=/dev/null\\nDropInPaths=\\n", "dgxm-worker.service is masked"),
+    "folder-not-read": ("LoadState=not-found\\nFragmentPath=\\nDropInPaths=\\n", "the user manager does not read"),
+}
+
+
+@pytest.mark.parametrize("command", ["uninstall", "restart"])
+@pytest.mark.parametrize("case", NOT_THE_UNIT_IT_RUNS)
+def test_a_unit_refused_on_the_second_host_stops_no_worker_on_the_first(monkeypatch, tmp_path, capsys, case, command):
+    """Both ask every host before the first stop, so neither leaves a pair half stopped."""
+    from dgx_monarch.cli.main import _uninstall_cluster
+
+    shows, says = NOT_THE_UNIT_IT_RUNS[case]
+    config, folders = _two_hosts(monkeypatch, tmp_path, shows)
+    result = _uninstall_cluster(config, None, None) if command == "uninstall" else lifecycle.restart(config, sync=False)
+    assert result is False
+    output = capsys.readouterr().out
+    assert "two: REFUSED_FOREIGN_FRAGMENT" in output and says in output and "one:" not in output
+    for folder in folders.values():
+        assert _touched(folder) == set()
+        assert (folder / "home/.config/systemd/user/dgxm-worker.service").read_text(encoding="utf-8") == OWN_UNIT
+
+
+def test_a_stop_takes_one_host_after_the_other_so_a_refusal_on_the_second_comes_after_the_first(
+    monkeypatch, tmp_path, capsys,
+):
+    config, folders = _two_hosts(monkeypatch, tmp_path, NOT_THE_UNIT_IT_RUNS["another-file"][0])
+    assert lifecycle.down(config) is False
+    output = capsys.readouterr().out
+    assert "  one: down\n" in output and "  two: FAILED REFUSED_FOREIGN_FRAGMENT" in output
+    assert "    two: its Worker was left as it was" in output
+    assert "stop" in _touched(folders["one"]) and _touched(folders["two"]) == set()
+
+
+def test_an_uninstall_whose_second_manager_does_not_answer_is_unknown_and_stops_nothing(monkeypatch, tmp_path, capsys):
+    from dgx_monarch.cli.main import _uninstall_cluster
+
+    config, folders = _two_hosts(monkeypatch, tmp_path, "")
+    assert _uninstall_cluster(config, None, None) is None
+    assert f"  two: UNKNOWN ({MANAGER_VIEW_UNKNOWN_DETAIL}); nothing was changed there\n" == capsys.readouterr().out
+    assert _touched(folders["one"]) == _touched(folders["two"]) == set()
+
+
+@pytest.mark.parametrize(("second", "unit_there"), [
+    ("LoadState=loaded\\nFragmentPath=UNIT\\nDropInPaths=\\n", True),
+    ("LoadState=bad-setting\\nFragmentPath=UNIT\\nDropInPaths=\\n", True),
+    ("LoadState=loaded\\nFragmentPath=UNIT\\nDropInPaths=/etc/systemd/user/dgxm-worker.service.d/mine.conf\\n", True),
+    ("", False),
+], ids=["healthy", "unit-that-does-not-load", "with-a-drop-in", "no-unit-and-no-manager"])
+def test_an_uninstall_goes_through_wherever_a_stop_does(monkeypatch, tmp_path, capsys, second, unit_there):
+    """The first check refuses nothing that the stop and the removal after it can handle."""
+    from dgx_monarch.cli.main import _uninstall_cluster
+
+    config, folders = _two_hosts(monkeypatch, tmp_path, second, unit_there=unit_there)
+    assert _uninstall_cluster(config, None, None) is True, capsys.readouterr().out
+    output = capsys.readouterr().out
+    for name, folder in folders.items():
+        assert f"  {name}: down\n" in output and f"  {name}: unit removed\n" in output
+        assert not (folder / "home/.config/systemd/user/dgxm-worker.service").exists()
+        assert _touched(folder) == ({"stop", "disable"} if name == "one" or unit_there else set())
+
+
+def test_a_start_checks_the_unit_again_after_its_own_reload(monkeypatch, tmp_path, capsys):
+    """The reload just before the start can change the file the manager runs."""
+    home = _private_home(tmp_path)
+    unit = _unit(home, "# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n")
+    marker = home / ".local/state/dgx-monarch/worker-generation"
+    marker.write_text("prior-authority\n", encoding="ascii")
+    tools, calls = _manager(tmp_path, "")
+    reloads = tmp_path / "reloads"
+    _tool(tools, "systemctl", f'echo "$*" >> "{calls}"\ncase " $* " in\n'
+          f'  *" daemon-reload "*) echo reload >> "{reloads}";;\n'
+          f'  *" show "*) if [ "$(grep -c reload "{reloads}")" -ge 2 ]; then file=/elsewhere/dgxm-worker.service\n'
+          f'    else file={unit}; fi\n'
+          '    printf "LoadState=loaded\\nFragmentPath=$file\\nDropInPaths=\\n";;\nesac\nexit 0\n')
+    _stop_here(monkeypatch, home, tools)
+    config, _host = _fleet(sys.executable)
+
+    assert lifecycle.up(config, sync=False) is False
+    output = capsys.readouterr().out
+    assert "REFUSED_FOREIGN_FRAGMENT" in output and "/elsewhere/dgxm-worker.service" in output
+    words = calls.read_text().split()
+    assert "stop" not in words and "start" not in words
+    assert marker.read_text(encoding="ascii") == "prior-authority\n"
+
+
+def _remove_unit(home: Path, tools: Path) -> subprocess.CompletedProcess:
+    return subprocess.run(["bash", "-s"], input=unit_remove_script("# no legacy unit here\n"), capture_output=True,
+                          text=True, env={"HOME": str(home), "PATH": f"{tools}:/usr/bin:/bin"})
+
+
+def test_a_removal_whose_result_the_manager_does_not_confirm_is_unknown(tmp_path):
+    """The unit may still run: a manager that stops answering is not a unit that stopped."""
+    home = _private_home(tmp_path)
+    unit = _unit(home, "# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n")
+    tools, calls = _manager(tmp_path, f"LoadState=loaded\\nFragmentPath={unit}\\nDropInPaths=\\n", is_active="exit 1")
+
+    result = _remove_unit(home, tools)
+    assert result.returncode == 75 and MANAGER_VIEW_UNKNOWN in result.stdout.splitlines()
+    assert "disable" in calls.read_text().split()
+
+
+def test_a_removal_whose_reload_the_manager_does_not_answer_is_unknown(tmp_path):
+    """The file is gone by then, so nothing failed to be removed: what the manager still runs is not known."""
+    home = _private_home(tmp_path)
+    unit = _unit(home, "# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n")
+    tools, calls = _manager(tmp_path, "")
+    _tool(tools, "systemctl", f'echo "$*" >> "{calls}"\ncase " $* " in\n'
+          f'  *" show "*) printf "LoadState=loaded\\nFragmentPath={unit}\\nDropInPaths=\\n";;\n'
+          '  *" daemon-reload "*) exit 1;;\nesac\nexit 0\n')
+
+    result = _remove_unit(home, tools)
+    assert result.returncode == 75 and MANAGER_VIEW_UNKNOWN in result.stdout.splitlines()
+    assert not unit.exists()
+
+
+def test_a_removal_whose_unit_still_runs_is_not_done(tmp_path):
+    home = _private_home(tmp_path)
+    unit = _unit(home, "# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n")
+    tools, _calls = _manager(tmp_path, f"LoadState=loaded\\nFragmentPath={unit}\\nDropInPaths=\\n",
+                             is_active="echo active")
+
+    result = _remove_unit(home, tools)
+    assert result.returncode == 1 and "FAILED_STILL_PRESENT" in result.stdout.splitlines()
+    assert "DONE" not in result.stdout.splitlines()
+
+
+def test_a_removal_reads_the_manager_before_it_changes_anything(tmp_path):
+    home = _private_home(tmp_path)
+    unit = _unit(home, "# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n")
+    marker = home / ".local/state/dgx-monarch/worker-generation"
+    marker.write_text("prior-authority\n", encoding="ascii")
+    tools, calls = _manager(tmp_path, "LoadState=loaded\\nFragmentPath=/elsewhere/dgxm-worker.service\\nDropInPaths=\\n")
+
+    result = _remove_unit(home, tools)
+    assert result.returncode == 1 and "REFUSED_FOREIGN_FRAGMENT /elsewhere/dgxm-worker.service" in result.stdout
+    assert unit.is_file() and "disable" not in calls.read_text().split()
+    assert marker.read_text(encoding="ascii") == "prior-authority\n"
+
+
+def test_a_removal_with_no_unit_needs_no_manager(tmp_path):
+    """A host that ran the Worker without a unit may have no user manager at all."""
+    home = _private_home(tmp_path)
+    tools, _calls = _manager(tmp_path, "")
+    _tool(tools, "systemctl", "exit 1\n")
+
+    result = _remove_unit(home, tools)
+    assert result.returncode == 0, result.stdout
 
 
 def test_down_clears_a_unit_its_stop_left_failed(monkeypatch, tmp_path, capsys):
@@ -673,7 +1109,7 @@ def _install_here(monkeypatch, home: Path, tools: Path) -> None:
 def test_install_refuses_a_unit_the_manager_runs_from_another_file_before_any_change(monkeypatch, tmp_path, capsys):
     """A redirected config folder: the manager runs a different file than the one checked by path."""
     home = _private_home(tmp_path)
-    tools, calls = _manager(tmp_path, "LoadState=loaded\\nFragmentPath=/elsewhere/dgxm-worker.service\\n")
+    tools, calls = _manager(tmp_path, "LoadState=loaded\\nFragmentPath=/elsewhere/dgxm-worker.service\\nDropInPaths=\\n")
     _install_here(monkeypatch, home, tools)
     config, _host = _fleet()
 
@@ -703,9 +1139,121 @@ def test_install_checks_the_manager_again_after_the_reload_and_starts_nothing(mo
     assert lifecycle.install_systemd(config) is False
     output = capsys.readouterr().out
     assert "REFUSED_FOREIGN_DROPIN" in output and "/etc/systemd/user/service.d/x.conf" in output
-    assert "in place but was not enabled or started" in output
+    assert "The new unit file is in place, but the unit was not enabled or started" in output
     words = calls.read_text().split()
     assert "enable" not in words and "restart" not in words
+
+
+def test_install_checks_the_manager_again_after_the_enable_and_starts_nothing(monkeypatch, tmp_path, capsys):
+    """enable reloads the manager too: what it reads then is checked before a loop is stopped or started."""
+    home = _private_home(tmp_path)
+    tools = tmp_path / "bin"
+    calls = tmp_path / "calls"
+    enabled = tmp_path / "enabled"
+    unit = home / ".config/systemd/user/dgxm-worker.service"
+    _tool(tools, "systemctl", f'echo "$*" >> "{calls}"\n'
+          f'case " $* " in *" enable "*) : > "{enabled}";; *" show "*)\n'
+          f'  if [ -f "{enabled}" ]; then printf "LoadState=loaded\\nFragmentPath=/elsewhere/dgxm-worker.service\\n'
+          'DropInPaths=\\n"\n'
+          f'  elif [ -f "{unit}" ]; then printf "LoadState=loaded\\nFragmentPath={unit}\\nDropInPaths=\\n"\n'
+          '  else printf "LoadState=not-found\\nFragmentPath=\\nDropInPaths=\\n"; fi;; esac\nexit 0\n')
+    _tool(tools, "pkill", f'echo pkill >> "{calls}"\nexit 1\n')
+    _tool(tools, "pgrep", "exit 1\n")
+    _install_here(monkeypatch, home, tools)
+    config, _host = _fleet()
+
+    assert lifecycle.install_systemd(config) is False
+    output = capsys.readouterr().out
+    assert "REFUSED_FOREIGN_FRAGMENT" in output
+    assert "in place and enabled, but the unit was not started and no loop was stopped" in output
+    words = calls.read_text().split()
+    assert "enable" in words and "restart" not in words and "pkill" not in words
+
+
+def test_install_repairs_its_own_unit_that_the_manager_could_not_load(monkeypatch, tmp_path):
+    """The way out for a unit file damaged by hand: install writes a new one, and the manager loads it."""
+    home = _private_home(tmp_path)
+    unit = _unit(home, "# dgxm-managed-unit-v1\n[Service]\nExecStart=not-absolute\n")
+    tools, calls = _manager(tmp_path, "")
+    _tool(tools, "systemctl", f'echo "$*" >> "{calls}"\n'
+          'case " $* " in *" show "*)\n'
+          f'  if grep -q not-absolute "{unit}"; then load=bad-setting; else load=loaded; fi\n'
+          f'  printf "LoadState=$load\\nFragmentPath={unit}\\nDropInPaths=\\n";;\n'
+          '  *" is-active "*) echo active;; esac\nexit 0\n')
+    _tool(tools, "loginctl", "echo yes\n")
+    _install_here(monkeypatch, home, tools)
+    config, _host = _fleet()
+
+    assert lifecycle.install_systemd(config) is True
+    assert "not-absolute" not in unit.read_text(encoding="utf-8")
+    assert "restart" in calls.read_text().split()
+
+
+def test_an_install_whose_restart_cannot_be_read_back_says_that_the_worker_may_run(monkeypatch, tmp_path, capsys):
+    """The restart went through and the manager then gave no answer: that is not a unit that failed."""
+    home = _private_home(tmp_path)
+    unit = _unit(home, "# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n")
+    tools, calls = _manager(tmp_path, f"LoadState=loaded\\nFragmentPath={unit}\\nDropInPaths=\\n", is_active="exit 1")
+    _tool(tools, "loginctl", "echo yes\n")
+    _install_here(monkeypatch, home, tools)
+    config, _host = _fleet()
+
+    assert lifecycle.install_systemd(config) is None
+    output = capsys.readouterr().out
+    assert f"worker: UNKNOWN ({MANAGER_VIEW_UNKNOWN_DETAIL})" in output
+    assert "the unit was restarted, so its Worker may run" in output
+    assert "systemd unit FAILED" not in output and "lingering" not in output
+    assert "restart" in calls.read_text().split()
+
+
+@pytest.mark.parametrize(("printed", "status"), [
+    (LOOKUP_UNKNOWN, 75), (FOREIGN_ACCOUNT_LOOP, 1), (MANAGER_VIEW_UNKNOWN, 75), ("REFUSED_FOREIGN_UNIT", 1),
+    ("REFUSED_FOREIGN_FRAGMENT /elsewhere/dgxm-worker.service", 1),
+    ("REFUSED_FOREIGN_DROPIN /etc/systemd/user/service.d/x.conf", 1),
+])
+def test_an_install_refused_after_the_copy_never_says_nothing_changed(monkeypatch, capsys, printed, status):
+    """The package is replaced before the locked script runs, so its refusal names that change."""
+    answers = iter((subprocess.CompletedProcess([], 0, "UNIT_ABSENT\n", ""),
+                    subprocess.CompletedProcess([], status, printed + "\n", "")))
+    monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
+    monkeypatch.setattr(lifecycle, "sync_package", lambda *_a: True)
+    monkeypatch.setattr(lifecycle, "run_on_host", lambda *_a, **_k: next(answers))
+    config, _host = _fleet()
+
+    assert lifecycle.install_systemd(config) is (None if status == 75 else False)
+    output = capsys.readouterr().out
+    assert ("worker: UNKNOWN (" in output) is (status == 75)
+    assert "nothing was changed" not in output.lower() and "no source," not in output
+    assert "The package there was updated; no unit was changed and no Worker was stopped or started" in output
+
+
+@pytest.mark.parametrize(("status", "line"), [
+    (1, "The package there is up to date; no unit was changed and no Worker was stopped or started; after the fix, "),
+    (255, "The package there is up to date. How far the unit got is not known, so its Worker may run or be stopped; "),
+    (None, "The package there is up to date. How far the unit got is not known, so its Worker may run or be stopped; "),
+])
+def test_an_install_on_the_commands_own_host_never_says_a_package_was_copied(monkeypatch, capsys, status, line):
+    """Through the real sync step, which copies nothing there: that Worker runs the package the command runs from."""
+    asked = []
+
+    def run_on_host(_config, _host, _script, timeout=30):
+        asked.append(timeout)
+        if len(asked) == 1:
+            return subprocess.CompletedProcess([], 0, "UNIT_ABSENT\n", "")
+        if len(asked) == 2:
+            return subprocess.CompletedProcess([], 0, "PLAIN\n", "")
+        if status is None:
+            raise subprocess.TimeoutExpired(["bash"], timeout)
+        return subprocess.CompletedProcess([], status, "REFUSED_FOREIGN_UNIT\n" if status == 1 else "", "")
+
+    monkeypatch.setattr(lifecycle, "_is_local", lambda _host: True)
+    monkeypatch.setattr(lifecycle, "run_on_host", run_on_host)
+    config, _host = _fleet()
+
+    assert lifecycle.install_systemd(config) is (False if status == 1 else None)
+    output = capsys.readouterr().out
+    assert len(asked) == 3
+    assert f"    {line}" in output and "was updated" not in output
 
 
 def test_install_whose_reload_after_publishing_fails_says_the_unit_is_in_place_and_starts_nothing(
@@ -846,6 +1394,53 @@ def test_a_health_read_says_when_another_accounts_loop_cannot_be_ruled_out(tmp_p
     assert "whether another account runs a loop on this address could not be read" in health["mode"]
 
 
+_SPACED = "before\nsocket:[98765]\nafter"
+
+
+@pytest.mark.parametrize(("links", "fault", "status"), [
+    ({"3": "socket:[98765]"}, "", 0),
+    ({"3": "/spool/socket:[98765]/file"}, "", 1),
+    ({"3": "/spool/" + _SPACED}, "", 1),
+    ({"3": "/spool/" + _SPACED, "4": "/dev/null"}, "one-read", 1),
+    ({"3": "/dev/null", "4": "socket:[98765]"}, "one-read", 0),
+    ({"3": "/dev/null", "4": "socket:[98765]"}, "always", 2),
+    ({"3": "socket:[98765]"}, "stat", 2),
+], ids=["owned", "a-path-holding-the-text", "a-name-with-that-line", "that-name-in-the-second-read",
+        "found-in-the-second-read", "an-unreadable-descriptor", "an-unreadable-loop"])
+def test_only_a_loops_own_socket_owns_the_listener_and_an_unread_one_is_unknown(tmp_path, links, fault, status):
+    """0 owned, 1 not owned, 2 unknown. A file's name can hold any text, a line break included."""
+    from dgx_monarch.cli.lifecycle_host import owned_listener_probe_shell
+
+    proc = tmp_path / "proc"
+    (proc / "net").mkdir(parents=True)
+    (proc / "net/tcp").write_text(
+        "  sl  local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode\n"
+        "   0: 0A0200C0:67E8 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 98765\n", encoding="ascii")
+    loop = proc / "300"
+    (loop / "fd").mkdir(parents=True)
+    (loop / "stat").write_text("300 (python) S " + " ".join(["0"] * 18 + ["555"]), encoding="ascii")
+    for number, target in links.items():
+        (loop / "fd" / number).symlink_to(target)
+    tools = tmp_path / "bin"
+    _tool(tools, "pgrep", "echo 300\n")
+    if fault in ("one-read", "always"):
+        # Descriptor 4 fails in the read of all of them at once; "always" fails it alone too.
+        _tool(tools, "readlink", f'case "$*" in */fd/*/fd/*) ;; *) [ {fault} = always ] || exec /usr/bin/readlink "$@";;\n'
+              'esac\nleft=$#; status=0\nwhile [ "$left" -gt 0 ]; do\n  arg=$1; shift; left=$((left-1))\n'
+              '  case "$arg" in */fd/4) status=1;; *) set -- "$@" "$arg";; esac\ndone\n'
+              '/usr/bin/readlink "$@" 2>/dev/null || status=1\nexit "$status"\n')
+    if fault == "stat":
+        (loop / "stat").chmod(0)
+    host = HostConfig("worker", "tcp://192.0.2.10:26600")
+    result = subprocess.run(
+        ["bash", "-s"], input=owned_listener_probe_shell(host, "pattern", proc_root=str(proc))
+        + "\ndgxm_owned_listener_ready; echo STATUS=$?\n", capture_output=True, text=True,
+        env={"HOME": str(tmp_path), "PATH": f"{tools}:/usr/bin:/bin"})
+    (loop / "stat").chmod(0o600)
+
+    assert result.stdout.splitlines()[-1:] == [f"STATUS={status}"], result.stderr
+
+
 def _library(monkeypatch, tmp_path: Path, source: str) -> dict:
     monkeypatch.setenv("HOME", str(_private_home(tmp_path)))
     api: dict = {}
@@ -927,9 +1522,10 @@ class _Systemd:
     DEVNULL = subprocess.DEVNULL
     TimeoutExpired = subprocess.TimeoutExpired
 
-    def __init__(self, after_stop: str) -> None:
+    def __init__(self, after_stop: str, fragment: str | None = None) -> None:
         self.state = "active"
         self.after_stop = after_stop
+        self.fragment = fragment or str(Path.home() / ".config/systemd/user/dgxm-worker.service")
         self.calls: list[list[str]] = []
 
     def run(self, argv, **_kwargs):
@@ -941,7 +1537,9 @@ class _Systemd:
             self.state = "inactive"
         elif argv[:3] == ["systemctl", "--user", "show"]:
             sub = {"failed": "failed", "inactive": "dead"}.get(self.state, "running")
-            stdout = f"ActiveState={self.state}\nSubState={sub}\nMainPID=0\nJob=\n"
+            known = {"ActiveState": self.state, "SubState": sub, "MainPID": "0", "Job": "",
+                     "FragmentPath": self.fragment}
+            stdout = "".join(f"{key}={value}\n" for key, value in known.items() if f"--property={key}" in argv)
         return subprocess.CompletedProcess(argv, 1 if argv[0] == "pkill" else 0, stdout, "")
 
 
@@ -962,6 +1560,26 @@ def test_a_failed_start_is_settled_whether_its_stop_leaves_the_unit_failed_or_in
     assert ("CLEARED_FAILED_UNIT" in capsys.readouterr().out) is (after_stop == "failed")
     kill = next(call for call in systemd.calls if call[0] == "pkill")
     assert kill[:3] == ["pkill", "-u", str(os.geteuid())]
+
+
+@pytest.mark.parametrize("fragment", ["/elsewhere/dgxm-worker.service", "no-answer"])
+def test_a_failed_start_stops_nothing_when_the_manager_now_runs_another_unit_file(monkeypatch, tmp_path, fragment):
+    """The name can point at another file by the time the start failed: its Worker is not this start's."""
+    api = _library(monkeypatch, tmp_path, _OPERATIONS_LIBRARY)
+    marker = tmp_path / "home/.local/state/dgx-monarch/worker-generation"
+    marker.write_text("prior-authority\n", encoding="ascii")
+    systemd = _Systemd("inactive", fragment)
+    if fragment == "no-answer":
+        answer = systemd.run
+        monkeypatch.setattr(systemd, "run", lambda argv, **kwargs: (
+            systemd.calls.append(list(argv)) or subprocess.CompletedProcess(argv, 1, "", "")
+            if "--property=FragmentPath" in argv else answer(argv, **kwargs)))
+    api["subprocess"] = systemd
+    api["time"] = type("Clock", (), {"sleep": staticmethod(lambda _s: None)})
+
+    assert api["quiesce"]("systemd", "dgxm-test-no-such-loop", "dgxm-worker.service", GENERATION) is False
+    assert not [call for call in systemd.calls if call[0] == "pkill" or call[:3] == ["systemctl", "--user", "stop"]]
+    assert marker.read_text(encoding="ascii") == "prior-authority\n"
 
 
 def test_the_frozen_helper_still_reads_a_failed_unit_as_unsettled(monkeypatch, tmp_path):

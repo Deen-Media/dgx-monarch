@@ -302,6 +302,71 @@ def test_a_host_the_transaction_reached_needs_its_compensation_to_start(layout, 
     assert calls == [] and "reached" in str(error)
 
 
+def _restore_after(layout, monkeypatch, first_error):
+    """Run the prior start; the first read of the started Worker raises ``first_error``, the second agrees."""
+    from dgx_monarch.cli.update_installation_start import start_restored
+
+    _, _, _, _, request = layout
+    identity = ("4242", "777")
+    reads = []
+
+    def snapshot(*_args):
+        reads.append(1)
+        if len(reads) == 1:
+            raise first_error
+        return {**request["prior"], "pid": identity[0], "birth": identity[1]}
+
+    monkeypatch.setattr(subprocess, "run", lambda argv, **_kwargs: subprocess.CompletedProcess(argv, 0))
+    api = {**vars(remote), "snapshot": snapshot}
+    generation = {"matching": lambda _pattern: [], "remove_marker": lambda: True, "fencefd": -1,
+                  "active_identity": lambda *_args: identity, "write_marker": lambda *_args: True}
+    start_restored({"token": TOKEN, "prior": request["prior"], "pattern": "unused", "attempted": False,
+                    "python_bin": "python3", "address": "tcp://192.0.2.10:26600", "proc_table": "", "endpoint": "",
+                    "generation": TOKEN}, api, generation)
+    return len(reads)
+
+
+def test_a_restore_never_waits_out_a_read_that_contradicts_the_installation(layout, monkeypatch, capsys):
+    """Another unit file or a drop-in is a changed installation: a later agreeing read does not undo it."""
+    with pytest.raises(ValueError, match="unit overrides"):
+        _restore_after(layout, monkeypatch, ValueError("unit overrides or stale manager state"))
+    assert "STARTED_PRIOR" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("error", ["not-ready", "gone"])
+def test_a_restore_reads_a_worker_that_is_not_up_yet_again(layout, monkeypatch, capsys, error):
+    waits = remote.NotReady("Worker must be observed running before update") if error == "not-ready" else (
+        FileNotFoundError("/proc/4242/cmdline"))
+    assert _restore_after(layout, monkeypatch, waits) == 2
+    assert "STARTED_PRIOR" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("answer", "ready_later"), [
+    ("FragmentPath={unit}\nDropInPaths=\nMainPID=0\nActiveState=activating\nSubState=start\nJob=7\n"
+     "NeedDaemonReload=no\nControlGroup=\n", True),
+    (None, True),
+    ("FragmentPath=/elsewhere/dgxm-worker.service\nDropInPaths=\nMainPID=9\nActiveState=active\nSubState=running\n"
+     "Job=\nNeedDaemonReload=no\nControlGroup=/user.slice/x\n", False),
+    ("FragmentPath={unit}\nDropInPaths=/etc/systemd/user/service.d/x.conf\nMainPID=9\nActiveState=active\n"
+     "SubState=running\nJob=\nNeedDaemonReload=no\nControlGroup=/user.slice/x\n", False),
+    ("FragmentPath={unit}\nDropInPaths=\nMainPID=9\nActiveState=active\nSubState=running\nJob=\n"
+     "NeedDaemonReload=yes\nControlGroup=/user.slice/x\n", False),
+], ids=["starting", "no-answer", "another-file", "drop-in", "stale-manager"])
+def test_only_a_worker_that_is_not_up_yet_is_worth_another_read(tmp_path, monkeypatch, answer, ready_later):
+    unit = tmp_path / "systemd/user/dgxm-worker.service"
+    unit.parent.mkdir(parents=True)
+    for folder in (tmp_path, tmp_path / "systemd", unit.parent):
+        folder.chmod(0o700)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
+    monkeypatch.setattr(subprocess, "run", lambda argv, **_kwargs: subprocess.CompletedProcess(
+        argv, 1 if answer is None else 0, (answer or "").format(unit=unit), ""))
+
+    with pytest.raises(ValueError) as raised:
+        remote.snapshot(unit, tmp_path / "src", "python3", "tcp://192.0.2.10:26600")
+    assert isinstance(raised.value, remote.NotReady) is ready_later
+
+
 def test_a_failed_unit_write_leaves_nothing_that_blocks_the_rollback(layout, monkeypatch, capsys):
     import os
 

@@ -18,6 +18,7 @@ from .lifecycle_managed import managed_start_guard
 from .lifecycle_systemd import (
     MANAGER_VIEW_UNKNOWN,
     manager_unit_check_shell,
+    read_unit_state_shell,
     systemd_worker_unit,
     unit_ownership_probe,
 )
@@ -41,7 +42,7 @@ def clear_failed_unit_shell(unit_name: str) -> str:
   fi"""
 
 
-def start_checks_shell(pattern: str, unit_name: str) -> str:
+def start_checks_shell(pattern: str, unit_name: str, *, replaces_unit: bool = False) -> str:
     """Everything a start refuses on, checked before it changes anything.
 
     The same text runs in a start, before its generation marker or any loop
@@ -50,6 +51,8 @@ def start_checks_shell(pattern: str, unit_name: str) -> str:
     process lookup that fails, another account's loop on the address, and,
     for a unit, the manager running it from another file or with a drop-in it
     lists. The manager is reloaded first, so it reads what the start will.
+    ``replaces_unit``, for an install, admits this lifecycle's own unit when
+    the manager could not load it: the install writes a new one.
     """
     quoted = shlex.quote(pattern)
     return loop_lookup_shell() + f"""
@@ -68,7 +71,7 @@ if [ -f "$UNIT" ] || [ -L "$UNIT" ]; then
     echo {MANAGER_VIEW_UNKNOWN}
     exit 75
   fi
-{manager_unit_check_shell(refuse_dropins=True)}
+{manager_unit_check_shell(refuse_dropins=True, broken_ok=replaces_unit)}
 fi
 """
 
@@ -99,12 +102,9 @@ fi
 '''
     guard = managed_start_guard(config, host, pythonpath, allow_stale=generation is not None)
     quoted = shlex.quote(pattern)
-    script = guard + start_checks_shell(pattern, unit_name) + fenced_unit + start_generation_shell(
-        generation, pattern, host.address, unit_name
-    ) + owned_listener_probe_shell(host, pattern) + f"""
-set -u
-export PYTHONDONTWRITEBYTECODE=1
-export PYTHONPYCACHEPREFIX={shlex.quote(SOURCE_ONLY_PYCACHE_PREFIX)}
+    # The reload a start makes can change the unit the manager runs, so the
+    # check follows it, before the generation marker or any loop changes.
+    reloaded = f"""
 UNIT="{unit_path}"
 if [ -f "$UNIT" ]; then
   systemctl --user set-environment PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX={shlex.quote(SOURCE_ONLY_PYCACHE_PREFIX)}
@@ -112,13 +112,27 @@ if [ -f "$UNIT" ]; then
     echo {MANAGER_VIEW_UNKNOWN}
     exit 75
   fi
+{manager_unit_check_shell(refuse_dropins=True)}
+fi
+"""
+    script = guard + start_checks_shell(pattern, unit_name) + fenced_unit + reloaded + start_generation_shell(
+        generation, pattern, host.address, unit_name
+    ) + owned_listener_probe_shell(host, pattern) + f"""
+set -u
+export PYTHONDONTWRITEBYTECODE=1
+export PYTHONPYCACHEPREFIX={shlex.quote(SOURCE_ONLY_PYCACHE_PREFIX)}
+UNIT="{unit_path}"
+if [ -f "$UNIT" ]; then
   systemctl --user stop {unit_name} 2>/dev/null || true
   dgxm_loop_signal {quoted} || {{ echo {LOOKUP_UNKNOWN}; exit 75; }}
   sleep 0.5
   systemctl --user start {unit_name}
   sleep 1.5
-  if [ "$(systemctl --user is-active {unit_name} 2>/dev/null)" = active ] && \
-      dgxm_owned_listener_ready; then
+  {read_unit_state_shell(unit_name)}
+  if [ "$DGXM_UNIT_STATE" = unknown ]; then
+    echo {MANAGER_VIEW_UNKNOWN}
+    exit 75
+  elif [ "$DGXM_UNIT_STATE" = active ] && dgxm_owned_listener_ready; then
     DGXM_START_MODE=systemd
     if dgxm_record_generation; then echo STARTED_SYSTEMD
     else DGXM_RECORD_STATUS=$?; [ "$DGXM_RECORD_STATUS" -eq 10 ] || exit "$DGXM_RECORD_STATUS"; fi
@@ -185,7 +199,7 @@ def build_stop_script(
     owned = f"""
 if [ -f "$HOME/.config/systemd/user/{unit_name}" ] || [ -L "$HOME/.config/systemd/user/{unit_name}" ]; then
 {unit_ownership_probe(legacy, allow_setup_token=True)}
-{manager_unit_check_shell(refuse_dropins=False)}
+{manager_unit_check_shell(refuse_dropins=False, broken_ok=True)}
 fi
 """
     # A lookup that fails before any change refuses while all is as it was.
@@ -215,10 +229,12 @@ if [ -f "$UNIT" ]; then
     echo FAILED_SYSTEMD_STOP
     exit 1
   fi
-  if [ "$(systemctl --user is-active {unit_name} 2>/dev/null)" = active ]; then
-    echo FAILED_SYSTEMD_ACTIVE
-    exit 1
-  fi
+  {read_unit_state_shell(unit_name)}
+  case "$DGXM_UNIT_STATE" in
+    stopped) ;;
+    unknown) echo {MANAGER_VIEW_UNKNOWN}; exit 75;;
+    *) echo FAILED_SYSTEMD_ACTIVE; exit 1;;
+  esac
   {clear_failed_unit_shell(unit_name)}
   dgxm_loop_gone FAILED_STRAY_ACTIVE
   {settled}

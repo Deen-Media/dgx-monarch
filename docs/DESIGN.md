@@ -5233,8 +5233,9 @@ Seven seams are held outside the behavioral suite:
      checks (the loop lookup, another account's loop, the user manager's view
      after a checked daemon-reload) before it syncs the package, then installs
      and starts each host's Worker service as a systemd user unit, and fails a
-     host whose user lingering is off. When the manager refuses after the new
-     unit is written, it says the unit is in place but not started.
+     host whose user lingering is off. It checks the manager's view again after
+     the reload and after the enable, before it stops or starts any loop on that
+     host, and a refusal there says how far the host got.
    - `dgxm diagnostics`: read-only capture of the driver's existing
      `/dgxm/telemetry` endpoint into a new private JSON file named by
      `--output`, bounded by duration, event count and bytes. It never attaches,

@@ -5280,10 +5280,22 @@ by design; the meanings and aggregation rules are in
 
 **Worker lifecycle:** `dgxm up`, `down`, `restart` and `install-service` print
 `<host>: UNKNOWN (the systemd user manager did not answer (daemon-reload or show
-failed), ...)` for a host with a Worker unit whose user manager failed a
-`daemon-reload` or answered `systemctl --user show` without a load state.
-Nothing was stopped or started there, and `restart` stops no Worker on any host. Check that host's user manager
-(`systemctl --user status` in a login shell there; a shell without
+failed) or gave no clear state for the unit, ...)`. The host has a Worker unit
+and one of these happened:
+
+- A `daemon-reload` or `systemctl --user show` failed, or the answer missed a
+  property, repeated one or contradicted itself. Nothing was stopped or
+  started there, and `restart` stops no Worker on any host.
+- The manager could not load the unit file. `dgxm up` then leaves the running
+  Worker alone; `dgxm down` still stops a Worker that this unit runs, and
+  `dgxm install-service` writes a new unit. When the Worker runs outside that
+  unit, systemd refuses the stop, and `down` prints its reason and these steps.
+- The stop or the start ran, and the manager did not say afterwards what the
+  unit does. The command reports neither `down` nor a started Worker, and a
+  start is not undone, as the Worker may run.
+
+Check that host's user manager and the unit (`systemctl --user status
+dgxm-worker.service` in a login shell there; a shell without
 `XDG_RUNTIME_DIR` reaches no user manager), then rerun the command.
 
 **Guided setup:** fix the named host or prerequisite and rerun the dry run; do
@@ -6417,15 +6429,23 @@ files it found in a drop-in directory systemd reads for
 full for one systemd read from the runtime directory or one the user manager
 listed. `REFUSED_FOREIGN_FRAGMENT` names the file the user manager runs the
 unit from when that is not `~/.config/systemd/user/dgxm-worker.service`, as
-with a redirected `XDG_CONFIG_HOME` or a copy in another unit folder. None
-of them starts or stops a Worker. A host that is off or does not answer reads
+with a redirected `XDG_CONFIG_HOME` or a copy in another unit folder; it is
+refused whether or not the manager could load it. For a masked unit it says so
+and names `systemctl --user unmask dgxm-worker.service`. When the file is there
+and the manager knows no such unit, it says that the manager does not read
+`~/.config/systemd/user`: correct `XDG_CONFIG_HOME` for the user manager, or
+remove the file to run the Worker without a unit. None of them starts or stops a
+Worker on the host that refuses. A host that is off or does not answer reads
 `UNKNOWN (the unit check did not answer: ...)` instead, and so does one whose
 configured Python is missing or whose lifecycle lock cannot be taken: the line
 gives the exit code and the end of the error, and nothing was changed there.
-Uninstall
-runs that ownership proof, widened to accept the setup token, before it stops
-a worker or clears a generation record, so a refused uninstall leaves the host
-as it found it.
+
+Uninstall runs that ownership proof, widened to accept the setup token, on
+every host before it stops a Worker or clears a generation record, and asks each
+user manager which file it runs the unit from. So a refusal there leaves every
+host as it was. `dgxm restart` checks every host first too. `dgxm up`,
+`dgxm down` and `dgxm install-service` take one host after the other: when a
+later host refuses, the hosts before it are already done.
 
 `dgxm down` and `dgxm up` hold a unit to the same proof before they stop or
 start it by name: a marker or a setup or update token from any release, or
@@ -6433,8 +6453,11 @@ the pre-marker bytes, and the user manager running it from that file. A
 start with a unit also refuses any drop-in and names the file; a Worker run
 without a unit (the nohup form) reads no drop-in, so none refuses its start,
 as after an uninstall that left one behind. A refused `down` leaves that host's Worker
-running and says so; stop the unit with `systemctl --user stop
-dgxm-worker.service` if it is yours, or remove the file and reinstall.
+running and says so. A unit no release wrote, or one the manager runs from
+another file, you stop with `systemctl --user stop dgxm-worker.service` if it is
+yours; the first you can also remove and then run `dgxm install-service`. For a
+file the manager does not read, that command ends the Worker only when systemd
+started it. For a masked unit, unmask it first: the refusal gives the command.
 
 Before it syncs the package or writes anything on a host, install runs the
 checks a start runs: the Worker loop lookup, another account's loop on the
@@ -6445,15 +6468,17 @@ account, or give this host's Worker another address), and `UNKNOWN (<reason>);
 nothing was changed there` when the loop lookup failed (check procps) or the
 systemd user manager did not answer
 ([#76](#76-an-operator-workflow-refuses-reports-unknown-or-leaves-worker-services-stopped)).
-Install checks the user manager again after its reload, before it stops or
-starts any loop, and starts the unit with `restart`, so a unit already running
-under an earlier address is replaced. When that second check refuses, or the
-manager fails that reload, the new unit file is in place but not enabled or
-started and no loop was stopped, and the host says so: remove what it names or
-fix the manager, then rerun `dgxm install-service`. When the connection drops or
-the answer does not come in time after the copy, the host reads `UNKNOWN (the
-install did not confirm its end: ...)`, because its Worker may run or be
-stopped: read `dgxm status`, then rerun the install.
+Install runs the same checks again after it copied the package, and checks the
+user manager after its reload and after it enabled the unit, all before it
+stops or starts any loop on that host. It starts the unit with `restart`, so a
+unit already running under an earlier address is replaced. When a check refuses after the
+copy, the line under it says how far the host got (the package updated and no
+unit changed, the new unit file in place, or in place and enabled) and that no
+loop was stopped: remove what it names or fix the manager, then rerun
+`dgxm install-service`. When the connection drops or the answer does not come in
+time after the copy, the host reads `UNKNOWN (the install did not confirm its
+end: ...)`, because its Worker may run or be stopped: read `dgxm status`, then
+rerun the install.
 
 **The drop-in refusal.** systemd reads `dgxm-worker.service.d/*.conf` after
 the unit. An override can replace `ExecStart=` while the unit body remains

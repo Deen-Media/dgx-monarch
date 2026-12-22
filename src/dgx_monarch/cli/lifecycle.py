@@ -27,6 +27,7 @@ from .lifecycle_host import validate_stop_arguments as _validate_stop_arguments
 from .lifecycle_host import validated_ssh_identity as _validated_ssh_identity
 from .lifecycle_lock import locked_rsync_path, locked_script
 from .lifecycle_managed import prepare_source_sync, restart_preflight, start_check_refusal, start_failure_detail
+from .lifecycle_managed import stop_failure_notes as _stop_failure_notes
 from .lifecycle_scripts import STOP_BEGAN, STOP_RUN_TIMEOUT_S, build_start_script, build_stop_script
 from .lifecycle_scripts import worker_loop_args as _loop_args
 from .lifecycle_systemd import MANAGED_SRC_REL as _MANAGED_SRC_REL
@@ -38,6 +39,7 @@ from .lifecycle_systemd import (
 )
 from .lifecycle_systemd import UNIT_NAME as _UNIT_NAME
 from .lifecycle_systemd import package_src_dir as _pkg_src_dir
+from .lifecycle_systemd import refused_stop_detail as _refused_stop_detail
 from .lifecycle_systemd import systemd_worker_unit as _systemd_worker_unit  # noqa: F401 (kept name)
 from .lifecycle_systemd import unit_ownership_probe as _unit_ownership_probe  # noqa: F401 (kept name)
 from .lifecycle_systemd import unit_publish_script as _unit_publish_script  # noqa: F401 (kept name)
@@ -340,17 +342,13 @@ def _stop_host(
         return None
     if _unit_refused(result.stdout):
         print(f"  {host.name}: FAILED {_unit_refusal(result.stdout)}")
-        print(f"    {host.name}: its Worker was left as it was; if that unit is yours, stop it with "
-              f"systemctl --user stop {_UNIT_NAME}, or remove the file and reinstall")
+        print(f"    {host.name}: {_refused_stop_detail(result.stdout)}")
         return False
     done = _terminal_marker_result(
         result.stdout,
         ("DONE_SYSTEMD", "DONE_NOHUP"),
         (
-            "FAILED_SYSTEMD_STOP",
-            "FAILED_SYSTEMD_ACTIVE",
-            "FAILED_STRAY_ACTIVE",
-            "FAILED_NOHUP_ACTIVE",
+            "FAILED_SYSTEMD_STOP", "FAILED_SYSTEMD_ACTIVE", "FAILED_STRAY_ACTIVE", "FAILED_NOHUP_ACTIVE",
             "FAILED_GENERATION_INVALIDATION",
         )
     )
@@ -363,8 +361,9 @@ def _stop_host(
         "FAILED (actor sweep unsettled)" if done else "FAILED (host reported a stop failure)"
     )
     print(f"  {host.name}: {verdict}")
-    if CLEARED_FAILED_UNIT in lines:
-        print(f"    {host.name}: {CLEARED_FAILED_DETAIL}")
+    cleared = [CLEARED_FAILED_DETAIL] if CLEARED_FAILED_UNIT in lines else []
+    for note in [*_stop_failure_notes(result), *cleared]:
+        print(f"    {host.name}: {note}")
     return host_ok
 
 

@@ -409,10 +409,10 @@ def cmd_uninstall(args) -> int:
 
 
 def _uninstall_cluster(config, source, snapshot) -> bool | None:
-    """Refuse a foreign unit first, then remove services and the bound config.
+    """Refuse on every host first, then remove services and the bound config.
 
-    The ownership refusal has to come before `down`, or the worker is already
-    stopped and the generation record already cleared when it fires. None means
+    The check of the units has to come before `down`, or a worker is already
+    stopped and its generation record already cleared when it refuses. None means
     a host did not answer that check, or a stop or a removal was not confirmed.
     """
     removable = lifecycle.units_are_removable(config)

@@ -179,7 +179,10 @@ _GENERATION_RUNNER = (
 # opens and closes a file during the listener read still owns its listener;
 # the kill matches this account only, as ``matching`` does; and a unit its
 # stop left ``failed`` is cleared and then checked again, never read as a
-# Worker that is still running. Measured on systemd 255: a stop that runs past
+# Worker that is still running. The cleanup of a failed start reads the unit
+# again before it stops anything: when the manager now runs another file under
+# that name, or does not answer, nothing is stopped, signalled or recorded and
+# the start ends unknown. Measured on systemd 255: a stop that runs past
 # TimeoutStopSec leaves ActiveState=failed, Result=timeout, MainPID=0 until
 # reset-failed clears it, while a crash on start under Restart=on-failure
 # reads activating (auto-restart) and inactive after a stop, never failed.
@@ -211,9 +214,14 @@ def inactive_unit(unit):
   print('CLEARED_FAILED_UNIT',flush=True); fields=unit_fields(unit)
  return (fields is not None and fields.get('ActiveState')=='inactive' and fields.get('SubState')=='dead'
          and fields.get('MainPID')=='0' and fields.get('Job') in ('','0'))
+def our_unit(unit):
+ try: row=subprocess.run(['systemctl','--user','show',unit,'--property=FragmentPath','--no-pager'],capture_output=True,text=True,timeout=5)
+ except (OSError,subprocess.TimeoutExpired): return False
+ return row.returncode==0 and row.stdout.splitlines()==['FragmentPath='+str(home/'.config/systemd/user'/unit)]
 def quiesce(mode,pattern,unit,expected):
  try:
   if mode=='systemd':
+   if not our_unit(unit): return False
    stopped=subprocess.run(['systemctl','--user','stop',unit],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10)
    if stopped.returncode: return False
   killed=subprocess.run(['pkill','-u',str(os.geteuid()),'-f','--',pattern],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5)
