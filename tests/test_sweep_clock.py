@@ -104,3 +104,41 @@ def test_close_files_each_read_error_once_the_thread_has_stopped(tmp_path, monke
     sampler.read_errors = _Watched(sampler.is_alive)
     sampler.close()
     assert sampler.summary == {"sibling": {"read_error": "ssh timed out"}}
+
+
+def test_sample_once_writes_wall_timestamps_while_waits_use_monotonic(clocks, tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setattr(run, "_mem_gib", lambda host: ({"MemAvailable": 64.0}, ""))
+    out = tmp_path / "mem.jsonl"
+    sampler = run.Sampler([""], out, label="cold")
+    with out.open("a") as handle:
+        row = sampler.sample_once(handle)
+    assert row["t"] == clocks.wall_now and row["t"] != clocks.now
+    saved = json.loads(out.read_text().strip())
+    assert saved["t"] == clocks.wall_now and saved["leg"] == "cold"
+
+
+def test_run_leg_keeps_its_record_on_sampler_join_timeout_without_iterating_live_errors(
+        tmp_path, monkeypatch):
+    class _StuckSampler(run.Sampler):
+        def start(self) -> None:
+            self.read_errors = _Watched(self.is_alive)
+
+        def join(self, timeout=None) -> None:
+            return None
+
+        def is_alive(self) -> bool:
+            return True
+
+    (tmp_path / "output").mkdir()
+    monkeypatch.setattr(run, "Sampler", _StuckSampler)
+    monkeypatch.setattr(run, "queue_and_wait", lambda *args, **kwargs:
+                        (1.2, {"status": {"completed": True}, "outputs": {}}, "", "p-stuck"))
+    monkeypatch.setattr(run, "leg_files", lambda *args, **kwargs: [])
+    leg = run.run_leg({"id": "c1"}, {"driver": "http://fake", "comfy_dir": tmp_path},
+                      "client", "cold", {}, "p1", 10.0, ["", "sibling"], tmp_path)
+    assert leg["outcome"] == "render"
+    assert leg["prompt_id"] == "p-stuck"
+    assert leg["wall_s"] == 1.2
+    assert leg["memory"] == {"memory_error": "the sampler thread did not stop"}

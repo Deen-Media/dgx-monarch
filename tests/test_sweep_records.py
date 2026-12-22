@@ -191,6 +191,9 @@ def test_a_record_has_the_mode_a_plain_open_gives_under_the_umask(tmp_path, umas
 @pytest.mark.parametrize("bad", [
     {"cell": "oops"}, {"cell": ["a"]}, {"legs": "x"}, {"legs": ["cold"]}, {"legs": {"warm": "x"}},
     {"legs": {"cold": {"outcome": "render"}, "warm": None}}, {"fidelity": "x"}, {"pin": "x"},
+    {"fidelity": {"audio": "bad"}}, {"fidelity": {"audio": []}},
+    {"fidelity": {"audio": {"candidate": [None]}}}, {"fidelity": {"audio": {"candidate": [123]}}},
+    {"fidelity": {"audio": {"candidate": "bad"}}}, {"fidelity": {"audio": {"reference": [None]}}},
     {"findings": 5}, {"findings": "one line"}, {"notes": {"a": 1}},
 ])
 def test_a_record_with_a_field_of_the_wrong_shape_is_unreadable_and_the_rest_is_reported(
@@ -212,6 +215,7 @@ def test_a_record_with_a_field_of_the_wrong_shape_is_unreadable_and_the_rest_is_
 
 @pytest.mark.parametrize("fine", [
     {"legs": None}, {"fidelity": None}, {"findings": None}, {"pin": None}, {"legs": {}},
+    {"fidelity": {"audio": None}}, {"fidelity": {"audio": {"candidate": []}}},
     {"notes": ["a note"]},
 ])
 def test_an_absent_or_null_field_is_no_wrong_shape(tmp_path, fine):
@@ -233,14 +237,54 @@ def test_a_cell_key_a_hand_edit_removed_leaves_a_blank_row_not_a_traceback(tmp_p
 # removed file never makes a later one overwrite evidence.
 
 
-def test_an_unreadable_record_is_kept_past_the_highest_number_in_use(tmp_path):
+@pytest.mark.parametrize("audio_bad", [
+    {"candidate": [None]},
+    {"candidate": ["not-a-shape"]},
+    {"reference": [None]},
+    "not-a-dict",
+])
+def test_malformed_audio_fidelity_is_reported_quarantined_and_skipped_by_campaign_stats(
+        tmp_path, capsys, audio_bad):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "dgxm_tools_campaign_stats_parity", REPO / "tools" / "campaign_stats.py")
+    assert spec and spec.loader
+    campaign_stats = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = campaign_stats
+    spec.loader.exec_module(campaign_stats)
+
+    out = tmp_path / "out"
+    run.write_record(out, "aaaaaaaaaaaa", _record("aaaaaaaaaaaa"))
+    bad_record = {**_record("bbbbbbbbbbbb"), "fidelity": {"audio": audio_bad}}
+    run.write_record(out, "bbbbbbbbbbbb", bad_record)
+    config = tmp_path / "sweep.toml"
+    config.write_text(f'out_dir = "{out}"\ncomfy_dir = "{tmp_path / "comfy"}"\n'
+                      'attach_pace_s = 1.0\n')
+    assert report.main(["--config", str(config), "--session", "cluster"]) == 0
+    text = (out / "summary_cluster.md").read_text()
+    payload = json.loads((out / "summary_cluster.json").read_text())
+    assert "aaaaaaaaaaaa" in text and payload["unreadable"] == ["bbbbbbbbbbbb.json"]
+    assert "## unreadable records" in text and "bbbbbbbbbbbb.json" in text
+
+    capsys.readouterr()
+    loaded = [name for name, _rec in campaign_stats.load_records(out / "cells")]
+    assert loaded == ["aaaaaaaaaaaa.json"]
+    assert "bbbbbbbbbbbb.json" in capsys.readouterr().err
+
+    assert run.current_record(out, "bbbbbbbbbbbb") == {}
+    assert (out / "cells" / "bbbbbbbbbbbb.json.unreadable1").is_file()
+
+
+@pytest.mark.parametrize("cell_id", ["c1", "c[1]"])
+def test_an_unreadable_record_is_kept_past_the_highest_number_in_use(tmp_path, cell_id):
     cells = tmp_path / "cells"
     cells.mkdir()
-    (cells / "c1.json.unreadable2").write_text("keep-me")
-    (cells / "c1.json").write_text("{cut")
-    assert run.current_record(tmp_path, "c1") == {}
-    assert (cells / "c1.json.unreadable2").read_text() == "keep-me"
-    assert (cells / "c1.json.unreadable3").read_text() == "{cut"
+    (cells / f"{cell_id}.json.unreadable2").write_text("keep-me")
+    (cells / f"{cell_id}.json").write_text("{cut")
+    assert run.current_record(tmp_path, cell_id) == {}
+    assert (cells / f"{cell_id}.json.unreadable2").read_text() == "keep-me"
+    assert (cells / f"{cell_id}.json.unreadable3").read_text() == "{cut"
 
 
 @pytest.mark.parametrize("cell_id", ["c1", "c[1]"])

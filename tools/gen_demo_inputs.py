@@ -254,11 +254,11 @@ FILES: dict[str, Callable[[Path], None]] = {
     **{f"qwen21_reference_{i:02d}_rgba.png": _png(lambda i=i: _tile(i)) for i in range(2, 10)},
     "reference.png": _png(_vase_scene),
     "reference_character.png": _png(lambda: _figure(SCAIL, 0.0)),
-    "reference_character_mask.png": _png(lambda: _figure(SCAIL, 0.0, ground=(0, 0, 0), ink=SCAIL_IDENTITY)),
+    "scail2_reference_character_mask.png": _png(lambda: _figure(SCAIL, 0.0, ground=(0, 0, 0), ink=SCAIL_IDENTITY)),
     "wan_animate2_reference.png": _png(lambda: _figure(PORTRAIT, 0.0)),
     "blue_dancer.png": _png(lambda: _figure(PORTRAIT, 0.0, ink=COBALT)),
     "driving_video.mp4": lambda path: _write_video(path, _frames(SCAIL, 81, 16), 16),
-    "driving_video_mask.mp4": lambda path: _write_video(
+    "scail2_driving_video_mask.mp4": lambda path: _write_video(
         path, _frames(SCAIL, 81, 16, ground=(255, 255, 255), ink=SCAIL_IDENTITY), 16),
     "wan_animate2_driving.mp4": lambda path: _write_video(path, _frames(PORTRAIT, 81, 16), 16),
     "source_video.mp4": lambda path: _write_video(path, _sliding_box(LANDSCAPE, 33), 16),

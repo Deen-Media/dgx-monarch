@@ -894,8 +894,9 @@ sections after them list every change.
   names those colors. A demo file you delete comes back
   at the next start unless `DGXM_DEMO_INPUTS=off` is set, which skips the
   copy ([INSTALL.md](docs/INSTALL.md#install-from-source)), and
-  `tools/gen_demo_inputs.py` draws the files again. At a first start on
-  hardware (2026-11-11, a Spark under its clock cap, max 2100 MHz, reading 2067 to 2099 MHz under load) the pack
+  `tools/gen_demo_inputs.py` draws the files again. An input folder that takes
+  no hard link, whichever error it gives, gets each file as a direct copy. At a
+  first start on hardware (2026-11-11, a Spark under its clock cap, max 2100 MHz, reading 2067 to 2099 MHz under load) the pack
   placed the 10 files the input folder lacked, removed none, and left the 12
   files already there under demo names as they were
   ([VALIDATION](docs/VALIDATION.md#demo-inputs-first-start)).
@@ -1655,11 +1656,18 @@ sections after them list every change.
   keyed by checkpoint, topology and world, not by kernel and share, so a
   grant made for another kernel would have let spark run. Sequence-parallel
   topologies drop the pin as before, and on one GPU the checkpoint's own pin
-  runs as stock runs it; the refusal names both. The sweep matrix reads a
-  spark pin as ComfyUI 0.48.0 and later bind it, so on 0.45 to 0.47, which
-  skip spark, it predicts a pin, and for a kept share not between 0 and 100 a load
-  failure, that the load does not give
+  runs as stock runs it; the refusal names both. The sweep matrix reads spark
+  support from `comfy/ldm/modules/attention.py` under `comfy_dir`. On ComfyUI
+  0.45 to 0.47 it skips spark and falls through to the next kernel or none. On
+  0.48.0 and later it binds valid shares and drops a set whose kept share is not
+  between 0 and 100. Where `comfy_dir` does not establish spark support, it
+  drops a set whose pin reaches spark rather than assuming modern support, while
+  resolving non-spark sets normally
   ([TROUBLESHOOTING #117](docs/TROUBLESHOOTING.md#117-a-render-refuses-because-the-checkpoint-or-a-lora-pins-an-attention-kernel)).
+- The sweep workflow converter (`benchmark/sweep/convert.py`) now refuses
+  malformed workflow roots, `nodes` or `links` lists, node objects, sockets,
+  and widget lists by name. Before, most of them stopped the whole conversion,
+  and its cleanup of stale graphs with it.
 - A Worker now reads the right kind off a loaded file of four formats it took
   for another. A file of ComfyUI's 3, 5 or 6 bit grouped formats
   (`w3a8_int8`, `w5a8_int8`, `w6a8_int8`) reads `w4a8` once loaded, as its
@@ -2978,6 +2986,12 @@ sections after them list every change.
   decode stays on the driver, with one line saying why, and the replacement
   stays in place. Before, the split decoded past it and then removed it
   ([TROUBLESHOOTING #140](docs/TROUBLESHOOTING.md#140-a-vae-decode-did-not-split-over-the-workers)).
+- Worker-assisted VAE decode works again on ComfyUI master, which added the
+  layer class `CenteredRMSNorm` to its operations on 2026-12-22. Every decode
+  then stayed on the driver. A layer class ComfyUI adds there is now compared
+  between both processes like the others. One that builds on a torch class the
+  check does not know, or sets up or places its weights in a way it does not
+  know, still keeps the decode on the driver, with one line saying why.
 - Worker-assisted VAE decode now checks that both processes use matching
   decoder code and settings. A custom node could previously change only the
   driver's units, mixing different decoders in one image without an error.

@@ -20847,7 +20847,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "1c6acd4b7eaab9b67ef766a9d381ba32ccf5ef25fa643a79516f24a0114b10ad",
+      "digest": "f703acda0dc963f9671ee57ee665eefb91b70f9447564a7cb6e6b863658840a1",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-wan-scail2",
       "interfaces": {

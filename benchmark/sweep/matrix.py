@@ -767,22 +767,33 @@ class PinConfigError(ValueError):
     """A checkpoint pin config whose load the matrix cannot predict, by file and key."""
 
 
-def _comfy_load_fails(config: object) -> bool:
-    """Whether ComfyUI's own walk over this decoded config raises at load, on 0.48.0 or later.
+def _config_hits_spark(config: object) -> bool:
+    """Whether ComfyUI's walk reaches a spark entry ahead of any non-object or non-spark kernel."""
+    for entry in config if isinstance(config, list) else [config]:
+        if not isinstance(entry, dict):
+            return False
+        method = entry.get("attention")
+        if isinstance(method, str) and method in attention_pins.KNOWN_KERNELS:
+            return method == attention_pins.SPARK
+    return False
+
+
+def _comfy_load_fails(config: object, *, binds_spark: bool | None = True) -> bool:
+    """Whether ComfyUI's own walk over this decoded config raises at load for the target tree.
 
     ``ComfyAttention._load_from_state_dict`` (comfy/ldm/modules/attention.py)
     calls ``.get`` on each entry in order and stops at the first kernel it
     binds. Sol and INT8 bind on the GB10 this harness drives, and so does spark
-    from ComfyUI 0.48.0 on, which raises there on a spark entry whose
-    ``keep_percent`` is not a number between 0 and 100. ComfyUI 0.45 to 0.47
-    do not know spark: they log it as an unknown method and read the next
-    entry, so such an entry fails nothing on them, though this check still
-    predicts the failure. An entry that is not an object before that point
-    raises, and so does a config that is not an object or a list at all. An
-    ``attention`` value that
-    is not a string (a list, an object, a number) fails nothing: ComfyUI compares it
-    with the kernel names, logs it as an unknown method and reads the next
-    entry, and the runtime reader (``attention_pins._declared``) skips it too.
+    from ComfyUI 0.48.0 on (``binds_spark=True``), which raises there on a spark
+    entry whose ``keep_percent`` is not a number between 0 and 100. ComfyUI 0.45
+    to 0.47 (``binds_spark=False``) do not know spark: they log it as an unknown
+    method and continue walking to the next entry. When target spark capability
+    is unavailable (``binds_spark=None``), a config reaching a spark entry cannot
+    be predicted and returns True. An entry that is not an object before the
+    bound kernel raises, and so does a config that is not an object or a list at
+    all. An ``attention`` value that is not a string fails nothing: ComfyUI logs
+    it as an unknown method and reads the next entry, and ``attention_pins._declared``
+    skips it too.
     """
     for entry in config if isinstance(config, list) else [config]:
         if not isinstance(entry, dict):
@@ -791,13 +802,19 @@ def _comfy_load_fails(config: object) -> bool:
         if isinstance(method, str) and method in attention_pins.KNOWN_KERNELS:
             if method != attention_pins.SPARK:
                 return False
+            if binds_spark is False:
+                continue
+            if binds_spark is None:
+                return True
             # ComfyUI 834c9a9f raises unless 0 < keep_percent < 100 (or on a share that is not a number).
             keep = entry.get("keep_percent", 20.0)
-            return not (isinstance(keep, (int, float)) and 0 < keep < 100)
+            return not (isinstance(keep, (int, float)) and not isinstance(keep, bool)
+                        and 0 < keep < 100)
     return False
 
 
-def _pin_config(handle, path: Path, key: str, tensor) -> object:
+def _pin_config(handle, path: Path, key: str, tensor,
+                *, binds_spark: bool | None = None) -> object:
     """One config tensor decoded as ComfyUI decodes it, or PinConfigError."""
     where = f"{path.name}: {key}"
     if tensor.dtype != PIN_CONFIG_DTYPE:
@@ -810,14 +827,18 @@ def _pin_config(handle, path: Path, key: str, tensor) -> object:
         config = json.loads(handle.read(tensor.nbytes))
     except ValueError:
         raise PinConfigError(f"{where} is not JSON, so ComfyUI's load fails on it") from None
-    if _comfy_load_fails(config):
+    if binds_spark is None and _config_hits_spark(config):
+        raise PinConfigError(f"{where} names {attention_pins.SPARK}, and target ComfyUI spark "
+                             "support is unavailable, so the matrix cannot predict its load")
+    if _comfy_load_fails(config, binds_spark=binds_spark):
         raise PinConfigError(f"{where} holds an entry that is not an object ahead of "
                              "every kernel ComfyUI binds, or a spark share not between 0 and 100, "
                              "so ComfyUI's load fails on it")
     return config
 
 
-def checkpoint_pins(paths: Iterable[Path]) -> dict[str, attention_pins.BlockPin]:
+def checkpoint_pins(paths: Iterable[Path], *, comfy_dir: Path | str | None = None,
+                    binds_spark: bool | None = None) -> dict[str, attention_pins.BlockPin]:
     """The attention pins these checkpoint files declare, read from their headers.
 
     ComfyUI decodes each ``<module>.comfy_attention.config`` tensor's bytes as
@@ -827,23 +848,17 @@ def checkpoint_pins(paths: Iterable[Path]) -> dict[str, attention_pins.BlockPin]
     (``attention_pins.block_pin``) turns that JSON into the kernel it names, so
     a config naming no kernel ComfyUI knows pins nothing here either.
 
-    The header cannot say whether a host binds the kernel. ComfyUI binds one
-    where comfy-kitchen can run it on the device, and Sol, INT8 and spark all
-    run on the GB10 this harness drives (compute capability 12.1), so every pin
-    reads as bound, as ComfyUI 0.48.0 and later bind it. ComfyUI 0.45 to 0.47
-    do not know spark and bind the next entry's kernel, or none, so on them a
-    spark pin read here is one the load never binds. Only a render on one GPU
-    reads that binding (``attention_pins.assert_waived``); every other topology
-    decides from the pins alone.
-
-    A file the reader cannot parse pins nothing, as ``fp32_patched_count``
-    counts nothing. A config whose load the matrix cannot predict raises
-    PinConfigError, and build_cells drops the artifact set with that note: one
-    that is not uint8, one past the read bound, and one ComfyUI's own load
-    fails on (not JSON, an entry that is not an object ahead of every kernel it
-    binds, or a spark share not between 0 and 100). A load that fails runs no guard,
-    so no label would hold.
+    Spark capability comes from ``binds_spark`` or from inspecting
+    ``comfy/ldm/modules/attention.py`` under ``comfy_dir``
+    (``attention_pins.comfy_supports_spark``). On ComfyUI 0.45 to 0.47 spark
+    entries are ignored and loading falls through to the next entry or none; on
+    0.48.0 and later spark validates ``0 < keep_percent < 100`` and binds. When
+    neither ``binds_spark`` nor a readable ``comfy_dir`` establishes spark
+    support, a config reaching spark raises ``PinConfigError`` rather than
+    assuming modern support; non-spark configs still resolve normally.
     """
+    spark_support = (binds_spark if binds_spark is not None
+                     else attention_pins.comfy_supports_spark(comfy_dir))
     pins: dict[str, attention_pins.BlockPin] = {}
     for path in paths:
         try:
@@ -857,8 +872,9 @@ def checkpoint_pins(paths: Iterable[Path]) -> dict[str, attention_pins.BlockPin]
         try:
             with open(path, "rb") as handle:
                 for key, tensor in wanted:
-                    config = _pin_config(handle, path, key, tensor)
-                    pin = attention_pins.block_pin(SimpleNamespace(config=config))
+                    config = _pin_config(handle, path, key, tensor, binds_spark=spark_support)
+                    pin = attention_pins.block_pin(SimpleNamespace(config=config),
+                                                   binds_spark=spark_support)
                     if pin is not None:
                         pins[f"{path.name}:{key}"] = replace(pin, bound=True)
         except OSError:
@@ -1669,7 +1685,8 @@ def build_cells(config: dict, count_tokens=None) -> tuple[list[dict], list[str],
             # the row, beside the graph, and the cell keeps their counts.
             try:
                 row["pins"] = checkpoint_pins(
-                    config["model_dir"] / name for name in sorted(set(names.values())))
+                    (config["model_dir"] / name for name in sorted(set(names.values()))),
+                    comfy_dir=config["comfy_dir"])
             except PinConfigError as exc:
                 pruned.append(f"{template}: {exc}; the matrix cannot say what that load "
                               "answers, so the set is dropped")
@@ -1830,7 +1847,7 @@ def rig_identities(config: dict, drivers: Iterable[str] = ()) -> list[str]:
     if sibling:
         account, _, host = sibling.rpartition("@")
         names.update({sibling, host, account})
-    names = {name for name in names if len(name) > 1 and name.lower() not in LOOPBACK}
+    names = {name for name in names if name and name.lower() not in LOOPBACK}
     return sorted(names, key=lambda name: (-len(name), name))
 
 

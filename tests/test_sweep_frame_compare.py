@@ -131,6 +131,34 @@ def test_eight_bit_rgb_scores_as_before(tmp_path):
     assert result["nrms"] == round(3 / 13, 6)
 
 
+@pytest.mark.parametrize("recorded", [True, False], ids=["checked", "by path"])
+def test_a_compare_holds_one_pair_of_frames_at_a_time(tmp_path, recorded):
+    """Keeping every frame's bytes made a long clip's compare grow with its length."""
+    import hashlib
+    import tracemalloc
+
+    size, pairs = 1 << 20, 12
+    sides: dict[str, list[Path]] = {"a": [], "b": []}
+    for side, paths in sides.items():
+        for index in range(pairs):
+            path = _keyed(tmp_path / f"{side}_{index:05d}_.png", 8, 2, index, None)
+            path.write_bytes(path.read_bytes().ljust(size, b"\0"))  # past IEND, where no decoder reads
+            paths.append(path)
+    digests = {side: [{"file": path.name, "bytes": size,
+                       "sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in paths]
+               if recorded else None for side, paths in sides.items()}
+    compare.compare_frames(sides["a"][:1], sides["b"][:1])  # the imports are not this compare's memory
+    tracemalloc.start()
+    try:
+        result = compare.compare_frames(sides["a"], sides["b"], candidate_digests=digests["a"],
+                                        reference_digests=digests["b"])
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert result["identical"] is True and result["frames"] == pairs
+    assert peak < 6 * size, f"{peak / size:.1f} frame files held for {2 * pairs} frames"
+
+
 # A gray or RGB PNG can mark one colour transparent (a tRNS chunk) with no alpha
 # plane. Two frames with equal samples and different keys show different pictures.
 

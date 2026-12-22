@@ -197,3 +197,138 @@ def test_the_convert_form_of_the_matrix_stops_on_a_failed_template(tmp_path, mon
     assert matrix.main(["--config", str(config), "--convert"]) == 1
     assert "broken" in capsys.readouterr().err
     assert not (out / "cells.jsonl").exists()
+
+
+def test_a_reroute_cycle_is_refused_by_node():
+    ui = {
+        "nodes": [
+            _node(2, "Reroute", inputs=(("", "*", 10),), outputs=("MODEL",)),
+            _node(3, "Reroute", inputs=(("", "*", 11),), outputs=("MODEL",)),
+            _node(9, "Sampler", inputs=(("model", "MODEL", 11),)),
+        ],
+        "links": [
+            [10, 3, 0, 2, 0, "MODEL"],
+            [11, 2, 0, 3, 0, "MODEL"],
+        ],
+    }
+    with pytest.raises(ValueError, match="loop or run too deep"):
+        convert.convert(ui, _names)
+
+
+MALFORMED_WORKFLOWS = [
+    ("root_list", []),
+    ("null_nodes", {"nodes": None, "links": []}),
+    ("null_node_entry", {"nodes": [None], "links": []}),
+    ("bad_node_inputs", {"nodes": [{"id": 1, "type": "Loader", "inputs": "bad"}], "links": []}),
+    ("bad_node_slot", {"nodes": [{"id": 1, "type": "Loader", "inputs": [None]}], "links": []}),
+    ("bad_widgets", {"nodes": [{"id": 1, "type": "Loader", "widgets_values": 7}], "links": []}),
+    ("bad_link", {"nodes": [_node(1, "Loader")], "links": [123]}),
+]
+
+
+@pytest.mark.parametrize(("case_name", "payload"), MALFORMED_WORKFLOWS)
+def test_malformed_workflows_fail_cleanly_remove_stale_graphs_and_preserve_neighbors(
+        tmp_path, monkeypatch, capsys, case_name, payload):
+    with pytest.raises(ValueError):
+        convert.convert(payload, _names)
+
+    templates, out = tmp_path / "templates", tmp_path / "out"
+    graphs_dir = out / "graphs"
+    templates.mkdir()
+    graphs_dir.mkdir(parents=True)
+    _template(templates / "good.json")
+    (templates / f"{case_name}.json").write_text(json.dumps(payload))
+    for stem in ("good", case_name, "deleted"):
+        (graphs_dir / f"{stem}.json").write_text(json.dumps({"1": {"class_type": "Old", "inputs": {}}}))
+
+    graphs, failed = convert.convert_dir([templates], graphs_dir, _names)
+    assert sorted(graphs) == ["good"]
+    assert [line.split(":")[0] for line in failed] == [case_name]
+    assert sorted(p.name for p in graphs_dir.glob("*.json")) == ["good.json"]
+
+    # Re-seed stale graphs and exercise both standalone convert.main and combined matrix --convert.
+    for stem in (case_name, "deleted"):
+        (graphs_dir / f"{stem}.json").write_text(json.dumps({"1": {"class_type": "Old", "inputs": {}}}))
+    config = tmp_path / "sweep.toml"
+    config.write_text(f'out_dir = "{out}"\ncomfy_dir = "{tmp_path / "comfy"}"\n'
+                      f'template_dirs = ["{templates}"]\nattach_pace_s = 1.0\n')
+    monkeypatch.setattr(convert, "widget_source", lambda driver_url: (_names, "repo"))
+    assert convert.main(["--config", str(config), "--source", "repo"]) == 1
+    assert case_name in capsys.readouterr().out
+    assert sorted(p.name for p in graphs_dir.glob("*.json")) == ["good.json"]
+
+    for stem in (case_name, "deleted"):
+        (graphs_dir / f"{stem}.json").write_text(json.dumps({"1": {"class_type": "Old", "inputs": {}}}))
+    assert matrix.main(["--config", str(config), "--convert"]) == 1
+    assert case_name in capsys.readouterr().err
+    assert sorted(p.name for p in graphs_dir.glob("*.json")) == ["good.json"]
+    assert not (out / "cells.jsonl").exists()
+
+
+def test_standalone_matrix_rebuild_drops_cells_for_failed_and_deleted_templates(
+        tmp_path, monkeypatch):
+    templates, out = tmp_path / "templates", tmp_path / "out"
+    graphs_dir = out / "graphs"
+    templates.mkdir()
+    graphs_dir.mkdir(parents=True)
+
+    def ui_with_unet(unet_name: str) -> dict:
+        return {
+            "nodes": [
+                {"id": 1, "type": "DGXMonarchInit", "mode": 0, "inputs": [],
+                 "outputs": [{"name": "mesh", "type": "DGXM_MESH"}],
+                 "widgets_values": ["local", "auto", "TORCH_FLASH", "default", "off", "default", 0, "default"]},
+                {"id": 2, "type": "DGXMonarchUNETLoader", "mode": 0, "inputs": [],
+                 "outputs": [{"name": "model", "type": "MODEL"}],
+                 "widgets_values": [unet_name, "default"]},
+                {"id": 3, "type": "KSampler", "mode": 0,
+                 "inputs": [{"name": "model", "type": "MODEL", "link": 1}],
+                 "outputs": [{"name": "latent", "type": "LATENT"}],
+                 "widgets_values": [1, "fixed", 4, 1.0, "euler", "normal", 1.0]},
+            ],
+            "links": [[1, 2, 0, 3, 0, "MODEL"]],
+        }
+
+    def widget_order(node_class: str) -> list[str]:
+        return {
+            "DGXMonarchInit": ["mode", "preset", "attention", "precision", "auto_gate", "comfy_managed", "gpus_per_host", "compile"],
+            "DGXMonarchUNETLoader": ["unet_name", "weight_dtype"],
+            "KSampler": ["seed", "steps", "cfg", "sampler_name", "scheduler", "denoise"],
+        }.get(node_class, [])
+
+    import struct
+
+    def write_flux_safetensors(path: Path) -> None:
+        header = json.dumps({
+            "double_blocks.0.img_attn.qkv.weight": {"dtype": "BF16", "shape": [2, 2], "data_offsets": [0, 8]},
+            "single_blocks.0.weight": {"dtype": "BF16", "shape": [2, 2], "data_offsets": [8, 16]},
+            "vector_in.a.weight": {"dtype": "BF16", "shape": [2, 2], "data_offsets": [16, 24]},
+        }).encode("utf-8")
+        path.write_bytes(struct.pack("<Q", len(header)) + header + b"\x00" * 24)
+
+    models = tmp_path / "comfy" / "models" / "diffusion_models"
+    models.mkdir(parents=True)
+    for stem in ("good", "broken", "deleted"):
+        write_flux_safetensors(models / f"{stem}_bf16.safetensors")
+        (templates / f"{stem}.json").write_text(json.dumps(ui_with_unet(f"{stem}_bf16.safetensors")))
+    config_path = tmp_path / "sweep.toml"
+    config_path.write_text(
+        f'out_dir = "{out}"\ncomfy_dir = "{tmp_path / "comfy"}"\n'
+        f'model_dir = "{models}"\ntemplate_dirs = ["{templates}"]\n'
+        'image_presets = ["single"]\nvideo_presets = ["single"]\n'
+        'image_attention = ["TORCH_FLASH"]\nvideo_attention = ["TORCH_FLASH"]\n'
+        'attach_pace_s = 1.0\n')
+    monkeypatch.setattr(convert, "widget_source", lambda driver_url: (widget_order, "repo"))
+    assert matrix.main(["--config", str(config_path), "--convert"]) == 0
+    initial_templates = {json.loads(line)["template"] for line in (out / "cells.jsonl").read_text().splitlines()}
+    assert initial_templates == {"good", "broken", "deleted"}
+
+    # Break one template and delete another; conversion cleans stale graphs, and standalone rebuild drops their cells.
+    (templates / "broken.json").write_text(json.dumps({"nodes": None, "links": []}))
+    (templates / "deleted.json").unlink()
+    assert convert.main(["--config", str(config_path), "--source", "repo"]) == 1
+    assert sorted(p.name for p in graphs_dir.glob("*.json")) == ["good.json"]
+
+    assert matrix.main(["--config", str(config_path)]) == 0
+    rebuilt_templates = {json.loads(line)["template"] for line in (out / "cells.jsonl").read_text().splitlines()}
+    assert rebuilt_templates == {"good"}

@@ -59,6 +59,9 @@ class OtherClientWork(SessionWedged):
 
 
 OTHER_WORK = "another client's work is still queued"
+_CONSENT_ERR_BODY_LIMIT = 4096
+_CONSENT_ERR_DETAIL_LIMIT = 300
+_CONTROL_RE = re.compile(r"(?:\x1b\[[0-9;?]*[ -/]*[@-~]|[\x00-\x1f\x7f-\x9f\u2028\u2029])+")
 
 
 def _answer(request: urllib.request.Request | str, timeout: float) -> dict:
@@ -242,6 +245,36 @@ def recycle(driver: str, attempts: int = 3) -> str:
                         "next cell would run on the old fleet and its latched bootstrap")
 
 
+def _conflict_detail(exc: urllib.error.HTTPError) -> str:
+    """Return bounded sanitized JSON ``detail`` from an HTTP 409, else the HTTP reason."""
+    fallback = f"http {exc.code}: {exc.reason}"
+    if exc.code != 409 or getattr(exc, "fp", None) is None:
+        return fallback
+    try:
+        raw = exc.read(_CONSENT_ERR_BODY_LIMIT + 1)
+    except (OSError, ValueError, AttributeError, http.client.HTTPException):
+        return fallback
+    finally:
+        try:
+            exc.close()
+        except (OSError, AttributeError):
+            pass
+    if not isinstance(raw, bytes | bytearray) or not raw or len(raw) > _CONSENT_ERR_BODY_LIMIT:
+        return fallback
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return fallback
+    if not isinstance(payload, dict) or not isinstance(payload.get("detail"), str):
+        return fallback
+    clean = " ".join(_CONTROL_RE.sub(" ", payload["detail"]).split())
+    if not clean:
+        return fallback
+    if len(clean) > _CONSENT_ERR_DETAIL_LIMIT:
+        clean = clean[: _CONSENT_ERR_DETAIL_LIMIT - 3].rstrip() + "..."
+    return f"http {exc.code}: {clean}"
+
+
 def _consent_action(driver: str, body: dict) -> dict:
     """POST one consent action, retrying once after Retry-After when rate limited."""
     for attempt in (0, 1):
@@ -252,7 +285,7 @@ def _consent_action(driver: str, body: dict) -> dict:
             if exc.code == 429 and attempt == 0:
                 time.sleep(float(exc.headers.get("Retry-After") or 2))
                 continue
-            return {"ok": False, "detail": f"http {exc.code}: {exc.reason}"}
+            return {"ok": False, "detail": _conflict_detail(exc)}
         except (OSError, ValueError) as exc:
             return {"ok": False, "detail": f"{type(exc).__name__}: {exc}"}
     return {"ok": False, "detail": "the consent POST was still rate limited after one retry"}
@@ -319,7 +352,7 @@ def grant_pending_consent(driver: str, cell: dict, *, prompt_id: str) -> dict:
     """
     from dgx_monarch.refusal import GUARDS
 
-    if not prompt_id:
+    if not isinstance(prompt_id, str) or not prompt_id.strip():
         return {"granted": False, "detail": NO_PROMPT}
     try:
         pending = get(f"{driver}/dgxm/consents").get("pending") or []
@@ -368,7 +401,7 @@ def dismiss_pending_consent(driver: str, cell: dict, refusal_class: str = "K", *
     make a later grant ambiguous, because the grant reads its own prompt's
     card only.
     """
-    if not prompt_id:
+    if not isinstance(prompt_id, str) or not prompt_id.strip():
         return {"dismissed": [], "detail": NO_PROMPT}
     try:
         pending = get(f"{driver}/dgxm/consents").get("pending") or []
@@ -454,13 +487,19 @@ def _still_queued(driver: str, bounded_s: float) -> list[str]:
 
     The deadline is on the monotonic clock: a wall clock stepped by NTP
     mid-wait would end it early or stretch it. Both the HTTP request timeout
-    and the retry pause clamp to the remaining budget.
+    and the retry pause clamp to the remaining budget, and no request is sent
+    once the bound has expired.
     """
     deadline = time.monotonic() + bounded_s
+    queued: list[str] = []
+    first = True
     while True:
-        remaining = deadline - time.monotonic()
-        timeout = max(0.1, min(60.0, remaining)) if bounded_s > 0 else 60.0
+        remaining = bounded_s if first else deadline - time.monotonic()
+        if not first and remaining <= 0:
+            return queued
+        timeout = min(60.0, remaining) if bounded_s > 0 else 60.0
         queued = _queued_ids(get(f"{driver}/queue", timeout=timeout))
+        first = False
         if not queued:
             return queued
         left = deadline - time.monotonic()
@@ -501,6 +540,8 @@ def drain(driver: str, prompt_id: str, bounded_s: float = 600.0) -> str:
     so the session ends on that answer too (run.queue_wedge) and the record
     re-runs on resume.
     """
+    if not isinstance(prompt_id, str) or not prompt_id.strip():
+        return "no prompt id"
     try:
         post(f"{driver}/queue", {"delete": [prompt_id]}, timeout=60)
         post(f"{driver}/interrupt", {"prompt_id": prompt_id}, timeout=60)

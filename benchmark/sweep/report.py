@@ -199,7 +199,7 @@ def main(argv: list[str] | None = None) -> int:
     text = render(sanitized)
     serialized = json.dumps(sanitized, indent=2, default=str)
     # Both files are shared, so both are checked before either is written.
-    if leaked := survivors(f"{text}\n{serialized}"):
+    if leaked := [*survivors(text), *survivors(serialized)]:
         parser.error(f"{len(leaked)} private value(s) survive in the summary, so nothing "
                      "was written")
     (out / f"summary_{args.session}.md").write_text(text)

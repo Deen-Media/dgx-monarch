@@ -83,8 +83,6 @@ _BASES = frozenset({
 })
 _TUPLES = frozenset({"comfy.memory_management.TensorGeometry", "comfy.ldm.modules.sub_quadratic_attention.AttnChunk"})
 _OPERATIONS = frozenset({"comfy.ops.disable_weight_init"})
-_LAYERS = frozenset({"Linear", "Conv1d", "Conv2d", "Conv3d", "GroupNorm", "BatchNorm2d", "LayerNorm", "RMSNorm",
-                     "ConvTranspose1d", "ConvTranspose2d", "Embedding"})
 _CONTAINER, _STATE = frozenset({"comfy.ldm.modules.attention.AttentionTensorContainer"}), frozenset({"comfy.model_management.CPUState"})
 
 
@@ -116,8 +114,9 @@ def _class_settings(reader: _Reader, cls: type) -> str:
             # A named tuple field is a fixed index into the tuple.
             fields.append((name, reader._capture(item.__reduce__()[1][0])))
             continue
-        if (kind is type and name in _LAYERS and canonical(cls, _OPERATIONS)
+        if (kind is type and canonical(cls, _OPERATIONS)
                 and qualified(item) == qualified(cls) + "." + name):
+            # A layer class ComfyUI defines here. Its code and settings are compared like any other class.
             reader.defaults.append(item)
             continue
         fields.append((name, reader._capture(item)))

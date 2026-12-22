@@ -490,7 +490,7 @@
     "Node name for S&R": "LoadVideo"
    },
    "widgets_values": [
-    "driving_video_mask.mp4",
+    "scail2_driving_video_mask.mp4",
     "image"
    ]
   },
@@ -629,7 +629,7 @@
     "Node name for S&R": "LoadImage"
    },
    "widgets_values": [
-    "reference_character_mask.png",
+    "scail2_reference_character_mask.png",
     "image"
    ]
   },

@@ -3880,7 +3880,7 @@
       "qwen21_source.png",
       "reference.png",
       "reference_character.png",
-      "reference_character_mask.png",
+      "scail2_reference_character_mask.png",
       "wan_animate2_reference.png"
      ],
      {
@@ -3959,7 +3959,7 @@
       "multiselect": false,
       "options": [
        "driving_video.mp4",
-       "driving_video_mask.mp4",
+       "scail2_driving_video_mask.mp4",
        "source_video.mp4",
        "wan_animate2_driving.mp4"
       ],

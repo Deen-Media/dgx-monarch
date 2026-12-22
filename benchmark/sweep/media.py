@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write the seven synthetic inputs used by testing-only workflows.
+"""Write the eight synthetic inputs used by testing-only workflows.
 
 Use the workflows' dimensions and ComfyUI input directory. Preserve existing
 files unless --force is set. Each file takes its name only once its writer
@@ -68,6 +68,17 @@ def _portrait_mask(path: str) -> None:
     image.filter(ImageFilter.GaussianBlur(4)).convert("RGB").save(path)
 
 
+def _scail2_mask(path: str) -> None:
+    """Blue subject on a black field for SCAIL-2 replacement mode.
+
+    Matches the blue driving identity in ``_mask_frames`` while leaving
+    ``_portrait_mask`` white-on-black for LTX's red-channel guide mask.
+    """
+    image = Image.new("RGB", PORTRAIT, (0, 0, 0))
+    ImageDraw.Draw(image).ellipse(BLOB, fill=(0, 0, 255))
+    image.save(path)
+
+
 def _gradient_frames():
     width, height = VIDEO
     rows, columns = np.mgrid[0:height, 0:width]
@@ -123,6 +134,7 @@ def _audio(path: str) -> None:
 JOBS = (
     ("dgxm_test_portrait.png", _portrait),
     ("dgxm_test_portrait_mask.png", _portrait_mask),
+    ("dgxm_test_scail2_mask.png", _scail2_mask),
     ("dgxm_test_video.mp4", lambda path: _encode(path, _gradient_frames())),
     ("dgxm_test_mask.mp4", lambda path: _encode(path, _mask_frames())),
     ("dgxm_test_audio.wav", _audio),

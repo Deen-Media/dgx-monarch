@@ -142,3 +142,55 @@ def test_a_twin_that_refuses_another_class_is_a_finding_that_stays(monkeypatch, 
     assert record["legs"]["resident"]["outcome"] == "refuse:P"
     assert record["verdict"] == "FINDING" and "resident leg: refuse:P" in record["findings"]
     assert run.settled(record)
+
+
+@pytest.mark.parametrize("resident", [
+    ("refuse", "[dgxm:C] the stock load needs more memory than this box holds"),
+    ("refuse", "activation footprint preflight refuses the render at this size"),
+])
+def test_a_capacity_twin_records_its_reason_in_notes_with_no_fidelity_number(
+        monkeypatch, tmp_path, resident):
+    record = _run(monkeypatch, tmp_path, resident)
+    outcome = record["legs"]["resident"]["outcome"]
+    assert record["verdict"] == "PASS" and record["findings"] == []
+    assert f"resident reference {outcome}" in record["notes"]
+    assert "nrms" not in record["fidelity"] and "identical" not in record["fidelity"]
+    assert record["fidelity"] == {"skipped": f"resident reference {outcome}"}
+
+
+@pytest.mark.parametrize("leg_name", ["warm", "probe"])
+def test_warm_and_probe_refuse_k_after_waiver_record_separate_notes(
+        monkeypatch, tmp_path, leg_name):
+    from dgx_monarch.refusal import GUARDS
+
+    guard = "sol_attn:checkpoint_pin"
+    out = tmp_path / "out"
+    (out / "graphs").mkdir(parents=True)
+    (out / "graphs" / "t.json").write_text(json.dumps({}))
+    cell = {"id": "abc123", "template": "t", "session": "cluster", "preset": "uly2",
+            "mode": "cluster", "attention": "TORCH_FLASH", "label": "refuse:K",
+            "waiver": True, "waiver_guards": [guard], "levers": {}, "loras": [],
+            "unets": {}, "auto_gate": "first_use", "gpus_per_host": 0, "batch": 1,
+            "batch_toggled": False, "batch_node": "", "capacity_risk": False,
+            "probe": leg_name == "probe", "audio": False, "timeout_s": 10,
+            "reference": {"kind": "none", "bar": "reference",
+                          **({"probe_steps": 1} if leg_name == "probe" else {})}}
+    refused = _answer("refuse", "[dgxm:K] pinned kernel")
+    seq = [refused, _answer("render"), refused] if leg_name == "warm" else [
+        refused, _answer("render"), _answer("render"), refused]
+    answers = iter(seq)
+    frame = tmp_path / "frame.png"
+    frame.write_bytes(b"a frame the record hashes")
+    monkeypatch.setattr(run, "Sampler", _Sampler)
+    monkeypatch.setattr(run, "queue_and_wait", lambda *args, **kwargs: next(answers))
+    monkeypatch.setattr(run, "grant_pending_consent", lambda driver, cell, *, prompt_id: {
+        "granted": True, "key": GUARDS[guard].consent_kind})
+    monkeypatch.setattr(run, "frames_for", lambda output_dir, prefix: [frame])
+    monkeypatch.setattr(run, "wait_for_memory", lambda *args, **kwargs: {"cleared": True})
+    monkeypatch.setattr(run, "journal_lines", lambda host, since: [])
+    monkeypatch.setattr(run, "free_cache", lambda driver: "idle")
+    config = {"driver": "http://fake.invalid", "out_dir": out, "comfy_dir": tmp_path,
+              "sibling": "", "mem_floor_gib": 0.0, "reference": {"nrms_floor": 0.10}}
+    record = run.run_cell(cell, config, {}, "client", type("Args", (), {"timeout_s": 0.0})())
+    assert f"{leg_name} leg refused K again after the waiver" in record["notes"]
+    assert record["verdict"] == "PASS" and record["findings"] == []

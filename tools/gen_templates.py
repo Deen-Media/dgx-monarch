@@ -2629,13 +2629,13 @@ TEMPLATES = {
             # and cannot take a plain mask there, so a graph without SAM3 takes the
             # colored mask as media.
             {"key": "maskvideo", "type": "LoadVideo", "pos": (0, 5),
-             "widgets": {"file": "driving_video_mask.mp4", "upload": "image"}},
+             "widgets": {"file": "scail2_driving_video_mask.mp4", "upload": "image"}},
             {"key": "maskcomp", "type": "GetVideoComponents", "pos": (1, 5),
              "wire": {"video": ("maskvideo", 0)}},
             {"key": "image", "type": "LoadImage", "pos": (0, 3),
              "widgets": {"image": "reference_character.png", "upload": "image"}},
             {"key": "maskimage", "type": "LoadImage", "pos": (0, 7),
-             "widgets": {"image": "reference_character_mask.png", "upload": "image"}},
+             "widgets": {"image": "scail2_reference_character_mask.png", "upload": "image"}},
             {"key": "cvload", "type": "CLIPVisionLoader", "pos": (1, 6),
              "widgets": {"clip_name": "clip_vision_h.safetensors"}},
             # crop stays none, as the official template stores it (reason at the
@@ -7181,6 +7181,7 @@ CHROMA_EVEN_NEGATIVE = (
 # lack.
 TEST_IMAGE = "dgxm_test_portrait.png"
 TEST_IMAGE_MASK = "dgxm_test_portrait_mask.png"
+TEST_SCAIL2_IMAGE_MASK = "dgxm_test_scail2_mask.png"
 TEST_VIDEO = "dgxm_test_video.mp4"
 TEST_VIDEO_MASK = "dgxm_test_mask.mp4"
 TEST_AUDIO = "dgxm_test_audio.wav"
@@ -7383,7 +7384,7 @@ TESTING_TEMPLATES = {
         widgets={"video": {"file": TEST_VIDEO},
                  "maskvideo": {"file": TEST_VIDEO_MASK},
                  "image": {"image": TEST_IMAGE},
-                 "maskimage": {"image": TEST_IMAGE_MASK}}),
+                 "maskimage": {"image": TEST_SCAIL2_IMAGE_MASK}}),
     "dgx-monarch-test-flux2-lora": _testing_spec(
         "dgx-monarch-flux2-t2i", "Flux 2 with a LoRA slot", _LORA_PURPOSE,
         lora_after=("unet",)),

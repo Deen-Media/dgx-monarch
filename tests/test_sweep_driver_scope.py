@@ -104,6 +104,14 @@ def test_a_drain_waits_out_other_work_that_finishes_inside_the_bound(comfy_facto
     assert comfy.running == []
 
 
+def test_a_drain_with_a_blank_prompt_id_takes_no_action(comfy_factory):
+    comfy = comfy_factory(running=["p-other-tab"], pending=["p-other-pending"])
+    for blank in ("", "  \t"):
+        assert driver.drain("http://fake", blank, bounded_s=30.0) == "no prompt id"
+    assert comfy.posts == []
+    assert comfy.running == ["p-other-tab"] and comfy.pending == ["p-other-pending"]
+
+
 def test_a_drain_whose_own_prompt_will_not_leave_says_still_busy(comfy_factory, monkeypatch):
     comfy = comfy_factory(running=["p-sweep"])
     monkeypatch.setattr(comfy, "post", lambda url, body, headers=None, timeout=120.0: {})
@@ -373,49 +381,153 @@ def test_a_dismissal_takes_only_its_own_prompts_cards(comfy_factory):
                                         "prompt_id": PROMPT})]
 
 
-def test_a_dismissal_the_driver_answers_with_nothing_dismissed_is_not_recorded_as_done(
+def test_a_dismissal_completes_only_when_the_driver_answers_literal_true(
         comfy_factory, monkeypatch):
-    """The route answers 200 with "dismissed": false when the card was gone by the time it looked."""
     comfy_factory(cards=[_card("k-1", KIND, "mine.safetensors")])
     sent: list[dict] = []
 
     def answered(url, body, headers=None, timeout=120.0):
         sent.append(body)
-        return {"ok": True, "dismissed": False}
+        return {"ok": True, "dismissed": True}
+
+    monkeypatch.setattr(driver, "post", answered)
+    monkeypatch.setattr(driver, "action_headers", lambda *_args: {})
+    answer = driver.dismiss_pending_consent("http://fake", CELL, prompt_id=PROMPT)
+    assert answer == {"dismissed": [KIND]}
+    assert len(sent) == 1 and sent[0]["action"] == "dismiss"
+
+
+@pytest.mark.parametrize("reply", [
+    {"ok": True},
+    {"ok": True, "dismissed": False},
+    {"ok": True, "dismissed": 1},
+    {"ok": True, "dismissed": "true"},
+])
+def test_a_dismissal_the_driver_answers_with_nothing_dismissed_is_not_recorded_as_done(
+        comfy_factory, monkeypatch, reply):
+    """Only literal boolean true completes a dismissal; absent, false, 1 and string fail."""
+    comfy_factory(cards=[_card("k-1", KIND, "mine.safetensors")])
+    sent: list[dict] = []
+
+    def answered(url, body, headers=None, timeout=120.0):
+        sent.append(body)
+        return reply
 
     monkeypatch.setattr(driver, "post", answered)
     monkeypatch.setattr(driver, "action_headers", lambda *_args: {})
     answer = driver.dismiss_pending_consent("http://fake", CELL, prompt_id=PROMPT)
     assert answer["dismissed"] == [] and len(sent) == 1
     assert answer["failed"] == [
-        f"{KIND}: the driver answered {{'ok': True, 'dismissed': False}} and dismissed nothing"]
+        f"{KIND}: the driver answered {reply!r} and dismissed nothing"]
 
 
-def test_a_leg_with_no_prompt_id_takes_no_card(comfy_factory):
+@pytest.mark.parametrize("blank", ["", "  \t"])
+def test_a_leg_with_no_prompt_id_takes_no_card(comfy_factory, blank):
     """Without a prompt id no card can be known to be the leg's own, so none is touched."""
     comfy = comfy_factory(cards=[_card("k-1", KIND, "mine.safetensors"),
                                  _card("k-2", KIND, "mine.safetensors", None)])
-    answer = driver.grant_pending_consent("http://fake", CELL, prompt_id="")
+    answer = driver.grant_pending_consent("http://fake", CELL, prompt_id=blank)
     assert answer == {"granted": False, "detail": driver.NO_PROMPT}
-    dismissed = driver.dismiss_pending_consent("http://fake", CELL, prompt_id="")
+    dismissed = driver.dismiss_pending_consent("http://fake", CELL, prompt_id=blank)
     assert dismissed == {"dismissed": [], "detail": driver.NO_PROMPT}
     assert comfy.posts == [] and len(comfy.cards) == 2
 
 
-def test_an_accept_the_driver_refuses_reads_not_granted_and_is_not_sent_again(
-        comfy_factory, monkeypatch):
-    """The driver refuses an accept whose card has passed to a later prompt (HTTP 409)."""
+def _conflict_error(url: str, body: bytes | None):
+    import io
     import urllib.error
 
+    fp = None if body is None else io.BytesIO(body)
+    return urllib.error.HTTPError(url, 409, "Conflict", None, fp)
+
+
+MISSING_PROMPT_DETAIL = (
+    "this consent card names no prompt (it was raised where the driver could not tell "
+    "which prompt asked), so a request that names one cannot answer it; nothing was "
+    "changed, and the card stays for the panel")
+TAKEOVER_DETAIL = (
+    "this consent card now belongs to another prompt that asked the same question, "
+    "so nothing was changed; the card stays for that prompt")
+
+
+@pytest.mark.parametrize("action", ["accept", "dismiss"])
+@pytest.mark.parametrize("detail", [MISSING_PROMPT_DETAIL, TAKEOVER_DETAIL])
+def test_a_conflict_records_the_drivers_json_detail_for_both_actions_without_retry(
+        comfy_factory, monkeypatch, action, detail):
+    """Both accept and dismiss retain distinct 409 JSON detail on a single attempt."""
+    comfy = comfy_factory(cards=[_card("k-1", KIND, "mine.safetensors")])
+    sent: list[dict] = []
+    raw = json.dumps({"ok": False, "detail": detail}).encode("utf-8")
+
+    def conflict(url, body, headers=None, timeout=120.0):
+        sent.append(body)
+        raise _conflict_error(url, raw)
+
+    monkeypatch.setattr(driver, "post", conflict)
+    monkeypatch.setattr(driver, "action_headers", lambda *_args: {})
+    if action == "accept":
+        answer = driver.grant_pending_consent("http://fake", CELL, prompt_id=PROMPT)
+        assert answer == {"granted": False, "detail": f"http 409: {detail}"}
+    else:
+        answer = driver.dismiss_pending_consent("http://fake", CELL, prompt_id=PROMPT)
+        assert answer == {"dismissed": [], "failed": [f"{KIND}: http 409: {detail}"]}
+    assert len(sent) == 1 and sent[0]["action"] == action
+    assert [card["key"] for card in comfy.cards] == ["k-1"]
+
+
+@pytest.mark.parametrize("action", ["accept", "dismiss"])
+@pytest.mark.parametrize("raw", [
+    None,
+    b"",
+    b"not-json",
+    b"\xff\xfe",
+    b'["list"]',
+    b'{"ok": false}',
+    b'{"ok": false, "detail": 7}',
+    b'{"ok": false, "detail": " \r\n\t\x00 "}',
+    json.dumps({"ok": False, "detail": "x" * 5000}).encode("utf-8"),
+])
+def test_a_conflict_with_a_malformed_or_oversized_body_falls_back_to_the_http_reason(
+        comfy_factory, monkeypatch, action, raw):
     comfy = comfy_factory(cards=[_card("k-1", KIND, "mine.safetensors")])
     sent: list[dict] = []
 
     def conflict(url, body, headers=None, timeout=120.0):
         sent.append(body)
-        raise urllib.error.HTTPError(url, 409, "Conflict", None, None)
+        raise _conflict_error(url, raw)
 
     monkeypatch.setattr(driver, "post", conflict)
     monkeypatch.setattr(driver, "action_headers", lambda *_args: {})
-    answer = driver.grant_pending_consent("http://fake", CELL, prompt_id=PROMPT)
-    assert answer == {"granted": False, "detail": "http 409: Conflict"}
+    if action == "accept":
+        answer = driver.grant_pending_consent("http://fake", CELL, prompt_id=PROMPT)
+        assert answer == {"granted": False, "detail": "http 409: Conflict"}
+    else:
+        answer = driver.dismiss_pending_consent("http://fake", CELL, prompt_id=PROMPT)
+        assert answer == {"dismissed": [], "failed": [f"{KIND}: http 409: Conflict"]}
     assert len(sent) == 1 and [card["key"] for card in comfy.cards] == ["k-1"]
+
+
+@pytest.mark.parametrize("action", ["accept", "dismiss"])
+def test_a_conflict_sanitizes_control_bytes_and_bounds_long_json_detail(
+        comfy_factory, monkeypatch, action):
+    comfy_factory(cards=[_card("k-1", KIND, "mine.safetensors")])
+    dirty = "\x1b[31mcard\x00\r\ntaken\u2028over " + ("a" * 500)
+    raw = json.dumps({"ok": False, "detail": dirty}).encode("utf-8")
+    sent: list[dict] = []
+
+    def conflict(url, body, headers=None, timeout=120.0):
+        sent.append(body)
+        raise _conflict_error(url, raw)
+
+    monkeypatch.setattr(driver, "post", conflict)
+    monkeypatch.setattr(driver, "action_headers", lambda *_args: {})
+    if action == "accept":
+        recorded = driver.grant_pending_consent("http://fake", CELL, prompt_id=PROMPT)["detail"]
+    else:
+        recorded = driver.dismiss_pending_consent("http://fake", CELL, prompt_id=PROMPT)["failed"][0]
+        assert recorded.startswith(f"{KIND}: ")
+        recorded = recorded.removeprefix(f"{KIND}: ")
+    assert len(sent) == 1 and recorded.startswith("http 409: card taken over ")
+    detail = recorded.removeprefix("http 409: ")
+    assert len(detail) <= driver._CONSENT_ERR_DETAIL_LIMIT and detail.endswith("...")
+    assert not any(ch in detail for ch in ("\r", "\n", "\x00", "\x1b", "\u2028"))

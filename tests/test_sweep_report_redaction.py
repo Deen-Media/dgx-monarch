@@ -218,6 +218,87 @@ def test_a_name_the_redaction_misses_stops_both_writes(tmp_path, monkeypatch):
     assert not (out / "summary_cluster.json").exists()
 
 
+def test_a_single_character_sibling_is_redacted_alone_and_kept_inside_longer_words(
+        tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    finding = "cold leg: host q and Q stopped during quick queue q-1 check"
+    run.write_record(out, "abc123def456", _record("http://127.0.0.1:8191", finding))
+    config = tmp_path / "sweep.toml"
+    config.write_text(f'out_dir = "{out}"\ncomfy_dir = "{tmp_path / "comfy"}"\n'
+                      'driver = "http://127.0.0.1:8191"\nsibling = "q"\nattach_pace_s = 1.0\n')
+    assert report.main(["--config", str(config), "--session", "cluster"]) == 0
+    md = (out / "summary_cluster.md").read_text()
+    js = (out / "summary_cluster.json").read_text()
+    expected = "host [host redacted] and [host redacted] stopped during quick queue q-1 check"
+    for content in (md, js):
+        assert expected in content
+        assert " host q " not in content and " and Q " not in content
+        assert "quick" in content and "queue" in content and "q-1" in content
+
+    # Bypassing redaction on a single-character identity must refuse both files.
+    out2 = tmp_path / "out2"
+    run.write_record(out2, "abc123def456", _record("http://127.0.0.1:8191", finding))
+    config2 = tmp_path / "sweep2.toml"
+    config2.write_text(f'out_dir = "{out2}"\ncomfy_dir = "{tmp_path / "comfy"}"\n'
+                       'driver = "http://127.0.0.1:8191"\nsibling = "q"\nattach_pace_s = 1.0\n')
+    monkeypatch.setattr(matrix, "redact_rig", lambda value, identities: value)
+    with pytest.raises(SystemExit):
+        report.main(["--config", str(config2), "--session", "cluster"])
+    assert not (out2 / "summary_cluster.md").exists()
+    assert not (out2 / "summary_cluster.json").exists()
+
+
+def test_a_single_character_sibling_present_in_report_prose_refuses_both_files(tmp_path):
+    out = tmp_path / "out"
+    run.write_record(out, "abc123def456", _record("http://127.0.0.1:8191", "cold leg: crash"))
+    config = tmp_path / "sweep.toml"
+    config.write_text(f'out_dir = "{out}"\ncomfy_dir = "{tmp_path / "comfy"}"\n'
+                      'driver = "http://127.0.0.1:8191"\nsibling = "a"\nattach_pace_s = 1.0\n')
+    with pytest.raises(SystemExit):
+        report.main(["--config", str(config), "--session", "cluster"])
+    assert not (out / "summary_cluster.md").exists()
+    assert not (out / "summary_cluster.json").exists()
+
+
+def test_markdown_only_and_json_only_leaks_are_each_refused_independently(tmp_path, monkeypatch):
+    # Leak in Markdown alone while JSON stays clean.
+    out_md = tmp_path / "out_md"
+    run.write_record(out_md, "abc123def456", _record("http://127.0.0.1:8191", "cold leg: crash"))
+    cfg_md = tmp_path / "md.toml"
+    cfg_md.write_text(f'out_dir = "{out_md}"\ncomfy_dir = "{tmp_path / "comfy"}"\n'
+                      f'sibling = "{SIBLING}"\nattach_pace_s = 1.0\n')
+    monkeypatch.setattr(report, "render", lambda _payload: f"# leaked {SIBLING}\n")
+    with pytest.raises(SystemExit):
+        report.main(["--config", str(cfg_md), "--session", "cluster"])
+    assert not (out_md / "summary_cluster.md").exists()
+    assert not (out_md / "summary_cluster.json").exists()
+
+    # Leak in JSON alone while Markdown stays clean.
+    out_js = tmp_path / "out_js"
+    run.write_record(out_js, "abc123def456", _record("http://127.0.0.1:8191", f"cold leg: {SIBLING}"))
+    cfg_js = tmp_path / "js.toml"
+    cfg_js.write_text(f'out_dir = "{out_js}"\ncomfy_dir = "{tmp_path / "comfy"}"\n'
+                      f'sibling = "{SIBLING}"\nattach_pace_s = 1.0\n')
+    monkeypatch.setattr(report, "render", lambda _payload: "# clean summary\n")
+    monkeypatch.setattr(matrix, "redact_rig", lambda value, identities: value)
+    with pytest.raises(SystemExit):
+        report.main(["--config", str(cfg_js), "--session", "cluster"])
+    assert not (out_js / "summary_cluster.md").exists()
+    assert not (out_js / "summary_cluster.json").exists()
+
+
+def test_configured_and_recorded_driver_hosts_are_both_redacted(tmp_path):
+    out = tmp_path / "out"
+    run.write_record(out, "abc123def456", _record(
+        "http://rigbox-recorded:8191", "cold leg: rigbox-configured lost rigbox-recorded"))
+    config = tmp_path / "sweep.toml"
+    config.write_text(f'out_dir = "{out}"\ncomfy_dir = "{tmp_path / "comfy"}"\n'
+                      'driver = "http://rigbox-configured:8191"\nattach_pace_s = 1.0\n')
+    assert report.main(["--config", str(config), "--session", "cluster"]) == 0
+    text = _both(out)
+    assert "rigbox-configured" not in text and "rigbox-recorded" not in text
+
+
 def test_the_counts_table_carries_no_rig_name(tmp_path, monkeypatch):
     out = tmp_path / "out"
     config = tmp_path / "sweep.toml"
