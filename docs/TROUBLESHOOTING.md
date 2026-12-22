@@ -2984,8 +2984,10 @@ sentence, then the budget detail from
 A re-queue whose UNET loader ComfyUI kept from an earlier queue gets the same
 refusal from the sampler, or from Identity Gate (DGX Monarch), which says so
 after its first sentence ("The UNET Loader's output came from an earlier queue,
-so the sampler priced this graph, and the Workers loaded nothing."), and its
-budget detail starts `driver-side footprint preflight at the sampler` or
+so the sampler priced this graph, and the Workers loaded nothing."; it starts
+"Another prompt ran beside this one" where ComfyUI's
+`--max-concurrent-workflows` above 1 let one run), and its budget detail starts
+`driver-side footprint preflight at the sampler` or
 `at Identity Gate (DGX Monarch)`.
 For example, the p-h3-image template on one Spark:
 
@@ -3798,7 +3800,7 @@ driver's box` (or the node it is), under this guard's driver-host twin
 free memory on the box. It prices only a graph whose DGX Monarch UNET Loader is
 of a family the loader prices a driver stack for (a family forced on the Init
 node counts, as at the loader), and nothing the loader
-charged at its size in this prompt
+charged at its size in this prompt while no other prompt has run beside it
 ([#82](#82-a-minimax-h3-guide-refuses-at-the-loader-node-for-its-encode) covers
 the encodes). Other packs' loaders and ComfyUI's internal reloads are not
 priced. `DGXM_DISABLE_DRIVER_SPEND_PRICE=1` on the driver turns this pricing
@@ -5926,22 +5928,25 @@ where the driver may do either. Where ComfyUI runs without DynamicVRAM a clip
 carries 6 GiB more, and a VAE ComfyUI does not hold is charged too. The
 refusal is `[dgxm:C guard=driver_footprint_preflight waivable=0]`, starts
 `Add Guide (MiniMax H3) for this 5-frame clip at 448x256 needs ... GiB on the
-driver's box`, gives the room above the floor rounded down, says whether this
-prompt reached the loader, and nothing was encoded, and then says what the
-driver unloaded or released before it, only where it did. Use a shorter clip
-or a smaller canvas, or free memory on the box.
+driver's box`, gives the room above the floor rounded down, says why it was
+priced here (this graph was priced for this prompt without charging the encode
+at its size, the loader has not priced this prompt, or another prompt ran
+beside it) and that nothing was encoded, and then says what the driver unloaded
+or released before it, only where it did. Use a shorter clip or a smaller
+canvas, or free memory on the box.
 Clearing the Sparks (Reset attached mesh) frees what the Workers hold there,
 and the next queue then runs the loader, whose refusal itemises the whole
 graph. The same check prices Reference to Video (MiniMax H3)'s reference video
 at 40 GiB, and the stock loader nodes' files
 ([#56](#56-minimax-h3-render-refused-activation-footprint-preflight)). Where
-the loader charged a spend at its size in this prompt, nothing is priced, and
-the driver log reads `the loader priced this prompt; nothing priced here`; it
-prices nothing either in a graph whose DGX Monarch UNET Loader is not of a
-family the loader prices, the family forced on the Init node (`family_adapter`)
-counting as at the loader. A spend it admits logs one `driver spend price:` line
-with its charge and the room it found. This is a new refusal for a queue that
-today renders only by taking the box under its floor.
+the loader charged a spend at its size in this prompt, and no other prompt has
+run beside it since, nothing is priced, and the driver log reads
+`the loader priced this prompt; nothing priced here`; it prices nothing either
+in a graph whose DGX Monarch UNET Loader is not of a family the loader prices,
+the family forced on the Init node (`family_adapter`) counting as at the loader.
+A spend it admits logs one `driver spend price:` line with its charge and the
+room it found. This is a new refusal for a queue that today renders only by
+taking the box under its floor.
 
 ## 83. A multi-frame guide clip at 1344x768 takes the whole host down
 

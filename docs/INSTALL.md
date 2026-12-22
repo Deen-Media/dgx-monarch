@@ -1287,9 +1287,17 @@ Read this before the first update from 1.4.0, in this order. An install on
    residency. A capacity-rescue consent does not ask again: its key holds no
    ComfyUI commit, and each render stamps the commit it runs on, which a
    Worker refuses only when its own commit differs from the driver's.
-   Keep ComfyUI's `--max-concurrent-workflows` at its default of 1: above 1
-   two prompts can be in flight at once and the driver's readings can mix
-   them, and the pack does not check the flag yet.
+   ComfyUI's `--max-concurrent-workflows` stays at 1 by default, and there
+   nothing changes. Above 1 a second prompt can run while the first waits on an
+   async node, such as an API node. What the UNET Loader priced for a prompt
+   then no longer counts once another has run beside it: each MiniMax H3 guide or
+   reference video encode and each stock loader node the pack prices is checked
+   against the memory free at that moment, and, with the Init node's topology at
+   `auto`, the sampler prices the graph again. With any other topology only the
+   checks at render time run again. So a prompt that renders alone can be refused
+   beside another, and a memory reading in the log counts what both prompts hold.
+   Keep it at 1 for a render that nearly fills the box: a VAE decode after the
+   sampler is never refused, and it gets only the room the other prompt left.
 5. INT8 ConvRot linears now run a Triton GEMM kernel by default, in the
    ComfyUI process and in every actor, with the same output as
    comfy-kitchen's CUTLASS kernel. Triton builds a launcher against the

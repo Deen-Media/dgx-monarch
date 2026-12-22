@@ -16,9 +16,15 @@ A mark is keyed by ComfyUI's running task counter as well as the prompt id
 form, and the queue item's number is the client's priority, so a client that
 sends both again must not find the first queue's marks on the second. Where the
 counter cannot be read, no mark matches and every spend prices live.
+
+Nor does a mark count once another prompt runs beside this one, which ComfyUI's
+``--max-concurrent-workflows`` above 1 allows while this one waits on an async
+node: the loader priced the memory it found, and the other prompt has had the
+turn since. A price taken after that prompt has ended counts again.
 """
 from __future__ import annotations
 
+import contextlib
 import itertools
 import sys
 import threading
@@ -33,7 +39,10 @@ _LOCK = threading.Lock()
 # (prompt id, term). A lost entry prices a spend the loader held; it never
 # skips one.
 _CHARGED: dict[str, int] = {}
-# Process lifetime: the next number of a queue key whose task counter could not be read (queue_key).
+# Session lifetime, capped at _LIMIT, oldest first: the runs that asked for a key while another prompt
+# ran beside them. A lost entry credits a DiT its loader admitted as placed (requeue_price); it skips no price.
+_OVERLAPPED: dict[str, None] = {}
+# Process lifetime: the next number of a queue key that must match no other (queue_key).
 _UNREAD = itertools.count()
 
 
@@ -50,6 +59,12 @@ def node_term(node_id: object) -> str:
     return f"node\x00{node_id}"
 
 
+def _prompt_queue() -> Any:
+    """ComfyUI's prompt queue, or None where this process runs no server."""
+    server = sys.modules.get("server")
+    return getattr(getattr(getattr(server, "PromptServer", None), "instance", None), "prompt_queue", None)
+
+
 def running_item(prompt_id: str | None) -> Any:
     """ComfyUI's running queue item, (number, prompt id, prompt, ...), for this prompt id; None where none is.
 
@@ -59,8 +74,7 @@ def running_item(prompt_id: str | None) -> Any:
     if not prompt_id:
         return None
     try:
-        server = sys.modules.get("server")
-        queue = getattr(getattr(getattr(server, "PromptServer", None), "instance", None), "prompt_queue", None)
+        queue = _prompt_queue()
         if queue is None:
             return None
         running, _queued = queue.get_current_queue_volatile()
@@ -69,43 +83,71 @@ def running_item(prompt_id: str | None) -> Any:
         return None
 
 
-def _running_task_id(queue: Any, prompt_id: str) -> str | None:
-    """ComfyUI's server-assigned task counter key for this running prompt, or None."""
+def _running_task(queue: Any, prompt_id: str) -> tuple[Any, bool | None, int | None] | None:
+    """ComfyUI's task id for this running prompt, whether it has run alone since it started, and, where it is
+    alone now, the counter's next number, which moves when any prompt starts.
+
+    None where the queue shows no such prompt, and in a place where it does not say.
+
+    ``PromptQueue.get`` gives each prompt the counter and adds one, so a prompt has run alone
+    where it is the only one running and the counter stands one past its own. A prompt still
+    queued has taken no counter; one that started counts as having run.
+    """
     currently_running = getattr(queue, "currently_running", None)
     if not isinstance(currently_running, Mapping):
         return None
     mutex = getattr(queue, "mutex", None)
-    if mutex is not None and hasattr(mutex, "__enter__"):
-        with mutex:
-            entries = list(currently_running.items())
-    else:
-        entries = list(currently_running.items())
+    with mutex if mutex is not None and hasattr(mutex, "__enter__") else contextlib.nullcontext():
+        entries, following = list(currently_running.items()), getattr(queue, "task_counter", None)
     for task_id, item in entries:
         if isinstance(item, (list, tuple)) and len(item) > 2 and item[1] == prompt_id:
-            return f"task:{task_id}"
+            if len(entries) > 1:
+                return task_id, False, None
+            if not isinstance(following, int):
+                return task_id, None, None
+            return task_id, following == task_id + 1, following
     return None
 
 
+def void_reason(prompt_id: str | None) -> str:
+    """Why what the loader priced for this prompt may not count; "" where it is alone now and asked for
+    no key while another ran.
+
+    A prompt that started first and has ended is gone from the queue, so ``queue_key`` remembers the overlap.
+    One that asked for no key meanwhile reads as a re-queue does (docs/DESIGN.md section 5.9).
+    """
+    try:
+        task = _running_task(_prompt_queue(), prompt_id) if prompt_id else None
+    except Exception:
+        task = None
+    if task is None or task[1] is None:
+        return "ComfyUI's queue does not say whether another prompt ran beside this one"
+    alone = task[1] and f"{prompt_id}\x00{task[0]}" not in _OVERLAPPED
+    return "" if alone else "another prompt ran beside this one"
+
+
 def queue_key(prompt_id: str) -> str:
-    """This execution of this prompt: its id and ComfyUI's running task counter.
+    """This execution of this prompt while no other starts: its id, its task id and the counter's next number.
 
     ``PromptQueue.currently_running`` keys the running item by the counter
     ``PromptQueue.get`` assigns, which a process never reuses, so two
     executions that reuse both a client's prompt id and its priority number
-    get two keys. Where that counter cannot be read the key is one no later
-    call returns, so no mark and no price record can match it: every spend
-    then prices live, and a sampler prices its queue again. That costs a second
-    price; it never skips one. The queue item's number is no fallback: a client
-    chooses it, as it chooses the prompt id.
+    get two keys. A prompt that starts moves the counter, so what was priced
+    before it matches no key after it, and a price taken once it has ended
+    counts. Where the counter cannot be read, or another prompt is in flight,
+    the key is one no later call returns, so no mark and no price record can
+    match it: every spend then prices live, and a sampler prices its queue
+    again. That costs a second price; it never skips one. The
+    queue item's number is no fallback: a client chooses it, as it chooses the
+    prompt id.
     """
     if prompt_id:
         try:
-            server = sys.modules.get("server")
-            queue = getattr(getattr(getattr(server, "PromptServer", None), "instance", None), "prompt_queue", None)
-            if queue is not None:
-                task_key = _running_task_id(queue, prompt_id)
-                if task_key is not None:
-                    return f"{prompt_id}\x00{task_key}"
+            task = _running_task(_prompt_queue(), prompt_id)
+            if task is not None and task[2] is not None:
+                return f"{prompt_id}\x00task:{task[0]}:{task[2]}"
+            if task is not None and task[1] is False:
+                remember(_OVERLAPPED, f"{prompt_id}\x00{task[0]}", None)
         except Exception:
             pass
     return f"{prompt_id}\x00unread:{next(_UNREAD)}"
@@ -160,3 +202,16 @@ def record(prompt_id: str, term: str, figure: int) -> None:
 def charged(prompt_id: str, term: str) -> int:
     """What the loader charged for this term in this queue of this prompt; 0 where it charged nothing."""
     return _CHARGED.get(_key(prompt_id, term), 0)
+
+
+def why_live(prompt_id: str | None) -> str:
+    """Why a spend of this prompt is priced where it happens, for its refusal."""
+    from .nodes import graph_load_price
+
+    if prompt_id is not None and graph_load_price.priced_any_this_prompt(prompt_id):
+        return "This graph was priced for this prompt, but that price did not charge this at its size."
+    void = void_reason(prompt_id)
+    if void:
+        return f"{void[0].upper()}{void[1:]}, so what the UNET Loader priced does not count here."
+    return ("The UNET Loader has not priced this prompt: ComfyUI kept its output from an earlier queue, "
+            "or runs this node before it.")

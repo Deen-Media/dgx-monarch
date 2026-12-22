@@ -19,13 +19,22 @@ from pathlib import Path
 import pytest
 
 import prompt_queue_helpers
-from dgx_monarch import consent_pending, driver_footprint, driver_unload, mesh_safety, old_model
+from dgx_monarch import (
+    consent_pending,
+    driver_footprint,
+    driver_spend_marks,
+    driver_unload,
+    mesh_safety,
+    old_model,
+)
 from dgx_monarch.nodes import (
     graph_load_price,
     loader_preflight,
     old_model_clear,
+    pending_load_relief,
     recycle_drain,
     requeue_price,
+    residency_record,
     samplers,
 )
 from dgx_monarch.refusal import RefusalClass, parse_leading_refusal_tag
@@ -356,6 +365,204 @@ def test_a_client_that_sends_its_prompt_id_again_is_priced_at_the_sampler(_promp
     assert calls[0] == graph_load_price.SITE_SAMPLER and SAMPLER_SENTENCE in str(raised.value)
 
 
+# A prompt beside another (ComfyUI's --max-concurrent-workflows above 1): the loader's price is stale.
+
+def _priced_by_its_loader(monkeypatch, beside: bool = False):
+    """A first queue the loader node priced and admitted, its DiT load still to come, and the prompt that
+    was in flight before it (``beside``), if any. The queue counts from 0, as only a new process does."""
+    monkeypatch.setattr(driver_spend_marks, "_OVERLAPPED", {})
+    monkeypatch.setattr(residency_record, "_SLOTS", {})
+    monkeypatch.setattr(residency_record, "_UNLOADED", False)
+    queue = prompt_queue_helpers.install(monkeypatch, prompt_queue_helpers.RunningQueue())
+    earlier = queue.begin("prompt-0") if beside else None
+    queue.begin("prompt-1")
+    mesh = _Mesh()
+    assert loader_preflight.preflight_loader_footprint(mesh, DIT, {}, _graph(False)) is None
+    return queue, earlier, mesh
+
+
+@pytest.mark.parametrize("other", ["in flight", "ended", "started first and ended"])
+def test_the_sampler_prices_a_prompt_again_once_another_ran_beside_it(_prompt, monkeypatch, other):
+    """The loader admitted the DiT and the VAE on a box the other prompt has since filled. One that started
+    first and ended leaves this prompt alone in the queue, with a price the loader took before it ended."""
+    queue, beside, mesh = _priced_by_its_loader(monkeypatch, beside=other == "started first and ended")
+    if beside is None:
+        beside = queue.begin("prompt-2")
+    if other != "in flight":
+        queue.end(beside)
+    _comfy_holds(monkeypatch, TE)
+    monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: SHORT_AVAILABLE)
+    calls = _spy(monkeypatch)
+    with pytest.raises(driver_footprint.DriverFootprintCapacityError) as raised:
+        requeue_price.price_cached_loader(_model(mesh), _graph(False))
+    text = str(raised.value)
+    assert calls[0] == graph_load_price.SITE_SAMPLER
+    assert ("Another prompt ran beside this one, so the sampler priced this graph, and the Workers "
+            "loaded nothing.") in text
+    assert "preflight at the sampler (another prompt ran beside this one)" in text
+    assert "earlier queue" not in text
+
+
+def test_the_sampler_charges_a_pending_dit_where_comfys_queue_cannot_be_read(_prompt, monkeypatch):
+    """The loader's price cannot be found again, nor the memo it wrote be trusted: priced as if never priced."""
+    _queue, _beside, mesh = _priced_by_its_loader(monkeypatch)
+    prompt_queue_helpers.install(monkeypatch, types.SimpleNamespace())
+    monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: SHORT_AVAILABLE)
+    with pytest.raises(driver_footprint.DriverFootprintCapacityError) as raised:
+        requeue_price.price_cached_loader(_model(mesh), _graph(False))
+    assert ("ComfyUI's queue does not say whether another prompt ran beside this one, so the sampler priced "
+            "this graph, and the Workers loaded nothing.") in str(raised.value)
+
+
+def test_a_dit_the_workers_hold_is_not_charged_again_beside_another_prompt(_prompt, monkeypatch):
+    """The second price reads the Workers' record, not the memo the loader wrote when it admitted a load
+    still to come: a DiT they hold is in MemAvailable already, so only the VAE beside it is charged."""
+    queue, _beside, mesh = _priced_by_its_loader(monkeypatch)
+    residency_record.placed({"cond": _model(mesh)})
+    queue.begin("prompt-2")
+    _comfy_holds(monkeypatch, TE)
+    monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: 12 * _GIB)
+    calls = _spy(monkeypatch)
+    requeue_price.price_cached_loader(_model(mesh), _graph(False))
+    assert calls == [graph_load_price.SITE_SAMPLER] and consent_pending.pending_cards() == []
+
+
+def test_the_decode_vae_is_charged_beside_another_prompt_and_the_encoder_that_ran_is_not(_prompt, monkeypatch):
+    """ComfyUI holds nothing (it unloads every model after an out of memory error), and the memo of what the
+    loader charged is void with its price: the VAE has yet to load for the decode."""
+    queue, _beside, mesh = _priced_by_its_loader(monkeypatch)
+    residency_record.placed({"cond": _model(mesh)})
+    _comfy_holds(monkeypatch)
+    monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: 8 * _GIB)
+    requeue_price.price_cached_loader(_model(mesh), _graph(False))
+    queue.end(queue.begin("prompt-2"))
+    with pytest.raises(driver_footprint.DriverFootprintCapacityError) as raised:
+        requeue_price.price_cached_loader(_model(mesh), _graph(False))
+    assert "driver models need 10.2 GiB on this box and 8.0 GiB is available" in str(raised.value)
+    monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: 11 * _GIB)
+    requeue_price.price_cached_loader(_model(mesh), _graph(False))
+
+
+def test_a_plain_requeue_with_nothing_held_is_not_charged_the_vae_its_loader_priced(_prompt, monkeypatch):
+    """One prompt at a time: the sampler prices the re-queue, and the memo of what the loader charged stands."""
+    queue, _beside, mesh = _priced_by_its_loader(monkeypatch)
+    residency_record.placed({"cond": _model(mesh)})
+    _comfy_holds(monkeypatch)
+    _prompt.prompt_id = "prompt-2"
+    queue.run("prompt-2")
+    monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: 8 * _GIB)
+    calls = _spy(monkeypatch)
+    requeue_price.price_cached_loader(_model(mesh), _graph(False))
+    assert calls == [graph_load_price.SITE_SAMPLER] and consent_pending.pending_cards() == []
+
+
+@pytest.mark.parametrize("by", ["the sampler", "its own loader"])
+def test_a_price_taken_after_the_other_prompt_ended_counts_until_a_next_one_starts(_prompt, monkeypatch, by):
+    """The prompt that started first: nothing has run since that price, so a second pass, on a box its first
+    pass has filled, is not priced again. A prompt that starts later voids that price too."""
+    queue, _beside, mesh = _priced_by_its_loader(monkeypatch)
+    queue.end(queue.begin("prompt-2"))
+    calls = _spy(monkeypatch)
+    if by == "the sampler":
+        requeue_price.price_cached_loader(_model(mesh), _graph(False))
+    else:
+        assert loader_preflight.preflight_loader_footprint(mesh, DIT, {}, _graph(False)) is None
+    first = [graph_load_price.SITE_SAMPLER if by == "the sampler" else None]
+    assert calls == first
+    assert driver_spend_marks.why_live(_prompt.prompt_id) == (
+        "This graph was priced for this prompt, but that price did not charge this at its size."), "true for both"
+    monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: SHORT_AVAILABLE)
+    requeue_price.price_cached_loader(_model(mesh), _graph(False))
+    assert calls == first, "the second pass takes no second price"
+    queue.end(queue.begin("prompt-3"))
+    with pytest.raises(driver_footprint.DriverFootprintCapacityError):
+        requeue_price.price_cached_loader(_model(mesh), _graph(False))
+    assert calls[len(first)] == graph_load_price.SITE_SAMPLER
+
+
+# What that second price is told of the Workers' record, for each DiT and at each attempt.
+
+def _holds_told(monkeypatch, on_price=None):
+    """A prompt another runs beside, and what each sampler price is told the Workers hold."""
+    queue, _beside, mesh = _priced_by_its_loader(monkeypatch)
+    queue.begin("prompt-2")
+    told: list = []
+
+    def price(_mesh, unet, _options, _graph, site, slot, workers_hold):
+        told.append((unet, workers_hold))
+        if on_price is not None:
+            on_price(len(told))
+
+    monkeypatch.setattr(loader_preflight, "preflight_loader_footprint", price)
+    return mesh, told
+
+
+def test_the_second_price_reads_each_dual_model_dit_in_its_own_slot(_prompt, monkeypatch):
+    mesh, told = _holds_told(monkeypatch)
+    graph = _graph(False)
+    graph["900"] = {"class_type": "DGXMonarchUncondUNETLoader",
+                    "inputs": {"unet_name": DIT_INT8, "weight_dtype": "default"}}
+    residency_record.placed({"cond": _model(mesh), "uncond": _model(mesh, DIT_INT8)})
+    requeue_price.price_cached_loader(_model(mesh), graph, uncond={"unet_name": DIT_INT8, "options": {}})
+    assert told == [(DIT, (True, "")), (DIT_INT8, (True, ""))]
+
+
+def test_the_second_price_charges_a_dit_the_workers_hold_at_another_dtype(_prompt, monkeypatch):
+    mesh, told = _holds_told(monkeypatch)
+    residency_record.placed({"cond": _model(mesh)})
+    cast = types.SimpleNamespace(mesh=mesh, unet_name=DIT, options={"weight_dtype": "fp8_e4m3fn"})
+    requeue_price.price_cached_loader(cast, _graph(False))
+    assert told == [(DIT, (False, ""))]
+
+
+def test_the_second_price_reads_the_record_again_after_always_clear_and_retry(_prompt, monkeypatch):
+    def refuse_first(count):
+        if count == 1:
+            raise old_model.OldModelRefusal("[dgxm:C guard=loader_footprint_preflight] short")
+
+    mesh, told = _holds_told(monkeypatch, refuse_first)
+    residency_record.placed({"cond": _model(mesh)})
+    monkeypatch.setattr(old_model_clear, "clear_for_retry",
+                        lambda *_args, **_kwargs: residency_record.note_unloaded() or True)
+    requeue_price.price_cached_loader(_model(mesh), _graph(False))
+    assert told == [(DIT, (True, "")), (DIT, (False, ""))]
+
+
+def test_the_second_price_asks_the_workers_what_a_failed_render_left(_prompt, monkeypatch):
+    mesh, told = _holds_told(monkeypatch)
+    residency_record.failed(residency_record.dispatched({"cond": _model(mesh)}))
+    row = {"models": {"gpu_evicted": [], "cond": {"request_key": repr((DIT, (), (), "bf16"))}}}
+    monkeypatch.setattr(pending_load_relief, "status_rows_here", lambda _mesh: [row])
+    requeue_price.price_cached_loader(_model(mesh), _graph(False))
+    assert told == [(DIT, (True, ""))]
+
+
+def test_the_second_price_says_when_the_workers_may_hold_the_dit_it_charges(_prompt, monkeypatch):
+    """After a failed render whose Workers do not answer, the refusal names the way out, as a render-site one."""
+    queue, _beside, mesh = _priced_by_its_loader(monkeypatch)
+    queue.begin("prompt-2")
+    residency_record.failed(residency_record.dispatched({"cond": _model(mesh)}))
+    monkeypatch.setattr(pending_load_relief, "status_rows_here", lambda _mesh: [])
+    monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: int(40.0 * _GIB))
+    with pytest.raises(driver_footprint.DriverFootprintCapacityError) as raised:
+        requeue_price.price_cached_loader(_model(mesh), _graph(False))
+    assert f"DiT weights 37.7 GiB ({residency_record.DOUBT_NOTE})" in str(raised.value)
+    assert "not yet loaded" not in str(raised.value)
+
+
+def test_a_prompt_queued_behind_this_one_gets_the_sampler_no_second_price(_prompt, monkeypatch):
+    """One prompt at a time: the next one starts when this one ends, and its own loader's price counts."""
+    queue, _beside, mesh = _priced_by_its_loader(monkeypatch)
+    calls = _spy(monkeypatch)
+    requeue_price.price_cached_loader(_model(mesh), _graph(False))
+    queue.end(0)
+    _prompt.prompt_id = "prompt-2"
+    queue.begin("prompt-2")
+    assert loader_preflight.preflight_loader_footprint(mesh, DIT, {}, _graph(False)) is None
+    requeue_price.price_cached_loader(_model(mesh), _graph(False))
+    assert calls == [None], "the loader's own call and no sampler's"
+
+
 def test_the_same_short_box_with_room_renders(_prompt, monkeypatch):
     mesh = _short_requeue(_prompt, monkeypatch)
     monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: int(94.0 * _GIB))
@@ -387,7 +594,7 @@ def test_a_dual_model_guider_prices_its_second_checkpoint_too(_prompt, monkeypat
                     "inputs": {"unet_name": DIT_INT8, "weight_dtype": "default"}}
     seen: list = []
     monkeypatch.setattr(loader_preflight, "preflight_loader_footprint",
-                        lambda _mesh, unet, _options, _graph, site, slot: seen.append((unet, site, slot)))
+                        lambda _mesh, unet, _options, _graph, site, slot, workers_hold: seen.append((unet, site, slot)))
 
     class Rendered(Exception):
         pass

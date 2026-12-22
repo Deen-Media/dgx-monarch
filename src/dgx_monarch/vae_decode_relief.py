@@ -123,8 +123,8 @@ _SETTLE_S = 0.05
 _INSTALL_LOCK = threading.Lock()
 _STATE = {"state": UNSET}
 # How many of ComfyUI's samplers are running in this process. A decode while one runs is a
-# preview, whichever thread makes it. ComfyUI runs one prompt at a time, so a process-wide
-# count loses nothing against a per-thread one.
+# preview, whichever thread makes it. ComfyUI runs the nodes of one prompt at a time, also
+# with --max-concurrent-workflows above 1, so a process-wide count loses nothing.
 _SAMPLING_LOCK = threading.Lock()
 _SAMPLING = {"depth": 0}
 # The fleet this driver last submitted a render to, held weakly: never what keeps a mesh alive, and

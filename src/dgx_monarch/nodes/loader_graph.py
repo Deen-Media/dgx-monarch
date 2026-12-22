@@ -466,8 +466,8 @@ def _credit_held(terms: DriverStackTerms, held: int, ratio: float, encoders: int
                                   "models this graph loads"))
 
 
-def credited_terms(terms: DriverStackTerms, ratio: float = 1.0) -> DriverStackTerms:
-    """Apply the residency credits: comfy's loaded models, then earlier charges.
+def credited_terms(terms: DriverStackTerms, ratio: float = 1.0, *, charges_count: bool = True) -> DriverStackTerms:
+    """Apply the residency credits: comfy's loaded models, then earlier charges, while ``charges_count``.
 
     A guide or reference encode survives both credits, like render activations:
     each is a transient, and a held model does not show that it has run. The
@@ -482,12 +482,13 @@ def credited_terms(terms: DriverStackTerms, ratio: float = 1.0) -> DriverStackTe
         if read is not None:
             if read[0] < terms.models_bytes:
                 return _credit_held(terms, read[0], ratio, encoders=read[1])
-            return replace(terms, te_bytes=0, vae_bytes=0, model_bytes=0,
-                           credited=True,
+            return replace(terms, te_bytes=0, vae_bytes=0, model_bytes=0, credited=True,
                            credit_reason="comfy already holds loaded models, so "
                                          "the preflight assumes MemAvailable counts this stack")
     named = terms.models
     if named and all(name in _CHARGED_STACK_ARTIFACTS for name in named):
+        if not charges_count:  # the loader's price is void: only the encoders, which have run, are credited
+            return replace(terms, te_bytes=0, credited=True, credit_reason="this graph's encodes have run")
         return replace(terms, te_bytes=0, vae_bytes=0, model_bytes=0,
                        credited=True, credit_reason="an earlier loader node charged this stack")
     return terms

@@ -643,8 +643,8 @@ sections after them list every change.
   the driver may do either; the refusal says which of them ran, and rounds the
   room down so it never prints as the need. That is a new refusal for a queue
   that today renders only by dipping under the floor. Nothing the loader
-  charged at its size in the same prompt is priced again, and nothing in a
-  graph of a family
+  charged at its size in the same prompt is priced again while no other prompt
+  runs beside it, and nothing in a graph of a family
   the loader does not price, a family forced on the Init node counting as at
   the loader. The same holds where ComfyUI runs such a
   node before the loader on a first queue. On 2026-11-13 (dev `0f133d8`,
@@ -1232,6 +1232,12 @@ sections after them list every change.
   the load window, so a short box gets the loader's refusal and what
   would fit, where only the Worker's wall answered before ([TROUBLESHOOTING #52](docs/TROUBLESHOOTING.md#52-driver-side-footprint-preflight-refused-a-render),
   [#93](docs/TROUBLESHOOTING.md#93-a-multi-rank-render-refuses-before-any-rank-loads-and-names-a-box)).
+- With ComfyUI's `--max-concurrent-workflows` above 1, what the UNET Loader
+  priced for a prompt no longer counts once another prompt has run beside it: its
+  encodes and loads on the driver are checked against the memory free then, and,
+  with the topology at `auto`, the sampler prices the graph again, where both
+  were skipped however much the other prompt had loaded. At the default of 1
+  nothing changes ([INSTALL](docs/INSTALL.md#upgrading-from-140)).
 - The Ideogram 4 template keeps its JSON caption in a Text (Multiline) node
   wired to CLIP Text Encode. Typed into CLIP Text Encode's own box, the
   browser's dynamic prompt pass stripped every brace pair on Queue, so a

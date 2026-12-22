@@ -120,7 +120,7 @@ def test_driver_spend_queue_key_uses_task_counter_when_uuid_and_priority_repeat(
     mutex = threading.Lock()
     queue = SimpleNamespace(
         mutex=mutex,
-        currently_running={1: (0, "same-uuid", {})},
+        currently_running={1: (0, "same-uuid", {})}, task_counter=2,
         get_current_queue_volatile=lambda: ([(0, "same-uuid", {})], []),
     )
     server_mod = SimpleNamespace(PromptServer=SimpleNamespace(instance=SimpleNamespace(prompt_queue=queue)))
@@ -131,7 +131,7 @@ def test_driver_spend_queue_key_uses_task_counter_when_uuid_and_priority_repeat(
     driver_spend_marks.record("same-uuid", "node\x001", 10 << 30)
     assert driver_spend_marks.charged("same-uuid", "node\x001") == 10 << 30
 
-    queue.currently_running = {2: (0, "same-uuid", {})}
+    queue.currently_running, queue.task_counter = {2: (0, "same-uuid", {})}, 3
     second_key = driver_spend_marks.queue_key("same-uuid")
     assert second_key != first_key
     assert driver_spend_marks.charged("same-uuid", "node\x001") == 0

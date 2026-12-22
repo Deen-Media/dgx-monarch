@@ -1192,7 +1192,7 @@
     "tests/test_driver_spend_price.py": {
       "test_a_24_gib_reserve_moves_the_line_and_the_words_state_it": "dc16215c4ae3a5bb",
       "test_a_class_another_pack_registered_over_a_wrapped_name_is_named_once": "ad5a25be233066ae",
-      "test_a_clip_short_of_room_refuses_before_anything_encodes": "e09f0913ce152a1d",
+      "test_a_clip_short_of_room_refuses_before_anything_encodes": "4a76246c10067a7a",
       "test_a_clip_vision_file_is_priced_as_the_loader_charges_it": "6a17dbb736fd4202",
       "test_a_clip_whose_activations_do_not_resolve_carries_no_margin": "182d9d9cdf75e734",
       "test_a_config_that_cannot_be_read_leaves_the_init_nodes_reserve": "4d82b39ee0741b5f",
@@ -3138,8 +3138,12 @@
     },
     "tests/test_requeue_price.py": {
       "test_a_client_that_sends_its_prompt_id_again_is_priced_at_the_sampler": "ec1298e93ee160e0",
-      "test_a_dual_model_guider_prices_its_second_checkpoint_too": "e15417c83a72b6e8",
+      "test_a_dit_the_workers_hold_is_not_charged_again_beside_another_prompt": "deb6699ee2f287f2",
+      "test_a_dual_model_guider_prices_its_second_checkpoint_too": "add88a08ba3ee645",
       "test_a_first_run_whose_loader_priced_the_prompt_gets_no_second_price": "1913f1039a6f7a66",
+      "test_a_plain_requeue_with_nothing_held_is_not_charged_the_vae_its_loader_priced": "c15cf02aed2ebcf2",
+      "test_a_price_taken_after_the_other_prompt_ended_counts_until_a_next_one_starts": "a1975c160bb62208",
+      "test_a_prompt_queued_behind_this_one_gets_the_sampler_no_second_price": "73191de9398be6c1",
       "test_a_requeue_whose_encodes_an_earlier_queue_ran_is_not_charged_them_in_the_load_window": "7c36573d1e7a5228",
       "test_a_short_box_refuses_at_the_sampler_with_the_loaders_sentence": "84b52269c580aa4f",
       "test_a_swap_credit_at_the_sampler_does_not_wait_for_encoders_that_ran": "4a162f0c3bb27cf0",
@@ -3150,11 +3154,19 @@
       "test_identity_gate_admits_the_cell_9_requeue_the_unload_makes_room_for": "6aaeb6e2c12efb84",
       "test_identity_gate_prices_a_cached_loader_requeue_before_its_ceremony": "2e712df988a88eb5",
       "test_the_cell_9_requeue_the_unload_makes_room_for_renders": "5ea944a8c31a2375",
+      "test_the_decode_vae_is_charged_beside_another_prompt_and_the_encoder_that_ran_is_not": "254bf3302501405b",
       "test_the_new_design_paragraph_is_wrapped": "ae963ba398c2c6dd",
       "test_the_replay_with_the_dit_held_is_priced_at_the_sampler_and_renders": "a99f855ee94569b2",
       "test_the_same_short_box_with_room_renders": "004fddb80eb09e2e",
+      "test_the_sampler_charges_a_pending_dit_where_comfys_queue_cannot_be_read": "8ccd9df6f21edf06",
       "test_the_sampler_node_refuses_before_any_render_or_worker_call": "9d23d44a5f3a5638",
-      "test_the_sampler_prices_nothing_it_cannot_tie_to_a_deferred_load": "06c74ea74b7f6f6a"
+      "test_the_sampler_prices_a_prompt_again_once_another_ran_beside_it": "857d5beb2f654f50",
+      "test_the_sampler_prices_nothing_it_cannot_tie_to_a_deferred_load": "06c74ea74b7f6f6a",
+      "test_the_second_price_asks_the_workers_what_a_failed_render_left": "3fddca4fa2ce9999",
+      "test_the_second_price_charges_a_dit_the_workers_hold_at_another_dtype": "5b52ed3ffc24dce3",
+      "test_the_second_price_reads_each_dual_model_dit_in_its_own_slot": "d897573e050e9c39",
+      "test_the_second_price_reads_the_record_again_after_always_clear_and_retry": "11a2965c5596d8ee",
+      "test_the_second_price_says_when_the_workers_may_hold_the_dit_it_charges": "80bb0dc32b35bc1e"
     },
     "tests/test_rescue_card_need.py": {
       "test_rescue_card_states_the_priced_need_beside_the_file_size": "809bbddd3d3ef9fa",

@@ -8415,8 +8415,10 @@ def _assert_driver_spend_wraps_seam() -> None:
         runs ``item[2]`` under the id ``item[1]``, through ``e.execute`` before
         0.48.0 or ``await e.execute_async`` from it; a running queue item is
         (number, prompt id, prompt, ...), read with ``get_current_queue_volatile``;
-        and the task id ``PromptQueue.get`` returns keys that item in
-        ``currently_running`` (``_assert_running_task_counter``).
+        the task id ``PromptQueue.get`` returns keys that item in
+        ``currently_running`` (``_assert_running_task_counter``); and the
+        queue's ``task_counter`` shows a prompt that started beside it
+        (``_assert_overlap_voids_the_key``).
     """
     import asyncio
     import importlib
@@ -8566,6 +8568,7 @@ def _assert_driver_spend_wraps_seam() -> None:
         assert running and running[0][1] == "seam-prompt" and running[0][2] == graph, (
             "driver spend wraps seam: a running queue item is no longer (number, prompt id, prompt, ...)")
         _assert_running_task_counter(queue, "seam-prompt", task_id)
+        _assert_overlap_voids_the_key(queue, "seam-prompt", task_id)
     finally:
         for owner, attr, value in kept:
             setattr(owner, attr, value)
@@ -8593,8 +8596,37 @@ def _assert_running_task_counter(queue: object, prompt_id: str, task_id: object)
     assert isinstance(item, (list, tuple)) and len(item) > 2 and item[1] == prompt_id, (
         "driver spend wraps seam: PromptQueue.get's task id no longer keys currently_running with the "
         "prompt id at index 1, so the driver prices every spend live (driver_spend_marks.queue_key)")
-    assert driver_spend_marks._running_task_id(queue, prompt_id) == f"task:{task_id}", (
+    assert driver_spend_marks._running_task(queue, prompt_id) == (task_id, True, task_id + 1), (
         "driver spend wraps seam: the driver no longer reads the running task id ComfyUI assigned")
+
+
+def _assert_overlap_voids_the_key(queue: object, prompt_id: str, task_id: object) -> None:
+    """A prompt that started beside this one voids its key, while in flight and once ended.
+
+    From 0.48.0 ``--max-concurrent-workflows`` lets a second prompt run while the
+    first waits on an async node. The driver tells by ``task_counter``, which
+    ``PromptQueue.get`` moves one past the task id it hands out. A second prompt
+    that only waits in the queue voids nothing, nor does one that starts after
+    this one ended. Without it a mark outlives what another prompt loads.
+    """
+    from dgx_monarch import driver_spend_marks
+
+    def alone(name: str) -> bool:
+        task = driver_spend_marks._running_task(queue, name)
+        return task is not None and task[1]
+
+    queue.put((1, "seam-second", {"1": {}}, {}, [], {}))
+    assert alone(prompt_id), "driver spend wraps seam: a prompt still queued voids the marks of the one that runs"
+    _item, second = queue.get(timeout=1)
+    assert not alone(prompt_id) and not alone("seam-second"), (
+        "driver spend wraps seam: a prompt that started beside this one leaves its marks standing")
+    queue.task_done(second, {}, None)
+    assert not alone(prompt_id), (
+        "driver spend wraps seam: a prompt that started beside this one and ended leaves its marks standing")
+    queue.task_done(task_id, {}, None)
+    queue.put((2, "seam-third", {"1": {}}, {}, [], {}))
+    queue.get(timeout=1)
+    assert alone("seam-third"), "driver spend wraps seam: a prompt that started after the others ended reads no key"
 
 
 def _assert_adaptive_step_samplers_seam() -> None:

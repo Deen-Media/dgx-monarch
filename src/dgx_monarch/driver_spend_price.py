@@ -9,10 +9,12 @@ is priced at the node that makes it (docs/DESIGN.md section 5.9):
   spend charged at least its own size steps aside, and any other is priced live,
   only in a running graph of a family the loader prices a driver stack for, a
   family forced on the Init node included (``driver_spend_settings``).
-- A marked spend is never refused. An unmarked spend is refused only where it
-  would take the box under its floor (``driver_footprint.reserve_bytes`` of the
-  loader's worker arguments, ``uma_reserve_gb`` included) after every rescue
-  that can run: MemAvailable plus this process's unallocated torch pool, after
+- A marked spend is never refused, and a mark counts only where its prompt was
+  alone when it was made and no other has started since. An unmarked spend is
+  refused only where it would take the box under its floor
+  (``driver_footprint.reserve_bytes`` of the loader's worker arguments,
+  ``uma_reserve_gb`` included) after every rescue that can run: MemAvailable
+  plus this process's unallocated torch pool, after
   ``driver_unload.check_with_unload`` unloads what ComfyUI holds and trims the
   Workers' idle caches. The refusal that stands says which of them ran.
 - Priced: Add Guide (MiniMax H3) on its exact canvas and frame count; Reference
@@ -51,6 +53,7 @@ from .driver_spend_marks import (
     node_term,
     remember,
     running_item,
+    why_live,
 )
 from .driver_spend_settings import priced_loader
 from .log import get_logger
@@ -196,14 +199,10 @@ def _context() -> tuple[str | None, str]:
             str(getattr(context, "node_id", "") or ""))
 
 
-def _refusal_text(spend: Spend, needed: int, room: int, floor: int, reached: bool) -> str:
+def _refusal_text(spend: Spend, needed: int, room: int, floor: int, why: str) -> str:
     """The refusal at one reading. It is built before any rescue runs, so it claims none:
     ``driver_unload.check_with_unload`` adds what ran to the one that stands. The need is
     rounded up and the room down, so a room short of the need never prints as the need."""
-    why = ("The UNET Loader priced this prompt but did not charge this at its size."
-           if reached else
-           "The UNET Loader has not priced this prompt: ComfyUI kept its output from an earlier queue, "
-           "or runs this node before it.")
     return (f"{spend.what} needs {_gib_up(needed)} GiB on the driver's box, and the box has "
             f"{_gib_down(max(0, room - floor))} GiB above its {_gib(floor)} GiB floor. {why} Nothing was "
             f"{spend.verb}. {spend.remedy} Clearing the Sparks (Reset attached mesh in the sidebar) also frees what "
@@ -217,10 +216,9 @@ def check(spend: Spend, prompt_id: str | None = None, worker_args: Mapping[str, 
     The floor is the loader's: ``reserve_bytes`` of the worker arguments it reads, 5 GiB where none are read.
     """
     from . import driver_footprint, driver_unload, vae_decode_relief
-    from .nodes import graph_load_price
 
     floor = driver_footprint.reserve_bytes(worker_args)
-    reached = prompt_id is not None and graph_load_price.priced_any_this_prompt(prompt_id)
+    why = why_live(prompt_id)
     seen: list[tuple[int, int, int]] = []
 
     def step() -> None:
@@ -233,7 +231,7 @@ def check(spend: Spend, prompt_id: str | None = None, worker_args: Mapping[str, 
             seen.append((needed, avail, pool))
             return
         raise DriverSpendCapacityError(refusal(
-            RefusalClass.CAPACITY, _refusal_text(spend, needed, avail + pool, floor, reached),
+            RefusalClass.CAPACITY, _refusal_text(spend, needed, avail + pool, floor, why),
             guard=GUARD, waivable=False, troubleshooting=spend.troubleshooting))
 
     try:

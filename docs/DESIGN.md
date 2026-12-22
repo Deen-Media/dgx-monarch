@@ -3417,9 +3417,9 @@ first DGX Monarch node that renders such a queue, a sampler or Identity Gate
 any session or Worker call and at every world, for a checkpoint the loader did
 not price in this queue (each price records the ComfyUI prompt id it ran for
 and the task id ComfyUI's queue gave that run, since a client may send its own
-id and priority twice; where the task id cannot be read the record matches
-nothing, so the sampler prices again), under `auto` only, and only for what is
-not yet held. The DiT is
+id and priority twice; where the task id cannot be read, or another prompt has
+run beside this one since, the record matches nothing, so the sampler prices
+again), under `auto` only, and only for what is not yet held. The DiT is
 charged while its deferred load is pending, as the loader memo reads it: Reset
 attached mesh, Clear and retry and a Clear VRAM node set to `recycle` drain
 that memo, a Worker restart drains it only when a Worker call fails, after this
@@ -3485,6 +3485,30 @@ driver prices the spend at the node that makes it (`driver_spend_price.py`):
   prompt id and priority, checking only their form, so a run sent again finds
   no earlier marks. Where the task id cannot be read no mark matches, and every
   spend is priced live; the comfy seam canary pins the task id.
+- **Another prompt voids the mark.** From 0.48.0 ComfyUI's
+  `--max-concurrent-workflows` above 1 lets a second prompt run while the first
+  waits on an async node, and it takes memory the loader never saw. So a mark,
+  and the record that this prompt was priced, count only while the prompt is
+  the only one `currently_running` holds and no other has started since they
+  were taken: their key carries `task_counter`, which every start moves. A
+  prompt that is only queued has moved nothing and voids nothing. Every spend
+  is then priced live and, under `auto`, the sampler prices the graph again. A
+  price taken once the other prompt has ended counts, so a second pass is not
+  priced again. That price credits the DiT from the record of what the Workers
+  hold, not from the memo the loader wrote when it admitted a load still to
+  come. Where that record cannot say, the refusal does. Nor does the memo of
+  what the loader charged for the driver models credit a VAE that has yet to
+  load. A prompt that started second, whose loader ComfyUI did not run and
+  which asked for no mark before the first one ended, is read as a re-queue:
+  the loader's memos credit its DiT and its VAE in this price, as on any
+  re-queue, and the render-site check that follows reads the record. The price
+  can charge again a text encoder, at 1.15 of its file, or a checkpoint that a
+  stock loader loads on the driver, which has run and which ComfyUI has unloaded
+  since, as any re-queue's does, and so refuse a render that fits. A queue that
+  does not say what ran is taken the same way, and the refusal says which. The
+  UNET Loader's own price still reads its memo, so a loader on an explicit
+  topology credits a DiT that an earlier or overlapping prompt admitted and
+  never loaded; the Workers' own price then decides before the load.
 - **When it prices nothing.** Without the running prompt's graph in hand: the
   executing context gives the prompt and node id, and the prompt queue's
   running item with that id carries the graph. And in a graph none of whose
@@ -3509,8 +3533,8 @@ driver prices the spend at the node that makes it (`driver_spend_price.py`):
   (`graph_live.live_nodes`); where two readings remain, the larger reserve
   stands. A graph with no Init node reads the header alone at the 5 GiB floor;
   a configuration it cannot read leaves the Init node's own reserve.
-- **The promise.** A marked spend is never refused. An unmarked spend is refused
-  only where it would take the box under its floor
+- **The promise.** A spend whose mark counts is never refused. Any other is
+  refused only where it would take the box under its floor
   (`driver_footprint.reserve_bytes`, the loader's) after every rescue that can
   run: the room is MemAvailable plus what this process's torch pool holds
   unallocated, and before it refuses it unloads what ComfyUI holds, as the
@@ -3552,15 +3576,16 @@ driver prices the spend at the node that makes it (`driver_spend_price.py`):
   guard of the frozen vocabulary, with no card, as its own type, so no consent
   card matching the stock-load family offers a slab load for an encode. It
   names the spend, its charge rounded up and the room above the floor rounded
-  down, so a room short of the charge never prints as the charge, says whether
-  this prompt reached the loader (the loader priced it but did not charge this
-  spend at its size, or it has not priced this prompt at all), and that nothing
-  was spent. What the driver unloaded or released before it, or why it kept
+  down, so a room short of the charge never prints as the charge, says why it
+  is priced here (the graph was priced for this prompt, at the loader or the
+  sampler, but this spend not charged at its size; the loader has not priced
+  this prompt; or another prompt ran beside this one), and that nothing was
+  spent. What the driver unloaded or released before it, or why it kept
   ComfyUI's models, it says only where that ran, as every render-site refusal
   does (`driver_unload.py`). Its remedies are a shorter clip, a smaller canvas
   or file, and memory freed on the box; clearing the Sparks frees what the
-  Workers hold there, and
-  the next queue then runs the loader, whose refusal itemises the whole graph.
+  Workers hold there, and the next queue then runs the loader, whose refusal
+  itemises the whole graph.
   A spend it admits logs one line with its charge and room.
   `DGXM_DISABLE_DRIVER_SPEND_PRICE=1` on the driver turns it off, for
   diagnosis. A class another pack registers over one of these names is not
@@ -4088,8 +4113,9 @@ without the ask ([VALIDATION](VALIDATION.md#proof-block-fd03947)). Eight things 
   tracker sees. So `comfy.samplers.CFGGuider.sample` is wrapped with a
   process-wide depth count, the relief does nothing while it is above zero,
   whichever thread the decode comes from, and the decode wrapper is never
-  installed without that guard. ComfyUI runs one prompt at a time, so a
-  process-wide count loses nothing. A sampler that builds its own loop and
+  installed without that guard. ComfyUI runs the nodes of one prompt
+  at a time, also with `--max-concurrent-workflows` above 1, so a process-wide
+  count loses nothing. A sampler that builds its own loop and
   never reaches `CFGGuider.sample` is not counted; for that one the allow-list
   is the whole protection, and it is enough.
 - **Its tests of "in use" are its own.** The render-site unload asks
