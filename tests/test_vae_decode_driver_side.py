@@ -533,6 +533,39 @@ def test_this_packages_shims_on_either_side_leave_the_census_of_a_real_vae_as_it
     assert all(key.startswith(("global torch.cuda.", "global torch.xpu.")) for key in changed[1:])
 
 
+def _new_layer(comfy_ops, scale: float) -> type:
+    """A layer class as ComfyUI would define it inside ``comfy.ops.disable_weight_init``."""
+    made: dict = {}
+    exec("class disable_weight_init:\n"  # noqa: S102
+         "    class AddedNorm(torch.nn.RMSNorm, CastWeightBiasOp):\n"
+         "        def forward(self, input):\n"
+         f"            return super().forward(input) * {scale}\n", vars(comfy_ops), made)
+    return made["disable_weight_init"].AddedNorm
+
+
+def test_a_layer_class_comfyui_adds_is_compared_and_does_not_end_the_split(
+        comfy, vae_file, vae_folder, monkeypatch):
+    """ComfyUI adds layer classes to its operations between releases. No decoder has to use one for the
+    census to meet it, so a new name alone must not end the split. Its code still counts: two machines
+    whose copies of it differ do not agree. A class with a torch base or a weight setup the census does
+    not know is refused as before."""
+    import comfy.ops as comfy_ops
+
+    from dgx_monarch.vae_decode_census import census, differences
+
+    (vae_folder / "wan_small.safetensors").write_bytes(vae_file.read_bytes())
+    vae = load_vae("wan_small.safetensors")
+    label = "class comfy.ops.disable_weight_init.AddedNorm"
+    assert label not in census(vae)
+    readings = []
+    for scale in (1.0, 1.0, 2.0):  # one ComfyUI on two machines, then a changed one
+        monkeypatch.setattr(comfy_ops.disable_weight_init, "AddedNorm", _new_layer(comfy_ops, scale), raising=False)
+        readings.append(census(vae))
+    assert label in readings[0]
+    assert differences(readings[0], readings[1]) == []
+    assert label in differences(readings[0], readings[2])
+
+
 def _census_spy(monkeypatch):
     """Count the driver's census takes; the census itself stays the real one."""
     from dgx_monarch import vae_decode_census

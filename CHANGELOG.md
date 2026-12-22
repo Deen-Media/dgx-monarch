@@ -1663,10 +1663,10 @@ sections after them list every change.
   drops a set whose pin reaches spark rather than assuming modern support, while
   resolving non-spark sets normally
   ([TROUBLESHOOTING #117](docs/TROUBLESHOOTING.md#117-a-render-refuses-because-the-checkpoint-or-a-lora-pins-an-attention-kernel)).
-- The sweep workflow converter (`benchmark/sweep/convert.py`) now rejects
+- The sweep workflow converter (`benchmark/sweep/convert.py`) now refuses
   malformed workflow roots, `nodes` or `links` lists, node objects, sockets,
-  and widget lists with named errors, removes stale converted graphs for failed
-  or deleted templates, and preserves neighboring valid graphs.
+  and widget lists by name. Before, most of them stopped the whole conversion,
+  and its cleanup of stale graphs with it.
 - A Worker now reads the right kind off a loaded file of four formats it took
   for another. A file of ComfyUI's 3, 5 or 6 bit grouped formats
   (`w3a8_int8`, `w5a8_int8`, `w6a8_int8`) reads `w4a8` once loaded, as its
@@ -2985,6 +2985,12 @@ sections after them list every change.
   decode stays on the driver, with one line saying why, and the replacement
   stays in place. Before, the split decoded past it and then removed it
   ([TROUBLESHOOTING #140](docs/TROUBLESHOOTING.md#140-a-vae-decode-did-not-split-over-the-workers)).
+- Worker-assisted VAE decode works again on ComfyUI master, which added the
+  layer class `CenteredRMSNorm` to its operations on 2026-12-22. Every decode
+  then stayed on the driver. A layer class ComfyUI adds there is now compared
+  between both processes like the others. One that builds on a torch class the
+  check does not know, or sets up or places its weights in a way it does not
+  know, still keeps the decode on the driver, with one line saying why.
 - Worker-assisted VAE decode now checks that both processes use matching
   decoder code and settings. A custom node could previously change only the
   driver's units, mixing different decoders in one image without an error.
