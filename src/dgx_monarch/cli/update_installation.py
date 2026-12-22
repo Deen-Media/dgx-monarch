@@ -10,7 +10,13 @@ from pathlib import Path
 from typing import Any
 
 from ..config import ClusterConfig, HostConfig
-from . import lifecycle, update_installation_remote, update_installation_start, update_retire_remote
+from . import (
+    lifecycle,
+    update_installation_remote,
+    update_installation_start,
+    update_retire_proof,
+    update_retire_remote,
+)
 from .lifecycle_generation import (
     _OPERATIONS_LIBRARY,
     SYSTEM_PYTHON,
@@ -133,16 +139,18 @@ def settle_installation(config: ClusterConfig, host: HostConfig, token: str, sna
 
 
 def retire_script(config: ClusterConfig, host: HostConfig, token: str, snapshot: dict[str, Any]) -> str:
-    """The host's retire run: the helper's text, then the retire module's in the same globals.
+    """The host's retire run: the helper's text, then the two retire modules' in the same globals.
 
     It holds the lifecycle lock, like finalize, and not the generation fence,
     so a Worker restart meanwhile still passes its start check.
     """
     request = _change_request(config, host, token, snapshot, "retire")
-    source = Path(update_installation_remote.__file__).read_text(encoding="utf-8")
-    retire_source = Path(update_retire_remote.__file__).read_text(encoding="utf-8")
+    script = Path(update_installation_remote.__file__).read_text(encoding="utf-8")
+    for module in (update_retire_proof, update_retire_remote):
+        text, name = Path(str(module.__file__)).read_text(encoding="utf-8"), module.__name__.rpartition(".")[2]
+        script += "\nexec(compile(" + repr(text) + ", " + repr(name) + ", 'exec'), globals())"
     payload = base64.b64encode(json.dumps(request).encode()).decode()
-    script = source + "\nexec(compile(" + repr(retire_source) + ", 'update_retire_remote', 'exec'), globals())\nretire_installation(json.loads(base64.b64decode(" + repr(payload) + ")))\n"
+    script += "\nretire_installation(json.loads(base64.b64decode(" + repr(payload) + ")))\n"
     shell = "# DGXM_INSTALLATION_OPERATION=retire\n" + SYSTEM_PYTHON + " -I -S -B - <<'DGXM_RETIRE'\n" + script + "DGXM_RETIRE\n"
     return locked_script(config.python_bin, shell)
 

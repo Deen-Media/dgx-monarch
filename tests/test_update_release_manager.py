@@ -894,11 +894,12 @@ def test_retirement_runs_the_real_shipped_helpers_under_the_lock_and_fence(
     scripts: list[str] = []
     no_processes = tmp_path / "proc"
     no_processes.mkdir()
+    (no_processes / "1").symlink_to("/proc/1")  # a host that hides no process shows this one
     constant = 'RETIRE_PROC = Path("/proc")'
 
     def recorded(config, host, script, timeout):
         if _operation(script, "retire"):
-            # The shipped helper scans no process of this machine: only the empty folder.
+            # The shipped helper scans no other process of this machine: only that folder.
             assert script.count(constant) == 1
             script = script.replace(constant, f'RETIRE_PROC = Path("{no_processes}")')
         scripts.append(script)
@@ -1307,6 +1308,36 @@ def test_a_host_confirms_its_retirement_only_with_a_matching_closing_line(stdout
 
     outcome = _read(stdout, returncode)
     assert (outcome.confirmed, outcome.removed, outcome.bytes, outcome.not_removed) == (confirmed, 1, 5, not_removed)
+
+
+@pytest.mark.parametrize(("line", "why"), [
+    ("HELD hidden 4242 (sftp-server)",
+     " (process 4242 (sftp-server) does not show which files it has open, so it may use any of them)"),
+    ("HELD hidden 2718 ((sd-pam))",
+     " (process 2718 ((sd-pam)) does not show which files it has open, so it may use any of them)"),
+    ("HELD used 4242 (python3)", " (process 4242 (python3) uses one)"),
+    ("HELD time", " (the time for removals ran out)"),
+    ("HELD changed", " (the installation or its Worker could not be confirmed again before a removal)"),
+    ("HELD leftover", " (what an earlier removal left of the same slot is still there)"),
+    ("HELD unseen", " (this host hides the processes you may not inspect, so one may use any of them)"),
+    ("HELD failed", " (a rename or a removal failed, for example on a file that is not yours)"),
+    ("HELD something a later version says", ""),
+    ("HELD hidden 4242 (\x1b[31mred)", ""),
+])
+def test_slots_that_stayed_say_what_held_them_and_never_unsettle_the_update(tmp_path: Path, capsys, line, why):
+    """A cleanup put off is no failed update: the host confirmed it, and the next update cleans up."""
+    from dgx_monarch.cli.update_retirement import retirement_status
+
+    manager, _ = _finalized_pair(
+        tmp_path, lambda _host, _script, _timeout: subprocess.CompletedProcess([], 0, f"{line}\nRETIRED 0 0 2\n", ""))
+    assert manager.finalize() == OperationResult(Certainty.SUCCEEDED)
+    capsys.readouterr()
+    result = manager.retire_releases()
+    assert result == OperationResult(Certainty.SUCCEEDED, counts={
+        "releases_retired": 0, "bytes_retired": 0, "releases_not_retired": 4, "hosts_retire_unconfirmed": 0})
+    assert retirement_status(result) == "partial"
+    assert capsys.readouterr().err.splitlines() == [
+        f"2 old release slots on {name} were not removed this time{why}; the next update tries again" for name in ("one", "two")]
 
 
 @pytest.mark.parametrize("unsettled", ["ambiguous", "uncaptured"])

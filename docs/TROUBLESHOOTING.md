@@ -5351,15 +5351,21 @@ unknown doctor, cluster smoke, exact readback or driver commit after target
 start runs one `fail_closed_stop` and nothing more. Inspect each host before
 you start anything. Preconditions and settlement are canonical in
 [INSTALL.md](INSTALL.md#updating). After an update that succeeded, `<n> old
-release slots on <host> were not removed this time; the next update tries
-again` means retirement kept those slots back: a process of yours still uses
-one (a thread of it, where its first thread has exited), a process of yours
-allowed no inspection and named it in its arguments, a process of yours could
-be placed neither by its threads nor by its arguments (which keeps every
-slot), or
-the step ran out of its 120 seconds. The update itself is fine. The slots go
-at the first later verified update that finds no process holding them; the
-rule is in [INSTALL.md](INSTALL.md#verified-activation-and-recovery).
+release slots on <host> were not removed this time (<why>); the next update
+tries again` means retirement kept those slots back. The brackets say why:
+
+- a process of yours uses one;
+- a process of yours does not show which files it has open, such as the
+  `sftp-server` of an open file transfer, which keeps every slot;
+- the host hides the processes you may not inspect, which keeps every slot;
+- the installation or its Worker could not be confirmed again before a removal;
+- what an earlier removal left of the same slot is still there;
+- a rename or a removal failed, for example on a file that is not yours;
+- the 120 seconds for removals ran out.
+
+The update itself is fine. Once the named process has ended, the next verified
+update removes the slots; the rule is in
+[INSTALL.md](INSTALL.md#verified-activation-and-recovery).
 
 **Receipts:** a disclosure-reduced receipt is not automatically safe to
 publish. Review it before sharing, and keep full private logs for omitted

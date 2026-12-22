@@ -5772,6 +5772,7 @@ dgx-monarch/
 │       │                       #   switch, readback, compensation, finalize
 │       ├── update_release_report.py # per-host stderr lines when a release change stops short
 │       ├── update_release_types.py # slot value types, runner seams, metadata checks
+│       ├── update_retire_proof.py # host side: the few uninspectable processes the system vouches for
 │       ├── update_retire_remote.py # host side: remove only release slots proven dead
 │       ├── update_retirement.py # release_retirement step: per-host runs and counts
 │       ├── update_stage_cleanup.py # total pre-activation cleanup settlement

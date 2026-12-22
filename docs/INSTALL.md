@@ -1953,23 +1953,46 @@ starts from the kept slot. It then removes only a slot it can prove dead:
   `compensated`, or a failed guided setup's `closed.json`. A slot that guided
   setup installed has no such mark and stays;
 - no process of yours works in it, runs or maps a file from it, holds a file
-  open in it, or names it in `PYTHONPATH`. Where a process's own reads fail,
-  retirement reads those four facts again through each of its threads: a
+  open in it, or names it in `PYTHONPATH` or in its arguments. A path that a
+  running interpreter added by itself cannot be seen. Where a process's own
+  reads fail, retirement reads those facts again through each of its threads: a
   process whose first thread has exited while others run (a Monarch actor
   shutting down) shows nothing itself, and its live threads still show where
-  they work. The kernel shows those facts only for a process that allows
-  inspection, and some of yours do not: your own `systemd --user` manager,
-  its `(sd-pam)` helper, an `ssh-agent`. A process whose threads refuse for
-  that reason is placed by its argument list, which the kernel always shows
-  you, and holds each slot whose path appears anywhere in an argument and no
-  other. If its threads fail any other way, its thread list cannot be read,
-  or its argument list cannot be read either, every slot stays until the
-  next update.
+  they work. The kernel shows all but the arguments only for a process that
+  allows inspection, and some of yours do not, such as the `sftp-server` of an open
+  file transfer. Such a process can have a file of any slot open, so every old
+  slot stays while it runs, whatever its name or its arguments say. The same
+  holds when its threads fail any other way or its thread list cannot be read.
+  On a host whose `/proc` hides such processes (the `hidepid` mount option),
+  every old slot stays. A slot that a container or sandbox shows under another
+  path is not recognised, so stop such a process before a verified update.
+
+Four processes refuse inspection on an ordinary host and hold only a slot that
+their arguments name, each once the system proves what it is, before and after
+the check:
+
+- your user manager, as the main process of the service the system runs it in;
+- the helper it starts for your login session, by its parent, its control group
+  and its start time;
+- the process of an ssh login, whose parent runs as root and was started by the
+  system's ssh service. If that service restarted since you logged in, your
+  login no longer proves itself and holds the slots until you log out;
+- an `ssh-agent`, whoever started it, by the group that only the system's own
+  `/usr/bin/ssh-agent` gives a process. That program needs no file of a slot.
+  Where the program has no such group, or you are a member of it, the agent
+  holds the slots like any other process.
+
+All of this, and finalize's check with it, is read again right before each
+rename and each removal. A Worker without a process counts as stopped only when
+the user manager says it is stopped, and any doubt ends the removals.
 
 Every other folder stays, including a slot another update is still staging.
 Each slot is renamed to `.retiring-<name>` before removal, so a stop halfway
 leaves nothing that looks like a slot, and the next update removes that
-leftover first. A host starts no new removal after 120 seconds, or once the
+leftover first, unless it is what is left of a slot that must stay. A slot is
+never renamed over such a leftover. When slots stay, the update names the
+process or the reason that held them.
+A host starts no new removal after 120 seconds, or once the
 updater stops reading its output, and the updater waits up to 240 seconds for
 it, the wait for the lifecycle lock included. The receipt step counts the slots
 removed, their bytes, the slots kept back for now and the hosts that did not

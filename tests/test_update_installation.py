@@ -9,10 +9,14 @@ import io
 import json
 import mmap
 import os
+import pwd
+import re
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -20,9 +24,15 @@ from dgx_monarch.cli import update_installation as install
 from dgx_monarch.cli import update_installation_remote as remote
 from dgx_monarch.cli import update_retire_remote as retire_remote
 from dgx_monarch.cli.lifecycle_systemd import hardened_worker_unit, systemd_worker_unit
+from dgx_monarch.cli.update_retirement import _read as _retirement_read
 from dgx_monarch.config import ClusterConfig, HostConfig
 
 TOKEN = "u-111111111111-2222222222222222"  # noqa: S105
+proof = getattr(retire_remote, "proof", retire_remote)  # what proves a process that refuses inspection
+
+
+def _no_agent_program():
+    raise FileNotFoundError(2, "no ssh-agent here")
 
 
 @pytest.fixture
@@ -46,6 +56,12 @@ def layout(tmp_path, monkeypatch):
     # Retirement scans processes; it sees none but those a test starts (see _seen).
     (tmp_path / "proc").mkdir()
     monkeypatch.setattr(retire_remote, "RETIRE_PROC", tmp_path / "proc")
+    _shown(1, parent=0, start=1)  # process 1, which only a host that hides processes does not show
+    # Nor does it ask this machine's system manager or look at its ssh-agent: neither proves
+    # anything unless a test answers for it (see _system and _agent).
+    monkeypatch.setattr(proof, "system_unit", lambda _name: {}, raising=False)
+    monkeypatch.setattr(proof, "agent_program", _no_agent_program, raising=False)
+    monkeypatch.setattr(retire_remote, "SETTLE_S", 0, raising=False)
     snapshot = {"unit": base64.b64encode(unit.read_bytes()).decode(), "live": remote.link_state(live)}
     request = {"operation": "activate", "token": TOKEN, "prior": snapshot, "unit": base64.b64encode(b"new unit\n").decode()}
     return base, unit, external, live, request
@@ -545,10 +561,15 @@ def _seen(*pids: int) -> None:
         (retire_remote.RETIRE_PROC / str(pid)).symlink_to(f"/proc/{pid}", target_is_directory=True)
 
 
-def _retire(request, capsys) -> list[str]:
+def _retire_with_reasons(request, capsys) -> list[str]:
     capsys.readouterr()
     retire_remote.retire_installation({**request, "operation": "retire"})
     return capsys.readouterr().out.strip().splitlines()
+
+
+def _retire(request, capsys) -> list[str]:
+    """What one retirement removed and its closing count, without the reasons slots were held for."""
+    return [line for line in _retire_with_reasons(request, capsys) if not line.startswith("HELD ")]
 
 
 def _finalized(request, capsys):
@@ -694,8 +715,8 @@ def test_a_slot_that_cannot_be_removed_is_counted_and_the_rest_go_on(layout, mon
         return real_rmtree(path, *args, **kwargs)
 
     monkeypatch.setattr(retire_remote.shutil, "rmtree", refuses_one)
-    lines = _retire(request, capsys)
-    assert lines == [f"REMOVED {later.name} 100", "RETIRED 1 1 0"]
+    lines = _retire_with_reasons(request, capsys)
+    assert lines == [f"REMOVED {later.name} 100", "HELD failed", "RETIRED 1 1 0"]
     assert not later.exists()
     monkeypatch.setattr(retire_remote.shutil, "rmtree", real_rmtree)
     # The read-only folder inside does not stop the next run.
@@ -754,6 +775,59 @@ def test_retire_holds_back_a_slot_with_an_open_or_mapped_file(layout, capsys):
     assert _retire(request, capsys)[-1] == "RETIRED 2 0 0"
 
 
+@pytest.mark.parametrize("named", ["script", "code"])
+def test_retire_holds_back_a_slot_only_a_processes_arguments_name(layout, capsys, named):
+    """Python closes a script once it has read it, and code given with -c opens nothing.
+
+    So neither working folder, open files, maps nor PYTHONPATH shows the slot
+    this process imports from later. The control beside it is the slot no process names.
+    """
+    _, request, (used, other) = _two_dead_slots(layout, capsys)
+    site = used / "site"
+    (site / "later.py").write_text("VALUE = 7\n")
+    code = ("import sys\nprint('ready', flush=True)\nsys.stdin.readline()\nimport later\nprint(later.VALUE)\n")
+    (site / "run.py").write_text(code)
+    argv = [str(site / "run.py")] if named == "script" else ["-c", f"import sys\nsys.path.insert(0, {str(site)!r})\n{code}"]
+    child = subprocess.Popen([sys.executable, "-B", *argv], cwd="/", stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                             env={key: value for key, value in os.environ.items() if key != "PYTHONPATH"})
+    try:
+        assert child.stdout is not None and child.stdout.readline() == "ready\n"
+        _seen(child.pid)
+        name = Path(f"/proc/{child.pid}/comm").read_text().strip()
+        assert _retire_with_reasons(request, capsys) == [
+            f"REMOVED {other.name} 100", f"HELD used {child.pid} ({name})", "RETIRED 1 0 1"]
+        assert child.communicate("\n", timeout=30)[0] == "7\n"  # what it imports is still there
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_a_host_that_hides_processes_keeps_every_slot(layout, capsys):
+    """Mounted with hidepid, /proc leaves out the processes this account may not inspect, process 1 among them."""
+    _, request, slots = _two_dead_slots(layout, capsys)
+    shutil.rmtree(retire_remote.RETIRE_PROC / "1")
+    assert _retire_with_reasons(request, capsys) == ["HELD unseen", "RETIRED 0 0 2"]
+    assert all(slot.is_dir() for slot in slots)
+
+
+def test_a_rename_that_fails_says_so(layout, monkeypatch, capsys):
+    _, request, slots = _two_dead_slots(layout, capsys)
+
+    def refuses(_source, _target):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(retire_remote.os, "rename", refuses)
+    assert _retire_with_reasons(request, capsys) == ["HELD failed", "RETIRED 0 2 0"]
+    assert all(slot.is_dir() for slot in slots)
+
+
+def _stat(folder: Path, *, parent: int = 1, start: int = 5000, state: str = "S", comm: str = "worker (a) b") -> None:
+    """``stat`` and ``comm`` as the kernel writes them, readable for every process whoever asks."""
+    pid = folder.name
+    (folder / "stat").write_text(f"{pid} ({comm}) {state} {parent} {'0 ' * 17}{start} 0 0\n")
+    (folder / "comm").write_text(comm + "\n")
+
+
 def _gated_thread(process: Path, tid: int, argv: bytes = b"") -> Path:
     """One thread of a process that blocks inspection, as ``task/<tid>`` shows it.
 
@@ -766,6 +840,7 @@ def _gated_thread(process: Path, tid: int, argv: bytes = b"") -> Path:
         pytest.skip("root ignores file modes, so no read here refuses as the kernel's inspection check does")
     thread = process / "task" / str(tid)
     thread.mkdir(parents=True)
+    _stat(thread)
     (thread / "cmdline").write_bytes(argv)
     for name in ("maps", "environ"):
         (thread / name).write_bytes(b"")
@@ -774,7 +849,8 @@ def _gated_thread(process: Path, tid: int, argv: bytes = b"") -> Path:
     return thread
 
 
-def _guarded(pid: int, argv: list[bytes] | None, *, cwd: Path | None = None) -> Path:
+def _guarded(pid: int, argv: list[bytes] | None, *, cwd: Path | None = None, parent: int = 1, start: int = 5000,
+             comm: str = "agent", group: str = "/user.slice/user.scope") -> Path:
     """A process of this account, in the scan's proc root, whose cwd, fd, maps and environ reads fail.
 
     The kernel gates those four reads behind one check that this account's own
@@ -784,10 +860,13 @@ def _guarded(pid: int, argv: list[bytes] | None, *, cwd: Path | None = None) -> 
     thread refuses as the kernel does (``_gated_thread``). ``argv`` is the
     argument list, which the kernel does not gate; None makes that read fail
     too. ``cwd`` makes the process's cwd read answer, to show that what one
-    source shows is kept when another fails.
+    source shows is kept when another fails. Its parent, start time, short name
+    and control group read for everyone, as the kernel shows them.
     """
     process = retire_remote.RETIRE_PROC / str(pid)
     process.mkdir()
+    _stat(process, parent=parent, start=start, comm=comm)
+    (process / "cgroup").write_text(f"0::{group}\n")
     if cwd is None:
         (process / "cwd").write_bytes(b"")
     else:
@@ -814,6 +893,7 @@ def _exited_leader(pid: int, tid: int, *, cwd: Path, pythonpath: Path | None = N
     process = retire_remote.RETIRE_PROC / str(pid)
     for leader in (process, process / "task" / str(pid)):
         leader.mkdir(parents=True)
+        _stat(leader, state="Z")
         (leader / "fd").mkdir()
         (leader / "maps").write_bytes(b"")
         (leader / "cmdline").write_bytes(b"")
@@ -821,6 +901,7 @@ def _exited_leader(pid: int, tid: int, *, cwd: Path, pythonpath: Path | None = N
         (leader / "environ").chmod(0)
     live = process / "task" / str(tid)
     live.mkdir()
+    _stat(live)
     (live / "cwd").symlink_to(cwd)
     (live / "fd").mkdir()
     (live / "maps").write_bytes(b"")
@@ -829,41 +910,371 @@ def _exited_leader(pid: int, tid: int, *, cwd: Path, pythonpath: Path | None = N
     return process
 
 
-def test_retire_removes_a_dead_slot_beside_a_process_that_blocks_inspection(layout, capsys):
-    """A user manager names no slot in its arguments, so it holds none, and the dead slot goes."""
+def _shown(pid: int, *, parent: int, start: int, uid: int = 0) -> None:
+    """A process whose files all read, such as root's own: the scan finds nothing of a slot in it."""
+    process = retire_remote.RETIRE_PROC / str(pid)
+    (process / "fd").mkdir(parents=True)
+    (process / "cwd").symlink_to("/")
+    for name in ("cmdline", "maps", "environ"):
+        (process / name).write_bytes(b"")
+    (process / "status").write_text(f"Name:\tsshd\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
+    _stat(process, parent=parent, start=start, comm="sshd")
+
+
+MANAGER, HELPER, SSHD, LOGIN, SESSION = 2682, 2718, 6000, 7000, 7001
+
+
+def _system(monkeypatch, *, manager=None, ssh=None, helper=None, login_uid=0, login_parent=SSHD, ssh_uid=0,
+            ssh_name="ssh.service") -> None:
+    """A host with a user manager, its PAM helper and one ssh login, and what its system manager says.
+
+    Numbers and layout are a real host's: the manager's first tick is 793, it
+    finished starting 0.25 s later, and its helper started one tick after it.
+    ``manager``, ``ssh`` and ``helper`` replace single facts. Distributions name
+    the ssh service ``ssh.service`` or ``sshd.service``.
+    """
+    name = f"user@{os.geteuid()}.service"
+    group = f"/user.slice/user-{os.geteuid()}.slice/{name}"
+    units = {
+        name: {"Id": name, "LoadState": "loaded", "ActiveState": "active", "MainPID": str(MANAGER), "ControlGroup": group,
+               "ExecMainStartTimestampMonotonic": "7932869", "ActiveEnterTimestampMonotonic": "8181174", **(manager or {})},
+        ssh_name: {"Id": ssh_name, "LoadState": "loaded", "ActiveState": "active", "MainPID": str(SSHD),
+                   "ControlGroup": f"/system.slice/{ssh_name}", "ExecMainStartTimestampMonotonic": "19231011",
+                   "ActiveEnterTimestampMonotonic": "19239898", **(ssh or {})},
+    }
+    monkeypatch.setattr(proof, "system_unit", lambda asked: units.get(asked, {}), raising=False)
+    _guarded(MANAGER, [b"/usr/lib/systemd/systemd", b"--user"], start=793, comm="systemd", group=group + "/init.scope")
+    _guarded(HELPER, [b"(sd-pam)"], **{"parent": MANAGER, "start": 794, "comm": "(sd-pam)",
+                                       "group": group + "/init.scope", **(helper or {})})
+    _shown(SSHD, parent=1, start=1923, uid=ssh_uid)
+    _shown(LOGIN, parent=login_parent, start=90000, uid=login_uid)
+    _guarded(SESSION, [b"sshd: user@notty"], parent=LOGIN, start=90010, comm="sshd")
+
+
+def _two_dead_slots(layout, capsys):
     base, request = _releases_with_a_prior_slot(layout)
-    dead = _old_slot(base, "u-cccccccccccc-dddddddddddddddd", journal="finalized")
+    slots = [_old_slot(base, name, journal="finalized")
+             for name in ("u-cccccccccccc-dddddddddddddddd", "u-dddddddddddd-eeeeeeeeeeeeeeee")]
     _finalized(request, capsys)
-    _guarded(4242, [b"/usr/lib/systemd/systemd", b"--user"])
-    _guarded(4243, [b"(sd-pam)"])
-    assert _retire(request, capsys) == [f"REMOVED {dead.name} 100", "RETIRED 1 0 0"]
-    assert not dead.exists()
+    return base, request, slots
 
 
-def test_a_process_that_blocks_inspection_holds_the_slots_its_arguments_name(layout, capsys):
-    base, request = _releases_with_a_prior_slot(layout)
-    named = _old_slot(base, "u-cccccccccccc-dddddddddddddddd", journal="finalized")
-    embedded = _old_slot(base, "u-dddddddddddd-eeeeeeeeeeeeeeee", journal="finalized")
-    other = _old_slot(base, "u-eeeeeeeeeeee-ffffffffffffffff", journal="finalized")
-    _finalized(request, capsys)
-    _guarded(4242, [b"python3", b"--source=" + str(named / "site" / "run.py").encode()])
-    # A zombie leader shows no arguments; a live thread of it still does.
-    zombie = _guarded(4243, [])
-    _gated_thread(zombie, 4244, b"python3\0-c\0import sys; sys.path.insert(0, '" + str(embedded / "site").encode() + b"')\0")
-    assert _retire(request, capsys) == [f"REMOVED {other.name} 100", "RETIRED 1 0 2"]
-    assert named.is_dir() and embedded.is_dir() and not other.exists()
+@pytest.mark.parametrize("ssh_name", ["ssh.service", "sshd.service"])
+def test_retire_removes_dead_slots_beside_the_service_processes_the_system_vouches_for(layout, monkeypatch, capsys, ssh_name):
+    """The user manager, its PAM helper and an ssh login refuse inspection on every host; proven, they hold nothing."""
+    _, request, slots = _two_dead_slots(layout, capsys)
+    _system(monkeypatch, ssh_name=ssh_name)
+    assert _retire(request, capsys) == [*(f"REMOVED {slot.name} 100" for slot in slots), "RETIRED 2 0 0"]
 
 
-def test_a_process_that_blocks_inspection_holds_a_slot_its_arguments_name_through_a_symlink(layout, capsys, tmp_path):
-    base, request = _releases_with_a_prior_slot(layout)
-    named = _old_slot(base, "u-cccccccccccc-dddddddddddddddd", journal="finalized")
-    other = _old_slot(base, "u-dddddddddddd-eeeeeeeeeeeeeeee", journal="finalized")
-    _finalized(request, capsys)
-    alias = tmp_path / "alias"
-    alias.symlink_to(named / "site")
-    _guarded(4242, [b"python3", str(alias / "run.py").encode()])
-    assert _retire(request, capsys) == [f"REMOVED {other.name} 100", "RETIRED 1 0 1"]
+@pytest.mark.parametrize("fault", ["arguments", "another-read-error"])
+def test_a_proven_process_that_does_not_read_in_another_way_holds_every_slot(layout, monkeypatch, capsys, fault):
+    """The proof answers for the kernel's own refusal alone, not for arguments or files that fail to read."""
+    _, request, slots = _two_dead_slots(layout, capsys)
+    _system(monkeypatch)
+    manager = retire_remote.RETIRE_PROC / str(MANAGER)
+    broken = manager / "cmdline" if fault == "arguments" else manager / "task" / str(MANAGER) / "maps"
+    broken.unlink()
+    broken.mkdir()  # a read of it fails with EISDIR
+    assert _retire_with_reasons(request, capsys) == [f"HELD hidden {MANAGER} (systemd)", "RETIRED 0 0 2"]
+    assert all(slot.is_dir() for slot in slots)
+
+
+def test_the_name_of_a_process_reaches_the_terminal_as_plain_text(layout, capsys):
+    _, request, _slots = _two_dead_slots(layout, capsys)
+    _guarded(8000, [b"agent"], comm="\x1b[31mred")
+    lines = _retire_with_reasons(request, capsys)
+    assert lines == ["HELD hidden 8000 (??31mred)", "RETIRED 0 0 2"]
+    assert "8000 (??31mred)" in _retirement_read("\n".join(lines), 0).held_for[0]
+
+
+@pytest.mark.parametrize(("argv", "comm"), [
+    ([b"ssh-agent", b"-D"], "ssh-agent"),
+    ([b"python3", b"{first}/site/run.py"], "python3"),
+    ([], "agent"),
+    ([b"/usr/lib/openssh/sftp-server"], "sftp-server"),
+    ([b"/usr/lib/systemd/systemd", b"--user"], "systemd"),
+    ([b"(sd-pam)"], "(sd-pam)"),
+    ([b"sshd: user@notty"], "sshd"),
+], ids=["names-no-slot", "names-one-slot", "no-arguments", "sftp", "named-like-the-manager", "named-like-the-helper",
+        "named-like-a-login"])
+def test_a_process_that_refuses_inspection_holds_every_slot_whatever_it_says_of_itself(layout, monkeypatch, capsys, argv, comm):
+    """It can have a file of any slot open; neither its arguments nor its name says which."""
+    _, request, slots = _two_dead_slots(layout, capsys)
+    _system(monkeypatch)
+    _guarded(8000, [arg.replace(b"{first}", str(slots[0]).encode()) for arg in argv], comm=comm)
+    assert _retire_with_reasons(request, capsys) == [f"HELD hidden 8000 ({comm})", "RETIRED 0 0 2"]
+    assert all(slot.is_dir() for slot in slots)
+
+
+def test_what_an_ssh_login_starts_is_no_login(layout, monkeypatch, capsys):
+    """An sftp server can hold a file of an old slot open; its parent is the login, not the ssh service's own child."""
+    _, request, slots = _two_dead_slots(layout, capsys)
+    _system(monkeypatch)
+    _guarded(7002, [b"sshd: user@internal-sftp"], parent=SESSION, start=90020, comm="sshd")
+    assert _retire_with_reasons(request, capsys) == ["HELD hidden 7002 (sshd)", "RETIRED 0 0 2"]
+    assert all(slot.is_dir() for slot in slots)
+
+
+GROUP = f"/user.slice/user-{os.geteuid()}.slice/user@{os.geteuid()}.service"
+
+
+@pytest.mark.parametrize(("change", "holder"), [
+    ({"manager": {"MainPID": "4000"}}, MANAGER),
+    ({"manager": {"Id": f"user@{os.geteuid() + 1}.service"}}, MANAGER),
+    ({"helper": {"parent": 1}}, HELPER),
+    ({"helper": {"parent": SESSION}}, HELPER),
+    ({"helper": {"group": GROUP + "/app.slice/init.scope"}}, HELPER),
+    ({"helper": {"group": GROUP}}, HELPER),
+    ({"helper": {"start": 820}}, HELPER),
+    ({"helper": {"start": 792}}, HELPER),
+    ({"ssh": {"MainPID": "6001"}}, SESSION),
+    ({"ssh": {"Id": "other.service"}}, SESSION),
+    ({"login_uid": 1000}, SESSION),
+    ({"ssh_uid": 1000}, SESSION),
+    ({"login_parent": 1}, SESSION),
+    ({"login_parent": MANAGER}, SESSION),
+], ids=["another-main-process", "another-unit", "orphaned-helper", "helper-of-another", "helper-in-another-group",
+        "helper-outside-the-scope", "helper-after-the-start", "helper-before-the-manager", "another-ssh-process",
+        "another-ssh-unit", "login-not-root", "ssh-service-not-root", "login-of-a-past-service", "login-of-another-parent"])
+def test_one_wrong_fact_leaves_a_process_unproven_and_holds_every_slot(layout, monkeypatch, capsys, change, holder):
+    _, request, slots = _two_dead_slots(layout, capsys)
+    _system(monkeypatch, **change)
+    _shown(4000, parent=1, start=793)  # the main process the changed manager fact names
+    lines = _retire_with_reasons(request, capsys)
+    assert lines[-1] == "RETIRED 0 0 2" and len(lines) == 2
+    # The manager's own unit proves its helper too, so either may be the one named there.
+    assert re.match(rf"HELD hidden ({holder}|{HELPER if holder == MANAGER else holder}) \(", lines[0])
+    assert all(slot.is_dir() for slot in slots)
+
+
+@pytest.mark.parametrize("silent", ["manager", "ssh"])
+def test_a_service_the_system_manager_does_not_vouch_for_proves_nothing(layout, monkeypatch, capsys, silent):
+    _, request, slots = _two_dead_slots(layout, capsys)
+    _system(monkeypatch)
+    answer = getattr(proof, "system_unit", None)
+    monkeypatch.setattr(proof, "system_unit",
+                        lambda name: {} if name.startswith("ssh") == (silent == "ssh") else answer(name), raising=False)
+    assert _retire(request, capsys) == ["RETIRED 0 0 2"]
+    assert all(slot.is_dir() for slot in slots)
+
+
+def _before_the_second_look(monkeypatch, change) -> None:
+    """Run ``change`` once every process has had its first look and before any has its second."""
+    proofs, looks = getattr(proof, "proofs", None), []
+
+    def look(proc):
+        looks.append(proc)
+        if len(looks) == 2:
+            change()
+        return proofs(proc)
+
+    monkeypatch.setattr(proof, "proofs", look, raising=False)
+
+
+@pytest.mark.parametrize("pid", [MANAGER, HELPER, LOGIN, SESSION, SSHD])
+def test_a_process_replaced_during_the_scan_is_not_proven(layout, monkeypatch, capsys, pid):
+    """The proof is taken before and after; a new start time under the same number is another process."""
+    _, request, slots = _two_dead_slots(layout, capsys)
+    _system(monkeypatch)
+    _before_the_second_look(monkeypatch, lambda: _stat(
+        retire_remote.RETIRE_PROC / str(pid), start=95000,
+        parent={HELPER: MANAGER, LOGIN: SSHD, SESSION: LOGIN}.get(pid, 1)))
+    assert _retire(request, capsys) == ["RETIRED 0 0 2"]
+    assert all(slot.is_dir() for slot in slots)
+
+
+ACCOUNT = pwd.getpwuid(os.geteuid())
+USER, OWN = ACCOUNT.pw_uid, ACCOUNT.pw_gid
+AGENTS = OWN + 7  # the group only the system's ssh-agent gives a process of this account
+
+
+def _agent(monkeypatch, *, program=None, member=(), status=None, argv=(b"/usr/bin/ssh-agent", b"-D"), parent=1) -> Path:
+    """The system's ssh-agent as the kernel shows it, with single facts replaced.
+
+    Ubuntu's program is root's, mode 2755, in a group with no members. It gives
+    up the group at once, so only the saved group id still shows it.
+    """
+    fields = {"st_mode": stat.S_IFREG | 0o2755, "st_uid": 0, "st_gid": AGENTS, **(program or {})}
+    monkeypatch.setattr(proof, "agent_program", lambda: SimpleNamespace(**fields), raising=False)
+    monkeypatch.setattr(proof, "account_groups", lambda _account: [OWN, OWN + 1, *member], raising=False)
+    process = _guarded(8000, list(argv), comm="ssh-agent", parent=parent)
+    rows = {"Name": ["ssh-agent"], "Uid": [USER] * 4, "Gid": [OWN, OWN, AGENTS, OWN], "Groups": [OWN, OWN + 1], **(status or {})}
+    (process / "status").write_text("".join(
+        f"{key}:\t" + "\t".join(map(str, values)) + "\n" for key, values in rows.items() if values is not None))
+    return process
+
+
+@pytest.mark.parametrize("parent", [1, MANAGER, SESSION], ids=["on-its-own", "a-user-service", "a-login-shell"])
+def test_the_systems_ssh_agent_holds_nothing_whoever_started_it(layout, monkeypatch, capsys, parent):
+    """It refuses inspection for as long as a desktop or a shell keeps it, and needs no file of a slot."""
+    _, request, slots = _two_dead_slots(layout, capsys)
+    _system(monkeypatch)
+    _agent(monkeypatch, parent=parent)
+    assert _retire(request, capsys) == [*(f"REMOVED {slot.name} 100" for slot in slots), "RETIRED 2 0 0"]
+
+
+@pytest.mark.parametrize("change", [
+    {"status": {"Gid": [OWN] * 4}},
+    {"status": {"Gid": [OWN, OWN, AGENTS + 1, OWN]}},
+    {"status": {"Gid": [OWN, AGENTS, AGENTS, AGENTS]}},
+    {"status": {"Gid": [AGENTS, OWN, AGENTS, OWN]}},
+    {"status": {"Gid": [OWN, OWN, AGENTS, AGENTS]}},
+    {"status": {"Uid": [USER, USER, USER + 1, USER]}},
+    {"status": {"Uid": [USER + 1, USER, USER, USER]}},
+    {"status": {"Name": ["python3"]}},
+    {"status": {"Groups": [OWN, AGENTS]}},
+    {"status": {"Groups": None}},
+    {"status": {"Gid": None}},
+    {"status": {"Gid": [OWN, OWN, AGENTS]}},
+    {"member": (AGENTS,)},
+    {"program": {"st_mode": stat.S_IFLNK | 0o2755}},
+    {"program": {"st_uid": USER + 1}},
+    {"program": {"st_mode": stat.S_IFREG | 0o755}},
+    {"program": {"st_mode": stat.S_IFREG | 0o2745}},
+    {"program": {"st_mode": stat.S_IFREG | 0o2775}},
+    {"program": {"st_mode": stat.S_IFREG | 0o2757}},
+    {"program": {"st_gid": AGENTS + 1}},
+], ids=["only-named-so", "saved-group-of-another", "group-in-use", "real-group", "file-group", "saved-user", "real-user",
+        "another-name", "process-has-the-group", "no-groups-shown", "no-group-ids-shown", "group-ids-cut-short",
+        "account-has-the-group", "program-a-link", "program-not-roots", "program-gives-no-group", "group-cannot-run-it",
+        "group-can-write-it", "anyone-can-write-it", "program-of-another-group"])
+def test_an_ssh_agent_with_one_wrong_fact_holds_every_slot(layout, monkeypatch, capsys, change):
+    _, request, slots = _two_dead_slots(layout, capsys)
+    _agent(monkeypatch, **change)
+    assert _retire_with_reasons(request, capsys) == ["HELD hidden 8000 (ssh-agent)", "RETIRED 0 0 2"]
+    assert all(slot.is_dir() for slot in slots)
+
+
+@pytest.mark.parametrize("fault", ["no-program", "no-status", "status-twice", "no-account"])
+def test_an_ssh_agent_whose_facts_cannot_be_read_holds_every_slot(layout, monkeypatch, capsys, fault):
+    _, request, slots = _two_dead_slots(layout, capsys)
+    status = _agent(monkeypatch) / "status"
+    if fault == "no-program":
+        monkeypatch.setattr(proof, "agent_program", _no_agent_program, raising=False)
+    elif fault == "no-status":
+        status.unlink()
+    elif fault == "status-twice":
+        status.write_text(status.read_text() * 2)
+    else:
+        def unknown(uid):
+            raise KeyError(f"getpwuid(): uid not found: {uid}")
+
+        monkeypatch.setattr(proof, "pwd", SimpleNamespace(getpwuid=unknown), raising=False)
+    assert _retire_with_reasons(request, capsys) == ["HELD hidden 8000 (ssh-agent)", "RETIRED 0 0 2"]
+    assert all(slot.is_dir() for slot in slots)
+
+
+@pytest.mark.parametrize("moment", ["during-a-look", "between-the-looks"])
+def test_an_ssh_agent_replaced_during_the_scan_is_not_proven(layout, monkeypatch, capsys, moment):
+    _, request, slots = _two_dead_slots(layout, capsys)
+    process = _agent(monkeypatch)
+    program = getattr(proof, "agent_program", None)
+
+    def replace():
+        _stat(process, start=95000, comm="ssh-agent")
+
+    if moment == "between-the-looks":
+        _before_the_second_look(monkeypatch, replace)
+    else:
+        monkeypatch.setattr(proof, "agent_program", lambda: replace() or program(), raising=False)
+    assert _retire_with_reasons(request, capsys) == ["HELD hidden 8000 (ssh-agent)", "RETIRED 0 0 2"]
+    assert all(slot.is_dir() for slot in slots)
+
+
+def test_an_ssh_agent_still_holds_a_slot_its_arguments_name(layout, monkeypatch, capsys):
+    _, request, (named, other) = _two_dead_slots(layout, capsys)
+    _agent(monkeypatch, argv=(b"/usr/bin/ssh-agent", b"-a", str(named / "agent.sock").encode()))
+    assert _retire_with_reasons(request, capsys) == [
+        f"REMOVED {other.name} 100", "HELD used 8000 (ssh-agent)", "RETIRED 1 0 1"]
+
+
+def test_the_agent_program_is_read_itself_and_the_groups_come_from_the_group_database(monkeypatch):
+    asked = []
+    monkeypatch.setattr(proof.os, "lstat", lambda path: asked.append(path) or "the file")
+    monkeypatch.setattr(proof.os, "getgrouplist", lambda name, group: asked.append((name, group)) or [group, 103])
+    assert (proof.agent_program(), proof.account_groups(ACCOUNT)) == ("the file", [OWN, 103])
+    assert asked == ["/usr/bin/ssh-agent", (ACCOUNT.pw_name, OWN)]
+
+
+@pytest.mark.parametrize("shown", ["arguments", "arguments-through-a-symlink", "working-folder"])
+def test_a_proven_process_still_holds_a_slot_it_shows(layout, monkeypatch, capsys, tmp_path, shown):
+    _, request, (named, other) = _two_dead_slots(layout, capsys)
+    _system(monkeypatch)
+    manager = retire_remote.RETIRE_PROC / str(MANAGER)
+    if shown == "working-folder":
+        (manager / "cwd").unlink()
+        (manager / "cwd").symlink_to(named / "site")
+    else:
+        path = named / "site"
+        if shown != "arguments":
+            path = tmp_path / "alias"
+            path.symlink_to(named / "site")
+        (manager / "cmdline").write_bytes(b"systemd\0--source=" + str(path / "run.py").encode() + b"\0")
+    assert _retire_with_reasons(request, capsys) == [
+        f"REMOVED {other.name} 100", f"HELD used {MANAGER} (systemd)", "RETIRED 1 0 1"]
     assert named.is_dir()
+
+
+@pytest.mark.parametrize("then", ["gone", "ended", "readable"])
+def test_a_process_that_is_only_starting_or_ending_holds_nothing(layout, monkeypatch, capsys, then):
+    """The kernel refuses these reads for a moment then; the process is read once more before it counts."""
+    _, request, slots = _two_dead_slots(layout, capsys)
+    process = _guarded(8000, [b"true"])
+    thread = process / "task" / "8000"
+
+    def settles(_seconds):
+        if then == "gone":
+            process.rename(process.parent / "ended")
+        elif then == "ended":
+            _stat(thread, state="Z")
+        else:
+            for name in ("maps", "environ", "fd"):
+                (thread / name).chmod(0o700)
+
+    monkeypatch.setattr(retire_remote.time, "sleep", settles)
+    assert _retire(request, capsys) == [*(f"REMOVED {slot.name} 100" for slot in slots), "RETIRED 2 0 0"]
+
+
+SHOWN = {"Id": "ssh.service", "LoadState": "loaded", "ActiveState": "active", "MainPID": "6000",
+         "ControlGroup": "/system.slice/ssh.service", "ExecMainStartTimestampMonotonic": "19231011",
+         "ActiveEnterTimestampMonotonic": "19239898"}
+
+
+@pytest.mark.parametrize(("change", "code"), [
+    ({}, 0),
+    ({}, 1),
+    ({"LoadState": "not-found", "ActiveState": "inactive", "MainPID": "0"}, 0),
+    ({"ActiveState": "deactivating"}, 0),
+    ({"MainPID": "0"}, 0),
+    ({"MainPID": ""}, 0),
+    ({"MainPID": None}, 0),
+    ({"MainPID": "6000\nMainPID=6001"}, 0),
+    ({"ExecMainStartTimestampMonotonic": "0"}, 0),
+    ({"ActiveEnterTimestampMonotonic": "x"}, 0),
+], ids=["complete", "failed", "absent", "stopping", "no-process", "empty", "missing", "twice", "never-started", "malformed"])
+def test_only_a_complete_answer_about_an_active_service_vouches_for_anything(tmp_path, monkeypatch, change, code):
+    """The host's own ``systemctl show``, asked for exactly these facts of the system manager."""
+    fields = {**SHOWN, **change}
+    text = "".join(f"{key}={value}\n" for key, value in fields.items() if value is not None)
+    asked = []
+
+    def systemctl(command, **options):
+        asked.append((command, options["timeout"]))
+        return subprocess.CompletedProcess(command, code, text, "")
+
+    monkeypatch.setattr(subprocess, "run", systemctl)
+    assert proof.system_unit("ssh.service") == (SHOWN if (change, code) == ({}, 0) else {})
+    assert asked == [(["systemctl", "show", "ssh.service", "--no-pager", *(f"--property={key}" for key in SHOWN)], 10)]
+
+
+@pytest.mark.parametrize("fault", [FileNotFoundError(2, "no systemctl"), subprocess.TimeoutExpired("systemctl", 10)])
+def test_a_system_manager_that_does_not_answer_vouches_for_nothing(monkeypatch, fault):
+    def systemctl(*_args, **_options):
+        raise fault
+
+    monkeypatch.setattr(subprocess, "run", systemctl)
+    assert proof.system_unit("ssh.service") == {}
 
 
 def test_a_live_thread_of_a_process_whose_leader_exited_holds_its_slot(layout, capsys):
@@ -912,54 +1323,186 @@ def test_a_process_whose_arguments_cannot_be_read_either_holds_every_slot(layout
     assert all(slot.is_dir() for slot in slots)
 
 
-def test_a_refused_read_keeps_what_another_source_of_the_same_process_showed(layout, capsys):
-    """The working folder still holds its slot when the environment, maps and open files cannot be read."""
-    base, request = _releases_with_a_prior_slot(layout)
-    working = _old_slot(base, "u-cccccccccccc-dddddddddddddddd", journal="finalized")
-    other = _old_slot(base, "u-dddddddddddd-eeeeeeeeeeeeeeee", journal="finalized")
-    _finalized(request, capsys)
-    _guarded(4242, [b"sleep", b"60"], cwd=working / "site")
-    assert _retire(request, capsys) == [f"REMOVED {other.name} 100", "RETIRED 1 0 1"]
-    assert working.is_dir()
-
-
-@pytest.mark.parametrize("code", [errno.EPERM, errno.EIO], ids=["eperm-argument-fallback", "eio-holds-all-slots"])
-def test_retire_separates_eperm_argument_fallback_from_eio_holding_all_slots(layout, monkeypatch, capsys, code):
-    """EPERM on thread inspection falls back to arguments and holds only named slots; EIO holds every slot."""
-    base, request = _releases_with_a_prior_slot(layout)
-    named = _old_slot(base, "u-cccccccccccc-dddddddddddddddd", journal="finalized")
-    other = _old_slot(base, "u-dddddddddddd-eeeeeeeeeeeeeeee", journal="finalized")
-    _finalized(request, capsys)
-
+@pytest.mark.parametrize("code", [errno.EACCES, errno.EPERM, errno.EIO], ids=errno.errorcode.get)
+@pytest.mark.parametrize("source", ["cwd", "fd", "maps", "environ"])
+def test_one_refused_source_holds_every_slot(layout, monkeypatch, capsys, source, code):
+    """The other three show no slot and the arguments name one; the refused one can hide any."""
+    base, request, slots = _two_dead_slots(layout, capsys)
     process = retire_remote.RETIRE_PROC / "4242"
     task = process / "task" / "4242"
-    (process / "fd").mkdir(parents=True)
-    (task / "fd").mkdir(parents=True)
-    (process / "maps").write_bytes(b"")
-    (task / "maps").write_bytes(b"")
-    (process / "environ").write_bytes(b"")
-    (task / "environ").write_bytes(b"")
-    cmdline = b"python3\0" + str(named / "site" / "run.py").encode() + b"\0"
-    (process / "cmdline").write_bytes(cmdline)
-    (task / "cmdline").write_bytes(cmdline)
-    (process / "cwd").symlink_to(base)
-    (task / "cwd").symlink_to(base)
+    for folder in (process, task):
+        (folder / "fd").mkdir(parents=True)
+        (folder / "maps").write_bytes(b"")
+        (folder / "environ").write_bytes(b"")
+        (folder / "cmdline").write_bytes(b"python3\0" + str(slots[0] / "site" / "run.py").encode() + b"\0")
+        (folder / "cwd").symlink_to(base)
+        _stat(folder, comm="python3")
+    refused = (process / source, task / source)
 
-    real_read_bytes = Path.read_bytes
+    def refusing(real):
+        def read(path, *args, **kwargs):
+            if path in refused:
+                raise OSError(code, os.strerror(code))
+            return real(path, *args, **kwargs)
+        return read
 
-    def gated_read_bytes(self: Path) -> bytes:
-        if self in (process / "environ", task / "environ"):
-            raise OSError(code, os.strerror(code))
-        return real_read_bytes(self)
+    monkeypatch.setattr(os, "readlink", refusing(os.readlink))
+    for name in ("read_bytes", "read_text", "iterdir"):
+        monkeypatch.setattr(Path, name, refusing(getattr(Path, name)))
+    assert _retire_with_reasons(request, capsys) == ["HELD hidden 4242 (python3)", "RETIRED 0 0 2"]
+    assert all(slot.is_dir() for slot in slots)
 
-    monkeypatch.setattr(Path, "read_bytes", gated_read_bytes)
-    lines = _retire(request, capsys)
-    if code == errno.EPERM:
-        assert lines == [f"REMOVED {other.name} 100", "RETIRED 1 0 1"]
-        assert named.is_dir() and not other.exists()
-    else:
-        assert lines == ["RETIRED 0 0 2"]
-        assert named.is_dir() and other.is_dir()
+
+def _leftover(base: Path, name: str) -> Path:
+    folder = base / "releases" / (retire_remote.RETIRING + name)
+    (folder / "site").mkdir(parents=True)
+    (folder / "site" / "payload.bin").write_bytes(b"x" * 100)
+    return folder
+
+
+@pytest.mark.parametrize("kept", ["current", "replaced", "old-worker", "old-link-into-it", "old-worker-in-it"])
+def test_a_leftover_of_a_slot_that_must_stay_is_kept(layout, capsys, kept):
+    """A removal cut short leaves a renamed slot; a rollback may still need what is in it."""
+    base, _, _, live, request = layout
+    name = {"current": TOKEN}.get(kept, "u-cccccccccccc-dddddddddddddddd")
+    leftover = _leftover(base, name)
+    disposable = _leftover(base, "u-dddddddddddd-eeeeeeeeeeeeeeee")
+    if kept == "old-worker":
+        request["prior"]["site"] = str(base / "releases" / name / "site")
+    elif kept == "old-worker-in-it":
+        request["prior"]["site"] = str(leftover / "site")
+    elif kept != "current":
+        live.unlink()
+        live.symlink_to((leftover if kept == "old-link-into-it" else base / "releases" / name) / "site")
+        request["prior"]["live"] = remote.link_state(live)
+    _finalized(request, capsys)
+    assert _retire(request, capsys) == [f"REMOVED {disposable.name[len(retire_remote.RETIRING):]} 100", "RETIRED 1 0 0"]
+    assert (leftover / "site" / "payload.bin").is_file()
+
+
+def test_a_slot_is_never_renamed_over_what_is_left_of_it(layout, capsys):
+    """A rename replaces an empty folder without a word, whoever owns it."""
+    base, request = _releases_with_a_prior_slot(layout)
+    slot = _old_slot(base, "u-cccccccccccc-dddddddddddddddd", journal="finalized")
+    leftover = base / "releases" / (retire_remote.RETIRING + slot.name)
+    leftover.mkdir()
+    leftover.chmod(0o777)  # not provably this user's alone, so it is not cleared first
+    _finalized(request, capsys)
+    assert _retire_with_reasons(request, capsys) == ["HELD leftover", "RETIRED 0 0 1"]
+    assert slot.is_dir() and leftover.is_dir()
+
+
+@pytest.mark.parametrize("change", ["unit", "link", "journal", "mark", "worker", "worker-unknown"])
+def test_a_change_during_the_removals_ends_them(layout, monkeypatch, capsys, change):
+    """What finalize proved is proven again before each removal, not once for all of them."""
+    base, request, slots = _two_dead_slots(layout, capsys)
+    live, journal = base / "src", base / "transactions" / TOKEN
+    real_rmtree = retire_remote.shutil.rmtree
+
+    def removes_then_changes(path, *args, **kwargs):
+        real_rmtree(path, *args, **kwargs)
+        if change == "unit":
+            (Path.home() / ".config/systemd/user/dgxm-worker.service").write_bytes(b"another unit\n")
+        elif change == "link":
+            live.unlink()
+            live.symlink_to(slots[1] / "site")
+        elif change in ("journal", "mark"):
+            (journal / {"journal": "installation.json", "mark": "finalized"}[change]).unlink()
+        elif change == "worker":
+            monkeypatch.setattr(retire_remote, "running_source", lambda _unit: str(slots[1] / "site"))
+        else:
+            monkeypatch.setattr(remote, "unit_state", lambda _unit, **_kwargs: {"MainPID": "0", "ActiveState": "activating", "Job": "7"})
+
+    monkeypatch.setattr(retire_remote.shutil, "rmtree", removes_then_changes)
+    assert _retire_with_reasons(request, capsys) == [f"REMOVED {slots[0].name} 100", "HELD changed", "RETIRED 1 0 1"]
+    assert slots[1].is_dir()
+
+
+@pytest.mark.parametrize("arrives", ["with-the-first-removal", "with-the-rename"])
+def test_a_process_that_arrives_during_the_removals_holds_its_slot(layout, monkeypatch, capsys, arrives):
+    """The processes are read again before each removal, and a slot renamed meanwhile gets its name back."""
+    _, request, (first, second) = _two_dead_slots(layout, capsys)
+
+    def arrive(folder):
+        _shown(8000, parent=1, start=5000)
+        (retire_remote.RETIRE_PROC / "8000" / "cwd").unlink()
+        (retire_remote.RETIRE_PROC / "8000" / "cwd").symlink_to(folder)
+
+    real_rename, real_rmtree = os.rename, retire_remote.shutil.rmtree
+
+    def rename(source, target):
+        real_rename(source, target)
+        if arrives == "with-the-rename" and Path(source) == second:
+            arrive(target)
+
+    def rmtree(path, *args, **kwargs):
+        real_rmtree(path, *args, **kwargs)
+        if arrives == "with-the-first-removal":
+            arrive(second)
+
+    monkeypatch.setattr(retire_remote.os, "rename", rename)
+    monkeypatch.setattr(retire_remote.shutil, "rmtree", rmtree)
+    assert _retire_with_reasons(request, capsys) == [
+        f"REMOVED {first.name} 100", "HELD used 8000 (sshd)", "RETIRED 1 0 1"]
+    assert (second / "site" / "payload.bin").is_file()
+
+
+@pytest.mark.parametrize(("fields", "stopped"), [
+    ({"MainPID": "0", "ActiveState": "inactive", "Job": ""}, True),
+    ({"MainPID": "0", "ActiveState": "failed", "Job": ""}, True),
+    ({"MainPID": "0", "ActiveState": "activating", "Job": "7"}, False),
+    ({"MainPID": "0", "ActiveState": "deactivating", "Job": ""}, False),
+    ({"MainPID": "0", "ActiveState": "active", "Job": ""}, False),
+    ({"MainPID": "0", "ActiveState": "inactive", "Job": "7"}, False),
+    ({"MainPID": "0", "ActiveState": "inactive"}, False),
+    ({"MainPID": "0"}, False),
+    ({"ActiveState": "inactive", "Job": ""}, False),
+    ({"MainPID": "", "ActiveState": "inactive", "Job": ""}, False),
+    ({"MainPID": "00", "ActiveState": "inactive", "Job": ""}, False),
+    ({"MainPID": "x", "ActiveState": "inactive", "Job": ""}, False),
+])
+def test_a_worker_is_stopped_only_when_its_manager_says_so(layout, monkeypatch, capsys, fields, stopped):
+    """No process number in an answer is no proof that no Worker runs from an old slot."""
+    _, request, slots = _two_dead_slots(layout, capsys)
+    monkeypatch.setattr(remote, "unit_state", lambda _unit, **_kwargs: dict(fields))
+    if stopped:
+        assert _retire(request, capsys)[-1] == "RETIRED 2 0 0"
+        return
+    with pytest.raises(ValueError, match="Worker"):
+        retire_remote.retire_installation({**request, "operation": "retire"})
+    assert all(slot.is_dir() for slot in slots)
+
+
+@pytest.mark.parametrize("replaced", ["another-number", "the-same-number"])
+def test_a_worker_replaced_while_it_is_read_is_not_confirmed(layout, monkeypatch, capsys, replaced):
+    base, request, slots = _two_dead_slots(layout, capsys)
+    _shown(4242, parent=1, start=5000)
+    process = retire_remote.RETIRE_PROC / "4242"
+    (process / "environ").write_bytes(b"PYTHONPATH=" + str(base / "src").encode() + b"\0")
+    looks = []
+
+    def state(_unit, **_kwargs):
+        looks.append(1)
+        if len(looks) > 1 and replaced == "the-same-number":
+            _stat(process, start=6000)
+        return {"MainPID": "4243" if len(looks) > 1 and replaced == "another-number" else "4242"}
+
+    monkeypatch.setattr(remote, "unit_state", state)
+    with pytest.raises(ValueError, match="changed while it was read"):
+        retire_remote.retire_installation({**request, "operation": "retire"})
+    assert all(slot.is_dir() for slot in slots)
+
+
+def test_a_hidden_process_costs_one_look_however_many_slots_there_are(layout, monkeypatch, capsys):
+    base, request = _releases_with_a_prior_slot(layout)
+    slots = [_old_slot(base, f"u-cccccccccccc-{index:016x}", journal="finalized") for index in range(6)]
+    _finalized(request, capsys)
+    _guarded(4242, [b"ssh-agent"], comm="ssh-agent")
+    scans = []
+    real = retire_remote._scan_slots_in_use
+    monkeypatch.setattr(retire_remote, "_scan_slots_in_use", lambda releases: scans.append(1) or real(releases))
+    assert _retire_with_reasons(request, capsys) == ["HELD hidden 4242 (ssh-agent)", "RETIRED 0 0 6"]
+    assert len(scans) == 1 and all(slot.is_dir() for slot in slots)
 
 
 def test_retire_reads_the_running_workers_own_source_path(layout, monkeypatch, capsys):
@@ -1357,9 +1900,10 @@ def test_every_system_python_site_reads_the_constant_when_it_renders(monkeypatch
     assert [site for site, text in rendered.items() if "/usr/bin/python3" in text] == []
 
 
-def test_the_shipped_retire_module_is_standard_library_and_python_39():
+@pytest.mark.parametrize("module", [retire_remote, proof], ids=["removal", "proof"])
+def test_the_shipped_retire_module_is_standard_library_and_python_39(module):
     """It runs on the host's system interpreter inside the installation helper, never in the package."""
-    source = Path(retire_remote.__file__).read_text(encoding="utf-8")
+    source = Path(module.__file__).read_text(encoding="utf-8")
     tree = ast.parse(source, feature_version=(3, 9))
     roots = {alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
     roots |= {node.module.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module}

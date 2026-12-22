@@ -3891,16 +3891,18 @@ sections after them list every change.
   that no process of yours still uses; a slot another update is staging, a
   slot guided setup installed, and anything unreadable stay. A process whose
   own reads fail is read again through its threads, so a live thread of a
-  process whose first thread has exited still holds its slot. A process of
-  yours that allows no inspection, such as your `systemd --user` manager or
-  an `ssh-agent`, holds each slot its argument list names, and every slot
-  when that list cannot be read either; so does a process whose threads fail
-  any other way. A slot is
-  renamed before removal, a host starts no new removal after 120 seconds,
-  and the receipt counts the slots removed, their bytes and the slots kept
-  back. Every update used to leave its slot behind and nothing
-  removed them, so a host that updates often filled its disk with old slots
-  over time ([INSTALL](docs/INSTALL.md#verified-activation-and-recovery)).
+  process whose first thread has exited still holds its slot, and so does a
+  process whose arguments alone name it. A process of yours that does not show
+  its open files, such as the `sftp-server` of an open file transfer, holds
+  every old slot of its host; your user manager, the helper it starts, an ssh
+  login and the system's `ssh-agent` are left out once the system proves what
+  they are. A host whose `/proc` hides such processes keeps every slot. All of it
+  is read again right before each rename and each removal, and the update names
+  the process or the reason that held slots. A slot is renamed before removal,
+  a host starts no new removal after 120 seconds, and the receipt counts the
+  slots removed, their bytes and the slots kept back. Every update used to
+  leave its slot behind and nothing removed them, so a host that updates often
+  filled its disk with old slots over time ([INSTALL](docs/INSTALL.md#verified-activation-and-recovery)).
 - Fix: a Worker unit write that fails during a verified update, on a full or
   failing disk, no longer leaves a fixed `dgxm-worker.service.next` file that
   made the rollback's own write fail and every later verified update refuse
