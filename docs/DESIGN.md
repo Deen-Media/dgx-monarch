@@ -237,8 +237,9 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   address keeps reconnecting for a day (`channel_reconnect_timeout`, fixed by
   the Monarch policy), so it re-attaches to a loop that restarted within that
   day; beyond it the recovery is a fresh driver. After every loop restarted, a sampler render that owns
-  its session and keeps the last render's setup, or an explicit loader's
-  eager load, attaches again within that render: the capacity price wait
+  its session and keeps the last render's setup, an explicit loader's eager
+  load, or a Basic Scheduler node outside another render's session, attaches
+  again within that render: the capacity price wait
   ends on the first delivery failure the fault hook records for a fleet host
   and the mesh it prices on (`delivery_faults.py`), and the render compares
   each loop's id with the one it dialed, retires the stale mesh through the
@@ -1900,7 +1901,14 @@ a mask or establish masked-row fidelity. See the
   gain is queue-only and shared-model-only and scales with the control-plane
   fraction: negligible for compute-bound image renders, material for video,
   large latents or many fast renders. The actor lock keeps compute serial, so
-  every latent stays byte-identical.
+  every latent stays byte-identical. Each push waits until fewer than
+  `pipeline_depth` renders are in flight before it prices its render: a render
+  in flight bars the price from unloading the driver's models and trimming the
+  Workers' caches, so depth 1 prices each seed as a single render, and depth 2
+  or more can refuse one that renders alone. From the second push on the price
+  joins the pipeline's own render session, which holds the mesh, since the trim
+  has to claim it. The first push prices outside it, so a changed cluster config
+  can still replace the fleet.
 - The VAE and text encoder stay on the driver as stock ComfyUI nodes, so
   CONDITIONING and LATENT objects flow through the graph as usual and the node
   ecosystem keeps working. Worker-side text encoding is a later
@@ -2434,9 +2442,13 @@ Category **"DGX Monarch"**. The node surface is small by design:
 - `DGXMonarchStatus` / `DGXMonarchClearVRAM`: ops nodes. ClearVRAM returns its
   STRING status at slot 0 and, when a LATENT is connected, passes it through
   slot 1 only after cleanup. With `level=recycle`, the latent is withheld
-  unless the client-owned ProcMesh stop is confirmed. A downstream VAE decode
-  therefore waits until worker model and allocator memory has returned to the
-  OS, without stopping the persistent Worker services.
+  unless the client-owned ProcMesh stop is confirmed. Where every fleet the
+  session holds has a confirmed stop, none is started only to be stopped; a
+  stop not confirmed, a fleet coming up, a cleanup that may still hold one or a
+  failed bring-up goes through `ensure_live`, which refuses where it must
+  (`recycle_drain.nothing_to_stop`). A downstream VAE decode therefore waits
+  until worker model and allocator memory has returned to the OS, without
+  stopping the persistent Worker services.
 
 **Anti-pattern ban:** do not mirror ComfyUI's node tree into this repository.
 Custom sampler and guider ecosystems are supported by *wrapping* the stock
@@ -2805,11 +2817,18 @@ optimizations before dispatching the requested render.
   requests. `authorize_normal_render` still requires a PASS and stamps the
   dispatch stock when none exists.
 - An ordinary abort affects only the combination tested. The next combination
-  through the graph starts with the graph's requested settings. The aborted
-  combination remains denied until its next Gate run resolves it. The session
-  keeps one record per graph and at most 16; past that, the oldest record gives
-  its graph the settings it asked for before it drops, and its own combination
-  reads its denial again at its next render.
+  through the graph starts with the graph's requested settings, given back
+  before its capacity price reads them. Two entries see less than a sampler
+  (`nodes/gate_quarantine_scope.py`). The UNET Loader sees no LoRA, so it goes
+  by files: it gives them back only where the graph loads no file the aborted
+  check ran on, whatever its `weight_dtype` or LoRA stack. Basic Scheduler sees
+  one model, so a pair's quarantine holds there at either of its two. Wired above
+  a LoRA node it sees another combination than the sampler and gives them back:
+  the sampler then prices with them on, and its cached denial turns them off
+  again before the render. The aborted combination remains denied until its next
+  Gate run resolves it. The session keeps one record per graph and at most 16;
+  past that, the oldest record gives its graph the settings it asked for before
+  it drops, and its own combination reads its denial again at its next render.
 - A fault of the Worker fleet is no verdict about the model (since 1.5, a
   reversal on purpose: on the pair one killed actor cost a model its PASS and
   the session its levers). A lost or restarted Worker, a call the actors never

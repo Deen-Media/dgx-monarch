@@ -1003,6 +1003,50 @@ def test_pipeline_push_runs_activation_preflight(monkeypatch):
         pytest.fail(f"expected exactly one preflight call, saw {len(calls)}")
 
 
+@pytest.mark.parametrize(("depth", "in_flight"), [(1, [0, 0, 0, 0]), (2, [0, 1, 1, 1]), (3, [0, 1, 2, 2])])
+def test_each_push_collects_down_to_the_depth_before_it_prices(monkeypatch, depth, in_flight):
+    """At depth 1 the seeds run in sequence, so no render may be in flight while the next one is priced:
+    the price could then neither unload the driver's models nor trim the Workers' caches."""
+    import dgx_monarch.nodes.render_preflight as render_preflight
+
+    monkeypatch.setattr(common, "submit_render", _fake_submit(_State()))
+    pipe = RenderPipeline(depth=depth)
+    seen = []
+    monkeypatch.setattr(render_preflight, "activation_footprint_preflight_for_request",
+                        lambda *_args: seen.append(len(pipe._inflight)))
+    for _ in in_flight:
+        pipe.push(None, {"kind": "ksampler"}, {"samples": None}, 4.5, 10)
+    pipe.drain()
+    assert seen == in_flight
+
+
+@pytest.mark.parametrize("path", ["sequential", "pipelined"])
+def test_a_render_is_priced_with_the_levers_the_graph_asked_for(monkeypatch, path):
+    """Another combination's aborted check turned slab off; the price of this one read it so."""
+    import dgx_monarch.nodes.render_preflight as render_preflight
+    from dgx_monarch.nodes import gate_identity, gate_quarantine_scope
+
+    monkeypatch.setattr(gate_quarantine_scope, "_RECORDS", [])
+    mesh = SimpleNamespace(worker_args={"slab_weights": True}, handle=None, topology_preset="auto")
+    gate_identity.quarantine_unproven_paths(
+        SimpleNamespace(mesh=mesh, unet_name="a.safetensors", options={}, loras=()), RuntimeError("cancelled"))
+    assert mesh.worker_args["slab_weights"] is False
+
+    class Priced(Exception):
+        pass
+
+    def price(model, *_args):
+        raise Priced(model.mesh.worker_args.get("slab_weights"))
+
+    monkeypatch.setattr(render_preflight, "activation_footprint_preflight_for_request", price)
+    model = SimpleNamespace(mesh=mesh, unet_name="b.safetensors", options={}, loras=())
+    with pytest.raises(Priced, match="True"):
+        if path == "sequential":
+            common.run_render(model, {"kind": "ksampler"}, {"samples": None}, 1.0, 2)
+        else:
+            RenderPipeline(depth=1).push(model, {"kind": "ksampler"}, {"samples": None}, 1.0, 2)
+
+
 def test_overlapping_pipelined_dispatches_each_settle_only_their_own_slots(monkeypatch):
     """Two pushes in one prompt, both out at once: the first dispatch names
     cond A and uncond X, the second cond B. The first's collection settles only

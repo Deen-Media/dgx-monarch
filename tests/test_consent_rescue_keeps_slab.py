@@ -664,3 +664,74 @@ def test_a_headless_consent_remade_after_eviction_writes_its_own_grant_row(monke
     cited = [row["consent_id"] for row in _rows(rig, "WAIVER")
              if row.get("waiver_kind") == KIND and row.get("consent_source") == "env"]
     assert cited == [first.consent_id, remade.consent_id]
+
+
+# Another checkpoint after an aborted check -----------------------------------------
+
+
+def _aborted_check(monkeypatch, mesh, checkpoint, *loras, cause=None):
+    """The operator cancels the first-use check of ``checkpoint`` with ``loras`` on this Init node's mesh."""
+    monkeypatch.setattr(gate_identity, "apply_worker_policy", lambda *_args, **_kwargs: [])
+    model = types.SimpleNamespace(mesh=mesh, unet_name=checkpoint, options={},
+                                  loras=tuple({"name": name, "strength": 1.0} for name in loras))
+    gate_identity.force_stock_quarantine(model, mesh.handle, cause=KeyboardInterrupt() if cause is None else cause)
+    assert mesh.worker_args["slab_weights"] is False and mesh.worker_args["lora_low_rss"] is False
+
+
+def _graph_loading(*names):
+    return {str(index): {"class_type": "DGXMonarchUNETLoader", "inputs": {"unet_name": name}}
+            for index, name in enumerate(names)} | {
+        f"{index}s": {"class_type": "DGXMonarchKSampler", "inputs": {"model": [str(index), 0]}}
+        for index in range(len(names))} | {
+        f"{index}v": {"class_type": "SaveLatent", "inputs": {"samples": [f"{index}s", 0]}}
+        for index in range(len(names))}
+
+
+def _load(monkeypatch, mesh, *graph):
+    """The real UNET Loader on this mesh, up to the attach, for a graph that loads these files."""
+    from dgx_monarch.nodes import loaders
+
+    monkeypatch.setattr(loaders, "ensure_live", lambda handle, **_kwargs: handle)
+    return loaders.DGXMonarchUNETLoader().load(mesh, NAME, prompt=_graph_loading(*graph))
+
+
+@pytest.mark.parametrize("cause", [None, RuntimeError("an actor died")], ids=["cancel", "abort"])
+@pytest.mark.parametrize("asked", ["slab_on", "consent"])
+def test_the_loader_prices_another_checkpoint_with_the_levers_the_graph_asked_for(
+        monkeypatch, rig, asked, cause):
+    """The aborted check proved nothing about this file, and the loader refuses before any sampler could give
+    the levers back, so it gave the same refusal on every queue until ComfyUI restarted."""
+    levers = {"lora_low_rss": True, "slab_weights": True} if asked == "slab_on" else {}
+    mesh = _LoaderMesh(dict(levers))
+    mesh.topology_preset = "auto"
+    if asked == "consent":
+        _consent("auto_env", monkeypatch)
+    _aborted_check(monkeypatch, mesh, "other_int8.safetensors", LORA, cause=cause)
+    assert _load(monkeypatch, mesh, NAME)
+    assert mesh.worker_args["slab_weights"] is True
+    assert mesh.worker_args.get("lora_low_rss") is levers.get("lora_low_rss")
+    assert gate_quarantine_scope._RECORDS == []
+
+
+def test_the_loader_offers_the_card_for_another_checkpoint_after_an_aborted_check(monkeypatch, rig):
+    mesh = _LoaderMesh({})
+    mesh.topology_preset = "auto"
+    _aborted_check(monkeypatch, mesh, "other_int8.safetensors")
+    with pytest.raises(driver_footprint.DriverFootprintCapacityError) as raised:
+        _load(monkeypatch, mesh, NAME)
+    assert "waivable=1" in str(raised.value) and "Load with slab residency" in str(raised.value)
+    assert "identity gate for" not in str(raised.value)
+
+
+@pytest.mark.parametrize("graph", [(NAME,), (NAME, "other_int8.safetensors")], ids=["itself", "beside another"])
+@pytest.mark.parametrize("aborted", ["this file", "the other file"])
+def test_the_loader_keeps_the_quarantine_while_the_graph_loads_the_aborted_file(monkeypatch, rig, graph, aborted):
+    """The loader sees no LoRA, so it goes by the files: the sampler and the gate compare the whole combination."""
+    if aborted == "the other file" and len(graph) == 1:
+        pytest.skip("that graph no longer loads the aborted file")
+    mesh = _LoaderMesh(dict(SLAB_ON))
+    mesh.topology_preset = "auto"
+    _aborted_check(monkeypatch, mesh, NAME if aborted == "this file" else graph[1], LORA)
+    with pytest.raises(driver_footprint.DriverFootprintCapacityError, match="restart ComfyUI to clear it"):
+        _load(monkeypatch, mesh, *graph)
+    assert mesh.worker_args == {"lora_low_rss": False, "slab_weights": False}

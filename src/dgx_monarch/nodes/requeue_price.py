@@ -38,6 +38,7 @@ from . import (
     pending_load_relief,
     residency_record,
 )
+from .gate_quarantine_scope import restore_requested_levers
 
 
 def _due(spec: Any, prompt: Mapping) -> bool:
@@ -62,7 +63,11 @@ def price_cached_loader(model: Any, prompt: object, uncond: object = None,
     figures first, its remedies and its cards. An Old model in the way refusal
     takes Always clear and retry as at the loader: one clear, then the same
     price on the fresh fleet, uncaught.
+
+    First of all, the levers another combination's aborted identity check
+    turned off come back: this price, the gate and the render read them.
     """
+    restore_requested_levers(model, dict(uncond) if isinstance(uncond, Mapping) else None)
     if not isinstance(prompt, Mapping):
         return
     specs = [model]

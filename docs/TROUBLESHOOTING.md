@@ -191,9 +191,9 @@ answer.
 **A sampler render attaches again by itself.** A render through KSampler,
 KSampler Advanced or Sampler Custom (DGX Monarch) that owns its render
 session, and whose topology, attention and worker settings are unchanged
-since the last render, carries on after that refusal. So does the eager load
-of a Load Diffusion Model (DGX Monarch) node with an explicit topology, on the
-same condition:
+since the last render, carries on after that refusal. So do the eager load
+of a Load Diffusion Model (DGX Monarch) node with an explicit topology and a
+Basic Scheduler (DGX Monarch) node, on the same condition:
 
 1. It reads every loop's id, the reading every attach takes, and compares it
    with the id this driver dialed.
@@ -848,8 +848,11 @@ variables and the toggle reach that Worker's load before it has to ask.
 **If no card appears:** the refusal names the blocker: a non-safetensors
 checkpoint, FSDP, `compile_dit`, `lora_low_rss` off, `slab_weights=off`, Gate
 quarantine, or insufficient memory even for slab. A session quarantine from an
-identity gate that could not complete names that ceremony; restart ComfyUI to
-clear it. Comfy-managed residency forces slab off and cannot offer this rescue
+identity gate that could not complete names that ceremony. It holds at the
+loader while the graph loads a file that ceremony ran on; restart ComfyUI to
+clear it. A graph that loads none of those files gets its settings back before
+it is priced, with no restart. Comfy-managed residency forces slab off and
+cannot offer this rescue
 ([#62](#62-comfy-managed-residency-what-the-comfy_managed-widget-does-and-everything-it-refuses)).
 A loader `weight_dtype` cast is priced and refused without a rescue card,
 because a slab load under a cast keeps the cast copy beside the file and saves
@@ -3770,7 +3773,10 @@ release in place of the models. The step runs at most once per render and
 only when ComfyUI holds a model. It never runs while a
 render is live in this driver: a pipelined submission behind a render in
 flight, a held or abandoned result lease, or a Worker call in flight keeps the
-models, and the refusal says which. On 2026-11-04 a KSampler Pipeline push
+models, and the refusal says which. KSampler Pipeline waits until fewer than
+`pipeline_depth` renders are in flight before it prices the next seed, so at
+depth 1 no render of its own is in flight then; at 2 or more one can be, and the
+seed can refuse where it renders alone. On 2026-11-04 a KSampler Pipeline push
 behind two MiniMax H3 renders in flight refused that way, keeping the text
 encoder the renders used. The driver asks this of the Workers attached now. A
 reset is not work in flight: ComfyUI caches the Init node's output, so after
@@ -4882,10 +4888,16 @@ Every other INCONCLUSIVE, at ERROR. A check that could not finish the
 comparison it set out to make leaves the fleet in an unmeasured state, so both
 residency settings are disabled. That record names the combination it came from: the model file, its options and its
 LoRA set. The next combination you render through the same graph starts from
-the settings the graph requested and runs its own check, because a check
-that never loaded those bytes proved nothing about them. The combination that
-aborted keeps its residency settings off, and its own next check re-decides
-them. The one exemption to the write itself is a live capacity-rescue consent
+the settings the graph requested, its capacity price included, and runs its own
+check, because a check that never loaded those bytes proved nothing about them.
+The UNET Loader goes by the file: while the graph loads a file the check ran on,
+a loader that runs again keeps both settings off, also with another
+`weight_dtype` or LoRA set
+([#5](#5-loads-fail--oom-on-uma-boxes-dgx-spark-etc)). Basic Scheduler (DGX
+Monarch) keeps them off for either model of a pair the check ran on. The
+combination that aborted keeps its residency settings off, and its own next
+check re-decides them. The one exemption to the write itself is a live
+capacity-rescue consent
 ([#53](#53-a-render-failed-and-the-panel-is-asking-for-one-click)).
 `NO_QUARANTINE_VERDICTS` in `src/dgx_monarch/nodes/gate_inconclusive.py` lists
 the outcomes that write no residency setting into the graph, and
@@ -7386,7 +7398,7 @@ after a Worker restart writes `restart_reattach` after it. A sequence with no
 | `attach_call` | the two halves of one monarch attach: `half=attach_to_workers` is the worker config push, `half=initialized_get` is the wait on the mesh, bounded by its `bound_s` (70 s under the shipped 60 s config-push budget) |
 | `close` | the terminal line, one per attach, with the total duration. `outcome=attached` is the good end. `outcome=poisoned` names the stage that poisoned this session: `transport_enable`; `attach_1_released`, a released fleet's one attempt failing; `attach_1_reread_refused`, an ordinary attach whose first attempt failed and whose reading after it found no id, so no second attempt ran (a released fleet in that case closes as `attach_1_released`); `attach_2_failed`, any other attach failing both attempts (older builds named it `listener_wait`); or `attach_1` or `attach_2`, the first or second attempt cut short by an exception that does not subclass `Exception`, such as `KeyboardInterrupt`, after which no retry runs. `outcome=refused` means no attach ran: `stage=transport_poisoned reason=earlier_attempt` for a session an earlier attach already poisoned, `stage=transport_bind reason=client_bind_mismatch` for a `client_bind` this process cannot switch to, and `stage=proc_id` for a loop whose id the first reading did not carry, or whose torchmonarch is not the driver's, which leaves the session usable. One refusal follows an attach that ran: `stage=proc_id_reread`, a first attempt that failed and a reading after it that found a loop on another torchmonarch, so no second attempt and no restart ran, and the session stays usable ([#8](#8-version-skew-between-hosts)). `stage=exiting` is an attach the driver's own exit reached: no dial after it, or none after the attempt it cut short, and no id reading, second attempt, poison or restart ([#51](#51-a-worker-actor-outlives-its-client-and-holds-tens-of-gib)). `outcome=failed stage=auto_heal` is a pre-attach heal that raised, so no attach ran; `stage=unexpected` is any other escape, carrying the exception class as `evidence` |
 | `post_fail_restart` | the loops the post-failure Worker restart is for and the failure class that prompted it; a `heal_refused` line after it means that it did not go ahead. It lands after the `close`, as `restart_reattach` does |
-| `restart_reattach` | a render, or an explicit loader's eager load, that met Worker loops restarted under its mesh ([#2](#2-every-attach-times-out-after-one-failed-attach)). `outcome=attached` carries the replacement attach's `seq` and lands after its `close`, with `verdict=all`, the loops that `moved`, the `teardown` that retired the stale mesh (`stop_confirmed` or `liveness_release`) and the detour's `wall_s`. `outcome=refused` carries `seq=0`, since no attach ran, and a `reason`: `partial`, `none` or `unknown` for what the id reading found, or `not_retired` for a stale mesh the liveness proof did not release. `outcome=failed` carries the exception class as its `reason`: a replacement attach that raised, whose own `close` names the stage, or an explicit loader's capacity price that refused before that attach ran, which writes no new `close`. `outcome=retired` is a KSampler Pipeline or Identity Gate render that retired the stale mesh and refused, with `seq=0`, `verdict=all`, its `teardown` and `reason=pinned_session`; such a render's `outcome=refused` reasons start with `pinned_`: `pinned_partial`, `pinned_none` or `pinned_unknown` for the reading, `pinned_leases_held`, `pinned_teardown_in_progress` or `pinned_prior_stop_unknown` for what kept the fleet as before, and `pinned_not_retired` |
+| `restart_reattach` | a render, an explicit loader's eager load or a Basic Scheduler node, that met Worker loops restarted under its mesh ([#2](#2-every-attach-times-out-after-one-failed-attach)). `outcome=attached` carries the replacement attach's `seq` and lands after its `close`, with `verdict=all`, the loops that `moved`, the `teardown` that retired the stale mesh (`stop_confirmed` or `liveness_release`) and the detour's `wall_s`. `outcome=refused` carries `seq=0`, since no attach ran, and a `reason`: `partial`, `none` or `unknown` for what the id reading found, or `not_retired` for a stale mesh the liveness proof did not release. `outcome=failed` carries the exception class as its `reason`: a replacement attach that raised, whose own `close` names the stage, or an explicit loader's capacity price that refused before that attach ran, which writes no new `close`. `outcome=retired` is a KSampler Pipeline or Identity Gate render that retired the stale mesh and refused, with `seq=0`, `verdict=all`, its `teardown` and `reason=pinned_session`; such a render's `outcome=refused` reasons start with `pinned_`: `pinned_partial`, `pinned_none` or `pinned_unknown` for the reading, `pinned_leases_held`, `pinned_teardown_in_progress` or `pinned_prior_stop_unknown` for what kept the fleet as before, and `pinned_not_retired` |
 
 **Read the attach timings first.** Each `phase=attach` line follows the `attach_call`
 lines of its attempt, which split its duration between the config push and the
@@ -7696,7 +7708,10 @@ Animate 2 memory-saving template uses this order; the standard INT8 template
 keeps its model loaded. The node returns the latent unchanged only after the
 client-owned actors have retired; persistent Worker services and driver models
 stay available. The next distributed render pays a fresh actor setup and model
-load.
+load. When every fleet of this ComfyUI session has a confirmed stop, there is
+nothing to retire: the node starts no fleet and returns the latent at once. A
+stop that timed out, or a failed bring-up, still withholds the latent while it
+is unresolved.
 
 If the node reports that the recycle did not complete, it blocks decode. Let
 active render and result leases finish, or inspect the reported lifecycle

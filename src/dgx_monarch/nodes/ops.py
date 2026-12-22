@@ -117,8 +117,14 @@ class DGXMonarchClearVRAM:
     def clear(self, mesh: MeshSpec, level: str = "soft", include_driver: bool = True,
               samples=None):
         from ..telemetry import emit
+        from . import recycle_drain
 
-        handle = ensure_live(mesh.handle)
+        # Every fleet's stop is confirmed: a new one would come up only to be
+        # stopped, and ``recycle_detailed`` on the stopped handle answers that
+        # it already is. A stop not confirmed is ``ensure_live``'s to refuse.
+        stopped = (level == "recycle" and getattr(mesh.handle, "teardown_complete", False)
+                   and recycle_drain.nothing_to_stop())
+        handle = mesh.handle if stopped else ensure_live(mesh.handle)
         if level == "recycle":
             # The typed path checks active sessions and sample-result leases
             # under the lifecycle lock before any destructive action. There is
@@ -130,8 +136,6 @@ class DGXMonarchClearVRAM:
                 # The same drain the /dgxm/recycle route runs: this node stops
                 # the procs through the same call, so without it the driver's
                 # residency memos would credit weights the next fleet lacks.
-                from . import recycle_drain
-
                 recycle_drain.drop_residency_memos()
                 results["recycled"] = outcome.detail
             else:

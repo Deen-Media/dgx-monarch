@@ -1320,3 +1320,58 @@ def test_a_single_fail_quarantines_a_pair_only_when_it_is_the_conditional_model(
         assert gate_quarantine_scope.combination(a, _UNCOND) not in line
     else:
         assert quarantined is None
+
+
+def test_a_dual_models_quarantine_holds_at_the_loader_of_either_file():
+    """A dual check proved nothing of the pair: neither loader gives the levers back, a third file's does."""
+    model = _graph(slab_weights=True, lora_low_rss=True)
+    uncond = {"unet_name": "uncond.safetensors", "options": {}, "loras": []}
+    gate_quarantine_scope.write_scoped_quarantine(
+        model, {"slab_weights": False, "lora_low_rss": False}, RuntimeError("actor died"), uncond=uncond)
+    for name in (model.unet_name, "uncond.safetensors"):
+        assert gate_quarantine_scope.restore_for_load(model.mesh, name) == []
+    assert gate_quarantine_scope.restore_for_load(model.mesh, "third.safetensors", {"uncond.safetensors"}) == []
+    assert model.mesh.worker_args == {"slab_weights": False, "lora_low_rss": False}
+    assert sorted(gate_quarantine_scope.restore_for_load(model.mesh, "third.safetensors", {"fourth.safetensors"})
+                  ) == ["lora_low_rss", "slab_weights"]
+    assert model.mesh.worker_args == {"slab_weights": True, "lora_low_rss": True}
+
+
+def test_a_quarantine_that_names_no_file_holds_at_every_loader(monkeypatch):
+    """A record that could not be bound to its combination is not the loader's to end."""
+    unreadable = iter([RuntimeError("unreadable")])
+
+    def label(*_args):
+        for error in unreadable:  # the binding's call; the log line's comes after it
+            raise error
+        return "a combination"
+
+    monkeypatch.setattr(gate_quarantine_scope, "combination_label", label)
+    model = _graph(slab_weights=True, lora_low_rss=True)
+    gate_identity.quarantine_unproven_paths(model, RuntimeError("actor died"))
+    assert gate_quarantine_scope.restore_for_load(model.mesh, "another.safetensors") == []
+    assert model.mesh.worker_args == {"slab_weights": False, "lora_low_rss": False}
+
+
+def test_every_entry_gives_the_levers_back_before_it_prices():
+    """The capacity price reads the levers too: priced first, another combination's quarantine refused a
+    load that the graph's own settings admit."""
+    import inspect
+
+    from dgx_monarch.nodes import common, gate_node, loaders, pipeline, requeue_price, samplers
+
+    def before(entry, first: str, then: str) -> bool:
+        source = inspect.getsource(entry)
+        return first in source and source.index(first) < source.index(then)
+
+    price = "activation_footprint_preflight_for_request("
+    assert before(common.run_render, "_restore_requested_levers(model", price)
+    assert before(pipeline.RenderPipeline._push_bound, "common._restore_requested_levers(model", price)
+    assert before(loaders.DGXMonarchUNETLoader.load, "restore_for_load(mesh", "preflight_loader_footprint(")
+    assert before(requeue_price.price_cached_loader, "restore_requested_levers(model", "_price(")
+    assert before(samplers.DGXMonarchBasicScheduler.get_sigmas, "restore_for_sigmas(model)", "sigma_load.compute(")
+    # Every sampler, the seed sweep and the Identity Gate node reach that one first.
+    for node in (samplers.DGXMonarchKSampler, samplers.DGXMonarchKSamplerPipeline,
+                 samplers.DGXMonarchKSamplerAdvanced, samplers.DGXMonarchSamplerCustom):
+        assert "requeue_price.price_cached_loader(model, prompt" in inspect.getsource(node.sample)
+    assert before(gate_node, "requeue_price.price_cached_loader(model", "runtime.run_identity_ceremony(")

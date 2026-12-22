@@ -86,6 +86,26 @@ def attached_fleet(handle: Any) -> Any:
     return None
 
 
+def nothing_to_stop() -> bool:
+    """Whether every fleet this session holds has a confirmed stop, so a recycle has none to retire.
+
+    ``attached_fleet`` does not answer that: it skips a fleet whose stop timed
+    out. This reads what the doors to a new fleet read (``mesh.get_mesh``,
+    ``mesh_creation.admission_occupant``). A fleet live, blocked or being
+    created, a cleanup that may still hold one and a failed bring-up are each
+    False, and the caller resolves the fleet, which refuses where they do.
+    """
+    from .. import mesh as mesh_mod
+    from .. import reconcile_running
+
+    with mesh_mod._MESH_LOCK:
+        fleets = [*mesh_mod._MESHES.values(), *mesh_mod._MESH_PENDING.values()]
+        if mesh_mod._TRANSPORT_POISON is not None or mesh_mod._MESH_CREATING:
+            return False
+    return all(getattr(fleet, "teardown_complete", False) and not reconcile_running.unfinished_abort(fleet)
+               for fleet in fleets)
+
+
 def _refused(status: str, detail: str, code: int = 200) -> tuple[dict[str, Any], int]:
     """A Reset this module refuses, logged in the words its reply carries (as mesh_recycle's own are)."""
     log.error("%s", detail)

@@ -404,6 +404,72 @@ def test_clear_vram_recycle_forwards_exact_latent_after_resolved_handle_cleanup(
     assert ops.DGXMonarchClearVRAM.RETURN_NAMES == ("status", "samples")
 
 
+@pytest.mark.parametrize("attached", [
+    "nothing", "a stopped fleet still cached", "a newer fleet", "a newer fleet not yet published",
+    "a stop not confirmed", "a stopped fleet a cleanup may hold", "a fleet coming up", "a failed bring-up"])
+def test_clear_vram_recycle_starts_no_fleet_only_to_stop_it(monkeypatch, attached):
+    """A re-queue whose sampler ComfyUI kept meets the fleet its last run stopped. With every stop confirmed the
+    latent goes on at once, also with the Worker services down; any other state resolves the fleet first."""
+    import types
+
+    from dgx_monarch import mesh as mesh_mod
+    from dgx_monarch import reconcile_running
+    from dgx_monarch.nodes import ops, recycle_drain
+
+    stopped = _idle_handle(mesh_mod, stop=lambda _reason: types.SimpleNamespace(get=lambda timeout: None))
+    for name, value in (("_MESHES", {"mesh": stopped}), ("_MESH_PENDING", {}), ("_MESH_CREATING", {}),
+                        ("_TRANSPORT_POISON", None)):
+        monkeypatch.setattr(mesh_mod, name, value)
+    assert stopped.recycle_detailed().ok and stopped.teardown_complete and mesh_mod._MESHES == {}
+    config = types.SimpleNamespace(source="cluster.toml", hosts=("a",))
+    stopped.config = config
+    fresh = types.SimpleNamespace(config=config, defunct=False, teardown_complete=False,
+                                  recycle_detailed=lambda: mesh_mod.RecycleOutcome(
+                                      mesh_mod.RecycleStatus.RECYCLED, "done"))
+    if attached == "a newer fleet":
+        mesh_mod._MESHES["mesh"] = fresh
+    elif attached == "a newer fleet not yet published":
+        mesh_mod._MESH_PENDING["mesh"] = fresh
+    elif attached.startswith("a stopped fleet"):
+        mesh_mod._MESHES["mesh"] = types.SimpleNamespace(config=config, defunct=True, teardown_complete=True)
+        if attached.endswith("a cleanup may hold"):
+            monkeypatch.setattr(reconcile_running, "unfinished_abort", lambda _fleet: "a cleanup has not ended")
+    elif attached == "a stop not confirmed":
+        stopped.teardown_complete = False
+    elif attached == "a fleet coming up":
+        mesh_mod._MESH_CREATING["mesh"] = object()
+    elif attached == "a failed bring-up":
+        mesh_mod._TRANSPORT_POISON = "actor spawn failed: x"
+    resolved: list = []
+    monkeypatch.setattr(ops, "ensure_live", lambda handle: resolved.append(handle) or fresh)
+    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda: None)
+    samples = {"samples": object()}
+    response = ops.DGXMonarchClearVRAM().clear(
+        types.SimpleNamespace(handle=stopped), "recycle", include_driver=False, samples=samples)
+    assert response["result"][1] is samples
+    assert resolved == ([] if attached in ("nothing", "a stopped fleet still cached") else [stopped])
+
+
+@pytest.mark.parametrize("level", ["soft", "hard"])
+def test_only_recycle_skips_the_attach(monkeypatch, level):
+    """``soft`` and ``hard`` ask a live fleet; the stopped one has no actor to answer."""
+    import types
+
+    from dgx_monarch import mesh as mesh_mod
+    from dgx_monarch.nodes import ops, pending_load_relief
+
+    stopped = _idle_handle(mesh_mod, stop=lambda _reason: types.SimpleNamespace(get=lambda timeout: None))
+    monkeypatch.setattr(mesh_mod, "_MESHES", {"mesh": stopped})
+    assert stopped.recycle_detailed().ok
+    asked: list = []
+    fresh = types.SimpleNamespace(call_all=lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(pending_load_relief, "all_ranks_unload",
+                        lambda handle, *_args, **_kwargs: asked.append(handle) or [])
+    monkeypatch.setattr(ops, "ensure_live", lambda _handle: asked.append("ensure_live") or fresh)
+    ops.DGXMonarchClearVRAM().clear(types.SimpleNamespace(handle=stopped), level, include_driver=False)
+    assert asked[0] == "ensure_live"
+
+
 def test_clear_vram_recycle_refuses_latent_forward_before_driver_cleanup(monkeypatch):
     import types
 

@@ -454,13 +454,14 @@ sections after them list every change.
 - When Monarch reports the old actors dead to the price before any delivery
   failure comes back, the render reads every loop's id before the fleet is
   evicted, with 3 s per host. When every loop serves a new id, a sampler
-  render, or the UNET Loader's eager load, leaves the fleet unevicted for the
-  heal, as after a delivery failure, attaches again at once and carries on,
-  where it refused with "click Reset attached mesh"; a Pipeline or Identity
-  Gate render retires it instead (next item). Anything else is evicted as
-  before. These were checked on CPU only: in the restart and outage runs on two
-  Sparks on dev `c5d9084` and `30937bf` every sampler and Pipeline price ended
-  on a delivery failure ([VALIDATION](docs/VALIDATION.md#pair-runs-late-1-5-0)).
+  render, the UNET Loader's eager load or Basic Scheduler (DGX Monarch) leaves
+  the fleet unevicted for the heal, as after a delivery failure, attaches again
+  at once and carries on, where it refused with "click Reset attached mesh"; a
+  Pipeline or Identity Gate render retires it instead (next item). Anything else
+  is evicted as before. These were checked on CPU only: in the restart and
+  outage runs on two Sparks on dev `c5d9084` and `30937bf` every sampler and
+  Pipeline price ended on a delivery failure
+  ([VALIDATION](docs/VALIDATION.md#pair-runs-late-1-5-0)).
 - A KSampler Pipeline or Identity Gate render, which cannot leave the mesh its
   session started on, now retires the stale mesh when every Worker loop
   restarted, with the same short stop and liveness proof, and refuses with
@@ -2625,6 +2626,23 @@ sections after them list every change.
   graph asked for when another combination's aborted check had turned them
   off, as the samplers already did, so that check no longer changes their
   capability context.
+- After an identity check was cancelled or could not finish, another checkpoint
+  is priced with the residency settings the graph asked for. The check turns
+  `slab_weights` and `lora_low_rss` off for the combination it ran on, but the
+  UNET Loader and the samplers read them as off for every model in their
+  capacity price, so a checkpoint that fits only under slab was refused on each
+  queue until ComfyUI restarted. The loader keeps them off while the graph still
+  loads a file the check ran on, also with another `weight_dtype` or LoRA set.
+  Basic Scheduler (DGX Monarch) gives them back too, except to a model the check
+  ran on, either one of a pair included
+  ([TROUBLESHOOTING #5](docs/TROUBLESHOOTING.md#5-loads-fail--oom-on-uma-boxes-dgx-spark-etc)).
+- KSampler Pipeline waits until fewer than `pipeline_depth` renders are in flight
+  before it prices the next seed, so at depth 1, the default, it can free
+  ComfyUI's models and the Workers' idle caches for it. Before, it priced each
+  seed there behind the render before it, when neither may be freed, so a sweep
+  could refuse where the same seeds render one by one, and the finished images
+  were lost
+  ([TROUBLESHOOTING #56](docs/TROUBLESHOOTING.md#56-minimax-h3-render-refused-activation-footprint-preflight)).
 - A model on an explicit topology loads once when its first render runs the
   identity gate. The UNET loader placed it on every rank, the gate dropped it
   a moment later, and the first proof render loaded the file again: about half
@@ -4544,6 +4562,15 @@ sections after them list every change.
   card that names no prompt answers such a request 409 too, saying the card
   names none, and stays for the panel. The panel and Studio name no prompt
   and work as before.
+- Clear VRAM (DGX Monarch) at `recycle` no longer starts a Worker fleet only to
+  stop it. When every fleet of this ComfyUI session has a confirmed stop, the
+  node passes its latent on at once. A live fleet is still stopped first, and a
+  stop that timed out or a failed bring-up still withholds the latent while it
+  is unresolved.
+- Basic Scheduler (DGX Monarch) attaches again by itself after every Worker loop
+  restarted, as the UNET Loader's eager load does. It refused on every queue
+  while ComfyUI kept the loader's output
+  ([TROUBLESHOOTING #2](docs/TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach)).
 
 ### Development
 

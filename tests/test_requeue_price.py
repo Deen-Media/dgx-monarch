@@ -738,6 +738,42 @@ def test_always_clear_and_retry_clears_once_and_prices_again(_prompt, monkeypatc
     assert calls == [graph_load_price.SITE_SAMPLER]
 
 
+@pytest.mark.parametrize("prompt", ["a graph", "headless"])
+def test_the_sampler_gives_the_levers_back_before_it_prices_another_combination(_prompt, monkeypatch, prompt):
+    """An aborted identity check turned them off for its own combination. The same file with another LoRA stack
+    keeps its loader's output, so this price is the first to read them; its own combination keeps them off."""
+    from dgx_monarch.nodes import gate_identity, gate_quarantine_scope
+
+    monkeypatch.setattr(gate_quarantine_scope, "_RECORDS", [])
+    mesh = _short_requeue(_prompt, monkeypatch)
+    mesh.worker_args = {"slab_weights": True}
+    aborted = types.SimpleNamespace(mesh=mesh, unet_name=DIT, options={}, loras=({"name": "a.safetensors"},))
+    gate_identity.quarantine_unproven_paths(aborted, RuntimeError("cancelled"))
+    read: list = []
+    monkeypatch.setattr(loader_preflight, "preflight_loader_footprint",
+                        lambda mesh, *_args, **_kwargs: read.append(mesh.worker_args.get("slab_weights")))
+    graph = _graph(False) if prompt == "a graph" else None
+    requeue_price.price_cached_loader(aborted, graph)
+    assert read == ([False] if graph else []) and mesh.worker_args["slab_weights"] is False
+    requeue_price.price_cached_loader(_model(mesh), graph)
+    assert read == ([False, True] if graph else []) and mesh.worker_args["slab_weights"] is True
+
+
+def test_a_pair_keeps_its_own_quarantine_at_its_sampler(_prompt, monkeypatch):
+    """The sampler asks for the pair, not for its conditional model alone."""
+    from dgx_monarch.nodes import gate_identity, gate_quarantine_scope
+
+    monkeypatch.setattr(gate_quarantine_scope, "_RECORDS", [])
+    mesh = _short_requeue(_prompt, monkeypatch)
+    mesh.worker_args = {"slab_weights": True}
+    model = types.SimpleNamespace(mesh=mesh, unet_name=DIT, options={}, loras=())
+    uncond = {"unet_name": "uncond.safetensors", "options": {}, "loras": []}
+    gate_identity.quarantine_unproven_paths(model, RuntimeError("cancelled"), uncond=uncond)
+    monkeypatch.setattr(loader_preflight, "preflight_loader_footprint", lambda *_args, **_kwargs: None)
+    requeue_price.price_cached_loader(model, None, uncond)
+    assert mesh.worker_args["slab_weights"] is False
+
+
 # The docs say what the code does (review of #148, findings 4, 5 and 6e).
 
 DESIGN = Path(__file__).resolve().parents[1] / "docs" / "DESIGN.md"

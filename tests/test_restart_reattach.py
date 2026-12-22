@@ -2237,6 +2237,78 @@ def test_a_loader_whose_detour_refuses_loads_nothing(loader_rig):
     assert ("load_model", "stale") not in loader_rig.events
 
 
+@pytest.fixture
+def scheduler_rig(driver, monkeypatch):
+    """Basic Scheduler (DGX Monarch) on a real cached mesh whose loops all restarted; the real heal and attach."""
+    import contextlib
+
+    from dgx_monarch.nodes import recycle_drain, render_session, samplers, sigma_load
+    from dgx_monarch.nodes.common import MeshSpec, ModelSpec
+
+    stale = mesh_mod.get_mesh(mode="cluster", config_path=SOURCE)
+    rig = SimpleNamespace(stale=stale, priced=[], drained=[], entered=[])
+
+    @contextlib.contextmanager
+    def session(handle):
+        rig.entered.append(handle)
+        yield
+    monkeypatch.setattr(render_session, "mutation_render_session", session)
+    monkeypatch.setattr(sigma_load, "validate_inputs", lambda *_args: None)
+    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda: rig.drained.append(True))
+
+    def compute(handle, *_args):
+        rig.priced.append(handle)
+        if handle is stale:
+            restart_reattach.refuse_undelivered(handle, [B], 0.4, 30.0)
+        return "sigmas"
+
+    monkeypatch.setattr(sigma_load, "compute", compute)
+    mesh = MeshSpec(handle=stale, topology_preset="uly2", attention="TORCH_FLASH", sync_ulysses=True)
+    model = ModelSpec(mesh, "x.safetensors")
+    rig.request = lambda: samplers.DGXMonarchBasicScheduler().get_sigmas(model, "normal", 4, 1.0)
+    return rig
+
+
+def test_the_basic_scheduler_attaches_again_and_prices_once_more(driver, scheduler_rig):
+    """It is the first node to reach the old actors when the loader's output is cached, and every re-queue
+    refused there again: nothing on its path retired the stale mesh."""
+    driver.ids = dict(NEW)
+    assert scheduler_rig.request() == ("sigmas",)
+    fresh = mesh_mod.ensure_live(scheduler_rig.stale)
+    assert fresh is not scheduler_rig.stale and scheduler_rig.stale.teardown_complete
+    assert scheduler_rig.priced == scheduler_rig.entered == [scheduler_rig.stale, fresh]
+    assert scheduler_rig.drained == [True] and len(driver.dials) == 2
+    assert scheduler_rig.request() == ("sigmas",) and len(driver.dials) == 2, "one detour, not one a queue"
+
+
+def test_a_scheduler_whose_loops_did_not_all_restart_refuses_and_attaches_nothing(driver, scheduler_rig):
+    driver.ids = {A: NEW[A], B: OLD[B]}
+    with pytest.raises(WorkerDeliveryError, match="did not attach again"):
+        scheduler_rig.request()
+    assert scheduler_rig.priced == [scheduler_rig.stale] and len(driver.dials) == 1
+
+
+def test_a_scheduler_inside_another_nodes_session_leaves_the_mesh_to_it(driver, scheduler_rig, monkeypatch):
+    from dgx_monarch.nodes import render_session
+
+    driver.ids = dict(NEW)
+    monkeypatch.setattr(render_session, "active_render_session", lambda: object())
+    with pytest.raises(WorkerDeliveryError, match="undeliverable"):
+        scheduler_rig.request()
+    assert not scheduler_rig.stale.defunct and len(driver.dials) == 1
+
+
+def test_a_scheduler_whose_new_mesh_fails_too_refuses_once(driver, scheduler_rig, monkeypatch):
+    from dgx_monarch.nodes import sigma_load
+
+    driver.ids = dict(NEW)
+    monkeypatch.setattr(sigma_load, "compute", lambda handle, *_args: (
+        scheduler_rig.priced.append(handle), restart_reattach.refuse_undelivered(handle, [B], 0.4, 30.0)))
+    with pytest.raises(WorkerDeliveryError):
+        scheduler_rig.request()
+    assert len(scheduler_rig.priced) == 2 and len(driver.dials) == 2
+
+
 # ------------------------------------------------------------------ records
 
 
@@ -2265,3 +2337,70 @@ def test_the_event_ring_publishes_the_re_attach_fields(monkeypatch):
 
 def test_the_guard_literal_is_the_agreement_guard():
     assert restart_reattach.GUARD == capacity_agreement.GUARD
+
+
+# Clear VRAM and the seed sweep on the real attach.
+
+
+@pytest.mark.parametrize("newer", ["attached", "not yet published", "failed bring-up"])
+def test_clear_vram_withholds_the_latent_while_a_newer_fleets_stop_is_unconfirmed(driver, monkeypatch, newer):
+    """The Init node caches the first fleet, which stopped cleanly. The second one's stop timed out, so its
+    processes may still hold the memory the decode behind this node needs."""
+    from dgx_monarch.nodes import ops, recycle_drain
+
+    monkeypatch.setattr(mesh_mod, "_MESH_PENDING", {})
+    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda: None)
+    first = mesh_mod.get_mesh(mode="cluster", config_path=SOURCE)
+    driver.procs[0].stop = lambda *_args, **_kwargs: SimpleNamespace(get=lambda timeout=None: None)
+    latent = {"samples": object()}
+
+    def clear():
+        return ops.DGXMonarchClearVRAM().clear(SimpleNamespace(handle=first), "recycle", False, latent)["result"][1]
+
+    assert clear() is latent and first.teardown_complete
+    if newer == "failed bring-up":
+        monkeypatch.setattr(mesh_mod, "_TRANSPORT_POISON", "actor spawn failed: x")
+    else:
+        second = mesh_mod.ensure_live(first)
+        driver.liveness = mesh_liveness.ALIVE
+
+        def timed_out(timeout=None):
+            raise TimeoutError("stop timed out")
+        driver.procs[1].stop = lambda *_args, **_kwargs: SimpleNamespace(get=timed_out)
+        with pytest.raises(RuntimeError, match="cannot forward samples"):
+            clear()
+        assert second.replacement_blocked and not second.teardown_complete
+        if newer == "not yet published":
+            mesh_mod._MESH_PENDING.update(mesh_mod._MESHES)
+            mesh_mod._MESHES.clear()
+    spawned = len(driver.procs)
+    with pytest.raises(mesh_mod.MeshAttachError):
+        clear()
+    assert len(driver.procs) == spawned
+
+
+def test_a_sweeps_first_price_leaves_a_changed_cluster_config_free_to_replace_the_fleet(driver, monkeypatch):
+    """Its trim runs before the attach. Joined to the pipeline's session it would bind that session to the old
+    fleet, and the attach could not stop a fleet a session holds."""
+    from dgx_monarch import driver_unload
+    from dgx_monarch.nodes import common, render_preflight
+    from dgx_monarch.nodes.pipeline import RenderPipeline
+
+    monkeypatch.setattr(mesh_mod, "_MESH_PENDING", {})
+    old = mesh_mod.get_mesh(mode="cluster", config_path=SOURCE)
+    driver.procs[0].stop = lambda *_args, **_kwargs: SimpleNamespace(get=lambda timeout=None: None)
+    monkeypatch.setattr(mesh_mod.MeshHandle, "call_all", lambda self, *_args, **_kwargs: [{}, {}])
+    old.config_fingerprint = "an older cluster.toml"
+
+    class Attached(Exception):
+        pass
+
+    def bind(*_args):
+        raise Attached(mesh_mod.ensure_live(old))
+
+    monkeypatch.setattr(render_preflight, "activation_footprint_preflight_for_request",
+                        lambda *_args: driver_unload.trim_actors(old))
+    monkeypatch.setattr(common, "_bind_packed_render_model", bind)
+    with pytest.raises(Attached) as raised:
+        RenderPipeline(depth=1).push(None, {"kind": "ksampler"}, {"samples": None}, 1.0, 2)
+    assert raised.value.args[0] is not old and old.teardown_complete

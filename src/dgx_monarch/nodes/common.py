@@ -304,6 +304,9 @@ def run_render(model: ModelSpec, request: dict, latent: dict, cfg_value: float |
     """Sequential render: eager submit, immediate collect, no overlap. The
     pipelined path shares ``submit_render``; this must stay its depth-1 form."""
     consent_waiver.validate_inherited_stamps(latent)
+    # An earlier combination's aborted ceremony proved nothing about this one,
+    # so it is priced, proved and rendered with the levers the graph asked for.
+    _restore_requested_levers(model, request.get("uncond_model"))
     # Family-scoped capacity refusal (docs/TROUBLESHOOTING.md #47) before any
     # other side effect; no-op for every family but the registered ones.
     credited_at = render_preflight.activation_footprint_preflight_for_request(model, request, latent)
@@ -325,10 +328,7 @@ def run_render(model: ModelSpec, request: dict, latent: dict, cfg_value: float |
     # Prove the path before dispatching the user's full render. A failed
     # ceremony sets the policy to stock first, so no pixels from the disproved
     # slab/lazy-swap path can leave this call. The proof context belongs to the
-    # user render, not to nested first-use Gate legs before it. An earlier
-    # combination's aborted ceremony proved nothing about this one, so this
-    # combination starts from the levers the graph asked for.
-    _restore_requested_levers(model, request.get("uncond_model"))
+    # user render, not to nested first-use Gate legs before it.
     with _suspend_adoption_context():
         gate_result = _maybe_auto_gate(
             model, request, latent, cfg_value, steps_hint)
