@@ -3357,6 +3357,19 @@ sections after them list every change.
 - The check that a Worker owns its port compares whole socket names, so a file
   whose name holds such text is never taken for it, and a file it could not
   read reads as unknown.
+- The driver restarts the Worker services by itself only when every host answers
+  and shows no live actor, whoever started it. A second ComfyUI on the same
+  Sparks, or a second config file in one ComfyUI, whose attach failed could end
+  a render of the first. A host that does not answer, or whose processes or
+  actor record cannot be read, holds the restart too, and so does an actor that
+  outlived its own Worker loop. Every host is asked first and again right before
+  its own stop; when one refuses then, the Workers already stopped start again.
+  The look reads processes, so it does not see a fleet that another ComfyUI is
+  just building. The error names the host and the reason and gives `dgxm restart`,
+  which works as before. A wedged Worker service that no actor uses still repairs
+  itself ([TROUBLESHOOTING #1](docs/TROUBLESHOOTING.md#self-heal-default-on)). The
+  attach errors, and Doctor's `nccl master port` and `orphaned actor procs`
+  rows, no longer advise a restart that would end another client's render.
 - Guided setup counts a process it cannot read as unknown, where a process
   with an empty command line and no readable status read as neither a Worker
   nor an actor.
@@ -3847,8 +3860,11 @@ sections after them list every change.
   for a bring-up, or else by `dgxm restart`
   (an actor whose Worker runs an older package keeps
   that package's own lease, so a driver updated first loses no fleet); the refusal, the Reset answer, `dgxm status` and
-  `dgxm doctor` name the hosts that still hold it and `dgxm restart`, which
-  ends it at once, where they said to restart ComfyUI; and `dgxm doctor`,
+  `dgxm doctor` name the hosts that still hold it, where they said to restart
+  ComfyUI. What a host shows may be another ComfyUI's render, which
+  `dgxm status` does not show, so they send you to every ComfyUI that uses
+  these Workers, on any machine, and give `dgxm restart`, which ends it at once
+  with every other actor, only for when no other render runs; and `dgxm doctor`,
   run on the driver's box, lists such a process on every host once its
   driver is gone. Each actor now carries the boot id of its driver's box
   (`DGXM_DRIVER_BOOT`), so a doctor on another box says nothing of it.

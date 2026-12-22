@@ -87,7 +87,8 @@ def test_the_row_says_what_is_true_of_every_stray_it_lists(tmp_path):
         assert "One its driver leased exits when that lease runs out" in detail
         assert "one it never leased exits at its first-lease deadline" in detail
         assert "unless an older Worker package set it up or an older driver started it" in detail
-        assert detail.endswith("`dgxm restart` ends them all now")
+        assert detail.endswith("`dgxm restart` ends them all now, and every other render on these Workers "
+                               "with them, so finish those first")
         assert "Each exits by itself" not in detail
 
 

@@ -416,8 +416,8 @@ def _doctor_rows(config: ClusterConfig | None) -> list[dict]:
     occupancy = _tcp_probe(format_tcp_address(master_addr, config.nccl_master_port), timeout=1.0)
     if occupancy:
         rows.append(_row(_WARN, "nccl master port",
-                         f"{master_addr}:{config.nccl_master_port} is accepting connections outside a "
-                         "render, likely a stale TCPStore; `dgxm restart` clears it"))
+                         f"{master_addr}:{config.nccl_master_port} is accepting connections. A render that runs now, "
+                         "from any client, holds it; with none it is a stale TCPStore that `dgxm restart` clears"))
     elif occupancy is None:
         # The connect timed out. Free and unreachable look the same from here,
         # so the row says it read nothing rather than claim the port is free.
@@ -719,7 +719,7 @@ def _spark_health_rows(config: ClusterConfig | None) -> list[dict]:
                 f"{sum(p.rss_gib for p in report.orphans):.1f} GiB with no live owner ({named}). "
                 "That memory returns to the OS only when the process exits. This row sees only "
                 "the box doctor runs on. Fix: `dgxm reap` sweeps every host in cluster.toml and "
-                "this box; `dgxm restart` sweeps every configured host. A process that survives "
+                "this box, and leaves an actor with a live owner alone. A process that survives "
                 "a sweep is stuck in the kernel: capture its pid and the worker journal "
                 "(TROUBLESHOOTING #51)"))
         else:

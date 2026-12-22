@@ -675,7 +675,8 @@ After it succeeds, check the installed cluster:
 ```
 
 Use `safe` for the first setup. Both `safe` and `balanced` write
-`auto_heal = true`, which can restart Worker services during attachment;
+`auto_heal = true`, which can restart Worker services during attachment while no
+actor runs on any host;
 starting a render therefore needs the agreed service authority too. If a test
 requires all restarts to remain manual, review an explicit config edit to
 `auto_heal = false` after setup, before rendering. That edit is a separate

@@ -1094,6 +1094,12 @@ def test_an_unanswered_nccl_master_probe_is_never_printed_as_free(monkeypatch, c
     # Advisory, not gating: a blind port reading does not fail the run.
     assert row.get("critical") is not True
 
+    # A running render holds the port too, so the row never says restart without that.
+    monkeypatch.setattr(doctor, "_tcp_probe", lambda *_a, **_kw: True)
+    rows = doctor._doctor_rows(config)
+    row = next(item for item in rows if item["name"] == "nccl master port")
+    assert "A render that runs now, from any client, holds it; with none it is a stale TCPStore" in row["detail"]
+
 
 # `dgxm status` exits 0 only for a mesh observed clean, 75 for a view that
 # proves nothing, and 1 for a fault.

@@ -125,9 +125,15 @@ def test_a_host_that_still_shows_them_keeps_the_poison_and_the_refusal_says_so(a
     text = failed_bring_up.refusal(POISON)
     assert "cannot yet prove gone" in text and f"{ADDRESS_B}=" in text
     # On the pair a ComfyUI restart left such processes running under their live
-    # loop and `dgxm restart` ended them: the remedy names that command
-    # and, for a host read alive, the host.
-    assert "Reset attached mesh" in text and "run dgxm restart" in text
+    # loop and `dgxm restart` ended them. But that command ends every actor, and what a host
+    # shows may be another ComfyUI's render: the look and the other renders come first.
+    assert "Reset attached mesh" in text and "they may belong to another ComfyUI" in text
+    look, others, command = (text.index(words) for words in (
+        "look at every ComfyUI that uses these Workers, on any machine", "finish or stop its render",
+        "Only then run dgxm restart"))
+    assert look < others < command == text.index("dgxm restart") - len("Only then run ")
+    # `dgxm status` does not observe renders, so no text may send a person there for the answer.
+    assert "nor can dgxm status" in text and text.count("dgxm status") == 1
     assert "a ComfyUI restart does not" in text
     assert (f"keeps them ({ADDRESS_B})" in text) is (answer == _line(actors=1))
     # The first-lease deadline frees an unleased actor, but for a spawn that never settled the
@@ -701,7 +707,8 @@ def test_a_queued_spawn_whose_loop_still_runs_holds_and_names_the_host(monkeypat
     assert "restart the Worker service on box-a (dgxm restart)" in str(held.value)
     assert failed_bring_up.held_hosts() == ((ADDRESS_A, "running"),)
     row = mesh_health.health_of([], poison=mesh._TRANSPORT_POISON)
-    assert "still runs on box-a" in row.reason and row.remedy.startswith("restart the Worker service on box-a")
+    assert "still runs on box-a" in row.reason and row.remedy.startswith(
+        "once no other ComfyUI renders on these Workers, restart the Worker service on box-a")
     payload, _status = recycle_drain.recycle_attached_mesh()
     assert payload["status"] == "poisoned" and "still runs on box-a" in payload["detail"]
     assert len(calls) == 1

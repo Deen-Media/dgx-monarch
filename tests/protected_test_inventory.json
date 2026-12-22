@@ -3228,7 +3228,7 @@
     "tests/test_restart_reattach.py": {
       "test_a_config_change_stop_that_waits_for_the_lock_as_the_exit_begins_stops_nothing": "0f0b6e77c38d44ef",
       "test_a_config_change_the_exit_reaches_starts_no_stop": "9b9f746a238e8f8e",
-      "test_a_death_another_path_owns_refuses_without_a_stop": "f4937c5adfe57607",
+      "test_a_death_another_path_owns_refuses_without_a_stop": "6d50aed349379921",
       "test_a_detour_stop_that_waits_for_the_lock_as_the_exit_begins_stops_nothing": "052d937726052b5b",
       "test_a_detour_that_cannot_heal_raises_its_refusal_without_a_retry": "f2a55df6ca350b47",
       "test_a_failed_replacement_attach_propagates_its_own_error": "6f96a05d8b176700",

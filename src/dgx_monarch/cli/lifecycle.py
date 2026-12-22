@@ -265,8 +265,9 @@ def _unit_refused(stdout: str) -> bool:
     return any(line.startswith(UNIT_REFUSALS) for line in stdout.splitlines())
 
 
-def down(config: ClusterConfig, *, stopped: list[HostConfig] | None = None) -> LifecycleResult:
-    return _down(config, required_generation=None, stopped=stopped)
+def down(config: ClusterConfig, *, stopped: list[HostConfig] | None = None,
+         not_idle: dict[str, str] | None = None) -> LifecycleResult:
+    return _down(config, required_generation=None, stopped=stopped, not_idle=not_idle)
 
 
 def down_if_generation(config: ClusterConfig, generation: str) -> LifecycleResult:
@@ -276,21 +277,28 @@ def down_if_generation(config: ClusterConfig, generation: str) -> LifecycleResul
 
 def _down(
     config: ClusterConfig, *, required_generation: str | None,
-    stopped: list[HostConfig] | None = None,
+    stopped: list[HostConfig] | None = None, not_idle: dict[str, str] | None = None,
 ) -> LifecycleResult:
-    """Stop every host's Worker; ``stopped`` collects the hosts whose stop began changing them."""
+    """Stop every host's Worker; ``stopped`` collects the hosts whose stop began changing them.
+
+    With ``not_idle`` (the driver's own restart) a host with a live actor
+    refuses and is named there, and no later host is stopped. A stop that ends
+    in any other way goes on: a later host may be the one whose Worker is dead.
+    """
     _validate_stop_arguments(config.hosts, required_generation)
     if refuse_local_other_account(config):
         return False
     ok: LifecycleResult = True
     for host in config.hosts:
-        ok = _combine_result(ok, _stop_host(config, host, required_generation, stopped))
+        ok = _combine_result(ok, _stop_host(config, host, required_generation, stopped, not_idle))
+        if not_idle:
+            break
     return ok
 
 
 def _stop_host(
     config: ClusterConfig, host: HostConfig, required_generation: str | None,
-    stopped: list[HostConfig] | None,
+    stopped: list[HostConfig] | None, not_idle: dict[str, str] | None = None,
 ) -> LifecycleResult:
     """Stop one host's Worker and print its line; True only when its stop and sweep finished."""
     # A hung Worker holds this host for the whole bound, and the hosts stop
@@ -303,6 +311,7 @@ def _stop_host(
             pattern=_loop_regex(host),
             required_generation=required_generation,
             unit_name=_UNIT_NAME,
+            idle_only=not_idle is not None,
         )
         result = run_on_host(
             config,
@@ -343,6 +352,10 @@ def _stop_host(
     if _unit_refused(result.stdout):
         print(f"  {host.name}: FAILED {_unit_refusal(result.stdout)}")
         print(f"    {host.name}: {_refused_stop_detail(result.stdout)}")
+        return False
+    if not_idle is not None and (reason := actor_sweep.not_idle(result.stdout)) is not None:
+        not_idle[host.address] = reason
+        print(f"  {host.name}: {actor_sweep.NOT_IDLE_WORDS[reason]}; its Worker was left as it was")
         return False
     done = _terminal_marker_result(
         result.stdout,
@@ -386,11 +399,25 @@ def status(config: ClusterConfig) -> list[dict[str, str]]:
     return rows
 
 
-def restart(config: ClusterConfig, sync: bool = True) -> LifecycleResult:
+def restart(config: ClusterConfig, sync: bool = True, *, not_idle: dict[str, str] | None = None) -> LifecycleResult:
+    """Stop and start every Worker.
+
+    A restart the driver makes by itself passes ``not_idle``. It goes ahead only
+    while no host has a live actor, whoever started it: every host is asked
+    first, and each is asked again right before its own stop. A host that
+    refuses is named there by address, with the reason.
+    """
     # Start refusals, the config-only ones and then each host's source verdict,
     # come before the stop, so a refused restart leaves the workers running.
     if not start_preflight(config):
         return False
+    if not_idle is not None:  # before the source verdicts, which refuse for a silent host without naming it here
+        not_idle.update(actor_sweep.hosts_not_idle(config, run_on_host))
+        if not_idle:
+            for address, reason in not_idle.items():
+                print(f"  {address}: {actor_sweep.NOT_IDLE_WORDS[reason]}")
+            print("the automatic restart stopped no Worker service")
+            return False
     if (ready := restart_preflight(config, run_on_host)) is not True:
         return ready
     if sync:
@@ -402,7 +429,7 @@ def restart(config: ClusterConfig, sync: bool = True) -> LifecycleResult:
                 print("restart refused before stopping any Worker service")
                 return synced
     stopped: list[HostConfig] = []
-    result = down(config, stopped=stopped)
+    result = down(config, stopped=stopped) if not_idle is None else down(config, stopped=stopped, not_idle=not_idle)
     if result is not True:
         # Never leave a Worker this restart stopped down: start those again,
         # and report the stop's own result for the rest.

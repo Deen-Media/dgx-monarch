@@ -57,6 +57,7 @@ def _fresh_claims_proof_and_heal(monkeypatch):
     monkeypatch.setattr(failed_bring_up, "_LAST_PROOF", None)
     monkeypatch.setattr(failed_bring_up, "_HEALED_FOR", frozenset(), raising=False)
     monkeypatch.setattr(failed_bring_up, "_HEALING", frozenset(), raising=False)
+    monkeypatch.setattr(failed_bring_up, "_NOT_RESTARTED", (frozenset(), ""), raising=False)
     monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
 
 
@@ -70,14 +71,18 @@ def log(monkeypatch):
 class _Restart:
     """Stands in for lifecycle.restart: records each call, then moves box-a's loop unless told not to."""
 
-    def __init__(self, runner, *, answer=True, moves=True, during=None):
+    def __init__(self, runner, *, answer=True, moves=True, during=None, not_idle=None):
         self.runner, self.answer, self.moves, self.during = runner, answer, moves, during
+        self.not_idle = not_idle or {}
         self.calls: list[tuple[object, bool]] = []
         self.proof_during = None
 
-    def __call__(self, config, sync=True):
+    def __call__(self, config, sync=True, not_idle=None):
         self.calls.append((config, sync))
         self.proof_during = failed_bring_up._LAST_PROOF
+        if self.not_idle:
+            not_idle.update(self.not_idle)
+            return False
         if self.during is not None and len(self.calls) == 1:
             self.during()
         if isinstance(self.answer, BaseException):
@@ -176,6 +181,53 @@ def test_one_set_of_claims_gets_one_restart_even_when_the_hold_stays(monkeypatch
     assert runtime["_TRANSPORT_POISON"] == POISON
     assert failed_bring_up.held_hosts() == ((ADDRESS_A, "running"),)
     assert "restart the Worker service on box-a (dgxm restart)" in failed_bring_up.refusal(POISON)
+
+
+@pytest.mark.parametrize(("not_idle", "why"), [
+    ({ADDRESS_B: "in-use"}, "box-b is in use, with actors running"),
+    ({ADDRESS_A: "unread"}, "whether actors run on box-a could not be read"),
+])
+def test_a_restart_that_did_not_go_ahead_names_the_host_and_the_command(monkeypatch, log, not_idle, why):
+    """An actor came after every host answered gone, or its record cannot be read: nothing was
+    stopped, the session still refuses, and its words say why and what a person does."""
+    _cfg, runner, restart = _held_on_a(monkeypatch, not_idle=not_idle)
+    runtime = _runtime()
+
+    assert failed_bring_up.release(runtime, runner=runner) is False
+
+    assert runtime["_TRANSPORT_POISON"] == POISON and runner.asked == [ADDRESS_A, ADDRESS_B]
+    text = failed_bring_up.refusal(POISON)
+    assert f"the driver's own restart did not go ahead, because {why}" in text
+    assert "finish or stop the other renders, then restart the Worker service on box-a (dgxm restart)" in text
+    (note,) = log.traced("heal_refused")
+    assert note["hosts"] == ",".join(f"{address}={reason}" for address, reason in not_idle.items())
+    assert failed_bring_up.restarting() is False
+
+    monkeypatch.setattr(mesh_liveness, "PROBE_MIN_INTERVAL_S", 0.0)
+    assert failed_bring_up.release(runtime, runner=runner) is False
+    assert len(restart.calls) == 1  # once for a bring-up, gone ahead or not
+
+
+def test_a_later_bring_up_does_not_carry_an_earlier_ones_reason(monkeypatch):
+    """Another ComfyUI kept the restart for the first bring-up from going ahead; the second asked for none yet."""
+    config, runner, _restart = _held_on_a(monkeypatch, not_idle={ADDRESS_B: "in-use"})
+    assert failed_bring_up.release(_runtime(), runner=runner) is False
+    assert "did not go ahead" in failed_bring_up.refusal(POISON)
+
+    monkeypatch.setattr(mesh_factory, "_CREATION_CLEANUP_CLAIMS", {})
+    _failed_spawn(config, spawn_settled=False, loop_gens=dict(DIALED))
+    assert failed_bring_up._not_restarted(failed_bring_up._claims_to_prove()) == ""
+    assert "did not go ahead" not in failed_bring_up.refusal(POISON) + failed_bring_up.keeps_them_remedy()
+
+
+def test_the_remedy_tail_says_the_drivers_restart_did_not_go_ahead(monkeypatch, tmp_path):
+    refusal, remedy, made = _shown(monkeypatch, tmp_path, auto_heal=True, restart={ADDRESS_B: "in-use"})
+
+    assert made == [False]
+    for text in (refusal, remedy):
+        assert "did not go ahead, because box-b is in use, with actors running, and it makes no other" in text
+        assert text.endswith("needs dgxm restart once the other renders are finished or stopped")
+        assert TAIL_SPENT not in text and TAIL_HEALS not in text
 
 
 @pytest.mark.parametrize("answer", [False, None, RuntimeError("ssh: connect to host box-a")],
@@ -298,7 +350,7 @@ def test_a_render_in_the_restarts_gap_is_refused_and_the_next_one_builds_the_fle
     stopped, start = threading.Event(), threading.Event()
     restarts: list[bool] = []
 
-    def restart(config, sync=True):
+    def restart(config, sync=True, not_idle=None):
         restarts.append(sync)
         scans.loops = {ADDRESS_A: [], ADDRESS_B: []}  # down(): every loop stopped
         stopped.set()
@@ -432,7 +484,7 @@ def test_the_next_render_or_reset_restarts_the_workers_once_and_a_fresh_fleet_fo
     scans.loops = {ADDRESS_A: [(6001, 4000, "T")], ADDRESS_B: [(7002, 5000, "S")]}
     restarts: list[bool] = []
 
-    def restart(config, sync=True):
+    def restart(config, sync=True, not_idle=None):
         restarts.append(sync)
         scans.loops[ADDRESS_A] = [(7001, 5000, "S")]
         return True
@@ -448,15 +500,15 @@ def test_the_next_render_or_reset_restarts_the_workers_once_and_a_fresh_fleet_fo
 
 # What a check that read a host alive tells the reader about an unsettled spawn, by what the
 # driver will still do for it (keeps_them_remedy's tail, shown in get_mesh's refusal and the mesh row).
-TAIL_OFF = ("though an unsettled spawn still needs dgxm restart to replace its Worker loop before "
-            "the next check can lift this")
+TAIL_OFF = ("though once no other ComfyUI renders on these Workers, an unsettled spawn still needs "
+            "dgxm restart to replace its Worker loop before the next check can lift this")
 TAIL_HEALS = ("and once they are gone, if all that still holds this is a Worker loop the bring-up "
               "attached to that still runs, the next check restarts every Worker service itself, once "
-              "for this bring-up (auto_heal), so dgxm restart is not needed for it, though it ends them "
-              "sooner")
+              "for this bring-up (auto_heal), so dgxm restart is not needed for it")
 TAIL_SPENT = ("but the driver has already made its one Worker restart for this bring-up (auto_heal) "
-              "and makes no other, so an unsettled spawn whose Worker loop still runs needs dgxm "
-              "restart to replace that loop before the next check can lift this")
+              "and makes no other, so once no other ComfyUI renders on these Workers, an unsettled spawn "
+              "whose Worker loop still runs needs dgxm restart to replace that loop before the next check "
+              "can lift this")
 PROMISE = "restarts every Worker service itself"
 NOT_YET = object()  # no check has held on a loop yet, so no restart was asked
 
@@ -498,10 +550,13 @@ def _shown(monkeypatch, tmp_path, *, auto_heal, restart=NOT_YET, alive=True, unl
     monkeypatch.setattr(mesh_liveness, "PROBE_MIN_INTERVAL_S", 0.0)
     made: list[bool] = []
 
-    def stand_in(_config, sync=True):
+    def stand_in(_config, sync=True, not_idle=None):
         made.append(sync)
         if isinstance(restart, BaseException):
             raise restart
+        if isinstance(restart, dict):
+            not_idle.update(restart)
+            return False
         return restart
 
     monkeypatch.setattr(lifecycle, "restart", stand_in)
@@ -534,7 +589,7 @@ def test_before_any_restart_the_remedy_tail_says_the_driver_makes_it_and_on_what
     assert made == []  # a host read alive: no ground for a restart yet
     for text in (refusal, remedy):
         assert text.endswith(TAIL_HEALS) and TAIL_OFF not in text
-        assert "run dgxm restart, which ends them" in text  # it still ends them sooner
+        assert "may belong to another ComfyUI" in text and "Only then run dgxm restart" in text
 
 
 @pytest.mark.parametrize("restart", [False, None, RuntimeError("ssh: connect to host box-a"), True],
@@ -564,4 +619,7 @@ def test_a_hold_for_another_reason_names_its_own_remedy_and_promises_no_restart(
     assert "may still have a spawn queued in a Worker loop" in refusal
     for text in (refusal, remedy):
         assert all(words in text for words in remedies)
+        # A command that ends every actor waits for the other renders; a ComfyUI restart ends none of them.
+        first = "once no other ComfyUI renders on these Workers, "
+        assert text.count(first) == len([words for words in remedies if "ComfyUI" not in words])
         assert PROMISE not in text and "auto_heal" not in text

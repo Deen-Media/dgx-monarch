@@ -348,11 +348,11 @@ def _refuse_retire(handle: Any, moves: Moves, cause: BaseException | None, *, lo
             if evidence is not None else "its stop has no confirmed outcome")
     load_note = "Nothing was loaded. " if loaded_nothing else ""
     _refuse(
-        f"every Worker loop serves a new proc id (on {_labels(handle, moves.moved)}), "
-        f"but this driver could not retire the stale mesh: {seen}, so no "
-        "replacement was attached beside processes that may still hold memory. "
-        f"{load_note}{mesh_teardown.block_cause_sentence(handle)} "
-        "`dgxm restart` also sweeps survivors (docs/TROUBLESHOOTING.md #51).", cause)
+        f"every Worker loop serves a new proc id (on {_labels(handle, moves.moved)}), but this driver could "
+        f"not retire the stale mesh: {seen}, so no replacement was attached beside processes that may still "
+        f"hold memory. {load_note}{mesh_teardown.block_cause_sentence(handle)} What still runs may belong to "
+        "another ComfyUI, on any machine: finish or stop every other render on these Workers, and only "
+        "then run `dgxm restart`, which also sweeps survivors (docs/TROUBLESHOOTING.md #51).", cause)
 
 
 def _retire(handle: Any, moves: Moves, refused: BaseException, *, loaded_nothing: bool = True) -> str:

@@ -12,7 +12,7 @@ import shlex
 from collections.abc import Callable
 from typing import Any
 
-from . import actor_reaper, actor_stop_accounting, proc_identity
+from . import actor_liveness, actor_reaper, actor_stop_accounting, proc_identity
 
 SWEEP_TIMEOUT_S = 45
 # What ``python -m`` prints when the package is there but has no reaper
@@ -20,8 +20,8 @@ SWEEP_TIMEOUT_S = 45
 _PREDATES_REAPER = re.compile(r"(?:^|: )No module named dgx_monarch\.cli\.actor_reaper$")
 
 
-# How long the read of the actors before a stop may take. A process stuck in
-# the kernel can hold a read of its own procfs entry, and the stop must go on.
+# How long a read of the actors before a stop may take. A process stuck in the
+# kernel can hold a read of its own procfs entry, and no stop waits for that.
 BEFORE_STOP_TIMEOUT_S = 10
 
 
@@ -62,6 +62,58 @@ timeout -k 1 {BEFORE_STOP_TIMEOUT_S} "$PYBIN" -m dgx_monarch.cli.actor_reaper --
 --loop-address {shlex.quote(host.address)} </dev/null 2>/dev/null
 ) || case $? in 124|137) DGXM_BEFORE_STOP=unknown;; *) DGXM_BEFORE_STOP=;; esac
 """
+
+
+# Printed with the answer by a host that is not provably free of actors.
+NOT_IDLE = "NOT_IDLE"
+NOT_IDLE_WORDS = {actor_liveness.IN_USE: "in use, an actor is running", actor_liveness.UNREAD: "its actors could not be read"}
+
+
+def idle_check_script(config: Any, host: Any) -> str:
+    """Exit 1 with ``NOT_IDLE`` and the reason unless this host shows no live actor (``actor_reaper --idle``).
+
+    A read that fails, does not end in time or comes from a package without
+    ``--idle`` counts as unread. The read runs in a subshell and signals nothing.
+    """
+    return f"""
+DGXM_IDLE=$(
+{_reaper_environment(config, host)}
+timeout -k 1 {BEFORE_STOP_TIMEOUT_S} "$PYBIN" -m dgx_monarch.cli.actor_reaper --idle \
+--loop-address {shlex.quote(host.address)} </dev/null 2>/dev/null
+) || DGXM_IDLE=
+case "$DGXM_IDLE" in
+  {actor_liveness.IDLE}) ;;
+  {actor_liveness.IN_USE}) echo "{NOT_IDLE} {actor_liveness.IN_USE}"; exit 1;;
+  *) echo "{NOT_IDLE} {actor_liveness.UNREAD}"; exit 1;;
+esac
+"""
+
+
+def not_idle(stdout: str) -> str | None:
+    """The reason an ``idle_check_script`` in this output refused, or None when none did."""
+    reasons = [line.split(" ", 1)[1] for line in stdout.splitlines() if line.startswith(NOT_IDLE + " ")]
+    if not reasons:
+        return None
+    return actor_liveness.IN_USE if actor_liveness.IN_USE in reasons else actor_liveness.UNREAD
+
+
+def hosts_not_idle(config: Any, runner: Callable[..., Any]) -> dict[str, str]:
+    """Ask every host; name each that shows a live actor, or that does not answer, with the reason."""
+    import subprocess
+
+    found: dict[str, str] = {}
+    for host in config.hosts:
+        script = idle_check_script(config, host) + "echo " + actor_liveness.IDLE + "\n"
+        try:
+            result = runner(config, host, script, timeout=BEFORE_STOP_TIMEOUT_S + 10)
+        except (OSError, subprocess.SubprocessError):
+            found[host.address] = actor_liveness.UNREAD
+            continue
+        # The last line is printed only past the check; a login shell may print others before it.
+        reason = not_idle(result.stdout)
+        if reason or result.returncode != 0 or result.stdout.splitlines()[-1:] != [actor_liveness.IDLE]:
+            found[host.address] = reason or actor_liveness.UNREAD
+    return found
 
 
 def sweep_script(

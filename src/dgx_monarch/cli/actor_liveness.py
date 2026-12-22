@@ -1,11 +1,13 @@
 """The driver's read-only ``--liveness`` answer: does this host still hold worker actors.
 
-``actor_reaper`` re-exports it and runs it for ``--liveness``. Standard
+``actor_reaper`` re-exports it and runs it for ``--liveness``, and ``idle``
+for ``--idle``. Standard
 library only, like the reaper, since it runs on each Worker host. The scan
 comes from ``actor_reaper`` at call time.
 """
 from __future__ import annotations
 
+import json
 import os
 import time
 from typing import Any
@@ -16,6 +18,50 @@ from . import proc_identity as pi
 
 LIVENESS_SCHEMA = 1
 LIVENESS_MAX_PIDS = 32
+
+# What ``idle`` answers, in one word.
+IDLE = "idle"      # no actor runs on this host
+IN_USE = "in-use"  # one does, whoever started it
+UNREAD = "unread"  # it could not be told
+
+
+def idle(**where: Any) -> str:
+    """Whether a Worker restart the driver makes by itself may stop this host's Worker: only on ``idle``."""
+    answer = liveness(**where)
+    if answer["actors"] or answer["ledger_rows_alive"]:
+        return IN_USE
+    return UNREAD if answer["unreadable"] or answer["ledger_unreadable"] else IDLE
+
+
+def _ledger_unreadable(ledger_file: str | None, proc_root: str) -> bool:
+    """Whether this boot's actor record is there but not whole, so an actor in it may go unnamed.
+
+    A missing record is normal, and one from before a reboot names nothing that runs.
+    """
+    try:
+        with open(ledger_file or actor_ledger.ledger_path(), encoding="utf-8") as handle:
+            raw = json.load(handle)
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, RecursionError):
+        return True
+    boot, running = raw.get("boot_id") if isinstance(raw, dict) else None, pi.boot_id(proc_root)
+    if not isinstance(boot, str) or not boot or not running:
+        return True
+    if boot != running:
+        return False
+    actors = raw.get("actors")
+    return (raw.get("version") != actor_ledger.LEDGER_VERSION or not isinstance(actors, list)
+            or any(actor_ledger._coerce_row(row) is None for row in actors))
+
+
+_PF_KTHREAD = 0x00200000  # the kernel's own flag, in the flags field of /proc/<pid>/stat
+
+
+def _kernel_thread(pid: int, proc_root: str) -> bool:
+    """Whether the kernel marks ``pid`` as its own thread. A number says nothing: in a container pid 2 can be anyone's."""
+    fields = (pi._read_text(f"{proc_root}/{pid}/stat") or "").rpartition(")")[2].split()
+    return len(fields) > 6 and fields[6].isdigit() and bool(int(fields[6]) & _PF_KTHREAD)
 
 
 def liveness(
@@ -77,6 +123,8 @@ def liveness(
                 unreadable += 1
             continue
         empty = pi.reads_empty(pid, proc_root)
+        if empty and _kernel_thread(pid, proc_root):
+            continue  # an account that is root owns these: no command line by nature, and never an actor
         group = pi.zombie_group(pid, proc_root)
         if group is not None:
             info = pi.proc_info(pid, proc_root)
@@ -121,6 +169,7 @@ def liveness(
         "zombies": zombies,
         "unreadable": unreadable,
         "ledger_rows_alive": rows_alive,
+        "ledger_unreadable": _ledger_unreadable(ledger_file, proc_root),
         "ledger_boot_ok": bool(boot) and str(ledger.get("boot_id", "")) == boot,
         # Age of the tracker's last write. Negative when no ledger has been
         # written at all, which is not the same as an old one.

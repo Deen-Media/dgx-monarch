@@ -571,6 +571,34 @@ def test_an_actor_that_starts_between_the_two_reads_makes_the_list_unknown(tmp_p
     assert _named(root) == "unknown"
 
 
+def _kernel_thread(root: Path, pid: int, *, flags: int, state: str = "I") -> None:
+    """A row that says nothing of itself; ``flags`` is the ninth field of its stat."""
+    make_proc(root, pid, ppid=2, argv=(), env=(), state=state, comm="kworker/0:1")
+    for name in ("cmdline", "environ"):
+        (root / str(pid) / name).write_bytes(b"")
+    head, _, tail = (root / str(pid) / "stat").read_text().rpartition(")")
+    fields = tail.split()
+    fields[6] = str(flags)
+    (root / str(pid) / "stat").write_text(f"{head}) {' '.join(fields)}\n")
+
+
+def test_kernel_threads_do_not_make_a_count_unknown_for_an_account_that_is_root(tmp_path):
+    """Root owns them all, and none has a command line: the kernel's own flag tells them apart."""
+    root = make_proc_root(tmp_path)
+    make_proc(root, 300, argv=LOOP_ARGV, env=SPAWNER_ENV, starttime=100)
+    make_proc(root, 101, ppid=300, starttime=900)
+    for pid in (2, 40, 41):
+        _kernel_thread(root, pid, flags=0x04208060)
+    answer = liveness(root)
+    assert (answer["unreadable"], answer["actors_marked"]) == (0, 1)
+    assert _named(root) == "101:900"
+
+    # In a container pid 2 is an ordinary process: one that names nothing stays unread.
+    _kernel_thread(root, 2, flags=0x00400100, state="S")
+    assert liveness(root)["unreadable"] == 1
+    assert _named(root) == "unknown"
+
+
 def test_the_reaper_command_names_the_actors_and_later_counts_those_that_ended(tmp_path, monkeypatch, capsys):
     """Both ends of the count, as the stop script calls them on the host."""
     import shutil
@@ -1077,7 +1105,7 @@ def test_the_liveness_line_carries_schema_one_and_every_named_field(tmp_path):
     answer = liveness(root, ledger_file=ledger)
     assert set(answer) == {
         "schema", "actors", "actors_marked", "zombies", "unreadable",
-        "ledger_rows_alive", "ledger_boot_ok", "ledger_age_s", "loop_alive",
+        "ledger_rows_alive", "ledger_boot_ok", "ledger_age_s", "loop_alive", "ledger_unreadable",
         "loop_gens", "pids", "foreign"}  # foreign: another program's processes, left out
     assert answer["schema"] == 1 and answer["foreign"] == []
     assert answer["loop_gens"] == [worker_proc_id.derive("boot-abc", 4100, 900)[:12]]
@@ -1086,6 +1114,79 @@ def test_the_liveness_line_carries_schema_one_and_every_named_field(tmp_path):
     assert answer["ledger_boot_ok"] is True
     assert answer["pids"][0]["pid"] == 4101
     assert "bootstrap_main" in answer["pids"][0]["argv_tail"]
+
+
+def _row(pid: int, starttime: int) -> dict[str, int]:
+    return {"pid": pid, "starttime": starttime, "loop_pid": 4100, "loop_starttime": 900}
+
+
+@pytest.mark.parametrize(("case", "answer"), [
+    ("nothing", "idle"),
+    ("record-of-ended-actors", "idle"),
+    ("record-from-before-a-reboot", "idle"),
+    ("actor-of-this-driver", "in-use"),
+    ("actor-of-another-driver", "in-use"),
+    ("actor-whose-driver-is-gone", "in-use"),
+    ("actor-without-a-marker", "in-use"),
+    ("damaged-record-from-before-a-reboot", "idle"),
+    ("record-without-a-list", "unread"),
+    ("actor-only-the-record-names", "in-use"),
+    ("process-that-does-not-read", "unread"),
+    ("record-cut-short", "unread"),
+    ("record-that-does-not-open", "unread"),
+    ("record-of-another-version", "unread"),
+    ("record-with-a-row-that-names-nothing", "unread"),
+    ("record-of-an-unknown-boot", "unread"),
+])
+def test_only_a_host_with_no_actor_and_a_whole_record_is_idle(tmp_path, case, answer):
+    """The driver may stop a Worker by itself only on idle, so whose actor it is makes no difference."""
+    root = make_proc_root(tmp_path)
+    make_proc(root, 4100, ppid=1, starttime=900, argv=LOOP_ARGV, env=SPAWNER_ENV)
+    record = tmp_path / "actor-procs.json"
+    if case.startswith("actor-of"):
+        make_proc(root, 4101, ppid=4100, driver=str(SELF_PID if case == "actor-of-this-driver" else 777))
+    elif case == "actor-whose-driver-is-gone":
+        make_proc(root, 4101, ppid=1)
+    elif case == "actor-without-a-marker":
+        make_proc(root, 4101, ppid=4100, env=SPAWNER_ENV)
+    elif case == "damaged-record-from-before-a-reboot":
+        write_ledger(tmp_path, [{"pid": "?", "starttime": 1000}], boot="an-earlier-boot")
+    elif case == "record-without-a-list":
+        record.write_text(json.dumps({"version": 1, "boot_id": "boot-abc", "actors": None}))
+    elif case == "actor-only-the-record-names":
+        make_proc(root, 4101, ppid=4100, argv=("renamed",), env=SPAWNER_ENV)
+        write_ledger(tmp_path, [_row(4101, 1000)])
+    elif case == "process-that-does-not-read":
+        make_proc(root, 4101, ppid=4100, argv=(), env=())
+        (root / "4101" / "cmdline").write_bytes(b"")
+        (root / "4101" / "environ").write_bytes(b"")
+    elif case == "record-of-ended-actors":
+        write_ledger(tmp_path, [_row(4199, 1000)])
+    elif case == "record-from-before-a-reboot":
+        write_ledger(tmp_path, [_row(4100, 900)], boot="an-earlier-boot")
+    elif case == "record-cut-short":
+        write_ledger(tmp_path, [_row(4199, 1000)])
+        record.write_text(record.read_text()[:-20])
+    elif case == "record-that-does-not-open":
+        record.mkdir()
+    elif case == "record-of-another-version":
+        record.write_text(json.dumps({"version": 2, "boot_id": "boot-abc", "actors": []}))
+    elif case == "record-with-a-row-that-names-nothing":
+        write_ledger(tmp_path, [{"pid": "?", "starttime": 1000}])
+    elif case == "record-of-an-unknown-boot":
+        write_ledger(tmp_path, [], boot="")
+    from dgx_monarch.cli import actor_liveness
+
+    assert actor_liveness.idle(proc_root=str(root), ledger_file=str(record), uid=UID, self_pid=SELF_PID,
+                               loop_addresses=(LOOP_ADDRESS,)) == answer
+
+
+@pytest.mark.parametrize("answer", ["idle", "in-use", "unread"])
+def test_the_command_every_host_is_asked_with_prints_that_word_alone(monkeypatch, capsys, answer):
+    asked = []
+    monkeypatch.setattr(actor_reaper, "idle", lambda **where: asked.append(where) or answer)
+    assert actor_reaper.main(["--idle", "--loop-address", LOOP_ADDRESS]) == 0
+    assert capsys.readouterr().out == answer + "\n" and asked == [{"loop_addresses": (LOOP_ADDRESS,)}]
 
 
 PYTEST_ARGV = ("/venv/bin/python", "-m", "pytest", "tests")

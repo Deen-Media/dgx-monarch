@@ -182,8 +182,13 @@ def build_stop_script(
     pattern: str,
     required_generation: str | None,
     unit_name: str,
+    idle_only: bool = False,
 ) -> str:
-    """Build a generic invalidating or generation-bound stop plus sweep."""
+    """Build a generic invalidating or generation-bound stop plus sweep.
+
+    ``idle_only`` (the driver's own restart) looks for live actors right before
+    the first change, and refuses while there is one or it cannot tell.
+    """
     guard = (
         invalidate_generation_shell()
         if required_generation is None
@@ -207,7 +212,7 @@ fi
     # must start again whatever their stop's end.
     looked = f"""
 dgxm_loop_pids {quoted} >/dev/null || [ $? -eq 1 ] || {{ echo {LOOKUP_UNKNOWN}; exit 75; }}
-echo {STOP_BEGAN}
+{actor_sweep.idle_check_script(config, host) if idle_only else ""}echo {STOP_BEGAN}
 """
     # Only exit 1 from the lookup means no loop is left; a failed lookup says
     # nothing about the process, so the stop reports UNKNOWN, never done.

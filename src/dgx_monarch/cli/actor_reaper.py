@@ -33,6 +33,7 @@ from . import actor_ledger, actor_stop_accounting, fleet_placement
 from . import proc_identity as pi
 from .actor_liveness import LIVENESS_MAX_PIDS as LIVENESS_MAX_PIDS
 from .actor_liveness import LIVENESS_SCHEMA as LIVENESS_SCHEMA
+from .actor_liveness import idle as idle
 from .actor_liveness import liveness as liveness
 from .actor_parent import ParentUnreadable, settle_parent
 
@@ -490,6 +491,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--report", action="store_true", help="print the candidates as one JSON line and exit 0")
     parser.add_argument("--liveness", action="store_true",
                         help="print one JSON liveness line and exit 0; signals nothing")
+    parser.add_argument("--idle", action="store_true",
+                        help="print idle, in-use or unread for this host and exit 0; signals nothing")
     parser.add_argument("--before-stop", action="store_true",
                         help="name the actors a Worker stop would end, as pid:starttime, and exit 0; signals nothing")
     parser.add_argument("--ended-with-stop", default="",
@@ -526,6 +529,9 @@ def _run_mode(args: Any, addresses: tuple[str, ...]) -> int:
         # Read only, on the same rule as --report: a liveness question must
         # never be able to change what it is measuring.
         print(json.dumps(liveness(loop_addresses=addresses)))
+        return 0
+    if args.idle:
+        print(idle(loop_addresses=addresses))
         return 0
     if args.before_stop:
         print(actor_stop_accounting.identities(loop_addresses=addresses))

@@ -1461,10 +1461,14 @@ def test_a_death_another_path_owns_refuses_without_a_stop(driver, monkeypatch, o
         monkeypatch.setattr(
             mesh_helpers, "publish_supervision_failure_state",
             lambda live, exc, text: (real(live, exc, text)[0], True, False, False))
-    with pytest.raises(WorkerDeliveryError, match="could not retire the stale mesh"):
+    with pytest.raises(WorkerDeliveryError, match="could not retire the stale mesh") as raised:
         restart_reattach.heal(handle, _refused())
     assert driver.procs[0].stops == [] and len(driver.dials) == 1
     assert _trace(driver, "restart_reattach")[-1]["reason"] == "not_retired"
+    # The actors still there may be another ComfyUI's: its render comes before the restart.
+    text = str(raised.value)
+    assert text.index("may belong to another ComfyUI, on any machine: finish or stop every other render") < text.index(
+        "only then run `dgxm restart`") and "dgxm status" not in text
 
 
 def test_a_failed_replacement_attach_propagates_its_own_error(driver, monkeypatch):

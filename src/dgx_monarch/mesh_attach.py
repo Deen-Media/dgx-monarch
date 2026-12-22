@@ -5,7 +5,9 @@ import os
 import time
 from typing import Any, NoReturn
 
-from . import attach_trace, driver_exit, mesh_teardown, worker_proc_id
+from . import attach_trace, automatic_restart, driver_exit, mesh_teardown, worker_proc_id
+from .automatic_restart import raise_attach as raise_attach
+from .automatic_restart import raise_released_attach as raise_released_attach
 from .config import ClusterConfig
 from .error_utils import failure_summary
 from .mesh_runtime import ATTACH_INIT_WAIT_S
@@ -264,7 +266,7 @@ def _attach_and_retry(runtime: dict[str, Any], config: ClusterConfig, handoff: A
             trace.closed("failed", stage="auto_heal", evidence=evidence)
             raise error_type(
                 f"pre-attach Worker-service auto-heal failed ({evidence}); no worker "
-                "attach was attempted, so fix the lifecycle/SSH error and retry") from exc
+                "attach was attempted, so resolve what it names and retry") from exc
         _stand_down_at_exit(runtime, trace, handoff=handoff)  # a heal under way ran to its end
     try:
         dial = read_dial(config, trace, attempt=1, monarch=monarch, handoff=handoff)
@@ -324,9 +326,8 @@ def _attach_and_retry(runtime: dict[str, Any], config: ClusterConfig, handoff: A
             _stand_down_at_exit(runtime, trace, exc, handoff=handoff)
             runtime["_TRANSPORT_POISON"] = f"cluster attach failed: {evidence}"
             trace.closed("poisoned", stage="attach_2_failed", evidence=evidence)
-            if config.auto_heal:
-                restart_after_failed_attach(config, exc, runtime["log"])
-            runtime["_raise_attach"](addresses, exc)
+            restarted = restart_after_failed_attach(config, exc, runtime["log"]) if config.auto_heal else None
+            runtime["_raise_attach"](addresses, exc, **_refused(restarted))
     runtime["log"].info(
         "attached %d host(s) in %.2fs", len(addresses),
         time.perf_counter() - started)
@@ -357,8 +358,13 @@ def _stop_after_attempt_1(runtime: dict[str, Any], config: ClusterConfig,
     if released:
         runtime["_raise_released_attach"](
             addresses, first_exc, auto_heal=config.auto_heal, restarted=restarted, **detail)
-    runtime["_raise_attach"](addresses, first_exc, **detail)
+    runtime["_raise_attach"](addresses, first_exc, **detail, **_refused(restarted))
     raise RuntimeError("the attach error hooks returned instead of raising") from first_exc
+
+
+def _refused(restarted: bool | str | None) -> dict[str, str]:
+    """What the attach error adds when the driver's own restart did not go ahead: the reason."""
+    return {"refused": restarted} if isinstance(restarted, str) else {}
 
 
 def heal_dead_loops(config: ClusterConfig, addresses: list[str], logger: Any) -> None:
@@ -366,6 +372,9 @@ def heal_dead_loops(config: ClusterConfig, addresses: list[str], logger: Any) ->
 
     An unreachable host blocks healing and raises the pre-attach error. Missing
     SSH or host evidence cannot justify restarting a possibly healthy fleet.
+    Nor does a loop seen down where actors run or could not be read
+    (automatic_restart): then this raises too, and as nothing dialed yet the
+    session stays usable.
     """
     from .cli import lifecycle
     from .cli.worker_health import passive_unhealthy_workers
@@ -399,16 +408,24 @@ def heal_dead_loops(config: ClusterConfig, addresses: list[str], logger: Any) ->
         from .telemetry import emit
 
         emit("auto_heal", reason=f"dead loops: {dead}", phase="pre-attach")
-        if not lifecycle.restart(config, sync=False):
-            logger.warning(
-                "auto-heal restart reported failure; attempting attach anyway")
-            attach_trace.note(logger, "heal_settled", settled=False,
-                              reason="restart_reported_failure",
-                              wall_s=time.monotonic() - started)
-            return
+        restarted = automatic_restart.run(config, logger)
     except Exception as exc:
         raise RuntimeError(
             f"auto-heal restart raised: {failure_summary(exc)}") from exc
+    if isinstance(restarted, str):
+        # A host can refuse after an earlier one was restarted: with every loop up by now, go on.
+        now = passive_unhealthy_workers(config, runner=lifecycle.run_on_host, deadline=time.monotonic() + 30.0)
+        if now.dead or now.unobserved:
+            raise RuntimeError(
+                f"the Worker service is down on {dead}, and the automatic restart did not go ahead, because "
+                f"{restarted}. {automatic_restart.REMEDY} and queue again; this ComfyUI session stays usable")
+    if not restarted:
+        logger.warning(
+            "auto-heal restart reported failure; attempting attach anyway")
+        attach_trace.note(logger, "heal_settled", settled=False,
+                          reason="restart_reported_failure",
+                          wall_s=time.monotonic() - started)
+        return
     deadline = time.monotonic() + 30.0
     while time.monotonic() < deadline:
         settled = passive_unhealthy_workers(
@@ -426,13 +443,15 @@ def heal_dead_loops(config: ClusterConfig, addresses: list[str], logger: Any) ->
                       wall_s=time.monotonic() - started)
 
 
-def restart_after_failed_attach(config: ClusterConfig, exc: BaseException, logger: Any) -> bool | None:
+def restart_after_failed_attach(config: ClusterConfig, exc: BaseException, logger: Any) -> bool | str | None:
     """Best-effort Worker-service restart after attach poisoned this client.
 
     Returns the lifecycle's own answer (True done, False failed, None unknown),
-    or False when it raised, so a message never claims a restart that did not
-    happen. It asks no proof that a loop is dead: TROUBLESHOOTING entry 2's
-    loops look alive while every attach times out, and only this restart ends that."""
+    the reason as text when a host kept it from going ahead, or False when it
+    raised, so a message never claims a restart that did not happen. It asks no
+    proof that a loop is dead: TROUBLESHOOTING entry 2's loops look alive while
+    every attach times out, and only this restart ends that. It does ask that no
+    actor runs on them (automatic_restart)."""
     logger.warning(
         "attach failed (%s); restarting the Worker service so "
         "the next ComfyUI session starts clean", failure_summary(exc))
@@ -440,61 +459,10 @@ def restart_after_failed_attach(config: ClusterConfig, exc: BaseException, logge
                       restarted=[host.address for host in config.hosts],
                       failure=type(exc).__name__)
     try:
-        from .cli import lifecycle
         from .telemetry import emit
 
         emit("auto_heal", reason=failure_summary(exc)[:120], phase="post-fail")
-        return lifecycle.restart(config, sync=False)
+        return automatic_restart.run(config, logger)
     except Exception as heal_exc:
         logger.warning("post-failure Worker-service restart failed too: %r", heal_exc)
         return False
-
-
-def raise_attach(error_type: type[RuntimeError], addresses: list[str], exc: BaseException,
-                 *, reread: str = "") -> None:
-    """Raise the stable operator-facing error after an ordinary attach fails for good.
-
-    A released fleet fails fast through ``raise_released_attach`` instead.
-    ``reread`` names the loops the reading after a failed first attempt found
-    no id for; then no second attempt ran.
-    """
-    stop = (f"no second attempt ran, because the id reading after it found none for {reread}"
-            if reread else "no further in-process retry runs")
-    raise error_type(
-        f"attach to workers {addresses} failed ({failure_summary(exc)}); {stop}. "
-        "Rule out version skew first "
-        "(`dgxm doctor`), then a wedged Worker service: run `dgxm restart` and "
-        "restart ComfyUI before retrying (docs/TROUBLESHOOTING.md #1, #2)."
-    ) from exc
-
-
-def raise_released_attach(error_type: type[RuntimeError], addresses: list[str],
-                          exc: BaseException, *, auto_heal: bool,
-                          restarted: bool | None = None, reread: str = "") -> None:
-    """Explain a failed attach after liveness-based fleet replacement.
-
-    No second attempt ran, because no loop came back with a new id, or
-    because the reading after the attempt found no id for the loops
-    ``reread`` names. Name the supported recovery: restart both worker loops
-    together, then start a fresh driver. Include the manual route when
-    auto-heal is disabled.
-    """
-    if not auto_heal:
-        restart_sentence = "Run `dgxm restart` first."
-    elif restarted is True:
-        restart_sentence = "The worker loops were restarted together."
-    else:
-        restart_sentence = ("The worker-loop restart did not confirm (see the log line "
-                            "above), so run `dgxm restart` first.")
-    why = (f"the id reading after it found none for {reread}" if reread
-           else "no loop came back with a new id")
-    raise error_type(
-        f"attach to workers {addresses} failed ({failure_summary(exc)}) on a "
-        f"fleet this driver released after proving the old workers gone, and {why}, "
-        "so no in-process retry ran. A driver "
-        "attaches again in the same process to a loop that came back within a day, "
-        "unless its first config push to that loop was lost; after a longer outage "
-        f"the driver's channel to that address stays closed. {restart_sentence} "
-        "Restart ComfyUI and the "
-        "next render attaches (docs/TROUBLESHOOTING.md #2, #101)."
-    ) from exc

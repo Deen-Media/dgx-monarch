@@ -1137,7 +1137,8 @@ def test_a_released_fail_fast_leaves_the_restart_to_the_operator_when_auto_heal_
     with pytest.raises(mesh_mod.MeshAttachError) as raised:
         mesh_mod._attach_cluster(attach_rig.config(ADDRESS_A, auto_heal=False))
     assert attach_rig.restarts == []
-    assert "Run `dgxm restart` first." in str(raised.value)
+    # No host was asked, so another client's render may be running there.
+    assert "Finish or stop the other renders, then run `dgxm restart` first." in str(raised.value)
 
 
 def test_a_released_fail_fast_says_so_when_the_restart_did_not_confirm(
@@ -1153,7 +1154,8 @@ def test_a_released_fail_fast_says_so_when_the_restart_did_not_confirm(
         mesh_mod._attach_cluster(attach_rig.config(ADDRESS_A, auto_heal=True))
     text = str(raised.value)
     assert "worker loops were restarted together" not in text
-    assert "did not confirm" in text and "run `dgxm restart` first" in text
+    assert "did not confirm" in text
+    assert "Finish or stop the other renders, then run `dgxm restart` first." in text
 
 
 def test_a_release_of_another_fleet_leaves_this_attach_its_retry(
