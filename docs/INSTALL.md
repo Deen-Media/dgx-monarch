@@ -1389,7 +1389,9 @@ Read this before the first update from 1.4.0, in this order. An install on
     1.4.0 beside one on this release, refuses before its first load or
     render, naming each Worker's build. Update each box, restart its Worker
     and reset the attached mesh
-    ([DESIGN](DESIGN.md#55-model-store-reuse--lora-hot-swap)).
+    ([DESIGN](DESIGN.md#55-model-store-reuse--lora-hot-swap)). A ComfyUI on
+    another build than its Workers gets a warning and no refusal
+    ([TROUBLESHOOTING #8](TROUBLESHOOTING.md#8-version-skew-between-hosts)).
     The Worker loop and `scripts/comfy-driver.sh` now set
     `MIMALLOC_PURGE_DELAY=0`, so a process on torch 2.15 gives freed host
     memory back at once. A driver you start by hand or from your own unit

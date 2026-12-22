@@ -1618,9 +1618,11 @@ integers in it; both Workers must therefore run one build, and a fleet whose
 Workers state two builds at setup, or of which one states none because it
 predates the check, is refused before its first load or render
 (`mesh_builds.py`; a Fleet's world-1 actors share no collective and are not
-compared). The shared memory a rank maps for its process groups (about 5.5
-GiB on a Worker of a pair) is counted in the need from #189, as what the
-rank has yet to map at the vote (above). For a proof on real ranks,
+compared). The driver's own build, read as ComfyUI loads the pack, is compared
+with every Worker's at setup and only warned about, once an attach: driver and
+Workers share no collective. The shared memory a rank maps for its process
+groups (about 5.5 GiB on a Worker of a pair) is counted in the need from #189,
+as what the rank has yet to map at the vote (above). For a proof on real ranks,
 `DGXM_FAULT_BACKUP_RANK` with `DGXM_ACCEPTANCE=1` makes the named rank vote
 short and read its model as wrong after the free. `DGXM_DISABLE_BACKUP_FREE=1` in the
 Worker's environment keeps the backup however little room is left, for

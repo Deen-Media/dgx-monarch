@@ -350,6 +350,12 @@ sections after them list every change.
   render, class P, naming each Worker's build. It asks you to update each box,
   restart its Worker and reset the attached mesh
   ([DESIGN](docs/DESIGN.md#55-model-store-reuse--lora-hot-swap)).
+- The driver log and the browser now warn, once an attach, when ComfyUI and the
+  Workers run different builds of dgx-monarch, as after a `git pull` with no
+  `dgxm update`, or one under a running ComfyUI. The warning refuses nothing;
+  Workers that also differ from each other are refused, as above, except in a
+  Fleet. The gate ledger's rows now carry the code ComfyUI loaded at its start
+  ([TROUBLESHOOTING #8](docs/TROUBLESHOOTING.md#8-version-skew-between-hosts)).
 - The driver now prices what a node spends on its box before the sampler
   where the loader did not price it: Add Guide (MiniMax H3), Reference to
   Video (MiniMax H3) with a reference video, and the stock loader nodes of a

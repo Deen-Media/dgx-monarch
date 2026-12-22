@@ -105,7 +105,7 @@ def publish_setup_ready(
     budget_s: float,
 ) -> None:
     """Publish complete setup metadata under a pessimistic DIRTY latch."""
-    from . import mesh_setup
+    from . import mesh_builds, mesh_setup
 
     try:
         # Workers already own live groups. Publish fail-closed state before the
@@ -136,6 +136,7 @@ def publish_setup_ready(
         handle.active_worker_args = {}
         handle.topology = None
         raise
+    mesh_builds.tell_driver_differs(handle)
 
 
 def install_unhandled_fault_hook(correlation_state, held_meshes=None) -> bool:

@@ -286,7 +286,7 @@ contextual `PASS`, `INCONCLUSIVE`, or `RETESTING` row is keyed to bounded
 start/middle/end content fingerprints of the model and LoRA files, exact
 ComfyUI version, gate-protocol/dgx-monarch version, the canonical dgx-monarch
 package-source manifest, and effective worker/fleet/topology capability
-context. That source identity is cached on first use for the life of each
+context. That source identity is cached once for the life of each
 process, not monitored live: restart after an editable-install or branch
 change, and a fresh process seeing same-version source drift treats prior
 contextual authority as stale. A `PASS` applies only to its tested residency.

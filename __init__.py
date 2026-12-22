@@ -15,6 +15,7 @@ from dgx_monarch import (  # noqa: E402
     driver_spend_price,
     driver_uma_memory,
     fp8_compute,
+    mesh_builds,
     vae_decode_env,
     vae_decode_relief,
     vae_encode_item,
@@ -35,6 +36,11 @@ int8_gemm.install_driver()
 # Worker's, and a checkout pulled under the running process must not read as
 # the code it runs (src/dgx_monarch/vae_decode_env.py). It never raises.
 vae_decode_env.loaded_comfy_commit()
+
+# This pack's own source digest, read now for the same reason: each attach
+# compares it with the Workers' and warns when they run another build
+# (src/dgx_monarch/mesh_builds.py). It never raises.
+mesh_builds.source_digest()
 
 # One `FP8 compute:` line per model ComfyUI builds in this process, naming the
 # operations class it picked (docs/MODELS.md, FP8 compute paths). It only logs.

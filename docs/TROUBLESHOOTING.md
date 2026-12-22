@@ -15,8 +15,8 @@ the error text or symptom; report failures not covered here.
 > Each combination is checked again on first use after an upgrade or source change.
 > A change to the artifact bytes, the ComfyUI commit, the gate protocol, the
 > canonical package-source manifest, the driver's torch or CUDA build, or the
-> effective worker, fleet or topology context also needs a fresh proof. Each process reads the source manifest once,
-> on first use, and does not watch it: restart the driver and the workers after
+> effective worker, fleet or topology context also needs a fresh proof. Each process reads the source manifest once
+> and does not watch it: restart the driver and the workers after
 > changing an editable checkout.
 > The check uses two short test renders and compares slab against stock when
 > slab is active. A graph with no LoRA stack whose model takes no slab
@@ -1002,6 +1002,30 @@ reaches a process that already loaded torchmonarch. The same
 restart clears `Monarch runtime identity is unavailable` and `... not owned by
 the ... distribution` once the install is right, since the process keeps
 its first reading.
+
+**ComfyUI and the Workers on two builds of dgx-monarch:** once an attach the
+driver log warns and the browser shows `ComfyUI and the Workers run different
+builds of dgx-monarch`, with each build and the boxes that run it. Results are
+not tested in this state. The warning itself refuses nothing. Where the Workers
+also differ from each other, the first load or render is refused, except in a
+Fleet. On a pair installed from plain source directories or by guided setup, a
+`git pull` alone does that: the Worker on ComfyUI's box runs from the same
+checkout, and the other box keeps its copy. After a verified update every Worker
+runs from a release slot, so a pull moves ComfyUI alone. Where a render needs a
+new Gate proof, the proof stops: the render then runs on stock residency, or is
+refused under FSDP, which has no stock fallback. A build here is a digest of
+the package's Python files, so two commits of one version differ, and so does a
+checkout with an edited or extra Python file; doctor compares version numbers
+only and can pass. After a `git pull` in ComfyUI's checkout, move the Workers
+too. That restarts them and ends every actor, whoever started it, so finish or
+stop every other render on these Workers first. Then run `dgxm update` on plain
+source directories, or use the forward repair in
+[#118](#118-workers-in-release-slots-still-run-the-previous-version-after-a-plain-update)
+in release slots. Where the checkout and the Workers moved under a running
+ComfyUI, as a `git pull` and `dgxm restart` do on plain source directories
+(`dgxm update` refuses then), restart ComfyUI, which still runs the code it
+loaded. In local mode that restart is always the fix. A side that cannot read
+its own files makes no claim, and nothing warns.
 
 ## 9. Worker host death mid-render
 
@@ -2236,7 +2260,7 @@ later `INCONCLUSIVE` or `RETESTING` row does not supersede that compatible
 FAIL, and a foreign-source terminal row cannot mask it. Without a governing
 FAIL, either status still denies. Contextual `PASS`, `INCONCLUSIVE`, and
 `RETESTING` rows, and the process, normal-render, and Fleet tokens, bind the
-package-source manifest cached on first use in that process. A missing or
+package-source manifest cached once in that process. A missing or
 different source identity is stale and authorizes nothing; a sticky FAIL
 quarantine does not depend on the source.
 
@@ -4847,7 +4871,7 @@ render runs on stock residency and logs at INFO:
 
 **Scope and invalidation.** The skip binds the same identity as a PASS: model
 bytes, LoRA set, ComfyUI commit, residency/topology policy, gate protocol,
-package release, and the canonical source manifest cached on first use. Any
+package release, and the canonical source manifest cached once. Any
 change requires one fresh check, including a restart into changed same-version
 source. The cache does not monitor live source edits. Source-independent FAIL
 quarantine still takes precedence for the same bytes. Older rows without
