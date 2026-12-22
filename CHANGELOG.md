@@ -3298,6 +3298,11 @@ sections after them list every change.
   or whose answer does not come in time reads UNKNOWN, not FAILED, and says that
   the package there was updated (on the command's own host, that it is up to
   date) and its Worker may run or be stopped.
+- Ctrl-C ends a `dgxm` command with one line, where it printed a Python stack. It
+  says that the last step of a command that changes something may be half done,
+  and points to `dgxm status` for the Workers that run. A shell
+  still shows 130 and a script that runs the command still stops. An
+  interrupted restart can leave a Worker stopped.
 - `dgxm gate` starts no poll and no pause after its `--timeout` and gives each
   only the time that is left. A success that arrives late does not count.
 - `dgxm diagnostics` holds its deadline while it resolves a name. A stalled

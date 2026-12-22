@@ -481,7 +481,13 @@ def main(argv: list[str] | None = None) -> int:
         "studio": cmd_studio,
     })
     args = parser.parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except KeyboardInterrupt:
+        print("\ninterrupted before it finished; if it was changing something, its last step may be half done, "
+              "and dgxm status shows which Workers run", file=sys.stderr)
+        sys.excepthook = lambda *_error: None  # no stack; Python still ends by SIGINT, which callers look for
+        raise
 
 
 if __name__ == "__main__":

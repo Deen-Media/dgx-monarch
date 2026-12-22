@@ -1,4 +1,5 @@
 """dgxm CLI surface: help, version, config plumbing (no cluster needed)."""
+import signal
 import subprocess
 import sys
 import tomllib
@@ -548,6 +549,28 @@ def test_a_worker_command_exits_75_when_its_outcome_is_unknown(monkeypatch, comm
     monkeypatch.setattr(cli.pincheck, "warn_on_pin_mismatch", lambda *_args: None)
     monkeypatch.setattr(cli.lifecycle, command, lambda *_args, **_kwargs: outcome)
     assert getattr(cli, f"cmd_{command}")(SimpleNamespace(no_sync=True)) == code
+
+
+def test_ctrl_c_ends_a_command_with_one_line_and_by_the_signal_itself():
+    """A command cut short may have left its last step half done: say where to look, and print no stack.
+
+    It ends by SIGINT, not with an exit code of its own: a shell script then
+    stops too, and Studio records an outcome it does not know, not a failure.
+    """
+    from dgx_monarch.studio.operations import exit_state
+
+    child = subprocess.run([sys.executable, "-c", (
+        "import os, signal\n"
+        "from dgx_monarch.cli import main as cli\n"
+        "def restart(_args):\n"
+        "    print('stopping one', end='')\n"
+        "    os.kill(os.getpid(), signal.SIGINT)\n"
+        "cli.cmd_restart = restart\n"
+        "raise SystemExit(cli.main(['restart']))\n")], capture_output=True, text=True, timeout=60)
+    assert child.returncode == -signal.SIGINT and exit_state(child.returncode) == "unknown"
+    assert child.stdout == "stopping one"
+    assert child.stderr == ("\ninterrupted before it finished; if it was changing something, its last step may be "
+                            "half done, and dgxm status shows which Workers run\n")
 
 
 @pytest.mark.parametrize(
