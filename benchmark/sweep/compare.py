@@ -227,7 +227,6 @@ def compare_frames(candidate: list[Path], reference: list[Path], *,
         import PIL.Image  # noqa: F401
     except ImportError as exc:
         import_exc = exc
-        np = None
     total = reference_energy = 0.0
     samples = max_abs = 0
     for left, right in zip(candidate, reference, strict=True):

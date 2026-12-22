@@ -12,9 +12,9 @@ name their files as before. Set ``DGXM_DEMO_INPUTS=off`` to place nothing.
 """
 from __future__ import annotations
 
-import errno
 import os
 import secrets
+from contextlib import suppress
 from pathlib import Path
 
 from .log import get_logger
@@ -23,25 +23,19 @@ log = get_logger(__name__)
 
 SOURCE = Path(__file__).resolve().parents[2] / "example_workflows" / "input"
 OFF_VALUES = frozenset({"0", "off", "false", "no"})
-_NO_HARDLINK_ERRNOS = frozenset(
-    code
-    for code in (
-        getattr(errno, "EPERM", None),
-        getattr(errno, "EOPNOTSUPP", None),
-        getattr(errno, "ENOTSUP", None),
-        getattr(errno, "ENOSYS", None),
-        getattr(errno, "EXDEV", None),
-    )
-    if code is not None
-)
 
 
 def _write_exclusive(destination: Path, data: bytes) -> bool:
     """Create ``destination`` exclusively without replacing or following links.
 
-    Used as a fallback on filesystems (such as exFAT or network shares) whose
-    ``os.link`` does not support hard links. Returns True when this call wrote
-    ``destination``, or False when an entry already existed there.
+    The fallback where ``os.link`` fails, as on exFAT and some network shares.
+    Returns True when this call wrote ``destination``, or False when an entry
+    already existed there. A write that fails removes its own file: it is told
+    from a file another writer put there by its inode, which cannot be reused
+    while this call holds it open. Three cases are not covered. A process killed
+    during the write leaves a short file, which later starts take for the
+    user's own; so does a file system that fails the check itself; and a writer
+    that replaces the file between the check and the removal loses its file.
     """
     flags = (
         os.O_WRONLY
@@ -54,27 +48,17 @@ def _write_exclusive(destination: Path, data: bytes) -> bool:
         fd = os.open(destination, flags, 0o666)
     except FileExistsError:
         return False
-    identity: tuple[int, int] | None = None
     try:
-        stat_info = os.fstat(fd)
-        identity = (stat_info.st_dev, stat_info.st_ino)
-        with os.fdopen(fd, "wb") as stream:
-            fd = -1
+        with os.fdopen(os.dup(fd), "wb") as stream:  # its close can fail too; fd still holds the inode
             stream.write(data)
     except BaseException:
-        if fd >= 0:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        if identity is not None:
-            try:
-                current = os.lstat(destination)
-                if (current.st_dev, current.st_ino) == identity:
-                    destination.unlink(missing_ok=True)
-            except OSError:
-                pass
+        with suppress(OSError):
+            if os.path.samestat(os.fstat(fd), os.lstat(destination)):
+                destination.unlink()
         raise
+    finally:
+        with suppress(OSError):  # the stream's own close has reported any write error
+            os.close(fd)
     return True
 
 
@@ -132,9 +116,7 @@ def place_demo_inputs(input_dir: Path | None = None) -> list[str]:
                         linked = True
                     except FileExistsError:
                         continue
-                    except OSError as exc:
-                        if exc.errno not in _NO_HARDLINK_ERRNOS:
-                            raise
+                    except OSError:  # the errno for "no hard links here" differs by filesystem and server
                         hardlinks = False
                 finally:
                     temp.unlink(missing_ok=True)  # remove only our own temp copy

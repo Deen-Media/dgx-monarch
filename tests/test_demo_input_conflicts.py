@@ -113,8 +113,9 @@ def test_failed_second_close_cleans_only_its_own_copy(inputs, monkeypatch, compe
 
 @pytest.mark.parametrize(
     "err",
-    [errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EXDEV],
-    ids=["EPERM", "EOPNOTSUPP", "ENOSYS", "EXDEV"],
+    # A server can answer "no hard links" as EACCES, or as 524, which has no name in Python.
+    [errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EXDEV, errno.EACCES, errno.EMLINK, errno.EIO, 524],
+    ids=["EPERM", "EOPNOTSUPP", "ENOSYS", "EXDEV", "EACCES", "EMLINK", "EIO", "524"],
 )
 def test_no_hardlink_filesystem_falls_back_and_places_every_demo_file(inputs, monkeypatch, err):
     link_calls = 0
@@ -227,10 +228,39 @@ def test_no_hardlink_fallback_write_failure_cleans_only_its_own_inode(
         assert sorted(path.name for path in inputs.iterdir()) == [DRIVE_NAME]
 
 
-def test_unexpected_link_io_error_does_not_fall_back(inputs, monkeypatch):
+def test_a_folder_that_takes_neither_a_link_nor_a_file_warns_and_leaves_nothing(inputs, monkeypatch):
     logged: list[str] = []
     monkeypatch.setattr(demo_inputs.log, "warning", lambda message, *args: logged.append(message % args))
-    monkeypatch.setattr(os, "link", lambda _src, _dst: (_ for _ in ()).throw(OSError(errno.EIO, "disk io")))
+    monkeypatch.setattr(os, "link", lambda _src, _dst: (_ for _ in ()).throw(OSError(errno.EIO, "link io")))
+    monkeypatch.setattr(os, "fdopen", lambda *_args: (_ for _ in ()).throw(OSError(errno.EIO, "disk io")))
     assert demo_inputs.place_demo_inputs(inputs) == []
     assert not any(inputs.iterdir())
     assert len(logged) == 1 and "disk io" in logged[0]
+
+
+def test_a_failed_fallback_never_deletes_a_file_that_reused_its_inode(inputs, monkeypatch):
+    """A rival deletes the failed copy and takes its name. ext4 hands a freed inode number straight
+    to the next file, so the copy must still be held open when the two are compared."""
+    destination = inputs / DRIVE_NAME
+    real_fdopen = os.fdopen
+    ours: list[int] = []
+
+    class Interrupted:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def __enter__(self):
+            return self.handle
+
+        def __exit__(self, *exc):
+            ours.append(os.fstat(self.handle.fileno()).st_ino)
+            self.handle.close()
+            destination.unlink()
+            destination.write_bytes(b"rival")
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(os, "link", lambda _src, _dst: (_ for _ in ()).throw(OSError(errno.EPERM, "no link")))
+    monkeypatch.setattr(os, "fdopen", lambda *args: Interrupted(real_fdopen(*args)))
+    assert demo_inputs.place_demo_inputs(inputs) == []
+    assert destination.read_bytes() == b"rival"
+    assert destination.stat().st_ino != ours[0]  # the held inode was not up for reuse

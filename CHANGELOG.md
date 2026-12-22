@@ -894,8 +894,9 @@ sections after them list every change.
   names those colors. A demo file you delete comes back
   at the next start unless `DGXM_DEMO_INPUTS=off` is set, which skips the
   copy ([INSTALL.md](docs/INSTALL.md#install-from-source)), and
-  `tools/gen_demo_inputs.py` draws the files again. At a first start on
-  hardware (2026-11-11, a Spark under its clock cap, max 2100 MHz, reading 2067 to 2099 MHz under load) the pack
+  `tools/gen_demo_inputs.py` draws the files again. An input folder that takes
+  no hard link, whichever error it gives, gets each file as a direct copy. At a
+  first start on hardware (2026-11-11, a Spark under its clock cap, max 2100 MHz, reading 2067 to 2099 MHz under load) the pack
   placed the 10 files the input folder lacked, removed none, and left the 12
   files already there under demo names as they were
   ([VALIDATION](docs/VALIDATION.md#demo-inputs-first-start)).
