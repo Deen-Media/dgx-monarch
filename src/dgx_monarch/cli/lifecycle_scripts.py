@@ -223,6 +223,7 @@ dgxm_loop_gone() {{
     exit 75
   fi
 }}
+{actor_sweep.actors_before_stop_script(config, host)}
 UNIT="$HOME/.config/systemd/user/{unit_name}"
 if [ -f "$UNIT" ]; then
   if ! systemctl --user stop {unit_name}; then
@@ -245,7 +246,7 @@ else
   echo DONE_NOHUP
 fi
 """
-    return script + actor_sweep.sweep_script(config, host, all_loop_children=True)
+    return script + actor_sweep.sweep_script(config, host, all_loop_children=True, before_stop=True)
 
 
 def worker_loop_args(host: HostConfig, config: ClusterConfig | None = None) -> str:

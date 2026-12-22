@@ -55,11 +55,17 @@ def _fleet(python_bin: str = "python3") -> tuple[ClusterConfig, HostConfig]:
     return ClusterConfig(hosts=(host,), transport_security="trusted_fabric", python_bin=python_bin), host
 
 
+def _no_sweep(monkeypatch) -> None:
+    """No script here reads or signals this machine's processes: a stop names no actor and the sweep is a stand-in."""
+    monkeypatch.setattr(actor_sweep, "sweep_script", lambda *_a, **_k: f"\necho '{SWEEP_OK}'\n")
+    monkeypatch.setattr(actor_sweep, "actors_before_stop_script", lambda *_a, **_k: "\n", raising=False)
+
+
 def _run_scripts_here(monkeypatch, home: Path, tools: Path, calls: Path) -> None:
     """Run each lifecycle script in bash with stand-ins; systemctl only records its call."""
     monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
     monkeypatch.setattr(lifecycle, "locked_script", lambda _python, script, **_kwargs: script)
-    monkeypatch.setattr(actor_sweep, "sweep_script", lambda *_a, **_k: f"\necho '{SWEEP_OK}'\n")
+    _no_sweep(monkeypatch)
 
     def run_host(_config, _host, script, timeout=60):
         functions = f'systemctl() {{ echo "systemctl $*" >> "{calls}"; return 0; }}\n'
@@ -224,7 +230,7 @@ def _manager(tmp_path: Path, show: str, *, is_active: str | None = None) -> tupl
 def _stop_here(monkeypatch, home: Path, tools: Path) -> None:
     monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
     monkeypatch.setattr(lifecycle, "locked_script", lambda _python, script, **_kwargs: script)
-    monkeypatch.setattr(actor_sweep, "sweep_script", lambda *_a, **_k: f"\necho '{SWEEP_OK}'\n")
+    _no_sweep(monkeypatch)
     monkeypatch.setattr(lifecycle, "run_on_host", lambda _c, _h, script, timeout=60: subprocess.run(
         ["bash", "-s"], input=script, capture_output=True, text=True, timeout=timeout,
         env={"HOME": str(home), "USER": "operator", "PATH": f"{tools}:/usr/bin:/bin"}))

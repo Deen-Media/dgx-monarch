@@ -2843,7 +2843,11 @@ until the lease above ends them.
 
 `dgxm down` sweeps after stopping the service, including its children;
 `dgxm up` sweeps only orphans. `dgxm restart` uses both. A host is not reported
-successful before its sweep finishes. The Worker service records its actors in
+successful before its sweep finishes. Stopping the service already ends the
+actors it started, so the sweep's own figures leave those out and a line above
+it says how many `ended with the Worker service`, or that the number is unknown
+because a process there could not be read; a stop that ended none, or an older
+package on the host, prints no such line. The Worker service records its actors in
 `~/.local/state/dgx-monarch/actor-procs.json`. A writer killed mid-write leaves
 an `actor-procs.json.<pid>.<starttime>.<thread id>.tmp` file beside it, and the
 next ledger write removes each such file once no process holds that pid with

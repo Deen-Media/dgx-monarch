@@ -450,6 +450,264 @@ def test_all_loop_children_adds_live_loop_children_but_not_driver_children(tmp_p
     assert {pid for pid, _sig in killer.calls} == {101}
 
 
+def _named(root: Path) -> str:
+    from dgx_monarch.cli import actor_stop_accounting
+
+    return actor_stop_accounting.identities(
+        proc_root=str(root), ledger_file=str(root.parent / "none.json"), uid=UID, self_pid=SELF_PID,
+        loop_addresses=(LOOP_ADDRESS,))
+
+
+def test_actors_that_end_with_the_stop_are_counted_apart_from_the_swept_ones(tmp_path):
+    """Two actors go with the unit and one outlives it: the sweep's own figures name only the third."""
+    import shutil
+
+    from dgx_monarch.cli import actor_stop_accounting as accounting
+
+    root = make_proc_root(tmp_path)
+    make_proc(root, 300, argv=LOOP_ARGV, env=SPAWNER_ENV, starttime=100)
+    make_proc(root, 200, argv=("python", "main.py"), env=SPAWNER_ENV, starttime=100)
+    for pid in (101, 103, 104):
+        make_proc(root, pid, ppid=300, starttime=900)
+    make_proc(root, 102, ppid=200, starttime=902)
+    named = _named(root)
+    assert named == "101:900,103:900,104:900"
+    assert accounting.ended(named, proc_root=str(root)) == 0
+
+    for pid in (300, 101, 103):
+        shutil.rmtree(root / str(pid))
+    # The number of one that ended now belongs to a later process.
+    make_proc(root, 103, argv=("sleep", "9"), env=SPAWNER_ENV, starttime=5000)
+    make_proc(root, 104, ppid=1, starttime=900)
+    assert accounting.ended(named, proc_root=str(root)) == 2
+    killer = Killer(root, dies_on_term=(104,))
+    result = sweep(root, killer=killer, all_loop_children=True)
+    assert (result["tracked"], result["reaped"], result["pids"]) == (2, 1, [104])
+    assert killer.calls == [(104, signal.SIGTERM)]
+
+
+def test_a_stop_with_no_actors_counts_none(tmp_path):
+    from dgx_monarch.cli import actor_stop_accounting as accounting
+
+    root = make_proc_root(tmp_path)
+    make_proc(root, 300, argv=LOOP_ARGV, env=SPAWNER_ENV, starttime=100)
+    assert _named(root) == "-"
+    assert accounting.ended("-", proc_root=str(root)) == 0
+
+
+@pytest.mark.parametrize("fault", ["unidentified-process", "zombie-threads", "parent", "listing"])
+def test_actors_before_a_stop_are_unknown_when_a_process_cannot_be_read(tmp_path, fault):
+    """A short list would be a wrong count later, so nothing is listed at all."""
+    root = make_proc_root(tmp_path)
+    make_proc(root, 300, argv=LOOP_ARGV, env=SPAWNER_ENV, starttime=100)
+    make_proc(root, 101, ppid=300, starttime=900)
+    if fault == "unidentified-process":
+        make_proc(root, 400, argv=(), env=())
+    elif fault == "zombie-threads":
+        _zombie_leader(root, 400, argv=(), env=(), tasks=(400, 401))
+    elif fault == "parent":
+        make_proc(root, 104, ppid=301, starttime=900)
+        (root / "301").mkdir()
+        (root / "301" / "stat").write_text("unreadable")
+    else:
+        root = tmp_path / "no-such-proc"
+    assert _named(root) == "unknown"
+
+
+def test_a_parent_that_did_not_read_once_makes_the_actors_before_a_stop_unknown(tmp_path, monkeypatch):
+    """The parent reads again right after the list was made, so only the list knows that it may be short."""
+    root = make_proc_root(tmp_path)
+    make_proc(root, 200, argv=("python", "main.py"), env=SPAWNER_ENV, starttime=100)
+    make_proc(root, 300, ppid=200, argv=("python", "launcher.py"), env=SPAWNER_ENV, starttime=150)
+    make_proc(root, 100, ppid=300, starttime=900, driver="200:100")
+    _stat_reads(monkeypatch, {300: [None, None, pi.read_stat(300, str(root))]})
+    assert _named(root) == "unknown"
+
+
+def test_an_actor_that_is_still_exiting_counts_as_ended(tmp_path):
+    """Its loop is gone and it frees its memory: the kernel keeps its row and empties what it says."""
+    import shutil
+
+    from dgx_monarch.cli import actor_stop_accounting as accounting
+
+    root = make_proc_root(tmp_path)
+    make_proc(root, 300, argv=LOOP_ARGV, env=SPAWNER_ENV, starttime=100)
+    for pid in (101, 103):
+        make_proc(root, pid, ppid=300, starttime=900)
+    named = _named(root)
+    shutil.rmtree(root / "300")
+    for name in ("cmdline", "environ"):
+        (root / "101" / name).write_bytes(b"")
+    assert accounting.ended(named, proc_root=str(root)) == 1
+
+
+def test_actors_the_sweep_would_hold_under_a_worker_loop_are_named_too(tmp_path):
+    """The unit is stopped by name, also while its loop still runs on the address the config had before.
+
+    The actors of a live ComfyUI are held as well, and no stop of a Worker ends them.
+    """
+    root = make_proc_root(tmp_path)
+    make_proc(root, 300, argv=(*LOOP_ARGV[:-1], "tcp://192.0.2.9:26600"), env=SPAWNER_ENV, starttime=100)
+    make_proc(root, 200, argv=("python", "main.py"), env=SPAWNER_ENV, starttime=100)
+    driver = "200:100"
+    make_proc(root, 101, ppid=300, starttime=900, driver=driver)
+    make_proc(root, 102, ppid=200, starttime=902, driver=driver)
+    held = {proc.pid for proc in scan(root) if proc.provenance == actor_reaper.HELD}
+    assert held == {101, 102}
+    assert _named(root) == "101:900"
+
+
+def test_an_actor_that_starts_between_the_two_reads_makes_the_list_unknown(tmp_path, monkeypatch):
+    root = make_proc_root(tmp_path)
+    make_proc(root, 300, argv=LOOP_ARGV, env=SPAWNER_ENV, starttime=100)
+    make_proc(root, 101, ppid=300, starttime=900)
+    real = actor_reaper.liveness
+
+    def later(**kwargs):
+        make_proc(root, 103, ppid=300, starttime=950)
+        return real(**kwargs)
+
+    monkeypatch.setattr(actor_reaper, "liveness", later)
+    assert _named(root) == "unknown"
+
+
+def test_the_reaper_command_names_the_actors_and_later_counts_those_that_ended(tmp_path, monkeypatch, capsys):
+    """Both ends of the count, as the stop script calls them on the host."""
+    import shutil
+
+    root = make_proc_root(tmp_path)
+    make_proc(root, 300, argv=LOOP_ARGV, env=SPAWNER_ENV, starttime=100)
+    for pid in (101, 103):
+        make_proc(root, pid, ppid=300, starttime=900)
+    answers = {name: getattr(actor_reaper, name) for name in ("scan", "liveness")}
+    for name, real in answers.items():
+        monkeypatch.setattr(actor_reaper, name, lambda _real=real, **kwargs: _real(
+            **{**kwargs, "proc_root": str(root), "uid": UID, "self_pid": SELF_PID}))
+    from dgx_monarch.cli import actor_stop_accounting as accounting
+
+    real_ended = accounting.ended
+    monkeypatch.setattr(accounting, "ended", lambda named: real_ended(named, proc_root=str(root)))
+    assert actor_reaper.main(["--before-stop", "--loop-address", LOOP_ADDRESS]) == 0
+    named = capsys.readouterr().out.strip()
+    assert named == "101:900,103:900"
+
+    shutil.rmtree(root / "101")
+    swept: list[str] = []
+
+    def no_sweep(**_kwargs):
+        swept.append(capsys.readouterr().out)
+        return {"tracked": 0, "gib": 0.0, "pids": [], "reaped": 0, "killed": 0, "left": 0}
+
+    monkeypatch.setattr(actor_reaper, "run_sweep", no_sweep)
+    assert actor_reaper.main(["--sweep", "--loop-address", LOOP_ADDRESS, "--ended-with-stop", named]) == 0
+    # Counted before the sweep signals anything, or its own kills would count too.
+    assert swept == ["STOP_ACTORS ended=1\n"]
+
+
+@pytest.mark.parametrize("form", ["unit", "nohup"])
+def test_the_real_stop_script_names_the_actors_first_and_counts_them_after_the_stop(
+    tmp_path, monkeypatch, capsys, form,
+):
+    """The whole stop in bash, with stand-ins that only write down what they were called with."""
+    import subprocess
+
+    from dgx_monarch.cli import lifecycle
+    from dgx_monarch.config import ClusterConfig, HostConfig
+
+    home, tools, calls = tmp_path / "home", tmp_path / "bin", tmp_path / "calls"
+    state = home / ".local/state/dgx-monarch"
+    state.mkdir(parents=True)
+    for directory in (home, home / ".local", home / ".local/state", state):
+        directory.chmod(0o700)
+    tools.mkdir()
+    unit = home / ".config/systemd/user/dgxm-worker.service"
+    unit.parent.mkdir(parents=True)
+    if form == "unit":
+        unit.write_text("# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n")
+    bodies = {
+        "python": 'case " $* " in\n'
+                  '  *" --before-stop "*) echo before >> "$CALLS"; echo 101:900,103:900; exit 0;;\n'
+                  '  *" --sweep "*) echo "sweep $*" >> "$CALLS"\n'
+                  '    echo "STOP_ACTORS ended=2"\n'
+                  '    echo "ACTOR_SWEEP reaped=0 killed=0 left=0 tracked=0 gib=0.0 pids=-"; exit 0;;\n'
+                  'esac\nexec /usr/bin/python3 "$@"\n',
+        "systemctl": 'case " $* " in *" stop "*) echo stop >> "$CALLS";; *" is-active "*) echo inactive; exit 3;;\n'
+                     f'  *" show "*) printf "LoadState=loaded\\nFragmentPath={unit}\\nDropInPaths=\\n";; esac\n',
+        "pgrep": "exit 1\n", "pkill": 'echo signal >> "$CALLS"\nexit 1\n',
+    }
+    for name, body in bodies.items():
+        (tools / name).write_text("#!/bin/sh\n" + body)
+        (tools / name).chmod(0o700)
+    monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
+    monkeypatch.setattr(lifecycle, "locked_script", lambda _python, script, **_kwargs: script)
+    monkeypatch.setattr(lifecycle, "run_on_host", lambda _c, _h, script, timeout=60: subprocess.run(
+        ["bash", "-s"], input=script, capture_output=True, text=True, timeout=timeout,
+        env={"HOME": str(home), "PATH": f"{tools}:/usr/bin:/bin", "CALLS": str(calls)}))
+    host = HostConfig("worker", LOOP_ADDRESS)
+    down = lifecycle.down(ClusterConfig(hosts=(host,), python_bin=str(tools / "python")))
+    said = capsys.readouterr().out
+    assert down is True, said
+
+    done = calls.read_text().splitlines()
+    assert [line.split()[0] for line in done] == (
+        ["before", "stop", "signal", "sweep"] if form == "unit" else ["before", "signal", "sweep"])
+    assert "--ended-with-stop 101:900,103:900" in done[-1]
+    assert "2 actor process(es) ended with the Worker service" in said
+
+
+def test_an_actor_whose_end_cannot_be_read_is_never_counted_as_ended(tmp_path):
+    from dgx_monarch.cli import actor_stop_accounting as accounting
+
+    root = make_proc_root(tmp_path)
+    (root / "101").mkdir()
+    assert accounting.ended("101:900", proc_root=str(root)) is None
+    for named in ("unknown", "101", "101:900,", "101:900 ; true"):
+        assert accounting.ended(named, proc_root=str(root)) is None
+
+
+@pytest.mark.parametrize(("package", "said"), [
+    ("counts", ["2 actor process(es) ended with the Worker service"]),
+    ("none", []),
+    ("cannot-read", ["how many actors ended with the Worker service is unknown"]),
+    ("hangs", ["how many actors ended with the Worker service is unknown"]),
+    ("older", []),
+])
+def test_a_stop_reports_what_ended_with_it_and_an_older_package_still_sweeps(
+    monkeypatch, tmp_path, capsys, package, said,
+):
+    """The host's Python is a stand-in that answers as each package would; the script is the real one."""
+    import subprocess
+
+    from dgx_monarch.cli import actor_sweep, lifecycle
+    from dgx_monarch.config import ClusterConfig, HostConfig
+
+    before = {"counts": "echo 101:900,103:900", "none": "echo -", "cannot-read": "echo unknown", "hangs": "sleep 30",
+              "older": "echo 'unrecognized arguments: --before-stop' >&2; exit 2"}[package]
+    stand_in = tmp_path / "python"
+    stand_in.write_text(
+        '#!/bin/sh\ncase " $* " in\n'
+        f'  *" --before-stop "*) {before}; exit 0;;\n'
+        '  *" --ended-with-stop 101:900,103:900 "*) echo "STOP_ACTORS ended=2";;\n'
+        '  *" --ended-with-stop - "*) echo "STOP_ACTORS ended=0";;\n'
+        '  *" --ended-with-stop unknown "*) echo "STOP_ACTORS ended=unknown";;\n'
+        '  *" --ended-with-stop "*) exit 2;;\nesac\n'
+        'echo "ACTOR_SWEEP reaped=0 killed=0 left=0 tracked=0 gib=0.0 pids=-"\n')
+    stand_in.chmod(0o700)
+    monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
+    monkeypatch.setattr(actor_sweep, "BEFORE_STOP_TIMEOUT_S", 1)
+    host = HostConfig("worker", LOOP_ADDRESS)
+    config = ClusterConfig(hosts=(host,), python_bin=str(stand_in))
+    script = actor_sweep.actors_before_stop_script(config, host) + "echo DONE_SYSTEMD\n" + actor_sweep.sweep_script(
+        config, host, all_loop_children=True, before_stop=True)
+    result = subprocess.run(["bash", "-s"], input=script, capture_output=True, text=True,
+                            env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"})
+
+    assert actor_sweep.report_result(host, result) is True, result.stderr
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == len(said) + 1 and "actor sweep reaped=0" in lines[-1]
+    assert all(text in line for text, line in zip(said, lines, strict=False))
+
+
 def test_kill_ladder_is_term_then_kill_only_for_survivors(tmp_path):
     root = make_proc_root(tmp_path)
     make_proc(root, 100, ppid=1, starttime=900)

@@ -29,7 +29,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from . import actor_ledger, fleet_placement
+from . import actor_ledger, actor_stop_accounting, fleet_placement
 from . import proc_identity as pi
 from .actor_liveness import LIVENESS_MAX_PIDS as LIVENESS_MAX_PIDS
 from .actor_liveness import LIVENESS_SCHEMA as LIVENESS_SCHEMA
@@ -490,6 +490,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--report", action="store_true", help="print the candidates as one JSON line and exit 0")
     parser.add_argument("--liveness", action="store_true",
                         help="print one JSON liveness line and exit 0; signals nothing")
+    parser.add_argument("--before-stop", action="store_true",
+                        help="name the actors a Worker stop would end, as pid:starttime, and exit 0; signals nothing")
+    parser.add_argument("--ended-with-stop", default="",
+                        help="with --sweep: what --before-stop named; print how many of them are gone already")
     parser.add_argument("--all-loop-children", action="store_true",
                         help="also select live loop children (only after the loop is stopped)")
     parser.add_argument("--loop-address", action="append", default=[],
@@ -523,10 +527,16 @@ def _run_mode(args: Any, addresses: tuple[str, ...]) -> int:
         # never be able to change what it is measuring.
         print(json.dumps(liveness(loop_addresses=addresses)))
         return 0
+    if args.before_stop:
+        print(actor_stop_accounting.identities(loop_addresses=addresses))
+        return 0
     if args.report or not args.sweep:
         candidates = scan(loop_addresses=addresses, require_marker=not args.no_marker)
         print(json.dumps({"candidates": [proc.as_dict() for proc in candidates]}))
         return 0
+    if args.ended_with_stop:
+        # Counted before this sweep signals anything, so no actor counts twice.
+        print(actor_stop_accounting.format_ended(actor_stop_accounting.ended(args.ended_with_stop)))
     summary = run_sweep(
         loop_addresses=addresses, all_loop_children=args.all_loop_children,
         grace_s=args.grace, dry_run=args.dry_run, require_marker=not args.no_marker)

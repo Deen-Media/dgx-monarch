@@ -63,8 +63,33 @@ def test_dead_process_needs_no_argv_or_environment(tmp_path, monkeypatch):
     (entry / "stat").write_text("42424242 (python) Z 1 2 3")
     (entry / "cmdline").unlink()
     (entry / "environ").unlink()
+    (entry / "task" / "42424242").mkdir(parents=True)
     monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=""))
     require_idle(str(tmp_path))
+
+
+@pytest.mark.parametrize("fault", ["no-list", "unreadable-list", "thread-gone"])
+def test_an_exited_leader_whose_threads_cannot_be_read_is_unknown(tmp_path, monkeypatch, fault):
+    """A thread that still runs can be ComfyUI or an actor, so a failed read never counts as idle."""
+    import os
+
+    _proc(tmp_path, b"")
+    entry = tmp_path / "42424242"
+    (entry / "stat").write_text("42424242 (python) Z 1 2 3")
+    if fault != "no-list":
+        (entry / "task" / "42424242").mkdir(parents=True)
+    if fault == "unreadable-list":
+        listed = os.listdir
+        def denied(path):
+            if str(path).endswith("/task"):
+                raise PermissionError("private")
+            return listed(path)
+        monkeypatch.setattr(os, "listdir", denied)
+    elif fault == "thread-gone":
+        (entry / "task" / "42424250").mkdir()
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=""))
+    with pytest.raises(RuntimeError, match="process_observation_unknown"):
+        require_idle(str(tmp_path))
 
 
 def test_a_comfy_whose_leader_exited_while_a_thread_runs_still_refuses(tmp_path, monkeypatch):

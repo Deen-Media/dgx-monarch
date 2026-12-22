@@ -3343,6 +3343,11 @@ sections after them list every change.
   `dgxm install-service` after the enable, before either stops a loop there.
   When an install is refused after the package was copied, it says how far that
   host got instead of "nothing was changed".
+- `dgxm down` and `dgxm restart` say how many actor processes ended with the
+  Worker service. The sweep after the stop could not see those and printed
+  `reaped=0`; its own figures are unchanged.
+- `dgxm sol-install` refuses as not provably idle when a process whose first
+  thread exited has threads it cannot read, where it skipped that process.
 - The cleanup of a failed start checks the unit again first, and stops,
   signals and records nothing when the manager then runs another unit file
   under that name.
