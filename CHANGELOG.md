@@ -2686,6 +2686,11 @@ sections after them list every change.
   `uly2+fsdp` preset as one that fits, it prices the render on that preset's
   layout. It priced it on the layout in use, so from four Sparks it could name
   a pair on which the render does not fit. CPU tests.
+- Fix: where the loader refuses an LTX 2.5 load, it now names the INT8 text
+  encoder on disk where that would fit in place of the BF16 one. It did not
+  know the two files, whose names end in `-comfy-int8-convrot` and `-bf16`, for
+  one model in two precisions. The same holds for the INT8 file of the
+  distilled LTX 2.5 model beside its BF16 one. CPU tests.
 - The render memory check now counts the model where Sparks share one render and
   the model has yet to load, as under `auto`. It compared ComfyUI's sampling
   estimate alone with the free memory, so a model that could not fit was let
