@@ -115,6 +115,8 @@ class Jobs:
         self.observation_lock = asyncio.Lock()
         self.history_cursor = 0
         self.runtime_events = RuntimeObservations(store, client)
+        # One dispatch at a time writes its workflow, so jobs reach the driver in the order they were submitted.
+        self.workflow_lock = asyncio.Lock()
         # Jobs whose cancellation request is on its way to the driver.
         self.cancel_dispatches: set[str] = set()
         # The monotonic time of the last answer that the prompt cancel route is missing; cancellation asks again after a pause.
@@ -299,7 +301,9 @@ class Jobs:
         if job.get("retry_of"):
             self.store.update("jobs", job["id"], {"retry_runtime": await self.retry_runtime(snapshot.get("prompt"), runtime)})
         extra: dict[str, Any] = {"studio": {"job_id": job["id"], "digest": snapshot["digest"]}}
-        workflow = await blocking(ran_workflow, snapshot, self.upload_view(snapshot["prompt"], self.schema))
+        # Setting what ran in a graph with many copies of a subgraph takes seconds, so it runs on a thread.
+        async with self.workflow_lock:
+            workflow = await blocking(ran_workflow, snapshot, self.upload_view(snapshot["prompt"], self.schema))
         if workflow is not None:
             extra["extra_pnginfo"] = {"workflow": workflow}
         else:
