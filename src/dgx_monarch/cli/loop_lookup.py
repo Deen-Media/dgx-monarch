@@ -14,6 +14,8 @@ reporting another account's process as its own.
 """
 from __future__ import annotations
 
+import shlex
+
 # Printed by a script whose process lookup failed; the caller reads UNKNOWN.
 LOOKUP_UNKNOWN = "UNKNOWN_LOOP_LOOKUP"
 LOOKUP_UNKNOWN_DETAIL = (
@@ -27,6 +29,9 @@ CLEARED_FAILED_DETAIL = (
     "the stop left dgxm-worker.service in the failed state, which was cleared "
     "(systemctl --user reset-failed); journalctl --user -u dgxm-worker.service says why"
 )
+# Printed with the pids of the loops that were told to stop and did not end in time.
+LOOP_STILL_THERE = "LOOP_STILL_THERE"
+LOOP_STOP_WAIT_S = 10
 # Printed by a start that found another account's loop on its address.
 FOREIGN_ACCOUNT_LOOP = "REFUSED_FOREIGN_ACCOUNT_LOOP"
 FOREIGN_ACCOUNT_DETAIL = (
@@ -34,6 +39,23 @@ FOREIGN_ACCOUNT_DETAIL = (
     "per Worker host, so nothing was stopped or started there; stop that loop under its own "
     "account, or give this host's Worker another address"
 )
+
+
+def loop_notes(stdout: str) -> list[str]:
+    """What a start or stop script's output adds to a host's result line."""
+    lines = stdout.splitlines()
+    notes = [CLEARED_FAILED_DETAIL] if CLEARED_FAILED_UNIT in lines else []
+    for line in lines:
+        word, *pids = line.split() or [""]
+        if word == LOOP_STILL_THERE and pids and all(pid.isdigit() for pid in pids):
+            named = " ".join(pids)
+            notes.append(
+                f"its Worker loop (pid {named}) was told to stop and is still there after {LOOP_STOP_WAIT_S} s. "
+                "Nothing was killed: that would leave its actors with no loop to end them. On that host, "
+                f"ps -o pid,stat,wchan:32,args -p {','.join(pids)} shows what it waits for. If its state there is T, "
+                f"it is suspended and kill -CONT {named} lets it end. Once it is gone, run dgxm restart, "
+                "or dgxm down if the Worker is to stay stopped")
+    return notes
 
 
 def loop_lookup_shell() -> str:
@@ -85,3 +107,35 @@ dgxm_foreign_loop() {
   return 1
 }
 '''
+
+
+def loop_gone_shell(pattern: str) -> str:
+    """Define ``dgxm_loop_gone MARKER``, after ``loop_lookup_shell``: end the old loop, or end the script.
+
+    It returns only once no loop is left, so nothing starts beside an old one or
+    takes it for the new one. Only exit 1 from the lookup says that; a failed
+    lookup says nothing about the process and reads UNKNOWN. A loop that
+    outlasts the wait is named and never killed: its actors would stay with
+    nothing to end them, and a stuck process is for a person to see.
+    """
+    quoted = shlex.quote(pattern)
+    return f"""
+dgxm_loop_gone() {{
+  dgxm_loop_signal {quoted} || {{ echo {LOOKUP_UNKNOWN}; exit 75; }}
+  DGXM_LOOP_UNTIL=$((SECONDS + {LOOP_STOP_WAIT_S}))
+  while :; do
+    DGXM_LOOP_LOOK=0
+    DGXM_LOOP_LEFT=$(dgxm_loop_pids {quoted}) || DGXM_LOOP_LOOK=$?
+    case "$DGXM_LOOP_LOOK" in
+      0) ;;
+      1) return 0;;
+      *) echo {LOOKUP_UNKNOWN}; exit 75;;
+    esac
+    [ "$SECONDS" -le "$DGXM_LOOP_UNTIL" ] || break  # whole seconds: never cut the wait short
+    sleep 0.1
+  done
+  echo {LOOP_STILL_THERE} $DGXM_LOOP_LEFT
+  echo "$1"
+  exit 1
+}}
+"""

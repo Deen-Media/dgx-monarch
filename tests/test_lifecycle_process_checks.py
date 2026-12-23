@@ -953,14 +953,19 @@ def _timed_out(output):
     (_timed_out(b"STOP_BEGAN\n"), True),
     (_timed_out(None), True),
     (_timed_out(b""), False),
+    (lambda _t: subprocess.CompletedProcess([], 1, "STOP_BEGAN\nLOOP_STILL_THERE 12\nFAILED_NOHUP_ACTIVE\n", ""), False),
+    (lambda _t: subprocess.CompletedProcess([], 1, "STOP_BEGAN\nLOOP_STILL_THERE 12\nFAILED_STRAY_ACTIVE\n", ""), False),
 ], ids=["exit-255-after-it-began", "exit-255-before", "timeout-after-it-began", "timeout-nothing-read",
-        "timeout-before"])
-def test_restart_starts_again_every_host_whose_stop_began_whatever_its_end(monkeypatch, capsys, stop, again):
+        "timeout-before", "its-loop-is-still-there", "unit-stopped-beside-a-stray-loop"])
+def test_restart_starts_again_every_host_whose_stop_began_unless_its_old_loop_did_not_end(
+    monkeypatch, capsys, stop, again,
+):
     started = _restart_with_one_stop(monkeypatch, stop)
     out = capsys.readouterr().out
     if again:
         assert started == [("tcp://192.0.2.10:26600",)]
-        assert "starting again the Worker services it stopped or began to stop (worker)" in out
+        # It names the hosts and promises nothing about one that is left out.
+        assert "starting again the Worker services it stopped or began to stop (worker)\n" in out
     else:
         assert started == [] and "starting again" not in out
 

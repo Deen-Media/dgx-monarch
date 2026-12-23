@@ -346,7 +346,8 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   purpose: loops that look alive while every attach times out (TROUBLESHOOTING
   entry 2) end only through that restart. Like every restart, it refuses a
   host it cannot reach, and anything its start would refuse, before stopping
-  any Worker, and it starts again every Worker whose stop began.
+  any Worker, and it starts again every Worker whose stop began, except on a
+  host where an old loop did not end.
   A restart ends every actor on every host, and another ComfyUI, or a fleet of
   another `cluster.toml` in the same one, may be rendering there. So each
   restart the driver makes by itself (before an attach, after the last failed

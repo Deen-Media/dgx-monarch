@@ -2865,6 +2865,19 @@ restarted by replacing its process without running its exit steps (as some
 extensions' restart buttons do) runs no exit step, and its actor processes stay
 until the lease above ends them.
 
+A loop started without a unit gets up to 10 s to end when a stop tells it to, and
+is never killed, because a killed loop leaves its actors with nothing to end
+them. A loop that is still there fails the stop with its host and pid. `ps -o
+pid,stat,wchan:32,args -p PID` on that host shows what it waits for; state `T`
+is a suspended process, which `kill -CONT PID` lets end. `dgxm restart` does not
+start that host again, also when a unit is installed beside that loop, because
+the old loop still holds the port. `dgxm up` and `dgxm install-service` tell an
+old loop to end and wait for it the same way, and start nothing beside one that
+is still there. Once it is gone, run `dgxm restart`, or `dgxm down` if the
+Worker is to stay stopped. A unit's own loop is systemd's to end: it ends the
+loop with its actors, and kills what is left after the unit's stop time (90 s
+for a unit that `dgxm install-service` wrote).
+
 `dgxm down` sweeps after stopping the service, including its children;
 `dgxm up` sweeps only orphans. `dgxm restart` uses both. A host is not reported
 successful before its sweep finishes. Stopping the service already ends the

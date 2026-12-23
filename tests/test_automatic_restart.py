@@ -146,11 +146,12 @@ BEGAN = lifecycle_scripts.STOP_BEGAN
 
 
 @pytest.mark.parametrize(("ends", "started_again"), [
+    ((1, f"{BEGAN}\nLOOP_STILL_THERE 12\nFAILED_NOHUP_ACTIVE\n"), False),
     (subprocess.TimeoutExpired("ssh", 200, output=f"{BEGAN}\n".encode()), True),
     ((75, "UNKNOWN_LOOP_LOOKUP\n"), False),
     ((75, f"{BEGAN}\nUNKNOWN_LOOP_LOOKUP\n"), True),
     ((255, f"{BEGAN}\n"), True),
-], ids=["timed-out", "lookup-failed-before", "lookup-failed-after", "connection-lost"])
+], ids=["still-there", "timed-out", "lookup-failed-before", "lookup-failed-after", "connection-lost"])
 def test_a_dead_worker_on_a_later_host_starts_whatever_became_of_an_earlier_stop(fleet, ends, started_again):
     """Only a host with an actor ends the restart; a stop that did not confirm says nothing of the next host."""
     fleet.stop_ends[ONE], fleet.loops[TWO] = ends, ""

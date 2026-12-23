@@ -28,7 +28,14 @@ from .lifecycle_host import validated_ssh_identity as _validated_ssh_identity
 from .lifecycle_lock import locked_rsync_path, locked_script
 from .lifecycle_managed import prepare_source_sync, restart_preflight, start_check_refusal, start_failure_detail
 from .lifecycle_managed import stop_failure_notes as _stop_failure_notes
-from .lifecycle_scripts import STOP_BEGAN, STOP_RUN_TIMEOUT_S, build_start_script, build_stop_script
+from .lifecycle_scripts import (
+    START_ENDED_EARLY,
+    STOP_BEGAN,
+    STOP_RUN_TIMEOUT_S,
+    build_start_script,
+    build_stop_script,
+    start_run_timeout_s,
+)
 from .lifecycle_scripts import worker_loop_args as _loop_args
 from .lifecycle_systemd import MANAGED_SRC_REL as _MANAGED_SRC_REL
 from .lifecycle_systemd import (
@@ -47,13 +54,7 @@ from .lifecycle_systemd import unit_refusal as _unit_refusal
 from .lifecycle_units import install_systemd as install_systemd
 from .lifecycle_units import uninstall_systemd as uninstall_systemd
 from .lifecycle_units import units_are_removable as units_are_removable
-from .loop_lookup import (
-    CLEARED_FAILED_DETAIL,
-    CLEARED_FAILED_UNIT,
-    FOREIGN_ACCOUNT_LOOP,
-    LOOKUP_UNKNOWN,
-    LOOKUP_UNKNOWN_DETAIL,
-)
+from .loop_lookup import LOOKUP_UNKNOWN, LOOKUP_UNKNOWN_DETAIL, loop_notes
 from .worker_health import loop_regex as _loop_regex
 from .worker_health import passive_worker_health
 
@@ -176,6 +177,7 @@ def up(
     if not start_preflight(config, generation):
         return False
     ok: LifecycleResult = True
+    limit_s = start_run_timeout_s(generation)
     for host in config.hosts:
         if only is not None and host.address not in only:
             continue
@@ -205,11 +207,13 @@ def up(
             pybin_shell=_pybin_shell(config.python_bin),
             loop_args=_loop_args(host, config),
         )
+        print(f"  {host.name}: starting the Worker (can take up to {limit_s} s)", flush=True)
         try:
-            result = run_on_host(config, host, locked_script(config.python_bin, script), timeout=60)
-        except (OSError, subprocess.TimeoutExpired):
+            result = run_on_host(config, host, locked_script(config.python_bin, script), timeout=limit_s)
+        except (OSError, subprocess.TimeoutExpired) as exc:
             ok = _combine_result(ok, None)
-            print(f"  {host.name}: UNKNOWN (lifecycle transport unavailable)")
+            print(f"  {host.name}: UNKNOWN (" + ("lifecycle transport unavailable)" if isinstance(exc, OSError) else
+                  f"the start did not answer within {limit_s} s; it may have started the Worker)"))
             continue
         if result.returncode == 255:
             ok = _combine_result(ok, None)
@@ -228,25 +232,20 @@ def up(
             # The start's checks run before it changes anything, so this is what it did.
             print(f"  {host.name}: FAILED {_unit_refusal(result.stdout)}; this start stopped and started nothing there")
             continue
-        terminal = _terminal_marker_result(
+        started = _terminal_marker_result(
             result.stdout,
             ("STARTED_SYSTEMD", "STARTED_NOHUP"),
-            (
-                FOREIGN_ACCOUNT_LOOP, "FAILED_SOURCE_LAYOUT", "POLICY_STALE",
-                "FAILED_SYSTEMD",
-                "FAILED_NOHUP",
-                "FAILED_GENERATION_INVALIDATION",
-                "FAILED_GENERATION_RECORD",
-            ),
+            (*START_ENDED_EARLY, "FAILED_SYSTEMD", "FAILED_NOHUP", "FAILED_GENERATION_RECORD"),
         )
-        if terminal is None:
+        if started is None:
             ok = _combine_result(ok, None)
             print(f"  {host.name}: UNKNOWN (no terminal lifecycle marker)")
             continue
-        service = "STARTED_SYSTEMD" in result.stdout.splitlines()
-        started = terminal
-        mode = "systemd" if service else "nohup"
-        sweep_ok = actor_sweep.report_result(host, result)
+        lines = result.stdout.splitlines()
+        by_unit = {"STARTED_SYSTEMD", "FAILED_SYSTEMD", "FAILED_STRAY_ACTIVE"}
+        mode = "nohup" if by_unit.isdisjoint(lines) else "systemd"
+        # A start that ended before its sweep has no sweep to report as failed.
+        sweep_ok = set(START_ENDED_EARLY).isdisjoint(lines) and actor_sweep.report_result(host, result)
         host_ok = started and sweep_ok
         ok = _combine_result(ok, host_ok)
         verdict = "up" if host_ok else (
@@ -255,8 +254,8 @@ def up(
         print(f"  {host.name}: {verdict} ({host.address}, {mode})")
         if not started:
             print(start_failure_detail(host.name, result))
-        if CLEARED_FAILED_UNIT in result.stdout.splitlines():
-            print(f"    {host.name}: {CLEARED_FAILED_DETAIL}")
+        for note in loop_notes(result.stdout):
+            print(f"    {host.name}: {note}")
     return ok
 
 
@@ -334,9 +333,11 @@ def _stop_host(
         print(f"  {host.name}: UNKNOWN (lifecycle transport unavailable)")
         return None
     lines = result.stdout.splitlines()
-    if stopped is not None and STOP_BEGAN in lines:
+    old_loop_left = not {"FAILED_NOHUP_ACTIVE", "FAILED_STRAY_ACTIVE"}.isdisjoint(lines)
+    if stopped is not None and STOP_BEGAN in lines and not old_loop_left:
         # The stop changed this host, whatever its end, a lost transport
-        # (exit 255) included: a restart starts it again.
+        # (exit 255) included: a restart starts it again. An old loop that did
+        # not end still holds its port, so a start would only wait once more.
         stopped.append(host)
     unknown = (
         "lifecycle transport exited 255" if result.returncode == 255
@@ -374,8 +375,7 @@ def _stop_host(
         "FAILED (actor sweep unsettled)" if done else "FAILED (host reported a stop failure)"
     )
     print(f"  {host.name}: {verdict}")
-    cleared = [CLEARED_FAILED_DETAIL] if CLEARED_FAILED_UNIT in lines else []
-    for note in [*_stop_failure_notes(result), *cleared]:
+    for note in [*_stop_failure_notes(result), *loop_notes(result.stdout)]:
         print(f"    {host.name}: {note}")
     return host_ok
 
@@ -431,12 +431,12 @@ def restart(config: ClusterConfig, sync: bool = True, *, not_idle: dict[str, str
     stopped: list[HostConfig] = []
     result = down(config, stopped=stopped) if not_idle is None else down(config, stopped=stopped, not_idle=not_idle)
     if result is not True:
-        # Never leave a Worker this restart stopped down: start those again,
-        # and report the stop's own result for the rest.
+        # Start again every Worker this restart stopped, except beside an old
+        # loop that did not end, and report the stop's own result for the rest.
         if stopped:
             names = ", ".join(host.name for host in stopped)
             print(f"restart: the stop did not finish on every host; starting again the Worker services "
-                  f"it stopped or began to stop ({names}), so none is left down")
+                  f"it stopped or began to stop ({names})")
             time.sleep(1)
             up(config, sync=False, only=frozenset(host.address for host in stopped))
         return result

@@ -3441,10 +3441,26 @@ sections after them list every change.
   manager's view of the unit included), and copies the package before any
   stop. When a stop does not finish on every host it starts again every
   Worker whose stop began, after a lost connection or a stop that did not
-  answer in time too; the driver's restart after a failed attach takes the
-  same path. A stop now waits up to 150 s, past the 90 s a unit's stop can
-  take and the actor sweep, and `dgxm down` and `dgxm restart` say before
-  each host's stop how long it can take.
+  answer in time too, except on a host where an old loop did not end; the
+  driver's restart after a failed attach takes the same path. A stop now waits
+  up to 182 s, past the 90 s a unit's stop can take, the actor reads before it,
+  the loop's own end and the actor sweep, and `dgxm down` and `dgxm restart` say
+  before each host's stop how long it can take.
+- `dgxm up`, `dgxm down`, `dgxm restart` and `dgxm install-service` give a
+  Worker loop that was started without a unit up to 10 s to end after they tell
+  it to stop, and go on as soon as it is gone; a loop that needed longer than
+  0.5 s was reported as a failed stop, and `dgxm up` could take it for the new
+  one. One that is still there is not killed and nothing is started beside it,
+  an installed unit included: the message names the host and the process and
+  says what to do, and `dgxm restart` no longer reports that old loop as started
+  again. systemd still ends a unit's own loop, and kills it after the unit's stop
+  time. `dgxm up` says before each host's start how long it can take, 180 s at
+  most, and `dgxm install-service` 160 s, where both gave up after 60 s. A start
+  inside `dgxm update --verify`, which stopped the Workers before, keeps the 60 s
+  for each host, so a host that does not answer leaves time for the next one, and
+  with more than two hosts the update waits longer than 180 s for all of them.
+  The first update from 1.4.0 still runs under that release's own limit, 180 s
+  for the starts of all hosts together.
 - `dgxm up`, `down` and `restart` read a user manager that fails a
   `daemon-reload`, or answers `systemctl --user show` without a load state,
   as no answer: the host reads UNKNOWN, nothing is stopped or started there,

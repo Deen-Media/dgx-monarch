@@ -429,7 +429,8 @@ marker produces an unknown result. `up`, `down`, `restart` and
 that could not run also exits 1.
 Read `dgxm status` before you decide what to do next. `restart` copies the
 package to every host first and stops nothing when a copy fails. When a stop
-does not finish on every host, it starts again the Workers it began to stop.
+does not finish on every host, it starts again the Workers it began to stop,
+except on a host where an old Worker loop did not end.
 `status` exits nonzero for a dirty or replacement-blocked Attached mesh even
 when every per-host process and listener row is healthy.
 
@@ -2088,8 +2089,11 @@ address, and for a unit the user manager running it from another file or
 with a drop-in), and copies the package before any stop, so it never stops a
 Worker its start would then refuse. When a stop still does not finish on
 every host, restart starts again every Worker whose stop began, even when the
-connection then dropped or the stop did not answer in time, so none is left
-down, and reports the others. A stop waits long enough for the longest unit
+connection then dropped or the stop did not answer in time, and reports the
+others. The one exception is a host where a loop started without a unit is still
+there 10 s after it was told to end: that loop is named, not killed, and no
+Worker is started beside it, an installed unit included. Run `dgxm restart` once
+the loop is gone. A stop waits long enough for the longest unit
 stop (systemd's default of 90 s for a unit `dgxm install-service` wrote) and
 the actor sweep after it; the hosts stop one after the other, and each says
 before its stop how long it can take. A syncing `dgxm up` runs the same checks on each

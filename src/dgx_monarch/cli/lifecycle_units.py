@@ -6,7 +6,6 @@ test or a caller that replaces one of those seams replaces it here too.
 """
 from __future__ import annotations
 
-import shlex
 import subprocess
 
 from ..config import ClusterConfig
@@ -20,7 +19,7 @@ from .lifecycle_host import (
     transport_acknowledged,
 )
 from .lifecycle_managed import stderr_tail
-from .lifecycle_scripts import start_checks_shell
+from .lifecycle_scripts import UNIT_STOP_TIMEOUT_S, start_checks_shell
 from .lifecycle_systemd import (
     MANAGER_VIEW_UNKNOWN,
     MANAGER_VIEW_UNKNOWN_DETAIL,
@@ -36,9 +35,19 @@ from .lifecycle_systemd import unit_refusal as _unit_refusal
 from .lifecycle_systemd import unit_removal_leftovers as _unit_removal_leftovers
 from .lifecycle_systemd import unit_remove_script as _unit_remove_script
 from .lifecycle_systemd import validate_unit_arguments as _validate_unit_arguments
-from .loop_lookup import FOREIGN_ACCOUNT_DETAIL, FOREIGN_ACCOUNT_LOOP, LOOKUP_UNKNOWN, LOOKUP_UNKNOWN_DETAIL
+from .loop_lookup import (
+    FOREIGN_ACCOUNT_DETAIL,
+    FOREIGN_ACCOUNT_LOOP,
+    LOOKUP_UNKNOWN,
+    LOOKUP_UNKNOWN_DETAIL,
+    LOOP_STOP_WAIT_S,
+    loop_gone_shell,
+    loop_notes,
+)
 from .worker_health import loop_regex
 
+# An install stops the unit it replaces and waits for a loop outside it, then starts the new one.
+INSTALL_RUN_TIMEOUT_S = 60 + UNIT_STOP_TIMEOUT_S + LOOP_STOP_WAIT_S
 _INSTALL_UNSEEN = (
     "How far the unit got is not known, so its Worker may run or be stopped; read dgxm status, then rerun "
     "dgxm install-service."
@@ -160,10 +169,13 @@ systemctl --user daemon-reload >/dev/null 2>&1 || {{ echo {MANAGER_VIEW_UNKNOWN}
 systemctl --user enable {UNIT_NAME}
 echo UNIT_ENABLED
 {manager_unit_check_shell(refuse_dropins=True)}
-# A nohup loop from `dgxm up` would hold the bind address and crash-loop the
-# unit. Clear it first to avoid EADDRINUSE (idempotent install).
-dgxm_loop_signal {shlex.quote(pattern)} || {{ echo {LOOKUP_UNKNOWN}; exit 75; }}
-sleep 0.5
+# The unit's own loop is systemd's to end, as in a start. A nohup loop from
+# `dgxm up` would hold the bind address and crash-loop the unit. Clear it
+# first to avoid EADDRINUSE (idempotent install).
+{loop_gone_shell(pattern)}
+echo LOOP_TOLD_TO_STOP
+systemctl --user stop {UNIT_NAME} 2>/dev/null || true
+dgxm_loop_gone FAILED_NOHUP_ACTIVE
 systemctl --user restart {UNIT_NAME}
 echo UNIT_RESTARTED
 sleep 1
@@ -172,8 +184,10 @@ if [ "$DGXM_UNIT_STATE" = unknown ]; then echo {MANAGER_VIEW_UNKNOWN}; exit 75; 
 echo "STATE=$DGXM_UNIT_SAID"
 echo "LINGER=$(loginctl show-user "$USER" --property=Linger --value 2>/dev/null || echo unknown)"
 """
+        print(f"  {host.name}: starting the Worker service (can take up to {INSTALL_RUN_TIMEOUT_S} s)", flush=True)
         try:
-            result = lc.run_on_host(config, host, lc.locked_script(config.python_bin, script), timeout=60)
+            result = lc.run_on_host(
+                config, host, lc.locked_script(config.python_bin, script), timeout=INSTALL_RUN_TIMEOUT_S)
         except (OSError, subprocess.TimeoutExpired) as exc:
             ok = combine_result(ok, None)
             print(f"  {host.name}: UNKNOWN (the install did not confirm its end: {_why_no_answer(exc)})")
@@ -199,6 +213,9 @@ echo "LINGER=$(loginctl show-user "$USER" --property=Linger --value 2>/dev/null 
         reached = (
             "The new unit file is in place and the unit was restarted, so its Worker may run"
             if "UNIT_RESTARTED" in lines
+            else "The new unit file is in place and enabled and the old Worker loop was told to stop, but the unit "
+            "was not started"
+            if "LOOP_TOLD_TO_STOP" in lines
             else "The new unit file is in place and enabled, but the unit was not started and no loop was stopped"
             if "UNIT_ENABLED" in lines
             else "The new unit file is in place, but the unit was not enabled or started and no loop was stopped"
@@ -214,6 +231,13 @@ echo "LINGER=$(loginctl show-user "$USER" --property=Linger --value 2>/dev/null 
             ok = combine_result(ok, False)
             print(f"  {host.name}: {_unit_refusal(result.stdout, after_sync=True)}")
             print(f"    {reached}; after the fix, rerun dgxm install-service.")
+            continue
+        if notes := loop_notes(result.stdout):
+            ok = combine_result(ok, False)
+            print(f"  {host.name}: FAILED (the old Worker loop did not end)")
+            print(f"    {reached}.")
+            for note in notes:
+                print(f"    {host.name}: {note}")
             continue
         if why := _why_no_answer(result):
             ok = combine_result(ok, None)

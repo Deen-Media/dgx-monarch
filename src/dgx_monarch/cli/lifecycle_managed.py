@@ -23,7 +23,13 @@ from .lifecycle_systemd import (
     systemd_worker_unit,
     unit_refusal,
 )
-from .loop_lookup import FOREIGN_ACCOUNT_DETAIL, FOREIGN_ACCOUNT_LOOP, LOOKUP_UNKNOWN, LOOKUP_UNKNOWN_DETAIL
+from .loop_lookup import (
+    FOREIGN_ACCOUNT_DETAIL,
+    FOREIGN_ACCOUNT_LOOP,
+    LOOKUP_UNKNOWN,
+    LOOKUP_UNKNOWN_DETAIL,
+    LOOP_STILL_THERE,
+)
 
 log = get_logger(__name__)
 _SENTINEL = "u-000000000000-0000000000000000"
@@ -450,6 +456,10 @@ def start_failure_detail(host_name: str, result: subprocess.CompletedProcess[str
         return f"    {host_name}: {FOREIGN_ACCOUNT_LOOP}: {FOREIGN_ACCOUNT_DETAIL}{named}"
     if "FAILED_SOURCE_LAYOUT" in result.stdout.split():
         return f"    {probe_refusal(host_name, 'FAILED_SOURCE_LAYOUT', result)}"
+    if LOOP_STILL_THERE in result.stdout.split():
+        # The start tells systemd to stop the unit and does not read whether it did.
+        unit = "; systemd was told to stop its unit" if "FAILED_STRAY_ACTIVE" in result.stdout.split() else ""
+        return f"    {host_name}: an old Worker loop did not end, so no new one was started there{unit}"
     return f"    stdout: {result.stdout.strip()}\n    stderr: {result.stderr.strip()}"
 
 
