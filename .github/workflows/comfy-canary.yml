@@ -52,6 +52,7 @@ on:
       - "tests/pad_rows_comfy_helpers.py"
       - "tests/test_cogvideo_pad_exclusion.py"
       - "tests/test_wan_pad_exclusion.py"
+      - "tests/test_wan_frame_modulation.py"
       - "tests/test_anima_pad_exclusion.py"
       - "tests/test_kandinsky5_pad_exclusion.py"
       - "tests/test_scale_rows_families.py"
@@ -357,6 +358,7 @@ jobs:
           COMFYUI_DIR: ../ComfyUI
         run: >-
           pytest -q tests/test_cogvideo_pad_exclusion.py tests/test_wan_pad_exclusion.py
+          tests/test_wan_frame_modulation.py
           tests/test_anima_pad_exclusion.py tests/test_kandinsky5_pad_exclusion.py
           tests/test_scale_rows_families.py tests/test_scale_rows_flags.py
           tests/test_scale_rows_every_family.py tests/test_scale_rows_flag_layouts.py
@@ -846,6 +848,7 @@ jobs:
           tests/test_sequence_tag_forwards.py
           tests/test_cogvideo_pad_exclusion.py
           tests/test_wan_pad_exclusion.py
+          tests/test_wan_frame_modulation.py
           tests/test_anima_pad_exclusion.py
           tests/test_kandinsky5_pad_exclusion.py
           tests/test_scale_rows_families.py

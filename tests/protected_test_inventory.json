@@ -4308,7 +4308,7 @@
       "test_wan_animate2_refuses_unqualified_attention_patches_before_patch_embedding": "0959a141b7fafff9",
       "test_wan_animate2_rejects_foreign_attention_override_before_patch_embedding": "f3de1f6282092739",
       "test_wan_animate2_two_rank_gloo_spatial_gather_matches_stock": "3598ee417a35c986",
-      "test_wandancer_per_frame_e0_expansion_arithmetic": "516a0cceddfa6cfd",
+      "test_wandancer_per_frame_e0_expansion_arithmetic": "ab6dc2865e747f8a",
       "test_wandancer_rejects_reference_latent_typed": "b2129cc372e6af97",
       "test_worker_selects_ring2_treatment_only_for_exact_scail2": "c7afd310c3b3a830"
     },

@@ -2576,6 +2576,14 @@ sections after them list every change.
   a hardware reading. On three or more Sparks the loader also prices LTX under
   `auto` at the sequence degree `auto` runs at batch 1, the whole world, where
   it priced degree 2 and could refuse a render that `uly4` was admitted for.
+- Wan 2.2 TI2V 5B image to video under sequence parallelism no longer holds one
+  row of timestep modulation for every token of the clip on every rank. ComfyUI
+  keeps that modulation one row a latent frame; each rank expanded it to 36,864
+  bytes a token and kept the whole table through the block loop, 0.94 GiB at
+  1280x704 and 121 frames, which no memory price counted. A rank now keeps
+  ComfyUI's frame rows and reads its own rows from them, and WanDancer does the
+  same. The output stays bit-equal to ComfyUI's in the CPU tests. The figure is
+  arithmetic from the checkpoint's widths, not a hardware reading.
 - `auto` takes cfg2 on Boogu FP8 below 1.2 MP and on Chroma below 1.64 MP
   only when the prompt and the negative encode to different text rows, as on
   the shipped graphs, and Ulysses for an equal pair. Chroma FP8 from 1.2 to

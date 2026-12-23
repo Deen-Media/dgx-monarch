@@ -1,17 +1,17 @@
 """Wan 2.1 and 2.2 video DiT sequence-parallel adapter.
 
-Tokens shard after embedding. RoPE frequencies and per-token modulation take
-the same shard. Attention uses the configured USP kernel, and gathering precedes
-the output head. A stream the degree does not divide is padded with zero rows,
-which the block loop names: pure Ulysses leaves them out of every softmax
-exactly, and ring or hybrid, which cannot, refuses class K by default
-(``refuse_padded_ring``, the ring_pad waiver) naming frame counts that divide.
-The gather trims them.
+Tokens shard after embedding, and RoPE frequencies take the same shard. A
+per-frame modulation stays one row a frame, which a block reads by the frames of
+the rank's own rows (``wan_timestep``). Attention uses the configured USP kernel,
+and gathering precedes the output head. A stream the degree does not divide is
+padded with zero rows, which the block loop names: pure Ulysses leaves them out
+of every softmax exactly, and ring or hybrid, which cannot, refuses class K by
+default (``refuse_padded_ring``, the ring_pad waiver) naming frame counts that
+divide. The gather trims them.
 """
 from __future__ import annotations
 
 import contextlib
-import math
 from collections.abc import Callable
 from typing import Any
 
@@ -32,6 +32,7 @@ from .base import (
     sp_gather,
 )
 from .stock_attention import stock_attention_options
+from .wan_timestep import FrameRows
 
 log = get_logger(__name__)
 
@@ -200,6 +201,7 @@ class WanAdapter(Adapter):
         # A model whose class has no _forward of its own names no frame count.
         stock_forward: Any = getattr(type(diffusion_model), "_forward", None)  # class fn
         family = self.family
+        frame_rows = FrameRows(diffusion_model.blocks)
 
         def frames_forward(self, x, *args, **kwargs):
             with video_frames(frames, x.shape[2]):
@@ -224,8 +226,8 @@ class WanAdapter(Adapter):
 
         def usp_forward_orig(self, x, t, context, clip_fea=None, freqs=None,
                              transformer_options={}, **kwargs):
-            # Cross-attention uses local q with replicated context k/v. Only x,
-            # freqs, and per-token e0 shard; the head requires a gathered stream.
+            # Cross-attention uses local q with replicated context k/v. Only x
+            # and freqs shard; the head requires a gathered stream.
             # The blocks keep stock cross-attention, which must not run a
             # block's pinned kernel (adapters/stock_attention.py).
             # Stock's block runs attn1_patch and attn2_patch on the rows a rank holds
@@ -265,12 +267,9 @@ class WanAdapter(Adapter):
                     if frames[0] is not None and int(lat.shape[-3]) == frames[0]:
                         per_frame += cl.shape[1] // frames[0]
 
-            # Expand per-frame timesteps to tokens before sharding. Otherwise
-            # each rank would stretch the full frame schedule over its local chunk.
-            if e0.shape[1] > 1:
-                tokens_per_e = math.ceil(x.shape[1] / e0.shape[1])
-                e0 = torch.repeat_interleave(e0, tokens_per_e, dim=1)[:, :x.shape[1]]
-                e0, _ = shard_seq(e0, dim=1)
+            # Name each local token's frame before sharding. Otherwise each rank
+            # would stretch the full frame schedule over its local chunk.
+            e0, rows = frame_rows.share(e0, x)
 
             x, orig_len = shard_seq(x, dim=1)
             freqs, _ = shard_seq(freqs, dim=1)
@@ -299,8 +298,8 @@ class WanAdapter(Adapter):
                         "wan", orig_len, base.sp_world(), len(pads[0]), getattr(self, "num_heads", 0),
                         None if frames[0] is None else stream_rows_at(orig_len, frames[0], per_frame),
                         frames[0])
-                with scale_rows.real_rows(WAN_SCALE_ROLES,
-                                          {"x": scale_rows.stream((orig_len, x.shape[1]))}):
+                with frame_rows.reading(rows), scale_rows.real_rows(
+                        WAN_SCALE_ROLES, {"x": scale_rows.stream((orig_len, x.shape[1]))}):
                     for i, block in enumerate(self.blocks):
                         transformer_options["block_index"] = i
                         if ("double_block", i) in blocks_replace:

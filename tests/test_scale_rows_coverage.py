@@ -27,6 +27,8 @@ NO_SCOPE = {
     "mage_flow.py": "keeps its own row scope (adapters/mage_nvfp4_scale.py)",
     "wan_variants.py": "scopes through wan_family.named_pads; test_wan_pad_exclusion.py "
                        "runs SCAIL, SCAIL-2 and WanDancer under the shared scale",
+    "wan_timestep.py": "shards the frame each token reads; the forwards in wan_family.py and "
+                       "wan_variants.py set the scope",
 }
 
 # The test that runs each scoped module's Linears under the shared scale.

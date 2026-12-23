@@ -2636,7 +2636,7 @@ the actors compute attention with PyTorch attention (`USP attention kernel:
 TORCH_FLASH`) whatever the driver's flag says, and a stock render with Sage
 sits at NRMS 0.426 from both. The CPU tests check the template against the
 stock node definitions, the Wan adapter's exact class match and its per-frame
-timestep expansion, and split a real `wan2.2_vae.safetensors` decode
+timesteps, and split a real `wan2.2_vae.safetensors` decode
 byte-identical to the stock tiled decode.
 
 | cell | settings | a pass shows | status |

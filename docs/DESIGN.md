@@ -807,6 +807,12 @@ expands one parameter set at a time. One row a token of the whole clip would
 add 114,688 bytes a video row to every rank, which the loader's activation
 price does not count.
 
+Wan and WanDancer keep a per-frame timestep modulation the same way
+(`adapters/wan_timestep.py`): each block gets stock's own frame rows, and its
+`repeat_e` reads the frames of the rank's rows. One row a token of the whole
+clip would hold 0.94 GiB on every rank for Wan 2.2 TI2V 5B at 1280x704 and 121
+frames.
+
 Ranks must also agree on each model call's batch. ComfyUI's
 `_calc_cond_batch` runs cond and uncond as one call only when its estimate of
 that call, times 1.5, is under the free memory the model's patcher reports, and
@@ -5856,6 +5862,7 @@ dgx-monarch/
 │   │   ├── moss_image_seams.py # MOSS-Image window cut, block-patch vetting,
 │   │   │                      #   fused-norm route and attention ledger
 │   │   ├── ltx_timestep.py    # LTXAV's per-frame timestep rows on one rank
+│   │   ├── wan_timestep.py    # Wan's per-frame timestep rows on one rank
 │   │   └── minimax_h3_packing.py # MiniMax H3 per-token packing, masked-row
 │   │                          #   times and checkpoint timestep embeddings
 │   ├── kernels/               # proven-exact kernel replacements (§4)

@@ -28,6 +28,7 @@ from .stock_attention import stock_attention_options
 from .wan_animate2 import WanAnimate2Adapter  # noqa: F401
 from .wan_family import named_pads as _named_pads
 from .wan_family import video_frames
+from .wan_timestep import FrameRows
 
 log = get_logger(__name__)
 
@@ -358,6 +359,7 @@ class WanDancerAdapter(Adapter):
         attn = ctx.usp_attention
         pads: list[list[int] | None] = [None]
         family = self.family
+        frame_rows = FrameRows(diffusion_model.blocks)
 
         def usp_forward_orig(self, x, t, context, clip_fea=None, clip_fea_ref=None,
                              freqs=None, audio_embed=None, fps=30,
@@ -412,14 +414,11 @@ class WanDancerAdapter(Adapter):
                 context = torch.cat([self.img_emb_refimage(clip_fea_ref), context], dim=1)
                 context_img_len += clip_fea_ref.shape[-2]
 
-            # Expand per-frame e0 to token level before sharding. A replicated
-            # frame table makes each rank stretch the whole schedule over its
-            # local chunk: silently wrong modulation (docs/TROUBLESHOOTING.md #73).
+            # Name each local token's frame before sharding. A frame table alone
+            # makes each rank stretch the whole schedule over its local chunk:
+            # silently wrong modulation (docs/TROUBLESHOOTING.md #73).
             # Scalar e0 broadcasts safely.
-            if e0.shape[1] > 1:
-                tokens_per_e = -(-x.shape[1] // e0.shape[1])
-                e0 = torch.repeat_interleave(e0, tokens_per_e, dim=1)[:, :x.shape[1]]
-                e0, _ = shard_seq(e0, dim=1)
+            e0, rows = frame_rows.share(e0, x)
 
             x, orig_len = shard_seq(x, dim=1)
             freqs, _ = shard_seq(freqs, dim=1)
@@ -444,7 +443,8 @@ class WanDancerAdapter(Adapter):
             transformer_options["block_type"] = "double"
             # WanDancer's audio embedding fixes its length (149 frames), so the
             # refusal names no other frame count.
-            with _named_pads(pads, orig_len, x.shape[1], family, getattr(self, "num_heads", 0)):
+            with frame_rows.reading(rows), _named_pads(
+                    pads, orig_len, x.shape[1], family, getattr(self, "num_heads", 0)):
                 for i, block in enumerate(self.blocks):
                     transformer_options["block_index"] = i
                     if ("double_block", i) in blocks_replace:

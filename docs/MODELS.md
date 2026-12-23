@@ -1851,8 +1851,8 @@ resident on one Spark.
 For image to video, add a Load Image node and wire it to `start_image` on
 Wan 2.2 Image To Video Latent. That node encodes the image into the first
 latent frame and adds a noise mask that keeps it, and the model runs that
-frame at its own timestep; the Wan adapter expands those per-frame timesteps
-to tokens before it shards them, the arithmetic stock uses. To split the
+frame at its own timestep; each rank keeps those per-frame timesteps as stock
+does and reads its own tokens' frames from them. To split the
 decode over the Workers, swap VAE Decode for VAE Decode (Tiled), which gives
 different bytes from VAE Decode ([Worker-assisted VAE decode](#worker-assisted-vae-decode)).
 

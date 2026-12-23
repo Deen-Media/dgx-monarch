@@ -1683,6 +1683,20 @@ than stacks on a repeat call.
    that at world 2; a larger world needs a refit. Under `auto` the loader
    prices LTX at the whole world, the sequence degree `auto` runs at batch 1.
 
+   **Wan per-frame timesteps.** Wan 2.2 TI2V with a start image, and any Wan or
+   WanDancer call with one timestep a frame, gives stock a block modulation of
+   one row a latent frame, and the block repeats one parameter at a time over
+   its tokens (`repeat_e`). Each rank's blocks get those same frame rows
+   (`adapters/wan_timestep.py`). They run a copy of stock's own block code over
+   a copy of its module's names, in which `repeat_e` reads the frames the rank's
+   rows belong to; stock's repeat over the whole stream names those frames
+   before the shard. ComfyUI's module is not changed. A process makes that copy
+   once, so under `compile_dit` every Wan model a Worker loads shares one
+   compile. A block that does not repeat through `repeat_e` in its forward, or
+   that also repeats in another method or in a module of its own, gets one row
+   for each token of the rank's share instead: the same values, and more memory.
+   SCAIL and SCAIL-2 still refuse more than one timestep row.
+
    **MiniMax H3 output head and block loop.** The H3 adapter rebinds only
    `_forward`, so stock's `forward` still runs it inside ComfyUI's malloc
    graph under comfy-managed residency, and the sharded block loop pops the prefetch queue as stock does:
