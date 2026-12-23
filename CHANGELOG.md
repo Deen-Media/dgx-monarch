@@ -971,6 +971,13 @@ sections after them list every change.
   the global prompt in Concatenate Text's first box. On two Sparks on
   2026-12-15 this graph rendered to the end, and at one step each stage's
   latent was bytes equal to one GPU's ([MODELS](docs/MODELS.md#model-wandancer)).
+- The notes of the two CogVideoX 1.5 templates list lengths that work: 45, 53,
+  61, 69, 77 or 85 frames. They named 48, 56, 80 and 88, which ComfyUI's length
+  box changes to 49, 57, 81 and 89; those give an odd latent count, and the
+  model then wraps the first latent frame onto the end of the clip. The notes
+  also give the clip time at the model's own 16 frames a second, about 2.8 s
+  for 45 frames, where they gave 8 frames a second and 5.6 s. The graphs'
+  settings are unchanged ([MODELS](docs/MODELS.md#model-cogvideox-1-5-t2v)).
 - The notes of the Krea 2, Qwen Image 2.1 and LTX 2.3 and 2.5 templates whose
   ComfyUI counterparts can rewrite the request with a prompt enhancer now say
   that this graph leaves the enhancer out, so the prompt is written in full,

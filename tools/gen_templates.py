@@ -3811,7 +3811,7 @@ TEMPLATES = {
             {"key": "init", "type": "DGXMonarchInit", "pos": (0, 0),
              "widgets": {"topology": "auto", "mode": "auto", "auto_gate": "first_use"}},
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
-             "CogVideoX text to video at 720x480, 45 frames (about 5.6 s at 8 fps), "
+             "CogVideoX text to video at 720x480, 45 frames (about 2.8 s at 16 fps), "
              "50 steps at cfg 6.0. This family pads every conditioning to a fixed "
              "226 tokens, so the positive and the negative always match in length "
              "and cfg2 runs. The auto table has no cfg2 row for it, though, so auto "
@@ -3821,8 +3821,9 @@ TEMPLATES = {
              "between 768 and 1360 and divisible by 16. The latent frame count must "
              "be even, because 1.5 patches two latent frames at once and the "
              "transformer pads an odd count by wrapping frame 0 around: pick 45, "
-             "48, 53, 56, 77, 80 or 88 instead of the vendor's 8N+1 lengths, which "
-             "all give an odd count. Change the three latent widgets together. A "
+             "53, 61, 69, 77 or 85, which are 8 apart. The length box moves in steps "
+             "of 4, and the steps between those, the vendor's 81 included, give an "
+             "odd count. Change the three latent widgets together. A "
              "CogVideoX 1.0-layout LoRA skips every key on a 1.5 checkpoint and "
              "raises no error. " + FRAMES + " " + GATE +
              " Expects CogVideoX_1_5_5b_T2V_bf16.safetensors in "
@@ -3866,7 +3867,7 @@ TEMPLATES = {
             {"key": "init", "type": "DGXMonarchInit", "pos": (0, 0),
              "widgets": {"topology": "auto", "mode": "auto", "auto_gate": "first_use"}},
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
-             "CogVideoX image to video at 1360x768, 45 frames (about 5.6 s at 8 fps), "
+             "CogVideoX image to video at 1360x768, 45 frames (about 2.8 s at 16 fps), "
              "50 steps at cfg 6.0. Point Load Image at your own first frame; the "
              "shipped filename is a placeholder, and Image Scale puts it on the "
              "latent canvas before the VAE sees it. Comfy ships no CogVideoX image "
@@ -3879,8 +3880,10 @@ TEMPLATES = {
              "error. The 1.5 image to video card asks for the short side at 768 and "
              "the long side between 768 and 1360 and divisible by 16, and the latent "
              "frame count must be even because 1.5 patches two latent frames at "
-             "once, so 45 frames is safe where the vendor's 81 is not; 77 and 80 are "
-             "the longer safe lengths. This family pads every conditioning to a "
+             "once, so 45 frames is safe where the vendor's 81 is not; 53, 61, 69, "
+             "77 and 85 are the longer safe lengths. The length box moves in steps "
+             "of 4, and the steps between those give an odd count. "
+             "This family pads every conditioning to a "
              "fixed 226 tokens, so cfg2 runs, but the auto table has no cfg2 row for "
              "it and picks uly2 at every resolution; for the CFG split, set the Init "
              "topology to cfg2 by hand. A CogVideoX 1.0-layout LoRA skips every key "
@@ -4130,7 +4133,7 @@ TEMPLATES = {
              "ran on 2026-09-09 and passed: 1-step NRMS 0.006 on the padded image "
              "stream and 0.005 on the padded text stream, each against its own "
              "divisible companion. A prompt past the T5 floor of 256 tokens to an "
-             "odd length pads the text stream, and an odd canvas such as 1448 "
+             "odd length pads the text stream, and an odd canvas such as 1456 "
              "square, 91 by 91 = 8281 rows, pads the image stream. For Flux 1 "
              "Schnell, point the loader at flux1-schnell.safetensors and set steps "
              "to 4, nothing else; the guidance value is then ignored, because that "

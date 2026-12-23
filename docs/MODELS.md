@@ -2049,7 +2049,7 @@ Detail status (`CogVideoX 1.5 (t2v)`): **HW**.
 
 **Tested configurations.** Ulysses against DP2, and a BF16 48-frame one-step decoded comparison against the local reference.
 
-**Known limitations.** Conditioning is fixed at 226 tokens. The available 1.0-layout LoRA did not apply to 1.5. No other LoRA has a passing comparison here.
+**Known limitations.** Conditioning is fixed at 226 tokens. Set a length of 45, 53, 61, 69, 77 or 85 frames: 1.5 needs an even latent frame count. The length box moves in steps of 4, and its steps between those, 49 and 81 among them, give an odd one, which ComfyUI pads by wrapping the first latent frame onto the end. The available 1.0-layout LoRA did not apply to 1.5. No other LoRA has a passing comparison here.
 
 **Test results.** [Comparisons and limits](VALIDATION.md#evidence-cogvideox-1-5-t2v).
 
@@ -2063,7 +2063,7 @@ Detail status (`CogVideoX 1.5 (i2v)`): **HW**.
 
 **Tested configurations.** ComfyUI-layout BF16 I2V Ulysses: cold/warm completion and a decoded 45-frame one-step comparison within the stated local-reference limit.
 
-**Known limitations.** Diffusers-layout loading and inpaint are not covered. Use a valid I2V first-frame input and the template's even latent-frame layout; cfg2 and LoRA do not inherit this Ulysses result.
+**Known limitations.** Diffusers-layout loading and inpaint are not covered. Use a valid I2V first-frame input and a length with an even latent frame count, 45, 53, 61, 69, 77 or 85 frames; cfg2 and LoRA do not inherit this Ulysses result.
 
 **Test results.** [Comparisons and limits](VALIDATION.md#evidence-cogvideox-1-5-i2v).
 

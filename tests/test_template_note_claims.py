@@ -13,7 +13,11 @@ FSDP: the launch contract shards bf16, fp16, fp8 and int8 files and refuses
 block-scaled ones (adapters/fsdp.py), a LoRA there needs lora_low_rss and a
 file that is not comfy-kitchen quantized (adapters/fsdp_lora_admission.py),
 and Anima's llm_adapter stays replicated outside the collective
-(adapters/fsdp_islands.py). No Note may say otherwise. CPU only.
+(adapters/fsdp_islands.py). No Note may say otherwise.
+
+Sizes: a width, height or length a Note names is one the ComfyUI browser keeps
+when it is typed, each CogVideoX length gives an even latent count, and a clip's
+seconds are its frames over its rate. CPU only.
 """
 from __future__ import annotations
 
@@ -360,3 +364,92 @@ def test_a_wan_bf16_file_under_fsdp_is_told_to_load_as_bf16(name):
     assert _combine_checkpoint_and_live_kinds("bf16", "bf16") == "bf16"
     note = " ".join(_note(_doc(ROOT / "example_workflows" / f"{name}.json")).split())
     assert re.search(r"weight_dtype (set )?to bf16 on (the )?loader", note)
+
+
+# ---- Sizes and lengths a note tells the reader to type ----------------------
+# A number box in the ComfyUI browser moves a typed value to the nearest step
+# counted from the input's minimum. The steps come from the recorded /object_info.
+NODE_INFO = json.loads((ROOT / "tests" / "fixtures" / "studio" / "object_info_bundled.json")
+                       .read_text(encoding="utf-8"))
+# Vendor sizes a note quotes to say the graph's own size gives the same latent.
+QUOTED_VENDOR_SIZES = {("dgx-monarch-ltx-t2v", "height", 720),
+                       ("dgx-monarch-ltx25-t2v", "height", 720)}
+
+
+def _box(class_type: str, name: str) -> dict | None:
+    """The options of a node's whole number input, or None where it has no such input."""
+    inputs = NODE_INFO.get(class_type, {}).get("input", {}).get("required", {})
+    kind, *options = inputs.get(name) or (None,)
+    return options[0] if kind == "INT" else None
+
+
+def _typed(box: dict, value: int) -> int:
+    """What the browser's number box holds after this value is typed."""
+    step = box.get("step", 1)
+    offset = box.get("min", 0) % step
+    return (value - offset + step // 2) // step * step + offset
+
+
+def _named_sizes(note: str) -> set[tuple[str, int]]:
+    sizes = {(name, int(value)) for pair in re.findall(r"\b(\d{3,4})x(\d{3,4})\b", note)
+             for name, value in zip(("width", "height"), pair, strict=True)}
+    sizes |= {("width", int(value)) for value in re.findall(r"\b(\d{3,4}) square\b", note)}
+    return sizes | {("length", int(value)) for value in
+                    re.findall(r"\b(\d+)[- ](?:decoded )?frames?\b", note)}
+
+
+def test_every_size_a_note_names_is_one_the_box_keeps():
+    moved, checked = set(), set()
+    for path in SHIPPED:
+        doc = _doc(path)
+        for name, value in _named_sizes(_note(doc)):
+            for box in filter(None, (_box(node["type"], name) for node in doc["nodes"])):
+                checked.add(name)
+                if _typed(box, value) != value:
+                    moved.add((path.stem, name, value))
+    assert checked == {"width", "height", "length"}
+    assert moved == QUOTED_VENDOR_SIZES
+
+
+# The sentence of each CogVideoX note that lists the lengths to use.
+COGVIDEOX_LENGTHS = {
+    "dgx-monarch-cogvideox-t2v": r"pick (\d+(?:(?:, | or )\d+)+)",
+    "dgx-monarch-cogvideox-i2v": r"(\d+(?:(?:, | and )\d+)+) are the longer safe lengths",
+}
+
+
+@pytest.mark.parametrize("name", sorted(COGVIDEOX_LENGTHS))
+def test_a_cogvideox_note_lists_lengths_with_an_even_latent_count(name):
+    """CogVideoX 1.5 patches latent frames in pairs and ComfyUI wraps frame 0 onto an odd count."""
+    doc = _doc(ROOT / "example_workflows" / f"{name}.json")
+    (listed,) = re.findall(COGVIDEOX_LENGTHS[name], _note(doc))
+    (latent,) = [node for node in doc["nodes"] if node["type"] == "EmptyHunyuanLatentVideo"]
+    box, shipped = _box(latent["type"], "length"), latent["widgets_values"][2]
+    wrong = {}
+    for asked in {shipped, *map(int, re.findall(r"\d+", listed))}:
+        length = _typed(box, asked)
+        latent_frames = (length - 1) // 4 + 1
+        if length != asked or latent_frames % 2:
+            wrong[asked] = (length, latent_frames)
+    assert wrong == {}
+
+
+CLIP_TIME = re.compile(r"(\d+) frames \(about ([\d.]+) s at (\d+) fps")
+# CogVideoX 1.0 is the 8 fps model; the 1.5 model card gives 16 frames a second.
+COGVIDEOX_15_FPS = 16
+
+
+@pytest.mark.parametrize("path", SHIPPED, ids=lambda path: path.stem)
+def test_a_note_gives_the_clip_time_of_its_own_length_and_rate(path):
+    doc = _doc(path)
+    for frames, seconds, fps in CLIP_TIME.findall(_note(doc)):
+        assert int(frames) in {value for node in doc["nodes"]
+                               for value in node.get("widgets_values") or []
+                               if type(value) is int}
+        assert float(seconds) == pytest.approx(int(frames) / int(fps), abs=0.2)
+
+
+@pytest.mark.parametrize("name", sorted(COGVIDEOX_LENGTHS))
+def test_a_cogvideox_note_gives_the_rate_of_version_1_5(name):
+    ((_, _, fps),) = CLIP_TIME.findall(_note(_doc(ROOT / "example_workflows" / f"{name}.json")))
+    assert int(fps) == COGVIDEOX_15_FPS
