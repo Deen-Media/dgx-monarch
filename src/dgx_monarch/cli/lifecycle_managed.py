@@ -13,7 +13,7 @@ from ..config import ClusterConfig, HostConfig
 from ..log import get_logger
 from ..restart_words import OTHERS_FIRST
 from . import private_group
-from .lifecycle_host import LifecycleResult, combine_result
+from .lifecycle_host import LifecycleResult, combine_result, failure_output
 from .lifecycle_lock import locked_script
 from .lifecycle_systemd import (
     MANAGED_SRC_REL,
@@ -462,7 +462,7 @@ def start_failure_detail(host_name: str, result: subprocess.CompletedProcess[str
         return f"    {host_name}: {FOREIGN_ACCOUNT_LOOP}: {FOREIGN_ACCOUNT_DETAIL}{named}"
     if "FAILED_SOURCE_LAYOUT" in result.stdout.split():
         return f"    {probe_refusal(host_name, 'FAILED_SOURCE_LAYOUT', result)}"
-    return f"    stdout: {result.stdout.strip()}\n    stderr: {result.stderr.strip()}"
+    return failure_output(result)
 
 
 def stop_failure_notes(result: subprocess.CompletedProcess[str]) -> list[str]:

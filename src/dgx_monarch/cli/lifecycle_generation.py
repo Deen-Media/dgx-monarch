@@ -6,7 +6,7 @@ import re
 import shlex
 
 from .lifecycle_lock import lifecycle_lock_source
-from .loop_lookup import LOOKUP_UNKNOWN, loop_lookup_shell
+from .loop_lookup import LOOKUP_UNKNOWN, LOOP_STOP_WAIT_S, loop_lookup_shell
 from .systemd_unit import quote as systemd_quote
 from .worker_health import _proc_listener_target
 
@@ -179,18 +179,42 @@ _GENERATION_RUNNER = (
     + repr(base64.b64encode(_GENERATION_HELPER.encode("utf-8")).decode("ascii"))
     + "),'<dgxm-generation>','exec'))"
 )
+# The longest a Worker unit's stop can wait: the units of an install and of a
+# verified update set no TimeoutStopSec, so systemd's default of 90 s applies
+# (guided setup's unit sets 20 s, the hardened unit 30 s).
+UNIT_STOP_TIMEOUT_S = 90
 # Redefinitions the operations run after the frozen library. A Worker that
 # opens and closes a file during the listener read still owns its listener;
+# a process that ends while the lookup reads it is gone, not a failed lookup;
 # the kill matches this account only, as ``matching`` does; and a unit its
 # stop left ``failed`` is cleared and then checked again, never read as a
 # Worker that is still running. The cleanup of a failed start reads the unit
 # again before it stops anything: when the manager now runs another file under
 # that name, or does not answer, nothing is stopped, signalled or recorded and
-# the start ends unknown. Measured on systemd 255: a stop that runs past
+# the start ends unknown. Then the unit has its own stop time, to which systemd
+# holds it (the 5 s let systemctl report that end), and a loop the time that a
+# stop gives it (``loop_lookup.loop_gone_shell``): one that ends within it is a
+# plain failure; one that is still there is not killed, and the start ends
+# unknown. Measured on systemd 255: a stop that runs past
 # TimeoutStopSec leaves ActiveState=failed, Result=timeout, MainPID=0 until
 # reset-failed clears it, while a crash on start under Restart=on-failure
 # reads activating (auto-restart) and inactive after a stop, never failed.
-_GENERATION_FIXES = '''\
+_GENERATION_FIXES = f'''\
+unit_stop_s,loop_stop_s={UNIT_STOP_TIMEOUT_S + 5},{LOOP_STOP_WAIT_S}
+''' + '''\
+def matching(pattern):
+ try: entries=tuple(pathlib.Path('/proc').iterdir()); compiled=re.compile(pattern)
+ except (OSError,re.error): return None
+ found=[]
+ for entry in entries:
+  if not entry.name.isdigit(): continue
+  try:
+   if entry.stat().st_uid!=os.geteuid(): continue
+   command=b' '.join(value for value in (entry/'cmdline').read_bytes().split(b'\\0') if value).decode('utf-8','replace')
+  except (FileNotFoundError,ProcessLookupError): continue
+  except OSError: return None
+  if compiled.search(command): found.append(entry.name)
+ return found
 def owns_listener(pid,proc_table,endpoint):
  try:
   rows=pathlib.Path(proc_table).read_text(encoding='ascii').splitlines()[1:]
@@ -226,13 +250,16 @@ def quiesce(mode,pattern,unit,expected):
  try:
   if mode=='systemd':
    if not our_unit(unit): return False
-   stopped=subprocess.run(['systemctl','--user','stop',unit],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10)
+   stopped=subprocess.run(['systemctl','--user','stop',unit],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=unit_stop_s)
    if stopped.returncode: return False
   killed=subprocess.run(['pkill','-u',str(os.geteuid()),'-f','--',pattern],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5)
   if killed.returncode not in (0,1): return False
  except (OSError,subprocess.TimeoutExpired): return False
- time.sleep(.5); pids=matching(pattern)
- if pids!=[]: return False
+ until=time.monotonic()+loop_stop_s
+ while pids:=matching(pattern):
+  if time.monotonic()>=until: return False
+  time.sleep(.1)
+ if pids is None: return False
  if mode=='systemd' and not inactive_unit(unit): return False
  if expected!='-' and not write_marker(expected,'0','0'): return False
  if expected=='-' and not remove_marker(): return False

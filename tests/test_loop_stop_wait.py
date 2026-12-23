@@ -224,7 +224,7 @@ def test_an_install_starts_its_unit_once_the_old_loop_is_gone(loops, capsys):
     assert lifecycle.install_systemd(loops.config) is True, capsys.readouterr().out
     assert 2 <= time.monotonic() - began < loop_lookup.LOOP_STOP_WAIT_S - 1
     assert old.wait(timeout=5) == 0 and "restart" in calls.read_text().split()
-    bound = lifecycle_scripts.START_RUN_TIMEOUT_S
+    bound = lifecycle_scripts.INSTALL_RUN_TIMEOUT_S
     assert loops.timeouts[-1] == bound
     assert f"  worker: installing the unit and starting it (can take up to {bound} s)\n" in capsys.readouterr().out
 
@@ -253,7 +253,7 @@ def test_an_install_starts_no_unit_beside_an_old_loop_that_does_not_end(loops, m
 
 
 @pytest.mark.parametrize(("lost", "line"), [
-    (subprocess.TimeoutExpired("ssh", 185), "the start did not answer within 185 s; it may "
+    (subprocess.TimeoutExpired("ssh", 285), "the start did not answer within 285 s; it may "
      "still finish there, so read dgxm status before you start it again"),
     (OSError("no ssh here"), "lifecycle transport unavailable"),
 ], ids=["no-answer-in-time", "no-transport"])
@@ -279,28 +279,29 @@ def test_a_start_inside_an_update_that_gets_no_answer_leaves_time_for_the_next_h
     monkeypatch.setattr(lifecycle, "run_on_host", run_on_host)
     config = replace(loops.config, hosts=(*loops.config.hosts, HostConfig("worker-b", "tcp://192.0.2.78:26600")))
     assert lifecycle.up(config, sync=False, generation="u-0123456789ab-0123456789abcdef") is None
-    assert asked == [("worker", 60), ("worker-b", 60)]
+    assert asked == [("worker", 75), ("worker-b", 75)]
     output = capsys.readouterr().out
-    assert "  worker: starting the Worker (can take up to 60 s)\n" in output
-    assert "  worker: UNKNOWN (the start did not answer within 60 s; it may still finish there, " in output
+    assert "  worker: starting the Worker (can take up to 75 s)\n" in output
+    assert "  worker: UNKNOWN (the start did not answer within 75 s; it may still finish there, " in output
 
 
 def test_the_starts_of_all_hosts_fit_into_the_limit_an_update_gives_them():
     one = lifecycle_scripts.start_run_timeout_s("u-0123456789ab-0123456789abcdef")
     # An update that starts from an earlier release has that release's limit, 180 s for all hosts.
     assert 2 * one + 30 <= 180
-    # The start sweeps the actors, and nothing in it stops a unit or waits for an old loop.
-    assert one >= actor_sweep.SWEEP_TIMEOUT_S + 15
+    # The start sweeps the actors, and may first wait for a new loop to listen and then to end.
+    assert one >= actor_sweep.SWEEP_TIMEOUT_S + lifecycle_scripts.LISTENER_WAIT_S + loop_lookup.LOOP_STOP_WAIT_S + 10
     for hosts in (1, 2, 3, 8):
         assert update_worker_lifecycle.start_child_timeout_s(hosts) >= max(180, hosts * one + 30)
 
 
 def test_a_stop_run_and_a_start_run_leave_time_for_every_wait_in_them():
-    # An install takes the same run time as a start.
+    # A start also ends a new loop that never listened, which an install leaves to systemd.
     waits = (lifecycle_scripts.UNIT_STOP_TIMEOUT_S, loop_lookup.LOOP_STOP_WAIT_S, actor_sweep.SWEEP_TIMEOUT_S)
     looks = 2 * (actor_sweep.BEFORE_STOP_TIMEOUT_S + 1)
     assert lifecycle_scripts.STOP_RUN_TIMEOUT_S >= sum(waits) + looks + 10
-    assert lifecycle_scripts.START_RUN_TIMEOUT_S >= sum(waits) + lifecycle_scripts.LISTENER_WAIT_S + 30
+    assert lifecycle_scripts.INSTALL_RUN_TIMEOUT_S >= sum(waits) + lifecycle_scripts.LISTENER_WAIT_S + 30
+    assert lifecycle_scripts.START_RUN_TIMEOUT_S >= lifecycle_scripts.INSTALL_RUN_TIMEOUT_S + sum(waits[:2])
 
 
 @pytest.mark.parametrize("line", ["LOOP_STILL_THERE", "LOOP_STILL_THERE 12;reboot", "LOOP_STILL_THEREX 12", ""])

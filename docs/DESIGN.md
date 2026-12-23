@@ -5586,8 +5586,10 @@ Seven seams are held outside the behavioral suite:
      failure 1. A stop, a start and an install wait up to 10 s for the old loop
      to end, never kill it, and start nothing beside one that is still there. A
      start or an install counts only once the new loop owns the listener,
-     within 10 s. Mutating lifecycle legs cooperate on the target user's
-     per-host lock; its exact scope and limitations are canonical in
+     within 10 s. A start that misses it stops the new unit, or signals the new
+     loop, with the same waits: it has failed once no loop is left, and is
+     unknown while one is. Mutating lifecycle legs cooperate on the target
+     user's per-host lock; its exact scope and limitations are canonical in
      [INSTALL.md](INSTALL.md#guided-multi-node-setup).
    - `dgxm reap`: the same sweep on demand, including on a local-mode box
      with no `cluster.toml`; `--dry-run` prints the plan and signals nothing.

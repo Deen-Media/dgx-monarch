@@ -5,9 +5,11 @@ import shlex
 import subprocess
 
 from ..config import ClusterConfig, HostConfig
+from ..restart_words import OTHERS_FIRST
 from ..runtime_provenance import SOURCE_ONLY_PYCACHE_PREFIX
 from . import actor_sweep
 from .lifecycle_generation import (
+    UNIT_STOP_TIMEOUT_S,
     invalidate_generation_shell,
     require_generation_shell,
     settle_generation_shell,
@@ -44,27 +46,27 @@ START_BEGAN = "START_BEGAN"
 # A start script that prints one of these ends there, before its actor sweep.
 START_ENDED_EARLY = (FOREIGN_ACCOUNT_LOOP, "FAILED_SOURCE_LAYOUT", "POLICY_STALE", "FAILED_GENERATION_INVALIDATION",
                      "FAILED_STRAY_ACTIVE", "FAILED_NOHUP_ACTIVE")
-# The longest a Worker unit's stop can wait: the legacy unit sets no
-# TimeoutStopSec, so systemd's default of 90 s applies (setup and update units
-# set 20 s, the hardened unit 30 s). A stop script's run must outlast it, the
-# two actor reads before it (idle, and what the stop will end), the wait for the
-# loop and the actor sweep that follows, or a hung Worker always ends as a run
-# timeout.
-UNIT_STOP_TIMEOUT_S = 90
+# A stop script's run must outlast the unit's own stop, the two actor reads
+# before it (idle, and what the stop will end), the wait for the loop and the
+# actor sweep that follows, or a hung Worker always ends as a run timeout.
 STOP_RUN_TIMEOUT_S = (UNIT_STOP_TIMEOUT_S + 2 * (actor_sweep.BEFORE_STOP_TIMEOUT_S + 1) + LOOP_STOP_WAIT_S
                       + actor_sweep.SWEEP_TIMEOUT_S + 15)
 # How long a start looks for its new loop on the listener, after a first 1.5 s:
 # on a cold or busy host the loop's imports alone can take longer than that.
 LISTENER_WAIT_S = 10
-# A start stops the old Worker first, so its run (and an install's) must outlast
-# the same unit stop and wait for the old loop, then the wait for the new one,
-# the cleanup of a failed start and the sweep.
-START_RUN_TIMEOUT_S = (UNIT_STOP_TIMEOUT_S + LOOP_STOP_WAIT_S + LISTENER_WAIT_S + actor_sweep.SWEEP_TIMEOUT_S + 30)
-# A start inside a verified update stops nothing: the update confirmed the stop
-# before. The updater also limits the starts of all hosts together, and one from
-# an earlier release allows 180 s, so a host that never answers must leave time
-# for the next.
-UPDATE_START_RUN_TIMEOUT_S = 60
+# A start and an install stop the old Worker first, so their run must outlast the
+# same unit stop and wait for the old loop, then the wait for the new one and a
+# start's sweep.
+INSTALL_RUN_TIMEOUT_S = (UNIT_STOP_TIMEOUT_S + LOOP_STOP_WAIT_S + LISTENER_WAIT_S + actor_sweep.SWEEP_TIMEOUT_S + 30)
+# A start whose new loop never listens also stops that unit and waits for that
+# loop, in the same way, before its sweep.
+START_RUN_TIMEOUT_S = INSTALL_RUN_TIMEOUT_S + UNIT_STOP_TIMEOUT_S + LOOP_STOP_WAIT_S
+# 75 s: listener 10, loop end 10, sweep 45, spare 10. A verified update confirms every
+# host's stop before its start, so no unit stop is counted, nor that of a unit whose new
+# loop hangs: such a start outlasts this limit and ends unknown. The updater that runs the
+# start can be an older release's, which gives the starts of all hosts 180 s together: two
+# hosts that never answer fit into that, a third is cut short.
+UPDATE_START_RUN_TIMEOUT_S = LISTENER_WAIT_S + LOOP_STOP_WAIT_S + actor_sweep.SWEEP_TIMEOUT_S + 10
 
 
 def start_run_timeout_s(generation: str | None) -> int:
@@ -324,6 +326,12 @@ _NEVER_RAN = {
     "FAILED_WORKER_INTERPRETER": "the shell could not run cluster.python there (missing or not executable)",
     "FAILED_LIFECYCLE_LOCK": "the lifecycle lock could not be taken there",
 }
+# What a start prints last when it could not record its new loop, or could not show that its cleanup left none.
+_UNSETTLED_START = "UNKNOWN_START_SETTLEMENT"
+_UNSETTLED_START_DETAIL = (
+    "the new loop was not seen listening in time, or its start could not be recorded, and a loop may still be "
+    f"there; {OTHERS_FIRST}, then run dgxm up again: it first ends a loop that is left, or names it"
+)
 
 
 def no_verdict_detail(result: subprocess.CompletedProcess[str], *, nothing_done: str = "") -> str:
@@ -332,10 +340,13 @@ def no_verdict_detail(result: subprocess.CompletedProcess[str], *, nothing_done:
     A stop or start that printed that it began did run, whatever its exit.
     ``nothing_done`` is what the caller may add for one that never ran.
     """
-    began = not {STOP_BEGAN, START_BEGAN}.isdisjoint(result.stdout.splitlines())
+    lines = result.stdout.splitlines()
+    began = not {STOP_BEGAN, START_BEGAN}.isdisjoint(lines)
     kind = "" if began else probe_failure(result)
     if kind in _NEVER_RAN:
         said = f"{kind}: {_NEVER_RAN[kind]}, exit {result.returncode}{nothing_done}"
+    elif _UNSETTLED_START in lines:
+        said = _UNSETTLED_START_DETAIL
     else:
         said = "no terminal lifecycle marker" + (f", exit {result.returncode}" if result.returncode else "")
     tail = stderr_tail(result.stderr)
@@ -377,14 +388,16 @@ def report_start(
     if started is None:
         print(f"  {host.name}: UNKNOWN ({no_verdict_detail(result, nothing_done=', so nothing was started there')})")
         return None
-    mode = "nohup" if {"STARTED_SYSTEMD", "FAILED_SYSTEMD"}.isdisjoint(lines) else "systemd"
+    # A start that failed before it chose one has no mode.
+    mode = next((f", {name.lower()}" for name in ("SYSTEMD", "NOHUP")
+                 if f"STARTED_{name}" in lines or f"FAILED_{name}" in lines), "")
     # A start that ended before its sweep has no sweep to report as failed.
     sweep_ok = set(START_ENDED_EARLY).isdisjoint(lines) and actor_sweep.report_result(host, result)
     host_ok = started and sweep_ok
     verdict = "up" if host_ok else (
         "FAILED (actor sweep unsettled)" if started else "FAILED"
     )
-    print(f"  {host.name}: {verdict} ({host.address}, {mode})")
+    print(f"  {host.name}: {verdict} ({host.address}{mode})")
     if not started:
         print(start_failure_detail(host.name, result))
     for note in loop_notes(result.stdout):

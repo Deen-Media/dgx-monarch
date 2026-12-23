@@ -427,8 +427,14 @@ listener and its orphan-actor sweep has settled; `down` also settles the
 stopped service's actor sweep. Every start first tells the old Worker loop to
 end and waits up to 10 s for it. One that is still there is named with its pid,
 and nothing is started beside it. The new loop then has up to 10 s to listen.
-Each host says before its start how long that can take, 185 s at most, because
-the old unit's own stop may take 90 s of it. Transport loss, a timeout or a
+Each host says before its start how long that can take, 285 s at most, because
+the old unit's own stop may take 90 s of it, and so may the stop of a new one
+whose loop never listened. A start whose loop never listened ends that loop,
+prints its last log lines and has failed. If the loop is still there 10 s after
+it was told to end, or its unit could not be stopped, `dgxm` does not kill it
+and the start is unknown: its line says that a loop may still be there. Finish
+or stop every other render on these Workers, then run `dgxm up` again, which
+first ends a loop that is left, or names it. Transport loss, a timeout or a
 missing terminal marker produces an unknown result. A start that did not answer
 in time may still finish on that host. `up`, `down`, `restart` and
 `install-service` then exit 75, where a definite failure exits 1; an actor

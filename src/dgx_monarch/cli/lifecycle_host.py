@@ -4,6 +4,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import pwd
+import re
 import shlex
 import socket
 import subprocess
@@ -12,6 +13,7 @@ from pathlib import Path
 
 from ..config import ClusterConfig, HostConfig
 from ..config_schema import validate_ssh_host, validate_ssh_user
+from .actor_reaper import SUMMARY_PREFIX
 from .lifecycle_generation import validate_generation
 from .loop_lookup import loop_lookup_shell
 from .worker_health import _proc_listener_target
@@ -182,6 +184,38 @@ def terminal_marker_result(
     if any(marker in lines for marker in failures):
         return False
     return None
+
+
+# What a start or install script prints for its caller alone: a bare word, a drop-in of the
+# distribution, or the sweep's summary. The last two are reported in words.
+_VENDOR_DROPIN = "NOTE_VENDOR_DROPIN "
+_MARKER_LINE = re.compile(rf"[A-Z]+(?:_[A-Z]+)+|(?:{_VENDOR_DROPIN}|{SUMMARY_PREFIX} ).*")
+_RECORD = "the record of its Worker (~/.local/state/dgx-monarch/worker-generation)"
+_NOT_LISTENING = "the new loop was not seen listening in time, and none was left running"
+# What a marker means where the script may say nothing else.
+_MARKER_CAUSES = {
+    "FAILED_SYSTEMD": _NOT_LISTENING,
+    "FAILED_NOHUP": _NOT_LISTENING,
+    "FAILED_GENERATION_INVALIDATION": f"{_RECORD} could not be removed, so no Worker was stopped or started",
+    "FAILED_GENERATION_RECORD": "the new Worker was gone right after its start was recorded, or that record could not "
+                                "be confirmed, and none was left running",
+    "UNKNOWN_GENERATION_FENCE": f"the lock on {_RECORD} is held or could not be taken, so no Worker was stopped or started",
+}
+
+
+def failure_output(result: subprocess.CompletedProcess[str]) -> str:
+    """What a failed start or install script printed, for a person: causes, state and log lines, and no marker.
+
+    A drop-in of the distribution is named too, once: it can be why a unit does not start.
+    """
+    lines = [line.rstrip() for line in result.stdout.splitlines()]
+    said = [_MARKER_CAUSES.get(line, line) for line in lines
+            if line and (line in _MARKER_CAUSES or _MARKER_LINE.fullmatch(line) is None)]
+    said += [f"stderr: {line.rstrip()}" for line in result.stderr.splitlines() if line.strip()]
+    said = said or ["the script gave no reason"]
+    said += dict.fromkeys(f"note: the distribution's drop-in {line.removeprefix(_VENDOR_DROPIN)} also shapes the unit"
+                          for line in lines if line.startswith(_VENDOR_DROPIN))
+    return "\n".join(f"    {line}" for line in said)
 
 
 def is_local(host: HostConfig) -> bool | None:

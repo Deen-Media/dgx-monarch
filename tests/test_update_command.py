@@ -245,7 +245,7 @@ def test_marked_actor_report_is_read_only_and_counts_every_candidate(
     assert "--sweep" not in scripts[0]
 
 
-@pytest.mark.parametrize(("hosts", "limit_s"), [(1, 180), (2, 180), (5, 360)])
+@pytest.mark.parametrize(("hosts", "limit_s"), [(1, 180), (2, 225), (5, 450)])
 def test_start_uses_target_subprocess_without_resyncing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hosts: int, limit_s: int
 ):
@@ -355,7 +355,7 @@ def test_target_start_outlasts_a_silent_start_on_every_host(tmp_path: Path, host
     ops = update_command.SystemUpdateOps(repo, config, command_runner=runner, release_manager=release)
     assert ops.start_target_workers(_stage(metadata)).certainty == Certainty.SUCCEEDED
     one = lifecycle_scripts.start_run_timeout_s("u-0123456789ab-0123456789abcdef")
-    assert limits == [max(180, (hosts + 1) * 60)] and limits[0] >= hosts * one + 30
+    assert limits == [max(180, (hosts + 1) * one)] and limits[0] >= hosts * one + 30
 
 
 def test_target_start_without_exact_active_generation_makes_no_mutation(tmp_path: Path):

@@ -3939,13 +3939,23 @@ sections after them list every change.
   unit's stop time. The new loop has 10 s to listen, where a start looked once
   after 1.5 s, and `install-service` reports a unit active only when its loop
   owns the listener. `dgxm up` and `dgxm install-service` say before each
-  host's start how long it can take, 185 s at most, where both gave up after 60
-  s, and neither reports a slow host as an unavailable transport or a failed
-  install. A start inside `dgxm update --verify`, which stopped the Workers
-  before, keeps the 60 s for each host, so a host that does not answer leaves
-  time for the next one, and with more than two hosts the update waits longer
-  than 180 s for all of them. The first update from 1.4.0 still runs under that
-  release's own limit, 180 s for the starts of all hosts together.
+  host's start how long it can take, 285 s and 185 s at most, where both gave
+  up after 60 s, and neither reports a slow host as an unavailable transport or
+  a failed install. A start inside `dgxm update --verify`, which stopped the
+  Workers before, has 75 s for each host, where it had 60 s, so a host that
+  does not answer leaves time for the next one, and the update's limit for all
+  of them grows with the number of hosts. The first update from
+  1.4.0 still runs under that release's own limit, 180 s for the starts of all
+  hosts together.
+- A Worker start that fails now reads as failed where it could read as unknown:
+  its cleanup gives the new unit its own stop time and the new loop up to 10 s
+  to end, where it looked once after half a second. A loop that is still there
+  after that is not killed, and the start stays unknown, but its line says that
+  a loop may still be there and what to run, where it named a missing marker. A
+  failed `dgxm up` or `dgxm install-service` says why in words, with the state,
+  the last log lines and a drop-in of the distribution that shapes the unit,
+  where it printed the marker words of its own script, and an install that
+  ended early says how far it came.
 - A line that a login shell prints, a missing Python at `cluster.python` and a
   lifecycle lock that cannot be taken no longer read as a foreign unit: `up`,
   `down`, `install-service` and `uninstall` name the cause, a home folder that

@@ -223,7 +223,7 @@ def up(
             pybin_shell=_pybin_shell(config.python_bin),
             loop_args=_loop_args(host, config),
         )
-        # A start stops the old Worker first, so a hung one holds this host for most of the bound.
+        # A hung old Worker, or a new one that never listens, can hold this host for minutes.
         print(f"  {host.name}: starting the Worker (can take up to {limit} s)", flush=True)
         try:
             result = run_on_host(config, host, locked_script(config.python_bin, script), timeout=limit)

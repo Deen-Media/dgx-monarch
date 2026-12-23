@@ -1557,6 +1557,22 @@ class _Systemd:
         return subprocess.CompletedProcess(argv, 1 if argv[0] == "pkill" else 0, stdout, "")
 
 
+class _Clock:
+    """``time`` for the helper: a sleep moves the clock and takes no time."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def time_ns(self) -> int:
+        return int(self.now * 1e9)
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
 @pytest.mark.parametrize("after_stop", ["failed", "inactive"])
 def test_a_failed_start_is_settled_whether_its_stop_leaves_the_unit_failed_or_inactive(
     monkeypatch, tmp_path, capsys, after_stop,
@@ -1565,7 +1581,7 @@ def test_a_failed_start_is_settled_whether_its_stop_leaves_the_unit_failed_or_in
     api = _library(monkeypatch, tmp_path, _OPERATIONS_LIBRARY)
     systemd = _Systemd(after_stop)
     api["subprocess"] = systemd
-    api["time"] = type("Clock", (), {"sleep": staticmethod(lambda _s: None)})
+    api["time"] = _Clock()
     pattern = "dgxm-test-no-such-loop-" + os.urandom(8).hex()
 
     assert api["quiesce"]("systemd", pattern, "dgxm-worker.service", "-") is True
@@ -1589,7 +1605,7 @@ def test_a_failed_start_stops_nothing_when_the_manager_now_runs_another_unit_fil
             systemd.calls.append(list(argv)) or subprocess.CompletedProcess(argv, 1, "", "")
             if "--property=FragmentPath" in argv else answer(argv, **kwargs)))
     api["subprocess"] = systemd
-    api["time"] = type("Clock", (), {"sleep": staticmethod(lambda _s: None)})
+    api["time"] = _Clock()
 
     assert api["quiesce"]("systemd", "dgxm-test-no-such-loop", "dgxm-worker.service", GENERATION) is False
     assert not [call for call in systemd.calls if call[0] == "pkill" or call[:3] == ["systemctl", "--user", "stop"]]
@@ -1603,3 +1619,68 @@ def test_the_frozen_helper_still_reads_a_failed_unit_as_unsettled(monkeypatch, t
     api["time"] = type("Clock", (), {"sleep": staticmethod(lambda _s: None)})
 
     assert api["quiesce"]("systemd", "dgxm-test-no-such-loop", "dgxm-worker.service", "-") is False
+
+
+@pytest.mark.parametrize("mode", ["systemd", "nohup"])
+@pytest.mark.parametrize(("ends_after_s", "settled"), [(0.0, True), (2.0, True), (9.0, True), (None, False)])
+def test_the_cleanup_of_a_failed_start_gives_the_loop_the_time_a_stop_gives_it(
+    monkeypatch, tmp_path, mode, ends_after_s, settled,
+):
+    """A loop that takes a moment to end is a plain failure; one that stays leaves the start unknown."""
+    from dgx_monarch.cli.loop_lookup import LOOP_STOP_WAIT_S
+
+    api = _library(monkeypatch, tmp_path, _OPERATIONS_LIBRARY)
+    systemd, clock = _Systemd("inactive"), _Clock()
+    api["subprocess"], api["time"] = systemd, clock
+    api["matching"] = lambda _pattern: [] if ends_after_s is not None and clock.now >= ends_after_s else ["300"]
+    marker = tmp_path / "home/.local/state/dgx-monarch/worker-generation"
+
+    assert api["quiesce"](mode, "pattern", "dgxm-worker.service", GENERATION) is settled
+    # Only a settled start is recorded as one that left no Worker.
+    assert marker.exists() is settled
+    assert len([call for call in systemd.calls if call[0] == "pkill"]) == 1
+    assert (ends_after_s or 0) <= clock.now <= LOOP_STOP_WAIT_S + 1
+
+
+def test_a_failed_starts_lookup_that_fails_is_never_read_as_no_loop(monkeypatch, tmp_path):
+    api = _library(monkeypatch, tmp_path, _OPERATIONS_LIBRARY)
+    api["subprocess"], api["time"] = _Systemd("inactive"), _Clock()
+    looks = iter([["300"], None])
+    api["matching"] = lambda _pattern: next(looks)
+
+    assert api["quiesce"]("nohup", "pattern", "dgxm-worker.service", "-") is False
+
+
+def test_the_cleanup_of_a_failed_start_gives_the_unit_its_own_stop_time(monkeypatch, tmp_path):
+    """systemd ends a stop at the unit's stop timeout; cut short before that, the stop reads as unknown."""
+    from dgx_monarch.cli.lifecycle_scripts import UNIT_STOP_TIMEOUT_S
+
+    api = _library(monkeypatch, tmp_path, _OPERATIONS_LIBRARY)
+    systemd = _Systemd("failed")
+    answer = systemd.run
+
+    def run(argv, **kwargs):
+        if argv[:3] == ["systemctl", "--user", "stop"] and kwargs["timeout"] <= UNIT_STOP_TIMEOUT_S:
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        return answer(argv, **kwargs)
+
+    monkeypatch.setattr(systemd, "run", run)
+    api["subprocess"], api["time"] = systemd, _Clock()
+
+    assert api["quiesce"]("systemd", "dgxm-test-no-such-loop", "dgxm-worker.service", "-") is True
+
+
+@pytest.mark.parametrize(("source", "found"), [(_OPERATIONS_LIBRARY, []), (_GENERATION_LIBRARY, None)],
+                         ids=["operations", "frozen"])
+def test_a_process_that_ends_while_the_lookup_reads_it_is_gone(monkeypatch, tmp_path, source, found):
+    """The kernel answers "no such process" for one that ended between the open and the read, as a stopped loop's do."""
+    api = _library(monkeypatch, tmp_path, source)
+    real = Path.read_bytes
+
+    def read_bytes(path):
+        if path == Path(f"/proc/{os.getpid()}/cmdline"):
+            raise ProcessLookupError(3, "No such process")
+        return real(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    assert api["matching"]("dgxm-test-no-such-loop-" + os.urandom(8).hex()) == found

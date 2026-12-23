@@ -15,6 +15,7 @@ from .lifecycle_generation import invalidate_generation_command_shell
 from .lifecycle_host import (
     LifecycleResult,
     combine_result,
+    failure_output,
     owned_listener_probe_shell,
     refuse_local_other_account,
     sync_verdict,
@@ -22,8 +23,8 @@ from .lifecycle_host import (
 )
 from .lifecycle_managed import stderr_tail
 from .lifecycle_scripts import (
+    INSTALL_RUN_TIMEOUT_S,
     LISTENER_WAIT_S,
-    START_RUN_TIMEOUT_S,
     no_verdict_detail,
     start_checks_shell,
     unit_listens_shell,
@@ -225,10 +226,10 @@ if [ "$DGXM_UNIT_LISTENS" != yes ]; then
   journalctl --user -u {UNIT_NAME} -n 5 --no-pager 2>/dev/null || true
 fi
 """
-        print(f"  {host.name}: installing the unit and starting it (can take up to {START_RUN_TIMEOUT_S} s)", flush=True)
+        print(f"  {host.name}: installing the unit and starting it (can take up to {INSTALL_RUN_TIMEOUT_S} s)", flush=True)
         try:
             result = lc.run_on_host(
-                config, host, lc.locked_script(config.python_bin, script), timeout=START_RUN_TIMEOUT_S)
+                config, host, lc.locked_script(config.python_bin, script), timeout=INSTALL_RUN_TIMEOUT_S)
         except (OSError, subprocess.TimeoutExpired) as exc:
             ok = combine_result(ok, None)
             print(f"  {host.name}: UNKNOWN (the install did not confirm its end: {_why_no_answer(exc)})")
@@ -288,16 +289,20 @@ fi
             print(f"  {host.name}: UNKNOWN (the install did not confirm its end: {why})")
             print(f"    {reached}; {OTHERS_FIRST}, then rerun dgxm install-service."
                   if ended_itself else f"    {package}. {_INSTALL_UNSEEN}")
+            if ended_itself:
+                print(failure_output(result))
             continue
         ok = combine_result(ok, active)
         if result.returncode == 0 and state == "active" and not active:
             print(f"  {host.name}: FAILED (the unit runs, but no loop of it was seen listening on {host.address} "
                   f"within {LISTENER_WAIT_S} s; it stays enabled and running)")
-            print(f"    {result.stdout.strip()} {result.stderr.strip()}")
+            print(failure_output(result))
             continue
         print(f"  {host.name}: systemd unit {'active' if active else 'FAILED'}")
         if not active:
-            print(f"    {result.stdout.strip()} {result.stderr.strip()}")
+            if not state:  # the script ended early, so nothing below says how far it came
+                print(f"    {reached}.")
+            print(failure_output(result))
             print("    (a user unit also needs lingering to survive logout: sudo loginctl enable-linger $USER)")
     return ok
 

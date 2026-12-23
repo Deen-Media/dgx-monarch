@@ -5716,8 +5716,9 @@ Python could be run at `cluster.python`, and `FAILED_LIFECYCLE_LOCK` that the
 lifecycle lock could not be taken; the end of the line is the last error the
 host printed, and
 [#113](#113-lifecycle-commands-refuse-with-policy_stale-after-a-policy-edit)
-names both. `the start did not answer within 185 s` is no failed start: it may
-still finish on that host, so read `dgxm status` before you start it again.
+names both. `the start did not answer within 285 s` is no failed start (a
+verified update waits 75 s, `dgxm install-service` 185 s): it may still finish
+on that host, so read `dgxm status` before you start it again.
 
 **Guided setup:** fix the named host or prerequisite and rerun the dry run; do
 not add `--apply` to make a blocker go away. The plan's `remediations` list

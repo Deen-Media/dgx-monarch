@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -41,6 +42,23 @@ print("ready", flush=True)
 while True:
     time.sleep(60)
 """
+# A Worker loop that never listens, says why in its log and takes two seconds to end.
+SLOW_LOOP = """
+import signal, sys, time
+def end(*_):
+    time.sleep(2)
+    sys.exit(0)
+signal.signal(signal.SIGTERM, end)
+signal.alarm(120)
+print("the port is held by another program", flush=True)
+while True:
+    time.sleep(60)
+"""
+# A word that a host script prints for its caller alone, such as FAILED_SYSTEMD or ACTOR_SWEEP.
+MARKER = re.compile(r"\b[A-Z]+(?:_[A-Z]+)+\b")
+# How a host script lists a drop-in of the distribution, and what a person reads.
+VENDOR_DROPIN = "NOTE_VENDOR_DROPIN /usr/lib/systemd/user/service.d/10-site.conf"
+VENDOR_NOTE = "note: the distribution's drop-in /usr/lib/systemd/user/service.d/10-site.conf also shapes the unit"
 
 
 def _tool(tools: Path, name: str, body: str) -> None:
@@ -231,6 +249,46 @@ def test_a_start_whose_loop_died_does_not_wait_for_its_listener(box, monkeypatch
     assert f"worker: FAILED ({ADDRESS}, nohup)" in capsys.readouterr().out
 
 
+def test_a_failed_start_whose_loop_takes_a_moment_to_end_is_a_plain_failure_with_its_log(
+    box, tmp_path, monkeypatch, capsys,
+):
+    """Its cleanup looked once, half a second after the signal, and called such a start unknown."""
+    program = tmp_path / "slow_loop.py"
+    program.write_text(SLOW_LOOP, encoding="ascii")
+    box.loop(f'exec "{sys.executable}" "{program}" "$@"')
+    monkeypatch.setattr(lifecycle_scripts, "LISTENER_WAIT_S", 0)
+    # The pid in the port makes the address, by which the loop is found, this run's own.
+    address = f"tcp://192.0.2.10:{20000 + os.getpid() % 40000}"
+    assert lifecycle.up(box.config(address), sync=False) is False
+    output = capsys.readouterr().out
+    assert f"worker: FAILED ({address}, nohup)" in output and "UNKNOWN" not in output
+    said = [line.strip() for line in output.splitlines()]
+    assert said[-3:] == ["the new loop was not seen listening in time, and none was left running",
+                         "--- log tail ---", "the port is held by another program"]
+
+
+def test_a_failed_start_whose_loop_stays_says_so_and_the_next_start_names_that_loop(box, monkeypatch, capsys):
+    """Such a start ends unknown: it said only that a marker was missing, not that a loop may be left."""
+    monkeypatch.setattr(lifecycle_generation, "_OPERATIONS_RUNNER", lifecycle_generation._OPERATIONS_LIBRARY
+                        + "loop_stop_s=1\n" + lifecycle_generation._GENERATION_DISPATCH)
+    monkeypatch.setattr(loop_lookup, "LOOP_STOP_WAIT_S", 1)
+    monkeypatch.setattr(lifecycle_scripts, "LISTENER_WAIT_S", 0)
+    # The shell ignores the signal from its first line on, and so does the program it becomes.
+    box.loop(f"trap '' TERM; exec \"{sys.executable}\" -c 'import time; time.sleep(120)' \"$@\"")
+    config = box.config(f"tcp://192.0.2.10:{20000 + os.getpid() % 40000}")
+    assert lifecycle.up(config, sync=False) is None
+    output = capsys.readouterr().out
+    assert ("worker: UNKNOWN (the new loop was not seen listening in time, or its start could not be recorded, and a "
+            "loop may still be there; finish or stop every other render on these Workers, then run dgxm up again: "
+            "it first ends a loop that is left, or names it)\n") in output
+    assert not MARKER.search(output)
+    [left] = box.started.read_text().split()
+    os.kill(int(left), 0)  # still there, and not killed
+    assert lifecycle.up(config, sync=False) is False
+    assert f"its Worker loop (pid {left}) was told to stop and is still there" in capsys.readouterr().out
+    assert box.started.read_text().split() == [left]
+
+
 def test_an_install_whose_unit_runs_and_never_listens_is_not_called_active(box, monkeypatch, capsys):
     box.no_processes()
     monkeypatch.setattr(lifecycle_scripts, "LISTENER_WAIT_S", 0, raising=False)
@@ -240,6 +298,7 @@ def test_an_install_whose_unit_runs_and_never_listens_is_not_called_active(box, 
     assert "systemd unit active" not in output
     assert f"the unit runs, but no loop of it was seen listening on {ADDRESS}" in output
     assert "it stays enabled and running" in output and "the last log line" in output
+    assert "LISTENER=no" in output and not MARKER.search(output)
     assert "restart" in box.verbs()
 
 
@@ -258,6 +317,7 @@ def test_an_install_whose_unit_does_not_stay_up_prints_its_state_and_its_log(
     output = capsys.readouterr().out
     assert "worker: systemd unit FAILED" in output and "the unit runs" not in output
     assert f"STATE={state}" in output and "LISTENER=no" in output and "the last log line" in output
+    assert not MARKER.search(output)
 
 
 @pytest.mark.parametrize(("listener", "active"), [("LISTENER=yes\n", True), ("LISTENER=no\n", False), ("", False)])
@@ -296,9 +356,11 @@ def test_a_start_outlasts_every_wait_in_it_and_a_lost_one_is_not_called_failed(m
         assert lifecycle.up(config, sync=False) is None
     else:
         assert lifecycle.install_systemd(config) is None
-    # The old unit's stop, the wait for its loop, the wait for the new listener and the sweep, one after the other.
+    # The old unit's stop, the wait for its loop, the wait for the new listener and the sweep, one after the other;
+    # a start also ends a unit whose loop never listened, and waits for that loop.
     [limit] = limits
-    assert limit >= (lifecycle_scripts.UNIT_STOP_TIMEOUT_S + loop_lookup.LOOP_STOP_WAIT_S
+    stops = 2 if command == "up" else 1
+    assert limit >= (stops * (lifecycle_scripts.UNIT_STOP_TIMEOUT_S + loop_lookup.LOOP_STOP_WAIT_S)
                      + getattr(lifecycle_scripts, "LISTENER_WAIT_S", 0) + actor_sweep.SWEEP_TIMEOUT_S + 10)
     output = capsys.readouterr().out
     assert f"(can take up to {limit} s)" in output
@@ -327,11 +389,73 @@ def test_a_host_that_never_answers_an_updates_start_leaves_the_next_one_its_time
     config = ClusterConfig(hosts=hosts, transport_security="trusted_fabric")
     assert lifecycle.up(config, sync=False, generation="u-0123456789ab-0123456789abcdef") is None
     # The update's stop was confirmed before, so no unit and no old loop is left to wait for.
+    needs = lifecycle_scripts.LISTENER_WAIT_S + actor_sweep.SWEEP_TIMEOUT_S
     [limit] = spent
-    assert limit == 60 >= lifecycle_scripts.LISTENER_WAIT_S + actor_sweep.SWEEP_TIMEOUT_S
-    assert 2 * limit + 30 <= 180
+    # This host may also have to wait for a loop that never listened; the next one needs time to start its Worker.
+    assert needs + loop_lookup.LOOP_STOP_WAIT_S + 10 <= limit <= 180 - needs
     output = capsys.readouterr().out
     assert f"worker-a: UNKNOWN (the start did not answer within {limit} s" in output and "worker-b: up (" in output
+
+
+# What a script that failed said, in words
+
+
+@pytest.mark.parametrize(("stdout", "stderr", "mode", "said"), [
+    ("START_BEGAN\nCLEARED_FAILED_UNIT\nFAILED_SYSTEMD\nDec 01 10:00:00 worker python[12]: OSError: [Errno 98]\n",
+     "", ", systemd",
+     ["the new loop was not seen listening in time, and none was left running",
+      "Dec 01 10:00:00 worker python[12]: OSError: [Errno 98]"]),
+    # The start checks the unit twice, so the drop-in it lists comes twice.
+    (f"{VENDOR_DROPIN}\n{VENDOR_DROPIN}\nSTART_BEGAN\nFAILED_SYSTEMD\n", "", ", systemd",
+     ["the new loop was not seen listening in time, and none was left running", VENDOR_NOTE]),
+    ("START_BEGAN\nFAILED_GENERATION_INVALIDATION\n", "", "",
+     ["the record of its Worker (~/.local/state/dgx-monarch/worker-generation) could not be removed, "
+      "so no Worker was stopped or started"]),
+    ("START_BEGAN\nFAILED_GENERATION_RECORD\n", "a warning of the login shell\n", "",
+     ["the new Worker was gone right after its start was recorded, or that record could not be confirmed, "
+      "and none was left running", "stderr: a warning of the login shell"]),
+], ids=["not-listening", "distribution-drop-in", "record-not-removed", "record-not-confirmed"])
+def test_a_failed_start_says_why_in_words(monkeypatch, capsys, stdout, stderr, mode, said):
+    monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
+    monkeypatch.setattr(lifecycle, "run_on_host", lambda *_a, **_k: subprocess.CompletedProcess(
+        [], 0, f"{stdout}{SWEEP_OK}\n", stderr))
+    config = ClusterConfig(hosts=(HostConfig("worker", ADDRESS),), transport_security="trusted_fabric")
+    assert lifecycle.up(config, sync=False) is False
+    output = capsys.readouterr().out
+    lines = [line.strip() for line in output.splitlines()]
+    begin = lines.index(f"worker: FAILED ({ADDRESS}{mode})") + 1
+    assert lines[begin:begin + len(said)] == said and not MARKER.search(output)
+    assert output.count("drop-in") == said.count(VENDOR_NOTE)
+
+
+@pytest.mark.parametrize(("code", "stdout", "stderr", "said"), [
+    (1, f"UNIT_ABSENT\nUNIT_PUBLISHED\n{VENDOR_DROPIN}\n",
+     "Failed to enable unit: Access denied\n",
+     ["The new unit file is in place, but the unit was not enabled or started and no loop was stopped.",
+      "stderr: Failed to enable unit: Access denied", VENDOR_NOTE]),
+    (75, "UNIT_OWNED\nUNKNOWN_GENERATION_FENCE\n", "",
+     ["The package there was updated; no unit was changed and no Worker was stopped or started; finish or stop every "
+      "other render on these Workers, then rerun dgxm install-service.",
+      "the lock on the record of its Worker (~/.local/state/dgx-monarch/worker-generation) is held or could not be "
+      "taken, so no Worker was stopped or started"]),
+    (1, "UNIT_ABSENT\n", "",
+     ["The package there was updated; no unit was changed and no Worker was stopped or started.",
+      "the script gave no reason"]),
+], ids=["enable-refused", "record-locked", "no-reason"])
+def test_an_install_that_ended_early_says_how_far_it_came_in_words(monkeypatch, capsys, code, stdout, stderr, said):
+    answers = iter((subprocess.CompletedProcess([], 0, "UNIT_ABSENT\n", ""),
+                    subprocess.CompletedProcess([], code, stdout, stderr)))
+    monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
+    monkeypatch.setattr(lifecycle, "sync_package", lambda *_a, **_k: True)
+    monkeypatch.setattr(lifecycle, "run_on_host", lambda *_a, **_k: next(answers))
+    config = ClusterConfig(hosts=(HostConfig("worker", ADDRESS),), transport_security="trusted_fabric")
+    unknown = code == 75  # a script that ends so says that it cannot tell the outcome
+    assert lifecycle.install_systemd(config) is (None if unknown else False)
+    output = capsys.readouterr().out
+    lines = [line.strip() for line in output.splitlines()]
+    begin = lines.index("worker: UNKNOWN (the install did not confirm its end: exit 75)" if unknown
+                        else "worker: systemd unit FAILED") + 1
+    assert lines[begin:begin + len(said)] == said and not MARKER.search(output)
 
 
 # A script that never ran
