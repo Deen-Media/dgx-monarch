@@ -27,15 +27,15 @@ def _aten_cudnn_attention_op():
 def _validate_surface(*, dropout_p, softmax_scale, causal, window_size, softcap,
                       alibi_slopes, return_softmax, deterministic, kwargs) -> None:
     if kwargs:
-        raise UnsupportedModelError(refusal(RefusalClass.PHYSICS, "Ring TORCH_CUDNN received unsupported processor arguments." ' Use the supported maskless inference arguments or run this workflow on a single topology.'))
+        raise UnsupportedModelError(refusal(RefusalClass.PHYSICS, "Ring TORCH_CUDNN received unsupported processor arguments." ' Use the supported maskless inference arguments or run this workflow on a single topology (mode=local with gpus_per_host=1).'))
     if dropout_p != 0.0 or causal is not False:
-        raise UnsupportedModelError(refusal(RefusalClass.PHYSICS, "Ring TORCH_CUDNN supports non-causal inference attention only." ' Use non-causal inference or run this workflow on a single topology.'))
+        raise UnsupportedModelError(refusal(RefusalClass.PHYSICS, "Ring TORCH_CUDNN supports non-causal inference attention only." ' Use non-causal inference or run this workflow on a single topology (mode=local with gpus_per_host=1).'))
     if window_size != (-1, -1) or alibi_slopes is not None or softcap != 0.0:
-        raise UnsupportedModelError(refusal(RefusalClass.PHYSICS, "Ring TORCH_CUDNN does not support window, ALiBi, or softcap." ' Use unwindowed attention without ALiBi or softcap, or run this workflow on a single topology.'))
+        raise UnsupportedModelError(refusal(RefusalClass.PHYSICS, "Ring TORCH_CUDNN does not support window, ALiBi, or softcap." ' Use unwindowed attention without ALiBi or softcap, or run this workflow on a single topology (mode=local with gpus_per_host=1).'))
     if return_softmax is not False:
         raise UnsupportedModelError(refusal(RefusalClass.PHYSICS, "Ring TORCH_CUDNN does not return attention probabilities." ' Use the attention output without requesting probability tensors.'))
     if deterministic is not False:
-        raise UnsupportedModelError(refusal(RefusalClass.PHYSICS, "Ring TORCH_CUDNN cannot honor deterministic attention." ' Use the supported inference mode or run this workflow on a single topology with a deterministic kernel.'))
+        raise UnsupportedModelError(refusal(RefusalClass.PHYSICS, "Ring TORCH_CUDNN cannot honor deterministic attention." ' Use the supported inference mode or run this workflow on a single topology (mode=local with gpus_per_host=1) with a deterministic kernel.'))
     if softmax_scale is not None and (isinstance(softmax_scale, bool)
                                       or not isinstance(softmax_scale, (int, float))
                                       or not math.isfinite(float(softmax_scale))):
@@ -100,7 +100,7 @@ def _validate_comfy_surface(q, k, v, heads, mask, attn_precision, skip_reshape,
     # but does not pass extra options to xFuser. Refuse those before Ring P2P
     # rather than silently drop a window, scale or deterministic request.
     if kwargs:
-        raise UnsupportedModelError(refusal(RefusalClass.PHYSICS, "Ring TORCH_CUDNN cannot apply extra Comfy attention arguments." ' Use the supported named Comfy attention options or run this workflow on a single topology.'))
+        raise UnsupportedModelError(refusal(RefusalClass.PHYSICS, "Ring TORCH_CUDNN cannot apply extra Comfy attention arguments." ' Use the supported named Comfy attention options or run this workflow on a single topology (mode=local with gpus_per_host=1).'))
 
 
 def _probe_native(processor, *, device: torch.device | None = None) -> None:

@@ -148,7 +148,8 @@ def _sharded_backbone(self, x, timesteps, context, num_tokens, attention_mask,
         raise UnsupportedModelError(
             "zimage: reference latents (omni/edit mode) modulate GLOBAL token spans via "
             "timestep_zero_index and batch-double the timesteps; neither survives sequence "
-            "sharding. Run edit/omni renders on a cfg2 or single topology (docs/MODELS.md)."
+            "sharding. Run edit/omni renders on a cfg2 or single topology "
+            "(mode=local with gpus_per_host=1; docs/MODELS.md)."
         )
     if attention_mask is not None and not _mask_is_noop(attention_mask):
         raise UnsupportedModelError(
@@ -196,7 +197,7 @@ def _sharded_backbone(self, x, timesteps, context, num_tokens, attention_mask,
         raise UnsupportedModelError(
             "zimage: a 'double_block' patch addresses global caption/image token spans of "
             "the joint stream, which do not exist on a sequence-sharded rank. Run this "
-            "workflow on a cfg2 or single topology."
+            "workflow on a cfg2 or single topology (mode=local with gpus_per_host=1)."
         )
 
     sp = sp_world()

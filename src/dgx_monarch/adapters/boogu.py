@@ -300,7 +300,7 @@ class BooguAdapter(Adapter):
                     "Boogu places image tokens right after `num_tokens` caption positions in the "
                     "joint rope; a padded or masked caption where these differ mis-slices the image "
                     "rope under sharding. Run this workflow on a cfg2 or single topology "
-                    "(docs/MODELS.md)."
+                    "(mode=local with gpus_per_host=1; docs/MODELS.md)."
                 )
             # Maskless sharded loops require a uniform batch length.
             _assert_uniform_seq_lengths(seq_lengths)

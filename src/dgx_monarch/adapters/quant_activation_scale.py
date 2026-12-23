@@ -429,7 +429,8 @@ CHROMA_MEASUREMENT = (
     "1-step NRMS 0.120 on uly2 and 0.129 on cfg2 with the shared scale on, "
     "0.131 and 0.134 without it, against a bf16 baseline of 0.032, floor 0.10, "
     "measured 2026-09-05")
-REMEDY = ("a single or dp topology, where no scale depends on the shard, or "
+REMEDY = ("a single or dp topology, where no scale depends on the shard "
+          "(for a batch of one, single needs mode=local with gpus_per_host=1), or "
           "render this model from an fp8, mxfp8 or int8 artifact, whose "
           "activation scales do not depend on the shard either.")
 

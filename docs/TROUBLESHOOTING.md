@@ -8148,7 +8148,8 @@ the Init node and the package missing on a Worker, a cfg, dp or single render
 still sets up and renders, since it never runs that kernel, but a sequence
 parallel render refuses at load with `FA cannot run the sharded attention on
 this Worker`, naming what xFuser reported. Choose TORCH_FLASH, or run that
-workflow on a cfg or single topology, or install the package into the Python of
+workflow on a cfg or single topology (for a batch of one, single needs
+mode=local with gpus_per_host=1), or install the package into the Python of
 every Worker host and then click Reset attached mesh in the DGX Monarch panel
 or restart ComfyUI: xFuser looks for the package once, when a process imports
 it, so a running Worker goes on refusing.
@@ -9675,16 +9676,17 @@ See docs/TROUBLESHOOTING.md #126." and opens with one of three reasons:
 * "Skip Layer Guidance (DGX Monarch) runs the conditional and unconditional
   passes as two separate model calls on every step in its window, and
   cfg-parallel can split only a call that carries both; set the Init topology
-  to auto, uly2, ring2, dp2 or single to keep the skip." On a family other
-  than MOSS-Image the last clause reads "set the Init topology to dp2 or
-  single to keep the skip." When the driver cannot read the checkpoint's
-  header it gives the first form, and a Worker on another family then refuses
-  with the second reason below.
+  to auto, uly2, ring2, dp2 or single to keep the skip (for a batch of one,
+  single needs mode=local with gpus_per_host=1)." On a family other than
+  MOSS-Image the last clause names only dp2 and single. When the driver cannot
+  read the checkpoint's header it gives the first form, and a Worker on
+  another family then refuses with the second reason below.
 * "Skip Layer Guidance (DGX Monarch) reaches a sequence-parallel render only
   through the family's sharded forward, and dgx-monarch has shown that only
   for moss_image; `<family>`'s sharded forward could render without the skip
   and report nothing; set the Init topology to single or dp2, where ComfyUI's
-  own forward runs, to keep the skip." Here `<family>` is the checkpoint's
+  own forward runs, to keep the skip (for a batch of one, single needs
+  mode=local with gpus_per_host=1)." Here `<family>` is the checkpoint's
   family.
 * "Skip Layer Guidance (DGX Monarch) with a two-checkpoint guider is not
   carried to the Workers; use a single-model guider to keep the skip."

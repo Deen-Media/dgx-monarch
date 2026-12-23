@@ -240,7 +240,8 @@ def _make_usp_attention_callable(
             # Effective masks must route to cfg or single, never disappear.
             raise UnsupportedModelError(
                 "this render carries a non-trivial attention mask, which the sharded "
-                "attention kernel cannot apply. Run it on a cfg or single topology; "
+                "attention kernel cannot apply. Run it on a cfg or single "
+                "topology (mode=local with gpus_per_host=1); "
                 "a USP render that dropped it would be silently wrong (docs/MODELS.md)."
             )
         if skip_reshape:

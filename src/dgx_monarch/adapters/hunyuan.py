@@ -115,7 +115,8 @@ class HunyuanAdapter(Adapter):
                 raise UnsupportedModelError(
                     "hunyuan: guiding_frame_index modulates GLOBAL [start, end) token "
                     "ranges, which do not survive sequence sharding. Run this i2v "
-                    "workflow on a cfg2 or single topology (docs/MODELS.md)."
+                    "workflow on a cfg2 or single topology ("
+                    "mode=local with gpus_per_host=1; docs/MODELS.md)."
                 )
             byt5_present = self.byt5_in is not None and txt_byt5 is not None
             if txt_mask is not None:
@@ -127,12 +128,14 @@ class HunyuanAdapter(Adapter):
                         "hits an upstream mask-width mismatch (model.py:388) AND the "
                         "sharded USP kernel cannot apply a mask. Make the byt5 conds "
                         "equal-length between cond/uncond (drops the mask), or run "
-                        "this workflow on a cfg2 or single topology (docs/MODELS.md)."
+                        "this workflow on a cfg2 or single topology ("
+                    "mode=local with gpus_per_host=1; docs/MODELS.md)."
                     )
                 raise UnsupportedModelError(
                     "hunyuan: this render carries a real attention mask, which the "
                     "sharded USP attention kernel has no way to apply. Run masked "
-                    "workflows on a cfg2 or single topology (docs/MODELS.md)."
+                    "workflows on a cfg2 or single topology ("
+                    "mode=local with gpus_per_host=1; docs/MODELS.md)."
                 )
             assert_usp_attention_patches_safe(transformer_options, family)
 

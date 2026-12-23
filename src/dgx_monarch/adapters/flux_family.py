@@ -322,7 +322,8 @@ class FluxAdapter(Adapter):
                     f"{family}: reference latents use the 'index_timestep_zero' method, "
                     "which modulates global [start, end) token spans; those spans do not "
                     "survive sequence sharding. Set the reference method (FluxKontext"
-                    "MultiReferenceLatentMethod) to 'offset' or 'index', or run on a cfg2 or single topology."
+                    "MultiReferenceLatentMethod) to 'offset' or 'index', or run on a cfg2 or single "
+                    "topology (mode=local with gpus_per_host=1)."
                 )
             if attn_mask is not None and not _mask_is_noop(attn_mask):
                 refuse_effective_mask(family)  # the request scan's backstop

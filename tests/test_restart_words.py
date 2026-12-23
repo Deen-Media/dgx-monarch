@@ -130,8 +130,10 @@ def test_every_message_that_advises_a_restart_names_the_other_renders_first():
 
 def test_every_message_that_sends_a_render_to_single_says_how_one_gpu_runs_it():
     """On two GPUs or more `single` is data parallel, which refuses the batch of one most renders are."""
+    # The two constants of skip_layer_guidance.py go into a sentence that says it.
+    advice = re.compile(r"topology '?single\b|\bsingle(?: or dp)? topology|to single or dp2")
     lacking = [f"{relative}: {text[:200]}" for relative, text in _package_messages()
-               if re.search(r"topology '?single\b", text) and "gpus_per_host=1" not in text and "one GPU" not in text]
+               if advice.search(text) and "gpus_per_host=1" not in text]
     assert not lacking, "; ".join(lacking)
 
 

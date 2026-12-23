@@ -3134,9 +3134,9 @@ sections after them list every change.
   help. A Krea2 render with reference latents was sent to topology `single`,
   which on two GPUs is dp2 and refuses a batch of one; that refusal, the one
   for audio and video latents, and the Krea2 and LTX texts now name the one-GPU
-  run, Init `mode=local` with `gpus_per_host=1`. So do the refusals of
-  Wan-Animate-2, Boogu, Qwen-Image 2.1, Z-Image, CogVideoX, Ernie, Kandinsky 5
-  and the Wan family that name `single`, and the one for ring pads. On four
+  run, Init `mode=local` with `gpus_per_host=1`. So does every other refusal
+  that sends a render to `single`: those of the model families, for ring pads,
+  the ring cuDNN kernel, NVFP4 scales and Skip Layer Guidance. On four
   Sparks the MiniMax H3 and LTX refusals offered a two-rank layout; they now
   name a preset whose degree is the whole world, `uly4` there, and offer it only
   for more Sparks than the render uses. LTX's also names `cfg2` for video without
