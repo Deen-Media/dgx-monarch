@@ -1223,12 +1223,14 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   forward refuses too has no route to fall to, so it keeps the cfg row and
   its refusal;
 - a list of prompts that cfg2 cannot be shown to run at every step skips every
-  cfg row too, because the Worker would refuse it: two prompts and a negative
-  that ComfyUI runs in one call, a hook group or a ControlNet on one side only,
-  and, for an NVFP4 file whose layers take their activation scale from each
-  call, a list in which a rank would not run whole calls of ComfyUI's. The rule
-  is one function, `cfg_step.step`, which the Worker refuses by. The sampler's
-  tag keeps what decides of each entry (`cfg_list_plan.read_list`), with the
+  cfg row too, because the Worker would refuse it, unless Ulysses refuses what
+  the list carries (the bullets above): it then has no route to fall to and
+  keeps cfg2, which can refuse. Such lists are two prompts and a negative that
+  ComfyUI runs in one call, a hook group or a ControlNet on one side only, and,
+  for an NVFP4 file whose layers take their activation scale from each call, a
+  list in which a rank would not run whole calls of ComfyUI's. The rule is one
+  function, `cfg_step.step`, which the Worker refuses by. The sampler's tag
+  keeps what decides of each entry (`cfg_list_plan.read_list`), with the
   opposite areas and the copied ControlNet that ComfyUI's own functions add,
   and auto asks the function for each state it cannot tell apart: every part of
   the schedule between the ends of the timestep ranges, the step that falls
@@ -1237,23 +1239,23 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   the row. Auto reads the file's header only where its kind decides
   (`topology_cfg_evidence.nvfp4_scales_each_call`), and it does not read the
   `shared_act_scale` switch: with the shared scale off it still skips the row,
-  which costs speed and can give a slightly different picture. A list it cannot read skips the row as well: gligen
-  boxes, a default mark, and among several prompts a keep-mask with gaps or more
-  than two sets of other inputs. One prompt with one negative keeps its row,
-  with a ControlNet, a mask or a hook group on both sides too. An area on the
-  prompt alone, or a mask there set to its bounds, can skip it, because ComfyUI
-  gives the negative a second entry for it: over the whole latent all three can
-  make one call, which no two ranks can share, and over a part of it an NVFP4
-  file has a call that no rank holds whole. A ControlNet on more than two
-  machines skips it, where the Worker copies it for each side. The default mark
-  and gligen boxes skip it on such a pair as well, though cfg2 runs the mark
-  while memory is not short, and Boogu the boxes on a pair of two lengths: that
-  costs speed, and on an MXFP8, NVFP4 or cast file can give a slightly different
-  picture, but the other route always runs. A hook LoRA at strength 0
-  is an empty group, which ComfyUI drops before the first step where no other
-  hook is registered, so auto drops it there too. A cfg topology set by hand
-  stands as the user chose it. The Worker then refuses at the step that cfg2
-  cannot run, which can be in the middle of a render.
+  which costs speed and can give another picture. A list it cannot read skips
+  the row as well: gligen boxes, a default mark, and among several prompts a
+  keep-mask that hides a row or more than two sets of other inputs. One prompt
+  with one negative keeps its row, with a ControlNet, a mask or a hook group on
+  both sides too. An area on the prompt alone, or a mask there set to its
+  bounds, can skip it, because ComfyUI gives the negative a second entry for
+  it: over the whole latent all three can make one call, which no two ranks can
+  share, and over a part of it an NVFP4 file has a call that no rank holds
+  whole. A ControlNet on more than two machines skips it, where the Worker
+  copies it for each side. The default mark and gligen boxes skip it on such a
+  pair as well, though cfg2 runs the mark while memory is not short, and Boogu
+  the boxes on a pair of two lengths: that costs speed, and on an MXFP8, NVFP4
+  or cast file can give another picture, but the other route always runs. A
+  hook LoRA at strength 0 is an empty group, which ComfyUI drops before the
+  first step where no other hook is registered, so auto drops it there too. A
+  cfg topology set by hand stands as the user chose it. The Worker then refuses
+  at the step that cfg2 cannot run, which can be in the middle of a render.
   `tests/test_cfg2_list_routes_comfy.py` runs the driver and two cfg ranks over
   one grid of lists, for every family with a cfg2 row;
 - sage auto-on only for fp8 + USP at high res, and never where the conditionings

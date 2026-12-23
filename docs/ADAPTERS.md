@@ -242,10 +242,11 @@ One function, `cfg_step.step`, says which path the conditionings of a step take
 and whether cfg2 refuses them. The Worker asks it at each step. The driver asks
 it for `auto`, with stand-ins for the conditionings
 (`adapters/cfg_list_plan.py`), and takes no cfg row where any possible answer is
-a refusal. Put a new refusal of the dispatch, the pad or the scale rule into
-that function, and both ends keep to it. The Worker does not ask ahead for later
-steps: ComfyUI reads its free memory again at each step, and with less of it
-makes smaller calls, which cfg2 may run.
+a refusal, unless the family's sequence-parallel forward refuses what the list
+carries, so that no other route is left. Put a new refusal of the dispatch, the
+pad or the scale rule into that function, and both ends keep to it. The Worker
+does not ask ahead for later steps: ComfyUI reads its free memory again at each
+step, and with less of it makes smaller calls, which cfg2 may run.
 
 A pair with a ControlNet is not padded on any family. ComfyUI runs the
 ControlNet before the model's forward, on the text of the call it makes

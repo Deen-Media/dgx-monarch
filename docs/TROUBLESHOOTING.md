@@ -7718,9 +7718,11 @@ What still reaches this card besides the sampler case:
 
 There, use a ulysses or ring topology, or cfg2 without fsdp for the last case.
 `auto` takes Ulysses by itself for all of them, and for a list it cannot read,
-so a list of prompts ends here only on a cfg2 that you set by hand. That render
-refuses at the step that cfg2 cannot run. Where a timestep range starts or ends,
-or free memory changes, that can be in the middle of the render.
+unless Ulysses refuses what the list carries, such as references with the
+`index_timestep_zero` method. Then it keeps cfg2. Otherwise a list of prompts
+ends here only on a cfg2 that you set by hand. The render refuses at the step
+that cfg2 cannot run. Where a timestep range starts or ends, or free memory
+changes, that can be in the middle of the render.
 On HunyuanImage 2.1, HunyuanVideo 1.5, Flux 1, Flux 2 and LongCat-Image, and
 with a ControlNet on Chroma, Qwen-Image, Mage-Flow and Lens, some of these
 lists rendered on earlier builds, because the Worker padded every prompt to one

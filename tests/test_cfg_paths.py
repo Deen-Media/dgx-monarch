@@ -9,7 +9,7 @@ import pytest
 import torch
 
 from dgx_monarch.actor.sampling import equalize_cond_lengths
-from dgx_monarch.adapters import cfg_dispatch, cfg_pad_rows, cfg_scale_calls, cfg_step
+from dgx_monarch.adapters import cfg_dispatch, cfg_list_plan, cfg_pad_rows, cfg_scale_calls, cfg_step
 from dgx_monarch.adapters.base import UnsupportedModelError
 from dgx_monarch.adapters.cfg_parallel import (
     _leading_batch,
@@ -1624,3 +1624,21 @@ def test_no_prefix_exchange_where_the_writable_cache_sets_no_collective(monkeypa
     cache, exchanged = _prefix_cached_call(
         monkeypatch, slot=slot, peer=[False, False], device=device, nvfp4=nvfp4)
     assert exchanged == [] and list(cache.values()) == [[slot]] and slot.key is not None
+
+
+@pytest.mark.parametrize("swapped", [False, True], ids=["the prompts", "the negatives"])
+def test_a_dispatched_step_refuses_alike_where_one_rank_would_hold_two_lengths(swapped):
+    """With free memory for two of three padded entries the ranks run their own calls, and
+    Chroma's forward cuts one length off a call. That stops the rank of one side only, so both
+    ranks must refuse, or the other waits in the gather."""
+    def entry(rows):
+        return {"rows": rows, "model_conds": {"c_crossattn": cfg_list_plan._Input(0, lambda *_both: True)}}
+
+    def step(*two):
+        sides = [[entry(rows) for rows in two], [entry(32)]]
+        return cfg_step.step(cfg_list_plan._Holds(2), sides[::-1] if swapped else sides,
+                             torch.zeros(1, 4, 8, 8), cfg_step.Rules(None, 2, False, False, True),
+                             lambda cond: cond["rows"])
+
+    assert step(40, 24) == cfg_step.Step(True, cfg_step.LENGTHS)
+    assert step(40, 40) == cfg_step.Step(True)

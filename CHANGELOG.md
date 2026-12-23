@@ -3870,24 +3870,30 @@ sections after them list every change.
   length, and on Boogu with an NVFP4 file. With a timestep range the refusal
   could come in the middle of a render. A hook LoRA or a ControlNet on one side
   only ended the same way. One function now says whether cfg2 runs the
-  conditionings of a step. The Worker refuses by it, and `auto` asks it for every
-  part of the schedule, for the step that falls on the end of a timestep range,
-  and for every amount of free memory. Where the answer can be no, `auto` takes
-  Ulysses, and its reason names the row it skipped. It does so too for a list it
-  cannot read, as with a default conditioning, gligen boxes, a keep-mask with
-  gaps, or reference images on some of the prompts only; some of those would run
-  on cfg2, so there it costs speed, and on an MXFP8, NVFP4 or cast file can give
-  a slightly different picture. SAGE stays off for a list that skips a cfg2 row,
-  so on an FP8 file of Krea 2 or Chroma it runs the attention kernel you chose
-  and needs no SageAttention package. **Where `auto` already took Ulysses with
-  SAGE for such a list, as for a Kroma FP8 file or for one picture on four
-  Sparks, the render gives different pixels once.** On two Sparks one prompt with
-  one negative keeps cfg2, with a ControlNet, a mask or a hook on both sides too,
-  and with a hook LoRA at strength 0 on one of them. An area on the prompt alone,
-  or a mask there set to its bounds, takes such a pair to Ulysses where cfg2 can
-  refuse it: over the whole latent with any weights, over a part of it with an
-  NVFP4 file with no static input scale. A default conditioning and gligen boxes
-  take it there too. A cfg2 that you set by hand still refuses such a list at the
+  conditionings of a step. The Worker refuses by it, and `auto` asks it for
+  every part of the schedule, for the step that falls on the end of a timestep
+  range, and for every amount of free memory. Where the answer can be no, `auto`
+  takes Ulysses, and its reason names the row it skipped. Only where Ulysses
+  refuses what the list carries, such as references with the
+  `index_timestep_zero` method, does it keep cfg2, which can then refuse. It
+  takes Ulysses too for a list it cannot read, as with a default conditioning,
+  gligen boxes, a keep-mask that hides a row, or reference images on some of the
+  prompts only; some of those would run on cfg2, so there it costs speed, and on
+  an MXFP8, NVFP4 or cast file can give another picture. SAGE stays off for a
+  list that skips a cfg2 row, so on an FP8 file of Krea 2 or Chroma it runs the
+  attention kernel you chose and needs no SageAttention package. **Where `auto`
+  already took Ulysses with SAGE, such a render gives different pixels once: on
+  a Kroma FP8 file, and on four or more Sparks for a number of pictures that
+  cfg2 cannot share out, such as one.** It goes for a list of prompts, and for
+  one prompt with one negative where the prompt has an area over the whole
+  latent, a default conditioning or gligen boxes, or, on four or more Sparks,
+  where both have a ControlNet. On two Sparks one prompt with one negative keeps
+  cfg2, with a ControlNet, a mask or a hook on both sides too, and with a hook
+  LoRA at strength 0 on one of them. An area on the prompt alone, or a mask
+  there set to its bounds, takes such a pair to Ulysses where cfg2 can refuse
+  it: over the whole latent with any weights, over a part of it with an NVFP4
+  file with no static input scale. A default conditioning and gligen boxes take
+  it there too. A cfg2 that you set by hand still refuses such a list at the
   step that it cannot run, which can be in the middle of a render
   ([TROUBLESHOOTING #97](docs/TROUBLESHOOTING.md#97-a-cfg2-render-refuses-saying-the-model-call-does-not-split)).
 - `auto` no longer turns SAGE on for a Radiance prompt and negative of different

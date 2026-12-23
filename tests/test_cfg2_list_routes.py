@@ -14,7 +14,7 @@ import pytest
 import torch
 
 import test_cfg_pair_kind as files
-from dgx_monarch import family_select, latent_scale
+from dgx_monarch import family_select, latent_scale, topology_cfg_evidence
 from dgx_monarch.adapters import stream_rows
 from dgx_monarch.nodes import called_rows, common, render_preflight
 from dgx_monarch.nodes.common import MeshSpec, ModelSpec
@@ -101,6 +101,22 @@ def test_a_list_that_leaves_cfg2_does_not_turn_sage_on(monkeypatch, tmp_path, fa
     # No list decides these: cfg2 has nothing to split at CFG 1, and no row at this size.
     for kept in (route(two, _entries(24), cfg=1.0), route(two, _entries(24), px=1600)):
         assert kept[:2] == ("uly2", True) and "SAGE stays off" not in kept[2]
+
+
+def test_a_plain_pair_on_a_kroma_file_keeps_sage(monkeypatch, tmp_path):
+    """No cfg2 row takes a Kroma file, so its FP8 pairs run on Ulysses, with SAGE at this size.
+    Only what cfg2 may refuse turns SAGE off: a list, or on four Sparks a ControlNet."""
+    monkeypatch.setattr(topology_cfg_evidence, "sniffed_checkpoint_variant", lambda _path, _family: "kroma")
+
+    def sage(*positive, world=2, **extras):
+        return _route(monkeypatch, tmp_path, "krea2", 1280, "fp8_scaled", _entries(*positive, **extras),
+                      _entries(24, **extras), world)[:2]
+
+    control = object()
+    assert sage(40) == sage(40, control=control) == ("uly2", True)
+    assert sage(40, world=4) == ("uly2+ring2", True)
+    assert sage(40, 24) == ("uly2", False)
+    assert sage(40, world=4, control=control) == ("uly2+ring2", False)
 
 
 def _parts(*parts, masked=False):
