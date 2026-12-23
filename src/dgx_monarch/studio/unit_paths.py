@@ -169,6 +169,15 @@ def service_command(runtime: UnitRuntime) -> list[str]:
     return [str(runtime.interpreter), "-S", "-P", "-s", "-B", "-m", "dgx_monarch.studio"]
 
 
+def specifier_values(environ: Mapping[str, str]) -> tuple[str, str, str]:
+    """``HOME``, ``USER`` and ``XDG_RUNTIME_DIR`` as the user manager fills ``%h``, ``%u`` and ``%t``."""
+    import pwd
+
+    entry = pwd.getpwuid(os.getuid())
+    runtime = environ.get("XDG_RUNTIME_DIR", "") or f"/run/user/{os.getuid()}"
+    return entry.pw_dir, entry.pw_name, runtime
+
+
 def preflight_environment(runtime: UnitRuntime, *, home: str, user: str, runtime_dir: str) -> dict[str, str]:
     """The unit's environment with its specifiers filled in, for the preflight run."""
     filled = {"%h": home, "%u": user, "%t": runtime_dir}

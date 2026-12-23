@@ -452,6 +452,12 @@ sections after them list every change.
   `OnSuccess=` names
   ([TROUBLESHOOTING #124](docs/TROUBLESHOOTING.md#124-studio-refuses-a-submission-retry-upload-cancellation-operation-or-update),
   [TROUBLESHOOTING #132](docs/TROUBLESHOOTING.md#132-dgxm-studio-up-refuses-or-the-always-on-studio-does-not-start)).
+- `dgxm-studio --config` refuses to start on a cluster.toml that another
+  account can write, or that is a symbolic link, as `dgxm studio` already did
+  and as the threat model says. Correct the owner or the mode, for example with
+  `chmod 600`, or name the file itself. A running Studio holds back the
+  operations that read the file, `doctor.repair` included, while another
+  account can write it ([TROUBLESHOOTING #123](docs/TROUBLESHOOTING.md#123-studio-refuses-to-start-or-refuses-the-browsers-host-origin-or-token)).
 
 ### Everyday use
 
@@ -4600,6 +4606,24 @@ sections after them list every change.
   and `dgxm studio tunnel` reads its port once, so a save at that instant can
   no longer mix two versions of the file. The tunnel's last advice line
   names `[::1]` for a Studio that listens there.
+- Fix: Studio's driver start, stop and restart, and Studio update, accept the
+  driver unit STUDIO.md shows. They refused every unit with "The user service
+  manager omitted required identity properties", because systemctl prints no
+  line for a unit's empty command lists. A unit systemd shows as failed is
+  refused by that name with the commands that clear it, and a driver start,
+  stop or restart whose unit check refuses it before it is sent records failed
+  with the reason, not unknown. Checked against systemd 255 by reading units; a
+  start, stop, restart and update of a live driver unit are **NOT RUN**
+  ([TROUBLESHOOTING
+  #124](docs/TROUBLESHOOTING.md#124-studio-refuses-a-submission-retry-upload-cancellation-operation-or-update)).
+- Fix: `dgxm studio`, `studio open` and `studio token` no longer refuse a
+  healthy always-on Studio after the machine was suspended or its clock was set
+  forward. They compare its files with the start time systemd recorded, where
+  they worked that time out from the clocks. A Python warning no longer costs
+  Studio's Doctor or status report. A telemetry recording that ends at its 4
+  MiB limit says so. On a driver without the prompt cancel route, cancelling a
+  queued job deletes it from the queue as documented, where a 405 answer left
+  it to render ([Studio](docs/STUDIO.md#keep-studio-running)).
 - Fix: a Studio gate operation's `timeout_s` and a reap's `grace_s` are now
   at most 86400 seconds. A management number too large for a float (a 310-digit integer, say) is a
   field refusal (HTTP 400) in place of an HTTP 500. Studio's status report

@@ -933,12 +933,36 @@ def test_a_pipe_never_starts_a_browser_even_with_a_display(tmp_path, launch, mon
     assert "#token=" not in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("config", ["broken", "missing", "shared"])
+@pytest.mark.parametrize("config", ["broken", "missing"])
 def test_a_broken_config_never_blocks_startup(tmp_path, launch, config):
     path = tmp_path / "cluster.toml"
-    if config != "missing":
-        path.write_text("[studio\n" if config == "broken" else '[studio]\ndriver_command = "bash /home/user/x.sh"\n')
-        path.chmod(0o600 if config == "broken" else 0o666)
+    if config == "broken":
+        path.write_text("[studio\n")
+        path.chmod(0o600)
     assert launcher.main(["--state-dir", str(tmp_path / "state"), "--config", str(path)]) == 0
     assert launch.run is not None
     assert launch.operations.driver_start == {"command": None, "source": None, "config": str(path)}
+
+
+@pytest.mark.parametrize("management", [False, True])
+@pytest.mark.parametrize("config", ["shared", "link"])
+def test_a_config_another_account_could_change_is_refused_before_anything_starts(tmp_path, launch, config, management):
+    """dgxm studio refuses the same file; without management too, since status and Doctor also read it."""
+    path = tmp_path / "cluster.toml"
+    path.write_text('[studio]\ndriver_command = "bash /home/user/x.sh"\n')
+    path.chmod(0o666 if config == "shared" else 0o600)
+    named = path
+    if config == "link":
+        named = tmp_path / "named.toml"
+        named.symlink_to(path)
+    state = tmp_path / "state"
+    argv = ["--state-dir", str(state), "--config", str(named), *(["--allow-management"] if management else [])]
+    with pytest.raises(SystemExit) as stopped:
+        launcher.main(argv)
+    assert stopped.value.code == f"{named}: {launch_module.CONFIG_NOT_PRIVATE}"
+    assert launch.run is None and launch.bound == [] and not state.exists()
+    # The advice in the refusal is enough for the shared file.
+    if config == "shared":
+        path.chmod(0o600)
+        assert launcher.main(argv) == 0
+        assert launch.operations.driver_start["command"] == "bash /home/user/x.sh"

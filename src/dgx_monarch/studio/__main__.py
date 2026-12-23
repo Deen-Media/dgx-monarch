@@ -203,6 +203,8 @@ def main(argv: list[str] | None = None) -> int:
     args.host = address.compressed
     state_dir = _absolute(parser, args.state_dir, "--state-dir") or default_state_dir()
     token_file = _absolute(parser, args.token_file, "--token-file")
+    if refusal := launch.config_refusal(args.config):
+        raise SystemExit(refusal)
     try:
         from aiohttp import web
 

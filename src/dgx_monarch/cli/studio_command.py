@@ -134,9 +134,7 @@ def _state_dir(installed: dict[str, str]) -> Path:
 
 def _journal(status: unit_state.UnitStatus | None) -> list[str]:
     """START_FAILED and the unit's journal lines since its main process started."""
-    since = 0.0
-    if status is not None and status.start_monotonic_us:
-        since = unit_state._realtime() - unit_state._monotonic() + status.start_monotonic_us / 1e6
+    since = unit_state.started_at(status) if status is not None and status.start_monotonic_us else 0.0
     return [unit.START_FAILED, *unit_state.journal_tail(since, run=_run)]
 
 
@@ -382,7 +380,7 @@ def _install(args: argparse.Namespace, hold: contextlib.ExitStack) -> int:
         _say(UNREADABLE_BINDING)
     elif from_default:
         _say(_driver_line(settings))
-    home, user, runtime_dir = unit_state.specifier_values(os.environ)
+    home, user, runtime_dir = unit_paths.specifier_values(os.environ)
     environment = unit_paths.preflight_environment(runtime, home=home, user=user, runtime_dir=runtime_dir)
     checked, detail = unit_state.check_preflight(runtime, environment, run=_run)
     if checked != "ok":

@@ -83,6 +83,31 @@ def test_binding_preserves_original_venv_executable(tmp_path, monkeypatch):
     assert changed["environment"][1]["paths"] == [{"key": "home", "resolved": str(base_home.resolve())}]
 
 
+def test_binding_follows_a_linked_folder_that_the_venv_names_again(tmp_path, monkeypatch):
+    """The data folder is a link, and the venv's own python link and home key go through that link too."""
+    source_fixture(tmp_path, monkeypatch)
+    disk, home = tmp_path / "disk", tmp_path / "home"
+    for folder in (disk / "base/bin", disk / "venv/bin", home):
+        folder.mkdir(parents=True)
+    interpreter = disk / "base/bin/python3.12"
+    interpreter.write_text("synthetic interpreter identity; never executed")
+    interpreter.chmod(0o755)
+    linked = home / "ai"
+    linked.symlink_to(disk)
+    (disk / "venv/bin/python").symlink_to(linked / "base/bin/python3.12")
+    (disk / "venv/pyvenv.cfg").write_text(f"home = {linked / 'base/bin'}\n")
+    (disk / "venv/pyvenv.cfg").chmod(0o644)
+    executable = linked / "venv/bin/python"
+    assert executable.resolve() == interpreter.resolve()  # the kernel's own answer
+    found = controller.binding({"config": {"executable": str(executable)}})
+    assert found["resolved"] == str(interpreter.resolve())
+    assert found["environment"][1]["paths"] == [{"key": "home", "resolved": str((disk / "base/bin").resolve())}]
+    # A folder link that leads back into itself never ends, and still refuses.
+    (home / "loop").symlink_to(home / "loop/again")
+    with pytest.raises(StudioError, match="owner-controlled Python interpreter"):
+        controller.binding({"config": {"executable": str(home / "loop/venv/bin/python")}})
+
+
 @pytest.mark.parametrize(("mode", "members", "trusted"), [
     (0o664, [], True), (0o664, ["other-owner"], False), (0o666, [], False), (0o644, ["other-owner"], True)])
 def test_binding_applies_checkout_trust_rule_to_default_umask_venv(tmp_path, monkeypatch, mode, members, trusted):

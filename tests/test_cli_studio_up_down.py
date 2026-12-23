@@ -167,6 +167,19 @@ def test_up_writes_the_unit_on_a_fresh_install(rig: Rig):
     assert rig.unit_path.read_text().splitlines()[0] == unit.UNIT_MARKER
 
 
+@pytest.mark.parametrize("no_time", ["", "n/a"], ids=["empty", "systemd_249"])
+@pytest.mark.parametrize("installed", [False, True])
+def test_up_starts_a_unit_that_never_ran(rig: Rig, no_time: str, installed: bool):
+    """Such a unit has no start time, and systemd's versions print that in two ways."""
+    rig.no_time = no_time
+    config = rig.config()
+    if installed:
+        rig.install(rig.settings(config), active="inactive")
+    result = _up(rig, config=config)
+    assert result.code == 0, result.text
+    assert "Started dgxm-studio.service on http://127.0.0.1:8220." in result.out.splitlines()
+
+
 def test_up_reports_a_failed_unit_with_journal_lines(rig: Rig):
     rig.start = "fail"
     result = _up(rig)

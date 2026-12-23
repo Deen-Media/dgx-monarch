@@ -144,25 +144,28 @@ records the version the command itself printed. A doctor repair receipt path
 must be absolute. An exit code of 75 (an unanswered critical probe) records
 unknown, not failed. A 4xx refusal from the driver's consent or recycle route
 records failed with the driver's short reason; a 5xx or a lost response records
-unknown. Studio waits up to 280 seconds for those two routes, 20 seconds past
-the 260 seconds the driver allows an attached-mesh reset, so a slow reset that
-succeeds records its receipt; other driver requests wait 20 seconds. Consent apply reads the driver's pending consent requests at review.
-Leave key and id empty to list them; with one pending request the review selects
-it. Studio offers accept only; dismiss, revoke and the automatic rescue setting
-stay in the ComfyUI panel. The driver's waiver ledger records a Studio accept
-with `consent_source` set to `studio`, where a panel click records `panel`. A
-Sol install review with no plan token reuses the
-staging of a live review of the same plan. Each review first removes, on every
-host, staging that only expired or replaced Studio reviews used; staging an
-apply used and staging for a token you supplied stay. Staging sits under the
-SSH user's home on each host, so a review removes it after the interpreter, a
+unknown. A driver start, stop or restart refused by the check of the unit just
+before the command, for example because the unit changed after the review,
+records failed with the reason. Once the command was sent, a result Studio
+cannot confirm records unknown. Studio waits up to 280 seconds for those two
+routes, 20 seconds past the 260 seconds the driver allows an attached-mesh
+reset, so a slow reset that succeeds records its receipt; other driver requests
+wait 20 seconds. Consent apply reads the driver's pending consent requests at
+review. Leave key and id empty to list them; with one pending request the
+review selects it. Studio offers accept only; dismiss, revoke and the automatic
+rescue setting stay in the ComfyUI panel. The driver's waiver ledger records a
+Studio accept with `consent_source` set to `studio`, where a panel click
+records `panel`. A Sol install review with no plan token reuses the staging of
+a live review of the same plan. Each review first removes, on every host,
+staging that only expired or replaced Studio reviews used; staging an apply
+used and staging for a token you supplied stay. Staging sits under the SSH
+user's home on each host, so a review removes it after the interpreter, a
 Worker address or the host order changed. Staging made on other machines,
 another host's SSH name or user, is left alone and listed as `other_hosts`,
 never as removed: only those machines hold it, and a review that reaches them
-again removes it. A gate
-operation's `timeout_s` is at most 86400 seconds, so a gate run that hangs
-frees Studio's locks within a day, and a reap's `grace_s` is at most 86400
-seconds. The status operation's report keeps the
+again removes it. A gate operation's `timeout_s` is at most 86400 seconds, so a
+gate run that hangs frees Studio's locks within a day, and a reap's `grace_s`
+is at most 86400 seconds. The status operation's report keeps the
 `fp8_matrix_mult` setting and its source, as `dgxm status --json` prints them.
 
 The optional `--driver-service` setting names an already installed owner-managed
@@ -275,11 +278,17 @@ the file and the key; [CLUSTER.md](CLUSTER.md#studio-optional) lists the same
 rules.
 
 Studio reads cluster.toml only when it is a regular file you own that no other
-account can write; a group that holds only you counts as yours.
-`dgxm studio up` takes no file from the working directory: a service outlives
-the shell that chose it, so pass `--config` with the path to use such a file. A
-cluster.toml without `[[hosts]]` still gives Studio its table; cluster actions
-then stay unavailable, and Studio says so.
+account can write; a group that holds only you counts as yours. `dgxm studio`
+and `dgxm-studio --config` refuse to start on a file that they can open and
+that breaks this rule, and on a symbolic link, with or without
+`--allow-management`. When another account gains write access while Studio
+runs, every operation that reads the file stays unavailable, with that reason,
+until you correct its mode. `doctor.repair` waits too, because it runs Doctor
+on the file's hosts once it has corrected the mode: check what the file says,
+then run `chmod 600` on it. `dgxm studio up` takes no file from the working
+directory: a service outlives the shell that chose it, so pass `--config` with
+the path to use such a file. A cluster.toml without `[[hosts]]` still gives
+Studio its table; cluster actions then stay unavailable, and Studio says so.
 
 The first start on a fresh state directory needs `[studio] driver` or
 `--driver`. Studio refuses to guess, because it keeps its records for the first
@@ -689,14 +698,17 @@ The command, first match wins:
 4. Otherwise the panel asks you to start your driver so it listens at the
    origin, and suggests `driver_command` to show your own command there.
 
-When Studio refuses the companion's `--config`, for example because another
-account can write it, neither 2 nor 3 applies, since the launcher command
-would pass that file on; the panel shows the text of 4.
+When Studio cannot use the companion's `--config`, for example because it is
+not valid TOML, neither 2 nor 3 applies, since the launcher command would pass
+that file on; the panel shows the text of 4.
 
-With `--allow-management` and `--driver-service` the panel adds that
-Operations can start the driver too. Studio never runs the command: the page
-shows it as text, and only a token holder reads it, with any home paths in it.
-The catalog and workflow inspection answer HTTP 503 with the code
+With `--allow-management` and `--driver-service` the panel adds that Operations
+can start the driver too. Operations refuses a unit that systemd shows as
+failed, and names the commands that show the cause and clear the state; it also
+refuses a unit that runs a wrapper script ([Start Studio with the
+driver](#start-studio-with-the-driver)). Studio never runs the panel's command:
+the page shows it as text, and only a token holder reads it, with any home
+paths in it. The catalog and workflow inspection answer HTTP 503 with the code
 `driver_not_running`, which Studio uses only for a refused connection; a
 timeout or a DNS or TLS failure stays unavailable with `driver_unknown`. A job
 dispatched while no driver listens still settles `unknown`, which is why the
@@ -1753,8 +1765,8 @@ prompt-specific cancellation route when available. On a driver without that
 route, a queued job falls back to queue deletion under the same cancellation
 intent; a running job is refused, and its intent and every key that joined it
 stay unspent. Studio skips the missing route for a minute after the driver
-answers 404 for it, then asks again, so a ComfyUI updated under a running
-Studio gains running-job cancellation without a Studio restart. The
+answers 404 or 405 for it, then asks again, so a ComfyUI updated under a
+running Studio gains running-job cancellation without a Studio restart. The
 adapter never falls back to a global interrupt. Each job retains one durable
 cancellation intent, including after a lost acknowledgement or companion
 restart. Repeating that intent cannot dispatch it again. A reviewed management
@@ -1769,11 +1781,11 @@ that leaves the outcome unknown keeps the request, and the button reads
 "Reconcile retained operation". When that retry is refused, the panel does not
 say the request was not applied: the earlier attempt may have run, and a
 companion that started on a new state folder holds no record of it, so the
-panel says to check the host itself. "Use its key and id" is off while an
-apply is in flight or its outcome is unknown. The plan and full operation
-receipt preserve every digit of integer literals. They can change how
-floats are written. For example, `1e+20` appears as `100000000000000000000`
-and `1e+21` stays in exponent form.
+panel says to check the host itself. "Use its key and id" is off while an apply
+is in flight or its outcome is unknown. The plan and full operation receipt
+preserve every digit of integer literals. They can change how floats are
+written. For example, `1e+20` appears as `100000000000000000000` and `1e+21`
+stays in exponent form.
 
 The capabilities response publishes the companion's request, event, console,
 chart, thumbnail, page, preview, grid and `/object_info` limits in its `limits`
@@ -1782,20 +1794,23 @@ driver's `/object_info` schema, which has its own 16 MiB budget
 (`object_info_bytes`); a refusal names the endpoint and its budget. The
 companion's browser event feed replays at most 4,096 events and 8 MiB of event
 payload (`event_count` and `event_bytes`), and each event is limited to 64 KiB
-(`event_max_bytes`). Other limits are 400 browser
-console lines/128 KiB, 240 chart samples and one hour, a 32 MiB thumbnail cache
-budget, a 64 MiB media display limit, and 1,024 grid combinations. A media
-file streams at the browser's pace with no total time limit; it ends only when
-the driver sends nothing for 20 seconds. With the driver down, the file and
-thumbnail routes answer `driver_not_running` or `driver_unknown` (503). Media
-reads from the driver (a file, a thumbnail source, a Send to edit copy) run on a
-connection pool of their own, apart from the one Studio reads the queue on, and
-at most 8 at once, so a browser that stops reading can never block Studio's own
-reads; a ninth answers `media_busy` (503) at once rather than waiting. Every
-companion error, including the 4 MiB request limit and an unexpected failure,
-returns JSON `{"error": {"code", "message"}}`. Workflow and draft import read
-files up to twice `request_bytes` and refuse an encoded request above
-`request_bytes`.
+(`event_max_bytes`). A telemetry recording file holds at most 4 MiB. On two
+Workers whose timing lists are full, that can be fewer than the default 60
+samples: the recording then stops early, keeps the samples it has, and its
+receipt reads `"stop_reason": "byte_limit"` with a message that gives the
+count. Other limits are 400 browser console lines/128 KiB, 240 chart samples
+and one hour, a 32 MiB thumbnail cache budget, a 64 MiB media display limit,
+and 1,024 grid combinations. A media file streams at the browser's pace with no
+total time limit; it ends only when the driver sends nothing for 20 seconds.
+With the driver down, the file and thumbnail routes answer `driver_not_running`
+or `driver_unknown` (503). Media reads from the driver (a file, a thumbnail
+source, a Send to edit copy) run on a connection pool of their own, apart from
+the one Studio reads the queue on, and at most 8 at once, so a browser that
+stops reading can never block Studio's own reads; a ninth answers `media_busy`
+(503) at once rather than waiting. Every companion error, including the 4 MiB
+request limit and an unexpected failure, returns JSON `{"error": {"code",
+"message"}}`. Workflow and draft import read files up to twice `request_bytes`
+and refuse an encoded request above `request_bytes`.
 
 Snapshots return compact windows of up to 200 rows per kind under a shared byte
 budget, prioritizing unresolved jobs and reporting omitted counts. Job history

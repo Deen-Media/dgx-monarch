@@ -10,7 +10,7 @@ from typing import Any
 
 from .. import __version__
 from ..cli.probe_certainty import UNKNOWN_EXIT
-from . import operations_lock
+from . import launch, operations_lock
 from .comfy import ComfyClient
 from .contracts import StudioError, digest, identifier, timestamp
 from .driver_service import DriverService
@@ -31,6 +31,8 @@ UPDATE_NEEDS_DRIVER_SERVICE = ("Restart the companion with --driver-service nami
 HTTP_ACTIONS = {"actors.recycle": "/dgxm/recycle", "driver.free": "/free", "consent.apply": "/dgxm/consent"}
 READ_ONLY = frozenset({"version", "status", "doctor", "reap.preview", "gate.inspect", "gate.repair.preview", "top.replay",
                        "diagnostics", "diagnostics.capabilities"})
+# These never open the selected cluster configuration.
+CONFIG_FREE = NO_CONFIG & frozenset(FIELDS) | {"version"}
 # A 4xx from these driver routes means the driver refused and applied nothing.
 REFUSING_ROUTES = frozenset({"actors.recycle", "consent.apply"})
 # A spawned child must import the installed package: -P keeps the working
@@ -142,6 +144,9 @@ class Operations:
 
     def capabilities(self) -> list[dict[str, Any]]:
         rows = []
+        # The companion checked the file at its start; another account may have gained write access since.
+        # doctor.repair waits too: once it has corrected the mode, it runs Doctor on the file's hosts.
+        shared = launch.config_refusal(self.config)
         for action in sorted(set(COMMANDS) | set(HTTP_ACTIONS) | set(DRIVER_ACTIONS) | set(FIELDS)):
             reason = None
             if not reason and action not in READ_ONLY and not self.allow_management:
@@ -150,6 +155,8 @@ class Operations:
                 reason = "No existing owner-managed ComfyUI driver service was selected at companion launch."
             if not reason and (action in COMMANDS or action in FIELDS) and action not in NO_CONFIG | {"version", "setup", "init", "launcher"} and not self.config:
                 reason = "Select an existing cluster configuration when starting the companion."
+            if not reason and shared and (action in COMMANDS or action in FIELDS) and action not in CONFIG_FREE:
+                reason = shared
             if not reason and action == "update" and not self.driver_service:
                 # Only the driver unit names the interpreter and checkout an update must bind.
                 reason = UPDATE_NEEDS_DRIVER_SERVICE
@@ -374,8 +381,11 @@ class Operations:
                 argv = [*python, "-m", "dgx_monarch.studio.local_commands", action]
                 if action.startswith("reap."):
                     argv.extend(["--grace", str(operation["parameters"]["grace_s"])])
+            # These two print one JSON report on standard output. A warning that a package prints to
+            # standard error is no part of it.
+            errors = asyncio.subprocess.DEVNULL if action in {"status", "doctor"} else asyncio.subprocess.STDOUT
             proc = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.DEVNULL,
-                                                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+                                                        stdout=asyncio.subprocess.PIPE, stderr=errors)
             retained = bytearray()
             total = 0
             try:

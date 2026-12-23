@@ -134,9 +134,10 @@ class Clock:
 
     def __init__(self, monkeypatch, start: float = 1000.0):
         self.now = start
+        self.moved = 0.0  # how far the wall clock left the monotonic one: a suspend, or a clock step
         self.hooks: list = []
         monkeypatch.setattr(unit_state, "_monotonic", lambda: self.now)
-        monkeypatch.setattr(unit_state, "_realtime", lambda: 1_700_000_000.0 + self.now)
+        monkeypatch.setattr(unit_state, "_realtime", lambda: 1_700_000_000.0 + self.now + self.moved)
         monkeypatch.setattr(unit_state, "_sleep", self.sleep)
 
     def sleep(self, seconds: float) -> None:
@@ -152,7 +153,8 @@ class Clock:
 def status(active: str = "active", *, pid: int = 4242, start: float = 1000.5,
            group: str = "/user.slice/user-1000.slice/app.slice/dgxm-studio.service"):
     return unit_state.UnitStatus(load_state="loaded", active_state=active, sub_state="running", main_pid=pid,
-                                 control_group=group, fragment_path="", start_monotonic_us=int(start * 1_000_000))
+                                 control_group=group, fragment_path="", start_monotonic_us=int(start * 1_000_000),
+                                 start_epoch=1_700_000_000.0 + start)
 
 
 def write_private(path: Path, text: str, *, wall_ns: int | None = None) -> None:
@@ -285,9 +287,9 @@ def test_unit_environment_carries_the_runtime_directory():
     import pwd
 
     entry = pwd.getpwuid(os.getuid())
-    assert unit_state.specifier_values({"XDG_RUNTIME_DIR": "/run/user/4242"}) == (
+    assert unit_paths.specifier_values({"XDG_RUNTIME_DIR": "/run/user/4242"}) == (
         entry.pw_dir, entry.pw_name, "/run/user/4242")
-    assert unit_state.specifier_values({})[2] == f"/run/user/{os.getuid()}"
+    assert unit_paths.specifier_values({})[2] == f"/run/user/{os.getuid()}"
 
 
 def test_check_preflight_outcomes():
@@ -916,6 +918,64 @@ def test_wait_ready_needs_a_file_newer_than_the_main_process_start(tmp_path, mon
                                  timeout=0.5, status_fn=lambda: status(start=1050.5)) == "unknown"
 
 
+# What systemctl shows for a main process that started at monotonic 1000.5 seconds.
+SHOWN = ("LoadState=loaded\nActiveState=active\nSubState=running\nMainPID=4242\nControlGroup=/app.slice/x\n"
+         "FragmentPath=/home/user/.config/systemd/user/dgxm-studio.service\n"
+         "ExecMainStartTimestampMonotonic=1000500000\nExecMainStartTimestamp=Tue 2023-11-14 22:30:00 UTC\n")
+
+
+@pytest.mark.parametrize(("moved_before_the_files", "moved_after_the_files"), [
+    (0.0, 0.0), (0.0, 3.1), (0.0, 600.0), (0.0, -600.0), (600.0, 0.0), (600.0, 600.0), (-600.0, 0.0), (-600.0, -600.0),
+])
+def test_a_suspend_or_a_clock_step_does_not_age_the_files_of_the_running_process(
+        tmp_path, monkeypatch, moved_before_the_files, moved_after_the_files):
+    clock = Clock(monkeypatch)
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    clock.moved = moved_before_the_files
+    write_token_and_page(state, FIRST, Clock.wall_ns(1002.5 + clock.moved))
+    clock.now, clock.moved = 5000.0, clock.moved + moved_after_the_files
+
+    def wait(management=False):
+        return unit_state.wait_ready(
+            state, management=management, after_monotonic=None, previous_token=None, timeout=0.5,
+            status_fn=lambda: unit_state.unit_status(run=lambda argv, **kwargs: completed(SHOWN)))
+
+    assert wait() == "ready" and wait(management=True) == "ready"
+
+
+@pytest.mark.parametrize("moved", [0.0, 600.0])
+def test_a_page_older_than_the_recorded_start_stays_stale_after_a_suspend(tmp_path, monkeypatch, moved):
+    clock = Clock(monkeypatch)
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    write_token_and_page(state, FIRST, Clock.wall_ns(997.5))
+    clock.now, clock.moved = 5000.0, moved
+    assert unit_state.wait_ready(
+        state, management=False, after_monotonic=None, previous_token=None, timeout=0.5,
+        status_fn=lambda: unit_state.unit_status(run=lambda argv, **kwargs: completed(SHOWN))) == "unknown"
+
+
+@pytest.mark.parametrize("printed", ["", "n/a", "Tue 2023-11-14 17:30:00 EST", "Wed 2023-11-15 07:30:00 JST",
+                                     "Tue 2023-11-14 22:30:00", "--- XXXX-XX-XX XX:XX:XX", "@1700001000"])
+def test_a_start_time_that_cannot_be_read_leaves_the_clocks_time(tmp_path, monkeypatch, printed):
+    """Another form of the wall-clock time is still an answer, and no other zone's time is taken for UTC."""
+    clock = Clock(monkeypatch)
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    shown = SHOWN.replace("Tue 2023-11-14 22:30:00 UTC", printed)
+
+    def read():
+        return unit_state.unit_status(run=lambda argv, **kwargs: completed(shown))
+
+    clock.now = 5000.0
+    assert read().start_epoch is None and unit_state.started_at(read()) == pytest.approx(1_700_001_000.5)
+    for written, outcome in ((1002.5, "ready"), (997.5, "unknown")):
+        write_token_and_page(state, FIRST, Clock.wall_ns(written))
+        assert unit_state.wait_ready(state, management=False, after_monotonic=None, previous_token=None,
+                                     timeout=0.5, status_fn=read) == outcome
+
+
 def test_wait_ready_reports_failed_and_unknown(tmp_path, monkeypatch):
     clock = Clock(monkeypatch)
     state = tmp_path / "state"
@@ -1173,14 +1233,20 @@ def test_user_manager_status_journal_and_linger_keep_no_answer_apart(monkeypatch
         raise subprocess.TimeoutExpired(argv, 10)
 
     assert unit_state.user_manager(run=slow, which=which) == "no_answer"
-    shown = ("LoadState=loaded\nActiveState=active\nSubState=running\nMainPID=4242\nControlGroup=/app.slice/x\n"
-             "FragmentPath=/home/user/.config/systemd/user/dgxm-studio.service\n"
-             "ExecMainStartTimestampMonotonic=1000500000\n")
+    shown = SHOWN
     found = unit_state.unit_status(run=run_with(shown))
     assert found == unit_state.UnitStatus("loaded", "active", "running", 4242, "/app.slice/x",
-                                          "/home/user/.config/systemd/user/dgxm-studio.service", 1000500000)
+                                          "/home/user/.config/systemd/user/dgxm-studio.service", 1000500000,
+                                          1_700_001_000.0)
     assert unit_state.unit_active(found)
     assert calls[-1][0][-2:] == ["--", "dgxm-studio.service"] and calls[-1][1]["timeout"] == 10
+    # systemctl prints times in the zone of its own environment; no option gives UTC on every systemd.
+    assert calls[-1][1]["env"] == {**os.environ, "TZ": "UTC"}
+    # A unit that never started has neither time.
+    for no_time in ("", "n/a"):
+        never = shown.replace("Monotonic=1000500000", "Monotonic=0").replace("Tue 2023-11-14 22:30:00 UTC", no_time)
+        idle = unit_state.unit_status(run=run_with(never))
+        assert (idle.load_state, idle.start_monotonic_us, idle.start_epoch) == ("loaded", 0, None)
     for active, expected in (("activating", True), ("reloading", True), ("deactivating", True),
                              ("inactive", False), ("failed", False)):
         assert unit_state.unit_active(status(active)) is expected

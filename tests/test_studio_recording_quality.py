@@ -68,6 +68,35 @@ def test_missing_newline_separator_counts_against_budget_without_partial_write(t
         assert receipt["sha256"] == hashlib.sha256(prior).hexdigest()
 
 
+def test_a_recording_that_meets_its_byte_limit_says_so(tmp_path, monkeypatch):
+    class WideDriver(Driver):
+        async def request(self, method, path):
+            return {**await super().request(method, path), "timings": "x" * 90_000}
+
+    async def no_wait(seconds):
+        assert seconds == 1
+
+    monkeypatch.setattr(management.asyncio, "sleep", no_wait)
+    with closing(Store(tmp_path / "state")) as store:
+        adapter = Management(store, WideDriver(), None, None)
+        parameters, plan = adapter.preview("top.record", {})
+        assert parameters["samples"] == 60 and plan["byte_limit"] == management.RECORD_BYTES
+        store.create("operations", {"id": "operation", "state": "applying"})
+        state, receipt = asyncio.run(adapter.record(parameters, "operation", plan))
+        kept = receipt["samples"]
+        assert state == "unknown" and receipt["complete"] is False and 40 < kept < 47
+        assert receipt["stop_reason"] == "byte_limit"
+        assert receipt["message"] == f"The recording reached its 4 MiB limit after {kept} of 60 samples; it keeps those."
+        assert store.get("operations", "operation")["receipt"] == receipt
+        assert store.get("recordings", receipt["recording_id"])["stop_reason"] == "byte_limit"
+        _, replay_plan = adapter.preview("top.replay", {"recording_id": receipt["recording_id"]})
+        assert len(adapter.replay(replay_plan)[1]["samples"]) == kept
+        # A recording that ends on its own count gives no such reason.
+        parameters, plan = adapter.preview("top.record", {"samples": 2})
+        state, receipt = asyncio.run(adapter.record(parameters, "operation", plan))
+        assert state == "succeeded" and not {"stop_reason", "message"} & set(receipt)
+
+
 def test_append_refuses_changed_review_before_inserting_separator(tmp_path):
     path = tmp_path / "external.jsonl"
     path.write_bytes(b'{"t":1}')

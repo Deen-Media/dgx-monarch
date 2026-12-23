@@ -9024,6 +9024,8 @@ an API call returns one of these refusals:
 - `The owner token file directory must belong to this user with mode 0700 and must not be a symlink.`
 - `The owner token file cannot replace a companion state file.`
 - `The owner token file path holds another file; choose a new path.`
+- `Studio reads cluster.toml only when it is a regular file you own that no other account can write; fix its owner or mode, for example chmod 600.`
+  The file's path comes first. `dgxm-studio --config` prints it since 1.5.0.
 - `Another process already listens on the companion port; stop it, or choose another port: [studio] port in cluster.toml, or --port for dgxm-studio.`
 - `The sign-in page in the state directory holds another file; remove it, then start the companion again.`
 - `Cursor must be below 2^63.` (HTTP 400, code `cursor`)
@@ -9055,6 +9057,11 @@ startup, before it does anything else
   a regular file with the same owner and no group or other access.
 - Schema: the database records its storage schema. A companion that reads a
   schema other than its own refuses to start rather than change the records.
+- Config: `dgxm-studio --config` takes only a regular file you own that no
+  other account can write, as `dgxm studio` does. A missing file, or one that
+  is not valid TOML, does not stop the start, but the operations that need the
+  file fail without naming the cause. `dgxm --config FILE doctor` in a
+  terminal names it.
 - State root: an empty `XDG_STATE_HOME` counts as unset. A relative
   `XDG_STATE_HOME` is refused, and so is a relative `--state-dir` or
   `--token-file` (`--state-dir must be an absolute path`), because a relative
@@ -9118,6 +9125,9 @@ startup, before it does anything else
 - For a schema refusal, start the companion that wrote the directory, export
   the library, then import the export with the new companion into a fresh
   `--state-dir`.
+- For the cluster.toml line, check what the file says, own it, and remove
+  other accounts' write access (`chmod 600`). For a symbolic link, pass the
+  path of the file itself.
 - For a state root refusal, unset `XDG_STATE_HOME` or give it an absolute
   path, and pass absolute `--state-dir` and `--token-file` paths.
 - For a token file refusal, choose a new path in a directory you own with
@@ -9169,7 +9179,9 @@ one of these reasons:
   absolute."), `consent_state` (502), `gate_sampler` and `gate_history` (409),
   and `driver_service_identity` (409, "The selected driver service serves
   <scheme> on <addresses> port <port>, not the --driver origin; select the unit
-  that runs that driver.").
+  that runs that driver.", "systemd shows the driver unit <unit> as failed.
+  ..." or "The driver unit <unit> is <state> (<substate>) with main process
+  <pid>, so Studio cannot take it as running or stopped. ...").
 - Update: `update_config`, `update_driver_service`, `update_repository`,
   `update_interpreter`, `update_controller_source`, `update_release_slot`,
   `update_release_slot_unknown`, `update_changed`, `update_receipt` ("The
@@ -9226,8 +9238,14 @@ refuses Workers that run from release slots. A driver service must serve the
   ([STUDIO.md](STUDIO.md#start-studio-with-the-driver)). A unit, source file
   or interpreter refused as not owner-controlled may be group-writable with a
   POSIX access list that lets another account write (`getfacl` shows it, on
-  the file a link names): remove the list with `setfacl -b <path>` or the
-  group write bit with `chmod g-w <path>`.
+  the file a link names): remove the list with `setfacl -b <path>` or the group
+  write bit with `chmod g-w <path>`. For a unit systemd shows as failed, read
+  `journalctl --user -u <unit> -n 50`, run `systemctl --user reset-failed
+  <unit>`, then review the start again or run `systemctl --user start <unit>`.
+  "The user service manager omitted required identity properties" for a ComfyUI
+  unit of the documented form is a fault of releases 1.3.0 and 1.4.0, which
+  refused every unit; update DGX Monarch, or use `systemctl --user` for the
+  unit until then.
 - When `dgxm studio up`, `down` or `token --rotate` is stopping or restarting
   Studio, nothing was accepted or changed; review the operation again once
   Studio answers.
