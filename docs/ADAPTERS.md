@@ -40,8 +40,18 @@ guider (dm-cfg2), one model per rank ([MODELS.md](MODELS.md)). The operator
 remedy is `auto`, a family- and world-compatible topology with physical cfg
 degree 1, or a true one-GPU run; do not name one ring degree as always
 available. For supported families the wrapper slices every forward argument
-whose tensors carry the batched call's dim-0 size, and two declarations decide
-where it runs and when it can run at all.
+whose tensors carry the batched call's dim-0 size. What ComfyUI keeps once per
+conditioning and not per row, the labels and UUIDs in `transformer_options` and
+the slots of Qwen Image 2.1's writable `prefix_cache`, it cuts by whole
+conditionings. Two declarations decide where it runs and when it can run at
+all.
+
+Where the family's Linears share an NVFP4 activation scale over the cfg ranks,
+each call of such a Linear is an all-reduce, so every rank must call the blocks
+equally often. Where the number of block calls follows something only one rank
+knows, the ranks must agree over the cfg group before the forward. Qwen Image
+2.1's writable prefix cache is such a case: a fill calls each block twice, a
+reuse once (`_agree_on_prefix_cache` in `cfg_parallel.py`).
 
 `cfg_split_seam` names the comfy wrapper type the split installs on. The
 family's forward must build the `DIFFUSION_MODEL` executor. If it does not,

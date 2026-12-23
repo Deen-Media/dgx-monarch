@@ -819,6 +819,26 @@ lasts through the whole call, so code in the forward that reads the patcher's
 free memory, such as Qwen Image 2.1's prefix-cache placement, reads the leanest
 rank's figure from the start of the call.
 
+The writable prefix cache, which ComfyUI admits for the cache device `auto`
+under dynamic VRAM, is outside that pin: ComfyUI admits it before the sampler,
+by the memory of its own box. On cfg2 it may differ between the ranks, and so
+may the step at which a scheduled prompt makes one rank fill its slot again.
+For most files that changes no exchange, because the ranks share only the
+gather after the forward. NVFP4 Linears without a static input scale all-reduce
+inside the forward, and a fill calls each block twice. With such a file the cfg
+ranks therefore agree on that cache before each call, in one all-gather of two
+flags a rank: all read, all fill, or none uses it. That is what ComfyUI does on
+one GPU, which refills every slot of a call when one is unfilled
+(`adapters/cfg_parallel.py`).
+
+The older cache is not covered. ComfyUI's forward places it itself, in
+`select_prefix_cache`, for the devices `cpu` and `gpu`, and for `auto` with a
+static patcher (`comfy_managed` off). On cfg2 with such a file its ranks can
+still differ on a scheduled prompt, where ComfyUI on one GPU stops with an
+error one step after the switch, and on a host cache that only one box has room
+for, because the pin holds the device's free memory and not the host pin
+budget.
+
 The estimate behind ComfyUI's load decision must count the rows the forward
 holds. ComfyUI prices the whole latent and every reference, and with UltraTex
 token masks its Flux forward drops the background tokens before the blocks, so

@@ -711,6 +711,48 @@ def test_options_inside_a_renamed_variadic_are_checked_and_sliced_as_options(mon
     assert torch.equal(seen[0]["transformer_options"]["sigmas"], torch.tensor([3.0, 3.0]))
 
 
+@pytest.mark.parametrize("rank", [0, 1])
+@pytest.mark.parametrize(("conds", "latents"), [(2, 1), (2, 2), (4, 1)])
+def test_each_rank_gets_the_prefix_cache_slots_of_its_own_conditionings(
+        monkeypatch, conds, latents, rank):
+    """ComfyUI's writable prefix cache holds one slot per conditioning, whatever the
+    latent batch: a rank handed every slot fails when the forward splits its rows by them."""
+    import dgx_monarch.adapters.cfg_parallel as cfg_parallel
+
+    monkeypatch.setattr(cfg_parallel, "cfg_world", lambda: 2)
+    monkeypatch.setattr(cfg_parallel, "cfg_rank", lambda: rank)
+    monkeypatch.setattr(cfg_parallel, "_all_gather_cfg", lambda local: local)
+    seen: list = []
+
+    class Executor:
+        class_obj = None
+
+        def original(self, x, context, transformer_options=None, prefix_cache=None, **kwargs):
+            raise AssertionError("signature only")
+
+        def __call__(self, x, context, transformer_options=None, prefix_cache=None, **kwargs):
+            seen.append((x, context, transformer_options, prefix_cache))
+            return x
+
+    device = torch.device("cpu")
+    # A slot is a module list, as comfy's PrefixCacheSlot is: one entry a block.
+    slots = [torch.nn.ModuleList([torch.nn.Identity()]) for _ in range(conds)]
+    rows = torch.arange(conds * latents).reshape(-1, 1)
+    options = {"cond_or_uncond": list(range(conds)), "uuids": list(range(conds))}
+    wrapper = make_cfg_parallel_wrapper(_ApplyModelSeamAdapter())
+    wrapper(Executor(), rows, rows.clone(), options, prefix_cache={device: slots})
+    x, context, local_options, cache = seen[0]
+    mine = list(range(conds))[rank * conds // 2:(rank + 1) * conds // 2]
+    assert local_options["cond_or_uncond"] == mine
+    assert x[:, 0].tolist() == context[:, 0].tolist() == [
+        cond * latents + row for cond in mine for row in range(latents)]
+    assert list(cache) == [device] and len(cache[device]) == len(mine)
+    assert all(got is slots[cond] for got, cond in zip(cache[device], mine, strict=True))
+    # A step that ComfyUI admitted no cache for hands none on.
+    wrapper(Executor(), rows, rows.clone(), options, prefix_cache=None)
+    assert seen[1][3] is None
+
+
 def test_install_is_idempotent_across_a_reload(monkeypatch):
     """add_wrapper_with_key appends, so a second install would slice twice."""
     import dgx_monarch.adapters.cfg_parallel as cfg_parallel
@@ -1284,3 +1326,97 @@ def test_three_conds_on_two_ranks_leave_the_cfg_group_nothing_to_wait_on(
             2, rank, inner=_ScaledCondBatch(tree.proj))
         counts.append(applied.count("cfg"))
     assert counts == [0, 0]
+
+
+def _prefix_cached_call(monkeypatch, *, slot, peer, device="auto", nvfp4=True):
+    """One batched call with the writable prefix cache on rank 0 of a cfg pair:
+    the cache its forward got, and what it exchanged with the peer before it."""
+    import sys
+    import types
+
+    import dgx_monarch.adapters.cfg_parallel as cfg_parallel
+
+    packages = [types.ModuleType(name) for name in (
+        "comfy", "comfy.ldm", "comfy.ldm.qwen_image21", "comfy.ldm.qwen_image21.model")]
+    packages[-1].prefix_cache_key = lambda x, context, refs, slots: context.float()
+    for package in packages:
+        monkeypatch.setitem(sys.modules, package.__name__, package)
+    model, _coverage = _scaled_tree({"cfg": 2} if nvfp4 else {}, {"cfg": lambda tensor: tensor})
+    exchanged, seen = [], []
+
+    def gather(local):
+        if local.dtype != torch.bool:
+            return local   # the predictions
+        exchanged.append(local.tolist())
+        return torch.cat([local, torch.tensor(peer)])
+
+    monkeypatch.setattr(cfg_parallel, "cfg_world", lambda: 2)
+    monkeypatch.setattr(cfg_parallel, "cfg_rank", lambda: 0)
+    monkeypatch.setattr(cfg_parallel, "_all_gather_cfg", gather)
+
+    class Executor:
+        class_obj = model
+
+        def original(self, x, context, transformer_options=None, prefix_cache=None, **kwargs):
+            raise AssertionError("signature only")
+
+        def __call__(self, x, context, transformer_options=None, prefix_cache=None, **kwargs):
+            seen.append(prefix_cache)
+            return x
+
+    x, context = torch.zeros(2, 4), torch.tensor([[1.0, 2.0], [3.0, 4.0]])
+    options = {"cond_or_uncond": [0, 1], "uuids": ["cond", "uncond"],
+               "qwen_image21_cache": {"device": device, "dtype": "default"}}
+    cache = {} if slot is None else {"prefix_cache": {x.device: [slot, object()]}}
+    make_cfg_parallel_wrapper(_ApplyModelSeamAdapter())(Executor(), x, context, options, **cache)
+    return seen[0], exchanged
+
+
+class _Slot:
+    """comfy's PrefixCacheSlot, reduced to its key and the rows it holds."""
+
+    cache_shape = (1,)
+
+    def __init__(self, key):
+        self.key = None if key is None else torch.tensor([key])
+
+
+_FILLED, _STALE = [1.0, 2.0], [5.0, 6.0]
+
+
+@pytest.mark.parametrize(("key", "peer", "reused"), [
+    (_FILLED, [True, True], True),
+    (_FILLED, [True, False], False),   # the peer's side of a scheduled prompt changed
+    (_STALE, [True, True], False),     # this rank's side did
+    (None, [True, True], False),
+])
+def test_nvfp4_cfg_ranks_reuse_a_prefix_only_when_both_hold_it(monkeypatch, key, peer, reused):
+    """A fill calls each block twice, and each call of an NVFP4 Linear all-reduces over
+    the cfg pair: a rank that reuses its slot beside a filling peer would leave it waiting."""
+    slot = _Slot(key)
+    cache, exchanged = _prefix_cached_call(monkeypatch, slot=slot, peer=peer)
+    assert exchanged == [[True, key == _FILLED]]
+    assert list(cache.values()) == [[slot]]
+    assert (slot.key is not None) is reused
+
+
+@pytest.mark.parametrize(("key", "peer"), [(_FILLED, [False, False]), ("none", [True, True]),
+                                           ("none", [False, False])])
+def test_nvfp4_cfg_ranks_go_without_a_prefix_cache_only_one_of_them_admits(monkeypatch, key, peer):
+    """ComfyUI admits the cache by the memory of its own box. A rank without one calls
+    each block once at every step, so its peer drops the cache it holds."""
+    slot = None if key == "none" else _Slot(key)
+    cache, exchanged = _prefix_cached_call(monkeypatch, slot=slot, peer=peer)
+    assert cache is None
+    assert exchanged == [[slot is not None, slot is not None]]
+
+
+@pytest.mark.parametrize(("device", "nvfp4"), [("off", True), ("gpu", True), ("cpu", True),
+                                               ("auto", False)])
+def test_no_prefix_exchange_where_the_writable_cache_sets_no_collective(monkeypatch, device, nvfp4):
+    """ComfyUI admits the writable cache for the device auto alone, and only Linears
+    that share an activation scale run a collective inside the forward."""
+    slot = _Slot(_FILLED)
+    cache, exchanged = _prefix_cached_call(
+        monkeypatch, slot=slot, peer=[False, False], device=device, nvfp4=nvfp4)
+    assert exchanged == [] and list(cache.values()) == [[slot]] and slot.key is not None

@@ -3652,6 +3652,23 @@ sections after them list every change.
   without a static input scale still takes its activation scales per rank, so
   these three can differ from one GPU ([TROUBLESHOOTING
   #159](docs/TROUBLESHOOTING.md#159-a-data-parallel-render-of-an-earlier-seed-gives-another-picture-after-the-update)).
+- Fix: Qwen Image 2.1 renders on cfg2 with `comfy_managed` on and the cache
+  device `auto` when the prompt and the negative have equal text rows, as with
+  a Conditioning Zero Out negative. ComfyUI puts such a pair in one call and
+  gives each conditioning its own slot of a writable prefix cache. The cfg
+  split cut the rows of the call and handed both slots to both ranks, so the
+  render stopped at its first model call with torch's "split_with_sizes expects
+  split_sizes to sum exactly to 1". Each rank now gets the slot of the
+  conditioning it runs. With the same settings and an NVFP4 file without a
+  static input scale, the ranks also agree before each call to read, to fill or
+  to go without the cache, so a scheduled prompt, or a cache that only one
+  Spark has the memory for, does not leave one waiting for the other. The cache
+  devices `cpu` and `gpu`, and `auto` with `comfy_managed` off, do not have
+  that agreement yet; the device `off` does not need it. On the CPU, with
+  ComfyUI 0.45.0, 0.49.1 and a recent master, each rank equals ComfyUI's own
+  cached steps on that conditioning bit for bit, and two NVFP4 ranks issue the
+  same exchanges; no hardware test has run it yet ([TROUBLESHOOTING
+  #134](docs/TROUBLESHOOTING.md#134-a-qwen-image-21-ulysses-render-with-the-cache-device-auto-refuses-on-comfyui-503d785f0-or-later)).
 
 ### Operations
 

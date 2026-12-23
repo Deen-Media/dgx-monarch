@@ -9980,10 +9980,17 @@ before dispatch, because it cannot see whether the Workers run dynamic VRAM.
 `gpu`, `cpu` and `off` are not affected: stock still takes
 `select_prefix_cache` for them, as the sharded forward does. With a static
 patcher, when dynamic VRAM is off, `auto` takes it too and passes. On
-ComfyUI before 503d785f0, a071826fd included, `auto` passes as before. On
-cfg2 and dp2 the adapter binds nothing, so stock's forward runs on each GPU
-with the new cache when stock admits it; no hardware test has measured that
-either.
+ComfyUI before 503d785f0, a071826fd included, `auto` passes as before. On cfg2
+and dp2 the adapter binds nothing, so stock's forward runs on each GPU with the
+new cache when stock admits it; no hardware test has measured that either. On
+cfg2 a prompt and a negative of equal text rows share one call with one cache
+slot each, and each GPU takes the slot of the conditioning it runs. Release
+1.4.0 handed both slots to both GPUs, and the render stopped at its first model
+call with "split_with_sizes expects split_sizes to sum exactly to 1". With an
+NVFP4 file whose Linears have no static input scale the two GPUs also agree
+before each call to read their slots, to fill both or to go without the cache,
+because a fill runs each block's activation exchange twice. That agreement
+covers the new cache only.
 
 **Fix:** set the cache node's device to `gpu` or `cpu`, which keep the cache
 this release has measured, or to `off`. Or run on topology `single`: set the
