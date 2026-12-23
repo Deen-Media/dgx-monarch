@@ -17,7 +17,8 @@ from typing import Any
 from .vae_decode_code import NoCensus, qualified
 from .vae_decode_declarations import WAN, is_inplace_attr
 from .vae_decode_graph import Graph
-from .vae_decode_placement import check_links, check_patcher, check_transfers, reviewed_placement_consumer
+from .vae_decode_loader import check_links, check_patcher, check_transfers, dynamic_loader
+from .vae_decode_placement import reviewed_placement_consumer
 from .vae_decode_reads import _same_constant, reviewed_use
 from .vae_decode_taint import MUT_TORCH_KWS, MUT_TORCH_NAMES
 
@@ -263,11 +264,13 @@ def _revalidate_live_evidence(vae: Any, active: Any, kind: str, fsm: Any) -> Non
         raise NoCensus("the driver decode environment changed before dispatch")
 
 
-def _review_transfers(vae: Any, fsm: Any) -> None:
+def _review_transfers(vae: Any, fsm: Any, *, lazy: bool) -> None:
+    """``lazy`` accepts ComfyUI's dynamic loader, whose weights the driver's digest reads as the layers get them."""
     patcher = check_links(vae, fsm)
-    check_patcher(patcher)
+    loader = dynamic_loader(patcher) if lazy else None
+    check_patcher(patcher, loader)
     for _, node in Graph(fsm).nodes:
-        check_transfers(node)
+        check_transfers(node, loader)
 
 
 def _h3_defaults(attr: str, values: tuple[Any, ...] | None) -> bool:
@@ -322,7 +325,7 @@ def review_driver(vae: Any, kind: str, original: Any, function: Any, *, route: A
     try:
         _, fsm = _stock_vae(vae, "driver")
         _review_decoder(fsm, kind, "driver", vae=vae)
-        _review_transfers(vae, fsm)
+        _review_transfers(vae, fsm, lazy=True)
         if kind == "multidim":
             binding = _tiled_binding()
             if original is not binding.utility:
@@ -352,7 +355,7 @@ def review_worker(worker: Any, vae: Any, spec: Any) -> None:
     try:
         _, fsm = _stock_vae(vae, "worker")
         _review_decoder(fsm, getattr(spec, "kind", None), "worker")
-        _review_transfers(vae, fsm)
+        _review_transfers(vae, fsm, lazy=False)
     except NoCensus as exc:
         if "unreviewed" in str(exc):
             raise

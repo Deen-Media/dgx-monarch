@@ -22,7 +22,7 @@ def _linked():
 
 
 def test_both_directions_of_the_live_placement_are_required():
-    from dgx_monarch.vae_decode_placement import check_links
+    from dgx_monarch.vae_decode_loader import check_links
 
     vae, model, patcher = _linked()
     assert check_links(vae, model) is patcher
@@ -40,7 +40,7 @@ def test_both_directions_of_the_live_placement_are_required():
 
 @pytest.mark.parametrize("name", ["first_stage_model", "patcher", "current_patcher", "model"])
 def test_a_descriptor_cannot_stand_in_front_of_a_placement_link(monkeypatch, name):
-    from dgx_monarch.vae_decode_placement import check_links
+    from dgx_monarch.vae_decode_loader import check_links
 
     vae, model, _ = _linked()
 
@@ -176,7 +176,7 @@ def test_a_diagnostic_hash_cannot_hide_a_live_placement_read(edge):
     "hook_patches", "cached_hook_patches", "patches",
 ])
 def test_pending_hooks_and_transforms_are_not_inert_placement(field):
-    from dgx_monarch.vae_decode_placement import check_patcher
+    from dgx_monarch.vae_decode_loader import check_patcher
 
     patcher = _Object()
     for key in ("callbacks", "wrappers", "injections", "object_patches", "weight_wrapper_patches",
@@ -194,7 +194,7 @@ def test_pending_hooks_and_transforms_are_not_inert_placement(field):
 @pytest.mark.parametrize("field", ["_v", "_prefetch", "_v_signature", "_pin_state", "dynamic_vbars",
                                     "weight_lowvram_function", "bias_lowvram_function"])
 def test_unverified_lazy_or_asynchronous_state_is_never_a_plain_cast(field):
-    from dgx_monarch.vae_decode_placement import check_transfers
+    from dgx_monarch.vae_decode_loader import check_transfers
 
     class Trap:
         def __bool__(self):

@@ -28,6 +28,7 @@ from .vae_decode_declarations import enum_descriptor_digest, safe_enum_class, sa
 from .vae_decode_graph import STORES, Graph, Settings, attributes, empty_store, memo_owner, record_external
 from .vae_decode_graph import held as held
 from .vae_decode_history import check_declarations, check_history
+from .vae_decode_loader import LOADER_STATE
 from .vae_decode_outside import check_library, check_overrides, home, refuse
 from .vae_decode_placement import is_asynccontextmanager
 from .vae_decode_reads import bound, global_reads, is_type, stock_consumer, top
@@ -327,20 +328,8 @@ def _check_transforms(module: Any, where: str, attributes: dict[str, Any]) -> No
             raise NoCensus(f"{where}.{name} may transform a weight during the decode")
 
 
-# Check transforms separately above. Empty lists, placement flags and counters
-# vary with local residency even when all the decoder settings agree.
-_LOADER_STATE = frozenset({
-    "weight_function", "bias_function", "comfy_cast_weights", "prev_comfy_cast_weights",
-    "comfy_patched_weights", "comfy_force_cast_weights", "weight_lowvram_function",
-    "bias_lowvram_function", "seed_key", "_v_signature",
-    # A patch identifier and the placement and byte counters that ComfyUI updates on load and offload.
-    "current_weight_patches_uuid", "model_loaded_weight_memory", "model_lowvram", "model_offload_buffer_memory",
-    "_pin_state", "_v", "_prefetch", "current_patcher", "dynamic_vbars",
-})
-
-
 def _census(vae: Any, *, ignore_h3_shadow: Any = None) -> dict[str, str]:
-    reader, out, omitted = _Reader(), dict[str, str](), set[str]()
+    reader, out, omitted = _Reader(vae), dict[str, str](), set[str]()
     root = attributes(vae)
     graph, settings = Graph(root.get("first_stage_model")), Settings(reader)
     check_overrides(attributes(module).get("_parameters", {}) for _, module in graph.nodes)
@@ -396,7 +385,7 @@ def _census(vae: Any, *, ignore_h3_shadow: Any = None) -> dict[str, str]:
                     if type(torch_mod) is types.ModuleType and type(value) is vars(torch_mod).get("device"):
                         omitted.add(name)
                         continue
-                if name in _LOADER_STATE:
+                if name in LOADER_STATE:
                     omitted.add(name)
                     continue
                 if name.endswith("_comfy_model_dtype"):

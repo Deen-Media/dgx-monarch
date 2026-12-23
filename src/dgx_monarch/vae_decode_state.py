@@ -14,7 +14,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, cast
 
-from .vae_decode_code import NoCensus, canonical
+from .vae_decode_code import _PLAIN, NoCensus, canonical
 from .vae_decode_reads import IMPORT, _nested, global_reads, is_plain_module, is_type, reviewed_use, top
 from .vae_decode_wrappers import is_direct_bound_call, loaded_locals, writes_local
 
@@ -93,13 +93,13 @@ def _selection(
         if pos + 1 >= len(instructions):
             break
         if type(value) is set or type(value) is frozenset:
-            if _pure_set_sum(fn, code, instructions, load_pos, pos, value) or _pure_frozenset_contains(value, code, instructions, load_pos, pos):
-                return
             break
         key, op = instructions[pos:pos + 2]
-        if key.opname != "LOAD_CONST" or op.opname not in ("BINARY_SUBSCR", "BINARY_OP"):
+        if op.opname != "BINARY_SUBSCR" and (op.opname != "BINARY_OP" or op.argrepr != "[]"):
             break
-        if op.opname == "BINARY_OP" and op.argrepr != "[]":
+        if type(value) is list and len(loaded_locals(key)) == 1 and all(is_type(item, _PLAIN) for item in value):
+            return  # Any index gives a plain item, and the list goes no further.
+        if key.opname != "LOAD_CONST":
             break
         if type(value) is dict or type(value) is OrderedDict:
             # No lookup could be trusted until every key is known inert.

@@ -104,3 +104,50 @@ def _attention(x):
 def test_a_nested_class_callback_cannot_advance_attention_state():
     assert own_digest(_attention) is None
     assert _Operation.count == 0
+
+
+class _Counts(torch.nn.Module):
+    """One plain item of a settings list, at an index the code works out, as ComfyUI's MiniMax H3 encoder reads it."""
+
+    def __init__(self, counts):
+        super().__init__()
+        self.counts = counts
+
+    def decode(self, x):
+        for level in range(2):
+            x = x + self.counts[level]
+        return x
+
+
+class _Counter(_Counts):
+    def decode(self, x):
+        for level in range(2):
+            self.counts[level] += 1
+        return x + self.counts[0]
+
+
+class _Handed(_Counts):
+    def decode(self, x):
+        return sorted(self.counts)[0] + x
+
+
+def test_a_plain_item_of_a_settings_list_may_be_read_at_any_index():
+    def read(counts, cls=_Counts):
+        return census(SimpleNamespace(first_stage_model=cls(counts)))
+
+    assert read([2, 3]) == read([2, 3]) != read([2, 4])
+    for counts, cls in (([[2], [3]], _Counts), ([2, 3], _Counter), ([2, 3], _Handed)):
+        with pytest.raises(NoCensus):
+            read(counts, cls)
+
+
+def test_a_price_function_may_hold_its_own_vae_and_no_other():
+    def priced(held=None):
+        vae = SimpleNamespace(first_stage_model=_Counts([2, 3]), ratio=16)
+        owner = held or vae
+        vae.memory_used_decode = lambda shape, dtype: shape[2] * owner.ratio
+        return vae
+
+    assert census(priced()) == census(priced())
+    with pytest.raises(NoCensus, match="captures an input"):
+        census(priced(held=priced()))

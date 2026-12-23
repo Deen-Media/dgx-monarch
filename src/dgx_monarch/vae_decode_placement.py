@@ -19,9 +19,8 @@ from pathlib import Path
 from types import CodeType, FunctionType, ModuleType
 from typing import Any
 
-from .vae_decode_code import NoCensus, unwrapped
+from .vae_decode_code import unwrapped
 from .vae_decode_declarations import TILED
-from .vae_decode_graph import _MISSING, _lookup, attributes, held
 from .vae_decode_reads import _same_constant, reviewed_use
 
 _SUPER_METHODS = frozenset({
@@ -158,49 +157,6 @@ _PLACEMENT_CONSUMERS: dict[str, frozenset[str]] = {
     "comfy.sd.VAE.prepare_decode": frozenset({"a0bfb9a173d66076cac8e963d21ecee32861bd8f30ccad05165a2f5c19d63093"}),
     "comfy.sd.VAE.seamless_pad": frozenset({"af3cff0ecaa3b4caef47ebef80e6510ebfdfc0661cd6ac4be344860ad06372c6"}),
 }
-
-
-def _field(obj: Any, key: str) -> Any:
-    data = attributes(obj)
-    if key not in data or _lookup(type(obj), key) is not _MISSING:
-        raise NoCensus(f"the decoder has an unverified placement field {key}")
-    return data[key]
-
-
-def check_links(vae: Any, model: Any) -> Any:
-    """Require all four live links. Never follow a property or a fallback lookup."""
-    patcher = _field(vae, "patcher")
-    if (_field(vae, "first_stage_model") is not model or _field(model, "current_patcher") is not patcher
-            or _field(patcher, "model") is not model):
-        raise NoCensus("the current VAE placement does not point back to the same model and patcher")
-    return patcher
-
-
-def check_patcher(patcher: Any) -> None:
-    for key in ("callbacks", "wrappers", "injections", "object_patches", "weight_wrapper_patches",
-                "hook_patches", "cached_hook_patches", "patches", "hook_backup", "backup", "backup_buffers",
-                "object_patches_backup"):
-        value = _field(patcher, key)
-        if type(value) is not dict or value:
-            raise NoCensus(f"the current patcher holds unverified {key}")
-    if (any(_field(patcher, key) is not None for key in ("current_hooks", "forced_hooks", "hook_patches_backup"))
-            or _field(patcher, "is_injected") is not False or _field(patcher, "force_cast_weights") is not False):
-        raise NoCensus("the current patcher may inject a hook or override a cast")
-
-
-def check_transfers(node: Any) -> None:
-    own = held(node)
-    for key in ("_v", "_v_signature", "_pin_state", "_prefetch", "dynamic_vbars"):
-        if key in own or _lookup(type(node), key) is not _MISSING:
-            raise NoCensus("the decoder may have an outstanding or lazy weight transfer")
-    for key in ("weight_lowvram_function", "bias_lowvram_function", "_compiled_call_impl"):
-        value = _lookup(type(node), key)
-        if own.get(key) is not None or (value is not _MISSING and value is not None):
-            raise NoCensus(f"the decoder has an unverified {key}")
-    for key in ("comfy_cast_weights", "comfy_force_cast_weights", "comfy_need_lazy_init_bias"):
-        value = _lookup(type(node), key)
-        if own.get(key, False) is not False or (value is not _MISSING and value is not False):
-            raise NoCensus(f"the decoder may require an unverified {key}")
 
 
 def _live_module(name: str) -> ModuleType | None:

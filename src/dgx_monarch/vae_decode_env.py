@@ -26,7 +26,7 @@ import os
 import threading
 import types
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any
 
@@ -34,6 +34,7 @@ from .log import get_logger
 from .vae_decode_attention import NAME as _ATTENTION_NAME
 from .vae_decode_attention import sites
 from .vae_decode_code import NoCensus
+from .vae_decode_loader import as_handed, handed
 
 log = get_logger("dgx_monarch.vae_decode")
 COMPARED = ("comfy", "torch", "cuda", "kitchen", "einops", "vae_class")
@@ -188,7 +189,9 @@ def weight_fingerprint(vae: Any, path: str, label: str | None = None) -> WeightD
     shape is hashed by value at the VAE's compute dtype (``vae.vae_dtype``):
     under DynamicVRAM, stock ComfyUI's default on CUDA, the driver's VAE keeps
     an F16 file's dtype and casts at each call, while a Worker builds its VAE
-    in the compute dtype. A model entry the file does not supply (HunyuanVideo
+    in the compute dtype. There the driver hashes each weight as ComfyUI's own
+    cast hands it to its layer (``vae_decode_loader.handed``), so an old copy on
+    the device would show. A model entry the file does not supply (HunyuanVideo
     1.5's ``temb_proj`` tensors, which ComfyUI builds and leaves holding
     whatever memory they were given) is framed by name, shape and dtype only. A
     file entry the model does not hold (LTX 2.5's ``decoder.type_emb``) is
@@ -308,18 +311,23 @@ def _weight_fingerprint(vae: Any, path: str, name: str) -> WeightDigest:
         compute = None
     digest = hashlib.sha256()
     try:
+        layers = handed(vae)
+    except NoCensus as exc:
+        raise Decline(str(exc)) from exc
+    try:
         for key in sorted(tensors):
             tensor = tensors[key]
             dtype = compute if compute is not None and tensor.is_floating_point() else tensor.dtype
             if key not in file:
                 digest.update(f"framed\0{key}\0{tuple(tensor.shape)}\0{dtype}\0".encode())
                 continue
-            flat = tensor.detach().reshape(-1)
-            count = int(flat.numel())
+            count = int(tensor.numel())
             digest.update(f"held\0{key}\0{tuple(tensor.shape)}\0{dtype}\0{count}\0".encode())
-            for start in range(0, count, FINGERPRINT_CHUNK_ELEMENTS):
-                chunk = flat[start:start + FINGERPRINT_CHUNK_ELEMENTS].to(device="cpu", dtype=dtype)
-                digest.update(chunk.contiguous().view(torch.uint8).numpy().tobytes())
+            with as_handed(layers[key]) if key in layers else nullcontext(tensor) as used:
+                flat = used.detach().reshape(-1)
+                for start in range(0, count, FINGERPRINT_CHUNK_ELEMENTS):
+                    chunk = flat[start:start + FINGERPRINT_CHUNK_ELEMENTS].to(device="cpu", dtype=dtype)
+                    digest.update(chunk.contiguous().view(torch.uint8).numpy().tobytes())
     except Exception as exc:
         raise _fault(path, name, exc, "the VAE's weights could not be read") from exc
     if unheld:

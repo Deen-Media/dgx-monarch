@@ -3449,10 +3449,16 @@ sections after them list every change.
   decode stays on the driver, with one line saying why, and the replacement
   stays in place. Before, the split decoded past it and then removed it
   ([TROUBLESHOOTING #140](docs/TROUBLESHOOTING.md#140-a-vae-decode-did-not-split-over-the-workers)).
-- Worker-assisted VAE decode no longer turns itself off when ComfyUI adds a
-  layer class to its operations. ComfyUI master did so on 2026-12-22 with
-  `CenteredRMSNorm`, and every decode then stayed on the driver. A new layer
-  class is now compared between both processes like the others.
+- Worker-assisted VAE decode works with ComfyUI's default loader, DynamicVRAM,
+  and on ComfyUI master. Before, a driver with that loader kept every decode,
+  because the checks refused the loader's own records on the VAE. The driver
+  now compares the weights as ComfyUI hands them to each layer. ComfyUI master
+  added the layer class `CenteredRMSNorm` on 2026-12-22, which also kept every
+  decode on the driver; a new layer class is now compared between both
+  processes like the others. The other checks on the decoder's code are
+  unchanged: one that builds on a torch class the check does not know, or
+  that fails one of those checks, still keeps the decode on the driver, with
+  one line saying why.
 - Worker-assisted VAE decode stays on the driver when a custom node has
   replaced code the VAE's decoder uses, even if both hosts have that custom
   node. Before, the split went ahead when the code matched, and a setting of

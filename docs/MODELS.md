@@ -2691,7 +2691,9 @@ Each decode logs whether it split and gives the reason when it stayed local
   MiniMax H3 video's, measured on a GB10's CPU under load until hardware
   times it. A VAE file whose loader renames or converts its entries (FLUX.2's
   diffusers-layout VAE, Mage's, the LTX audio VAEs, none of them split
-  families) would decline that check. A VAE with weight patches or a
+  families) would decline that check. The driver may load the VAE with
+  either of ComfyUI's loaders: with DynamicVRAM, ComfyUI's default, the digest
+  covers each weight as ComfyUI hands it to its layer. A VAE with weight patches or a
   function that changes a weight or bias at cast time stays on the driver.
   Such a function can change the result while leaving the file untouched.
 - A Worker that took a unit keeps the decode VAE resident beside its DiT until

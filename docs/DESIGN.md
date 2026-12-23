@@ -2163,7 +2163,9 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   bound method must also agree on the other methods of its receiver. A class
   captured by a function keeps the decode local unless it is the enclosing
   class, an explicitly supported builtin or Tensor reference, or a stock
-  constructor default whose class the census checks separately. The census
+  constructor default whose class the census checks separately. A function on
+  the VAE object may also hold that same VAE, as ComfyUI's memory estimate
+  for MiniMax H3 does. The census
   trusts specific standard library and installed dependency classes only at
   their actual loaded bindings. The census also catches
   a change on one host to `torch_cat_if_needed`, a helper the Wan VAE
@@ -2263,7 +2265,8 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   Unverified external objects (including callable enum members or
   objects whose `__call__` touches `self`) and non-canonical external
   classes also stay local. The checks allow direct reads of values
-  selected by literal indices, pure builtin `sum` reductions over integer
+  selected by literal indices, reads of one item of a list that holds only
+  plain values, pure builtin `sum` reductions over integer
   sets, non-escaping read-only checks on empty class lists, reviewed
   stock uses of invocation-local inputs, and verified stock
   infrastructure helpers and module constructors
@@ -2286,6 +2289,26 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   transform on a layer therefore keeps the decode on the driver, even if
   both processes appear to have installed the same wrapper. Stock empty
   transform lists and unset low-memory callbacks are eligible.
+
+  ComfyUI has two loaders, and the driver may use either
+  (`vae_decode_loader.py`). The classic one puts each weight on the device
+  before the decode, and a Worker always places its VAE that way. The dynamic
+  one, the default on CUDA, keeps the file's weights in host memory and hands
+  each layer its weight as the layer runs. ComfyUI's layers then call the
+  same torch operation in both cases, so the decodes agree when the layer
+  gets the same bytes in the same dtype. The driver therefore takes its
+  weight digest from the tensors ComfyUI's own cast hands to each layer,
+  after the loader prepared the model. A copy on the device that no longer
+  matches the file changes that digest, and the Worker then refuses the
+  unit. The checks accept the dynamic loader's records only for ComfyUI's
+  own `ModelPatcherDynamic`, with nothing to patch, no writable model, no
+  transfer in flight, every record pointing at that model's own address
+  range, and every weight in the VAE's dtype. Anything else keeps the decode
+  on the driver, and a Worker never accepts them for itself. The CPU tests
+  run each family's decoder under both loaders and compare every torch
+  operation with the bytes, shapes and strides it receives. They cannot show
+  that a GPU picks the same kernel for a weight inside the loader's address
+  range, nor that its pages keep their bytes under memory pressure.
 
   The comparison leaves out the loader's placement counters and patch
   identifiers. Specific memory accounting functions can read local cgroup
@@ -2362,7 +2385,8 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   and leaves holding whatever memory they were given). So every byte the file
   supplies counts, and a driver whose ComfyUI runs DynamicVRAM, which keeps an
   F16 file's weights in F16 and casts them at each call, matches a Worker that
-  built the same file in bf16. What is not proven: the value of a framed
+  built the same file in bf16. There the digest reads each weight after that
+  cast. What is not proven: the value of a framed
   entry, which neither side compares; a model whose code reads one stays on
   the driver only if a framed name, shape or dtype differs. A side declines,
   naming the cause and at most one key of each kind, on a file that is not
@@ -6106,6 +6130,8 @@ dgx-monarch/
 │   ├── vae_decode_attention.py # where a decoder binds its attention, and
 │   │                          #   which functions may be shared (stdlib leaf)
 │   ├── vae_decode_compare.py  # where two censuses differ (stdlib leaf)
+│   ├── vae_decode_loader.py   # what ComfyUI's two model loaders keep on a VAE,
+│   │                          #   and the weights a layer is handed (stdlib leaf)
 │   ├── vae_decode_outside.py  # refuses functions from outside ComfyUI and
 │   │                          #   torch (stdlib leaf)
 │   ├── vae_decode_code.py     # digests of Python code without its file
