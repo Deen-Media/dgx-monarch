@@ -4324,6 +4324,23 @@ sections after them list every change.
   loop, in that program's session and with no row in the host's ledger, is
   left out and named in the probe's log line; anything the check cannot place
   still counts, and nothing is signalled.
+- Fix: `dgxm reap` and the sweeps of `dgxm up`, `down` and `restart` no longer
+  stop the actors of a ComfyUI that runs in a container. The process id its
+  actors name exists only inside the container, so a sweep on the host read
+  their driver as gone. A sweep inside a container whose first process is
+  ComfyUI or the Worker loop took their actors for orphans too, and one with
+  another cluster.toml could stop the actors of a Worker loop it does not name
+  when their driver runs on another box or in a container. That last case needs
+  1.5.0 on the driver too: an older one's actors do not say where it runs
+  ([TROUBLESHOOTING #51](docs/TROUBLESHOOTING.md#51-a-worker-actor-outlives-its-client-and-holds-tens-of-gib)).
+- Fix: after a lost Worker and a stop that timed out, a ComfyUI no longer
+  refuses every render and Reset because a second ComfyUI on the same box has a
+  live fleet on the same Sparks. Its actors kept every host "alive" for the
+  check that releases the old fleet, until this ComfyUI was restarted. That
+  check, and the one that ends such a stop early, now leave out the actors of
+  another 1.5.0 driver that runs on this box, and the probe's log line counts
+  them. The driver still restarts no Worker by itself while that other fleet's
+  actors run ([TROUBLESHOOTING #87](docs/TROUBLESHOOTING.md#87-a-log-line-says-the-abandoned-lease-wedge-healed-and-the-render-paid-a-respawn)).
 - Fix: a bring-up that failed while a Worker loop was frozen left the
   process its queued spawn started when the loop resumed running for good,
   and the session refused every render until ComfyUI restarted, which did
@@ -4341,8 +4358,9 @@ sections after them list every change.
   these Workers, on any machine, and give `dgxm restart`, which ends it at once
   with every other actor, only for when no other render runs; and `dgxm doctor`,
   run on the driver's box, lists such a process on every host once its
-  driver is gone. Each actor now carries the boot id of its driver's box
-  (`DGXM_DRIVER_BOOT`), so a doctor on another box says nothing of it.
+  driver is gone. Each actor now carries the boot id and the process namespace
+  of its driver (`DGXM_DRIVER_BOOT`), so a doctor on another box, or on the
+  host of a driver's container, says nothing of it.
   With `auto_heal` on, the next render or Reset attached mesh no longer
   refuses while the frozen loop that may hold the spawn still runs: it
   restarts every Worker service itself, once for that bring-up, and builds a

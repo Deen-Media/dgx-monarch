@@ -410,8 +410,18 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   the replacement latch. A cluster host leaves out only a process it can place
   as another program's (a live non-loop parent with no Worker loop above it,
   the same session, no ledger row: `cli/fleet_placement`); whatever it cannot
-  place still counts. Supervision text, an unanswered probe, and every other
-  result leave the latch set. See [TROUBLESHOOTING.md #51](TROUBLESHOOTING.md#51-a-worker-actor-outlives-its-client-and-holds-tens-of-gib)
+  place still counts. Each host also says which driver started what it counted,
+  and the driver leaves out, for this release and for the proof that ends a
+  stop, only the actors of another driver that it can see running
+  (`cli/driver_marker`). A driver marker is a process id and a start time and,
+  since 1.5.0, the boot and process namespace they count in. It is looked up
+  only there; anywhere else it says nothing about its driver, neither alive nor
+  gone. The marker of an older driver names no such place: the sweep looks it
+  up in any process table, as before, and this check counts its actors. The
+  count itself keeps the other driver's actors, because an automatic Worker
+  restart would end them. Supervision text, an unanswered probe, and every
+  other result leave the latch set. See [TROUBLESHOOTING.md
+  #51](TROUBLESHOOTING.md#51-a-worker-actor-outlives-its-client-and-holds-tens-of-gib)
   and
   [#87](TROUBLESHOOTING.md#87-a-log-line-says-the-abandoned-lease-wedge-healed-and-the-render-paid-a-respawn).
 - The driver sets Monarch's proc-state query limit (`get_proc_state_max_idle`)
@@ -6208,7 +6218,7 @@ exceptions are:
 |---|---:|---|
 | `mesh.py` | 690 | driver mesh lifecycle, actor dispatch, teardown, and recovery orchestration; deliberate-recycle outcomes live in `mesh_recycle.py`, creation publication in `mesh_creation.py`, worker-policy broadcast and process-group setup in `mesh_setup_transition.py`, behavior probes in `monarch_semantics.py`, and diagnostic composition in `error_utils.py` |
 | `cli/doctor.py` | 765 | user-facing preflight plus the hardware failure catalogue |
-| `cli/actor_reaper.py` | 603 | procfs actor identity, orphan provenance, the termination sequence and the doctor report; the read-only liveness answer the driver asks after a stop times out lives in `actor_liveness.py`, and a candidate's parent is settled in `actor_parent.py` |
+| `cli/actor_reaper.py` | 603 | procfs actor identity, orphan provenance, the termination sequence and the doctor report; the read-only liveness answer the driver asks after a stop times out lives in `actor_liveness.py`, a candidate's parent is settled in `actor_parent.py`, and what its driver marker can say here in `driver_marker.py` |
 | `adoption_evidence.py` | 726 | opt-in, request-bound resident-adoption authority, full-file identity/cache, and strict worker/result validation; the render path retains only narrow integration hooks; the stat record and the load's stat keys live in `gate_artifacts.py` |
 | `actor/unbake.py` | 692 | byte-verified checkpoint capture/restore engine |
 | `config.py` | 638 | typed cluster schema, fabric profiles, validation, and TOML rendering; strict table-key vocabulary lives in `config_schema.py` |

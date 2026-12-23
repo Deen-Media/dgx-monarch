@@ -2889,16 +2889,28 @@ actor even after `dgxm restart`.
 host and the local host, even without cluster.toml. `dgxm reap --grace 300`
 requires that much orphan dwell time, or process age if dwell was not recorded.
 The sweep is safe during rendering: it leaves live owners, children of live
-Worker services, and uncertain identities alone.
+Worker services, and uncertain identities alone. A ComfyUI in a container
+counts as a live owner too (since 1.5.0; before, a sweep on the host stopped
+its actors, because the process id it had inside named nothing on the host).
 
 Only proven strays are signalled, with `(pid, start time)` rechecked in procfs
 immediately before SIGTERM, then SIGKILL if needed. Attribution accounts for
 reparenting to init/subreapers, dead owners, and parent services born after the
 candidate. The driver embeds its identity in spawned-worker environments;
 processes cannot expose later environment writes through `/proc/<pid>/environ`.
-An inspection error, remote timeout, incomplete sweep, or survivor makes the
-host UNKNOWN/failed and the command nonzero. No signal or success line is
-proof of cleanup unless the sweep settled; repair the host/transport and retry.
+That identity is a process id and a start time, with the boot id and process
+namespace they count in (`DGXM_DRIVER_BOOT`, since 1.5.0). Only a sweep in that
+same place looks such a driver up. On another host, or on the host of a
+container with process numbers of its own, the actor's live parent decides, and
+an actor whose driver ended inside such a container can then stay `held`: run
+`dgxm reap` inside that container. The actors of a ComfyUI with an older pack
+name no such place, and every sweep looks their driver up in its own process
+table, as before. So a sweep with a cluster.toml that does not name their
+Worker's address can still stop them while that ComfyUI runs on another box or
+in a container. An inspection error, remote timeout, incomplete sweep, or
+survivor makes the host UNKNOWN/failed and the command nonzero. No signal or
+success line is proof of cleanup unless the sweep settled; repair the
+host/transport and retry.
 
 **Automatic cleanup:** the driver renews actor leases. After 300 seconds
 without renewal by default, the actor logs `dgxm-reap:` and exits. Inspect
@@ -5344,7 +5356,9 @@ ComfyUI's render, so they send you to every ComfyUI that uses these Workers
 first, on any machine (`dgxm status` does not show their renders), and to
 `dgxm restart` only once every other render is finished or stopped. `dgxm doctor`, run on the driver's
 box, lists such a process on any host as a stray actor once its driver is
-gone (a `<host> stray actor procs` row for each other host). A host that cannot list its loops is
+gone (a `<host> stray actor procs` row for each other host). For a driver in a
+container that is a doctor in that container; the host's own doctor cannot look
+that driver up and says nothing. A host that cannot list its loops is
 named too: once no other ComfyUI renders on these Workers, run `dgxm up`,
 which syncs the current package (one too old to
 list loops is the usual cause) and restarts the Worker service on every host;
@@ -6625,7 +6639,20 @@ own session (not adopted by the user manager), and with no row in the
 host's ledger. The probe line names them (`foreign=N ... pids ...`), and
 nothing signals them. Any process the check cannot place that way still
 counts. A local fleet's check, whose actors are the driver's own children,
-still counts every actor process.
+places no process that way.
+
+A second ComfyUI with a fleet on the same Sparks no longer keeps this check
+alive either (since 1.5.0; before, every render and Reset was refused for as
+long as that other fleet stayed attached, or until this ComfyUI was restarted).
+Actors that name another driver which runs now, on the same box as this ComfyUI
+and not in another container, are left out, and the probe line says how many
+(`others=N`). Actors with no such name, those of a driver that is gone, and
+those of a ComfyUI with an older pack, on another box or in another container
+still count: finish that other ComfyUI's work and press its **Reset attached
+mesh**, or restart this ComfyUI. The automatic Worker restart
+([#1](#self-heal-default-on)) and the check after a failed bring-up
+([#69](#69-worker-bring-up-is-interrupted-during-spawn-rollback-or-client-lease-startup))
+still count the second ComfyUI's actors too.
 
 All hosts must report gone before the fleet is considered gone. Any live
 process keeps it alive; incomplete evidence stays unknown. Either blocks

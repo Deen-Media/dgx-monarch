@@ -13,8 +13,11 @@ this module's invocation, preventing self-matches.
 
 Ownership markers are read from children: procfs does not reflect a process's
 later ``os.environ`` writes. The driver puts its identity in the environment
-inherited by children. A live owner or inconclusive evidence yields ``held``;
-these candidates are reported but never signalled, to protect live renders.
+inherited by children, and only the boot and process namespace it was planted
+in can look it up (``driver_marker``): on another host, or on the host of a
+container, that pid names nothing. A live owner or inconclusive evidence
+yields ``held``; these candidates are reported but never signalled, to protect
+live renders.
 """
 from __future__ import annotations
 
@@ -29,7 +32,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from . import actor_ledger, actor_stop_accounting, fleet_placement
+from . import actor_ledger, actor_stop_accounting, driver_marker, fleet_placement
 from . import proc_identity as pi
 from .actor_liveness import LIVENESS_MAX_PIDS as LIVENESS_MAX_PIDS
 from .actor_liveness import LIVENESS_SCHEMA as LIVENESS_SCHEMA
@@ -159,6 +162,7 @@ def scan(
     excluded = {self_pid, 1, 0, *pi.ancestry(self_pid, proc_root)}
     rows = _ledger_rows(actor_ledger.read_ledger(ledger_file, proc_root=proc_root))
     uptime = pi.uptime_s(proc_root)
+    here = driver_marker.scope(proc_root)
 
     procs: dict[int, pi.ProcInfo] = {}
     candidates: list[pi.ProcInfo] = []
@@ -191,7 +195,7 @@ def scan(
     counts = pi.established_counts([info.pid for info in candidates], proc_root)
     return [
         _classify(info, procs, rows, loop_addresses, proc_root, uptime,
-                  counts.get(info.pid, 0), sizes)
+                  counts.get(info.pid, 0), here, sizes)
         for info in candidates
     ]
 
@@ -207,23 +211,27 @@ def _classify(
     proc_root: str,
     uptime: float,
     established: int,
+    here: str,
     sizes: bool = True,
 ) -> ActorProc:
     info, parent, unread = settle_parent(info, procs, proc_root)
     if unread:
         # A parent that is there but will not read may be a live owner.
         provenance = HELD
-    elif info.ppid <= 1 or parent is None:
+    elif parent is not None and driver_marker.is_driver(parent, info.owner, proc_root):
+        provenance = HELD
+    elif parent is None or (info.ppid <= 1 and pi.loop_argv_address(parent.argv) is None):
+        # In a container process 1 can be the driver or the Worker loop itself.
         provenance = ORPHAN
     elif _loop_owned(parent.argv, addresses):
         # An actor cannot be a child of a loop that started after it: that is
         # a restarted loop (or a recycled pid) inheriting nothing.
         provenance = ORPHAN if parent.starttime > info.starttime else LOOP_CHILD
-    elif info.owner is not None:
+    elif (driver_alive := driver_marker.driver_alive(info.pid, info.owner, here, proc_root)) is not None:
         # The inherited marker identifies the spawning driver by (pid, starttime).
         # Keep the actor while that driver lives; otherwise classify it as orphaned.
-        provenance = (
-            HELD if pi.alive(info.owner[0], info.owner[1], proc_root) else ORPHAN)
+        # A marker planted in another scope says neither: the parent decides below.
+        provenance = HELD if driver_alive else ORPHAN
     elif pi.loop_argv_address(parent.argv) is not None:
         provenance = HELD
     elif _adopted(info, proc_root):

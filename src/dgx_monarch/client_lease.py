@@ -32,7 +32,7 @@ MAX_LEASE_S = actor_lifetime.MAX_LEASE_S
 GRACE_ENV = "DGXM_REAP_GRACE_S"
 DISABLE_ENV = "DGXM_DISABLE_ACTOR_REAPER"
 DRIVER_ENV = "DGXM_DRIVER"
-# The boot the marker's pid and start time belong to (cli/stray_actors.py).
+# The boot and process namespace the marker's pid and start time belong to (cli/driver_marker.py).
 DRIVER_BOOT_ENV = "DGXM_DRIVER_BOOT"
 MAX_CONSECUTIVE_FAILURES = 3
 # A raised cast never arrived, so retry inside the grace while bounding faults
@@ -104,7 +104,7 @@ def plant_driver_marker(environ: MutableMapping[str, str] | None = None) -> str:
     writes. Children inherit the marker, allowing the sweep to distinguish a
     live `(pid, starttime)` owner from a dead one.
     """
-    from .cli import proc_identity
+    from .cli import driver_marker, proc_identity
 
     target = os.environ if environ is None else environ
     marker = proc_identity.driver_identity()
@@ -115,9 +115,9 @@ def plant_driver_marker(environ: MutableMapping[str, str] | None = None) -> str:
         # dead, which would let the sweep read this live driver's actors as
         # orphans. No marker reads as `held`.
         target.pop(DRIVER_ENV, None)
-    boot = proc_identity.boot_id() if marker else ""
-    if boot:
-        target[DRIVER_BOOT_ENV] = boot
+    scope = driver_marker.scope() if marker else ""
+    if scope:
+        target[DRIVER_BOOT_ENV] = scope
     else:
         target.pop(DRIVER_BOOT_ENV, None)
     # Empty is fail-closed as `held`; an unusable pair could falsely identify

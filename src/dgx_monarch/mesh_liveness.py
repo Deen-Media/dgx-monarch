@@ -9,6 +9,10 @@ channel; supervision text alone cannot prove process exit. Only fleet-wide
 * ``alive``: a live actor or ledger row.
 * ``unknown``: unreadable evidence, malformed output, or an unreachable host.
 
+The latch release and a stop's proof ask about this driver's own fleet, so
+they leave out the actors another ComfyUI on this box started, while it runs
+(cli/driver_marker). Every other question, a restart's above all, counts them.
+
 A zombie whose thread group is empty is gone, since it released its pages; a
 zombie leader whose other threads still run holds them all and is not
 (proc_identity.zombie_group). On the pair a dying actor with a 12 GiB model
@@ -36,6 +40,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import driver_exit, mesh_safety, mesh_teardown, restart_evidence
+from .cli import driver_marker
 from .log import get_logger
 
 log = get_logger(__name__)
@@ -112,8 +117,12 @@ export PYTHONPATH={pythonpath}
 """
 
 
-def _counts(payload: Any) -> dict[str, Any] | None:
-    """The four counts and the loop flag, or None when the line is not ours."""
+def _counts(payload: Any, own: bool = False) -> dict[str, Any] | None:
+    """The four counts and the loop flag, or None when the line is not ours.
+
+    ``counted`` is what decides (_verdict): every actor and live ledger row, less, with ``own``,
+    the ``others`` that another ComfyUI running on this box started.
+    """
     if not isinstance(payload, dict) or payload.get("schema") != _SCHEMA:
         return None
     fields: dict[str, Any] = {}
@@ -128,6 +137,11 @@ def _counts(payload: Any) -> dict[str, Any] | None:
     gens = payload.get("loop_gens")
     fields["loop_gens"] = (tuple(gens) if isinstance(gens, list) and all(
         isinstance(gen, str) and _GENERATION.fullmatch(gen) for gen in gens) else None)
+    # Who started what the host counted. An older package does not say, and then nothing is left out.
+    counted = max(fields["actors"], fields["ledger_rows_alive"])
+    drivers = driver_marker.whole_tally(payload.get("drivers"), counted)
+    fields["others"] = others = driver_marker.started_by_others(drivers) if own and drivers else 0
+    fields["counted"] = sum(drivers.values()) - others if drivers else counted
     # Another program's Monarch processes the host left out of its answer (cli/fleet_placement);
     # only named in the log, never part of the verdict. An older package sends none.
     foreign = payload.get("foreign")
@@ -143,7 +157,7 @@ def _verdict(fields: dict[str, Any]) -> str:
     An unreadable process and a live actor both keep the latch, but only a live
     actor names something the operator can inspect.
     """
-    if fields["actors"] or fields["ledger_rows_alive"]:
+    if fields["counted"]:
         return ALIVE
     if fields["unreadable"]:
         return UNKNOWN
@@ -158,14 +172,15 @@ def _log_probe(address: str, answer: str, fields: dict[str, Any] | None) -> None
     # A host that did not answer prints -1 rather than 0: nobody counted zero.
     view = fields or {"actors": -1, "zombies": -1, "unreadable": -1,
                       "ledger_rows_alive": -1, "loop_alive": None}
-    foreign = tuple(view.get("foreign") or ())
+    foreign, others = tuple(view.get("foreign") or ()), view.get("others") or 0
     log.warning(
         "liveness probe host=%s answer=%s actors=%d zombies=%d unreadable=%d "
-        "ledger_alive=%d loop_alive=%s%s",
+        "ledger_alive=%d loop_alive=%s%s%s",
         address, answer, view["actors"], view["zombies"], view["unreadable"],
         view["ledger_rows_alive"], _loop_text(view["loop_alive"]),
         (f" foreign={len(foreign)} (another program's Monarch processes, left out: pids "
-         f"{','.join(str(pid) for pid in foreign[:8])})") if foreign else "")
+         f"{','.join(str(pid) for pid in foreign[:8])})") if foreign else "",
+        f" others={others} (another running ComfyUI's actors, not this fleet's)" if others else "")
 
 
 def probe_host(config: Any, host: Any, runner: Callable[..., Any],
@@ -175,7 +190,7 @@ def probe_host(config: Any, host: Any, runner: Callable[..., Any],
 
 
 def _ask_host(config: Any, host: Any, runner: Callable[..., Any],
-              timeout_s: float) -> tuple[str, dict[str, Any] | None]:
+              timeout_s: float, own: bool = False) -> tuple[str, dict[str, Any] | None]:
     """One host's answer and the fields it rests on (None when it did not answer)."""
     address = str(getattr(host, "address", "") or getattr(host, "name", ""))
     addresses = tuple(str(entry.address)
@@ -201,7 +216,7 @@ def _ask_host(config: Any, host: Any, runner: Callable[..., Any],
     # JSON is in a state this driver does not understand.
     if code == 0 and len(lines) == 1:
         try:
-            fields = _counts(json.loads(lines[0]))
+            fields = _counts(json.loads(lines[0]), own)
         except ValueError:
             fields = None
     if code != 0:
@@ -266,8 +281,8 @@ def _offer_scan(scanner: Callable[[], Any], holder: list, done: Any) -> bool:
     return True
 
 
-def _local_answer(scanner: Callable[[], Any] | None,
-                  budget_s: float = PROBE_HOST_BUDGET_S) -> tuple[str, str]:
+def _local_answer(scanner: Callable[[], Any] | None, budget_s: float = PROBE_HOST_BUDGET_S,
+                  own: bool = False) -> tuple[str, str]:
     """Run the in-process scan on the shared worker, under the host deadline (or ``budget_s``, if shorter).
 
     Never raises, and never waits on anything but its own deadline.
@@ -287,7 +302,7 @@ def _local_answer(scanner: Callable[[], Any] | None,
     payload, exc = holder[0]
     if exc is not None:
         return UNKNOWN, f"the local liveness scan failed ({type(exc).__name__})"
-    fields = _counts(payload)
+    fields = _counts(payload, own)
     if fields is None:
         return UNKNOWN, "the local liveness scan returned an unreadable answer"
     answer = _verdict(fields)
@@ -298,10 +313,11 @@ def _local_answer(scanner: Callable[[], Any] | None,
 def probe_fleet(handle: Any, *, now: Callable[[], float] = time.monotonic,
                 runner: Callable[..., Any] | None = None,
                 scanner: Callable[[], Any] | None = None,
-                budget_s: float | None = None) -> LivenessEvidence:
+                budget_s: float | None = None, own: bool = False) -> LivenessEvidence:
     """Ask every configured host, then fold. Gone needs every host to say gone.
 
     ``budget_s`` cuts the fleet budget (a stop's proof asks with the time its wait has left).
+    ``own`` asks about this driver's own fleet: another running ComfyUI's actors do not count.
     """
     fleet_budget = PROBE_FLEET_BUDGET_S if budget_s is None else max(0.05, min(PROBE_FLEET_BUDGET_S, budget_s))
     config = getattr(handle, "config", None)
@@ -313,7 +329,7 @@ def probe_fleet(handle: Any, *, now: Callable[[], float] = time.monotonic,
     started = now()
     stamp = time.monotonic()
     if not hosts:
-        answer, detail = _local_answer(scanner, fleet_budget)
+        answer, detail = _local_answer(scanner, fleet_budget, own)
         return LivenessEvidence(answer, (("local", answer),), stamp, detail)
     if runner is None:
         from .cli import lifecycle
@@ -326,7 +342,7 @@ def probe_fleet(handle: Any, *, now: Callable[[], float] = time.monotonic,
         host = hosts[0]
         remaining = fleet_budget - (now() - started)
         if remaining > 0.0:
-            host_answer, fields = _ask_host(config, host, runner, min(PROBE_HOST_BUDGET_S, remaining))
+            host_answer, fields = _ask_host(config, host, runner, min(PROBE_HOST_BUDGET_S, remaining), own)
             if time.monotonic() < wall_deadline:
                 per_host[0] = (str(host.address), host_answer)
                 loops[0] = (str(host.address), None if fields is None else fields["loop_gens"])
@@ -343,7 +359,7 @@ def probe_fleet(handle: Any, *, now: Callable[[], float] = time.monotonic,
         host_answer = UNKNOWN
         fields: dict[str, Any] | None = None
         try:
-            host_answer, fields = _ask_host(config, host, runner, host_budget)
+            host_answer, fields = _ask_host(config, host, runner, host_budget, own)
         except Exception:
             host_answer, fields = UNKNOWN, None
         with changed:
@@ -417,13 +433,14 @@ def fleet_gone(handle: Any, *, runner: Callable[..., Any] | None = None,
 
     The latch release's question (try_release), asked while a stop after a
     reported Worker death still waits on Monarch's report (mesh_stop.stop_procs).
-    A fleet-wide gone ends that wait: no actor, no live ledger row and no
-    unreadable process on any host, so nothing remains to stop. The evidence
-    is kept on the handle, where the release reads it within its window.
+    A fleet-wide gone ends that wait: no actor or live ledger row that can be
+    this fleet's and no unreadable process on any host, so nothing of it
+    remains to stop. The evidence is kept on the handle, where the release
+    reads it within its window.
     """
     if driver_exit.exiting():
         return False
-    evidence = probe_fleet(handle, runner=runner, scanner=scanner, budget_s=budget_s)
+    evidence = probe_fleet(handle, runner=runner, scanner=scanner, budget_s=budget_s, own=True)
     if driver_exit.exiting():
         return False
     try:
@@ -466,7 +483,7 @@ def try_release(handle: Any, *, runner: Callable[..., Any] | None = None,
         return False
     evidence = _still_answers(getattr(handle, "_liveness_evidence", None))
     if evidence is None:
-        evidence = probe_fleet(handle, runner=runner, scanner=scanner)
+        evidence = probe_fleet(handle, runner=runner, scanner=scanner, own=True)
         if driver_exit.exiting():  # an exit during the probe: no latch change and no line
             return False
         handle._liveness_evidence = evidence
