@@ -9,10 +9,13 @@ the simulated Worker decodes in a thread of its own.
 """
 from __future__ import annotations
 
+import ast
 import functools
+import inspect
 import logging
 import os
 import sys
+import textwrap
 import types
 from types import SimpleNamespace
 
@@ -30,6 +33,7 @@ from test_vae_decode_driver_side import vae_folder as vae_folder
 from test_vae_decode_driver_side import wrappers as wrappers
 from test_vae_decode_split_comfy import _handle, _Ranks, same_bytes
 from test_vae_decode_split_comfy import comfy as comfy
+from vae_decode_witness import comfys_own
 
 OUTSIDE = "a function from outside ComfyUI and torch"
 FAMILIES = ["wan21", "wan22", "hunyuan_video", "hunyuan_video15", "ltx", "ltx_na", "minimax_h3"]
@@ -83,6 +87,44 @@ def test_one_custom_node_with_a_setting_per_host_ends_the_split(comfy, case, mon
     assert census(vae) == stock
 
 
+def _scaled_source(stock) -> str:
+    """The function's own source, with its answer multiplied by a value from the environment."""
+    tree = ast.parse(textwrap.dedent(inspect.getsource(stock)))
+
+    class Scaled(ast.NodeTransformer):
+        def visit_Return(self, node):
+            scale = ast.parse("float(os.environ.get('SOME_PACK_SCALE', '1'))", mode="eval").body
+            node.value = ast.BinOp(node.value, ast.Mult(), scale)
+            return node
+
+    body = Scaled().visit(tree).body[0]
+    body.decorator_list = []
+    body.body.insert(0, ast.parse("import os").body[0])
+    return ast.unparse(ast.fix_missing_locations(tree))
+
+
+@pytest.mark.parametrize("form", ["a module named comfy.some_pack", "the namespace of ComfyUI's module"])
+@pytest.mark.parametrize("case", FAMILIES)
+def test_code_that_only_calls_itself_comfyuis_ends_the_split(comfy, case, form, monkeypatch):
+    with torch.inference_mode():
+        vae, _, _ = _generated(comfy, case)
+    layer = _layer(case)
+    before, stock, made = census(vae), vars(layer)["forward"], {}
+    if form == "a module named comfy.some_pack":
+        pack = types.ModuleType("comfy.some_pack")
+        vars(pack).update(torch=torch, os=os, stock=stock)
+        monkeypatch.setitem(sys.modules, "comfy.some_pack", pack)
+        exec("def forward(self, *args, **kwargs):\n"  # noqa: S102 - fixed test sources
+             "    return stock(self, *args, **kwargs) * float(os.environ.get('SOME_PACK_SCALE', '1'))\n", vars(pack), made)
+    else:
+        exec(_scaled_source(stock), stock.__globals__, made)  # noqa: S102 - ComfyUI's own source with one change
+    with monkeypatch.context() as patch:
+        patch.setattr(layer, "forward", made["forward"])
+        with pytest.raises(NoCensus, match="forward, which is not in ComfyUI's own file of that module"):
+            census(vae)
+    assert census(vae) == before
+
+
 @pytest.mark.parametrize("case", FAMILIES)
 def test_a_custom_node_that_leaves_the_decoder_alone_changes_nothing(comfy, case, monkeypatch):
     import comfy.samplers
@@ -131,8 +173,7 @@ def _replace(path: str, monkeypatch, model) -> None:
         monkeypatch.setattr(wan, "torch_cat_if_needed", functools.partial(pack.join))
     elif path == "read from its module":
         monkeypatch.setattr(ops, "some_pack", pack, raising=False)
-        made: dict = {}
-        exec("def extra(self, x):\n    return some_pack.forward(self, x)\n", vars(ops), made)  # noqa: S102
+        made = comfys_own(monkeypatch, ops, "def extra(self, x):\n    return some_pack.forward(self, x)\n")
         monkeypatch.setattr(ops.disable_weight_init.Conv3d, "extra", made["extra"], raising=False)
     elif path == "layer class":
         made = type("AddedNorm", (torch.nn.RMSNorm, ops.CastWeightBiasOp), {"forward": pack.forward})
@@ -152,13 +193,11 @@ def _replace(path: str, monkeypatch, model) -> None:
         monkeypatch.setattr(torch.nn.modules.conv._ConvNd, "extra_repr", pack.Block())
     elif path == "added to torch and used":
         monkeypatch.setattr(torch.nn.Module, "some_pack_scale", pack.forward, raising=False)
-        made = {}
-        exec("def forward(self, x):\n    return self.some_pack_scale(x)\n", vars(wan), made)  # noqa: S102
+        made = comfys_own(monkeypatch, wan, "def forward(self, x):\n    return self.some_pack_scale(x)\n")
         monkeypatch.setattr(wan.RMS_norm, "forward", made["forward"])
     elif path == "added to torch and read as text":
         monkeypatch.setattr(torch.nn.Module, "some_pack_scale", pack.forward, raising=False)
-        made = {}
-        exec("def forward(self, x):\n    return getattr(self, 'some_pack_scale')(x)\n", vars(wan), made)  # noqa: S102
+        made = comfys_own(monkeypatch, wan, "def forward(self, x):\n    return getattr(self, 'some_pack_scale')(x)\n")
         monkeypatch.setattr(wan.RMS_norm, "forward", made["forward"])
     elif path == "torch base static method":
         monkeypatch.setattr(torch.nn.RMSNorm, "extra_repr", staticmethod(pack.forward))
@@ -205,10 +244,10 @@ def test_a_layer_that_reads_a_class_fact_the_census_leaves_out_ends_the_split(co
 
     with torch.inference_mode():
         vae, _, _ = _generated(comfy, "wan21")
-    made: dict = {}
-    exec("class disable_weight_init:\n"  # noqa: S102
-         "    class AddedNorm(torch.nn.RMSNorm, CastWeightBiasOp):\n"
-         f"        def forward(self, input):\n            return input * {read.format(name)}\n", vars(ops), made)
+    made = comfys_own(monkeypatch, ops, (
+        "class disable_weight_init:\n"
+        "    class AddedNorm(torch.nn.RMSNorm, CastWeightBiasOp):\n"
+        f"        def forward(self, input):\n            return input * {read.format(name)}\n"))
     layer = made["disable_weight_init"].AddedNorm
     setattr(layer, name, 2)
     monkeypatch.setattr(ops.disable_weight_init, "AddedNorm", layer, raising=False)

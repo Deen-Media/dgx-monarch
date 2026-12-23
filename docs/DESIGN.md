@@ -2217,15 +2217,29 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   it holds passes too, because one of torch's decorators around a custom
   function looks like torch's own. A compiled function must belong to one
   of the libraries or to Python. Any other callable object or descriptor
-  ends the split. Two things are excused: a helper a library adds to a
-  torch class under a name that torch does not define and no decoder or
-  torch code uses, and `reset_parameters`, which torch runs only while it
+  ends the split. einops and comfy-kitchen reach their implementation through
+  a table and not by name, so einops' torch backend and each backend's version
+  of a comfy-kitchen function that the decoder calls are checked as well. A
+  kernel that an extension registers for one of torch's own operators, through
+  `torch.library` or from compiled code, is not detected. Two things are excused: a helper a library adds to a
+  torch class under a name that neither the class nor a base of it defines
+  and no decoder or torch code uses, and `reset_parameters`, which torch runs only while it
   builds a layer.
-  Two more things can answer torch's calls without replacing any code, so
-  they also end the split (`vae_decode_outside.check_overrides`): an active
-  torch function or dispatch mode, which includes
-  `torch.set_default_device`, and a weight whose class is neither
-  `torch.nn.Parameter` nor `torch.Tensor`.
+  Three more things can change what torch's calls compute without replacing
+  any code, so they also end the split
+  (`vae_decode_outside.check_overrides`): an active torch function or
+  dispatch mode, which includes `torch.set_default_device`, an active
+  `torch.autocast`, which belongs to one thread of one process, and a weight
+  whose class is neither `torch.nn.Parameter` nor `torch.Tensor`.
+  `torch.backends.cudnn.benchmark`, which `--fast autotune` turns on, ends it
+  too: with it each process picks its convolution kernels by its own timing.
+
+  ComfyUI's code is compared, not trusted, so a function counts as ComfyUI's
+  only when it is in the file of its module in the loaded ComfyUI folder
+  (`vae_decode_outside.check_comfys_own`). A custom node can name its module
+  `comfy.something` or run code in the namespace of one of ComfyUI's modules.
+  For a function behind `functools.lru_cache` the census follows the function
+  that the cache calls, since its `__wrapped__` is a label anybody can set.
 
   DGX Monarch's own replacements are looked through to the function they
   stand in front of.
@@ -2413,16 +2427,29 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   shape is hashed by value at the VAE's compute dtype, a file entry the model
   does not hold is hashed by its bytes in the file (LTX 2.5's VAE file has
   one, `decoder.type_emb`, which ComfyUI neither builds nor reads), and a
-  model entry the file does not supply is framed by name, shape and dtype
-  (HunyuanVideo 1.5's VAE has eight `temb_proj` tensors that ComfyUI builds
-  and leaves holding whatever memory they were given). So every byte the file
+  model entry the file does not supply is framed by name, sizes and dtype
+  (HunyuanVideo 1.5's VAE has eight `temb_proj` tensors that the published
+  file lacks. ComfyUI builds them with any content, and its DynamicVRAM loader
+  with the two sizes turned). So every byte the file
   supplies counts, and a driver whose ComfyUI runs DynamicVRAM, which keeps an
   F16 file's weights in F16 and casts them at each call, matches a Worker that
   built the same file in bf16. There the digest reads each weight after that
-  cast. What is not proven: the value of a framed
-  entry, which neither side compares; a model whose code reads one stays on
-  the driver only if a framed name, shape or dtype differs. A side declines,
-  naming the cause and at most one key of each kind, on a file that is not
+  cast. A `Linear` that this loader builds without weights records no dtype;
+  ComfyUI casts it to the dtype of its input, which is the VAE's. A weight that
+  lies in memory in another order than the file has it keeps the decode on the
+  driver, because a convolution over it can differ in the last bit. A custom
+  node that sets `channels_last` leaves such weights behind. The strides
+  decide, since a 1x1 convolution's values lie in the same places in both
+  orders and torch still picks its kernel by the strides. ComfyUI's own
+  loaders keep the file's order, so a stock load never meets this check. The
+  weights of MiniMax H3's encoder are left out: ComfyUI itself rearranges
+  them on the GPU at an encode, and no decode runs them. A MiniMax H3 decode
+  after VAE Encode therefore still splits. Every function of that VAE that gets
+  a unit's latent or pixels is held to a reviewed version, so a later ComfyUI
+  whose decode uses the encoder stays on the driver. What is not proven: the value of a framed entry, which neither side
+  compares; a model whose code reads one stays on the driver only if a
+  framed name, size or dtype differs. A side declines, naming the cause and
+  at most one key of each kind, on a file that is not
   safetensors, a header it cannot read, an entry held with another shape or
   as no tensor, a file entry the model does not hold beside a model entry
   the file does not supply, which is what a loader that renamed or converted

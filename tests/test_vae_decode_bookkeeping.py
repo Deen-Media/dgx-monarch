@@ -9,6 +9,7 @@ import pytest
 
 from dgx_monarch import vae_decode_census as code
 from test_vae_decode_split_comfy import comfy as comfy
+from vae_decode_witness import stand_ins as stand_ins
 
 
 @pytest.mark.parametrize(("owner", "name", "field", "left", "right"), [
@@ -19,6 +20,7 @@ from test_vae_decode_split_comfy import comfy as comfy
     ("comfy.model_management", "reset_cast_buffers", "current_loaded_models", [1], [1, 2]),
 ])
 @pytest.mark.parametrize("published", [False, True])
+@pytest.mark.usefixtures("stand_ins")
 def test_a_name_and_signature_do_not_establish_a_bookkeeping_use(monkeypatch, owner, name, field, left, right,
                                                                 published):
     def proof(value):
@@ -39,6 +41,7 @@ def test_a_name_and_signature_do_not_establish_a_bookkeeping_use(monkeypatch, ow
 
 
 @pytest.mark.parametrize("gain", [2, 3])
+@pytest.mark.usefixtures("stand_ins")
 def test_a_closure_does_not_inherit_a_process_local_exception(monkeypatch, gain):
     module = types.ModuleType("comfy.model_management")
 

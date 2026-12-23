@@ -878,7 +878,9 @@ def _model(case):
     if case == "ltx":
         from comfy.ldm.lightricks.vae.causal_video_autoencoder import VideoVAE
 
-        config = {"dims": 3, "latent_channels": 128, "blocks": [["res_x", 1], ["compress_all", 1], ["res_x", 1]],
+        config = {"dims": 3, "latent_channels": 128,
+                  "encoder_blocks": [["res_x", 1], ["compress_all_res", {"multiplier": 1}], ["res_x", 1]],
+                  "decoder_blocks": [["res_x", 1], ["compress_all", 1], ["res_x", 1]],
                   "norm_layer": "pixel_norm", "patch_size": 4, "encoder_base_channels": 32, "decoder_base_channels": 32}
         return VideoVAE(config=config), 128
     assert case == "ltx_na"

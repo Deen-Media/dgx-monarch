@@ -19,7 +19,7 @@ from .vae_decode_code import _BUILTIN, _METADATA, _PLAIN, NoCensus, _outside, _R
 from .vae_decode_declarations import enum_descriptor_items, safe_enum_class, safe_enum_state
 from .vae_decode_graph import Graph, Settings, active_constructors
 from .vae_decode_instance import attributes
-from .vae_decode_outside import naming, refuse
+from .vae_decode_outside import cached, naming, refuse
 from .vae_decode_reads import _nested, bound, global_reads, is_type, reviewed_use
 from .vae_decode_state import _arguments, _selection, captures, global_writes, is_real_external_module, table_use
 from .vae_decode_wrappers import unsafe_init_ref, writes_local
@@ -346,9 +346,7 @@ def _scan_external_value(
             _scan_external_value(u, ctx, budget, depth + 1)
         return
     if type(value) is getattr(functools, "_lru_cache_wrapper", None):
-        if type(raw := vars(value).get("__wrapped__")) is not types.FunctionType:
-            raise NoCensus("an external cached wrapper cannot be verified")
-        inner = _cm_inner(raw, ctx, budget, depth)
+        inner = _cm_inner(cached(value), ctx, budget, depth)
         direct.add(id(inner))
         pending.append(inner) if id(inner) not in seen else None
         return

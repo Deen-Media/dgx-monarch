@@ -34,6 +34,8 @@ from dgx_monarch.gate_artifacts import artifact_signature
 from dgx_monarch.vae_decode_families import DECODE, DECODE_TILED, classify
 from test_vae_decode_split_comfy import _handle, _Ranks, same_bytes
 from test_vae_decode_split_comfy import comfy as comfy  # the fixture tests ask for by name
+from vae_decode_witness import comfys_own
+from vae_decode_witness import stand_ins as stand_ins
 
 TILED = {"tile_x": 8, "tile_y": 8, "overlap": 2, "tile_t": 2, "overlap_t": 1}
 
@@ -533,14 +535,13 @@ def test_this_packages_shims_on_either_side_leave_the_census_of_a_real_vae_as_it
         census(vae)
 
 
-def _new_layer(comfy_ops, scale: float) -> type:
+def _new_layer(monkeypatch, comfy_ops, scale: float) -> type:
     """A layer class as ComfyUI would define it inside ``comfy.ops.disable_weight_init``."""
-    made: dict = {}
-    exec("class disable_weight_init:\n"  # noqa: S102
-         "    class AddedNorm(torch.nn.RMSNorm, CastWeightBiasOp):\n"
-         "        def forward(self, input):\n"
-         f"            return super().forward(input) * {scale}\n", vars(comfy_ops), made)
-    return made["disable_weight_init"].AddedNorm
+    return comfys_own(monkeypatch, comfy_ops, (
+        "class disable_weight_init:\n"
+        "    class AddedNorm(torch.nn.RMSNorm, CastWeightBiasOp):\n"
+        "        def forward(self, input):\n"
+        f"            return super().forward(input) * {scale}\n"))["disable_weight_init"].AddedNorm
 
 
 def test_a_layer_class_comfyui_adds_is_compared_and_does_not_end_the_split(
@@ -558,7 +559,7 @@ def test_a_layer_class_comfyui_adds_is_compared_and_does_not_end_the_split(
     assert label not in census(vae)
     readings = []
     for scale in (1.0, 1.0, 2.0):  # one ComfyUI on two machines, then a changed one
-        monkeypatch.setattr(comfy_ops.disable_weight_init, "AddedNorm", _new_layer(comfy_ops, scale), raising=False)
+        monkeypatch.setattr(comfy_ops.disable_weight_init, "AddedNorm", _new_layer(monkeypatch, comfy_ops, scale), raising=False)
         readings.append(census(vae))
     assert label in readings[0]
     assert differences(readings[0], readings[1]) == []
@@ -655,6 +656,7 @@ def _own_copy(module):
     return copy
 
 
+@pytest.mark.usefixtures("stand_ins")
 def test_a_helper_of_the_vaes_module_rebound_on_the_driver_alone_keeps_every_unit_on_the_driver(
         comfy, vae_file, vae_folder, wrappers, monkeypatch, caplog):
     """The driver alone holds a changed ``comfy.ldm.wan.vae.torch_cat_if_needed``, a helper the Wan
@@ -811,6 +813,7 @@ def reviewed_h3_chunk(monkeypatch):
     return install
 
 
+@pytest.mark.usefixtures("stand_ins")
 def test_matching_unreviewed_h3_pixels_stay_local(comfy, h3_mesh, monkeypatch):
     from dgx_monarch import vae_decode_telemetry
     from dgx_monarch.vae_decode_census import census
@@ -836,6 +839,7 @@ def test_matching_unreviewed_h3_pixels_stay_local(comfy, h3_mesh, monkeypatch):
     assert not {"decode_temporal", "_adaptive_decode"} & set(vars(fsm))
 
 
+@pytest.mark.usefixtures("stand_ins")
 def test_the_real_h3_class_splits_through_the_entry_wrapper_with_the_census_on_both_sides(
         comfy, h3_mesh, monkeypatch, caplog, reviewed_h3_chunk):
     """The real ``MiniMaxH3VideoVAE`` class through ``_open``: ``classify`` admits it, the census is taken

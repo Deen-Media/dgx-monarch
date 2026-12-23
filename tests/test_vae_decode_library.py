@@ -7,6 +7,7 @@ in whatever form it comes, and a stock process must keep it.
 from __future__ import annotations
 
 import functools
+import sys
 
 import pytest
 import torch
@@ -16,6 +17,7 @@ from torch.utils._python_dispatch import TorchDispatchMode
 from dgx_monarch.vae_decode_attention import check_attention, sites
 from dgx_monarch.vae_decode_census import census
 from dgx_monarch.vae_decode_code import NoCensus
+from dgx_monarch.vae_decode_outside import _only_added, cached
 from test_vae_decode_coverage import _generated
 from test_vae_decode_outside import FAMILIES, OUTSIDE, _pack
 from test_vae_decode_split_comfy import comfy as comfy
@@ -114,6 +116,27 @@ def test_every_family_notices_code_below_its_layers(comfy, case, monkeypatch):
     assert census(vae) == stock
 
 
+@pytest.mark.parametrize("name", ["clamp_min", "expand_as", "permute", "type_as"])
+@pytest.mark.parametrize("case", FAMILIES)
+def test_a_tensor_method_from_the_compiled_base_is_checked_too(comfy, case, name, monkeypatch):
+    """torch's own class statement does not name these. Only library functions call them in some decoders."""
+    vae = _vae(comfy, case)
+    stock = census(vae)
+    with monkeypatch.context() as patch:
+        patch.setattr(torch.Tensor, name, _pack(SCALED, stock=getattr(torch.Tensor, name)).scaled)
+        with pytest.raises(NoCensus, match=OUTSIDE):
+            census(vae)
+    assert census(vae) == stock
+
+
+def test_no_name_that_torch_gives_a_tensor_passes_for_an_added_helper():
+    inherited = [name for name in vars(torch._C.TensorBase) if not name.startswith("__")]
+    assert len(inherited) > 600
+    assert [name for name in inherited if _only_added(torch.Tensor, name, frozenset())] == []
+    assert _only_added(torch.Tensor, "some_pack_helper", frozenset())
+    assert not _only_added(torch.Tensor, "some_pack_helper", frozenset({"some_pack_helper"}))
+
+
 @pytest.mark.parametrize("name", ["rearrange", "reduce", "_apply_recipe", "_prepare_transformation_recipe"])
 def test_code_inside_einops_is_checked_too(comfy, name, monkeypatch):
     import einops.einops
@@ -125,6 +148,107 @@ def test_code_inside_einops_is_checked_too(comfy, name, monkeypatch):
         if name == "rearrange":  # the decoder took this name from the package when it was imported
             patch.setattr("comfy.ldm.lightricks.vae.causal_video_autoencoder.rearrange", einops.einops.rearrange)
         with pytest.raises(NoCensus, match=OUTSIDE):
+            census(vae)
+    assert census(vae) == stock
+
+
+@pytest.mark.parametrize("name", ["transpose", "add_axis", "reshape"])
+@pytest.mark.parametrize("case", FAMILIES)
+def test_the_backend_einops_picks_is_checked_too(comfy, case, name, monkeypatch):
+    """einops reaches it through an object, so no name in its code leads there."""
+    from einops import _backends
+
+    vae = _vae(comfy, case)
+    stock = census(vae)
+    owner = next(owner for owner in _backends.TorchBackend.__mro__ if name in vars(owner))
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, name, _pack(SCALED, stock=getattr(owner, name)).scaled)
+        with pytest.raises(NoCensus, match=OUTSIDE):
+            census(vae)
+    assert census(vae) == stock
+
+
+@pytest.mark.parametrize("change", ["another object", "a function on the object"])
+def test_another_backend_for_einops_ends_the_split(comfy, change, monkeypatch):
+    from einops import _backends
+
+    vae = _vae(comfy, "ltx")
+    backend = _backends.get_backend(torch.zeros(1))
+    stock = census(vae)
+    with monkeypatch.context() as patch:
+        if change == "another object":
+            patch.setitem(_backends._type2backend, torch.Tensor, type("Backend", (_backends.TorchBackend,), {})())
+        else:
+            patch.setattr(backend, "transpose", _pack(SCALED, stock=backend.transpose).scaled, raising=False)
+        with pytest.raises(NoCensus, match="an object that is not its own"):
+            census(vae)
+    assert census(vae) == stock
+
+
+def test_the_versions_comfy_kitchen_picks_among_are_checked_too(comfy, monkeypatch):
+    """LTX's neighborhood attention reaches them through an operator and a table of backends."""
+    vae = _vae(comfy, "ltx_na")
+    stock = census(vae)
+    backends = sys.modules["comfy_kitchen.registry"].registry._backends
+    held = [backend for backend in backends.values() if "na3d" in vars(backend)]
+    assert held
+    for backend in held:
+        with monkeypatch.context() as patch:
+            patch.setattr(backend, "na3d", _pack(SCALED, stock=backend.na3d).scaled)
+            with pytest.raises(NoCensus, match=OUTSIDE):
+                census(vae)
+    with monkeypatch.context() as patch:
+        attention = torch.nn.functional.scaled_dot_product_attention
+        patch.setattr(torch.nn.functional, "scaled_dot_product_attention", _pack(SCALED, stock=attention).scaled)
+        with pytest.raises(NoCensus, match=OUTSIDE):
+            census(vae)
+    assert census(vae) == stock
+
+
+def test_a_cache_is_known_by_the_function_it_calls():
+    from dgx_monarch.vae_decode_code import _Reader
+    from dgx_monarch.vae_decode_graph import _ext_digest
+    from dgx_monarch.vae_decode_history import _scan_external_value
+
+    def stock(x):
+        return x
+
+    @functools.lru_cache
+    def makes(x):
+        return lambda: x
+
+    makes(1), makes(2)
+    assert cached(makes) is makes.__wrapped__, "a function among the results is not the one it calls"
+    labelled = functools.wraps(stock)(functools.lru_cache(lambda x: x * 2))
+    bare = functools.lru_cache(lambda x: x * 2)
+    del bare.__wrapped__
+    for wrapper in (labelled, bare, functools.lru_cache(len)):
+        for read in (cached, lambda value: _ext_digest(_Reader(), value, set(), [64], 0),
+                     lambda value: _scan_external_value(value, ([], {}, {}, set(), {}), [64])):
+            with pytest.raises(NoCensus, match="calls another function than the one it names"):
+                read(wrapper)
+
+
+@pytest.mark.parametrize("case, name", [("hunyuan_video", "nonlinearity"), ("wan21", "torch_cat_if_needed")])
+def test_a_cached_function_under_comfyuis_name_ends_the_split(comfy, case, name, monkeypatch):
+    from comfy.ldm.modules.diffusionmodules import model
+    from comfy.ldm.wan import vae as wan
+
+    vae, owner = _vae(comfy, case), wan if case == "wan21" else model
+    stock, plain = census(vae), getattr(owner, name)
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, name, functools.wraps(plain)(functools.lru_cache(_pack(SCALED, stock=plain).scaled)))
+        with pytest.raises(NoCensus, match="calls another function than the one it names"):
+            census(vae)
+    assert census(vae) == stock
+
+
+def test_kernels_chosen_by_timing_end_the_split(comfy, monkeypatch):
+    vae = _vae(comfy, "wan21")
+    stock = census(vae)
+    with monkeypatch.context() as patch:
+        patch.setattr(torch.backends.cudnn, "benchmark", True)
+        with pytest.raises(NoCensus, match="--fast autotune"):
             census(vae)
     assert census(vae) == stock
 
@@ -148,6 +272,22 @@ def test_a_mode_that_answers_torchs_calls_ends_the_split(comfy, case, mode):
     with mode(), pytest.raises(NoCensus, match="mode is active"):
         census(vae)
     assert census(vae) == stock
+
+
+@pytest.mark.parametrize("device, dtype", [("cpu", torch.bfloat16), ("cuda", torch.float16)])
+@pytest.mark.parametrize("case", FAMILIES)
+def test_autocast_ends_the_split(comfy, case, device, dtype, monkeypatch):
+    vae = _vae(comfy, case)
+    stock = census(vae)
+    was = torch.is_autocast_enabled(device)
+    torch.set_autocast_enabled(device, True)  # ``torch.autocast("cuda")`` turns itself off without a GPU
+    try:
+        with pytest.raises(NoCensus, match="autocast is active"):
+            census(vae)
+    finally:
+        torch.set_autocast_enabled(device, was)
+    with torch.autocast(device, dtype=dtype, enabled=False):
+        assert census(vae) == stock
 
 
 def test_a_weight_of_a_class_of_its_own_ends_the_split(comfy):

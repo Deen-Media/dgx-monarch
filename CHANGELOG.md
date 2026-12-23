@@ -3475,7 +3475,9 @@ sections after them list every change.
   includes a function put over one of torch's own that only torch's layers
   call, and one behind a torch decorator. The same holds for an attention
   function from a custom node or an installed attention package, so MiniMax
-  H3's VAE does not split under `--use-sage-attention`. The log line gives the
+  H3's VAE does not split under `--use-sage-attention`. The decode also stays
+  on the driver inside `torch.autocast`, with `--fast autotune`, and after a
+  custom node rearranged the VAE's weights in memory. The log line gives the
   reason and, where it can, names the function
   ([TROUBLESHOOTING #140](docs/TROUBLESHOOTING.md#140-a-vae-decode-did-not-split-over-the-workers)).
 - Worker-assisted VAE decode now checks that both processes use matching

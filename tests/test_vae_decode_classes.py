@@ -10,6 +10,7 @@ from dgx_monarch import vae_decode_census as code
 from dgx_monarch import vae_decode_env as env
 from test_vae_decode_split_comfy import comfy as comfy
 from vae_attention_helpers import own_digest
+from vae_decode_witness import stand_ins as stand_ins
 
 
 def _namespace(name, source, **bindings):
@@ -108,6 +109,7 @@ class Decoder(Module):
         assert proof(other) != before
 
 
+@pytest.mark.usefixtures("stand_ins")
 @pytest.mark.parametrize("module", ["comfy.ldm.modules.scaled", "video.math"])
 @pytest.mark.parametrize("path", _PATHS)
 def test_registered_attention_uses_the_class_behind_the_key(comfy, monkeypatch, path, module):

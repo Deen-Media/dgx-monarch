@@ -12,9 +12,11 @@ import json
 import mmap
 import multiprocessing
 import pickle
+import re
 import sys
 import threading
 from contextlib import contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -42,8 +44,17 @@ class MappedFile:
         return self.file.fileno()
 
 
-def as_served(monkeypatch):
-    """Leave this process as ComfyUI's start on a CUDA GPU and an earlier node leave a driver."""
+# How a driver may be started: which dtype its VAE computes in.
+VAE_FLAGS = {"default": None, "--bf16-vae": "bf16_vae", "--fp16-vae": "fp16_vae", "--fp32-vae": "fp32_vae"}
+
+
+def as_served(monkeypatch, dynamic=True, flag="default"):
+    """Leave this process as ComfyUI's start on a CUDA GPU and an earlier node leave a driver.
+
+    ``flag`` is one of ``VAE_FLAGS``. Without it a GPU takes the first dtype
+    of the family's list. Without ``dynamic``, ComfyUI was started with
+    ``--disable-dynamic-vram``.
+    """
     import comfy.cli_args
     import comfy.memory_management
     import comfy.model_management as management
@@ -52,9 +63,12 @@ def as_served(monkeypatch):
 
     native(monkeypatch)
     monkeypatch.setattr(comfy_aimdo.model_mmap, "ModelMMAP", MappedFile)
-    monkeypatch.setattr(comfy.model_patcher, "CoreModelPatcher", dynamic_patcher)
-    monkeypatch.setattr(comfy.memory_management, "aimdo_enabled", True)
+    if dynamic:
+        monkeypatch.setattr(comfy.model_patcher, "CoreModelPatcher", dynamic_patcher)
+        monkeypatch.setattr(comfy.memory_management, "aimdo_enabled", True)
     monkeypatch.setattr(comfy.cli_args.args, "cuda_malloc", True)
+    if VAE_FLAGS[flag] is not None:
+        monkeypatch.setattr(comfy.cli_args.args, VAE_FLAGS[flag], True)
     monkeypatch.setattr(management, "NUM_STREAMS", 2)
     monkeypatch.setitem(management.STREAMS, torch.device("cuda", 0), [object(), object()])
     monkeypatch.setitem(management.stream_counters, torch.device("cuda", 0), 1)
@@ -112,21 +126,54 @@ def in_prompt(work):
     return results[0]
 
 
-def _save(model, path, metadata=None):
+# What the header of each family's published VAE file lists: its dtypes and names, with "#" for the index of a block,
+# and how many sizes each entry has.
+PUBLISHED = json.loads((Path(__file__).parent / "vae_published_files.json").read_text())
+_DTYPES = {"F16": torch.float16, "BF16": torch.bfloat16, "F32": torch.float32}
+
+
+def published(family):
+    """``{name: (dtype, number of sizes)}`` of the family's published file."""
+    return {name: (_DTYPES[dtype], sizes) for dtype, names in PUBLISHED[family]["entries"].items()
+            for name, sizes in names.items()}
+
+
+def as_published(name):
+    return re.sub(r"(?<=\.)\d+(?=\.|$)", "#", name)
+
+
+def missing(family, model):
+    """The entries of ``model`` that the family's published file does not list, by their published names."""
+    return {as_published(key) for key in model.state_dict()} - published(family).keys()
+
+
+def _save(family, model, path, metadata=None):
+    """Random weights for ``model``, in a file like the family's published one.
+
+    An entry has the published dtype. One that the published file lacks is
+    missing here too, and one that ComfyUI builds nothing for is added.
+    """
     from safetensors.torch import save_file
 
-    generator = torch.Generator().manual_seed(11)
-    save_file({key: torch.randn(value.shape, generator=generator) * 0.05 if value.is_floating_point()
-               else value.clone().contiguous() for key, value in model.state_dict().items()}, str(path), metadata)
+    generator, entries, state = torch.Generator().manual_seed(11), published(family), {}
+    for key, value in model.state_dict().items():
+        dtype, sizes = entries.get(as_published(key), (None, None))
+        if dtype is not None:
+            assert value.is_floating_point() and value.dim() == sizes, key
+            state[key] = (torch.randn(value.shape, generator=generator) * 0.05).to(dtype)
+    held = {as_published(key) for key in model.state_dict()}
+    state.update({name: torch.randn([4] * sizes, generator=generator).to(dtype)
+                  for name, (dtype, sizes) in entries.items() if name not in held and "#" not in name})
+    save_file(state, str(path), metadata)
 
 
 def save_family(family, path):
     """A file of small random weights for ``family``. Call it before ``as_served``, which builds without weights."""
-    _save(_model(family)[0], path)
+    _save(family, _model(family)[0], path)
 
 
-def save_for_load_vae(family, path):
-    """A small file of ``family`` that ComfyUI's Load VAE node recognizes; returns the latent channels.
+def model_for_load_vae(family):
+    """``(model, latent channels, metadata)`` of a small ``family`` that ComfyUI's Load VAE node recognizes.
 
     Load VAE reads the size of some families from the file or its metadata, and
     ``small_sizes`` gives the others theirs.
@@ -143,13 +190,21 @@ def save_for_load_vae(family, path):
         from comfy.ldm.lightricks.vae.causal_video_autoencoder import VideoVAE
 
         # Three halvings and patches of 4, for the ratio of 32 that ComfyUI gives every LTX file.
-        config = {"dims": 3, "latent_channels": 128, "blocks": [["res_x", 1], *[["compress_all", 1], ["res_x", 1]] * 3],
+        config = {"dims": 3, "latent_channels": 128,
+                  "encoder_blocks": [["res_x", 1], *[["compress_all_res", {"multiplier": 1}], ["res_x", 1]] * 3],
+                  "decoder_blocks": [["res_x", 1], *[["compress_all", 1], ["res_x", 1]] * 3],
                   "norm_layer": "pixel_norm", "patch_size": 4, "encoder_base_channels": 32, "decoder_base_channels": 32}
         model, channels = VideoVAE(config=config), 128
     else:
         model, channels = _model(family)
         config = getattr(model, "config", None) if family == "ltx_na" else None
-    _save(model, path, None if config is None else {"config": json.dumps({"vae": config})})
+    return model, channels, None if config is None else {"config": json.dumps({"vae": config})}
+
+
+def save_for_load_vae(family, path):
+    """A small file of ``family`` for the Load VAE node; returns the latent channels."""
+    model, channels, metadata = model_for_load_vae(family)
+    _save(family, model, path, metadata)
     return channels
 
 
@@ -170,6 +225,17 @@ def small_sizes():
             ddconfig={**ddconfig, "ch": 32, "ch_mult": [1] * 4, "num_res_blocks": 1}, embed_dim=embed_dim))
         patch.setattr(comfy.sd, "AutoencodingEngine", lambda **config: engine(**{
             key: small(part) if key in ("encoder_config", "decoder_config") else part for key, part in config.items()}))
+        yield
+
+
+@contextmanager
+def gpu_defaults():
+    """Load a VAE in the dtype a GPU gives it. ComfyUI gives every VAE on a CPU float32."""
+    import comfy.model_management as management
+
+    with pytest.MonkeyPatch.context() as patch:
+        for name in ("should_use_fp16", "should_use_bf16"):
+            patch.setattr(management, name, lambda *_args, **_kwargs: True)
         yield
 
 
@@ -236,7 +302,8 @@ def _serve(line, comfy_dir):
     def folder(path):
         folder_paths.folder_names_and_paths["vae"] = ([path], {".safetensors"})
 
-    calls = {"look": look, "folder": folder, "decode": lambda request: vae_decode.run(worker, request)}
+    calls = {"look": look, "folder": folder, "decode": lambda request: vae_decode.run(worker, request),
+             "call": lambda function, *args: function(*args), "drop": lambda: vae_decode.drop_resident(worker)}
     while True:
         try:
             name, args = pickle.loads(line.recv_bytes())  # noqa: S301 - the test process it was started by

@@ -147,7 +147,10 @@ def handed(vae: Any) -> dict[str, Handed]:
 
     ``NoCensus`` when the loader has not prepared the model for this decode,
     or keeps an entry in a dtype other than the VAE's, in which a Worker
-    builds its copy.
+    builds its copy. A ``Linear`` that ComfyUI built without weights keeps the
+    file's own and records no dtype. ComfyUI casts it to the dtype of its input
+    at each call, which is the VAE's in every decoder that splits
+    (tests/test_vae_decode_two_processes.py).
     """
     patcher = getattr(vae, "patcher", None)
     loader = dynamic_loader(patcher) if patcher is not None else None
@@ -167,13 +170,31 @@ def handed(vae: Any) -> dict[str, Handed]:
             if not isinstance(tensor, tensors) or not tensor.is_floating_point():
                 continue
             waits = lazy and name in ("weight", "bias")
-            dtype = own.get(f"{name}_comfy_model_dtype") or tensor.dtype if waits else tensor.dtype
+            dtype = own.get(f"{name}_comfy_model_dtype", tensor.dtype) or compute if waits else tensor.dtype
             key = f"{path}.{name}" if path else name
             if dtype != compute:
                 raise NoCensus(f"the dynamic loader keeps {key} as {dtype} and a Worker as {compute}")
             if waits:
                 out[key] = Handed(layer, name, loader.device, dtype)
     return out
+
+
+def in_file_order(vae: Any, key: str, weight: Any) -> Any:
+    """``weight``, or ``NoCensus`` when it lies in memory in another order than the file has it.
+
+    Both sides compute with the file's order, and a convolution over another
+    one can differ in the last bit. The strides say so where ``is_contiguous``
+    does not: for a 1x1 convolution both orders put the values in the same
+    places, and torch still picks the kernel by the strides. MiniMax H3's
+    encoder is left out: ComfyUI rearranges its weights in place at an encode,
+    and no decode runs it. A later ComfyUI cannot change that unnoticed. Every
+    function that gets a unit's latent or pixels is held to a reviewed version
+    (vae_decode_declarations.py, vae_decode_placement.py, vae_decode_capacity.py).
+    """
+    if weight.stride() != sys.modules["torch"].empty(weight.shape, device="meta").stride() and not (
+            key.startswith("encoder.") and type(vae.first_stage_model).__module__ == "comfy.ldm.minimax.vae"):
+        raise NoCensus(f"{key} lies in memory in another order than the file has it, which can change what it computes")
+    return weight
 
 
 @contextmanager

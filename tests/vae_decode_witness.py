@@ -4,12 +4,36 @@ from types import CodeType
 
 import pytest
 
+from dgx_monarch import vae_decode_census as census
+from dgx_monarch import vae_decode_outside as outside
 from dgx_monarch import vae_decode_remote as remote
 from dgx_monarch import vae_decode_route as route
 from dgx_monarch import vae_decode_stock as stock
 from dgx_monarch.actor import vae_decode as actor
 from dgx_monarch.vae_decode_code import NoCensus
 from dgx_monarch.vae_decode_families import H3_CHUNK, MULTIDIM
+from dgx_monarch.vae_decode_reads import _nested
+
+
+def comfys_file_holds(monkeypatch, name, *codes):
+    """Read this code as part of the file of ComfyUI's module ``name``, as another release could hold it."""
+    stock, added = outside._file_code, {inner for code in codes for inner in _nested(code)}
+    monkeypatch.setattr(outside, "_file_code", lambda module: stock(module) | added if module == name else stock(module))
+
+
+@pytest.fixture
+def stand_ins(monkeypatch):
+    """The test's own functions in ComfyUI's modules stand for ComfyUI's, so that the other checks decide on them."""
+    monkeypatch.setattr(census, "check_comfys_own", lambda fn: None)
+
+
+def comfys_own(monkeypatch, module, source):
+    """What ``source`` defines, run in a ComfyUI module as if that module's file held it."""
+    made = {}
+    code = compile(source, module.__file__, "exec", dont_inherit=True)
+    comfys_file_holds(monkeypatch, module.__name__, code)
+    exec(code, vars(module), made)  # noqa: S102 - fixed test sources
+    return made
 
 
 def driver_example(monkeypatch, driver, peer, loop, operation, *, kind=MULTIDIM, endpoint=None, caller=None):

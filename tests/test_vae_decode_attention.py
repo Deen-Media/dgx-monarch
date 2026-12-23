@@ -29,6 +29,7 @@ from test_vae_decode_driver_side import vae_folder as vae_folder
 from test_vae_decode_driver_side import wrappers as wrappers
 from test_vae_decode_split_comfy import _handle, _Ranks, same_bytes
 from test_vae_decode_split_comfy import comfy as comfy
+from vae_decode_witness import stand_ins as stand_ins
 
 FAMILIES = ["wan21", "wan22", "hunyuan_video", "hunyuan_video15", "ltx", "ltx_na", "minimax_h3"]
 OUTSIDE = "a function from outside ComfyUI and torch"
@@ -127,6 +128,7 @@ def test_an_installed_attention_library_behind_comfyuis_function_is_refused(comf
 
 
 @pytest.mark.parametrize("read", ["other.SCALE", "other.TABLE['a']", "other.scale()", "SCALE"])
+@pytest.mark.usefixtures("stand_ins")
 def test_a_setting_of_another_package_never_goes_unnoticed(monkeypatch, read):
     """ComfyUI's own attention reads the value here. Two hosts must differ, or the function is refused."""
     def proof(value):

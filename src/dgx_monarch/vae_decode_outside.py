@@ -75,6 +75,33 @@ def _file_code(module: str) -> frozenset[types.CodeType]:
         return frozenset()
 
 
+def check_comfys_own(fn: types.FunctionType) -> None:
+    """Refuse a function that calls itself ComfyUI's and is not in the file of its module in ComfyUI's folder.
+
+    Any code can name its module ``comfy.something`` or run in the namespace
+    of one of ComfyUI's modules, and may then read what no comparison sees.
+    """
+    name, root = fn.__globals__.get("__name__"), next(iter(sys.modules["comfy"].__path__), "")
+    module = sys.modules.get(name) if type(name) is str else None
+    if is_plain_module(module) and vars(module) is fn.__globals__:
+        origin = getattr(vars(module).get("__spec__"), "origin", None)
+        if type(origin) is str and root and origin.startswith(root.rstrip("/") + "/") and fn.__code__ in _file_code(name):
+            return
+    raise NoCensus(f"the decoder can run {name}.{fn.__code__.co_qualname}, which is not in ComfyUI's own file of that module")
+
+
+def cached(wrapper: Any) -> types.FunctionType:
+    """The function an ``lru_cache`` wrapper calls. ``__wrapped__`` is only a label that anybody can set.
+
+    The function follows the results the cache keeps, so it is the last one the wrapper refers to.
+    """
+    label = vars(wrapper).get("__wrapped__")
+    calls = [ref for ref in gc.get_referents(wrapper) if type(ref) is types.FunctionType]
+    if type(label) is not types.FunctionType or not calls or calls[-1] is not label:
+        raise NoCensus("a cached decoder function calls another function than the one it names")
+    return label
+
+
 def _trusted(module: Any) -> bool:
     return type(module) is str and (top(module) in _EXTERNAL_PACKAGES or top(module) in sys.stdlib_module_names)
 
@@ -128,17 +155,49 @@ def _members(owner: type) -> Iterator[tuple[str, Any]]:
 
 
 def _only_added(owner: type, name: str, used: frozenset[Any]) -> bool:
-    """A helper a library hung on a torch class: torch has no such name, and no decoder code uses it."""
+    """A helper a library hung on a torch class: torch has no such name, and no decoder code uses it.
+
+    A name that a base class defines is torch's too. Most methods of a tensor
+    come from its compiled base, where a Python function set on
+    ``torch.Tensor`` hides them.
+    """
+    if any(name in vars(type)["__dict__"].__get__(base) for base in vars(type)["__mro__"].__get__(owner)[1:]):
+        return False
     own = _own_names("torch._tensor" if qualified(owner) == "torch.Tensor" else owner.__module__, owner.__name__)
     return own is not None and name not in own and not name.startswith("__") and name not in used
 
 
+def _einops_backends() -> list[type]:
+    """The classes behind einops' functions, which reach them through an object and not by name."""
+    module = sys.modules.get("einops._backends")
+    if module is None:
+        return []
+    torch = sys.modules["torch"]
+    backend = module._type2backend.get(torch.Tensor)
+    if backend is not None and (type(backend) is not module.TorchBackend
+                                or not all(map(_library_own, vars(backend).values()))):
+        raise NoCensus("einops handles torch tensors with an object that is not its own")
+    return [module.TorchBackend, module.AbstractBackend]
+
+
+def _kitchen_backends() -> list[dict[str, Any]]:
+    """The names in each of comfy-kitchen's backends. A function of the package picks one of them at each call."""
+    module = sys.modules.get("comfy_kitchen.registry")
+    backends = module.registry._backends.values() if module is not None else ()
+    return [vars(backend) for backend in backends if is_plain_module(backend)]
+
+
 def check_overrides(weights: Iterable[Mapping[str, Any]]) -> None:
-    """Refuse whatever answers torch's calls in its place: an active mode, or a weight of a class of its own."""
+    """Refuse whatever answers torch's calls in its place: an active mode, autocast, or a weight of its own class."""
     torch = sys.modules["torch"]
     if (sys.modules["torch.overrides"]._get_current_function_mode_stack()
             or sys.modules["torch.utils._python_dispatch"]._get_current_dispatch_mode_stack()):
         raise NoCensus("a torch function or dispatch mode is active and may change what torch computes")
+    if any(torch.is_autocast_enabled(device) for device in ("cpu", "cuda")):
+        raise NoCensus("torch.autocast is active and may change the dtype torch computes in")
+    if torch.backends.cudnn.benchmark:
+        raise NoCensus("torch.backends.cudnn.benchmark is on, as ComfyUI's --fast autotune sets it, "
+                       "and each host then picks its kernels by its own timing")
     for held in weights:
         for name, weight in held.items():
             if weight is not None and type(weight) is not torch.nn.Parameter and type(weight) is not torch.Tensor:
@@ -152,10 +211,12 @@ def check_library(orders: Iterable[Sequence[type]], followed: Sequence[types.Fun
     The census trusts the installed libraries and records no entry for the
     torch classes in ``orders``, the lookup orders of the decoder's classes,
     nor for what the libraries' own functions call. Both are checked here,
-    and so is ``torch.Tensor``. Its base is a compiled class whose members
-    Python cannot replace.
+    and so are ``torch.Tensor`` and what einops and comfy-kitchen pick at each
+    call. The base of ``torch.Tensor`` is a compiled class whose members Python
+    cannot replace.
     """
     owners = list({id(o): o for order in (*orders, (sys.modules["torch"].Tensor,)) for o in order if _outside(o)}.values())
+    owners += _einops_backends()
     methods = [part for owner in owners for _, part in _members(owner)
                if type(part) is types.FunctionType and _library_own(part)]
     used = frozenset(name for fn in (*followed, *methods) for code in _nested(fn.__code__)
@@ -167,7 +228,8 @@ def check_library(orders: Iterable[Sequence[type]], followed: Sequence[types.Fun
                 continue
             if type(part) is types.FunctionType and not is_real_external_module(part.__globals__)[1]:
                 refuse([part])
-            raise NoCensus(f"{qualified(owner)}.{name} is not torch's own method")
+            whose = "torch" if top(qualified(owner)) == "torch" else "the library"
+            raise NoCensus(f"{qualified(owner)}.{name} is not {whose}'s own method")
     pending, seen = [*followed, *methods, *called], set[int]()
     while pending:
         fn = pending.pop()
@@ -180,9 +242,12 @@ def check_library(orders: Iterable[Sequence[type]], followed: Sequence[types.Fun
             found = bound(fn.__globals__, read, _EXTERNAL_PACKAGES)
             if found is None or top(found[0]) not in _EXTERNAL_PACKAGES:
                 continue
-            if not _library_own(found[2]):
-                if type(found[2]) is types.FunctionType and not is_real_external_module(found[2].__globals__)[1]:
-                    refuse([found[2]])
-                raise NoCensus(f"{found[0]}.{found[1]} is not the library's own function")
-            if type(found[2]) is types.FunctionType and found[0].startswith(("torch.nn.", "einops.")):
-                pending.append(found[2])
+            versions = [names[found[1]] for names in _kitchen_backends() if found[1] in names] if found[0] == "comfy_kitchen" else []
+            for value in (found[2], *versions):
+                if not _library_own(value):
+                    if type(value) is types.FunctionType and not is_real_external_module(value.__globals__)[1]:
+                        refuse([value])
+                    raise NoCensus(f"{found[0]}.{found[1]} is not the library's own function")
+                if type(value) is types.FunctionType and (
+                        versions or found[0].startswith(("torch.nn.", "einops.", "comfy_kitchen."))):
+                    pending.append(value)

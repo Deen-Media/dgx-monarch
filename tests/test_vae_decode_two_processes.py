@@ -9,6 +9,9 @@ importable.
 """
 from __future__ import annotations
 
+import inspect
+from contextlib import contextmanager
+
 import pytest
 import torch
 
@@ -17,18 +20,24 @@ from dgx_monarch.vae_decode_census import census
 from dgx_monarch.vae_decode_code import NoCensus
 from dgx_monarch.vae_decode_compare import differences
 from dgx_monarch.vae_decode_env import mismatches
+from test_vae_decode_coverage import _model
 from test_vae_decode_driver_side import TILED, load_vae
 from test_vae_decode_driver_side import vae_folder as vae_folder
 from test_vae_decode_driver_side import wrappers as wrappers
 from test_vae_decode_dynamic_loader import FAMILIES
 from test_vae_decode_split_comfy import _handle, _Ranks, same_bytes
 from test_vae_decode_split_comfy import comfy as comfy
+from vae_decode_witness import comfys_file_holds, comfys_own
 from vae_two_process_helpers import (
+    VAE_FLAGS,
     WorkerProcess,
     as_served,
     family_vae,
+    gpu_defaults,
     in_prompt,
     look,
+    missing,
+    model_for_load_vae,
     save_family,
     save_for_load_vae,
     small_sizes,
@@ -77,34 +86,290 @@ def ranks(worker, vae_folder, monkeypatch):
     remote.pool.shutdown(wait=True)
 
 
-def _split_twice(comfy, vae, entry, latent, options):
+def _decode_of(vae, family, channels):
+    """The entry, a latent and the options of a small decode that splits."""
+    generator = torch.Generator().manual_seed(3)
+    if family == "minimax_h3":
+        frames = 3 * vae.first_stage_model.tokens_chunk_size + 2
+        return "decode", torch.randn(1, channels, frames, 4, 4, generator=generator), {}
+    # Four very small tiles: a CPU takes long for a convolution in half precision.
+    return "decode_tiled", torch.randn(1, channels, 3, 2, 3, generator=generator), {**TILED, "tile_x": 2, "tile_y": 2, "overlap": 1}
+
+
+def _splits(comfy, vae, entry, latent, options, decodes=2):
+    """Decode on one host, then split; the second time finds what the first one left behind."""
     expected = getattr(comfy.sd.VAE, entry).__wrapped__(vae, latent, **options)
     assert expected.isfinite().all() and expected.std() > 0
-    for _decode in range(2):
+    for _decode in range(decodes):
         image = getattr(vae, entry)(latent, **options)
         record = vae_decode_telemetry.last()
         assert record["split"] and record["remote"] and not record["failures"], record
         assert same_bytes(image, expected)
 
 
-@pytest.mark.parametrize("family", FAMILIES)
+def _late_layers(vae):
+    """The layers that ComfyUI built without weights, by name. They keep the file's weights and record no dtype."""
+    return {name: layer for name, layer in vae.first_stage_model.named_modules()
+            if vars(layer).get("weight_comfy_model_dtype", "unset") is None}
+
+
+@contextmanager
+def _casts(layers):
+    """Note the dtypes ComfyUI casts each of these layers to while the block runs."""
+    import comfy.ops
+
+    stock, names, seen = comfy.ops.cast_bias_weight, {id(layer): name for name, layer in layers.items()}, {}
+
+    def cast(layer, *args, **kwargs):
+        out = stock(layer, *args, **kwargs)
+        if id(layer) in names:
+            seen.setdefault(names[id(layer)], set()).update(part.dtype for part in out[:2] if part is not None)
+        return out
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(comfy.ops, "cast_bias_weight", cast)
+        yield seen
+
+
+def _matrix():
+    """Every family at every VAE dtype under both loaders. The CI job with a ComfyUI takes the cases without the mark."""
+    for family in FAMILIES:
+        for dynamic in (True, False):
+            for flag in VAE_FLAGS:
+                in_ci = dynamic and (flag in ("default", "--bf16-vae") or (
+                    flag == "--fp32-vae" and family in ("hunyuan_video15", "minimax_h3")))
+                yield pytest.param(family, dynamic, flag, marks=() if in_ci else pytest.mark.beyond_ci,
+                                   id=f"{family}, {'dynamic' if dynamic else 'classic'} loader, {flag}")
+
+
+@pytest.mark.parametrize("family, dynamic, flag", _matrix())
 def test_a_decode_inside_a_prompt_splits_with_the_drivers_bytes(
-        comfy, vae_folder, wrappers, ranks, monkeypatch, family):
-    """Every family, from ComfyUI's Load VAE node and a file, both sides loading as they do in use."""
+        comfy, vae_folder, wrappers, ranks, monkeypatch, family, dynamic, flag):
+    """Every family at every VAE dtype, from ComfyUI's Load VAE node and a file like the published one."""
+    channels = save_for_load_vae(family, vae_folder / "small.safetensors")
+    as_served(monkeypatch, dynamic, flag)
+
+    def node():
+        with small_sizes(), gpu_defaults():
+            vae = load_vae("small.safetensors")
+        # LTX's decoder with neighborhood attention turns the dynamic loader off by itself.
+        assert vae.patcher.is_dynamic() is (dynamic and family != "ltx_na")
+        entry, latent, options = _decode_of(vae, family, channels)
+        late = _late_layers(vae) if vae.patcher.is_dynamic() else {}
+        if late:
+            # The digest takes these weights in the VAE's dtype, which is right only while ComfyUI casts all of them to it.
+            # One small tile is enough to reach every layer.
+            tile = latent if entry == "decode" else latent[:, :, :2, :2, :2]
+            with _casts(late) as seen, torch.inference_mode():
+                comfy.sd.VAE.decode.__wrapped__(vae, tile)
+            # HunyuanVideo 1.5's are the layers its file lacks, and no decoder calls them.
+            used = set() if family == "hunyuan_video15" else {name for name in late if name.startswith("decoder.")}
+            assert seen == {name: {vae.vae_dtype} for name in used}
+            assert used or family != "minimax_h3"
+        _splits(comfy, vae, entry, latent, options, decodes=2 if flag == "default" else 1)
+
+    in_prompt(node)
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_the_small_files_lack_what_the_published_files_lack(comfy, family):
+    """ComfyUI builds these with any content, and no decoder of the family reads them."""
+    absent = missing(family, _model(family)[0]) | missing(family, model_for_load_vae(family)[0])
+    assert absent == ({name for name in absent if ".temb_proj." in name} if family == "hunyuan_video15" else set())
+    assert bool(absent) is (family == "hunyuan_video15")
+
+
+@contextmanager
+def _tensor_method(name):
+    """A node's function over a tensor method that only library functions call here."""
+    stock = getattr(torch.Tensor, name)
+
+    def after(*args, **kwargs):
+        return torch.mul(stock(*args, **kwargs), 1.01)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(torch.Tensor, name, after)
+        yield
+
+
+def _autocast():
+    return torch.autocast("cpu", dtype=torch.bfloat16)
+
+
+ON_THE_DRIVER = {"Tensor.clamp_min": ("wan21", lambda: _tensor_method("clamp_min")),
+                 "Tensor.permute": ("ltx", lambda: _tensor_method("permute")),
+                 **{f"autocast, {family}": (family, _autocast) for family in FAMILIES}}
+
+
+@pytest.mark.parametrize("change", ON_THE_DRIVER)
+def test_a_change_on_the_driver_alone_leaves_the_picture_to_the_driver(
+        comfy, vae_folder, wrappers, ranks, monkeypatch, change):
+    """Each of these changes the numbers of a decode, so a Worker's units would not fit the driver's."""
+    family, put = ON_THE_DRIVER[change]
     channels = save_for_load_vae(family, vae_folder / "small.safetensors")
     as_served(monkeypatch)
-    generator = torch.Generator().manual_seed(3)
 
     def node():
         with small_sizes():
             vae = load_vae("small.safetensors")
-        # LTX's decoder with neighborhood attention turns the dynamic loader off by itself.
-        assert vae.patcher.is_dynamic() is (family != "ltx_na")
-        if family == "minimax_h3":
-            frames = 3 * vae.first_stage_model.tokens_chunk_size + 2
-            _split_twice(comfy, vae, "decode", torch.randn(1, channels, frames, 4, 4, generator=generator), {})
-        else:
-            _split_twice(comfy, vae, "decode_tiled", torch.randn(1, channels, 3, 12, 12, generator=generator), TILED)
+        entry, latent, options = _decode_of(vae, family, channels)
+        decode = getattr(comfy.sd.VAE, entry).__wrapped__
+        plain = decode(vae, latent, **options)
+        with put():
+            return plain, decode(vae, latent, **options), getattr(vae, entry)(latent, **options)
+
+    plain, stock, image = in_prompt(node)
+    record = vae_decode_telemetry.last()
+    assert not same_bytes(plain, stock), "the change does nothing here, so this case shows nothing"
+    assert not record["split"] and same_bytes(image, stock), record
+
+
+def _rearrange(vae, part="decoder"):
+    """What a node that sets ``channels_last`` leaves behind, or for ``encoder`` ComfyUI's own encode with MiniMax H3."""
+    model = vae.first_stage_model
+    for layer in (model.encoder if part == "encoder" else model).modules():
+        if isinstance(layer, (torch.nn.Conv2d, torch.nn.Conv3d)):
+            layer.to(memory_format=torch.channels_last if isinstance(layer, torch.nn.Conv2d) else torch.channels_last_3d)
+
+
+_WORKERS = pytest.MonkeyPatch()  # for changes in the Worker's process, which imports this module to make them
+
+
+def rearrange_each_load(part):
+    """In the Worker's process: every VAE it loads has rearranged weights from now on."""
+    from dgx_monarch import vae_decode_env
+
+    digest = vae_decode_env.weight_fingerprint
+
+    def rearranged(vae, *args, **kwargs):
+        _rearrange(vae, part)
+        return digest(vae, *args, **kwargs)
+
+    _WORKERS.setattr(vae_decode_env, "weight_fingerprint", rearranged)
+
+
+def undo_changes():
+    _WORKERS.undo()
+
+
+@pytest.mark.parametrize("family, dynamic", [*((family, True) for family in FAMILIES), ("minimax_h3", False)])
+def test_weights_in_another_order_of_memory_leave_the_picture_to_the_driver(
+        comfy, vae_folder, wrappers, ranks, monkeypatch, family, dynamic):
+    """A custom node can leave channels_last weights behind.
+
+    The only convolution that a MiniMax H3 decode runs is 1x1x1. The dynamic
+    loader hands its weight over in the file's order again, so that split is
+    exact.
+    """
+    channels = save_for_load_vae(family, vae_folder / "small.safetensors")
+    as_served(monkeypatch, dynamic=dynamic)
+
+    def node():
+        with small_sizes(), gpu_defaults():
+            vae = load_vae("small.safetensors")
+        entry, latent, options = _decode_of(vae, family, channels)
+        getattr(comfy.sd.VAE, entry).__wrapped__(vae, latent, **options)
+        _rearrange(vae)
+        stock = getattr(comfy.sd.VAE, entry).__wrapped__(vae, latent, **options)
+        image = getattr(vae, entry)(latent, **options)
+        record = vae_decode_telemetry.last()
+        assert same_bytes(image, stock), record
+        if family == "minimax_h3" and dynamic:
+            assert record["split"] and record["remote"], record
+            return
+        assert not record["split"], record
+        assert "lies in memory in another order than the file has it" in record["reason"], record
+
+    in_prompt(node)
+
+
+@pytest.mark.parametrize("family", ["wan21", "ltx", "minimax_h3"])
+def test_a_worker_with_weights_in_another_order_of_memory_declines(
+        comfy, vae_folder, wrappers, worker, ranks, monkeypatch, family):
+    channels = save_for_load_vae(family, vae_folder / "small.safetensors")
+    as_served(monkeypatch)
+
+    def node():
+        with small_sizes(), gpu_defaults():
+            vae = load_vae("small.safetensors")
+        entry, latent, options = _decode_of(vae, family, channels)
+        stock = getattr(comfy.sd.VAE, entry).__wrapped__(vae, latent, **options)
+        image = getattr(vae, entry)(latent, **options)
+        record = vae_decode_telemetry.last()
+        assert not record["split"] and same_bytes(image, stock), record
+        assert "lies in memory in another order than the file has it" in record["failures"][0], record
+
+    worker.ask("drop")
+    worker.ask("call", rearrange_each_load, "decoder")
+    try:
+        in_prompt(node)
+    finally:
+        worker.ask("call", undo_changes)
+        worker.ask("drop")
+
+
+@pytest.mark.parametrize("side", ["driver", "worker"])
+def test_an_encode_that_rearranges_minimax_h3s_encoder_does_not_end_the_split(
+        comfy, vae_folder, wrappers, worker, ranks, monkeypatch, side):
+    """On a GPU ComfyUI leaves the encoder's convolutions in that order after the first encode. No decode runs them."""
+    channels = save_for_load_vae("minimax_h3", vae_folder / "small.safetensors")
+    as_served(monkeypatch)
+
+    def ran(*_args):
+        raise AssertionError("a decode ran the encoder")
+
+    def node():
+        with small_sizes(), gpu_defaults():
+            vae = load_vae("small.safetensors")
+        entry, latent, options = _decode_of(vae, "minimax_h3", channels)
+        hooks = [layer.register_forward_pre_hook(ran) for layer in vae.first_stage_model.encoder.modules()]
+        getattr(comfy.sd.VAE, entry).__wrapped__(vae, latent, **options)
+        for hook in hooks:
+            hook.remove()
+        if side == "driver":
+            _rearrange(vae, "encoder")
+            assert any(not weight.is_contiguous() for weight in vae.first_stage_model.encoder.parameters())
+        _splits(comfy, vae, entry, latent, options)
+
+    worker.ask("drop")
+    if side == "worker":
+        worker.ask("call", rearrange_each_load, "encoder")
+    try:
+        in_prompt(node)
+    finally:
+        worker.ask("call", undo_changes)
+        worker.ask("drop")
+
+
+@pytest.mark.parametrize("name, value", [
+    ("decode_temporal", "z"), ("_adaptive_decode", "z"), ("tiled_decode", "z"), ("_decode_tile_row", "z_row"),
+    ("_decode_pixels", "z"), ("blend", "a"), ("_finalize_pixels", "part"),
+])
+def test_a_later_h3_whose_decode_uses_the_encoder_stays_on_the_driver(
+        comfy, vae_folder, wrappers, ranks, monkeypatch, name, value):
+    """These are all of the class's functions that get a unit's latent or pixels.
+
+    The order check leaves the encoder's weights out, so a decode that uses
+    them must not split until these functions are reviewed again.
+    """
+    from comfy.ldm.minimax import vae as minimax
+
+    channels = save_for_load_vae("minimax_h3", vae_folder / "small.safetensors")
+    as_served(monkeypatch)
+    head, body = inspect.getsource(vars(minimax.MiniMaxH3VideoVAE)[name]).split("\n", 1)
+    made = comfys_own(monkeypatch, minimax, (
+        f"class MiniMaxH3VideoVAE:\n{head}\n        {value} = {value} + self.encoder.conv_in.weight.mean()\n{body}"))
+    monkeypatch.setattr(minimax.MiniMaxH3VideoVAE, name, vars(made["MiniMaxH3VideoVAE"])[name])
+
+    def node():
+        with small_sizes(), gpu_defaults():
+            vae = load_vae("small.safetensors")
+        entry, latent, options = _decode_of(vae, "minimax_h3", channels)
+        stock = getattr(comfy.sd.VAE, entry).__wrapped__(vae, latent, **options)
+        image = getattr(vae, entry)(latent, **options)
+        record = vae_decode_telemetry.last()
+        assert not record["split"] and not record["remote"] and same_bytes(image, stock), record
+        assert any(word in record["reason"] for word in ("unreviewed", "unchecked", "unverified")), record
 
     in_prompt(node)
 
@@ -124,6 +389,7 @@ def _same_text_elsewhere(fn, monkeypatch):
     """Rebind a ComfyUI function to a copy that does one more thing and reads the same names."""
     module = __import__("sys").modules[fn.__module__]
     code = fn.__code__.replace(co_consts=(*fn.__code__.co_consts, "changed"))
+    comfys_file_holds(monkeypatch, fn.__module__, code)
     monkeypatch.setattr(module, fn.__name__, type(fn)(code, fn.__globals__, fn.__name__, fn.__defaults__))
 
 

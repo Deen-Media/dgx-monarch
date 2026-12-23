@@ -22,6 +22,7 @@ from test_vae_decode_driver_side import vae_folder as vae_folder
 from test_vae_decode_split_comfy import _Ranks, same_bytes
 from test_vae_decode_split_comfy import comfy as comfy
 from vae_attention_helpers import own_digest
+from vae_decode_witness import stand_ins as stand_ins
 
 
 def _handle():
@@ -213,6 +214,7 @@ def _real_h3_vae(stock_env):
     return vae
 
 
+@pytest.mark.usefixtures("stand_ins")
 def test_real_h3_splits_through_own_shadow_under_real_review_driver_and_rejects_foreign_shadow(
         comfy, monkeypatch):
     """Real MiniMaxH3VideoVAE + comfy.sd.VAE splits with real review_driver (no mock) and rejects foreign shadow."""
@@ -738,6 +740,7 @@ def test_pre_dispatch_revalidation_catches_late_wan_mutations_with_real_review_d
             assert not same_bytes(actual, plain_expected)
 
 
+@pytest.mark.usefixtures("stand_ins")
 @pytest.mark.parametrize("mutation", [
     "unchanged", "forward_hook", "method_body", "cleared_active_route", "foreign_active_route",
     "missing_decode_temporal", "missing_adaptive_decode",
@@ -879,6 +882,7 @@ def test_pre_dispatch_revalidation_catches_late_h3_hook_with_real_review_driver(
             assert not same_bytes(actual, plain_expected)
 
 
+@pytest.mark.usefixtures("stand_ins")
 def test_pre_baseline_matching_h3_replacement_and_stateful_helpers_refuse_with_real_review(
         comfy, monkeypatch):
     """Pre-baseline matching H3 replacements (stateful or stateless) refuse on both peers, and census rejects stateful decoder helpers."""
@@ -1067,6 +1071,7 @@ def test_pre_baseline_matching_h3_replacement_and_stateful_helpers_refuse_with_r
         wan_mod.torch_cat_if_needed = orig_wan_helper
 
 
+@pytest.mark.usefixtures("stand_ins")
 def test_stateful_external_helpers_constructors_and_bound_builtins_refuse_census(comfy, monkeypatch):
     """External helpers, invoked constructors, and bound mutable-table methods all fail census."""
     import comfy.ldm.wan.vae as wan_mod
@@ -1208,6 +1213,7 @@ def test_stateful_external_helpers_constructors_and_bound_builtins_refuse_census
         wan_mod.torch_cat_if_needed = orig_wan_helper
 
 
+@pytest.mark.usefixtures("stand_ins")
 def test_cross_package_external_captures_objects_class_state_and_module_setattr_refuse_census(
         comfy, monkeypatch):
     """Cross-package reads, external captures/objects/spoofed classes, class-state writes, and module.__setattr__ fail census."""
@@ -1417,6 +1423,7 @@ def test_cross_package_external_captures_objects_class_state_and_module_setattr_
         wan_mod.torch_cat_if_needed = orig_wan_helper
 
 
+@pytest.mark.usefixtures("stand_ins")
 def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_rebind_inplace_and_descriptors(
         comfy, monkeypatch):
     """Independent regressions for decoder state-check edge cases plus pure positive controls."""
@@ -3229,6 +3236,7 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
     assert enum_mod.SIDE_EFFECTS == []
 
 
+@pytest.mark.usefixtures("stand_ins")
 def test_split_h3_refuses_detached_saved_temporal_mismatch(comfy, monkeypatch):
     """If decode_temporal is rebound after _h3_shadow saves it, split_h3 refuses dispatch and falls back locally."""
     import contextlib
@@ -3279,6 +3287,7 @@ def test_split_h3_refuses_detached_saved_temporal_mismatch(comfy, monkeypatch):
     assert "decode_temporal method changed before dispatch" in route.record.reason
 
 
+@pytest.mark.usefixtures("stand_ins")
 def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_313_call_kw(monkeypatch):
     """Regressions for Enum table/3.13 fields, CFG joins, class aliases, graph ctors, safe outputs, native mutators, and 3.13 CALL_KW."""
     import bisect

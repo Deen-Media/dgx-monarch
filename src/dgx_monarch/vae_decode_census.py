@@ -30,7 +30,7 @@ from .vae_decode_history import check_declarations, check_history
 from .vae_decode_instance import STORES, as_constructed, attributes, memo_owner
 from .vae_decode_instance import held as held
 from .vae_decode_loader import LOADER_STATE
-from .vae_decode_outside import check_library, check_overrides, home, refuse
+from .vae_decode_outside import cached, check_comfys_own, check_library, check_overrides, home, refuse
 from .vae_decode_placement import is_asynccontextmanager
 from .vae_decode_process import process_state
 from .vae_decode_reads import bound, global_reads, is_type, stock_consumer, top
@@ -80,9 +80,7 @@ def _code_text(
     if is_type(value, (functools.partial, types.MethodType, *_BUILTIN)):
         return reader.value(value)
     if type(value) is getattr(functools, "_lru_cache_wrapper", None):
-        inner = vars(value).get("__wrapped__")
-        if type(inner) is types.FunctionType:
-            return f"wrapper {qualified(type(value))}:" + reader.function(inner)
+        return f"wrapper {qualified(type(value))}:" + reader.function(cached(value))
     return None
 
 
@@ -237,6 +235,8 @@ def _follow(reader: _Reader, out: dict[str, str], scope: frozenset[str], owners:
                 continue
             reader.external_fns.append(fn)
             continue
+        if package == "comfy":
+            check_comfys_own(fn)
         _tensor_methods(fn, reader, out)
         if reader.entry is not None:
             for key in global_writes(fn):

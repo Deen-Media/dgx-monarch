@@ -270,6 +270,7 @@ def _safe_ext_part(reader: _Reader, item: Any, depth: int = 0) -> str:
 def _ext_digest(reader: _Reader, val: Any, seen: set[int], budget: list[int], depth: int = 0) -> str:
     """Hash an external value recursively without invoking foreign descriptors."""
     from .vae_decode_classes import is_real_state_library, stateless_callable_ok
+    from .vae_decode_outside import cached
     from .vae_decode_placement import contextmanager_wrapped
     from .vae_decode_reads import bound, global_reads, is_plain_module
     from .vae_decode_state import is_real_external_module
@@ -292,7 +293,7 @@ def _ext_digest(reader: _Reader, val: Any, seen: set[int], budget: list[int], de
     if cls is slice:
         return "slice:" + repr([_ext_digest(reader, p, seen, budget, depth + 1) for p in (val.start, val.stop, val.step)])
     if cls is getattr(functools, "_lru_cache_wrapper", None):
-        return f"lru:{_ext_digest(reader, vars(val).get('__wrapped__'), seen, budget, depth + 1)}"
+        return f"lru:{_ext_digest(reader, cached(val), seen, budget, depth + 1)}"
     if (plain_cls and cls in (tuple, list, set, frozenset, dict, types.SimpleNamespace,
                               functools.partial, types.MethodType, types.FunctionType)) or issubclass(cls, type):
         if id(val) in seen:
