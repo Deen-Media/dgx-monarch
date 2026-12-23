@@ -2215,9 +2215,10 @@ TEMPLATES = {
              "loader serves both ends: the mask VAE keeps the stock Wan encoder and "
              "changes only the decoder, which writes a single channel. So the tail "
              "passes through Convert Image to Mask and Convert Mask to Image before "
-             "Save Image, the stock tiled decode cannot read this file, and the "
-             "official way to present a binary mask or an overlay is stock Threshold "
-             "Mask at 0.5 with Image Composite Masked over the source frames. "
+             "Save Image. VAE Decode (Tiled) reads this file too and returns the "
+             "one channel three times. The official way to present a binary mask or "
+             "an overlay is stock Threshold Mask at 0.5 with Image Composite Masked "
+             "over the source frames. "
              "Detection reads the checkpoint's safetensors metadata, not its tensor "
              "shapes, so a repack or requantize that drops the metadata loads as a "
              "plain Wan 2.1 text to video model and renders nothing useful. "
@@ -2560,12 +2561,14 @@ TEMPLATES = {
              "driving clip and its mask are trimmed together to the shorter of the "
              "two. Width and height must both divide by 32, and length sits on the "
              "4k+1 grid. The graph renders one 81-frame chunk; longer video is "
-             "manual, ceil(total_frames / 76) Queue presses, each wiring "
-             "video_frame_offset from the previous chunk's fourth output and "
-             "previous_frames from the previous chunk's decoded frames. Nothing here "
-             "queues its own segments. The negative is empty, as the official "
-             "SCAIL-2 template ships it, instead of the long Wan 2.1 house negative "
-             "other graphs here use. 40 steps at cfg 5.0 on a 14B video model is a "
+             "manual and takes 1 + ceil((total_frames - 81) / 76) Queue presses in "
+             "all, with total_frames the driving clip's length rounded down to the "
+             "4k+1 grid: each chunk after the first repeats 5 frames and adds 76. "
+             "Each later press wires video_frame_offset from the previous chunk's "
+             "fourth output and previous_frames from the previous chunk's decoded "
+             "frames. Nothing here queues its own segments. The negative is empty, as "
+             "the official SCAIL-2 template ships it, instead of the long Wan 2.1 "
+             "house negative other graphs here use. 40 steps at cfg 5.0 on a 14B video model is a "
              "long first render, and the driver prices the activation footprint "
              "before dispatch and can refuse it (docs/TROUBLESHOOTING.md #47): run "
              "the small probe from #47 first, 384x384 at length 17 with auto_gate "
@@ -2681,7 +2684,9 @@ TEMPLATES = {
              "checkpoint refines the first five seconds at 30 fps, 25 steps then 24 "
              "steps, both at cfg 5.0. Point Load Image at one reference dancer and "
              "Load Audio at a music track of about 25 seconds, the length the "
-             "official graph trims to. The graph keeps the official demo names, "
+             "official graph trims to. Use an upright picture: the start image is cut "
+             "to 480x832 around its center, while CLIP Vision takes the whole picture. "
+             "The graph keeps the official demo names, "
              "blue_dancer.png and wan_dancer_reference_audio.mp3, but the files under "
              "them are the pack's own, a drawn figure and a synthetic 25-second loop, "
              "which show the graph runs, not what the model can do. Both stages need "
@@ -2702,8 +2707,13 @@ TEMPLATES = {
              "sampling onto the local checkpoint; adding a second one changes the "
              "local stage's math. Reference Latent typed-refuses on this family. FSDP "
              "admits the FP8 files as stored bytes, with no measured fidelity here. The "
-             "official Skip Layer Guidance patch "
-             "cannot be wired here because a mesh model is not a stock MODEL. For "
+             "official graph also skips layer 9 of the global model on the negative "
+             "pass. Skip Layer Guidance (DGX Monarch) after the shift node, with "
+             "double_layers 9 and single_layers empty, carries that, but this graph "
+             "takes it only on one GPU: set mode local and gpus_per_host 1 on the Init "
+             "node. On a pair uly2, which auto picks, and cfg2 refuse the skip "
+             "(docs/TROUBLESHOOTING.md #126), and single and dp2 need an even batch, "
+             "where this graph makes one video. Nothing here has run that route. For "
              "the official fast path, put "
              "lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors in "
              "models/loras, add a Load LoRA (DGX Monarch) after each Load Diffusion "
@@ -2761,8 +2771,11 @@ TEMPLATES = {
             {"key": "audio", "type": "LoadAudio", "pos": (0, 6),
              "widgets": {"audio": "wan_dancer_reference_audio.mp3",
                          "audioUI": None, "upload": None}},
+            # crop stays none on both CLIP Vision nodes, as the official graph
+            # stores it: center cuts a 480x832 picture to its middle square, and
+            # the dancer's head and feet never reach either stage's embedding.
             {"key": "cvref", "type": "CLIPVisionEncode", "pos": (1, 5),
-             "widgets": {"crop": "center"},
+             "widgets": {"crop": "none"},
              "wire": {"clip_vision": ("cvload", 0), "image": ("image", 0)}},
             {"key": "genc", "type": "WanDancerEncodeAudio", "pos": (1, 6),
              "widgets": {"video_frames": 149, "audio_inject_scale": 1.0},
@@ -2804,7 +2817,7 @@ TEMPLATES = {
              "widgets": {"batch_index": 0, "length": 1},
              "wire": {"image": ("pad", 0)}},
             {"key": "cvkey", "type": "CLIPVisionEncode", "pos": (7, 4),
-             "widgets": {"crop": "center"},
+             "widgets": {"crop": "none"},
              "wire": {"clip_vision": ("cvload", 0), "image": ("first", 0)}},
             # Local stage: clip_vision_output is this segment's first keyframe,
             # clip_vision_output_ref stays the reference dancer.
@@ -5126,11 +5139,11 @@ TEMPLATES = {
              "3.16 sampling shift ships inside the checkpoint. Adding one here would "
              "not restate that value: Model Sampling SD3 takes the multiplier at its "
              "1000 default and this family declares 1.0, so the patch would hand the "
-             "DiT a timestep a thousand times too large, and the render would come "
-             "out as noise instead of refusing. The negative is an empty text "
-             "encode on purpose, because Boogu turns an empty prompt into its own "
-             "drop-prompt unconditional, and at cfg 4.0 that pass reaches the "
-             "pixels. On a configured pair auto picks cfg2 for an fp8 checkpoint "
+             "DiT a timestep a thousand times too large and render noise. The node "
+             "therefore refuses here (docs/TROUBLESHOOTING.md #128). The negative is "
+             "an empty text encode on purpose, because Boogu turns an empty prompt "
+             "into its own drop-prompt unconditional, and at cfg 4.0 that pass "
+             "reaches the pixels. On a configured pair auto picks cfg2 for an fp8 checkpoint "
              "below 1.2 MP (auto table row 79), which covers this 1024x1024 canvas, "
              "and uly2 elsewhere. cfg2 takes two prompts of different lengths by "
              "sending one to each rank; Campaign K (2026-10-14) read this graph's "
@@ -5372,7 +5385,8 @@ def _kroma_template(*, int8: bool = False, upscale: bool = False) -> dict:
         "for stock fidelity; "
         "keep the default batch 1 and auto topology. LoRA remains untested. "
         "See docs/VALIDATION.md#evidence-kroma for measured scope and limits. "
-        "Reference-image conditioning requires single; padded ring and hybrid "
+        "Reference-image conditioning requires single (for a batch of one, with "
+        "mode=local and gpus_per_host=1); padded ring and hybrid "
         "retain the Krea2 waiver boundary. "
     )
     if int8:
@@ -5543,7 +5557,7 @@ for _mage_edit in (False, True):
 # model (the `_sd_` files) runs 16 Euler steps at CFG 1, and the base model 25
 # Euler steps at CFG 3.5. Both step counts divide the 10000-row sigma table
 # ModelSamplingFlux builds, so the simple scheduler lands on the vendor's own
-# schedule; the vendor's distilled template promotes 15, which does not.
+# schedule.
 #
 # The vendor's edit graphs feed references through ReferenceMultiLatent, whose
 # `resize` choice reveals a nested `resolution.megapixels` widget. The template
@@ -5592,6 +5606,23 @@ FLUX3_HW_TESTS = {
 }
 
 
+# The vendor renamed its DiT files after the revision the manifest pins: `-base-`
+# marks the base model now, and the plain name, which was the base model's, went
+# to the step-distilled one. The graphs keep the pinned names; each note says
+# what its own file is called now.
+FLUX3_RENAMED = {
+    True: ("The vendor's repository has since renamed its files. There this file "
+           "is now flux3-image-klein-base-bf16.safetensors, and "
+           "flux3-image-klein-bf16.safetensors is the step-distilled model, which "
+           "these settings do not fit. A copy under the new name has the same "
+           "bytes, so you can pick it in the loader. "),
+    False: ("The vendor's repository has since renamed its files. There this file "
+            "is now flux3-image-klein-bf16.safetensors, and a name with -base- is "
+            "the base model, which these settings do not fit. A copy under the new "
+            "name has the same bytes, so you can pick it in the loader. "),
+}
+
+
 def _flux3_template(*, base: bool, edit: bool) -> dict:
     """A FLUX.3 Image Klein graph: stock conditioning, DGX Monarch DiT only."""
     artifact = ("flux3_image_klein_bf16.safetensors" if base
@@ -5602,11 +5633,15 @@ def _flux3_template(*, base: bool, edit: bool) -> dict:
     # An edit takes its size from the first reference; text to image sets it.
     size = "about 1 MP, sized from the first reference" if edit else "1024x1024"
     if base:
+        # ComfyUI's own edit template has 50 steps at CFG 1, so only the text to
+        # image note names ComfyUI's template beside the card.
+        vendor = ("vendor's model card gives 50 steps" if edit else
+                  "vendor's model card and ComfyUI's own template use 50 steps")
         note = (f"{title}: {size}, 25 steps, CFG 3.5, Euler and the simple "
-                "scheduler, the vendor's ComfyUI settings. Try 50 steps for "
-                "more detail, the model card's default; 25 and 50 both divide "
-                "the sigma table ComfyUI builds, so the schedule stays on the "
-                "vendor's. ")
+                f"scheduler. 25 is the step count this pack was tested at; the {vendor} "
+                "at this CFG, for more detail in about twice the time. 25 and 50 "
+                "both divide the sigma table ComfyUI builds, so the schedule "
+                "stays on the vendor's. ")
     else:
         note = (f"{title}: {size}, 16 steps, CFG 1, Euler and the simple "
                 "scheduler, as the model card and the reference code set them. "
@@ -5658,11 +5693,11 @@ def _flux3_template(*, base: bool, edit: bool) -> dict:
         "Describe what is there, not what is absent, and put any text to "
         "render in double quotes. The sample prompt is shorter than that "
         "guide asks; write a full caption for your own renders. The vendor's "
-        "own graphs can run an optional "
-        "prompt upsampler, "
+        "own graphs run a prompt upsampler by default, "
         "qwen3.5_9b_flux3_prompt_upsampler_int8_convrot.safetensors, which "
-        "rewrites a short request into such a caption on the driver. This graph "
-        "does not wire it. In a graph that runs it, its 9.7 GB file is in "
+        "rewrites a short request into such a caption on the driver, and its "
+        "model card says to turn that off only when your prompt already is one. "
+        "This graph does not wire it. In a graph that runs it, its 9.7 GB file is in "
         "dgx-monarch's driver memory estimate like every text encoder the graph "
         "runs, at 1.15 times its size; a loader that feeds only the side a "
         "switch does not select is not priced, and the room Generate Text takes "
@@ -5678,7 +5713,8 @@ def _flux3_template(*, base: bool, edit: bool) -> dict:
         "qwen3vl_4b_bf16.safetensors in models/text_encoders (CLIP type flux3) "
         "and flux2-vae.safetensors in models/vae; the vendor's "
         "vae/flux2-vae.safetensors holds the same weights in another key "
-        "layout. Needs ComfyUI 0.41.0 or newer on the driver and every "
+        "layout. " + FLUX3_RENAMED[base]
+        + "Needs ComfyUI 0.41.0 or newer on the driver and every "
         "Worker. " + FLUX3_LICENSE + " " + GATE + " " + DERIVED)
     nodes = [
         {"key": "init", "type": "DGXMonarchInit", "pos": (0, 0),

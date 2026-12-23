@@ -1,10 +1,11 @@
 """The FLUX.3 Image Klein templates hold the vendor's recipe.
 
 The shipped graphs carry the vendor-documented settings: the step-distilled
-model at 16 Euler/simple steps and CFG 1, the base model at 25 steps and CFG
-3.5, 1024 square, the Qwen3-VL encoder under CLIPLoader type `flux3` and the
-pinned Flux 2 VAE. The edit graphs spell ReferenceMultiLatent's resize mode out
-in stock nodes (tools/gen_templates.py says why): every reference is scaled to
+model at 16 Euler/simple steps and CFG 1, the base model at CFG 3.5, 1024
+square, the Qwen3-VL encoder under CLIPLoader type `flux3` and the pinned Flux 2
+VAE. The base graphs run 25 steps, half the vendor's count, and their notes say
+so. The edit graphs spell ReferenceMultiLatent's resize mode out in stock nodes
+(tools/gen_templates.py says why): every reference is scaled to
 1 MP, encoded once and appended to both prompts in order, and the sampling
 latent is the first reference times zero. The negative is the vendor's per
 template: an unused empty prompt at CFG 1, an empty prompt at CFG 3.5, Zero Out
@@ -164,6 +165,45 @@ def test_the_shipped_graph_holds_the_vendor_recipe(name):
         assert marker in note, f"{name}: the Note does not say {marker!r}"
 
 
+# The vendor renamed its DiT files after the revision artifacts.toml pins. On its
+# main branch the base file is the one with "-base-" in its name, and the plain
+# name, which was the base model's, is the step-distilled file.
+RENAMED = {BASE: "flux3-image-klein-base-bf16.safetensors",
+           DISTILLED: "flux3-image-klein-bf16.safetensors"}
+
+
+@pytest.mark.parametrize("name", sorted(RECIPES))
+def test_the_note_gives_the_vendors_present_name_for_its_file(name):
+    """Without it the listed name nearest to the base graph's file is the distilled model."""
+    dit = RECIPES[name][0]
+    note = " ".join(_note(_load(SHIPPED / f"{name}.json")).split())
+    assert f"There this file is now {RENAMED[dit]}" in note
+    if dit == BASE:
+        assert f"{RENAMED[DISTILLED]} is the step-distilled model" in note
+    else:
+        assert "a name with -base- is the base model" in note
+
+
+@pytest.mark.parametrize("name", sorted(name for name, row in RECIPES.items() if row[0] == BASE))
+def test_a_base_note_gives_the_vendors_step_count_as_the_vendors(name):
+    """The vendor's card gives 50 steps at CFG 3.5 for the base model, not 25.
+
+    ComfyUI's text to image template passes the same two values. Its edit template
+    (image_flux3_klein_image_edit) has 50 steps at CFG 1, so the edit note must not
+    name ComfyUI's template for this CFG.
+    """
+    _, steps, cfg, edit = RECIPES[name]
+    note = " ".join(_note(_load(SHIPPED / f"{name}.json")).split())
+    assert "vendor's ComfyUI settings" not in note
+    assert f"{steps} steps, CFG {cfg}," in note
+    assert f"{steps} is the step count this pack was tested at" in note
+    if edit:
+        assert "the vendor's model card gives 50 steps at this CFG" in note
+        assert "ComfyUI's own template" not in note
+    else:
+        assert "the vendor's model card and ComfyUI's own template use 50 steps at this CFG" in note
+
+
 UPSAMPLER = "qwen3.5_9b_flux3_prompt_upsampler_int8_convrot.safetensors"
 
 
@@ -180,6 +220,8 @@ def test_the_note_prices_the_upsampler_as_the_loader_does(name):
     assert not [node for node in doc["nodes"] if UPSAMPLER in (node.get("widgets_values") or [])]
     assert "outside dgx-monarch's driver memory estimate" not in note
     assert UPSAMPLER in note and "This graph does not wire it." in note
+    # The vendor's card and ComfyUI's templates run it unless the prompt is a full caption.
+    assert "optional" not in note and "run a prompt upsampler by default" in note
     assert f"at {loader_graph.TE_RESIDENT_RATIO} times its size" in note
 
 

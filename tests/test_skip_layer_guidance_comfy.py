@@ -209,6 +209,7 @@ def _sd3_model(unet_name: str) -> ModelSpec:
 
 @pytest.mark.parametrize("config_name, refuses", [
     ("MOSSImage", True),
+    ("Boogu", True),
     ("Krea2", True),
     ("QwenImage", True),
     ("WAN21_T2V", False),

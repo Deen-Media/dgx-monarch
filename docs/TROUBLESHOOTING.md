@@ -9151,8 +9151,12 @@ ComfyUI's own reader reads it, so a damaged header gets this refusal too
 **Fix:** use an export of the same model in ComfyUI's quantized layout, whose
 quantized layers carry `comfy_quant` keys or a `_quantization_metadata` table,
 or the model's bf16 file. For FLUX.3 Image Klein, use the files in the
-vendor's ComfyUI-layout repository, `black-forest-labs/flux-3-image-klein-comfy`,
-which the artifact manifest pins ([MODELS](MODELS.md#model-flux-3-klein)).
+vendor's ComfyUI-layout repository,
+`black-forest-labs/flux-3-image-klein-comfy`, which the artifact manifest pins
+([MODELS](MODELS.md#model-flux-3-klein)). The vendor has renamed the files
+there since that pin: a name with `-base-` is the base model, and the plain
+name, `flux3-image-klein-bf16.safetensors`, is the step-distilled one ([both
+names of every file](MODELS.md#flux3-image-klein-vendor-files)).
 There is no waiver and no env var: no setting can make ComfyUI read these
 scales.
 

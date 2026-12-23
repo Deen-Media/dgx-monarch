@@ -243,8 +243,10 @@ sections after them list every change.
   `weight_dtype` ([MODELS](docs/MODELS.md#model-wan-flowrvs)).
 - The WanDancer template's global prompt now ends with the frame-rate phrase
   WanDancer Encode Audio writes, as ComfyUI's own graph does, so its global
-  stage encodes another text than before; a workflow saved from the older
-  template keeps its typed prompt ([MODELS](docs/MODELS.md#model-wandancer)).
+  stage encodes another text than before. Its two CLIP Vision Encode nodes now
+  take the whole picture (crop `none`), so both stages get another image
+  embedding too. A workflow saved from the older template keeps its typed
+  prompt and its crop ([MODELS](docs/MODELS.md#model-wandancer)).
 
 **New, and what ships off.**
 
@@ -989,6 +991,24 @@ sections after them list every change.
   also give the clip time at the model's own 16 frames a second, about 2.8 s
   for 45 frames, where they gave 8 frames a second and 5.6 s. The graphs'
   settings are unchanged ([MODELS](docs/MODELS.md#model-cogvideox-1-5-t2v)).
+- The WanDancer template gives CLIP Vision the whole reference picture, as
+  ComfyUI's own WanDancer graph does. Both CLIP Vision Encode nodes held crop
+  `center`, which keeps the middle square of a 480x832 picture, so an upright
+  dancer's head and feet never reached the image embedding of either stage. In
+  a saved copy set crop to `none` on both nodes. The changed graph has no
+  hardware run ([VALIDATION](docs/VALIDATION.md#evidence-wandancer)).
+- Several template notes said things that are not so. The four FLUX.3 Klein
+  notes now give the vendor's present name for their file: the vendor renamed
+  the files, and the name nearest to the base graph's file is now the
+  step-distilled model. The base notes say that 25 steps is the count tested
+  here and 50 the vendor's. The Boogu note says that an added Model Sampling
+  SD3 (DGX Monarch) refuses, where it promised noise. The WanDancer note names
+  Skip Layer Guidance (DGX Monarch) for the official skip of layer 9 and the
+  one-GPU render that takes it. The SCAIL-2 note counts the Queue presses of a
+  longer clip without one too many, and the FlowRVS note no longer says that
+  VAE Decode (Tiled) cannot read its VAE. The three Kroma notes say that
+  reference-image conditioning at a batch of one takes the one-GPU run
+  ([MODELS](docs/MODELS.md#flux3-image-klein-vendor-files)).
 - The notes of the Krea 2, Qwen Image 2.1 and LTX 2.3 and 2.5 templates whose
   ComfyUI counterparts can rewrite the request with a prompt enhancer now say
   that this graph leaves the enhancer out, so the prompt is written in full,

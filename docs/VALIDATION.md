@@ -2800,6 +2800,13 @@ hardware run.
 `30937bf` on 2026-12-15: under `auto` both stages rendered to the end on uly2,
 and at one step each stage's uly2 latent was bytes equal to one GPU's.
 
+**Correction, 2026-12-22.** Every CLIP Vision Encode node in the runs above
+held crop `center`, which keeps the middle square of the picture (of a 480x832
+one, rows 176 to 655 of 832), so the image embeddings left out the top and the
+bottom of an upright reference. The template and its testing graph now hold
+`none`, as ComfyUI's own WanDancer graph does. Both stages get other embeddings
+than in these runs, and the graph as it now ships has no hardware run.
+
 <a id="evidence-wan-animate-2"></a>
 
 ### Wan-Animate 2

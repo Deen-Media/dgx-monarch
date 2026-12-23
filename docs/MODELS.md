@@ -517,8 +517,8 @@ Detail status (`FLUX.3 Klein`): **HW**.
 
 FLUX.3 Image Klein is Black Forest Labs' 5.6B-parameter image model with the
 Qwen3-VL-4B text encoder and the Flux 2 autoencoder. Two checkpoints share the
-`flux3` adapter: this step-distilled one, whose file names carry `_sd_`, and
-[FLUX.3 Klein Base](#model-flux-3-klein-base). ComfyUI supports both from
+`flux3` adapter: this step-distilled one, whose pinned file names carry `_sd_`,
+and [FLUX.3 Klein Base](#model-flux-3-klein-base). ComfyUI supports both from
 0.41.0; dgx-monarch needs ComfyUI 0.41.0 or newer on the driver and on every
 Worker ([INSTALL](INSTALL.md#model-files-required-by-each-template)).
 
@@ -528,9 +528,9 @@ and [image editing](../example_workflows/dgx-monarch-flux3-klein-edit.json):
 vendor's reference code, at 1024×1024 for text to image. The model was
 distilled for 4 to 16 steps; keep to that range and to Euler, because it reads
 its next sigma off the schedule. 16 divides the 10,000-row sigma table
-ComfyUI builds, so the `simple` scheduler lands on the vendor's schedule; the
-vendor's own ComfyUI template promotes 15, which does not. Plain Euler at
-CFG 1 never evaluates the negative.
+ComfyUI builds, so the `simple` scheduler lands on the vendor's schedule.
+ComfyUI's own templates for this model run 16 too. Plain Euler at CFG 1 never
+evaluates the negative.
 
 | File | ComfyUI directory | Purpose |
 |---|---|---|
@@ -541,7 +541,10 @@ CFG 1 never evaluates the negative.
 The [artifact manifest](../example_workflows/artifacts.toml) lists the
 download links, byte sizes and SHA-256 hashes, including the INT8 ConvRot and
 NVFP4 files the testing graphs name. The DiT files come from the gated
-`black-forest-labs/flux-3-image-klein-comfy` repository. The edit graphs scale
+`black-forest-labs/flux-3-image-klein-comfy` repository, which has renamed them
+since: there this file is now `flux3-image-klein-bf16.safetensors`, and a name
+with `-base-` is the base model ([both names of every
+file](#flux3-image-klein-vendor-files)). The edit graphs scale
 each reference to about 1 MP with stock nodes before encoding it; the render
 takes its size from the first reference. Cite references in the prompt as
 `<ref_image_0>`, `<ref_image_1>` in the order they are chained.
@@ -590,13 +593,13 @@ call for the whole span. Each such call now runs at stock's size. On hardware
 on 2026-10-16 the five edit legs then matched stock, and text to image at 512
 and 704 square matched one GPU; the edit legs ran BF16 at one step, and NVFP4
 edits have not run since. The change gives each rank stock's full normalization
-work, about 2 to 4 percent of a uly2 step by an op-level estimate. The vendor's optional prompt upsampler
-is a separate 9.7 GB model on the driver that no shipped graph loads. A graph
-that runs it has its file in the driver estimate like every text encoder it
-runs, at 1.15 times its size, but not the room it takes while it writes the
-caption; a loader that feeds only the side a switch does not select is not
-priced. In the 2026-10-15 test the driver
-Spark's lowest sampled available memory was 44.6 GiB with it, still
+work, about 2 to 4 percent of a uly2 step by an op-level estimate. The prompt
+upsampler that the vendor's graphs run by default is a separate 9.7 GB model on
+the driver that no shipped graph loads. A graph that runs it has its file in
+the driver estimate like every text encoder it runs, at 1.15 times its size,
+but not the room it takes while it writes the caption; a loader that feeds only
+the side a switch does not select is not priced. In the 2026-10-15 test the
+driver Spark's lowest sampled available memory was 44.6 GiB with it, still
 falling when sampling stopped, and 54.9 GiB without it. The step-distilled
 model reruns the five reference blocks every step on every rank, so
 references cost more per step than on the base model. A grid with an odd row
@@ -627,9 +630,10 @@ same adapter, encoder and VAE.
 
 **Recommended workflow.** [Text to image](../example_workflows/dgx-monarch-flux3-klein-base-t2i.json)
 and [image editing](../example_workflows/dgx-monarch-flux3-klein-base-edit.json):
-25 steps, CFG 3.5, `euler`, `simple`, the vendor's ComfyUI settings, at
-1024×1024 for text to image; the model card's default is 50 steps, for more
-detail. Both counts divide ComfyUI's sigma table. The negative is the encoding
+25 steps, CFG 3.5, `euler`, `simple`, at 1024×1024 for text to image. 25 is the
+step count tested here; the vendor's model card and ComfyUI's own text to image
+template use 50 at the same CFG, for more detail in about twice the time. Both
+counts divide ComfyUI's sigma table. The negative is the encoding
 of an empty prompt, as the vendor's reference code uses; in the edit graph it
 carries the same references as the positive.
 
@@ -638,6 +642,8 @@ carries the same references as the positive.
 | `flux3_image_klein_bf16.safetensors` | `models/diffusion_models` | Base BF16 DiT, 11.08 GB |
 | `qwen3vl_4b_bf16.safetensors` | `models/text_encoders` | Qwen3-VL-4B encoder; set CLIPLoader type to `flux3` |
 | `flux2-vae.safetensors` | `models/vae` | Flux 2 VAE |
+
+In the vendor's repository this DiT is now `flux3-image-klein-base-bf16.safetensors`. The name nearest to the pinned one there, `flux3-image-klein-bf16.safetensors`, is the step-distilled model: nothing stops it on these graphs, and 25 steps at CFG 3.5 do not fit it ([both names of every file](#flux3-image-klein-vendor-files)).
 
 **Tested configurations.** As [FLUX.3 Klein](#model-flux-3-klein), on the
 same dates and kinds of test: uly2 one-step latents were bit-identical to
@@ -1939,7 +1945,7 @@ Detail status (`WanDancer`): **HW**.
 
 **Recommended workflow.** [Open workflow](../example_workflows/dgx-monarch-wandancer.json). Use the template settings and validated artifacts.
 
-**Tested configurations.** The named two-pass FP8 Ulysses graph with image/audio conditioning, decode/keyframe bridge and cross-rank identity. Since 2026-12-01 the template appends the frame-rate phrase WanDancer Encode Audio writes to the global prompt, as ComfyUI's own graph does; on 2026-12-15, on dev `30937bf`, that graph rendered to the end on the pair, and at one step each stage's uly2 latent was bytes equal to one GPU's.
+**Tested configurations.** The named two-pass FP8 Ulysses graph with image/audio conditioning, decode/keyframe bridge and cross-rank identity. Since 2026-12-01 the template appends the frame-rate phrase WanDancer Encode Audio writes to the global prompt, as ComfyUI's own graph does; on 2026-12-15, on dev `30937bf`, that graph rendered to the end on the pair, and at one step each stage's uly2 latent was bytes equal to one GPU's. Since 2026-12-22 the template gives CLIP Vision the whole reference picture (crop `none`), as ComfyUI's own graph does, where it cut out the middle square; the graph as it now ships has no hardware run.
 
 **Known limitations.** No performance result or passing FSDP comparison is available. Other topologies and Wan variants are not covered; reference_latent is unsupported. A separate later sample capacity-refused its warm/probe legs and remains FINDING.
 
@@ -1952,8 +1958,16 @@ The global model consumes the image/audio and produces a latent; stock
 VAEDecode and WanDancerPadKeyframesList then form the local segment inputs.
 Comfy list execution iterates the local refinement graph, with fresh audio
 conditioning, the keyframe mask and the same CLIP-Vision reference. Leave
-`reference_latent` unwired: the adapter refuses it, because that prepend
-would misalign the per-frame audio residual.
+`reference_latent` unwired: the adapter refuses it, because that prepend would
+misalign the per-frame audio residual.
+
+ComfyUI's own graph also skips layer 9 of the global model on the negative
+pass, and this template does not. Skip Layer Guidance (DGX Monarch) after the
+shift node carries it, but only a render on one GPU (Init `mode=local`,
+`gpus_per_host=1`) takes it: on a pair uly2 and cfg2 refuse the skip
+([TROUBLESHOOTING #126](TROUBLESHOOTING.md#126-skip-layer-guidance-dgx-monarch-refuses-on-cfg2-on-a-sequence-parallel-family-that-does-not-apply-block-replacement-or-with-a-two-checkpoint-guider)),
+and `single` and dp2 need an even latent batch, where this graph makes one
+video. That route has no test here.
 
 The API graph in `tests/fixtures/workflows/` is a structural fixture with
 placeholder media. Its CPU tests check shape, not hardware acceptance; the
@@ -2785,6 +2799,20 @@ a gated repository. These are vendor files, not local conversions. The
 [2026-10-15 and 2026-10-16 tests](VALIDATION.md#evidence-flux-3-klein) cover
 the BF16, INT8 ConvRot and NVFP4 files; the support matrix states what each
 topology asks of each kind.
+
+The vendor renamed the six DiT files after that revision. The bytes are the
+same, but the plain name, which was the base model's, now belongs to the
+step-distilled model. The graphs, the manifest and its links keep the pinned
+names; a file under its new name works when you pick it in the loader.
+
+| Model | Pinned name | Name on the vendor's main branch, read 2026-12-22 |
+|---|---|---|
+| Step-distilled | `flux3_image_klein_sd_bf16.safetensors` | `flux3-image-klein-bf16.safetensors` |
+| Step-distilled | `flux3_image_klein_sd_int8_convrot.safetensors` | `flux3-image-klein-int8-convrot.safetensors` |
+| Step-distilled | `flux3_image_klein_sd_nvfp4.safetensors` | `flux3-image-klein-nvfp4.safetensors` |
+| Base | `flux3_image_klein_bf16.safetensors` | `flux3-image-klein-base-bf16.safetensors` |
+| Base | `flux3_image_klein_int8_convrot.safetensors` | `flux3-image-klein-base-int8-convrot.safetensors` |
+| Base | `flux3_image_klein_nvfp4.safetensors` | `flux3-image-klein-base-nvfp4.safetensors` |
 
 <details>
 <summary>FLUX.3 Image Klein files, layouts and checksums</summary>

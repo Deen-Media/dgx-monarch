@@ -485,7 +485,13 @@ rows. The vendor's repository also ships `vae/flux2-vae.safetensors` and
 tensors as the pinned file with different header metadata, and the VAE holds
 the same weights in another key layout. Their bytes differ from the pinned
 files, so `check_artifacts.py --models-dir` reports a vendor copy staged under
-either name as a mismatch. Stage the files the manifest pins.
+either name as a mismatch. Stage the files the manifest pins. The manifest's
+links give the six DiT files under the names the templates use. On its main
+branch the vendor has since renamed them: `-base-` marks the base model there,
+and `flux3-image-klein-bf16.safetensors`, the name nearest to the base file's
+pinned name, is the step-distilled model. Save such a file under the manifest's
+name, or pick it in the loader;
+[MODELS](MODELS.md#flux3-image-klein-vendor-files) lists both names of each.
 
 MOSS-Image and Kromoss need ComfyUI 0.42.0 or newer on the driver and on
 every Worker, with the comfy-kitchen version that ComfyUI's requirements name.
