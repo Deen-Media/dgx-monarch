@@ -3528,8 +3528,10 @@ line out afterwards: the Worker and the driver both log the switch while it is
 set. A check that reads the new model as already loaded charges no load and
 counts no drop. The check of ComfyUI's own sample-time estimate
 ([#79](#79-a-cross-spark-render-refuses-because-the-ranks-disagree-about-weight-residency))
-charges no weights, so it counts only what the drop frees beyond the new
-model's own size: nothing, where the new model is as large as the old one.
+charges no weights unless Sparks share the render, so it counts only what the
+drop frees beyond the new model's own size: nothing, where the new model is as
+large as the old one. Where Sparks share the render it charges the new model and
+counts the whole drop.
 Under `auto` the graph's own driver models load before the old model is
 dropped, so they must fit beside it. Under an explicit preset the load may wait
 for the first render too (an identity ceremony or a one-model-a-rank cfg2 split
@@ -5999,6 +6001,37 @@ refuses, the driver unloads the models ComfyUI holds on the driver host and
 prices again
 ([#56](#56-minimax-h3-render-refused-activation-footprint-preflight)).
 `DGXM_DISABLE_ACTIVATION_PREFLIGHT=1` on the driver is its only bypass.
+
+**A render that Sparks share is priced with its model.** Under `auto` the model
+loads after this check. Where the Sparks then share the render, by `auto`,
+`uly2`, `ring2` or `cfg2`, the check adds the model's file, 9 GiB that a Worker
+holds beside it, and the reserve (5 GiB, or `uma_reserve_gb` where that is more)
+to ComfyUI's estimate. The refusal then reads "a Worker that shares a render
+holds about 9.0 GiB beside its model" and names what would fit: more free
+memory, a smaller file, a smaller picture or clip, or one GPU. Each is named
+only where the load itself fits too. Without slab a load needs 2.1 times the
+file plus 5 GiB (for MOSS-Image plus `uma_reserve_gb` where that is more), which
+can be more than the render: FLUX.1 dev needs 37 GiB for a 1024x1024 picture on
+two Sparks and 51.6 to load, and the refusal then says both. It does not ask for
+more free memory than the box has in all, and where nothing that it can name
+would fit, it says that. Here a lower-precision file does help. `dp2`, `single`
+and one GPU are priced as before, and so are a model the Workers hold already
+and one that ComfyUI manages. LTX and MiniMax H3 have a price of their own
+([#52](#52-driver-side-footprint-preflight-refused-a-render),
+[#56](#56-minimax-h3-render-refused-activation-footprint-preflight)).
+
+The 9 GiB comes from first renders on fresh Workers without a LoRA. Workers that
+have rendered another model hold most of it already, so there the check asks for
+up to about 10 GiB too much. The second model of a Wan 2.2 14B render is always
+such a case. So is a change between two FLUX.2 dev files, and there the room of
+the old model is not counted either, because it is on slab. Recycle the Workers
+first, from the DGX Monarch panel or with a Clear VRAM node set to `recycle`.
+
+The check does not see everything. It reads the free memory of the machine that
+ComfyUI runs on, so it does not know what the second Spark has free, for example
+with a language model running there. And under an explicit preset such as `uly2`
+the model is as a rule loaded before the check runs, so its size is not checked
+here. ComfyUI's estimate can also be too low for a long clip.
 
 **A render with UltraTex token masks is priced at the rows it holds.**
 ComfyUI's estimate counts every token of every view, of the normal atlas and

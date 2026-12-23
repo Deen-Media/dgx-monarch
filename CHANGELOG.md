@@ -2686,6 +2686,26 @@ sections after them list every change.
   `uly2+fsdp` preset as one that fits, it prices the render on that preset's
   layout. It priced it on the layout in use, so from four Sparks it could name
   a pair on which the render does not fit. CPU tests.
+- The render memory check now counts the model where Sparks share one render and
+  the model has yet to load, as under `auto`. It compared ComfyUI's sampling
+  estimate alone with the free memory, so a model that could not fit was let
+  through and loaded. It now adds the file, 9 GiB that a Worker holds beside it
+  and the 5 GiB reserve. A 1024x1024 picture on two Sparks needs 26.9 GiB free
+  for Krea 2 FP8 and 49.4 GiB for FLUX.2 dev FP8, and Wan 2.2 TI2V 5B needs 26.3
+  GiB at 1280x704 and 121 frames. The refusal says what would fit, each only
+  where the load itself fits too: more free memory, a smaller file, a smaller
+  picture or clip, or one GPU. `dp2`, `single`, one GPU, a model the Workers
+  hold, and one that ComfyUI manages are priced as before; LTX and MiniMax H3
+  have a price of their own. The 9 GiB comes from the first renders of 162 fresh
+  Workers without a LoRA on two DGX Sparks: 132 held no more, and 24 held up to
+  12.0, which the reserve covers. Known limits: Workers that have rendered
+  another model hold most of it already, so the check can ask for up to about 10
+  GiB too much there, as for the second model of a Wan 2.2 14B render or a
+  change between two FLUX.2 dev files; the refusal says to recycle the Workers
+  first. It does not see the free memory of the second Spark, for example with a
+  language model running there. An explicit preset loads its model before the
+  check, as a rule. ComfyUI's estimate can be too low for a long clip
+  ([TROUBLESHOOTING #79](docs/TROUBLESHOOTING.md#79-a-cross-spark-render-refuses-because-the-ranks-disagree-about-weight-residency)).
 - Wan 2.2 TI2V 5B image to video under sequence parallelism no longer holds one
   row of timestep modulation for every token of the clip on every rank. ComfyUI
   keeps that modulation one row a latent frame; each rank expanded it to 36,864

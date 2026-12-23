@@ -5320,7 +5320,10 @@ driver never admits on a drop the agreement would not count: a stock resident
 only, never a slab-priced row, a reuse or a LoRA change that keeps its base.
 The render memory price (`render_memory_price.py`), ComfyUI's own sample-time
 estimate, reads the same MemAvailable and takes the same credit. It charges no
-weights, so it counts the drop less the new DiT's own bytes. That estimate and
+weights, so it counts the drop less the new DiT's own bytes. Where a load is
+still to come and sequence or cfg ranks share the render, it charges the DiT, 9
+GiB that a Worker holds beside it (`SHARED_RENDER_BYTES`) and the reserve, and
+counts the whole drop. That estimate and
 the reference and pose price are one rank's: a data-parallel rank is priced at
 its slice of the batch, and a sequence-parallel or cfg-parallel rank at the
 whole of it. A loader refusal can still offer a clear when the Workers report

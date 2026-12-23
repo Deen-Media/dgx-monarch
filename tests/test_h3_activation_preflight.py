@@ -2005,12 +2005,14 @@ def test_the_reserved_guard_id_is_now_claimed():
     rows = [row for row in ledger.get("tagged", []) if row.get("guard") == guard]
     # The driver-side render-memory price joined this guard on 2026-09-02: it
     # reads comfy's own sample-time estimate, the same boundary under a
-    # different reading, so it claims no new id. Set equality makes a third
-    # site a reviewed edit.
+    # different reading, so it claims no new id. Its second site is the same price
+    # with a load still to come charged, where ranks share the render. Set
+    # equality makes a fourth site a reviewed edit.
     claiming = {row["site"] for row in rows}
     expected = {
         "h3_activation.py::h3_activation_preflight::StockLoadCapacityError#0",
         "render_memory_price.py::refuse_render_memory::RenderMemoryPriceError#0",
+        "render_memory_price.py::refuse_shared_render::RenderMemoryPriceError#0",
     }
     if claiming != expected:
         pytest.fail(f"the sites claiming {guard} moved: {sorted(claiming)}")

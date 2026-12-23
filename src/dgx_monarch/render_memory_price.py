@@ -24,17 +24,23 @@ batch (``actor/sampling.split_batch_for_dp``), so the batch divides by the
 data-parallel degree and by nothing else. The weights are not in the estimate.
 Where the render's load first drops an old model, the reading counts what that
 drop frees beyond the new model's own bytes (``swap_credit.credited``).
+
+Where a load is still to come and ranks share the render, the check adds both
+the model's bytes and what a Worker holds beside it (``shared_render``), keeps
+the driver's reserve free, and counts the whole of the drop.
 """
 from __future__ import annotations
 
 import json
 import os
 import struct
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
 
-from . import driver_footprint, swap_credit
+from . import box_names, capacity_fit, capacity_memory, driver_footprint, residency_mode, swap_credit
 from .log import get_logger
+from .memory_amounts import ceiling_gib, max_fitting_bytes, shortfall_gib
 from .mesh_safety import (
     ACTIVATION_PREFLIGHT_DISABLE_ENV,
     env_enabled,
@@ -49,6 +55,33 @@ log = get_logger(__name__)
 _MIN_DTYPE_BYTES = 2  # bf16/fp16: the smallest inference dtype comfy selects
 _MB = 1024 * 1024
 _GUARD = "activation_footprint_preflight"
+
+# WHAT A WORKER HOLDS BESIDE ITS MODEL where ranks share one render, before any activation:
+# the shared memory of the exchange, 5.5 to 6.0 GiB, and its own private memory. Records of
+# November 2026 on two DGX Sparks, with this release's development builds, read 162 fresh
+# Workers in such renders of models other than LTX and MiniMax H3, without a LoRA: median 8.5
+# GiB, and 132 at or under 9.0. Another 24 held up to 12.0 (MOSS-Image BF16 the most), which the
+# reserve covers: it stays free above this price, and ComfyUI's own floor counts as part of
+# it. Of the last six, four are first renders of FLUX.1 with 14.7 to 17.5 GiB of private
+# memory, for no known reason, and two are slab loads that the count cannot split.
+# Beside them dp2 read 5.0 to 5.5 and one GPU 1.8 to 3.0, which no price adds. ComfyUI's
+# estimate covers the GPU memory of the render itself, so it is no part of this figure.
+SHARED_RENDER_BYTES = 9 * 2 ** 30
+# These have a figure of their own in their price at the loader or at the render.
+_OWN_FIGURE_FAMILIES = frozenset({"ltx", "minimax_h3", "minimax_h3_image"})
+
+
+@dataclass(frozen=True, slots=True)
+class SharedRender:
+    """What a load still to come adds where ranks share the render, and what must stay free."""
+
+    held: int
+    reserve: int
+    sharded: bool = False  # an FSDP preset, whose load is one shard and not the whole file
+    stock: bool = True  # a load of the whole file holds a host copy beside it, as it does without slab
+    # What a stock load keeps free: 5 GiB in the Worker. Where the driver's loader prices the family
+    # too, it asks for the reserve.
+    floor: int = capacity_fit.ABSOLUTE_HOST_FLOOR_BYTES
 
 
 class RenderMemoryPriceError(RuntimeError):
@@ -267,6 +300,101 @@ def pending_load_bytes(path: str, *, fsdp_world: int = 0, cast_bytes: int | None
     return size or None
 
 
+def shared_render(model: Any, request: Any, latent: Any, *, family: str,
+                  pending: int | None, cast: int | None = 0) -> SharedRender | None:
+    """What this box's Worker will hold beside a model it has yet to load, or None for no charge.
+
+    Only where sequence or cfg ranks share the render, on a box that has a Worker, and never
+    where the Workers hold the model (``pending`` is None), since the reading has it by then. A
+    Worker that rendered another model has most of it already. The driver cannot see that and
+    charges all of it, so the price is up to about 10 GiB high there. A model that ComfyUI
+    manages need not fit whole, so it is left out, and so is a topology nothing can resolve.
+    """
+    if not pending or family in _OWN_FIGURE_FAMILIES:
+        return None
+    try:
+        from .nodes.common import _resolve_topology_for_latent
+        from .nodes.consent_rescue import mesh_worker_args
+        from .nodes.loader_preflight import _effective_slab
+
+        worker_args = mesh_worker_args(model.mesh)
+        if residency_mode.requested(worker_args) or not box_names.driver_has_worker(model.mesh):
+            return None
+        guider = request.get("guider")  # its CFG as in ``resolved_topology.data_parallel_degree``
+        cfg = guider.get("cfg", 1.0) if isinstance(guider, dict) else request.get("cfg")
+        world = int(getattr(box_names.pricing_handle(model.mesh), "world", None) or model.mesh.world)
+        topology = _resolve_topology_for_latent(model, latent, cfg, world)[0]
+        if topology.sequence_parallel <= 1 and topology.cfg <= 1:
+            return None
+        reserve = driver_footprint.reserve_bytes(worker_args)
+        return SharedRender(
+            SHARED_RENDER_BYTES, reserve, sharded=topology.fsdp,
+            stock=not _effective_slab(worker_args, family, cast=bool(cast)),
+            floor=reserve if family in driver_footprint.DRIVER_STACK_FAMILIES else capacity_fit.ABSOLUTE_HOST_FLOOR_BYTES)
+    except Exception as exc:
+        log.debug("no shared-render charge: %r", exc)
+        return None
+
+
+def refuse_shared_render(
+    *, unet_name: str, file: int, pending: int, shared: SharedRender, bound: int, detail: dict,
+    kept: int, avail: int, swapped: bool, sampled: str,
+) -> None:
+    """Raise the same refusal where the model's load is still to come and ranks share the render.
+
+    The load has a price of its own, which the Worker asks for next: a stock load holds the file
+    and the host copy it is placed from. So each way out is priced at the larger of the two and
+    named only where it fits both: memory, up to what the box has in all, a file, a sampling
+    estimate, and one GPU, which loads the whole file and holds no shared part."""
+    from .nodes.render_validation import _ONE_GPU
+
+    def gib(value: int) -> str:
+        return f"{value / 2**30:.1f}"
+
+    def load(size: int, copy: int) -> int:
+        """What loading ``size`` bytes asks for, ``copy`` the device's bytes under a dtype cast."""
+        if not shared.stock:
+            return (copy or size) + kept
+        return capacity_fit.stock_required_bytes(size, copy) - capacity_fit.ABSOLUTE_HOST_FLOOR_BYTES + shared.floor
+
+    cast = 0 if shared.sharded or pending == file else pending
+    whole = load(file, cast)
+    loading = pending + kept if shared.sharded else whole
+    need = pending + shared.held + bound + kept
+    beside = avail - shared.held - bound - kept
+    total = (capacity_memory.read_meminfo() or {}).get("MemTotal", 0)
+    ways = []
+    if not total or max(need, loading) <= total:
+        ways.append(f"{shortfall_gib(max(need, loading) - avail)} GiB more free memory (stop co-resident LLM "
+                    "servers, dgxm reap)")
+    if pending == file:
+        room = max_fitting_bytes(avail - shared.floor, 1.0, capacity_fit.STOCK_PLACEMENT_RATIO) \
+            if shared.stock else avail - kept
+        if (largest := min(beside, room)) >= 2**30:
+            ways.append(f"a file of this model of at most {ceiling_gib(largest)} GiB")
+    if loading <= avail and avail - need + bound >= 2**30 // 10:
+        ways.append("a lower resolution, frame count or batch size, for an estimate of at most "
+                    f"{ceiling_gib(avail - need + bound)} GiB")
+    one_gpu = max((cast or file) + bound + kept, whole)
+    if one_gpu <= avail:
+        ways.append(f"{_ONE_GPU}, which needs about {gib(one_gpu)} GiB here")
+    fits = ("What would fit here: " + "; ".join([*ways[:-1], ("or " if ways[1:] else "") + ways[-1]]) if ways
+            else f"Nothing that this check can name fits here: the box has {gib(total)} GiB of memory in all")
+    peak = (f"The load alone needs {gib(loading)} GiB, for the file and the host copy it is placed from. "
+            if loading > need else "")  # a slab load or a shard never does
+    raise RenderMemoryPriceError(refusal(
+        RefusalClass.CAPACITY,
+        f"render memory preflight refuses {unet_name}: this render needs {gib(need)} GiB on this "
+        f"box and {gib(avail)} GiB is available{' once the old model is dropped' if swapped else ''}. "
+        f"The load still to come takes {gib(pending)} GiB, a Worker that shares a render holds about "
+        f"{gib(shared.held)} GiB beside its model, ComfyUI's own sample-time estimate for {sampled} is at "
+        f"least {gib(bound)} GiB (model config {detail.get('config')}), and {gib(kept)} GiB must stay "
+        f"free. {peak}{fits}. If these Workers have rendered another "
+        f"model, recycle them first: they hold most of the {gib(shared.held)} GiB already. "
+        f"Set {ACTIVATION_PREFLIGHT_DISABLE_ENV}=1 to bypass this preflight (docs/TROUBLESHOOTING.md #79).",
+        guard=_GUARD, waivable=False))
+
+
 def refuse_render_memory(
     *, unet_name: str, bound: int, detail: dict, floors: int, avail: int,
     sampled: str = "this latent size", after_swap: str = "",
@@ -298,7 +426,7 @@ def refuse_render_memory(
 
 def preflight_render_memory(
     path: str, unet_name: str, latent_shape: Any, dp: int = 1,
-    pending_bytes: int | None = None,
+    pending_bytes: int | None = None, shared: SharedRender | None = None,
 ) -> None:
     """Refuse before dispatch when comfy's estimate for one rank cannot fit the host.
 
@@ -307,7 +435,8 @@ def preflight_render_memory(
     guard behind it. ``latent_shape`` is the whole batch and ``dp`` the
     data-parallel ranks that split it. ``pending_bytes`` is the size of a load
     still to come, or None where the weights are resident or cannot be sized;
-    then no swap credit is taken.
+    then no swap credit is taken. With ``shared`` that load is charged too, so the
+    credit is the whole of what the drop frees.
     """
     try:
         if not gpu_is_integrated() or env_enabled(ACTIVATION_PREFLIGHT_DISABLE_ENV):
@@ -320,15 +449,24 @@ def preflight_render_memory(
         read = mem_available_bytes()
         if read is None:
             return
-        avail = read if pending_bytes is None else swap_credit.credited(read, pending_bytes)
         floors = _floors_bytes()
+        whole = int(latent_shape[0])
+        sampled = "this latent size" if shape[0] == whole else (
+            f"one data-parallel rank's {shape[0]} of the {whole} latents in this batch")
+        if shared is not None and pending_bytes:
+            avail, kept = swap_credit.credited(read), max(floors, shared.reserve)
+            if pending_bytes + shared.held + bound + kept > avail:
+                refuse_shared_render(
+                    unet_name=unet_name, file=driver_footprint.file_size_bytes(path), pending=pending_bytes,
+                    shared=shared, bound=bound, detail=detail, kept=kept, avail=avail,
+                    swapped=avail != read, sampled=sampled)
+            return
+        avail = read if pending_bytes is None else swap_credit.credited(read, pending_bytes)
         if bound + floors <= avail:
             return
-        whole = int(latent_shape[0])
         refuse_render_memory(
             unet_name=unet_name, bound=bound, detail=detail, floors=floors, avail=avail,
-            sampled="this latent size" if shape[0] == whole else (
-                f"one data-parallel rank's {shape[0]} of the {whole} latents in this batch"),
+            sampled=sampled,
             after_swap="" if avail == read else (
                 " once the old model is dropped and this one's "
                 f"{(pending_bytes or 0) / 2**30:.1f} GiB is loaded"))

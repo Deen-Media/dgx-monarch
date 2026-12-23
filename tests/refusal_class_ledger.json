@@ -2205,6 +2205,12 @@
       "waivable": false
     },
     {
+      "site": "render_memory_price.py::refuse_shared_render::RenderMemoryPriceError#0",
+      "class": "C",
+      "guard": "activation_footprint_preflight",
+      "waivable": false
+    },
+    {
       "site": "restart_reattach.py::_refuse::WorkerDeliveryError#0",
       "class": "C",
       "guard": "cross_rank_capacity",

@@ -8,7 +8,9 @@ reference and pose price counts the same rows.
 
 A load still to come that replaces a stock model drops that model first
 (``swap_credit.py``). This price charges no weights, so it counts only what the
-drop frees beyond the new model's own bytes.
+drop frees beyond the new model's own bytes. Where ranks share the render it
+charges the weights too: ``test_shared_render_price.py`` has those swaps, and
+the ones here run on ``dp2``, or on both where the preset changes nothing.
 
 The tests run the render site's entry point over the real price. Only the
 readings are stand-ins: ComfyUI's model config, its floor, MemAvailable and the
@@ -18,7 +20,6 @@ from __future__ import annotations
 
 import sys
 import types
-from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -221,11 +222,12 @@ def test_the_reference_and_pose_price_counts_the_same_slice(site, monkeypatch, p
 
 # The swap: a load still to come, over a stock model the Worker drops first.
 
-def _swap(monkeypatch, site, *, new_gib: float, held_gib: float = 37.5, options: dict | None = None) -> ModelSpec:
-    """Under auto the load waits for this render, and the Worker holds an old model."""
+def _swap(monkeypatch, site, *, new_gib: float, held_gib: float = 37.5, options: dict | None = None,
+          preset: str = "dp2") -> ModelSpec:
+    """The load waits for this render, and the Worker holds an old model."""
     with open(site.path, "wb") as handle:
         handle.truncate(int(new_gib * _GIB))  # sparse: sized, never read
-    model = _model("auto", 2, loaded=False)
+    model = _model(preset, 2, loaded=False)
     model = ModelSpec(mesh=model.mesh, unet_name=UNET, options=dict(options or {}))
     fleet = model.mesh.handle
     ready_group(fleet)
@@ -239,14 +241,23 @@ def _swap(monkeypatch, site, *, new_gib: float, held_gib: float = 37.5, options:
     return model
 
 
-def test_a_swap_to_a_smaller_model_counts_the_room_it_leaves(site, monkeypatch, journal):
+@pytest.mark.parametrize("preset", ["dp2", "auto"])
+def test_a_swap_to_a_smaller_model_counts_the_room_it_leaves(site, monkeypatch, journal, preset):
     """70 GiB and an 8.8 GiB floor against 71 read. The Worker drops 37.5 GiB and loads 16.9,
-    so 91.6 GiB is there when sampling starts."""
-    model = _swap(monkeypatch, site, new_gib=16.9)
+    so 91.6 GiB is there when sampling starts. Under auto a Worker holds 9 more, and it still fits."""
+    model = _swap(monkeypatch, site, new_gib=16.9, preset=preset)
     assert _price(model, 1) == residency_record.drops(), "the price counted a drop, so the submit must know"
     assert site.calls.unload == 0
     assert any(f"{UNET} fits once the Worker on this box drops {OLD} before this load" in record.getMessage()
                for record in journal)
+
+
+def _on_two_boxes(model: ModelSpec) -> None:
+    """One GPU on each of two Sparks, this one first, as a shard build is priced."""
+    fleet = model.mesh.handle
+    fleet.owns_hosts, fleet.gpus_per_host = True, 1
+    fleet.config = SimpleNamespace(worker_args={}, hosts=(
+        SimpleNamespace(name="localhost"), SimpleNamespace(name="192.0.2.2")))
 
 
 def test_a_swap_to_a_model_as_large_as_the_old_one_counts_nothing(site, monkeypatch):
@@ -261,12 +272,8 @@ def test_a_swap_to_a_model_as_large_as_the_old_one_counts_nothing(site, monkeypa
 def test_a_swap_to_a_sharded_build_counts_one_ranks_shard(site, monkeypatch, held_gib, fits):
     """The new file is larger than the old model, but under FSDP this box loads one shard of it:
     21.25 GiB of 40. The drop leaves 16.25 GiB beyond that, or 3.75, and 7.8 is needed."""
-    model = _swap(monkeypatch, site, new_gib=40.0, held_gib=held_gib)
-    fleet = model.mesh.handle
-    fleet.owns_hosts, fleet.gpus_per_host = True, 1
-    fleet.config = SimpleNamespace(worker_args={}, hosts=(
-        SimpleNamespace(name="localhost"), SimpleNamespace(name="192.0.2.2")))
-    model = replace(model, mesh=replace(model.mesh, topology_preset="uly2+fsdp"))
+    model = _swap(monkeypatch, site, new_gib=40.0, held_gib=held_gib, preset="dp2+fsdp")
+    _on_two_boxes(model)
     if fits:
         assert _price(model, 1) == residency_record.drops()
         return
@@ -276,9 +283,10 @@ def test_a_swap_to_a_sharded_build_counts_one_ranks_shard(site, monkeypatch, hel
             "is loaded. At sample time") in str(raised.value)
 
 
-def test_resident_weights_take_no_swap_credit(site, monkeypatch):
+@pytest.mark.parametrize("preset", ["dp2", "auto"])
+def test_resident_weights_take_no_swap_credit(site, monkeypatch, preset):
     """The box's reading already holds a resident model, so a drop is no room for sampling."""
-    model = _swap(monkeypatch, site, new_gib=16.9)
+    model = _swap(monkeypatch, site, new_gib=16.9, preset=preset)
     residency_record.placed({"cond": UNET})
     with pytest.raises(RenderMemoryPriceError) as raised:
         _price(model, 1)
@@ -286,8 +294,9 @@ def test_resident_weights_take_no_swap_credit(site, monkeypatch):
     assert "already count" not in str(raised.value)
 
 
-def test_a_load_nothing_can_size_takes_no_swap_credit(site, monkeypatch):
-    model = _swap(monkeypatch, site, new_gib=16.9, options={"weight_dtype": "fp8_e4m3fn"})
+@pytest.mark.parametrize("preset", ["dp2", "auto"])
+def test_a_load_nothing_can_size_takes_no_swap_credit(site, monkeypatch, preset):
+    model = _swap(monkeypatch, site, new_gib=16.9, options={"weight_dtype": "fp8_e4m3fn"}, preset=preset)
     monkeypatch.setattr("dgx_monarch.nodes.graph_load_price.render_cast_bytes", lambda *_a: None)
     with pytest.raises(RenderMemoryPriceError) as raised:
         _price(model, 1)

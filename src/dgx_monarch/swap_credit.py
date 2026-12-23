@@ -42,8 +42,9 @@ credited, so the driver never admits on a drop the agreement would not count:
 And the credit goes only onto a price for a load still to come. A price that
 reads the weights as already resident has no drop to count, so the callers
 apply the credit only beside a weight charge. The render memory price
-(``render_memory_price``) charges no weights, so it names the new model's bytes
-and counts only what the drop frees beyond them (``credited``).
+(``render_memory_price``) charges no weights unless ranks share the render, so
+it names the new model's bytes and counts only what the drop frees beyond them
+(``credited``).
 
 Pure: no ComfyUI, no mesh call and no file read. ``nodes/loader_relief.py``
 asks the Workers and applies the credit at the loader; ``applying`` carries it

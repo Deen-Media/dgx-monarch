@@ -353,7 +353,7 @@ def activation_footprint_preflight_for_request(
 
     cast = 0 if credit else render_cast_bytes(model, family, path)
     fsdp_world = shard_world(model, quant_kind)
-    from ..render_memory_price import pending_load_bytes, preflight_render_memory, rank_latent_shape
+    from ..render_memory_price import pending_load_bytes, preflight_render_memory, rank_latent_shape, shared_render
 
     pending = None if credit else pending_load_bytes(path, fsdp_world=fsdp_world, cast_bytes=cast)
     # The grid the workers will sample, size tags applied, computed once for
@@ -361,9 +361,10 @@ def activation_footprint_preflight_for_request(
     video_shape = latent_scale.rendered_latent_shape(
         path, samples, *latent_size_tags(latent))
     dp = data_parallel_degree(model, request, latent)
+    shared = shared_render(model, request, latent, family=family, pending=pending, cast=cast)
     # In order: after an unload the run restarts at the check that refused.
     steps = [
-        lambda: preflight_render_memory(path, unet_name, video_shape, dp, pending),
+        lambda: preflight_render_memory(path, unet_name, video_shape, dp, pending, shared),
         lambda: _driver_footprint_preflight_for_request(
             model, request, family, path, credit, doubt, fsdp_world, cast),
         lambda: h3_activation.preflight_h3_activation_for_request(
