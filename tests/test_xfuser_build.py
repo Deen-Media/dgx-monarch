@@ -96,6 +96,23 @@ def test_a_render_that_would_run_fa_refuses_in_the_packs_words(monkeypatch):
         dispatch(None, None, None)
 
 
+@pytest.mark.parametrize(("kernel", "package"), [("FA", "flash-attn 2.7.0 or newer"), ("FA3", "FlashAttention-3")])
+def test_the_fa_refusal_names_the_install_and_the_reset_that_reads_it(monkeypatch, kernel, package):
+    """xFuser reads the package once, at its import, and the hold lasts the process."""
+    from dgx_monarch.adapters import attention_capability
+
+    monkeypatch.setattr(attention_capability, "_sage_importable", lambda: True)
+    attention_capability.hold_unbuilt(kernel, ImportError(FA_MISSING))
+    with pytest.raises(UnsupportedModelError) as raised:
+        attention_capability.raise_if_unbuilt(kernel, 128)
+    text = str(raised.value)
+    assert f"only with {package} installed" in text
+    assert (text.index(f"To use {kernel}, install that into the Python of every Worker host ({sys.executable} here)")
+            < text.index("then click Reset attached mesh in the DGX Monarch panel or restart ComfyUI"))
+    offered = text.split("carry head dimension 128", 1)[1].split(": ", 1)[1].split(". ", 1)[0].split(", ")
+    assert offered == ["SAGE_AUTO", "SAGE_FP16", "SAGE_FP8", "TORCH_CUDNN", "TORCH_FLASH"]
+
+
 def test_any_other_kernel_that_will_not_build_still_fails_setup(monkeypatch):
     from dgx_monarch.adapters import attention_capability
 
@@ -480,7 +497,7 @@ def test_a_box_moved_on_disk_but_not_restarted_is_told_to_restart_its_worker(mon
     with pytest.raises(worker_runtime.WorkerRuntimeMismatch) as raised:
         worker_runtime.cohort_runtime(handle)
     text = str(raised.value)
-    assert "or restart its Worker if that box already holds the build on disk" in text
+    assert "or only restart the Worker if that box already holds the build on disk" in text
     assert "in local mode, reset the attached mesh or restart ComfyUI" in text
     assert "Use one torch and CUDA build on every box" in text
 

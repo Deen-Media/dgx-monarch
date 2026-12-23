@@ -1648,8 +1648,10 @@ sections after them list every change.
   0.8.0 will not build the FA or FA3 attention without flash-attn 2.7.0 or
   FlashAttention-3, where 0.7.0 built it and failed only where it ran: the
   Worker holds that failure, so a cfg, dp or single render with FA chosen sets
-  up and renders as before, and a sequence parallel one refuses class P at
-  load in the pack's words, never with xFuser's ImportError at setup. A
+  up and renders as before, and a sequence parallel one refuses class P at load
+  in the pack's words, never with xFuser's ImportError at setup. That refusal
+  names the package to install, then Reset attached mesh or a ComfyUI restart,
+  because xFuser looks for the package once, when a process imports it. A
   reading of the modules the render path reaches finds no change to attention
   math, and `sync_ulysses` stays inert. The pair's fidelity controls that
   compare 0.8.0 with the patched build (a Ulysses, a cfg2, a ring and a
@@ -3291,8 +3293,10 @@ sections after them list every change.
   Worker reports its build at setup and in the Gate ceremony's provenance, and
   checks a grant's build against its own. A pair on two builds refuses a risky
   render and names each box's build, where before a Worker recreated with only
-  a new torch reused a PASS proven under the old one. A matched pair keeps its
-  PASS rows ([TROUBLESHOOTING #8](docs/TROUBLESHOOTING.md#8-version-skew-between-hosts)).
+  a new torch reused a PASS proven under the old one. When the driver is the
+  one that differs, the refusal says to restart ComfyUI: a running ComfyUI
+  keeps the torch it loaded, and doctor's rows read each disk, so they can all
+  match. A matched pair keeps its PASS rows ([TROUBLESHOOTING #8](docs/TROUBLESHOOTING.md#8-version-skew-between-hosts)).
 - A sharded FLUX.3 render refuses at load, class P, when the installed
   ComfyUI's block no longer reads the norm global the parity route binds; it
   used to warn and render with a possible bf16 difference. A topology
@@ -3751,6 +3755,14 @@ sections after them list every change.
   the next steps, where it said only that the stop failed. For a masked unit it
   gives the unmask step alone, and for a unit file the user manager does not
   read it says when the stop command helps.
+- Fix: `dgxm sol-install` refuses a `sol-attn` that was installed by hand,
+  without `-e`, from another commit of its repository, and says to uninstall it
+  and plan again. pip keeps such a package when the version is the same, so the
+  plan called the pinned selection satisfied and apply ended with "Sol
+  installed." while that host kept the other code. The line for a host with
+  nothing to change now says that the packages are installed at the pinned
+  versions, because an installation from a wheel file records no commit
+  ([TROUBLESHOOTING #84](docs/TROUBLESHOOTING.md#84-a-sol-attn-render-refuses-with-a-waiver-card-or-stalls-on-its-first-call)).
 - `dgxm restart` refuses before any stop when a host's check gets no answer
   or when its start would refuse (the same checks the start runs, the user
   manager's view of the unit included), and copies the package before any
@@ -4777,11 +4789,19 @@ sections after them list every change.
 - Fix: a sharded render on a Worker whose Python lacks `sageattention` now
   refuses on every rank before any exchange, once the loaded model says the
   Sage kernel runs, where that Worker failed at its first attention call and
-  the other waited up to the stall limit; a model whose head dimension Sage
-  cannot carry (Ideogram4) still runs on TORCH_FLASH; and an attention
+  the other waited up to the stall limit; the refusal names the install, then
+  Reset attached mesh or a ComfyUI restart, because a running Worker keeps the
+  answer it read first; a model whose head dimension Sage cannot carry
+  (Ideogram4) still runs on TORCH_FLASH; and an attention
   kernel that fails to build for one render refuses, where the Worker kept its
   previous kernel and could render under another kernel's record
   ([TROUBLESHOOTING #89](docs/TROUBLESHOOTING.md#89-doctors-sageattention-row-fails-its-kernel-probe-or-counts-fallbacks)).
+- Fix: the refusal for a missing sol-attn package now says to click Reset
+  attached mesh in the DGX Monarch panel or restart ComfyUI after the install.
+  The driver reads that answer from the Workers' last setup, so an install
+  alone brought the same refusal back ([TROUBLESHOOTING #84](docs/TROUBLESHOOTING.md#84-a-sol-attn-render-refuses-with-a-waiver-card-or-stalls-on-its-first-call)).
+  A refusal that lists attention kernels to pick no longer offers the one it
+  refuses, nor a Sage kernel whose package is missing.
 - Fix: a LoRA bake on FSDP shards finds a key ComfyUI renames at load only
   under the prefix ComfyUI's own load reads, so a checkpoint that holds a
   tensor under two prefixes can no longer bind the one the model was not

@@ -988,10 +988,13 @@ leaves the session usable. Doctor's `env` row reads the version installed on
 disk; its `listener generation` row reads the one the running loop imported,
 which a stopped or restarted process can make differ.
 
-**Fix:** For a torch-version mismatch, install the same torch/CUDA build in
-the driver and every worker environment; doctor treats the skew as a failure
-because serialized objects and distributed kernels cross that boundary. For
-two xFuser builds, install stock xFuser 0.8.0 on every box
+**Fix:** For a torch-version mismatch, install the same torch/CUDA build in the
+driver and every worker environment; doctor treats the skew as a failure
+because serialized objects and distributed kernels cross that boundary. Then
+restart the Worker on each box you changed, and restart ComfyUI if the driver
+is the one that differs: a running ComfyUI keeps the torch it loaded, and
+doctor's rows read what each disk holds, so they can all match while a render
+still refuses. For two xFuser builds, install stock xFuser 0.8.0 on every box
 ([#104](#104-worker-setup-refuses-the-installed-xfuser-or-doctor-warns-about-it)).
 A Gate PASS names the torch, CUDA and xFuser build it was proven under, so a
 risky render on a mixed pair refuses rather than reuse a proof no box ran;
@@ -6247,13 +6250,17 @@ A ring or hybrid topology refuses: the kernel returns no log-sum-exp for ring
 ranks to merge. A family other than MiniMax H3 refuses with its own reason. A
 box without the package refuses naming that box: the driver checks every rank
 before it dispatches, because a rank raising inside a collective abandons the
-render and strands its peers. A checkpoint that pins `comfy_kitchen_sol` on
-its attention modules raises no card under sequence parallelism, because no
-attention call runs the pin there: the sharded attention uses the widget's kernel, and
-the stock attention the pack leaves in place (cross-attention, and the
-refiners and encoders every rank runs whole) uses ComfyUI's default exact
-backend ([ADAPTERS.md](ADAPTERS.md) lists each site). Under sequence
-parallelism the card appears only when the widget selects Sol. A topology
+render and strands its peers. The driver reads that answer from the Workers'
+last setup, so an install alone brings the same refusal back. Install the
+package into the Python that each named box's Worker runs, then click Reset
+attached mesh in the DGX Monarch panel or restart ComfyUI. A checkpoint that
+pins `comfy_kitchen_sol` on its attention modules raises no card under sequence
+parallelism, because no attention call runs the pin there: the sharded
+attention uses the widget's kernel, and the stock attention the pack leaves in
+place (cross-attention, and the refiners and encoders every rank runs whole)
+uses ComfyUI's default exact backend ([ADAPTERS.md](ADAPTERS.md) lists each
+site). Under sequence parallelism the card appears only when the widget selects
+Sol. A topology
 without sequence parallelism keeps every stock attention call, so a pin runs
 there as it does in stock ComfyUI. In a world of one GPU a checkpoint's own pin
 asks nothing; elsewhere, and for a LoRA's pin, the render refuses with this
@@ -6279,9 +6286,10 @@ Triton, TorchMonarch, xFuser, yunchang and NVIDIA CUDA runtime/NCCL library
 changes are refused even with that flag. Compiler bindings (`cuda-python`,
 `cuda-bindings`, `cuda-pathfinder`) may be added; replacing an installed binding
 requires the same explicit permission as protobuf. Apply rechecks idle state,
-installed versions, staged wheel hashes and protected runtime file hashes under
-the shared lifecycle lock, installs the reviewed wheels with `--no-deps`, and
-reads back the result. Existing file-ownership overlaps refuse. Neither mode
+installed versions, the commit recorded for a `sol-attn` that stays installed,
+staged wheel hashes and protected runtime file hashes under the shared
+lifecycle lock, installs the reviewed wheels with `--no-deps`, and reads back
+the result. Existing file-ownership overlaps refuse. Neither mode
 restarts services, installs system headers, repairs caches or rolls back an
 uncertain/partial result. Keep clients stopped throughout maintenance; the lock
 coordinates Monarch commands but cannot prevent a manual process launch.
@@ -6308,6 +6316,15 @@ underlying manual package selection is:
 ```
 pip install 'sol-attn @ git+https://github.com/NVlabs/Sana@71350fae#subdirectory=techniques/sparse_backends' apache-tvm-ffi
 ```
+
+Two commits of the repository can carry the same version, and pip keeps a
+`sol-attn` of that version that was installed without `-e`, whatever commit it
+came from. The command above then keeps that package, and `dgxm sol-install`
+refuses with "sol-attn is installed from another source commit". Run `python -m
+pip uninstall sol-attn` with the Worker Python on the named host first, then
+install or plan again. An installation from a wheel file, or from a local
+folder without `-e`, records no commit, so neither pip nor the installer can
+tell: uninstall that one too if you do not know what it was built from.
 
 `apache-tvm-ffi` is required: the fast kernel needs it at run time, and the
 package's own requirements do not pull it in. Without it upstream dispatch
@@ -6360,8 +6377,9 @@ caches and avoid recursive ownership changes or deletion during active work.
 Other compiler caches and their runtime access remain untested.
 
 After changing dependencies, wait for rendering and queued work to finish, then
-retire the **Attached mesh** through its owning ComfyUI client before attaching
-fresh actors. Their imported packages and cached backend choice can otherwise
+retire the **Attached mesh** through its owning ComfyUI client (Reset attached
+mesh in the DGX Monarch panel, or a ComfyUI restart) before attaching fresh
+actors. Their imported packages and cached backend choice can otherwise
 outlive the installation. This is separate from restarting persistent **Worker
 services**; service maintenance needs its own explicit authority and idle checks.
 Run Doctor again and inspect the new actor's `backend=... cute=...` kernel log.
@@ -6677,26 +6695,32 @@ sageattention fail (1)`.
 **What to do.** Rebuild sageattention against the installed torch in the same
 venv (`"$COMFY_PYTHON" -m pip install --no-build-isolation --no-deps` on the
 sageattention checkout, with `TORCH_CUDA_ARCH_LIST` naming this GPU's
-architecture), then run doctor again: the OK row reads `kernel ran`.
-Missing Python headers surface as a build failure and have their own row
-(`python dev headers`). A `skipped: GPU busy` row is not a verdict: doctor
-found a live process on the GPU and left it alone; run it again on an idle
-box. A WARN with a fallback count names the log it read, and the count resets
-when that log rotates.
+architecture), then run doctor again: the OK row reads `kernel ran`. Then
+restart ComfyUI, which also starts new Worker processes: a process that is
+already running keeps the package it loaded. Missing Python headers surface as
+a build failure and have their own row (`python dev headers`). A `skipped: GPU
+busy` row is not a verdict: doctor found a live process on the GPU and left it
+alone; run it again on an idle box. A WARN with a fallback count names the log
+it read, and the count resets when that log rotates.
 
 **A sharded render refuses with `SAGE_AUTO cannot run the sharded attention on
-this Worker: it needs SageAttention`.** The Worker's Python on that box cannot
-import `sageattention`. xFuser builds a Sage kernel without the package and the
-kernel would fail at its first attention call, while the other box waited in
-its next exchange; the Worker now refuses once the loaded model says the Sage
-kernel really runs, before any exchange, and every rank refuses with it. A
-model whose head dimension Sage cannot carry (Ideogram4, 256) runs on
-TORCH_FLASH instead and needs no SageAttention. Install `sageattention` into the Worker
-Python on every host (as above), or pick TORCH_FLASH with the Init node's
-attention input. A kernel that fails to build on one Worker refuses the same
-way (`the attention kernel ... could not be built on this Worker`): the Worker
-never renders one kernel under another kernel's name, so two boxes never run a
-render on two kernels.
+this Worker: it needs SageAttention`.** The Worker's Python on that box could
+not import `sageattention` when the Worker process first tried. xFuser builds a
+Sage kernel without the package and the kernel would fail at its first
+attention call, while the other box waited in its next exchange; the Worker now
+refuses once the loaded model says the Sage kernel really runs, before any
+exchange, and every rank refuses with it. A model whose head dimension Sage
+cannot carry (Ideogram4, 256) runs on TORCH_FLASH instead and needs no
+SageAttention. Install `sageattention` into the Worker Python on every host (as
+above), then click Reset attached mesh in the DGX Monarch panel or restart
+ComfyUI: a running Worker process keeps the answer it read first, so without
+that step the same refusal comes back. Or pick TORCH_FLASH with the Init node's
+attention input. The refusal names TORCH_FLASH, or, where the family's head
+dimension is known, each other kernel that carries it; it never offers the
+refused kernel, nor a Sage kernel while the package is missing. A kernel that
+fails to build on one Worker refuses the same way (`the attention kernel ...
+could not be built on this Worker`): the Worker never renders one kernel under
+another kernel's name, so two boxes never run a render on two kernels.
 
 ## 90. `install-service` or `uninstall` refuses an existing Worker unit
 
@@ -7845,8 +7869,11 @@ FlashAttention-3. The patched build did not check. With FA or FA3 chosen in
 the Init node and the package missing on a Worker, a cfg, dp or single render
 still sets up and renders, since it never runs that kernel, but a sequence
 parallel render refuses at load with `FA cannot run the sharded attention on
-this Worker`, naming what xFuser reported. Choose TORCH_FLASH, install the
-package on every Worker, or run that workflow on a cfg or single topology.
+this Worker`, naming what xFuser reported. Choose TORCH_FLASH, or run that
+workflow on a cfg or single topology, or install the package into the Python of
+every Worker host and then click Reset attached mesh in the DGX Monarch panel
+or restart ComfyUI: xFuser looks for the package once, when a process imports
+it, so a running Worker goes on refusing.
 
 The GPU import canary exercises the ring import.
 [VALIDATION.md](VALIDATION.md#dependency-and-setup-checks) holds the two-host

@@ -5480,7 +5480,9 @@ Seven seams are held outside the behavioral suite:
    - `dgxm sol-install`: stages per-host optional package plans and binds apply
      to their fleet digest under host lifecycle locks. Existing core runtime
      versions and files remain protected; other existing dependency changes
-     require explicit names. `dgxm sol-smoke` separately runs the opt-in GPU
+     require explicit names. A `sol-attn` that stays installed and records
+     another commit than the pinned one refuses, in the plan and in apply.
+     `dgxm sol-smoke` separately runs the opt-in GPU
      dense control after passive idle checks, without creating a mesh, and
      imports the package from the source each host's Worker service runs.
    - `dgxm uninstall`: under the shared config lock, stops Worker services,

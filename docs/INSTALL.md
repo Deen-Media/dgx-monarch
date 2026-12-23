@@ -1123,9 +1123,15 @@ and CUDA runtime packages are protected by version and file checks. A required
 change to another existing dependency, such as protobuf, refuses until it is
 explicitly named with `--allow-change protobuf` in both plan and apply. Review
 that new plan before applying it. New dependency conflicts, file collisions,
-changed plans and unsafe environments refuse. The command never repairs
-system headers or cache ownership, restarts services, or rolls back a partial
-package change; an incomplete apply needs inspection before retrying.
+changed plans and unsafe environments refuse. So does a `sol-attn` of the
+pinned version that was installed without `-e` from another commit of its
+repository, because pip would keep it: uninstall it with that host's Worker
+Python (`python -m pip uninstall sol-attn`) and plan again. A `sol-attn` whose
+installation records no commit, such as one installed from a wheel file or from
+a local folder without `-e`, is accepted by its version alone. The command
+never repairs system headers or cache ownership, restarts services, or rolls
+back a partial package change; an incomplete apply needs inspection before
+retrying.
 
 Editable installations can expose both installed `.dist-info` and source
 `.egg-info` metadata. The installer accepts that pair only when the recorded

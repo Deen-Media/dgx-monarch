@@ -15,6 +15,7 @@ import pytest
 
 from dgx_monarch.cli import sol_install as command
 from dgx_monarch.cli import sol_install_payload as payload
+from dgx_monarch.cli.sol_install_inventory import DistributionInventoryError
 from dgx_monarch.config import HostConfig
 
 
@@ -689,3 +690,116 @@ def test_the_plan_and_its_discard_accept_the_same_staging_folder(tmp_path, monke
     with pytest.raises(RuntimeError, match="unsafe staging"):
         payload.private_plan(token, create=True)
     assert discard() == {"status": "failed"}
+
+
+def _source_record(commit):
+    """What pip writes beside a package it built from a commit of the Sana repository."""
+    return json.dumps({"url": "https://github.com/NVlabs/Sana", "subdirectory": "techniques/sparse_backends",
+                       "vcs_info": {"vcs": "git", "requested_revision": commit, "commit_id": commit}})
+
+
+OTHER_COMMIT = "0" * 40
+WHEEL_RECORD = json.dumps({"url": "file:///staging/wheels/sol_attn-0.5.0-py3-none-any.whl",
+                           "archive_info": {"hashes": {"sha256": "a" * 64}}})
+
+
+def _sol_environment(tmp_path, monkeypatch, record, *, version="0.5.0", resolved=()):
+    """Installed packages on disk, read as pip left them, and a pip that reports only `resolved`."""
+    prefix, _ = _venv_inventory_fixture(tmp_path, monkeypatch)
+    site = prefix / "lib" / "python3.12" / "site-packages"
+
+    def install(name, release):
+        folder = site / f"{name}-{release}.dist-info"
+        folder.mkdir(mode=0o755)
+        (folder / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {release}\n")
+        (site / f"{name}.py").write_text("installed code")
+        (folder / "RECORD").write_text(f"{name}.py,,\n{folder.name}/METADATA,,\n{folder.name}/RECORD,,\n")
+        return folder
+
+    for name, release in (("torch", "2.12.0"), ("nvidia_cutlass_dsl", "4.7.0"), ("apache_tvm_ffi", "0.1.14.post1")):
+        install(name, release)
+    sol = install("sol_attn", version)
+    if record is not None:
+        (sol / "direct_url.json").write_text(record)
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    on_disk = payload.md.distributions
+    monkeypatch.setattr(payload.md, "distributions", lambda: on_disk(path=[str(site)]))
+    monkeypatch.setattr(payload, "require_idle", lambda: None)
+
+    def pip(args):
+        if args[0] == "install":
+            assert "--dry-run" in args, "a package was changed"
+            Path(args[args.index("--report") + 1]).write_text(json.dumps({"install": list(resolved)}))
+        else:
+            wheel = Path(args[args.index("--wheel-dir") + 1]) / "sol_attn-0.5.0-py3-none-any.whl"
+            with zipfile.ZipFile(wheel, "w") as archive:
+                archive.writestr("sol_attn-0.5.0.dist-info/METADATA", "Name: sol-attn\nVersion: 0.5.0\n")
+
+    monkeypatch.setattr(payload, "run_pip", pip)
+    return sol / "direct_url.json"
+
+
+def test_a_sol_attn_built_from_another_commit_of_the_same_version_refuses_the_plan(tmp_path, monkeypatch):
+    """pip keeps an installed 0.5.0 whatever commit it came from, so its report does not name it."""
+    _sol_environment(tmp_path, monkeypatch, _source_record(OTHER_COMMIT))
+    with pytest.raises(DistributionInventoryError, match="sol-attn is installed from another source commit") as refused:
+        payload.plan_host("a" * 32, set())
+    assert not (payload.private_plan("a" * 32) / "plan.json").exists()
+    # The host sends the sentence only for its own refusals, and the command prints only plain characters.
+    assert command.refusal_reason({"status": "failed", "reason": str(refused.value)}) == str(refused.value)
+    public = command.host_script(config(), "plan", "a" * 32, ()).split("if type(exc) in (", 1)[1].split(")", 1)[0]
+    assert refused.type.__name__ in public
+
+
+@pytest.mark.parametrize("record", [_source_record(payload.SOL_SHA), WHEEL_RECORD, None],
+                         ids=["pinned commit", "wheel file", "no record"])
+def test_a_sol_attn_that_names_no_other_commit_needs_no_change(tmp_path, monkeypatch, record):
+    """An install by this command comes from a staged wheel file and records no commit."""
+    _sol_environment(tmp_path, monkeypatch, record)
+    plan = payload.plan_host("a" * 32, set())
+    assert plan["changes"] == [] and plan["before"]["sol-attn"] == "0.5.0"
+    assert payload.apply_host("a" * 32, plan["digest"], set()) == plan
+
+
+def test_a_sol_attn_of_another_version_is_replaced_whatever_commit_it_names(tmp_path, monkeypatch):
+    resolved = {"metadata": {"name": "sol-attn", "version": "0.5.0"},
+                "download_info": json.loads(_source_record(payload.SOL_SHA))}
+    _sol_environment(tmp_path, monkeypatch, _source_record(OTHER_COMMIT), version="0.4.0", resolved=[resolved])
+    changes = payload.plan_host("a" * 32, set())["changes"]
+    assert [(row["name"], row["old"], row["new"]) for row in changes] == [("sol-attn", "0.4.0", "0.5.0")]
+
+
+def test_apply_refuses_a_sol_attn_that_came_from_another_commit_after_the_plan(tmp_path, monkeypatch):
+    """The version is the same, so the check for a changed environment does not see it."""
+    direct_url = _sol_environment(tmp_path, monkeypatch, _source_record(payload.SOL_SHA))
+    plan = payload.plan_host("a" * 32, set())
+    direct_url.write_text(_source_record(OTHER_COMMIT))
+    monkeypatch.setattr(payload, "require_idle", lambda: pytest.fail("the source was not read before the install step"))
+    with pytest.raises(DistributionInventoryError, match="sol-attn is installed from another source commit"):
+        payload.apply_host("a" * 32, plan["digest"], set())
+
+
+@pytest.mark.parametrize("record", ["", "{", "[]", '{"vcs_info": null}'])
+def test_an_unreadable_source_record_is_not_taken_for_the_pinned_commit(tmp_path, monkeypatch, record):
+    _sol_environment(tmp_path, monkeypatch, record)
+    with pytest.raises(DistributionInventoryError, match="source record of sol-attn is unreadable") as refused:
+        payload.plan_host("a" * 32, set())
+    assert command.refusal_reason({"status": "failed", "reason": str(refused.value)}) == str(refused.value)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads whatever the mode says")
+def test_a_source_record_without_read_permission_is_not_taken_for_a_missing_one(tmp_path, monkeypatch):
+    """importlib.metadata gives no text for either, but only the missing one says that no commit was recorded."""
+    _sol_environment(tmp_path, monkeypatch, _source_record(OTHER_COMMIT)).chmod(0)
+    with pytest.raises(DistributionInventoryError, match="source record of sol-attn is unreadable"):
+        payload.plan_host("a" * 32, set())
+
+
+def test_a_host_with_nothing_to_change_is_reported_by_version(monkeypatch, capsys):
+    """An install that records no commit is known by its version alone, so the line claims no more."""
+    plan = {"digest": "a" * 64, "allowed": [], "changes": []}
+    monkeypatch.setattr(command, "_host", lambda *_args: {"status": "ok", "plan": plan})
+    assert command.run(config()) == 0
+    assert "a: requested packages are already installed at the pinned versions." in capsys.readouterr().out
