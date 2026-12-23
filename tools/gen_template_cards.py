@@ -22,7 +22,7 @@ LABEL = "DGX MONARCH"
 FONT_DIR = Path("/usr/share/fonts/truetype/dejavu")
 REPO = Path(__file__).resolve().parents[1]
 TEMPLATE_DIR = REPO / "example_workflows"
-LOGO = REPO / "web/brand/monarch-dark.svg"
+LOGO = REPO / "web/js/brand/monarch-dark.svg"
 TEXT_LEFT = 48
 TEXT_RIGHT = CARD[0] - 48
 

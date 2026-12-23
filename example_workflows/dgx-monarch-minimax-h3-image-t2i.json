@@ -213,7 +213,7 @@
    "type": "VAELoader",
    "pos": [
     680,
-    1716
+    1808
    ],
    "size": [
     315,
@@ -316,7 +316,7 @@
    "type": "PrimitiveStringMultiline",
    "pos": [
     1020,
-    1716
+    1808
    ],
    "size": [
     315,
@@ -404,7 +404,7 @@
    ],
    "size": [
     315,
-    426
+    518
    ],
    "flags": {},
    "order": 10,
@@ -516,7 +516,7 @@
    "type": "RegexReplace",
    "pos": [
     1020,
-    2190
+    2282
    ],
    "size": [
     315,
@@ -564,7 +564,7 @@
    "type": "StringTrim",
    "pos": [
     1371,
-    1716
+    1808
    ],
    "size": [
     315,
@@ -606,7 +606,7 @@
    "type": "StringCompare",
    "pos": [
     1730,
-    1716
+    1808
    ],
    "size": [
     315,
@@ -650,7 +650,7 @@
    "type": "ComfySwitchNode",
    "pos": [
     2207,
-    1716
+    1808
    ],
    "size": [
     444,
@@ -702,7 +702,7 @@
    "type": "StringTrim",
    "pos": [
     1020,
-    2598
+    2690
    ],
    "size": [
     315,
@@ -744,7 +744,7 @@
    "type": "StringCompare",
    "pos": [
     1371,
-    2598
+    2690
    ],
    "size": [
     315,
@@ -788,7 +788,7 @@
    "type": "ComfySwitchNode",
    "pos": [
     1730,
-    2598
+    2690
    ],
    "size": [
     452,

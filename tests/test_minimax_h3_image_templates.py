@@ -631,13 +631,13 @@ def test_a_wired_picture_grows_one_socket_and_an_unwired_node_keeps_none():
         doc = json.loads(path.read_text(encoding="utf-8"))
         by_type[name] = {node["type"]: [(slot["name"], slot["type"]) for slot in node["inputs"]]
                          for node in doc["nodes"]}
-    # ComfyUI's schema order: the pictures follow the declared sockets, ahead of the
-    # wired widgets, and Generate Text's forced system prompt comes after its pictures.
+    # The pictures follow the declared sockets, ahead of the wired widgets. In Generate
+    # Text they also follow the forced system prompt, which its schema has after them.
     assert by_type[EDIT]["MiniMaxH3ImageConditioning"] == [
         ("clip", "CLIP"), ("vae", "VAE"), ("images.image_1", "IMAGE"), ("prompt", "STRING"),
         ("width", "INT"), ("height", "INT")]
     assert by_type[EDIT]["TextGenerateV2"] == [
-        ("clip", "CLIP"), ("images.image1", "IMAGE"), ("system_prompt", "STRING"),
+        ("clip", "CLIP"), ("system_prompt", "STRING"), ("images.image1", "IMAGE"),
         ("prompt", "STRING")]
     assert by_type[T2I]["MiniMaxH3ImageConditioning"] == [
         ("clip", "CLIP"), ("vae", "VAE"), ("prompt", "STRING")]

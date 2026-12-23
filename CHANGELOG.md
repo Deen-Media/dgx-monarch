@@ -967,7 +967,8 @@ sections after them list every change.
   their neighbours. Each node is now saved at no less than the size the
   frontend draws it, with room for the picture or clip a loader shows on
   opening and a save node shows after a render (a video node, the room a
-  portrait clip takes at the node's width), and each row and column of the graph
+  portrait clip takes at the node's width; Generate Text, for the empty sockets
+  the page adds to it), and each row and column of the graph
   starts past the largest node before it. The note now stands at the left of
   the graph, sized to show its whole text at the frontend's default text size
   with no scroll bar.
@@ -1089,6 +1090,10 @@ sections after them list every change.
   review no longer reports its dispatch checks as a warning. A brief line under
   Generate replaces the Submitted banner, and the submission record stays
   closed in a short scrolling box in the dialog and in Queue's job details ([Studio](docs/STUDIO.md#working-with-workflows)).
+- The butterfly logo now shows in ComfyUI's sidebar button and panel. In every
+  release so far the page asked for it beside the folder ComfyUI serves from
+  the pack, got a 404 and showed the letters DGX in its place. The logo files
+  moved from `web/brand` to `web/js/brand`, inside that folder.
 - Studio's sidebar groups Grids, Fleet and Operations under Utilities, one
   page with a tab for each and a line on what each is for. The tabs keep their
   route ids, so Grant and retry still opens Operations, and the command palette

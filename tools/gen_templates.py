@@ -655,10 +655,13 @@ def _outputs(node_type: str) -> list[tuple[str, str]]:
 # gives the socket type and the declared input the grown sockets sit before,
 # or None for after every declared input, which is where ComfyUI's schema
 # order puts them. MiniMax H3 Image Conditioning names its pictures image_1,
-# image_2 and so on; Generate Text names its own image1, image2.
+# image_2 and so on; Generate Text names its own image1, image2. Those go last
+# although its schema has them before system_prompt: as frontend 1.61.21
+# opens the graph it moves the wired prompt to slot 1 before the picture socket
+# exists, and a picture wire saved there makes it log an error.
 AUTOGROW_SOCKETS = {
     "MiniMaxH3ImageConditioning": {"images": ("IMAGE", None)},
-    "TextGenerateV2": {"images": ("IMAGE", "system_prompt")},
+    "TextGenerateV2": {"images": ("IMAGE", None)},
 }
 
 
@@ -772,6 +775,14 @@ STOCK_MULTILINE = {
 }
 
 
+# Socket rows the page adds to a node as it opens a graph. Generate Text shows
+# an empty socket for each of its pictures, clips and tracks, and from ComfyUI
+# 0.49 one for a model state. The page drew the shipped nodes up to 516, 476
+# and 308 high (frontend 1.58.5, ComfyUI 0.45.0 and 0.49.1); five rows leave at
+# least 22 to spare.
+PAGE_SOCKETS = {"TextGenerateV2": 5}
+
+
 def _multiline(ntype: str, wname: str) -> bool:
     if ntype == "Note":
         return True
@@ -790,7 +801,7 @@ def _drawn_size(ntype: str, title: str, sockets: list, outputs: list,
     """
     slot_inputs = [name for name, _kind, widget in sockets if not widget]
     rows = [MULTILINE_ROW if _multiline(ntype, name) else WIDGET_ROW for name in names]
-    height = SLOT_HEIGHT * max(len(slot_inputs), len(outputs), 1) + 6
+    height = SLOT_HEIGHT * max(len(slot_inputs) + PAGE_SOCKETS.get(ntype, 0), len(outputs), 1) + 6
     if rows:
         height += sum(rows) + 8
     saved = 30 + 22 * (len(sockets) + len(outputs) + len(names))

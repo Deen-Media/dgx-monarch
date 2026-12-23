@@ -1,6 +1,6 @@
 # Brand assets
 
-The butterfly in `web/brand/monarch.svg` is the editable master. It was drawn
+The butterfly in `web/js/brand/monarch.svg` is the editable master. It was drawn
 from the project owner's artwork. Its background and wing divisions are
 transparent.
 

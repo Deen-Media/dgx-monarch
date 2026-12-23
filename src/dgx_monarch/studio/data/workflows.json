@@ -30641,7 +30641,7 @@
       }
     },
     {
-      "digest": "46e0f2e52d3e22384247d1fb1d54c42d1c28ef99b24bc4667d16a0cb3125c23a",
+      "digest": "936076ecee78be6140c8bc4ca6b7f5032581ef6fdff8880e1d1a23e5fe47e275",
       "id": "workflow.dgx-monarch-minimax-h3-image-edit",
       "name": "dgx-monarch-minimax-h3-image-edit",
       "source": "example_workflows/dgx-monarch-minimax-h3-image-edit.json",
@@ -30755,7 +30755,7 @@
             13,
             0,
             15,
-            1,
+            2,
             "IMAGE"
           ],
           [
@@ -30763,7 +30763,7 @@
             9,
             0,
             15,
-            2,
+            1,
             "STRING"
           ],
           [
@@ -31231,7 +31231,7 @@
             ],
             "pos": [
               680,
-              1760
+              1850
             ],
             "properties": {
               "Node name for S&R": "VAELoader"
@@ -31333,7 +31333,7 @@
             ],
             "pos": [
               1020,
-              1760
+              1850
             ],
             "properties": {
               "Node name for S&R": "PrimitiveStringMultiline"
@@ -31423,7 +31423,7 @@
             ],
             "pos": [
               680,
-              2044
+              2134
             ],
             "properties": {
               "Node name for S&R": "LoadImage"
@@ -31462,7 +31462,7 @@
             ],
             "pos": [
               1020,
-              2044
+              2134
             ],
             "properties": {
               "Node name for S&R": "ResizeImageMaskNode"
@@ -31504,7 +31504,7 @@
             ],
             "pos": [
               1371,
-              2044
+              2134
             ],
             "properties": {
               "Node name for S&R": "ResizeImageMaskNode"
@@ -31558,7 +31558,7 @@
             ],
             "pos": [
               1730,
-              2044
+              2134
             ],
             "properties": {
               "Node name for S&R": "GetImageSize"
@@ -31580,14 +31580,14 @@
                 "type": "CLIP"
               },
               {
-                "link": 8,
-                "name": "images.image1",
-                "type": "IMAGE"
-              },
-              {
                 "link": 9,
                 "name": "system_prompt",
                 "type": "STRING"
+              },
+              {
+                "link": 8,
+                "name": "images.image1",
+                "type": "IMAGE"
               },
               {
                 "link": 10,
@@ -31625,7 +31625,7 @@
             },
             "size": [
               315,
-              448
+              538
             ],
             "type": "TextGenerateV2",
             "widgets_values": [
@@ -31719,7 +31719,7 @@
             ],
             "pos": [
               1020,
-              2420
+              2510
             ],
             "properties": {
               "Node name for S&R": "RegexReplace"
@@ -31766,7 +31766,7 @@
             ],
             "pos": [
               1371,
-              1760
+              1850
             ],
             "properties": {
               "Node name for S&R": "StringTrim"
@@ -31808,7 +31808,7 @@
             ],
             "pos": [
               1730,
-              1760
+              1850
             ],
             "properties": {
               "Node name for S&R": "StringCompare"
@@ -31862,7 +31862,7 @@
             ],
             "pos": [
               2207,
-              1760
+              1850
             ],
             "properties": {
               "Node name for S&R": "ComfySwitchNode"
@@ -31904,7 +31904,7 @@
             ],
             "pos": [
               1020,
-              2828
+              2918
             ],
             "properties": {
               "Node name for S&R": "StringTrim"
@@ -31946,7 +31946,7 @@
             ],
             "pos": [
               1371,
-              2828
+              2918
             ],
             "properties": {
               "Node name for S&R": "StringCompare"
@@ -32000,7 +32000,7 @@
             ],
             "pos": [
               1730,
-              2828
+              2918
             ],
             "properties": {
               "Node name for S&R": "ComfySwitchNode"
@@ -32364,7 +32364,7 @@
       }
     },
     {
-      "digest": "8053f150dd148eed125d7160016d676eadd6ab3d59b3101f2c1f922dac18037c",
+      "digest": "cc149872f07a0bb7855bac6c73d44836dfedfef8feb9e7fa889db2b6ec267f01",
       "id": "workflow.dgx-monarch-minimax-h3-image-t2i",
       "name": "dgx-monarch-minimax-h3-image-t2i",
       "source": "example_workflows/dgx-monarch-minimax-h3-image-t2i.json",
@@ -32902,7 +32902,7 @@
             ],
             "pos": [
               680,
-              1716
+              1808
             ],
             "properties": {
               "Node name for S&R": "VAELoader"
@@ -33004,7 +33004,7 @@
             ],
             "pos": [
               1020,
-              1716
+              1808
             ],
             "properties": {
               "Node name for S&R": "PrimitiveStringMultiline"
@@ -33120,7 +33120,7 @@
             },
             "size": [
               315,
-              426
+              518
             ],
             "type": "TextGenerateV2",
             "widgets_values": [
@@ -33214,7 +33214,7 @@
             ],
             "pos": [
               1020,
-              2190
+              2282
             ],
             "properties": {
               "Node name for S&R": "RegexReplace"
@@ -33261,7 +33261,7 @@
             ],
             "pos": [
               1371,
-              1716
+              1808
             ],
             "properties": {
               "Node name for S&R": "StringTrim"
@@ -33303,7 +33303,7 @@
             ],
             "pos": [
               1730,
-              1716
+              1808
             ],
             "properties": {
               "Node name for S&R": "StringCompare"
@@ -33357,7 +33357,7 @@
             ],
             "pos": [
               2207,
-              1716
+              1808
             ],
             "properties": {
               "Node name for S&R": "ComfySwitchNode"
@@ -33399,7 +33399,7 @@
             ],
             "pos": [
               1020,
-              2598
+              2690
             ],
             "properties": {
               "Node name for S&R": "StringTrim"
@@ -33441,7 +33441,7 @@
             ],
             "pos": [
               1371,
-              2598
+              2690
             ],
             "properties": {
               "Node name for S&R": "StringCompare"
@@ -33495,7 +33495,7 @@
             ],
             "pos": [
               1730,
-              2598
+              2690
             ],
             "properties": {
               "Node name for S&R": "ComfySwitchNode"
@@ -38078,7 +38078,7 @@
       }
     },
     {
-      "digest": "85fe93a3f5b80e36fe617cdc7dd2737d483605ca748c41a3c67643688348d648",
+      "digest": "8ededd0646bb013ed03d9c05fcb8c047f4782cf1fcf3ca6f4551ebda1686c94d",
       "id": "workflow.dgx-monarch-p-h3-image",
       "name": "dgx-monarch-p-h3-image",
       "source": "example_workflows/dgx-monarch-p-h3-image.json",
@@ -38551,7 +38551,7 @@
             ],
             "pos": [
               680,
-              1440
+              1518
             ],
             "properties": {
               "Node name for S&R": "VAELoader"
@@ -38648,7 +38648,7 @@
             },
             "size": [
               315,
-              272
+              350
             ],
             "type": "TextGenerateV2",
             "widgets_values": [
@@ -38783,7 +38783,7 @@
             ],
             "pos": [
               1371,
-              1440
+              1518
             ],
             "properties": {
               "Node name for S&R": "PH3ImageConditioning"
@@ -38924,7 +38924,7 @@
             ],
             "pos": [
               1739,
-              1440
+              1518
             ],
             "properties": {
               "Node name for S&R": "ManualSigmas"
