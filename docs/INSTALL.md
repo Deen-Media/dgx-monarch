@@ -436,12 +436,12 @@ sweep that could not run also exits 1. Read `dgxm status` before you decide
 what to do next. `restart` copies the package to every host first and stops
 nothing when a copy fails. It then names the hosts whose package may already be
 new under a Worker that still runs the old one: do not render on an attached
-mesh there, fix the copy and run `dgxm restart` again, then press Reset
-attached mesh. When a stop does not finish on every host, it starts again the
-Workers it began to stop, except on a host where an old Worker loop did not
-end.
-`status` exits nonzero for a dirty or replacement-blocked Attached mesh even
-when every per-host process and listener row is healthy.
+mesh there, fix the copy, finish or stop every other render on these Workers,
+then run `dgxm restart` again and press Reset attached mesh. When a stop does
+not finish on every host, it starts again the Workers it began to stop, except
+on a host where an old Worker loop did not end. `status` exits nonzero for a
+dirty or replacement-blocked Attached mesh even when every per-host process and
+listener row is healthy.
 
 ## Model files required by each template
 
@@ -1867,7 +1867,8 @@ Read this before the first update from 1.1.0, in this order.
    run from release slots, run `dgxm update --verify --target HEAD`, as
    [Changing policy after install](CLUSTER.md#changing-policy-after-install)
    describes. With plain systemd Worker units, run `dgxm install-service`,
-   which rewrites them. With `nohup` Workers, run `dgxm restart`.
+   which rewrites them. With `nohup` Workers, run `dgxm restart`. Both end
+   every render on these Workers, so finish or stop the others first.
 4. Do not add a `[monarch]` table before you update: the 1.1.0 loader rejects
    it. If a plain update stopped with "unsupported key(s): monarch", install
    `xxhash` as point 6 says, then rerun `dgxm update` to finish it; on an
@@ -1942,7 +1943,10 @@ has restarted on 1.3.0 or newer, and when no render runs. If
 an update; the service keeps running the code it started with until it
 restarts.
 
-Plain `dgxm update` is the compatibility path. It installs both torchmonarch
+Plain `dgxm update` is the compatibility path. Its Worker restart ends every
+actor on every host, whoever started it, so finish or stop every other render on
+these Workers first; a verified update refuses while an actor runs. It installs
+both torchmonarch
 and dgx-monarch with `--no-deps`. Neither mode resolves or replaces torch,
 NCCL, xfuser, yunchang, or optional extras; each moves only torchmonarch, to
 the repository's exact pin. Upgrade other dependencies separately.

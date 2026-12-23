@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from .restart_words import RESTART
+
 TAG_NO_STOP_ISSUED = "no_stop_issued"
 TAG_STOP_REPORTED_FAILURE = "stop_reported_failure"
 TAG_STOP_TIMEOUT_AFTER_DEATH = "stop_timeout_after_death"
@@ -39,7 +41,7 @@ _BLOCK_CAUSE_SENTENCES: dict[str | None, str] = {
         "replaces the fleet by itself if they are gone."),
     TAG_STOP_TIMEOUT_DELIBERATE: (
         "A stop timed out with no worker death reported, so no second stop "
-        "will be issued. Run `dgxm restart`: once every Worker loop is new, the "
+        f"will be issued. To clear this, {RESTART}: once every Worker loop is new, the "
         "next render or Reset replaces the fleet when every host shows the old "
         f"processes gone. Otherwise {_CONFIRM_GONE}."),
     TAG_SETUP_ROLLBACK_INTERRUPTED: (

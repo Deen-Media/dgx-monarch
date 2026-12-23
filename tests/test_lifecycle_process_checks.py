@@ -271,7 +271,8 @@ def test_a_stop_refuses_a_unit_it_cannot_show_is_its_own_before_any_change(
     assert f"worker: FAILED {refusal}" in output and "its Worker was left as it was" in output
     way = "; if that unit is yours, stop it with systemctl --user stop dgxm-worker.service"
     # Where the manager runs another file, the refusal itself says what to do with that file.
-    more = ", or remove the file and run dgxm install-service" if refusal == "REFUSED_FOREIGN_UNIT" else ""
+    more = (", or remove the file, finish or stop every other render on these Workers, "
+            "then run dgxm install-service") if refusal == "REFUSED_FOREIGN_UNIT" else ""
     assert f"    worker: its Worker was left as it was{way}{more}\n" in output
     assert "stop" not in (calls.read_text() if calls.exists() else "").split()
     assert marker.read_text(encoding="ascii") == "prior-authority\n"
@@ -647,8 +648,8 @@ def test_a_stop_that_systemd_refuses_prints_the_reason_and_the_two_next_steps(
     assert capsys.readouterr().out.endswith(
         "  worker: FAILED (host reported a stop failure)\n"
         f"    worker: systemctl --user stop dgxm-worker.service failed: {reason}\n"
-        "    worker: systemctl --user status dgxm-worker.service on that host says why; "
-        "dgxm install-service writes the unit anew\n")
+        "    worker: systemctl --user status dgxm-worker.service on that host says why; to write the "
+        "unit anew, finish or stop every other render on these Workers, then run dgxm install-service\n")
 
 
 @pytest.mark.parametrize("command", ["up", "restart", "down", "install", "first-install", "remove"])

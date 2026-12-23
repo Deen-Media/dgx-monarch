@@ -2303,7 +2303,7 @@ def test_only_a_package_without_the_reaper_is_a_skipped_sweep(monkeypatch, capsy
     output = capsys.readouterr().out
     assert ("actor sweep skipped (host package predates" in output) is skipped
     assert ("unaccounted for" in output) is not skipped
-    assert ("`dgxm up` syncs it, then rerun" in output) is ("No module named 'dgx_monarch')" in stderr)
+    assert ("then run `dgxm up`, which syncs it, then rerun" in output) is ("No module named 'dgx_monarch')" in stderr)
 
 
 def test_a_sweep_that_prints_no_contract_line_does_not_fail_the_host(monkeypatch):

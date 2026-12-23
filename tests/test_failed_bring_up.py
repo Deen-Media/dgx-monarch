@@ -129,7 +129,7 @@ def test_a_host_that_still_shows_them_keeps_the_poison_and_the_refusal_says_so(a
     # shows may be another ComfyUI's render: the look and the other renders come first.
     assert "Reset attached mesh" in text and "they may belong to another ComfyUI" in text
     look, others, command = (text.index(words) for words in (
-        "look at every ComfyUI that uses these Workers, on any machine", "finish or stop its render",
+        "look at every ComfyUI that uses these Workers, on any machine", "finish or stop every other render on these Workers",
         "Only then run dgxm restart"))
     assert look < others < command == text.index("dgxm restart") - len("Only then run ")
     # `dgxm status` does not observe renders, so no text may send a person there for the answer.

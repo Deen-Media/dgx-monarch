@@ -16,6 +16,7 @@ from .. import residency_mode
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
 from ..residency_mode import ComfyManagedResidencyError
+from ..restart_words import RESTART
 from ..transfer_utils import failure_summary, failure_text, safe_call
 from . import lora_cast_time
 
@@ -95,7 +96,7 @@ def _assert_bring_up_not_failed() -> None:
         "context the worker never honored. Nothing was loaded and nothing was quarantined. "
         "What works instead: fix the cause in that first refusal and reset the attached "
         f"mesh (the panel's Reset attached mesh button), or {residency_mode.TURN_OFF}. "
-        "Restart the worker service with dgxm restart only if needed.",
+        f"If the reset is not enough, {RESTART}.",
         troubleshooting=residency_mode.TROUBLESHOOTING))
 
 
@@ -111,8 +112,8 @@ def _latch(want: bool) -> None:
             "inline instruction patches into the CUDA driver library and rebinds comfy's "
             "model patcher process-wide, which a live process cannot undo. Nothing was "
             "loaded and nothing was quarantined. What works instead: reset the attached "
-            "mesh (the panel's Reset attached mesh button), restart the worker service "
-            "with dgxm restart only if needed, and queue the render again.",
+            "mesh (the panel's Reset attached mesh button) and queue the render again; "
+            f"if the reset is not enough, {RESTART}.",
             troubleshooting=residency_mode.TROUBLESHOOTING))
     _REQUESTED = want
 

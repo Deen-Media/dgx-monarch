@@ -15,6 +15,7 @@ from collections.abc import Mapping
 
 from ..config import ClusterConfig
 from ..mesh_evidence import mesh_block_dirty, mesh_block_unobserved
+from ..restart_words import RESTART
 from . import comfy_ports, fp8_matmul_row, json_report, lifecycle, loopback_http
 
 _TIMEOUT_S = 1.5
@@ -113,7 +114,7 @@ def _remedy(block: Mapping) -> str:
     # Every caller ends it with ". See": a remedy's own closing period would double it.
     return str(
         block.get("remedy")
-        or "reset the attached mesh; restart the worker service only if teardown is unconfirmed"
+        or f"reset the attached mesh; only if teardown is unconfirmed, {RESTART}"
     ).rstrip(".")
 
 

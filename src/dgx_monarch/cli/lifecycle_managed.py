@@ -11,6 +11,7 @@ from collections.abc import Callable
 
 from ..config import ClusterConfig, HostConfig
 from ..log import get_logger
+from ..restart_words import OTHERS_FIRST
 from . import private_group
 from .lifecycle_host import LifecycleResult, combine_result
 from .lifecycle_lock import locked_script
@@ -470,7 +471,8 @@ def stop_failure_notes(result: subprocess.CompletedProcess[str]) -> list[str]:
         return []
     said = " ".join(stderr_tail(line) for line in (result.stderr or "").strip().splitlines()[-2:])
     return [f"systemctl --user stop {UNIT_NAME} failed: {said or 'it gave no reason'}",
-            f"systemctl --user status {UNIT_NAME} on that host says why; dgxm install-service writes the unit anew"]
+            f"systemctl --user status {UNIT_NAME} on that host says why; to write the unit anew, "
+            f"{OTHERS_FIRST}, then run dgxm install-service"]
 
 
 def prepare_source_sync(

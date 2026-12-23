@@ -11,6 +11,7 @@ from pathlib import Path
 
 from ..config import ClusterConfig, HostConfig, tcp_endpoint
 from ..log import get_logger
+from ..restart_words import OTHERS_FIRST, START
 from . import actor_sweep
 from .lifecycle_host import (
     LifecycleResult,
@@ -404,8 +405,8 @@ def restart(config: ClusterConfig, sync: bool = True, *, not_idle: dict[str, str
                 print(f"  {host.name}: {sync_verdict(synced, 'no Worker was stopped')}")
                 if copied:
                     print(f"  the package on {', '.join(copied)} may now be new or partly new, and a Worker there "
-                          "still runs the old one. Do not render on an attached mesh: fix the copy, run dgxm "
-                          "restart again, then press Reset attached mesh")
+                          f"still runs the old one. Do not render on an attached mesh: fix the copy, {OTHERS_FIRST}, "
+                          "then run dgxm restart again and press Reset attached mesh")
                 print("restart refused before stopping any Worker service")
                 return synced
     stopped: list[HostConfig] = []
@@ -425,7 +426,7 @@ def restart(config: ClusterConfig, sync: bool = True, *, not_idle: dict[str, str
     if started is not True:
         # Say what this restart did, from what it recorded: every stop finished.
         print("restart: every Worker service above was stopped, and the start did not finish on "
-              "every host (see its lines); dgxm up starts them once the cause is fixed")
+              f"every host (see its lines); once the cause is fixed, {START}")
     return started
 
 

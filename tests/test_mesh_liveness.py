@@ -194,7 +194,7 @@ def test_a_host_without_the_flag_answers_unknown_and_names_the_remedy(caplog):
     with caplog.at_level("WARNING"):
         answer = mesh_liveness.probe_host(config, config.hosts[0], runner)
     assert answer == mesh_liveness.UNKNOWN
-    assert "run dgxm up" in caplog.text
+    assert "finish or stop every other render on these Workers, then run `dgxm up`" in caplog.text
     assert "restart ComfyUI if that host runs the driver" in caplog.text
     assert "unrecognized arguments" in caplog.text
 
@@ -1257,8 +1257,7 @@ def test_a_released_fail_fast_leaves_the_restart_to_the_operator_when_auto_heal_
     with pytest.raises(mesh_mod.MeshAttachError) as raised:
         mesh_mod._attach_cluster(attach_rig.config(ADDRESS_A, auto_heal=False))
     assert attach_rig.restarts == []
-    # No host was asked, so another client's render may be running there.
-    assert "Finish or stop the other renders, then run `dgxm restart` first." in str(raised.value)
+    assert "First finish or stop every other render on these Workers, then run `dgxm restart`." in str(raised.value)
 
 
 def test_a_released_fail_fast_says_so_when_the_restart_did_not_confirm(
@@ -1275,7 +1274,7 @@ def test_a_released_fail_fast_says_so_when_the_restart_did_not_confirm(
     text = str(raised.value)
     assert "worker loops were restarted together" not in text
     assert "did not confirm" in text
-    assert "Finish or stop the other renders, then run `dgxm restart` first." in text
+    assert "so first finish or stop every other render on these Workers, then run `dgxm restart`." in text
 
 
 def test_a_release_of_another_fleet_leaves_this_attach_its_retry(

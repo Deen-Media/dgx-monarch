@@ -137,7 +137,9 @@ restarts ([VALIDATION.md](VALIDATION.md)).
 listeners before the first attach. A failed attach retries once in-process; a
 second failure restarts the Worker services so the next attempt starts clean.
 Neither restart goes ahead while an actor runs on any host
-([#1](#self-heal-default-on)). `dgxm restart` remains the manual fallback. One residual case needs more: [#15](#15-attaches-still-time-out-after-dgxm-restart-driver-side-wedge).
+([#1](#self-heal-default-on)). `dgxm restart` remains the manual fallback, once
+every other render on these Workers is finished or stopped. One residual case
+needs more: [#15](#15-attaches-still-time-out-after-dgxm-restart-driver-side-wedge).
 
 **A Worker service restarted under a live driver.** Each Worker loop start
 serves a new Monarch proc id: it listens on `<proc-id>@tcp://<ip>:<port>`,
@@ -298,10 +300,10 @@ refusal that names the remedy, when the reading finds:
 
 | what the reading found | remedy |
 |---|---|
-| some loops serve a new id and others still serve the id this mesh dialed | `dgxm restart`, so every loop restarts together, then queue again |
+| some loops serve a new id and others still serve the id this mesh dialed | finish or stop every other render on these Workers, then `dgxm restart`, so every loop restarts together, then queue again |
 | no loop serves a new id: the actor is gone or unreachable for another reason | Reset attached mesh, then queue again |
 | a loop whose id it cannot read | the id gate's remedies below, then queue again |
-| a host where the liveness proof does not find the old processes gone | the after-death cause in [#87](#87-a-log-line-says-the-abandoned-lease-wedge-healed-and-the-render-paid-a-respawn); `dgxm restart` sweeps survivors ([#51](#51-a-worker-actor-outlives-its-client-and-holds-tens-of-gib)) |
+| a host where the liveness proof does not find the old processes gone | the after-death cause in [#87](#87-a-log-line-says-the-abandoned-lease-wedge-healed-and-the-render-paid-a-respawn); once every other render on these Workers is finished or stopped, `dgxm restart` sweeps survivors ([#51](#51-a-worker-actor-outlives-its-client-and-holds-tens-of-gib)) |
 
 **Paths that do not attach again by themselves.**
 
@@ -402,11 +404,11 @@ no attach ran: the id each Worker loop serves on this start is unknown for <host
 
 | reason | remedy |
 |---|---|
-| nothing holds its listener | start the Worker services (`dgxm up`), then render again |
-| its loop runs an older release that serves the bare address | run the Worker services on this driver's release (`dgxm update`, or `dgxm restart` on a plain install; for Workers in release slots see [#118](#118-workers-in-release-slots-still-run-the-previous-version-after-a-plain-update)), then render again |
-| no loop record publishes the id of the process holding its listener (`unpublished` or `malformed`) | render again, which reads the id again; if it repeats, `dgxm restart` |
-| the loop record in its home folder is from another machine, or from before this one last started (`other_boot`) | render again, which reads the record again. If it repeats, look whether two hosts share one home folder (`df ~` on each shows what it is mounted from): each then overwrites the other's loop record and Worker unit, and no restart helps. Give each host a home folder of its own and run `dgxm up`. With separate home folders, the Worker there cannot write its record, and its log says so: check that `~/.local/state/dgx-monarch` on that host is writable and its disk has room |
-| its actor ledger file would not read (`unreadable`) | check that `~/.local/state/dgx-monarch/actor-procs.json` on that host is a readable JSON file, then render again; if it repeats, `dgxm restart` |
+| nothing holds its listener | finish or stop every other render on these Workers, then run `dgxm up` to start the Worker services, then render again |
+| its loop runs an older release that serves the bare address | finish or stop every other render on these Workers, then run the Worker services on this driver's release (`dgxm update`, or `dgxm restart` on a plain install; for Workers in release slots see [#118](#118-workers-in-release-slots-still-run-the-previous-version-after-a-plain-update)), then render again |
+| no loop record publishes the id of the process holding its listener (`unpublished` or `malformed`) | render again, which reads the id again; if it repeats, finish or stop every other render on these Workers, then run `dgxm restart` |
+| the loop record in its home folder is from another machine, or from before this one last started (`other_boot`) | render again, which reads the record again. If it repeats, look whether two hosts share one home folder (`df ~` on each shows what it is mounted from): each then overwrites the other's loop record and Worker unit, and no restart helps. Give each host a home folder of its own, finish or stop every other render on these Workers, then run `dgxm up`. With separate home folders, the Worker there cannot write its record, and its log says so: check that `~/.local/state/dgx-monarch` on that host is writable and its disk has room |
+| its actor ledger file would not read (`unreadable`) | check that `~/.local/state/dgx-monarch/actor-procs.json` on that host is a readable JSON file, then render again; if it repeats, finish or stop every other render on these Workers, then run `dgxm restart` |
 | the probe did not read it (`unknown`, or the probe's own error) | fix the host or ssh fault, then render again |
 
 `dgxm doctor` fails the `<host> listener generation` row for the second, third
@@ -597,8 +599,9 @@ tests covered four failure cases and a successful recovery:
 
 The rule stands: **restart worker loops together (`dgxm restart`), not one
 loop alone while a ComfyUI session is attached.** A render after one loop
-restarted alone refuses and names this remedy. Any restart with no driver
-alive is fine. When a re-attach still fails, recovery is both loops
+restarted alone refuses and names this remedy. A restart ends every other
+render on these Workers too, so finish or stop those first. Any restart with no
+driver alive is fine. When a re-attach still fails, recovery is both loops
 restarting together, then a fresh driver process.
 
 ## 3. Next render hangs at NCCL rendezvous after a crash
@@ -617,9 +620,10 @@ or against the completed render's distributed math. Headless runners must
 recycle their client-owned mesh before exit and confirm that no actor remains;
 they must never shut down the persistent Worker services.
 
-**Fix:** `dgxm restart`, when no ComfyUI has a fleet attached on these Sparks:
-it ends every fleet. The `stray actor procs` row of `dgxm doctor` names the
-processes a dead driver left, on every host.
+**Fix:** finish or stop every other render on these Workers, then run `dgxm
+restart`, when no ComfyUI has a fleet attached on these Sparks: it ends every
+fleet. The `stray actor procs` row of `dgxm doctor` names the processes a dead
+driver left, on every host.
 
 **When the setup fails with EADDRINUSE.** Worker setup ends in
 `torch.distributed.DistNetworkError: The server socket has failed to listen on
@@ -647,8 +651,9 @@ box, and names it in the driver's log (`rendezvous port ... in use on this
 box`). That line alone is not an error. The setup cannot see a port that is in
 use on another box, which is where the store runs when the first host of
 `cluster.toml` is not the driver's. Queue again: the next setup takes another
-port. If it repeats, press **Reset attached mesh**. Run `dgxm restart` last,
-since it also ends a healthy fleet, another ComfyUI's included.
+port. If it repeats, press **Reset attached mesh**. As the last step, finish or
+stop every other render on these Workers, then run `dgxm restart`: it also ends
+a healthy fleet, another ComfyUI's included.
 
 ## 4. `SupervisionError: … process exited with non-zero code`
 
@@ -994,7 +999,8 @@ which a stopped or restarted process can make differ.
 **Fix:** For a torch-version mismatch, install the same torch/CUDA build in the
 driver and every worker environment; doctor treats the skew as a failure
 because serialized objects and distributed kernels cross that boundary. Then
-restart the Worker on each box you changed, and restart ComfyUI if the driver
+finish or stop every other render on these Workers, restart the Worker on each
+box you changed, and restart ComfyUI if the driver
 is the one that differs: a running ComfyUI keeps the torch it loaded, and
 doctor's rows read what each disk holds, so they can all match while a render
 still refuses. For two xFuser builds, install stock xFuser 0.8.0 on every box
@@ -1145,7 +1151,8 @@ did not run. If the import needs what that script sets up, the pack's samplers
 work only in ComfyUI's own sampling nodes. For a missing dependency, install
 the pack's requirements into the worker python (`python` in cluster.toml) on
 every host (e.g. `~/monarch-env/bin/pip install pywavelets
-opencv-python-headless matplotlib`), `dgxm restart`, re-render. The log line
+opencv-python-headless matplotlib`), finish or stop every other render on these
+Workers, then run `dgxm restart` and render again. The log line
 `preloaded N custom node pack(s)` counts successful imports.
 
 ## 12. bf16 / large model load hangs at "0 MB usable" (UMA)
@@ -1594,7 +1601,8 @@ was corrupted by successive crashes can keep emitting attaches that cannot
 succeed, which then wedge the fresh Worker services again ([#2](#2-every-attach-times-out-after-one-failed-attach)).
 
 **Fix:** restart the driver ComfyUI process as well as the Worker services:
-`dgxm restart`, then kill and relaunch the comfy process (by PID or
+finish or stop every other render on these Workers, run `dgxm restart`, then
+kill and relaunch the comfy process (by PID or
 `fuser -k <port>/tcp`; never an inline `pkill -f "main.py …"`, which
 self-matches the shell issuing it). A fresh driver and Worker services attach cleanly.
 
@@ -1951,7 +1959,7 @@ actors. Do not keep retrying renders against the blocked actor: only an
 actor-process reset can safely discard an uncertain descriptor table. If the
 reset itself reports incomplete, leave the mesh blocked and inspect the driver
 and Worker service logs before using `dgxm restart` as the deployment-level
-recovery.
+recovery, once every other render on these Workers is finished or stopped.
 
 ## 23. Status or dashboard polling seemed to destabilize Worker services
 
@@ -1964,8 +1972,9 @@ probes against Monarch worker endpoints. Monarch owns connection lifecycle, so
 a bare TCP handshake is not a valid health request. The failure is
 state/order-dependent rather than a guaranteed result of every connection.
 
-**Fix:** update dgx-monarch, then run `dgxm restart` once if the old probe
-already left a Worker service unusable. Lifecycle checks verify the exact
+**Fix:** update dgx-monarch. If the old probe already left a Worker service
+unusable, finish or stop every other render on these Workers, then run
+`dgxm restart` once. Lifecycle checks verify the exact
 process and read the host's passive LISTEN table through the local/SSH runner.
 `dgxm top` uses driver telemetry and shows `?` when Worker service state is
 unavailable; it never connects to worker ports or SSHes to every host on its
@@ -1983,8 +1992,9 @@ can render child launch options. Older nohup logs also followed the caller's
 umask.
 
 **Fix:** treat any credential present in an old log as exposed and rotate it;
-permissions or deletion do not revoke it. Update dgx-monarch and run
-`dgxm restart`. Worker services replace ambient inheritance with a small exact
+permissions or deletion do not revoke it. Update dgx-monarch, finish or stop
+every other render on these Workers, then run `dgxm restart`. Worker services
+replace ambient inheritance with a small exact
 allowlist before Monarch imports, take fabric settings only from validated
 `cluster.toml`, route runtime scratch into an owned `0700` directory, and open
 nohup/systemd logs under `0077`. Do not add broad `PassEnvironment=` entries to
@@ -2419,8 +2429,9 @@ sources, and loaded origins.
 
 **Fix:** stop the live driver and recycle its owned mesh before touching Worker
 services. For a sealed campaign, set `[worker_args] disable_custom_nodes = true`,
-restore clean exact dgx-monarch and ComfyUI checkouts, then run `dgxm restart`
-so managed source is exact-synced and both worker processes start under the
+restore clean exact dgx-monarch and ComfyUI checkouts, finish or stop every
+other render on these Workers, then run `dgxm restart` so managed source is
+exact-synced and both worker processes start under the
 source-only bytecode policy. Confirm `dgxm doctor` and source parity before
 retrying from a fresh driver. Do not substitute `DGXM_NO_CUSTOM_NODES`.
 Interactive workflows that need third-party nodes leave the strict policy false
@@ -2573,8 +2584,9 @@ topology `single` uses no rewritten forward. On a newer ComfyUI commit, run
 `python -c "from dgx_monarch.comfy_surface import assert_comfy_surface; assert_comfy_surface()"`
 against that installation.
 
-On older builds without Gate-abort cleanup, use `dgxm restart`, then restart
-ComfyUI to clear the blocked fleet. Current builds leave the mesh clean when
+On older builds without Gate-abort cleanup, finish or stop every other render
+on these Workers, then run `dgxm restart` and restart ComfyUI to clear the
+blocked fleet. Current builds leave the mesh clean when
 the fallback push was refused before dispatch; the remaining abandoned lease
 can recover through the one-respawn path in
 [#87](#87-a-log-line-says-the-abandoned-lease-wedge-healed-and-the-render-paid-a-respawn).
@@ -3686,8 +3698,9 @@ is why every slab load is verified, not only loads that skipped a gate.
 **The other arm: no certificate at all.** A consented pre-gate slab load whose
 worker returned no certificate row refuses the same way, class P, for a
 different reason: nothing was measured wrong; the driver asked for a row shape
-the worker does not write. That is version skew, so the fix is `dgxm restart`
-on the Worker service and one more queue. On the way out the driver asks the
+the worker does not write. That is version skew: finish or stop every other
+render on these Workers, then run `dgxm restart` and queue once more. On the way
+out the driver asks the
 workers to unload all their models, not only that slot, so nothing uncertified
 stays resident; if that call fails, the driver log says so and asks for a fleet
 recycle before the next render. It is class P because this is missing load
@@ -4478,8 +4491,9 @@ alternative, and none of them loads, bakes or quarantines anything.
 widget, and `comfy_managed = true` under `[worker_args]` in `cluster.toml`. The
 widget off does not undo the file, because Init writes the key only when the
 widget is on. So turn the widget off, remove the key from `cluster.toml` if it
-is there, and use **Reset attached mesh**. `dgxm restart` is needed only when
-that reset cannot confirm teardown.
+is there, and use **Reset attached mesh**. `dgxm restart`, once every other
+render on these Workers is finished or stopped, is needed only when that reset
+cannot confirm teardown.
 
 1. **`comfy-managed residency is on for this worker and this render carries N LoRA(s)`**
    Turn it off, as above, for graphs that use LoRAs, or render the graph
@@ -4934,8 +4948,8 @@ retires for instance, says so: the row names `no stop was issued`, and
 no recorded cause, the Reset refused it, and only a ComfyUI restart cleared it.
 
 **Fix:** follow the mesh row's remedy. An abandoned sample clears with **Reset attached
-mesh** in the sidebar panel; restart the Worker service only if setup still
-fails after that. An unresolved teardown outcome asks for the same reset first;
+mesh** in the sidebar panel. If setup still fails after that, finish or stop
+every other render on these Workers, then run `dgxm restart`. An unresolved teardown outcome asks for the same reset first;
 restart ComfyUI if the reset cannot confirm the stop.
 Never restart the Worker service underneath a live driver mesh.
 
@@ -4980,8 +4994,9 @@ confirmed, or that the driver proves gone after a Worker died, and attaches a
 fresh one. While that fleet is still live, its stop is unconfirmed, or the
 driver cannot tell, the render refuses with a typed error naming the restart,
 because a second fleet beside processes whose stop is unknown is worse than a
-stopped render. ComfyUI's exit stops the processes the driver started; `dgxm
-restart` clears any that outlive it.
+stopped render. ComfyUI's exit stops the processes the driver started. If any
+outlive it, finish or stop every other render on these Workers, then run `dgxm
+restart`.
 
 **Related:** [#1](#1-attach-fails-with-mesh_attach_config_timeout) and [#2](#2-every-attach-times-out-after-one-failed-attach) cover attach timeouts and a wedged Worker service, a
 different failure that looks the same at first. Start there when the mesh row
@@ -6749,7 +6764,8 @@ Logs show every result as `liveness probe host=... answer=...` and
 detach, or stall-guard eviction whose stop times out cannot be released by this
 proof alone and gets no second stop. The render, panel, and Reset error
 distinguish this state from the worker-death recovery above, and name two ways
-out. Run `dgxm restart`: once every Worker loop serves a new proc id, the next
+out. Finish or stop every other render on these Workers, then run
+`dgxm restart`: once every Worker loop serves a new proc id, the next
 render or Reset reads that, takes the timeout for the worker-death one above,
 and releases it when every host shows the old processes gone
 ([#2](#2-every-attach-times-out-after-one-failed-attach)). Or confirm the
@@ -6922,7 +6938,7 @@ without a unit (the nohup form) reads no drop-in, so none refuses its start,
 as after an uninstall that left one behind. A refused `down` leaves that host's Worker
 running and says so. A unit no release wrote, or one the manager runs from
 another file, you stop with `systemctl --user stop dgxm-worker.service` if it is
-yours; the first you can also remove and then run `dgxm install-service`. For a
+yours; the first you can also remove, then finish or stop every other render on these Workers and run `dgxm install-service`. For a
 file the manager does not read, that command ends the Worker only when systemd
 started it. For a masked unit, unmask it first: the refusal gives the command.
 
@@ -6949,10 +6965,11 @@ runs, but no loop of it was seen listening on ...)`. Both come with the unit's
 last log lines. When a check refuses after the copy, the line under it says how
 far the host got (the package updated and no unit changed, the new unit file in
 place, or in place and enabled) and that no loop was stopped: remove what it
-names or fix the manager, then rerun `dgxm install-service`. When the
-connection drops or the answer does not come in time after the copy, the host
-reads `UNKNOWN (the install did not confirm its end: ...)`, because its Worker
-may run or be stopped: read `dgxm status`, then rerun the install.
+names or fix the manager, finish or stop every other render on these Workers,
+then rerun `dgxm install-service`. When the connection drops or the answer does
+not come in time after the copy, the host reads `UNKNOWN (the install did not
+confirm its end: ...)`, because its Worker may run or be stopped: read `dgxm
+status`, then rerun the install.
 
 **The drop-in refusal.** systemd reads `dgxm-worker.service.d/*.conf` after
 the unit. An override can replace `ExecStart=` while the unit body remains
@@ -7008,7 +7025,8 @@ Remove it by hand on every host that carried the setup unit, in the same pass:
 
 **Fix:** inspect the unit privately with `systemctl --user cat
 dgxm-worker.service` and compare it with the intended configuration. Back up
-any manual unit. To retire it, stop and remove it yourself, then rerun
+any manual unit. To retire it, stop and remove it yourself, finish or stop
+every other render on these Workers, then rerun
 `dgxm install-service`; otherwise restore the managed unit or the configuration
 that wrote it. Verified update can migrate recognized generated legacy and
 hardened units after exact ownership checks. Other hand-edited units still
@@ -8043,7 +8061,8 @@ metadata still reads 1.4.0, as the driver's does, gives pip the requirement of
 release 1.4.0, `xfuser==0.7.0+dgxm.npuimport1`, and pip then reports a conflict: run
 `<python> -m pip install -e <checkout> --no-deps` with that Python first, as
 [INSTALL](INSTALL.md#upgrading-from-140) item 30 says.
-Then restart that box's Worker (`dgxm restart`; in local mode, where the
+Then finish or stop every other render on these Workers and restart that box's
+Worker (`dgxm restart`; in local mode, where the
 actors run inside ComfyUI's own mesh, reset the attached mesh or restart
 ComfyUI) and run doctor again. The
 patched build still renders and doctor only warns about it, but every box
@@ -8797,7 +8816,8 @@ directories at the driver's version, then return them to release slots. It
 works with a driver on this release or still on 1.1.0; steps 5 and 6 say where
 the two differ.
 
-1. Stop ComfyUI.
+1. Stop ComfyUI. Finish or stop every other render on these Workers: step 2
+   stops every Worker service, and step 5 starts new ones.
 2. Remove the Worker units and keep the config. Answer `N` when uninstall asks
    whether to remove the config file:
 
@@ -8906,8 +8926,8 @@ there.
    place of `COMFY_PYTHON`. The plain update moved that interpreter's
    torchmonarch as well: an `s-` slot runs on it, and the earlier release's
    Doctor reads it even for a `u-` slot, which carries its own copy.
-4. Reinstall the package from the reset checkout, restart the Workers and
-   check them:
+4. Reinstall the package from the reset checkout. Finish or stop every other
+   render on these Workers, then restart them and check them:
 
    ```bash
    "$COMFY_PYTHON" -m pip install -e "$REPO_DIR" --no-deps
@@ -8963,8 +8983,9 @@ name the hosts; the cases below give the detail.
   cause and rerun.
 - `stop_unknown`, and a `stop_failed` whose `stage_cleanup` step was not
   confirmed: nothing was activated. Every link names the old release, some
-  Workers may be stopped, and the driver is unchanged. `dgxm up` starts them
-  again; then rerun the update.
+  Workers may be stopped, and the driver is unchanged. Finish or stop every
+  other render on these Workers, then run `dgxm up`, which starts them again;
+  then rerun the update.
 - `activation_unknown`, and an `activation_failed`, `start_failed`,
   `doctor_failed`, `doctor_killed`, `doctor_timed_out`,
   `cluster_smoke_failed`, `cluster_smoke_cleanup_unconfirmed`,
@@ -8975,7 +8996,8 @@ name the hosts; the cases below give the detail.
   release may be running or stopped, and the driver is on the old release
   (a driver commit reports `failed` only after it put the driver back).
   Hosts whose link names the old release match the driver. When every link
-  names the old release, `dgxm up` starts the stopped ones; if any names the
+  names the old release, finish or stop every other render on these Workers,
+  then run `dgxm up`, which starts the stopped ones; if any names the
   new one, use the forward repair above. After `activation_unknown` the
   update printed each host's state, and the receipt's `activation` step
   counts them (`hosts_switched`, `hosts_unknown`, `hosts_not_reached`):
@@ -8999,7 +9021,8 @@ name the hosts; the cases below give the detail.
   torchmonarch into the driver's Python before it moves the checkout, so that
   Python can hold the target pin under the old checkout. If the checkout is
   at the target and the driver's torchmonarch is its pin, the driver is on
-  the new release: run `dgxm up`, then `dgxm doctor`. If the checkout is
+  the new release: finish or stop every other render on these Workers, then
+  run `dgxm up`, then `dgxm doctor`. If the checkout is
   still on the old commit, install that commit's pin into the driver's
   Python as step 4 of the forward repair reads it (`"$COMFY_PYTHON" -m pip
   install --no-deps "$PIN"`), then use the forward repair.
@@ -9021,7 +9044,8 @@ name the hosts; the cases below give the detail.
   - If every one succeeded, use the case for the step that comes after the
     last of them. After `pre_stop_recheck` that is the Worker stop itself,
     cut short: nothing was activated, some Workers may be stopped, and the
-    driver is unchanged, so run `dgxm up`, then rerun the update, as for
+    driver is unchanged, so finish or stop every other render on these
+    Workers, then run `dgxm up`, then rerun the update, as for
     `stop_unknown`. After
     `worker_stop` it is the activation (`activation_unknown`); after
     `activation`, the Worker start (`start_unknown`); after `worker_start`,
@@ -10181,11 +10205,11 @@ comfy-managed residency it first takes the executor's other steps too: it
 closes the allocation graph, drops the prefetch queues, returns the cast
 buffers and lets go of the pins. When that release fails, the render fails, as
 the node fails in stock, and the error names the release's own error. The
-Worker may still hold the state and the memory behind it. Once no other ComfyUI
-renders on these Workers, run `dgxm restart`, which ends every actor on every
-host and so clears it, then queue the render again. A render that never loads such a state,
-which is every render on ComfyUI 0.47 and earlier, can meet this error only
-under comfy-managed residency.
+Worker may still hold the state and the memory behind it. To clear it, finish
+or stop every other render on these Workers, then run `dgxm restart`, which
+ends every actor on every host, and queue the render again. A render that never
+loads such a state, which is every render on ComfyUI 0.47 and earlier, can meet
+this error only under comfy-managed residency.
 
 ## 135. A MOSS-Image edit with an image strength other than 1.0 refuses under sequence parallelism
 
@@ -10344,8 +10368,9 @@ process:
 
 **Fix:** install the headers for the interpreter's version, for example
 `sudo apt install python3.12-dev` on Ubuntu 24.04
-([INSTALL](INSTALL.md#install-the-node-pack)), then restart ComfyUI and run
-`dgxm restart` for the Worker services. Pointing CPATH or C_INCLUDE_PATH at a
+([INSTALL](INSTALL.md#install-the-node-pack)), then restart ComfyUI. For
+the Worker services, finish or stop every other render on these Workers, then
+run `dgxm restart`. Pointing CPATH or C_INCLUDE_PATH at a
 copy of the headers reaches only the ComfyUI process: no actor inherits either
 variable, so the actors, local or on a Worker host, need the headers
 installed, and `dgxm doctor` judges each process that way. For another
@@ -10565,8 +10590,9 @@ The WARNING names the rank and its first cause:
 - `differs from the driver's` (ComfyUI commit, torch, CUDA, comfy-kitchen or
   VAE class): bring that Worker host to the driver's versions; `dgxm doctor`
   compares torch across hosts. The ComfyUI commit on each side is the one that
-  process loaded, so after a pull restart ComfyUI and the Worker service
-  (`dgxm restart`) before the commits can match.
+  process loaded, so after a pull restart ComfyUI, finish or stop every other
+  render on these Workers, then run `dgxm restart`; only then can the commits
+  match.
 - If the ComfyUI revision is unknown or unreadable, check that ComfyUI
   runs from a single Git checkout with readable metadata. An installation
   copied without its Git metadata can decode locally. After correcting
@@ -10594,8 +10620,9 @@ The WARNING names the rank and its first cause:
   on one host only can cause these differences. That VAE's
   later decodes stay on the driver without asking a Worker: the driver keeps
   the decline with the VAE that Load VAE built, and ComfyUI keeps that VAE in
-  its node cache. Install or remove the custom node on both hosts and restart
-  the Workers (`dgxm restart`). Then restart ComfyUI, or free ComfyUI's model
+  its node cache. Install or remove the custom node on both hosts, finish or
+  stop every other render on these Workers, then run `dgxm restart`. Then
+  restart ComfyUI, or free ComfyUI's model
   and node cache, so that Load VAE builds the VAE again; a change on the
   driver's side needs the ComfyUI restart in any case.
 - If a Worker answered without the current decode proof or code census,
@@ -10898,8 +10925,8 @@ stop a render:
   ([#63](#63-a-toast-at-queue-time-says-the-workflow-is-missing-dgx-monarch-nodes)).
 - Use the node with a MiniMax H3 or p-h3-image checkpoint only; for another
   family, remove it.
-- Run every host on a ComfyUI that has the node and restart the Worker
-  services so the actors load it. If a newer ComfyUI moved or renamed it, this
+- Run every host on a ComfyUI that has the node, finish or stop every other
+  render on these Workers, then restart the Worker services so the actors load it. If a newer ComfyUI moved or renamed it, this
   release cannot carry the shift on that ComfyUI yet. p-h3-image itself, its
   conditioning node, text encoder and VAE, needs ComfyUI 0.44.0 or newer.
 

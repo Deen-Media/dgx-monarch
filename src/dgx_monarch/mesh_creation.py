@@ -13,6 +13,7 @@ from .error_utils import (
     reconcile_error,
     safe_note,
 )
+from .restart_words import RESTART
 
 Runtime = dict[str, Any]
 _ABANDONED_REAP_LOCK = threading.Lock()
@@ -235,7 +236,7 @@ def _stranded_refusal(stranded: Any, verdict: str) -> str:
     return (f"{head} was never published and its stop is unconfirmed ({label or state}); a "
             "second fleet could run beside its processes. The sidebar Reset cannot reach a "
             "fleet the cache never held, so restart ComfyUI: its exit stops the processes "
-            "this driver started, and dgxm restart clears any that outlive it")
+            f"this driver started. If any outlive it, {RESTART}")
 
 
 def recover_owned_spawned_proc(

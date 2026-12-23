@@ -153,7 +153,7 @@ def test_a_host_without_its_worker_source_is_told_to_sync(tmp_path, monkeypatch,
     monkeypatch.setattr(sol_smoke, "run_on_host", lambda *a, **kw: completed)
     monkeypatch.setattr(sol_smoke, "_worker_source", lambda _host: _REMOTE_SOURCE)
     assert sol_smoke.cmd_sol_smoke(_config(), idle_maintenance=True) == 1
-    assert "`dgxm up` copies the package into it" in capsys.readouterr().out
+    assert "then run `dgxm up`, which copies the package into it" in capsys.readouterr().out
 
 
 _MARKER = "print('DGXM_TEST_SOURCE=' + __file__)\nraise SystemExit(0)\n"

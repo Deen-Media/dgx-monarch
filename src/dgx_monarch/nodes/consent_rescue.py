@@ -10,6 +10,7 @@ from typing import Any, cast
 
 from .. import capacity_reply, consent_pending, consent_store
 from ..log import get_logger
+from ..restart_words import RESTART
 from .consent_quarantine import (  # noqa: F401  # Public consent_rescue API.
     QuarantineDecision,
     QuarantineQuery,
@@ -181,8 +182,7 @@ def _uncertified_slab_load(load: RescueLoad, slot: str, handle: Any) -> Exceptio
         "certificate this driver cannot read is a protocol skew rather than measured "
         "wrongness, so no waiver can exist for it. The usual cause is a Worker service older "
         "than this driver. The driver asked the workers to unload their models. What "
-        "works instead: restart the Worker service (`dgxm restart`) so both sides run one "
-        "build, then queue again.",
+        f"works instead: {RESTART}, so both sides run one build, and queue again.",
         troubleshooting=54))
 
 

@@ -3740,20 +3740,33 @@ sections after them list every change.
 
 ### Operations
 
-- `dgxm up`, `dgxm down`, `dgxm restart`, `dgxm install-service` and
-  `dgxm uninstall` exit 75 when a host did not confirm the outcome, as
-  `dgxm status` and `dgxm doctor` do, where they exited 1 as for a definite
-  failure. `dgxm uninstall` then says the outcome is unknown, names the host and
-  keeps the config file. A host that is off, whose configured Python is missing
-  or whose lifecycle lock cannot be taken used to read as one with a foreign
-  unit, and a unit removal that timed out as a failed one
+- `dgxm up`, `dgxm down`, `dgxm restart`, `dgxm install-service` and `dgxm
+  uninstall` exit 75 when a host did not confirm the outcome, as `dgxm status`
+  and `dgxm doctor` do, where they exited 1 as for a definite failure. `dgxm
+  uninstall` then says the outcome is unknown, names the host and keeps the
+  config file. A host that is off, whose configured Python is missing or whose
+  lifecycle lock cannot be taken used to read as one with a foreign unit, and a
+  unit removal that timed out as a failed one
   ([INSTALL](docs/INSTALL.md#uninstalling)). An install whose connection drops
-  or whose answer does not come in time reads UNKNOWN, not FAILED, and says that
-  the package there was updated (on the command's own host, that it is up to
-  date) and its Worker may run or be stopped.
-- Ctrl-C ends a `dgxm` command with one line, where it printed a Python stack. It
-  says that the last step of a command that changes something may be half done,
-  and points to `dgxm status` for the Workers that run. A shell
+  or whose answer does not come in time reads UNKNOWN, not FAILED, and says
+  that the package there was updated (on the command's own host, that it is up
+  to date) and its Worker may run or be stopped.
+- A message that advises `dgxm restart`, `dgxm up`, `dgxm install-service` or a
+  plain `dgxm update` now says first to finish or stop every other render on
+  these Workers: each of them ends every actor on every host, whoever started
+  it, also those of another ComfyUI that is rendering. This covers the
+  refusals, the log lines, the panel and `dgxm doctor`, the help of the four
+  commands and the documents. Where no Worker can be running, as at the first
+  start of a new installation, the advice stands without those words. The help
+  of `dgxm up` and `dgxm install-service` now also says that they restart a
+  Worker service that already runs. `dgxm update --verify` needs no such step,
+  because it refuses while an actor runs.
+- `dgxm init` no longer ends with the advice to run `dgxm up` when it has just
+  started the Workers itself. It then names `dgxm doctor` and `dgxm status`
+  only.
+- Ctrl-C ends a `dgxm` command with one line, where it printed a Python stack.
+  It says that the last step of a command that changes something may be half
+  done, and points to `dgxm status` for the Workers that run. A shell
   still shows 130 and a script that runs the command still stops. An
   interrupted restart can leave a Worker stopped.
 - `dgxm gate` starts no poll and no pause after its `--timeout` and gives each

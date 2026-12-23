@@ -16,6 +16,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from .restart_words import RESTART
+
 
 def _origin(module: Any, distribution: Any) -> dict[str, object]:
     # Ownership only: a digest of the resolved path names the install location
@@ -167,8 +169,7 @@ def note_loaded_version() -> None:
     _loaded_identity()
 
 
-_RESTART = ("restart ComfyUI on the driver, or run `dgxm restart` for the Workers "
-            "(docs/TROUBLESHOOTING.md #8)")
+_RESTART = f"for the driver, restart ComfyUI; for a Worker, {RESTART} (docs/TROUBLESHOOTING.md #8)"
 _REPLACED = ("Monarch's native binding in this process is no longer the file on disk: "
              "torchmonarch was reinstalled after this process loaded it, so the file it runs "
              f"is no longer the one installed. Restart the process: {_RESTART}")

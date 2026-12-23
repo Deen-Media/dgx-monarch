@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Protocol
 
+from ..restart_words import START
 from .release_slot import TROUBLESHOOTING as _SLOT_ENTRY
 
 _ENTRY = "TROUBLESHOOTING entry " + _SLOT_ENTRY.rsplit("#", 1)[1]
@@ -19,10 +20,10 @@ _BY_CODE = f"repair it as {_ENTRY} says for this code"
 END_STATES: Mapping[str, str] = {
     "old_some_stopped": (
         "Nothing was activated: every host still runs the old release and some Workers may be stopped; "
-        "`dgxm up` starts them, then rerun the update."),
+        f"{START}, then rerun the update."),
     "old_running": "Every host runs the old release again with its Worker; clear the cause and rerun the update.",
     "old_not_running": (
-        "Every host is back on the old release, but not every Worker runs (named above); `dgxm up` starts them."),
+        f"Every host is back on the old release, but not every Worker runs (named above); {START}."),
     "split": (
         "The hosts may run different releases, every Worker stopped: when every host's link names the old "
         f"release, `dgxm up` starts them; otherwise {_FORWARD}."),

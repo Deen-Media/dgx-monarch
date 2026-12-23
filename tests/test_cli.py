@@ -314,6 +314,35 @@ def test_legacy_init_asks_again_for_a_host_name_the_loader_refuses(monkeypatch, 
     assert [host.name for host in load_cluster_config(dest).hosts] == ["worker"]
 
 
+@pytest.mark.parametrize("started", [False, None, True])
+@pytest.mark.parametrize("earlier", [False, True])
+def test_legacy_init_ends_with_the_next_step_that_fits(monkeypatch, tmp_path, capsys, earlier, started):
+    """A new installation has no Worker to end. Behind an earlier config some may run, and `dgxm up` restarts them.
+
+    When init has just started the Workers itself, it advises no second start.
+    """
+    from dgx_monarch.restart_words import OTHERS_FIRST
+
+    dest = tmp_path / "cluster.toml"
+    if earlier:
+        dest.write_text("# the earlier config\n")
+        dest.chmod(0o600)
+    answers = iter([
+        "worker", "192.0.2.2", "1", "", "", "", "", "", "trusted_fabric", *(["y"] if earlier else []),
+        "n", "n" if started is None else "y",
+    ])
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(answers))
+    monkeypatch.setattr(cli.lifecycle, "up", lambda _config: started)
+    assert cli.cmd_init(SimpleNamespace(config=str(dest))) == (1 if started is False else 0)
+    last = capsys.readouterr().out.splitlines()[-1]
+    first = f"{OTHERS_FIRST}, then " if earlier else ""
+    assert last == {
+        False: f"worker setup failed; fix the error above, then {first}run `dgxm install-service` or `dgxm up`",
+        None: f"next: {first}dgxm up && dgxm doctor && dgxm status",
+        True: "next: dgxm doctor && dgxm status (the worker services already run)",
+    }[started]
+
+
 def test_legacy_init_checks_the_whole_config_before_replacing_a_good_one(monkeypatch, tmp_path, capsys):
     # Each answer passes its own prompt, but the loader refuses the second
     # host's IPv4-mapped address: nothing may be published, and the earlier

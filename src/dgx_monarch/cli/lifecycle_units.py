@@ -9,6 +9,7 @@ from __future__ import annotations
 import subprocess
 
 from ..config import ClusterConfig
+from ..restart_words import OTHERS_FIRST
 from . import probe_certainty
 from .lifecycle_generation import invalidate_generation_command_shell
 from .lifecycle_host import (
@@ -60,8 +61,8 @@ _LEFT_SOURCE_LINK = "LEFT_SOURCE_LINK"
 _LEFT_SOURCE_LINK_CHECK = f'if [ -L "$HOME/{MANAGED_SRC_REL}" ]; then echo {_LEFT_SOURCE_LINK}; fi\n'
 # An install whose run was lost: the script on the host does not end with it.
 _INSTALL_UNSEEN = (
-    "It may still finish there, so its Worker may run or be stopped; read dgxm status, then rerun "
-    "dgxm install-service."
+    f"It may still finish there, so its Worker may run or be stopped; read dgxm status, {OTHERS_FIRST}, then "
+    "rerun dgxm install-service."
 )
 
 _Answer = subprocess.CompletedProcess[str] | OSError | subprocess.TimeoutExpired
@@ -266,7 +267,7 @@ fi
         if ended := _check_ended(lines):
             ok = combine_result(ok, ended[0])
             print(f"  {host.name}: {ended[1]}")
-            print(f"    {reached}; fix the host fault, then rerun dgxm install-service.")
+            print(f"    {reached}; fix the host fault, {OTHERS_FIRST}, then rerun dgxm install-service.")
             continue
         if any(line.startswith(f"{LOOP_STILL_THERE} ") for line in lines):
             ok = combine_result(ok, False)
@@ -278,14 +279,14 @@ fi
         if _refused(result.stdout):
             ok = combine_result(ok, False)
             print(f"  {host.name}: {_unit_refusal(result.stdout, after_sync=True)}")
-            print(f"    {reached}; after the fix, rerun dgxm install-service.")
+            print(f"    {reached}; after the fix, {OTHERS_FIRST}, then rerun dgxm install-service.")
             continue
         if why := _why_no_answer(result):
             ok = combine_result(ok, None)
             # Exit 75 is the script's own end, so what it printed is all it did.
             ended_itself = result.returncode == probe_certainty.UNKNOWN_EXIT
             print(f"  {host.name}: UNKNOWN (the install did not confirm its end: {why})")
-            print(f"    {reached}; rerun dgxm install-service."
+            print(f"    {reached}; {OTHERS_FIRST}, then rerun dgxm install-service."
                   if ended_itself else f"    {package}. {_INSTALL_UNSEEN}")
             continue
         ok = combine_result(ok, active)

@@ -5,6 +5,7 @@ import argparse
 import os
 from collections.abc import Callable, Mapping
 
+from ..restart_words import OTHERS_FIRST
 from . import json_report
 from .update_types import DEFAULT_TARGET
 
@@ -142,7 +143,8 @@ def build_parser(commands: Mapping[str, Command]) -> argparse.ArgumentParser:
     p_setup.set_defaults(func=commands["setup"])
 
     p_up = sub.add_parser(
-        "up", help="sync the package, then start or restart the worker service on every host"
+        "up", help="sync the package, then start the worker service on every host, restarting one that already "
+        f"runs; first {OTHERS_FIRST}"
     )
     p_up.add_argument(
         "--no-sync", action="store_true", help="skip rsyncing the package to hosts"
@@ -227,7 +229,8 @@ def build_parser(commands: Mapping[str, Command]) -> argparse.ArgumentParser:
     p_gate.set_defaults(func=commands["gate"], gate_action="last")
 
     p_restart = sub.add_parser(
-        "restart", help="run down, then up; if a stop fails, the Workers it stopped are started again"
+        "restart",
+        help=f"run down, then up; if a stop fails, the Workers it stopped are started again; first {OTHERS_FIRST}",
     )
     p_restart.add_argument("--no-sync", action="store_true")
     p_restart.set_defaults(func=commands["restart"])
@@ -237,11 +240,12 @@ def build_parser(commands: Mapping[str, Command]) -> argparse.ArgumentParser:
     ).set_defaults(func=commands["status"])
     sub.add_parser(
         "install-service",
-        help="install, enable and start the worker service as a systemd user unit on every host",
+        help="install, enable and start the worker service as a systemd user unit on every host, restarting one "
+        f"that already runs; first {OTHERS_FIRST}",
     ).set_defaults(func=commands["install_service"])
     p_update = sub.add_parser(
         "update",
-        help="pull, reinstall and restart worker services, then run doctor; "
+        help=f"pull, reinstall and restart worker services, then run doctor; first {OTHERS_FIRST}; "
         "--verify stages and proves an exact release",
     )
     p_update.add_argument(

@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from ..config import HostConfig
+from ..restart_words import START
 from .release_slot import TROUBLESHOOTING as _SLOT_ENTRY
 from .update_types import Certainty
 
@@ -88,7 +89,7 @@ def report_prior_start(results: Sequence[tuple[HostConfig, Certainty]]) -> None:
     failed = [host for host, certainty in results if certainty == Certainty.FAILED]
     unknown = [host for host, certainty in results if certainty == Certainty.UNKNOWN]
     if failed:
-        _say(f"the old release's Worker did not start on: {_names(failed)}; `dgxm up` starts it")
+        _say(f"the old release's Worker did not start on: {_names(failed)}; {START}")
     if unknown:
         _say(f"the old release's Worker could not be confirmed running on: {_names(unknown)}; "
-             "check status, then run `dgxm up` if stopped")
+             f"check status, and if it is stopped, {START}")

@@ -108,7 +108,7 @@ def test_a_failed_release_after_a_good_sample_fails_the_render_and_says_why(monk
                            "release of its one-run model state failed: ")
     assert f"{kind.__name__}('the release failed')" in text
     assert "This Worker may still hold that state" in text
-    assert "restarting the Workers (dgxm restart) clears it" in text
+    assert "to clear it, finish or stop every other render on these Workers, then run `dgxm restart`. ComfyUI" in text
     assert parse_leading_refusal_tag(text) is None  # a failure, not a refusal
 
     cancel = _Cancel("cancelled during the release")

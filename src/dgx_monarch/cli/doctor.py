@@ -7,6 +7,7 @@ import socket
 
 from .. import TORCHMONARCH_PIN, fabric_rails, xfuser_build
 from ..config import ClusterConfig
+from ..restart_words import OTHERS_FIRST
 from . import (
     actor_nccl_row,
     doctor_nccl,
@@ -311,8 +312,9 @@ def _doctor_rows(config: ClusterConfig | None) -> list[dict]:
         status = _OK if installed == TORCHMONARCH_PIN else _FAIL
         rows.append(_row(status, "torchmonarch",
                          f"installed {installed}, pin {TORCHMONARCH_PIN}"
-                         + ("" if installed == TORCHMONARCH_PIN else "; `dgxm update` (not --verify) installs the "
-                            "checkout's pin. Change the pin only with a CHANGELOG entry and a test battery run")))
+                         + ("" if installed == TORCHMONARCH_PIN else f"; {OTHERS_FIRST}, then run `dgxm update` "
+                            "(not --verify), which installs the checkout's pin. Change the pin only with a CHANGELOG "
+                            "entry and a test battery run")))
     except Exception as exc:
         rows.append(_row(_FAIL, "torchmonarch", f"not importable: {exc!r}"))
     rows.append(_row(*xfuser_row.driver_row()))

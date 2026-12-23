@@ -3240,19 +3240,19 @@
     },
     "tests/test_refusal_classes.py": {
       "test_a_text_past_the_limit_is_cut_in_the_middle_and_stays_a_refusal": "85c97d20cbb6b491",
-      "test_class_rules_hold_at_every_classified_site": "3a8497ddde3de1e6",
-      "test_classified_refusal_sites_match_the_ledger": "33fdeff547505803",
+      "test_class_rules_hold_at_every_classified_site": "8f3e2e16cc9cbd30",
+      "test_classified_refusal_sites_match_the_ledger": "0d40fac3ccbc25e5",
       "test_every_declared_exception_is_classified_as_refusal_or_not": "74593667a6d32161",
       "test_every_waivable_guard_message_names_the_panel_and_the_env_fallback": "571691a1916f47e5",
       "test_guard_vocabulary_agrees_with_the_frozen_ledger_vocabulary": "991bc61dd0eaaf85",
-      "test_guard_vocabulary_is_claimed_or_explicitly_reserved": "1b0d6d9440556369",
+      "test_guard_vocabulary_is_claimed_or_explicitly_reserved": "8b78a6739d873c69",
       "test_no_new_refusal_site_is_waiting_for_a_class": "e16d7ab370768077",
       "test_only_a_canonical_leading_tag_proves_a_worker_refusal": "918840efff4a04ee",
       "test_refusal_refuses_an_inconsistent_declaration": "582177cc7ec62e8c",
       "test_tag_shaped_literal_text_cannot_mint_an_ownership_tag": "4e812bbd0441f5e1",
       "test_tag_survives_the_wire_wrapping": "c7316f4f81a9f3c5",
       "test_two_tags_in_one_text_refuse_to_parse": "2f750b38bd0a4010",
-      "test_untagged_refusal_sites_never_grow": "7a0e574292bb5864"
+      "test_untagged_refusal_sites_never_grow": "38884d613a23a340"
     },
     "tests/test_render_memory_price.py": {
       "test_a_broken_estimator_fails_open": "92264778bfda211a",
@@ -4347,7 +4347,7 @@
     },
     "tests/test_worker_ephemeral_release.py": {
       "test_a_failed_managed_step_still_releases_the_states_and_fails_the_render": "97cfd37862687989",
-      "test_a_failed_release_after_a_good_sample_fails_the_render_and_says_why": "37f43fe80f983617",
+      "test_a_failed_release_after_a_good_sample_fails_the_render_and_says_why": "55b957445558a33d",
       "test_a_failed_release_keeps_the_samples_own_error": "b3304e2ed48f90c0",
       "test_no_allocation_graph_outlives_the_sample": "b82378277c2adb95",
       "test_run_sample_calls_every_sampler_inside_the_release": "64c2c9ad1eb4c30b",

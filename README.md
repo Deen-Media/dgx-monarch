@@ -180,7 +180,8 @@ Read the [changelog](CHANGELOG.md) before you update. Before the first update
 from 1.4.0, follow [Upgrading from 1.4.0](docs/INSTALL.md#upgrading-from-140);
 an install on an older release follows the sections after it as well.
 
-1. Stop ComfyUI. Both update modes refuse while a driver answers.
+1. Stop ComfyUI. Both update modes refuse while a driver answers. Finish or
+   stop every other render on these Workers too: an update restarts them.
 2. Check where each host's Workers run. A path under `releases/` means a
    release slot:
 

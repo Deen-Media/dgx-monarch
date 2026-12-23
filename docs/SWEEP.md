@@ -749,7 +749,8 @@ changes.
 ## 6. Rig rules
 
 **Change runtime code only between waves, with the driver stopped.** Between waves:
-pull on both boxes, `dgxm restart`, run the doctor, relaunch the driver, then
+pull on both boxes, finish or stop every other render on these Workers, run
+`dgxm restart` and the doctor, relaunch the driver, then
 regenerate the matrix. A resume re-runs every settled cell whose label or
 reference moved, so a deployed label rule costs re-runs, never stale verdicts.
 Never edit the checkout a live runner is reading. The runner stamps the digest

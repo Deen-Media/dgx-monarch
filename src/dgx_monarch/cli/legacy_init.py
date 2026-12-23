@@ -12,6 +12,7 @@ from ..config import (
 )
 from ..config_schema import ClusterConfigError, validate_ssh_host
 from ..constants import DEFAULT_NCCL_MASTER_PORT, DEFAULT_WORKER_PORT
+from ..restart_words import OTHERS_FIRST
 from . import lifecycle
 from .setup_config_io import apply_config, private_roundtrip, read_snapshot, rollback_config
 from .setup_config_lock import SetupConfigLock, SetupConfigLockUnavailable
@@ -114,6 +115,8 @@ def run(args: object) -> int:
     if snapshot.existed and input(f"{dest} exists. Overwrite? [y/N] ").strip().lower() != "y":
         print("aborted")
         return 1
+    # A new installation has no Worker to end; behind an earlier config some may run.
+    first = f"{OTHERS_FIRST}, then " if snapshot.existed else ""
     transaction = ConfigTransaction(dest, text, snapshot, apply_config)
     try:
         with SetupConfigLock(dest):
@@ -140,16 +143,16 @@ def run(args: object) -> int:
             print(f"wrote {dest}")
 
             lifecycle_ok = True
-            installed_service = False
+            installed_service = started = False
             if input("install and start the worker services as systemd user units now? [y/N] ").strip().lower() == "y":
                 lifecycle_ok = lifecycle.install_systemd(config) is True
                 installed_service = lifecycle_ok
             elif input(
                 "start the worker service now (through its systemd unit if one exists, else nohup)? [Y/n] "
             ).strip().lower() in ("", "y"):
-                lifecycle_ok = lifecycle.up(config) is True
+                lifecycle_ok = started = lifecycle.up(config) is True
             if not lifecycle_ok:
-                print("worker setup failed; fix the error above, then run `dgxm install-service` or `dgxm up`")
+                print(f"worker setup failed; fix the error above, then {first}run `dgxm install-service` or `dgxm up`")
                 return 1
     except SetupConfigLockUnavailable:
         print("aborted: another config operation is active")
@@ -159,6 +162,8 @@ def run(args: object) -> int:
         return 1
     if installed_service:
         print("next: dgxm doctor && dgxm status (the systemd worker units are already active)")
+    elif started:
+        print("next: dgxm doctor && dgxm status (the worker services already run)")
     else:
-        print("next: dgxm up && dgxm doctor && dgxm status")
+        print(f"next: {first}dgxm up && dgxm doctor && dgxm status")
     return 0

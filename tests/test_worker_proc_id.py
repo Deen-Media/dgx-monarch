@@ -324,7 +324,8 @@ def test_a_new_driver_refuses_an_old_loop_before_dialing(held):
         worker_proc_id.dial_addresses([_host("h1", held.address)], {held.address: fields},
                                       monarch=DRIVER)
     text = str(refused.value)
-    assert "older release" in text and "`dgxm update`" in text
+    assert "older release" in text
+    assert "finish or stop every other render on these Workers, then run the Worker services on this driver's release (`dgxm update`" in text
     assert worker_proc_id.ENTRY in text and "no attach ran" in text
 
 
@@ -544,7 +545,8 @@ def test_the_attach_refuses_a_loop_on_another_torchmonarch_before_dialing(
     else:
         assert f"runs torchmonarch 0.0.1 and this driver runs {driver_monarch}" in text
     # Either way this driver is the newer side, which a verified update cannot repair.
-    assert "this driver runs the newer release, so bring the Workers to it" in text
+    assert ("this driver runs the newer release, so finish or stop every other render on these Workers, then "
+            "bring the Workers to it") in text
     assert f"torchmonarch=={driver_monarch}`) and run `dgxm restart`" in text
     assert f"forward repair in {worker_proc_id.UPDATE_ENTRY}" in text
     assert "`dgxm update --verify` refuses while they differ" in text
@@ -566,14 +568,19 @@ def test_every_host_dials_the_id_its_own_reading_carries():
     assert all(entry.startswith("service<") for entry in dial)
 
 
+# A restart ends every actor on every host, so its advice names the other renders first.
+_REPEATS = "if it repeats, finish or stop every other render on these Workers, then run `dgxm restart`"
+
+
 @pytest.mark.parametrize(("fields", "says"), [
-    ({"gen": "none", "proc_id": "none"}, "`dgxm up`"),
+    ({"gen": "none", "proc_id": "none"}, "every other render on these Workers, then run `dgxm up`"),
     ({"gen": "abc", "proc_id": "bare"}, "`dgxm update`"),
-    ({"gen": "abc", "proc_id": "unpublished"}, "render again"),
-    ({"gen": "abc", "proc_id": "malformed"}, "render again"),
+    ({"gen": "abc", "proc_id": "unpublished"}, f"render again, which reads the id again; {_REPEATS}"),
+    ({"gen": "abc", "proc_id": "malformed"}, f"render again, which reads the id again; {_REPEATS}"),
     ({"gen": "abc", "proc_id": "other_boot"}, "give each host a home folder of its own"),
     ({"gen": "abc", "proc_id": "other_boot"}, "`~/.local/state/dgx-monarch` on that host is writable and its disk has room"),
     ({"gen": "abc", "proc_id": "unreadable"}, "actor ledger file would not read (unreadable)"),
+    ({"gen": "abc", "proc_id": "unreadable"}, f"then render again; {_REPEATS}"),
     ({"gen": "unknown", "error": "TimeoutExpired"}, "did not read it (TimeoutExpired)"),
     ({}, "did not read it (no reading)"),
 ])
@@ -683,7 +690,8 @@ def test_a_running_version_the_probe_could_not_read_stays_an_unobserved_warning(
 # older version, comes from; there a verified update refuses with
 # prior_worker_drift, so the remedy must not be one.
 
-_TO_WORKERS = "this driver runs the newer release, so bring the Workers to it"
+_BRING = "finish or stop every other render on these Workers, then bring the Workers to it"
+_TO_WORKERS = f"this driver runs the newer release, so {_BRING}"
 _TO_DRIVER = "the Workers run the newer release, so put the driver's checkout and Python on their release"
 
 
@@ -710,7 +718,7 @@ def test_a_loop_newer_than_this_driver_asks_for_the_driver_and_a_comfyui_restart
 def test_versions_that_do_not_order_name_both_sides(reading, driver):
     _reason, remedy = worker_proc_id.version_problem(reading, driver)
     assert remedy.startswith("the driver and every Worker must run the same release: if this "
-                             "driver is the newer side, bring the Workers to it")
+                             f"driver is the newer side, {_BRING}")
     assert f"torchmonarch=={driver}`) and run `dgxm restart`" in remedy
     assert "if the Workers are, put the driver's checkout and Python on their release and " \
            "restart ComfyUI" in remedy

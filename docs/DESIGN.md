@@ -373,18 +373,20 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   restart. Every host is asked first, and each again right before its own stop;
   when one refuses, the Workers already stopped start again. The error names
   the host and the reason and gives `dgxm restart`, which a person may always
-  run and which asks nothing. The driver's session stays as the failure left
-  it: usable when nothing dialed yet, otherwise refusing until ComfyUI
-  restarts. One gap is left, and it is short. The look reads processes, so it
-  cannot see a fleet that another driver is still building: one that has read
-  the Worker ids but not dialed, or has attached but whose first process has
-  not started. In two recorded starts on the pair an attach took at most 0.016
-  s and a spawn call at most 0.002 s ([VALIDATION](VALIDATION.md)), and the
-  look took about 0.1 s on one host; a stalled Worker loop stretches the wait
-  for its first process for as long as it stalls. A restart in that gap costs
-  the other driver the fleet it was building, as the loss of a Worker does. It
-  never costs a render that runs, since that one has an actor on every host it
-  uses.
+  run and which asks nothing. So every message that advises it, `dgxm up`,
+  `dgxm install-service` or a plain `dgxm update` where a Worker may be running
+  says to finish or stop every other render on these Workers first
+  (`restart_words`). The driver's session stays as the failure left it: usable
+  when nothing dialed yet, otherwise refusing until ComfyUI restarts. One gap
+  is left, and it is short. The look reads processes, so it cannot see a fleet
+  that another driver is still building: one that has read the Worker ids but
+  not dialed, or has attached but whose first process has not started. In two
+  recorded starts on the pair an attach took at most 0.016 s and a spawn call
+  at most 0.002 s ([VALIDATION](VALIDATION.md)), and the look took about 0.1 s
+  on one host; a stalled Worker loop stretches the wait for its first process
+  for as long as it stalls. A restart in that gap costs the other driver the
+  fleet it was building, as the loss of a Worker does. It never costs a render
+  that runs, since that one has an actor on every host it uses.
 - torchmonarch's in-process reaping (keepalive orphan timeout, parent death
   signal) stays the fast path. Under it, the driver renews a client lease
   against every live fleet, so an actor whose client is gone exits itself
@@ -2438,8 +2440,9 @@ Category **"DGX Monarch"**. The node surface is small by design:
   steps fails. A failed release fails the render, even after a good sample, as
   it fails the node in stock: the state it could not release may still hold
   memory on that Worker, so the error says the sample's result was dropped and
-  that `dgxm restart` clears the state, with the release's own error as its
-  cause. A sample's own error, a refusal or a cancel stays what it was.
+  that `dgxm restart`, once the other renders are finished or stopped, clears
+  the state, with the release's own error as its cause. A sample's own error, a
+  refusal or a cancel stays what it was.
 - `DGXMonarchKSampler` + `DGXMonarchKSamplerAdvanced`: stock sampler semantics,
   with the same widget names in the same order as the stock nodes.
 - `DGXMonarchKSamplerPipeline`: a seed sweep that takes a seeds string (one

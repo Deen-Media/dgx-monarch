@@ -42,6 +42,7 @@ from typing import Any
 from . import driver_exit, mesh_safety, mesh_teardown, restart_evidence
 from .cli import driver_marker
 from .log import get_logger
+from .restart_words import START
 
 log = get_logger(__name__)
 
@@ -225,7 +226,7 @@ def _ask_host(config: Any, host: Any, runner: Callable[..., Any],
             # driver's host from its own checkout (see host_script).
             log.warning(
                 "liveness probe host=%s cannot answer: its package is missing or "
-                "predates the liveness flag; run dgxm up to deploy it there, or "
+                "predates the liveness flag; " + START + " to deploy it there, or "
                 "restart ComfyUI if that host runs the driver",
                 address)
         log.warning("liveness probe host=%s exit=%d stderr=%s",

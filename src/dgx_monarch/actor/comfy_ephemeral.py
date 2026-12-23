@@ -22,12 +22,13 @@ import sys
 from collections.abc import Iterator
 
 from ..error_utils import failure_summary, raise_with_distinct_cause, reconcile_error
+from ..restart_words import RESTART
 
 RELEASE_FAILED_AFTER_SAMPLE = (
     "The sample finished, but its result was dropped because ComfyUI's release of "
     "its one-run model state failed: {error}. This Worker "
-    "may still hold that state and the memory behind it; restarting the Workers "
-    "(dgxm restart) clears it. ComfyUI fails the node the same way.")
+    f"may still hold that state and the memory behind it; to clear it, {RESTART}. "
+    "ComfyUI fails the node the same way.")
 
 
 def _release_managed_memory() -> None:

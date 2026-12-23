@@ -68,17 +68,19 @@ def _shared_refusal_strings() -> dict[str, dict[str, str]]:
 
     A message two modules raise is bound once. Without this the AST check below
     would see a bare attribute at one of the sites and read the rung as having
-    lost a refusal it still ships.
+    lost a refusal it still ships. A constant may be an f-string or a sum that
+    takes in a shared phrase; its own literals are what counts here.
     """
     table: dict[str, dict[str, str]] = {}
     for relative in REFUSAL_SOURCE_FILES:
         stem = relative.rsplit("/", 1)[-1].removesuffix(".py")
         for node in _tree(relative).body:
-            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) \
-                    and isinstance(node.value.value, str):
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant | ast.JoinedStr | ast.BinOp):
+                text = " ".join(sub.value for sub in ast.walk(node.value)
+                                if isinstance(sub, ast.Constant) and isinstance(sub.value, str))
                 for target in node.targets:
                     if isinstance(target, ast.Name):
-                        table.setdefault(stem, {})[target.id] = node.value.value
+                        table.setdefault(stem, {})[target.id] = text
     return table
 
 

@@ -12,6 +12,7 @@ import shlex
 from collections.abc import Callable
 from typing import Any
 
+from ..restart_words import START
 from . import actor_liveness, actor_reaper, actor_stop_accounting, proc_identity
 
 SWEEP_TIMEOUT_S = 45
@@ -198,11 +199,11 @@ def report_result(host: Any, result: Any, *, dry_run: bool = False) -> bool:
             # Only Python's own line for a package without the reaper module
             # counts: a reaper that cannot import its own parts, or a host
             # with no package at all, ran no sweep, so the host fails below.
-            note = "host package predates the actor sweep; `dgxm up` syncs it"
+            note = f"host package predates the actor sweep; {START}, which syncs it"
         elif code:
             if "No module named 'dgx_monarch'" in note:
                 note = ("no dgx_monarch package where the sweep looks on that host; "
-                        "`dgxm up` syncs it, then rerun")
+                        f"{START}, which syncs it, then rerun")
             print(f"    {host.name}: actor sweep FAILED (exit {code}: {note}), so stray "
                   "actor processes on this host are unaccounted for")
             return False

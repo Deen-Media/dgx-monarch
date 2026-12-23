@@ -352,7 +352,8 @@ Svelte runtime with small Vite, clsx and esm-env helpers. Their notices are in
 ## When it breaks
 
 **One Spark died mid-render.**
-Once the box is back, close ComfyUI, run `dgxm restart` so both Worker
+Once the box is back, close ComfyUI, finish or stop every other render on these
+Workers, then run `dgxm restart` so both Worker
 services restart together, and start ComfyUI again ([TROUBLESHOOTING.md #2](TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach)).
 A ComfyUI process attaches again on its own to a Worker service that came
 back within a day, since each start serves a new id and the driver's channel
@@ -370,7 +371,8 @@ caller and leaves its actor alive.
 **I hit Stop in ComfyUI.**
 It stops at a denoise-step boundary, not mid-kernel, and a pipeline abort
 cancels the whole queued window first. If a GPU kernel still has not come back
-after the abort deadline, close ComfyUI, then run `dgxm restart`
+after the abort deadline, close ComfyUI, finish or stop every other render on
+these Workers, then run `dgxm restart`
 ([TROUBLESHOOTING.md #2](TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach)).
 
 **It said it refused. Did it crash?**

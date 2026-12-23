@@ -22,6 +22,7 @@ from typing import Any
 
 from . import consent_descriptor, consent_pending, consent_stack_identity, consent_store
 from .log import get_logger
+from .restart_words import RESTART
 
 log = get_logger(__name__)
 _DISPATCH_CTX = threading.local()
@@ -261,8 +262,7 @@ def observe_refusal(
             log.warning(
                 "a worker raised a consent offer for %s with no memo context, so this "
                 "driver cannot key a grant; the refusal stands and no card was raised. "
-                "This is version skew: restart the Worker service (`dgxm restart`) so both "
-                "sides run one build", descriptor.unet_name)
+                "This is version skew: %s, so both sides run one build", descriptor.unet_name, RESTART)
             return None
         if _already_granted(descriptor.kind, path, memo_context, lora_paths=lora_paths):
             log.warning("%s is already granted for %s in this context; the refusal "

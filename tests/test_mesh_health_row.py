@@ -111,7 +111,7 @@ def test_one_abandoned_sample_is_dirty_and_names_the_count():
     # The panel button clears this one, so the row must not send the operator
     # to a ComfyUI restart for it.
     assert "Reset attached mesh" in health.remedy
-    assert "dgxm restart" in health.remedy
+    assert "if setup still fails, finish or stop every other render on these Workers, then run `dgxm restart`" in health.remedy
 
 
 def test_the_abandoned_count_is_summed_across_ranks_and_pluralized():
@@ -785,7 +785,7 @@ def test_the_status_row_names_the_abandoned_count_and_the_remedy(monkeypatch, ca
     line = capsys.readouterr().out
     assert line.startswith("  mesh: DIRTY (1 abandoned sample may still own worker-side latent backing")
     assert "Reset attached mesh" in line
-    assert "dgxm restart" in line
+    assert "finish or stop every other render on these Workers, then run `dgxm restart`" in line
     assert "docs/TROUBLESHOOTING.md #65" in line
 
 
