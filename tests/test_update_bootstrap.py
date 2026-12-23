@@ -82,7 +82,20 @@ def test_loader_refuses_changed_inventory_before_import(tmp_path, mutation):
     assert run_snapshot(snapshot, digest).returncode != 0
 
 
-@pytest.mark.parametrize("kind", ["symlink", "public"])
+def test_a_parent_folder_with_the_setgid_bit_does_not_stop_the_update(tmp_path):
+    """A folder made below such a parent takes the bit too (02700), which gives nobody access."""
+    parent = tmp_path / "shared"
+    parent.mkdir()
+    parent.chmod(0o2700)
+    snapshot, digest = bootstrap._snapshot(source_tree(tmp_path), parent / "state" / "private", {"repo": "/original"})
+    if not snapshot.stat().st_mode & 0o2000:
+        pytest.skip("this file system does not pass the setgid bit on")
+    result = run_snapshot(snapshot, digest)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["original", "/original"]
+
+
+@pytest.mark.parametrize("kind", ["symlink", "public", "public below setgid"])
 def test_snapshot_refuses_unsafe_root(tmp_path, kind):
     source = source_tree(tmp_path)
     root = tmp_path / "private"
@@ -90,7 +103,7 @@ def test_snapshot_refuses_unsafe_root(tmp_path, kind):
         root.symlink_to(tmp_path, target_is_directory=True)
     else:
         root.mkdir()
-        root.chmod(0o755)  # mkdir's mode is cut by the umask; chmod's is not
+        root.chmod(0o755 if kind == "public" else 0o2750)  # mkdir's mode is cut by the umask; chmod's is not
     with pytest.raises(ValueError):
         bootstrap._snapshot(source, root, {})
 

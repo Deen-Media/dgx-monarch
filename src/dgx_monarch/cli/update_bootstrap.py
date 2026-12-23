@@ -81,6 +81,7 @@ def _private_root(path: Path) -> None:
             raise ValueError("bootstrap root contains a symlink")
     make_private_directories(path)
     info = path.lstat()
+    # The access bits alone: a folder made below one with the setgid bit takes that bit, which gives nobody access.
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o777 != 0o700:
         raise ValueError("bootstrap root must be a private directory owned by this user")
 
