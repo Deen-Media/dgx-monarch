@@ -406,38 +406,45 @@ def test_clear_vram_recycle_forwards_exact_latent_after_resolved_handle_cleanup(
 
 @pytest.mark.parametrize("attached", [
     "nothing", "a stopped fleet still cached", "a newer fleet", "a newer fleet not yet published",
-    "a stop not confirmed", "a stopped fleet a cleanup may hold", "a fleet coming up", "a failed bring-up"])
+    "a stop not confirmed", "a stopped fleet a cleanup may hold", "a fleet coming up", "a failed bring-up",
+    "another file's fleet", "another file's fleet not yet published", "another file's fleet coming up"])
 def test_clear_vram_recycle_starts_no_fleet_only_to_stop_it(monkeypatch, attached):
-    """A re-queue whose sampler ComfyUI kept meets the fleet its last run stopped. With every stop confirmed the
-    latent goes on at once, also with the Worker services down; any other state resolves the fleet first."""
+    """A re-queue whose sampler ComfyUI kept meets the fleet its last run stopped. With that stop confirmed the
+    latent goes on at once, also with the Worker services down, and whatever another cluster file's fleet does;
+    any other state of the node's own fleet resolves it first."""
     import types
 
     from dgx_monarch import mesh as mesh_mod
     from dgx_monarch import reconcile_running
+    from dgx_monarch.mesh_runtime import mesh_cache_key
     from dgx_monarch.nodes import ops, recycle_drain
 
     stopped = _idle_handle(mesh_mod, stop=lambda _reason: types.SimpleNamespace(get=lambda timeout: None))
-    for name, value in (("_MESHES", {"mesh": stopped}), ("_MESH_PENDING", {}), ("_MESH_CREATING", {}),
+    other = attached.startswith("another file's")
+    key = mesh_cache_key("cluster.toml", "", True)
+    for name, value in (("_MESHES", {key: stopped}), ("_MESH_PENDING", {}), ("_MESH_CREATING", {}),
                         ("_TRANSPORT_POISON", None)):
         monkeypatch.setattr(mesh_mod, name, value)
     assert stopped.recycle_detailed().ok and stopped.teardown_complete and mesh_mod._MESHES == {}
-    config = types.SimpleNamespace(source="cluster.toml", hosts=("a",))
-    stopped.config = config
+    config = stopped.config = types.SimpleNamespace(source="cluster.toml", hosts=("a",))
+    if other:
+        config = types.SimpleNamespace(source="other.toml", hosts=("b",))
+        key = mesh_cache_key("other.toml", "", True)
     fresh = types.SimpleNamespace(config=config, defunct=False, teardown_complete=False,
                                   recycle_detailed=lambda: mesh_mod.RecycleOutcome(
                                       mesh_mod.RecycleStatus.RECYCLED, "done"))
-    if attached == "a newer fleet":
-        mesh_mod._MESHES["mesh"] = fresh
-    elif attached == "a newer fleet not yet published":
-        mesh_mod._MESH_PENDING["mesh"] = fresh
+    if attached in ("a newer fleet", "another file's fleet"):
+        mesh_mod._MESHES[key] = fresh
+    elif attached.endswith("fleet not yet published"):
+        mesh_mod._MESH_PENDING[key] = fresh
     elif attached.startswith("a stopped fleet"):
-        mesh_mod._MESHES["mesh"] = types.SimpleNamespace(config=config, defunct=True, teardown_complete=True)
+        mesh_mod._MESHES[key] = types.SimpleNamespace(config=config, defunct=True, teardown_complete=True)
         if attached.endswith("a cleanup may hold"):
             monkeypatch.setattr(reconcile_running, "unfinished_abort", lambda _fleet: "a cleanup has not ended")
     elif attached == "a stop not confirmed":
         stopped.teardown_complete = False
-    elif attached == "a fleet coming up":
-        mesh_mod._MESH_CREATING["mesh"] = object()
+    elif attached.endswith("fleet coming up"):
+        mesh_mod._MESH_CREATING[key] = object()
     elif attached == "a failed bring-up":
         mesh_mod._TRANSPORT_POISON = "actor spawn failed: x"
     resolved: list = []
@@ -447,7 +454,7 @@ def test_clear_vram_recycle_starts_no_fleet_only_to_stop_it(monkeypatch, attache
     response = ops.DGXMonarchClearVRAM().clear(
         types.SimpleNamespace(handle=stopped), "recycle", include_driver=False, samples=samples)
     assert response["result"][1] is samples
-    assert resolved == ([] if attached in ("nothing", "a stopped fleet still cached") else [stopped])
+    assert resolved == ([] if other or attached in ("nothing", "a stopped fleet still cached") else [stopped])
 
 
 @pytest.mark.parametrize("level", ["soft", "hard"])

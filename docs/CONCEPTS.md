@@ -201,6 +201,11 @@ unconfirmed recycle outcomes block the latent output. Place this after the
 last distributed sampler; a later sampler recreates actors and reloads
 weights. The status output stays slot 0.
 
+Clear VRAM frees only the Worker fleet of its own Init node, at every level.
+The fleet of another configuration keeps its memory, and the node neither stops
+it nor waits for it. `include_driver` frees the ComfyUI process's own models as
+well.
+
 **Slab (`slab_weights`).** A slab is a plain block of shared memory that holds
 the model's weights exactly as stored in the checkpoint file. On Spark-class
 hardware the GPU can compute on ordinary memory directly, so the weights do

@@ -3451,6 +3451,7 @@
       "test_an_interrupt_during_a_quote_ends_it": "de636a3f76e347d7",
       "test_an_unreadable_id_or_a_missing_dial_record_is_unknown": "bbc9684bdb0fe079",
       "test_at_exit_the_first_id_reading_never_starts": "8c46fd419bca599f",
+      "test_clear_vram_at_recycle_asks_only_the_nodes_own_fleet": "fb76bd84e01d2a17",
       "test_clear_vram_withholds_the_latent_while_a_newer_fleets_stop_is_unconfirmed": "8baaece879ff3ef5",
       "test_every_loop_moved_retires_the_stale_mesh_and_attaches_by_the_new_ids": "1ce521d2cd6e224c",
       "test_loops_restarted_on_another_torchmonarch_retire_then_refuse_before_dialing": "313f180a4b42a482",

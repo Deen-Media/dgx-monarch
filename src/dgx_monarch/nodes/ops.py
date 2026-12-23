@@ -119,11 +119,10 @@ class DGXMonarchClearVRAM:
         from ..telemetry import emit
         from . import recycle_drain
 
-        # Every fleet's stop is confirmed: a new one would come up only to be
-        # stopped, and ``recycle_detailed`` on the stopped handle answers that
-        # it already is. A stop not confirmed is ``ensure_live``'s to refuse.
-        stopped = (level == "recycle" and getattr(mesh.handle, "teardown_complete", False)
-                   and recycle_drain.nothing_to_stop())
+        # This node's own fleet has a confirmed stop: a new one would come up
+        # only to be stopped, and ``recycle_detailed`` on the stopped handle
+        # answers that it already is. A stop not confirmed is ``ensure_live``'s to refuse.
+        stopped = level == "recycle" and recycle_drain.nothing_to_stop(mesh.handle)
         handle = mesh.handle if stopped else ensure_live(mesh.handle)
         if level == "recycle":
             # The typed path checks active sessions and sample-result leases
