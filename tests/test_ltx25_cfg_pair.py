@@ -14,6 +14,7 @@ import pytest
 import test_ltx25_activation_preflight as rig
 import test_ltx25_noise_mask as masks
 from dgx_monarch import ltx25_activation
+from dgx_monarch.ltx25_calibration import LTX_SHARED_RENDER_BYTES
 from dgx_monarch.nodes import loader_graph, loader_preflight
 
 _clean_module_state, artifacts, loader_rig, files = (
@@ -87,11 +88,14 @@ def test_a_negative_beside_the_prompt_is_priced_as_a_second_clip(cfg):
 @pytest.mark.parametrize("canvas,one,two,masked_one,masked_two", [
     (CLIP, 8.95, 11.15, 10.78, 14.81), (rig.CONFIG_4K, 27.17, 47.59, 44.10, 81.46)])
 def test_the_figures_for_two_sparks(canvas, one, two, masked_one, masked_two):
+    """The rows and the worker floor, in GiB. Two Sparks that share the render pay their fixed
+    part beside that once, however many clips the call holds."""
     painted = (masks.PAINTED, masks._set_mask("50", "10", "60"))
     gib = [_terms(graph).activation_bytes / 2 ** 30 for graph in (
         _graph(cfg=1.0, canvas=canvas), _graph(canvas=canvas),
         _graph(*painted, cfg=1.0, canvas=canvas, latent="50"), _graph(*painted, canvas=canvas, latent="50"))]
-    assert gib == pytest.approx([one, two, masked_one, masked_two], abs=0.01)
+    fixed = LTX_SHARED_RENDER_BYTES / 2 ** 30
+    assert gib == pytest.approx([part + fixed for part in (one, two, masked_one, masked_two)], abs=0.01)
 
 
 @pytest.mark.parametrize("kind", ["DGXMonarchKSampler", "DGXMonarchKSamplerAdvanced", "DGXMonarchKSamplerPipeline"])

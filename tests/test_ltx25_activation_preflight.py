@@ -72,6 +72,7 @@ CONFIG_B = (1920, 1088, 121)
 CONFIG_M2 = (2560, 1440, 121)
 CONFIG_4K = (3840, 2176, 121)
 CONFIG_4K_LONG = (3840, 2176, 361)
+CONFIG_4K_FOUR = (3840, 2176, 329)   # the longest four Sparks take at 112 GiB, by the price alone
 FPS = 24.0
 
 ROWS_A_VIDEO = 8_160        # 16 latent frames x 17 x 30
@@ -327,12 +328,13 @@ def test_the_rank_floor_is_the_measured_worker_footprint():
     (CONFIG_B, 16_320, MEASURED_ACT_M1), (CONFIG_M2, 28_800, MEASURED_ACT_M2)])
 def test_the_whole_charge_is_a_modest_margin_over_the_measured_footprint(
         canvas, per_rank, measured):
-    """The loader charges floor + activations, the quantity the series
-    measured, so this ratio is the calibration's safety factor."""
+    """The loader charges floor + activations, the quantity the series measured, so
+    this ratio is the calibration's safety factor. What the loader adds where ranks share
+    one render is no part of that series (tests/test_ltx25_shared_render.py)."""
     rows = _rows(canvas)
     if rows.video_per_rank(2) != per_rank:
         pytest.fail(f"{canvas} is {rows.video_per_rank(2)} rows/rank, not {per_rank}")
-    charged = ltx25_activation.activation_bytes(rows, 2)
+    charged = ltx25_activation.activation_bytes(rows, 2) - ltx25_calibration.LTX_SHARED_RENDER_BYTES
     ratio = charged / (MEASURED_FLOOR + measured)
     if not 1.05 < ratio < 1.30:
         pytest.fail(f"{canvas} charges {charged / _GIB:.1f} GiB against a "
@@ -444,15 +446,16 @@ def test_the_graph_term_reaches_the_settled_window(artifacts):
 
 
 def test_the_sharded_half_falls_with_the_sequence_degree(artifacts):
-    one = _terms(_graph(CONFIG_B), sp=1).activation_bytes
-    two = _terms(_graph(CONFIG_B), sp=2).activation_bytes
+    """The rows, beside what no row count moves. The whole charge need not fall: a Worker
+    that shares a render holds a fixed part more, which a small canvas does not win back."""
+    one, two = (_terms(_graph(CONFIG_B), sp=degree).activation_bytes - ltx25_activation.floor_bytes(degree)
+                for degree in (1, 2))
     if not two < one:
-        pytest.fail("sequence parallelism must reduce the per-rank charge")
-    floor = ltx25_calibration.LTX_RANK_FLOOR_BYTES
+        pytest.fail("sequence parallelism must reduce what a rank's rows cost")
     replicated = (ROWS_B_VIDEO * ltx25_calibration.LTX_REPLICATED_VIDEO_ROW_BYTES
                   + ROWS_AUDIO_121 * ltx25_calibration.LTX_REPLICATED_AUDIO_ROW_BYTES)
-    if two <= floor + replicated:
-        pytest.fail("the replicated terms and the rank floor never divide")
+    if one - replicated != 2 * (two - replicated):
+        pytest.fail("the sharded half divides by the degree, and the replicated terms never do")
 
 
 def test_the_largest_canvas_wins_not_the_sum(artifacts):
@@ -923,9 +926,10 @@ def test_native_4k_at_121_frames_is_not_oversized(monkeypatch, loader_rig):
 @pytest.mark.parametrize("preset", ["auto", "uly4", "ring4"])
 def test_four_sparks_admit_on_auto_what_they_admit_at_the_degree_auto_runs(
         monkeypatch, loader_rig, preset):
-    """4K at 361 frames fits at degree 4 and not at degree 2, and auto runs it at 4."""
+    """4K at 329 frames fits at degree 4 and not at degree 2, and auto runs it at 4. No such
+    render is on record: the price for four Sparks is the one fitted on two."""
     _set_mem(monkeypatch, 112.0)
-    graph = _graph(CONFIG_4K_LONG, te=TE_INT8_NAME)
+    graph = _graph(CONFIG_4K_FOUR, te=TE_INT8_NAME)
     if loader_preflight.preflight_loader_footprint(
             _Mesh(preset=preset, world=4), DIT_BF16_NAME, {}, graph) is not None:
         pytest.fail(f"{preset} at world 4 must clear the loader unaided")
@@ -934,8 +938,8 @@ def test_four_sparks_admit_on_auto_what_they_admit_at_the_degree_auto_runs(
 def test_four_sparks_still_refuse_that_shape_at_ulysses_two(monkeypatch, loader_rig):
     _set_mem(monkeypatch, 112.0)
     message = _refuse(_Mesh(preset="uly2", world=4), DIT_BF16_NAME,
-                      _graph(CONFIG_4K_LONG, te=TE_INT8_NAME))
-    if f"{ROWS_4K_LONG_VIDEO // 2} video rows/rank" not in message:
+                      _graph(CONFIG_4K_FOUR, te=TE_INT8_NAME))
+    if f"{_rows(CONFIG_4K_FOUR).video // 2} video rows/rank" not in message:
         pytest.fail(f"uly2 prices two ranks a sequence: {message}")
 
 

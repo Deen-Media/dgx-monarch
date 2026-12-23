@@ -21,9 +21,37 @@ _NON_SEQUENCE_PRESET_PREFIXES: Final[tuple[str, ...]] = (
 
 
 class SequenceDegree(int):
-    """The degree a mesh prices a whole batch at, with the layout that can split one."""
+    """The degree a mesh prices a whole batch at, with the layout that can split one.
+
+    ``pays_shared`` is False where the box that is priced has nothing more to find for a
+    shared render (``shares_render``): no Worker is on it, or its Worker holds this model, and
+    the memory reading then has it. The loader's memo says so from the moment it admits a
+    load, so a price between that and the first render leaves it out too early. It is False too
+    for a model that ComfyUI manages, which need not fit whole. A Worker that rendered another
+    model has part of it too. The driver cannot see that, so all is priced.
+    """
 
     layout: Topology | None = None
+    pays_shared: bool = True
+
+
+def priced_as(sp_degree: int, value: int | None = None, *, pays_shared: bool | None = None) -> int:
+    """``sp_degree`` with another value or another word on the shared render, its layout kept.
+
+    A plain number names no layout and stays one."""
+    if not isinstance(sp_degree, SequenceDegree):
+        return sp_degree if value is None else value
+    degree = SequenceDegree(sp_degree if value is None else value)
+    degree.layout = sp_degree.layout
+    degree.pays_shared = sp_degree.pays_shared if pays_shared is None else pays_shared
+    return degree
+
+
+def shares_render(sp_degree: int) -> bool:
+    """Whether a rank's price has to hold what a Worker keeps where ranks share one render."""
+    layout = getattr(sp_degree, "layout", None)
+    return getattr(sp_degree, "pays_shared", True) and (
+        int(sp_degree) > 1 or (layout is not None and layout.cfg > 1))
 
 
 def rank_split(batch: int, sp_degree: int, audio: int) -> tuple[int, int]:
@@ -36,8 +64,8 @@ def rank_split(batch: int, sp_degree: int, audio: int) -> tuple[int, int]:
     """
     layout = getattr(sp_degree, "layout", None)
     if layout is None or audio or batch % layout.dp:
-        return 1, int(sp_degree)
-    return layout.dp, layout.sequence_parallel
+        return 1, sp_degree
+    return layout.dp, priced_as(sp_degree, layout.sequence_parallel)
 
 
 def _layout(preset: str, world: int) -> Topology | None:

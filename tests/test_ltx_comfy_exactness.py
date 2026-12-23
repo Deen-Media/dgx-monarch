@@ -589,7 +589,7 @@ def test_where_one_clip_fits_comfyui_joins_the_pair(comfy_ltx, monkeypatch, degr
     for frames, height, width in ((16, 17, 30), (16, 22, 40), (46, 68, 120)):
         rows = frames * height * width
         clip = ltx25_activation.activation_bytes(ltx25_activation.LTXRows(video=rows, resolved=True), degree)
-        clip -= ltx25_activation.LTX_RANK_FLOOR_BYTES
+        clip -= ltx25_activation.floor_bytes(degree)
         assert asked(comfy.supported_models.LTXAV({"image_model": "ltxav"}), "LTXAV", frames, height, width) < clip
         assert asked(comfy.supported_models.LTXV({"image_model": "ltxv"}), "LTXV", frames, height, width) > clip
 

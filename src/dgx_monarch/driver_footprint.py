@@ -94,7 +94,9 @@ SPLIT_SEQUENCE = (
     "split the rows over more Sparks than this render uses, with a uly* or ring* preset "
     "whose degree is the whole world (uly2 on two, uly4 on four): only sequence parallel "
     "divides the rows of one clip. For video without audio whose prompt and negative run in "
-    "one call, a cfg2 preset gives each Spark one of the two clips"
+    "one call, a cfg2 preset gives each Spark one of the two clips. From one Spark, either "
+    "helps on a large canvas only: a Spark that shares a render holds about 7 GiB more. From "
+    "a dp preset neither helps on the same number of Sparks"
 )
 
 

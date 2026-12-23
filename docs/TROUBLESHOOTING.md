@@ -3162,9 +3162,18 @@ try a smaller text encoder, a pruned/quantized DiT, fewer or smaller references,
 a smaller canvas/clip, or more free host memory. Pruned int8/fp8 reference-video
 files are 19.5 GiB versus bf16's 61.7 GiB. For LTX, start with a smaller canvas
 or clip and a `uly*` or `ring*` preset whose degree is the whole world (`uly2`
-on two Sparks, `uly4` on four), then the same artifact and memory options. To
-free memory, stop co-resident LLM servers or use `dgxm reap`. Dropping the page
-cache does not help: the check reads `MemAvailable`, which already counts it.
+on two Sparks, `uly4` on four), then the same artifact and memory options. From
+one Spark such a preset helps on a large canvas only, because a Spark that
+shares an LTX render is charged 6.75 GiB more. From a `dp` preset it does not
+help on the same number of Sparks. To free memory, stop co-resident LLM servers
+or use `dgxm reap`. Dropping the page cache does not help: the check reads
+`MemAvailable`, which already counts it.
+
+After changing models, a long 4K LTX render may need more memory than the price
+says; recycle the Workers first, from the DGX Monarch panel or with a Clear VRAM
+node set to `recycle`. A Worker that loaded a second model in one process kept
+up to 14.5 GiB of its own memory, where a fresh one kept about 5, and the price
+counts the fresh one's.
 
 H3 truncates reference video to the generation length before encoding. A
 48-frame reference in a 5-frame generation costs five encoded frames;

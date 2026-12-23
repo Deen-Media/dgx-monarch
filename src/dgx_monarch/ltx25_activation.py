@@ -32,11 +32,13 @@ from .ltx25_calibration import (
     LTX_REPLICATED_VIDEO_ROW_BYTES,
     LTX_SHARDED_AUDIO_ROW_BYTES,
     LTX_SHARDED_VIDEO_ROW_BYTES,
+    LTX_SHARED_RENDER_BYTES,
 )
 from .ltx25_cfg_pair import cfg_pairs
 from .ltx25_degree import (
     LTX_FAMILY,
     rank_split,
+    shares_render,
     sp_degree_for_mesh,  # noqa: F401  (loader_graph pairs it with the charge below)
 )
 from .ltx25_noise_mask import link_target as _link_target
@@ -169,6 +171,12 @@ def mask_bytes(rows: LTXRows, sp_degree: int) -> int:
     return held
 
 
+def floor_bytes(sp_degree: int) -> int:
+    """Per-rank bytes that no row count moves: the worker floor, and what a Worker
+    holds beside it where ranks share one render."""
+    return LTX_RANK_FLOOR_BYTES + (LTX_SHARED_RENDER_BYTES if shares_render(sp_degree) else 0)
+
+
 def activation_bytes(rows: LTXRows, sp_degree: int) -> int:
     """Per-rank bytes: both sharded axes, both replicated axes, a noise mask's
     timestep rows, the floor."""
@@ -178,7 +186,7 @@ def activation_bytes(rows: LTXRows, sp_degree: int) -> int:
             + rows.video * LTX_REPLICATED_VIDEO_ROW_BYTES
             + rows.audio * LTX_REPLICATED_AUDIO_ROW_BYTES
             + mask_bytes(rows, degree)
-            + LTX_RANK_FLOOR_BYTES)
+            + floor_bytes(sp_degree))
 
 
 def max_video_rows(budget: int, sp_degree: int, audio: int = 0) -> int:
@@ -188,7 +196,7 @@ def max_video_rows(budget: int, sp_degree: int, audio: int = 0) -> int:
     rows corrects the floor-division result.
     """
     degree = max(int(sp_degree), 1)
-    left = (int(budget) - LTX_RANK_FLOOR_BYTES
+    left = (int(budget) - floor_bytes(sp_degree)
             - (-(-max(audio, 0) // degree)) * LTX_SHARDED_AUDIO_ROW_BYTES
             - max(audio, 0) * LTX_REPLICATED_AUDIO_ROW_BYTES)
     if left <= 0:
@@ -374,7 +382,7 @@ def rows_from_prompt_graph(prompt: Any, sp_degree: int = 1, *,
         return LTXRows(unplaced_masks=unplaced)
     base = best = LTXRows(audio=best_audio, unattributed_guides=unattributed,
                           unplaced_masks=unplaced, unread_cfg=unread_cfg, unpriced_frames=unpriced,
-                          resolved=True, degree=int(sp_degree))
+                          resolved=True, degree=sp_degree)
     # Each canvas at one clip, then each sampler that holds two, whose latent has no audio.
     renders = [(key, *charged.get(key, (0, 0)), key in masked, best_audio, 1) for key in canvases]
     renders += [(pair.canvas, len(pair.guides), sum(map(guide_frames, pair.guides)), pair.masked, 0, 2)
@@ -473,13 +481,15 @@ def graph_activation_bytes(prompt: Any, sp_degree: int, *,
                                  *_unplaced_mask_clauses(rows)])
         degree = rows.degree
         share = f" (one of {rows.dp} data-parallel shares of the batch)" if rows.dp > 1 else ""
+        more = floor_bytes(degree) - LTX_RANK_FLOOR_BYTES
+        shared = f" and {more / 2 ** 30:.1f} GiB that a Worker holds where ranks share one render" if more else ""
         return activation_bytes(rows, degree), (
             f"{rows.video} video and {rows.audio} audio rows{share} over {degree} "
             f"rank(s), {rows.video_per_rank(degree)} video rows/rank; a video "
             f"row costs {LTX_SHARDED_VIDEO_ROW_BYTES // 1024} KiB per rank "
             f"plus {LTX_REPLICATED_VIDEO_ROW_BYTES // 1024} KiB that no "
             f"topology divides, over a "
-            f"{LTX_RANK_FLOOR_BYTES / 2 ** 30:.1f} GiB per-rank worker floor, "
+            f"{LTX_RANK_FLOOR_BYTES / 2 ** 30:.1f} GiB per-rank worker floor{shared}, "
             f"so the shortfall converts straight into rows; {_extras_clause(rows)}")
     except Exception:
         return 0, "row extraction failed; activations not charged"

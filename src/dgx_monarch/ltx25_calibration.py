@@ -101,5 +101,31 @@ LTX_MASK_PAD_ROW_BYTES = 14 * _LTX_HIDDEN_ROW_BYTES    # 112 KiB, per rank row
 # rather than in a term that does not grow with the request. A warm re-render
 # is charged this again while its previous floor is already inside the reading;
 # that double charge is deliberate slack and stays far below the weight term it
-# replaces on the warm path.
+# replaces on the warm path. The part below, of a shared render, is not charged again.
 LTX_RANK_FLOOR_BYTES = 7_247_757_312
+
+# WHERE RANKS SHARE ONE RENDER, by sequence or cfg parallelism, 2026-12-23. The floor was
+# read from a load, and a Worker that shares a render holds more. Records of November 2026
+# on two DGX Sparks, with this release's development builds, text to video on LTX 2.3 FP8
+# and 2.5 INT8 without a LoRA: the most a fresh Worker held beside its weights, its private,
+# shared and GPU memory together, in GiB, against the price without this term:
+#
+#                          Workers   held             priced without
+#   uly2, 512x512x57       8         10.45 to 10.51   7.07
+#   auto, 1280x704x121     42        14.51 to 15.45   8.95
+#   dp2, 1280x704x121      6          8.23 to  8.31   10.40
+#
+# The term holds two things. One is shared memory that the first forward maps for the
+# exchange: 3.4 GiB over the price in the first row, and 4.5 by what the box lost. The
+# other is private memory that a Worker keeps after a load with slab_weights and
+# lora_low_rss at auto: 4.5 to 5.3 GiB in the second row, against 1.8 in the first, where
+# both were off. Its cause is not known. If a later release gives that memory back after a
+# load, read the number again: it should then be near 4.5.
+#
+# 6.75 GiB puts the price at or above all 50 readings of a Worker's own memory in the first
+# two rows. Image to video and guide renders held up to 1.1 GiB more than their price, which
+# the loader's reserve covers. cfg2, two clips in one call and more than two Sparks are
+# estimates: no record reads them. Not covered: a second load in the same Workers, after
+# which a process kept up to 14.5 GiB of private memory. One constant of its own, so a
+# measurement can change it alone; that the floor has the same number is chance.
+LTX_SHARED_RENDER_BYTES = int(6.75 * 2 ** 30)

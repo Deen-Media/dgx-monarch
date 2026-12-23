@@ -26,6 +26,7 @@ from .. import (
     driver_footprint,
     family_select,
     gate_artifacts,
+    ltx25_degree,
     mesh_safety,
     residency_mode,
     upstream_gate,
@@ -313,6 +314,13 @@ def _windows(shape: _Shape, *, slab: bool | str) -> tuple[
     return window(slab, shape.load_stack_bytes), window(True, shape.stack_bytes)
 
 
+def _terms(prompt: object, mesh: Any, family: str, site: str, args: Any, to_load: bool) -> DriverStackTerms:
+    """The graph's terms at ``site`` on ``mesh``'s layout, ``to_load`` where a Worker here has yet to load the model."""
+    degree = ltx25_degree.priced_as(activation_sp_degree(mesh, family),
+                                    pays_shared=to_load and not residency_mode.requested(args))
+    return graph_load_price.site_terms(driver_stack_terms(prompt, family=family, sp_degree=degree), site)
+
+
 def _lead(binding: driver_footprint.DriverFootprintEstimate, window: str, shape: _Shape, *,
           unet_name: str, family: str, quant_kind: str, terms: DriverStackTerms,
           deferred: bool, prompt: object, slab: bool | str, mesh: Any,
@@ -321,9 +329,8 @@ def _lead(binding: driver_footprint.DriverFootprintEstimate, window: str, shape:
     def fits(alt: _Shape) -> bool:
         return all(map(fits_box, _windows(alt, slab=slab)))
 
-    def stack_for(graph: object) -> DriverStackTerms:
-        return graph_load_price.site_terms(driver_stack_terms(
-            graph, family=family, sp_degree=activation_sp_degree(mesh, family)), site)
+    def stack_for(graph: object, on: Any = mesh) -> DriverStackTerms:
+        return _terms(graph, on, family, site, worker_args, shape.co_resident and not shape.weights_resident)
 
     lead = graph_load_price.plain_lead(
         binding, window=window, unet_name=unet_name, deferred=deferred,
@@ -385,25 +392,9 @@ def preflight_loader_footprint(
             return None  # off Linux: host MemAvailable bounds nothing here
 
         live_args = getattr(mesh, "worker_args", None)
-        # Configured policy included, so the driver and the worker use the same
-        # reserve and the same residency levers.
+        # Configured policy included: the driver and the worker use one reserve and the same residency levers.
         worker_args = effective_worker_args(mesh)
-
-        terms = graph_load_price.site_terms(driver_stack_terms(
-            prompt, family=family,
-            sp_degree=activation_sp_degree(mesh, family)), site)
-        if not terms.resolved and _first_unpriced_stack_warn(family):
-            # A direct node call carries no hidden prompt, so the estimator priced
-            # only the weights. Say so once per family, so a post-mortem does
-            # not have to infer it from a docstring.
-            log.warning(
-                "loader footprint preflight: no readable graph, headless call. "
-                "This process charges only the checkpoint weights for %s; its "
-                "driver stack (text encoder, VAEs, reference and guide encodes, "
-                "render activations) stays unpriced. Gate capacity in the caller "
-                "(docs/TROUBLESHOOTING.md #85).", family)
         floor_reserve = driver_footprint.reserve_bytes(worker_args)
-        stack_bytes = terms.total
         weight_bytes = driver_footprint.file_size_bytes(path)
         co_resident = box_names.driver_has_worker(mesh)
         # A declared FSDP topology shards the checkpoint, so the whole file is
@@ -419,13 +410,22 @@ def preflight_loader_footprint(
         fleet = getattr(mesh, "handle", None)
         memo_key = _memo_key(unet_name, fsdp_world) + (
             f"\x00{(options or {}).get('weight_dtype')}" if cast_bytes else "") + loader_relief.memo_fleet(fleet)
+        weights_resident = memo_key in _CLEARED_UNETS if workers_hold is None else workers_hold[0]
+        terms = _terms(prompt, mesh, family, site, worker_args, co_resident and not weights_resident)
+        if not terms.resolved and _first_unpriced_stack_warn(family):
+            # A direct node call carries no hidden prompt, so the estimator priced only the
+            # weights. Say so once per family, for a post-mortem.
+            log.warning(
+                "loader footprint preflight: no readable graph, headless call. This process charges "
+                "only the checkpoint weights for %s; its driver stack (text encoder, VAEs, reference "
+                "and guide encodes, render activations) stays unpriced. Gate capacity in the caller "
+                "(docs/TROUBLESHOOTING.md #85).", family)
         # Under auto the load waits for the first render, by which time the
         # driver holds every model this graph loads (graph_load_price).
         deferred = graph_load_price.load_is_deferred(mesh)
         shape = _Shape(
-            profile=profile, mem_available=avail, weight_bytes=weight_bytes,
-            weights_resident=memo_key in _CLEARED_UNETS if workers_hold is None else workers_hold[0],
-            co_resident=co_resident, floor_reserve=floor_reserve, stack_bytes=stack_bytes, fsdp_world=fsdp_world,
+            profile=profile, mem_available=avail, weight_bytes=weight_bytes, weights_resident=weights_resident,
+            co_resident=co_resident, floor_reserve=floor_reserve, stack_bytes=terms.total, fsdp_world=fsdp_world,
             load_stack_bytes=graph_load_price.load_window_models(terms, site)[0] if deferred else 0,
             cast_bytes=cast_bytes, weights_doubt=workers_hold[1] if workers_hold else "")
         transient, settled = _windows(shape, slab=effective_slab)

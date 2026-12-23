@@ -6087,25 +6087,57 @@ runtime floor. BF16 and INT8 use the same BF16 activation loop; the measured
 sum does not independently identify each activation component.
 Native 4K at 121 frames (130,560 video rows) completed; 3840x2176 at 361
 frames (375,360 rows) is refused before load at world 2. These are memory
-observations, not accuracy gates. Both shapes were text to video. LTX 2.3 and
-2.5 image to video and guide renders use the same constants, because a rank
-holds their timestep modulation one row a latent frame; no memory reading of
-such a render backs that yet. A noise mask that varies inside a frame is priced
-from a CPU reading: the peak bytes alive on one rank in a whole forward of a
-toy model of ComfyUI's LTXAV class (LTX 2.3 and 2.5), less the same clip with
-no mask, in hidden rows (8,192 bytes at the checkpoint's width) a video token.
-At sequence degree 1, 2 and 4 it read 15.0, 16.0 and 17.0, and on a padded clip
-22.0 at degree 2 and 18.5 at degree 4, the same on ComfyUI 0.45.0, 0.49.1 and
-master on 2026-12-23. The loader charges 15 at degree 1 and 17 above it, and on
-a padded clip 24 at degree 2 and 20.5 at degree 4. No memory reading on
-hardware backs these figures. The price also counts two clips where a sampler
-runs a negative beside the prompt without audio: on the same three versions and
-date, one step of ComfyUI's own CFG guider on a toy model of its LTXAV class
-made one call of two clips at CFG 3 and at CFG 1.0 under `euler_cfg_pp`, and
-one of one clip at CFG 1.0 under `euler`, with a frame rate, a guide, a cropped
-guide and a painted mask, for texts of 700 and 12 rows and for a zeroed
-negative. LTX 2.5 needs ComfyUI `bd34f338` or newer and
-checkpoint geometry metadata preserved through loading.
+observations, not accuracy gates. Both shapes were text to video.
+
+Where ranks share one render, by sequence or cfg parallelism, the loader adds
+6.75 GiB to each rank's price. The floor above was read from a load, and a
+Worker that shares a render holds more. On two DGX Sparks in November 2026,
+with this release's development builds and without a LoRA, a fresh Worker held
+this much beside its weights at its highest, private, shared and GPU memory
+together:
+
+| Render | Preset | Workers read | Held, GiB | Price before, GiB | Price now, GiB |
+|---|---|---:|---:|---:|---:|
+| LTX 2.3 FP8, text to video, 512x512, 57 frames | `uly2` | 8 | 10.45 to 10.51 | 7.07 | 13.82 |
+| LTX 2.3 FP8, text to video, 1280x704, 121 frames | `auto` | 36 | 14.63 to 15.45 | 8.95 | 15.70 |
+| LTX 2.5 INT8, text to video, 1280x704, 121 frames | `auto` | 6 | 14.51 to 15.03 | 8.95 | 15.70 |
+| LTX 2.3 FP8, image to video, 1280x704, 121 frames | `auto` | 4 | 16.53 to 16.77 | 8.95 | 15.70 |
+| LTX 2.5 INT8, image to video and guides, 1280x704, 121 frames | `auto` | 12 | 15.74 to 16.88 | 8.95 to 9.24 | 15.70 to 15.99 |
+| LTX 2.3 FP8, text to video, 1280x704, 121 frames | `dp2` | 6 | 8.23 to 8.31 | 10.40 | 10.40 |
+
+The term holds two things. One is shared memory that the first forward maps for
+the exchange between the ranks. The other is private memory that a Worker keeps
+after a load with `slab_weights` and `lora_low_rss` at `auto`: 4.5 to 5.3 GiB
+in the text to video renders at 1280x704, against 1.8 in the `uly2` renders,
+where both were off. Its cause is not known. The price is at or above all 50
+readings of a Worker's own memory in text to video on shared renders without a
+LoRA. Image to video and guide renders held up to 1.1 GiB more than their
+price, which the loader's 5 GiB reserve covers. `cfg2`, a prompt and its
+negative in one call, and more than two Sparks pay the term as estimates: no
+record reads them. `dp2`, `single` and one GPU do not pay it, and neither does
+a render whose model the Workers already hold, because free memory has it by
+then. A model that ComfyUI manages does not pay it either.
+
+After changing models, a long 4K LTX render may need more memory than the price
+says; recycle the Workers first. A Worker that loaded a second model in one
+process kept up to 14.5 GiB of private memory where a fresh one kept about 5.
+
+A noise mask that varies inside a frame is priced from a CPU reading: the peak
+bytes alive on one rank in a whole forward of a toy model of ComfyUI's LTXAV
+class (LTX 2.3 and 2.5), less the same clip with no mask, in hidden rows (8,192
+bytes at the checkpoint's width) a video token. At sequence degree 1, 2 and 4
+it read 15.0, 16.0 and 17.0, and on a padded clip 22.0 at degree 2 and 18.5 at
+degree 4, the same on ComfyUI 0.45.0, 0.49.1 and master on 2026-12-23. The
+loader charges 15 at degree 1 and 17 above it, and on a padded clip 24 at
+degree 2 and 20.5 at degree 4. No memory reading on hardware backs these
+figures. The price also counts two clips where a sampler runs a negative beside
+the prompt without audio: on the same three versions and date, one step of
+ComfyUI's own CFG guider on a toy model of its LTXAV class made one call of two
+clips at CFG 3 and at CFG 1.0 under `euler_cfg_pp`, and one of one clip at CFG
+1.0 under `euler`, with a frame rate, a guide, a cropped guide and a painted
+mask, for texts of 700 and 12 rows and for a zeroed negative. LTX 2.5 needs
+ComfyUI `bd34f338` or newer and checkpoint geometry metadata preserved through
+loading.
 
 ## H3 capacity
 

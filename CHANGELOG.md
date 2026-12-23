@@ -2653,17 +2653,39 @@ sections after them list every change.
   call at any CFG but 1.0, and at 1.0 under a CFG++ sampler, so every Spark
   holds both clips, and the price counted one: a large render could be admitted
   and then run out of memory. On two Sparks that share a clip of 121 frames the
-  price goes from 9.0 to 11.2 GiB on each at 1280x704 and from 27.2 to 47.6 GiB
-  at 3840x2176, and with a painted mask from 10.8 to 14.8 and from 44.1 to 81.5
-  GiB. The shipped LTX templates run at CFG 1.0 and keep their price, as do a
-  `cfg2` layout, video packed with audio, a dual-model guider and the
-  video-only LTXV, where a rank holds one clip or ComfyUI makes two calls when
-  memory is short. Where the graph does not show the pair, as with a linked
+  second clip adds 2.2 GiB on each at 1280x704 and 20.4 GiB at 3840x2176, and
+  with a painted mask 4.0 and 37.4 GiB. The shipped LTX templates run at CFG 1.0
+  and still count one clip, as do a `cfg2` layout, video packed with audio, a
+  dual-model guider and the video-only LTXV, where a rank holds one clip or
+  ComfyUI makes two calls when memory is short. Where the graph does not show the pair, as with a linked
   CFG, a prompt of more than 1,000 bytes or two Init nodes, the price stays at
   one clip and a refusal names it. A refusal also names LTXV Add Generated
   Keyframes, LTXV Add Latent Guide and LTXV Generated Keyframes To Guides,
   whose added frames are not in the price. The figures are arithmetic from the
   loader's own rates; no hardware reading backs them.
+- The loader now adds 6.75 GiB to the LTX price on each Spark where Sparks
+  share one render, as `uly2`, `cfg2` and `auto` do. A Worker there holds the
+  buffers of the exchange and more of its own memory, which the price left out,
+  so near the limit a render that was let through can be refused before it
+  loads. With 110 GiB free the longest 3840x2176 text to video clip without
+  sound goes from 281 to 241 frames on two Sparks for LTX 2.3 FP8 with its BF16
+  text encoder, and from 369 to 329 for LTX 2.5 INT8 with its INT8 one. At a
+  CFG above 1, where the prompt and its negative run in one call, LTX 2.3 FP8
+  on `uly2` goes from 137 to 113 frames there, so the common 121 no longer
+  fits. `dp2`, `single` and one GPU keep their price, and so does a model that
+  ComfyUI manages. A model the Workers already hold is not charged it again. The
+  figure comes from 50 readings of fresh Workers in text to video renders
+  without a LoRA on two Sparks. For `cfg2`, for a prompt and its negative in one
+  call and for four Sparks it is an estimate until measured; by the price, four
+  Sparks go from 425 to 361 and from 553 to 489 frames
+  ([VALIDATION](docs/VALIDATION.md#ltx-calibration)).
+  Known limit: after changing models, a long 4K LTX render may need more memory
+  than the price says; recycle the Workers first
+  ([TROUBLESHOOTING #52](docs/TROUBLESHOOTING.md#52-driver-side-footprint-preflight-refused-a-render)).
+- Fix: where the loader refuses an LTX or MiniMax H3 load and names a pair's
+  `uly2+fsdp` preset as one that fits, it prices the render on that preset's
+  layout. It priced it on the layout in use, so from four Sparks it could name
+  a pair on which the render does not fit. CPU tests.
 - Wan 2.2 TI2V 5B image to video under sequence parallelism no longer holds one
   row of timestep modulation for every token of the clip on every rank. ComfyUI
   keeps that modulation one row a latent frame; each rank expanded it to 36,864

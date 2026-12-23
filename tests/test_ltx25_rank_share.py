@@ -19,6 +19,7 @@ import torch
 import test_ltx25_activation_preflight as rig
 from dgx_monarch import ltx25_activation, ltx25_degree
 from dgx_monarch.actor import sampling
+from dgx_monarch.ltx25_calibration import LTX_SHARED_RENDER_BYTES
 from dgx_monarch.nodes import loader_graph, loader_preflight
 from dgx_monarch.topology import PRESETS, Topology, choose_auto_topology, topology_from_preset
 
@@ -40,6 +41,13 @@ def _whole(batch: int, degree: int, canvas=CLIP) -> int:
         video=ltx25_activation.video_rows(*canvas, batch), resolved=True), degree)
 
 
+def _degree(topology: Topology) -> ltx25_degree.SequenceDegree:
+    """One rank's sequence degree on this layout, with the layout beside it."""
+    degree = ltx25_degree.SequenceDegree(topology.sequence_parallel)
+    degree.layout = topology
+    return degree
+
+
 def _submitted(preset: str, world: int, batch: int, quant: str = "bf16") -> Topology:
     if preset == "auto":
         return choose_auto_topology("ltx", quant, 0.9, world, batch_size=batch).topology
@@ -55,7 +63,7 @@ def _held(monkeypatch, topology: Topology, batch: int, canvas=CLIP) -> list[int]
         monkeypatch.setattr(sampling, "_dp_info", lambda rank=rank: (rank, topology.dp))
         clips, _channels, frames, rows, columns = sampling.split_batch_for_dp(latent).shape
         prices.append(ltx25_activation.activation_bytes(ltx25_activation.LTXRows(
-            video=clips * frames * rows * columns, resolved=True), topology.sequence_parallel))
+            video=clips * frames * rows * columns, resolved=True), _degree(topology)))
     return prices
 
 
@@ -79,31 +87,34 @@ def test_the_price_is_what_one_rank_holds(monkeypatch, preset, world):
         if batch % topology.dp:
             with pytest.raises(RuntimeError, match="needs latent batch size divisible"):
                 _held(monkeypatch, topology, batch)
-            assert priced == _whole(batch, topology.sequence_parallel)
+            assert priced == _whole(batch, _degree(topology))
         else:
             assert {priced} == set(_held(monkeypatch, topology, batch)), (batch, topology)
         split = topology.dp > 1 and not batch % topology.dp
         assert (f"one of {topology.dp} data-parallel shares" in note) is split
 
 
-@pytest.mark.parametrize("preset,world,batch,was,now", [
-    ("dp2", 2, 4, 22_934_454_272, 15_091_105_792),
-    ("dp2+fsdp", 2, 4, 22_934_454_272, 15_091_105_792),
-    ("single", 2, 4, 22_934_454_272, 15_091_105_792),
-    ("single", 4, 4, 22_934_454_272, 11_169_431_552),
-    ("uly2", 4, 4, 16_705_912_832, 11_976_835_072),
-    ("cfg2", 4, 4, 22_934_454_272, 15_091_105_792),
-    ("uly4", 8, 4, 13_591_642_112, 10_419_699_712),
-    ("auto", 4, 2, 10_419_699_712, 9_612_296_192),
-    ("auto", 8, 4, 12_034_506_752, 9_612_296_192),
+@pytest.mark.parametrize("preset,world,batch,whole,share,joint", [
+    ("dp2", 2, 4, 22_934_454_272, 15_091_105_792, False),
+    ("dp2+fsdp", 2, 4, 22_934_454_272, 15_091_105_792, False),
+    ("single", 2, 4, 22_934_454_272, 15_091_105_792, False),
+    ("single", 4, 4, 22_934_454_272, 11_169_431_552, False),
+    ("uly2", 4, 4, 16_705_912_832, 11_976_835_072, True),
+    ("cfg2", 4, 4, 22_934_454_272, 15_091_105_792, True),
+    ("uly4", 8, 4, 13_591_642_112, 10_419_699_712, True),
+    ("auto", 4, 2, 10_419_699_712, 9_612_296_192, True),
+    ("auto", 8, 4, 12_034_506_752, 9_612_296_192, True),
 ])
-def test_the_price_in_bytes(preset, world, batch, was, now):
-    """The figures the whole batch cost, and the share. A price as low as the whole batch's
-    clips divided by dp and still sharded by the world would sit under what a rank holds."""
-    degree = int(loader_graph.activation_sp_degree(rig._Mesh(preset, world), "ltx"))
-    assert _whole(batch, degree) == was
+def test_the_price_in_bytes(preset, world, batch, whole, share, joint):
+    """What the rows and the worker floor cost for the whole batch, and for one rank's share.
+    A price as low as the whole batch's clips divided by dp and still sharded by the world
+    would sit under what a rank holds. ``joint``: ranks still share each clip, which costs
+    a Worker the same fixed part more in both."""
+    more = LTX_SHARED_RENDER_BYTES if joint else 0
+    degree = loader_graph.activation_sp_degree(rig._Mesh(preset, world), "ltx")
+    assert _whole(batch, degree) == whole + more
     graph = rig._graph(CLIP, batch=batch, audio_canvas=False)
-    assert _priced(graph, preset, world)[0] == now
+    assert _priced(graph, preset, world)[0] == share + more
 
 
 @pytest.mark.parametrize("preset,world", [
@@ -111,7 +122,7 @@ def test_the_price_in_bytes(preset, world, batch, was, now):
 def test_video_packed_with_audio_keeps_the_whole_batch(monkeypatch, preset, world):
     """Data parallelism refuses a packed latent, so no rank holds a share of one."""
     batch = 4
-    degree = int(loader_graph.activation_sp_degree(rig._Mesh(preset, world), "ltx"))
+    degree = loader_graph.activation_sp_degree(rig._Mesh(preset, world), "ltx")
     whole = ltx25_activation.activation_bytes(ltx25_activation.LTXRows(
         video=ltx25_activation.video_rows(*CLIP, batch),
         audio=ltx25_activation.audio_rows(CLIP[2], rig.FPS, batch), resolved=True), degree)
