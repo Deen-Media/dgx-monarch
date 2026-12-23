@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
 
+from .ask import ask, confirmed
 from .operator_receipt import OperatorReceiptBuilder, uncertain_receipt_note, write_receipt
 from .setup_config_lock import SetupConfigLock, SetupConfigLockUnavailable
 
@@ -206,7 +207,7 @@ def run_config_permission_repair(
     *,
     assume_yes: bool = False,
     receipt_path: str | os.PathLike[str] | None = None,
-    input_fn: Callable[[str], str] = input,
+    input_fn: Callable[[str], str] = ask,
     output: TextIO,
 ) -> tuple[bool, Path | None]:
     """Inspect, optionally repair, and write a disclosure-safe receipt."""
@@ -241,9 +242,9 @@ def run_config_permission_repair(
         "no services, processes, network, SSH, packages, power or mesh state will change",
         file=output,
     )
-    confirmed = assume_yes or input_fn("apply this reversible filesystem repair? [y/N] ").strip().lower() == "y"
+    agreed = assume_yes or confirmed("apply this reversible filesystem repair? [y/N] ", input_fn)
     try:
-        if not confirmed:
+        if not agreed:
             raise RepairError("repair_not_confirmed")
         config_path = Path(path).expanduser().absolute()
         with SetupConfigLock(config_path):

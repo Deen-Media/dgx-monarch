@@ -167,9 +167,10 @@ def test_a_failed_activation_restores_the_hosts_it_reached(controller, output):
 
 
 def test_a_question_that_a_lost_terminal_cannot_answer_changes_nothing(controller):
+    """No answer is a no: the update ends as cancelled, and not as an operation that failed."""
     code, steps, receipt, sent = controller.run("terminal", assume_yes=False, read_from=_lost_terminal)
-    assert code == 1 and receipt["status"] == "failed" and sent == []
-    assert "confirmation" not in steps and "worker_stop" not in steps
+    assert code == 2 and receipt["status"] == "planned" and sent == []
+    assert steps["confirmation"] == "planned" and "worker_stop" not in steps
 
 
 def test_an_answer_on_a_live_terminal_counts_after_the_output_pipe_is_lost(controller):

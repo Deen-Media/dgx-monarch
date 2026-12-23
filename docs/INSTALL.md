@@ -666,7 +666,10 @@ reports it.
 Choose one config writer: edit
 `cluster.example.toml` by hand, run `dgxm setup`, or run the legacy
 interactive `dgxm init`. After a hand-edited or `dgxm init` config, run
-`dgxm up`, then `dgxm doctor`.
+`dgxm up`, then `dgxm doctor`. `dgxm init` needs an answer to each question.
+When it can read none, as with `</dev/null` or under `nohup`, it stops with
+exit 2 and says whether the config was written; it installs and starts no
+Worker service then.
 
 Stop ComfyUI on the driver before an apply that installs or starts a Worker
 service. Setup refuses that transaction while a local driver, a Render session
@@ -1925,15 +1928,18 @@ dgxm update --verify --help  # transactional cluster path and exact target optio
 `--host HOST:PORT` adds that address to the ComfyUI activity guard in either
 mode; discovery of other local driver ports still runs. In plain mode it also
 stands in for a process list that could not be read in full, which refuses the
-update otherwise ([TROUBLESHOOTING #70](TROUBLESHOOTING.md#70-dgxm-update-gate-or-top-misses-a-comfyui-driver-on-a-custom-port)).
+update otherwise ([TROUBLESHOOTING
+#70](TROUBLESHOOTING.md#70-dgxm-update-gate-or-top-misses-a-comfyui-driver-on-a-custom-port)).
 In verified mode an explicit `--host` with no confirmed driver behind it counts
 as unknown activity, so `dgxm update --verify --host ...` always refuses, with
 `activity_unknown` when no driver answers and nothing else blocks. The other
-flags need `--verify`: `--target` selects the exact commit or ref
-(default: origin's current default branch), `--yes` skips only the final
-activation prompt, and
-`--receipt` selects an absolute path for the sanitized receipt. None of them
-bypasses an activity, source, config, dependency, or ownership guard.
+flags need `--verify`: `--target` selects the exact commit or ref (default:
+origin's current default branch), `--yes` skips only the final activation
+prompt, and `--receipt` selects an absolute path for the sanitized receipt.
+None of them bypasses an activity, source, config, dependency, or ownership
+guard. Without `--yes`, a prompt that can read no answer, as with `</dev/null`
+or under `nohup`, counts as no: the update removes what it staged, changes
+nothing else and exits 2.
 
 Releases before 1.3.0 refuse a cluster.toml that holds the optional
 `[studio]` table, in every reader of the file, so update every checkout that
@@ -2193,7 +2199,8 @@ The update runs in a session of its own, so it goes on when the terminal,
 SSH session or pipe that shows its lines is gone, and it still restores the
 prior release after a definite failure. Lines it can no longer print are
 lost; the receipt records every step. If the terminal or SSH session is lost
-before you answer the final confirmation, the command ends without a change.
+before you answer the final confirmation, the command ends without a change, as
+after a no: exit 2, and status `planned` in the receipt.
 If only a pipe is lost, it keeps waiting for the answer on the terminal. With
 `--yes` there is no question, so the update goes on.
 

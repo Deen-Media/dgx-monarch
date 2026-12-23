@@ -4597,6 +4597,13 @@ sections after them list every change.
   such as `--front-end-v`, where it judged the installed package and could say
   ok while another frontend was served, and no longer reads `@prerelease` as a
   version ([TROUBLESHOOTING #19](docs/TROUBLESHOOTING.md#19-blank-comfyui-canvas-grid-renders-no-menusidebar-after-an-update)).
+- Fix: a command that asks a question and can read no answer, as with
+  `</dev/null` or under `nohup`, now says so. `dgxm init` ended in a traceback,
+  also after it had written the config; it now exits 2 and says what was
+  written. `dgxm update --verify`, `dgxm setup --apply` and `dgxm doctor
+  --repair` take it for no and name `--yes`; the update reported that an
+  operation had failed, with exit 1, and now ends as cancelled, with exit 2
+  ([INSTALL](docs/INSTALL.md#update-commands)).
 - Fix: a second ComfyUI without this pack, or another program on port 8188 or
   8191, no longer hides the healthy driver's `mesh` row or makes `dgxm status`
   exit 75 ([TROUBLESHOOTING #65](docs/TROUBLESHOOTING.md#65-dgxm-status-and-dgxm-doctor-are-green-and-every-attach-still-fails)).

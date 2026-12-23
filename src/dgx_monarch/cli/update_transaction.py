@@ -249,7 +249,7 @@ def execute_verified_update(request: UpdateRequest, ops: UpdateOps) -> UpdateRes
             },
         ))
         if not request.assume_yes and not ops.confirm(staged):
-            steps.append(_Step("confirmation", "planned", notes=("operator declined activation",)))
+            steps.append(_Step("confirmation", "planned", notes=("operator did not confirm the activation",)))
             raise _Abort("cancelled", "update cancelled before mutation", 2)
         steps.append(_Step("confirmation", "succeeded"))
 

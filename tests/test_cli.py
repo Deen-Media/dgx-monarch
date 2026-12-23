@@ -287,6 +287,89 @@ def test_init_propagates_worker_setup_failure(monkeypatch, tmp_path, outcome):
     assert dest.stat().st_mode & 0o777 == 0o600
 
 
+NO_ANSWER = [
+    pytest.param(EOFError(), id="at its end"),
+    pytest.param(RuntimeError("input(): lost sys.stdin"), id="closed"),
+    pytest.param(OSError(9, "Bad file descriptor"), id="write only, as nohup gives it"),
+]
+
+
+def _answers(monkeypatch, *given, then):
+    """Answer the questions in order; the one after the last gets the error that ``input`` raises."""
+    answers = iter(given)
+
+    def read(_prompt=""):
+        for answer in answers:
+            return answer
+        raise then
+
+    monkeypatch.setattr("builtins.input", read)
+
+
+@pytest.mark.parametrize("error", NO_ANSWER)
+@pytest.mark.parametrize("given", [
+    (), ("worker", "192.0.2.2", "1", "", "", "", "", ""),
+    ("worker", "192.0.2.2", "1", "", "", "", "", "", "trusted_fabric"),
+], ids=["first question", "acknowledgement", "overwrite"])
+def test_init_that_can_read_no_answer_writes_nothing_and_says_so(monkeypatch, tmp_path, capsys, given, error):
+    dest = tmp_path / "cluster.toml"
+    dest.write_text("# the earlier good config\n")
+    _answers(monkeypatch, *given, then=error)
+    assert cli.cmd_init(SimpleNamespace(config=str(dest))) == 2
+    assert dest.read_text() == "# the earlier good config\n"
+    assert "aborted: no answer could be read, so nothing was written" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("error", NO_ANSWER)
+@pytest.mark.parametrize("last", [(), ("n",)], ids=["install", "start"])
+def test_init_that_can_read_no_answer_after_writing_keeps_the_config_and_starts_nothing(
+        monkeypatch, tmp_path, capsys, last, error):
+    for name in ("install_systemd", "up"):
+        monkeypatch.setattr(cli.lifecycle, name, lambda _config: pytest.fail("nobody asked for a Worker"))
+    dest = tmp_path / "cluster.toml"
+    _answers(monkeypatch, "worker", "192.0.2.2", "1", "", "", "", "", "", "trusted_fabric", *last, then=error)
+    assert cli.cmd_init(SimpleNamespace(config=str(dest))) == 2
+    from dgx_monarch.config import load_cluster_config
+
+    assert [host.name for host in load_cluster_config(dest).hosts] == ["worker"]
+    out = capsys.readouterr().out
+    assert f"no answer could be read: {dest} is written, and no worker service was installed or started" in out
+    assert "nothing was written" not in out
+
+
+@pytest.mark.parametrize("error", NO_ANSWER)
+def test_a_question_that_yes_answers_beforehand_reads_no_answer_as_no(monkeypatch, tmp_path, capsys, error):
+    """The verified update, guided setup and the config repair. The update said "an operation failed"."""
+    from dgx_monarch.cli import doctor_repair, setup_config_io, update_command
+
+    _answers(monkeypatch, then=error)
+    staged = SimpleNamespace(target_sha="a" * 40, version=__version__, torchmonarch_pin=TORCHMONARCH_PIN,
+                             worker_releases_staged=2)
+    config = tmp_path / "cluster.toml"
+    config.write_text('[cluster]\ntransport_security = "trusted_fabric"\n\n'
+                      '[[hosts]]\nname = "worker"\naddress = "tcp://192.0.2.2:26600"\n')
+    config.chmod(0o644)
+    for ask in (
+        lambda: update_command.SystemUpdateOps.confirm(None, staged),
+        lambda: setup_config_io.confirm_setup("apply? "),
+        lambda: doctor_repair.run_config_permission_repair(
+            config, receipt_path=tmp_path / "receipt.json", output=sys.stdout)[0],
+    ):
+        assert ask() is False
+        assert "no answer could be read, which counts as no" in capsys.readouterr().err
+    assert config.stat().st_mode & 0o777 == 0o644
+
+
+def test_every_question_is_asked_where_a_missing_answer_is_handled():
+    """A bare ``input`` ends in a traceback, or in a text about something else, when stdin gives no answer."""
+    import ast
+
+    folder = Path(cli.__file__).resolve().parent
+    asking = {path.name for path in folder.glob("*.py") for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+              if isinstance(node, ast.Name) and node.id == "input"}
+    assert asking == {"ask.py"}
+
+
 def test_init_does_not_self_attest_an_unconfirmed_trusted_fabric(monkeypatch, tmp_path):
     answers = iter([
         "worker", "192.0.2.2", "1", "",  # one host

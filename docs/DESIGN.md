@@ -6065,6 +6065,8 @@ dgx-monarch/
 │   ├── tui/view_helpers.py    # dashboard rendering/recording helpers
 │   └── cli/                   # dgxm command adapters and lifecycle leaves
 │       ├── arguments.py        # public parser; command effects stay in leaves
+│       ├── ask.py              # every question on the terminal; a missing answer
+│       │                       #   is one error, whatever closed standard input
 │       ├── cluster_smoke.py    # owned DP/NCCL/source-cohort smoke + typed cleanup
 │       ├── config_removal.py   # checked lock-bound durable config unlink
 │       ├── diagnostics_command.py # dgxm diagnostics: bounded read-only capture

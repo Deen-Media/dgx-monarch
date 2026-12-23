@@ -17,6 +17,7 @@ from ..config import FABRIC_PROFILES, unmapped_bind_ip
 from ..config_schema import MAX_CLUSTER_HOSTS, MAX_GPUS_PER_HOST, MAX_WORLD_SIZE
 from ..operator_profiles import PROFILE_NAMES, ProfileRefusal
 from . import setup_command
+from .ask import ask
 from .setup_models import CandidateHost, SetupOutcome, SetupPlan, SetupRequest
 
 _DEFAULT_CONFIG = Path("~/.config/dgx-monarch/cluster.toml")
@@ -127,7 +128,7 @@ class SetupCliInputError(ValueError):
 def _prompt(label: str) -> str:
     """Prompt on stderr so an interactive JSON run keeps stdout parseable."""
     print(label, end="", file=sys.stderr, flush=True)
-    return input()
+    return ask()
 
 
 def _clean(value: object, *, required: bool = False) -> str:

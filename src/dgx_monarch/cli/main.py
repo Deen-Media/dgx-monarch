@@ -32,6 +32,7 @@ from . import (
     probe_certainty,
 )
 from . import doctor as doctor_mod
+from .ask import ask
 from .config_removal import remove_exact_config
 from .setup_config_io import read_snapshot
 from .setup_config_lock import SetupConfigLock, SetupConfigLockUnavailable
@@ -421,8 +422,8 @@ def _uninstall_cluster(config, source, snapshot) -> bool | None:
     ok = lifecycle.uninstall_systemd(config)
     if ok and source is not None and snapshot is not None:
         try:
-            answer = input(f"remove {source}? [y/N] ")
-        except (EOFError, OSError, RuntimeError):  # stdin at its end, write only under nohup, or closed
+            answer = ask(f"remove {source}? [y/N] ")
+        except EOFError:
             print(f"\n{source} was kept: no answer could be read")
             return ok
         if answer.strip().lower() == "y" and not remove_exact_config(snapshot):

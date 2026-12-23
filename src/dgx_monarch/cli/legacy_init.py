@@ -14,6 +14,7 @@ from ..config_schema import ClusterConfigError, validate_ssh_host
 from ..constants import DEFAULT_NCCL_MASTER_PORT, DEFAULT_WORKER_PORT
 from ..restart_words import OTHERS_FIRST
 from . import lifecycle
+from .ask import ask
 from .setup_config_io import apply_config, private_roundtrip, read_snapshot, rollback_config
 from .setup_config_lock import SetupConfigLock, SetupConfigLockUnavailable
 from .setup_config_transaction import ConfigTransaction
@@ -27,10 +28,18 @@ def _reason(exc: Exception) -> str:
 
 def run(args: object) -> int:
     """Generate the legacy config; new installations should use ``setup``."""
+    try:
+        return _run(args)
+    except EOFError:
+        print("\naborted: no answer could be read, so nothing was written; run `dgxm init` in a terminal")
+        return 2
+
+
+def _run(args: object) -> int:
     print("dgx-monarch cluster init. Enter hosts in rank order; the first host is the NCCL master.")
     hosts: list[tuple[str, str, int]] = []
     while True:
-        name = input(f"host {len(hosts)} ssh name/IP (empty to finish): ").strip()
+        name = ask(f"host {len(hosts)} ssh name/IP (empty to finish): ").strip()
         if not name:
             if hosts:
                 break
@@ -42,7 +51,7 @@ def run(args: object) -> int:
             print(f"  {exc}")
             continue
         while True:
-            fabric_ip = input(f"  fabric IP for {name} (worker bind + NCCL): ").strip() or name
+            fabric_ip = ask(f"  fabric IP for {name} (worker bind + NCCL): ").strip() or name
             if is_literal_ip(fabric_ip):
                 break
             print(
@@ -50,7 +59,7 @@ def run(args: object) -> int:
                 "fabric IPs, never hostnames (docs/CLUSTER.md)"
             )
         while True:
-            gpus_raw = input("  gpus [1]: ").strip() or "1"
+            gpus_raw = ask("  gpus [1]: ").strip() or "1"
             try:
                 gpus = int(gpus_raw)
                 if gpus <= 0:
@@ -62,20 +71,20 @@ def run(args: object) -> int:
 
     profiles = ", ".join(FABRIC_PROFILES)
     while True:
-        profile = input(f"fabric profile [{profiles}] (default generic-roce): ").strip() or "generic-roce"
+        profile = ask(f"fabric profile [{profiles}] (default generic-roce): ").strip() or "generic-roce"
         if profile in FABRIC_PROFILES:
             break
         print(f"  unknown profile {profile!r}; choose one of: {profiles}")
     while True:
-        client_ip = input("driver fabric IP (client_bind; empty = first host's IP): ").strip() or hosts[0][1]
+        client_ip = ask("driver fabric IP (client_bind; empty = first host's IP): ").strip() or hosts[0][1]
         if is_literal_ip(client_ip):
             break
         print(f"  {client_ip!r} is not a literal IP (the client advertises this address)")
-    python_bin = input("worker python (venv with torchmonarch+comfy deps) [python3]: ").strip() or "python3"
-    ssh_key = input("ssh key path (empty = default agent/keys): ").strip()
+    python_bin = ask("worker python (venv with torchmonarch+comfy deps) [python3]: ").strip() or "python3"
+    ssh_key = ask("ssh key path (empty = default agent/keys): ").strip()
     print("worker transports have no peer authentication: a client that reaches the fabric can "
           "execute actor code (SECURITY.md).")
-    acknowledgement = input(
+    acknowledgement = ask(
         "after source-restricting all traffic on the dedicated fabric to trusted "
         "driver/cluster peers, type trusted_fabric: "
     ).strip()
@@ -112,7 +121,7 @@ def run(args: object) -> int:
     except OSError:
         print("aborted: the config destination could not be inspected safely")
         return 1
-    if snapshot.existed and input(f"{dest} exists. Overwrite? [y/N] ").strip().lower() != "y":
+    if snapshot.existed and ask(f"{dest} exists. Overwrite? [y/N] ").strip().lower() != "y":
         print("aborted")
         return 1
     # A new installation has no Worker to end; behind an earlier config some may run.
@@ -142,15 +151,21 @@ def run(args: object) -> int:
                 return 1
             print(f"wrote {dest}")
 
+            try:
+                install = ask(
+                    "install and start the worker services as systemd user units now? [y/N] ").strip().lower() == "y"
+                start = not install and ask(
+                    "start the worker service now (through its systemd unit if one exists, else nohup)? [Y/n] "
+                ).strip().lower() in ("", "y")
+            except EOFError:
+                print(f"\nno answer could be read: {dest} is written, and no worker service was installed or "
+                      f"started; next: {first}dgxm up && dgxm doctor && dgxm status")
+                return 2
             lifecycle_ok = True
-            installed_service = started = False
-            if input("install and start the worker services as systemd user units now? [y/N] ").strip().lower() == "y":
+            if install:
                 lifecycle_ok = lifecycle.install_systemd(config) is True
-                installed_service = lifecycle_ok
-            elif input(
-                "start the worker service now (through its systemd unit if one exists, else nohup)? [Y/n] "
-            ).strip().lower() in ("", "y"):
-                lifecycle_ok = started = lifecycle.up(config) is True
+            elif start:
+                lifecycle_ok = lifecycle.up(config) is True
             if not lifecycle_ok:
                 print(f"worker setup failed; fix the error above, then {first}run `dgxm install-service` or `dgxm up`")
                 return 1
@@ -160,9 +175,9 @@ def run(args: object) -> int:
     except OSError:
         print("aborted: the config changed or could not be published safely")
         return 1
-    if installed_service:
+    if install:
         print("next: dgxm doctor && dgxm status (the systemd worker units are already active)")
-    elif started:
+    elif start:
         print("next: dgxm doctor && dgxm status (the worker services already run)")
     else:
         print(f"next: {first}dgxm up && dgxm doctor && dgxm status")
