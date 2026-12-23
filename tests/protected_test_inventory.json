@@ -2279,7 +2279,7 @@
     },
     "tests/test_int8_gemm_kitchen_version.py": {
       "test_comfyuis_requirements_pin_a_validated_comfy_kitchen": "3c08be001e5290dd",
-      "test_the_compile_safe_wrapper_takes_the_installed_comfy_kitchens_own_calls": "db7573cedda9a96b",
+      "test_the_compile_safe_wrapper_takes_the_installed_comfy_kitchens_own_calls": "f982173a89fa5a26",
       "test_the_docs_name_the_validated_set": "715de0a24b873340",
       "test_the_installed_comfy_kitchen_is_validated": "88cd4378f8944823",
       "test_the_requirements_check_reads_one_exact_pin": "6845e23a8c5a946e"

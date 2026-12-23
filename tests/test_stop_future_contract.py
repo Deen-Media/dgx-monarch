@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 
+import stop_future_probe as probe_rules
 from dgx_monarch.cli import proc_identity as pi
 
 SRC = Path(__file__).resolve().parents[1] / "src"
@@ -48,11 +49,13 @@ def _session_members(session: int, born: int) -> set[tuple[int, int]]:
 
 
 def _kill_left_ranks(ranks_file: Path, session: int, born: int) -> list[int]:
-    """Clean up the probe's session and every process it recorded; return the ranks that had to be killed.
+    """Clean up the probe's session and every process it recorded; return the ranks that had not stopped.
 
     Its children (its local host agent among them) leave once it exits;
     whatever still runs after GRACE_S is killed, identity-checked by start
-    time. A rank killed here means the probe left it running.
+    time. A process counts as stopped by the probe's own rule, so a rank whose
+    stat cannot be read is returned too; it gets no signal, since nothing says
+    the pid is still that rank's. A rank returned here means the probe left it.
     """
     try:
         recorded = json.loads(ranks_file.read_text())
@@ -63,18 +66,19 @@ def _kill_left_ranks(ranks_file: Path, session: int, born: int) -> list[int]:
     everyone |= _session_members(session, born)
 
     def running(pid: int, start: int) -> bool:
-        return pi.alive_and_not_zombie(pid, start)
+        return probe_rules._running(probe_rules._state(pid, start))
 
     deadline = time.monotonic() + GRACE_S
     while any(running(*entry) for entry in everyone) and time.monotonic() < deadline:
         time.sleep(0.1)
-    killed = [entry for entry in everyone | _session_members(session, born) if running(*entry)]
-    for pid, _start in killed:
+    left = [entry for entry in everyone | _session_members(session, born) if running(*entry)]
+    for pid, start in left:
         try:
-            os.kill(pid, signal.SIGKILL)
+            if pi.alive(pid, start):
+                os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-    return sorted(pid for pid, start in killed if (pid, start) in ranks)
+    return sorted(pid for pid, start in left if (pid, start) in ranks)
 
 
 def _run_probe(tmp_path: Path) -> dict:
@@ -98,7 +102,7 @@ def _run_probe(tmp_path: Path) -> dict:
         left = _kill_left_ranks(ranks_file, probe.pid, born)
     assert probe.returncode == 0, (
         f"probe crashed rc={probe.returncode}\nstdout: {stdout[-2000:]}\nstderr: {stderr[-2000:]}")
-    assert left == [], f"ranks outlived the probe and were killed here: {left}"
+    assert left == [], f"ranks outlived the probe and were killed here, or could not be read: {left}"
     return json.loads(stdout.strip().splitlines()[-1])
 
 
