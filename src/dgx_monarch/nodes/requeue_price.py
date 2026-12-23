@@ -89,7 +89,8 @@ def _price(spec: Any, prompt: Mapping, site: str) -> None:
         if not driver_spend_marks.void_reason(graph_load_price.executing_prompt_id()):
             return None
         return residency_record.credit(spec.unet_name, lambda: pending_load_relief.status_rows_here(mesh),
-                                       getattr(spec, "slot", "") or "cond", options=options)
+                                       getattr(spec, "slot", "") or "cond", options=options,
+                                       fleet=getattr(mesh, "handle", None))
 
     def price() -> None:
         loader_preflight.preflight_loader_footprint(

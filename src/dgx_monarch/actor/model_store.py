@@ -61,6 +61,7 @@ _FAMILY_MEMO_PATH = os.environ.get("DGXM_FAMILY_MEMO_PATH") or os.path.expanduse
 _FAMILY_MEMO_LOCK = threading.Lock()
 _FAMILY_MEMO_LIMIT = 1024
 _FAMILY_MEMO_MIN_BYTES = 1 << 20
+SWAP_VERIFY_DEFAULT = 2  # lazy-swap keys checked against comfy's bake: 0 disables, -1 checks all
 
 
 def _slab_capable_path(path: str) -> bool:
@@ -121,8 +122,7 @@ class ModelStore:
         # World size of the mesh this store loads for; the FSDP shard-build
         # price is per rank (actor/store_residency.resolve).
         self.world: int | None = None
-        # Lazy-swap keys checked against comfy's bake: 0 disables, -1 checks all.
-        self.swap_verify: int = 2
+        self.swap_verify: int = SWAP_VERIFY_DEFAULT
         self.verify_failures: int = 0
         # Zero-copy slab residency keeps weights in shared memory, with no cudaMalloc
         # copy and no CPU staging, and unload returns memory to the OS at once
@@ -269,8 +269,7 @@ class ModelStore:
             ):
                 log.warning(
                     "model store [%s]: checkpoint or ComfyUI identity changed for %s; "
-                    "discarding the resident base before reuse", slot, unet_name,
-                )
+                    "discarding the resident base before reuse", slot, unet_name)
                 stored = None
 
             if in_place_fallback.holds_base(stored, base_key):
@@ -280,6 +279,7 @@ class ModelStore:
                     authoritative_slab_retry = True
                     stored = None
                 elif stock_open.requires_fresh(self, stored, unet_name, options, lora_stack, requested_identity):
+                    log.info("model store [%s]: reading %s again -- %s", slot, unet_name, stock_open.why_fresh(self))
                     stored = None
 
             if stored is not None and stored.request_key == request_key \

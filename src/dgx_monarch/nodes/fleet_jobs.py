@@ -31,9 +31,10 @@ class WaveResidency:
     def dispatch(self, index: int) -> None:
         if index in self.targets and self.token is None:
             self.complete = self.complete or residency_record.held(
-                self.model.get("unet_name"), options=self.model.get("options"))
+                self.model.get("unet_name"), options=self.model.get("options"), fleet=self.handle)
             with residency_record.publication() as owner:
-                self.token = residency_record.dispatched({"cond": self.model}, independent=True, owner=owner)
+                self.token = residency_record.dispatched(
+                    {"cond": self.model}, independent=True, owner=owner, fleet=self.handle)
 
     def confirm(self, index: int, result: dict) -> None:
         # The sample result carries no world. This path always sets up

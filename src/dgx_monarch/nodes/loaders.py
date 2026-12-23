@@ -353,7 +353,7 @@ class DGXMonarchUNETLoader:
                     world = handle.world
                     with residency_record.loading(
                             {self.SLOT: {"unet_name": unet_name, "options": options}},
-                            provisional=provisional):
+                            provisional=provisional, fleet=handle):
                         try:
                             replies = handle.call_all(
                                 self.ENDPOINT, unet_name, options, [], timeout_s=1800,

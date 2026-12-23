@@ -136,7 +136,7 @@ certificate/CA plumbing, so peer authentication is unavailable through
 dgx-monarch. This limitation applies to the APIs dgx-monarch uses.
 Torchmonarch also has environment-configured TLS support in its channel layer,
 but dgx-monarch does not use or manage it. The two call sites are
-[`mesh_runtime.py:205-206`](src/dgx_monarch/mesh_runtime.py#L205-L206 "anchor:attach_once")
+[`mesh_runtime.py:217-218`](src/dgx_monarch/mesh_runtime.py#L217-L218 "anchor:attach_once")
 and
 [`worker_loop.py:97-100`](src/dgx_monarch/cli/worker_loop.py#L97-L100 "anchor:main").
 `docs/VALIDATION.md` records the dependency versions tested for this limitation.

@@ -9,6 +9,10 @@ samples outside that executor, so ``run_sample`` wraps its sampler call in
 ``comfy_ephemeral.ephemeral_models_released``. The real-ComfyUI cases run in the
 comfy-canary job against master and the newest release (``COMFYUI_DIR``);
 elsewhere they skip.
+
+Under comfy-managed residency the executor also closes the allocation graph,
+returns the cast buffers and lets go of the pins after each node, and the
+Worker does the same after each sample.
 """
 from __future__ import annotations
 
@@ -101,7 +105,7 @@ def test_a_failed_release_after_a_good_sample_fails_the_render_and_says_why(monk
     text = str(caught.value)
     assert caught.value is not failed and caught.value.__cause__ is failed
     assert text.startswith("The sample finished, but its result was dropped because ComfyUI's "
-                           "release of its one-run model state (cleanup_ephemeral_models) failed: ")
+                           "release of its one-run model state failed: ")
     assert f"{kind.__name__}('the release failed')" in text
     assert "This Worker may still hold that state" in text
     assert "restarting the Workers (dgxm restart) clears it" in text
@@ -116,6 +120,63 @@ def test_a_failed_release_after_a_good_sample_fails_the_render_and_says_why(monk
     with pytest.raises(_Cancel) as stopped, comfy_ephemeral.ephemeral_models_released():
         pass
     assert stopped.value is cancel
+
+
+def _managed(monkeypatch, seen, *, enabled=True, failing=None):
+    """Stand-ins for every module the managed steps call, recording the calls in order."""
+    def step(name):
+        def run():
+            seen.append(name)
+            if name == failing:
+                raise RuntimeError(f"{name} failed")
+        return run
+
+    management = _stock(monkeypatch, cleanup=step("ephemeral states"))
+    management.reset_cast_buffers = step("cast buffers")
+    pins = {"gpu": {"active": True}}
+    dynamic = types.SimpleNamespace(is_dynamic=lambda: True, load_device="gpu",
+                                    model=types.SimpleNamespace(dynamic_pins=pins))
+    management.loaded_models = lambda: [None, types.SimpleNamespace(is_dynamic=lambda: False), dynamic]
+    comfy = sys.modules["comfy"]
+    for name, attributes in (("memory_management", {"aimdo_enabled": enabled}),
+                             ("model_prefetch", {"cleanup_prefetch_queues": step("prefetch queues")})):
+        module = types.ModuleType(f"comfy.{name}")
+        vars(module).update(attributes)
+        setattr(comfy, name, module)
+        monkeypatch.setitem(sys.modules, f"comfy.{name}", module)
+    aimdo = types.ModuleType("comfy_aimdo")
+    aimdo.model_vbar = types.ModuleType("comfy_aimdo.model_vbar")
+    aimdo.model_vbar.vbars_reset_watermark_limits = step("watermarks")
+    monkeypatch.setitem(sys.modules, "comfy_aimdo", aimdo)
+    monkeypatch.setitem(sys.modules, "comfy_aimdo.model_vbar", aimdo.model_vbar)
+    return pins["gpu"]
+
+
+def test_under_managed_residency_the_release_takes_the_executors_steps_in_order(monkeypatch):
+    seen: list[str] = []
+    pins = _managed(monkeypatch, seen)
+    with comfy_ephemeral.ephemeral_models_released():
+        seen.append("sample")
+    assert seen == ["sample", "prefetch queues", "cast buffers", "watermarks", "ephemeral states"]
+    assert pins["active"] is False
+
+
+def test_without_managed_residency_only_the_ephemeral_states_are_released(monkeypatch):
+    seen: list[str] = []
+    pins = _managed(monkeypatch, seen, enabled=False)
+    with comfy_ephemeral.ephemeral_models_released():
+        seen.append("sample")
+    assert seen == ["sample", "ephemeral states"]
+    assert pins["active"] is True
+
+
+def test_a_failed_managed_step_still_releases_the_states_and_fails_the_render(monkeypatch):
+    seen: list[str] = []
+    _managed(monkeypatch, seen, failing="prefetch queues")
+    with (pytest.raises(RuntimeError, match=r"its result was dropped.*prefetch queues failed"),
+          comfy_ephemeral.ephemeral_models_released()):
+        pass
+    assert seen == ["prefetch queues", "ephemeral states"]
 
 
 def test_run_sample_calls_every_sampler_inside_the_release():
@@ -209,3 +270,52 @@ def test_the_held_model_check_sees_a_clean_up_that_unloads(monkeypatch):
         with pytest.raises(AssertionError, match="not loaded once"):
             _held(management, held)
         assert before[0] not in {id(entry) for entry in management.current_loaded_models}
+
+
+class _Graph:
+    """Stands in for comfy-aimdo's allocation graph, which needs a GPU."""
+
+    rogue_count = 0
+
+    def __init__(self):
+        self.calls: list[str] = []
+
+    def push(self):
+        self.calls.append("push")
+
+    def pop(self):
+        self.calls.append("pop")
+
+    def abort(self):
+        self.calls.append("abort")
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["closed", "left open by a refusal"])
+def test_no_allocation_graph_outlives_the_sample(monkeypatch, refused):
+    """ComfyUI keeps the graph in a table by thread, and only its end-of-node clean-up removes it."""
+    with real_comfy("ephemeral-release-graph", "comfy.model_management", "comfy.model_patcher") as (
+            _ops, _management, _patcher_module):
+        import comfy.memory_management
+        import comfy.model_prefetch as prefetch
+        import comfy_aimdo.malloc_graph
+        import comfy_kitchen
+
+        graph = _Graph()
+        monkeypatch.setattr(comfy.memory_management, "aimdo_enabled", True)
+        monkeypatch.setattr(prefetch, "malloc_graph_enabled", lambda _device: True)
+        monkeypatch.setattr(comfy_aimdo.malloc_graph, "record", lambda *_args: graph)
+        monkeypatch.setattr(comfy_kitchen, "set_allocation_context", lambda _context: None, raising=False)
+        monkeypatch.setattr(prefetch, "_warmup_blas", lambda _device: None, raising=False)  # 0.49: a GPU call
+        error = RuntimeError("the forward refused")
+        try:
+            with comfy_ephemeral.ephemeral_models_released():
+                # What a stock model forward does around its blocks, with no try around the end.
+                prefetch.malloc_graph_begin(torch.device("cpu"))
+                assert prefetch.malloc_graph_recording()
+                if refused:
+                    raise error
+                prefetch.malloc_graph_end()
+        except RuntimeError as caught:
+            assert refused and caught is error
+        assert not prefetch.MALLOC_GRAPHS
+        assert graph.calls == (["abort"] if refused else ["pop"])

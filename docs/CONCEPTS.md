@@ -240,19 +240,20 @@ start with the new setting. See [docs/TROUBLESHOOTING.md #62](TROUBLESHOOTING.md
 spawn fresh ones on the next render. `recycle` is the graph and internal term;
 the sidebar says **Reset attached mesh** to distinguish it from restarting a
 Worker service. A reset reclaims the retained arena; slab mode normally avoids
-it. When you move from one large model to another on the same attached mesh,
-the Worker drops the last one before it loads the next, and the price counts
-that, but the retained arena and any model in the other slot stay, within one
-setup: a graph with another topology, attention kernel or `sync_ulysses`
-rebuilds the setup first, which unloads every model on every Worker
-([TROUBLESHOOTING #33](TROUBLESHOOTING.md#33-a-live-topology-or-residency-policy-change-times-out-while-retiring-a-large-resident)).
+it. It resets one fleet: a session whose graphs name two cluster files has two
+attached, and the answer names the file of the one that stays. When you move
+from one large model to another on the same attached mesh, the Worker drops the
+last one before it loads the next, and the price counts that, but the retained
+arena and any model in the other slot stay, within one setup: a graph with
+another topology, attention kernel or `sync_ulysses` rebuilds the setup first,
+which unloads every model on every Worker ([TROUBLESHOOTING #33](TROUBLESHOOTING.md#33-a-live-topology-or-residency-policy-change-times-out-while-retiring-a-large-resident)).
 So a refusal may still say "the old model (<name>) is still loaded" and offer
-**Clear and retry**, which runs this reset; **Always clear and retry** lets
-the driver run it for you. A new LoRA on a large model held with another one
-can meet the same card when the host copy that LoRA keeps holds the memory:
-"The model loaded earlier (<name>) holds about <N> GiB on the head that this
-change needs. Clear the Sparks and run again?" A new strength or order of the
-LoRAs it holds, or one of them removed, reuses that host copy and does not.
+**Clear and retry**, which runs this reset; **Always clear and retry** lets the
+driver run it for you. A new LoRA on a large model held with another one can
+meet the same card when the host copy that LoRA keeps holds the memory: "The
+model loaded earlier (<name>) holds about <N> GiB on the head that this change
+needs. Clear the Sparks and run again?" A new strength or order of the LoRAs it
+holds, or one of them removed, reuses that host copy and does not.
 
 ## Trust words
 

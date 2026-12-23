@@ -278,6 +278,12 @@ before ComfyUI 0.45.0 the MiniMax-H3-Image seams say the model is absent
                               it cuts them, for Kandinsky 5 and MiniMax H3;
                               and the row limits and fixed cuts in the source
                               of every sharded family
+ 74. managed node clean-up    what the executor does after each node under
+                              DynamicVRAM, call by call, which a comfy-managed
+                              Worker repeats after each sample
+ 75. extra model folders      the yaml and the output folders ComfyUI's main.py
+                              adds to the model search, which a Worker, whose
+                              start runs no main.py, adds itself
 
 Runs in the comfy-canary workflow against comfy master and the newest
 release, and as a pytest wherever comfy is importable (COMFYUI_DIR or
@@ -1563,8 +1569,8 @@ def _assert_cond_fold_rule(inner: str) -> None:
     answers that method, which is where the shape rule, the cross-attention
     repeat rule and the constant value rule live. The one input the loop reads
     that is not replicated across ranks is free memory, which decides how many
-    concatenable conds share a call and never whether they can concat, so the
-    contract below pins where it sits.
+    concatenable conds share a call; the dispatch reads it at the leanest rank's
+    figure (``cfg_dispatch.comfy_calls``).
     """
     import inspect
 
@@ -1577,8 +1583,7 @@ def _assert_cond_fold_rule(inner: str) -> None:
                   "get_free_memory"):
         assert token in inner, (
             f"cond dispatch seam: _calc_cond_batch no longer names {token!r}, so the "
-            "fold rule the dispatch mirrors, or the free-memory reading it deliberately "
-            "does not mirror, has moved"
+            "fold rule or the free-memory reading the dispatch mirrors has moved"
         )
 
     equal_size = inspect.getsource(comfy.samplers.cond_equal_size)
@@ -9222,6 +9227,95 @@ def _assert_stock_row_pieces_seam() -> None:
         "same rows (adapters/scale_rows.stock_pieces); then add the place to _ROW_LIMIT_SITES")
 
 
+def _assert_managed_node_cleanup_seam() -> None:
+    """A comfy-managed Worker ends a sample as ComfyUI's executor ends a node.
+
+    Under DynamicVRAM the executor closes the allocation graph and drops the
+    prefetch queues, returns the cast buffers, marks every loaded model's pins
+    inactive and resets the watermarks, in the ``finally`` around each node.
+    ``comfy_ephemeral._release_managed_memory`` makes the same calls. ComfyUI
+    0.45 marks the pins inside ``reset_cast_buffers`` and later releases mark
+    them in the executor; the seam accepts exactly those two shapes, so a step
+    ComfyUI adds is seen here and not as memory a Worker keeps.
+    """
+    import ast
+    import textwrap
+
+    import comfy.model_management as mm
+    import comfy.model_prefetch
+
+    from dgx_monarch.actor import comfy_ephemeral
+
+    pins = 'model.model.dynamic_pins[model.load_device]["active"] = False'
+    loop = ast.unparse(ast.parse(
+        "for model in comfy.model_management.loaded_models():\n"
+        "    if model is not None and model.is_dynamic():\n"
+        f"        {pins}"))
+    calls = ["comfy.model_prefetch.cleanup_prefetch_queues()",
+             "comfy.model_management.reset_cast_buffers()",
+             "comfy_aimdo.model_vbar.vbars_reset_watermark_limits()"]
+
+    executor = ast.parse((Path(mm.__file__).resolve().parents[1] / "execution.py").read_text(encoding="utf-8"))
+    found = [[ast.unparse(step) for step in stmt.body
+              if not (isinstance(step, ast.If) and "comfy_aimdo.control.analyze()" in ast.unparse(step))]
+             for node in ast.walk(executor) if isinstance(node, ast.Try)
+             for stmt in node.finalbody if isinstance(stmt, ast.If)
+             and ast.unparse(stmt.test) == "comfy.memory_management.aimdo_enabled"]
+    assert len(found) == 1, (
+        "managed node clean-up seam: execution.py no longer has one clean-up under "
+        "comfy.memory_management.aimdo_enabled in the finally around a node")
+    reset = "".join(inspect.getsource(inspect.unwrap(mm.reset_cast_buffers)).split())
+    if found[0] == calls:
+        assert 'pin_state["active"]=False' in reset, (
+            "managed node clean-up seam: neither the executor nor reset_cast_buffers marks a "
+            "model's pins inactive after a node")
+    else:
+        assert found[0] == [*calls[:2], loop, calls[2]], (
+            f"managed node clean-up seam: the executor's steps after a node are now {found[0]}")
+
+    worker = ast.parse(textwrap.dedent(inspect.getsource(comfy_ephemeral._release_managed_memory))).body[0]
+    steps = [ast.unparse(step).replace("mm.", "comfy.model_management.") for step in worker.body
+             if isinstance(step, (ast.Expr, ast.For)) and not isinstance(getattr(step, "value", None), ast.Constant)]
+    assert steps == [*calls[:2], loop, calls[2]], (
+        f"managed node clean-up seam: the Worker's steps after a sample are {steps}")
+    for path in ("cleanup_prefetch_queues", "cleanup_malloc_graph"):
+        assert callable(getattr(comfy.model_prefetch, path, None)), (
+            f"managed node clean-up seam: comfy.model_prefetch.{path} is gone")
+
+
+def _assert_extra_model_folders_seam() -> None:
+    """A Worker searches the model folders ComfyUI's ``main.py`` adds.
+
+    ``main.apply_custom_paths`` reads ``extra_model_paths.yaml`` beside
+    ``main.py`` and then adds the model folders under ``output``. A Worker
+    never runs ``main.py``, so ``comfy_start.add_model_folders`` repeats both
+    with the same two functions. The loaders list names from the driver's
+    folders: a folder ComfyUI adds there and a Worker does not is a model the
+    user can pick and every Worker refuses.
+    """
+    import ast
+
+    import comfy.model_management as mm
+
+    from dgx_monarch.actor import comfy_start
+
+    main = ast.parse((Path(mm.__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8"))
+    functions = [node for node in main.body
+                 if isinstance(node, ast.FunctionDef) and node.name == "apply_custom_paths"]
+    assert len(functions) == 1, "extra model folders seam: main.py has no apply_custom_paths"
+    source = ast.unparse(functions[0])
+    assert (f"os.path.join(os.path.dirname(os.path.realpath(__file__)), '{comfy_start.EXTRA_PATHS_FILE}')"
+            in source), "extra model folders seam: main.py reads its yaml from another place"
+    added = [call for call in ast.walk(functions[0]) if isinstance(call, ast.Call)
+             and ast.unparse(call.func) == "folder_paths.add_model_folder_path"]
+    pairs = [tuple(ast.unparse(argument) for argument in call.args) for call in added]
+    assert pairs == [(repr(kind), f"os.path.join(folder_paths.get_output_directory(), {kind!r})")
+                     for kind in comfy_start.OUTPUT_MODEL_FOLDERS], (
+        f"extra model folders seam: main.py now adds {pairs}")
+    assert source.index("load_extra_path_config") < source.index("add_model_folder_path"), (
+        "extra model folders seam: main.py adds the output folders before it reads the yaml")
+
+
 SEAMS: tuple[tuple[str, Callable[[], None]], ...] = (
     ("sampler callback", _assert_sampler_callback_seam),
     ("packed latent layout", _assert_packed_latent_layout_seam),
@@ -9296,6 +9390,8 @@ SEAMS: tuple[tuple[str, Callable[[], None]], ...] = (
     ("minimax h3 masked rows", _assert_minimax_h3_masked_rows_seam),
     ("pin load base", _assert_pin_load_base_seam),
     ("stock row pieces", _assert_stock_row_pieces_seam),
+    ("managed node clean-up", _assert_managed_node_cleanup_seam),
+    ("extra model folders", _assert_extra_model_folders_seam),
 )
 
 

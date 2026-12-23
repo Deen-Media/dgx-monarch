@@ -59,7 +59,7 @@ def start_refusal(policy: Any) -> str | None:
     The driver asks before it admits anything, so a refused edit never stops
     the running exporter: a refusal through configure_policy would.
     """
-    from .monarch_policy import SIGNAL_OTLP_ENV
+    from .monarch_policy import SIGNAL_OTLP_ENV, export_installed
 
     if any(os.environ.get(name) for name in SIGNAL_OTLP_ENV):
         return "ambient_otlp_signal_endpoint"
@@ -67,9 +67,10 @@ def start_refusal(policy: Any) -> str | None:
     existing = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "")
     if not endpoint or existing == endpoint:
         return None
-    if existing:
+    if existing and not export_installed():
         return "ambient_otlp_endpoint_conflict"
-    if any(name.startswith("monarch._rust_bindings") for name in sys.modules):
+    # Monarch keeps the destination it loaded with, an earlier policy's here or none.
+    if existing or any(name.startswith("monarch._rust_bindings") for name in sys.modules):
         return "otlp_restart_required"
     return None
 

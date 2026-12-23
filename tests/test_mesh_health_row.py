@@ -27,7 +27,7 @@ from dgx_monarch import (
     mesh_safety,
     mesh_setup_state,
 )
-from dgx_monarch.cli import doctor, mesh_health_row, probe_certainty
+from dgx_monarch.cli import doctor, mesh_health_row
 from dgx_monarch.config import ClusterConfig, HostConfig
 
 
@@ -1018,7 +1018,6 @@ def test_a_dirty_mesh_fails_a_doctor_run_that_is_otherwise_green(monkeypatch, ca
     monkeypatch.setattr(doctor.socket, "gethostname", lambda: "driver")
     monkeypatch.setattr(doctor.socket, "gethostbyname", lambda _name: "192.0.2.1")
     monkeypatch.setattr(doctor.shutil, "which", lambda _name: "/usr/bin/rsync")
-    monkeypatch.setattr(doctor, "_tcp_probe", lambda *_a, **_kw: False)
     monkeypatch.setattr(
         doctor, "passive_worker_health",
         lambda *_a, **_kw: {"running": True, "listening": True, "healthy": True},
@@ -1045,60 +1044,6 @@ def test_a_dirty_mesh_fails_a_doctor_run_that_is_otherwise_green(monkeypatch, ca
     assert "[ ok ] worker worker service" in output
     assert "[FAIL] mesh health: 1 abandoned sample may still own worker-side latent backing" in output
     assert "1 failures" in output
-
-
-def test_an_unanswered_nccl_master_probe_is_never_printed_as_free(monkeypatch, capsys):
-    """A connect timeout observes nothing about the port.
-
-    `_tcp_probe` returns None on timeout. Printed as `free`, a host that never
-    answered would read as a clean NCCL master port.
-    """
-    torch = types.ModuleType("torch")
-    torch.__version__ = "2.test"
-    torch.cuda = SimpleNamespace(is_available=lambda: True, device_count=lambda: 1)
-    monkeypatch.setitem(sys.modules, "torch", torch)
-    monkeypatch.setattr(importlib.metadata, "version", lambda _name: TORCHMONARCH_PIN)
-    monkeypatch.setattr(
-        doctor, "_frontend_skew_row",
-        lambda: {"status": doctor._OK, "name": "frontend", "detail": "stub"},
-    )
-    monkeypatch.setattr(doctor, "_spark_health_rows", lambda _config: [])
-    monkeypatch.setattr(doctor.socket, "gethostname", lambda: "driver")
-    monkeypatch.setattr(doctor.socket, "gethostbyname", lambda _name: "192.0.2.1")
-    monkeypatch.setattr(doctor.shutil, "which", lambda _name: "/usr/bin/rsync")
-    monkeypatch.setattr(doctor, "_tcp_probe", lambda *_a, **_kw: None)
-    monkeypatch.setattr(
-        doctor, "passive_worker_health",
-        lambda *_a, **_kw: {"running": True, "listening": True, "healthy": True},
-    )
-    monkeypatch.setattr(
-        doctor, "run_on_host",
-        lambda *_a, **_kw: subprocess.CompletedProcess([], 0, (
-            f"torchmonarch={TORCHMONARCH_PIN} torch=2.test comfy=True nccl_proto=unset\n"
-            "fabric_iface=up rdma_active=1\n"), ""),
-    )
-    monkeypatch.setattr(mesh_health_row, "fetch_mesh_block", lambda: _block())
-    config = ClusterConfig(
-        hosts=(HostConfig(name="worker", address="tcp://192.0.2.2:26600"),),
-        client_bind="tcp://192.0.2.1:0",
-        fabric_profile="generic-roce",
-        transport_security="trusted_fabric",
-        source="test.toml",
-    )
-    rows = doctor._doctor_rows(config)
-    output = capsys.readouterr().out
-    assert "nccl master port: unobserved:" in output
-    assert "29500 free" not in output
-    row = next(item for item in rows if item["name"] == "nccl master port")
-    assert probe_certainty.unobserved(row)
-    # Advisory, not gating: a blind port reading does not fail the run.
-    assert row.get("critical") is not True
-
-    # A running render holds the port too, so the row never says restart without that.
-    monkeypatch.setattr(doctor, "_tcp_probe", lambda *_a, **_kw: True)
-    rows = doctor._doctor_rows(config)
-    row = next(item for item in rows if item["name"] == "nccl master port")
-    assert "A render that runs now, from any client, holds it; with none it is a stale TCPStore" in row["detail"]
 
 
 # `dgxm status` exits 0 only for a mesh observed clean, 75 for a view that

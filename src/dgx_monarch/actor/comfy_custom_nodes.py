@@ -8,6 +8,7 @@ import sys
 
 from ..log import get_logger
 from ..transfer_utils import failure_summary, safe_call
+from .comfy_start import add_comfy_modules_path
 from .server_stub import ensure_prompt_server_stub
 
 log = get_logger(__name__)
@@ -20,8 +21,24 @@ _SKIP_NODE_PACKS = {
 }
 
 
-def _import_hint(cause: ImportError) -> str:
+# ComfyUI runs this file of every pack before it loads the packs (main.py). A
+# Worker does not: such a script can install packages or change the process.
+PRESTARTUP_FILE = "prestartup_script.py"
+_PRESTARTUP_HINT = (
+    f"this pack has a {PRESTARTUP_FILE}, which ComfyUI runs before it loads packs and a Worker "
+    "does not run. If the import needs what that script sets up, the pack's samplers work only "
+    "in ComfyUI's own sampling nodes"
+)
+
+
+def _package_or_prestartup_hint() -> str:
+    return (f"{_PRESTARTUP_HINT}; if it needs a package, install the pack's requirements into this "
+            f"python ({sys.executable})")
+
+
+def _import_hint(cause: ImportError, prestartup: bool = False) -> str:
     """The fix for one import failure, by what its words say happened."""
+    also = f"; {_PRESTARTUP_HINT}" if prestartup else ""
     try:
         text = str(cause)
     except BaseException:
@@ -34,7 +51,7 @@ def _import_hint(cause: ImportError) -> str:
             "load-order fault, not a missing package, so installing requirements does not fix it. "
             "Where the module is ComfyUI's own (comfy_extras), the Worker's load of ComfyUI's "
             "extras failed first and its journal line says why; otherwise report it to the pack, "
-            "or add the pack to DGXM_SKIP_NODE_PACKS so the worker skips it"
+            f"or add the pack to DGXM_SKIP_NODE_PACKS so the worker skips it{also}"
         )
     missing_name = re.search(r"cannot import name '([^']+)' from '([^']+)'", text)
     if missing_name:
@@ -42,28 +59,35 @@ def _import_hint(cause: ImportError) -> str:
         return (
             f"the installed {module} has no {name}, so the pack expects another version of it; "
             f"install the pack's own requirements into this python ({sys.executable}), or update "
-            "ComfyUI where the module is ComfyUI's"
+            f"ComfyUI where the module is ComfyUI's{also}"
         )
     if "shared object file" in text or "undefined symbol" in text:  # the dynamic loader's own words
         return (
             "a compiled extension failed to load; reinstall or rebuild it for this python "
-            f"({sys.executable}) and its CUDA"
+            f"({sys.executable}) and its CUDA{also}"
         )
+    if prestartup:
+        return _package_or_prestartup_hint()
     return (
         "a python dependency is missing in the worker env; install the "
         f"pack's requirements into this python ({sys.executable})"
     )
 
 
-def preload_failure_hint(exc: BaseException) -> str:
-    """Name the likely fix for a worker-side custom-node import failure, by its cause."""
+def preload_failure_hint(exc: BaseException, prestartup: bool = False) -> str:
+    """Name the likely fix for a worker-side custom-node import failure, by its cause.
+
+    ``prestartup`` says the pack has a script ComfyUI ran first and this Worker
+    did not. That can be behind any of these failures, so every hint then names
+    the script, and it takes the place of the hint for a missing requirement.
+    """
     seen: set[int] = set()
     cause: BaseException | None = exc
     stub_gap = False
     while cause is not None and id(cause) not in seen:
         seen.add(id(cause))
         if isinstance(cause, ImportError):
-            return _import_hint(cause)
+            return _import_hint(cause, prestartup)
         if isinstance(cause, AttributeError):
             try:
                 stub_gap = stub_gap or "PromptServer" in str(cause)
@@ -78,7 +102,10 @@ def preload_failure_hint(exc: BaseException) -> str:
         return (
             "the pack uses PromptServer surface the worker's headless stub does not "
             "implement; report it or extend _HeadlessPromptServer (actor/server_stub.py)"
+            + (f"; {_PRESTARTUP_HINT}" if prestartup else "")
         )
+    if prestartup:
+        return _package_or_prestartup_hint()
     return "add it to DGXM_SKIP_NODE_PACKS so the worker skips it"
 
 
@@ -125,6 +152,8 @@ def load_custom_node_modules() -> None:
     ComfyUI's built-in extra nodes load first, as ComfyUI loads them before
     its packs (``preload_builtin_extras``), once and only when a pack will
     load: about 1.7 s on a Spark's CPU, which a host with no pack does not pay.
+    ComfyUI's ``comfy`` folder goes on ``sys.path`` between the two, also as
+    ComfyUI has it (``comfy_start.add_comfy_modules_path``).
     """
     if os.environ.get("DGXM_NO_CUSTOM_NODES"):
         safe_call(
@@ -182,6 +211,7 @@ def load_custom_node_modules() -> None:
                 continue
             if not extras_loaded:
                 preload_builtin_extras()
+                add_comfy_modules_path()
                 extras_loaded = True
             try:
                 spec = importlib.util.spec_from_file_location(sys_name, init_file)
@@ -206,7 +236,8 @@ def load_custom_node_modules() -> None:
                         "(docs/TROUBLESHOOTING.md #11); %s",
                         entry,
                         failure_summary(exc),
-                        preload_failure_hint(exc),
+                        preload_failure_hint(
+                            exc, os.path.isfile(os.path.join(module_path, PRESTARTUP_FILE))),
                     )
                 except BaseException:
                     pass

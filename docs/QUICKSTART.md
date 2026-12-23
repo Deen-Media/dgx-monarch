@@ -175,13 +175,16 @@ SHA256
 For configured external model folders, hash the resolved files against the same
 values on both hosts. Guided setup's `--artifact` check only accepts files whose
 resolved paths remain inside ComfyUI; external folders and symlinks to them need
-this independent hash check, recorded separately from setup's receipt.
-A missing file can be downloaded to a new temporary file, checked, and
-then placed at its destination. A mismatch requires investigation, not an
-overwrite of the existing model or a new expected hash. Do not use the artifact
-tool's `--capture` option to validate a download: it records whatever bytes are
-present as the expected result. The three expected entries are also maintained
-in [artifacts.toml](../example_workflows/artifacts.toml).
+this independent hash check, recorded separately from setup's receipt. Name
+such folders in `extra_model_paths.yaml` in the ComfyUI folder of each host: a
+Worker reads that file, and not the driver's start flags
+([INSTALL](INSTALL.md)). A missing file can be downloaded to a new temporary
+file, checked, and then placed at its destination. A mismatch requires
+investigation, not an overwrite of the existing model or a new expected hash.
+Do not use the artifact tool's `--capture` option to validate a download: it
+records whatever bytes are present as the expected result. The three expected
+entries are also maintained in
+[artifacts.toml](../example_workflows/artifacts.toml).
 
 ### Workflow settings
 

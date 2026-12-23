@@ -284,21 +284,31 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   its processes are proven gone (`mesh_creation.admission_occupant`), and no
   creation under another cache key starts while another fleet of this session
   has an unconfirmed stop: every fleet of one session counts as sharing
-  machines, since a machine's addresses cannot be told apart. A stop
-  after a reported Worker death ends as soon as every host shows the fleet's
-  processes gone (`mesh_stop.stop_procs`, which asks at 2, 5 and 10 s and then
-  every 5 s while more than 5 s of its bound is left, each probe cut to the
-  time left, one at a time), and a status poll that meets a dead
-  fleet starts its cleanup without waiting for it. The fault hook starts the
-  same cleanup when Monarch reports a held fleet's Worker mesh with crashed
-  ranks (`fault_cleanup`), so an idle loss needs no one to ask. A render that
-  meets a running cleanup waits for it, within that cleanup's own limit and
-  holding no lock, and then decides as after any ended stop
-  (`cleanup_wait`); a capacity quote never waits for it, and neither does the
-  render it refused, decided by the error's type
+  machines, since a machine's addresses cannot be told apart. The fleets of one
+  session share its 16 rendezvous ports: each setup starts at the port after
+  the last one given out, whichever fleet asks, and passes over one that
+  another live fleet may serve, that a setup before it did not come up on, or
+  that is in use on the driver's box, which a bind of its own shows without a
+  connection (`rendezvous_port.choose`). A port the fleet itself came up on
+  before is asked about too, since its process may have given it up. When no
+  port is surely free, the next in turn is taken among two kinds: one the same
+  rank of the fleet came up on before that is in use here, and one not seen in
+  use here that its fleet has moved on from. One that is in use here and not
+  that rank's own, or that another fleet was last set up on, comes last. The
+  setup generation stays the fleet's own and picks no port. A stop after a
+  reported Worker death ends as soon as every host shows the fleet's processes
+  gone (`mesh_stop.stop_procs`, which asks at 2, 5 and 10 s and then every 5 s
+  while more than 5 s of its bound is left, each probe cut to the time left,
+  one at a time), and a status poll that meets a dead fleet starts its cleanup
+  without waiting for it. The fault hook starts the same cleanup when Monarch
+  reports a held fleet's Worker mesh with crashed ranks (`fault_cleanup`), so
+  an idle loss needs no one to ask. A render that meets a running cleanup waits
+  for it, within that cleanup's own limit and holding no lock, and then decides
+  as after any ended stop (`cleanup_wait`); a capacity quote never waits for
+  it, and neither does the render it refused, decided by the error's type
   (`reconcile_running.unless_quote_refused`): that render starts the cleanup
-  detached, or, when the quote itself already started it, leaves the
-  failure to that running cleanup and never waits on the fleet it holds
+  detached, or, when the quote itself already started it, leaves the failure to
+  that running cleanup and never waits on the fleet it holds
   (`stop_owns_quote_refusal`). Its own cleanup, which abandons its prepared
   sample and closes its render session, takes that fleet's lock too, so while
   the cleanup runs the render leaves both to the cleanup's thread, which
@@ -306,72 +316,72 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   go (`reconcile_running.hand_to_stop`). So the refused render's deadline is
   the wait it states, in the KSampler Pipeline node too. There, with the Init
   node's `pipeline_depth` at 2 or more, earlier seeds can still be in flight,
-  and their sample leases hold the fleet's stop back until they retire. After
-  a refused quote on a fleet whose failure is published and deferred to those
+  and their sample leases hold the fleet's stop back until they retire. After a
+  refused quote on a fleet whose failure is published and deferred to those
   leases, the pipeline's abort runs on a thread of its own
   (`nodes.pipeline_abort`), handed over once the refused submission's own
   handoff is cleaned up: it abandons those seeds without waiting for their
   results, which lets the stop run, waits for that stop holding no lock, and
-  closes the pipeline's session. The fleet's handle carries every such
-  cleanup from before the refusal is raised (`reconcile_running.PipelineAbort`),
+  closes the pipeline's session. The fleet's handle carries every such cleanup
+  from before the refusal is raised (`reconcile_running.PipelineAbort`),
   whichever prompt reaches a door next: the next render waits at its door for
   the cleanup and then the stop, the Reset and status say the stop is running
   until it has an outcome, and neither cleanup thread waits at a door for the
   other. A cleanup that failed, ended without an outcome or outlived its bound
   is never read as done (`reconcile_running.unfinished_abort`): no fleet is
-  attached over it until its leases, its thread and its render session have
-  all let the fleet go, and the mesh health block reads the same function, so
+  attached over it until its leases, its thread and its render session have all
+  let the fleet go, and the mesh health block reads the same function, so
   status, the doctor and Studio report the doors' refusal and remedy and never
   read that fleet as idle. A refused quote on a fleet not marked lost, a
-  stalled I/O thread's included, cancels the seeds in flight and waits for
-  them on the prompt thread, up to `DGXM_PIPELINE_ABORT_TIMEOUT` (30 s by
-  default), since no stop waits on their leases; any other pipeline error, a
-  refused first push and depth 1 abort on the prompt thread as before. A
-  cluster bring-up that
-  failed with a Worker's loss poisons the session only until every host shows
-  the processes it spawned gone (`failed_bring_up`): the next render and the
-  Reset ask. One that failed before every rank's process started may still
-  have a spawn queued in a stalled Worker loop, so it also needs the loop it
-  attached to gone on every host, and the refusal names a host where it still
-  runs. With `auto_heal` on, the driver restarts every Worker service itself
-  for that hold and asks every host again: once for that bring-up, and only
-  when every host answered gone and every host it holds on still runs the
+  stalled I/O thread's included, cancels the seeds in flight and waits for them
+  on the prompt thread, up to `DGXM_PIPELINE_ABORT_TIMEOUT` (30 s by default),
+  since no stop waits on their leases; any other pipeline error, a refused
+  first push and depth 1 abort on the prompt thread as before. A cluster
+  bring-up that failed with a Worker's loss poisons the session only until
+  every host shows the processes it spawned gone (`failed_bring_up`): the next
+  render and the Reset ask. One that failed before every rank's process started
+  may still have a spawn queued in a stalled Worker loop, so it also needs the
+  loop it attached to gone on every host, and the refusal names a host where it
+  still runs. With `auto_heal` on, the driver restarts every Worker service
+  itself for that hold and asks every host again: once for that bring-up, and
+  only when every host answered gone and every host it holds on still runs the
   dialed loop. Anything less, or a restart that does not go ahead or does not
-  finish, keeps the refusal and its remedy. While that restart runs, no door asks
-  the hosts or lifts the poison, and the refusal names the restart, so no
-  fleet is built between its stop and its start. One whose rollback stop completed without error, or that started no
-  process, poisons nothing (`mesh_factory.left_nothing_running`). A mutation RPC that times out
-  or is interrupted after its send latches the mesh DIRTY until a recycle
+  finish, keeps the refusal and its remedy. While that restart runs, no door
+  asks the hosts or lifts the poison, and the refusal names the restart, so no
+  fleet is built between its stop and its start. One whose rollback stop
+  completed without error, or that started no process, poisons nothing
+  (`mesh_factory.left_nothing_running`). A mutation RPC that times out or is
+  interrupted after its send latches the mesh DIRTY until a recycle
   (`mesh_rpc.call_all_bound`). `dgxm up` restarts wedged Worker services
   idempotently, and the driver restarts dead services before attaching
-  (`auto_heal`). After the last attach attempt fails, the driver restarts
-  every Worker service without asking for proof that a loop is dead, on
-  purpose: loops that look alive while every attach times out (TROUBLESHOOTING
-  entry 2) end only through that restart. Like every restart, it refuses a
-  host it cannot reach, and anything its start would refuse, before stopping
-  any Worker, and it starts again every Worker whose stop began, except on a
-  host where an old loop did not end.
-  A restart ends every actor on every host, and another ComfyUI, or a fleet of
-  another `cluster.toml` in the same one, may be rendering there. So each
-  restart the driver makes by itself (before an attach, after the last failed
-  one, and for a queued spawn) goes ahead only while every host answers and
-  shows no live actor, whoever started it (`automatic_restart`,
-  `actor_reaper --idle`). An actor, a process or actor record that cannot be
-  read, an older package or no answer all mean no restart. Every host is asked
-  first, and each again right before its own stop; when one refuses, the
-  Workers already stopped start again. The error names the host and the
-  reason and gives `dgxm restart`, which a person may always run and which asks
-  nothing. The driver's session stays as the failure left it: usable when
-  nothing dialed yet, otherwise refusing until ComfyUI restarts.
-  One gap is left, and it is short. The look reads processes, so it cannot see
-  a fleet that another driver is still building: one that has read the Worker
-  ids but not dialed, or has attached but whose first process has not started.
-  In two recorded starts on the pair an attach took at most 0.016 s and a spawn
-  call at most 0.002 s ([VALIDATION](VALIDATION.md)), and the look took about
-  0.1 s on one host; a stalled Worker loop stretches the wait for its first
-  process for as long as it stalls. A restart in that gap costs the other
-  driver the fleet it was building, as the loss of a Worker does. It never
-  costs a render that runs, since that one has an actor on every host it uses.
+  (`auto_heal`). After the last attach attempt fails, the driver restarts every
+  Worker service without asking for proof that a loop is dead, on purpose:
+  loops that look alive while every attach times out (TROUBLESHOOTING entry 2)
+  end only through that restart. Like every restart, it refuses a host it
+  cannot reach, and anything its start would refuse, before stopping any
+  Worker, and it starts again every Worker whose stop began, except on a host
+  where an old loop did not end. A restart ends every actor on every host, and
+  another ComfyUI, or a fleet of another `cluster.toml` in the same one, may be
+  rendering there. So each restart the driver makes by itself (before an
+  attach, after the last failed one, and for a queued spawn) goes ahead only
+  while every host answers and shows no live actor, whoever started it
+  (`automatic_restart`, `actor_reaper --idle`). An actor, a process or actor
+  record that cannot be read, an older package or no answer all mean no
+  restart. Every host is asked first, and each again right before its own stop;
+  when one refuses, the Workers already stopped start again. The error names
+  the host and the reason and gives `dgxm restart`, which a person may always
+  run and which asks nothing. The driver's session stays as the failure left
+  it: usable when nothing dialed yet, otherwise refusing until ComfyUI
+  restarts. One gap is left, and it is short. The look reads processes, so it
+  cannot see a fleet that another driver is still building: one that has read
+  the Worker ids but not dialed, or has attached but whose first process has
+  not started. In two recorded starts on the pair an attach took at most 0.016
+  s and a spawn call at most 0.002 s ([VALIDATION](VALIDATION.md)), and the
+  look took about 0.1 s on one host; a stalled Worker loop stretches the wait
+  for its first process for as long as it stalls. A restart in that gap costs
+  the other driver the fleet it was building, as the loss of a Worker does. It
+  never costs a render that runs, since that one has an actor on every host it
+  uses.
 - torchmonarch's in-process reaping (keepalive orphan timeout, parent death
   signal) stays the fast path. Under it, the driver renews a client lease
   against every live fleet, so an actor whose client is gone exits itself
@@ -2357,12 +2367,18 @@ Category **"DGX Monarch"**. The node surface is small by design:
   release drops each registered state's hold on its own cache model and loads,
   unloads or moves no other model, which the comfy canary's ephemeral model
   release seam pins; on 0.47 and earlier nothing is registered and the call
-  does nothing. A failed release fails the render, even after a good sample,
-  as it fails the node in stock: the state it could not release may still
-  hold memory on that Worker, so the error says the sample's result was
-  dropped and that `dgxm restart` clears the state, with the release's own
-  error as its cause. A sample's own error, a refusal or a cancel stays what
-  it was.
+  does nothing. Under comfy-managed residency the Worker first takes the
+  executor's other steps after a node, in its order: `cleanup_prefetch_queues`,
+  which also closes the allocation graph, `reset_cast_buffers`, every loaded
+  model's pins marked inactive, and `vbars_reset_watermark_limits`. The graph
+  is kept by thread and a Worker samples on one thread, so without this a graph
+  lived as long as the process. The canary's managed node clean-up seam
+  compares the two sequences. The states are released even when one of these
+  steps fails. A failed release fails the render, even after a good sample, as
+  it fails the node in stock: the state it could not release may still hold
+  memory on that Worker, so the error says the sample's result was dropped and
+  that `dgxm restart` clears the state, with the release's own error as its
+  cause. A sample's own error, a refusal or a cancel stays what it was.
 - `DGXMonarchKSampler` + `DGXMonarchKSamplerAdvanced`: stock sampler semantics,
   with the same widget names in the same order as the stock nodes.
 - `DGXMonarchKSamplerPipeline`: a seed sweep that takes a seeds string (one
@@ -3508,32 +3524,31 @@ run beside this one since, the record matches nothing, so the sampler prices
 again), under `auto` only, and only for what is not yet held. The DiT is
 charged while its deferred load is pending, as the loader memo reads it: Reset
 attached mesh, Clear and retry and a Clear VRAM node set to `recycle` drain
-that memo, a Worker restart drains it only when a Worker call fails, after this
-price, and a Clear VRAM node at `soft` or `hard` does not, so after those two
-the DiT reads as held here. After a hard clear the render-site checks that
-charge a DiT price it under `auto`: the driver footprint for LTX and
-MOSS-Image, the MiniMax H3 check and the Wan SCAIL and Animate 2 check; no
-other family has a render-site check that charges it. The driver models
-are charged beyond what ComfyUI holds, held encoders at their resident size as
-above. None of them is in the load window: the encodes have run, and the DiT
-loads inside this node's own render, before any other node runs. So a model
-still charged is one ComfyUI no longer holds although its encode ran (the
-driver unloaded it since, or an earlier queue's output stands in for it), or
-one that loads after the DiT places, as the VAE does for the decode. The
-settled window keeps them all, since the next queue's encode can load them
-again beside the DiT; where that window binds, a small DiT beside large
-encoders, the price still refuses for encoders this queue will not load. The
-reference and guide encodes have run by then
-too, and the render activations belong to the render-site checks that run next,
-which credit what the Workers retain and free what ComfyUI can reload, so this
-price leaves all three out; charged here, they would refuse a re-queue of a
-reference-to-video graph the box had just rendered. Its refusal is the
-loader's, cards included, and says which node priced the graph and that the
-Workers loaded nothing (`nodes/requeue_price.py`). The cross-rank agreement is
-not that place: it does nothing at world 1, where that re-queue ran, and it
-prices Worker rows, not a graph. This price comes after the re-queue's own
-upstream nodes have run, so what they spend is priced where they spend it,
-below.
+that memo for the fleet they stop, a Worker restart drains it only when a
+Worker call fails, after this price, and a Clear VRAM node at `soft` or `hard`
+does not, so after those two the DiT reads as held here. After a hard clear the
+render-site checks that charge a DiT price it under `auto`: the driver
+footprint for LTX and MOSS-Image, the MiniMax H3 check and the Wan SCAIL and
+Animate 2 check; no other family has a render-site check that charges it. The
+driver models are charged beyond what ComfyUI holds, held encoders at their
+resident size as above. None of them is in the load window: the encodes have
+run, and the DiT loads inside this node's own render, before any other node
+runs. So a model still charged is one ComfyUI no longer holds although its
+encode ran (the driver unloaded it since, or an earlier queue's output stands
+in for it), or one that loads after the DiT places, as the VAE does for the
+decode. The settled window keeps them all, since the next queue's encode can
+load them again beside the DiT; where that window binds, a small DiT beside
+large encoders, the price still refuses for encoders this queue will not load.
+The reference and guide encodes have run by then too, and the render
+activations belong to the render-site checks that run next, which credit what
+the Workers retain and free what ComfyUI can reload, so this price leaves all
+three out; charged here, they would refuse a re-queue of a reference-to-video
+graph the box had just rendered. Its refusal is the loader's, cards included,
+and says which node priced the graph and that the Workers loaded nothing
+(`nodes/requeue_price.py`). The cross-rank agreement is not that place: it does
+nothing at world 1, where that re-queue ran, and it prices Worker rows, not a
+graph. This price comes after the re-queue's own upstream nodes have run, so
+what they spend is priced where they spend it, below.
 
 **What a node spends on the driver before the sampler is priced where it
 spends, where the loader did not price it.** A re-queue's upstream nodes run
@@ -3581,7 +3596,7 @@ driver prices the spend at the node that makes it (`driver_spend_price.py`):
   is then priced live and, under `auto`, the sampler prices the graph again. A
   price taken once the other prompt has ended counts, so a second pass is not
   priced again. That price credits the DiT from the record of what the Workers
-  hold, not from the memo the loader wrote when it admitted a load still to
+  of its own fleet hold, not from the memo the loader wrote when it admitted a load still to
   come. Where that record cannot say, the refusal does. Nor does the memo of
   what the loader charged for the driver models credit a VAE that has yet to
   load. A prompt that started second, whose loader ComfyUI did not run and
@@ -4024,25 +4039,34 @@ still to come again whatever this process placed before (ComfyUI's cached
 loader node does not place it again), whatever the capacity check says, and it
 stays so until a load completes: a render that returns, the loader's eager
 load, a BasicScheduler's sigmas or the no-render path's load. The drop also
-empties the residency record (`nodes/residency_record.py`, the one record
-every check reads), so the checks that refuse charge it too, under `auto` and
-an explicit preset alike, after a recycle or a Worker restart as after a hard
-Clear VRAM. A check that
+empties the residency record (`nodes/residency_record.py`, the one record every
+check reads), so the checks that refuse charge it too, under `auto` and an
+explicit preset alike, after a recycle or a Worker restart as after a hard
+Clear VRAM. The record is kept per fleet, by the configuration a fleet was
+built from (`mesh_runtime.fleet_key`), because two cluster files keep two
+fleets attached in one session: a model that one fleet loaded is never credited
+to the other, and a drop empties the record of its own fleet only. Every load,
+price and unload names its fleet, and so does every door of the mesh layer
+(`residency_doors.announce`); the drain after a stopped fleet means the one its
+door named just before. When a render comes back to a fleet, what that fleet
+was last known to hold reads as "may hold", so its own Workers are asked once
+before it is credited, and it is charged in full when they do not answer. The
+loader's own memo of the files it priced ends each entry with its fleet for the
+same reason, and the same drain empties it for that fleet only. A check that
 reads it does not clear it, since the load it lets through may still fail. The
 no-render path, which loads with no render, runs the same step between its
 unload and its load agreement. So a render whose model a load or an earlier
-dispatch put in its slot asks nothing. Where the record does not
-know what the Workers hold (a retry after a failed or interrupted render, a
-swap), a render that reads short pays
-one quote with a 10 s deadline, or before setup one status read, and frees
-nothing unless the Workers would stop the load. The step comes after the
-checks that refuse, so a render they refuse is refused in the same words and
-never reaches it. It covers a local mesh and a one-box fleet as it covers a
-pair, since it frees only the driver's box and asks only the Workers there.
-A busy driver asks nothing. It leaves a dual-model request, comfy-managed residency, an FSDP
-preset and a driver on a box with no Worker to the checks that price them
-today. A rank on the other box cannot be helped from here: its load waits on
-what its own Worker frees.
+dispatch put in its slot asks nothing. Where the record does not know what the
+Workers hold (a retry after a failed or interrupted render, a swap), a render
+that reads short pays one quote with a 10 s deadline, or before setup one
+status read, and frees nothing unless the Workers would stop the load. The step
+comes after the checks that refuse, so a render they refuse is refused in the
+same words and never reaches it. It covers a local mesh and a one-box fleet as
+it covers a pair, since it frees only the driver's box and asks only the
+Workers there. A busy driver asks nothing. It leaves a dual-model request,
+comfy-managed residency, an FSDP preset and a driver on a box with no Worker to
+the checks that price them today. A rank on the other box cannot be helped from
+here: its load waits on what its own Worker frees.
 
 **ComfyUI in the driver reads the box as it is.** The checks above are the
 pack's own and read MemAvailable. ComfyUI has readers of its own in the driver
@@ -5631,6 +5655,8 @@ dgx-monarch/
 │   │   └── setup_binding.py   # follow-up RPC topology/token reassertion
 │   ├── actor/                 # GPUWorker, model store, failure decorators
 │   │   ├── comfy_custom_nodes.py # headless custom-node discovery/cleanup
+│   │   ├── comfy_start.py     # ComfyUI's own start steps a Worker repeats:
+│   │   │                      #   model folders and the packs' import path
 │   │   ├── context_room.py    # free memory for the Worker's CUDA context
 │   │   │                      #   before its first CUDA call, and the refusal
 │   │   ├── pread_backend.py   # lazy safetensors backend shim
@@ -5643,8 +5669,8 @@ dgx-monarch/
 │   │   ├── rank_readiness.py  # the post-load readiness flag every whole-model
 │   │   │                      #   topology crosses before the first collective
 │   │   ├── sample_protocol.py # the GPUWorker sample body `_sample_impl` runs
-│   │   ├── comfy_ephemeral.py # releases the model states ComfyUI loads for
-│   │   │                      #   one sampling run, after each sample
+│   │   ├── comfy_ephemeral.py # ComfyUI's end-of-node clean-up, after each
+│   │   │                      #   sample
 │   │   ├── slab_wrap.py       # minimal DLPack view of slab-owned byte ranges
 │   │   ├── resident_ledger.py # tells comfy what a slab or a shard already
 │   │   │                      #   holds, so its sample-time load stops asking;
@@ -5749,6 +5775,8 @@ dgx-monarch/
 │   ├── mesh_setup_state.py    # typed same-handle process-group transition state
 │   ├── mesh_setup_transition.py # worker-policy broadcast and process-group
 │   │                          #   setup behind MeshHandle's methods
+│   ├── rendezvous_port.py     # which port a setup's rendezvous store gets,
+│   │                          #   across every fleet of the driver process
 │   ├── mesh_safety.py         # lifecycle classification + pure safety policy
 │   ├── mesh_teardown.py       # stop authority and supervision reconciliation
 │   ├── monarch_semantics.py   # stdlib-only torchmonarch behavior probes
@@ -5781,6 +5809,9 @@ dgx-monarch/
 │   ├── consent_observe.py     # worker refusal descriptors as consent-panel cards
 │   ├── driver_footprint.py    # driver-side footprint policy (no torch or
 │   │                          #   monarch import; render-path pending-load refusal)
+│   ├── host_locality.py       # whether a configured host is this box: one
+│   │                          #   lookup a name, a failed one repeated
+│   │                          #   after 60 s on its own thread
 │   ├── driver_unload.py       # free ComfyUI's driver models, then the actors'
 │   │                          #   allocator caches, before a render-site
 │   │                          #   capacity refusal, checking again after each

@@ -618,17 +618,38 @@ or against the completed render's distributed math. Headless runners must
 recycle their client-owned mesh before exit and confirm that no actor remains;
 they must never shut down the persistent Worker services.
 
-**Fix:** once no other render runs on these Workers, `dgxm restart`. The `nccl
-master port` row of `dgxm doctor` warns when the port accepts connections, which
-a running render of any client does too.
+**Fix:** `dgxm restart`, when no ComfyUI has a fleet attached on these Sparks:
+it ends every fleet. The `stray actor procs` row of `dgxm doctor` names the
+processes a dead driver left, on every host.
 
-The same port can still be held by the session before yours. On 2026-11-04 a
-driver session started two minutes after the previous one stopped failed
-Worker setup at once with `torch.distributed.DistNetworkError: The server
-socket has failed to listen on any local network address. port: 29905 ...
-EADDRINUSE`, and a split-decode session on 2026-11-03 failed the same way on
-port 29857. Both times a fresh session started later went through. Wait a
-minute and queue again, and run `dgxm restart` if it repeats.
+**When the setup fails with EADDRINUSE.** Worker setup ends in
+`torch.distributed.DistNetworkError: The server socket has failed to listen on
+any local network address. port: 29905 ... EADDRINUSE` when another process
+holds the port the setup was given. The refusal can take up to ten minutes to
+show, because the other rank waits for its peer first. A ComfyUI has 16 ports,
+picked by its process id, and three things can hold one of them:
+
+- **Another fleet of the same ComfyUI**, attached from another `cluster.toml`
+  path. Before 1.5.0 the second fleet was given the port the first one had for
+  its own first setup, so its first render failed while the first fleet still
+  held that port. Since 1.5.0 no setup is given a port that another attached
+  fleet of the session is set up on.
+- **A second ComfyUI that drives the same Sparks**, when both process ids leave
+  the same remainder after a division by 16. When one of them runs the Fleet
+  node, whose ports are 32 plus the rank higher, also when its remainder is two
+  or three lower than the other's.
+- **A process the session before yours left behind.** On 2026-11-04 a driver
+  session started two minutes after the previous one stopped failed this way on
+  port 29905, and a split-decode session on 2026-11-03 on port 29857. Both
+  times a fresh session started later went through.
+
+Since 1.5.0 a setup also passes over a port that is in use on the driver's own
+box, and names it in the driver's log (`rendezvous port ... in use on this
+box`). That line alone is not an error. The setup cannot see a port that is in
+use on another box, which is where the store runs when the first host of
+`cluster.toml` is not the driver's. Queue again: the next setup takes another
+port. If it repeats, press **Reset attached mesh**. Run `dgxm restart` last,
+since it also ends a healthy fleet, another ComfyUI's included.
 
 ## 4. `SupervisionError: … process exited with non-zero code`
 
@@ -1084,13 +1105,21 @@ ComfyUI loads its `comfy_extras` before any custom pack; a Worker that loaded
 its packs without them met a circular import inside ComfyUI's own extras (rgthree-comfy:
 `cannot import name 'reshape_latent_to' from partially initialized module
 'comfy_extras.nodes_latent'`). Workers now load the extras with ComfyUI's own
-loader before their packs, once, when a pack is there to load.
+loader before their packs, once, when a pack is there to load. They also put
+ComfyUI's `comfy` folder first on the import path before the packs, as ComfyUI
+does, so a pack that says `import model_management` loads. One step is left out
+on purpose: ComfyUI runs each pack's `prestartup_script.py` before it loads the
+packs, and a Worker does not, because such a script can install packages or
+change the process.
 
 **Fix:** check the Worker service log for `custom node pack … failed to import`.
-The message names the missing dependency. Install the pack's requirements
-into the worker python (`python` in cluster.toml) on every host (e.g.
-`~/monarch-env/bin/pip install pywavelets opencv-python-headless matplotlib`),
-`dgxm restart`, re-render. The log line
+The message names the cause, such as a missing dependency, and what to do about
+it. It also says so when the pack has a `prestartup_script.py` that the Worker
+did not run. If the import needs what that script sets up, the pack's samplers
+work only in ComfyUI's own sampling nodes. For a missing dependency, install
+the pack's requirements into the worker python (`python` in cluster.toml) on
+every host (e.g. `~/monarch-env/bin/pip install pywavelets
+opencv-python-headless matplotlib`), `dgxm restart`, re-render. The log line
 `preloaded N custom node pack(s)` counts successful imports.
 
 ## 12. bf16 / large model load hangs at "0 MB usable" (UMA)
@@ -3224,7 +3253,12 @@ is MOSS-Image SFT, MOSS-Image Base and Kromoss. It reads safetensors
 headers, sizes, `/proc/meminfo`, cached host resolution, and a local-address
 route probe; it issues no RPC. Except for `localhost`, `127.0.0.1`, and `::1`,
 cluster host resolution uses `getfqdn`, plus `getaddrinfo` for a hostname.
-Those calls have no timeout and cache once per configured name per driver.
+Those calls have no timeout, so the first lookup of a name can hold the attach.
+The driver keeps a completed lookup for each configured name until ComfyUI
+restarts. A check that asks more than 60 seconds after a failed one starts
+another in the background, waits for it a quarter of a second at most, and
+otherwise goes on with the old answer. A name that resolves to a loopback
+address is the driver's own box.
 
 Only a complete over-budget estimate refuses. Unresolved files, unreadable
 headers, non-Linux/discrete hardware, unsupported families, a loader dtype cast
@@ -4764,6 +4798,15 @@ and print what it says:
     mesh: busy (load_model RPC completion in flight); wait for it, nothing to fix
     mesh: no driver reachable (no mesh view)
 
+With two fleets attached (graphs in one session that name two cluster files)
+there is still one row, for the worse of the two: DIRTY before unknown, before
+busy, before a fleet that is well, and the one attached last when both read
+alike. The panel's Worker rows and **Reset attached mesh** act on that same
+fleet since 1.5.0; before, they took the one attached first, so a Reset could
+stop the healthy fleet and leave the row DIRTY. The reset's answer names the
+cluster file of the fleet that stays attached. Read the row again, and reset
+again if it still needs it.
+
 `doctor` prints the same verdict in its `mesh health` row, and a DIRTY mesh is
 a failure there, not a warning: the driver has already decided that the next
 attach raises. One DIRTY state is the exception since 1.5.0: a stop that
@@ -4830,12 +4873,14 @@ them, the refusal names it, and a ComfyUI restart clears it (since 1.5.0;
 before, every such session needed a restart, and the Reset answered
 `no_live_mesh`). What a host still shows may be another ComfyUI's render, which
 the check cannot tell apart, nor can `dgxm status`: look at every ComfyUI that
-uses these Workers, on any machine, and finish or stop its render before
-`dgxm restart`, which ends them all. While another fleet is attached (one built from another
-`cluster.toml` path, say), its own processes keep every host busy, so a
-render cannot lift the poison: press **Reset attached mesh**, which resets
-that fleet first and then asks every host afresh, and says what it did for
-each. When the row instead says a spawn may still be queued in a
+uses these Workers, on any machine, and finish or stop its render before `dgxm
+restart`, which ends them all. While another fleet is attached (one built from
+another `cluster.toml` path, say), its own processes keep every host busy, so a
+render cannot lift the poison: press **Reset attached mesh**, which resets that
+fleet first and then asks every host afresh, and says what it did for each.
+With two such fleets attached the first press resets one and names the other,
+and the second press resets that one and can lift the poison. When the row
+instead says a spawn may still be queued in a
 host's Worker loop, wait until no other ComfyUI renders on these Workers,
 restart the Worker service on that host and render again
 ([#69](#69-worker-bring-up-is-interrupted-during-spawn-rollback-or-client-lease-startup)).
@@ -4848,17 +4893,16 @@ recorded: the row then names each host with its own remedy. A row that still
 names a running loop after an `attach_trace event=heal_restart` line in the
 driver log means that restart did not clear it. When an `event=heal_refused`
 line follows, no restart went ahead, because an actor runs or a host could not
-be read ([#1](#self-heal-default-on)).
-A `DIRTY` row
-naming a fleet that was created and never published is the other one. The reset
-route reads the published cache only, so it answers `no_live_mesh` there and
-changes nothing. Start the next render instead: it drops an interrupted fleet
-whose stop was confirmed, or that the driver proves gone after a Worker died,
-and attaches a fresh one. While that fleet is still live, its stop is
-unconfirmed, or the driver cannot tell, the render refuses with a typed error
-naming the restart, because a second fleet beside processes whose stop is
-unknown is worse than a stopped render. ComfyUI's exit stops the processes the
-driver started; `dgxm restart` clears any that outlive it.
+be read ([#1](#self-heal-default-on)). A `DIRTY` row naming a fleet that was
+created and never published is the other one. The reset route reads the
+published cache only, so it answers `no_live_mesh` there and changes nothing.
+Start the next render instead: it drops an interrupted fleet whose stop was
+confirmed, or that the driver proves gone after a Worker died, and attaches a
+fresh one. While that fleet is still live, its stop is unconfirmed, or the
+driver cannot tell, the render refuses with a typed error naming the restart,
+because a second fleet beside processes whose stop is unknown is worse than a
+stopped render. ComfyUI's exit stops the processes the driver started; `dgxm
+restart` clears any that outlive it.
 
 **Related:** [#1](#1-attach-fails-with-mesh_attach_config_timeout) and [#2](#2-every-attach-times-out-after-one-failed-attach) cover attach timeouts and a wedged Worker service, a
 different failure that looks the same at first. Start there when the mesh row
@@ -8771,6 +8815,8 @@ name the hosts; the cases below give the detail.
 one of these messages, each ending in a pointer to this entry:
 
 - "ambient OTLP endpoint conflicts with disabled diagnostic export";
+- "[monarch.diagnostics] otlp_endpoint was removed, but Monarch loaded with it
+  in this process";
 - "metrics or OTLP export cannot start on the driver
   (ambient_otlp_signal_endpoint)", for an `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`,
   `..._METRICS_ENDPOINT` or `..._TRACES_ENDPOINT` in the ComfyUI environment;
@@ -8806,6 +8852,10 @@ environment that starts ComfyUI.
   `otlp_logs = true` also clears it, but that turns on export of Monarch's
   upstream logs and spans as well as metrics; choose it only on purpose
   ([CLUSTER.md](CLUSTER.md#monarchdiagnostics)).
+- `otlp_endpoint` removed from cluster.toml while ComfyUI runs: restart ComfyUI.
+  dgx-monarch set `OTEL_EXPORTER_OTLP_ENDPOINT` itself when the first mesh was
+  built, so there is nothing to unset, and Monarch exports to that endpoint until
+  the process ends. To render before the restart, put the endpoint back.
 - `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`, `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` or
   `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, whatever the policy says: unset it
   where ComfyUI starts, then restart ComfyUI. Monarch starts that signal's
@@ -9828,12 +9878,16 @@ stock; as of 2026-10-22 none has run.
 on ComfyUI after 0.47, stock's sampler loads a model state for one sampling
 run (the writable cache above, when it admits one) and registers it with
 `register_ephemeral_model`. After each sample the Worker calls stock's
-`cleanup_ephemeral_models`, as ComfyUI's executor does when a node ends. When
-that release fails, the render fails, as the node fails in stock, and the
-error names the release's own error. The Worker may still hold the state and
-the memory behind it. Run `dgxm restart` to clear it, then queue the render
-again. A render that never loads such a state, which is every render on
-ComfyUI 0.47 and earlier, cannot meet this error.
+`cleanup_ephemeral_models`, as ComfyUI's executor does when a node ends. Under
+comfy-managed residency it first takes the executor's other steps too: it
+closes the allocation graph, drops the prefetch queues, returns the cast
+buffers and lets go of the pins. When that release fails, the render fails, as
+the node fails in stock, and the error names the release's own error. The
+Worker may still hold the state and the memory behind it. Once no other ComfyUI
+renders on these Workers, run `dgxm restart`, which ends every actor on every
+host and so clears it, then queue the render again. A render that never loads such a state,
+which is every render on ComfyUI 0.47 and earlier, can meet this error only
+under comfy-managed residency.
 
 ## 135. A MOSS-Image edit with an image strength other than 1.0 refuses under sequence parallelism
 
@@ -11162,3 +11216,97 @@ on. Delete the `.corrupt-<n>` files when you no longer want them.
 `GET /dgxm/consents` is null. Both cases have run under the CPU tests
 (`tests/test_consent_store.py`, `tests/test_consent_endpoints.py`), not on
 hardware.
+
+## 158. "was not found here" for a model the driver lists, or a Worker that cannot read extra_model_paths.yaml
+
+**Symptom:** a render fails with
+`model '<name>' (kind '<kind>') was not found here`, and the loader's list on
+the driver shows that model. Or the Workers do not start:
+`this Worker could not read '<path>/extra_model_paths.yaml' on this host`.
+
+**Cause:** each Worker looks for the name on its own host. It searches the
+`models` folder, the folders `extra_model_paths.yaml` in the ComfyUI folder
+names, and `checkpoints`, `clip`, `vae`, `diffusion_models` and `loras` under
+`output`. It is a process of its own, so it does not see ComfyUI's start flags
+(`--extra-model-paths-config`, `--base-directory`, `--models-directory`,
+`--output-directory`). The Worker service also starts without your shell's
+variables, so a `base_path` such as `$MODELS/shared` stays as it is written and
+the folder searched has `$MODELS` in its name. ComfyUI itself does not start
+with an `extra_model_paths.yaml` it cannot read, and neither does a Worker,
+which would otherwise call a model missing that is there.
+
+**Fix:** the message lists the folders the Worker searched. Copy the file into
+one of them, or name its folder, without a shell variable, in
+`extra_model_paths.yaml` in the ComfyUI folder of every Worker host. For a file
+that cannot be read, the message gives the reason, with the line and column of
+a syntax error; correct the file or remove it. Then click **Reset attached
+mesh** and queue again: a Worker reads the file once, when it starts.
+
+**Check:** the load line in the Worker log names the model. CPU tests start a
+real Worker bootstrap on such folders (`tests/test_worker_comfy_start.py`); no
+render has used them yet.
+
+## 159. A data-parallel render of an earlier seed gives another picture after the update
+
+**Symptom:** after an update from 1.4.0 or an earlier 1.5 build, a batch
+rendered under data parallelism (`dp2`, `dp2+fsdp`, `single` on more than one
+Spark, or a layout such as `uly2` that adds data parallelism on four Sparks)
+gives other pixels for a seed, prompt and sampler you rendered before. It
+concerns samplers that add noise while they run, such as `euler_ancestral`,
+`dpmpp_sde`, `dpmpp_2m_sde`, `lcm`, `er_sde`, `seeds_2` and `sa_solver`,
+`ddim` with a noise mask, any sampler of the Sampler Custom node with
+`s_churn` above 0, the sampler of the LCM Upscale node
+(`SamplerLCMUpscale`), and the HunyuanImage 2.1 refiner and HunyuanVideo 1.5
+super resolution with any sampler, since these two add noise to the image
+they refine. It also concerns a few inputs, listed below. `euler`,
+`dpmpp_2m` and other samplers without step noise give the same pixels as
+before on other models unless one of those inputs is wired.
+
+**Cause:** the earlier result was wrong. ComfyUI on one GPU draws the noise of
+every latent of the batch in one call. Each data-parallel rank called the same
+code with only its own latents, so every rank drew the same noise: latents on
+different Sparks shared their step noise, and the batch differed from the one
+rendered on one GPU. Each rank now draws the noise of the whole batch and
+keeps its own rows, so each latent gets the noise a single GPU gives it for
+that batch, seed and sampler. The change happens once. Three cases, named under
+**Check** below, still differ from one GPU.
+
+Six inputs were read per rank in the same way and now match one GPU too:
+
+- a noise mask or conditioning mask with one plane per video frame. Each rank
+  used only its own share of the planes, so with one video per Spark each
+  video got the plane of one frame for its whole length;
+- several noise masks on an image model whose latent has a frame axis, such as
+  Krea2 and Qwen-Image. ComfyUI reads them as the frames of one mask and
+  resizes them to the single frame, so every image gets the same blend: the
+  average of two masks, the middle one of three. Each rank used to blend only
+  its own masks, so with one image per Spark each image got its own;
+- a noise mask or conditioning mask of height and width only, which a custom
+  node can hand on (ComfyUI's own mask nodes add the batch axis). The ranks
+  cut it by its lines, where ComfyUI uses it whole for every latent;
+- a CLIP vision output that holds several images. Every rank used the first
+  images;
+- a conditioning mask on "mask bounds" with one mask per latent. Each rank
+  cropped to its own masks, where ComfyUI crops to the box around all of them;
+- images joined to the latent (inpaint and image-to-video conditioning) whose
+  count is neither one nor the batch size. ComfyUI spreads two images over
+  four latents as 1, 1, 2, 2, and the ranks used 1, 2, 1, 2.
+
+**Fix:** none is needed. To get a picture made under the old rule again,
+keep its file: no setting brings the old noise back.
+
+**Check:** render the batch with `dp2` and again in ComfyUI on one GPU with the
+same seed, batch size and sampler. Three cases still differ:
+
+- `dpm_adaptive` sizes its steps from the latents a rank holds, so its ranks
+  take other steps than one GPU does.
+- A sampler from a custom node pack that draws noise with its own code still
+  draws it per rank
+  ([MODELS](MODELS.md#custom-sampler-ecosystems-res4lyf-and-others)).
+- An NVFP4 file whose layers have no static input scale, with any sampler. One
+  GPU measures one activation scale over the whole batch, and a rank measures
+  it over its own latents.
+
+CPU tests compare each rank with the one-GPU batch on every sampler ComfyUI
+registers except `dpm_adaptive`, and on the LCM Upscale node
+(`tests/test_dp_rows_comfy.py`). No pair render has been compared yet.

@@ -370,7 +370,6 @@ def test_cluster_doctor_reads_each_hosts_gpu_for_the_fp8_row(monkeypatch, capsys
 
     _stub_driver(monkeypatch, "192.0.2.1")
     monkeypatch.setattr(doctor.shutil, "which", lambda _name: "/usr/bin/rsync")
-    monkeypatch.setattr(doctor, "_tcp_probe", lambda *_a, **_kw: False)
     monkeypatch.setattr(doctor, "passive_worker_health",
                         lambda *_a, **_kw: {"running": True, "listening": True, "healthy": True})
     remote = _REMOTE_OK + (f"sol=False tvm=False cutlass=False solver=MISSING soldsl=MISSING cap={cap} "

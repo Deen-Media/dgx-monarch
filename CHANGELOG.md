@@ -3628,8 +3628,8 @@ sections after them list every change.
   just building. The error names the host and the reason and gives `dgxm restart`,
   which works as before. A wedged Worker service that no actor uses still repairs
   itself ([TROUBLESHOOTING #1](docs/TROUBLESHOOTING.md#self-heal-default-on)). The
-  attach errors, and Doctor's `nccl master port` and `orphaned actor procs`
-  rows, no longer advise a restart that would end another client's render.
+  attach errors, and Doctor's `orphaned actor procs` row, no longer advise a
+  restart that would end another client's render.
 - Guided setup counts a process it cannot read as unknown, where a process
   with an empty command line and no readable status read as neither a Worker
   nor an actor.
@@ -4046,6 +4046,27 @@ sections after them list every change.
   cannot be told apart, so a second, separate cluster driven from the same
   session waits for that stop too. Fleets that stopped or still run are left
   as before.
+- Fix: a second fleet of one ComfyUI session, attached from another
+  `cluster.toml` path, no longer fails its first render with EADDRINUSE. It was
+  given the rendezvous port of the first fleet's own first setup, which failed
+  while the first fleet still held that one, and got the same one again after
+  each failure that replaced the fleet. The ports are now given out in turn
+  across all fleets of the session, and one that another attached fleet holds,
+  or that is in use on the driver's own box (by a second ComfyUI, or by a
+  process a killed one left), is passed over ([TROUBLESHOOTING #3](docs/TROUBLESHOOTING.md#3-next-render-hangs-at-nccl-rendezvous-after-a-crash)).
+- `dgxm doctor` no longer has an `nccl master port` row. A healthy fleet serves
+  its rendezvous port for as long as it is attached, and the row then warned of
+  a stale TCPStore and advised `dgxm restart`, which ends that fleet.
+- Fix: with two Worker fleets attached in one session (graphs that name two
+  cluster files), Reset attached mesh and the panel's Worker rows now act on
+  the fleet that the mesh status describes, where they took the one attached
+  first: a Reset could stop the healthy fleet and leave the one the status
+  called DIRTY. The answer names the cluster file of the fleet that stays
+  attached, and the button says that another stays. A model that only one of
+  the two fleets had loaded is no longer credited as loaded on the other, at
+  the loader node or at the render, and a Reset, an unload or the attach of one
+  fleet no longer makes the driver charge again for a model the other still
+  holds ([TROUBLESHOOTING #65](docs/TROUBLESHOOTING.md#65-dgxm-status-and-dgxm-doctor-are-green-and-every-attach-still-fails)).
 - Fix: a cluster bring-up that fails with its spawned processes rolled back,
   or before it starts any process, no longer leaves the session refusing
   every render until ComfyUI restarts. Its rollback stop completed without
@@ -4602,6 +4623,19 @@ sections after them list every change.
 - Fix: in local mode, a selected `cluster.toml` that exists but cannot be read
   is now an error that names the file, as in cluster mode; it was read as
   default settings.
+- Fix: what the driver remembers of its own configuration. A local fleet that a
+  Reset, a Clear VRAM node or a lost Worker retired now starts again on the
+  `config_path` the Init node names; it took the `[worker_args]` and
+  `[monarch]` tables of the file the default search finds, or none. One failed
+  name lookup no longer makes the driver count its own box as remote, which
+  skips the checkpoint weights in the capacity checks and the MiniMax H3
+  activation check, until ComfyUI restarts; it asks again after 60 seconds,
+  without holding the render for a slow resolver. A cluster.toml that is not
+  UTF-8, or that the account cannot read, stops a mesh build, and any `dgxm`
+  command that needs the file, with an error that names it; `dgxm` printed a
+  traceback. Removing or changing `[monarch.diagnostics] otlp_endpoint` while
+  ComfyUI runs now asks for a ComfyUI restart, not for a variable to be unset
+  that only dgx-monarch had set.
 - Fix: a checkpoint replaced while a Worker loads it, or in the moment after,
   no longer inherits the old file's model family in the family memo, which
   chooses the residency of its next load; the memo files a family only under
@@ -4613,6 +4647,26 @@ sections after them list every change.
   their packs, as ComfyUI does, about 1.7 s once per Worker process on a Spark
   when a pack is there to load
   ([TROUBLESHOOTING #11](docs/TROUBLESHOOTING.md#11-custom-sampler-renders-as-euler--sampler--is-not-registered-on-this-worker)).
+- Fix: a Worker now also searches the extra model folders of its host's
+  ComfyUI. When it starts it reads `extra_model_paths.yaml` in the ComfyUI
+  folder, with ComfyUI's own reader, and adds the model folders under `output`;
+  before, a model or a custom node pack in such a folder was in the driver's
+  list and missing on every Worker. A file that cannot be read stops the
+  Worker, and the message gives its path and the reason. A missing model names
+  the folders searched. A pack that imports one of ComfyUI's inner modules by
+  its bare name, such as `import model_management`, loads in a Worker too, and
+  a failed import says when the pack has a `prestartup_script.py`, which a
+  Worker does not run. Under comfy-managed residency a Worker now ends each
+  sample with ComfyUI's own end-of-node clean-up, so no allocation graph
+  outlives the render. When the Init node's `uma_reserve_gb` is set back to 0
+  and `cluster.toml` names none under `[worker_args]`, a live Worker's reserve
+  goes back to 0; before, it kept the last value until the mesh was set up
+  again. The memory figures count the slabs of both models of a dual-model
+  render. A load error from the checked file reader names the user's own file,
+  not `weights.safetensors`, a model that is read again says why in the log,
+  and a family memo that is not text is rebuilt with a warning instead of
+  failing the load. No render has measured these on hardware yet
+  ([TROUBLESHOOTING #158](docs/TROUBLESHOOTING.md#158-was-not-found-here-for-a-model-the-driver-lists-or-a-worker-that-cannot-read-extra_model_pathsyaml)).
 - Fix: a Worker whose ComfyUI start-up stopped part-way, as when a custom node
   pack exits the interpreter at import, now refuses its next setup and names
   the stage, where it reported success without its later custom node packs.

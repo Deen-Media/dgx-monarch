@@ -81,12 +81,6 @@ def test_doctor_transport_rows_scope_the_boundary_to_the_whole_interface():
 def test_doctor_closed_port_and_remote_nonzero_are_failures(monkeypatch, capsys):
     _stub_driver_checks(monkeypatch)
     monkeypatch.setattr(doctor.shutil, "which", lambda _name: "/usr/bin/rsync")
-    raw_probes = []
-    monkeypatch.setattr(
-        doctor,
-        "_tcp_probe",
-        lambda address, **_kwargs: raw_probes.append(address) or False,
-    )
     monkeypatch.setattr(
         doctor,
         "passive_worker_health",
@@ -112,17 +106,29 @@ def test_doctor_closed_port_and_remote_nonzero_are_failures(monkeypatch, capsys)
     assert "worker worker service: tcp://192.0.2.2:26600 process=stopped" in out
     assert "listener=not listening" in out
     assert "remote check exited 23" in out
-    assert raw_probes == [f"tcp://192.0.2.2:{config.nccl_master_port}"]
+
+
+def test_doctor_never_calls_a_served_rendezvous_port_stale(monkeypatch, capsys):
+    """A healthy fleet serves its rendezvous port for as long as it is attached, and the port moves
+    with every setup, so an answer at the configured one says nothing about a fleet that died."""
+    _stub_driver_checks(monkeypatch)
+    monkeypatch.setattr(doctor.shutil, "which", lambda _name: "/usr/bin/rsync")
+    monkeypatch.setattr(lifecycle, "_tcp_probe", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(doctor, "passive_worker_health",
+                        lambda *_args, **_kwargs: {"running": True, "listening": True, "healthy": True})
+    monkeypatch.setattr(doctor, "run_on_host", lambda *_args, **_kwargs: subprocess.CompletedProcess([], 0, "", ""))
+    rows = doctor._doctor_rows(ClusterConfig(
+        hosts=(HostConfig(name="worker", address="tcp://192.0.2.2:26600"),), client_bind="tcp://192.0.2.1:0",
+        transport_security="trusted_fabric", source="test.toml"))
+    out = capsys.readouterr().out
+    assert "[ ok ] worker worker service" in out
+    assert not [row for row in rows if row["name"] == "nccl master port"]
+    assert "TCPStore" not in out
 
 
 def test_doctor_rejects_open_port_without_worker_process(monkeypatch, capsys):
     _stub_driver_checks(monkeypatch)
     monkeypatch.setattr(doctor.shutil, "which", lambda _name: "/usr/bin/rsync")
-    monkeypatch.setattr(
-        doctor,
-        "_tcp_probe",
-        lambda *_args, **_kwargs: False,
-    )
     monkeypatch.setattr(
         doctor,
         "passive_worker_health",

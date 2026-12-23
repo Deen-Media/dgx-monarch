@@ -309,8 +309,14 @@ def apply_policy(policy: MonarchPolicy, host: str = "", *, role: str = "driver",
                 "telemetry outside the validated policy; unset it in the environment that starts "
                 "this process: [monarch.diagnostics] otlp_endpoint names the only destination "
                 f"({AMBIENT_TROUBLESHOOTING})")
-        if (os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT")
-                and not policy.diagnostics.otlp_endpoint):
+        ambient = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT")
+        own = export_installed()
+        if ambient and not policy.diagnostics.otlp_endpoint:
+            if own:
+                raise ClusterConfigError(
+                    "[monarch.diagnostics] otlp_endpoint was removed, but Monarch loaded with it in this "
+                    "process and exports to it until the process ends; restart ComfyUI to turn export "
+                    f"off, or put the endpoint back until then ({AMBIENT_TROUBLESHOOTING})")
             raise ClusterConfigError(
                 "ambient OTLP endpoint conflicts with disabled diagnostic export; unset "
                 "OTEL_EXPORTER_OTLP_ENDPOINT in the environment that starts this process, or set "
@@ -338,7 +344,14 @@ def apply_policy(policy: MonarchPolicy, host: str = "", *, role: str = "driver",
         activated = bool(_ACTIVE and _ACTIVE.get("native_activated"))
         _ACTIVE = {"schema": 1, "role": role, "transport_sha256": identity,
                    "policy": policy_dict(resolved), "native_readback": "pending",
-                   "native_activated": activated}
+                   "native_activated": activated,
+                   "export_installed": bool(policy.diagnostics.otlp_endpoint) and (own or not ambient)}
+
+
+def export_installed() -> bool:
+    """Whether an OTLP endpoint in this environment came from the policy, not from the process's start."""
+    with _LOCK:
+        return bool(_ACTIVE and _ACTIVE.get("export_installed"))
 
 
 def admitted() -> tuple[dict[str, Any], str | None] | None:
@@ -456,7 +469,7 @@ def snapshot() -> dict[str, Any]:
     with _LOCK:
         if _ACTIVE is None:
             return {"schema": 1, "available": False}
-        result = {key: value for key, value in _ACTIVE.items() if key != "policy"}
+        result = {key: value for key, value in _ACTIVE.items() if key not in ("policy", "export_installed")}
         result["available"] = True
         result["rdma"] = dict(_ACTIVE["policy"]["rdma"])
         result["rdma"].pop("host_targets", None)

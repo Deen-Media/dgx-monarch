@@ -149,7 +149,7 @@ def compute(handle: Any, model, topo, scheduler, steps: int, denoise: float):
     with residency_record.publication() as owner:
         pending = None
         if local - set(price.skipped):
-            pending = residency_record.dispatched({"cond": wire}, independent=True, owner=owner)
+            pending = residency_record.dispatched({"cond": wire}, independent=True, owner=owner, fleet=handle)
         replies = handle.call_all(
             "compute_sigmas", wire, scheduler, steps, denoise, timeout_s=1800,
             setup_token=token, sigma_request=request)

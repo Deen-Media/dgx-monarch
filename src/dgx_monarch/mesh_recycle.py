@@ -19,6 +19,7 @@ from . import (
     mesh_setup,
     mesh_teardown,
     reconcile_running,
+    residency_doors,
     restart_evidence,
 )
 from .log import get_logger
@@ -85,7 +86,7 @@ def recycle_detailed(
     """
     driver_exit.refuse_new_call()
     try:
-        return cast(
+        outcome = cast(
             RecycleOutcome,
             mesh_helpers.run_blocking_off_loop(
                 lambda: recycle_detailed_impl(
@@ -94,6 +95,9 @@ def recycle_detailed(
                 "dgxm-recycle",
             ),
         )
+        if outcome.ok:  # its models went with its processes; another attached fleet keeps its own
+            residency_doors.announce(residency_doors.UNLOADED, handle)
+        return outcome
     except TimeoutError:
         log.error("recycle did not finish within 180 s; the proc stop may have hung, "
                   "and the retained pool may still be alive")

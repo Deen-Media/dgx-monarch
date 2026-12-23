@@ -343,13 +343,35 @@ def _handle_health(handle: Any) -> MeshHealth:
     )
 
 
-def health_of(handles: Iterable[Any | MeshHealth], *, poison: str = "") -> MeshHealth:
-    """The worst health across the driver's cached handles.
+def _severity(health: MeshHealth) -> tuple:
+    """What orders two fleets of one session, the worst highest.
 
     Dirty outranks all other states because it blocks the next render. Unknown
     outranks busy and quiet states because another handle cannot establish its
-    health. Busy outranks quiet states so diagnostics name the active operation. ``poison``
-    is the driver's process-wide transport state, which belongs to no handle
+    health. Busy outranks quiet states so diagnostics name the active operation.
+    A stopped fleet is last: beside a live one it is not what the driver holds.
+    """
+    return (health.dirty, health.state == "unknown", bool(health.busy_phase), health.state != "idle",
+            health.abandoned_samples, health.active_leases)
+
+
+def reported_handle(handles: Iterable[Any]) -> Any:
+    """The attached fleet the status describes, or None with none attached.
+
+    The panel's Reset and its Worker rows act on this one, so a press of Reset
+    reaches the fleet whose state the operator just read. ``handles`` come in
+    the order they were attached; of two that read alike the newest is meant.
+    """
+    newest_first = list(handles)[::-1]
+    if len(newest_first) < 2:
+        return newest_first[0] if newest_first else None
+    return max(newest_first, key=lambda handle: _severity(_handle_health(handle)))
+
+
+def health_of(handles: Iterable[Any | MeshHealth], *, poison: str = "") -> MeshHealth:
+    """The worst health across the driver's cached handles (``_severity``), the first of two alike.
+
+    ``poison`` is the driver's process-wide transport state, which belongs to no handle
     and is carried onto whichever one is reported, or onto an empty report.
     """
     ranked = [
@@ -358,9 +380,7 @@ def health_of(handles: Iterable[Any | MeshHealth], *, poison: str = "") -> MeshH
     ]
     if not ranked:
         return MeshHealth(poison=poison)
-    worst = max(ranked, key=lambda health: (
-        health.dirty, health.state == "unknown", bool(health.busy_phase), health.abandoned_samples,
-        health.active_leases))
+    worst = max(ranked, key=_severity)
     return replace(worst, poison=poison) if poison else worst
 
 
@@ -431,7 +451,7 @@ def mesh_health_snapshot() -> dict:
                 for attempt in attempts
             )
         # Never take a handle lock here; the module docstring gives the lock order.
-        healths = [_handle_health(handle) for handle in public]
+        healths = [_handle_health(handle) for handle in reversed(public)]  # as reported_handle orders them
         healths.extend(
             _pending_health(handle, id(handle) in creating_pending_ids)
             for handle in pending

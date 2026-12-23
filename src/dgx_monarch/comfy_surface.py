@@ -172,6 +172,10 @@ TOUCHPOINTS: tuple[Touchpoint, ...] = (
     _attr("comfy.k_diffusion.sampling", "BatchedBrownianTree"),
     _call("comfy.samplers", "resolve_areas_and_cond_masks_multidim", positional=("conditions", "dims", "device")),
     _call("comfy.utils", "resize_to_batch_size", positional=("tensor", "batch_size")),
+    _call("utils.extra_config", "load_extra_path_config", positional=("yaml_path",)),  # a Worker's own start
+    _call("folder_paths", "add_model_folder_path", positional=("folder_name", "full_folder_path")),
+    _call("comfy.model_prefetch", "cleanup_prefetch_queues"),  # after a Worker's sample, as after a node
+    _call("comfy.model_management", "reset_cast_buffers"),
 )
 
 
@@ -185,13 +189,7 @@ MODEL_PATCHER_INSTANCE_ATTRIBUTES: tuple[str, ...] = (
 )
 GUIDER_INSTANCE_ATTRIBUTES: tuple[str, ...] = ("model_patcher",)
 
-QUANT_ALGORITHM_FORMATS: tuple[str, ...] = (
-    "float8_e4m3fn",
-    "float8_e5m2",
-    "mxfp8",
-    "nvfp4",
-    "int8_tensorwise",
-)
+QUANT_ALGORITHM_FORMATS: tuple[str, ...] = ("float8_e4m3fn", "float8_e5m2", "mxfp8", "nvfp4", "int8_tensorwise")
 QUANT_ALGORITHM_FIELDS: tuple[str, ...] = ("storage_t", "comfy_tensor_layout")
 QUANT_LAYOUT_PARAMETERS: dict[str, tuple[str, ...]] = dict.fromkeys(
     QUANT_ALGORITHM_FORMATS, ("scale", "orig_dtype", "orig_shape")

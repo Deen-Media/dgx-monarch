@@ -6,6 +6,8 @@ checks), the gate's capacity stop and the pre-load relief
 (``pending_load_relief.load_pending``). It describes this box's ranks, since
 those checks price this box's memory, and each reads the slot its model loads
 into (the conditional one), since a Worker never serves a load from the other.
+Two cluster files keep two fleets attached in one session, each with its own slots, so every
+load, price and unload names its fleet; the drain after a stopped one means the last named.
 
 A slot is written only at a load or dispatch boundary, and nowhere before:
 
@@ -30,7 +32,9 @@ A slot is written only at a load or dispatch boundary, and nowhere before:
 - ``unload_unanswered``: an all-rank unload raised. A Worker drops both
   slots before its own cleanup can raise, one rank can drop while another
   refuses, and a call refused before it was sent dropped nothing, so every
-  slot turns ``MAY_HOLD`` rather than clearing (``pending_load_relief.all_ranks_unload``).
+  slot turns ``MAY_HOLD`` rather than clearing (``pending_load_relief.all_ranks_unload``);
+- another fleet is named: what this one's slots named is kept as ``MAY_HOLD``,
+  so its own Workers confirm it when a render comes back to it.
 
 Under an explicit preset a loader that defers its load writes nothing, so the
 render site charges that load as ``auto`` charges its first load. A render
@@ -55,6 +59,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
+from ..mesh_runtime import fleet_key
 from ..residency_mode import normalize_options
 
 HOLDS = "holds"
@@ -64,7 +69,8 @@ MAY_HOLD = "may hold"
 # model the Workers may still hold.
 DOUBT_NOTE = (
     "charged in full: a render or an unload ended with no answer from the "
-    "Workers, so they may or may not still hold this model, and they did not "
+    "Workers, or this session used another Worker fleet since, "
+    "so they may or may not still hold this model, and they did not "
     "answer when asked now; a Clear VRAM (DGX Monarch) node at recycle stops "
     "the Worker processes with whatever they hold, and the next queue reads "
     "it as free memory")
@@ -92,6 +98,10 @@ _LOCK = threading.Lock()
 # Session lifetime: per model slot, what this box's ranks hold, emptied by
 # note_unloaded at every door through which every rank's models go.
 _SLOTS: dict[str, _Slot] = {}
+# Session lifetime: the fleet those slots belong to, None until a call names one.
+_FLEET: tuple | None = None
+# Session lifetime: by ``fleet_key``, what each other fleet's slots named when it was left.
+_LEFT: dict[tuple, dict[str, _Slot]] = {}
 # Session lifetime: every rank unloaded or stopped since the last load that
 # completed; a load that completes clears it.
 _UNLOADED = False
@@ -100,6 +110,18 @@ _DROPS = 0
 # Render lifetime: that count as the render being submitted was priced with its
 # DiT credited, None where its price credited nothing (``credited_at``).
 _CREDITED_AT: ContextVar[int | None] = ContextVar("dgxm_dit_credited_at", default=None)
+
+
+def _turn_locked(key: tuple | None) -> None:
+    """Make the slots those of the fleet with this key."""
+    global _FLEET
+    if key is None or key == _FLEET:
+        return
+    if _FLEET is not None:
+        _LEFT[_FLEET] = {slot: _Slot(MAY_HOLD, now.names | now.before) for slot, now in _SLOTS.items()}
+        _SLOTS.clear()
+        _SLOTS.update(_LEFT.pop(key, {}))
+    _FLEET = key
 
 
 def _spec_name(spec: Any) -> str | None:
@@ -197,8 +219,8 @@ def publication() -> Iterator[Dispatch]:
 
 
 def dispatched(slots: Mapping[str, Any], *, independent: bool = False,
-               owner: Dispatch | None = None) -> Dispatch | None:
-    """Publish a load. Production callers supply a fresh publication owner."""
+               owner: Dispatch | None = None, fleet: Any = None) -> Dispatch | None:
+    """Publish a load. Production callers supply a fresh publication owner and the fleet's handle."""
     token = owner if owner is not None else Dispatch({})
     # Finish reading caller data before changing any slot or taking the lock.
     prepared: dict[str, tuple[str, tuple[tuple[str, str], ...]] | None] = {}
@@ -207,9 +229,11 @@ def dispatched(slots: Mapping[str, Any], *, independent: bool = False,
             prepared[slot] = None
         elif (name := _spec_name(spec)) is not None:
             prepared[slot] = (name, _options(spec))
+    key = fleet_key(fleet)
     with _LOCK:
         if token.slots:
             raise RuntimeError("A residency dispatch cannot reuse an owner")
+        _turn_locked(key)
         try:
             for slot, entry in prepared.items():
                 if entry is None:
@@ -260,11 +284,11 @@ def _failed_locked(token: Dispatch) -> None:
 
 
 @contextmanager
-def loading(slots: Mapping[str, Any], *, provisional: bool = False) -> Iterator[None]:
+def loading(slots: Mapping[str, Any], *, provisional: bool = False, fleet: Any = None) -> Iterator[None]:
     """Each synchronous attempt owns its token. After a heal, eager_load
     enters this context again. An older return cannot undo a later drop."""
     with publication() as owner:
-        token = dispatched(slots, independent=provisional, owner=owner)
+        token = dispatched(slots, independent=provisional, owner=owner, fleet=fleet)
         yield
         settled(token)
 
@@ -284,22 +308,27 @@ def placed(slots: Mapping[str, Any]) -> None:
                         _UNLOADED = False
 
 
-def note_unloaded() -> None:
-    """Every rank unloaded its models or stopped: the record empties."""
+def note_unloaded(fleet: Any = None) -> tuple | None:
+    """Every rank of this fleet unloaded its models or stopped: its slots empty. Returns its key."""
     global _UNLOADED, _DROPS
+    key = fleet_key(fleet)
     with _LOCK:
+        _turn_locked(key)
         _SLOTS.clear()
         _UNLOADED = True
         _DROPS += 1
+        return _FLEET
 
 
-def unload_unanswered() -> None:
+def unload_unanswered(fleet: Any = None) -> None:
     """An all-rank unload ended with no answer: each slot may hold what it named
     or nothing, so none credits until the Workers are asked (``credit``). A
     dispatch still out loses its claim, since its return says nothing of a
     drop that came after its load."""
     global _DROPS
+    key = fleet_key(fleet)
     with _LOCK:
+        _turn_locked(key)
         for slot, now in list(_SLOTS.items()):
             _SLOTS[slot] = _Slot(MAY_HOLD, now.names | now.before)
         _DROPS += 1
@@ -351,25 +380,30 @@ def unloaded() -> bool:
     return _UNLOADED
 
 
-def held(unet_name: object, slot: str = "cond", *, options: Mapping[str, Any] | None = None) -> bool:
+def held(unet_name: object, slot: str = "cond", *, options: Mapping[str, Any] | None = None,
+         fleet: Any = None) -> bool:
     """Whether this box's Workers hold this checkpoint in ``slot``, or are loading
     it there now. A Worker reuses only what the slot it loads into holds, so a
     file in the other slot loads again, whole."""
+    key = fleet_key(fleet)
     with _LOCK:
+        _turn_locked(key)
         now = _SLOTS.get(slot)
         return isinstance(unet_name, str) and now is not None \
             and now.state == HOLDS and unet_name in now.names and now.options == normalize_options(options)
 
 
 def credit(unet_name: object, ask: Callable[[], Any], slot: str = "cond", *,
-           options: Mapping[str, Any] | None = None) -> tuple[bool, str]:
+           options: Mapping[str, Any] | None = None, fleet: Any = None) -> tuple[bool, str]:
     """Whether the render-site prices credit this checkpoint in ``slot``, and the
     weights note a refusal carries when they cannot.
 
-    Where a failed dispatch left the slot maybe holding it, ``ask`` reads this
-    box's Workers. Only unanimous, non-evicted base keys settle the slot.
+    Where a failed dispatch or another fleet's turn left the slot maybe holding
+    it, ``ask`` reads this box's Workers. Only unanimous, non-evicted base keys settle the slot.
     A reply to an older question cannot settle a newer dispatch."""
+    key = fleet_key(fleet)
     with _LOCK:
+        _turn_locked(key)
         asked = _SLOTS.get(slot)
     if asked is None or not isinstance(unet_name, str) or unet_name not in asked.names:
         return False, ""
@@ -456,8 +490,10 @@ def request_base(held: Any, *, base_only: bool = False) -> tuple[str, tuple[tupl
 
 
 def reset() -> None:
-    """Forget every slot and the unload mark (tests only)."""
-    global _UNLOADED
+    """Forget every slot of every fleet and the unload mark (tests only)."""
+    global _UNLOADED, _FLEET
     with _LOCK:
         _SLOTS.clear()
+        _LEFT.clear()
+        _FLEET = None
         _UNLOADED = False

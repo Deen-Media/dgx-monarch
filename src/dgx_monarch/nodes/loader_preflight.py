@@ -38,7 +38,6 @@ from .graph_load_price import WINDOW_SETTLED, WINDOW_TRANSIENT, fits_box, loader
 from .loader_graph import (
     DriverStackTerms,
     activation_sp_degree,
-    clear_memos,
     driver_stack_terms,
     remember,
     reset_charged_artifacts,
@@ -58,11 +57,11 @@ RESCUE_KIND = "rescue-slab"
 # and ``loader_refusal`` live with the refusal's words (graph_load_price) and
 # are read through this module too.
 
-# Session lifetime, keyed by the artifact and the world it was priced under,
-# FIFO-evicted at loader_graph._MEMO_LIMIT. A stale entry can omit a charge but
-# cannot create a false refusal. recycle_drain clears this and the render-site
-# memos together. Write it only through loader_graph's `remember` and
-# `clear_memos`, which hold the memo lock. A shard build and a whole-file load
+# Session lifetime, keyed by the artifact, the world it was priced under and last the
+# fleet that took it, FIFO-evicted at loader_graph._MEMO_LIMIT. A stale entry can omit
+# a charge but cannot create a false refusal. recycle_drain clears a stopped fleet's
+# entries and its render-site record together. Write it only through loader_graph's
+# `remember` and loader_relief's `forget`, which hold the lock. A shard build and a whole-file load
 # are two prices for one name: keyed on the name alone, a load admitted at a
 # shard price would credit a later whole-file load with weights it never held.
 _CLEARED_UNETS: dict[str, None] = {}
@@ -94,9 +93,9 @@ def _first_unpriced_stack_warn(family: str) -> bool:
 record_rescue_row = consent_rescue.record_rescue_row
 
 
-def reset_memos() -> None:
-    """Drop every residency memo; `_UNPRICED_STACK_WARNED` is not one (see its comment)."""
-    clear_memos(_CLEARED_UNETS)
+def reset_memos(fleet: Any = None) -> None:
+    """Drop this fleet's residency memos, or every fleet's; `_UNPRICED_STACK_WARNED` is not one (see its comment)."""
+    loader_relief.forget(_CLEARED_UNETS, fleet)
     reset_charged_artifacts()
     consent_projection.reset_grant_audit()
 
@@ -417,8 +416,9 @@ def preflight_loader_footprint(
                                                       slab=effective_slab)
         if cast_bytes is None:
             return None
+        fleet = getattr(mesh, "handle", None)
         memo_key = _memo_key(unet_name, fsdp_world) + (
-            f"\x00{(options or {}).get('weight_dtype')}" if cast_bytes else "")
+            f"\x00{(options or {}).get('weight_dtype')}" if cast_bytes else "") + loader_relief.memo_fleet(fleet)
         # Under auto the load waits for the first render, by which time the
         # driver holds every model this graph loads (graph_load_price).
         deferred = graph_load_price.load_is_deferred(mesh)
@@ -439,7 +439,7 @@ def preflight_loader_footprint(
                 return preflight_loader_footprint(mesh, unet_name, options, prompt, site, slot, relief.unloaded,
                                                   workers_hold)
         if relief.fits or (fits_box(transient) and fits_box(settled)):
-            loader_relief.admitted(relief, _CLEARED_UNETS, unet_name, avail, unloaded)
+            loader_relief.admitted(relief, _CLEARED_UNETS, unet_name, avail, unloaded, fleet)
             remember(_CLEARED_UNETS, memo_key)
             graph_load_price.note_admitted(terms, site, prompt)
             if fsdp_world:

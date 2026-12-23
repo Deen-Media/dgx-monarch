@@ -8,19 +8,25 @@ One file describes the whole cluster. Search order:
 4. `~/.config/dgx-monarch/cluster.toml`
 
 If an explicit path does not exist, loading fails rather than falling back to
-local mode. A commented example ships as `cluster.example.toml`. `dgxm setup`
-writes the file from a plan you review first; `dgxm init` is the legacy
+local mode. A file in this order that is not UTF-8, or that the account cannot
+read, stops a mesh build, and any `dgxm` command that needs the file, with an
+error that names it. A commented example ships as `cluster.example.toml`. `dgxm
+setup` writes the file from a plan you review first; `dgxm init` is the legacy
 interactive writer.
 
 In cluster mode the Init node checks a fingerprint of the file's bytes on
 every Queue, and any byte change, a comment included, retires the old fleet
 before attaching a replacement. An edit the driver refuses keeps the old fleet
-attached, and reverting the edit reuses it. A local mesh reads only
-`[worker_args]` and `[monarch]`, and in local mode the Init node checks a
-fingerprint of those two tables on every Queue. An edit to a key the Workers
-read retires the live local fleet before attaching a replacement; an edit to
-`worker_vae_decode`, which only the driver reads, keeps the fleet and the
-models it holds, and the Init node arms the new value. If the old
+attached, and reverting the edit reuses it. Another path is another fleet: an
+Init node that names a second cluster file attaches a second fleet, and the
+first one stays attached with the models it holds until it is reset (**Reset
+attached mesh**, once for each fleet). A local mesh reads only `[worker_args]`
+and `[monarch]`, and in local mode the Init node checks a fingerprint of those
+two tables on every Queue. An edit to a key the Workers read retires the live
+local fleet before attaching a replacement; an edit to `worker_vae_decode`,
+which only the driver reads, keeps the fleet and the models it holds, and the
+Init node arms the new value. A retired local fleet, after a Reset for example,
+starts again on the file the Init node's `config_path` names. If the old
 processes are not confirmed stopped, replacement is blocked to prevent two
 fleets from holding models or rendezvous ports at once.
 
@@ -97,7 +103,7 @@ a new file without these tables.
 | `fabric_profile` | `single-node` | named NCCL/GLOO/UCX env set, see [Fabric profiles](#fabric-profiles). A multi-host file that omits this key or selects `single-node` is rejected, and a name with no shipped profile needs its own `[fabric.<name>]` table. |
 | `transport_security` | none | `"trusted_fabric"` or absent; any other value fails the load. See [Worker transport security](#worker-transport-security). |
 | `nccl_master_addr` | first host's IP | literal-IP rendezvous address for the data plane |
-| `nccl_master_port` | `29777` | rendezvous port |
+| `nccl_master_port` | `29777` | first of the rendezvous ports. A ComfyUI uses 16 of the 256 ports that start here, picked by its process id, one for each setup in turn; a Fleet, where every rank has a group of its own, uses the port 32 plus its rank above that one, on its own box. A port another fleet of the session holds, or that is in use on the driver's box, is passed over ([TROUBLESHOOTING #3](TROUBLESHOOTING.md#3-next-render-hangs-at-nccl-rendezvous-after-a-crash)). |
 | `python` | `python3` | interpreter with torchmonarch and the ComfyUI dependencies, at the same path on every host |
 | `comfy_dir` | auto-detect | ComfyUI root; per-host override via `hosts[].comfy_dir` |
 | `rdma_latent_return` | `false` | leader latents return via one-sided RDMA read, size-gated by `rdma_min_bytes`. Keep it off by default; selected-rail qualification is limited to the [recorded scope](VALIDATION.md#native-rdma), with native cancellation and fabric-failure recovery untested; [DESIGN.md](DESIGN.md) §5.6 and [TROUBLESHOOTING #75](TROUBLESHOOTING.md#75-native-rdma-fails-at-qp-rtr-because-the-two-ends-selected-different-rails) are canonical. |
@@ -223,7 +229,7 @@ the ComfyUI environment names another endpoint: make `otlp_endpoint` match it,
 or unset the variable and restart ComfyUI. With export off, the same variable
 refuses every mesh build
 ([TROUBLESHOOTING #119](TROUBLESHOOTING.md#119-a-mesh-build-or-worker-start-refuses-on-an-ambient-environment-variable)).
-Removing a configured endpoint also needs a restart. An actor or Worker that cannot start a requested export logs
+Removing a configured endpoint also needs a restart; until then every mesh build refuses and says so. An actor or Worker that cannot start a requested export logs
 an ERROR with the reason and keeps running. A refused edit leaves the driver's
 running export alone. When the driver accepts an edit but cannot stop the old
 workers, for example because a render still holds them, it puts back that
@@ -581,7 +587,7 @@ Worker runs with its own defaults for them.
 
 | key | default | meaning |
 |---|---|---|
-| `name` | none | ssh-reachable hostname or literal IP. `dgxm` reaches the host over ssh by this name. The driver also resolves the first host's name to tell whether rank 0 shares its box. Only when the name resolves to the driver's own box do the loader and render preflights charge rank 0's checkpoint weights to the driver's memory, and only then does the MiniMax H3 activation preflight run. A name the driver cannot resolve, such as an alias only `~/.ssh/config` knows, counts as remote, so the driver skips that charge and that preflight. `@` is rejected; `:` is accepted only in a literal IPv6 address, so SSH/rsync destination syntax cannot be rewritten. |
+| `name` | none | ssh-reachable hostname or literal IP. `dgxm` reaches the host over ssh by this name. The driver also resolves the first host's name to tell whether rank 0 shares its box. Only when the name resolves to the driver's own box do the loader and render preflights charge rank 0's checkpoint weights to the driver's memory, and only then does the MiniMax H3 activation preflight run. A name the driver cannot resolve, such as an alias only `~/.ssh/config` knows, counts as remote, so the driver skips that charge and that preflight. A check that asks more than 60 seconds after a failed lookup starts another in the background and waits for it a quarter of a second at most, so a resolver that failed once does not leave the box remote for the session, and an ssh alias does not hold each render. `@` is rejected; `:` is accepted only in a literal IPv6 address, so SSH/rsync destination syntax cannot be rewritten. |
 | `address` | **required** unless `name` is a literal IP (then `tcp://<name>:26600`) | Worker service bind. It must be the fabric IP. A hostname-derived bind is refused at config load: Ubuntu's `127.0.1.1 <hostname>` /etc/hosts line would bind the service to loopback (DESIGN §5.1). Write the bare URL: each Worker start serves its own new proc id on it, and the driver reads that id before every attach ([TROUBLESHOOTING #2](TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach)). |
 | `gpus` | `1` | GPUWorker actors to spawn on this host (1..64); every host must declare the same count |
 | `ssh_user` | current user | lifecycle ssh user. `@` and `:` are rejected as destination delimiters. |

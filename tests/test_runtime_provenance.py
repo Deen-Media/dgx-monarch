@@ -641,6 +641,7 @@ def test_custom_node_bootstrap_policy_is_fixed_for_process_lifetime(
     monkeypatch.setattr(
         comfy_bridge, "_load_custom_node_modules", lambda: loaded.append(True)
     )
+    monkeypatch.setattr(comfy_bridge.comfy_start, "add_model_folders", lambda _comfy_dir: None)
     # ensure_comfy puts the checkout on sys.path; this copy is torn down with
     # the test, so the temporary directory does not stay importable.
     monkeypatch.setattr(sys, "path", list(sys.path))

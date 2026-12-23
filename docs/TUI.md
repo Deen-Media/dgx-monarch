@@ -44,12 +44,14 @@ Illustrative dashboard using sample data, not a benchmark result.
   when a model is slab-resident. `slab` and `pool` are residency terms;
   [CONCEPTS.md](CONCEPTS.md) defines both, and what reclaims the pool.
 * **When the bar is unknown:** a Worker reports a slab size only while a slab
-  holds its model, so a Worker that reports another weight residency, or no
-  resident model, draws a bar with no slab segment. The row reads
-  `memory breakdown unknown` and shows only total and available memory when the
-  box sends no host counters, when its Worker sent `memory_error` or no memory
-  report, or when the Worker reports slab residency without a size. A row
-  reads `memory unknown` when the box sends no usable total or available
+  holds a model, one size for both models of a dual-model render. A Worker that
+  reports no slab size draws a bar with no slab segment when it reports another
+  weight residency or no resident model. The row reads `memory breakdown
+  unknown` and shows only total and available memory when the box sends no host
+  counters, when nvidia-smi could not report GPU memory, when no scan of the
+  retained pool has completed yet, when its Worker sent `memory_error` or no
+  memory report, or when the Worker reports slab residency without a size. A
+  row reads `memory unknown` when the box sends no usable total or available
   memory. A box that no Worker reports, such as a driver-only box or this box
   while the driver is down, also draws its bar with no slab segment, so a slab
   that a Worker still holds there counts as other.

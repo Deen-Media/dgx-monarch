@@ -9,6 +9,8 @@ import struct
 import threading
 from types import SimpleNamespace
 
+import pytest
+
 # Large enough to pass the 1 MiB checkpoint floor.
 BIG = b"A" * (2 << 20)
 BIGGER = b"B" * (3 << 20)
@@ -343,6 +345,29 @@ def test_an_unparseable_memo_warns_before_it_starts_fresh(tmp_path):
     assert warnings and "does not parse" in warnings[0][0]
     assert warnings[0][2] == len(b"{not json at all")
     assert json.loads(memo_path.read_text()) == {_key(60_000_000_000): "flux2"}
+
+
+@pytest.mark.parametrize("damaged", ["memo", "index"])
+def test_a_memo_or_index_that_is_not_text_warns_and_never_fails_the_load(tmp_path, damaged):
+    """Bytes that are not UTF-8 are damage like any other: the load goes on and its row is kept."""
+    from dgx_monarch.actor import store_family
+
+    raw = b'{"k": "\xff\xfe"}'
+    warnings = []
+    log = SimpleNamespace(warning=lambda fmt, *a: warnings.append(fmt % a),
+                          info=lambda *a, **k: None)
+    model = _safetensors(tmp_path / "m.safetensors")
+    write, read, memo_path = _memo_calls(tmp_path, logger=log)
+    index_path = store_family._digest_index_path(memo_path)
+    with open(memo_path if damaged == "memo" else index_path, "wb") as f:
+        f.write(raw)
+    write(model, "flux2", "the-key")
+
+    assert len(warnings) == 1 and "does not parse" in warnings[0]
+    assert f"({len(raw)} bytes" in warnings[0]
+    assert json.loads(open(memo_path).read()) == {"the-key": "flux2"}
+    assert json.loads(open(index_path).read()) == {store_family.header_digest(str(model)): "flux2"}
+    assert read(model, "the-key") == "flux2"
 
 
 def test_an_empty_or_missing_memo_is_not_a_loss_and_says_nothing(tmp_path):

@@ -6,7 +6,7 @@ import shutil
 import socket
 
 from .. import TORCHMONARCH_PIN, fabric_rails, xfuser_build
-from ..config import ClusterConfig, format_tcp_address
+from ..config import ClusterConfig
 from . import (
     actor_nccl_row,
     doctor_nccl,
@@ -35,7 +35,7 @@ from .doctor_nccl import normalize_proto as _normalize_nccl_proto
 from .doctor_nccl import uses_ll as _uses_nccl_ll
 from .doctor_worker_context import env_failure_row, worker_context, worker_source_rows
 from .hwmon import board_hotspot_verdict
-from .lifecycle import _pybin_shell, _tcp_probe, run_on_host
+from .lifecycle import _pybin_shell, run_on_host
 from .lifecycle_host import local_other_account
 from .probe_certainty import probe_row as _row
 from .worker_health import passive_worker_health, worker_service_row
@@ -409,23 +409,6 @@ def _doctor_rows(config: ClusterConfig | None) -> list[dict]:
 
     if shutil.which("rsync") is None:
         rows.append(_row(_FAIL, "rsync", "not installed; `dgxm up` cannot push the package (sync is on by default)"))
-
-    # NCCL master port occupancy outside a render (docs/TROUBLESHOOTING.md #3):
-    # a listener here is usually a crashed client's lingering TCPStore.
-    master_addr = config.resolved_master_addr()
-    occupancy = _tcp_probe(format_tcp_address(master_addr, config.nccl_master_port), timeout=1.0)
-    if occupancy:
-        rows.append(_row(_WARN, "nccl master port",
-                         f"{master_addr}:{config.nccl_master_port} is accepting connections. A render that runs now, "
-                         "from any client, holds it; with none it is a stale TCPStore that `dgxm restart` clears"))
-    elif occupancy is None:
-        # The connect timed out. Free and unreachable look the same from here,
-        # so the row says it read nothing rather than claim the port is free.
-        rows.append(_row(_WARN, "nccl master port",
-                         f"unobserved: {master_addr}:{config.nccl_master_port} did not answer "
-                         "in 1s; whether a stale TCPStore holds it is unknown"))
-    else:
-        rows.append(_row(_OK, "nccl master port", f"{master_addr}:{config.nccl_master_port} free"))
 
     # Driver-side failure state can block the next render even when all
     # Worker service checks pass.

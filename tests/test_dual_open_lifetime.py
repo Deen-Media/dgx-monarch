@@ -1,6 +1,7 @@
 """Stock checkpoint ownership when an inner read, mutation or cleanup fails."""
 from __future__ import annotations
 
+import os
 import sys
 from contextlib import nullcontext
 from copy import copy, deepcopy
@@ -473,3 +474,50 @@ def test_pin_cleanup_retries_only_before_the_file_close_starts(stock, files, int
         with pytest.raises(RuntimeError, match="could not be cleaned up"):
             stock.store.ensure(A, {}, None)
         assert stock.loaded == [A, X] and events == ["directory", "close"]
+
+
+@pytest.mark.parametrize("name", ["my_style_lora.safetensors", "Model v1.5.SFT"])
+def test_the_stock_alias_keeps_the_name_the_user_chose(tmp_path, name):
+    """ComfyUI names the path it was given in a load error, and looks for "lora" in the file name."""
+    source = tmp_path / name
+    source.write_bytes(b"weights")
+    real = stock_pin._NativeFiles()
+    try:
+        stem, suffix = os.path.splitext(name)
+        alias = real.alias(real.open(str(source), os.O_RDONLY), suffix.lower())
+        assert os.path.basename(alias) == stem + suffix.lower()
+        assert os.path.dirname(alias) != str(tmp_path)
+        assert open(alias, "rb").read() == b"weights"
+    finally:
+        real.release_directory()
+        real.release()
+
+
+@pytest.mark.parametrize("change", ["low_rss", "slab", "file"])
+def test_a_held_copy_that_is_read_again_says_why(stock, files, monkeypatch, change):
+    """The switches log that the copy is held, so the reload that follows gives its reason."""
+    lines: list[str] = []
+    monkeypatch.setattr(model_store.log, "info", lambda fmt, *a: lines.append(fmt % a))
+    consume = files.consume
+    # Under another residency setting the second read is an ordinary one, by the file's own path.
+    monkeypatch.setattr(files, "consume", lambda path: path if path in files.names else consume(path))
+    store = stock.store
+    store.ensure(A, {}, [])
+    held = store.current
+    assert held.stock_pin is not None
+    assert store.ensure(A, {}, [])[1] == "reuse"
+    if change == "low_rss":
+        store.set_lora_mode(True)
+    elif change == "slab":
+        store.set_slab_mode("auto")
+    else:
+        held.stock_pin.revoked = True
+    assert store.current is held
+    lines.clear()
+    assert store.ensure(A, {}, [])[1] == "load"
+    assert store.current is not held
+    again = [line for line in lines if f"reading {A} again" in line]
+    assert len(again) == 1, lines
+    reason = ("serves no other residency setting" if change != "file"
+              else "no longer matches this request")
+    assert reason in again[0]

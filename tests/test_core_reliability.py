@@ -86,7 +86,6 @@ def test_stale_config_retries_cached_shutdown_before_replacement(monkeypatch, is
 
     handle = types.SimpleNamespace(
         defunct=False,
-        config_mtime=1.0,
         config_fingerprint="old",
         n_hosts=1,
         gpus_per_host=1,
@@ -97,7 +96,6 @@ def test_stale_config_retries_cached_shutdown_before_replacement(monkeypatch, is
     monkeypatch.setattr(mesh_mod, "read_config_bytes", lambda _path: b"")  # no file on disk
     monkeypatch.setattr(mesh_mod, "load_cluster_config", lambda _path, data=None: config)
     monkeypatch.setattr(mesh_mod, "_detect_comfy_dir", lambda _path: "/comfy")
-    monkeypatch.setattr(mesh_mod.os.path, "getmtime", lambda _path: 2.0)
     monkeypatch.setattr(mesh_mod, "_MESHES", {key: handle})
     monkeypatch.setattr(mesh_mod, "_TRANSPORT_MODE", "cluster")
     monkeypatch.setattr(mesh_mod, "_TRANSPORT_POISON", None)

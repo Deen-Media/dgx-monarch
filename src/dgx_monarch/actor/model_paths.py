@@ -6,6 +6,25 @@ models directory; the requirement is the same relative layout on all hosts.
 """
 from __future__ import annotations
 
+from typing import Any
+
+
+def _searched(folder_paths: Any, kind: str) -> str:
+    """The folders this Worker looked in, and how to add one, for the refusal."""
+    try:
+        folders = [str(folder) for folder in folder_paths.get_folder_paths(kind)]
+    except Exception:  # an unknown kind has no folders to name
+        return ""
+    if not folders:
+        return ""
+    return (
+        f" This Worker looked in {', '.join(folders)}. If the file is in another folder, name that "
+        "folder in extra_model_paths.yaml in the ComfyUI folder of every worker host, then click "
+        "Reset attached mesh. A Worker reads that file when it starts and does not see ComfyUI's "
+        "start flags, such as --extra-model-paths-config, --base-directory, --models-directory "
+        "and --output-directory."
+    )
+
 
 def resolve_model_path(kind: str, name: str) -> str:
     """Resolve a model NAME (as shown in loader widgets) to this host's path.
@@ -19,5 +38,6 @@ def resolve_model_path(kind: str, name: str) -> str:
         raise FileNotFoundError(
             f"model {name!r} (kind {kind!r}) was not found here. "
             "Cluster renders need the model present on every worker host under the same name."
+            + _searched(folder_paths, kind)
         )
     return path

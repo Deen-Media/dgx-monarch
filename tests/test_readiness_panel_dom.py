@@ -233,6 +233,20 @@ if (scenario === 'reopen_during_fetch') {
     freeDuring, freeQueued, freeReset, resetAfterComplete, resetAfterPoll,
     telePolled: teleAfterPoll > teleBeforePoll,
   }));
+} else if (scenario === 'reset_beside_another_fleet') {
+  const labels = [];
+  for (const others of [1, undefined]) {
+    recycleHandler = () => Promise.resolve(okResp({ ok: true, status: 'recycled', others_attached: others }));
+    const root = new Node('div');
+    sidebar.render(root);
+    await settle();
+    const button = () => walk(root).find((n) => n.tag === 'button' && /mesh/.test(n.textContent));
+    button().onclick();
+    await settle();
+    labels.push(button().textContent);
+    sidebar.destroy();
+  }
+  process.stdout.write(JSON.stringify({ labels }));
 } else if (scenario === 'hidden_polls_and_closed_sidebar') {
   const c1 = new Node('div');
   sidebar.render(c1);
@@ -340,6 +354,11 @@ def test_reopening_sidebar_during_free_timer_and_reset_preserves_pinned_result()
     assert out["telePolled"] is True
     assert out["resetAfterComplete"] == "render session active; wait"
     assert out["resetAfterPoll"] == "render session active; wait"
+
+
+def test_the_reset_button_says_when_another_fleet_stays_attached():
+    out = _run_panel_dom("reset_beside_another_fleet")
+    assert out["labels"] == ["mesh reset \u2713; another stays attached", "mesh reset \u2713"]
 
 
 def test_hidden_tab_pauses_panel_polls_and_closed_sidebar_keeps_badge_and_toast():

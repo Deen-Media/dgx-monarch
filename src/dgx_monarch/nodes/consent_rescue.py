@@ -203,7 +203,7 @@ def abort_placement(load: RescueLoad, handle: Any, stamp: tuple | None, world: i
     from . import residency_record
 
     if stamp != capacity_reply.setup_stamp(handle) or world != handle.world:
-        residency_record.unload_unanswered()
+        residency_record.unload_unanswered(handle)
         _unconfirmed(handle, mesh_setup.InvalidCleanupResult("rescue fleet changed"))
     else:
         _drop_uncertified_slot(load, handle)

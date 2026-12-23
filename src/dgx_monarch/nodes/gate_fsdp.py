@@ -140,7 +140,7 @@ def _latch_or_retire_failed_cleanup(
         # checks run before ensure_live starts the replacement. Never raises.
         from .. import residency_doors
 
-        residency_doors.announce(residency_doors.UNLOADED)
+        residency_doors.announce(residency_doors.UNLOADED, handle)
         for attempt in range(2):
             try:
                 handle.defunct = True

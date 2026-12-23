@@ -489,7 +489,8 @@ async function refreshOnce(root, zones) {
             });
             const body = await r.json().catch(() => ({}));
             if (r.ok && body.ok) {
-                actionState.recycle.label = "mesh reset ✓";
+                actionState.recycle.label = body.others_attached
+                    ? "mesh reset ✓; another stays attached" : "mesh reset ✓";
             } else if (r.status === 409 && body.retryable &&
                        body.status === "active_work") {
                 actionState.recycle.label = "render session active; wait";

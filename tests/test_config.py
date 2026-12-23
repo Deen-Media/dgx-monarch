@@ -187,6 +187,62 @@ def test_local_config_refuses_a_selected_config_it_cannot_read(tmp_path: Path, m
     assert local_config(path).worker_args["lora_low_rss"] is False
 
 
+def _load_from_bytes(path: Path):
+    return load_cluster_config(path, data=path.read_bytes())
+
+
+@pytest.mark.parametrize("read", [load_cluster_config, _load_from_bytes, local_config],
+                         ids=["cluster", "cluster-bytes", "local"])
+def test_a_config_that_is_not_utf8_names_the_file(tmp_path: Path, read):
+    """One accented letter saved as Latin-1, in a comment: the bare codec error named no file."""
+    path = tmp_path / "cluster.toml"
+    path.write_bytes(b"# caf\xe9\n[worker_args]\nlora_low_rss = false\n")
+    with pytest.raises(ClusterConfigError, match=r"cluster\.toml: invalid TOML: 'utf-8' codec can't decode"):
+        read(path)
+
+
+def _permission_denied(self, *_args, **_kwargs):
+    raise PermissionError(13, "Permission denied", str(self))
+
+
+def test_cluster_config_refuses_a_file_it_cannot_read(tmp_path: Path, monkeypatch):
+    path = tmp_path / "cluster.toml"
+    path.write_text('[[hosts]]\nname = "192.0.2.11"\n')
+    monkeypatch.setattr(Path, "open", _permission_denied)
+    with pytest.raises(ClusterConfigError, match=r"cluster\.toml: cannot be read \(Permission denied\)"):
+        load_cluster_config(path)
+    monkeypatch.undo()
+    assert load_cluster_config(path).hosts[0].name == "192.0.2.11"
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["named", "searched"])
+def test_a_config_under_a_folder_it_cannot_enter_names_the_file(tmp_path: Path, monkeypatch, named):
+    """The search never skips it either: the next file is not the one the operator chose."""
+    path = tmp_path / "cluster.toml"
+    monkeypatch.setenv("DGXM_CLUSTER_TOML", str(path))
+    monkeypatch.setattr(Path, "stat", _permission_denied)
+    with pytest.raises(ClusterConfigError, match=r"cluster\.toml: cannot be read \(Permission denied\)"):
+        find_config_path(str(path) if named else None)
+
+
+def test_the_command_line_tool_prints_a_config_fault_without_a_traceback(tmp_path: Path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from dgx_monarch.cli import main
+
+    path = tmp_path / "cluster.toml"
+    path.write_bytes(b"# caf\xe9\n")
+    with pytest.raises(SystemExit) as stopped:
+        main._load_config(SimpleNamespace(config=str(path)))
+    assert stopped.value.code == 2
+    assert f"error: {path}: invalid TOML" in capsys.readouterr().err
+    monkeypatch.setattr(Path, "open", _permission_denied)
+    with pytest.raises(SystemExit) as stopped:
+        main._load_config(SimpleNamespace(config=str(path)))
+    assert stopped.value.code == 2
+    assert f"error: {path}: cannot be read" in capsys.readouterr().err
+
+
 def test_all_profiles_free_of_proto_ll():
     for name, env in FABRIC_PROFILES.items():
         assert env.get("NCCL_PROTO", "").upper() != "LL", name

@@ -123,11 +123,6 @@ def test_doctor_rejects_remote_torchmonarch_postrelease(monkeypatch, capsys):
     )
     monkeypatch.setattr(
         doctor,
-        "_tcp_probe",
-        lambda *_args, **_kwargs: False,
-    )
-    monkeypatch.setattr(
-        doctor,
         "passive_worker_health",
         lambda *_args, **_kwargs: {
             "running": True, "listening": True, "healthy": True,

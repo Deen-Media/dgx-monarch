@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from ..config import default_config_paths, find_config_path, load_cluster_config
+from ..config import config_file_exists, default_config_paths, find_config_path, load_cluster_config
 from ..config_schema import (
     DEFAULT_STUDIO_DRIVER,
     DEFAULT_STUDIO_PORT,
@@ -92,7 +92,7 @@ def find_studio_config(explicit: str | None) -> tuple[Path | None, str | None]:
         found = find_config_path(None)
         return (None, None) if found is None else (found.expanduser().absolute(), None)
     for candidate, label in zip(candidates, labels, strict=True):
-        if candidate.is_file():
+        if config_file_exists(candidate):
             return candidate.expanduser().absolute(), label
     return None, None
 

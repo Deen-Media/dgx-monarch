@@ -438,7 +438,7 @@ def _submit_render_guarded(
         guard.dispatch_started = True
         with residency_record.publication() as owner:
             guard.residency = residency_record.dispatched(
-                residency_record.render_slots(request, topo, handle=handle), owner=owner)
+                residency_record.render_slots(request, topo, handle=handle), owner=owner, fleet=handle)
         from .. import consent_observe
         from .gate_identity import gate_capability_context, resolve_effective_worker_args
 

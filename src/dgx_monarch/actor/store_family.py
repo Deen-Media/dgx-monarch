@@ -78,7 +78,7 @@ def _read_memo(memo_path: str, logger: Any, lost: str = _MEMO_LOST) -> dict:
     can rebuild from later loads.
     """
     try:
-        with open(memo_path) as f:
+        with open(memo_path, "rb") as f:  # json.loads decodes: bytes that are not text do not parse either
             raw = f.read()
     except OSError:
         return {}

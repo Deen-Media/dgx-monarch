@@ -551,12 +551,21 @@ On every host (driver and workers):
 2. A ComfyUI checkout on every host. Workers import ComfyUI code but do not run
    its server.
 3. The model files under the same relative names (`models/diffusion_models/…`,
-   `models/loras/…`). Workers resolve model names against their local
-   directories. Check all files required by the selected workflow on both
-   hosts; the [Chroma file list](QUICKSTART.md#first-render-files) applies only
-   to that optional recipe. Compare existing bytes before transferring anything, copy
-   only missing approved files, and never replace a different file silently.
-   Pass each required file to setup with `--artifact`, relative to ComfyUI.
+   `models/loras/…`). Workers resolve model names against the folders of their
+   own host's ComfyUI: its `models` folder, the folders
+   `extra_model_paths.yaml` in the ComfyUI folder names, and the model folders
+   under `output`. A Worker reads that file when it starts, so after a change
+   click **Reset attached mesh**. It does not see ComfyUI's start flags, so a
+   folder given only with `--extra-model-paths-config`, `--base-directory`,
+   `--models-directory` or `--output-directory` also has to be named in that
+   file, on every Worker host. Write each folder there without a shell variable
+   such as `$MODELS`: the Worker service starts without your shell's variables,
+   so the name would stay as it is written. Check all files required by the
+   selected workflow on both hosts; the [Chroma file
+   list](QUICKSTART.md#first-render-files) applies only to that optional
+   recipe. Compare existing bytes before transferring anything, copy only
+   missing approved files, and never replace a different file silently. Pass
+   each required file to setup with `--artifact`, relative to ComfyUI.
 4. Passwordless ssh from the driver to each worker host.
 5. A dedicated, trusted network for all Monarch transport traffic, declared
    with `transport_security = "trusted_fabric"` under `[cluster]`; `dgxm doctor`

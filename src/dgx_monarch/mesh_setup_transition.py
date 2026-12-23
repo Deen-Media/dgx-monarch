@@ -9,14 +9,13 @@ patched handle method still takes effect. The logger keeps the
 """
 from __future__ import annotations
 
-import os
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from copy import deepcopy
 from typing import Any
 
-from . import driver_exit, mesh_helpers, mesh_lease_retirement, mesh_safety, mesh_setup, residency_doors
+from . import driver_exit, mesh_helpers, mesh_lease_retirement, mesh_setup, rendezvous_port, residency_doors
 from .constants import DEFAULT_NCCL_MASTER_PORT
 from .log import get_logger
 from .topology import Topology
@@ -221,12 +220,12 @@ def apply_worker_args(handle: Any, worker_args: dict, timeout_s: float = 120.0,
                 future, timeout_s=timeout_s, holding_lock=True)
             rpc_complete = True
             if reported_drop([value for _point, value in value_mesh.items()], inferred):
-                residency_doors.announce(residency_doors.UNLOADED)
+                residency_doors.announce(residency_doors.UNLOADED, handle)
             mesh_helpers.publish_worker_args(
                 handle, effective, handle._worker_args_key(effective))
         except BaseException as exc:
             if not rpc_complete and inferred:  # no reply names the drops: the inference stands
-                residency_doors.announce(residency_doors.UNLOADED)
+                residency_doors.announce(residency_doors.UNLOADED, handle)
             ambiguous = (
                 not rpc_complete
                 and send_started
@@ -318,17 +317,13 @@ def ensure_setup(handle: Any, topology: Topology, attention: str, sync_ulysses: 
         mesh_setup.require_no_sample_leases(handle, "change distributed setup")
         require_mutation_authority(handle, "change distributed setup")
 
-        # Consume the setup generation before any destructive work. The
-        # pre-increment value still salts the rendezvous port, while the
+        # Consume the setup generation before any destructive work: the
         # published value invalidates old artifact-preflight markers even
         # when teardown or setup fails. When replacing READY groups,
         # publish DIRTY before the generation store too: an interruption
         # after advancing generation must not leave a clean old setup key
         # whose workers still advertise the prior generation.
         attempt = handle.setup_generation
-        base_port = handle.config.nccl_master_port or DEFAULT_NCCL_MASTER_PORT
-        master_port = mesh_safety.bounded_master_port(
-            base_port, os.getpid(), attempt, handle.world if fleet else 0)
         replacing_setup = handle.setup_key is not None
         if replacing_setup:
             handle.setup_cleanup_state = mesh_setup.cleanup_in_progress(
@@ -343,7 +338,7 @@ def ensure_setup(handle: Any, topology: Topology, attention: str, sync_ulysses: 
             handle.setup_key = None
             handle.topology = None
             # The teardown releases every rank's models (actor/worker_env.py).
-            residency_doors.announce(residency_doors.UNLOADED)
+            residency_doors.announce(residency_doors.UNLOADED, handle)
             try:
                 cleaned = handle._await_or_evict(
                     handle.workers.teardown_group.call(),
@@ -359,6 +354,12 @@ def ensure_setup(handle: Any, topology: Topology, attention: str, sync_ulysses: 
                 raise mesh_setup.TopologyTransitionError(
                     state, "start replacement setup") from exc
             handle.setup_cleanup_state = None
+
+        # The generation counts this fleet's setups alone, and another fleet of
+        # this process counts its own from 0, so it does not pick the port.
+        fleet_world = handle.world if fleet else 0
+        master_port = rendezvous_port.choose(
+            handle, handle.config.nccl_master_port or DEFAULT_NCCL_MASTER_PORT, fleet_world)
 
         # Initial bring-up is destructive too: actors can own partial live
         # groups before dispatch returns or the rollback handler starts.
@@ -380,6 +381,7 @@ def ensure_setup(handle: Any, topology: Topology, attention: str, sync_ulysses: 
                 fabric_env, master_addr, master_port, fleet)
             results = _await_setup(handle, futures, deadline, failed)
             failed["rank"] = None
+            rendezvous_port.joined(handle, master_port, fleet_world)
             # READY publication is part of this same rollback transaction.
             # A BaseException at the call boundary after every worker has
             # accepted setup must still tear those groups back down rather
@@ -424,7 +426,7 @@ def ensure_setup(handle: Any, topology: Topology, attention: str, sync_ulysses: 
             # hardware evidence. With no setup key it grants no residency.
             if getattr(handle, "worker_capabilities", None) is not previous_reports:
                 handle.worker_capabilities = previous_reports
-            residency_doors.announce(residency_doors.UNLOADED)  # the rollback releases them too
+            residency_doors.announce(residency_doors.UNLOADED, handle)  # the rollback releases them too
             try:
                 cleaned = mesh_helpers.get_off_loop(
                     handle.workers.teardown_group.call(), rollback_s)

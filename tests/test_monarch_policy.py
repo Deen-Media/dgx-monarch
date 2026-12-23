@@ -592,6 +592,60 @@ def test_each_ambient_refusal_names_its_remedy_and_troubleshooting_119(isolated_
     assert policy.POLICY_ENV not in os.environ
 
 
+def _exporting_process(monkeypatch, ambient: str = ""):
+    """A process whose first policy exports to a collector, as the driver admits it before Monarch loads."""
+    from dgx_monarch import monarch_diagnostics as diagnostics
+
+    monkeypatch.setattr(diagnostics, "_POLICY_STATE", {})
+    for name in tuple(sys.modules):
+        if name.startswith("monarch._rust_bindings"):
+            monkeypatch.delitem(sys.modules, name)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
+    if ambient:
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", ambient)
+    exporting = policy.MonarchPolicy(diagnostics=policy.DiagnosticsPolicy(
+        otlp_endpoint="http://192.0.2.7:4318", otlp_logs=True))
+    assert diagnostics.start_refusal(exporting.diagnostics) is None
+    policy.apply_policy(exporting)
+    assert diagnostics.configure_policy(exporting.diagnostics)["available"] is True
+    assert os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://192.0.2.7:4318"
+    return diagnostics, exporting
+
+
+def test_removing_the_endpoint_this_process_installed_asks_for_a_restart(isolated_policy, monkeypatch):
+    """The pack set the variable itself, so the start environment holds nothing to unset."""
+    diagnostics, exporting = _exporting_process(monkeypatch)
+    policy.apply_policy(exporting)  # an edit elsewhere in the file: the same endpoint, admitted again
+    installed = policy.snapshot()
+    assert "export_installed" not in installed
+    for _queue in range(2):  # the refusal changes nothing, so the next one reads the same
+        assert diagnostics.start_refusal(policy.DiagnosticsPolicy()) is None
+        with pytest.raises(ClusterConfigError) as caught:
+            policy.apply_policy(policy.MonarchPolicy())
+        message = str(caught.value)
+        assert "otlp_endpoint was removed" in message and "restart ComfyUI" in message
+        assert "unset" not in message and "ambient" not in message and "192.0.2.7" not in message
+        assert message.endswith("(docs/TROUBLESHOOTING.md #119)")
+        assert policy.snapshot() == installed
+    policy.apply_policy(exporting)  # putting the endpoint back is admitted
+
+
+def test_changing_the_endpoint_this_process_installed_asks_for_a_restart(isolated_policy, monkeypatch):
+    diagnostics, _exporting = _exporting_process(monkeypatch)
+    changed = policy.DiagnosticsPolicy(otlp_endpoint="http://192.0.2.8:4318", otlp_logs=True)
+    assert diagnostics.start_refusal(changed) == "otlp_restart_required"
+
+
+def test_an_endpoint_the_start_environment_holds_stays_ambient(isolated_policy, monkeypatch):
+    """The policy named the same URL, but a restart alone would bring the variable back."""
+    diagnostics, exporting = _exporting_process(monkeypatch, ambient="http://192.0.2.7:4318")
+    policy.apply_policy(exporting)
+    with pytest.raises(ClusterConfigError, match=r"^ambient OTLP endpoint conflicts with disabled"):
+        policy.apply_policy(policy.MonarchPolicy())
+    changed = policy.DiagnosticsPolicy(otlp_endpoint="http://192.0.2.8:4318", otlp_logs=True)
+    assert diagnostics.start_refusal(changed) == "ambient_otlp_endpoint_conflict"
+
+
 def test_worker_start_refuses_with_the_driver_text(isolated_policy, monkeypatch, tmp_path):
     """The Worker loop applies the same policy before Monarch loads, so its
     service log shows the text the driver raises. Of the three variables only

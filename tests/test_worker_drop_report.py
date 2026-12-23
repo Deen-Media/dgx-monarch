@@ -160,3 +160,17 @@ def test_the_driver_marks_what_the_real_worker_apply_reports(worker, last, resid
     assert [rig._active_worker_args for rig in ranks] == [handle.active_worker_args] * 2
     assert [reply[DROPPED] for reply in replies] == ([["cond"]] * 2 if marked else [[]] * 2)
     assert residency_record.held("model.safetensors") is not marked
+
+
+@pytest.mark.parametrize(("policy", "read", "default"), [
+    pytest.param({"uma_reserve_gb": 30.0}, lambda rig: (rig.uma_reserve_gb, rig.store.uma_reserve_gb),
+                 (0.0, 0.0), id="uma_reserve_gb"),
+    pytest.param({"swap_verify": 7}, lambda rig: rig.store.swap_verify, 2, id="swap_verify"),
+    pytest.param({"fsdp_prefetch_depth": 3}, lambda rig: rig.fsdp_prefetch_depth, 1, id="fsdp_prefetch_depth"),
+])
+def test_a_setting_the_new_policy_leaves_out_goes_back_to_its_default(worker, policy, read, default):
+    """The Init node leaves a setting out at its default, and the driver sends the whole policy."""
+    rig = worker(policy, STOCK)
+    assert read(rig) != default
+    _apply(rig, AUTO)
+    assert read(rig) == default

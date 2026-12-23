@@ -688,7 +688,7 @@ def test_cluster_rank0_on_the_drivers_own_fabric_ip_is_co_resident(monkeypatch):
     and the check could not refuse anything."""
     monkeypatch.setattr(socket, "gethostname", lambda: "driver-box")
     monkeypatch.setattr(socket, "getfqdn", lambda *_a: "localhost")
-    monkeypatch.setattr(driver_footprint, "_address_is_local",
+    monkeypatch.setattr("dgx_monarch.host_locality._address_is_local",
                         lambda address: address == "192.0.2.1")
     driver_footprint.host_is_local.cache_clear()
     if not driver_footprint.rank0_co_resident(_cluster_mesh("192.0.2.1")):
@@ -701,9 +701,11 @@ def test_cluster_rank0_on_the_drivers_own_fabric_ip_is_co_resident(monkeypatch):
 def test_address_probe_answers_loopback_without_a_name_lookup():
     """The probe is a route lookup, not a name lookup: it sends no packet and
     it answers for a literal address that DNS knows nothing about."""
-    if not driver_footprint._address_is_local("127.0.0.1"):
+    from dgx_monarch.host_locality import _address_is_local
+
+    if not _address_is_local("127.0.0.1"):
         pytest.fail("loopback is always an address on this box")
-    if driver_footprint._address_is_local("203.0.113.7"):   # RFC 5737 TEST-NET
+    if _address_is_local("203.0.113.7"):   # RFC 5737 TEST-NET
         pytest.fail("a documentation-range address is not on this box")
 
 
