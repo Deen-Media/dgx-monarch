@@ -173,6 +173,17 @@ def test_an_uninstall_whose_config_moved_during_the_unit_check_is_failed_with_th
     assert "regular file, not a symlink" in refusal(apply(ops, review), "operation_changed")
 
 
+def test_an_uninstall_whose_unit_check_ends_in_a_runtime_error_is_failed_with_the_reason(ops, monkeypatch):
+    """pathlib answers a missing home folder with a RuntimeError."""
+    removable(monkeypatch, {})
+    review = ops.preview({"action": "uninstall"})
+
+    def no_home(_hosts):
+        raise RuntimeError("Could not determine home directory.")
+    monkeypatch.setattr(management_config.lifecycle, "units_are_removable", no_home)
+    assert "Could not determine home directory" in refusal(apply(ops, review), "operation_changed")
+
+
 def test_an_init_whose_destination_became_a_link_after_the_review_is_failed_with_the_reason(store, monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))  # a companion without a configuration writes the default one
     ops = Operations(store, Driver(), allow_management=True)

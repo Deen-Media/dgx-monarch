@@ -484,6 +484,26 @@ def test_what_setup_must_leave_comes_with_the_commands_that_remove_it(
     assert again.certainty is ServiceCertainty.SUCCEEDED, capsys.readouterr().err
 
 
+def test_an_interrupted_cleanup_still_gives_the_commands_for_what_setup_left(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    machine = _machine(tmp_path, local=False)
+    env = machine[0]
+
+    def ended(script: str) -> None:
+        if "print('COMPENSATED')" in script:
+            with _paths(env)[0].open("a") as out:
+                out.write("# mine\n")
+        if "return 'CLEANED'" in script:
+            raise KeyboardInterrupt
+
+    result = _setup(machine, _front(tmp_path, env, start=_NEVER_UP["crashes"]), TOKEN, local=False, before=ended)
+
+    assert isinstance(result.interruption, KeyboardInterrupt) and result.compensated is False
+    err = capsys.readouterr().err
+    assert err.count("node-1: setup could not prove") == 1 and len(_by_hand(err).splitlines()) == 2
+
+
 def _loop_nobody_knows(env: dict[str, str]) -> None:
     """A Worker loop that only the process list shows; systemd did not start it."""
     other = Path(env["DGXM_TEST_PROC"]) / "77"

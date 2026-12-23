@@ -303,6 +303,54 @@ def test_a_failed_start_whose_loop_stays_says_so_and_the_next_start_names_that_l
     assert box.started.read_text().split() == [left]
 
 
+def _unit_with_its_loop(box: Box, address: str) -> Path:
+    """A user manager with one unit: its start runs the loop of ``box``, its stop signals that loop and reads
+    whether it ended, and ``show`` answers only the properties it is asked for. Returns the file of the loop's pid."""
+    box.with_unit()
+    main = box.home / "main-pid"
+    _tool(box.tools, "systemctl", f"""echo "$*" >> "{box.calls}"
+main="{main}"; pid=$(cat "$main" 2>/dev/null); state=inactive; sub=dead
+if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then state=active; sub=running; else pid=0; fi
+case " $* " in
+  *" start "*) "{box.tools}/worker-python" -m dgx_monarch.cli.worker_loop --address {address} >/dev/null 2>&1 </dev/null &
+    echo $! > "$main";;
+  *" stop "*) [ "$pid" = 0 ] || {{ kill "$pid"; sleep 0.3; }};;
+  *" is-active "*) echo $state; [ $state = active ] || exit 3;;
+  *" show "*) for line in LoadState=loaded "FragmentPath={box.unit}" DropInPaths= ActiveState=$state SubState=$sub MainPID=$pid Job=; do
+      case " $* " in *" --property=${{line%%=*}} "*) echo "$line";; esac
+    done;;
+esac
+exit 0
+""")
+    return main
+
+
+@pytest.mark.parametrize("ends", [True, False], ids=["the loop ends", "the loop stays"])
+def test_a_failed_start_of_a_unit_stops_the_unit_and_says_whether_its_loop_ended(box, monkeypatch, capsys, ends):
+    """systemd starts a unit whose loop ended again and again, so only the unit's own stop makes a failure final."""
+    monkeypatch.setattr(lifecycle_generation, "_OPERATIONS_RUNNER", lifecycle_generation._OPERATIONS_LIBRARY
+                        + "loop_stop_s=1\n" + lifecycle_generation._GENERATION_DISPATCH)
+    monkeypatch.setattr(lifecycle_scripts, "LISTENER_WAIT_S", 0)
+    # The pid in the port makes the address, by which the loop is found, this run's own.
+    address = f"tcp://192.0.2.10:{20000 + os.getpid() % 40000}"
+    main = _unit_with_its_loop(box, address)
+    box.loop(("" if ends else "trap '' TERM; ") + f"exec \"{sys.executable}\" -c 'import time; time.sleep(120)' \"$@\"")
+
+    assert lifecycle.up(box.config(address), sync=False) is (False if ends else None)
+    output = capsys.readouterr().out
+    # The stop of the old unit, the start, and the stop that the cleanup sends.
+    assert [verb for verb in box.verbs() if verb in ("stop", "start")] == ["stop", "start", "stop"]
+    pid = int(main.read_text())
+    if ends:
+        assert f"worker: FAILED ({address}, systemd)" in output and "UNKNOWN" not in output
+        assert "the last log line" in output
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+    else:
+        assert "worker: UNKNOWN (the new loop was not seen listening in time" in output and "FAILED" not in output
+        os.kill(pid, 0)  # still there, and not killed
+
+
 def test_a_start_that_cannot_lock_the_record_says_so_and_that_a_loop_may_be_there(box, tmp_path, monkeypatch, capsys):
     """It said only that a marker was missing, also with its new loop alive, as after the first start here."""
     program = tmp_path / "locking_loop.py"

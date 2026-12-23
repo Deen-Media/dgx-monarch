@@ -328,3 +328,14 @@ for (const [kind, saved] of [
     else assert.deepEqual(data.draft, { kept: 'saved content' }, 'not the current workspace');
     assert.deepEqual(view.form().slice(1, 3), ['', '']);
   });
+
+test('a question for an older revision closes when the list shows a newer one', async () => {
+  const { view, rows, calls } = await library([row('ink')], '', 1);
+  view.ask(row('ink'));
+  assert.deepEqual(view.asked(), ['ink']);
+  rows[0] = row('ink', 2);
+  view.set({ snapshot: snapshotOf(rows, 1) });
+  flushSync();
+  await settle();
+  assert.deepEqual([view.ids(), view.asked(), calls], [['ink'], [], []]);
+});
