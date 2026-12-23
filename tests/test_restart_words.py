@@ -55,12 +55,13 @@ NO_WORDS = {
     ("cli/update_end_state.py", "every Worker stopped: when every host's link names the old"): "no Worker runs",
     ("cli/update_release_report.py", "every Worker is stopped: on "): "no Worker runs",
 }
-# The same for the documents, where the advice reads "run `dgxm up`" or "rerun `dgxm install-service`".
+# The same for the documents, where the advice reads "run `dgxm restart`" or "rerun `dgxm install-service`".
 NO_WORDS_IN_DOCUMENTS = {
     ("INSTALL.md", "After a hand-edited or `dgxm init` config, run `dgxm up`"):
         "the first start of a new installation, whose hosts run no Worker yet",
     ("TROUBLESHOOTING.md", "once no other ComfyUI renders on these Workers, run `dgxm up`"): "its own words",
     ("INSTALL.md", "so finish or stop the others first."): "its own words",
+    ("TROUBLESHOOTING.md", "Finish or stop the other renders"): "its own words",
 }
 
 
@@ -173,7 +174,8 @@ def test_the_documents_name_the_other_renders_before_they_advise_a_start():
         # Each paragraph, list item and table row is read by itself.
         for block in re.split(r"\n(?=\s*(?:\n|[-*|] ?|\d+\. ))", path.read_text()):
             text = " ".join(block.split())
-            advice = re.search(r"\b(?:re)?run `dgxm (?:up|install-service)\b", text, re.IGNORECASE)
+            advice = re.search(
+                r"\b(?:re)?run `dgxm (?:restart|up|install-service|update(?! --verify))\b", text, re.IGNORECASE)
             if advice is None or restart_words.OTHERS_FIRST in text[:advice.start()].replace("Finish", "finish"):
                 continue
             reasons = {key for key in NO_WORDS_IN_DOCUMENTS if key[0] == path.name and key[1] in text}

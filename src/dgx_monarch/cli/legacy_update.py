@@ -318,14 +318,15 @@ def _run_locked(
             print("worker torchmonarch pin install failed; workers were not restarted", file=sys.stderr)
             return 1
         config_args = ["--config", str(config.source)] if config.source else []
-        if subprocess.run(
-            _installed_command(repo, [*config_args, "restart"], expected_source_manifest), text=True
-        ).returncode:
-            return 1
-        doctor = subprocess.run(
-            _installed_command(repo, [*config_args, "doctor"], expected_source_manifest), text=True
-        )
-        return 0 if doctor.returncode == 0 else 1
+        for verb in ("restart", "doctor"):
+            code = subprocess.run(
+                _installed_command(repo, [*config_args, verb], expected_source_manifest), text=True).returncode
+            if code == probe_certainty.UNKNOWN_EXIT or code < 0:
+                # Exit 1 all the same: from here on 75 would tell Studio that nothing was changed.
+                print(f"the update is installed, but its {verb} is not confirmed; read `dgxm status` before you "
+                      "run the update again", file=sys.stderr)
+            if code:
+                return 1
     return 0
 
 

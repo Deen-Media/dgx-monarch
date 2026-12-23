@@ -504,14 +504,16 @@ def _still_queued(driver: str, bounded_s: float, own_client: str = "") -> list[s
 
     With ``own_client`` the prompts that client queued do not count, and work
     one read found stands until a later read says otherwise, so a read that
-    fails after it only costs that poll. The deadline is on the monotonic clock:
+    fails after it only costs that poll. Where no read has found work yet, a
+    failed one is asked once more, two seconds later and whatever the bound,
+    before the failure is raised. The deadline is on the monotonic clock:
     a wall clock stepped by NTP mid-wait would end it early or stretch it. Both
     the HTTP request timeout and the retry pause clamp to the remaining budget,
-    and no request is sent once the bound has expired.
+    and no other request is sent once the bound has expired.
     """
     deadline = time.monotonic() + bounded_s
     queued: list[str] = []
-    first = True
+    first, retried = True, False
     while True:
         remaining = bounded_s if first else deadline - time.monotonic()
         if not first and remaining <= 0:
@@ -520,8 +522,12 @@ def _still_queued(driver: str, bounded_s: float, own_client: str = "") -> list[s
         try:
             queued = _queued_ids(get(f"{driver}/queue", timeout=timeout), own_client)
         except (OSError, ValueError):
-            if not (own_client and queued):
+            if not own_client or (retried and not queued):
                 raise
+            if not queued:
+                retried = True
+                time.sleep(2)
+                continue
         first = False
         if not queued:
             return queued
@@ -559,9 +565,10 @@ def others_queued(driver: str, client_id: str, bounded_s: float = 0.0) -> str:
 
     Asked before the runner replaces the fleet, since that work would lose it.
     ``bounded_s`` gives the work that long to finish. The sweep's own prompt may
-    still be there after a signal, so it is told apart by its client id. A queue
-    whose first read fails answers "", as the caller's next request to the same
-    driver says what is wrong with it.
+    still be there after a signal, so it is told apart by its client id. One lost
+    read is asked again. A queue that cannot be read twice in a row answers "":
+    the driver is then most likely gone, and the caller goes on to its next
+    request, which says so, instead of waiting here.
     """
     try:
         others = _still_queued(driver, bounded_s, client_id)

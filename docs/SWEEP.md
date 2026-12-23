@@ -450,8 +450,11 @@ worker loops before the next session. The cell records stand. A session that
 ends while another client's work is queued leaves the fleet to that work: it
 skips the recycle, `close_recycle` says so, and the runner exits 3. The runner
 asks the driver for such work before the recycle, whether the session finished
-its cells, stopped early or found a rejected template. Only a wedge (section 5)
-recycles without that question, because it asks for a driver restart.
+its cells, stopped early or found a rejected template. A read of the queue that
+fails is made once more after two seconds, so one lost answer does not count as
+an empty queue; after two failed reads the runner goes on to the recycle. Only
+a wedge (section 5) recycles without that question, because it asks for a
+driver restart.
 
 **To stop a run early**, send the runner a plain `kill`, or Ctrl-C where it
 runs in the foreground: the launch above detaches it from the terminal. It

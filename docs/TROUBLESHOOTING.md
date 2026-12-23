@@ -3059,10 +3059,10 @@ end them. A loop that is still there fails the stop with its host and pid. `ps
 when a unit is installed beside that loop, because the old loop still holds the
 port. `dgxm up` and `dgxm install-service` tell an old loop to end and wait for
 it the same way, and start nothing beside one that is still there. Once it is
-gone, run `dgxm restart`, or `dgxm down` if the Worker is to stay stopped. A
-unit's own loop is systemd's to end: it ends the loop with its actors, and
-kills what is left after the unit's stop time (90 s for a unit that `dgxm
-install-service` wrote).
+gone, finish or stop every other render on these Workers, then run `dgxm
+restart`, or `dgxm down` if the Worker is to stay stopped. A unit's own loop is
+systemd's to end: it ends the loop with its actors, and kills what is left
+after the unit's stop time (90 s for a unit that `dgxm install-service` wrote).
 
 `dgxm down` sweeps after stopping the service, including its children;
 `dgxm up` sweeps only orphans. `dgxm restart` uses both. A host is not reported
@@ -7023,10 +7023,12 @@ last log lines. When a check refuses after the copy, the line under it says how
 far the host got (the package updated and no unit changed, the new unit file in
 place, or in place and enabled) and that no loop was stopped: remove what it
 names or fix the manager, finish or stop every other render on these Workers,
-then rerun `dgxm install-service`. When the connection drops or the answer does
-not come in time after the copy, the host reads `UNKNOWN (the install did not
-confirm its end: ...)`, because its Worker may run or be stopped: read `dgxm
-status`, then rerun the install.
+then rerun `dgxm install-service`. When systemd itself refuses the restart, the
+line says so: the unit is enabled and systemd may still try it again, so read
+`dgxm status` first. When the connection drops or the answer does not come in
+time after the copy, the host reads `UNKNOWN (the install did not confirm its
+end: ...)`, because its Worker may run or be stopped: read `dgxm status`,
+finish or stop every other render on these Workers, then rerun the install.
 
 **The drop-in refusal.** systemd reads `dgxm-worker.service.d/*.conf` after
 the unit. An override can replace `ExecStart=` while the unit body remains

@@ -215,6 +215,7 @@ echo UNIT_ENABLED
 echo UNIT_STOP_SENT
 systemctl --user stop {UNIT_NAME} || true
 dgxm_loop_gone FAILED_STRAY_ACTIVE
+echo UNIT_RESTART_ASKED
 systemctl --user restart {UNIT_NAME}
 echo UNIT_RESTARTED
 {unit_listens_shell(UNIT_NAME)}
@@ -257,6 +258,9 @@ fi
         reached = (
             "The new unit file is in place and the unit was restarted, so its Worker may run"
             if "UNIT_RESTARTED" in lines
+            else "The new unit file is in place and enabled; systemd did not confirm the restart and may still try "
+            "it again, so read `dgxm status` first"
+            if "UNIT_RESTART_ASKED" in lines
             else "The new unit file is in place and enabled; the unit was told to stop and was not started again"
             if "UNIT_STOP_SENT" in lines
             else "The new unit file is in place and enabled, but the unit was not started and no loop was stopped"

@@ -3870,7 +3870,17 @@ sections after them list every change.
   because it refuses while an actor runs.
 - `dgxm init` no longer ends with the advice to run `dgxm up` when it has just
   started the Workers itself. It then names `dgxm doctor` and `dgxm status`
-  only.
+  only. Both of its questions about the worker services now say that a yes
+  restarts a Worker that already runs, which ends every render on it. A start
+  that was not confirmed is no longer called failed: `dgxm init` says to read
+  `dgxm status` first and exits 75, as `dgxm up` does.
+- A plain `dgxm update` whose Worker restart, or the `dgxm doctor` after it,
+  could not confirm its outcome says so and names `dgxm status` before another
+  update, where it ended with exit 1 and nothing of its own to say. The exit
+  code stays 1.
+- `dgxm install-service` says that systemd may still start the Worker when it
+  refuses the restart. It said that the unit was not started again, while
+  systemd could bring it up seconds later.
 - Ctrl-C ends a `dgxm` command with one line, where it printed a Python stack.
   It says that the last step of a command that changes something may be half
   done, and points to `dgxm status` for the Workers that run. A shell
@@ -5541,6 +5551,9 @@ sections after them list every change.
   ran, and refuses an output path it cannot write before the first render. The
   campaign export accepts a leg whose memory sampler failed
   ([SWEEP](docs/SWEEP.md#4-running-a-scoped-sweep)).
+- Fix: one read of ComfyUI's queue that broke off no longer counts as an empty
+  queue in the sweep. The runner replaced the fleet under another client's
+  queued work then; it now reads once more after two seconds.
 - Fix: the sweep no longer replaces the fleet under another client's queued
   work. A session that finished its cells, or ended on a rejected template,
   recycled the fleet without asking, and so did the replacements at session

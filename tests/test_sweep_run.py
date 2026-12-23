@@ -2374,6 +2374,38 @@ def test_a_session_whose_queue_cannot_be_read_still_closes(monkeypatch, tmp_path
     assert code == 0 and summary["close_recycle"] == "ok" and rig.recycles() == 2
 
 
+@pytest.mark.parametrize("lost", ["between cells", "at the close"])
+def test_one_lost_queue_read_does_not_take_the_fleet_from_other_work(monkeypatch, tmp_path, lost):
+    # One read that broke off counted as an empty queue, so the fleet was replaced
+    # under the prompt another client had queued.
+    cells = [_plain_cell(), _plain_cell(id="bbb222", preset="uly2")]
+    _session_config(tmp_path, cells)
+    _quiet_rig(monkeypatch)
+    rig = _QueueDriver(monkeypatch)
+    _stepped_clock(monkeypatch, rig, float("inf"))
+    monkeypatch.setattr(run, "clear_graph", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(run, "queue_and_wait", lambda *_args: (1.0, {}, "", "p1"))
+    ran: list[str] = []
+
+    def once() -> None:
+        rig.on_queue = lambda: None
+        raise ConnectionError("one read broke off")
+
+    def rendered(cell, *_args, **_kwargs):
+        ran.append(cell["id"])
+        if len(ran) == (1 if lost == "between cells" else 2):
+            rig.rows, rig.on_queue = [[1, "tab", {}, {"client_id": "another"}, []]], once
+        return {"observed": "render", "verdict": "PASS", "findings": [], "legs": {}}
+
+    monkeypatch.setattr(run, "run_cell", rendered)
+    code, summary = _stopped_session(tmp_path)
+    assert code == run.OTHER_WORK_EXIT and [row[1] for row in rig.rows] == ["tab"]
+    assert "another client's work is still queued (1 prompt(s))" in summary["other_work"]
+    assert summary["close_recycle"] == run.CLOSE_LEFT_TO_OTHER_WORK
+    # The recycle of the open, and of the reset between the cells where nothing was queued yet.
+    assert (len(ran), rig.recycles()) == ((1, 1) if lost == "between cells" else (2, 2))
+
+
 def _stepped_clock(monkeypatch, rig: _QueueDriver, leaves_after_s: float) -> None:
     """A clock only sleep moves; the other client's work leaves the queue at that time."""
     now = [1000.0]

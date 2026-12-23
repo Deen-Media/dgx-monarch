@@ -4100,6 +4100,7 @@
       "test_dynamic_waiver_never_softens_a_bit_identical_contract": "ea846b461f3b4db1",
       "test_interleaved_waiver_rows_keep_the_matching_render_proof": "f7552722dacbc24d",
       "test_no_pass_survives_a_finding_against_the_same_cell": "6619db6368ffea79",
+      "test_one_lost_queue_read_does_not_take_the_fleet_from_other_work": "cfc5999cdf47c7fa",
       "test_report_renders_a_blocked_record": "aa4d2d8b718cba6e",
       "test_resolved_cfg_degree_reads_the_preset_and_the_auto_row": "80705e77e7e9b678",
       "test_run_leg_does_not_drain_a_blank_prompt_id": "a7ad8b5558590e4d",

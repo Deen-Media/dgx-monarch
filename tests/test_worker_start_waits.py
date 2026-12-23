@@ -515,6 +515,27 @@ def test_an_install_that_ended_early_says_how_far_it_came_in_words(monkeypatch, 
     assert lines[begin:begin + len(said)] == said and not MARKER.search(output)
 
 
+@pytest.mark.parametrize("refused", [True, False])
+def test_an_install_whose_restart_systemd_refused_says_that_it_may_still_start(box, monkeypatch, capsys, refused):
+    """The unit has Restart=on-failure, so systemd may bring the Worker up seconds later."""
+    box.no_processes()
+    _listener_seen_at_look(monkeypatch, box, 1)
+    if refused:
+        tool = box.tools / "systemctl"
+        tool.write_text(tool.read_text().replace(
+            'case " $* " in\n', 'case " $* " in\n  *" restart "*) echo "Job for dgxm-worker.service failed" >&2; '
+            "exit 1;;\n", 1))
+    assert lifecycle.install_systemd(box.config()) is not refused
+    output = capsys.readouterr().out
+    assert "restart" in box.verbs() and not MARKER.search(output)
+    if refused:
+        assert ("    The new unit file is in place and enabled; systemd did not confirm the restart and may still try "
+                "it again, so read `dgxm status` first.\n    stderr: Job for dgxm-worker.service failed\n") in output
+        assert "was not started again" not in output
+    else:
+        assert "worker: systemd unit active" in output
+
+
 # A script that never ran
 
 

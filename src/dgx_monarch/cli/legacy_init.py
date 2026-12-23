@@ -13,11 +13,14 @@ from ..config import (
 from ..config_schema import ClusterConfigError, validate_ssh_host
 from ..constants import DEFAULT_NCCL_MASTER_PORT, DEFAULT_WORKER_PORT
 from ..restart_words import OTHERS_FIRST
-from . import lifecycle
+from . import lifecycle, probe_certainty
 from .ask import ask
 from .setup_config_io import apply_config, private_roundtrip, read_snapshot, rollback_config
 from .setup_config_lock import SetupConfigLock, SetupConfigLockUnavailable
 from .setup_config_transaction import ConfigTransaction
+
+# `dgxm up` and `dgxm install-service` start a loop that already runs again, so both questions say it.
+_ENDS_RENDERS = "(a Worker that already runs is restarted, which ends every render on it)"
 
 
 def _reason(exc: Exception) -> str:
@@ -153,20 +156,26 @@ def _run(args: object) -> int:
 
             try:
                 install = ask(
-                    "install and start the worker services as systemd user units now? [y/N] ").strip().lower() == "y"
+                    f"install and start the worker services as systemd user units now {_ENDS_RENDERS}? [y/N] "
+                ).strip().lower() == "y"
                 start = not install and ask(
-                    "start the worker service now (through its systemd unit if one exists, else nohup)? [Y/n] "
+                    "start the worker service now, through its systemd unit if one exists, else nohup "
+                    f"{_ENDS_RENDERS}? [Y/n] "
                 ).strip().lower() in ("", "y")
             except EOFError:
                 print(f"\nno answer could be read: {dest} is written, and no worker service was installed or "
                       f"started; next: {first}dgxm up && dgxm doctor && dgxm status")
                 return 2
-            lifecycle_ok = True
+            settled: bool | None = True
             if install:
-                lifecycle_ok = lifecycle.install_systemd(config) is True
+                settled = lifecycle.install_systemd(config)
             elif start:
-                lifecycle_ok = lifecycle.up(config) is True
-            if not lifecycle_ok:
+                settled = lifecycle.up(config)
+            if settled is None:
+                print("the worker start is not confirmed and may still finish; read `dgxm status` before you "
+                      "start it again")
+                return probe_certainty.UNKNOWN_EXIT
+            if not settled:
                 print(f"worker setup failed; fix the error above, then {first}run `dgxm install-service` or `dgxm up`")
                 return 1
     except SetupConfigLockUnavailable:

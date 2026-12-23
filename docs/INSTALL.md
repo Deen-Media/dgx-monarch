@@ -675,7 +675,10 @@ interactive `dgxm init`. After a hand-edited or `dgxm init` config, run
 `dgxm up`, then `dgxm doctor`. `dgxm init` needs an answer to each question.
 When it can read none, as with `</dev/null` or under `nohup`, it stops with
 exit 2 and says whether the config was written; it installs and starts no
-Worker service then.
+Worker service then. A yes to either question about the worker services restarts
+a Worker that already runs, which ends every render on it. When that start is
+not confirmed, `dgxm init` exits 75; read `dgxm status` before you start it
+again.
 
 Stop ComfyUI on the driver before an apply that installs or starts a Worker
 service. Setup refuses that transaction while a local driver, a Render session
@@ -1365,7 +1368,8 @@ Read this before the first update from 1.4.0, in this order. An install on
    1.4.0 started it on a plain source directory. A plain `dgxm update` would
    stop there with the checkout, the driver's package and the torchmonarch pin
    on every host already moved, and the Workers still on the old loop. If yours
-   stopped there, remove the files the refusal names and run `dgxm restart`
+   stopped there, remove the files the refusal names, finish or stop every other
+   render on these Workers, then run `dgxm restart`
    ([TROUBLESHOOTING #90](TROUBLESHOOTING.md#90-install-service-or-uninstall-refuses-an-existing-worker-unit)).
    A diagnostic switch that a drop-in set goes into `worker.env` (item 22).
 
@@ -1912,9 +1916,10 @@ Read this before the first update from 1.1.0, in this order.
    every render on these Workers, so finish or stop the others first.
 4. Do not add a `[monarch]` table before you update: the 1.1.0 loader rejects
    it. If a plain update stopped with "unsupported key(s): monarch", install
-   `xxhash` as point 6 says, then rerun `dgxm update` to finish it; on an
-   install whose Workers run from release slots, follow TROUBLESHOOTING #118
-   instead. Remove the table again before any return to 1.1.0.
+   `xxhash` as point 6 says, finish or stop every other render on these
+   Workers, then rerun `dgxm update` to finish it; on an install whose Workers
+   run from release slots, follow TROUBLESHOOTING #118 instead. Remove the
+   table again before any return to 1.1.0.
 5. From release 1.2.0 on, a mesh build refuses three kinds of ambient
    environment variable: `OTEL_EXPORTER_OTLP_ENDPOINT` while export is off, a
    `MONARCH_RDMA_*` name the policy does not set, and a variable the policy
@@ -1989,7 +1994,9 @@ restarts.
 
 Plain `dgxm update` is the compatibility path. Its Worker restart ends every
 actor on every host, whoever started it, so finish or stop every other render on
-these Workers first; a verified update refuses while an actor runs. It installs
+these Workers first; a verified update refuses while an actor runs. When that
+restart, or the `dgxm doctor` after it, cannot confirm its outcome, plain update
+exits 1 and says so; read `dgxm status` before you run it again. It installs
 both torchmonarch
 and dgx-monarch with `--no-deps`. Neither mode resolves or replaces torch,
 NCCL, xfuser, yunchang, or optional extras; each moves only torchmonarch, to
@@ -2286,14 +2293,15 @@ every host, restart starts again every Worker whose stop began, even when the
 connection then dropped or the stop did not answer in time, and reports the
 others. The one exception is a host where a loop started without a unit is still
 there 10 s after it was told to end: that loop is named, not killed, and no
-Worker is started beside it, an installed unit included. Run `dgxm restart` once
-the loop is gone. A stop waits long enough for the longest unit
-stop (systemd's default of 90 s for a unit `dgxm install-service` wrote) and
-the actor sweep after it; the hosts stop one after the other, and each says
-before its stop how long it can take. A start has the same room for the old
-unit's stop, and says so in the same way. A syncing `dgxm up` runs the same
-checks on each host before it copies the package there, so a host whose start
-will refuse gets no new package under its running Worker.
+Worker is started beside it, an installed unit included. Once the loop is gone,
+finish or stop every other render on these Workers, then run `dgxm restart`. A
+stop waits long enough for the longest unit stop (systemd's default of 90 s for
+a unit `dgxm install-service` wrote) and the actor sweep after it; the hosts
+stop one after the other, and each says before its stop how long it can take. A
+start has the same room for the old unit's stop, and says so in the same way. A
+syncing `dgxm up` runs the same checks on each host before it copies the
+package there, so a host whose start will refuse gets no new package under its
+running Worker.
 
 A clean successful update removes its temporary controller snapshot. Failed
 or interrupted runs retain it and print its recovery location. Preserve it
