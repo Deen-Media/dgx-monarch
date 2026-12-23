@@ -31,6 +31,7 @@ import torch
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
 from . import base, scale_rows
+from . import qwen_image21_cache_agreement as cache_agreement
 from .adaln_parity_blocks import bind_blocks, bind_qwen21_norm_parity, with_norm_rows
 from .attention_inputs import note_preferred_attention
 from .attention_patches import assert_no_foreign_attention_override
@@ -84,13 +85,17 @@ def agree_prefix_cache(cache: Any, cached: bool, device: torch.device) -> tuple[
     branch: any unavailable cache recomputes uncached everywhere; a mixed
     filled/unfilled cohort refills every selected slot.  ``PoseBranchCache.put``
     replaces an existing block entry, so refilling a selected native hit is
-    supported without transferring cache ownership between ranks.
+    supported without transferring cache ownership between ranks.  A rank that
+    ComfyUI's bookkeeping stopped passes ``(None, True)``, and every rank stops,
+    unless one has no cache at all and none is needed.
     """
     local = torch.tensor((cache is not None, cached), dtype=torch.bool, device=device)
     cohort = sp_gather(local, 2 * base.sp_world(), dim=0).reshape(base.sp_world(), 2)
-    if not bool(cohort[:, 0].all()):
-        return None, False
-    return cache, bool(cohort[:, 1].all())
+    state = int((2 * cohort[:, 0] + cohort[:, 1]).min())
+    if state == cache_agreement.STOPPED:
+        cache_agreement.stop()
+    return (None, False) if state == cache_agreement.NO_CACHE else (
+        cache, state == cache_agreement.FILLED)
 
 
 def _optimized_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, heads: int,
@@ -206,6 +211,15 @@ class QwenImage21Adapter(Adapter):
             )
         )
 
+    def prepare_base_model(self, base_model) -> None:
+        """Bind one choice of ComfyUI's older prefix cache for the ranks of a call, on every
+        topology: without a sequence-parallel degree stock's own forward makes that choice."""
+
+        def select_prefix_cache(self, key, cache_bytes, device, options):
+            return cache_agreement.select_alike(self, key, cache_bytes, device, options)
+
+        self.bind(base_model.diffusion_model, "select_prefix_cache", select_prefix_cache)
+
     def inject_usp(self, diffusion_model, ctx: InjectionContext) -> None:
         # Do not retain a slot from a prior injection. Comfy enables its
         # one-sampling-run cache when it attaches the active patcher; the
@@ -302,10 +316,15 @@ class QwenImage21Adapter(Adapter):
                 )
                 cache_bytes = (2 * len(self.transformer_blocks) * B * prefix_len
                                * self.inner_dim * states.element_size())
-                cache, cached = self.select_prefix_cache(
-                    key, cache_bytes, x.device,
-                    {"device": cache_device, "dtype": cache_dtype},
-                )
+                try:
+                    cache, cached = self.select_prefix_cache(
+                        key, cache_bytes, x.device,
+                        {"device": cache_device, "dtype": cache_dtype},
+                    )
+                except RuntimeError as exc:
+                    if not cache_agreement.is_stop(exc):
+                        raise
+                    cache, cached = None, True  # the other ranks hear it below
             # Cache eligibility and selection are local (the native enable flag,
             # comfy's memory checks), but a requested cache needs one forward
             # structure across the SP group. An ineligible rank contributes ``None``.

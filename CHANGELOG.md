@@ -3767,13 +3767,29 @@ sections after them list every change.
   conditioning it runs. With the same settings and an NVFP4 file without a
   static input scale, the ranks also agree before each call to read, to fill or
   to go without the cache, so a scheduled prompt, or a cache that only one
-  Spark has the memory for, does not leave one waiting for the other. The cache
-  devices `cpu` and `gpu`, and `auto` with `comfy_managed` off, do not have
-  that agreement yet; the device `off` does not need it. On the CPU, with
-  ComfyUI 0.45.0, 0.49.1 and a recent master, each rank equals ComfyUI's own
-  cached steps on that conditioning bit for bit, and two NVFP4 ranks issue the
-  same exchanges; no hardware test has run it yet ([TROUBLESHOOTING
+  Spark has the memory for, does not leave one waiting for the other. On the
+  CPU, with ComfyUI 0.45.0, 0.49.1 and a recent master, each rank equals
+  ComfyUI's own cached steps on that conditioning bit for bit, and two NVFP4
+  ranks issue the same exchanges; no hardware test has run it yet
+  ([TROUBLESHOOTING
   #134](docs/TROUBLESHOOTING.md#134-a-qwen-image-21-ulysses-render-with-the-cache-device-auto-refuses-on-comfyui-503d785f0-or-later)).
+- Fix: a Qwen Image 2.1 render whose cache device is `cpu` or `gpu`, or `auto`
+  with `comfy_managed` off, no longer waits for the stall budget when its ranks
+  find that cache in different states. Each rank chose alone. With an NVFP4
+  file without a static input scale on cfg2, or with FSDP, one rank then ran
+  each block twice and the other once. With any file, a prompt scheduled over
+  timestep ranges stopped one rank and left the other waiting: on cfg2 beside a
+  negative of equal length, and on Ulysses where only one Spark had room for
+  the cache. The ranks that work on one image now choose together. Where only
+  one Spark has room for the cache, ranks that share a model call go without
+  it, and the render completes. A scheduled prompt that ComfyUI's own cache
+  cannot follow, which ends a render on one GPU too, stops these ranks at that
+  step, or later, if at all, where each runs its own conditioning, with a
+  message that names the way out. The next render runs on the same fleet,
+  except under data parallelism, where the fleet restarts as before. On the
+  CPU, with ComfyUI 0.45.0, 0.49.1 and a recent master, two ranks give one
+  GPU's output at every step it completes; no hardware test has run it yet
+  ([TROUBLESHOOTING #134](docs/TROUBLESHOOTING.md#134-a-qwen-image-21-ulysses-render-with-the-cache-device-auto-refuses-on-comfyui-503d785f0-or-later)).
 - Fix: Krea 2 refuses a `post_input`, `attn1_patch` or `attn1_output_patch`
   patch on a split layout as class P. The refusal carried no class, so the
   driver took it for a fault and restarted the Workers. Every rank refuses

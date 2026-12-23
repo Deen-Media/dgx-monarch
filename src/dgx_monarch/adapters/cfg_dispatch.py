@@ -28,6 +28,7 @@ from ..log import get_logger
 from ..refusal import RefusalClass, refusal
 from .attention_patches import assert_cfg_attention_output_patches_safe
 from .base import Adapter, UnsupportedModelError, cfg_rank, cfg_world
+from .qwen_image21_cache_agreement import run_own_calls
 
 log = get_logger(__name__)
 
@@ -410,8 +411,12 @@ def make_cond_dispatch_wrapper(adapter: Adapter, *, sharded_weights: bool = Fals
             entry if start <= index < stop else None
             for index, entry in enumerate(conds)
         ]
-        with _dispatch_scope():
-            local = executor(*bound.args, **bound.kwargs)
+
+        def own_calls():
+            with _dispatch_scope():
+                return executor(*bound.args, **bound.kwargs)
+
+        local = run_own_calls(own_calls, bound.arguments, sharded_weights)
         return _gather_cond_outputs(local, count, world, start, stop, x_in)
 
     return cond_dispatch_wrapper

@@ -1185,6 +1185,8 @@ _OFF_LOOP_BY_CONSTRUCTION = {
         "the dedicated dgxm-metrics daemon body, bounded stdlib queue.Queue.get",
     ("adapters/mage_nvfp4_scale.py", "real_input"):
         "ContextVar read, not a monarch future",
+    ("adapters/qwen_image21_cache_agreement.py", "select_alike"):
+        "ContextVar read, not a monarch future",
     ("adapters/scale_rows.py", "spans"):
         "ContextVar read, not a monarch future",
     ("adapters/scale_rows.py", "check_streams_read"):

@@ -49,9 +49,10 @@ all.
 Where the family's Linears share an NVFP4 activation scale over the cfg ranks,
 each call of such a Linear is an all-reduce, so every rank must call the blocks
 equally often. Where the number of block calls follows something only one rank
-knows, the ranks must agree over the cfg group before the forward. Qwen Image
-2.1's writable prefix cache is such a case: a fill calls each block twice, a
-reuse once (`_agree_on_prefix_cache` in `cfg_parallel.py`).
+knows, the ranks must agree over the cfg group. Qwen Image 2.1's prefix caches
+are such a case: a fill calls each block twice, a reuse once.
+`adapters/qwen_image21_cache_agreement.py` settles the writable one before the
+forward and the older one where the forward picks it.
 
 `cfg_split_seam` names the comfy wrapper type the split installs on. The
 family's forward must build the `DIFFUSION_MODEL` executor. If it does not,
@@ -153,10 +154,14 @@ ComfyUI makes one call of one prompt and one of the other prompt with the
 negative.
 
 The dispatch costs one all-gather of `world * ceil(conds / world)` latent-sized
-tensors per sampler step. No family declares the dispatch seam; comfy applies
-it itself. The `cond dispatch` seam in `tests/canary/comfy_seam_contracts.py`
-holds the stock properties it relies on, the cond classes' own `can_concat`,
-and the pack's rule against ComfyUI's own `can_concat_cond` on real conds.
+tensors per sampler step. Where Qwen Image 2.1's older prefix cache is on and
+the weights are not sharded by `fsdp`, one flag a rank goes ahead of it, so
+that a rank which that cache stops does not leave its peer in the gather. Under
+`fsdp` the ranks agree inside each call. No family declares the dispatch seam;
+comfy applies it itself. The `cond dispatch` seam in
+`tests/canary/comfy_seam_contracts.py` holds the stock properties it relies on,
+the cond classes' own `can_concat`, and the pack's rule against ComfyUI's own
+`can_concat_cond` on real conds.
 
 A family that declares a pad rule for asymmetric cfg prompts (`"pad"` /
 `"pad+mask"`) shapes how the driver equalizes cond and uncond so ComfyUI keeps
@@ -242,11 +247,13 @@ it from `_inject_for_topology` on every load path (resident, the dual-model
 slots, the Gate cycle and the FSDP Gate cycle), right after it selects the
 adapter and before any sequence-parallel or cfg install, so it precedes the
 first `extra_conds` of every sample; an adapter without the attribute is left
-as it was. FLUX.3 and MOSS-Image use it to bind `extra_conds` on the base
-model (their paragraphs below). A hook that binds through `Adapter.bind` on
-the shared `BaseModel` instance survives the patcher clones a LoRA makes and
-the baked hot-swap arm, and one that reads the class function replaces rather
-than stacks on a repeat call.
+as it was. FLUX.3 and MOSS-Image use it to bind `extra_conds` on the base model
+(their paragraphs below). Qwen Image 2.1 uses it to bind `select_prefix_cache`
+on the diffusion model on every topology, because stock's own forward, which
+calls it, runs where there is no sequence-parallel degree. A hook that binds
+through `Adapter.bind` on the shared `BaseModel` instance survives the patcher
+clones a LoRA makes and the baked hot-swap arm, and one that reads the class
+function replaces rather than stacks on a repeat call.
 
 `inject_usp` binds, on the live diffusion model instance:
 

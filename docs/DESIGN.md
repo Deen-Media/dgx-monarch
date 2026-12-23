@@ -869,15 +869,37 @@ inside the forward, and a fill calls each block twice. With such a file the cfg
 ranks therefore agree on that cache before each call, in one all-gather of two
 flags a rank: all read, all fill, or none uses it. That is what ComfyUI does on
 one GPU, which refills every slot of a call when one is unfilled
-(`adapters/cfg_parallel.py`).
+(`adapters/qwen_image21_cache_agreement.py`).
 
-The older cache is not covered. ComfyUI's forward places it itself, in
-`select_prefix_cache`, for the devices `cpu` and `gpu`, and for `auto` with a
-static patcher (`comfy_managed` off). On cfg2 with such a file its ranks can
-still differ on a scheduled prompt, where ComfyUI on one GPU stops with an
-error one step after the switch, and on a host cache that only one box has room
-for, because the pin holds the device's free memory and not the host pin
-budget.
+ComfyUI's forward places the older cache itself, in `select_prefix_cache`, for
+the devices `cpu` and `gpu`, and for `auto` with a static patcher
+(`comfy_managed` off). The free-memory pin does not settle it: a host cache
+follows the pin budget of its own box, and the ranks can hold different slots.
+Every Worker therefore binds that method. It calls stock's, and the ranks that
+share the model call take the lowest of their answers: no cache, stopped, fill,
+reuse. Those ranks are the whole world under FSDP, whose weights every rank
+gathers in every block call, and otherwise the cfg group and the
+sequence-parallel group. A data-parallel group without FSDP shares nothing with
+another and chooses alone. While a cfg rank runs its part of a call that
+ComfyUI batched, the slot's key also holds the prefix of the whole call, so a
+rank fills and reuses at the steps one GPU does, and a slot never holds the
+activation scale of another pair.
+
+ComfyUI cannot find a slot of the older cache again once another stands before
+it, and stops with a torch error. No rank can render past that as one GPU
+would, so the ranks that share the render all refuse, class P. Without FSDP, a
+cfg rank that runs its own conditionings shares nothing inside the call, and
+the ranks may make different numbers of calls. It sends one flag before the
+gather of the predictions instead. On this path the pair stops when the slots
+of one rank fail. A GPU stops at the change itself where it looks up, after the
+changed prompt and in the same step, another one it already holds, and one step
+later otherwise. A rank with one prompt therefore stops one step after the
+change, and completes a render whose text changes at the last step. One GPU
+looks up both sides, so with some changes it stops one step before the pair,
+and at a change in the last step that the pair completes. ComfyUI looks the
+positive up first where the two differ in length, and the negative first where
+it splits an equal pair for memory. Under data parallelism the words carry no
+class, because another group may still be sampling.
 
 The estimate behind ComfyUI's load decision must count the rows the forward
 holds. ComfyUI prices the whole latent and every reference, and with UltraTex

@@ -103,6 +103,7 @@ on:
       - "tests/test_lora_shape_guard.py"
       - "tests/test_mage_flow_comfy_differential.py"
       - "tests/test_qwen_image21_adapter.py"
+      - "tests/test_qwen_image21_older_cache.py"
       - "tests/test_qwen_image21_prefix_cache.py"
       - "tests/test_adaln_parity_blocks.py"
       - "tests/test_ltx_comfy_exactness.py"
@@ -544,12 +545,14 @@ jobs:
       # model classes from master and compare the injected sequence-parallel
       # forwards with stock on CPU. The ordinary CI job has no ComfyUI. The
       # Qwen step also checks the writable prefix cache refusal against
-      # master's forward.
+      # master's forward, and that the ranks choose the older cache alike.
       - name: Qwen Image 2.1 native forward vs comfy master (CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
-        run: pytest -q tests/test_qwen_image21_adapter.py tests/test_qwen_image21_prefix_cache.py
+        run: >-
+          pytest -q tests/test_qwen_image21_adapter.py tests/test_qwen_image21_prefix_cache.py
+          tests/test_qwen_image21_older_cache.py
       # The fused-norm parity route (issue #54): the installed Flux-family and
       # Qwen Image 2.1 blocks still read the norm globals it keys on, a bound
       # real Flux block launches at stock's rows with stock's output, and two
@@ -805,6 +808,7 @@ jobs:
           tests/test_vae_encode_item.py
           tests/test_vae_decode_relief.py
           tests/test_qwen_image21_adapter.py
+          tests/test_qwen_image21_older_cache.py
           tests/test_qwen_image21_prefix_cache.py
           tests/test_adaln_parity_blocks.py
           tests/test_ltx_comfy_exactness.py

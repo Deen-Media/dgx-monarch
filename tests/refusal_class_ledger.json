@@ -1203,6 +1203,12 @@
       "waivable": false
     },
     {
+      "site": "adapters/qwen_image21_cache_agreement.py::stop::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "adapters/qwen_image21_prefix.py::distributed_prefix_cache_key::UnsupportedModelError#0",
       "class": "P",
       "guard": null,

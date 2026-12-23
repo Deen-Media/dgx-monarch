@@ -24,6 +24,7 @@ import torch
 
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
+from . import qwen_image21_cache_agreement as cache_agreement
 from .attention_patches import assert_cfg_attention_output_patches_safe
 from .base import Adapter, UnsupportedModelError, cfg_rank, cfg_world
 
@@ -357,52 +358,6 @@ def _all_gather_cfg(local):
     return get_cfg_group().all_gather(local.contiguous(), dim=0)
 
 
-def _prefix_cache_sets_the_reductions(model, transformer_options) -> bool:
-    """Whether a rank's writable prefix cache can decide how many all-reduces its
-    forward runs: the cache device is auto, the only one ComfyUI admits that
-    cache for, and Linears of the model share an activation scale over the cfg
-    ranks (NVFP4 without a static input scale, quant_activation_scale.py)."""
-    from .quant_activation_scale import coverage_of
-
-    policy = (transformer_options or {}).get("qwen_image21_cache") or {}
-    coverage = coverage_of(model)
-    return (policy.get("device", "auto") == "auto" and coverage is not None
-            and coverage.wrapped > 0 and "cfg" in coverage.reducers)
-
-
-def _agree_on_prefix_cache(arguments: dict, world: int) -> None:
-    """Have every cfg rank reuse, fill or go without its writable prefix cache alike.
-
-    A fill calls each block twice and a reuse once, so ranks that differ would
-    issue different numbers of all-reduces and wait until the stall budget. They
-    differ when one box admits no cache (ComfyUI checks local memory), and when
-    one side of a scheduled prompt changes, since a rank reads its own slots
-    alone. ComfyUI on one GPU refills every slot of a call when one is unfilled
-    and recomputes the prefix when it holds no cache; the ranks do the same, for
-    one small all-gather a call. The older cache of ``select_prefix_cache`` is not
-    covered: ComfyUI picks it inside the forward for the devices cpu and gpu, and
-    for auto under a static patcher (``comfy_managed`` off).
-    """
-    from comfy.ldm.qwen_image21.model import prefix_cache_key
-
-    x = arguments["x"]
-    slots = (arguments.get("prefix_cache") or {}).get(x.device) or []
-    filled = False
-    if slots:
-        key = prefix_cache_key(x, arguments["context"], list(arguments.get("ref_latents") or []),
-                               list(arguments.get("image_slots") or []))
-        rows = key.split([slot.cache_shape[0] for slot in slots])
-        filled = all(slot.key is not None and torch.equal(slot.key, own)
-                     for slot, own in zip(slots, rows, strict=True))
-    states = _all_gather_cfg(torch.tensor([bool(slots), filled], device=x.device))
-    every_held, every_filled = states.reshape(world, 2).all(dim=0).tolist()
-    if not every_held:
-        arguments["prefix_cache"] = None
-    elif not every_filled:
-        for slot in slots:
-            slot.key = None
-
-
 def make_cfg_parallel_wrapper(adapter: Adapter):
     """Build the keyed cfg-split wrapper for `adapter`'s family."""
     family = getattr(adapter, "family", "model")
@@ -478,7 +433,8 @@ def make_cfg_parallel_wrapper(adapter: Adapter):
         if isinstance(transformer_options, dict):
             assert_cfg_attention_output_patches_safe(transformer_options, family)
 
-        for name, value in list(bound.arguments.items()):
+        batched = dict(bound.arguments)
+        for name, value in batched.items():
             if name == variadic and isinstance(value, dict):
                 bound.arguments[name] = {
                     key: _slice_forward_argument(key, item, batch, world, rank)
@@ -489,9 +445,11 @@ def make_cfg_parallel_wrapper(adapter: Adapter):
                     name, value, batch, world, rank)
 
         # Read from facts every rank shares, so all of them exchange or none does.
-        if "prefix_cache" in signature.parameters and _prefix_cache_sets_the_reductions(
+        if "prefix_cache" in signature.parameters and cache_agreement.writable_cache_sets_the_reductions(
                 executor.class_obj, transformer_options):
-            _agree_on_prefix_cache(bound.arguments, world)
-        return _all_gather_cfg(executor(*bound.args, **bound.kwargs))
+            cache_agreement.agree_on_writable_cache(bound.arguments, world)
+        with cache_agreement.whole_call(executor, batched, transformer_options):
+            local = executor(*bound.args, **bound.kwargs)
+        return _all_gather_cfg(local)
 
     return cfg_parallel_wrapper

@@ -2608,7 +2608,8 @@ abandoned sample or reset. Older builds refused mid-forward and needed a
 Recycle. The worker guard remains a backstop. Requests without a resolved
 method, and `single`/`dp2`, are unaffected. This preflight cannot inspect
 `post_input`/`attn1_patch`: no shipped node transports those `model_options`
-patches into the resident spec, so those rely on the mid-forward guard.
+patches into the resident spec, so those rely on the mid-forward guard, which
+refuses class P on every rank, and the next render runs on the same fleet.
 
 <a id="44-lens-uly2-1-step-fidelity-nrms-013-016-pre-issue-132-historical"></a>
 
@@ -10238,24 +10239,52 @@ before dispatch, because it cannot see whether the Workers run dynamic VRAM.
 `select_prefix_cache` for them, as the sharded forward does. With a static
 patcher, when dynamic VRAM is off, `auto` takes it too and passes. On
 ComfyUI before 503d785f0, a071826fd included, `auto` passes as before. On cfg2
-and dp2 the adapter binds nothing, so stock's forward runs on each GPU with the
-new cache when stock admits it; no hardware test has measured that either. On
-cfg2 a prompt and a negative of equal text rows share one call with one cache
-slot each, and each GPU takes the slot of the conditioning it runs. Release
-1.4.0 handed both slots to both GPUs, and the render stopped at its first model
-call with "split_with_sizes expects split_sizes to sum exactly to 1". With an
-NVFP4 file whose Linears have no static input scale the two GPUs also agree
-before each call to read their slots, to fill both or to go without the cache,
-because a fill runs each block's activation exchange twice. That agreement
-covers the new cache only.
+and dp2 the adapter binds no forward, only the choice of the older cache, so
+stock's forward runs on each GPU with the new cache when stock admits it; no
+hardware test has measured that either. On cfg2 a prompt and a negative of
+equal text rows share one call with one cache slot each, and each GPU takes the
+slot of the conditioning it runs. Release 1.4.0 handed both slots to both GPUs,
+and the render stopped at its first model call with "split_with_sizes expects
+split_sizes to sum exactly to 1". With an NVFP4 file whose Linears have no
+static input scale the two GPUs also agree before each call to read their
+slots, to fill both or to go without the cache, because a fill runs each
+block's activation exchange twice. The older cache, which ComfyUI places
+through `select_prefix_cache` for the devices `cpu` and `gpu`, and for `auto`
+while `comfy_managed` is off, has an agreement of its own on every topology
+whose GPUs work on one image together, for every kind of file. On dp2 each GPU
+renders its own images and chooses alone, except under `fsdp`, which shares
+every call. Where only one Spark has room for the cache, GPUs that share one
+call go without it together, and the render completes as on one GPU without
+room.
 
 **Fix:** set the cache node's device to `gpu` or `cpu`, which keep the cache
 this release has measured, or to `off`. Or run on topology `single`: set the
-Init node to `mode=local` with `gpus_per_host=1`, which binds nothing and
-runs ComfyUI's own forward with the new cache. Fleet KSampler runs each job
-on one GPU with stock's forward, so it is not refused. The refusal stays
-until a hardware test compares a sharded `auto` render on such a ComfyUI with
-stock; as of 2026-10-22 none has run.
+Init node to `mode=local` with `gpus_per_host=1`, which binds no forward and
+runs ComfyUI's own with the new cache. Fleet KSampler runs each job on one GPU
+with stock's forward, so it is not refused. The refusal stays until a hardware
+test compares a sharded `auto` render on such a ComfyUI with stock; as of
+2026-10-22 none has run.
+
+**A render stops with "ComfyUI's Qwen Image 2.1 prefix cache cannot find a
+prompt again once it holds an earlier one":** the prompt or the negative is
+scheduled over timestep ranges, and the cache is the older one: the device is
+`gpu` or `cpu`, or `auto` while `comfy_managed` is off. ComfyUI's bookkeeping
+of that cache fails at the step where the text changes or at the one after it,
+on one GPU too, where it ends in torch's "Boolean value of Tensor with more
+than one value is ambiguous" or a size mismatch. The GPUs that work on one
+image together now stop at one step with the message above, class P, and the
+next render runs on the same fleet. Before 1.5.0, on cfg2 with a prompt and a
+negative of equal length only the GPU whose text had changed stopped, and the
+other waited until the stall budget ended the render. On Ulysses that happened
+only where one Spark alone had room for the cache. With room on both, and on
+dp2, no GPU was left waiting, but the render ended in torch's error and the
+fleet restarted. Under data parallelism the message carries no class, because
+another GPU may still be sampling, and the fleet still restarts as after any
+other error. Set the Qwen Image 2.1 Cache (DGX Monarch) node's device to `off`,
+or use one prompt for the whole render. On cfg2, `auto` with `comfy_managed` on
+uses the new cache, which takes a scheduled prompt. A render whose text changes
+only at its last step can still complete. This was tested on the CPU with
+ComfyUI 0.45.0, 0.49.1 and a recent master; no hardware test has run it.
 
 **A render fails with "The sample finished, but its result was dropped":**
 on ComfyUI after 0.47, stock's sampler loads a model state for one sampling

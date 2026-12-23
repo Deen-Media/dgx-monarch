@@ -3200,6 +3200,24 @@
       "test_pending_timeout_reports_only_terminal_cancel_failure": "b9754d21692cc526",
       "test_unanimous_worker_cancel_consumes_lease_once_and_keeps_mesh_clean": "2da0176413c03224"
     },
+    "tests/test_qwen_image21_older_cache.py": {
+      "test_a_box_that_gains_room_lets_both_fill": "784e8e97a215281a",
+      "test_a_rank_with_two_prompts_stops_where_one_gpu_does": "d68eaccfab6800c7",
+      "test_a_scheduled_pair_does_what_one_gpu_does_at_each_step": "335b4c9ae90a99ad",
+      "test_a_scheduled_prompt_in_a_call_of_its_own_stops_both_ranks": "c1669a4659c9ab2f",
+      "test_a_stop_beside_data_parallelism_carries_no_class": "f229480f8bf605b0",
+      "test_another_fault_keeps_its_own_error": "52d6fc4c6170a69e",
+      "test_ranks_that_share_no_exchange_choose_alone": "f69d2c7b0fdb4452",
+      "test_room_on_one_box_renders_as_one_gpu": "4d9eb6a31b717508",
+      "test_sharded_weights_keep_the_ranks_block_calls_alike": "f598657c62c0ab40",
+      "test_sharded_weights_take_one_answer_over_the_world": "4a5ba7e1b5a69bc9",
+      "test_the_cfg_pair_takes_the_lower_state_of_the_two": "29f295e2316221df",
+      "test_the_device_off_exchanges_nothing": "ca1416049785bc71",
+      "test_the_older_cache_is_on_where_stock_selects_it": "80d6b95b1d50e7bc",
+      "test_the_sequence_parallel_ranks_stop_together": "3284a600ce47bfb2",
+      "test_the_sharded_forward_stops_both_ranks": "56732d8b49c4af4f",
+      "test_the_stop_is_class_p_and_names_its_way_out": "e7901665c5b61c5a"
+    },
     "tests/test_qwen_image21_prefix_cache.py": {
       "test_a_cache_handed_over_refuses_whatever_the_device": "feb635c851089989",
       "test_auto_on_the_writable_tree_refuses_before_the_sequence_or_any_collective": "9607febdb4c27409",
@@ -3237,7 +3255,7 @@
       "test_ring_peer_native_failure_prevents_sampling": "41ee37d699ea8ad8",
       "test_run_sample_dual_ulysses_refusals_join_readiness_before_attention": "63842628325ba965",
       "test_the_dm_cfg2_message_stays_its_own": "e3f574515c5e9623",
-      "test_the_exchange_is_the_first_collective_of_the_render": "ca87154e5a329032",
+      "test_the_exchange_is_the_first_collective_of_the_render": "76d3338a11093126",
       "test_the_failed_rank_joins_the_exchange_then_reraises_its_own_cause": "25e201335f7d40af",
       "test_the_healthy_rank_refuses_instead_of_entering_the_collective": "3c5128f9b8f89879",
       "test_the_predicate_never_raises_on_a_worker_that_answers_nothing": "94556cf36743e492",
