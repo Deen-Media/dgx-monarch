@@ -95,7 +95,7 @@ def test_tick_filters_malformed_event_rows_and_rail_counters(monkeypatch):
     tick = poller.tick()
     assert tick["events"] == [{"t": 2, "kind": "ok"}]
     assert tick["hosts"]["driver"]["rails"] == {
-        "good": {"rx_gbs": 0.0, "tx_gbs": 0.0},
+        "good": {"rx_gbs": None, "tx_gbs": None},
     }
 
 
@@ -120,7 +120,7 @@ def test_non_numeric_event_times_do_not_erase_known_blocked_readiness(monkeypatc
         "first", "second", "third", "last"]
 
 
-def test_nonfinite_rail_rates_are_zeroed_before_labels_and_braille(monkeypatch):
+def test_nonfinite_rail_rates_are_unknown_before_labels_and_braille(monkeypatch):
     poller = Poller(loops=())
     poller._prev_rails[("driver", "rail0")] = {
         "m": 0.0, "rx": -float.fromhex("0x1.fffffffffffffp+1023"), "tx": 0.0,
@@ -131,7 +131,7 @@ def test_nonfinite_rail_rates_are_zeroed_before_labels_and_braille(monkeypatch):
         1.0,
     )
 
-    assert rates == {"rail0": {"rx_gbs": 0.0, "tx_gbs": 1e-09}}
+    assert rates == {"rail0": {"rx_gbs": None, "tx_gbs": 1e-09}}
     assert braille_rows([float("nan"), float("inf"), -float("inf"), 1.0], 2, 1)
 
 
@@ -150,7 +150,7 @@ def test_rail_rate_interval_is_monotonic_across_wall_clock_steps(monkeypatch):
     monkeypatch.setattr(data.time, "monotonic", lambda: mono[0])
 
     first = poller.tick()
-    assert first["hosts"]["driver"]["rails"] == {"rail0": {"rx_gbs": 0.0, "tx_gbs": 0.0}}
+    assert first["hosts"]["driver"]["rails"] == {"rail0": {"rx_gbs": None, "tx_gbs": None}}
 
     # The wall clock steps back 2 s while 1 s really passes.
     wall[0], mono[0] = 999.0, 51.0
@@ -181,7 +181,7 @@ def test_rail_rate_uses_the_boxs_monotonic_stamp_across_its_wall_clock_steps(mon
     poller = _poller_with_telemetry(monkeypatch, {"driver_host": stats})
     mono = [10.0]
     monkeypatch.setattr(data.time, "monotonic", lambda: mono[0])
-    assert poller.tick()["hosts"]["driver"]["rails"] == {"rail0": {"rx_gbs": 0.0, "tx_gbs": 0.0}}
+    assert poller.tick()["hosts"]["driver"]["rails"] == {"rail0": {"rx_gbs": None, "tx_gbs": None}}
 
     for wall in (4601.0, -2598.0):
         mono[0] += 3.0
@@ -234,10 +234,13 @@ def test_retained_pool_scan_keeps_last_complete_value_when_budget_expires(monkey
 def test_retained_pool_uses_monotonic_clock_preserves_last_good_on_failures_and_valid_empty_zero(
     monkeypatch,
 ):
+    import os
     import threading
 
-    from dgx_monarch import telemetry
+    from dgx_monarch import telemetry, telemetry_pool
 
+    # Both processes belong to this account; the made-up ids may be real ones here.
+    monkeypatch.setattr(telemetry_pool, "process_owner", lambda _pid: os.geteuid())
     clock = [20.0]
     monkeypatch.setattr(telemetry, "_POOL_CACHE", {"t": float("-inf"), "gib": 9.25})
     monkeypatch.setattr(telemetry, "_POOL_INFLIGHT", False)
@@ -330,6 +333,92 @@ def test_retained_pool_uses_monotonic_clock_preserves_last_good_on_failures_and_
     )
     assert telemetry._retained_pool_gib() == 0.0
     assert telemetry._POOL_CACHE == {"t": 53.0, "gib": 0.0}
+
+
+_FIVE_GIB = ["7f0000-7f1000 rw-p 00000000 00:00 0\n", "Rss: 5242880 kB\n"]
+
+
+def _new_process_telemetry():
+    """A private copy of the telemetry module, with the pool cache a new process starts with."""
+    import importlib.util
+
+    spec = importlib.util.find_spec("dgx_monarch.telemetry")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module._POOL_SCAN_BUDGET_S = 60.0
+    return module
+
+
+def _readable_smaps(monkeypatch, readable: str):
+    import contextlib
+
+    def fake_open(path, *_a, **_k):
+        if path == f"/proc/{readable}/smaps":
+            return contextlib.nullcontext(iter(_FIVE_GIB))
+        raise PermissionError("denied")
+
+    monkeypatch.setattr("builtins.open", fake_open)
+
+
+def test_a_pool_no_scan_has_measured_is_unknown_never_zero(monkeypatch):
+    from dgx_monarch.tui.presentation import breakdown_slab
+
+    telemetry = _new_process_telemetry()
+    monkeypatch.setattr(telemetry.subprocess, "run",
+                        lambda *_a, **_k: types.SimpleNamespace(stdout="", returncode=9))
+    pool = telemetry._retained_pool_gib()
+    assert pool is None
+    stats = {"mem_gib": {"AnonPages": 30.0, "Shmem": 1.0}, "gpu_proc_gib": 25.0, "pool_gib": pool}
+    assert breakdown_slab(stats, None) is None  # the row reads "memory breakdown unknown"
+    assert breakdown_slab({**stats, "pool_gib": 0.0}, None) == 0.0
+
+
+def test_another_accounts_cuda_process_does_not_hide_this_accounts_pool(monkeypatch):
+    import os
+
+    telemetry = _new_process_telemetry()
+    from dgx_monarch import telemetry_pool
+
+    owner = {"101": os.geteuid(), "102": os.geteuid() + 1}
+    monkeypatch.setattr(telemetry_pool, "process_owner", owner.__getitem__)
+    monkeypatch.setattr(telemetry.subprocess, "run",
+                        lambda *_a, **_k: types.SimpleNamespace(stdout="101\n102\n", returncode=0))
+    _readable_smaps(monkeypatch, "101")
+    assert telemetry._retained_pool_gib() == 5.0
+
+
+def test_an_unreadable_process_of_this_account_leaves_a_first_scan_unknown(monkeypatch):
+    import os
+
+    telemetry = _new_process_telemetry()
+    from dgx_monarch import telemetry_pool
+
+    monkeypatch.setattr(telemetry_pool, "process_owner", lambda _pid: os.geteuid())
+    monkeypatch.setattr(telemetry.subprocess, "run",
+                        lambda *_a, **_k: types.SimpleNamespace(stdout="101\n102\n", returncode=0))
+    _readable_smaps(monkeypatch, "101")
+    assert telemetry._retained_pool_gib() is None
+
+
+def test_gpu_memory_that_could_not_be_read_is_unknown_never_zero(monkeypatch):
+    import subprocess
+
+    from dgx_monarch import telemetry
+
+    def answer(result):
+        def run(*_a, **_k):
+            if isinstance(result, Exception):
+                raise result
+            return types.SimpleNamespace(stdout=result[1], returncode=result[0])
+
+        monkeypatch.setattr(telemetry.subprocess, "run", run)
+        return telemetry._gpu_proc_gib()
+
+    assert answer((9, "")) is None
+    assert answer(subprocess.TimeoutExpired("nvidia-smi", 3)) is None
+    assert answer((0, "1024\n[N/A]\n")) is None
+    assert answer((0, "1024\n2048\n")) == 3.0
+    assert answer((0, "")) == 0.0  # no CUDA process is a reading
 
 
 def test_nvml_first_init_is_synchronized_across_concurrent_callers(monkeypatch):
@@ -445,3 +534,45 @@ def test_tick_reports_observation_errors_as_unknown(monkeypatch):
     assert poller.tick()["loops"] == [
         {"addr": "tcp://192.0.2.2:26600", "up": None},
     ]
+
+
+def _services(rows, *, expires_in: float = 10.0) -> dict:
+    """A reply in the route's shape: Worker service checks, and status rows that carry no address."""
+    import time
+
+    return {"workers": [{"rank": rank, "world": len(rows)} for rank in range(len(rows))],
+            "worker_services": {"state": "fresh", "expected": len(rows), "expires_at": time.time() + expires_in,
+                                "observations": rows}}
+
+
+def test_the_header_dots_read_the_drivers_own_worker_service_checks(monkeypatch):
+    # The Workers stand in another order in this dashboard's cluster.toml than in the driver's.
+    from dgx_monarch import service_observations
+    from dgx_monarch.cli import worker_health
+    from dgx_monarch.config import ClusterConfig, HostConfig
+
+    health = {"tcp://192.0.2.1:26600": True, "tcp://192.0.2.2:26600": False}
+    monkeypatch.setattr(worker_health, "passive_worker_health", lambda _config, host, **_kwargs: {
+        "running": True, "listening": True, "healthy": health[host.address], "error": None})
+    rows = service_observations.observe(ClusterConfig(hosts=tuple(
+        HostConfig(name=f"box-{index}", address=address) for index, address in enumerate(health))))
+
+    poller = Poller(loops=("tcp://192.0.2.2:26600", "tcp://192.0.2.1:26600", "tcp://192.0.2.3:26600"))
+    reply = _services(rows)
+    monkeypatch.setattr(poller, "_driver_telemetry", lambda: reply)
+    assert poller.tick()["loops"] == [
+        {"addr": "tcp://192.0.2.2:26600", "up": False},
+        {"addr": "tcp://192.0.2.1:26600", "up": True},
+        {"addr": "tcp://192.0.2.3:26600", "up": None},  # the driver does not check it
+    ]
+
+    reply["worker_services"]["expires_at"] -= 20.0
+    assert [loop["up"] for loop in poller.tick()["loops"]] == [None, None, None]
+
+
+def test_a_worker_check_that_failed_draws_no_state(monkeypatch):
+    address = "tcp://192.0.2.1:26600"
+    poller = Poller(loops=())
+    monkeypatch.setattr(poller, "_driver_telemetry", lambda: _services([
+        {"ordinal": 0, "address": address, "healthy": True, "health_error": True}]))
+    assert poller.tick()["loops"] == [{"addr": address, "up": None}]

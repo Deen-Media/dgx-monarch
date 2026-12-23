@@ -293,6 +293,14 @@ if (scenario === 'reopen_during_fetch') {
     toastCount: toasts.length,
     toastSummary: toasts[0]?.summary || '',
   }));
+} else if (scenario === 'event_row') {
+  const event = { kind: 'notice', t: 1100, seq: 3, phase: 'gate', note: 'sample note', render_ended_at: 1062.5 };
+  telemetryHandler = () => Promise.resolve(okResp({ ...TELEMETRY('0.49.1'), events: [event] }));
+  const root = new Node('div');
+  sidebar.render(root);
+  await settle();
+  const row = walk(root).find((n) => n.textContent.includes('sample note')).textContent;
+  process.stdout.write(JSON.stringify({ row }));
 }
 """
 
@@ -342,3 +350,8 @@ def test_hidden_tab_pauses_panel_polls_and_closed_sidebar_keeps_badge_and_toast(
     assert out["badge"] == "1"
     assert out["toastCount"] == 1
     assert "needs one click" in out["toastSummary"]
+
+
+def test_an_event_row_leaves_out_the_time_only_the_run_summary_reads():
+    row = _run_panel_dom("event_row")["row"]
+    assert row.endswith("notice  seq=3 phase=gate note=sample note")

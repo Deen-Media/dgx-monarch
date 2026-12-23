@@ -33,6 +33,7 @@ from . import telemetry_ceremony, telemetry_steps
 from .capacity_memory import read_meminfo, shmem_credited
 from .rails import rail_counters, rail_readings, rail_state  # noqa: F401  # re-exported names
 from .telemetry_events import public_event_tail
+from .telemetry_pool import scan_retained_pool_kb
 
 # Process lifetime, unkeyed, self-evicting: the ring drops its oldest event at 256 and the monotonic
 # sequence beside it never resets, so a reader can tell a dropped event from a quiet one.
@@ -207,13 +208,14 @@ class RenderProgress:
             marks, rate = telemetry_steps.advance(
                 state, _LEGACY_PROGRESS_TOKEN if token is None else token, int(step), now)
             state.update({
-                "step": int(step),
-                "steps": int(total) if total else state.get("steps"),
                 "_tokens": frozenset(tokens),
                 "_legacy_count": legacy_count,
             })
+            # A step the render has already passed comes from a data-parallel
+            # leader that is behind the others: it moves neither count nor rate.
             if rate is not None:
-                state.update(sec_per_step=rate, last_step_t=now, _step_marks=marks)
+                state.update(step=int(step), steps=int(total) if total else state.get("steps"),
+                             sec_per_step=rate, last_step_t=now, _step_marks=marks)
             self._state = state
 
     def note_sample(self, sample_s: float, *, token: object | None = None) -> None:
@@ -278,6 +280,9 @@ class RenderProgress:
                         "steps": self._state.get("steps"),
                         "wall_s": wall_s,
                         "ended_at": now,
+                        # None for this process's first. It tells a reader whether this is
+                        # the render that a first-render notice announced, or a later one.
+                        "previous_ended_at": (self._state.get("last") or {}).get("ended_at"),
                         # Overlapping renders drain into one record, which
                         # says whether any of them was a ceremony render, not
                         # only the last to finish.
@@ -405,40 +410,15 @@ def _gpu_stats() -> dict:
         return {}
 
 
-_POOL_CACHE: dict = {"t": float("-inf"), "gib": 0.0}  # process lifetime: 10 s pool-scan cache
+# Process lifetime: 10 s pool-scan cache. "gib" stays None until a scan completes.
+_POOL_CACHE: dict = {"t": float("-inf"), "gib": None}
 _POOL_LOCK = threading.Lock()
 _POOL_INFLIGHT = False  # process lifetime: serializes active /proc smaps pool scans
 _POOL_SCAN_BUDGET_S = 0.5
 
 
-def _scan_retained_pool_kb(deadline: float) -> int | None:
-    proc = subprocess.run(
-        ["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader"],
-        capture_output=True, text=True, timeout=3)
-    if getattr(proc, "returncode", 0) != 0:
-        return None
-    total_kb = 0
-    for pid in sorted({p.strip().rstrip(",") for p in proc.stdout.split()}):
-        if time.monotonic() >= deadline:
-            return None
-        if not pid.isdigit():
-            continue
-        anon = False
-        with open(f"/proc/{pid}/smaps") as fh:
-            for line in fh:
-                if time.monotonic() >= deadline:
-                    return None
-                if line[0].isdigit() or line[0] in "abcdef":
-                    anon = line.rstrip("\n").endswith(" 0") or line.split()[-1] == "0"
-                elif line.startswith("Rss:") and anon:
-                    kb = int(line.split()[1])
-                    if kb >= 4 * 1024 * 1024:
-                        total_kb += kb
-    return total_kb
-
-
-def _retained_pool_gib() -> float:
-    """Sum anonymous mappings >= 4 GiB across CUDA processes (10 s monotonic cache)."""
+def _retained_pool_gib() -> float | None:
+    """The last complete pool scan in GiB (telemetry_pool, 10 s monotonic cache), or None before one."""
     global _POOL_INFLIGHT
     now = time.monotonic()
     with _POOL_LOCK:
@@ -447,7 +427,7 @@ def _retained_pool_gib() -> float:
         _POOL_INFLIGHT = True
     total_kb: int | None = None
     try:
-        total_kb = _scan_retained_pool_kb(now + _POOL_SCAN_BUDGET_S)
+        total_kb = scan_retained_pool_kb(now + _POOL_SCAN_BUDGET_S)
     except Exception:
         total_kb = None
     finally:
@@ -462,18 +442,22 @@ def _retained_pool_gib() -> float:
     return result
 
 
-def _gpu_proc_gib() -> float:
-    """Sum of per-process GPU memory (nvidia-smi). On GB10 these are
-    driver-owned pages that appear in no /proc/meminfo category. Without
-    this number, models render as anonymous 'other' memory in the bars."""
+def _gpu_proc_gib() -> float | None:
+    """Sum of per-process GPU memory (nvidia-smi), or None when it cannot be read.
+
+    On GB10 these are driver-owned pages that appear in no /proc/meminfo
+    category. Without this number, models render as anonymous 'other' memory
+    in the bars, so a failed read must not pass for 0 GiB."""
     try:
-        out = subprocess.run(
+        proc = subprocess.run(
             ["nvidia-smi", "--query-compute-apps=used_memory",
              "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=3).stdout
-        return round(sum(float(v) for v in out.split()) / 1024, 2)
+            capture_output=True, text=True, timeout=3)
+        if getattr(proc, "returncode", 0) != 0:
+            return None
+        return round(sum(float(v) for v in proc.stdout.split()) / 1024, 2)
     except Exception:
-        return 0.0
+        return None
 
 
 def host_stats() -> dict:

@@ -5837,6 +5837,8 @@ dgx-monarch/
 │   │                          #   against its own last one (stdlib leaf)
 │   ├── telemetry_ceremony.py  # Gate ceremony windows and the first-render
 │   │                          #   claim for the progress tracker (stdlib leaf)
+│   ├── telemetry_pool.py      # the bounded /proc scan behind the retained-pool
+│   │                          #   figure (stdlib leaf; telemetry keeps its cache)
 │   ├── runtime_diagnostics.py # bounded advisory phase timings shared by the
 │   │                          #   driver and actors (stdlib leaf)
 │   ├── runtime_timing.py      # advisory queue-wait and GPU-phase timers; the
@@ -5893,6 +5895,8 @@ dgx-monarch/
 │       ├── gate_last.py        # pure `gate --last` rewrite of one chosen
 │       │                       #   history entry, shared with Studio
 │       ├── launcher.py         # managed local command ownership and publication
+│       ├── loopback_http.py    # the opener for reads of a server on this box,
+│       │                       #   which ignores the environment's proxy
 │       ├── comfy_top.py        # foreground driver and owned dashboard supervisor
 │       ├── comfy_top_process.py # bounded owned-process signal and settlement helpers
 │       ├── comfy_top_signal.py # owned foreground signal observation and startup gate

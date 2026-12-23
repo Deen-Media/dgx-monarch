@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import json
 from contextlib import closing
+from types import SimpleNamespace
 
 import pytest
 
@@ -79,3 +80,32 @@ def test_append_refuses_changed_review_before_inserting_separator(tmp_path):
         with pytest.raises(StudioError, match="changed after review"):
             asyncio.run(adapter.record(parameters, "operation", plan))
         assert path.read_bytes() == b'{"t":3}'
+
+
+def test_a_repeated_reading_keeps_its_rate_for_the_recordings_own_interval(tmp_path, monkeypatch):
+    # A Worker busy with a render does not answer, so the driver sends its last reading again.
+    from dgx_monarch.tui import data
+
+    now = [100.0]
+    monkeypatch.setattr(data, "time", SimpleNamespace(time=lambda: now[0], monotonic=lambda: now[0]))
+    readings = [(0.0, 0.0), (5.0, 10e9), (5.0, 10e9)]
+
+    class Rails(Driver):
+        async def request(self, method, path):
+            at, count = readings.pop(0)
+            return {**await super().request(method, path), "driver_host": {
+                "host": "fake", "rails_m": at, "rails": {"r0": {"rx_bytes": count, "tx_bytes": 0}}}}
+
+    async def sleep(seconds):
+        now[0] += seconds
+
+    monkeypatch.setattr(management.asyncio, "sleep", sleep)
+    with closing(Store(tmp_path / "state")) as store:
+        adapter = Management(store, Rails(), None, None)
+        parameters, plan = adapter.preview("top.record", {"samples": 3, "interval_s": 5})
+        store.create("operations", {"id": "operation", "state": "applying"})
+        state, receipt = asyncio.run(adapter.record(parameters, "operation", plan))
+        _, replay_plan = adapter.preview("top.replay", {"recording_id": receipt["recording_id"]})
+        ticks = adapter.replay(replay_plan)[1]["samples"]
+    assert state == "succeeded"
+    assert [tick["hosts"]["fake"]["rails"]["r0"]["rx_gbs"] for tick in ticks] == [None, 2.0, 2.0]

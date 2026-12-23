@@ -38,10 +38,11 @@ Illustrative dashboard using sample data, not a benchmark result.
   remainder add up to `MemTotal`. Used, total and available memory follow in
   GiB, and that text turns yellow when 20 GiB or less is available. GPU
   utilization, clock, power and temperature take the next line, and a reading
-  the box does not send shows `unknown`, never zero. The legend under the bar names each
-  segment; `slab` appears only when a model is slab-resident. `slab` and `pool`
-  are residency terms; [CONCEPTS.md](CONCEPTS.md) defines both, and what
-  reclaims the pool.
+  the box does not send shows `unknown`, never zero. Each row starts with the
+  last four characters of the box's name, or with whole names when two names
+  end alike. The legend under the bar names each segment; `slab` appears only
+  when a model is slab-resident. `slab` and `pool` are residency terms;
+  [CONCEPTS.md](CONCEPTS.md) defines both, and what reclaims the pool.
 * **When the bar is unknown:** a Worker reports a slab size only while a slab
   holds its model, so a Worker that reports another weight residency, or no
   resident model, draws a bar with no slab segment. The row reads
@@ -70,15 +71,20 @@ Illustrative dashboard using sample data, not a benchmark result.
   counters are `/sys/class/infiniband/*/ports/*/counters/port_{rcv,xmit}_data`.
   A rate is timed by the box's own stamps of when it read the counters, so a
   reading that waited in the driver's cache does not read fast or slow. A
-  device with one cabled port shows under its own name. A device with more
-  than one shows each port as `<device>/<port>`, the same key the link state
-  and the `/dgxm/metrics` rail label use. During a sequence-parallel render,
-  the all-to-all traffic shows as one pulse per denoise step. In
-  `/dgxm/telemetry`, each box's readings (the driver's `driver_host` block and
-  each worker's `host` block) carry `rails`, the cumulative RX and TX bytes per
-  rail; `rail_state`, the port state and physical state per rail; `rails_m`,
-  the box's monotonic time of the reading, which readers use to time a rate; and
-  `rails_t`, the wall-clock time of the same reading, for display only.
+  reading the driver serves twice keeps its rate until it is three polls old,
+  and at least three seconds, where a Studio recording counts its own interval;
+  after that, as while a Worker is too busy with a render to answer, the rate
+  reads `unknown`. The first reading and a counter that went back have no rate
+  and read `unknown` too, never zero. A device with one cabled port shows under
+  its own name. A device with more than one shows each port as
+  `<device>/<port>`, the same key the link state and the `/dgxm/metrics` rail
+  label use. During a sequence-parallel render, the all-to-all traffic shows as
+  one pulse per denoise step. In `/dgxm/telemetry`, each box's readings (the
+  driver's `driver_host` block and each worker's `host` block) carry `rails`,
+  the cumulative RX and TX bytes per rail; `rail_state`, the port state and
+  physical state per rail; `rails_m`, the box's monotonic time of the reading,
+  which readers use to time a rate; and `rails_t`, the wall-clock time of the
+  same reading, for display only.
 * **Render line:** live step progress (fed by the driver's own progress
   channel), seconds per step and the estimated time remaining, or, when idle,
   the last render's model, duration and steps, then the gate ledger's count of
@@ -98,14 +104,22 @@ Illustrative dashboard using sample data, not a benchmark result.
   timings are advisory and never decide health or readiness.
 * **Run summary:** a first-use request runs NCCL setup, loads the model, and
   performs the gate's reference and residency checks before rendering. The
-  summary lists each stage, its duration, and the total until the
-  next request. A poll that misses the driver neither ends nor starts a stage:
-  the open stage stays open, the summary reads `driver unobserved` in place of
-  `running`, and the next good poll carries on with every stage kept. When a
-  stage's time is then measured from the polls rather than by the driver, as
-  after a driver that died mid-render came back, the stage and the total say
-  how many of their seconds no poll observed, such as `render 60.0s (58s
-  unobserved)`.
+  summary lists each stage, its duration, and the total until the next request.
+  A first-use run that finished before the dashboard opened, or while its polls
+  missed the driver, shows every stage, its render and its total while the
+  driver's reply still holds its notices. If other requests have rendered
+  since, the summary shows only the newest one: its own stages, its render and
+  its total. After a request that was cancelled before its render, the next
+  render within five minutes is shown with that request's stages. While no
+  render runs and the last stage has ended, as after a
+  refused gate, or when no stage has moved for five minutes, the summary reads
+  `no render running` in place of `running`. A poll that misses the driver
+  neither ends nor starts a stage: the open stage stays open, the summary reads
+  `driver unobserved` in place of `running`, and the next good poll carries on
+  with every stage kept. When a stage's time is then measured from the polls
+  rather than by the driver, as after a driver that died mid-render came back,
+  the stage and the total say how many of their seconds no poll observed, such
+  as `render 60.0s (58s unobserved)`.
 * **Health, activity, and maintenance:** healthy rendering shows `Health READY`
   and `Activity RENDERING`, with a message to wait before maintenance. Other
   active mesh work shows `BUSY`; activity does not hide unknown health or a
@@ -116,12 +130,17 @@ Illustrative dashboard using sample data, not a benchmark result.
   browser panel. [CONCEPTS.md](CONCEPTS.md#operator-words) holds the observation
   and compatibility rules.
 * **low_rss state per box:** LoRA mode, unbake file-backed GiB and the
-  ambient-verify failure count (red when nonzero).
+  ambient-verify failure count (red when nonzero), while its Worker holds a
+  model.
 * **Event ticker and markers:** swaps (with phase timings), loads, gate
   verdicts, and quarantines appear as events in the ticker and as a marker glyph
-  (S, G, L, Q) under the rail graphs. First-render notices (NCCL bring-up, cold
-  load, and identity-gate phases) stay in the ticker only, so they cannot
-  overwrite a marker.
+  (S, G, L, Q) under the rail graphs. The ticker shows the newest four events,
+  one row each; a row that does not fit ends in `...`. A `notice` event also
+  carries `render_ended_at`, when the driver's last render before it ended
+  (null before the first). The run summary reads it to tell one request's
+  stages from another's; the ticker and the sidebar leave it out of their rows.
+  First-render notices (NCCL bring-up, cold load, and identity-gate phases)
+  stay in the ticker only, so they cannot overwrite a marker.
 
 The ComfyUI memory sidebar draws a worker's card only after that worker's full
 host-memory report arrives, so a worker still starting up never shows a card of
@@ -150,14 +169,16 @@ whether it was kept
 When both models of a dual-model cfg2 render pin, that part gives one clause
 per model, such as
 `pinned: cond model: ..., kept; uncond model: ..., dropped (...)`.
-Each render times a step against its own previous step, so the
-second leader of a dp>1 render, or another render in the same Fleet wave,
-cannot shrink that number to the gap between two messages. `dgxm top` draws
-the same facts on a second line under its idle render line. Both read them from
-the `render.last` block of `/dgxm/telemetry`.
+Each render times a step against its own previous step, so the second leader of
+a dp>1 render, or another render in the same Fleet wave, cannot shrink that
+number to the gap between two messages. A dp leader that is behind does not
+move the step count back either. `dgxm top` draws the same facts on a second
+line under its idle render line. Both read them from the `render.last` block of
+`/dgxm/telemetry`.
 
 That block holds `model`, `steps`, `wall_s` (the whole render, cold load and
-any gate included), `ended_at`, `ceremony` (whether the render paid a
+any gate included), `ended_at`, `previous_ended_at` (when the render before it
+ended, null for the driver's first), `ceremony` (whether the render paid a
 first-use identity gate), `topology`, `attention` (the Init widget's kernel)
 and `sec_per_step` (the last step's time). `sample_s` is the slowest rank's
 sampler time and `mean_step_s` is `sample_s` over the render's own steps, so
@@ -166,15 +187,14 @@ neither holds load or gate time. The auto facts are `auto_row`, `family`,
 negative pass at CFG 1, as the cfg++ samplers do), `evidence_row` (the record
 that admitted cfg2), `skipped_cfg_row` (a cfg row auto passed over for want of
 evidence, or that would keep an equal pair where it leaves data-parallel ranks
-the batch cannot split), `batch` and `pair_differs` (whether the prompt and the negative
-encode to different text rows, which the Boogu and Chroma cfg2 rows
-need). A preset leaves them null, and a one-GPU render has no
-`auto_row`. When the render re-attached after a Worker restart, `reattach`
-reads `restart_reattach` and `reattach_s` gives the re-attach seconds; both
-are null otherwise. The pin fields `attention_pins`, `attention_pins_ran` and
+the batch cannot split), `batch` and `pair_differs` (whether the prompt and the
+negative encode to different text rows, which the Boogu and Chroma cfg2 rows
+need). A preset leaves them null, and a one-GPU render has no `auto_row`. When
+the render re-attached after a Worker restart, `reattach` reads
+`restart_reattach` and `reattach_s` gives the re-attach seconds; both are null
+otherwise. The pin fields `attention_pins`, `attention_pins_ran` and
 `attention_pins_dropped`, plus `attention_pins_models` when both models of a
-dual-model cfg2 render pin, are described in
-[TROUBLESHOOTING #117](TROUBLESHOOTING.md#117-a-render-refuses-because-the-checkpoint-or-a-lora-pins-an-attention-kernel).
+dual-model cfg2 render pin, are described in [TROUBLESHOOTING #117](TROUBLESHOOTING.md#117-a-render-refuses-because-the-checkpoint-or-a-lora-pins-an-attention-kernel).
 
 ## Butterfly header
 
@@ -217,8 +237,9 @@ save that fails, such as in a folder the account cannot write, reads
 while one runs says it saved nothing. Each save creates its own file,
 `dgxm-top-<date>-<time>.jsonl`, with `-2`, `-3` and on added when that name is
 taken, and never writes into a file that is already there; `l` reads a ledger field that is
-missing or null as `?`. Neither ends the dashboard. A replay refuses a row
-whose `t` is not a number, naming its line.
+missing or null as `?`. `w` shows the first 1,500 characters of the Workers'
+detail and says when there is more; `s` saves all of it. Neither ends the
+dashboard. A replay refuses a row whose `t` is not a number, naming its line.
 
 ## Keys
 
@@ -233,9 +254,7 @@ local host (sysfs, bounded `/proc` reads, and pynvml or nvidia-smi).
 `dgxm top` never attaches a second Monarch client, opens a Monarch worker
 socket, or runs SSH. The driver collects passive Worker service checks
 separately from actor telemetry; see [Readiness](CONCEPTS.md#operator-words).
-Worker, mesh and readiness indicators use only what the driver reports; without an exact report, including while the driver is down,
-they show `?` (unknown), and local data keeps the rest of the dashboard
-live. `dgxm status` gives the passive Worker service and Attached mesh facts,
+The driver is read directly, whatever proxy the environment names. Worker, mesh and readiness indicators use only what the driver reports: each Worker dot in the header reads the driver's own check of that Worker's address, from the `worker_services` block. Without a current report, including while the driver is down or runs an older version whose checks carry no address, they show `?` (unknown), and local data keeps the rest of the dashboard live. `dgxm status` gives the passive Worker service and Attached mesh facts,
 and `dgxm status --json` adds readiness. `dgxm doctor` runs the full cluster
 preflight; `dgxm doctor --json` adds readiness and keeps the same checks,
 counts and exit codes. Doctor JSON is a full-fidelity diagnostic surface, not a
@@ -245,16 +264,19 @@ limits.
 
 The retained-pool `/proc/*/smaps` scan has a 0.5-second total budget. An
 incomplete scan keeps the last complete pool value instead of publishing a
-partial total, so polling stays responsive with the driver down. Telemetry
-event tails have a fixed schema and hold at most 256 entries; text and list
-fields are bounded too, and non-finite JSON numbers become `null`. Worker
-telemetry reports setup cleanup only as the boolean `setup_cleanup_failed`:
-`true` blocks readiness, malformed evidence is `unknown`, and private setup
-detail is excluded from telemetry. While a setup or teardown is in hand the
-reply says `setup_in_progress: true` and `setup_cleanup_failed: false`, so a
-poll that lands inside a healthy setup no longer reads as a failed cleanup.
-Readiness reads that Worker as `unknown`, neither ready nor blocked, until the
-setup ends; a setup that fails reads `true` once it has left.
+partial total, so polling stays responsive with the driver down; until one scan
+completes the pool is unknown. The scan leaves out another account's process
+whose memory map it may not read, so that process's pool counts as anon.
+Telemetry event tails have a fixed schema and hold at most 256 entries; text
+and list fields are bounded too, and non-finite JSON numbers become `null`.
+Worker telemetry reports setup cleanup only as the boolean
+`setup_cleanup_failed`: `true` blocks readiness, malformed evidence is
+`unknown`, and private setup detail is excluded from telemetry. While a setup
+or teardown is in hand the reply says `setup_in_progress: true` and
+`setup_cleanup_failed: false`, so a poll that lands inside a healthy setup no
+longer reads as a failed cleanup. Readiness reads that Worker as `unknown`,
+neither ready nor blocked, until the setup ends; a setup that fails reads
+`true` once it has left.
 
 A worker answers its 10 s status call on the same actor that runs the render,
 so a refresh against saturated workers can time out. The route then serves its

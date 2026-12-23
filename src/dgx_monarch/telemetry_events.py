@@ -16,7 +16,7 @@ _PUBLIC_EVENT_FIELDS = {
     "gate": ("verdict", "origin", "run_id", "model", "loras", "max_diff"),
     "latch_release": ("cause", "hosts", "report"),
     "load": ("model", "quant", "total_s"),
-    "notice": ("phase", "note"),
+    "notice": ("phase", "note", "render_ended_at"),
     "quarantine": ("model", "lever", "origin"),
     "restart_reattach": ("outcome", "verdict", "moved", "teardown", "wall_s"),
     "swap": ("model", "from", "to", "total_s"),

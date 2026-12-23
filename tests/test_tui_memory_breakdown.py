@@ -18,7 +18,8 @@ import pytest
 from dgx_monarch.studio.presentation import SLAB_RULE, presentation_contract, slab_reading
 from dgx_monarch.tui import data as tui_data
 from dgx_monarch.tui.app import DgxmTopApp
-from dgx_monarch.tui.presentation import breakdown_slab
+from dgx_monarch.tui.hosts_panel import hosts_text
+from dgx_monarch.tui.presentation import THEMES, breakdown_slab
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web/js"
@@ -125,6 +126,30 @@ def test_driver_down_local_fallback_draws_the_bar_and_pool_gauge(monkeypatch):
     assert tick["driver_up"] is False and tick["hosts"]["node-0001"]["source"] == "local"
     assert "[" in text and "pool 4.0 GiB (retained)" in text
     assert "breakdown unknown" not in text
+
+
+def test_two_boxes_whose_names_end_alike_get_different_labels():
+    def text(*names, width=70):
+        return hosts_text({"hosts": {name: {"stats": dict(STATS)} for name in names}},
+                          THEMES["spark"], width).plain
+
+    for names in (("alpha-spark", "beta-spark"), ("spark1.home.example", "spark2.home.example")):
+        drawn = text(*names)
+        rows = [line for line in drawn.splitlines() if "used" in line]
+        assert [row.split("[")[0].strip() for row in rows] == list(names)
+        # The longer label comes off the bar, so each row is as long as with a short one.
+        assert {len(row) for row in rows} == {len(text("node-0001").splitlines()[0])}
+    assert [line.split("[")[0] for line in text("node-0001", "node-0002").splitlines() if "used" in line] == [
+        " 0001 ", " 0002 "]
+
+
+def test_an_idle_worker_reports_no_verify_count():
+    def text(memory):
+        return hosts_text({"hosts": {"node-0001": {"stats": dict(STATS)}},
+                           "workers": {"node-0001": {"memory": memory}}}, THEMES["spark"], 70).plain
+
+    assert "verify" not in text(dict(BASE))
+    assert "verify✓ fails 0" in text({**RESIDENT, "weight_residency": "cudaMalloc"})
 
 
 def test_contract_row_carries_the_slab_rule():

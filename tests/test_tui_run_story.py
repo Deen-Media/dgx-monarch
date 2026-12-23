@@ -11,6 +11,7 @@ same contract the aggregator reads.
 from __future__ import annotations
 
 from collections import deque
+from types import SimpleNamespace
 
 import pytest
 
@@ -60,6 +61,7 @@ class _Run:
 
     def __init__(self, story, t: float = 1000.0):
         self.story, self.t, self._seq = story, t, 0
+        self._ended: float | None = None  # when the last render ended, as each notice says
         self.ticks: list[dict] = []
 
     def feed(self, tick: dict) -> None:
@@ -80,7 +82,7 @@ class _Run:
         """Feed real notices, restamped onto this run's clock."""
         for event in events:
             self.t += gap
-            self.feed(_tick(self.t, [dict(event, t=self.t)]))
+            self.feed(_tick(self.t, [dict(event, t=self.t, render_ended_at=self._ended)]))
         return self
 
     def begin(self, ceremony: bool = False, model: str = "krea2") -> dict:
@@ -94,6 +96,7 @@ class _Run:
         self.feed(_tick(self.t, render={"active": False, "last": {
             "model": model, "steps": 8, "wall_s": seconds, "ended_at": self.t,
             "ceremony": ceremony}}))
+        self._ended = self.t
         return self
 
     def render(self, seconds: float, ceremony: bool = False) -> _Run:
@@ -568,6 +571,266 @@ def test_the_render_box_names_the_live_leg():
     run.notice("gate_done", "gate PASS in 60.0s, render starting")
     live = run.begin(ceremony=True)
     assert story.live_label(live) == "render"
+
+
+def _state(story) -> str:
+    """What the box prints after the last stage, without the gate note under it."""
+    return story_spans(story.story())[-1 if story.story().gate_note is None else -2][0].strip()
+
+
+def _gate_notices(at: float, verdict: str) -> list[dict]:
+    """A gate the driver finished long ago, as its notices are still in the reply."""
+    notes = (("deferred", "cold load_model on first render", 0.0),
+             ("gate", "identity gate running (2-4 proof renders)", 60.0),
+             ("gate_proof", "proof render 1", 61.0),
+             ("gate_done", f"gate {verdict}", 90.0))
+    return [{"seq": seq, "kind": "notice", "phase": phase, "note": note, "t": at + after}
+            for seq, (phase, note, after) in enumerate(notes, 1)]
+
+
+def _finished(ended: float, wall: float, ceremony: bool) -> dict:
+    return {"active": False, "last": {"model": "krea2", "steps": 8, "wall_s": wall,
+                                      "ended_at": ended, "ceremony": ceremony}}
+
+
+def test_a_dashboard_opened_after_the_run_shows_it_finished():
+    story = RunStory()
+    render = _finished(1134.1, 44.0, ceremony=True)
+    story.observe(_tick(5000.0, _gate_notices(1000.0, "PASS in 30.0s, render starting"), render))
+    told = story.story()
+    assert _labels(told) == ["cold load_model", "gate setup", "gate proof 1", "render"]
+    assert told.complete is True and told.legs[-1].seconds == 44.0
+    assert _state(story) == "total 134s"
+
+    before = told
+    story.observe(_tick(5001.0, (), render))  # the driver repeats its last render in every reply
+    assert story.story() == before
+
+
+def test_a_later_render_no_poll_saw_replaces_the_refused_gate():
+    story = RunStory()
+    story.observe(_tick(5000.0, _gate_notices(1000.0, "FAIL in 30.0s"), _finished(2042.0, 42.0, ceremony=False)))
+    told = story.story()
+    assert _labels(told) == ["render"] and told.complete is True and told.gate_note is None
+    assert _state(story) == "total 42s"
+
+
+def test_a_refused_gate_reads_no_render_running():
+    story = RunStory()
+    run = _Run(story)
+    # The last finished render is the gate's own proof. It is a stage already, not the run's image.
+    proof = _finished(1089.5, 28.0, ceremony=True)
+    for after in (1.0, 60.0, STALE_S + 60.0):
+        run.feed(_tick(1090.0 + after, _gate_notices(1000.0, "FAIL in 30.0s") if after == 1.0 else (), proof))
+        told = story.story()
+        assert _labels(told) == ["cold load_model", "gate setup", "gate proof 1"] and told.complete is False
+        assert _state(story) == "no render running"
+        assert told.gate_note == "gate FAIL in 30.0s"
+
+
+def test_a_proof_that_fails_at_once_is_not_the_runs_image():
+    # The proof is shorter than the 0.1 s its wall time is rounded to, so only its end tells it
+    # from the render that follows the gate.
+    story = RunStory()
+    notices = [*_gate_notices(1000.0, "FAIL")[:3],
+               {"seq": 4, "kind": "notice", "phase": "gate_done", "note": "gate did not finish", "t": 1061.06}]
+    story.observe(_tick(1070.0, notices, _finished(1061.04, 0.0, ceremony=True)))
+    told = story.story()
+    assert _labels(told) == ["cold load_model", "gate setup", "gate proof 1"] and told.complete is False
+    assert _state(story) == "no render running"
+
+
+def test_a_render_that_follows_its_gate_at_once_is_the_runs_image():
+    # It took 44.05 s, which the driver sends as 44.1, so its start reads earlier than the gate's end.
+    story = RunStory()
+    story.observe(_tick(1140.0, _gate_notices(1000.0, "PASS in 30.0s, render starting"),
+                        _finished(1134.06, 44.1, ceremony=True)))
+    assert _labels(story.story())[-1] == "render" and _state(story) == "total 134s"
+
+
+class _Driver:
+    """The driver's own notices and render record on a fake clock, for a first render without a gate."""
+
+    def __init__(self, monkeypatch, emitted):
+        self.now = 1000.0
+        monkeypatch.setattr(telemetry, "time", SimpleNamespace(
+            time=lambda: self.now, monotonic=lambda: self.now))
+        self.progress = telemetry.RenderProgress()
+        monkeypatch.setattr(telemetry, "render_progress", self.progress)
+        first_render.nccl_deferred()
+        self.now = 1000.5
+        first_render.load_deferred("load_model")
+        self.notices = emitted()
+
+    def start(self, at: float) -> dict:
+        self.now = at
+        self.token = self.progress.start(8, {"model": "krea2"}, token=object())
+        return self.progress.snapshot()
+
+    def finish(self, at: float) -> dict:
+        self.now = at
+        self.progress.finish(self.token)
+        return self.progress.snapshot()
+
+
+@pytest.mark.parametrize("opened", ["before", "after"])
+def test_a_first_render_no_poll_saw_keeps_its_stages_without_a_gate(monkeypatch, emitted, opened):
+    # The combination already has a PASS, or auto_gate is off, so no gate marks the render.
+    driver = _Driver(monkeypatch, emitted)
+    story = RunStory()
+    if opened == "before":
+        story.observe(_tick(1001.0, driver.notices))
+        for t in range(1002, 1070):
+            story.observe({"t": float(t), "driver_up": False, "events": [], "render": {"active": False}})
+        assert _state(story) == "driver unobserved"
+    driver.start(1002.0)
+    story.observe(_tick(1070.0, () if opened == "before" else driver.notices, driver.finish(1062.0)))
+    told = story.story()
+    assert [(leg.label, leg.seconds) for leg in told.legs] == [
+        ("NCCL bring-up", 0.5), ("cold load_model", 1.5), ("render", 60.0)]
+    assert told.complete is True and told.total_s == 62.0
+
+
+def test_a_watched_render_whose_wall_time_rounds_down_keeps_its_stages(monkeypatch, emitted):
+    # The driver rounds 60.04 s to 60.0, so the render seems to begin after the one that was watched.
+    driver = _Driver(monkeypatch, emitted)
+    story = RunStory()
+    story.observe(_tick(1002.0, driver.notices, driver.start(1002.0)))
+    story.observe(_tick(1063.0, (), driver.finish(1062.04)))
+    assert _labels(story.story()) == ["NCCL bring-up", "cold load_model", "render"]
+    assert _state(story) == "total 62s"
+
+
+@pytest.mark.parametrize("opened", ["during", "after"])
+def test_a_later_render_is_never_billed_for_the_first_ones_stages(monkeypatch, emitted, opened):
+    # The notices are the first render's. Added to the second, the load would last until it began.
+    driver = _Driver(monkeypatch, emitted)
+    driver.start(1002.0)
+    driver.finish(1062.0)
+    second = driver.start(1070.0)
+    story = RunStory()
+    if opened == "during":
+        story.observe(_tick(1080.0, driver.notices, second))
+        assert _labels(story.story()) == ["render"] and _state(story) == "running"
+    story.observe(_tick(1140.0, () if opened == "during" else driver.notices, driver.finish(1130.0)))
+    assert _labels(story.story()) == ["render"] and _state(story) == "total 60s"
+
+
+def _second_request(driver, emitted, request) -> tuple[list[dict], list[tuple]]:
+    """The notices of a later request that announces a cost of its own, and the stages it has."""
+    driver.now = 1100.0
+    if request == "loader":
+        first_render.load_deferred("load_uncond_model")
+        return emitted(), [("cold load_uncond_model", 2.0)]
+    first_render.gate_started("unknown")
+    driver.now = 1101.0
+    first_render.note_proof_render()
+    driver.start(1101.0)
+    driver.finish(1121.0)
+    driver.now = 1121.5
+    first_render.gate_finished({"verdict": "PASS", "wall_s": 21.5})
+    return emitted(), [("gate setup", 1.0), ("gate proof 1", 20.5)]
+
+
+@pytest.mark.parametrize("opened", ["before", "during", "after"])
+@pytest.mark.parametrize("request_kind", ["loader", "gate"])
+def test_a_later_request_with_its_own_notices_starts_a_run_of_its_own(monkeypatch, emitted, request_kind, opened):
+    # Less than five minutes after the first render's notices, which the reply still holds.
+    driver = _Driver(monkeypatch, emitted)
+    first = driver.start(1002.0)
+    first_ended = driver.finish(1062.0)
+    later, stages = _second_request(driver, emitted, request_kind)
+    begins = later[-1]["t"] + (2.0 if request_kind == "loader" else 0.5)
+    second = driver.start(begins)
+    story = RunStory()
+    if opened == "before":  # every render was watched, so this is what the others must equal
+        for tick in (_tick(1001.0, driver.notices), _tick(1010.0, render=first), _tick(1070.0, render=first_ended)):
+            story.observe(tick)
+    if opened != "after":
+        story.observe(_tick(begins + 5.0, later if opened == "before" else driver.notices + later, second))
+        assert _state(story) == "running"
+    story.observe(_tick(1200.0, () if opened != "after" else driver.notices + later, driver.finish(begins + 30.0)))
+    told = story.story()
+    assert [(leg.label, leg.seconds) for leg in told.legs] == [*stages, ("render", 30.0)]
+    assert told.complete is True and told.total_s == begins + 30.0 - 1100.0
+
+
+def test_a_load_notice_during_a_gate_keeps_the_gates_stages(monkeypatch, emitted):
+    # The render that ended before it is the gate's own proof, not an earlier request.
+    driver = _Driver(monkeypatch, emitted)
+    first_render.gate_started("unknown")
+    driver.now = 1001.0
+    first_render.note_proof_render()
+    driver.start(1001.0)
+    driver.finish(1021.0)
+    driver.now = 1022.0
+    first_render.load_deferred("load_uncond_model")
+    story = RunStory()
+    story.observe(_tick(1023.0, driver.notices + emitted()))
+    assert _labels(story.story()) == ["NCCL bring-up", "cold load_model", "gate setup", "gate proof 1",
+                                      "cold load_uncond_model"]
+
+
+@pytest.mark.parametrize("first_seen", ["to its end", "while it ran"])
+def test_a_later_render_no_poll_saw_replaces_the_run_before_it(monkeypatch, emitted, first_seen):
+    driver = _Driver(monkeypatch, emitted)
+    story = RunStory()
+    story.observe(_tick(1010.0, driver.notices, driver.start(1002.0)))
+    ended = driver.finish(1062.0)
+    if first_seen == "to its end":
+        story.observe(_tick(1065.0, render=ended))
+        assert _state(story) == "total 62s"
+        for at in (1066.0, 1067.0):  # the reply repeats the render that completed the run
+            story.observe(_tick(at, render=ended))
+            assert _labels(story.story()) == ["NCCL bring-up", "cold load_model", "render"]
+    story.observe({"t": 1070.0, "driver_up": False, "events": [], "render": {"active": False}})
+    driver.start(1070.0)
+    story.observe(_tick(1110.0, render=driver.finish(1100.0)))
+    told = story.story()
+    assert [(leg.label, leg.seconds) for leg in told.legs] == [("render", 30.0)]
+    assert _state(story) == "total 30s"
+
+
+def test_an_older_drivers_render_is_shown_without_stages_it_may_not_own(monkeypatch, emitted):
+    driver = _Driver(monkeypatch, emitted)
+    driver.start(1002.0)
+    render = driver.finish(1062.0)
+    render["last"] = {key: value for key, value in render["last"].items() if key != "previous_ended_at"}
+    story = RunStory()
+    story.observe(_tick(1070.0, driver.notices, render))
+    assert _labels(story.story()) == ["render"] and _state(story) == "total 60s"
+
+
+def test_a_stage_nothing_moves_stops_reading_running():
+    # A load that raised, and a driver restarted in the middle of a gate, send no closing notice.
+    for phase, note in (("deferred", "cold load_model on first render"),
+                        ("gate", "identity gate running (2-4 proof renders)")):
+        story = RunStory()
+        run = _Run(story)
+        run.notice(phase, note)
+        run.idle(STALE_S)
+        assert _state(story) == "running", phase  # a load can take minutes
+        run.idle(1.0)
+        assert _state(story) == "no render running", phase
+
+        run.begin(ceremony=phase == "gate")
+        assert _state(story) == "running", phase
+
+
+def test_a_long_proof_render_reads_running_until_long_after_it_ends():
+    story = RunStory()
+    run = _Run(story)
+    run.notice("gate", "identity gate running (2-4 proof renders)")
+    run.notice("gate_proof", "proof render 1")
+    render = run.begin(ceremony=True)
+    run.t += STALE_S + 100.0
+    run.feed(_tick(run.t, render=render))
+    assert _state(story) == "running"
+    run.end(1.0, ceremony=True)
+    run.idle(STALE_S - 10.0)
+    assert _state(story) == "running"  # the gate decides after its last proof
+    run.idle(20.0)
+    assert _state(story) == "no render running"
 
 
 def test_the_block_reads_as_one_line():

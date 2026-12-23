@@ -4434,6 +4434,23 @@ sections after them list every change.
   skip loop and event entries of another shape. The live view no longer
   copies the whole history at every redraw, and the header reuses one
   console to measure its lines.
+- `dgxm top` no longer shows a value where it read none. A rail keeps its rate
+  while the driver serves the same reading again, where a busy rail read 0.00
+  GB/s on every such poll, and a first, stale or reset reading reads `unknown`.
+  GPU memory and the retained pool read `unknown` when nvidia-smi fails or no
+  scan has completed, not 0 GiB, and another account's CUDA process no longer
+  stops the pool scan. The header's Worker dots show the driver's own service
+  checks; they read `?` on every install. A first-use run that ended before the
+  dashboard opened shows its render and total, and a refused or abandoned one
+  reads `no render running`, not `running`. Opened during or after a later
+  request, the dashboard no longer adds the first render's time to the model
+  load, and a later render that no poll saw replaces the run on screen. The
+  ticker gives each event one row, so long ones no longer hide the newest. Two
+  boxes whose names end alike get different labels, notices keep a bracketed
+  file name, `w` says when it cuts the detail, and the driver is read past a
+  proxy named in the environment. The step count of a dp>1 render no longer
+  goes back, in `dgxm top` and in the sidebar
+  ([TUI](docs/TUI.md#what-it-shows)).
 - Fix: a Studio update reads ComfyUI's queue just before it stops the
   driver service and refuses, leaving ComfyUI running, while a prompt runs or
   waits there or when the queue does not answer; a render sent after the

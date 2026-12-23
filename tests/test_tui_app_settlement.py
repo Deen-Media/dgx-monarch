@@ -107,6 +107,29 @@ def test_post_poll_failure_publishes_and_records_unknown_cycle(monkeypatch):
     assert recorded == [("recording.jsonl", application.ring.ticks[0])]
 
 
+def test_the_dashboard_keeps_a_repeated_rate_by_its_own_poll_interval(monkeypatch):
+    tui_app = _app_module(monkeypatch)
+    data = importlib.import_module("dgx_monarch.tui.data")
+    now, reading = [100.0], {"at": 0.0, "bytes": 0.0}
+    monkeypatch.setattr(data, "time", types.SimpleNamespace(time=lambda: now[0], monotonic=lambda: now[0]))
+    application = tui_app.DgxmTopApp(interval=10.0)
+    application.poller._driver_telemetry = lambda: {"driver_host": {
+        "host": "box", "rails_m": reading["at"], "rails": {"r0": {"rx_bytes": reading["bytes"], "tx_bytes": 0}}}}
+
+    async def to_thread(function, *args):
+        return function(*args)
+
+    monkeypatch.setattr(tui_app.asyncio, "to_thread", to_thread)
+    asyncio.run(application.refresh_data())
+    reading.update(at=10.0, bytes=20e9)
+    for _ in range(2):  # the second poll gets the same reading again, ten seconds later
+        now[0] += 10.0
+        asyncio.run(application.refresh_data())
+
+    rates = [tick["hosts"]["box"]["rails"]["r0"]["rx_gbs"] for tick in application.ring.ticks]
+    assert rates == [None, 2.0, 2.0]
+
+
 def _palette_app(monkeypatch, tui_app, **kwargs):
     application = tui_app.DgxmTopApp(**kwargs)
     monkeypatch.setattr(type(application), "pal", property(lambda _self: {

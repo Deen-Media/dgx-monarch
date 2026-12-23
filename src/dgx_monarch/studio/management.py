@@ -126,7 +126,7 @@ class Management:
         prior = recording_bytes(path) if external and path.exists() else b""
         if external and (not plan or hashlib.sha256(prior).hexdigest() != plan["prior_sha256"]):
             raise StudioError("recording_changed", "Append destination changed after review.", 409)
-        poller = RecordedPoller(loops=[])
+        poller = RecordedPoller(loops=[], interval=parameters["interval_s"])
         retained, size = 0, len(prior)
         sha = hashlib.sha256(prior)
         receipt = {"source": "telemetry_recording", "recording_id": recording_id, "samples": 0, "complete": False}
