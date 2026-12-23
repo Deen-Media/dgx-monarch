@@ -4909,10 +4909,18 @@ sections after them list every change.
   but requires a regular `torchaudio/__init__.py`. A namespace alone
   fails the local import check. The helper judges an IPv4-mapped
   `DGXM_SIBLING` by the IPv4 address inside it.
+- Fix: the read-only process inspector (`tools/process_inspection.py --serve`)
+  keeps serving on a host whose `/usr/bin/python3` is 3.9. It ended with a
+  timeout traceback a quarter second after it said it was ready.
 - Fix: `tools/collect_network_state.py --sudo` reports whether a timed-out
   command ended, was killed or refused the signal. In the first two cases
   it tries to restore the saved terminal settings. For the privileged
   read, `killed` means the child exited on `SIGKILL`.
+- Fix: `tools/collect_network_state.py --output-dir` accepts the directory it
+  makes below a parent with the set-group-ID bit, as group-shared folders have.
+  It refused its own private directory there and left it behind empty.
+- Fix: `tools/collect_network_state.py` starts on Python 3.9 and 3.10. It ended
+  with an ImportError there.
 - A guided render's spend marks, and the loader's record of the checkpoint it
   priced, are keyed by the task id ComfyUI's queue gives each run. Where the
   driver cannot read that id, nothing matches and every spend is priced live,
@@ -5075,6 +5083,19 @@ sections after them list every change.
   as a body cut short or a malformed status line, as a transport error at
   every call, so it ends the session with its summary instead of a traceback
   ([SWEEP](docs/SWEEP.md)).
+- Fix: the sweep tools keep what a session measured. A damaged gate ledger row
+  costs only itself, not the cell's record and the session. A cell whose
+  reference could not be read runs again once it can. A cell that runs again
+  starts new memory files and keeps the earlier ones. Ctrl-C or a plain `kill`
+  cancels the leg's own prompt, recycles the fleet, writes the summary and
+  exits 130; where another client's work is queued, it leaves the fleet to that
+  work and exits 3. The driver is asked directly, past any proxy the shell
+  names, and a driver without the pack's nodes no longer stops the converter.
+  `memsample` passes over damaged rows and exits 1 when it cannot write its
+  file. `benchmark/run_matrix.py` names the layout a four-Spark render really
+  ran, and refuses an output path it cannot write before the first render. The
+  campaign export accepts a leg whose memory sampler failed
+  ([SWEEP](docs/SWEEP.md#4-running-a-scoped-sweep)).
 - Fix: the sweep's audio note says when the samples differ, and the
   bit-identical bar says it holds the frames only
   ([SWEEP](docs/SWEEP.md#5-reading-results)).
@@ -5217,18 +5238,18 @@ sections after them list every change.
 - Studio's parity baseline counts (18 nodes, 66 graphs) are the release's
   own pinned numbers, where the inventory recounted them from the working
   tree and so could never differ from it.
-- The repository tools say what they could not do: `tools/fp8_paths.py`
-  exits 1 with no prediction for a file it cannot read,
-  `tools/h3_image_row_check.py` refuses a rank count below 1 in `--world`
-  and assigns zero real rows to fully padded ranks.
-  `tools/campaign_stats.py` counts a recycle only when it succeeded
-  (`recycle_failed` holds the rest). It checks ordered CSV headers even in
-  exports with no rows and refuses unreadable gzip files, missing or duplicate
-  names and rows with the wrong field count. `tools/check_artifacts.py`
-  holds the manifest to the table `--sync` would write from the templates'
-  own lists. `tools/count_t5_tokens.py` follows a chain of string primitives
-  to its prompt. It exits 2 on a cycle, an unreadable prompt or a workflow
-  with no prompt.
+- The repository tools say what they could not do: `tools/fp8_paths.py` exits 1
+  with no prediction for a file or folder it cannot read or find,
+  `tools/h3_image_row_check.py` refuses a rank count below 1 in `--world`, and
+  `--self-check` on one rank, where its control cannot differ, and assigns zero
+  real rows to fully padded ranks. `tools/campaign_stats.py` counts a recycle
+  only when it succeeded (`recycle_failed` holds the rest). It checks ordered
+  CSV headers even in exports with no rows and refuses unreadable gzip files,
+  missing or duplicate names and rows with the wrong field count.
+  `tools/check_artifacts.py` holds the manifest to the table `--sync` would
+  write from the templates' own lists. `tools/count_t5_tokens.py` follows a
+  chain of string primitives to its prompt. It exits 2 on a cycle, an
+  unreadable prompt or a workflow with no prompt.
 - The H3 context-window and sigma-shift tests against a real ComfyUI skip only
   on a ComfyUI older than 0.44.0. On 0.44.0 or newer a missing H3 node or
   helper fails the test, naming the version, where it skipped green.
@@ -5299,6 +5320,13 @@ sections after them list every change.
 - `benchmark/rdma_return_bench.py` refuses a timing report whose repeat count
   or row count is a Boolean, whose minimum, median and maximum are out of
   order, or whose single repeat reports a spread.
+- `benchmark/rdma_return_bench.py` says HOLD only when something may be left on
+  a Worker. A Worker that is down, or on another torchmonarch, now ends the run
+  as `REFUSED`, where the script parked and asked the operator to leave healthy
+  Workers alone. The script also renews its actors' client lease until it stops
+  them, so a HOLD over an unsettled return still keeps its actors and their
+  buffers now that an actor no client speaks to exits by itself
+  ([CLUSTER](docs/CLUSTER.md)).
 - `tools/check_artifacts.py --strict` and `--pending` apply after `--sync`
   and `--capture` too: a write that leaves rows pending fails under
   `--strict`, where it returned 0

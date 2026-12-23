@@ -436,3 +436,25 @@ def test_published_september_pages_match_eleven_primary_and_four_attempt_skips()
         page = (REPO / "docs" / "campaign-results" / page_name).read_text(encoding="utf-8")
         assert f"**Correction (2026-12-01).** Until this date the table below left the {want_primary} primary records" in page
     assert total_primary_skips == 11 and total_attempt_skips == 4
+
+
+def test_a_leg_whose_sampler_failed_names_no_machine(tmp_path):
+    # Its memory block holds one key, memory_error, and the reason in place of
+    # the machines. Read as a machine's name it was a second sibling, and the
+    # export of the whole campaign stopped.
+    cells = tmp_path / "cells"
+    _write_cells(cells)
+    path = cells / "aaaaaaaaaaa1.json"
+    record = json.loads(path.read_text())
+    reason = "OSError: [Errno 28] No space left on device"
+    record["legs"]["cold"]["memory"] = {"memory_error": reason}
+    path.write_text(json.dumps(record))
+    root, _ = _run(tmp_path, "out")
+    failed, pair = campaign_stats.read_export(_export(root))[:2]
+    assert failed["legs.cold.memory.memory_error"] == reason
+    assert failed["derived.sampled_hosts"] == "head+sibling"
+    # The other legs still name the second box, and it still reads "sibling".
+    assert pair["legs.warm.memory.sibling.MemAvailable.min"] != ""
+    assert SIBLING.encode() not in gzip.decompress(_export(root).read_bytes())
+    columns = (root / "docs" / "CAMPAIGN_COLUMNS.md").read_text()
+    assert "its sampler could not write them" in columns

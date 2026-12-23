@@ -18,6 +18,7 @@ import platform
 import subprocess
 import sys
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -101,6 +102,58 @@ def test_a_world_below_one_is_refused_before_anything_is_compared(tmp_path, worl
                    "--out", str(out)])
     assert stop.value.code == 2 and not out.exists()
     assert "--world" in capsys.readouterr().err
+
+
+def test_the_control_is_refused_on_one_rank_before_anything_is_loaded(tmp_path, capsys):
+    """One rank runs the whole stream, so the control matched and a sound comparison was called broken."""
+    tool = _tool()
+    out = tmp_path / "record.json"
+    with pytest.raises(SystemExit) as stop:
+        tool.main(["--comfy", str(tmp_path / "no-comfy"), "--tiny", "--world", "1",
+                   "--self-check", "--out", str(out)])
+    assert stop.value.code == 2 and not out.exists()
+    error = capsys.readouterr().err
+    assert "--self-check needs --world 2 or more" in error
+
+
+def _stand_in_run(monkeypatch, **options):
+    """``run`` over a block whose calls keep each row as it is, on rows that are all ones."""
+    import torch
+
+    comfy, quant_ops = ModuleType("comfy"), ModuleType("comfy.quant_ops")
+    quant_ops.ck = SimpleNamespace(rms_rope_split_half_=lambda *_args, **_kwargs: None)
+    comfy.quant_ops = quant_ops
+    monkeypatch.setitem(sys.modules, "comfy", comfy)
+    monkeypatch.setitem(sys.modules, "comfy.quant_ops", quant_ops)
+    monkeypatch.setattr(torch, "randn", lambda *shape, generator: torch.ones(shape))
+    h3 = SimpleNamespace(
+        PackedLayout=lambda text, *_shape: SimpleNamespace(
+            seq_len=text, position_ids=torch.arange(text)),
+        rope_rotation_table=lambda angles, _dtype: angles.reshape(1, -1, 1))
+    norm = SimpleNamespace(weight=torch.ones(4), eps=1e-6)
+    attn = SimpleNamespace(heads=1, head_dim=4, q_norm=norm, k_norm=norm,
+                           qkv_proj=lambda t: t.repeat(1, 3), out_proj=lambda t: t)
+    model = SimpleNamespace(
+        hidden_size=4, blocks=[SimpleNamespace(attn=attn, mlp=lambda t: t)],
+        parameters=lambda: iter([torch.ones(1)]), rope_freqs=lambda ids, _device: ids)
+    return _tool().run(h3, model, torch.bfloat16, (2, 2), 7, **options)
+
+
+@pytest.mark.parametrize("world", [2, 3])
+def test_the_control_differs_when_every_rank_holds_the_largest_value(monkeypatch, world):
+    """BF16 has few values near a large sample's maximum, so the ranks' own maxima are
+    often equal, and a control scaled by them matched the full stream."""
+    record = _stand_in_run(monkeypatch, world=world, self_check=True)
+    assert record["dtype"] == "torch.bfloat16" and record["all_equal"]
+    control = [row for row in record["calls"] if row["call"] == "self_check_row_dependent"]
+    assert len(control) == world and not any(row["equal"] for row in control)
+    assert record["self_check_seen"] is True
+
+
+def test_one_rank_still_runs_without_the_control(monkeypatch):
+    record = _stand_in_run(monkeypatch, world=1)
+    assert record["all_equal"] and record["local_rows"] == record["rows"] == 7
+    assert {row["call"] for row in record["calls"]} == set(REAL_CALLS)
 
 
 def test_a_verdict_needs_a_comparison():

@@ -402,13 +402,18 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   survivors by exact identity while `dgxm doctor` names any that remain. The
   grace sits above the 240 s teardown token authority, so an in-flight
   deliberate teardown always resolves first and no absorption or idempotency
-  rule changes. After a proc stop times out, the driver uses the same record to check
-  liveness. Only confirmation from every configured host that its processes
-  are gone releases the replacement latch. A cluster host leaves out only a
-  process it can place as another program's (a live non-loop parent with no
-  Worker loop above it, the same session, no ledger row:
-  `cli/fleet_placement`); whatever it cannot place still counts. Supervision text, an unanswered
-  probe, and every other result leave the latch set. See [TROUBLESHOOTING.md #51](TROUBLESHOOTING.md#51-a-worker-actor-outlives-its-client-and-holds-tens-of-gib) and [#87](TROUBLESHOOTING.md#87-a-log-line-says-the-abandoned-lease-wedge-healed-and-the-render-paid-a-respawn).
+  rule changes. The RDMA return qualifier (section 5.6) starts its actors the
+  same way, so it renews the same lease from their first use until just before
+  it stops them, and through a HOLD that begins between the two. After a proc
+  stop times out, the driver uses the same record to check liveness. Only
+  confirmation from every configured host that its processes are gone releases
+  the replacement latch. A cluster host leaves out only a process it can place
+  as another program's (a live non-loop parent with no Worker loop above it,
+  the same session, no ledger row: `cli/fleet_placement`); whatever it cannot
+  place still counts. Supervision text, an unanswered probe, and every other
+  result leave the latch set. See [TROUBLESHOOTING.md #51](TROUBLESHOOTING.md#51-a-worker-actor-outlives-its-client-and-holds-tens-of-gib)
+  and
+  [#87](TROUBLESHOOTING.md#87-a-log-line-says-the-abandoned-lease-wedge-healed-and-the-render-paid-a-respawn).
 - The driver sets Monarch's proc-state query limit (`get_proc_state_max_idle`)
   to 15 s in its Runtime layer and reads it back at admission
   (`monarch_policy._DRIVER_STATE`). Its mesh controllers handle one message at

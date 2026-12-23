@@ -31,7 +31,7 @@ PIN = {"comfy_commit": "c", "source_digest": "d", "torch": "t", "nccl": "n", "wo
 def _no_network(monkeypatch):
     def refuse(*_args, **_kwargs):
         raise AssertionError("a test reached the network")
-    monkeypatch.setattr(driver.urllib.request, "urlopen", refuse)
+    monkeypatch.setattr(driver, "_open", refuse)
     monkeypatch.setattr(socket, "create_connection", refuse)
 
 

@@ -8,6 +8,7 @@ loaders, the encoder and the sampler, and main up to the first render.
 from __future__ import annotations
 
 import importlib.util
+import json
 import math
 import sys
 import tomllib
@@ -163,12 +164,12 @@ def test_the_recorded_only_vae_key_does_not_stop_a_case(fakes):
     assert row["status"] == "ok"
 
 
-def _main(monkeypatch, tmp_path, cases: str) -> tuple[int, list]:
+def _main(monkeypatch, tmp_path, cases: str, *more: str) -> tuple[int, list]:
     matrix = tmp_path / "matrix.toml"
     matrix.write_text(cases)
     ran = []
     monkeypatch.setattr(run_matrix, "CLI_ARGS", ["--matrix", str(matrix),
-                                                 "--out", str(tmp_path / "out.json")])
+                                                 "--out", str(tmp_path / "out.json"), *more])
     monkeypatch.setattr(sys, "argv", ["run_matrix.py"])
     monkeypatch.setattr(sys, "path", list(sys.path))
     monkeypatch.setattr(run_matrix, "run_case", lambda *a, **k: ran.append(a) or {})
@@ -376,3 +377,70 @@ def test_every_committed_matrix_passes_the_case_checks(path):
     doc = tomllib.loads(path.read_text(encoding="utf-8"))
     defaults = {**doc.get("defaults", {}), "config": "", "mode": "cluster"}
     assert run_matrix._matrix_problems(doc.get("case", []), defaults) == []
+
+
+@pytest.mark.parametrize(("option", "place"), [
+    ("--out", "absent/out.json"),  # its folder is not there
+    ("--out", "folder"),
+    ("--keep-latent-npy", "plain.txt/latents"),  # a file stands where a folder must
+])
+def test_main_refuses_a_destination_it_cannot_write_before_any_case_runs(
+        monkeypatch, tmp_path, capsys, option, place):
+    # The rows and latents are held until the last render ends, so a path that
+    # cannot be written used to cost every one of them.
+    (tmp_path / "folder").mkdir()
+    (tmp_path / "plain.txt").write_text("")
+    code, ran = _main(monkeypatch, tmp_path, '[[case]]\nname = "a"\n',
+                      option, str(tmp_path / place))
+    assert code == 2 and ran == []
+    err = capsys.readouterr().err
+    assert option in err and str(tmp_path / place) in err
+
+
+@pytest.mark.parametrize("latents", ["run", "run/latents"])
+def test_a_report_may_go_where_the_latents_make_the_folder(monkeypatch, tmp_path, latents):
+    # The report is written after the latents, so their folder may be the one,
+    # or may lie in the one, that the report goes to.
+    out = tmp_path / "run" / "out.json"
+    code = _finish(monkeypatch, tmp_path, "--out", str(out),
+                   "--keep-latent-npy", str(tmp_path / latents))
+    assert code == 0
+    assert json.loads(out.read_text())["results"][0]["name"] == "a"
+    assert (tmp_path / latents / "a_latent.npy").is_file()
+
+
+def test_the_destination_check_leaves_no_file_and_changes_none(tmp_path):
+    held, new, latents = tmp_path / "held.json", tmp_path / "new.json", tmp_path / "latents"
+    held.write_text("an earlier report")
+    assert run_matrix._destination_problems(str(held), "") == []
+    assert run_matrix._destination_problems(str(new), str(latents)) == []
+    assert held.read_text() == "an earlier report" and not new.exists()
+    assert list(latents.iterdir()) == []
+
+
+def test_a_latent_that_cannot_be_saved_does_not_cost_the_report(monkeypatch, tmp_path, capsys):
+    def full(results, keep_dir):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(run_matrix, "_save_latent_npy", full)
+    code = _finish(monkeypatch, tmp_path, "--keep-latent-npy", str(tmp_path / "latents"))
+    assert code == 1 and "No space left on device" in capsys.readouterr().err
+    (row,) = json.loads((tmp_path / "out.json").read_text())["results"]
+    assert row["name"] == "a" and row["status"] == "ok"
+
+
+def _finish(monkeypatch, tmp_path, *more: str) -> int:
+    """One rendered case through main to its written report, with every machine query answered here."""
+    matrix = tmp_path / "matrix.toml"
+    matrix.write_text('[[case]]\nname = "a"\n')
+    monkeypatch.setattr(run_matrix, "CLI_ARGS", ["--matrix", str(matrix),
+                                                 "--out", str(tmp_path / "out.json"), *more])
+    monkeypatch.setattr(sys, "argv", ["run_matrix.py"])
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(run_matrix, "run_case", lambda *a, **k: {
+        "name": "a", "status": "ok", "latent": torch.zeros(1, 4, 2, 2)})
+    monkeypatch.setattr(run_matrix, "_git_provenance", lambda path: {"commit": "0" * 40})
+    monkeypatch.setattr(run_matrix, "_gpu_hardware", lambda: [])
+    monkeypatch.setattr(run_matrix, "_is_gitignored", lambda path: True)
+    monkeypatch.setattr(run_matrix, "_case_artifact_provenance", lambda cases, defaults: {})
+    return run_matrix.main()

@@ -2471,14 +2471,15 @@ The tool reads safetensors headers only and imports neither ComfyUI nor torch.
 For each file it prints the quantization metadata it carries, its weight dtype
 and the class ComfyUI picks in four settings: plain, `--fast fp8_matrix_mult`,
 `weight_dtype=fp8_e4m3fn_fast`, and both. `--comfy-dir` checks that a ComfyUI
-checkout still holds the rule the tool reproduces. A file it cannot read gets
-no prediction, and the tool then exits 1. Among the FP8 files the
-templates name, the Qwen-Image 2512 and HunyuanImage 2.1 files are plain FP8.
-The Wan 2.1 T2V and I2V 14B fp8_scaled files and the LTX 2.3 distilled
+checkout still holds the rule the tool reproduces. A file or folder it cannot
+read or find gets a row with the error and no prediction, and the tool then
+exits 1. Inside a folder it passes over hidden folders and `lost+found` and
+gives them no row; name one on the command line to read it. Among the FP8 files
+the templates name, the Qwen-Image 2512 and HunyuanImage 2.1 files are plain
+FP8. The Wan 2.1 T2V and I2V 14B fp8_scaled files and the LTX 2.3 distilled
 fp8_scaled file mark every layer full precision, so they compute in BF16 under
 every setting. The Krea2 fp8_scaled files mark 96 of their 256 quantized
-layers: each block's attention gate, output projection and MLP down
-projection.
+layers: each block's attention gate, output projection and MLP down projection.
 
 **ComfyUI's flags do not reach the actors.** Each actor starts ComfyUI with an
 empty argument list, so `--fast fp8_matrix_mult` on the ComfyUI command line

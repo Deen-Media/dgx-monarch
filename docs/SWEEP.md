@@ -219,18 +219,19 @@ python -m benchmark.sweep.report --config <cfg> --session cluster
 
 `python -m benchmark.sweep.matrix --config <cfg> --convert` runs step 1 in the
 same call, but falls back to the repository's widget map when the driver does
-not answer. Both forms stop on a template that does not convert: `convert`
-exits 1 and `--convert` derives no cells. The graph of such a template goes,
-and so does one whose template left its folder, so no cell is derived from a
-graph that is not today's template. A template folder that is absent is a
-failure too, and leaves the graphs the run could not renew. A run whose
-`cells.jsonl` still names a template whose graph is gone stops before it
-touches the fleet and names the template: convert and derive again. A template
-token in `--cells` keeps the template's waivable cells. Without `--limit` a run
-takes every selected image cell but only the first video cell, also when
-`--cells` names several, and `run_pruned_<session>.json` lists the rest under
-`video_beyond_first`. To cover every cell of a video family, select it with
-`--cells` and give a `--limit` of at least as many cells as it has.
+not answer, or answers without the pack's nodes. Both forms stop on a template
+that does not convert: `convert` exits 1 and `--convert` derives no cells. The
+graph of such a template goes, and so does one whose template left its folder,
+so no cell is derived from a graph that is not today's template. A template
+folder that is absent is a failure too, and leaves the graphs the run could not
+renew. A run whose `cells.jsonl` still names a template whose graph is gone
+stops before it touches the fleet and names the template: convert and derive
+again. A template token in `--cells` keeps the template's waivable cells.
+Without `--limit` a run takes every selected image cell but only the first
+video cell, also when `--cells` names several, and `run_pruned_<session>.json`
+lists the rest under `video_beyond_first`. To cover every cell of a video
+family, select it with `--cells` and give a `--limit` of at least as many cells
+as it has.
 
 Every PR must pass the CPU and doctrine tests. Family PRs must also pass this
 hardware gate.
@@ -446,6 +447,22 @@ worker loops before the next session. The cell records stand. A session that
 ends on another client's work (section 5) leaves the fleet to that work: it
 skips the recycle, `close_recycle` says so, and the runner exits 3.
 
+**To stop a run early**, send the runner a plain `kill`, or Ctrl-C where it
+runs in the foreground: the launch above detaches it from the terminal. It
+cancels the prompt of the leg that is running, and only that one, waits up to
+two minutes for the queue to empty, recycles the fleet, writes the session
+summary with the reason under `interrupted`, and exits 130. A second signal
+cuts that wait short. A cell the signal cut short writes no record, so a resume
+runs it. Before the recycle the runner asks the driver what is queued, whenever
+the signal came: if another client's work is, the session leaves the fleet to
+it and exits 3, as above. A signal during that request or during the recycle,
+also the recycle of a session that ended by itself, ends the runner at once,
+without the summary. So does `kill -9` at any time, or closing the terminal of
+a runner started in the foreground without `nohup`. The cell records already
+written stand, but the fleet may still be up: once no other client's work is
+queued, restart the driver and the worker loops before the next session. A
+runner launched as above runs on when its terminal closes.
+
 **What re-runs.** A resume keeps a record when all of these match: the ComfyUI
 commit, the digest of the runtime source under `src/dgx_monarch`, torch, NCCL
 and the world; the label and capacity-risk basis the cell was scored against;
@@ -459,14 +476,17 @@ legs have one limit: when two attempts in a row on the same question each
 leave one of those legs unanswered, whichever leg it is, the second settles as
 a finding that names its legs and the count, which the record keeps under
 `unanswered`. A record a wedged driver wrote always re-runs, whatever class it
-carries and however many attempts came before it. The resume reads the
-runner's own wedge signals (section 5) back off the record, so the session that
-ends on one and the record that carries one cannot disagree. The repository
-commit is not part of that identity, because a harness-only commit would then
-re-run a whole wave. The NCCL stamp identifies the library loaded by the harness process. Older
-records without that stamp rerun on resume and count as another build for
-reference comparisons. Start a new out
-directory for a new wave.
+carries and however many attempts came before it. One settled record runs again
+too: a cell whose compare could not read its reference, once that reference has
+a render on this build whose files its record names. An error of the compare
+itself, such as unequal frame counts, would come back, so that record stands.
+The resume reads the runner's own wedge signals (section 5) back off the
+record, so the session that ends on one and the record that carries one cannot
+disagree. The repository commit is not part of that identity, because a
+harness-only commit would then re-run a whole wave. The NCCL stamp identifies
+the library loaded by the harness process. Older records without that stamp
+rerun on resume and count as another build for reference comparisons. Start a
+new out directory for a new wave.
 
 **Planning a full sweep.** About three weeks of pair time, video roughly two
 thirds of it in the original planning estimate. It runs in waves: the contract
@@ -514,20 +534,20 @@ can: when a selected cell reads a reference of its own session whose record
 rendered but cannot vouch for its files, it renders that reference again
 first, even though its record would resume, and runs the dependent again
 too, even one whose record had settled, so it scores in the same session. A
-reference in the other session cannot run there, so the
-dependent's CHECK line names it. A frame is scored by what it shows: a
-palette frame through its palette, a 16-bit gray frame at full range. A
-16-bit colour PNG (RGB, RGBA, or gray with alpha) is not scored, since Pillow
-reads it at 8 bits and two frames that differ in the low byte would read
-identical; such a compare reads CHECK, as does a frame against one of another
-bit depth. A PNG's transparent colour (its tRNS chunk) is scored as alpha in
-a gray or RGB frame of 8 bits or fewer, and a 16-bit frame that carries one
-is not scored. The files a leg saved are the ones its own prompt's history
-names as plain files at the top of the output folder, frames and audio
-alike, which may be none: a name in a subfolder, of type temp or missing from
-disk is not one, and does not let the leg take other files. Only where the
-history names no file of a kind under the leg's prefix does the leg take the
-files of that kind under its prefix. Each side of a
+reference in the other session cannot run there, so the dependent's CHECK line
+names it; run it in its own session, then resume this one, and the dependent
+runs again. A frame is scored by what it shows: a palette frame through its
+palette, a 16-bit gray frame at full range. A 16-bit colour PNG (RGB, RGBA, or
+gray with alpha) is not scored, since Pillow reads it at 8 bits and two frames
+that differ in the low byte would read identical; such a compare reads CHECK,
+as does a frame against one of another bit depth. A PNG's transparent colour
+(its tRNS chunk) is scored as alpha in a gray or RGB frame of 8 bits or fewer,
+and a 16-bit frame that carries one is not scored. The files a leg saved are
+the ones its own prompt's history names as plain files at the top of the output
+folder, frames and audio alike, which may be none: a name in a subfolder, of
+type temp or missing from disk is not one, and does not let the leg take other
+files. Only where the history names no file of a kind under the leg's prefix
+does the leg take the files of that kind under its prefix. Each side of a
 compare is read by the names its leg's record holds. Each file is read once,
 checked against the recorded size and SHA-256, and decoded from those same
 bytes, so a file replaced after the check is never scored: the compare reads
@@ -655,8 +675,10 @@ open gives under your umask. A record also reads as unreadable when `cell`,
 `pin`, `fidelity` or `legs` is not a table, a leg is not a table, or
 `findings` or `notes` is not a list. A file kept aside takes the number after
 the highest in use, so removing one never makes a later one replace another.
-The eighteen /proc/meminfo fields, sampled
-at 1 Hz on both boxes across every leg, live under `mem/<id>_<leg>.jsonl`.
+The eighteen /proc/meminfo fields, sampled at 1 Hz on both boxes across every
+leg, live under `mem/<id>_<leg>.jsonl`. That file holds the latest attempt;
+when a cell runs again, the samples of the attempt before it move to
+`mem/<id>_<leg>.jsonl.earlier<N>`.
 
 A cell `--skip-crashed-references` left without a reference carries no legs:
 its record reads `observed: "blocked"`, verdict FINDING, and one finding
@@ -691,8 +713,10 @@ columns row by row for speed. For memory, compare the per-leg summaries in the
 two records, or read the raw samples with `python -m
 benchmark.sweep.memsample --summary mem/<id>_<leg>.jsonl`, which prints the
 minimum, maximum and last of available memory, shared memory, anonymous pages
-and file pages per box. Two directories are only comparable when their pins
-agree, which is why every record carries one.
+and file pages per box. A row it cannot read, such as one a power cut left half
+written, is passed over and counted as an unreadable row in the heading. Two
+directories are only comparable when their pins agree, which is why every
+record carries one.
 
 **Wedge signals.** A wedged driver answers every later cell in about two
 seconds, so a runner that kept going would file findings against cells that

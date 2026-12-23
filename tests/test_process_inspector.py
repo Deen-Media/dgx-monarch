@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -309,6 +309,46 @@ def test_socket_rejects_missing_eof_and_expires_without_root_skip(tmp_path):
     thread.join(1)
     assert not thread.is_alive()
     assert not path.exists()
+
+
+def test_server_outlives_a_quiet_wait_on_the_oldest_system_python(tmp_path, monkeypatch):
+    """Before Python 3.10 a socket that times out raises ``socket.timeout``, which is an OSError but no TimeoutError."""
+    _boot_id(tmp_path)
+    client, served = socket.socketpair()
+    client.settimeout(10)
+    client.sendall(inspector.TOKEN)
+    client.shutdown(socket.SHUT_WR)
+    waits = []
+    replies = []
+
+    class Python39Timeout(OSError):
+        pass
+
+    class Python39Socket(socket.socket):
+        def accept(self):
+            """Nobody calls, then one client does, then nobody until that client has its answer."""
+            waits.append(self.gettimeout())
+            if len(waits) == 2:
+                return served, ""
+            if len(waits) == 3:
+                replies.append(client.recv(inspector.MAX_REPLY))
+            raise Python39Timeout("timed out")
+
+    python39 = ModuleType("socket")
+    vars(python39).update(vars(socket), socket=Python39Socket, timeout=Python39Timeout)
+    monkeypatch.setattr(inspector, "socket", python39)
+    path = tmp_path / "inspect.sock"
+    try:
+        inspector._serve_socket(
+            os.geteuid(), path, 60, "frozen-source", proc=tmp_path,
+            peer_uid=lambda connection: os.geteuid(), should_stop=lambda: bool(replies),
+        )
+    finally:
+        client.close()
+        served.close()
+    assert json.loads(replies[0])["status"] == "ok"
+    assert len(waits) == 3 and all(waits)
+    assert not os.path.lexists(path)
 
 
 def test_cleanup_socket_does_not_remove_a_replaced_inode(tmp_path):

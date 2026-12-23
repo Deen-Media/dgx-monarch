@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Qualify production CPU-staged latent return on two persistent Workers.
 
-No GPU calls, models, services, SSH, Job ownership, or hardware discovery.
+No GPU calls, models, service changes, Job ownership, or hardware discovery.
+Before each of its two attaches a run reads, over SSH for a remote host, the id
+and torchmonarch version every Worker loop serves; that read changes nothing.
 The operator must separately prove the pair idle and preserve Worker services.
 Run --preflight-only on each participant with its source/interpreter selected;
 this prints passive source facts and never imports Torch/Monarch. Use the live
@@ -17,6 +19,10 @@ The old tokenless --sizes-mib/--splits bandwidth mode is intentionally retired:
 it did not exercise production ownership and could bypass policy admission.
 Run hardware only after reviewing this file. Never put the hardware invocation
 under timeout(1): HOLD deliberately retains native owners until operator recovery.
+It keeps renewing the client lease of the actors it has used, so they stay while
+this process does. After a stop that was not confirmed, or when the actors never
+became ready, it renews nothing: no return is staged then, and actors that are
+left exit by themselves at their deadline.
 This proves only staged CPU returns, not GPU/render/fidelity qualification.
 
 Run with --expect-sha FULL_SHA --expect-manifest MANIFEST --config cluster.toml
@@ -163,7 +169,51 @@ class Evidence:
         os.fsync(self.fd)
 
 
+class LeaseRenewals:
+    """Renews the client lease of one cycle's actors until their owned stop.
+
+    An actor that hears no renewal exits by itself, and the buffers it staged go
+    with it. A HOLD from before the stop goes out leaves the daemon thread running,
+    which keeps its actors. A HOLD over an unconfirmed stop has ended the renewals.
+    """
+
+    def __init__(self, actors, lease_s, interval_s):
+        self._actors, self._lease_s, self._interval_s = actors, lease_s, interval_s
+        self._lock = threading.Lock()
+        self._ended = threading.Event()
+
+    def start(self):
+        threading.Thread(target=self.run, name="qualifier-client-lease", daemon=True).start()
+
+    def run(self):
+        while self.renew():
+            self._ended.wait(self._interval_s)
+
+    def renew(self):
+        """Cast one renewal; False once the renewals have ended."""
+        with self._lock:
+            if self._ended.is_set():
+                return False
+            try:
+                self._actors.renew_client_lease.broadcast(self._lease_s)
+            except BaseException:
+                pass  # a failed cast must not end the renewals; the next one casts again
+            return True
+
+    def end(self):
+        """End on a renewal every actor answers, so none is on its way when the stop goes out.
+
+        One that is not answered raises, and the renewals go on.
+        """
+        with self._lock:
+            self._actors.renew_client_lease.call(self._lease_s).get(timeout=90)
+            self._ended.set()
+
+
 def park(evidence, reason, report_interval=30, record_pid=True):
+    # First of all: a lost actor makes Monarch interrupt this thread, which would end the HOLD.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
     evidence.data.update(result="HOLD", clean_exit=False,
                          retained_owner=True, hold_reason=reason)
     if record_pid:  # timing evidence omits it; the parked process stays in its terminal
@@ -175,8 +225,6 @@ def park(evidence, reason, report_interval=30, record_pid=True):
     print("HOLD: ownership retained; do not kill or restart participants. "
           "Operator recovery required.", flush=True)
     # Retain uncertain owners: no destructive retries, ACK retries, or service actions.
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
     forever = threading.Event()
     while True:
         forever.wait(report_interval)
@@ -220,6 +268,12 @@ def actor_class():
                     "registry_tombstones": self._latent_handoffs.tombstone_count,
                     "native_poison": transfer._rdma_poisoned(),
                     "pending_jobs": pending_job_count()}
+
+        @endpoint
+        async def renew_client_lease(self, lease_s):
+            # The endpoint a production Worker has: it holds off this process's own exit.
+            from dgx_monarch import actor_lifetime
+            actor_lifetime.renew(lease_s)
 
         @endpoint
         async def pack(self, size, seed, sequence, depth):
@@ -274,13 +328,17 @@ def admit_config(cfg, return_mode, driver_host=None):
     return identities
 
 
-def stop_owned(procs, handoff, handle, pending_jobs, poisoned):
-    """Stop only this exact child after the caller's ownership checks passed."""
+def stop_owned(procs, handoff, handle, pending_jobs, poisoned, renewals):
+    """Stop only this exact child after the caller's ownership checks passed.
+
+    The lease renewals end once these checks pass too, just before the stop.
+    """
     from dgx_monarch.mesh_factory import owned_spawned_proc
 
     require(owned_spawned_proc(handoff, procs) is procs, "ProcMesh ownership changed")
     require(not handle.sample_leases and not handle.abandoned_sample_leases
             and pending_jobs == 0 and not poisoned, "receiver unsettled at owned stop")
+    renewals.end()
     procs.stop("CPU return qualification complete").get(timeout=90)
 
 
@@ -404,7 +462,7 @@ def run(args, evidence, cfg, driver_facts):
     from monarch.actor import attach_to_workers, enable_transport
 
     from dgx_monarch.monarch_capabilities import assert_supported_runtime
-    assert_supported_runtime()
+    monarch_version = assert_supported_runtime()
     driver_policy = activate_native_policy()
     evidence.data.update(driver=driver_facts, driver_policy=driver_policy,
                          expected_participant_policy_sha256=identities)
@@ -416,7 +474,7 @@ def run(args, evidence, cfg, driver_facts):
         unregister_proc_mesh_spawn_callback,
     )
 
-    from dgx_monarch import return_phases, transfer, worker_proc_id
+    from dgx_monarch import client_lease, return_phases, transfer, worker_proc_id
     from dgx_monarch.mesh_factory import (
         FleetHandoff,
         _isolated_spawn_host,
@@ -427,19 +485,22 @@ def run(args, evidence, cfg, driver_facts):
     from dgx_monarch.monarch_launch import actor_bootstrap_command
     from dgx_monarch.rdma_read_job import pending_job_count
 
-    # Transport startup can have effects even when raising: park on uncertainty.
-    evidence.data["ownership_started"] = True
-    evidence.save()
+    # This chooses the transport of this process alone; no Worker hears of it.
     enable_transport(cfg.client_bind)
     Probe = actor_class()
     sequence = 0
     for cycle in range(2):
-        evidence.data["stage"] = "attach"
+        evidence.data["stage"] = "read_worker_ids"
         row = {"cycle": cycle, "cases": [], "owned_stop_confirmed": False}
         evidence.data["cycles"].append(row)
         # Each Worker loop serves a per-start id; dial what the probe reads now.
-        hosts = attach_to_workers(ca="trust_all_connections",
-            workers=worker_proc_id.read_dial(cfg), name=f"native-return-{cycle}")
+        # The read leaves nothing on a Worker, so a failed one is no HOLD.
+        workers = worker_proc_id.read_dial(cfg, monarch=monarch_version)
+        # An attach can have effects even when raising: park on uncertainty from here.
+        evidence.data.update(stage="attach", ownership_started=True)
+        evidence.save()
+        hosts = attach_to_workers(ca="trust_all_connections", workers=workers,
+                                  name=f"native-return-{cycle}")
         OWNED.append(hosts)
         hosts.initialized.get(timeout=90)
         evidence.data["stage"] = "spawn_owned_procs"
@@ -462,6 +523,10 @@ def run(args, evidence, cfg, driver_facts):
                              args.expect_manifest, identities, args.return_mode)
         OWNED.append(actors)
         actors.initialized.get(timeout=90)
+        renewals = LeaseRenewals(actors, client_lease.lease_seconds(),
+                                 client_lease.RENEW_INTERVAL_S)
+        OWNED.append(renewals)
+        renewals.start()
 
         def all_rows(method, *values, timeout_s=90, _actors=actors):
             result = getattr(_actors, method).call(*values).get(timeout=timeout_s)
@@ -582,10 +647,12 @@ def run(args, evidence, cfg, driver_facts):
         # Only this exact invocation-owned ProcMesh; never HostMesh.stop/Job.kill.
         evidence.data["stage"] = "owned_stop"
         evidence.save()
-        stop_owned(procs, handoff, handle, pending_job_count(), transfer._rdma_poisoned())
+        stop_owned(procs, handoff, handle, pending_job_count(), transfer._rdma_poisoned(),
+                   renewals)
+        # Until the next attach this run has nothing on a Worker.
         row["owned_stop_confirmed"] = True
+        evidence.data["ownership_started"] = False
         evidence.save()
-    evidence.data["ownership_started"] = False
     evidence.data["stage"] = "final_source_check"
     check_source(source_facts(), args.expect_sha, args.expect_manifest)
     if args.timing:
@@ -830,7 +897,7 @@ def main(argv=None):
                  record_pid=not args.timing)
         evidence.data.update(result="REFUSED", clean_exit=True, retained_owner=False)
         evidence.save()
-        print("REFUSED before transport startup; review private evidence.", flush=True)
+        print("REFUSED with nothing left on a Worker; review private evidence.", flush=True)
         return 2
     print(f"PASS: exact CPU staged {args.return_mode} returns and owned cleanup; no render claim.")
     return 0

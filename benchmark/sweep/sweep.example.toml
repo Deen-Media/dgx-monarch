@@ -9,7 +9,8 @@ comfy_dir = "~/ComfyUI"
 out_dir = "~/sweep-out"
 world = 2
 
-# Both directories are read; a missing one is logged and skipped.
+# Both directories are read. A missing one is a failure: convert exits 1, and
+# matrix --convert derives no cells.
 template_dirs = ["example_workflows", "tests/fixtures/workflows/generated"]
 
 # Templates that are not a model row. Everything else in the dirs is swept.

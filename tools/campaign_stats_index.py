@@ -73,6 +73,8 @@ MEANINGS = (
                                 "first 2000 in records made before the runner change of 2026-09-03."),
     (r"^legs\.[^.]+\.frames$", "PNG frames the leg saved."),
     (r"^legs\.[^.]+\.memory\.[^.]+\.read_error$", "Why that host's meminfo could not be read on the leg."),
+    (r"^legs\.[^.]+\.memory\.memory_error$", "Why the leg has no memory samples: its sampler could not write "
+                                              "them, or did not stop."),
     (r"^legs\.", "Leg field as the runner wrote it."),
     (r"^reset\.", "The fleet reset before the cell: whether the fleet was kept or recycled, how long the "
                   "clear took and why."),

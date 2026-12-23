@@ -157,7 +157,10 @@ qualifier. Its `--preflight-only` mode gathers passive source/process facts
 without importing Torch or Monarch. An authorized active run names the exact
 commit and source manifest, configuration, return mode, and a new private
 output path. `--driver-host` is optional; when given, it must name the host the
-driver resolves to (below), or the run refuses:
+driver resolves to (below), or the run refuses. Before each of its two attaches
+the run reads the id and the torchmonarch version every Worker loop serves, as
+the driver does before every attach. A Worker that is down, or that runs
+another torchmonarch, ends the run as `REFUSED` with nothing left on a Worker:
 
 ```bash
 python -B benchmark/rdma_return_bench.py \
@@ -171,8 +174,12 @@ requires explicit NIC targets on every host and no TCP fallback. Each policy
 variation uses a fresh process. The qualifier owns its CPU actor processes and
 tests threshold boundaries, reattachment and ownership settlement; it does not
 replace the full sampling, cancellation or render-fidelity gates. An ambiguous
-native result remains HOLD with backing retained; do not wrap it in an external
-timeout that kills its owner.
+native result remains HOLD with backing retained: the held process goes on
+renewing its actors' client lease, so do not wrap it in an external timeout
+that kills it. Once that process is gone, its actors exit by themselves when
+the lease runs out, 300 s after the last renewal by default. A HOLD whose
+actors never became ready, or whose stop was not confirmed, holds no staged
+return and renews nothing, so actors that are left exit by themselves too.
 
 The policy is resolved per host before Monarch imports it, checked against
 native configuration, and bound into transport identity. Each Worker and actor

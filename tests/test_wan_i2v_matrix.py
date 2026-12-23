@@ -102,3 +102,19 @@ def test_every_case_settings_pass_run_matrix_validators():
         run_matrix._init_options(merged)
         run_matrix._model_sampling_sd3_shift(merged)
         run_matrix._latent_shape(merged, batch=int(merged.get("batch", 1)))
+
+
+def test_the_resolution_note_does_not_deny_the_pad_the_wan_adapter_excludes():
+    """The note once said Wan has no excluded-pad path, so an odd length needed no leg.
+
+    The adapter names its pad rows and leaves them out of attention, and no
+    case here is long enough to show it: 1600 rows divide two.
+    """
+    note = MATRIX_PATH.read_text().split("[defaults]")[0]
+    assert "has no" not in note.split("# (1536/1448)")[1].split("\n#\n")[0]
+    assert "does not exercise that path" in note
+    adapter = (REPO / "src" / "dgx_monarch" / "adapters" / "wan_family.py").read_text()
+    assert "padded_row_indices(" in adapter and "drop_rows=" in adapter
+    for case in _load()["case"]:
+        rows = (case["width"] // 16) * (case["height"] // 16)
+        assert rows == 1600 and rows % 2 == 0, case["name"]

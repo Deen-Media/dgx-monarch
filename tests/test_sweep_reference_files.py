@@ -279,7 +279,7 @@ def test_the_runner_renders_such_a_reference_again_before_its_dependent(tmp_path
     def no_network(*_args, **_kwargs):
         raise AssertionError("a test reached the network")
 
-    monkeypatch.setattr(driver.urllib.request, "urlopen", no_network)
+    monkeypatch.setattr(driver, "_open", no_network)
     monkeypatch.setattr(run, "session_pin", lambda config: PIN)
     monkeypatch.setattr(run, "recycle", lambda driver: "ok")
     monkeypatch.setattr(run, "reset_fleet", lambda *args, **kwargs: {"recycle": "ok"})
@@ -832,3 +832,112 @@ def test_missing_image_backend_still_checks_later_frames_without_retaining_earli
     else:
         assert result["error"].startswith("frame not scored: ImportError:")
     assert "nrms" not in result
+
+
+def _leave_reference(state: str, out: Path, output: Path) -> None:
+    """Leave the reference cell in one of the states no compare can read."""
+    (out / "cells").mkdir()
+    if state == "torn record":
+        (out / "cells" / "single01.json").write_text("{")
+    elif state == "timed out":
+        _settled_with(out, {"outcome": "timeout"})
+    elif state == "no digests":
+        _settled_reference(out, output, digests=False)
+    elif "changed" in state:
+        _settled_reference(out, output, digests=True)
+    elif state == "files replaced":
+        _settled_reference(out, output, digests=True)
+        _png(output / "sweep_single01_warm_00001_.png", 10)
+
+
+def _settled_with(out: Path, warm: dict) -> None:
+    run.write_record(out, "single01", {
+        "cell": {"id": "single01", "label": "render", "reference": {"kind": "resident-leg"}},
+        "pin": PIN, "graph_digest": run.graph_digest(out, "chroma"), "verdict": "CHECK",
+        "observed": "timeout", "legs": {"cold": {"outcome": "render"}, "warm": warm}})
+
+
+def _dependent_record(out: Path, output: Path, dependent: dict) -> dict:
+    """The dependent's settled record: it rendered, and was compared with what is there now."""
+    _png(output / "sweep_cfg01_warm_00001_.png", 90)
+    record = {"cell": {"id": "cfg01", "label": "render", "reference": dependent["reference"]},
+              "pin": PIN, "graph_digest": run.graph_digest(out, "chroma"), "verdict": "PASS",
+              "observed": "render", "findings": [], "notes": [],
+              "legs": {"cold": {"outcome": "render"},
+                       "warm": {"outcome": "render", "frames": 1,
+                                "frame_digests": _prefix_digests(output, "sweep_cfg01_warm")}}}
+    run._fidelity(record, dict(dependent, audio=False), output, 0.10, out)
+    run.settle_verdict(record)
+    run.write_record(out, "cfg01", record)
+    return record
+
+
+def _resume(monkeypatch, tmp_path, out: Path, cell: dict) -> list[str]:
+    """The cells a session of this one dependent runs, with every rig read answered here."""
+    ran: list[str] = []
+
+    def run_cell(cell, *_args, **_kwargs):
+        ran.append(cell["id"])
+        return {"cell": cell, "observed": "render", "verdict": "PASS", "findings": [],
+                "legs": {"cold": {"outcome": "render"}}}
+
+    (out / "cells.jsonl").write_text("\n".join(json.dumps(entry) for entry in (
+        dict(cell, klass="image", levers={}, preset="uly2", mode="cluster"),
+        dict(cell, id="single01", session="local", klass="image", levers={}, preset="single",
+             mode="local", reference={"kind": "resident-leg"}))))
+    config = tmp_path / "sweep.toml"
+    config.write_text(f'out_dir = "{out}"\ncomfy_dir = "{tmp_path}"\n')
+    monkeypatch.setattr(run, "session_pin", lambda config: PIN)
+    monkeypatch.setattr(run, "recycle", lambda driver: "ok")
+    monkeypatch.setattr(run.SessionWatch, "mesh_block", lambda self: {})
+    monkeypatch.setattr(run, "probe_transport", lambda *args, **kwargs: "cluster")
+    monkeypatch.setattr(run, "run_cell", run_cell)
+    monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
+    assert run.main(["--config", str(config), "--session", "cluster", "--cells", "cfg01"]) == 0
+    return ran
+
+
+def _changed_under_the_compare(side: str) -> str:
+    """The compare's own words for a file of this side that its check no longer finds."""
+    from benchmark.sweep import compare
+
+    with pytest.raises(compare.RecordMismatch) as caught:
+        compare._checked(Path("sweep_single01_warm_00001_.png"), {}, side)
+    return str(caught.value)
+
+
+@pytest.mark.parametrize("state", ["no record", "torn record", "timed out", "no digests",
+                                   "files replaced", "changed under the compare",
+                                   "audio changed under the compare"])
+def test_a_cell_runs_again_once_the_reference_it_could_not_read_has_rendered(
+        tmp_path, monkeypatch, state):
+    # The cell rendered, so its record settles at CHECK and its line asks for
+    # the reference. A reference in the other session is never pulled in here,
+    # so once that session rendered it, only this resume can finish the compare.
+    _single, dependent, out, output = _pair(tmp_path)
+    _leave_reference(state, out, output)
+    record = _dependent_record(out, output, dependent)
+    if "changed" in state:
+        why = {"error": _changed_under_the_compare("reference")}
+        record["fidelity"] = {"bar": "x", **({"audio": why} if "audio" in state else why)}
+        run.write_record(out, "cfg01", record)
+    else:
+        assert record["fidelity"]["error"] and record["verdict"] == "CHECK"
+    # Not yet rendered: the record stands, as before.
+    if state in ("no record", "timed out"):
+        assert _resume(monkeypatch, tmp_path, out, dependent) == []
+    _settled_reference(out, output, digests=True)
+    assert _resume(monkeypatch, tmp_path, out, dependent) == ["cfg01"]
+
+
+@pytest.mark.parametrize("error", ["frame count 1 != reference 2", "shape (8, 8, 3) != reference (4, 4, 3)",
+                                   "soundfile is not installed on this rig",
+                                   _changed_under_the_compare("candidate")])
+def test_a_compare_that_failed_on_what_it_read_still_resumes(tmp_path, monkeypatch, error):
+    # The same two renders would answer the same again, on every resume.
+    _single, dependent, out, output = _pair(tmp_path)
+    _settled_reference(out, output, digests=True)
+    record = _dependent_record(out, output, dependent)
+    record["fidelity"] = {"error": error, "bar": "x"}
+    run.write_record(out, "cfg01", record)
+    assert _resume(monkeypatch, tmp_path, out, dependent) == []

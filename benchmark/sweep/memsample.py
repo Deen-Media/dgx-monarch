@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import signal
+import sys
 import threading
 import time
 from collections.abc import Iterable
@@ -48,15 +49,23 @@ def summarize(lines: Iterable[str]) -> dict:
     """Min, max and last of the four leg figures, per box.
 
     A row written before 2026-09-03 carries only MemAvailable and AnonPages, so
-    a field a file never held is left out rather than reported as zero.
+    a field a file never held is left out rather than reported as zero. A row
+    that does not read, such as one a power cut left half written, is counted
+    under ``unreadable`` and passed over: the rows around it still hold the leg.
     """
     boxes: dict[str, dict[str, dict[str, float]]] = {}
     legs: list[str] = []
-    samples = 0
+    samples = unreadable = 0
     for line in lines:
         if not line.strip():
             continue
-        row = json.loads(line)
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            row = None
+        if not isinstance(row, dict):
+            unreadable += 1
+            continue
         samples += 1
         if row.get("leg") and row["leg"] not in legs:
             legs.append(row["leg"])
@@ -77,13 +86,14 @@ def summarize(lines: Iterable[str]) -> dict:
                 seen["min"] = min(seen["min"], value)
                 seen["max"] = max(seen["max"], value)
                 seen["last"] = value
-    return {"samples": samples, "legs": legs, "boxes": boxes}
+    return {"samples": samples, "unreadable": unreadable, "legs": legs, "boxes": boxes}
 
 
 def render_summary(name: str, stats: dict) -> str:
     """The table an operator reads a leg from, one line per box and figure."""
     lines = [f"# meminfo summary: {name}",
-             f"samples {stats['samples']}, legs {', '.join(stats['legs']) or 'unlabelled'}", ""]
+             f"samples {stats['samples']}, legs {', '.join(stats['legs']) or 'unlabelled'}"
+             + (f", unreadable rows {stats['unreadable']}" if stats["unreadable"] else ""), ""]
     for box, held in stats["boxes"].items():
         lines.append(box)
         for field in SUMMARY_FIELDS:
@@ -97,12 +107,17 @@ def render_summary(name: str, stats: dict) -> str:
 
 
 def summary_for(path: Path) -> str:
-    with open(path) as handle:
+    # A damaged row can hold any bytes, and one that is not text must not end the read.
+    with open(path, encoding="utf-8", errors="replace") as handle:
         return render_summary(path.name, summarize(handle))
 
 
 def sample(hosts: list[str], path: Path, leg: str, duration_s: float) -> dict:
-    """Sample until a signal or the duration, and answer with the summary."""
+    """Sample until a signal or the duration, and answer with the summary.
+
+    A sampler that cannot write its file ends its thread, and the wait ends
+    with it: an operator who is told only after the leg has no leg.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     stop = threading.Event()
     for number in (signal.SIGINT, signal.SIGTERM):
@@ -113,7 +128,7 @@ def sample(hosts: list[str], path: Path, leg: str, duration_s: float) -> dict:
           f"{leg or 'unlabelled'}; stop with SIGINT or SIGTERM", flush=True)
     deadline = time.monotonic() + duration_s if duration_s else 0.0
     while not stop.wait(0.5):
-        if deadline and time.monotonic() >= deadline:
+        if not sampler.is_alive() or (deadline and time.monotonic() >= deadline):
             break
     sampler.close()
     return sampler.summary
@@ -141,6 +156,10 @@ def main(argv: list[str] | None = None) -> int:
     hosts = hosts_for(sibling, args.host)
     summary = sample(hosts, Path(args.out).expanduser(), args.leg, args.duration_s)
     print(json.dumps(summary, indent=2, default=str))
+    if failed := summary.get("memory_error"):
+        print(f"sampling failed: {failed}; any rows written before that are still in "
+              f"{args.out}", file=sys.stderr)
+        return 1
     return 0
 
 

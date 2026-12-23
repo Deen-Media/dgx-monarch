@@ -404,7 +404,8 @@ def _serve_socket(
             server.settimeout(max(0.001, min(0.25, deadline - clock())))
             try:
                 connection, _ = server.accept()
-            except TimeoutError:
+            # On Python 3.9, which a host's /usr/bin/python3 may be, socket.timeout is not a TimeoutError.
+            except (TimeoutError, socket.timeout):  # noqa: UP041
                 continue
             if not slots.acquire(blocking=False):
                 connection.close()
