@@ -55,8 +55,8 @@ def _stub(monkeypatch, probe_results, attach_results, restart_calls):
 def _config(auto_heal=True):
     from dgx_monarch.config import ClusterConfig, HostConfig
 
-    return ClusterConfig(hosts=(HostConfig(name="h1", address="tcp://10.0.0.1:26600"),),
-                         client_bind="tcp://10.0.0.1:0", auto_heal=auto_heal,
+    return ClusterConfig(hosts=(HostConfig(name="h1", address="tcp://192.0.2.1:26600"),),
+                         client_bind="tcp://192.0.2.1:0", auto_heal=auto_heal,
                          transport_security="trusted_fabric")
 
 
@@ -98,9 +98,9 @@ def _two_host_config():
     from dgx_monarch.config import ClusterConfig, HostConfig
 
     return ClusterConfig(
-        hosts=(HostConfig(name="h1", address="tcp://10.0.0.1:26600"),
-               HostConfig(name="h2", address="tcp://10.0.0.2:26600")),
-        client_bind="tcp://10.0.0.1:0", auto_heal=True,
+        hosts=(HostConfig(name="h1", address="tcp://192.0.2.1:26600"),
+               HostConfig(name="h2", address="tcp://192.0.2.2:26600")),
+        client_bind="tcp://192.0.2.1:0", auto_heal=True,
         transport_security="trusted_fabric")
 
 
@@ -137,8 +137,8 @@ def test_one_blind_host_blocks_healing_a_definitely_dead_one(monkeypatch):
     calls = []
     mesh_mod = _stub(monkeypatch, {}, ["HOSTS"], calls)
     verdicts = {
-        "tcp://10.0.0.1:26600": {"healthy": False},
-        "tcp://10.0.0.2:26600": {"healthy": None, "error": "TimeoutExpired"},
+        "tcp://192.0.2.1:26600": {"healthy": False},
+        "tcp://192.0.2.2:26600": {"healthy": None, "error": "TimeoutExpired"},
     }
     monkeypatch.setattr(
         worker_health,
@@ -155,7 +155,7 @@ def test_auto_heal_off_touches_nothing(monkeypatch):
     from dgx_monarch.mesh import MeshAttachError
 
     calls = []
-    mesh_mod = _stub(monkeypatch, {"tcp://10.0.0.1:26600": False},
+    mesh_mod = _stub(monkeypatch, {"tcp://192.0.2.1:26600": False},
                      [RuntimeError("down"), RuntimeError("down")], calls)
     with pytest.raises(MeshAttachError, match="down"):
         mesh_mod._attach_cluster(_config(auto_heal=False))

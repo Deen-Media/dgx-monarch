@@ -297,7 +297,7 @@ def test_a_clip_short_of_room_refuses_before_anything_encodes(rig, reached):
     assert ("Add Guide (MiniMax H3) for this 5-frame clip at 448x256 needs 18.0 GiB on the driver's box, "
             "and the box has 15.0 GiB above its 5.0 GiB floor") in text
     if reached:
-        assert "The UNET Loader priced this prompt but did not charge this at its size" in text
+        assert "This graph was priced for this prompt, but that price did not charge this at its size." in text
     else:
         assert "ComfyUI kept its output from an earlier queue, or runs this node before it" in text
     assert "Nothing was encoded. Use a shorter clip or a smaller canvas, or free memory on this box." in text

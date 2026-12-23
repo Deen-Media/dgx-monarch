@@ -339,7 +339,7 @@ def _doctor(monkeypatch, capsys, remote_by_host, driver_build):
     from test_doctor_hostname_row import _stub_driver
     from test_doctor_nccl_row import _cluster
 
-    _stub_driver(monkeypatch, "10.0.0.1")
+    _stub_driver(monkeypatch, "192.0.2.1")
     monkeypatch.setattr(xfuser_build, "installed_version", lambda: driver_build)
     monkeypatch.setattr(doctor.shutil, "which", lambda _name: "/usr/bin/rsync")
     monkeypatch.setattr(doctor, "_tcp_probe", lambda *_a, **_kw: False)
@@ -406,8 +406,8 @@ def _pair_handle():
     return SimpleNamespace(
         config=SimpleNamespace(
             worker_args={}, source="/configs/cluster.toml",
-            hosts=(SimpleNamespace(name="head-host", address="10.0.0.1"),
-                   SimpleNamespace(name="sibling-host", address="10.0.0.2"))),
+            hosts=(SimpleNamespace(name="head-host", address="192.0.2.1"),
+                   SimpleNamespace(name="sibling-host", address="192.0.2.2"))),
         config_fingerprint="config-a", world=2, n_hosts=2, gpus_per_host=1)
 
 

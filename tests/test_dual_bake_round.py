@@ -653,7 +653,7 @@ def test_only_a_received_measurement_can_publish(admission, monkeypatch, outcome
         with pytest.raises(StopIteration) as done:
             task.run(pending.throw, worker_io.IoThreadStalled("delayed", "price", 25.0))
         result = done.value.value
-        assert result["quotes"] == [] and result["stalled"] == {"held_by": "price", "held_s": 25.0}
+        assert result["quotes"] == [] and result["stalled"] == {"held_by": "price", "held_s": 25.0, "read": ""}
         assert len(warnings) == 1 and isinstance(warnings[0][1], worker_io.IoThreadStalled)
 
     if outcome in ("cancel_before", "stall_before"):

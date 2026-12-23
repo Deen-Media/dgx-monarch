@@ -12,6 +12,7 @@ from .contracts import (
     RECORD_LIMIT,
     StudioError,
     bounded_key,
+    browser_json,
     canonical,
     digest,
     identifier,
@@ -24,6 +25,8 @@ from .store import Store
 
 FORMAT = "dgxm.studio.library"
 MAX_LIBRARY_BYTES = 4 * 1024 * 1024
+# A page counts its records as the browser catalog does, so every record a save
+# accepts can be listed. The page's own few bytes of framing are not counted.
 PAGE_BYTES = 8 * 1024 * 1024
 # The browser loads a whole kind as one catalog of at most 8 MiB
 # (record_window_bytes in the published limits); saves and imports keep it there.
@@ -56,7 +59,7 @@ def _auxiliary_rows(plan: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
 
 def _browser_bytes(record: dict[str, Any]) -> int:
     """What the browser catalog counts for one record: its compact UTF-8 JSON plus one."""
-    return len(json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "surrogatepass")) + 1
+    return len(browser_json(record)) + 1
 
 
 def _imported(change: dict[str, Any]) -> dict[str, Any]:
@@ -192,7 +195,7 @@ class Library:
                                "COALESCE(json_extract(document,'$.data.project_id'),json_extract(document,'$.data.draft.project_id'))=?))")
                 params.extend([project, project])
         records: list[dict[str, Any]] = []
-        size, more = 64, False
+        size, more = 2, False
         with self.store.lock, closing(self.store.db.execute(
                 "SELECT document FROM objects WHERE " + " AND ".join(clauses) +  # noqa: S608
                 " ORDER BY updated DESC,id LIMIT ? OFFSET ?", [*params, limit + 1, offset])) as cursor:
@@ -201,7 +204,7 @@ class Library:
                     more = True
                     break
                 record = json.loads(row[0])
-                record_size = len(json.dumps(record).encode()) + 2
+                record_size = _browser_bytes(record)
                 if size + record_size > PAGE_BYTES:
                     if not records:
                         raise StudioError("library_page_limit", "This record exceeds the 8 MiB library page budget.", 413)

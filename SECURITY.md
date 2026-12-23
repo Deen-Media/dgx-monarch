@@ -132,7 +132,7 @@ Torchmonarch also has environment-configured TLS support in its channel layer,
 but dgx-monarch does not use or manage it. The two call sites are
 [`mesh_runtime.py:205-206`](src/dgx_monarch/mesh_runtime.py#L205-L206 "anchor:attach_once")
 and
-[`worker_loop.py:83-94`](src/dgx_monarch/cli/worker_loop.py#L83-L94 "anchor:main").
+[`worker_loop.py:97-100`](src/dgx_monarch/cli/worker_loop.py#L97-L100 "anchor:main").
 `docs/VALIDATION.md` records the dependency versions tested for this limitation.
 Each Worker start serves a new Monarch proc id, which the driver reads and
 dials so it can find a restarted Worker. Doctor and the attach trace print it.

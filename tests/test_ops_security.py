@@ -49,7 +49,7 @@ def _systemd_unit_renderer_uses_the_declared_remote_host(monkeypatch):
     real_is_local = lifecycle_systemd.is_local
 
     def locality(host):
-        if host.name == "worker" and host.address.startswith("tcp://10.0.0.2:"):
+        if host.name == "worker" and host.address.startswith("tcp://192.0.2.2:"):
             return False
         return real_is_local(host)
 
@@ -67,7 +67,7 @@ def test_systemd_renderer_preserves_local_source_and_home_python(monkeypatch, lo
         lambda *_a, **_k: pytest.fail("unit rendering must not query DNS for these hosts"),
     )
     monkeypatch.setattr(lifecycle_systemd, "package_src_dir", lambda: Path("/opt/node pack/src"))
-    host = HostConfig("unit-test-local" if local else "worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("unit-test-local" if local else "worker", "tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), python_bin="~/venv dir/python%x",
                            transport_security="trusted_fabric")
 
@@ -81,8 +81,8 @@ def test_systemd_renderer_preserves_local_source_and_home_python(monkeypatch, lo
 def _write_config(tmp_path: Path, extra: str = "") -> Path:
     path = tmp_path / "cluster.toml"
     path.write_text(
-        '[cluster]\nclient_bind = "tcp://10.0.0.1:0"\n\n'
-        '[[hosts]]\nname = "worker"\naddress = "tcp://10.0.0.2:26600"\n'
+        '[cluster]\nclient_bind = "tcp://192.0.2.1:0"\n\n'
+        '[[hosts]]\nname = "worker"\naddress = "tcp://192.0.2.2:26600"\n'
         f"{extra}"
     )
     return path
@@ -143,11 +143,11 @@ def test_worker_loop_direct_cli_rejects_ipv4_mapped_binds(monkeypatch, host: str
         worker_loop.main()
 
 
-@pytest.mark.parametrize("address", ["tcp://10.0.0.2:26600", "tcp://[2001:db8::2]:26600"])
+@pytest.mark.parametrize("address", ["tcp://192.0.2.2:26600", "tcp://[2001:db8::2]:26600"])
 def test_plain_fabric_binds_still_load(tmp_path: Path, address: str):
     path = tmp_path / "cluster.toml"
     path.write_text(
-        '[cluster]\nclient_bind = "tcp://10.0.0.1:0"\n\n'
+        '[cluster]\nclient_bind = "tcp://192.0.2.1:0"\n\n'
         f'[[hosts]]\nname = "worker"\naddress = "{address}"\n')
     assert [host.address for host in load_cluster_config(path).hosts] == [address]
 
@@ -156,7 +156,7 @@ def test_heterogeneous_gpu_counts_are_rejected_during_load(tmp_path: Path):
     path = _write_config(
         tmp_path,
         '\ngpus = 1\n\n[[hosts]]\nname = "worker2"\n'
-        'address = "tcp://10.0.0.3:26600"\ngpus = 2\n',
+        'address = "tcp://192.0.2.3:26600"\ngpus = 2\n',
     )
     with pytest.raises(ClusterConfigError, match="heterogeneous"):
         load_cluster_config(path)
@@ -165,11 +165,11 @@ def test_heterogeneous_gpu_counts_are_rejected_during_load(tmp_path: Path):
 def test_cluster_world_size_is_capped_before_mesh_spawn(tmp_path: Path):
     path = tmp_path / "cluster.toml"
     hosts = "".join(
-        f'[[hosts]]\nname = "w{i}"\naddress = "tcp://10.0.0.{i + 2}:26600"\n'
+        f'[[hosts]]\nname = "w{i}"\naddress = "tcp://192.0.2.{i + 2}:26600"\n'
         "gpus = 64\n\n"
         for i in range(5)
     )
-    path.write_text(f'[cluster]\nclient_bind = "tcp://10.0.0.1:0"\n\n{hosts}')
+    path.write_text(f'[cluster]\nclient_bind = "tcp://192.0.2.1:0"\n\n{hosts}')
     with pytest.raises(ClusterConfigError, match="world size"):
         load_cluster_config(path)
 
@@ -178,9 +178,9 @@ def test_cluster_world_size_is_capped_before_mesh_spawn(tmp_path: Path):
 def test_fabric_env_rejects_process_injection_and_arbitrary_paths(tmp_path: Path, key: str):
     path = tmp_path / "cluster.toml"
     path.write_text(
-        '[cluster]\nclient_bind = "tcp://10.0.0.1:0"\n'
+        '[cluster]\nclient_bind = "tcp://192.0.2.1:0"\n'
         'fabric_profile = "custom"\n\n'
-        '[[hosts]]\nname = "worker"\naddress = "tcp://10.0.0.2:26600"\n\n'
+        '[[hosts]]\nname = "worker"\naddress = "tcp://192.0.2.2:26600"\n\n'
         f'[fabric.custom]\n{key} = "/tmp/x"\n'
     )
     with pytest.raises(ClusterConfigError, match=r"allowed|permitted"):
@@ -223,7 +223,7 @@ def test_ssh_destination_option_and_control_injection_is_rejected(tmp_path: Path
     path = tmp_path / "cluster.toml"
     escaped = json.dumps(name)
     path.write_text(
-        f'[[hosts]]\nname = {escaped}\naddress = "tcp://10.0.0.2:26600"\n')
+        f'[[hosts]]\nname = {escaped}\naddress = "tcp://192.0.2.2:26600"\n')
     with pytest.raises(ClusterConfigError, match=r"start with '-'|control"):
         load_cluster_config(path)
 
@@ -243,7 +243,7 @@ def test_ssh_destination_delimiters_are_rejected(
     path = tmp_path / "cluster.toml"
     path.write_text(
         f'[[hosts]]\nname = {json.dumps(name)}\n'
-        'address = "tcp://10.0.0.2:26600"\n'
+        'address = "tcp://192.0.2.2:26600"\n'
         f'ssh_user = {json.dumps(ssh_user)}\n'
     )
     with pytest.raises(
@@ -265,7 +265,7 @@ def test_ssh_destination_delimiters_are_rejected(
 def test_programmatic_host_destination_is_revalidated_at_every_sink(
     sink: str, name: str, ssh_user: str,
 ):
-    host = HostConfig(name, "tcp://10.0.0.2:26600", ssh_user=ssh_user)
+    host = HostConfig(name, "tcp://192.0.2.2:26600", ssh_user=ssh_user)
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
 
     with pytest.raises(
@@ -278,7 +278,7 @@ def test_programmatic_host_destination_is_revalidated_at_every_sink(
 
 
 def test_ssh_and_rsync_use_option_boundaries_and_ipv6_safe_target(monkeypatch, tmp_path):
-    host = HostConfig("fd00::2", "tcp://[fd00::2]:26600")
+    host = HostConfig("2001:db8::2", "tcp://[2001:db8::2]:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     commands = []
     monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
@@ -293,7 +293,7 @@ def test_ssh_and_rsync_use_option_boundaries_and_ipv6_safe_target(monkeypatch, t
         lambda command, **_kwargs: commands.append(command)
         or subprocess.CompletedProcess(command, 0, "", ""),
     )
-    assert lifecycle._ssh_base(config, host)[-2:] == ["--", "fd00::2"]
+    assert lifecycle._ssh_base(config, host)[-2:] == ["--", "2001:db8::2"]
     assert lifecycle.sync_package(config, host)
     command = commands[0]
     assert "--" in command
@@ -303,19 +303,19 @@ def test_ssh_and_rsync_use_option_boundaries_and_ipv6_safe_target(monkeypatch, t
     assert "--include=/dgx_monarch/***" in command
     assert "--exclude=*" in command
     assert command[-2].endswith("/src/")
-    assert command[-1] == "[fd00::2]:~/.local/share/dgx-monarch/src/"
+    assert command[-1] == "[2001:db8::2]:~/.local/share/dgx-monarch/src/"
 
 
 def test_ipv6_loop_process_regex_matches_literal_argv_only():
-    host = HostConfig("worker", "tcp://[fd00::2]:26600")
+    host = HostConfig("worker", "tcp://[2001:db8::2]:26600")
     pattern = lifecycle._loop_regex(host)
-    argv = "/venv/python -m dgx_monarch.cli.worker_loop --address tcp://[fd00::2]:26600"
+    argv = "/venv/python -m dgx_monarch.cli.worker_loop --address tcp://[2001:db8::2]:26600"
     assert re.search(pattern, argv)
-    assert not re.search(pattern, argv.replace("fd00::2", "fd00::3"))
+    assert not re.search(pattern, argv.replace("2001:db8::2", "2001:db8::3"))
 
 
 def test_start_and_install_refuse_unacknowledged_transport_before_sync(monkeypatch):
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,))
     monkeypatch.setattr(
         lifecycle, "sync_package",
@@ -326,7 +326,7 @@ def test_start_and_install_refuse_unacknowledged_transport_before_sync(monkeypat
 
 
 def test_systemd_unit_quotes_python_without_sed_interpolation(monkeypatch):
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     config = ClusterConfig(
         hosts=(host,), python_bin='~/venv dir/py"thon%x',
         transport_security="trusted_fabric",
@@ -357,7 +357,7 @@ def test_systemd_unit_quotes_python_without_sed_interpolation(monkeypatch):
 
 
 def test_nohup_start_sets_private_umask_before_log_redirect(monkeypatch):
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     scripts = []
     monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
@@ -440,7 +440,7 @@ def test_listener_proof_accepts_only_an_inode_owned_by_the_matching_loop(tmp_pat
 
 def test_local_nohup_and_sweep_preserve_literal_dollar_in_source_path(monkeypatch, tmp_path):
     source = tmp_path / "$DGXM_UNSET" / "src"
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     scripts: list[str] = []
     monkeypatch.delenv("DGXM_UNSET", raising=False)
@@ -504,7 +504,7 @@ def test_uninstall_without_config_does_not_claim_removal(monkeypatch, capsys):
 
 
 def test_uninstall_failure_reports_incomplete(monkeypatch, capsys):
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     monkeypatch.setattr(cli, "_load_config", lambda _args: ClusterConfig(hosts=(host,)))
     events: list[str] = []
     monkeypatch.setattr(cli.lifecycle, "units_are_removable", lambda _config: True)
@@ -666,7 +666,7 @@ def test_an_install_that_did_not_confirm_its_end_is_unknown_and_not_failed(monke
 def test_uninstall_refuses_a_foreign_unit_before_stopping_or_clearing_anything(
     monkeypatch, capsys
 ):
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     monkeypatch.setattr(cli, "_load_config", lambda _args: ClusterConfig(hosts=(host,)))
     events: list[str] = []
     monkeypatch.setattr(
@@ -698,7 +698,7 @@ def test_uninstall_refuses_config_lock_contention_before_lifecycle_mutation(
     source = tmp_path / "cluster.toml"
     source.write_text(
         '[cluster]\ntransport_security = "trusted_fabric"\n\n'
-        '[[hosts]]\nname = "worker"\naddress = "tcp://10.0.0.2:26600"\n'
+        '[[hosts]]\nname = "worker"\naddress = "tcp://192.0.2.2:26600"\n'
     )
     config = load_cluster_config(source)
     monkeypatch.setattr(cli, "_load_config", lambda _args: config)
@@ -722,7 +722,7 @@ def test_uninstall_removes_only_the_exact_lock_bound_config(monkeypatch, tmp_pat
     source = tmp_path / "cluster.toml"
     source.write_text(
         '[cluster]\ntransport_security = "trusted_fabric"\n\n'
-        '[[hosts]]\nname = "worker"\naddress = "tcp://10.0.0.2:26600"\n'
+        '[[hosts]]\nname = "worker"\naddress = "tcp://192.0.2.2:26600"\n'
     )
     config = load_cluster_config(source)
     monkeypatch.setattr(cli, "_load_config", lambda _args: config)
@@ -737,7 +737,7 @@ def test_uninstall_removes_only_the_exact_lock_bound_config(monkeypatch, tmp_pat
 
 
 def test_uninstall_systemd_requires_removal_readback(monkeypatch):
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     scripts = []
     monkeypatch.setattr(
         lifecycle, "run_on_host",
@@ -751,7 +751,7 @@ def test_uninstall_systemd_requires_removal_readback(monkeypatch):
 
 
 def test_install_systemd_refuses_foreign_unit_before_source_sync(monkeypatch, capsys):
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     sync_calls: list[object] = []
     monkeypatch.setattr(lifecycle, "sync_package", lambda *_args: sync_calls.append(object()) or True)
@@ -767,7 +767,7 @@ def test_install_systemd_refuses_foreign_unit_before_source_sync(monkeypatch, ca
 
 
 def test_install_systemd_allows_exact_canonical_reinstall(monkeypatch):
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     scripts: list[str] = []
     responses = iter((
@@ -788,7 +788,7 @@ def test_install_systemd_allows_exact_canonical_reinstall(monkeypatch):
 
 
 def test_uninstall_systemd_refuses_foreign_unit_before_generation_mutation(monkeypatch, capsys):
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     scripts: list[str] = []
     monkeypatch.setattr(
         lifecycle,
@@ -841,7 +841,7 @@ def _probe_verdict(home: Path, legacy: str, runtime_dir: str | None = None,
 
 @pytest.mark.parametrize("shape", ["marked", "rendered", "as-installed"])
 def test_systemd_ownership_probe_accepts_both_pre_marker_shapes(tmp_path, shape):
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     unit = tmp_path / ".config/systemd/user/dgxm-worker.service"
     unit.parent.mkdir(parents=True)
@@ -866,7 +866,7 @@ def test_systemd_ownership_probe_accepts_both_pre_marker_shapes(tmp_path, shape)
 
 
 def test_systemd_ownership_probe_accepts_exactly_two_pre_marker_shapes(tmp_path):
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     unit = tmp_path / ".config/systemd/user/dgxm-worker.service"
     unit.parent.mkdir(parents=True)
@@ -882,7 +882,7 @@ def test_systemd_ownership_probe_accepts_exactly_two_pre_marker_shapes(tmp_path)
 
 
 def test_pre_marker_unit_is_migrated_to_the_marked_form_by_one_install(tmp_path):
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     unit = tmp_path / ".config/systemd/user/dgxm-worker.service"
     current = lifecycle._systemd_worker_unit(config, host)
@@ -917,7 +917,7 @@ def _setup_written_unit(tmp_path: Path) -> str:
     source = tmp_path / "source" / "dgx_monarch"
     source.mkdir(parents=True)
     config = ClusterConfig(
-        hosts=(HostConfig("node-1", "tcp://10.0.0.2:26600"),),
+        hosts=(HostConfig("node-1", "tcp://192.0.2.2:26600"),),
         python_bin=sys.executable,
         transport_security="trusted_fabric",
     )
@@ -931,7 +931,7 @@ def _setup_written_unit(tmp_path: Path) -> str:
 
 
 def test_guided_setup_unit_is_removable_but_never_republishable(tmp_path):
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     unit = tmp_path / ".config/systemd/user/dgxm-worker.service"
     unit.parent.mkdir(parents=True)
@@ -956,7 +956,7 @@ def test_guided_setup_unit_is_removable_but_never_republishable(tmp_path):
 def test_systemd_ownership_probe_refuses_one_byte_edited_legacy_unit(
     tmp_path, append_marker,
 ):
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     unit = tmp_path / ".config/systemd/user/dgxm-worker.service"
     unit.parent.mkdir(parents=True)
@@ -992,7 +992,7 @@ def test_systemd_ownership_probe_refuses_one_byte_edited_legacy_unit(
 def test_systemd_ownership_probe_refuses_a_drop_in_it_never_wrote(
         tmp_path, unit_shape, dropin_dir):
     """A drop-in can replace ExecStart while the unit stays byte-canonical."""
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     unit = tmp_path / ".config/systemd/user/dgxm-worker.service"
     unit.parent.mkdir(parents=True)
@@ -1022,7 +1022,7 @@ def test_systemd_ownership_probe_refuses_a_runtime_drop_in(tmp_path):
     there keeps replacing ExecStart after an install publishes the canonical
     unit. The name comes back in full, since it is not under the operator's home.
     """
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     unit = tmp_path / "home/.config/systemd/user/dgxm-worker.service"
     unit.parent.mkdir(parents=True)
@@ -1043,7 +1043,7 @@ def test_systemd_ownership_probe_refuses_a_runtime_drop_in(tmp_path):
 
 def test_systemd_ownership_probe_runs_with_no_runtime_dir_set(tmp_path):
     """An unset XDG_RUNTIME_DIR is a missing directory, not a broken probe."""
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     unit = tmp_path / ".config/systemd/user/dgxm-worker.service"
     unit.parent.mkdir(parents=True)
@@ -1062,7 +1062,7 @@ def test_systemd_ownership_probe_refuses_the_shared_service_drop_in(tmp_path):
     unit's own folder, and the verified update already refuses it; the legacy
     installer now refuses it the same way.
     """
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     unit = tmp_path / ".config/systemd/user/dgxm-worker.service"
     unit.parent.mkdir(parents=True)
@@ -1081,7 +1081,7 @@ def test_systemd_ownership_probe_refuses_the_shared_service_drop_in(tmp_path):
 
 def test_systemd_ownership_probe_accepts_an_empty_drop_in_directory(tmp_path):
     """An empty drop-in directory holds no override, so the scan names nothing."""
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     unit = tmp_path / ".config/systemd/user/dgxm-worker.service"
     unit.parent.mkdir(parents=True)
@@ -1101,7 +1101,7 @@ def test_unit_removal_names_the_drop_in_it_left_behind(tmp_path):
     the unit and the override in place. It reports instead, and the next
     install refuses.
     """
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     legacy = lifecycle._systemd_worker_unit(config, host, marked=False)
     dropins = tmp_path / ".config/systemd/user/dgxm-worker.service.d"
@@ -1161,7 +1161,7 @@ def test_the_drop_in_refusal_is_written_down_where_the_operator_looks():
 def test_systemd_ownership_probe_refuses_symlink_without_touching_target(
     tmp_path: Path, target_kind: str,
 ) -> None:
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     unit = tmp_path / ".config/systemd/user/dgxm-worker.service"
     unit.parent.mkdir(parents=True)
@@ -1193,7 +1193,7 @@ def test_systemd_ownership_probe_refuses_symlink_without_touching_target(
 def test_systemd_unit_publish_replaces_racing_symlink_without_touching_target(
     tmp_path: Path,
 ) -> None:
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     unit = tmp_path / ".config/systemd/user/dgxm-worker.service"
     unit.parent.mkdir(parents=True)
@@ -1330,7 +1330,7 @@ SWEEP_OK = "ACTOR_SWEEP reaped=1 killed=0 left=0 tracked=2 gib=49.1 pids=117707\
 UPDATE_GENERATION = "u-0123456789ab-0123456789abcdef"
 
 
-def _sweep_capture(monkeypatch, replies, host_name="worker", address="tcp://10.0.0.2:26600"):
+def _sweep_capture(monkeypatch, replies, host_name="worker", address="tcp://192.0.2.2:26600"):
     """Record every script `down` and `up` send.
 
     Each script gets the first reply. One that runs the actor reaper gets the
@@ -1530,7 +1530,7 @@ def _record_host_work(monkeypatch) -> list[str]:
 @pytest.mark.parametrize("generation", ["", "u-short", "u-0123456789AB-0123456789abcdef"])
 def test_invalid_update_generation_is_rejected_before_host_mutation(monkeypatch, generation: str):
     config = ClusterConfig(
-        hosts=(HostConfig("worker", "tcp://10.0.0.2:26600"),),
+        hosts=(HostConfig("worker", "tcp://192.0.2.2:26600"),),
         transport_security="trusted_fabric",
     )
     touched = _record_host_work(monkeypatch)
@@ -1551,8 +1551,8 @@ def test_invalid_update_generation_is_refused_before_the_default_package_sync(
     """
     config = ClusterConfig(
         hosts=(
-            HostConfig("worker", "tcp://10.0.0.2:26600"),
-            HostConfig("worker-b", "tcp://10.0.0.3:26600"),
+            HostConfig("worker", "tcp://192.0.2.2:26600"),
+            HostConfig("worker-b", "tcp://192.0.2.3:26600"),
         ),
         transport_security="trusted_fabric",
     )
@@ -1576,7 +1576,7 @@ def test_malformed_listener_address_is_refused_before_any_host_is_started(monkey
     """A later host's bad address must not let an earlier host restart first."""
     config = ClusterConfig(
         hosts=(
-            HostConfig("worker", "tcp://10.0.0.2:26600"),
+            HostConfig("worker", "tcp://192.0.2.2:26600"),
             HostConfig("worker-b", "tcp://worker-b:26600"),
         ),
         transport_security="trusted_fabric",
@@ -1591,7 +1591,7 @@ def test_malformed_listener_address_is_refused_before_any_host_is_started(monkey
 
 def test_unacknowledged_transport_still_wins_over_an_invalid_generation(monkeypatch, capsys):
     """Both refusals need no host; the transport refusal comes first."""
-    config = ClusterConfig(hosts=(HostConfig("worker", "tcp://10.0.0.2:26600"),))
+    config = ClusterConfig(hosts=(HostConfig("worker", "tcp://192.0.2.2:26600"),))
     touched = _record_host_work(monkeypatch)
 
     assert lifecycle.up(config, generation="u-short") is False
@@ -1607,7 +1607,7 @@ def test_unacknowledged_transport_still_wins_over_an_invalid_generation(monkeypa
 @pytest.mark.parametrize("generation", ["", "u-short", "u-0123456789AB-0123456789abcdef"])
 def test_invalid_stop_generation_is_refused_before_any_host_work(monkeypatch, generation: str):
     config = ClusterConfig(
-        hosts=(HostConfig("worker", "tcp://10.0.0.2:26600"),),
+        hosts=(HostConfig("worker", "tcp://192.0.2.2:26600"),),
         transport_security="trusted_fabric",
     )
     touched = _record_host_work(monkeypatch)
@@ -1627,14 +1627,14 @@ def test_invalid_stop_generation_is_refused_when_no_host_would_check_it(monkeypa
 
 
 _BAD_SSH_IDENTITIES = [
-    (HostConfig("worker:redirect", "tcp://10.0.0.2:26600"),
+    (HostConfig("worker:redirect", "tcp://192.0.2.2:26600"),
      "hosts.name must not contain ':' unless it is a literal IPv6 address"),
-    (HostConfig("user@evil", "tcp://10.0.0.2:26600"),
+    (HostConfig("user@evil", "tcp://192.0.2.2:26600"),
      "hosts.name must not contain '@', which rewrites the SSH login target"),
-    (HostConfig("-oProxyCommand=x", "tcp://10.0.0.2:26600"),
+    (HostConfig("-oProxyCommand=x", "tcp://192.0.2.2:26600"),
      "hosts.name must be a non-empty string, must not start with '-', "
      "and must not contain whitespace/control characters"),
-    (HostConfig("worker", "tcp://10.0.0.2:26600", ssh_user="alice:redirect"),
+    (HostConfig("worker", "tcp://192.0.2.2:26600", ssh_user="alice:redirect"),
      "hosts.ssh_user must not contain '@' or ':' destination delimiters"),
 ]
 _SSH_IDENTITY_IDS = ["name-colon", "name-at", "name-dash", "user-colon"]
@@ -1670,8 +1670,8 @@ def test_bad_ssh_identity_on_a_later_host_is_refused_before_an_earlier_one_resta
     """Host one must not be probed, synced or restarted before host two is refused."""
     config = ClusterConfig(
         hosts=(
-            HostConfig("worker", "tcp://10.0.0.2:26600"),
-            HostConfig("-oProxyCommand=x", "tcp://10.0.0.3:26600"),
+            HostConfig("worker", "tcp://192.0.2.2:26600"),
+            HostConfig("-oProxyCommand=x", "tcp://192.0.2.3:26600"),
         ),
         transport_security="trusted_fabric",
     )
@@ -1688,7 +1688,7 @@ def test_package_sync_refuses_a_bad_ssh_identity_before_its_lookup(monkeypatch):
     config = ClusterConfig(transport_security="trusted_fabric")
 
     with pytest.raises(ClusterConfigError, match=r"hosts\.name must not contain '@'"):
-        lifecycle.sync_package(config, HostConfig("user@evil", "tcp://10.0.0.2:26600"))
+        lifecycle.sync_package(config, HostConfig("user@evil", "tcp://192.0.2.2:26600"))
     assert touched == []
 
 
@@ -1698,7 +1698,7 @@ def test_restart_refuses_an_unacknowledged_transport_before_stopping_anything(mo
     The refusal needs only the config, so it comes first and the workers stay
     as they were.
     """
-    config = ClusterConfig(hosts=(HostConfig("worker", "tcp://10.0.0.2:26600"),))
+    config = ClusterConfig(hosts=(HostConfig("worker", "tcp://192.0.2.2:26600"),))
     touched = _record_host_work(monkeypatch)
 
     assert lifecycle.restart(config, sync=False) is False
@@ -1711,7 +1711,7 @@ def test_restart_refuses_an_unacknowledged_transport_before_stopping_anything(mo
 def test_restart_refuses_a_malformed_later_address_before_stopping_anything(monkeypatch, capsys):
     config = ClusterConfig(
         hosts=(
-            HostConfig("worker", "tcp://10.0.0.2:26600"),
+            HostConfig("worker", "tcp://192.0.2.2:26600"),
             HostConfig("worker-b", "tcp://worker-b:26600"),
         ),
         transport_security="trusted_fabric",
@@ -1730,7 +1730,7 @@ def test_systemd_commands_refuse_a_control_character_before_any_host_is_resolved
 ):
     """The unit renderer's refusal comes before any host's locality lookup."""
     config = ClusterConfig(
-        hosts=(HostConfig("worker", "tcp://10.0.0.2:26600"),),
+        hosts=(HostConfig("worker", "tcp://192.0.2.2:26600"),),
         transport_security="trusted_fabric",
         python_bin="py\tthon",
     )
@@ -1745,9 +1745,9 @@ def test_systemd_commands_refuse_a_control_character_before_any_host_is_resolved
 @pytest.mark.parametrize(
     ("later_host", "refusal"),
     [
-        (HostConfig("worker-b", "tcp://10.0.0.3:26600\n"),
+        (HostConfig("worker-b", "tcp://192.0.2.3:26600\n"),
          r"^systemd arguments must not contain control characters$"),
-        (HostConfig("user@evil", "tcp://10.0.0.3:26600"),
+        (HostConfig("user@evil", "tcp://192.0.2.3:26600"),
          "hosts.name must not contain '@', which rewrites the SSH login target"),
     ],
     ids=["address-newline", "name-at"],
@@ -1757,7 +1757,7 @@ def test_systemd_commands_refuse_a_bad_later_host_before_touching_an_earlier_one
 ):
     """Host one's unit must not be probed, synced, installed or removed before host two is refused."""
     config = ClusterConfig(
-        hosts=(HostConfig("worker", "tcp://10.0.0.2:26600"), later_host),
+        hosts=(HostConfig("worker", "tcp://192.0.2.2:26600"), later_host),
         transport_security="trusted_fabric",
     )
     touched = _record_host_work(monkeypatch)
@@ -1771,7 +1771,7 @@ def test_systemd_commands_refuse_a_bad_later_host_before_touching_an_earlier_one
 def test_generation_start_refuses_a_legacy_unfenced_systemd_unit_before_mutation(
     monkeypatch, tmp_path: Path,
 ):
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     units = tmp_path / ".config/systemd/user"
     units.mkdir(parents=True)
@@ -1810,7 +1810,7 @@ def test_generation_start_refuses_an_unfenced_unit_of_an_earlier_release_before_
     monkeypatch, tmp_path: Path,
 ):
     """A marked unit from before the fence existed still meets the fence check, unknown."""
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     units = tmp_path / ".config/systemd/user"
     units.mkdir(parents=True)
@@ -1838,7 +1838,7 @@ def test_generation_start_refuses_an_unfenced_unit_of_an_earlier_release_before_
 def test_generation_replacement_refuses_stale_stop_without_mutation(
     monkeypatch, tmp_path: Path, capsys,
 ):
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     state = tmp_path / ".local" / "state" / "dgx-monarch"
     state.mkdir(parents=True)
@@ -1877,7 +1877,7 @@ def test_generation_replacement_refuses_stale_stop_without_mutation(
 def test_same_generation_with_restarted_process_refuses_aba_stop(
     monkeypatch, tmp_path: Path,
 ):
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     state = tmp_path / ".local" / "state" / "dgx-monarch"
     state.mkdir(parents=True)
@@ -2118,8 +2118,8 @@ def test_failed_start_quarantine_records_only_stable_inactive_settlement(tmp_pat
 
 def test_generation_refusal_dominates_confirmed_peer_settlement(monkeypatch):
     hosts = (
-        HostConfig("owned", "tcp://10.0.0.2:26600"),
-        HostConfig("replaced", "tcp://10.0.0.3:26600"),
+        HostConfig("owned", "tcp://192.0.2.2:26600"),
+        HostConfig("replaced", "tcp://192.0.2.3:26600"),
     )
     config = ClusterConfig(hosts=hosts, transport_security="trusted_fabric")
     replies = iter(
@@ -2254,7 +2254,7 @@ def test_a_sweep_transport_timeout_is_unknown_without_exception_detail(
     reaching it means the host is wedged or a target is stuck in
     uninterruptible sleep: the state that must not print `down`.
     """
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     calls: list[str] = []
 
@@ -2274,7 +2274,7 @@ def test_a_sweep_transport_timeout_is_unknown_without_exception_detail(
 def test_lifecycle_response_without_a_terminal_marker_is_unknown(
     monkeypatch, capsys, operation
 ):
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
     monkeypatch.setattr(
@@ -2300,8 +2300,8 @@ def test_unknown_host_dominates_a_definite_failure_in_mixed_host_results(
     monkeypatch, capsys, operation
 ):
     hosts = (
-        HostConfig("definite", "tcp://10.0.0.2:26600"),
-        HostConfig("ambiguous", "tcp://10.0.0.3:26600"),
+        HostConfig("definite", "tcp://192.0.2.2:26600"),
+        HostConfig("ambiguous", "tcp://192.0.2.3:26600"),
     )
     config = ClusterConfig(hosts=hosts, transport_security="trusted_fabric")
     replies = iter(
@@ -2339,7 +2339,7 @@ def test_the_sweep_quotes_the_loop_address(monkeypatch):
         monkeypatch,
         [subprocess.CompletedProcess([], 0, "DONE_SYSTEMD\n", ""),
          subprocess.CompletedProcess([], 0, SWEEP_OK, "")],
-        host_name="fd00::2", address="tcp://[fd00::2]:26600",
+        host_name="2001:db8::2", address="tcp://[2001:db8::2]:26600",
     )
     assert lifecycle.down(config)
-    assert "--loop-address 'tcp://[fd00::2]:26600'" in scripts[0]
+    assert "--loop-address 'tcp://[2001:db8::2]:26600'" in scripts[0]

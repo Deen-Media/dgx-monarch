@@ -447,7 +447,7 @@ def test_the_identity_gate_node_leads_with_a_worker_refusal():
 # --- #143's naming rule over every sentence this PR adds --------------------
 
 _HEAD_NAME, _SIBLING_NAME = "spark-a.invalid", "spark-b.invalid"
-_ADDRESSES = ("10.11.12.1", "10.11.12.2")
+_ADDRESSES = ("192.0.2.1", "192.0.2.2")
 _RANK = re.compile(r"\brank \d")
 
 

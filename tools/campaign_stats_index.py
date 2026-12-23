@@ -206,8 +206,8 @@ def render_columns(campaigns: dict[str, list[Row]], headers: dict[str, list[str]
            "if six characters or longer, is replaced the same way.",
            "- **Machines.** Machine names read `head` and `sibling`, learned from the records: the head is the "
            "name its own journal lines carry, the sibling the other host key.",
-           "- **Paths and addresses.** Home directories read `~`, private and CGNAT addresses read `<ip>`, and "
-           "anything else that matches a `tools/leak_check.py` rule reads `<redacted>`. The tool scans every "
+           "- **Paths and addresses.** Home directories read `~`, private, link-local and CGNAT addresses read "
+           "`<ip>`, and anything else that matches a `tools/leak_check.py` rule reads `<redacted>`. The tool scans every "
            "output with those rules and refuses to write one that still matches.",
            "- **Prompts.** The records hold token counts and graph digests, never prompt text.", ""]
     if kept:

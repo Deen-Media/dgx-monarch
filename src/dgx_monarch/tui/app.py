@@ -48,13 +48,14 @@ _SUMMARY_INSET = 5
 
 
 def _ledger_line(row: dict) -> str:
-    """One gate ledger row for the `l` notice; a missing or null field reads `?`."""
+    """One gate ledger row for the `l` notice, with the context `dgxm gate list` names;
+    a missing or null field reads `?`."""
     def field(key: str, empty: str = "?") -> str:
         value = row.get(key)
         return empty if value is None else str(value)
 
     return (f"{field('verdict'):12s} {field('model')} loras={field('loras')} "
-            f"comfy={field('comfy')} {field('time', '')}")
+            f"comfy={field('comfy')} {field('time', '')} [{field('context')}]")
 
 
 def summary_row(text: str, width: int, *, cap: int = 320) -> str:
@@ -422,12 +423,15 @@ class DgxmTopApp:
                 self.notify(f"saved {n} ticks to {path}")
 
             def action_ledger(self):
+                from rich.markup import escape
+
                 tick = self.current() or {}
                 ledger = tick.get("ledger") if isinstance(tick, dict) else None
                 rows = ledger.get("latest") if isinstance(ledger, dict) else None
                 body = "\n".join(_ledger_line(row) for row in (rows if isinstance(rows, list) else [])
                                  if isinstance(row, dict)) or "no gate verdicts recorded"
-                self.notify(body, title="gate ledger", timeout=10)
+                # Older Textual reads "[topology ...]" as a style tag and drops it.
+                self.notify(escape(body), title="gate ledger", timeout=10)
 
             def action_workers(self):
                 import json as _json

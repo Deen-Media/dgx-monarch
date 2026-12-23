@@ -36,6 +36,7 @@ from . import (
     consent_projection,
     consent_rescue,
     expander_prompt,
+    gate_quarantine_scope,
     loader_gate_defer,
     loader_graph,
     loader_preflight,
@@ -226,6 +227,8 @@ class DGXMonarchUNETLoader:
             # A previous loader can leave a temporary slab request on this
             # mesh. Price each attempt against the policy this load can use.
             covered = loader_graph.unet_names(prompt)
+            # Another checkpoint's aborted identity check says nothing about this one.
+            gate_quarantine_scope.restore_for_load(mesh, unet_name, covered)
             consent_projection.restore_before_price(mesh, unet_name, covered)
             rescue = loader_preflight.preflight_loader_footprint(
                 mesh, unet_name, options, prompt, slot=self.SLOT)

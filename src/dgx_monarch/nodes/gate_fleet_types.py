@@ -6,6 +6,8 @@ tests/test_gate_fleet_faults.py pins the two to each other.
 """
 from __future__ import annotations
 
+import json
+
 
 def fleet_types() -> tuple[type, ...]:
     """The closed list of faults of the fleet, never of the model.
@@ -207,3 +209,13 @@ def outcome_clauses(exc: BaseException) -> tuple[str, str]:
         else "it runs again on the next render"
     )
     return verdict_clause, retry_clause
+
+
+def context_worker_args(token: tuple[str, ...]) -> dict:
+    """The worker args a gate token's capability context carries, or none."""
+    try:
+        context = json.loads(token[3])
+        worker_args = context.get("worker_args") if isinstance(context, dict) else None
+    except (IndexError, TypeError, ValueError):
+        return {}
+    return worker_args if isinstance(worker_args, dict) else {}

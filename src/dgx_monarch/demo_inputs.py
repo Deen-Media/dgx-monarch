@@ -6,15 +6,23 @@ ships every other name in ``example_workflows/input`` (tools/gen_demo_inputs.py
 draws them). At pack import this copies each one the input folder lacks, so a
 template opens and runs on a fresh install. It never creates the folder, and
 never overwrites, replaces or follows a name already there, a file, a link or
-a folder. It removes a copy it could not finish, logs every name it placed,
-and never raises: a folder it cannot write gets one WARNING and the templates
-name their files as before. Set ``DGXM_DEMO_INPUTS=off`` to place nothing.
+a folder. It removes a copy it could not finish, and the part files a killed
+start left more than an hour ago, and logs every name it placed. It raises
+nothing of its own: a folder it cannot write gets one WARNING and the templates
+name their files as before. A Ctrl+C waits until the file in hand is whole or
+gone, then acts. Set ``DGXM_DEMO_INPUTS=off`` to place nothing.
 """
 from __future__ import annotations
 
 import os
+import re
 import secrets
-from contextlib import suppress
+import signal
+import stat
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from .log import get_logger
@@ -23,6 +31,42 @@ log = get_logger(__name__)
 
 SOURCE = Path(__file__).resolve().parents[2] / "example_workflows" / "input"
 OFF_VALUES = frozenset({"0", "off", "false", "no"})
+_TEMP_NAME = re.compile(r"\.dgxm-demo-[0-9]+-[0-9a-f]{16}\.tmp")
+_TEMP_STALE_S = 3600.0
+
+
+@contextmanager
+def _interrupt_held() -> Iterator[None]:
+    """Hold a Ctrl+C back while one demo file is made, then let it act.
+
+    Python runs the handler as soon as the call that made the file returns, so
+    no ``try`` around that call can promise the cleanup. The handler is swapped
+    rather than SIGINT masked, because a mask covers one thread and the kernel
+    may hand the signal to another. Only the main thread may set a handler, and
+    only there does an interrupt raise; elsewhere this changes nothing.
+    """
+    before = signal.getsignal(signal.SIGINT)
+    if threading.current_thread() is not threading.main_thread() or before is None:
+        yield
+        return
+    held: list[int] = []
+    signal.signal(signal.SIGINT, lambda signum, _frame: held.append(signum))
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, before)
+        if held:
+            signal.raise_signal(signal.SIGINT)
+
+
+def _remove_stale_temps(target: Path) -> None:
+    """Remove the part files a killed start left: our exact name, a plain file, over an hour old."""
+    for path in target.glob(".dgxm-demo-*.tmp"):
+        with suppress(OSError):
+            info = path.lstat()
+            if (_TEMP_NAME.fullmatch(path.name) and stat.S_ISREG(info.st_mode)
+                    and time.time() - info.st_mtime > _TEMP_STALE_S):
+                path.unlink()
 
 
 def _write_exclusive(destination: Path, data: bytes) -> bool:
@@ -36,6 +80,7 @@ def _write_exclusive(destination: Path, data: bytes) -> bool:
     during the write leaves a short file, which later starts take for the
     user's own; so does a file system that fails the check itself; and a writer
     that replaces the file between the check and the removal loses its file.
+    A Ctrl+C is not among them: the caller holds it back (``_interrupt_held``).
     """
     flags = (
         os.O_WRONLY
@@ -95,36 +140,38 @@ def place_demo_inputs(input_dir: Path | None = None) -> list[str]:
             return []
         if not target.is_dir():  # ComfyUI makes its own input folder; a share not yet mounted stays empty
             raise NotADirectoryError("it is not a folder, and the pack never creates one")
+        _remove_stale_temps(target)
         hardlinks = True
         for source in shipped():
             destination = target / source.name
             if os.path.lexists(destination):
                 continue
             data = source.read_bytes()
-            if hardlinks:
-                temp = target / f".dgxm-demo-{os.getpid()}-{secrets.token_hex(8)}.tmp"
-                try:
-                    handle = temp.open("xb")  # exclusive private temp: a racing writer cannot collide
-                except FileExistsError:
-                    continue
-                linked = False
-                try:
-                    with handle as stream:  # the close flushes the last bytes, so it sits inside the guard
-                        stream.write(data)
+            with _interrupt_held():  # the whole file: an interrupt in the cleanup would leave the temp
+                if hardlinks:
+                    temp = target / f".dgxm-demo-{os.getpid()}-{secrets.token_hex(8)}.tmp"
                     try:
-                        os.link(temp, destination)  # atomic no-replace publication
-                        linked = True
+                        handle = temp.open("xb")  # exclusive private temp: a racing writer cannot collide
                     except FileExistsError:
                         continue
-                    except OSError:  # the errno for "no hard links here" differs by filesystem and server
-                        hardlinks = False
-                finally:
-                    temp.unlink(missing_ok=True)  # remove only our own temp copy
-                if not linked and not _write_exclusive(destination, data):
+                    linked = False
+                    try:
+                        with handle as stream:  # the close flushes the last bytes, so it sits inside the guard
+                            stream.write(data)
+                        try:
+                            os.link(temp, destination)  # atomic no-replace publication
+                            linked = True
+                        except FileExistsError:
+                            continue
+                        except OSError:  # the errno for "no hard links here" differs by filesystem and server
+                            hardlinks = False
+                    finally:
+                        temp.unlink(missing_ok=True)  # remove only our own temp copy
+                    if not linked and not _write_exclusive(destination, data):
+                        continue
+                elif not _write_exclusive(destination, data):
                     continue
-            elif not _write_exclusive(destination, data):
-                continue
-            placed.append(source.name)
+                placed.append(source.name)
     except Exception as exc:
         where = target if target is not None else "ComfyUI's input folder"
         if placed:

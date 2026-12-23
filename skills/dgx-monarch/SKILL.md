@@ -189,8 +189,9 @@ The required safeguards are:
    dependency ranges are not a promise of identical future resolution.
 5. Apply the reviewed install using the chosen ComfyUI interpreter, then verify
    the original Torch build/import path, CUDA availability, the actual project
-   import path, the exact Monarch pin, and xFuser 0.8.0 by `dgxm doctor`'s
-   `xfuser` row. Stop on incompatible binary
+   import path, the exact Monarch pin, and `dgxm doctor`'s `xfuser` row: stock
+   xFuser 0.8.0 on a fresh install, or the expected warning on an existing
+   install that retains `0.7.0+dgxm.npuimport1`. Stop on incompatible binary
    imports. Do not copy a donor environment's packages to hide missing wheels.
 
 Run `tools/check_dependencies.py` with the chosen ComfyUI interpreter as

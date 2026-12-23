@@ -475,10 +475,14 @@ file and says so.
 A stop from outside dgxm, such as `systemctl --user stop`, a logout without
 linger or a shutdown, ends any management command the companion started, and
 so does a crash of the companion. systemd then stops the unit's whole control
-group, which ends a Studio update's controller, restarts Studio three seconds
-later, and `Wants=` starts the driver unit again, possibly on a checkout whose
-update was cut off. Studio records the interrupted operation as unknown; check
-the checkout and the cluster before you render again.
+group, which ends a Studio update's controller. After a crash systemd restarts
+Studio three seconds later (`Restart=on-failure`), and `Wants=` starts the
+driver unit again, possibly on a checkout whose update was cut off. After
+`systemctl --user stop` Studio stays stopped until you start it or until your
+next login or boot. After a logout without linger or a shutdown it starts again
+at the next login or boot, and `Wants=` starts the driver unit with it. Studio
+records the interrupted operation as unknown; check the checkout and the
+cluster before you render again.
 
 Run `dgxm studio down` before `dgxm uninstall`; uninstall refuses while the
 unit is installed. The page's own uninstall operation, under
@@ -1691,8 +1695,8 @@ Snapshots return compact windows of up to 200 rows per kind under a shared byte
 budget, prioritizing unresolved jobs and reporting omitted counts. Job history
 returns summaries; full job provenance and operation receipts load by identity
 when opened or exported. Artifact lists omit only the derived search index.
-Record and history pages are limited to 8 MiB; cursors advance by actual
-returned rows. Artifact pages list outputs with equal creation times most
+Record and history pages are limited to 8 MiB, counted for records as the browser
+counts its window: compact JSON in UTF-8. Cursors advance by actual returned rows. Artifact pages list outputs with equal creation times most
 recently stored first, as snapshots do. Record storage permits 2,000 editable
 records per kind. The browser bounds loaded record windows and catalogs to
 8 MiB and 2,000 rows, and the companion refuses a save or a library import

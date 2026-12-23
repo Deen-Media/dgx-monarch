@@ -158,8 +158,8 @@ def test_campaign_k_rows_grant_their_measured_kinds(family, quant, megapixels, c
 # sampler tagged as differing. Below 1.2 MP Chroma has no Ulysses row, so the
 # fallback (row 99) catches an equal pair, and from 1.2 MP row 22 does. Since
 # 2026-11-24 the scope holds only where that fallback reads bytes equal to one
-# GPU: row 19 keeps an FP8 equal pair (row 21's SAGE route reads further from
-# the one-GPU reference than cfg2). Boogu's row 79 has the same scope on its own
+# GPU: row 19 keeps an FP8 equal pair (row 21's SAGE route has no
+# bytes-equal reading against one GPU). Boogu's row 79 has the same scope on its own
 # equal-pair reading; its fallback, row 78, read bit-identical against row 0 of
 # a same-build dp2 render, the one-GPU reference. Anima's row 47 had the scope
 # until 2026-11-10, when the text branch fix made one GPU fold every Anima pair
@@ -424,6 +424,21 @@ def test_kandinsky5_and_longcat_above_1_2_mp_keep_ulysses() -> None:
     assert longcat.topology.describe() == "uly2" and longcat.rule.row == 29
 
 
+def test_a_pair_scopes_reason_claims_only_what_was_measured() -> None:
+    """An equal pair stays on cfg2 where its other route has no bytes-equal record.
+
+    No record ranks the two: cfg2's equal pairs were read on BF16 and the SAGE route on
+    FP8. Nor is every block-scaled sharded render off one GPU: FLUX.3 Klein NVFP4 read
+    bytes equal on uly2."""
+    reasons = [record.basis for record in CFG2_EVIDENCE.values()] + [rule.note for rule in AUTO_TABLE]
+    for reason in reasons:
+        assert "further than" not in reason and "further from" not in reason, reason
+        assert "no sharded render of one is" not in reason, reason
+    assert "no bytes-equal sharded record of one" in CFG2_EVIDENCE[68].basis
+    assert "no Chroma FP8 pair of equal rows was measured on both routes" in CFG2_EVIDENCE[19].basis
+    assert "bytes equal to one GPU on a third route, row 99's fallback" in CFG2_EVIDENCE[19].basis
+
+
 def test_the_auto_sage_routes_carry_their_campaign_k_reading() -> None:
     krea2 = choose_auto_topology("krea2", "fp8", 2.4, 2, cfg_value=4.0)
     assert krea2.rule.row == 11 and krea2.sage is True
@@ -431,3 +446,33 @@ def test_the_auto_sage_routes_carry_their_campaign_k_reading() -> None:
     assert "1-step NRMS 0.030 to 0.058" in krea2.reason
     chroma = choose_auto_topology("chroma", "fp8", 2.4, 2, cfg_value=3.5)
     assert chroma.rule.row == 21 and "1-step NRMS 0.057 to 0.078" in chroma.reason
+
+
+@pytest.mark.parametrize("pair_kind", [BLOCK_SCALED_FP8, CAST_FP8], ids=["block_scaled", "cast"])
+@pytest.mark.parametrize(
+    ("megapixels", "expected_topology", "expected_row"),
+    [
+        (1.19, "cfg2", 20),
+        (1.2, "cfg2", 19),
+        (1.63, "cfg2", 19),
+        (1.64, "uly2", 21),
+        (1.65, "uly2", 21),
+    ],
+)
+def test_chroma_exceptional_fp8_kinds_keep_cfg2_only_below_1_64_mp(
+    pair_kind: str, megapixels: float, expected_topology: str, expected_row: int,
+) -> None:
+    decision = choose_auto_topology(
+        "chroma", "fp8", megapixels, 2, cfg_value=3.5, pair_differs=False, pair_kind=pair_kind,
+    )
+    assert decision.topology.describe() == expected_topology
+    assert decision.rule.row == expected_row
+
+
+def test_chroma_1_5_mp_equal_pair_splits_fp8_from_bf16_and_int8() -> None:
+    fp8 = choose_auto_topology("chroma", "fp8", 1.5, 2, cfg_value=3.5, pair_differs=False)
+    bf16 = choose_auto_topology("chroma", "bf16", 1.5, 2, cfg_value=3.5, pair_differs=False)
+    int8 = choose_auto_topology("chroma", "int8", 1.5, 2, cfg_value=3.5, pair_differs=False)
+    assert fp8.topology.describe() == "cfg2" and fp8.rule.row == 19
+    assert bf16.topology.describe() == "uly2" and bf16.rule.row == 22
+    assert int8.topology.describe() == "uly2" and int8.rule.row == 22

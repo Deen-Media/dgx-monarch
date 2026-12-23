@@ -382,17 +382,35 @@ class DGXMonarchBasicScheduler:
                 "auto picks one at the first render, after the sigmas are needed. "
                 "Set topology to a preset such as ring2, uly2 or cfg2."
             )
-        from . import sigma_load
+        from .. import restart_reattach
+        from ..delivery_faults import WorkerDeliveryError
+        from . import gate_quarantine_scope, recycle_drain, sigma_load
         from .abandoned_heal import heal_before_eager_setup
-        from .render_session import mutation_render_session
+        from .render_session import active_render_session, mutation_render_session
 
         sigma_load.validate_inputs(scheduler, steps, denoise)
+        gate_quarantine_scope.restore_for_sigmas(model)
+        inherited = active_render_session() is not None
         handle = heal_before_eager_setup(
             ensure_live(mesh.handle), site="the BasicScheduler", respawn=ensure_live)
-        topo = topology_from_preset(mesh.topology_preset, handle.world)
 
-        with mutation_render_session(handle):
-            return (sigma_load.compute(handle, model, topo, scheduler, steps, denoise),)
+        def sigmas_on(handle):
+            topo = topology_from_preset(mesh.topology_preset, handle.world)
+            with mutation_render_session(handle):
+                return (sigma_load.compute(handle, model, topo, scheduler, steps, denoise),)
+
+        def respawn(old):  # what the old fleet held went with its processes
+            recycle_drain.drop_residency_memos()
+            return ensure_live(old)
+
+        try:
+            return sigmas_on(handle)
+        except WorkerDeliveryError as exc:
+            if inherited:
+                raise
+            # Every Worker loop restarted under this mesh (#47): as at the UNET Loader's eager load.
+            fresh = restart_reattach.heal(handle, exc, respawn=respawn).handle
+            return restart_reattach.retry_after_heal(lambda: sigmas_on(fresh), exc)
 
 
 class DGXMonarchSamplerCustom:

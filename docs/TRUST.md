@@ -90,21 +90,20 @@ coverage in [`test_gate_ledger.py:23-27`](../tests/test_gate_ledger.py#L23-L27 "
   [`test_gate_ledger.py:896-908`](../tests/test_gate_ledger.py#L896-L908 "anchor:test_capability_context_rejects_non_finite_numbers"), and
   [`test_gate_ledger.py:911-922`](../tests/test_gate_ledger.py#L911-L922 "anchor:test_capability_context_rejects_non_json_container_shapes").
 - A **dgx-monarch source identity** is the cached canonical SHA-256 manifest of
-  the import-capable package tree. Each new process computes it on first use;
-  it is a process identity, not a live filesystem monitor. Editable installs
-  and branch updates can change that identity without changing `__version__`,
-  so matching protocol and package versions alone cannot authorize reuse. Every
-  contextual `PASS`, `INCONCLUSIVE`, and `RETESTING` row carries `dgx_source`,
-  and the same digest is part of every process verdict token. An absent or
-  different digest makes the row stale and prevents process-cached results
-  from authorizing it.
-  Context-free diagnostics remain readable. FAIL quarantine and permanent
-  audit rows remain valid across source changes because neither authorizes
-  execution. Inventory
-  traversal errors are re-raised, so an unreadable included subtree cannot
-  drop out of a trusted manifest unnoticed. If source identity cannot be
-  computed, ordinary normal/Fleet authorization mints no grant and uses stock;
-  FSDP or comfy-managed paths with no stock equivalent refuse instead. The
+  the import-capable package tree. Each new process computes it once, ComfyUI as
+  it loads the pack; it is a process identity, not a live filesystem monitor.
+  Editable installs and branch updates can change that identity without changing
+  `__version__`, so matching protocol and package versions alone cannot
+  authorize reuse. Every contextual `PASS`, `INCONCLUSIVE`, and `RETESTING` row
+  carries `dgx_source`, and the same digest is part of every process verdict
+  token. An absent or different digest makes the row stale and prevents
+  process-cached results from authorizing it. Context-free diagnostics remain
+  readable. FAIL quarantine and permanent audit rows remain valid across source
+  changes because neither authorizes execution. Inventory traversal errors are
+  re-raised, so an unreadable included subtree cannot drop out of a trusted
+  manifest unnoticed. If source identity cannot be computed, ordinary
+  normal/Fleet authorization mints no grant and uses stock; FSDP or
+  comfy-managed paths with no stock equivalent refuse instead. The
   canonical inventory, digest, token, writer, and selector are
   [`runtime_provenance.py:102-141`](../src/dgx_monarch/runtime_provenance.py#L102-L141 "anchor:_source_inventory"),
   [`runtime_provenance.py:230-233`](../src/dgx_monarch/runtime_provenance.py#L230-L233 "anchor:cached_dgx_source_manifest_sha256"),
@@ -250,7 +249,8 @@ killed between the two rows, keeps the denial. The withdrawal row sits in the
 audit key namespace, so a build that does not know it still reads the denial.
 The automatic path stops checking a combination for the session after two such
 faults in a row once its proof renders began, and renders it on stock residency
-by authorization alone; a completed ceremony clears that count. This is
+by authorization alone; a completed ceremony clears that count, and one stuck
+read that several ceremonies met counts in it once. This is
 [`gate_retest.py`](../src/dgx_monarch/nodes/gate_retest.py) and
 [`gate_ledger_withdrawal.py`](../src/dgx_monarch/gate_ledger_withdrawal.py),
 covered by `tests/test_gate_fleet_faults.py` and the withdrawal tests in
@@ -715,7 +715,7 @@ copied from historical evidence.
     copy-on-write publication covers normal, Fleet, and sibling tokens. Negative
     verdicts live in a non-evicting revocation map and outrank both the bounded
     positive cache and the ledger for this process. Every token includes the
-    first-use-cached, process-lifetime package-source manifest. Driver and
+    process-lifetime package-source manifest. Driver and
     worker processes therefore cannot exchange authority across same-version
     source identities. Automatic ceremonies publish
     PASS only after token-drift validation; waiters use one bounded single-flight
@@ -738,7 +738,7 @@ copied from historical evidence.
     every ceremony establishes its exact setup and requires one setup-token-bound
     `provenance_baseline` from every unique rank before the first unload, load,
     render, or swap proof side effect. The same complete world and setup
-    generation must report the driver's first-use-cached package-source digest
+    generation must report the driver's cached package-source digest
     again after the proof and policy-drift check, before any terminal process or
     ledger publication. An injected observer runs only after this mandatory
     check, so it cannot replace the cohort authority. The bracket is

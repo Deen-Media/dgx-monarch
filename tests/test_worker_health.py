@@ -15,22 +15,22 @@ from dgx_monarch.cli.worker_health import (
 from dgx_monarch.config import ClusterConfig, HostConfig
 
 
-def _config(address: str = "tcp://10.0.0.2:26600") -> tuple[ClusterConfig, HostConfig]:
+def _config(address: str = "tcp://192.0.2.2:26600") -> tuple[ClusterConfig, HostConfig]:
     host = HostConfig(name="worker", address=address)
     return ClusterConfig(hosts=(host,)), host
 
 
 def test_proc_listener_target_encodes_ipv4_kernel_format():
-    assert _proc_listener_target("tcp://10.0.0.2:26600") == (
+    assert _proc_listener_target("tcp://192.0.2.2:26600") == (
         "/proc/net/tcp",
-        "0200000A:67E8",
+        "020200C0:67E8",
     )
 
 
 def test_proc_listener_target_encodes_ipv6_kernel_format():
-    assert _proc_listener_target("tcp://[fd00::2]:26600") == (
+    assert _proc_listener_target("tcp://[2001:db8::2]:26600") == (
         "/proc/net/tcp6",
-        "000000FD000000000000000002000000:67E8",
+        "B80D0120000000000000000002000000:67E8",
     )
 
 
@@ -71,7 +71,7 @@ def test_passive_health_requires_process_listener_agreement(
 
 
 def test_passive_health_never_opens_the_monarch_socket(monkeypatch):
-    config, host = _config("tcp://[fd00::2]:26600")
+    config, host = _config("tcp://[2001:db8::2]:26600")
     scripts = []
     monkeypatch.setattr(
         socket,
@@ -116,7 +116,7 @@ def test_passive_health_reports_failed_host_execution_as_unknown():
 
 def _fleet(count: int = 3) -> tuple[ClusterConfig, tuple[HostConfig, ...]]:
     hosts = tuple(
-        HostConfig(name=f"worker-{index}", address=f"tcp://10.0.0.{index}:26600")
+        HostConfig(name=f"worker-{index}", address=f"tcp://192.0.2.{index}:26600")
         for index in range(1, count + 1)
     )
     return ClusterConfig(hosts=hosts), hosts
@@ -201,7 +201,7 @@ def test_lifecycle_status_does_not_raw_connect_to_worker(monkeypatch, capsys):
         "host": "worker",
         "loop": "stopped",
         "port": "open",
-        "address": "tcp://10.0.0.2:26600",
+        "address": "tcp://192.0.2.2:26600",
         "mode": "nohup",
     }]
     assert "worker_service=STOPPED listener=open" in capsys.readouterr().out

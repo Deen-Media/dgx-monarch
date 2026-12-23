@@ -265,16 +265,28 @@ LoRA stack whose model takes no slab residency has nothing to compare, so the
 automatic gate records that in the ledger and runs no proof render.
 
 **Auto-gating.** The first render of a new model, residency and LoRA
-combination runs the gate automatically, through any DGX Monarch sampler. A
+combination runs the gate automatically through a normal DGX Monarch sampler
+(KSampler, KSampler Advanced, KSampler Pipeline or Sampler Custom). Fleet
+KSampler does not run it: Fleet stays on stock residency unless the ledger
+already holds a `PASS` for that exact combination and configuration. A
 dual-model render proves both of its models in one gate run, and that verdict
 covers only the pair.
+
+FSDP refuses without a `PASS`. Elsewhere any other verdict turns `slab_weights`
+and `lora_low_rss` off, with one exception. When the fully loaded model does
+not fit and you accept the slab residency card, or a standing setting accepts
+it, the gate has nothing to compare slab against. The verdict then stays
+`INCONCLUSIVE` with `cross_mode=CAPACITY`, and a single model with no LoRA stack
+keeps both settings on. A `FAIL` turns both off and withdraws an accepted card;
+a standing setting stays on, but does not apply to that combination while the
+`FAIL` stands.
 
 **The ledger.** Where verdicts live (`output/dgxm_gate_ledger.jsonl`). Each
 contextual `PASS`, `INCONCLUSIVE`, or `RETESTING` row is keyed to bounded
 start/middle/end content fingerprints of the model and LoRA files, exact
 ComfyUI version, gate-protocol/dgx-monarch version, the canonical dgx-monarch
 package-source manifest, and effective worker/fleet/topology capability
-context. That source identity is cached on first use for the life of each
+context. That source identity is cached once for the life of each
 process, not monitored live: restart after an editable-install or branch
 change, and a fresh process seeing same-version source drift treats prior
 contextual authority as stale. A `PASS` applies only to its tested residency.
@@ -345,5 +357,4 @@ fresh instead, which is faster at the same price and bakes the same way.
 **Checkpoint.** The model file on disk (`.safetensors`).
 
 ---
-Last documentation review: 2026-10-16. Dated hardware-validation evidence is
-in [VALIDATION.md](VALIDATION.md).
+Dated hardware-validation evidence is in [VALIDATION.md](VALIDATION.md).

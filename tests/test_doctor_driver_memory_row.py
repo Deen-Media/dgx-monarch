@@ -205,7 +205,7 @@ def _stub_the_other_probes(monkeypatch):
     monkeypatch.setattr(doctor, "_spark_health_rows", lambda _config: [])
     monkeypatch.setattr(doctor, "_mesh_health_row", lambda: {"status": OK, "name": "mesh health", "detail": "stub"})
     monkeypatch.setattr(doctor.socket, "gethostname", lambda: "driver")
-    monkeypatch.setattr(doctor.socket, "gethostbyname", lambda _name: "10.0.0.1")
+    monkeypatch.setattr(doctor.socket, "gethostbyname", lambda _name: "192.0.2.1")
     monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/rsync")
     monkeypatch.setattr(doctor, "_tcp_probe", lambda *_a, **_kw: False)
     monkeypatch.setattr(doctor, "passive_worker_health",
@@ -220,8 +220,8 @@ def _stub_the_other_probes(monkeypatch):
 def _cluster():
     from dgx_monarch.config import ClusterConfig, HostConfig
 
-    return ClusterConfig(hosts=(HostConfig(name="h1", address="tcp://10.0.0.1:26600"),),
-                         client_bind="tcp://10.0.0.1:0", transport_security="trusted_fabric")
+    return ClusterConfig(hosts=(HostConfig(name="h1", address="tcp://192.0.2.1:26600"),),
+                         client_bind="tcp://192.0.2.1:0", transport_security="trusted_fabric")
 
 
 @pytest.mark.parametrize("mode", ["local, no cluster.toml", "local, a config with no hosts", "cluster"])

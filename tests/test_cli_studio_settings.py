@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import os
 import threading
@@ -15,6 +16,7 @@ from dgx_monarch.config import find_config_path
 from dgx_monarch.config_schema import ClusterConfigError
 from dgx_monarch.studio import driver_service, launch
 
+LINK_LOCAL = ipaddress.ip_network("fe80::/10")[1]  # the kind of address that carries a zone
 CLUSTER = '[cluster]\nclient_bind = "tcp://192.0.2.11:0"\n[[hosts]]\nname = "192.0.2.11"\n'
 STUDIO = ('[studio]\ndriver = "http://127.0.0.1:8191"\nport = 8221\n'
           'driver_service = "comfyui-driver.service"\ndriver_command = "bash /home/user/start-comfyui.sh"\n')
@@ -256,7 +258,7 @@ def test_driver_override_skips_only_the_loopback_rule(places):
     for value, message in (
             ("http://192.0.2.10:8188/", "studio.driver must be written as 'http://192.0.2.10:8188'"),
             ("http://0.0.0.0:8188", "studio.driver names a listen address"),
-            ("http://[fe80::1%25eth0]:8188", "with a host and no user, path, query, fragment or zone")):
+            (f"http://[{LINK_LOCAL}%25eth0]:8188", "with a host and no user, path, query, fragment or zone")):
         with pytest.raises(ValueError) as raised:
             launch.resolve_settings(_args(driver=value), None, None, table)
         assert message in str(raised.value)

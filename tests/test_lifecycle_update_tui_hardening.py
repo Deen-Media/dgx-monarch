@@ -221,7 +221,7 @@ def test_setup_services_evidence_rejects_bool_ordinal_non_str_not_owned_and_cont
 
 
 def test_update_release_report_distinguishes_final_host_unknown_and_prior_start_unknown(capsys):
-    h1, h2 = HostConfig("one", "tcp://10.0.0.1:26600"), HostConfig("two", "tcp://10.0.0.2:26600")
+    h1, h2 = HostConfig("one", "tcp://192.0.2.1:26600"), HostConfig("two", "tcp://192.0.2.2:26600")
     slot = SimpleNamespace(activation_attempted=2, installations={}, token="u-111111111111-2222222222222222")  # noqa: S106
     update_release_report.report_activation([h1, h2], slot, Certainty.UNKNOWN)
     err = capsys.readouterr().err

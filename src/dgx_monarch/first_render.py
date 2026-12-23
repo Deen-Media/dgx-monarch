@@ -10,6 +10,7 @@ broadcast. Every publication is best effort and cannot fail a render.
 """
 from __future__ import annotations
 
+import logging
 import threading
 
 from .log import get_logger
@@ -74,19 +75,19 @@ def reset() -> None:
 def notice(phase: str, message: str, note: str, *,
            once_key: str | None = None, toast: bool = True,
            severity: str = "info", sticky: bool = False,
-           summary: str | None = None) -> bool:
+           summary: str | None = None, level: int = logging.INFO) -> bool:
     """Publish one phase notice without raising into the render.
 
     ``message`` feeds the log and toast; compact ``note`` feeds telemetry.
-    ``severity`` styles the toast, ``sticky`` keeps a long phase visible, and
-    ``summary`` overrides its title. Returns False only for an already-used
-    ``once_key``.
+    ``severity`` styles the toast, ``sticky`` keeps a long phase visible,
+    ``summary`` overrides its title and ``level`` is the log line's. Returns
+    False only for an already-used ``once_key``.
     """
     if not _claim(once_key):
         return False
     # The log is the contract with headless verification, so it stays outside
     # the try blocks that swallow a browser or ring failure.
-    log.info("%s", message)
+    log.log(level, "%s", message)
     try:
         from .telemetry import emit
 

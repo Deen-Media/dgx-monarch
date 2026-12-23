@@ -68,8 +68,8 @@ AUTO_TABLE: tuple[AutoRule, ...] = (
     AutoRule(19, "chroma", (), 1.2, 1.64, 2, {"cfg": 2}, False,
              "cfg2 from 1.2 to 1.64 MP on BF16, FP8 and INT8 for a prompt pair whose text rows "
              "differ, and on FP8 for every pair (a BF16 or INT8 pair of equal rows takes row "
-             "22; on FP8 it would take row 21's SAGE route, further from the one-GPU "
-             "reference than cfg2, since 2026-11-24): Campaign K (2026-10-14, "
+             "22; on FP8 it would take row 21's SAGE route, which has no bytes-equal "
+             "reading against one GPU, since 2026-11-24): Campaign K (2026-10-14, "
              "ComfyUI e8665ca8, head capped at 2100 MHz) read Chroma1-HD BF16, FP8-mixed "
              "and INT8 ConvRot bit-identical to one GPU at 1152, 1216 and 1280 square, "
              "1.30x to 1.31x faster than uly2 on BF16, 1.26x to 1.30x faster than uly2 "

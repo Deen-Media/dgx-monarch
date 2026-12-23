@@ -12,6 +12,8 @@ artifact bytes.
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable, Iterable
+from types import SimpleNamespace
 from typing import Any
 
 from ..log import get_logger
@@ -197,7 +199,11 @@ def _remember(model: Any, worker_args: Any, requested: dict[str, Any],
         for lever, value in requested.items():
             record["requested"].setdefault(lever, value)
         record["combination"] = combination(model, uncond)
+        record["models"] = {combination(model)} | ({combination(SimpleNamespace(**uncond))} if uncond else set())
         record["label"], record["cause"] = combination_label(model, uncond), cause
+        # Last, so a record that could not be bound names no file and holds at every loader.
+        record["checkpoints"] = frozenset(
+            {str(model.unet_name)} | ({str(uncond["unet_name"])} if uncond else set()))
     except BaseException as exc:  # An unscoped quarantine is still a quarantine.
         log.warning(
             "an unproven quarantine was not bound to its combination (%r)", exc)
@@ -233,16 +239,53 @@ def restore_requested_levers(model: Any, uncond: dict | None = None) -> list[str
     The aborting combination keeps its quarantine: it is the one thing here
     left unproven, and its own next ceremony re-decides it. Every other
     combination starts from the graph's request, because a ceremony that never
-    looked at those bytes proved nothing about them.
+    looked at those bytes proved nothing about them. A capacity price reads the
+    levers too, so every sampler and the Identity Gate node call this above their
+    price. Two entries that see less have a form of their own: the UNET Loader
+    (``restore_for_load``) and Basic Scheduler (``restore_for_sigmas``).
     """
-    restored: list[str] = []
+    asking = combination(model, uncond)
+    return _restore_unless(
+        getattr(model, "mesh", None), lambda record: record.get("combination") == asking,
+        lambda: combination_label(model, uncond))
+
+
+def restore_for_sigmas(model: Any) -> list[str]:
+    """``restore_requested_levers`` for Basic Scheduler, which sees one model and no pair.
+
+    A dual render's quarantine holds at either of its two models: the sampler
+    behind this node sees both, and asks for the pair.
+    """
+    asking = combination(model)
+    return _restore_unless(
+        getattr(model, "mesh", None), lambda record: asking in record.get("models", ()),
+        lambda: combination_label(model))
+
+
+def restore_for_load(mesh: Any, unet_name: str, covered: Iterable[str] = ()) -> list[str]:
+    """Give the UNET Loader of another checkpoint the levers the graph asked for, above its price.
+
+    The loader refuses before any sampler can call ``restore_requested_levers``,
+    and it sees no LoRA, so it goes by the files: while the graph (``covered``)
+    still loads one the aborted ceremony ran on, the quarantine holds. The same
+    file counts as the same checkpoint here, whatever its weight_dtype or LoRA
+    stack. Another LoRA stack usually keeps its loader's output, and its sampler
+    asks; where the loader runs again, as after a weight_dtype change, it holds.
+    """
+    loads = {unet_name, *covered}
+    return _restore_unless(
+        mesh, lambda record: loads.intersection(record.get("checkpoints") or loads),
+        lambda: f"{unet_name}, at its loader,")
+
+
+def _restore_unless(mesh: Any, holds: Callable[[dict[str, Any]], object],
+                    asking: Callable[[], str]) -> list[str]:
+    """Give this mesh's policy its levers back and drop the record, unless the quarantine ``holds``."""
     try:
-        worker_args: Any = getattr(
-            getattr(model, "mesh", None), "worker_args", None)
-        asking = combination(model, uncond)
+        worker_args: Any = getattr(mesh, "worker_args", None)
         with _LOCK:
             record = None if worker_args is None else _record_for(worker_args)
-            if record is None or record.get("combination") == asking:
+            if record is None or holds(record):
                 return []
             restored = _give_back(record)
             _RECORDS.remove(record)
@@ -253,7 +296,7 @@ def restore_requested_levers(model: Any, uncond: dict | None = None) -> list[str
         log.warning(
             "%s asked for %s, which an earlier combination's aborted ceremony "
             "turned off; restoring them, because that abort proved nothing about this combination",
-            combination_label(model, uncond), ", ".join(restored))
+            asking(), ", ".join(restored))
     return restored
 
 

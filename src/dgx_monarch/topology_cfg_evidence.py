@@ -166,8 +166,8 @@ CFG2_EVIDENCE: dict[int, CfgEvidence] = {
               "that is row 12 (uly2 on the Init kernel, bytes equal on the pair that day), so "
               "since then this record grants BF16 only a pair whose text rows differ; on FP8 "
               "it would be row 11's SAGE route, 1-step NRMS 0.030 to 0.058 in Campaign K "
-              "against row 0 of a same-build dp2 render, the one-GPU reference, further than "
-              "cfg2, so FP8 keeps every pair",
+              "against row 0 of a same-build dp2 render, the one-GPU reference, so FP8 keeps "
+              "every pair",
         excludes=("kroma",),
         pairs="unequal",
         pair_quants=("bf16",),
@@ -198,8 +198,12 @@ CFG2_EVIDENCE: dict[int, CfgEvidence] = {
               "a same-build one-GPU render at 1024 and 1536 on 2026-10-02, a pair of equal rows "
               "included, and INT8 to row 22 too, read bit-identical in Campaign K against row 0 "
               "of a same-build dp2 render, the one-GPU reference; FP8 falls to row 21's SAGE "
-              "route, 1-step NRMS 0.057 to 0.078 against that reference, further than cfg2's "
-              "equal pair, so an FP8 file, block-scaled or cast ones included, keeps every pair",
+              "route, 1-step NRMS 0.057 to 0.078 against that reference, so an FP8 file, "
+              "block-scaled or cast ones included, keeps every pair; no Chroma FP8 pair of equal rows "
+              "was measured on both routes, so this ranks neither above the other; one read bytes equal "
+              "to one GPU on a third route, row 99's fallback, uly2 on the Init kernel (Chroma1-HD "
+              "FP8-mixed, 1024 square, CFG 3.5, one step, 2026-12-01, dgx-monarch 7e0a3b0), below this "
+              "row's band",
         pairs="unequal",
         pair_quants=("bf16", "int8"),
     ),
@@ -224,9 +228,10 @@ CFG2_EVIDENCE: dict[int, CfgEvidence] = {
               "Qwen-Image 2.1 (2026-11-07 and 2026-11-24); an equal pair's fallback, row 71 "
               "(uly2 on the Init kernel), read bit-identical to one GPU on 2026-10-06, so "
               "since 2026-11-24 this record grants an FP8 file only a pair whose text rows "
-              "differ. A block-scaled file (MXFP8 or NVFP4) reads fp8 too, but no sharded "
-              "render of one is bytes equal, so its equal pair keeps cfg2, as does that of "
-              "a full-precision file cast to fp8 at load, which no record measured",
+              "differ. A block-scaled file (MXFP8 or NVFP4) reads fp8 too, but this family "
+              "has no bytes-equal sharded record of one, so its equal pair keeps cfg2, as "
+              "does that of a full-precision file cast to fp8 at load, which no record "
+              "measured",
         pairs="unequal",
         pair_quants=("fp8",),
     ),
@@ -280,9 +285,12 @@ def pair_kind(path: str | None, quant_kind: str) -> str:
     A scope moves an equal pair to the row a record measured bytes equal to one
     GPU, and the fp8 rows were measured on files that store FP8 weights, with
     or without a per-tensor scale. The driver's ``fp8`` kind also covers MXFP8
-    and NVFP4 files, whose block scales are F8 tensors too, and their sharded
-    renders are not bytes equal (Krea2 NVFP4 uly2 reads 0.025 to 0.034). The
-    file's layer records answer first where they name one kind; otherwise a
+    and NVFP4 files, whose block scales are F8 tensors too, and no record reads
+    one bytes equal on the route a pair scope would send it to (Krea2 NVFP4 on
+    uly2 read 0.025 to 0.034 at 1008 to 1040 square, and bytes equal at 1536
+    square on Torch Flash, not on row 11's SAGE route; FLUX.3 Klein's NVFP4
+    files, whose family has no pair scope, did read bytes equal). The file's
+    layer records answer first where they name one kind; otherwise a
     block-scaled file holds U8 or F4 weights or scales (the records themselves
     are U8 tensors and are not counted). Such a file reads
     ``BLOCK_SCALED_FP8``, which no scope names, so its equal pair keeps cfg2.

@@ -735,7 +735,7 @@ def test_locked_shell_does_not_delegate_its_flock_to_long_lived_children() -> No
 def test_pin_install_uses_the_same_full_mutation_lifecycle_lock(monkeypatch: pytest.MonkeyPatch) -> None:
     scripts_seen: list[str] = []
     config = ClusterConfig(
-        hosts=(HostConfig("worker", "tcp://10.0.0.2:26600"),),
+        hosts=(HostConfig("worker", "tcp://192.0.2.2:26600"),),
         transport_security="trusted_fabric",
     )
 

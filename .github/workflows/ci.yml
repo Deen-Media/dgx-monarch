@@ -12,7 +12,7 @@ jobs:
   lint-and-unit:
     # Pin the runner image; review Ubuntu upgrades explicitly.
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 75
     env:
       HYPOTHESIS_PROFILE: ci
     strategy:
@@ -335,7 +335,7 @@ jobs:
 
   lint-and-unit-arm64:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
+    timeout-minutes: 75
     env:
       HYPOTHESIS_PROFILE: ci
     strategy:

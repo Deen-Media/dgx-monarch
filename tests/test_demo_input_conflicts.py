@@ -2,6 +2,9 @@
 
 import errno
 import os
+import signal
+import threading
+import time
 from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
@@ -264,3 +267,85 @@ def test_a_failed_fallback_never_deletes_a_file_that_reused_its_inode(inputs, mo
     assert demo_inputs.place_demo_inputs(inputs) == []
     assert destination.read_bytes() == b"rival"
     assert destination.stat().st_ino != ours[0]  # the held inode was not up for reuse
+
+
+@pytest.mark.parametrize(("moment", "links"), [
+    ("temp_made", True), ("temp_made", False), ("fallback_made", False),
+    ("temp_removal", True), ("temp_removal", False)])
+def test_ctrl_c_while_a_file_is_made_leaves_it_whole_or_absent_and_still_ends_the_start(
+    inputs, monkeypatch, moment, links,
+):
+    """Python runs the handler as soon as the call that made the file returns, before any cleanup is armed."""
+    real_open, real_os_open, real_unlink = Path.open, os.open, Path.unlink
+    stops = []
+
+    def stop():
+        if not stops:
+            stops.append(moment)
+            signal.raise_signal(signal.SIGINT)
+
+    def temp_open(path, mode="r", *args, **kwargs):
+        handle = real_open(path, mode, *args, **kwargs)
+        if mode == "xb" and moment == "temp_made":
+            stop()
+        return handle
+
+    def os_open(path, *args, **kwargs):
+        fd = real_os_open(path, *args, **kwargs)
+        if moment == "fallback_made" and Path(path) == inputs / DRIVE_NAME:
+            stop()
+        return fd
+
+    def unlink(path, *args, **kwargs):
+        if moment == "temp_removal" and path.suffix == ".tmp":
+            stop()
+        real_unlink(path, *args, **kwargs)
+
+    before = signal.getsignal(signal.SIGINT)
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", temp_open)
+        patch.setattr(os, "open", os_open)
+        patch.setattr(Path, "unlink", unlink)
+        if not links:
+            patch.setattr(os, "link", lambda _src, _dst: (_ for _ in ()).throw(OSError(errno.EPERM, "no link")))
+        with pytest.raises(KeyboardInterrupt):
+            demo_inputs.place_demo_inputs(inputs)
+    assert stops == [moment]
+    assert signal.getsignal(signal.SIGINT) is before
+    assert {path.name: path.read_bytes() for path in inputs.iterdir()} == {DRIVE_NAME: DRIVE}
+    assert demo_inputs.place_demo_inputs(inputs) == [REFERENCE_NAME]
+
+
+def test_a_failed_write_gives_the_interrupt_handler_back(inputs, monkeypatch):
+    before = signal.getsignal(signal.SIGINT)
+    monkeypatch.setattr(os, "link", lambda _src, _dst: (_ for _ in ()).throw(OSError(errno.EPERM, "no link")))
+    monkeypatch.setattr(os, "fdopen", lambda *_args: (_ for _ in ()).throw(OSError(errno.EIO, "disk io")))
+    assert demo_inputs.place_demo_inputs(inputs) == []
+    assert signal.getsignal(signal.SIGINT) is before
+
+
+def test_a_start_off_the_main_thread_places_the_files_and_sets_no_handler(inputs, monkeypatch):
+    calls, placed = [], []
+    monkeypatch.setattr(signal, "signal", lambda *args: calls.append(args))
+    worker = threading.Thread(target=lambda: placed.extend(demo_inputs.place_demo_inputs(inputs)))
+    worker.start()
+    worker.join(30)
+    assert placed == [DRIVE_NAME, REFERENCE_NAME]
+    assert not calls
+
+
+def test_only_our_own_old_part_files_are_removed_at_the_next_start(inputs):
+    old = time.time() - 3700
+    ours, new, folder_name, link_name = (f".dgxm-demo-{pid}-{'0a' * 8}.tmp" for pid in (1, 2, 3, 4))
+    keep = [new, ".dgxm-demo-mine.tmp", "x" + ours, ours + ".tmp"]
+    for name in [ours, *keep]:
+        (inputs / name).write_bytes(b"part")
+    for name in [ours, *keep[1:]]:  # not the new one: another start may be writing it
+        os.utime(inputs / name, (old, old))
+    folder, link = inputs / folder_name, inputs / link_name
+    folder.mkdir()
+    os.utime(folder, (old, old))
+    link.symlink_to(inputs / keep[1])
+    os.utime(link, (old, old), follow_symlinks=False)
+    demo_inputs.place_demo_inputs(inputs)
+    assert {path.name for path in inputs.iterdir()} == {*keep, folder.name, link.name, DRIVE_NAME, REFERENCE_NAME}

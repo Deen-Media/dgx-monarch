@@ -5,6 +5,7 @@ import contextlib
 import gzip
 import hashlib
 import importlib.util
+import ipaddress
 import os
 import re
 import signal
@@ -202,6 +203,12 @@ def test_rig_style_hostname_requires_a_machine_prefix_and_hex_suffix():
     )
 
 
+# Private addresses, built here so that this file holds none as text.
+RFC1918 = str(ipaddress.ip_network("10.0.0.0/8")[0x010203])
+UNIQUE_LOCAL = str(ipaddress.ip_network("fc00::/7")[(1 << 120) + 0x12])
+LINK_LOCAL = str(ipaddress.ip_network("fe80::/10")[1])
+
+
 def _generic_samples() -> tuple[tuple[str, bytes], ...]:
     huggingface_prefix = _ascii(104, 102, 95)
     fine_grained_github_prefix = _ascii(
@@ -211,6 +218,8 @@ def _generic_samples() -> tuple[tuple[str, bytes], ...]:
     return (
         ("private-home", b"path=" + b"/home/" + b"project-owner" + b"/x"),
         ("network-address", b"peer=100." + b"89.12.34"),
+        ("network-address", b"peer=" + RFC1918.encode()),
+        ("network-address", b"peer=[" + LINK_LOCAL.encode() + b"%eth0]"),
         ("email-address", b"owner=" + b"person" + b"@" + b"company.local"),
         ("github-token", b"token=" + b"ghp_" + b"A" * 36),
         ("github-token", b"joined" + b"ghp_" + b"B" * 36),
@@ -270,6 +279,148 @@ def test_new_credential_rules_require_token_boundaries():
             assert rule not in {
                 item.rule for item in leak_check.scan_bytes("x", sample + boundary)
             }
+
+
+def _addresses(text: str) -> list[str]:
+    """What the address rule reports in ``text``."""
+    return [finding.matched.decode() for finding in leak_check.scan_bytes("x", text.encode())
+            if finding.rule == "network-address"]
+
+
+# Every private block by name, with the address just below it and just above it.
+_BLOCKS = {
+    "10.0.0.0/8": ("9.255.255.255", "11.0.0.0"),
+    "172.16.0.0/12": ("172.15.255.255", "172.32.0.0"),
+    "192.168.0.0/16": ("192.167.255.255", "192.169.0.0"),
+    "100.64.0.0/10": ("100.63.255.255", "100.128.0.0"),
+    "169.254.0.0/16": ("169.253.255.255", "169.255.0.0"),
+    "fc00::/7": ("fbff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "fe00::"),
+    "fe80::/10": ("fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "fec0::"),
+}
+
+
+@pytest.mark.parametrize(("block", "beside"), _BLOCKS.items())
+def test_a_private_block_is_reported_up_to_its_exact_edges(block: str, beside: tuple[str, str]):
+    network = ipaddress.ip_network(block)
+    first, last = network[0], network[-1]
+    assert (str(first - 1), str(last + 1)) == beside
+
+    def spellings(address) -> set[str]:
+        return {spelled for text in (str(address), address.exploded) for spelled in (text, text.upper())}
+
+    for address in (first, first + 1, network[network.num_addresses // 2], last - 1, last):
+        for text in spellings(address):
+            assert _addresses(f"peer {text} lost") == [text]
+            assert _addresses(text) == [text]
+    for address in (first - 1, last + 1):
+        for text in spellings(address):
+            assert _addresses(f"peer {text} lost") == [], text
+
+
+@pytest.mark.parametrize("block", _BLOCKS)
+def test_only_the_exact_name_of_a_private_block_passes(block: str):
+    """Code and docs may name a range; a part of it or an address in it is reported."""
+    network = ipaddress.ip_network(block)
+    first, length = str(network[0]), network.prefixlen
+    for name in (block, block.upper()):
+        assert _addresses(f"any of {name}, or `{name}`.") == []
+    for text in (first, f"{first}/{length + 1}", f"{first}/{length - 1}", f"{first}/{length}0"):
+        assert _addresses(f"route {text} via") == [first]
+    host = str(network[1])
+    assert _addresses(f"addr {host}/{length}") == [host]
+
+
+@pytest.mark.parametrize(("text", "found"), [
+    (f"{LINK_LOCAL}%eth0", [f"{LINK_LOCAL}%eth0"]),
+    (f"http://[{LINK_LOCAL}%25eth0]:8188", [f"{LINK_LOCAL}%25eth0"]),
+    (f"dev {LINK_LOCAL}%enp1s0.", [f"{LINK_LOCAL}%enp1s0"]),
+    (f"inet6 {LINK_LOCAL}/64 scope link", [LINK_LOCAL]),
+    (f"tcp://[{UNIQUE_LOCAL}]:26600", [UNIQUE_LOCAL]),
+    (f"{UNIQUE_LOCAL}:26600", [UNIQUE_LOCAL]),
+    (f"addr:{UNIQUE_LOCAL}", [UNIQUE_LOCAL]),
+    (f"run.log:12:{LINK_LOCAL} up", [LINK_LOCAL]),
+    (f"10:20:30:{LINK_LOCAL} up", [LINK_LOCAL]),
+    (f"::error::{LINK_LOCAL} is down", [LINK_LOCAL]),
+    (f'"up\\n{LINK_LOCAL}\\n{UNIQUE_LOCAL}"', [LINK_LOCAL, UNIQUE_LOCAL]),
+    (f"::ffff:{RFC1918}", [f"::ffff:{RFC1918}"]),
+    (f"::FFFF:{0x0A01:x}:{0x0203:x}", [f"::FFFF:{0x0A01:x}:{0x0203:x}"]),
+    (f"64:ff9b::{RFC1918}", [RFC1918]),
+    (f"{RFC1918}.443 > {RFC1918}.80: ack", [RFC1918, RFC1918]),
+    (f"tcp://{RFC1918}:26600", [RFC1918]),
+    (f"app1.{RFC1918}.example.test", [RFC1918]),
+    (f"{RFC1918},{LINK_LOCAL}\n{UNIQUE_LOCAL}", [RFC1918, LINK_LOCAL, UNIQUE_LOCAL]),
+    # A URL's own spellings of a space and a bracket, and the colour code `ip -c` puts first.
+    (f"m={RFC1918}+is+down", [RFC1918]),
+    (f"peer%20{RFC1918}%20lost", [RFC1918]),
+    (f"peer%20{LINK_LOCAL} lost", [LINK_LOCAL]),
+    (f"http://%5B{LINK_LOCAL}%5D:26600", [f"{LINK_LOCAL}%5D"]),
+    (f"inet6 \x1b[34m{LINK_LOCAL}\x1b[0m/64", [LINK_LOCAL]),
+    (f'"\\u001b[1;92m{UNIQUE_LOCAL}\\u001b[0m"', [UNIQUE_LOCAL]),
+])
+def test_an_address_is_found_in_the_forms_tools_print(text: str, found: list[str]):
+    assert _addresses(text) == found
+
+
+@pytest.mark.parametrize("text", [
+    # Versions.
+    "v10.1.2.3", "2.10.0.0.1", "v1.10.0.0.1", "10.1.2.3rc1", "10.1.2.3.dev4", "10.1.2.3.post1", "10.1.2.3+cu132",
+    "10.1.2.3+rocm6",
+    "10.0.22631.4317", "172.0.6778.85", "10.0.0", "10.1.2.300", "2.15.0+cu132",
+    # Times, hashes and hardware addresses.
+    "2026-12-22T10:20:30.123", "10:20:30:40", "fd" * 32, "fc00" * 10, "fe:80:00:11:22:33",
+    "fd:00:11:22:33:44:55:66", ":".join(["fc", "00"] * 8),
+    # C++ scopes and Python slices.
+    "fd00::Table", "std::fd00::find", "fdcc::bad::cafe", "fc::add", "torch::cuda", "dead::beef",
+    "x[::2]", "x[fd::2]", "x[10::-1]", "x[1::]", "x[::fd00]",
+    # Documentation, loopback and unspecified addresses, and public ones.
+    "192.0.2.1", "198.51.100.1", "203.0.113.1", "2001:db8::1%eth0", "2001:db8:fd00::1", "::ffff:192.0.2.1",
+    "127.0.0.1", "0.0.0.0", "::1", "::", "8.8.8.8",  # noqa: S104
+])
+def test_text_that_only_looks_like_a_private_address_passes(text: str):
+    assert _addresses(text) == []
+    assert _addresses(f"a {text} b") == []
+
+
+def test_a_version_mark_hides_no_address_a_version_could_not_be():
+    """Versions open with 10 or 172. The other ranges are reported whatever stands beside them."""
+    for block in ("192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16"):
+        address = str(ipaddress.ip_network(block)[1])
+        for text in (f"v{address}", f"1.{address}", f"{address}rc1", f"{address}+cu132"):
+            assert _addresses(text) == [address], text
+
+
+def test_an_address_in_a_path_is_redacted_whole():
+    shown = leak_check._display_path(f"192.0.2.1/v10.1.2.3/{LINK_LOCAL}%eth0/{RFC1918}.txt")
+    assert shown == "192.0.2.1/v10.1.2.3/[redacted]/[redacted].txt"
+
+
+def test_only_a_private_address_in_a_file_name_is_a_finding():
+    assert leak_check.scan_bytes("notes-192.0.2.1.txt", b"") == []
+    finding, = leak_check.scan_bytes(f"notes-{RFC1918}.txt", b"")
+    assert finding.is_filename and finding.matched == RFC1918.encode()
+
+
+@pytest.mark.parametrize("unit", [b"1:", b"1.", b"10.0.0.", b"1::", b"fd00:"])
+def test_a_long_run_of_address_parts_is_scanned_in_time_that_grows_with_its_size(unit: bytes):
+    """A rejected candidate is looked at again from a later byte, never the whole run."""
+    rule = leak_check._RULES_BY_NAME["network-address"]
+
+    def seconds(count: int) -> float:
+        data = unit * count
+        best = float("inf")
+        for _ in range(3):
+            start = time.process_time()
+            for _match in rule.matches(data):
+                pass
+            best = min(best, time.process_time() - start)
+            if best > 8:
+                break
+        return best
+
+    whole = seconds(80_000)
+    assert whole < 8
+    # Eight times the data: linear reads 8, or 16 where the two sizes ran on unlike cores; quadratic 64.
+    assert whole < 24 * seconds(10_000) + 0.05
 
 
 def test_tailnet_cgnat_range_excludes_neighboring_ranges(tmp_path: Path):
@@ -817,6 +968,21 @@ def test_the_help_says_what_the_token_rule_finds_and_its_known_false_alarm(capsy
     assert "ghs_ and 36 or more letters, digits, dots, dashes and underscores with a digit among the first 128" in said
     assert ('Its known false alarms are names in which a word ends in "ghs" and is followed by a digit within 128 '
             "characters, or by a run of 20 or more letters and digits: rename them.") in said
+
+
+def test_the_help_says_how_to_write_a_version_the_address_rule_would_report(capsys, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "200")
+    with pytest.raises(SystemExit):
+        leak_check.main(["--help"])
+
+    assert ("The network-address rule reads a bare four-part version number in 10.0.0.0/8 or 172.16.0.0/12 as an "
+            "address: write it with a leading v. It also reads four numbers run together in SVG path data that "
+            "way: put a space between them.") in " ".join(capsys.readouterr().out.split())
+    version = str(ipaddress.ip_network("10.0.0.0/8")[0x010203])
+    assert _addresses(f"driver {version}") == [version]
+    assert _addresses(f"driver v{version}") == []
+    assert _addresses(f"M{version}l4") == [version]
+    assert _addresses("M{}.{} .{} .{}l4".format(*version.split("."))) == []
 
 
 def test_a_run_full_of_installation_prefixes_is_scanned_in_time_that_grows_with_its_size():

@@ -115,9 +115,10 @@ def kitchen_modules_put_back():
             del sys.modules[name]
 
 
+@pytest.mark.parametrize("wrapped_at_start", [False, True])
 @pytest.mark.parametrize("compiling", [False, True])
 def test_the_compile_safe_wrapper_takes_the_installed_comfy_kitchens_own_calls(
-        monkeypatch, kitchen_modules_put_back, compiling):
+        monkeypatch, kitchen_modules_put_back, compiling, wrapped_at_start):
     """The installed comfy-kitchen's INT8 layout through the pack's ``int8_linear`` wrapper, on CPU.
 
     The wrapper stands in for ``comfy_kitchen.int8_linear`` wherever the Triton
@@ -128,7 +129,10 @@ def test_the_compile_safe_wrapper_takes_the_installed_comfy_kitchens_own_calls(
     makes its own call through the wrapper, eager and as the custom op the
     wrapper takes while torch.compile traces, and the result must be stock's.
     The comfy canary installs each ComfyUI's comfy-kitchen and runs this file,
-    so a release that changes the call fails here before any GPU sees it.
+    so a release that changes the call fails here before any GPU sees it. Where
+    the pack is installed its own start-up may have put the wrapper on as
+    comfy-kitchen loaded, so both starts run here, and stock is the call under
+    the wrapper in each.
     """
     import torch
 
@@ -137,9 +141,17 @@ def test_the_compile_safe_wrapper_takes_the_installed_comfy_kitchens_own_calls(
 
     from dgx_monarch.kernels import int8_gemm_triton as vendored
 
+    # The wrapper goes on for a validated release only; this checks the call, not the set.
+    monkeypatch.setattr(vendored, "kitchen_version", lambda: vendored.VALIDATED_KITCHEN[-1])
+    installed = comfy_kitchen.int8_linear
+    monkeypatch.setattr(comfy_kitchen, "int8_linear", installed)  # put back after the test
+    if wrapped_at_start:
+        assert vendored.compile_safe_int8_linear(comfy_kitchen) is True
     stock_function = comfy_kitchen.int8_linear
     if getattr(stock_function, "_ck_compile_safe", False):
-        pytest.skip("another test left the wrapper in place")
+        stock_function = stock_function.__wrapped__
+    assert not getattr(stock_function, "_ck_compile_safe", False)
+    comfy_kitchen.int8_linear = stock_function
     generator = torch.Generator().manual_seed(42)
     weight = QuantizedTensor.from_float(
         (torch.randn(64, 256, generator=generator) * 0.02).to(torch.bfloat16),
@@ -154,9 +166,6 @@ def test_the_compile_safe_wrapper_takes_the_installed_comfy_kitchens_own_calls(
         return weight.linear_input_act(wide if kwargs.get("input_act") == "swiglu" else x, **kwargs)
 
     stock = [run(kwargs) for kwargs in cases]
-    # The wrapper goes on for a validated release only; this checks the call, not the set.
-    monkeypatch.setattr(vendored, "kitchen_version", lambda: vendored.VALIDATED_KITCHEN[-1])
-    monkeypatch.setattr(comfy_kitchen, "int8_linear", stock_function)  # restored after the test
     assert vendored.compile_safe_int8_linear(comfy_kitchen) is True
     assert comfy_kitchen.int8_linear.__wrapped__ is stock_function
     if compiling:

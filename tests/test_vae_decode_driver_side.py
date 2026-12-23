@@ -547,8 +547,8 @@ def test_a_layer_class_comfyui_adds_is_compared_and_does_not_end_the_split(
         comfy, vae_file, vae_folder, monkeypatch):
     """ComfyUI adds layer classes to its operations between releases. No decoder has to use one for the
     census to meet it, so a new name alone must not end the split. Its code still counts: two machines
-    whose copies of it differ do not agree. A class with a torch base or a weight setup the census does
-    not know is refused as before."""
+    whose copies of it differ do not agree. A class with a torch base the census does not know is
+    refused as before."""
     import comfy.ops as comfy_ops
 
     from dgx_monarch.vae_decode_census import census, differences

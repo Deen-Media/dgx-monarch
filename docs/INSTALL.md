@@ -71,9 +71,10 @@ torch 2.15.0+cu132: on 2026-11-05 and 06 its ladder passed on the pair
 ([VALIDATION](VALIDATION.md#torch-2-15)) with cuDNN 9.26, Triton 3.9.0,
 torchvision 0.29.2 and torchaudio 2.11.1, and with NCCL 2.32.3 loaded through
 a symlink from the wheel's `libnccl.so.2` to a 2.32.3 build, in place of the
-2.30.7 torch 2.15 pins, and release test v5, the release's own test, ran
-whole on it on dev `07cc636` on 2026-11-15: of 75 templates, 73 rendered in
-the main pass and the 2 LoRA templates in its second leg, with no error
+2.30.7 torch 2.15 pins, and release test v5 ran whole on it on 2026-11-15 on
+dev `07cc636`, an earlier build than the one this release ships: of 75
+templates, 73 rendered in the main pass and the 2 LoRA templates in its second
+leg, with no error
 ([VALIDATION](VALIDATION.md#release-test-v5-07cc636)). Most of its other
 hardware checks ran on torch 2.12.0+cu132, and the steps below complete with
 either build.
@@ -1286,9 +1287,17 @@ Read this before the first update from 1.4.0, in this order. An install on
    residency. A capacity-rescue consent does not ask again: its key holds no
    ComfyUI commit, and each render stamps the commit it runs on, which a
    Worker refuses only when its own commit differs from the driver's.
-   Keep ComfyUI's `--max-concurrent-workflows` at its default of 1: above 1
-   two prompts can be in flight at once and the driver's readings can mix
-   them, and the pack does not check the flag yet.
+   ComfyUI's `--max-concurrent-workflows` stays at 1 by default, and there
+   nothing changes. Above 1 a second prompt can run while the first waits on an
+   async node, such as an API node. What the UNET Loader priced for a prompt
+   then no longer counts once another has run beside it: each MiniMax H3 guide or
+   reference video encode and each stock loader node the pack prices is checked
+   against the memory free at that moment, and, with the Init node's topology at
+   `auto`, the sampler prices the graph again. With any other topology only the
+   checks at render time run again. So a prompt that renders alone can be refused
+   beside another, and a memory reading in the log counts what both prompts hold.
+   Keep it at 1 for a render that nearly fills the box: a VAE decode after the
+   sampler is never refused, and it gets only the room the other prompt left.
 5. INT8 ConvRot linears now run a Triton GEMM kernel by default, in the
    ComfyUI process and in every actor, with the same output as
    comfy-kitchen's CUTLASS kernel. Triton builds a launcher against the
@@ -1380,7 +1389,9 @@ Read this before the first update from 1.4.0, in this order. An install on
     1.4.0 beside one on this release, refuses before its first load or
     render, naming each Worker's build. Update each box, restart its Worker
     and reset the attached mesh
-    ([DESIGN](DESIGN.md#55-model-store-reuse--lora-hot-swap)).
+    ([DESIGN](DESIGN.md#55-model-store-reuse--lora-hot-swap)). A ComfyUI on
+    another build than its Workers gets a warning and no refusal
+    ([TROUBLESHOOTING #8](TROUBLESHOOTING.md#8-version-skew-between-hosts)).
     The Worker loop and `scripts/comfy-driver.sh` now set
     `MIMALLOC_PURGE_DELAY=0`, so a process on torch 2.15 gives freed host
     memory back at once. A driver you start by hand or from your own unit
@@ -1452,8 +1463,8 @@ Read this before the first update from 1.4.0, in this order. An install on
     `auto` takes cfg2 on Boogu FP8 below 1.2 MP and on Chroma below 1.64 MP
     only when the prompt and the negative encode to different text rows, and
     Ulysses for an equal pair, except on Chroma FP8 from 1.2 to 1.64 MP, where
-    every pair keeps cfg2 as on 1.4.0, since Ulysses there runs SAGE, further
-    from one GPU than cfg2
+    every pair keeps cfg2 as on 1.4.0, since Ulysses there runs SAGE, which
+    does not read bytes equal to one GPU
     ([VALIDATION](VALIDATION.md#campaign-k-equal-pairs)). uly2 renders of
     Flux 1, Flux 2, Chroma, LongCat and Qwen Image 2.1, and LTX renders
     under sequence parallelism, run comfy-kitchen's fused AdaLN, and LTX's

@@ -1,5 +1,7 @@
 """Attached-mesh reset: shutdown + eviction semantics, no monarch needed."""
 
+import pytest
+
 from topology_transition_helpers import _named_lease
 
 
@@ -269,6 +271,46 @@ def test_detailed_recycle_reports_active_render_session_without_stopping_procs(
     assert stops == []
 
 
+@pytest.mark.parametrize("held_by", ["lease", "session", "lock", "cleanup", "unknown_stop", "no_time"])
+def test_a_refused_reset_logs_the_sentence_its_reply_carries(monkeypatch, held_by):
+    """The driver's log named the internal error while the panel showed another sentence,
+    so the line for a refused Reset could not be found by the words the user read."""
+    import contextlib
+    import threading
+    import time
+
+    from dgx_monarch import mesh as mesh_mod
+    from dgx_monarch import mesh_recycle, mesh_session, mesh_teardown
+
+    handle = _idle_handle(mesh_mod, stop=lambda reason: pytest.fail("a refused Reset stops nothing"))
+    monkeypatch.setattr(mesh_mod, "_MESHES", {("k",): handle})
+    lock, bound = contextlib.nullcontext(), contextlib.nullcontext()
+    if held_by == "lease":
+        handle.sample_leases = {7: 1}
+    elif held_by == "session":
+        def refuse(*_args, **_kwargs):
+            raise mesh_session.ConcurrentRenderSessionError("another render session owns this mesh handle")
+        monkeypatch.setattr(mesh_session, "require_mutation_authority", refuse)
+    elif held_by in ("lock", "cleanup"):
+        lock = handle.lock = threading.Lock()
+        monkeypatch.setattr(mesh_teardown, "cleanup_running", lambda *_args: held_by == "cleanup")
+    elif held_by == "unknown_stop":
+        monkeypatch.setattr(mesh_mod.mesh_safety, "token_present", lambda token: token == id(handle))
+    else:
+        bound = mesh_recycle.recycle_deadline(time.monotonic() - 1.0)
+    logged: list[str] = []
+    for level in ("warning", "error"):
+        monkeypatch.setattr(mesh_recycle.log, level, lambda text, *args: logged.append(text % args))
+
+    with lock, bound:
+        outcome = handle._recycle_detailed_impl(lock_timeout_s=0.001)
+
+    assert not outcome.ok and len(logged) == 1, logged
+    assert logged[0].startswith(outcome.detail)
+    if held_by == "cleanup":
+        assert "the driver is still stopping the previous Worker fleet" in logged[0]
+
+
 def test_detailed_recycle_distinguishes_prior_unknown_from_new_stop_failure(
         monkeypatch):
     from dgx_monarch import mesh as mesh_mod
@@ -362,10 +404,74 @@ def test_clear_vram_recycle_forwards_exact_latent_after_resolved_handle_cleanup(
     assert ops.DGXMonarchClearVRAM.RETURN_NAMES == ("status", "samples")
 
 
-def test_clear_vram_recycle_refuses_latent_forward_before_driver_cleanup(monkeypatch):
+@pytest.mark.parametrize("attached", [
+    "nothing", "a stopped fleet still cached", "a newer fleet", "a newer fleet not yet published",
+    "a stop not confirmed", "a stopped fleet a cleanup may hold", "a fleet coming up", "a failed bring-up"])
+def test_clear_vram_recycle_starts_no_fleet_only_to_stop_it(monkeypatch, attached):
+    """A re-queue whose sampler ComfyUI kept meets the fleet its last run stopped. With every stop confirmed the
+    latent goes on at once, also with the Worker services down; any other state resolves the fleet first."""
     import types
 
-    import pytest
+    from dgx_monarch import mesh as mesh_mod
+    from dgx_monarch import reconcile_running
+    from dgx_monarch.nodes import ops, recycle_drain
+
+    stopped = _idle_handle(mesh_mod, stop=lambda _reason: types.SimpleNamespace(get=lambda timeout: None))
+    for name, value in (("_MESHES", {"mesh": stopped}), ("_MESH_PENDING", {}), ("_MESH_CREATING", {}),
+                        ("_TRANSPORT_POISON", None)):
+        monkeypatch.setattr(mesh_mod, name, value)
+    assert stopped.recycle_detailed().ok and stopped.teardown_complete and mesh_mod._MESHES == {}
+    config = types.SimpleNamespace(source="cluster.toml", hosts=("a",))
+    stopped.config = config
+    fresh = types.SimpleNamespace(config=config, defunct=False, teardown_complete=False,
+                                  recycle_detailed=lambda: mesh_mod.RecycleOutcome(
+                                      mesh_mod.RecycleStatus.RECYCLED, "done"))
+    if attached == "a newer fleet":
+        mesh_mod._MESHES["mesh"] = fresh
+    elif attached == "a newer fleet not yet published":
+        mesh_mod._MESH_PENDING["mesh"] = fresh
+    elif attached.startswith("a stopped fleet"):
+        mesh_mod._MESHES["mesh"] = types.SimpleNamespace(config=config, defunct=True, teardown_complete=True)
+        if attached.endswith("a cleanup may hold"):
+            monkeypatch.setattr(reconcile_running, "unfinished_abort", lambda _fleet: "a cleanup has not ended")
+    elif attached == "a stop not confirmed":
+        stopped.teardown_complete = False
+    elif attached == "a fleet coming up":
+        mesh_mod._MESH_CREATING["mesh"] = object()
+    elif attached == "a failed bring-up":
+        mesh_mod._TRANSPORT_POISON = "actor spawn failed: x"
+    resolved: list = []
+    monkeypatch.setattr(ops, "ensure_live", lambda handle: resolved.append(handle) or fresh)
+    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda: None)
+    samples = {"samples": object()}
+    response = ops.DGXMonarchClearVRAM().clear(
+        types.SimpleNamespace(handle=stopped), "recycle", include_driver=False, samples=samples)
+    assert response["result"][1] is samples
+    assert resolved == ([] if attached in ("nothing", "a stopped fleet still cached") else [stopped])
+
+
+@pytest.mark.parametrize("level", ["soft", "hard"])
+def test_only_recycle_skips_the_attach(monkeypatch, level):
+    """``soft`` and ``hard`` ask a live fleet; the stopped one has no actor to answer."""
+    import types
+
+    from dgx_monarch import mesh as mesh_mod
+    from dgx_monarch.nodes import ops, pending_load_relief
+
+    stopped = _idle_handle(mesh_mod, stop=lambda _reason: types.SimpleNamespace(get=lambda timeout: None))
+    monkeypatch.setattr(mesh_mod, "_MESHES", {"mesh": stopped})
+    assert stopped.recycle_detailed().ok
+    asked: list = []
+    fresh = types.SimpleNamespace(call_all=lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(pending_load_relief, "all_ranks_unload",
+                        lambda handle, *_args, **_kwargs: asked.append(handle) or [])
+    monkeypatch.setattr(ops, "ensure_live", lambda _handle: asked.append("ensure_live") or fresh)
+    ops.DGXMonarchClearVRAM().clear(types.SimpleNamespace(handle=stopped), level, include_driver=False)
+    assert asked[0] == "ensure_live"
+
+
+def test_clear_vram_recycle_refuses_latent_forward_before_driver_cleanup(monkeypatch):
+    import types
 
     from dgx_monarch import mesh as mesh_mod
     from dgx_monarch.nodes import ops, recycle_drain

@@ -128,11 +128,17 @@ def _deadline_expired(deadline: float | None) -> bool:
 
 
 def _timed_out_before_teardown() -> RecycleOutcome:
-    return RecycleOutcome(
+    return _blocked(
         RecycleStatus.LIFECYCLE_BUSY,
         "clear request ran out of time before teardown started; nothing was stopped",
-        retryable=False,
     )
+
+
+def _blocked(status: RecycleStatus, detail: str, cause: object = None, *,
+             retryable: bool = False, waiting: bool = False) -> RecycleOutcome:
+    """A Reset that stopped nothing, logged in the words its reply carries, then what blocked it."""
+    (log.warning if waiting else log.error)("%s%s", detail, f" ({cause})" if cause else "")
+    return RecycleOutcome(status, detail, retryable=retryable)
 
 
 def _restart_reading(handle: Any) -> Any:
@@ -187,13 +193,11 @@ def recycle_detailed_impl(
     # most of its steps, so the checks below would each name one of them; until
     # the stop's outcome it is the start of that stop (reconcile_running.PipelineAbort).
     if reconcile_running.abort_stopping(handle):
-        log.warning("recycle waits for the running cleanup of a KSampler Pipeline after a refused quote")
-        return RecycleOutcome(RecycleStatus.LIFECYCLE_BUSY,
-                              f"recycle is blocked: {mesh_teardown.cleanup_running_sentence(handle)}",
-                              retryable=True)
+        return _blocked(RecycleStatus.LIFECYCLE_BUSY,
+                        f"recycle is blocked: {mesh_teardown.cleanup_running_sentence(handle)}",
+                        "a KSampler Pipeline's cleanup after a refused quote", retryable=True, waiting=True)
     if held := reconcile_running.unfinished_abort(handle):
-        log.error("recycle refused: %s", held)
-        return RecycleOutcome(RecycleStatus.ACTIVE_WORK, f"recycle is blocked: {held}")
+        return _blocked(RecycleStatus.ACTIVE_WORK, f"recycle is blocked: {held}")
     # Before the lifecycle lock (mesh_liveness.try_release says why). On a
     # release the already-reset branch below answers RECYCLED and retires the
     # handle, so a reset gets the same repair a render gets.
@@ -243,17 +247,14 @@ def recycle_detailed_impl(
             retrying_blocked = mesh_teardown.prepare_stop_attempt(handle, "recycle")
         except mesh_safety.PriorTeardownUnknownError as exc:
             if mesh_teardown.cleanup_running(handle):
-                log.warning("recycle waits for the running cleanup: %s", exc)
-                return RecycleOutcome(RecycleStatus.PRIOR_TEARDOWN_UNKNOWN,
-                                      f"recycle is blocked: {mesh_teardown.cleanup_running_sentence(handle)}")
-            log.error("recycle remains blocked: %s", exc)
-            return RecycleOutcome(
-                RecycleStatus.PRIOR_TEARDOWN_UNKNOWN,
-                f"{exc}. {mesh_teardown.block_cause_sentence(handle)}",
-            )
+                return _blocked(RecycleStatus.PRIOR_TEARDOWN_UNKNOWN,
+                                f"recycle is blocked: {mesh_teardown.cleanup_running_sentence(handle)}",
+                                exc, waiting=True)
+            return _blocked(RecycleStatus.PRIOR_TEARDOWN_UNKNOWN,
+                            f"{exc}. {mesh_teardown.block_cause_sentence(handle)}")
         if handle.defunct and not retrying_blocked:
             # Defunct without confirmed teardown cannot safely be re-stopped.
-            return RecycleOutcome(
+            return _blocked(
                 RecycleStatus.PRIOR_TEARDOWN_UNKNOWN,
                 "recycle is blocked because this defunct fleet has no confirmed "
                 f"teardown outcome. {mesh_teardown.block_cause_sentence(handle)}",
@@ -328,34 +329,30 @@ def recycle_detailed_impl(
                 id(handle), stop_confirmed=stopped)
         handle.defunct = True
     except ConcurrentRenderSessionError as exc:
-        log.error("recycle refused: %s", exc)
-        return RecycleOutcome(
+        return _blocked(
             RecycleStatus.ACTIVE_WORK,
             "recycle is blocked while a render session owns the mesh; wait "
             "for it to finish or cancel cleanly, then retry",
-            retryable=True,
+            exc, retryable=True,
         )
     except mesh_setup.SampleResultBusyError as exc:
-        log.error("recycle refused: %s", exc)
-        return RecycleOutcome(
+        return _blocked(
             RecycleStatus.ACTIVE_WORK,
             cancel_landing.still_landing_text(handle) or
             "recycle is blocked by active sample/result ownership; wait for "
             "the render or result read to settle, or cancel cleanly, then retry",
-            retryable=True,
+            exc, retryable=True,
         )
     except mesh_setup.LifecycleBusyError as exc:
         if mesh_teardown.cleanup_running(handle):  # the reconcile holds the lock across its stop
-            log.warning("recycle waits for the running cleanup: %s", exc)
-            return RecycleOutcome(RecycleStatus.LIFECYCLE_BUSY,
-                                  f"recycle is blocked: {mesh_teardown.cleanup_running_sentence(handle)}",
-                                  retryable=True)
-        log.error("recycle refused: %s", exc)
-        return RecycleOutcome(
+            return _blocked(RecycleStatus.LIFECYCLE_BUSY,
+                            f"recycle is blocked: {mesh_teardown.cleanup_running_sentence(handle)}",
+                            exc, retryable=True, waiting=True)
+        return _blocked(
             RecycleStatus.LIFECYCLE_BUSY,
             "recycle is blocked by another mesh lifecycle transition; wait "
             "for that transition to settle, then retry",
-            retryable=True,
+            exc, retryable=True,
         )
     finally:
         owned = getattr(handle.lock, "_is_owned", lambda: False)

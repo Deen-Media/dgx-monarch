@@ -27,8 +27,8 @@ from dgx_monarch import (
 from dgx_monarch.cli import actor_reaper, lifecycle
 from dgx_monarch.mesh_liveness import fleet_gone as REAL_FLEET_GONE  # conftest makes it inert
 
-ADDRESS_A = "tcp://10.0.0.1:26600"
-ADDRESS_B = "tcp://10.0.0.2:26600"
+ADDRESS_A = "tcp://192.0.2.1:26600"
+ADDRESS_B = "tcp://192.0.2.2:26600"
 
 
 @pytest.fixture(autouse=True)
@@ -870,7 +870,7 @@ def _cluster_config(*addresses: str, auto_heal=False):
     return ClusterConfig(
         hosts=tuple(HostConfig(name=f"h{index}", address=address)
                     for index, address in enumerate(addresses, 1)),
-        client_bind="tcp://10.0.0.1:0", auto_heal=auto_heal,
+        client_bind="tcp://192.0.2.1:0", auto_heal=auto_heal,
         transport_security="trusted_fabric")
 
 

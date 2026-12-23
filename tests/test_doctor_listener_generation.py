@@ -28,7 +28,7 @@ from dgx_monarch.cli.probe_certainty import OK, UNOBSERVED, WARN, probe_row
 pytestmark = pytest.mark.usefixtures("no_user_manager")
 
 HOST = "h1"
-ADDRESS = "tcp://10.0.0.1:26600"
+ADDRESS = "tcp://192.0.2.1:26600"
 
 
 def _reading(**overrides) -> dict[str, str]:
@@ -174,7 +174,7 @@ def _config(*addresses: str):
     return ClusterConfig(
         hosts=tuple(HostConfig(name=f"h{index}", address=address)
                     for index, address in enumerate(addresses, 1)),
-        client_bind="tcp://10.0.0.1:0", transport_security="trusted_fabric")
+        client_bind="tcp://192.0.2.1:0", transport_security="trusted_fabric")
 
 
 def test_a_hosts_reading_comes_back_parsed_and_bounded():
@@ -202,11 +202,11 @@ def test_a_probe_that_could_not_read_reports_it_and_never_raises(result, expecte
 
 
 def test_the_fleet_reading_is_keyed_by_worker_address():
-    config = _config(ADDRESS, "tcp://10.0.0.2:26600")
+    config = _config(ADDRESS, "tcp://192.0.2.2:26600")
     runner = _Runner(SimpleNamespace(
         stdout=listener_generation.LINE_PREFIX + "abc123", stderr="", returncode=0))
     assert set(listener_generation.fleet(config, runner=runner)) == {
-        ADDRESS, "tcp://10.0.0.2:26600"}
+        ADDRESS, "tcp://192.0.2.2:26600"}
 
 
 def test_doctor_sends_the_snippet_and_prints_the_row():
@@ -244,7 +244,7 @@ def cluster_rig(monkeypatch):
     monkeypatch.setattr(doctor, "_mesh_health_row",
                         lambda: {"status": OK, "name": "mesh health", "detail": "stub"})
     monkeypatch.setattr(doctor.socket, "gethostname", lambda: "driver")
-    monkeypatch.setattr(doctor.socket, "gethostbyname", lambda _name: "10.0.0.1")
+    monkeypatch.setattr(doctor.socket, "gethostbyname", lambda _name: "192.0.2.1")
     monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/rsync")
     monkeypatch.setattr(doctor, "_tcp_probe", lambda *_a, **_kw: False)
     monkeypatch.setattr(

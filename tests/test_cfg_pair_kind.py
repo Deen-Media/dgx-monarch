@@ -4,7 +4,7 @@ Since 2026-11-24 an equal prompt pair leaves cfg2 only where the row it falls
 to reads bytes equal to one GPU (topology_cfg_evidence). The fp8 rows behind
 that were measured on files that store FP8 weights, while the driver's ``fp8``
 kind also covers MXFP8 and NVFP4 files, whose block scales are F8 tensors too
-and whose sharded renders are not bytes equal. ``pair_kind`` names those
+and which no record reads bytes equal on that row. ``pair_kind`` names those
 apart, from the header the driver already reads, and the auto resolution uses
 it only for the pair scope: an MXFP8 or NVFP4 Qwen-Image file keeps cfg2 for an
 equal pair, where an FP8 one moves to row 71. The headers here are small and

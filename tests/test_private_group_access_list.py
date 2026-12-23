@@ -151,7 +151,7 @@ def test_the_source_manifest_refuses_a_root_another_account_can_write(tmp_path):
 def test_the_managed_source_check_refuses_a_parent_another_account_can_write(tmp_path):
     from dgx_monarch.cli.lifecycle_managed import managed_source_probe
 
-    host = HostConfig(name="worker", address="tcp://10.0.0.2:26600")
+    host = HostConfig(name="worker", address="tcp://192.0.2.2:26600")
     code = shlex.split(managed_source_probe(ClusterConfig(python_bin=sys.executable), host).partition(" -c ")[2])[0]
     namespace: dict = {}
     exec(compile(code.partition("try: verdict()")[0], "<managed probe>", "exec"), namespace)  # noqa: S102

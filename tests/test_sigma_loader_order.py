@@ -568,3 +568,39 @@ def test_numeric_boundaries_preserve_the_request_without_allocating_a_grid(mesh,
     result, = samplers.DGXMonarchBasicScheduler().get_sigmas(model, "simple", steps, denoise)
     assert result is values
     assert sent == [("compute_sigmas", "simple", steps, denoise)]
+
+
+@pytest.mark.parametrize("asks, after, slab", [
+    ("another LoRA stack", "one model's check", True), ("the same stack", "one model's check", False),
+    ("the conditional model", "a pair's check", False), ("the other model", "a pair's check", False),
+    ("another LoRA stack", "a pair's check", True),
+])
+def test_the_scheduler_authorizes_with_the_levers_its_own_combination_asked_for(monkeypatch, mesh, asks, after, slab):
+    """After a cancelled check it is the first node to read them where ComfyUI kept the loader's output, so
+    another stack was authorized for stock on every queue. A pair's quarantine is for the sampler to end: this
+    node sees one model of the two."""
+    from dgx_monarch.nodes import gate_identity, gate_quarantine_scope
+
+    monkeypatch.setattr(gate_quarantine_scope, "_RECORDS", [])
+    monkeypatch.setattr(gate_identity, "apply_worker_policy", lambda *_args, **_kwargs: [])
+    spec = MeshSpec(mesh.handle, "cfg2", "TORCH_FLASH", True, {"slab_weights": True, "lora_low_rss": True})
+    checked = ModelSpec(spec, _NAME).with_lora("one", 1.0)
+    other = {"unet_name": "uncond.safetensors", "options": {}, "loras": []} if after == "a pair's check" else None
+    gate_identity.quarantine_unproven_paths(checked, KeyboardInterrupt(), uncond=other)
+    assert spec.worker_args["slab_weights"] is False
+    model = {"another LoRA stack": ModelSpec(spec, _NAME).with_lora("two", 1.0),
+             "the other model": ModelSpec(spec, "uncond.safetensors")}.get(asks, checked)
+    read = []
+
+    class Read(Exception):
+        pass
+
+    def authorize(model, _handle, **_kwargs):
+        read.append(dict(model.mesh.worker_args))
+        raise Read
+
+    monkeypatch.setattr(gate_identity, "authorize_normal_render", authorize)
+    with pytest.raises(Read):
+        _request(model)
+    assert read == [{"slab_weights": slab, "lora_low_rss": slab}]
+    assert len(gate_quarantine_scope._RECORDS) == (0 if slab else 1)

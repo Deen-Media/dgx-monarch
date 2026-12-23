@@ -88,7 +88,7 @@ def test_builder_rejects_unstable_identity_and_count_fields():
 
 def test_notes_redact_infrastructure_paths_commands_environment_and_secrets():
     unsafe = (
-        "host=worker-01 at 10.20.30.40 and fd00::2; path /home/alice/private/config.toml; "
+        "host=worker-01 at 192.0.2.40 and 2001:db8::2; path /home/alice/private/config.toml; "
         "API_TOKEN=ghp_123456789abcdef; argv=['ssh','worker-01']; "
         "RuntimeError('password=hunter2')"
     )
@@ -96,8 +96,8 @@ def test_notes_redact_infrastructure_paths_commands_environment_and_secrets():
 
     for leaked in (
         "worker-01",
-        "10.20.30.40",
-        "fd00::2",
+        "192.0.2.40",
+        "2001:db8::2",
         "/home/alice",
         "ghp_",
         "ssh",

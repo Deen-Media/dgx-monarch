@@ -20,7 +20,7 @@ ROWS = [
 
 HOSTS = [
     {"host": "worker", "loop": "running", "port": "open",
-     "address": "10.0.0.2:29500", "mode": "systemd"},
+     "address": "192.0.2.2:29500", "mode": "systemd"},
 ]
 
 
@@ -155,7 +155,7 @@ def test_status_prose_is_byte_identical_without_the_flag(monkeypatch, capsys):
     printed: list[str] = []
 
     def fake_status(_config):
-        print("  worker: worker_service=running listener=open (10.0.0.2:29500, systemd)")
+        print("  worker: worker_service=running listener=open (192.0.2.2:29500, systemd)")
         return HOSTS
 
     monkeypatch.setattr(mesh_health_row.lifecycle, "status", fake_status)
@@ -163,14 +163,14 @@ def test_status_prose_is_byte_identical_without_the_flag(monkeypatch, capsys):
     mesh_health_row.status_with_mesh(ClusterConfig())
     printed.append(capsys.readouterr().out)
     assert printed == [
-        "  worker: worker_service=running listener=open (10.0.0.2:29500, systemd)\n"
+        "  worker: worker_service=running listener=open (192.0.2.2:29500, systemd)\n"
         "  mesh: no driver reachable (no mesh view)\n"
     ]
 
 
 def test_status_json_mode_prints_no_prose(monkeypatch, capsys):
     def fake_status(_config):
-        print("  worker: worker_service=running listener=open (10.0.0.2:29500, systemd)")
+        print("  worker: worker_service=running listener=open (192.0.2.2:29500, systemd)")
         return HOSTS
 
     monkeypatch.setattr(mesh_health_row.lifecycle, "status", fake_status)
@@ -253,7 +253,7 @@ def test_the_json_payloads_survive_a_round_trip():
 BLIND = [
     {"status": doctor._OK, "name": "torch CUDA", "detail": "2.test, 1 device(s)"},
     {"status": doctor._WARN, "name": "worker worker service",
-     "detail": "10.0.0.2:29500 process=unknown listener=unknown",
+     "detail": "192.0.2.2:29500 process=unknown listener=unknown",
      "reason": "unobserved", "critical": True},
 ]
 

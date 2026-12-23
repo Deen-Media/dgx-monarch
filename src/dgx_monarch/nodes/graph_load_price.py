@@ -40,8 +40,8 @@ PAIR_PRESET = "uly2+fsdp"
 TEXT_BUDGET = 3000
 _MIN_TERMS = 800
 # Where the price runs: the UNET loader, or the first node that renders a queue
-# whose loader output ComfyUI kept from an earlier queue (nodes/requeue_price.py):
-# a sampler, or Identity Gate (DGX Monarch).
+# whose loader output ComfyUI kept from an earlier queue, or beside whose prompt
+# another ran (nodes/requeue_price.py): a sampler, or Identity Gate (DGX Monarch).
 SITE_LOADER = "loader"
 SITE_SAMPLER = "sampler"
 SITE_GATE = "gate"
@@ -53,16 +53,24 @@ _SITE_NODES = {SITE_SAMPLER: "the sampler", SITE_GATE: "Identity Gate (DGX Monar
 HELD_ENCODER_RATIO = 1.144
 
 
+def _render_site_reason() -> str:
+    """Why a render site prices a graph the UNET Loader prices on a first queue."""
+    return (driver_spend_marks.void_reason(executing_prompt_id())
+            or "the UNET Loader's output came from an earlier queue")
+
+
 def _site_words(site: str) -> str:
     node = _SITE_NODES.get(site)
-    return (f"at {node} (the UNET Loader's output came from an earlier queue)" if node
-            else "at the loader node")
+    return f"at {node} ({_render_site_reason()})" if node else "at the loader node"
+
+
 # Session lifetime, FIFO-capped through loader_graph.remember: the queue (the
 # ComfyUI prompt id and its running task id, ``driver_spend_marks.queue_key``)
 # and checkpoint of each price that ran, so a sampler prices only a queue whose
 # loader did not. A client may send its own prompt id again, and ComfyUI takes it,
-# so the id alone would carry one queue's price to the next. A lost entry, or a
-# task id that cannot be read, prices a queue twice; it never skips one.
+# so the id alone would carry one queue's price to the next. A lost entry, a task
+# id that cannot be read, or another prompt that ran beside this one prices a
+# queue twice; it never skips one.
 _PRICED_PROMPTS: dict[str, None] = {}
 
 
@@ -76,7 +84,8 @@ def site_terms(terms: DriverStackTerms, site: str) -> DriverStackTerms:
     retain and freeing what ComfyUI can reload (``render_preflight``), so
     charging them here would refuse a re-queue the box just rendered.
     """
-    credited = credited_terms(terms, HELD_ENCODER_RATIO)
+    credited = credited_terms(terms, HELD_ENCODER_RATIO, charges_count=site not in RENDER_SITES
+                              or not driver_spend_marks.void_reason(executing_prompt_id()))
     if site not in RENDER_SITES:
         return credited
     return replace(credited, ref_bytes=0, guide_bytes=0,
@@ -385,9 +394,9 @@ def plain_lead(estimate: driver_footprint.DriverFootprintEstimate, *, window: st
                "placed from." if estimate.arena_bytes else "That is the peak of its load.")
     else:
         why = "That is the DiT in memory beside what this graph still needs on the driver."
-    loaded = (f"The UNET Loader's output came from an earlier queue, so {_SITE_NODES[site]} "
-              "priced this graph, and the Workers loaded nothing." if site in RENDER_SITES
-              else "Nothing was loaded.")
+    reason = _render_site_reason()
+    loaded = (f"{reason[0].upper()}{reason[1:]}, so {_SITE_NODES[site]} priced this graph, and the Workers "
+              "loaded nothing." if site in RENDER_SITES else "Nothing was loaded.")
     return (f"{subject} {_gib(estimate.projected + estimate.reserve)} GiB on {box} and "
             f"{_gib(estimate.mem_available)} GiB is available, "
             f"{driver_footprint.reported_shortfall_gib(estimate.shortfall)} "

@@ -27,11 +27,12 @@ which holds no PASS for it, so it renders on stock residency (under FSDP or
 comfy-managed residency, which have no stock to fall back to, the driver refuses
 class P), with one line saying why and that the Identity Gate node tries again. A completed ceremony
 clears the count; a fault before any leg (a render refused at attach) is no
-evidence and counts for nothing. No ledger row and no graph setting changes.
+evidence and counts for nothing. A stuck read that several ceremonies met is one
+fault and counts once, by the identity the Worker gives it; a stall that names
+none counts each time. No ledger row and no graph setting changes.
 """
 from __future__ import annotations
 
-import json
 import threading
 import uuid
 from typing import Any
@@ -41,6 +42,7 @@ from ..gate_ledger_withdrawal import NAME_NOT_DURABLE
 from ..log import get_logger
 from ..transfer_utils import safe_call
 from .gate_fleet_types import (
+    context_worker_args,
     fault_name,
     outcome_clauses,
     outcome_of,
@@ -60,6 +62,8 @@ CAP = "dgxm_fleet_cap"
 # Session lifetime, never evicted: one small count per capability token of a
 # combination whose ceremonies a fleet fault cut short after a proof leg.
 _FLEET_ABORTS: dict[tuple[str, ...], int] = {}
+# Session lifetime, beside each count: the stuck reads already in it (``IoThreadStalled.read``).
+_COUNTED_READS: dict[tuple[str, ...], frozenset[str]] = {}
 # Session lifetime: tokens whose last ceremony withdrew its retest, mapped to
 # whether the ledger failed to confirm that withdrawal (denial_stands).
 _WITHDRAWN: dict[tuple[str, ...], bool] = {}
@@ -256,7 +260,7 @@ def cut_twice(model: Any, uncond: dict | None, token: tuple[str, ...], *,
     from .gate_inconclusive import FLEET_FAULT_DISPATCH_VERDICT
     from .gate_quarantine_scope import combination_label
 
-    managed = not fsdp and residency_mode.requested(_context_worker_args(token))
+    managed = not fsdp and residency_mode.requested(context_worker_args(token))
     gets = ("refuses its FSDP renders" if fsdp else "refuses its renders, since comfy-managed "
             "residency has no stock to fall back to" if managed
             else "renders it on stock residency")
@@ -286,16 +290,6 @@ def cut_twice(model: Any, uncond: dict | None, token: tuple[str, ...], *,
     raise refused
 
 
-def _context_worker_args(token: tuple[str, ...]) -> dict:
-    """The worker args a gate token's capability context carries, or none."""
-    try:
-        context = json.loads(token[3])
-        worker_args = context.get("worker_args") if isinstance(context, dict) else None
-    except (IndexError, TypeError, ValueError):
-        return {}
-    return worker_args if isinstance(worker_args, dict) else {}
-
-
 def fleet_aborts(token: tuple[str, ...]) -> int:
     with _LOCK:
         return _FLEET_ABORTS.get(tuple(token), 0)
@@ -306,6 +300,7 @@ def clear_fleet_aborts(tokens: Any) -> None:
     with _LOCK:
         for token in tokens or ():
             _FLEET_ABORTS.pop(tuple(token), None)
+            _COUNTED_READS.pop(tuple(token), None)
             _WITHDRAWN.pop(tuple(token), None)
 
 
@@ -313,6 +308,7 @@ def reset_fleet_aborts() -> None:
     """Forget every count (driver teardown, tests)."""
     with _LOCK:
         _FLEET_ABORTS.clear()
+        _COUNTED_READS.clear()
         _WITHDRAWN.clear()
 
 
@@ -450,8 +446,11 @@ class Retest:
             with _LOCK:
                 token = tuple(self.tokens[0])
                 _WITHDRAWN[token] = denial_stands  # a render that waited for this ceremony reads it
-                if self.dispatched:
+                reads = frozenset(getattr(fleet_fault_cause(exc), "reads", ()))
+                seen = _COUNTED_READS.get(token, frozenset())
+                if self.dispatched and not (reads and reads <= seen):
                     _FLEET_ABORTS[token] = _FLEET_ABORTS.get(token, 0) + 1
+                    _COUNTED_READS[token] = seen | reads
                 capped = _FLEET_ABORTS.get(token, 0) >= FLEET_ABORT_LIMIT
         self.state["retest"] = "withdrawn"
         _mark(exc)

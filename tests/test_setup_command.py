@@ -85,8 +85,8 @@ def _runner(payloads: list[dict[str, object]] | None = None):
 
 def _request(tmp_path: Path, **changes) -> setup_command.SetupRequest:
     values = {
-        "hosts": (setup_command.CandidateHost("secret-spark", "10.20.30.40"),),
-        "client_ip": "10.20.30.40",
+        "hosts": (setup_command.CandidateHost("secret-spark", "198.51.100.40"),),
+        "client_ip": "198.51.100.40",
         "config_path": tmp_path / "cluster.toml",
         "profile": "safe",
         "python_bin": "python3",
@@ -478,7 +478,7 @@ def test_plan_is_strict_deterministic_model_aware_and_sanitized(tmp_path: Path):
     assert "existing_config_replacement_planned" in first.warnings
 
     public = json.dumps(first.as_dict(), sort_keys=True)
-    for secret in ("secret-spark", "10.20.30.40", str(tmp_path)):
+    for secret in ("secret-spark", "198.51.100.40", str(tmp_path)):
         assert secret not in public
     assert "diff" not in first.as_dict()
     assert "current/cluster.toml" in first.diff
@@ -692,7 +692,7 @@ def test_reviewed_plan_refuses_changed_request_without_reprobe(tmp_path: Path):
         setup_command.run_setup(
             replace(
                 preview_request,
-                client_ip="10.20.30.41",
+                client_ip="198.51.100.41",
                 apply=True,
                 assume_yes=True,
             ),
@@ -1718,8 +1718,8 @@ def test_artifact_or_dirty_source_mismatch_blocks_before_any_mutation(tmp_path: 
             [_payload(service_active=False), _payload(service_active=True)],
             {
                 "hosts": (
-                    setup_command.CandidateHost("secret-a", "10.20.30.40"),
-                    setup_command.CandidateHost("secret-b", "10.20.30.41"),
+                    setup_command.CandidateHost("secret-a", "198.51.100.40"),
+                    setup_command.CandidateHost("secret-b", "198.51.100.41"),
                 ),
                 "verify": True,
                 "install_service": True,
@@ -1969,7 +1969,7 @@ def test_successful_verify_accepts_typed_smoke_result_and_sanitizes_receipt(tmp_
     assert outcome.status == "succeeded"
     assert outcome.verified is True
     encoded = json.dumps(outcome.receipt, sort_keys=True)
-    for secret in ("secret-spark", "10.20.30.40", str(tmp_path)):
+    for secret in ("secret-spark", "198.51.100.40", str(tmp_path)):
         assert secret not in encoded
 
 
@@ -2220,13 +2220,13 @@ def test_setup_apply_receipt_exits_distinguish_unknown_from_failed(
 # (setup_config_carry.py, docs/CLUSTER.md#re-running-setup). The fabric block is
 # the switched-fabric override a four-Spark owner reported in the forum.
 _PAIR = (
-    setup_command.CandidateHost("secret-spark", "10.20.30.40"),
-    setup_command.CandidateHost("secret-spark-b", "10.20.30.41"),
+    setup_command.CandidateHost("secret-spark", "198.51.100.40"),
+    setup_command.CandidateHost("secret-spark-b", "198.51.100.41"),
 )
 _OPERATOR_FILE = """\
 # hand-edited after the first setup
 [cluster]
-client_bind = "tcp://10.20.30.99:0"
+client_bind = "tcp://198.51.100.99:0"
 fabric_profile = "generic-roce"
 transport_security = "trusted_fabric"
 python = "/old/venv/bin/python"
@@ -2234,11 +2234,11 @@ ssh_key = "/old/keys/id_ed25519"
 
 [[hosts]]
 name = "secret-spark"
-address = "tcp://10.20.30.40:26600"
+address = "tcp://198.51.100.40:26600"
 
 [[hosts]]
 name = "secret-spark-b"
-address = "tcp://10.20.30.41:26600"
+address = "tcp://198.51.100.41:26600"
 
 [fabric.dgx-spark-pair]
 # all four RoCE functions on the switch
@@ -2288,7 +2288,7 @@ def test_reapply_keeps_operator_tables_while_setup_values_win(tmp_path: Path):
     }
     assert type(candidate["worker_args"]["reserve_vram_gb"]) is int
     # Setup's own values win wherever it renders them.
-    assert plan.config.client_bind == "tcp://10.20.30.40:0"
+    assert plan.config.client_bind == "tcp://198.51.100.40:0"
     assert plan.config.python_bin == "python3"
     assert plan.config.ssh_key == ""
     assert plan.config.fabric_profile == "dgx-spark-pair"
@@ -2311,7 +2311,7 @@ def test_reapply_keeps_operator_tables_while_setup_values_win(tmp_path: Path):
     public = plan.as_dict()
     assert public["kept_tables"] == list(plan.kept_tables)
     assert public["refused_tables"] == []
-    for secret in ("secret-spark", "10.20.30.4", "/old/", str(tmp_path)):
+    for secret in ("secret-spark", "198.51.100.4", "/old/", str(tmp_path)):
         assert secret not in json.dumps(public, sort_keys=True)
 
     outcome = setup_command.run_setup(
@@ -2446,16 +2446,16 @@ def test_carried_names_are_quoted_and_a_table_that_cannot_round_trip_is_refused(
     existing = (
         '[fabric."lab switch.v2"]\nNCCL_IB_TC = 104\nNCCL_IB_TIMEOUT = 22.5\n\n'
         '[fabric."bad\\u007fname"]\nNCCL_DEBUG = "INFO"\n\n'
-        '[monarch.rdma.host_targets]\n"10.20.30.41" = "nic:mlx5_1"\n'
+        '[monarch.rdma.host_targets]\n"198.51.100.41" = "nic:mlx5_1"\n'
     )
 
     carried = setup_config_carry.carry_existing_tables(
-        _stub_render, existing, resolution, ["10.20.30.40", "10.20.30.41"]
+        _stub_render, existing, resolution, ["198.51.100.40", "198.51.100.41"]
     )
 
     parsed = tomllib.loads(carried.text)
     assert parsed["fabric"] == {"lab switch.v2": {"NCCL_IB_TC": 104, "NCCL_IB_TIMEOUT": 22.5}}
-    assert parsed["monarch"] == {"rdma": {"host_targets": {"10.20.30.41": "nic:mlx5_1"}}}
+    assert parsed["monarch"] == {"rdma": {"host_targets": {"198.51.100.41": "nic:mlx5_1"}}}
     assert carried.kept == ('fabric."lab switch.v2"', "monarch.rdma.host_targets")
     # A raw DEL is not valid inside a TOML string, so that name cannot be
     # written back; the table blocks the apply instead of being dropped.
@@ -2481,7 +2481,7 @@ def test_a_repeated_artifact_survives_the_cli_build_then_supplied_plan_path(
     ops = _ops(runner)
     monkeypatch.setattr(setup_command, "SetupOps", lambda: ops)
     args = _args(
-        host=["spark-a,10.0.0.2,1"], setup_config_path=str(tmp_path / "cluster.toml"),
+        host=["spark-a,192.0.2.2,1"], setup_config_path=str(tmp_path / "cluster.toml"),
         fabric_profile="single-node", comfy_dir="", artifact=["models/a.safetensors"] * 2,
         apply=apply, yes=apply,
     )

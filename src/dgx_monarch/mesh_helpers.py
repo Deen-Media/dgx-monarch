@@ -105,7 +105,7 @@ def publish_setup_ready(
     budget_s: float,
 ) -> None:
     """Publish complete setup metadata under a pessimistic DIRTY latch."""
-    from . import mesh_setup
+    from . import mesh_builds, mesh_setup
 
     try:
         # Workers already own live groups. Publish fail-closed state before the
@@ -136,6 +136,7 @@ def publish_setup_ready(
         handle.active_worker_args = {}
         handle.topology = None
         raise
+    mesh_builds.tell_driver_differs(handle)
 
 
 def install_unhandled_fault_hook(correlation_state, held_meshes=None) -> bool:
@@ -192,13 +193,7 @@ def install_unhandled_fault_hook(correlation_state, held_meshes=None) -> bool:
                 return
             cause = worker_loss.hook_words(failure, held_meshes)
             hook_log.error("cluster fault: %s", f"{cause} {text}" if cause else failure)
-            try:
-                from server import PromptServer
-
-                PromptServer.instance.send_sync(
-                    "dgx-monarch.fault", {"message": f"{cause}\n{text}" if cause else text})
-            except Exception:
-                pass  # headless / non-comfy driver
+            fault_repeats.show(f"{cause}\n{text}" if cause else text)
             fault_cleanup.on_fault(failure, text)  # a held fleet reported lost is stopped now
 
         monarch_actor.unhandled_fault_hook = driver_exit.skipped_at_exit(hook)

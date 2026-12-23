@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import tomllib
 from dataclasses import asdict
 from pathlib import Path
@@ -24,6 +25,7 @@ from dgx_monarch.monarch_policy_io import trust_config_fingerprint
 REPO = Path(__file__).resolve().parents[1]
 PATH = Path("/home/user/.config/dgx-monarch/cluster.toml")
 CLUSTER = '[cluster]\nclient_bind = "tcp://192.0.2.11:0"\n[[hosts]]\nname = "192.0.2.11"\n'
+LINK_LOCAL = ipaddress.ip_network("fe80::/10")[1]  # the kind of address that carries a zone
 SHAPE = ("studio.driver must be an http or https origin with a host and no user, path, query, "
          "fragment or zone")
 LISTEN = ("studio.driver names a listen address; use the address a client connects to, "
@@ -76,8 +78,8 @@ def test_a_non_table_studio_value_is_refused(value):
     ("http://127.0.0.1:8188\x7f", "studio.driver must not contain control characters"),
     ("", "studio.driver must be a non-empty string"),
     ("http://127.0.0.1:8188" + "a" * 2028, SHAPE),
-    ("http://[fe80::1%25eth0]:8188", SHAPE),
-    ("http://[fe80::1%eth0]:8188", SHAPE),
+    (f"http://[{LINK_LOCAL}%25eth0]:8188", SHAPE),
+    (f"http://[{LINK_LOCAL}%eth0]:8188", SHAPE),
     ("http://127.0.0.1:8188%2F", SHAPE),
     ("http://local host:8188", SHAPE),
     ("http://café:8188", SHAPE),

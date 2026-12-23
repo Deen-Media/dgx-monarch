@@ -283,6 +283,7 @@ class _Shape:
     load_stack_bytes: int = 0
     # The copy a loader dtype cast builds (capacity_fit.cast_resident_bytes); 0 is no cast.
     cast_bytes: int = 0
+    weights_doubt: str = ""  # why a DiT charged here may be held already (residency_record.credit)
 
 
 def _windows(shape: _Shape, *, slab: bool | str) -> tuple[
@@ -301,17 +302,16 @@ def _windows(shape: _Shape, *, slab: bool | str) -> tuple[
     conservative by that much rather than printing two numbers for one
     placement. Slab is not a lever there and the world governs both windows.
     """
-    transient = placement_estimate(
-        shape.profile, mem_available=shape.mem_available, weight_bytes=shape.weight_bytes,
-        weights_resident=shape.weights_resident, co_resident=shape.co_resident,
-        slab_weights=slab, reserve=shape.floor_reserve + shape.load_stack_bytes,
-        fsdp_world=shape.fsdp_world, cast_bytes=shape.cast_bytes)
-    settled = placement_estimate(
-        shape.profile, mem_available=shape.mem_available, weight_bytes=shape.weight_bytes,
-        weights_resident=shape.weights_resident, co_resident=shape.co_resident,
-        slab_weights=True, reserve=shape.floor_reserve + shape.stack_bytes,
-        fsdp_world=shape.fsdp_world, cast_bytes=shape.cast_bytes)
-    return transient, settled
+    def window(slab_weights: bool | str, stack: int) -> driver_footprint.DriverFootprintEstimate:
+        priced = placement_estimate(
+            shape.profile, mem_available=shape.mem_available, weight_bytes=shape.weight_bytes,
+            weights_resident=shape.weights_resident, co_resident=shape.co_resident,
+            slab_weights=slab_weights, reserve=shape.floor_reserve + stack,
+            fsdp_world=shape.fsdp_world, cast_bytes=shape.cast_bytes)
+        return replace(priced, notes={**priced.notes, "weights": shape.weights_doubt}) \
+            if shape.weights_doubt and priced.weight_bytes else priced
+
+    return window(slab, shape.load_stack_bytes), window(True, shape.stack_bytes)
 
 
 def _lead(binding: driver_footprint.DriverFootprintEstimate, window: str, shape: _Shape, *,
@@ -339,13 +339,13 @@ def _lead(binding: driver_footprint.DriverFootprintEstimate, window: str, shape:
 def preflight_loader_footprint(
     mesh: Any, unet_name: str, options: Mapping[str, Any] | None,
     prompt: object = None, site: str = graph_load_price.SITE_LOADER, slot: str = "", unloaded: Any = None,
-) -> consent_rescue.RescueLoad | None:
+    workers_hold: tuple[bool, str] | None = None) -> consent_rescue.RescueLoad | None:
     """Refuse an unaffordable eager load or apply an allowed slab rescue.
 
     This must run above ``ensure_live`` so refusal precedes fleet healing and
     rank mutation. It fails open except for a completed over-budget estimate
     and a forced family this checkpoint cannot carry. ``site`` is the sampler
-    when ComfyUI kept the loader's output from an earlier queue (requeue_price).
+    where the loader's price does not count, and ``workers_hold`` its word on the DiT (requeue_price).
     ``slot`` is the slot the load goes into; a price that does not fit counts what the Worker there
     drops first, then unloads ComfyUI's models and prices again (``loader_relief``), before any card.
     """
@@ -424,11 +424,10 @@ def preflight_loader_footprint(
         deferred = graph_load_price.load_is_deferred(mesh)
         shape = _Shape(
             profile=profile, mem_available=avail, weight_bytes=weight_bytes,
-            weights_resident=memo_key in _CLEARED_UNETS, co_resident=co_resident,
-            floor_reserve=floor_reserve, stack_bytes=stack_bytes,
-            fsdp_world=fsdp_world,
+            weights_resident=memo_key in _CLEARED_UNETS if workers_hold is None else workers_hold[0],
+            co_resident=co_resident, floor_reserve=floor_reserve, stack_bytes=stack_bytes, fsdp_world=fsdp_world,
             load_stack_bytes=graph_load_price.load_window_models(terms, site)[0] if deferred else 0,
-            cast_bytes=cast_bytes)
+            cast_bytes=cast_bytes, weights_doubt=workers_hold[1] if workers_hold else "")
         transient, settled = _windows(shape, slab=effective_slab)
         relief = loader_relief.NONE
         if not (fits_box(transient) and fits_box(settled)):
@@ -437,7 +436,8 @@ def preflight_loader_footprint(
                                            tried=unloaded, prompt=prompt,
                                            stack=graph_load_price.load_window_models(terms, site)[0])
             if relief.unloaded is not None:  # ComfyUI's models are gone: price it all again
-                return preflight_loader_footprint(mesh, unet_name, options, prompt, site, slot, relief.unloaded)
+                return preflight_loader_footprint(mesh, unet_name, options, prompt, site, slot, relief.unloaded,
+                                                  workers_hold)
         if relief.fits or (fits_box(transient) and fits_box(settled)):
             loader_relief.admitted(relief, _CLEARED_UNETS, unet_name, avail, unloaded)
             remember(_CLEARED_UNETS, memo_key)

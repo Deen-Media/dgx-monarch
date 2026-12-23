@@ -37,7 +37,7 @@ def _request(tmp_path: Path, hosts: int = 2, *, start: bool = False) -> SetupSer
     source = tmp_path / "dgx_monarch"
     source.mkdir(exist_ok=True)
     config = ClusterConfig(
-        hosts=tuple(HostConfig(f"node-{index}", f"tcp://10.0.0.{index}:26600") for index in range(1, hosts + 1)),
+        hosts=tuple(HostConfig(f"node-{index}", f"tcp://192.0.2.{index}:26600") for index in range(1, hosts + 1)),
         python_bin=sys.executable,
         transport_security="trusted_fabric",
     )

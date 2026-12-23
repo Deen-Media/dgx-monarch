@@ -18,6 +18,7 @@ from .contracts import (
     MAX_BODY_BYTES,
     RECORD_KINDS,
     StudioError,
+    browser_json,
     canonical,
     identifier,
     object_value,
@@ -328,7 +329,9 @@ def create_app(store: Store, client: ComfyClient, token: str, *, allowed_hosts: 
         if kind not in RECORD_KINDS:
             raise StudioError("record_kind", "Unknown record kind.", 404)
         if request.method == "GET":
-            return json_response(library.page(kind, dict(request.query)))
+            # Sent as counted: escaping non-ASCII text could send three times the page budget.
+            return web.Response(body=browser_json(library.page(kind, dict(request.query))),
+                                content_type="application/json", charset="utf-8")
         body = await payload(request)
         value = library.save(kind, request.match_info["id"], object_value(body.get("data")), body.get("revision"))
         return json_response(value)

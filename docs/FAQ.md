@@ -198,13 +198,17 @@ comparison. [VALIDATION.md](VALIDATION.md) records exact matches or the measured
 difference, including NRMS where applicable.
 
 **What is the identity gate?**
-The first time you run a new model and LoRA combination, it compares reference renders
-and stores the result. A `PASS` unlocks the optimized residency, and later
-renders reuse that verdict. Anything else keeps that residency off and renders
-through the stock path where a fallback is allowed
-([TROUBLESHOOTING.md #66](TROUBLESHOOTING.md#66-the-gate-says-inconclusive-on-a-graph-with-no-lora)). Terms are in
-[CONCEPTS.md](CONCEPTS.md). If the first render is slow, or the check will not
-finish: [TROUBLESHOOTING.md #61](TROUBLESHOOTING.md#61-the-first-render-took-minutes-and-the-next-one-took-seconds).
+The first time you run a new model and LoRA combination on a normal DGX Monarch
+sampler, it compares reference renders and stores the result. A `PASS` unlocks
+the optimized residency, and later renders reuse that verdict. Anything else
+keeps that residency off and renders through the stock path where a fallback is
+allowed
+([TROUBLESHOOTING.md #66](TROUBLESHOOTING.md#66-the-gate-says-inconclusive-on-a-graph-with-no-lora)).
+The exception is a model with no LoRA that does not fit fully loaded: when you
+accept the slab residency card, that residency stays on and the verdict stays
+`INCONCLUSIVE` ([CONCEPTS.md](CONCEPTS.md), Auto-gating). If the first render is
+slow, or the check will not finish:
+[TROUBLESHOOTING.md #61](TROUBLESHOOTING.md#61-the-first-render-took-minutes-and-the-next-one-took-seconds).
 
 **Does Fleet run that check?**
 No. Fleet uses stock residency unless the exact model combination and
@@ -346,12 +350,12 @@ Once the box is back, close ComfyUI, run `dgxm restart` so both Worker
 services restart together, and start ComfyUI again ([TROUBLESHOOTING.md #2](TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach)).
 A ComfyUI process attaches again on its own to a Worker service that came
 back within a day, since each start serves a new id and the driver's channel
-keeps reconnecting that long (the 30 s case was checked on the pair on
-2026-10-15; the longer outages on CPU only). A sampler render after both
-services restarted now attaches again within that render, with no Reset
-click, and a pipelined or Identity Gate render refuses once with "queue
-again", after which the next render attaches (CPU-tested; their pair recheck
-is pending). A box that was down longer than a
+keeps reconnecting that long (checked on the pair for outages of 15 to 150 s;
+longer ones on CPU only). A sampler render after both services restarted now
+attaches again within that render, with no Reset click, and a pipelined or
+Identity Gate render refuses once with "queue again", after which the next
+render attaches (checked on the pair for a sampler and a pipelined render, on
+CPU only for Identity Gate). A box that was down longer than a
 day leaves the driver's channel to it closed. A dead actor process retires the
 whole attached mesh, and its error names the endpoint and host
 ([TROUBLESHOOTING.md #4](TROUBLESHOOTING.md#4-supervisionerror--process-exited-with-non-zero-code)). A worker exception is different: it comes back to the

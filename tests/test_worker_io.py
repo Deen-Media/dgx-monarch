@@ -118,6 +118,44 @@ def test_the_stall_mark_clears_when_the_stuck_read_returns():
     assert asyncio.run(exercise()) == "answered"
 
 
+def test_every_answer_a_stuck_read_holds_up_names_that_one_read():
+    """The driver counts a stuck read once however many calls met it, so its identity must hold
+    from call to call, and must differ for a later read and for another Worker's."""
+    def hold(worker, release):
+        """Put one read on the I/O thread and return once that thread is in it, however late it starts."""
+        entered = threading.Event()
+        worker_io.executor(worker).submit(lambda: entered.set() or release.wait(timeout=20),
+                                          Limit("the stuck read", 30.0))
+        assert entered.wait(timeout=10)
+
+    def stall(worker):
+        with pytest.raises(IoThreadStalled) as raised:
+            asyncio.run(worker_io.off_loop(worker, lambda: "unread", limit=Limit("the quote", 0.1)))
+        return raised.value
+
+    worker, other = SimpleNamespace(), SimpleNamespace()
+    first, later, elsewhere = (threading.Event() for _ in range(3))
+    try:
+        hold(worker, first)
+        reads = [stall(worker).read for _ in range(3)]
+        assert reads[0] and len(set(reads)) == 1
+        first.set()
+        behind, _token = worker_io.executor(worker).submit(lambda: "behind", Limit("behind", 5.0))
+        assert behind.result(timeout=10) == "behind"
+        hold(worker, later)
+        hold(other, elsewhere)
+        assert len({reads[0], stall(worker).read, stall(other).read}) == 3
+    finally:
+        for release in (first, later, elsewhere):
+            release.set()
+
+
+def test_a_stall_with_no_read_known_stuck_names_none():
+    assert worker_io._stalled(Limit("status", 1.0), worker_io._IoThread(), 1.0).reads == ()
+    for report in ({}, {"read": None}, {"read": 7}):
+        assert worker_io.stuck_read(report) == ""
+
+
 def test_a_read_that_raises_a_timeout_of_its_own_is_never_reported_as_a_stall():
     def own():
         raise TimeoutError("the read's own timeout")

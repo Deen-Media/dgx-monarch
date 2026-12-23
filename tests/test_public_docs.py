@@ -131,3 +131,56 @@ def test_workflow_notes_do_not_cite_private_tickets():
             if node.get("type") == "Note":
                 for text in node.get("widgets_values", []):
                     assert not re.search(r"\b(?:issue|PR)\s*#?\d+", str(text)), path.name
+
+
+def test_adapters_guide_example_class_body_executes_without_type_error(tmp_path):
+    import importlib.util
+
+    adapters_doc = (REPO / "docs" / "ADAPTERS.md").read_text(encoding="utf-8")
+    match = re.search(r"```python\n(class MyFamilyAdapter\(Adapter\):.*?)```", adapters_doc, flags=re.S)
+    assert match, "MyFamilyAdapter example block missing from docs/ADAPTERS.md"
+    snippet = tmp_path / "adapter_doc_example.py"
+    snippet.write_text("class Adapter:\n    pass\n\n" + match.group(1), encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("adapter_doc_example", snippet)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    example = module.MyFamilyAdapter
+    assert isinstance(example.cfg_cond_padding, str)
+    assert isinstance(example.cfg_split_seam, str)
+    assert example.cfg_batch_constant is None or isinstance(example.cfg_batch_constant, str)
+
+
+def test_security_fabric_anchors_point_to_actual_trust_all_connections_calls():
+    security = (REPO / "SECURITY.md").read_text(encoding="utf-8")
+    matches = re.findall(
+        r"`(?:mesh_runtime|worker_loop)\.py:(\d+)-(\d+)`\]\((src/dgx_monarch/[^)#]+)#L(\d+)-L(\d+)",
+        security,
+    )
+    assert len(matches) == 2, matches
+    for start_s, end_s, rel_path, link_start, link_end in matches:
+        assert (start_s, end_s) == (link_start, link_end)
+        lines = (REPO / rel_path).read_text(encoding="utf-8").splitlines()
+        cited = "\n".join(lines[int(start_s) - 1 : int(end_s)])
+        assert 'ca="trust_all_connections"' in cited, (rel_path, start_s, end_s, cited)
+
+
+def test_larger_cluster_issue_template_allows_presample_refusal_path():
+    yaml = pytest.importorskip("yaml")
+    template = yaml.safe_load(
+        (REPO / ".github" / "ISSUE_TEMPLATE" / "larger-cluster-report.yml").read_text(encoding="utf-8")
+    )
+    fields = {item["id"]: item for item in template["body"] if "id" in item}
+    for field_id in ("hashes", "identity", "shapes"):
+        desc = fields[field_id]["attributes"]["description"]
+        assert "refused before sampling" in desc, field_id
+    first_box = fields["attestations"]["attributes"]["options"][0]["label"]
+    assert "validated" in first_box and "refused before sampling" in first_box
+
+
+def test_canary_unpinned_inputs_documented_in_workflow_and_design():
+    workflow = (REPO / ".github" / "workflows" / "comfy-canary.yml").read_text(encoding="utf-8")
+    design = (REPO / "docs" / "DESIGN.md").read_text(encoding="utf-8")
+    phrase = "or in torch and ComfyUI's requirements, which the job installs unpinned"
+    for text in (workflow, design):
+        assert phrase in " ".join(text.replace("#", " ").split())

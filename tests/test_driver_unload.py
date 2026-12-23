@@ -1017,6 +1017,77 @@ def test_a_second_h3_render_proceeds_after_the_actors_release_their_caches(
     assert len(lines) == 1 and lines[0].startswith(f"actor trim: {UNET} fits after")
 
 
+@pytest.mark.parametrize("depth", [1, 2])
+def test_a_seed_sweep_trims_between_its_renders_and_never_behind_one(monkeypatch, tmp_path, box, depth):
+    """Each finished render leaves 9 GiB in the actor's cache, and the next needs 5 of it back. The pipeline
+    priced a seed while the one before it was still in flight, so nothing could be trimmed and it refused.
+    The mesh is a real handle, which the pipeline's own session holds from its first submit to its last. That
+    session must not open the trim at depth 2, where the render before is still in flight: the seed refuses."""
+    import threading
+
+    from dgx_monarch import mesh as mesh_mod
+    from dgx_monarch.nodes import common
+    from dgx_monarch.nodes.pipeline import RenderPipeline
+    from dgx_monarch.nodes.render_session import RenderSession, claim_render_session
+
+    rig = _h3_rig(monkeypatch, tmp_path, preset="uly2")
+    events: list = []
+    double = _Mesh(box, events=events)
+    mesh = mesh_mod.MeshHandle.__new__(mesh_mod.MeshHandle)
+    for name, value in {**vars(double), "owns_hosts": False, "lock": threading.RLock(), "replacement_blocked": None,
+                        "setup_generation": 1, "call_all": double.call_all,
+                        "effective_worker_args": lambda requested=None: dict(requested or {})}.items():
+        setattr(mesh, name, value)
+    rig.model.mesh.handle = mesh
+    box.mem = _h3_need(weights=0) + 4 * _GIB
+    _comfy(monkeypatch, box, models=())
+
+    def submit(_model, _request, _latent, _cfg, _steps, seq=0, handoff=None, **_kwargs):
+        events.append(f"submit {seq}")
+        _session, owned = claim_render_session(mesh, RenderSession())  # as nodes/render_submit.py claims it
+        assert not owned
+        token = object()
+        telemetry.render_progress.start(10, token=token)
+
+        def result():
+            telemetry.render_progress.finish(token)
+            taken, double.cache = 9 * _GIB - double.cache, 9 * _GIB
+            box.mem -= taken
+            events.append(f"collect {seq}")
+            return {"samples": seq}
+
+        pending = SimpleNamespace(result=result, abandon=lambda *_a, **_k: None, cancel=lambda *_a, **_k: None)
+        handoff.publish(pending)
+        return pending
+
+    monkeypatch.setattr(common, "submit_render", submit)
+    for name in ("_bind_packed_render_model",):
+        monkeypatch.setattr(common, name, lambda model, *_args: (model, None))
+    monkeypatch.setattr(common, "auto_gate_required", lambda *_args: False)
+    monkeypatch.setattr(common, "model_for_request", lambda model, _request: model)
+    for module in ("h3_ring_pad", "adaptive_steps"):
+        monkeypatch.setattr(f"dgx_monarch.nodes.{module}.preflight_for_render", lambda *_args: None)
+    monkeypatch.setattr("dgx_monarch.nodes.attention_waiver_preflight.preflight_before_gate", lambda *_args: None)
+    pipe = RenderPipeline(depth=depth)
+
+    def push():
+        pipe.push(rig.model, {**_h3_request(), "kind": "ksampler"}, _h3_latent(), 1.0, 10)
+
+    push()
+    if depth == 2:
+        box.mem -= 9 * _GIB
+        assert driver_unload.busy_reason(mesh) == "a render is still running in this driver"
+        with pytest.raises(mesh_safety.StockLoadCapacityError, match="activation preflight"):
+            push()
+        assert "trim" not in events
+        return
+    for _ in range(3):
+        push()
+    assert [out["samples"] for out in pipe.drain()] == [0, 1, 2, 3]
+    assert events == ["submit 0", "collect 0", "trim", "submit 1", "collect 1", "trim", "submit 2", "collect 2",
+                      "trim", "submit 3", "collect 3"]
+
+
 def test_the_refusal_entries_the_unload_names_exist():
     """The module docstring and the H3 refusal point at #56; the docs must
     carry the step under that entry and under #47 and #52."""

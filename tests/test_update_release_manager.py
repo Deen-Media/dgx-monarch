@@ -471,7 +471,7 @@ def test_attest_prior_records_every_host_whose_attestation_refused_on_ownership(
     manager._host_run = host
     first = manager.config.hosts[0]
     manager.config = replace(manager.config, hosts=(
-        first, replace(first, name="remote-b", address="tcp://10.0.0.9:26600")))
+        first, replace(first, name="remote-b", address="tcp://192.0.2.9:26600")))
     assert not manager.attest_prior(_metadata(repo, sha), "d" * 64)
     assert manager.prior_refusals == [(first.name, refusal), ("remote-b", refusal)]
 
@@ -1472,7 +1472,7 @@ def test_attest_prior_names_every_host_whose_release_differs_without_an_ownershi
     manager._host_run = host
     first = manager.config.hosts[0]
     manager.config = replace(manager.config, hosts=(
-        first, replace(first, name="remote-b", address="tcp://10.0.0.9:26600")))
+        first, replace(first, name="remote-b", address="tcp://192.0.2.9:26600")))
     assert not manager.attest_prior(_metadata(repo, sha), "d" * 64)
     assert manager.prior_refusals == [(first.name, None), ("remote-b", None)]
 
@@ -1496,6 +1496,6 @@ def test_attest_prior_names_a_host_whose_installation_did_not_read(
     manager._host_run = host
     first = manager.config.hosts[0]
     manager.config = replace(manager.config, hosts=(
-        first, replace(first, name="remote-b", address="tcp://10.0.0.9:26600")))
+        first, replace(first, name="remote-b", address="tcp://192.0.2.9:26600")))
     assert not manager.attest_prior(_metadata(repo, sha), "d" * 64)
     assert manager.prior_refusals == [("remote-b", None)]

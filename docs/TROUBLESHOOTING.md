@@ -15,8 +15,8 @@ the error text or symptom; report failures not covered here.
 > Each combination is checked again on first use after an upgrade or source change.
 > A change to the artifact bytes, the ComfyUI commit, the gate protocol, the
 > canonical package-source manifest, the driver's torch or CUDA build, or the
-> effective worker, fleet or topology context also needs a fresh proof. Each process reads the source manifest once,
-> on first use, and does not watch it: restart the driver and the workers after
+> effective worker, fleet or topology context also needs a fresh proof. Each process reads the source manifest once
+> and does not watch it: restart the driver and the workers after
 > changing an editable checkout.
 > The check uses two short test renders and compares slab against stock when
 > slab is active. A graph with no LoRA stack whose model takes no slab
@@ -47,10 +47,11 @@ single-flight across the process: a different mesh key is refused with
 Changing the limit does not make an unconfirmed old fleet safe to replace.
 
 If attaches still time out, check the causes below. After any upgrade, rule
-out a mixed-pin mesh first: driver and Worker services on different
-torchmonarch builds attach and spawn cleanly, then every endpoint call times
-out with no version message in either direction. Run `dgxm doctor` and check
-both hosts' pin rows before treating it as a wedge.
+out two torchmonarch builds in one fleet first. This release reads the version
+each Worker loop recorded and refuses before it dials; a driver from a release
+before 1.5.0 has no such check, and its attach waits out its budget with no
+version message ([#8](#8-version-skew-between-hosts)). Run `dgxm doctor` and
+check both hosts' version rows before you treat an attach timeout as a wedge.
 
 **Symptom:** a Monarch client started without an explicit bind fails at once
 with `hostname resolved to no non-loopback, non-link-local address; configure an
@@ -190,18 +191,19 @@ answer.
 **A sampler render attaches again by itself.** A render through KSampler,
 KSampler Advanced or Sampler Custom (DGX Monarch) that owns its render
 session, and whose topology, attention and worker settings are unchanged
-since the last render, carries on after that refusal. So does the eager load
-of a Load Diffusion Model (DGX Monarch) node with an explicit topology, on the
-same condition:
+since the last render, carries on after that refusal. So do the eager load
+of a Load Diffusion Model (DGX Monarch) node with an explicit topology and a
+Basic Scheduler (DGX Monarch) node, on the same condition:
 
 1. It reads every loop's id, the reading every attach takes, and compares it
    with the id this driver dialed.
 2. When every loop serves a new id, it stops the stale mesh through the
    deliberate teardown, giving each of the teardown's two waits 2 s. In CPU
    runs a stop sent to the old ids was never acknowledged, so each wait ran
-   out its 2 s; the old processes died with their loops. On the pair,
-   Monarch later reported the old actors stopped; the recheck of this step
-   is pending. As after any stop that times out, the liveness proof in
+   out its 2 s; the old processes died with their loops. On the pair the stop
+   ended without confirming after a restart or an outage of up to 40 s, and
+   confirmed after 90 and 150 s (2026-11-24 and 2026-12-08). As after any stop
+   that times out, the liveness proof in
    [#87](#87-a-log-line-says-the-abandoned-lease-wedge-healed-and-the-render-paid-a-respawn)
    releases the stale mesh only when every host reports its old processes
    gone.
@@ -516,7 +518,8 @@ mesh the price waited on. The detour took 6.6 s (the id reading, the two 2 s
 teardown waits and a 2.1 s attach, with no real liveness probe), and the
 price answered on the new mesh 9.1 s after it was first sent, where the same
 price had waited 30 s. On hardware the liveness release reads every host
-under its 20 s budget; that cost is not measured yet. In mutation runs,
+under its 20 s budget; on the pair it took 0.6 to 0.7 s (2026-11-24 and
+2026-12-08). In mutation runs,
 removing the wait's short circuit made the price wait 30.1 s, and removing
 the re-attach left it refused.
 
@@ -553,8 +556,23 @@ staying down (4 runs), the reading answered unknown in 0.06 to 0.08 s, the
 fleet was evicted as before, and the render refused 57.5 s in. In none of
 these runs did the driver log the lost-Worker warning that a render's failed
 call raises; after the 40 s outage two fault lines opened with `The driver
-lost contact with` and the box, since the loops were down. The pair checks of
-these cases have not run.
+lost contact with` and the box, since the loops were down.
+
+**What the pair showed on torchmonarch 0.8.0 (2026-11-24 and 2026-12-08).** On
+dev `c5d9084` a sampler render attached again and rendered after `dgxm restart`
+(3 of 3) and after both Worker services were down 15, 40, 90 and 150 s (2 of 2,
+5 of 5, 3 of 3 and 1 of 1); the re-attach took 9.5 to 12.3 s. On `30937bf` it
+did so after `dgxm restart`, 2 of 2. With one Spark's Worker service restarted
+alone the render refused in 1.1 s and rendered after `dgxm restart` (one run on
+`c5d9084` and one on the earlier `525778e`). On `c5d9084` a KSampler Pipeline
+refused after about 6 s with "queue again" and rendered on the next queue, 6 of
+6. The Identity Gate node instead failed there after 51 to 53 s, 3 of 3; the
+answer it gives now has run only in CPU tests. In the restart and outage runs
+on `c5d9084` and `30937bf` every sampler and Pipeline price ended on a delivery
+failure, so an attach within the render after a price that ended on a
+SupervisionError has no pair record there. Neither has an earlier result's
+lease held, or one loop that stays down
+([VALIDATION](VALIDATION.md#pair-runs-late-1-5-0)).
 
 **What the two-Spark recheck showed (2026-10-15).** With per-start ids and
 both loops restarted together under a live driver, the first render waited
@@ -562,9 +580,9 @@ the 30 s price deadline and refused, the failure this release removes. The
 render after it attached by the new ids in 2.8 s and rendered with no ComfyUI
 restart. After a 15 s outage the next render also rendered. After a 40 s
 outage the attach timed out at its config-push budget and poisoned the
-session, and a relaunched driver rendered. The pair recheck of the attach
-within the render is pending; it adds a render 45 to 90 s after `dgxm
-restart` with the panel open, which may meet the supervision path instead.
+session, and a relaunched driver rendered. The attach within the render has
+run on the pair since (above); a render 45 to 90 s after `dgxm restart` with
+the panel open, which may meet the supervision path instead, has no record.
 
 **What the hardware tests showed before per-start ids (2026-10-01).** Changing
 the fleet under a live driver left that driver unable to attach again. The
@@ -623,10 +641,12 @@ evicts the poisoned mesh automatically, and the next Init or render respawns
 the actors. That needs no ComfyUI restart. A Worker service that died and came
 back serves a new id, and a ComfyUI that stayed up reaches it again when it
 came back within a day. When every service restarted, the first sampler render
-attaches again by itself (CPU-tested; the pair recheck is pending). When only one
-did, that render refuses and names `dgxm restart`
+attaches again by itself (checked on the pair on 2026-11-24 and 2026-12-08).
+When only one did, that render refuses and names `dgxm restart`, to be run
+once every other render on these Workers is finished or stopped
 ([#2](#2-every-attach-times-out-after-one-failed-attach)). When the attach to
-the replacement fleet fails anyway, after an outage longer than a day, run
+the replacement fleet fails anyway, after an outage longer than a day, finish or
+stop every other render on these Workers, from any ComfyUI, then run
 `dgxm restart` so both Worker services restart together, unless the error
 says they already did, then restart ComfyUI.
 
@@ -686,12 +706,15 @@ torchmonarch 0.8.0):
   first asks.
 - Since 1.5.0 that stop does not wait out Monarch's report once the processes
   are gone: 2, 5 and 10 s after it is sent, and then every 5 s while more than
-  5 s of the stop's own bound is left (each check cut to the time left, so none
-  outlives the bound; a stop whose whole bound is under 20 s asks nothing), the driver asks every host
+  5 s of the stop's own bound is left (each check may take no longer than the
+  time left; a stop whose whole bound is 20 s or less asks nothing), the driver
+  asks every host
   the question the liveness release asks ([#87](#87-a-log-line-says-the-abandoned-lease-wedge-healed-and-the-render-paid-a-respawn)),
-  and when every host shows no actor process left the stop ends there and the
-  log says `proc stop (...) ends on the liveness proof`. A lost box whose Worker
-  loop came back, and a live box whose actors the stop just ended, answer gone
+  and when every host shows no actor process left
+  the stop ends there and the log says `proc stop (...) ends on the liveness proof`.
+  The driver never waits past the bound for a check that is still running, and
+  it does not use an answer that comes after the stop is over. A lost box whose
+  Worker loop came back, and a live box whose actors the stop just ended, answer gone
   within seconds, so the render's error and the next render's attach no longer
   wait for the stop to time out; that attach follows the rules for a fleet the
   liveness release replaced ([#2](#2-every-attach-times-out-after-one-failed-attach)),
@@ -718,12 +741,21 @@ torchmonarch 0.8.0):
   once, so the mesh row reads busy while it runs rather than unreadable.
 
 These figures come from Worker services killed or frozen on one machine, over
-loopback, on 2026-11-17 and 2026-11-18. A powered-off box or a cut link sends
-no reset, so the driver may learn of it later; that case is not measured yet,
+loopback, on 2026-11-17 and 2026-11-18. On the pair, on dev `30937bf` on
+2026-12-08, a render whose second Spark had its whole Worker service killed got
+its error 22 to 23 s after the kill, 3 of 3. A powered-off box or a cut link
+sends no reset, so the driver may learn of it later; that case is not measured yet,
 and a test on the pair that pulls the direct cable is what will measure it.
 
 The fault toast and the render error open with the cause in plain words, then
-Monarch's own text. Since 1.5.0 the render's error has its own type,
+Monarch's own text. A Worker lost while a render waits on it for sampling, the
+setup of a running fleet, a model load, the file identity check, the
+scheduler's model load, the split VAE decode or a Fleet job sends a toast at
+the failure, with the words of the WARNING above in place of Monarch's text. A
+capacity quote, a fleet's bring-up and, on a cluster, the Identity Gate's check
+of the Workers' builds do not send it. If the whole Worker service was killed,
+Monarch's own report of the same loss shows beside it, as one more toast or two.
+Since 1.5.0 the render's error has its own type,
 `dgx_monarch.worker_loss.WorkerLostError`, which is the type ComfyUI names and
 the error code Studio shows. Before, both named Monarch's
 `monarch._rust_bindings.monarch_hyperactor.supervision.SupervisionError`, and
@@ -816,8 +848,11 @@ variables and the toggle reach that Worker's load before it has to ask.
 **If no card appears:** the refusal names the blocker: a non-safetensors
 checkpoint, FSDP, `compile_dit`, `lora_low_rss` off, `slab_weights=off`, Gate
 quarantine, or insufficient memory even for slab. A session quarantine from an
-identity gate that could not complete names that ceremony; restart ComfyUI to
-clear it. Comfy-managed residency forces slab off and cannot offer this rescue
+identity gate that could not complete names that ceremony. It holds at the
+loader while the graph loads a file that ceremony ran on; restart ComfyUI to
+clear it. A graph that loads none of those files gets its settings back before
+it is priced, with no restart. Comfy-managed residency forces slab off and
+cannot offer this rescue
 ([#62](#62-comfy-managed-residency-what-the-comfy_managed-widget-does-and-everything-it-refuses)).
 A loader `weight_dtype` cast is priced and refused without a rescue card,
 because a slab load under a cast keeps the cast copy beside the file and saves
@@ -970,6 +1005,30 @@ reaches a process that already loaded torchmonarch. The same
 restart clears `Monarch runtime identity is unavailable` and `... not owned by
 the ... distribution` once the install is right, since the process keeps
 its first reading.
+
+**ComfyUI and the Workers on two builds of dgx-monarch:** once an attach the
+driver log warns and the browser shows `ComfyUI and the Workers run different
+builds of dgx-monarch`, with each build and the boxes that run it. Results are
+not tested in this state. The warning itself refuses nothing. Where the Workers
+also differ from each other, the first load or render is refused, except in a
+Fleet. On a pair installed from plain source directories or by guided setup, a
+`git pull` alone does that: the Worker on ComfyUI's box runs from the same
+checkout, and the other box keeps its copy. After a verified update every Worker
+runs from a release slot, so a pull moves ComfyUI alone. Where a render needs a
+new Gate proof, the proof stops: the render then runs on stock residency, or is
+refused under FSDP, which has no stock fallback. A build here is a digest of
+the package's Python files, so two commits of one version differ, and so does a
+checkout with an edited or extra Python file; doctor compares version numbers
+only and can pass. After a `git pull` in ComfyUI's checkout, move the Workers
+too. That restarts them and ends every actor, whoever started it, so finish or
+stop every other render on these Workers first. Then run `dgxm update` on plain
+source directories, or use the forward repair in
+[#118](#118-workers-in-release-slots-still-run-the-previous-version-after-a-plain-update)
+in release slots. Where the checkout and the Workers moved under a running
+ComfyUI, as a `git pull` and `dgxm restart` do on plain source directories
+(`dgxm update` refuses then), restart ComfyUI, which still runs the code it
+loaded. In local mode that restart is always the fix. A side that cannot read
+its own files makes no claim, and nothing warns.
 
 ## 9. Worker host death mid-render
 
@@ -1178,12 +1237,14 @@ while 21 GiB or more is available it writes to up to 16 GiB of memory and
 releases it at once, which makes the system give that much page cache back,
 and then makes its context straight away. Where a memory limit sits on the
 Worker's unit or above it (a `MemoryMax=` or `MemoryHigh=` an operator added,
-or a container, under cgroup v2, v1 or both), "available" is the least room
-under that limit, so the step never writes past it; the product sets no such
-limit. A limit the Worker cannot read, or a limit file that holds no byte
-count, leaves 0 available, so the step writes nothing, and the journal says
-once, at WARNING, `the Worker cannot tell its cgroup memory limit` with the
-file. What you may see:
+or a container, under cgroup v2, v1 or both), "available" is at most the least
+room the Worker reads under that limit. The reading is one sample, not a
+reservation, so another process can use that room before the step writes. The
+product sets no such limit. A limit the Worker cannot read, a limit or usage
+file that holds no byte count, or a set limit with no usage file beside it
+leaves 0 available, so the step writes nothing, and the journal says once, at
+WARNING, `the Worker cannot tell its cgroup memory limit` with the file. What
+you may see:
 
 - **In the Worker's journal, `free memory was N GiB with M GiB available, so
   the Worker made room for its GPU context: X GiB touched and released in S
@@ -1853,8 +1914,11 @@ logs do not turn a local mistake into a second disclosure.
 Remove or replace the private value; rotate it if it was a real credential.
 Do not add a credential or rig identifier to the allowlist: the code accepts
 allowances only for the fictional `GPU-deadbeef` / `examplebox-*` fixture
-namespaces, each pinned to an exact file and match count. Write example
-addresses from `192.0.2.0/24`, which the address rule does not match.
+namespaces, each pinned to an exact file and match count. The address rule
+reports a private, link-local or carrier-grade NAT address, IPv4 or IPv6. Write
+example addresses from `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24` or
+`2001:db8::/32`, which it does not match. A test that needs a private address
+builds it at run time.
 
 A location marked `(uncompressed)` counts its line and column in the text
 inside a gzip file, which the check reads as well as the bytes on disk. A gzip
@@ -2199,7 +2263,7 @@ later `INCONCLUSIVE` or `RETESTING` row does not supersede that compatible
 FAIL, and a foreign-source terminal row cannot mask it. Without a governing
 FAIL, either status still denies. Contextual `PASS`, `INCONCLUSIVE`, and
 `RETESTING` rows, and the process, normal-render, and Fleet tokens, bind the
-package-source manifest cached on first use in that process. A missing or
+package-source manifest cached once in that process. A missing or
 different source identity is stale and authorizes nothing; a sticky FAIL
 quarantine does not depend on the source.
 
@@ -2505,9 +2569,10 @@ memory. Where the cast is unpriced, the activation check still runs. It
 raises the same `StockLoadCapacityError` as [#5](#5-loads-fail--oom-on-uma-boxes-dgx-spark-etc) when the estimate exceeds
 `MemAvailable`. It runs on the driver before any worker RPC, only on UMA, and
 only for the families in `mesh_safety.REF_POSE_TOKEN_FAMILIES` (`wan_scail`
-and `wan_animate2`); no other family meets it. `minimax_h3` uses the same
-guard id from its own module, because a packed audio+video+text sequence needs
-its own row algebra and its own calibrated constants: see [#56](#56-minimax-h3-render-refused-activation-footprint-preflight).
+and `wan_animate2`); no other family meets it. `minimax_h3` and
+`minimax_h3_image` use the same guard id from `h3_activation.py`, because a
+packed sequence needs its own row algebra and its own calibrated constants:
+see [#56](#56-minimax-h3-render-refused-activation-footprint-preflight).
 
 **Reading the error:** the message splits the estimate into weights and
 activations, gives the token count of each stream (video+ref and pose), and
@@ -2946,8 +3011,10 @@ sentence, then the budget detail from
 A re-queue whose UNET loader ComfyUI kept from an earlier queue gets the same
 refusal from the sampler, or from Identity Gate (DGX Monarch), which says so
 after its first sentence ("The UNET Loader's output came from an earlier queue,
-so the sampler priced this graph, and the Workers loaded nothing."), and its
-budget detail starts `driver-side footprint preflight at the sampler` or
+so the sampler priced this graph, and the Workers loaded nothing."; it starts
+"Another prompt ran beside this one" where ComfyUI's
+`--max-concurrent-workflows` above 1 let one run), and its budget detail starts
+`driver-side footprint preflight at the sampler` or
 `at Identity Gate (DGX Monarch)`.
 For example, the p-h3-image template on one Spark:
 
@@ -3128,8 +3195,9 @@ roughly another shard, so an admitted load can still meet the partial-load
 refusal in [#79](#79-a-cross-spark-render-refuses-because-the-ranks-disagree-about-weight-residency).
 
 **Scope and limits:** this is an admission check, not a peak-memory model.
-It covers only UMA `minimax_h3` and `ltx`
-(`DRIVER_STACK_FAMILIES` in `driver_footprint.py`). It reads safetensors
+It covers only the UMA families `minimax_h3`, `minimax_h3_image`, `ltx` and
+`moss_image` (`DRIVER_STACK_FAMILIES` in `driver_footprint.py`); `moss_image`
+is MOSS-Image SFT, MOSS-Image Base and Kromoss. It reads safetensors
 headers, sizes, `/proc/meminfo`, cached host resolution, and a local-address
 route probe; it issues no RPC. Except for `localhost`, `127.0.0.1`, and `::1`,
 cluster host resolution uses `getfqdn`, plus `getaddrinfo` for a hostname.
@@ -3218,10 +3286,11 @@ loader or Identity Gate shows in the prompt error tag first, then its sentence a
 it names; the remote traceback is in the ComfyUI log. Before 2026-11-05 the
 error began "Actor call dgxm_worker.sample failed." and the reason sat at the
 end of that traceback. On 2026-11-05 a class K ring-pad refusal and a stock
-wall refusal at the sampler each reached the prompt error that way. A refusal
-that offers a card ends with its machine block,
-`<<<DGXM-CONSENT-V1 {...} DGXM-CONSENT-END>>>`, after the sentence: that is
-for the panel, and the prose before it is the message.
+wall refusal at the sampler each reached the prompt error that way. In the
+ComfyUI log a refusal that offers a card ends with its machine block,
+`<<<DGXM-CONSENT-V1 {...} DGXM-CONSENT-END>>>`, after the sentence. The prompt
+error leaves that block out: the panel already holds the card, and the prose
+before the block is the message.
 
 **No button means no panel remedy.** Class C messages can link here without
 offering consent. Follow their "What would fit" clause; all cases below are
@@ -3704,7 +3773,10 @@ release in place of the models. The step runs at most once per render and
 only when ComfyUI holds a model. It never runs while a
 render is live in this driver: a pipelined submission behind a render in
 flight, a held or abandoned result lease, or a Worker call in flight keeps the
-models, and the refusal says which. On 2026-11-04 a KSampler Pipeline push
+models, and the refusal says which. KSampler Pipeline waits until fewer than
+`pipeline_depth` renders are in flight before it prices the next seed, so at
+depth 1 no render of its own is in flight then; at 2 or more one can be, and the
+seed can refuse where it renders alone. On 2026-11-04 a KSampler Pipeline push
 behind two MiniMax H3 renders in flight refused that way, keeping the text
 encoder the renders used. The driver asks this of the Workers attached now. A
 reset is not work in flight: ComfyUI caches the Init node's output, so after
@@ -3758,7 +3830,7 @@ driver's box` (or the node it is), under this guard's driver-host twin
 free memory on the box. It prices only a graph whose DGX Monarch UNET Loader is
 of a family the loader prices a driver stack for (a family forced on the Init
 node counts, as at the loader), and nothing the loader
-charged at its size in this prompt
+charged at its size in this prompt while no other prompt has run beside it
 ([#82](#82-a-minimax-h3-guide-refuses-at-the-loader-node-for-its-encode) covers
 the encodes). Other packs' loaders and ComfyUI's internal reloads are not
 priced. `DGXM_DISABLE_DRIVER_SPEND_PRICE=1` on the driver turns this pricing
@@ -3994,7 +4066,11 @@ does for any timeout. After two such faults in a row once a check's proof
 renders began, the automatic check of that
 combination rests for the session and its renders run on stock residency (FSDP
 and comfy-managed residency refuse class P instead); run the Identity Gate
-node once the storage answers.
+node once the storage answers. One stuck read is one fault, however many renders
+meet it: the Worker names the read in its answer and the driver counts it once,
+so the check runs again on the first render after the storage answers. A second
+read that sticks is a second fault, and so is any other fault of the fleet. A
+stall that names no read counts each time.
 
 ## 59. `board hotspots` says the box has no temperature sensors, or names a hot one
 
@@ -4478,15 +4554,18 @@ can therefore differ from stock. Watch for lowvram, partial-load, or
 models-unloaded lines on any rank.
 
 The worker reserves only the 5 GiB floor. A larger `uma_reserve_gb` is enforced
-by driver-side checks only for MiniMax H3/LTX on the driver host. Other
-families/hosts have just the floor. Watch `dgxm top` and MemAvailable on the
+only by driver-side checks on the driver host, and only for the families
+[#52](#52-driver-side-footprint-preflight-refused-a-render) lists: `minimax_h3`,
+`minimax_h3_image`, `ltx` and `moss_image`. Other families and hosts have just
+the floor. Watch `dgxm top` and MemAvailable on the
 first large load: UMA exhaustion can stall the host without a catchable CUDA
 OOM ([#5](#5-loads-fail--oom-on-uma-boxes-dgx-spark-etc), "The Spark failure
 catalog" below).
 
 ### How to check it took
 
-`dgxm status` shows, per worker:
+Each Worker's status carries these fields (`memory_detail` in
+`actor/worker_status.py`), which the driver's telemetry repeats per rank:
 
     comfy_managed: true
     comfy_aimdo: 0.4.13
@@ -4494,7 +4573,9 @@ catalog" below).
     weight_residency: comfy_managed
     patcher_class: ModelPatcherDynamic
 
-and the worker journal carries one line per rank:
+`dgxm status` does not print them: it shows each host's service and port, the
+`mesh:` line and, when cluster.toml sets it, the FP8 matmul setting. The Worker
+journal carries one line per rank:
 
     comfy-managed residency ACTIVE: comfy-aimdo <version>, device 0,...
 
@@ -4602,8 +4683,8 @@ refusals.
 
 **Symptom:** both diagnostics report a healthy cluster,
 
-    10.0.0.1: worker_service=running listener=open (tcp://10.0.0.1:26600, nohup)
-    10.0.0.2: worker_service=running listener=open (tcp://10.0.0.2:26600, nohup)
+    192.0.2.1: worker_service=running listener=open (tcp://192.0.2.1:26600, nohup)
+    192.0.2.2: worker_service=running listener=open (tcp://192.0.2.2:26600, nohup)
 
 while every queued render raises `MeshAttachError`, or a `LifecycleBusyError`
 counting abandoned samples. The driver log usually shows the identity gate
@@ -4796,7 +4877,7 @@ render runs on stock residency and logs at INFO:
 
 **Scope and invalidation.** The skip binds the same identity as a PASS: model
 bytes, LoRA set, ComfyUI commit, residency/topology policy, gate protocol,
-package release, and the canonical source manifest cached on first use. Any
+package release, and the canonical source manifest cached once. Any
 change requires one fresh check, including a restart into changed same-version
 source. The cache does not monitor live source edits. Source-independent FAIL
 quarantine still takes precedence for the same bytes. Older rows without
@@ -4807,10 +4888,16 @@ Every other INCONCLUSIVE, at ERROR. A check that could not finish the
 comparison it set out to make leaves the fleet in an unmeasured state, so both
 residency settings are disabled. That record names the combination it came from: the model file, its options and its
 LoRA set. The next combination you render through the same graph starts from
-the settings the graph requested and runs its own check, because a check
-that never loaded those bytes proved nothing about them. The combination that
-aborted keeps its residency settings off, and its own next check re-decides
-them. The one exemption to the write itself is a live capacity-rescue consent
+the settings the graph requested, its capacity price included, and runs its own
+check, because a check that never loaded those bytes proved nothing about them.
+The UNET Loader goes by the file: while the graph loads a file the check ran on,
+a loader that runs again keeps both settings off, also with another
+`weight_dtype` or LoRA set
+([#5](#5-loads-fail--oom-on-uma-boxes-dgx-spark-etc)). Basic Scheduler (DGX
+Monarch) keeps them off for either model of a pair the check ran on. The
+combination that aborted keeps its residency settings off, and its own next
+check re-decides them. The one exemption to the write itself is a live
+capacity-rescue consent
 ([#53](#53-a-render-failed-and-the-panel-is-asking-for-one-click)).
 `NO_QUARANTINE_VERDICTS` in `src/dgx_monarch/nodes/gate_inconclusive.py` lists
 the outcomes that write no residency setting into the graph, and
@@ -5095,7 +5182,7 @@ does not finish, the refusal names `dgxm restart`. While that restart runs, a re
 meanwhile asks no host and refuses with "the driver is restarting every
 Worker service": wait for it to finish rather than run `dgxm restart`
 beside it, and render again. A loop that resumes runs the spawn it
-held: on the pair a loop frozen right after the attach and resumed 13 s
+held: on the pair a loop frozen right after the attach and resumed 43 s
 later started the failed bring-up's process 1 s after it resumed, and that
 process ran on under its live loop, after ComfyUI exited too. Since 1.5.0
 such a process, which no client ever leases, exits by itself at its
@@ -5877,22 +5964,25 @@ where the driver may do either. Where ComfyUI runs without DynamicVRAM a clip
 carries 6 GiB more, and a VAE ComfyUI does not hold is charged too. The
 refusal is `[dgxm:C guard=driver_footprint_preflight waivable=0]`, starts
 `Add Guide (MiniMax H3) for this 5-frame clip at 448x256 needs ... GiB on the
-driver's box`, gives the room above the floor rounded down, says whether this
-prompt reached the loader, and nothing was encoded, and then says what the
-driver unloaded or released before it, only where it did. Use a shorter clip
-or a smaller canvas, or free memory on the box.
+driver's box`, gives the room above the floor rounded down, says why it was
+priced here (this graph was priced for this prompt without charging the encode
+at its size, the loader has not priced this prompt, or another prompt ran
+beside it) and that nothing was encoded, and then says what the driver unloaded
+or released before it, only where it did. Use a shorter clip or a smaller
+canvas, or free memory on the box.
 Clearing the Sparks (Reset attached mesh) frees what the Workers hold there,
 and the next queue then runs the loader, whose refusal itemises the whole
 graph. The same check prices Reference to Video (MiniMax H3)'s reference video
 at 40 GiB, and the stock loader nodes' files
 ([#56](#56-minimax-h3-render-refused-activation-footprint-preflight)). Where
-the loader charged a spend at its size in this prompt, nothing is priced, and
-the driver log reads `the loader priced this prompt; nothing priced here`; it
-prices nothing either in a graph whose DGX Monarch UNET Loader is not of a
-family the loader prices, the family forced on the Init node (`family_adapter`)
-counting as at the loader. A spend it admits logs one `driver spend price:` line
-with its charge and the room it found. This is a new refusal for a queue that
-today renders only by taking the box under its floor.
+the loader charged a spend at its size in this prompt, and no other prompt has
+run beside it since, nothing is priced, and the driver log reads
+`the loader priced this prompt; nothing priced here`; it prices nothing either
+in a graph whose DGX Monarch UNET Loader is not of a family the loader prices,
+the family forced on the Init node (`family_adapter`) counting as at the loader.
+A spend it admits logs one `driver spend price:` line with its charge and the
+room it found. This is a new refusal for a queue that today renders only by
+taking the box under its floor.
 
 ## 83. A multi-frame guide clip at 1344x768 takes the whole host down
 
@@ -6957,8 +7047,10 @@ every rank's real rows; since 1.5.0 the rows a rank holds only to divide the
 stream never enter it. That hook is on by default. What is proven, and where:
 on CPU, with ComfyUI's own model classes, a test per family shows each rank's
 scale equals the amax a one-GPU forward takes for the same layer. On the pair,
-the logs show only that the ranks agree, which the reduction guarantees and
-which says nothing about one GPU. The render can still differ from one GPU:
+on 2026-12-01, Krea2 RAW NVFP4 at 1536 square (CFG 1, euler_cfg_pp, one step)
+had the same reduced amax and scale as one GPU on all 160 logged layers, and
+its uly2 latent was bytes equal to one GPU's. The render can still differ from
+one GPU:
 Krea2 RAW NVFP4 on uly2 read one-step latent NRMS 0.025 to 0.034 against one
 GPU on 2026-11-24 at 1008, 1024 and 1040 square (CFG 3.5, euler), and 1024
 pads nothing ([MODELS](MODELS.md#fsdp-precision-and-residency)).
@@ -7030,7 +7122,9 @@ hook off the line still prints, with `reducers=none` and the rank's own amax in
 both fields, which is how the before and after legs are compared. Since 1.5.0 a
 one-GPU render prints the same line with comfy's own amax and issues no
 collective, so the pair's reduced amax can be set beside one GPU's layer by
-layer; no leg has made that comparison yet. That trace showed the two ranks disagreeing in 338 of 548 sp-reduced layers, by
+layer. On 2026-12-01 the two matched on all 160 layers Krea2 RAW NVFP4 logged
+at 1536 square. An earlier trace showed the two ranks' own amax disagreeing in
+338 of 548 sp-reduced layers, by
 up to 6.2x, which is the term the shared scale removes. On chroma both legs need
 `DGXM_WAIVE_KNOWN_WRONG=shard_quant_scale` to reach the render at all.
 
@@ -7304,7 +7398,7 @@ after a Worker restart writes `restart_reattach` after it. A sequence with no
 | `attach_call` | the two halves of one monarch attach: `half=attach_to_workers` is the worker config push, `half=initialized_get` is the wait on the mesh, bounded by its `bound_s` (70 s under the shipped 60 s config-push budget) |
 | `close` | the terminal line, one per attach, with the total duration. `outcome=attached` is the good end. `outcome=poisoned` names the stage that poisoned this session: `transport_enable`; `attach_1_released`, a released fleet's one attempt failing; `attach_1_reread_refused`, an ordinary attach whose first attempt failed and whose reading after it found no id, so no second attempt ran (a released fleet in that case closes as `attach_1_released`); `attach_2_failed`, any other attach failing both attempts (older builds named it `listener_wait`); or `attach_1` or `attach_2`, the first or second attempt cut short by an exception that does not subclass `Exception`, such as `KeyboardInterrupt`, after which no retry runs. `outcome=refused` means no attach ran: `stage=transport_poisoned reason=earlier_attempt` for a session an earlier attach already poisoned, `stage=transport_bind reason=client_bind_mismatch` for a `client_bind` this process cannot switch to, and `stage=proc_id` for a loop whose id the first reading did not carry, or whose torchmonarch is not the driver's, which leaves the session usable. One refusal follows an attach that ran: `stage=proc_id_reread`, a first attempt that failed and a reading after it that found a loop on another torchmonarch, so no second attempt and no restart ran, and the session stays usable ([#8](#8-version-skew-between-hosts)). `stage=exiting` is an attach the driver's own exit reached: no dial after it, or none after the attempt it cut short, and no id reading, second attempt, poison or restart ([#51](#51-a-worker-actor-outlives-its-client-and-holds-tens-of-gib)). `outcome=failed stage=auto_heal` is a pre-attach heal that raised, so no attach ran; `stage=unexpected` is any other escape, carrying the exception class as `evidence` |
 | `post_fail_restart` | the loops the post-failure Worker restart is for and the failure class that prompted it; a `heal_refused` line after it means that it did not go ahead. It lands after the `close`, as `restart_reattach` does |
-| `restart_reattach` | a render, or an explicit loader's eager load, that met Worker loops restarted under its mesh ([#2](#2-every-attach-times-out-after-one-failed-attach)). `outcome=attached` carries the replacement attach's `seq` and lands after its `close`, with `verdict=all`, the loops that `moved`, the `teardown` that retired the stale mesh (`stop_confirmed` or `liveness_release`) and the detour's `wall_s`. `outcome=refused` carries `seq=0`, since no attach ran, and a `reason`: `partial`, `none` or `unknown` for what the id reading found, or `not_retired` for a stale mesh the liveness proof did not release. `outcome=failed` carries the exception class as its `reason`: a replacement attach that raised, whose own `close` names the stage, or an explicit loader's capacity price that refused before that attach ran, which writes no new `close`. `outcome=retired` is a KSampler Pipeline or Identity Gate render that retired the stale mesh and refused, with `seq=0`, `verdict=all`, its `teardown` and `reason=pinned_session`; such a render's `outcome=refused` reasons start with `pinned_`: `pinned_partial`, `pinned_none` or `pinned_unknown` for the reading, `pinned_leases_held`, `pinned_teardown_in_progress` or `pinned_prior_stop_unknown` for what kept the fleet as before, and `pinned_not_retired` |
+| `restart_reattach` | a render, an explicit loader's eager load or a Basic Scheduler node, that met Worker loops restarted under its mesh ([#2](#2-every-attach-times-out-after-one-failed-attach)). `outcome=attached` carries the replacement attach's `seq` and lands after its `close`, with `verdict=all`, the loops that `moved`, the `teardown` that retired the stale mesh (`stop_confirmed` or `liveness_release`) and the detour's `wall_s`. `outcome=refused` carries `seq=0`, since no attach ran, and a `reason`: `partial`, `none` or `unknown` for what the id reading found, or `not_retired` for a stale mesh the liveness proof did not release. `outcome=failed` carries the exception class as its `reason`: a replacement attach that raised, whose own `close` names the stage, or an explicit loader's capacity price that refused before that attach ran, which writes no new `close`. `outcome=retired` is a KSampler Pipeline or Identity Gate render that retired the stale mesh and refused, with `seq=0`, `verdict=all`, its `teardown` and `reason=pinned_session`; such a render's `outcome=refused` reasons start with `pinned_`: `pinned_partial`, `pinned_none` or `pinned_unknown` for the reading, `pinned_leases_held`, `pinned_teardown_in_progress` or `pinned_prior_stop_unknown` for what kept the fleet as before, and `pinned_not_retired` |
 
 **Read the attach timings first.** Each `phase=attach` line follows the `attach_call`
 lines of its attempt, which split its duration between the config push and the
@@ -7614,7 +7708,10 @@ Animate 2 memory-saving template uses this order; the standard INT8 template
 keeps its model loaded. The node returns the latent unchanged only after the
 client-owned actors have retired; persistent Worker services and driver models
 stay available. The next distributed render pays a fresh actor setup and model
-load.
+load. When every fleet of this ComfyUI session has a confirmed stop, there is
+nothing to retire: the node starts no fleet and returns the latent at once. A
+stop that timed out, or a failed bring-up, still withholds the latent while it
+is unresolved.
 
 If the node reports that the recycle did not complete, it blocks decode. Let
 active render and result leases finish, or inspect the reported lifecycle
@@ -9374,8 +9471,9 @@ preflight takes more than 60 seconds, `up` exits 75 and installs nothing.
   settings that differ from what `up` would write now, such as `interpreter`
   or `driver`; the stale-code note means `dgxm update` replaced the code the
   service imported. A companion crash during a Studio update ends the update
-  controller with the unit; systemd restarts Studio and `Wants=` starts the
-  driver unit again, possibly on a checkout whose update was cut off.
+  controller with the unit; systemd restarts Studio three seconds later and
+  `Wants=` starts the driver unit again, possibly on a checkout whose update was
+  cut off. After `systemctl --user stop` Studio stays stopped.
 - Uninstall: `dgxm uninstall` refuses while the unit is installed, because
   `dgxm studio down` would no longer exist after it.
 
@@ -10192,9 +10290,13 @@ reach this path.
   Worker services. From this release every actor starts with
   `TORCH_DIST_USE_NCCL2=0`, which torch 2.15 reads when it is imported and
   which maps `nccl` back to the legacy ProcessGroupNCCL. torch 2.12 ignores it.
-- Check `dgxm doctor`: its `actor NCCL backend` row reads ok and names the
-  torch the actors import. It reads `unobserved` when torch does not import in
-  doctor's own Python; the `torch CUDA` row beside it names that error.
+- Check `dgxm doctor`: its `actor NCCL backend` row reads ok when every actor
+  starts with that setting, and names the torch doctor's own Python imports.
+  Local actors import that same torch. On a cluster the row does not read the
+  Worker hosts: each host's env row shows the torch its actors import, and the
+  `torch version match` row compares them. The row reads `unobserved` when
+  torch does not import in doctor's own Python; the `torch CUDA` row beside it
+  names that error.
 - Do not set the variable by hand. The Worker service clears its environment,
   the Worker loop drops variables it does not know, and `[fabric.*]` tables in
   cluster.toml take only `NCCL_`, `GLOO_` and `UCX_` keys, so the launcher is

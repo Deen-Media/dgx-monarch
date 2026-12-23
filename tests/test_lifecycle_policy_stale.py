@@ -43,7 +43,7 @@ TOKEN = 'u-123456789abc-0123456789abcdef'  # noqa: S105 - fixture release identi
 NEW_TOKEN = 'u-abcdefabcdef-0011223344556677'  # noqa: S105 - fixture release identifier
 SETUP = 's-0123456789abcdef-1'
 SITE_PACKAGES = '/opt/worker/lib/python3.12/site-packages'
-HOST = HostConfig(name='worker', address='tcp://10.0.0.2:26600')
+HOST = HostConfig(name='worker', address='tcp://192.0.2.2:26600')
 BASE = ClusterConfig(hosts=(HOST,), python_bin=sys.executable, transport_security='trusted_fabric')
 KINDS = ('canonical', 'hardened', 'tokenless', 'setup')
 EDITS = {
@@ -482,7 +482,7 @@ def test_an_unanswered_source_probe_refuses_the_restart_before_any_stop(monkeypa
 @pytest.mark.parametrize('stop', [None, False])
 def test_a_restart_whose_stop_did_not_finish_everywhere_starts_again_what_it_stopped(monkeypatch, capsys, stop):
     """The reachable Worker is never left down: only the hosts whose loop stopped start again."""
-    second = HostConfig(name='worker-b', address='tcp://10.0.0.3:26600')
+    second = HostConfig(name='worker-b', address='tcp://192.0.2.3:26600')
     config = ClusterConfig(hosts=(HOST, second), python_bin=sys.executable, transport_security='trusted_fabric')
     started: list[tuple[str, ...]] = []
 
@@ -531,7 +531,7 @@ def test_up_without_sync_prints_the_stale_remedy_from_its_start_guard(installed,
     monkeypatch.setattr(lifecycle, 'run_on_host', guard_only)
     assert lifecycle.up(edited, sync=False) is False
     out = capsys.readouterr().out
-    assert 'worker: FAILED (tcp://10.0.0.2:26600, nohup)' in out
+    assert 'worker: FAILED (tcp://192.0.2.2:26600, nohup)' in out
     assert '    worker: POLICY_STALE: ' in out and POLICY_REMEDY in out and 'stdout:' not in out
 
 
@@ -568,7 +568,7 @@ def test_doctor_reports_the_policy_row_from_the_host_probe(cluster_rig, capsys, 
     stdout = (f'torchmonarch={TORCHMONARCH_PIN} torch=2.test comfy=True nccl_proto=unset\n'
               f'fabric_iface=up rdma_active=2\ndgxm_worker_policy={verdict_line}\n')
     cluster_rig.setattr(doctor, 'run_on_host', lambda *_a, **_kw: subprocess.CompletedProcess([], 0, stdout, ''))
-    rows = doctor._doctor_rows(_config('tcp://10.0.0.1:26600'))
+    rows = doctor._doctor_rows(_config('tcp://192.0.2.1:26600'))
     capsys.readouterr()
     [row] = [row for row in rows if row['name'] == 'h1 worker policy']
     assert row['status'] == status

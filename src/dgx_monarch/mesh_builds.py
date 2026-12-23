@@ -25,12 +25,22 @@ mixed deploy it is. A Fleet's actors each run a world of one
 and share no collective, so they are not compared. A report is named by its
 position in the replies, as ``worker_runtime.cohort_runtime`` names them: a
 Fleet gives every actor rank 0.
+
+The driver is compared too, and only warned about (``tell_driver_differs``): a
+``git pull`` in ComfyUI's checkout moves the driver, and with it the Worker of
+its own box where that one runs from the checkout (not from a release slot); on
+plain source directories a pull and ``dgxm restart`` under a running ComfyUI
+move every Worker without it.
 """
 from __future__ import annotations
 
+import logging
 from typing import Any
 
+from .log import get_logger
 from .refusal import RefusalClass, refusal
+
+log = get_logger(__name__)
 
 SOURCE_FIELD = "source"
 OLDER_BUILD = "a build from before this check"
@@ -43,7 +53,13 @@ class FleetTwoBuildsError(RuntimeError):
 
 
 def source_digest() -> str | None:
-    """The first characters of this process's package source digest, or None when it cannot be had."""
+    """The first characters of this process's package source digest, or None when it cannot be had.
+
+    Read once a process. ComfyUI reads it as it loads the pack (the root
+    ``__init__.py``), so a checkout pulled later does not read as the code it runs.
+    A read that fails is not kept: the next call reads again, and a checkout pulled
+    in between then does read as that code.
+    """
     try:
         from .runtime_provenance import cached_dgx_source_manifest_sha256
 
@@ -100,4 +116,46 @@ def refuse_two_builds(handle: Any) -> None:
         waivable=False))
 
 
-__all__ = ["OLDER_BUILD", "SOURCE_FIELD", "UNREADABLE_BUILD", "FleetTwoBuildsError", "builds", "refuse_two_builds", "source_digest"]
+def tell_driver_differs(handle: Any) -> bool:
+    """Say once an attach, in the log and the browser, that the Workers run another build than this driver.
+
+    Every setup calls it with the Workers' replies on ``handle``, a Fleet's and a
+    local mesh's included. It warns and never refuses, and never raises: driver
+    and Workers share no collective, and a stray source file in a checkout moves
+    the digest as an update does. A digest missing on either side makes no claim.
+    """
+    try:
+        reports = getattr(handle, "worker_capabilities", None) or ()
+        theirs = [report.get(SOURCE_FIELD) if isinstance(report, dict) else None for report in reports]
+        if not any(theirs) or getattr(handle, "driver_build_told", False):
+            return False
+        own = source_digest()
+        others = sorted({digest for digest in theirs if isinstance(digest, str) and digest and digest != own})
+        if not own or not others:
+            return False
+        from . import box_names, first_render
+
+        boxes = [box for box, _gpu in box_names.fleet_boxes(handle, len(theirs))]
+        told = ", and ".join(
+            f"build {digest} on " + box_names.join(dict.fromkeys(
+                box for box, other in zip(boxes, theirs, strict=True) if other == digest))
+            for digest in others)
+        # A local mesh starts its Workers from the driver's own checkout, so only the driver can be behind.
+        fix = ("Restart ComfyUI: its checkout changed after it started" if getattr(handle, "owns_hosts", True) is False
+               else "If the update came first, restart ComfyUI. Otherwise finish or stop every other render on "
+                    "these Workers, then run `dgxm update`")
+        handle.driver_build_told = True
+        first_render.notice(
+            "builds",
+            f"ComfyUI and the Workers run different builds of dgx-monarch: ComfyUI runs build {own}, and the "
+            f"Workers run {told}. Results are not tested in this state. {fix} (docs/TROUBLESHOOTING.md #8).",
+            "ComfyUI and the Workers run different builds",
+            severity="warn", summary="DGX Monarch: two builds", level=logging.WARNING)
+        return True
+    except Exception as exc:  # a warning must not fail a setup that worked
+        log.debug("driver build comparison skipped: %r", exc)
+        return False
+
+
+__all__ = ["OLDER_BUILD", "SOURCE_FIELD", "UNREADABLE_BUILD", "FleetTwoBuildsError", "builds", "refuse_two_builds",
+           "source_digest", "tell_driver_differs"]

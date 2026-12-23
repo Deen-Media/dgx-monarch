@@ -37,7 +37,7 @@ def _stub_driver_checks(monkeypatch, health=()):
         lambda: {"status": doctor._OK, "name": "mesh health", "detail": "stub"},
     )
     monkeypatch.setattr(doctor.socket, "gethostname", lambda: "driver")
-    monkeypatch.setattr(doctor.socket, "gethostbyname", lambda _name: "10.0.0.1")
+    monkeypatch.setattr(doctor.socket, "gethostbyname", lambda _name: "192.0.2.1")
 
 
 def test_doctor_normalizes_nccl_proto_lists():
@@ -47,7 +47,7 @@ def test_doctor_normalizes_nccl_proto_lists():
 
 
 def test_doctor_requires_explicit_trusted_fabric(capsys):
-    host = HostConfig(name="worker", address="tcp://10.0.0.2:26600")
+    host = HostConfig(name="worker", address="tcp://192.0.2.2:26600")
     row = doctor._transport_security_row(ClusterConfig(hosts=(host,)))
     assert row["status"] == doctor._FAIL
     assert "no peer authentication" in capsys.readouterr().out
@@ -61,7 +61,7 @@ def test_doctor_transport_rows_scope_the_boundary_to_the_whole_interface():
     service listener and spawned actors allocate secondary dynamic ports, so a
     rule for that port isolates nothing. Every transport row must ask for the
     interface, and must say where the requirement is written."""
-    host = HostConfig(name="worker", address="tcp://10.0.0.2:26600")
+    host = HostConfig(name="worker", address="tcp://192.0.2.2:26600")
     public = HostConfig(name="public", address="tcp://8.8.8.8:26600")
     rows = [
         doctor._transport_security_row(ClusterConfig(hosts=(host,))),
@@ -102,17 +102,17 @@ def test_doctor_closed_port_and_remote_nonzero_are_failures(monkeypatch, capsys)
         lambda *_args, **_kwargs: subprocess.CompletedProcess([], 23, "", "ssh failed"),
     )
     config = ClusterConfig(
-        hosts=(HostConfig(name="worker", address="tcp://10.0.0.2:26600"),),
-        client_bind="tcp://10.0.0.1:0",
+        hosts=(HostConfig(name="worker", address="tcp://192.0.2.2:26600"),),
+        client_bind="tcp://192.0.2.1:0",
         transport_security="trusted_fabric",
         source="test.toml",
     )
     assert not doctor.run_doctor(config)
     out = capsys.readouterr().out
-    assert "worker worker service: tcp://10.0.0.2:26600 process=stopped" in out
+    assert "worker worker service: tcp://192.0.2.2:26600 process=stopped" in out
     assert "listener=not listening" in out
     assert "remote check exited 23" in out
-    assert raw_probes == [f"tcp://10.0.0.2:{config.nccl_master_port}"]
+    assert raw_probes == [f"tcp://192.0.2.2:{config.nccl_master_port}"]
 
 
 def test_doctor_rejects_open_port_without_worker_process(monkeypatch, capsys):
@@ -139,8 +139,8 @@ def test_doctor_rejects_open_port_without_worker_process(monkeypatch, capsys):
         lambda *_args, **_kwargs: subprocess.CompletedProcess([], 0, output, ""),
     )
     config = ClusterConfig(
-        hosts=(HostConfig(name="worker", address="tcp://10.0.0.2:26600"),),
-        client_bind="tcp://10.0.0.1:0",
+        hosts=(HostConfig(name="worker", address="tcp://192.0.2.2:26600"),),
+        client_bind="tcp://192.0.2.1:0",
         transport_security="trusted_fabric",
         source="test.toml",
     )
@@ -155,7 +155,7 @@ def test_doctor_runs_portable_health_checks_in_local_mode(monkeypatch):
 
 
 def test_sync_uses_remote_user_managed_path(monkeypatch, tmp_path):
-    host = HostConfig(name="worker", address="tcp://10.0.0.2:26600", ssh_user="alice")
+    host = HostConfig(name="worker", address="tcp://192.0.2.2:26600", ssh_user="alice")
     config = ClusterConfig(hosts=(host,))
     remote_scripts = []
     commands = []
@@ -181,7 +181,7 @@ def test_sync_uses_remote_user_managed_path(monkeypatch, tmp_path):
 
 
 def test_sync_does_not_overwrite_a_setup_managed_release(monkeypatch):
-    host = HostConfig(name="worker", address="tcp://10.0.0.2:26600")
+    host = HostConfig(name="worker", address="tcp://192.0.2.2:26600")
     monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
     scripts = []
     monkeypatch.setattr(
@@ -201,7 +201,7 @@ def test_sync_does_not_overwrite_a_setup_managed_release(monkeypatch):
 
 
 def test_sync_stops_when_remote_mkdir_fails(monkeypatch):
-    host = HostConfig(name="worker", address="tcp://10.0.0.2:26600")
+    host = HostConfig(name="worker", address="tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,))
     monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
     monkeypatch.setattr(
@@ -218,7 +218,7 @@ def test_sync_stops_when_remote_mkdir_fails(monkeypatch):
 
 
 def test_install_systemd_respects_sync_failure(monkeypatch):
-    host = HostConfig(name="worker", address="tcp://10.0.0.2:26600")
+    host = HostConfig(name="worker", address="tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     scripts = []
     monkeypatch.setattr(lifecycle, "sync_package", lambda *_args: False)
@@ -234,7 +234,7 @@ def test_install_systemd_respects_sync_failure(monkeypatch):
 
 
 def test_remote_systemd_unit_uses_managed_pythonpath(monkeypatch):
-    host = HostConfig(name="worker", address="tcp://10.0.0.2:26600")
+    host = HostConfig(name="worker", address="tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     scripts = []
     monkeypatch.setattr(lifecycle, "sync_package", lambda *_args: True)
@@ -277,8 +277,8 @@ def test_tcp_probe_supports_ipv6(monkeypatch):
         "create_connection",
         lambda endpoint, timeout: seen.append((endpoint, timeout)) or Connection(),
     )
-    assert lifecycle._tcp_probe("tcp://[fd00::2]:26600", timeout=0.2)
-    assert seen == [(("fd00::2", 26600), 0.2)]
+    assert lifecycle._tcp_probe("tcp://[2001:db8::2]:26600", timeout=0.2)
+    assert seen == [(("2001:db8::2", 26600), 0.2)]
 
 
 def test_tcp_probe_reports_a_timeout_as_unknown(monkeypatch):
@@ -291,13 +291,13 @@ def test_tcp_probe_reports_a_timeout_as_unknown(monkeypatch):
         raise TimeoutError("timed out")
 
     monkeypatch.setattr(lifecycle.socket, "create_connection", refuse)
-    assert lifecycle._tcp_probe("tcp://10.0.0.2:29500", timeout=0.2) is None
+    assert lifecycle._tcp_probe("tcp://192.0.2.2:29500", timeout=0.2) is None
 
     def refused(_endpoint, timeout):
         raise ConnectionRefusedError("refused")
 
     monkeypatch.setattr(lifecycle.socket, "create_connection", refused)
-    assert lifecycle._tcp_probe("tcp://10.0.0.2:29500", timeout=0.2) is False
+    assert lifecycle._tcp_probe("tcp://192.0.2.2:29500", timeout=0.2) is False
 
 
 def test_ipv6_loopback_host_is_local():
@@ -308,11 +308,11 @@ def test_poller_loads_loop_endpoints_from_cluster_config(monkeypatch, tmp_path):
     config = tmp_path / "cluster.toml"
     config.write_text(
         '[cluster]\ntransport_security = "trusted_fabric"\n\n'
-        '[[hosts]]\nname = "worker"\naddress = "tcp://[fd00::2]:26600"\n'
+        '[[hosts]]\nname = "worker"\naddress = "tcp://[2001:db8::2]:26600"\n'
     )
     monkeypatch.setenv("DGXM_CLUSTER_TOML", str(config))
     poller = Poller()
-    assert poller.loops == ("tcp://[fd00::2]:26600",)
+    assert poller.loops == ("tcp://[2001:db8::2]:26600",)
 
 
 def test_poller_has_no_lab_specific_loop_fallback(monkeypatch, tmp_path):
@@ -428,7 +428,7 @@ def test_a_package_sync_nobody_watched_end_is_unknown_not_failed(
     does for a lost transport on the start command. An OSError, such as a
     missing rsync, is a definite failure.
     """
-    host = HostConfig(name="worker", address="tcp://10.0.0.2:26600")
+    host = HostConfig(name="worker", address="tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
     monkeypatch.setattr(
@@ -447,7 +447,7 @@ def test_a_package_sync_nobody_watched_end_is_unknown_not_failed(
 
 def test_a_transport_that_died_during_the_remote_mkdir_is_unknown(monkeypatch, capsys):
     """SSH exit 255 is the transport, not the command; 1 is the command."""
-    host = HostConfig(name="worker", address="tcp://10.0.0.2:26600")
+    host = HostConfig(name="worker", address="tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
     monkeypatch.setattr(
@@ -466,8 +466,8 @@ def test_a_transport_that_died_during_the_remote_mkdir_is_unknown(monkeypatch, c
 def test_one_unobserved_sync_dominates_a_definitely_failed_one(monkeypatch, capsys):
     """One unobserved host makes the fleet result unknown, even beside a definite failure."""
     hosts = (
-        HostConfig(name="w1", address="tcp://10.0.0.2:26600"),
-        HostConfig(name="w2", address="tcp://10.0.0.3:26600"),
+        HostConfig(name="w1", address="tcp://192.0.2.2:26600"),
+        HostConfig(name="w2", address="tcp://192.0.2.3:26600"),
     )
     config = ClusterConfig(hosts=hosts, transport_security="trusted_fabric")
     outcomes = {"w1": False, "w2": None}

@@ -10,7 +10,9 @@ update results and limits. The benchmark
 campaign covers a documented subset, not the full matrix. The package declares
 version 1.5.0 and moves the Monarch dependency from 0.7.0, which 1.2.0 moved
 to and which has local CPU, native-load and [exact-source paired hardware evidence](VALIDATION.md#gpu-checks-for-the-070-migration),
-to 0.8.0, which so far has local CPU and native-load evidence only.
+to 0.8.0, which has local CPU and native-load evidence and
+[paired hardware runs on dev builds](VALIDATION.md#pair-runs-late-1-5-0), none
+of them the release candidate.
 Clean cancellation remains unproven despite successful explicit recovery;
 native cancellation and fabric-failure recovery remain untested.
 [Release history](../CHANGELOG.md) records what changed since 1.2.0 and how to
@@ -235,8 +237,9 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   address keeps reconnecting for a day (`channel_reconnect_timeout`, fixed by
   the Monarch policy), so it re-attaches to a loop that restarted within that
   day; beyond it the recovery is a fresh driver. After every loop restarted, a sampler render that owns
-  its session and keeps the last render's setup, or an explicit loader's
-  eager load, attaches again within that render: the capacity price wait
+  its session and keeps the last render's setup, an explicit loader's eager
+  load, or a Basic Scheduler node outside another render's session, attaches
+  again within that render: the capacity price wait
   ends on the first delivery failure the fault hook records for a fleet host
   and the mesh it prices on (`delivery_faults.py`), and the render compares
   each loop's id with the one it dialed, retires the stale mesh through the
@@ -294,7 +297,7 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   (`cleanup_wait`); a capacity quote never waits for it, and neither does the
   render it refused, decided by the error's type
   (`reconcile_running.unless_quote_refused`): that render starts the cleanup
-  detached, or, when the quote's own wait already started it, leaves the
+  detached, or, when the quote itself already started it, leaves the
   failure to that running cleanup and never waits on the fleet it holds
   (`stop_owns_quote_refusal`). Its own cleanup, which abandons its prepared
   sample and closes its render session, takes that fleet's lock too, so while
@@ -410,6 +413,23 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
 - `unhandled_fault_hook` is installed when the driver first loads Monarch,
   after policy admission and before any transport call: faults surface as
   ComfyUI toasts and log lines with the actor/host named, never as silent hangs.
+  Monarch gives a loss that a pending call meets to that call. When the whole
+  Worker service was killed, it also gives the hook a fault that names no mesh,
+  which shows in Monarch's own words. For a frozen box, or a Worker process
+  killed alone, the hook got nothing at the failure in the recorded two-box
+  runs. So `worker_box.warn_lost_once` sends a toast of its own, once per fleet,
+  from the wait on a render's sampling, and through `worker_box.warn_in_wait`
+  from these other calls to a render's Workers: the setup of a running fleet, a
+  model load, the file identity check, the scheduler's model load, the split
+  VAE decode and a Fleet job. Those warn before they evict the fleet, since the
+  eviction can wait for its stop. A killed service shows both toasts. A capacity
+  quote, a fleet's bring-up and, on a cluster, the Identity Gate's check of the
+  Workers' builds before and after its proof renders do not send the pack's
+  toast: the quote refuses within its own deadline and names each GPU that
+  failed to answer, a failed bring-up raises its own error, and the check waits
+  through `delivery_faults.await_rank`, which does not call `warn_in_wait`. That
+  deadline against a frozen Worker, and the recovery from a Worker loop that
+  froze before its actor started, are proven by CPU tests only.
 ### 5.2 GPUWorker actor (endpoint surface)
 
 One typed actor runs per GPU; Monarch preserves endpoint exceptions. The core
@@ -799,9 +819,10 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
 (model family, quant, megapixels, world size):
 
 - families with explicit resolution-crossover rows use cfg-parallel in a
-  measured band and USP elsewhere: below 1.2 MP for Chroma, LongCat, Boogu and
-  Anima, and from 1.2 MP up to 1.64 MP for Chroma, 1.77 MP for Qwen-Image and
-  2.36 MP for Krea 2. Per-model thresholds are stored as data; other
+  measured band and USP elsewhere: below 1.2 MP for Chroma, LongCat and Boogu,
+  and from 1.2 MP up to 1.64 MP for Chroma, 1.77 MP for Qwen-Image and 2.36 MP
+  for Krea 2. Anima's row was withdrawn on 2026-11-10. Per-model thresholds are
+  stored as data; other
   families have explicit full-range ring or Ulysses rows. Mage Flow, Qwen
   Image 2.1, FLUX.3 Klein and MOSS-Image have no row, and Flux, Flux 2, Krea 2, Lens, Qwen-Image and Z-Image
   have no row below 1.2 MP; those cases take the generic uly2 fallback
@@ -970,15 +991,23 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   (`CfgEvidence.pair_quants`): Krea2 BF16 falls to row 12, Qwen-Image FP8 to
   row 71, Chroma BF16 and INT8 from 1.2 MP to row 22 and Boogu FP8 to row 78,
   all uly2 on the Init kernel, while Krea2 FP8 would fall to row 11's SAGE
-  route and Chroma FP8 from 1.2 to 1.64 MP to row 21's, both further from the
-  one-GPU reference than cfg2, and keep every pair. A reading against row 0 of
+  route and Chroma FP8 from 1.2 to 1.64 MP to row 21's. Neither SAGE route reads
+  bytes equal to one GPU, so those FP8 rows keep every pair on cfg2. On Chroma
+  that is the rule, not a ranking: the 0.034 equal-pair reading is BF16, and no
+  FP8 equal pair has been measured on both routes. A reading against row 0 of
   a same-build dp2 render counts as a reading against one GPU: each dp2 rank
   renders its latent alone, with one GPU's cond and uncond batching. The scope
   reads a finer kind than the row (`topology_cfg_evidence.pair_kind`): an MXFP8
-  or NVFP4 file reads fp8 like an FP8 one, but no sharded render of it is bytes
-  equal, so its equal pair keeps cfg2 on every pair-scoped row, as does that
-  of a full-precision file the loader casts to fp8, which no record measured:
-  each scope names the kinds it covers. The Ulysses row must also be one this
+  or NVFP4 file reads fp8 like an FP8 one, but no record on these families reads
+  one bytes equal on the route its equal pair would take. Krea2 RAW NVFP4 on
+  uly2 read one-step NRMS 0.025 to 0.034 at 1008, 1024 and 1040 square, and
+  bytes equal at 1536 square on Torch Flash, not on row 11's SAGE route. So its
+  equal pair keeps cfg2 on every pair-scoped row, as does that of a
+  full-precision file the loader casts to fp8, which no record measured:
+  each scope names the kinds it covers. A reading on one family says nothing of
+  another: FLUX.3 Klein's NVFP4 file, which ships a static input scale, matched
+  one GPU on uly2 at 1008, 1024 and 1040 square. The Ulysses row must also be
+  one this
   very render can run: where the family's sharded forward refuses what the
   pair carries and cfg2's stock forward runs it (Qwen-Image's text masks and
   index_timestep_zero references, Edit 2511's by default; a regional mask
@@ -1590,9 +1619,11 @@ integers in it; both Workers must therefore run one build, and a fleet whose
 Workers state two builds at setup, or of which one states none because it
 predates the check, is refused before its first load or render
 (`mesh_builds.py`; a Fleet's world-1 actors share no collective and are not
-compared). The shared memory a rank maps for its process groups (about 5.5
-GiB on a Worker of a pair) is counted in the need from #189, as what the
-rank has yet to map at the vote (above). For a proof on real ranks,
+compared). The driver's own build, read as ComfyUI loads the pack, is compared
+with every Worker's at setup and only warned about, once an attach: driver and
+Workers share no collective. The shared memory a rank maps for its process
+groups (about 5.5 GiB on a Worker of a pair) is counted in the need from #189,
+as what the rank has yet to map at the vote (above). For a proof on real ranks,
 `DGXM_FAULT_BACKUP_RANK` with `DGXM_ACCEPTANCE=1` makes the named rank vote
 short and read its model as wrong after the free. `DGXM_DISABLE_BACKUP_FREE=1` in the
 Worker's environment keeps the backup however little room is left, for
@@ -1870,7 +1901,14 @@ a mask or establish masked-row fidelity. See the
   gain is queue-only and shared-model-only and scales with the control-plane
   fraction: negligible for compute-bound image renders, material for video,
   large latents or many fast renders. The actor lock keeps compute serial, so
-  every latent stays byte-identical.
+  every latent stays byte-identical. Each push waits until fewer than
+  `pipeline_depth` renders are in flight before it prices its render: a render
+  in flight bars the price from unloading the driver's models and trimming the
+  Workers' caches, so depth 1 prices each seed as a single render, and depth 2
+  or more can refuse one that renders alone. From the second push on the price
+  joins the pipeline's own render session, which holds the mesh, since the trim
+  has to claim it. The first push prices outside it, so a changed cluster config
+  can still replace the fleet.
 - The VAE and text encoder stay on the driver as stock ComfyUI nodes, so
   CONDITIONING and LATENT objects flow through the graph as usual and the node
   ecosystem keeps working. Worker-side text encoding is a later
@@ -2404,9 +2442,13 @@ Category **"DGX Monarch"**. The node surface is small by design:
 - `DGXMonarchStatus` / `DGXMonarchClearVRAM`: ops nodes. ClearVRAM returns its
   STRING status at slot 0 and, when a LATENT is connected, passes it through
   slot 1 only after cleanup. With `level=recycle`, the latent is withheld
-  unless the client-owned ProcMesh stop is confirmed. A downstream VAE decode
-  therefore waits until worker model and allocator memory has returned to the
-  OS, without stopping the persistent Worker services.
+  unless the client-owned ProcMesh stop is confirmed. Where every fleet the
+  session holds has a confirmed stop, none is started only to be stopped; a
+  stop not confirmed, a fleet coming up, a cleanup that may still hold one or a
+  failed bring-up goes through `ensure_live`, which refuses where it must
+  (`recycle_drain.nothing_to_stop`). A downstream VAE decode therefore waits
+  until worker model and allocator memory has returned to the OS, without
+  stopping the persistent Worker services.
 
 **Anti-pattern ban:** do not mirror ComfyUI's node tree into this repository.
 Custom sampler and guider ecosystems are supported by *wrapping* the stock
@@ -2419,7 +2461,11 @@ input names, and defaults are semver-governed API.** New inputs are optional or
 hidden and go at the end, because ComfyUI stores widget values by position.
 `tests/test_node_contract.py` snapshots the keys, ordered input names, types
 and defaults (`tests/node_input_contract.json`). Ten of the 21 nodes declare a
-hidden `UNIQUE_ID`; no node reads its value, but it is part of that contract.
+hidden `UNIQUE_ID`. Only the two UNET loaders read its value
+(`nodes/loaders.py`): their checks of the graph start from that node, such as
+the batch and adaptive-step preflights, the dual-model Ulysses checks and the
+Gate's reload deferral. On the other eight it is part of that contract and
+nothing reads it.
 
 ### 5.8 Progress, logging, observability
 
@@ -2771,11 +2817,18 @@ optimizations before dispatching the requested render.
   requests. `authorize_normal_render` still requires a PASS and stamps the
   dispatch stock when none exists.
 - An ordinary abort affects only the combination tested. The next combination
-  through the graph starts with the graph's requested settings. The aborted
-  combination remains denied until its next Gate run resolves it. The session
-  keeps one record per graph and at most 16; past that, the oldest record gives
-  its graph the settings it asked for before it drops, and its own combination
-  reads its denial again at its next render.
+  through the graph starts with the graph's requested settings, given back
+  before its capacity price reads them. Two entries see less than a sampler
+  (`nodes/gate_quarantine_scope.py`). The UNET Loader sees no LoRA, so it goes
+  by files: it gives them back only where the graph loads no file the aborted
+  check ran on, whatever its `weight_dtype` or LoRA stack. Basic Scheduler sees
+  one model, so a pair's quarantine holds there at either of its two. Wired above
+  a LoRA node it sees another combination than the sampler and gives them back:
+  the sampler then prices with them on, and its cached denial turns them off
+  again before the render. The aborted combination remains denied until its next
+  Gate run resolves it. The session keeps one record per graph and at most 16;
+  past that, the oldest record gives its graph the settings it asked for before
+  it drops, and its own combination reads its denial again at its next render.
 - A fault of the Worker fleet is no verdict about the model (since 1.5, a
   reversal on purpose: on the pair one killed actor cost a model its PASS and
   the session its levers). A lost or restarted Worker, a call the actors never
@@ -2846,7 +2899,12 @@ optimizations before dispatching the requested render.
   `TimeoutError` and `SampleStallError` are not on the list). The withdrawal
   row and the log name what each Worker met (`IoThreadStalled`,
   `WorkerLostError`), never the wrapper or the refusal, and one render counts
-  once toward the two-in-a-row rest, whichever call it stopped. Outside a
+  once toward the two-in-a-row rest, whichever call it stopped. One stuck read
+  counts once however many renders it stopped: the Worker names it by its I/O
+  thread's random name and the read's place in the queue
+  (`IoThreadStalled.read`, the `read` field of a stalled price), and a fault made
+  only of reads already counted adds nothing. Another read, another fault beside
+  it, or a stall that names no read counts as before. Outside a
   ceremony the price's refusal is the class C refusal it always was.
   Every other type the guards on the ceremony's calls raise is named in
   `gate_retest.NOT_FLEET_FAULTS` with its reason, and a test scans those guards
@@ -3380,9 +3438,9 @@ first DGX Monarch node that renders such a queue, a sampler or Identity Gate
 any session or Worker call and at every world, for a checkpoint the loader did
 not price in this queue (each price records the ComfyUI prompt id it ran for
 and the task id ComfyUI's queue gave that run, since a client may send its own
-id and priority twice; where the task id cannot be read the record matches
-nothing, so the sampler prices again), under `auto` only, and only for what is
-not yet held. The DiT is
+id and priority twice; where the task id cannot be read, or another prompt has
+run beside this one since, the record matches nothing, so the sampler prices
+again), under `auto` only, and only for what is not yet held. The DiT is
 charged while its deferred load is pending, as the loader memo reads it: Reset
 attached mesh, Clear and retry and a Clear VRAM node set to `recycle` drain
 that memo, a Worker restart drains it only when a Worker call fails, after this
@@ -3448,6 +3506,30 @@ driver prices the spend at the node that makes it (`driver_spend_price.py`):
   prompt id and priority, checking only their form, so a run sent again finds
   no earlier marks. Where the task id cannot be read no mark matches, and every
   spend is priced live; the comfy seam canary pins the task id.
+- **Another prompt voids the mark.** From 0.48.0 ComfyUI's
+  `--max-concurrent-workflows` above 1 lets a second prompt run while the first
+  waits on an async node, and it takes memory the loader never saw. So a mark,
+  and the record that this prompt was priced, count only while the prompt is
+  the only one `currently_running` holds and no other has started since they
+  were taken: their key carries `task_counter`, which every start moves. A
+  prompt that is only queued has moved nothing and voids nothing. Every spend
+  is then priced live and, under `auto`, the sampler prices the graph again. A
+  price taken once the other prompt has ended counts, so a second pass is not
+  priced again. That price credits the DiT from the record of what the Workers
+  hold, not from the memo the loader wrote when it admitted a load still to
+  come. Where that record cannot say, the refusal does. Nor does the memo of
+  what the loader charged for the driver models credit a VAE that has yet to
+  load. A prompt that started second, whose loader ComfyUI did not run and
+  which asked for no mark before the first one ended, is read as a re-queue:
+  the loader's memos credit its DiT and its VAE in this price, as on any
+  re-queue, and the render-site check that follows reads the record. The price
+  can charge again a text encoder, at 1.15 of its file, or a checkpoint that a
+  stock loader loads on the driver, which has run and which ComfyUI has unloaded
+  since, as any re-queue's does, and so refuse a render that fits. A queue that
+  does not say what ran is taken the same way, and the refusal says which. The
+  UNET Loader's own price still reads its memo, so a loader on an explicit
+  topology credits a DiT that an earlier or overlapping prompt admitted and
+  never loaded; the Workers' own price then decides before the load.
 - **When it prices nothing.** Without the running prompt's graph in hand: the
   executing context gives the prompt and node id, and the prompt queue's
   running item with that id carries the graph. And in a graph none of whose
@@ -3472,8 +3554,8 @@ driver prices the spend at the node that makes it (`driver_spend_price.py`):
   (`graph_live.live_nodes`); where two readings remain, the larger reserve
   stands. A graph with no Init node reads the header alone at the 5 GiB floor;
   a configuration it cannot read leaves the Init node's own reserve.
-- **The promise.** A marked spend is never refused. An unmarked spend is refused
-  only where it would take the box under its floor
+- **The promise.** A spend whose mark counts is never refused. Any other is
+  refused only where it would take the box under its floor
   (`driver_footprint.reserve_bytes`, the loader's) after every rescue that can
   run: the room is MemAvailable plus what this process's torch pool holds
   unallocated, and before it refuses it unloads what ComfyUI holds, as the
@@ -3515,15 +3597,16 @@ driver prices the spend at the node that makes it (`driver_spend_price.py`):
   guard of the frozen vocabulary, with no card, as its own type, so no consent
   card matching the stock-load family offers a slab load for an encode. It
   names the spend, its charge rounded up and the room above the floor rounded
-  down, so a room short of the charge never prints as the charge, says whether
-  this prompt reached the loader (the loader priced it but did not charge this
-  spend at its size, or it has not priced this prompt at all), and that nothing
-  was spent. What the driver unloaded or released before it, or why it kept
+  down, so a room short of the charge never prints as the charge, says why it
+  is priced here (the graph was priced for this prompt, at the loader or the
+  sampler, but this spend not charged at its size; the loader has not priced
+  this prompt; or another prompt ran beside this one), and that nothing was
+  spent. What the driver unloaded or released before it, or why it kept
   ComfyUI's models, it says only where that ran, as every render-site refusal
   does (`driver_unload.py`). Its remedies are a shorter clip, a smaller canvas
   or file, and memory freed on the box; clearing the Sparks frees what the
-  Workers hold there, and
-  the next queue then runs the loader, whose refusal itemises the whole graph.
+  Workers hold there, and the next queue then runs the loader, whose refusal
+  itemises the whole graph.
   A spend it admits logs one line with its charge and room.
   `DGXM_DISABLE_DRIVER_SPEND_PRICE=1` on the driver turns it off, for
   diagnosis. A class another pack registers over one of these names is not
@@ -3563,9 +3646,9 @@ ComfyUI's code does not show, so there, and where the header cannot be read,
 the whole checkpoint is still the charge. On dev `0f133d8` (2026-11-13, one
 roomy load of each Gemma 3 12B file beside the distilled fp8 checkpoint, the
 first Spark under its clock cap, max 2100 MHz, highest reading 2093 MHz)
-the load read at or within 0.2 GiB of its charge: the box fell 26.1 GiB
-against 28.3 with the bf16 file (ComfyUI staged 25,440 MB) and 12.5 against
-12.3 with the fp4 file (11,200 MB). A long prompt's encode then took about
+the box fell 26.1 GiB against 28.3 charged with the bf16 file (ComfyUI staged
+25,440 MB), 2.2 below its charge, and 12.5 against 12.3 with the fp4 file
+(11,200 MB), 0.2 above it. A long prompt's encode then took about
 3 GiB more on the box, 29.15 and 15.37 at the lowest, which no text
 encoder's charge covers and the 5 GiB floor absorbs
 ([VALIDATION](VALIDATION.md#proof-block-0f133d8)).
@@ -4051,8 +4134,9 @@ without the ask ([VALIDATION](VALIDATION.md#proof-block-fd03947)). Eight things 
   tracker sees. So `comfy.samplers.CFGGuider.sample` is wrapped with a
   process-wide depth count, the relief does nothing while it is above zero,
   whichever thread the decode comes from, and the decode wrapper is never
-  installed without that guard. ComfyUI runs one prompt at a time, so a
-  process-wide count loses nothing. A sampler that builds its own loop and
+  installed without that guard. ComfyUI runs the nodes of one prompt
+  at a time, also with `--max-concurrent-workflows` above 1, so a process-wide
+  count loses nothing. A sampler that builds its own loop and
   never reaches `CFGGuider.sample` is not counted; for that one the allow-list
   is the whole protection, and it is enough.
 - **Its tests of "in use" are its own.** The render-site unload asks
@@ -5299,9 +5383,13 @@ import, and only the demo inputs its shipped templates name
 `demo_inputs.py` copies each one into that folder when its name is absent
 there. It never creates the folder. It creates each file exclusively, never
 replaces, truncates or follows a file, link or folder already there, removes
-a copy it could not finish, logs every name it placed, and never raises into
-ComfyUI's startup; a copy that stops part way logs one WARNING that names
-what it placed. A demo file a user deletes returns at the next start.
+a copy it could not finish, logs every name it placed, and raises no error of
+its own into ComfyUI's startup; a copy that stops part way logs one WARNING
+that names what it placed. A Ctrl+C is held back while one file is made and
+acts right after it, so it leaves no empty or part file. A process killed there
+can: the next start removes a part file under the pack's own temporary name once
+it is over an hour old, and keeps a short file under a demo name, which it cannot
+tell from the user's own. A demo file a user deletes returns at the next start.
 `DGXM_DEMO_INPUTS=off` turns the copy off. pytest imports the entrypoint as
 the root package before any fixture runs, so the test battery assigns that
 switch when its conftest loads, and the entrypoint canary assigns it before it
@@ -5358,10 +5446,11 @@ Skills call `dgxm` rather than reimplementing operations.
   hold the exact list; a Gate PASS names the xFuser build (section 3.1, rule 3).
 - ComfyUI: track nightly (project policy), with a CI canary job that runs the
   node-pack import and a CPU-only graph-build daily against comfy master and
-  the newest release tag. The release entry changes only when ComfyUI tags a
-  release, so a red master beside a green release indicates an upstream
-  change, and a red release on an unchanged tag indicates a change in this
-  repository.
+  the newest release tag. The release entry's ComfyUI changes only when ComfyUI
+  tags a release, so a red master beside a green release indicates an upstream
+  change. A red release on an unchanged tag indicates a change in this
+  repository or in torch and ComfyUI's requirements, which the job installs
+  unpinned.
 - Templates follow master's widget order. A stock widget that ComfyUI
   inserts mid-node or appends, and that a ComfyUI release this project
   supports still lacks, is a row in `stock_widget_drift.py`: the widget, the widget it
@@ -5873,9 +5962,9 @@ to that list. A ceiling
 includes no allowance for future additions. Changing the set or a ceiling
 requires a reviewed ledger edit; new behavior should prefer an extracted
 module. An exception is not permission to fold a focused lifecycle, policy,
-validation, or compatibility module back into the listed file. The table below
-mirrors the ledger by hand; no test reads it, and its reasons are context, not
-an enforced requirement. The current exceptions are:
+validation, or compatibility module back into the listed file. No test reads the
+reasons column; it is context, not an enforced requirement. The current
+exceptions are:
 
 | module | ceiling | cohesive reason |
 |---|---:|---|
@@ -5986,8 +6075,15 @@ Every milestone must satisfy this checklist:
 
 1. **Failure reports are actionable.** Dispatch and shutdown use bounded
    timeouts and typed errors wherever possible.
-2. **LoRA changes avoid base reloads.** Re-rendering a changed LoRA stack does
-   not reload the base checkpoint.
+2. **A LoRA change swaps in place where it can.** Re-rendering a changed LoRA
+   stack bakes the new stack into the loaded base without loading the whole
+   base again; with `lora_low_rss` on, it first reads the weights the old stack
+   changed back from the checkpoint. It loads base and LoRA fresh instead
+   (`actor/store_bake.py`) when a swap would first have to copy the whole model
+   off the device, as adding a LoRA to a bare base does with `lora_low_rss`
+   off, when there is no complete record of the weights the last bake replaced,
+   when the new stack does not fit the slab, or when the swap fails
+   recoverably.
 3. **Recovery retires the whole fleet.** A supervision failure evicts the
    fleet, and the next Init or render brings up a fresh one once the old
    processes are confirmed gone; until then the attach refuses with its

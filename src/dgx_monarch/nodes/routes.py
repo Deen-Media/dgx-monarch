@@ -418,15 +418,13 @@ def register() -> None:
         """
         allowed, detail = _recycle_request_allowed(request.headers, request.scheme)
         if not allowed:
+            log.warning("%s", detail)  # the reply's own words
             raise web.HTTPForbidden(text=detail)
         if not _begin_recycle_request():
+            detail = "another attached-mesh reset is active or just settled; wait before retrying"
+            log.warning("%s", detail)  # the reply's own words
             return web.json_response(
-                {
-                    "ok": False,
-                    "status": "rate_limited",
-                    "retryable": True,
-                    "detail": "another attached-mesh reset is active or just settled; wait before retrying",
-                },
+                {"ok": False, "status": "rate_limited", "retryable": True, "detail": detail},
                 status=429,
                 headers={"Retry-After": str(int(_RECYCLE_MIN_INTERVAL_S))},
             )

@@ -18,8 +18,8 @@ deadline, refuse, and leave the reset to the operator. Now:
    every loop's id once within the remaining budget. When every loop serves
    a new id it raises the same error with that reading attached. Otherwise
    the caller publishes the failure without reading the future again.
-2. A sampler render that owns its render session, or the UNET Loader's eager
-   load, calls ``heal``. It reads each loop's id with the listener-generation
+2. A sampler render that owns its render session, the UNET Loader's eager load
+   or the Basic Scheduler node calls ``heal``. It reads each loop's id with the listener-generation
    probe every attach already runs, unless the error carries that reading
    already, and compares it with the id this driver dialed
    (``mesh_attach.last_dialed``).
@@ -81,8 +81,8 @@ PRECHECK_PROBE_S = 3.0
 CHECK_EVENT = "restart_check"
 
 ALL, PARTIAL, NONE, UNKNOWN = "all", "partial", "none", "unknown"
-_RESTART_TOGETHER = (
-    "run `dgxm restart` so every Worker loop restarts together, then queue again")
+_RESTART_TOGETHER = ("finish or stop every other render on these Workers, then run `dgxm restart` so every "
+                     "Worker loop restarts together, then queue again")
 _ONE_SAMPLER_RENDER = (
     "run one render through KSampler (DGX Monarch), not KSampler Pipeline, "
     "Identity Gate or Fleet KSampler, with the loader and Init inputs unchanged: "
@@ -217,7 +217,7 @@ def refuse_undelivered(handle: Any, failed: list[str], waited_s: float,
         "the Worker loop on that box restarted under this attached mesh "
         "(`dgxm restart`, a crash that systemd restarted, or a reboot): its actors "
         f"are gone. {_wait_load_note(what)}A sampler render that owns its "
-        "session, and the UNET Loader's eager load, read every loop's id next and, "
+        "session, the UNET Loader's eager load and Basic Scheduler (DGX Monarch) read every loop's id next and, "
         "when every loop restarted, attach again by the new ids and carry on; a "
         "pipelined render, an identity-gate leg or the Identity Gate node then "
         "retires the stale mesh and asks for a re-queue. This refusal reaching you "
@@ -245,8 +245,8 @@ def refuse_if_restarted(handle: Any, failure: BaseException, waited_s: float,
     """End the price on a SupervisionError when every loop restarted; else return the reading.
 
     Reads every loop's id once, with ``PRECHECK_PROBE_S`` per host. When each
-    serves a new id, raises the ``WorkerDeliveryError`` that a sampler render
-    or the eager load catches to attach again, carrying the reading for
+    serves a new id, raises the ``WorkerDeliveryError`` that a sampler render, the
+    eager load or Basic Scheduler catches to attach again, carrying the reading for
     ``heal``. Writes one ``attach_trace event=restart_check`` line either way,
     except at exit: once the driver is exiting it reads nothing and raises the
     exit refusal, as it does for any reading the exit overtook.
@@ -284,7 +284,7 @@ def refuse_if_restarted(handle: Any, failure: BaseException, waited_s: float,
         f"{_labels(handle, moves.moved)}): the loops restarted under this attached "
         "mesh (`dgxm restart`, a crash that systemd restarted, or a reboot) and its "
         f"actors are gone. {_wait_load_note(what)}A sampler render that "
-        "owns its session, and the UNET Loader's eager load, attach again by the "
+        "owns its session, the UNET Loader's eager load and Basic Scheduler (DGX Monarch) attach again by the "
         "new ids and carry on. This refusal reaching you means that step did not "
         "run here (a pipelined render, an identity-gate leg or the Identity Gate "
         "node), or that the one dispatch on the new mesh failed again. To "
@@ -333,8 +333,8 @@ def _refuse_moves(handle: Any, moves: Moves, refused: BaseException) -> NoReturn
         f"{head} every Worker loop still serves the id this mesh dialed, so no "
         "loop restarted: the actor on that box is gone or unreachable for "
         "another reason. Nothing was loaded. Click Reset attached mesh in the DGX "
-        "Monarch panel, then queue again; if the reset cannot stop the fleet, run "
-        "`dgxm restart`.", refused)
+        "Monarch panel, then queue again; if the reset cannot stop the fleet, finish or stop "
+        "every other render on these Workers, then run `dgxm restart`.", refused)
 
 
 def _refuse_retire(handle: Any, moves: Moves, cause: BaseException | None, *, loaded_nothing: bool = True) -> NoReturn:
@@ -487,7 +487,7 @@ def heal(handle: Any, refused: BaseException, *,
 def retry_after_heal(retry: Callable[[], Any], refused: BaseException) -> Any:
     """Run the caller's one retry on the mesh ``heal`` attached, unless the driver began
     to exit since ``heal`` returned: then no price and no dispatch, and the exit refusal.
-    A sampler render's re-dispatch and the eager load's second load both come here."""
+    A sampler render's re-dispatch, the eager load's second load and Basic Scheduler's second run come here."""
     _stand_down_at_exit(refused)  # an exit after heal returned: nothing reaches the new mesh
     return retry()
 

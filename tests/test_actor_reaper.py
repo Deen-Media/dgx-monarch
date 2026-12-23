@@ -22,7 +22,7 @@ from dgx_monarch.cli import proc_identity as pi
 
 UID = 4242
 SELF_PID = 999
-LOOP_ADDRESS = "tcp://10.0.0.2:26600"
+LOOP_ADDRESS = "tcp://192.0.2.2:26600"
 ACTOR_ARGV = ("/venv/bin/python", "-m", "monarch._src.actor.bootstrap_main")
 LOOP_ARGV = ("/venv/bin/python", "-m", "dgx_monarch.cli.worker_loop",
              "--address", LOOP_ADDRESS)
@@ -991,8 +991,8 @@ def test_reap_sweeps_every_configured_host_and_the_local_box(monkeypatch, capsys
     from dgx_monarch.config import ClusterConfig, HostConfig
 
     config = ClusterConfig(
-        hosts=(HostConfig("w1", "tcp://10.0.0.2:26600"),
-               HostConfig("w2", "tcp://10.0.0.3:26600")),
+        hosts=(HostConfig("w1", "tcp://192.0.2.2:26600"),
+               HostConfig("w2", "tcp://192.0.2.3:26600")),
         transport_security="trusted_fabric")
     swept: list[str] = []
 
@@ -1030,7 +1030,7 @@ def test_remote_sweep_oserror_is_a_failure(monkeypatch, capsys):
     from dgx_monarch.cli import actor_sweep, lifecycle
     from dgx_monarch.config import ClusterConfig, HostConfig
 
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
 
     def unavailable(*_args, **_kwargs):
@@ -1048,7 +1048,7 @@ def test_reap_cli_maps_remote_sweep_oserror_to_exit_one(monkeypatch, capsys):
     from dgx_monarch.cli import main as cli
     from dgx_monarch.config import ClusterConfig, HostConfig
 
-    host = HostConfig("worker", "tcp://10.0.0.2:26600")
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     monkeypatch.setattr(cli, "_load_config", lambda _args: config)
     monkeypatch.setattr(lifecycle, "_is_local", lambda _host: True)

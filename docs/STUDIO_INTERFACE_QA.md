@@ -1,6 +1,12 @@
 # Studio interface QA
 
-Date: 2026-10-20; browser rows repeated on 2026-10-21, twice on 2026-10-22, on 2026-10-28 and on 2026-11-03, with two rows added on 2026-10-22, fourteen on 2026-10-28 and tester round 4 rows from 2026-10-30, checked again on 2026-11-03, and on 2026-11-15 five apex review rows and the 26 browser rows again. Status: **scoped local validation; the 26 browser rows and the five apex review rows ran headless on the bundle of 2026-11-15, `index-BFnkXPeL.js`, and passed; the bundle with the review fixes of 2026-11-16, `index-Ct66OJHZ.js`, has no browser run; the eleven tester round 4 rows last ran on the 1.5.0 bundle of 2026-11-03 and passed; the three faults that the 2026-10-28 round found are fixed; Studio's acceptance remains incomplete, as [Remaining acceptance](#remaining-acceptance) lists**.
+Date: 2026-10-20; browser rows repeated on 2026-10-21, twice on 2026-10-22, on 2026-10-28 and on 2026-11-03, with two rows added on 2026-10-22, fourteen on 2026-10-28 and tester round 4 rows from 2026-10-30, checked again on 2026-11-03, and on 2026-11-15 five apex review rows and the 26 browser rows again. Status: **scoped local validation; the 26 browser rows and the five apex review rows ran headless on the bundle of 2026-11-15, `index-BFnkXPeL.js`, and passed; the bundle with the review fixes of 2026-11-16, `index-Ct66OJHZ.js`, has no browser run; the eleven tester round 4 rows last ran on the bundle of 2026-11-03 and passed; the three faults that the 2026-10-28 round found are fixed; Studio's acceptance remains incomplete, as [Remaining acceptance](#remaining-acceptance) lists**.
+
+The bundle this checkout ships, which `RESOURCE_SHA256` names, has no recorded
+browser run yet. Each note and round below names the bundle it ran on; the last
+full round of the 26 rows is that of
+[2026-11-15](#browser-evidence-2026-11-15), and the last narrower checks are
+those of [2026-12-17](#masks-and-session-recovery-2026-12-17).
 
 Added 2026-12-01: the bundle of that day, `index-CtkGiVr7.js`, has no browser
 run. In it a Queue row offers no Retry for a job another ComfyUI client queued,
@@ -30,8 +36,8 @@ The earlier bundle `index-CNVU-JJp.js` passed the nineteen checks and
 The separate 26 rows remain **NOT RUN** on this bundle.
 
 The bundle `index-BatyBEbV.js` replaced `index-DZ4fiMNR.js`. Six checks
-failed when Assets reopened during image replacement. The current bundle
-`index-FSDPTsIv.js` passed all 486 focused
+failed when Assets reopened during image replacement. The bundle after it,
+`index-FSDPTsIv.js`, passed all 486 focused
 [mask and session checks](#masks-and-session-recovery-2026-12-17).
 The separate 26 rows remain **NOT RUN** on this bundle.
 
@@ -92,8 +98,12 @@ This section records the rounds up to 2026-10-22. The
 [2026-10-28 round](#browser-evidence-2026-10-28) on the release candidate
 follows it, with its own table, and the
 [tester round 4 rows](#tester-round-4-checks-2026-10-30) follow that. The
-[2026-11-03 round](#browser-evidence-2026-11-03) on the 1.5.0 bundle and its
-[tester round 4 re-check](#tester-round-4-checks-again-2026-11-03) come last.
+[2026-11-03 round](#browser-evidence-2026-11-03) and its
+[tester round 4 re-check](#tester-round-4-checks-again-2026-11-03) come next,
+then the [2026-11-15 round](#browser-evidence-2026-11-15), the last of all 26
+rows, and the narrower checks of
+[2026-12-16](#operations-and-views-checks-2026-12-16) and
+[2026-12-17](#masks-and-session-recovery-2026-12-17).
 
 On 2026-10-22 all twelve rows below ran again on the bundle rebuilt after two
 review fixes: Review generation takes empty text in a required input, and a
@@ -497,7 +507,7 @@ rendering, as before.
 
 On 2026-11-03 the eleven rows of the
 [tester round 4 checks](#tester-round-4-checks-2026-10-30) ran again on the
-1.5.0 bundle of the [round above](#browser-evidence-2026-11-03), from the same
+bundle of the [round above](#browser-evidence-2026-11-03), from the same
 commit and in the same Firefox 159.0.1 snap, headless and driven through
 WebDriver BiDi with real pointer, wheel and key input. They ran earlier that
 day than the round above. Each row used the fixture its change used, each

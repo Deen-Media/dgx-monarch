@@ -38,6 +38,7 @@ import itertools
 import queue
 import threading
 import time
+import uuid
 from typing import Any, NamedTuple
 
 _ATTR = "_io_exec"
@@ -60,13 +61,21 @@ class IoThreadStalled(TimeoutError):
     """Typed: this actor's I/O thread did not answer within the stated limit, so the answer is unknown.
 
     ``held_by`` names the read in hand when the caller gave up ("" when none
-    was), and ``held_s`` how long it had run.
+    was), and ``held_s`` how long it had run. ``read`` identifies that one read,
+    so an identity check that meets it twice counts it once; it is "" when no
+    read was known stuck.
     """
 
-    def __init__(self, message: str, held_by: str = "", held_s: float = 0.0) -> None:
+    def __init__(self, message: str, held_by: str = "", held_s: float = 0.0, read: str = "") -> None:
         super().__init__(message)
         self.held_by = held_by
         self.held_s = held_s
+        self.read = read
+
+    @property
+    def reads(self) -> tuple[str, ...]:
+        """The stuck read as an identity check asks for it, beside ``FleetQuoteStalledError.reads``."""
+        return (self.read,) if self.read else ()
 
 
 class _IoThread:
@@ -75,6 +84,7 @@ class _IoThread:
     def __init__(self) -> None:
         self._reads: queue.SimpleQueue = queue.SimpleQueue()
         self._tokens = itertools.count()  # submission order: a read's token is its place in the queue
+        self._name = uuid.uuid4().hex  # with a token, one read of this one process
         self._lock = threading.Lock()  # the read in hand and the stall mark change together
         self.in_hand: tuple[Limit, float, int] | None = None  # the read running, its start, its token
         self.stalled: int | None = None  # the token of a read in hand some caller stopped waiting for
@@ -86,8 +96,8 @@ class _IoThread:
         self._reads.put((future, fn, limit, token))
         return future, token
 
-    def held(self) -> tuple[str, float, bool]:
-        """The read in hand, how long it has run, and whether it is known stuck.
+    def held(self) -> tuple[str, float, str]:
+        """The read in hand, how long it has run, and its identity when it is known stuck, else "".
 
         Known stuck: a caller stopped waiting for it (``mark_stalled``), or it
         has run past its own limit.
@@ -95,10 +105,11 @@ class _IoThread:
         with self._lock:
             in_hand, stalled = self.in_hand, self.stalled
         if in_hand is None:
-            return "", 0.0, False
+            return "", 0.0, ""
         limit, started, token = in_hand
         ran = time.monotonic() - started
-        return limit.what, ran, stalled == token or ran > limit.seconds
+        stuck = stalled == token or ran > limit.seconds
+        return limit.what, ran, f"{self._name}:{token}" if stuck else ""
 
     def mark_stalled(self, waited_for: int) -> None:
         """A caller stopped waiting for read ``waited_for``: mark the read in hand stalled.
@@ -141,14 +152,14 @@ def executor(worker: Any) -> _IoThread:
 
 def _stalled(limit: Limit, io: _IoThread, waited: float | None) -> IoThreadStalled:
     """The typed answer; ``waited`` None when the thread was already held past its limit."""
-    what, ran, _past = io.held()
+    what, ran, read = io.held()
     held = f"; {what} has held it for {ran:.1f} s" if what else ""
     within = f" within {waited:g} s" if waited is not None else ""
     return IoThreadStalled(
         f"this Worker's I/O thread did not answer {limit.what}{within}{held}. A read is stuck "
         "there, as a checkpoint on slow or dead storage or a hung nvidia-smi does, so the answer "
         "is unknown. Check the storage this Worker reads models from; the Worker answers again "
-        "once the read returns.", held_by=what, held_s=ran)
+        "once the read returns.", held_by=what, held_s=ran, read=read)
 
 
 def stalled_words(stalled: dict) -> str:
@@ -157,6 +168,12 @@ def stalled_words(stalled: dict) -> str:
     held = f" for {held_s:.0f} s" if isinstance(held_s, (int, float)) and not isinstance(held_s, bool) else ""
     return (f"could not price the load: {str(stalled.get('held_by') or 'an earlier read')[:80]} has held its "
             f"I/O thread{held}, as a read stuck on dead storage does")
+
+
+def stuck_read(stalled: dict) -> str:
+    """The identity of the stuck read a stalled quote names, or "" when it names none."""
+    read = stalled.get("read")
+    return read[:80] if isinstance(read, str) else ""
 
 
 async def off_loop(worker: Any, fn: Any, *args: Any, limit: Limit) -> Any:

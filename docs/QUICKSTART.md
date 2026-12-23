@@ -327,12 +327,15 @@ do not establish a clean-machine installation.
 ## 5. Account for first-use identity gates
 
 The first render of a model, residency and LoRA combination runs an identity
-check if no current Gate result applies. Expect a wait of several minutes
-before an image appears. Later renders of the same combination reuse the
-stored result and skip that check. A final status other than `PASS`
-does not stop your render: the driver turns unverified memory optimizations (slab
-weights, low-RSS LoRAs) off and renders on the stock path. Under FSDP, which
-has no stock fallback, it refuses instead. [TROUBLESHOOTING.md
+check through a normal DGX Monarch sampler if no current Gate result applies
+(Fleet KSampler reuses an existing compatible `PASS` instead of running the
+check). Expect a wait of several minutes before an image appears. Later renders
+of the same combination reuse the stored result and skip that check. A final
+status other than `PASS` does not stop your render: the driver turns unverified
+memory optimizations (slab weights, low-RSS LoRAs) off and renders on the stock
+path. If a model with no LoRA does not fit that way and you accept the slab
+residency card, slab stays on and the status stays `INCONCLUSIVE`. Under FSDP,
+which has no stock fallback, the render refuses instead. [TROUBLESHOOTING.md
 #61](TROUBLESHOOTING.md#61-the-first-render-took-minutes-and-the-next-one-took-seconds)
 documents latency, notifications, and remediation.
 

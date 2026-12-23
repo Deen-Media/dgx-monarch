@@ -15,7 +15,7 @@ Agreement checks reported arithmetic. Physical memory still needs post-load chec
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Any, NoReturn
@@ -30,7 +30,7 @@ from .actor.capacity_quote import (
     RankPrice,
 )
 from .capacity_fit import PROBE_PREFLIGHT_WALL, SlabFit, stock_second_term
-from .capacity_quote_errors import FleetQuoteStalledError, FleetQuoteUnavailableError, fleet_faults
+from .capacity_quote_errors import FleetQuoteStalledError, FleetQuoteUnavailableError, fleet_faults, stuck_reads
 from .capacity_reply import quote_request as quote_request
 from .consent_descriptor import SlabResidencyRescueOffer
 from .delivery_faults import WorkerDeliveryError as WorkerDeliveryError
@@ -58,9 +58,9 @@ _NEEDS_EVERY_RANK = (
     "this render needs every rank to price the load before any rank allocates"
 )
 _NOTHING_LOADED = (
-    "Nothing was loaded on any rank and the fleet was not torn down. If a rank "
-    "did not answer, click Reset attached mesh in the DGX Monarch panel. Then "
-    "queue again. This refusal is capacity-protective (class C)."
+    "Nothing was loaded on any rank. If the driver found a Worker lost, it stops the fleet and the "
+    "next render attaches a fresh one. Otherwise, if a rank did not answer, click Reset attached mesh "
+    "in the DGX Monarch panel. Then queue again. This refusal is capacity-protective (class C)."
 )
 
 
@@ -83,6 +83,7 @@ class RankAnswer:
     box: str = ""
     gpu: int | None = None
     sigma: object = None
+    stuck_read: str = ""  # the identity of the read that stalls it, when its report names one
 
     def verdicts(self, verdict: str) -> list[RankPrice]:
         return [quote for quote in self.quotes if quote.verdict == verdict]
@@ -209,12 +210,12 @@ def _log_fleet(answers: list[RankAnswer], outcome: str) -> None:
     safe_call(log.info, "cross-rank capacity %s: %s", outcome, ", ".join(rows))
 
 
-def _refuse_unavailable(text: str, *, faults: tuple[str, ...] = ()) -> NoReturn:
+def _refuse_unavailable(text: str, *, faults: tuple[str, ...] = (), silent: Sequence[RankAnswer] = ()) -> NoReturn:
     """The fleet could not be asked, so the load's price is unknown."""
     if faults:  # the same refusal, typed for an identity check (capacity_quote_errors)
         raise FleetQuoteStalledError(refusal(
             RefusalClass.CAPACITY, text, guard=GUARD, waivable=False,
-            troubleshooting=TROUBLESHOOTING), faults=faults)
+            troubleshooting=TROUBLESHOOTING), faults=faults, reads=stuck_reads(silent))
     raise FleetQuoteUnavailableError(refusal(
         RefusalClass.CAPACITY, text, guard=GUARD, waivable=False,
         troubleshooting=TROUBLESHOOTING))
@@ -234,7 +235,7 @@ def _require_coverage(answers: list[RankAnswer], world: int, deadline_s: float,
     if silent or len(answers) != world or len(set(ranks)) != len(ranks) or disagree:
         _log_fleet(answers, "unavailable")
         _refuse_unavailable(_unavailable_text(answers, silent, world, disagree, deadline_s),
-                            faults=fleet_faults(answers, silent, world, disagree))
+                            faults=fleet_faults(answers, silent, world, disagree), silent=silent)
     if slot_gap := capacity_reply.fleet_slot_problem(answers, requested, owners):
         _log_fleet(answers, "unavailable")  # before any price: a rank's share is unpriced, so no verdict is whole
         _refuse_unavailable(f"{_NEEDS_EVERY_RANK}, and {slot_gap}. {capacity_reply.SLOT_GAP_CAUSE} {_NOTHING_LOADED}")
@@ -378,8 +379,7 @@ def _answer_from(rank: int, reply: Any, elapsed: float, *,
                  slots: Any = None, world: int | None = None, independent: bool = False,
                  question: capacity_question.Question | None = None) -> RankAnswer:
     if not isinstance(reply, dict):
-        return RankAnswer(rank, silent="returned a reply this driver cannot read",
-                          elapsed_s=elapsed)
+        return RankAnswer(rank, silent="returned a reply this driver cannot read", elapsed_s=elapsed)
     host = str(reply.get("host") or "")
     reported = reply.get("rank")
     if reported is not None and type(reported) is not int:
@@ -391,9 +391,9 @@ def _answer_from(rank: int, reply: Any, elapsed: float, *,
         safe_call(log.warning, message, rank, reported)
         return RankAnswer(rank, host, elapsed_s=elapsed, silent="answered as another rank")
     if isinstance(reply.get("stalled"), dict):  # a stuck read holds the Worker's I/O thread: it could not price
-        from .actor.worker_io import stalled_words
+        from .actor.worker_io import stalled_words, stuck_read
         return RankAnswer(rank, host, elapsed_s=elapsed, silent=stalled_words(reply["stalled"]),
-                          stalled=True)
+                          stalled=True, stuck_read=stuck_read(reply["stalled"]))
     rows = reply.get("quotes")
     if not isinstance(rows, list) or not rows:
         # ``decide`` counts answers, not rows: an empty inventory priced nothing.
@@ -532,7 +532,7 @@ def agree_or_refuse(handle: Any, request: dict, *,
                     deadline_s: float = CAPACITY_QUOTE_DEADLINE_S,
                     keep: frozenset[str] = frozenset(),
                     residency_mode: str | None = None) -> None:
-    """Agree before allocation on multi-rank groups. A failed price never evicts or latches."""
+    """Agree before allocation on multi-rank groups. Only a price that meets a lost Worker evicts (``collect``)."""
     world = int(getattr(handle, "world", 0) or 0)
     if world < 2 or getattr(handle, "workers", None) is None:
         return

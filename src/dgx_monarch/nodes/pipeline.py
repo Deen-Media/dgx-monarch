@@ -361,11 +361,25 @@ class RenderPipeline:
         consent_waiver.validate_inherited_stamps(latent)
         adoption_evidence.require_inactive_context("RenderPipeline")
 
+        # As in run_render, above everything that reads the levers: the price,
+        # and the risk read below, where a quarantine another combination's
+        # abort wrote reads as no risk, so this one would lose its ceremony.
+        common._restore_requested_levers(model, request.get("uncond_model"))
+        # Collect before the price: behind a render in flight it may neither
+        # unload the driver's models nor trim the Workers' caches, so at depth 1
+        # a sweep refused where the same seeds render one by one.
+        while len(self._inflight) >= self.depth:
+            self._collect_oldest()
         # Family-scoped capacity refusal (docs/TROUBLESHOOTING.md #47), placed
         # as in run_render: before any mesh/gate/session side effect. Without
         # it a pipelined SCAIL submission skips the activation preflight.
-        credited_at = render_preflight.activation_footprint_preflight_for_request(
-            model, request, latent)
+        # From the second push on this pipeline's own session holds the mesh, so
+        # the price joins it: the trim claims the mesh, and could not from outside.
+        # The first push prices outside: a session bound before the attach would
+        # keep a changed cluster config from replacing the fleet.
+        with self._session.activate() if self._seq else contextlib.nullcontext():
+            credited_at = render_preflight.activation_footprint_preflight_for_request(
+                model, request, latent)
 
         model, _bound_handle = common._bind_packed_render_model(
             model, latent, cfg_value)
@@ -377,10 +391,6 @@ class RenderPipeline:
         from . import attention_waiver_preflight
 
         attention_waiver_preflight.preflight_before_gate(model, request, latent, cfg_value)
-        # Before the risk read, not after it: a quarantine another
-        # combination's abort wrote reads as no risk here, so a combination
-        # the ceremony never saw would lose its ceremony too.
-        common._restore_requested_levers(model, request.get("uncond_model"))
         if model is not None and common.auto_gate_required(
                 model, request.get("kind", ""), latent, cfg_value,
                 *(() if request.get("uncond_model") is None else (request["uncond_model"],))):
@@ -394,8 +404,6 @@ class RenderPipeline:
                 model, request, latent, cfg_value, steps_hint)
             if gate_result not in gate_inconclusive.NO_QUARANTINE_VERDICTS:
                 common._quarantine_unproven_paths(model, uncond=request.get("uncond_model"))
-        while len(self._inflight) >= self.depth:
-            self._collect_oldest()
         seq = self._seq
         self._seq += 1
         handoff = PendingRenderHandoff()

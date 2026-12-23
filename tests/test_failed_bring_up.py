@@ -324,6 +324,54 @@ def test_the_reset_over_unproven_processes_answers_with_the_cause_not_no_mesh(mo
     assert mesh_mod._TRANSPORT_POISON == POISON
 
 
+@pytest.mark.parametrize("held_by", [
+    "restart_only", "unproven", "beside_a_refused_fleet", "beside_a_stopped_fleet", "late", "late_after_the_lock"])
+def test_a_reset_refused_before_or_beside_the_fleets_own_checks_logs_its_reply(monkeypatch, held_by):
+    """Reset attached mesh answered with these sentences and the driver's log held none of them:
+    a failed bring-up blocks the session, or a card's clear runs out of time before a fleet is picked."""
+    import contextlib
+    import time
+
+    from dgx_monarch import mesh as mesh_mod
+    from dgx_monarch import mesh_recycle
+    from dgx_monarch.nodes import recycle_drain
+
+    # The poison an attach that failed leaves: no liveness proof lifts it, only a ComfyUI restart.
+    poison = "cluster attach failed: no answer" if held_by == "restart_only" else POISON
+    monkeypatch.setattr(mesh_mod, "_MESHES", {})
+    monkeypatch.setattr(mesh_mod, "_MESH_CREATING", {})
+    monkeypatch.setattr(mesh_mod, "_TRANSPORT_POISON", poison)
+    if held_by != "restart_only":
+        _failed_spawn()
+    _gone_probe(monkeypatch, mesh_liveness.ALIVE)
+    bound, clock = contextlib.nullcontext(), time.monotonic
+    if held_by.startswith("beside"):
+        statuses = mesh_recycle.RecycleStatus
+        outcome = (mesh_recycle.RecycleOutcome(statuses.RECYCLED, "Attached mesh reset")
+                   if held_by == "beside_a_stopped_fleet" else
+                   mesh_recycle.RecycleOutcome(statuses.ACTIVE_WORK, "a render session owns the mesh", retryable=True))
+        attached = SimpleNamespace(recycle_detailed=lambda: outcome, defunct=False, teardown_complete=False)
+        monkeypatch.setattr(mesh_mod, "_MESHES", {("cluster", "/a.toml"): attached})
+    elif held_by == "late":
+        bound = mesh_recycle.recycle_deadline(clock() - 1.0)
+    elif held_by == "late_after_the_lock":  # in time for the lock, out of time once it is held
+        bound = mesh_recycle.recycle_deadline(clock() + 60.0)
+        real = mesh_mod._MESH_LOCK
+        late = SimpleNamespace(acquire=real.acquire, release=lambda: (
+            real.release(), monkeypatch.setattr(time, "monotonic", lambda: clock() + 120.0)))
+        monkeypatch.setattr(mesh_mod, "_MESH_LOCK", late)
+    logged: list[str] = []
+    for level in ("warning", "error"):
+        monkeypatch.setattr(recycle_drain.log, level, lambda text, *args: logged.append(text % args))
+
+    with bound:
+        payload, _status = recycle_drain.recycle_attached_mesh()
+
+    assert payload["ok"] is False and logged == [payload["detail"]]
+    assert payload["status"] == ("timed_out" if held_by.startswith("late") else
+                                 "active_work" if held_by == "beside_a_refused_fleet" else "poisoned")
+
+
 class _AttachedHosts:
     """Two attached Worker loops; spawn_procs builds every rank's command first, as Monarch does."""
 

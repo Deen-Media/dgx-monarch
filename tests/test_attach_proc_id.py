@@ -16,8 +16,8 @@ import pytest
 from dgx_monarch import attach_trace, mesh_attach, mesh_teardown, worker_proc_id
 from dgx_monarch.cli import listener_generation
 
-ADDRESS_A = "tcp://10.0.0.1:26600"
-ADDRESS_B = "tcp://10.0.0.2:26600"
+ADDRESS_A = "tcp://192.0.2.1:26600"
+ADDRESS_B = "tcp://192.0.2.2:26600"
 ID_1, ID_2 = "1111111111110001", "2222222222220002"
 
 
@@ -27,7 +27,7 @@ def _config(*addresses: str, auto_heal: bool = False):
     return ClusterConfig(
         hosts=tuple(HostConfig(name=f"h{index}", address=address)
                     for index, address in enumerate(addresses, 1)),
-        client_bind="tcp://10.0.0.1:0", auto_heal=auto_heal,
+        client_bind="tcp://192.0.2.1:0", auto_heal=auto_heal,
         transport_security="trusted_fabric")
 
 

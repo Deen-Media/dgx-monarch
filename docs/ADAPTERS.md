@@ -17,12 +17,17 @@ class MyFamilyAdapter(Adapter):
     family = "myfamily"
     model_base_classes = ("MyModelBase",)     # comfy.model_base names
     cfg_parallel_supported = True
-    cfg_cond_padding = "none" | "pad" | "pad+mask" | "pad+text-mask"
-    cfg_split_seam = "diffusion_model" | "apply_model"
-    cfg_batch_constant = None | "<the CONDConstant key>"
+    cfg_cond_padding = "none"
+    cfg_split_seam = "diffusion_model"
+    cfg_batch_constant = None
 
     def inject_usp(self, diffusion_model, ctx): ...
 ```
+
+The three `cfg_` strings take these values (`adapters/base.py`):
+`cfg_cond_padding` is `"none"`, `"pad"`, `"pad+mask"` or `"pad+text-mask"`;
+`cfg_split_seam` is `"diffusion_model"` or `"apply_model"`; and
+`cfg_batch_constant` is `None` or the key of the family's `CONDConstant`.
 
 `cfg_parallel_supported` defaults to `True`. Set it to `False` when the family
 executes conditional and unconditional guidance as separate model calls, so no
@@ -1297,9 +1302,10 @@ than stacks on a repeat call.
    stock, under the floor but not identical, while the two-reference edit,
    which pads both phases, was identical. A probe on 2026-10-16 traced the
    edits, and uly2 text to image at 704 square and below, to the fused
-   `adaln` kernel switch above; the parity route makes them bit-identical to
-   one GPU, confirmed on hardware on 2026-10-16
-   ([VALIDATION](VALIDATION.md#evidence-flux-3-klein)). On the CPU,
+   `adaln` kernel switch above. With the parity route the five edit legs of
+   2026-10-16 matched stock, and text to image at 512 and 704 square matched
+   one GPU; those edit legs ran BF16 at one step, and NVFP4 edits have not run
+   since ([VALIDATION](VALIDATION.md#evidence-flux-3-klein)). On the CPU,
    `tests/test_flux3_comfy_exactness.py` builds ComfyUI's own `Flux3` at toy
    size in float32 and shows every kernel call of the two-rank forward
    receiving stock's q, k and v for its heads in stock order with no pad row,

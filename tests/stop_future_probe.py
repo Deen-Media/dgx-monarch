@@ -38,22 +38,44 @@ FINISH_S = 90.0    # how long the stop may take once the rank resumes
 GONE_S = 30.0      # how long every rank may take to leave once the stop ended
 
 
-def _state(pid: int, starttime: int) -> str:
-    """The rank's procfs state, or "gone" when its pid no longer names it."""
-    if not pi.alive(pid, starttime):
+def _gone(pid: int, starttime: int, proc_root: str) -> bool:
+    """No process has the pid, or another one took it. A stat that cannot be read proves neither."""
+    stat = pi.read_stat(pid, proc_root)
+    if stat is not None:
+        return stat[1] != starttime
+    try:
+        os.stat(f"{proc_root}/{pid}")
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def _state(pid: int, starttime: int, proc_root: str = pi.PROC_ROOT) -> str:
+    """The rank's procfs state, "gone" once that is proven, or "unread" when neither can be read."""
+    if _gone(pid, starttime, proc_root):
         return "gone"
-    state = pi.read_state(pid) or "gone"
+    state = pi.read_state(pid, proc_root)
+    group = pi.zombie_group(pid, proc_root) if state == "Z" else None
+    if (state is None or (state == "Z" and group is None)) and _gone(pid, starttime, proc_root):
+        return "gone"  # reaped between the reads
     if state == "Z":
-        group = pi.zombie_group(pid)
-        if group is None and not pi.alive(pid, starttime):
-            return "gone"  # reaped between the two reads, not a zombie whose group is unknown
         return "Z" if group == "gone" else f"Z:{group or 'unknown'}"
-    return state
+    return state or "unread"
 
 
 def _running(state: str) -> bool:
-    """A rank that still runs, as against one gone or a lone zombie (state Z)."""
+    """A rank not proven stopped, as against one gone or a lone zombie (state Z)."""
     return state not in ("gone", "Z")
+
+
+def _start(pid: int) -> int:
+    """The rank's start time, which every later reading is checked against."""
+    stat = pi.read_stat(pid)
+    if stat is None:
+        raise RuntimeError(f"the start time of rank process {pid} could not be read")
+    return stat[1]
 
 
 def main(ranks_file: str) -> None:
@@ -70,7 +92,7 @@ def main(ranks_file: str) -> None:
     procs = monarch_actor.this_host().spawn_procs(per_host={"procs": 2})
     procs.initialized.get(timeout=READY_S)
     pids = sorted(procs.spawn("ident", Ident).pid.call().get(timeout=READY_S).values())
-    ranks = [(pid, (pi.read_stat(pid) or (0, 0))[1]) for pid in pids]
+    ranks = [(pid, _start(pid)) for pid in pids]
     children = [(pid, stat[1]) for pid in pi.iter_pids()
                 if (stat := pi.read_stat(pid)) is not None and stat[0] == os.getpid()]
     with open(ranks_file, "w", encoding="utf-8") as handle:

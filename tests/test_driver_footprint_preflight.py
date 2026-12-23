@@ -689,12 +689,12 @@ def test_cluster_rank0_on_the_drivers_own_fabric_ip_is_co_resident(monkeypatch):
     monkeypatch.setattr(socket, "gethostname", lambda: "driver-box")
     monkeypatch.setattr(socket, "getfqdn", lambda *_a: "localhost")
     monkeypatch.setattr(driver_footprint, "_address_is_local",
-                        lambda address: address == "10.10.0.1")
+                        lambda address: address == "192.0.2.1")
     driver_footprint.host_is_local.cache_clear()
-    if not driver_footprint.rank0_co_resident(_cluster_mesh("10.10.0.1")):
+    if not driver_footprint.rank0_co_resident(_cluster_mesh("192.0.2.1")):
         pytest.fail("the driver's own fabric address is this box")
     driver_footprint.host_is_local.cache_clear()
-    if driver_footprint.rank0_co_resident(_cluster_mesh("10.10.0.2")):
+    if driver_footprint.rank0_co_resident(_cluster_mesh("192.0.2.2")):
         pytest.fail("the sibling's fabric address is not this box")
 
 

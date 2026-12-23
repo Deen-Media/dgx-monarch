@@ -238,8 +238,8 @@ def test_host_specific_comfy_dir_wins_over_cluster_default():
 
     config = ClusterConfig(
         hosts=(
-            HostConfig("a", "tcp://10.0.0.1:1", comfy_dir="/srv/a/comfy"),
-            HostConfig("b", "tcp://10.0.0.2:1"),
+            HostConfig("a", "tcp://192.0.2.1:1", comfy_dir="/srv/a/comfy"),
+            HostConfig("b", "tcp://192.0.2.2:1"),
         ),
         comfy_dir="/srv/default/comfy",
     )
@@ -1493,8 +1493,8 @@ def test_failed_cluster_attach_poisons_irreversible_transport(monkeypatch):
     monkeypatch.setattr(
         mesh_mod, "_attach_once", lambda _addresses: (_ for _ in ()).throw(RuntimeError("attach")))
     config = ClusterConfig(
-        hosts=(HostConfig("a", "tcp://10.0.0.1:26600"),),
-        client_bind="tcp://10.0.0.2:0",
+        hosts=(HostConfig("a", "tcp://192.0.2.1:26600"),),
+        client_bind="tcp://192.0.2.2:0",
         auto_heal=False,
         transport_security="trusted_fabric",
     )
@@ -1518,8 +1518,8 @@ def test_enable_transport_exception_poisons_even_if_native_init_was_partial(monk
     monkeypatch.setattr(mesh_mod, "_TRANSPORT_POISON", None)
     monkeypatch.setattr(mesh_mod, "_TRANSPORT_BIND", None)
     config = ClusterConfig(
-        hosts=(HostConfig("a", "tcp://10.0.0.1:26600"),),
-        client_bind="tcp://10.0.0.2:0",
+        hosts=(HostConfig("a", "tcp://192.0.2.1:26600"),),
+        client_bind="tcp://192.0.2.2:0",
         auto_heal=False,
         transport_security="trusted_fabric",
     )
@@ -1555,8 +1555,8 @@ def test_pre_attach_heal_exception_is_retryable_after_transport_enable(monkeypat
     attached = object()
     monkeypatch.setattr(mesh_mod, "_attach_once", lambda _addresses: attached)
     config = ClusterConfig(
-        hosts=(HostConfig("a", "tcp://10.0.0.1:26600"),),
-        client_bind="tcp://10.0.0.2:0",
+        hosts=(HostConfig("a", "tcp://192.0.2.1:26600"),),
+        client_bind="tcp://192.0.2.2:0",
         auto_heal=True,
         transport_security="trusted_fabric",
     )
@@ -1568,7 +1568,7 @@ def test_pre_attach_heal_exception_is_retryable_after_transport_enable(monkeypat
     assert mesh_mod._TRANSPORT_POISON is None
 
     assert mesh_mod._attach_cluster(config) is attached
-    assert enables == ["tcp://10.0.0.2:0"]
+    assert enables == ["tcp://192.0.2.2:0"]
 
 
 def test_enabled_cluster_transport_rejects_a_different_client_bind(monkeypatch):
@@ -1586,19 +1586,19 @@ def test_enabled_cluster_transport_rejects_a_different_client_bind(monkeypatch):
     monkeypatch.setattr(mesh_mod, "_TRANSPORT_BIND", None)
     attached = object()
     monkeypatch.setattr(mesh_mod, "_attach_once", lambda _addresses: attached)
-    host = (HostConfig("a", "tcp://10.0.0.1:26600"),)
+    host = (HostConfig("a", "tcp://192.0.2.1:26600"),)
 
     first = ClusterConfig(
-        hosts=host, client_bind="tcp://10.0.0.2:0", auto_heal=False,
+        hosts=host, client_bind="tcp://192.0.2.2:0", auto_heal=False,
         transport_security="trusted_fabric")
     second = ClusterConfig(
-        hosts=host, client_bind="tcp://10.0.0.3:0", auto_heal=False,
+        hosts=host, client_bind="tcp://192.0.2.3:0", auto_heal=False,
         transport_security="trusted_fabric")
 
     assert mesh_mod._attach_cluster(first) is attached
     with pytest.raises(mesh_mod.MeshAttachError, match="requires a restart"):
         mesh_mod._attach_cluster(second)
-    assert enables == ["tcp://10.0.0.2:0"]
+    assert enables == ["tcp://192.0.2.2:0"]
 
 
 def test_artifact_preflight_marker_hit_skips_identity_io(monkeypatch):

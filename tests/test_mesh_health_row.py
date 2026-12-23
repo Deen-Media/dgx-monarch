@@ -156,7 +156,7 @@ def test_after_a_check_that_found_a_host_holding_them_the_state_blocks_and_every
 
     from dgx_monarch import mesh_liveness, mesh_teardown
 
-    address_a, address_b = "tcp://10.0.0.1:26600", "tcp://10.0.0.2:26600"
+    address_a, address_b = "tcp://192.0.2.1:26600", "tcp://192.0.2.2:26600"
     handle = _handle(replacement_blocked="proc stop timed out")
     handle._block_cause = mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH
     handle.config = SimpleNamespace(hosts=(SimpleNamespace(name="a", address=address_a),
@@ -1016,7 +1016,7 @@ def test_a_dirty_mesh_fails_a_doctor_run_that_is_otherwise_green(monkeypatch, ca
     )
     monkeypatch.setattr(doctor, "_spark_health_rows", lambda _config: [])
     monkeypatch.setattr(doctor.socket, "gethostname", lambda: "driver")
-    monkeypatch.setattr(doctor.socket, "gethostbyname", lambda _name: "10.0.0.1")
+    monkeypatch.setattr(doctor.socket, "gethostbyname", lambda _name: "192.0.2.1")
     monkeypatch.setattr(doctor.shutil, "which", lambda _name: "/usr/bin/rsync")
     monkeypatch.setattr(doctor, "_tcp_probe", lambda *_a, **_kw: False)
     monkeypatch.setattr(
@@ -1034,8 +1034,8 @@ def test_a_dirty_mesh_fails_a_doctor_run_that_is_otherwise_green(monkeypatch, ca
         lambda: _block(abandoned_sample_leases={0: 1}),
     )
     config = ClusterConfig(
-        hosts=(HostConfig(name="worker", address="tcp://10.0.0.2:26600"),),
-        client_bind="tcp://10.0.0.1:0",
+        hosts=(HostConfig(name="worker", address="tcp://192.0.2.2:26600"),),
+        client_bind="tcp://192.0.2.1:0",
         fabric_profile="generic-roce",
         transport_security="trusted_fabric",
         source="test.toml",
@@ -1064,7 +1064,7 @@ def test_an_unanswered_nccl_master_probe_is_never_printed_as_free(monkeypatch, c
     )
     monkeypatch.setattr(doctor, "_spark_health_rows", lambda _config: [])
     monkeypatch.setattr(doctor.socket, "gethostname", lambda: "driver")
-    monkeypatch.setattr(doctor.socket, "gethostbyname", lambda _name: "10.0.0.1")
+    monkeypatch.setattr(doctor.socket, "gethostbyname", lambda _name: "192.0.2.1")
     monkeypatch.setattr(doctor.shutil, "which", lambda _name: "/usr/bin/rsync")
     monkeypatch.setattr(doctor, "_tcp_probe", lambda *_a, **_kw: None)
     monkeypatch.setattr(
@@ -1079,8 +1079,8 @@ def test_an_unanswered_nccl_master_probe_is_never_printed_as_free(monkeypatch, c
     )
     monkeypatch.setattr(mesh_health_row, "fetch_mesh_block", lambda: _block())
     config = ClusterConfig(
-        hosts=(HostConfig(name="worker", address="tcp://10.0.0.2:26600"),),
-        client_bind="tcp://10.0.0.1:0",
+        hosts=(HostConfig(name="worker", address="tcp://192.0.2.2:26600"),),
+        client_bind="tcp://192.0.2.1:0",
         fabric_profile="generic-roce",
         transport_security="trusted_fabric",
         source="test.toml",
@@ -1104,7 +1104,7 @@ def test_an_unanswered_nccl_master_probe_is_never_printed_as_free(monkeypatch, c
 # `dgxm status` exits 0 only for a mesh observed clean, 75 for a view that
 # proves nothing, and 1 for a fault.
 _GREEN_HOST = {"host": "worker", "loop": "running", "port": "open",
-               "address": "10.0.0.2:29500", "mode": "systemd"}
+               "address": "192.0.2.2:29500", "mode": "systemd"}
 
 
 def _status_exit(monkeypatch, block, hosts=(_GREEN_HOST,)):

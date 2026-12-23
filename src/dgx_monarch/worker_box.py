@@ -27,6 +27,7 @@ leads the prompt error with them.
 """
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from . import box_names
@@ -115,6 +116,8 @@ def _note_loss(exc: BaseException, handle: Any) -> None:
 
     if driver_exit.exiting():  # Monarch's exit step stopped the call: no Worker was lost
         return
+    if getattr(exc, LOST_WORKER, None):  # warn_in_wait read it first
+        return
     try:
         loss = worker_loss.read(str(exc))
         if loss is not None:  # the fleet's box names are resolved only for a loss
@@ -124,10 +127,39 @@ def _note_loss(exc: BaseException, handle: Any) -> None:
 
 
 LOSS_WARNED = "_dgxm_loss_warned"
+_WARN_LOCK = threading.Lock()  # a leaf: held only to read and set that flag
+
+
+def warn_in_wait(exc: BaseException, handle: Any) -> None:
+    """``warn_lost_once`` for a wait that evicts the fleet itself; never raises.
+
+    ``MeshHandle._await_or_evict`` (the file identity check, the scheduler's
+    model load, the split VAE decode, a setup, a load, a Fleet job) and the
+    dual render's own round call it ahead of the eviction: a render that holds
+    no sample lease waits there for the dead fleet's stop, and only then does
+    the caller name the box. It says nothing for a Worker's own error, whose
+    text is never read here, for a status poll, which no render waits on
+    (``reconcile_running.caller_does_not_wait``), or for a call that a Reset
+    or another asked-for stop ended, since such a stop can end a process with
+    signal 9 too.
+    """
+    from . import mesh_safety, reconcile_running
+
+    try:
+        if isinstance(getattr(exc, "exception", None), BaseException) or not reconcile_running.caller_waits():
+            return
+        stopping = mesh_safety.token_present(id(handle)) or getattr(handle, "teardown_complete", False)
+        if stopping and not getattr(handle, "_supervision_death_report", None):
+            return
+        _note_loss(exc, handle)
+    except Exception as err:  # the warning is extra; the call's own error still follows
+        log.debug("could not read a lost Worker's error (%r)", err)
+        return
+    warn_lost_once(exc, handle)
 
 
 def warn_lost_once(exc: BaseException, handle: Any) -> None:
-    """One WARNING the moment a render's call fails on a lost Worker, once per fleet; never raises.
+    """One WARNING and one browser toast when a render's call fails on a lost Worker; never raises.
 
     The driver stops the dead fleet once no render holds it (a held lease
     defers the reconcile), and the render that retires the last lease waits
@@ -137,11 +169,18 @@ def warn_lost_once(exc: BaseException, handle: Any) -> None:
     group phase out. A stall eviction never reaches it: collect_sample sends
     a SampleStallError down its own branch, and that text names no Worker
     mesh, so it carries no words. In a two-deep Pipeline render 1's error
-    comes at once and render 2's after the stop, so the line says both. A
-    flag on the handle, set at the first warning and read without a lock,
-    keeps it to one line when a Pipeline's renders fail together on one loss.
-    Once the driver is exiting it says nothing: a call that Monarch's exit
-    step stopped reads like a lost contact, and no Worker was lost.
+    comes at once and render 2's after the stop, so the line says both.
+
+    The toast carries the same line. Monarch's fault hook sends one of its own
+    at the failure when the whole Worker service was killed, in Monarch's
+    words, and none when the box froze or the Worker process died alone. Its
+    fault names no mesh and can come with no call pending, so nothing holds it
+    back: a killed service shows both toasts.
+
+    A flag on the handle, set at the first warning, keeps it to one line and
+    one toast when several calls fail together on one loss. Once the driver is
+    exiting it says nothing: a call that Monarch's exit step stopped reads like
+    a lost contact, and no Worker was lost.
     """
     from . import driver_exit
 
@@ -149,14 +188,19 @@ def warn_lost_once(exc: BaseException, handle: Any) -> None:
         return
     try:
         words = lost_worker_words(exc)
-        if not words or getattr(handle, LOSS_WARNED, False):
+        if not words:
             return
-        setattr(handle, LOSS_WARNED, True)
+        with _WARN_LOCK:  # a Fleet's jobs and a split decode's ranks each fail on a thread of their own
+            if getattr(handle, LOSS_WARNED, False):
+                return
+            setattr(handle, LOSS_WARNED, True)
+        from . import fault_repeats
         from .reconcile_running import lost_fleet_stop_s
 
-        log.warning("%s The driver stops that fleet once no render holds it; a render still waiting "
-                    "on it gets its error when that stop ends, within about %.0f s.", words,
-                    lost_fleet_stop_s())
+        line = (f"{words} The driver stops that fleet once no render holds it; a render still waiting "
+                f"on it gets its error when that stop ends, within about {lost_fleet_stop_s():.0f} s.")
+        log.warning("%s", line)
+        fault_repeats.show(line)
     except Exception as err:  # the warning is extra; the render's own error still follows
         log.debug("could not warn of a lost Worker (%r)", err)
 

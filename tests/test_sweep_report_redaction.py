@@ -162,7 +162,7 @@ def test_a_recorded_driver_the_config_does_not_name_is_redacted(tmp_path):
 
 
 ULA = ":".join(["fd7a", "115c", "a1e0"]) + "::12"
-LINK_LOCAL = "fe80::1%enp1s0"
+LINK_LOCAL = _v6("fe80", "", "1")
 
 
 def test_every_drivers_name_is_redacted_when_the_records_come_from_two_builds(tmp_path):
@@ -188,12 +188,12 @@ def test_every_drivers_name_is_redacted_when_the_records_come_from_two_builds(tm
 
 
 def test_private_ipv6_and_a_rig_name_in_another_case_are_redacted(tmp_path):
-    finding = (f"cold leg: peer {ULA} and {LINK_LOCAL} lost; {SIBLING.upper()} and "
+    finding = (f"cold leg: peer {ULA} and {LINK_LOCAL}%enp1s0 lost; {SIBLING.upper()} and "
                f"{LOCAL.title()} stopped; ::1 stays")
     code, out = _report(tmp_path, "http://127.0.0.1:8191", finding)
     assert code == 0
     text = _both(out)
-    for gone in (ULA, "fe80::1", SIBLING.upper(), LOCAL.title()):
+    for gone in (ULA, LINK_LOCAL, SIBLING.upper(), LOCAL.title()):
         assert gone not in text, gone
     assert "::1 stays" in text
 
