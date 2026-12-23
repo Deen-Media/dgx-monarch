@@ -28,7 +28,8 @@ import json
 import os
 import socket
 import time
-from contextlib import nullcontext
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any
 
@@ -37,7 +38,8 @@ from monarch.actor import concurrent_endpoint
 from ..log import get_logger
 from ..transfer_utils import failure_summary
 from ..vae_decode_code import NoCensus
-from ..vae_decode_env import Decline, adopted, describe, mismatches, qualified
+from ..vae_decode_env import Decline, adopted, describe, kitchen, mismatches, qualified
+from ..vae_decode_flags import chosen
 from ..vae_decode_piece import random_state_kept
 from ..vae_decode_plan import pretouched_cpu
 from ..vae_decode_protocol import SCHEMA, require_envelope, require_evidence
@@ -267,12 +269,29 @@ def _decode(worker: Any, held: ResidentVae, spec: UnitRequest) -> Any:
         except NoCensus as exc:
             raise Decline(str(exc)) from exc
         latent = spec.input.to(vae.device)
-        if device_context is not None:
-            with device_context(vae.device):
-                out = _run_unit(fsm, spec, latent)
-        else:
+        with _one_formula(mm), device_context(vae.device) if device_context is not None else nullcontext():
             out = _run_unit(fsm, spec, latent)
     return pretouched_cpu(out)
+
+
+@contextmanager
+def _one_formula(mm: Any) -> Iterator[None]:
+    """Let a unit fail where ComfyUI's attention would go on by another formula, after an out-of-memory error.
+
+    That formula rounds differently, so the driver must not blend in what it computes. ComfyUI asks
+    ``raise_non_oom`` before each such change. Its ordinary attention without torch's calls the same functions.
+    """
+    stock = mm.raise_non_oom
+
+    def always(exc: BaseException) -> None:
+        stock(exc)
+        raise exc
+
+    mm.raise_non_oom = always
+    try:
+        yield
+    finally:
+        mm.raise_non_oom = stock
 
 
 def _run_unit(fsm: Any, spec: UnitRequest, latent: Any) -> Any:
@@ -333,7 +352,8 @@ def run(worker: Any, request: object) -> dict:
             raise Decline("comfy_managed residency is on in this actor")
         spec = _validated(request)
         held, loaded = _resident(worker, spec)
-        problems = mismatches(spec.env, held.env)
+        # These can change after the load. adopted() reads what else can change at every unit.
+        problems = mismatches(spec.env, {**held.env, "kitchen": kitchen(), **chosen()})
         if problems:
             raise Decline("; ".join(problems))
         _same_code(request, held.vae, reply)

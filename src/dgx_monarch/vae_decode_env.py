@@ -42,7 +42,7 @@ from .vae_decode_loader import as_handed, handed, in_file_order
 
 log = get_logger("dgx_monarch.vae_decode")
 COMPARED = ("comfy", "torch", "cuda", "kitchen", "einops", "vae_class", "gpu", "nvidia_driver", "cudnn",
-            "variables")
+            "replaced_kernels", "variables")
 # (scope, error kind) pairs already logged by warn_once; a scope's pairs go when forget(scope) runs.
 _WARNED: set[tuple[str, str]] = set()
 _WARNED_LOCK = threading.Lock()
@@ -67,12 +67,18 @@ def _dist_version(*names: str) -> str:
     return "absent"
 
 
-def _kitchen() -> str:
-    """The comfy-kitchen release and its enabled backends in the order it tries them, which picks each kernel."""
+def kitchen() -> str:
+    """The comfy-kitchen release and its enabled backends in the order it tries them, which picks each kernel.
+
+    ``comfy_kitchen.use_backend`` puts one before all of them, in its own thread. Call this in the thread that decodes.
+    """
     release, module = _dist_version("comfy-kitchen", "comfy_kitchen"), sys.modules.get("comfy_kitchen")
     try:
-        return release if module is None else (
-            f"{release} {','.join(filter(module.registry.is_available, module.registry._priority))}")
+        if module is None:
+            return release
+        order, first = module.registry._priority, getattr(module.registry._thread_local, "backend_override", None)
+        return (f"{release} {','.join(filter(module.registry.is_available, order))}"
+                f"{f', in this thread {first} first' if first else ''}")
     except Exception as exc:
         raise Decline(f"comfy-kitchen's enabled backends cannot be read ({type(exc).__name__}: {exc})") from exc
 
@@ -142,24 +148,31 @@ def describe(vae: Any) -> dict[str, Any]:
     import torch
 
     fsm = vae.first_stage_model
+    try:
+        flags = backend_flags()
+    except RuntimeError as exc:  # torch's older names for a precision raise after one of the newer ones was set
+        raise Decline("torch's float32 precision was set through its newer fp32_precision setting, "
+                      "which a split cannot carry") from exc
     return {
         "comfy": loaded_comfy_commit(),
         "torch": str(torch.__version__),
         "cuda": str(torch.version.cuda),
-        "kitchen": _kitchen(),
+        "kitchen": kitchen(),
         "einops": _dist_version("einops"),
         "vae_class": qualified(type(fsm)),
         "attention": attention_bindings(fsm),
-        "flags": backend_flags(),
+        "flags": flags,
         **machine(getattr(vae, "device", None)),
     }
 
 
 def require_unchanged(vae: Any, sent: dict[str, Any]) -> None:
-    """``NoCensus`` unless this driver's environment is still the one it sent. An unreadable one is a reason too:
-    torch raises for some mixes of its older and newer precision settings, and that must not fail the decode."""
+    """``NoCensus`` unless this driver's environment is still the one it sent. An unreadable one is a reason too,
+    and must not fail the decode."""
     try:
         here = describe(vae)
+    except Decline as exc:
+        raise NoCensus(str(exc)) from exc
     except Exception as exc:
         raise NoCensus(f"the driver decode environment cannot be read ({type(exc).__name__}: {exc})") from exc
     if here != sent:

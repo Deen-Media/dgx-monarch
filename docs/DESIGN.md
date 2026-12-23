@@ -2112,17 +2112,28 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   default dtype (`vae_decode_flags.py`). ComfyUI sets that order itself for
   large inputs only, and the kernels round differently. The variable
   `TORCH_BLAS_PREFER_CUBLASLT` picks the matrix library on one machine; the
-  driver's choice travels all the same. The start option itself is compared below, so a driver started with
+  driver's choice travels all the same. A setting that torch only reports, such
+  as whether a FlashAttention 3 kernel is registered in this process, cannot be
+  put there by a Worker, and a difference is a decline. The start option itself is compared below, so a driver started with
   `--deterministic` decodes alone, since no Worker has that option, and the
   reason names it. A different
   ComfyUI commit, torch or CUDA build, comfy-kitchen or einops release, VAE class,
-  GPU, NVIDIA driver version or cuDNN library is a decline. So is a variable
-  that NVIDIA's libraries or torch's use of them read, such as
-  `NVIDIA_TF32_OVERRIDE`, when it is set on the driver alone. A Worker starts
+  GPU, NVIDIA driver version or cuDNN library is a decline. So is another set
+  of GPU kernels that torch replaced at its import by ones built with a Python
+  package. It does that for some releases of NVIDIA's CUTLASS package alone,
+  and MiniMax H3's decoder and LTX's diffusion decoder call such a kernel,
+  torch's RMS norm. So is a variable
+  that torch, NVIDIA's libraries or oneDNN read, such as
+  `NVIDIA_TF32_OVERRIDE`, when it is set on the driver alone. Code in a process
+  can change these two after the VAE is loaded, so a Worker reads them at every
+  unit. A Worker starts
   without them (`cli/worker_process_env.py`), and it cannot take them over,
   since a library reads them when it likes. So are other enabled comfy-kitchen backends or another order of
   them, since the first one that takes a call computes it, and an attention
-  kernel the Worker cannot run (`vae_decode_env.py`). A Worker records the revision after importing
+  kernel the Worker cannot run (`vae_decode_env.py`). comfy-kitchen's order can
+  change after the VAE is loaded, also for one thread alone
+  (`comfy_kitchen.use_backend`), so a Worker reads it again at every unit, in
+  the thread that decodes. A Worker records the revision after importing
   `comfy.model_management`. The driver records it when ComfyUI loads this
   package. Both identify the checkout from loaded package and module paths,
   including a namespace package without an initializer. Only one consistent
@@ -2229,8 +2240,12 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   function looks like torch's own. A compiled function must belong to one
   of the libraries or to Python. Any other callable object or descriptor
   ends the split. einops and comfy-kitchen reach their implementation through
-  a table and not by name, so einops' torch backend and each backend's version
-  of a comfy-kitchen function that the decoder calls are checked as well. A
+  a table and not by name, so einops' torch backend and each enabled backend's
+  version of a comfy-kitchen function that the decoder calls are checked as
+  well, also where the decoder reaches it through ComfyUI's own module, as
+  MiniMax H3 does (`comfy.quant_ops.ck`). A backend that is switched off
+  answers no call and is not checked. ComfyUI switches the triton one off on a
+  CUDA host unless `--enable-triton-backend` is given. A
   kernel that an extension registers for one of torch's own operators, through
   `torch.library` or from compiled code, is not detected. Two things are excused: a helper a library adds to a
   torch class under a name that neither the class nor a base of it defines
@@ -2244,6 +2259,7 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   whose class is neither `torch.nn.Parameter` nor `torch.Tensor`.
   `torch.backends.cudnn.benchmark`, which `--fast autotune` turns on, ends it
   too: with it each process picks its convolution kernels by its own timing.
+  `torch.cuda.tunable` does the same for matrix products and ends it as well.
 
   ComfyUI's code is compared, not trusted, so a function counts as ComfyUI's
   only when it is in the file of its module in the loaded ComfyUI folder
@@ -2309,8 +2325,10 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   stock uses of invocation-local inputs, and verified stock
   infrastructure helpers and module constructors
   (`vae_decode_declarations.py`). MiniMax H3 checks also verify live
-  stock definitions for `decode_temporal`, `_adaptive_decode`, and
-  `_decode_pixels` at both the driver and Worker boundaries.
+  stock definitions for all seven functions of its class that get a unit's
+  latent or pixels, at both the driver and Worker boundaries:
+  `decode_temporal`, `_adaptive_decode`, `_decode_pixels`, `tiled_decode`,
+  `_decode_tile_row`, `blend` and `_finalize_pixels`.
 
   A decoder can also count units through an option on a child module.
   The census checks stores and deletes against instance settings and
@@ -2389,6 +2407,18 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   compare normally or the decoder stays local.
   Memory pressure may still change which kernel
   runs on a GPU. The CPU checks cannot establish that those outputs match.
+  One such change is known and closed: where ComfyUI's attention runs out of
+  memory it goes on with a formula in smaller steps, which rounds differently.
+  On a Worker that error ends the unit instead, and the driver decodes it
+  (`actor/vae_decode.py`).
+
+  On a CUDA host ComfyUI defines another attention function than on a CPU. It
+  hands torch a list of the attention kernels to try, in order, and on newer
+  releases it looks for another order for some GPUs under Windows. The census
+  compares the content of both and does not ask how they are used, since torch
+  only goes through them. CPU tests run every family with that function on
+  both sides (`tests/test_vae_decode_gpu_host.py`); the kernels themselves only
+  a GPU can run.
 
   Each attention binding has its own location and digest. The Worker resolves
   the driver's choice, checks the locations and code, then installs the

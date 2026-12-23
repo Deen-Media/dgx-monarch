@@ -24,6 +24,7 @@ import os
 import sys
 import threading
 import types
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -263,7 +264,9 @@ def test_a_driver_vae_on_the_cpu_keeps_the_whole_decode(comfy, vae_file, vae_fol
 
 def test_a_decode_environment_the_driver_cannot_read_ends_the_split_not_the_decode(comfy, vae_file, vae_folder,
                                                                                     armed, monkeypatch, caplog):
-    """Torch's precision getter raises once code mixed its legacy and new TF32 settings."""
+    """Torch's precision getter raises once code mixed its legacy and new TF32 settings. The record says why."""
+    from dgx_monarch import vae_decode_telemetry
+
     (vae_folder / "wan_small.safetensors").write_bytes(vae_file.read_bytes())
     vae = load_vae("wan_small.safetensors")
     vae.device = torch.device("cuda", 0)
@@ -281,8 +284,15 @@ def test_a_decode_environment_the_driver_cannot_read_ends_the_split_not_the_deco
     assert wrapped(vae, latent, **TILED) == "stock"
     assert len(stock) == 1 and stock[0] is latent
     assert armed.seen == []
-    assert any("runs here" in record.getMessage() and record.levelno == logging.WARNING
-               for record in caplog.records), caplog.text
+    record = vae_decode_telemetry.last()
+    assert record["reason"].startswith("torch's float32 precision was set through its newer fp32_precision setting")
+    assert record["family"] == "wan21" and not record["split"]
+    assert not [line for line in caplog.records if line.levelno >= logging.WARNING], caplog.text
+    # A fault that nobody foresaw ends the split too, with a warning.
+    monkeypatch.setattr(vae_decode_env, "describe", lambda _vae: {}["unforeseen"])
+    assert wrapped(vae, latent, **TILED) == "stock"
+    assert len(stock) == 2 and armed.seen == []
+    assert any("runs here" in line.getMessage() and line.levelno == logging.WARNING for line in caplog.records), caplog.text
 
 
 def test_a_vae_with_quantized_layers_stays_on_the_driver(comfy, vae_file):
@@ -600,6 +610,8 @@ def test_a_real_vae_file_splits_through_the_installed_wrapper_with_the_census_on
 
     worker = SimpleNamespace(rank=1, world=2, _setup_key=("topology",), _active_worker_args={}, uma_reserve_gb=0.0)
     monkeypatch.setattr(vae_decode, "_available_bytes", lambda: 64 << 30)  # no host reading in a test
+    # A Worker changes a function of its ComfyUI while it decodes, in a process of its own. Here the driver would see it.
+    monkeypatch.setattr(vae_decode, "_one_formula", lambda _mm: nullcontext())
     sent, replies = [], []
 
     class _WorkerRanks(_Ranks):
@@ -690,6 +702,8 @@ def test_a_helper_of_the_vaes_module_rebound_on_the_driver_alone_keeps_every_uni
 
     worker = SimpleNamespace(rank=1, world=2, _setup_key=("topology",), _active_worker_args={}, uma_reserve_gb=0.0)
     monkeypatch.setattr(vae_decode, "_available_bytes", lambda: 64 << 30)  # no host reading in a test
+    # A Worker changes a function of its ComfyUI while it decodes, in a process of its own. Here the driver would see it.
+    monkeypatch.setattr(vae_decode, "_one_formula", lambda _mm: nullcontext())
     replies = []
     package = sys.modules["comfy.ldm.wan"]
     swap_lock = threading.Lock()

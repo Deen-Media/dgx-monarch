@@ -18,6 +18,7 @@ ComfyUI is not importable.
 from __future__ import annotations
 
 import inspect
+import re
 import sys
 from contextlib import contextmanager
 from types import CellType, FunctionType
@@ -449,25 +450,65 @@ def test_an_encode_that_rearranges_minimax_h3s_encoder_does_not_end_the_split(
         worker.ask("drop")
 
 
-@pytest.mark.parametrize("name, value", [
-    ("decode_temporal", "z"), ("_adaptive_decode", "z"), ("tiled_decode", "z"), ("_decode_tile_row", "z_row"),
-    ("_decode_pixels", "z"), ("blend", "a"), ("_finalize_pixels", "part"),
-])
-def test_a_later_h3_whose_decode_uses_the_encoder_stays_on_the_driver(
-        comfy, vae_folder, wrappers, ranks, monkeypatch, name, value):
-    """These are all of the class's functions that get a unit's latent or pixels.
+# All functions of the class that get a unit's latent or pixels: the name of it there, and a pattern and its replacement
+# after which the function no longer reads a device or the free memory, where other checks would meet it.
+H3_FUNCTIONS = {
+    "decode_temporal": ("z", "", ""), "_adaptive_decode": ("z", "", ""), "_decode_pixels": ("z", "", ""),
+    "tiled_decode": ("z", r"torch\.empty\((.*), dtype=tile\.dtype, device=tile\.device\)", r"tile.new_empty((\1))"),
+    "_decode_tile_row": ("z_row", r"comfy\.model_management\.get_free_memory\(z_row\.device\)", "1 << 40"),
+    "blend": ("a", r"torch\.arange\(blend_extent, device=b\.device, dtype=b\.dtype\)", "b.new_tensor(range(blend_extent))"),
+    "_finalize_pixels": ("part", r"\.to\(device=part\.device, dtype=torch\.float32\)", ".to(part)"),
+}
 
-    The order check leaves the encoder's weights out, so a decode that uses
-    them must not split until these functions are reviewed again.
+
+def _another_release(monkeypatch, name, change):
+    """Rebuild a function of ComfyUI's MiniMax H3 VAE from its own text, with ``change`` made to the body.
+
+    It gets the line it has in ComfyUI's file, where the review reads what it
+    should be. The import comes first there too, because CPython encodes a
+    call on an imported module in its own way.
     """
     from comfy.ldm.minimax import vae as minimax
 
+    fn = vars(minimax.MiniMaxH3VideoVAE)[name]
+    head, body = inspect.getsource(fn).split("\n", 1)
+    above = "import math, torch, comfy\n" + "\n" * (fn.__code__.co_firstlineno - 3)
+    made = comfys_own(monkeypatch, minimax, f"{above}class MiniMaxH3VideoVAE:\n{head}\n{change(body)}")
+    rebuilt = vars(made["MiniMaxH3VideoVAE"])[name]
+    assert rebuilt.__code__.co_firstlineno == fn.__code__.co_firstlineno
+    monkeypatch.setattr(minimax.MiniMaxH3VideoVAE, name, rebuilt)
+
+
+def test_the_h3_functions_rebuilt_as_they_are_still_split(comfy, vae_folder, wrappers, ranks, monkeypatch):
+    """So the next test refuses what it changes and not how it changes it."""
     channels = save_for_load_vae("minimax_h3", vae_folder / "small.safetensors")
     as_served(monkeypatch)
-    head, body = inspect.getsource(vars(minimax.MiniMaxH3VideoVAE)[name]).split("\n", 1)
-    made = comfys_own(monkeypatch, minimax, (
-        f"class MiniMaxH3VideoVAE:\n{head}\n        {value} = {value} + self.encoder.conv_in.weight.mean()\n{body}"))
-    monkeypatch.setattr(minimax.MiniMaxH3VideoVAE, name, vars(made["MiniMaxH3VideoVAE"])[name])
+    for name in H3_FUNCTIONS:
+        _another_release(monkeypatch, name, lambda body: body)
+
+    def node():
+        with small_sizes(), gpu_defaults():
+            vae = load_vae("small.safetensors")
+        _splits(comfy, vae, *_decode_of(vae, "minimax_h3", channels), decodes=1)
+
+    in_prompt(node)
+
+
+@pytest.mark.parametrize("name", H3_FUNCTIONS)
+def test_a_later_h3_whose_decode_uses_the_encoder_stays_on_the_driver(
+        comfy, vae_folder, wrappers, ranks, monkeypatch, name):
+    """The order check leaves the encoder's weights out, so a decode that uses them must not split until these
+    functions are reviewed again."""
+    value, pattern, instead = H3_FUNCTIONS[name]
+
+    def with_the_encoder(body):
+        assert not pattern or re.search(pattern, body)
+        body = re.sub(pattern, instead, body) if pattern else body
+        return f"        {value} = {value} + self.encoder.conv_in.weight.mean()\n{body}"
+
+    channels = save_for_load_vae("minimax_h3", vae_folder / "small.safetensors")
+    as_served(monkeypatch)
+    _another_release(monkeypatch, name, with_the_encoder)
 
     def node():
         with small_sizes(), gpu_defaults():
@@ -477,7 +518,8 @@ def test_a_later_h3_whose_decode_uses_the_encoder_stays_on_the_driver(
         image = getattr(vae, entry)(latent, **options)
         record = vae_decode_telemetry.last()
         assert not record["split"] and not record["remote"] and same_bytes(image, stock), record
-        assert any(word in record["reason"] for word in ("unreviewed", "unchecked", "unverified")), record
+        said = rf"unreviewed (definition for comfy\.ldm\.minimax\.vae\.MiniMaxH3VideoVAE\.)?{name}\b"
+        assert re.search(said, record["reason"]), record
 
     in_prompt(node)
 

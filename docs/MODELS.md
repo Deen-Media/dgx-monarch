@@ -2676,7 +2676,9 @@ Each decode logs whether it split and gives the reason when it stayed local
   library, einops release and comfy-kitchen release with
   the same backends enabled, so a driver started with
   `--enable-triton-backend` does not split. Nor does one that runs with a
-  variable NVIDIA's libraries read, such as `NVIDIA_TF32_OVERRIDE`.
+  variable that torch or its libraries read, such as `NVIDIA_TF32_OVERRIDE`.
+  If you install NVIDIA's CUTLASS package (`nvidia-cutlass-dsl`), install the
+  same release on both, since torch builds some of its GPU kernels with it.
   While two machines have different NVIDIA driver versions, the ComfyUI
   machine decodes alone and the log line names both versions; bring both
   machines to the same driver version to split again.

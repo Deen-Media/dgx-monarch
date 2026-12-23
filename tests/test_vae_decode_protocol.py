@@ -25,6 +25,7 @@ def pair(monkeypatch):
                           memory_used_decode=lambda *_: 1)
     comfy = ModuleType("comfy")
     comfy.model_management = ModuleType("comfy.model_management")
+    comfy.model_management.raise_non_oom = lambda _exc: None  # the unit replaces it while it decodes
     monkeypatch.setitem(sys.modules, "comfy", comfy)
     monkeypatch.setitem(sys.modules, "comfy.model_management", comfy.model_management)
     held = SimpleNamespace(vae=vae, env=environment(), load_s=0)

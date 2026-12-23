@@ -82,6 +82,7 @@ def test_a_worker_uses_the_real_driver_binding_or_declines(monkeypatch, retained
     monkeypatch.setattr(env, "_registry", dict)
     comfy = ModuleType("comfy")
     comfy.model_management = ModuleType("comfy.model_management")
+    comfy.model_management.raise_non_oom = lambda _exc: None  # the unit replaces it while it decodes
     monkeypatch.setitem(sys.modules, "comfy", comfy)
     monkeypatch.setitem(sys.modules, "comfy.model_management", comfy.model_management)
     driver = _side(retained if stale in ("driver", "both") else None, "stock" if stale == "worker" else "selected",

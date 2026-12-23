@@ -3472,7 +3472,11 @@ sections after them list every change.
   before it finished`, and `dgxm doctor` does not show it as the last decode.
 - Worker-assisted VAE decode compares comfy-kitchen's enabled backends as well
   as its release, so a driver started with `--enable-triton-backend` decodes
-  alone, since no Worker enables that backend.
+  alone, since no Worker enables that backend. A Worker reads them again at
+  every unit, with the order that a custom node chose for one thread.
+- When a Worker runs out of memory inside ComfyUI's attention, the driver
+  decodes that unit. ComfyUI itself would go on with a formula in smaller
+  steps, which rounds differently.
 - Worker-assisted VAE decode also carries over which of torch's attention
   kernels the driver allows, their order, and torch's default dtype. A custom
   node could change them in the driver alone, and the Workers' tiles would then
@@ -3481,8 +3485,10 @@ sections after them list every change.
   matrix products (`TORCH_BLAS_PREFER_CUBLASLT` among the ways to set it) and
   which kernel it takes for a depthwise convolution. A Worker with another GPU,
   another NVIDIA driver version or another cuDNN library than the driver
-  decodes nothing, and the log line names the difference. The same holds while
-  ComfyUI runs with a variable that NVIDIA's libraries read, such as
+  decodes nothing, and the log line names the difference. So does one whose
+  torch replaced other GPU kernels at its import, which depends on the release
+  of NVIDIA's CUTLASS package that is installed. The same holds while
+  ComfyUI runs with a variable that torch or its libraries read, such as
   `NVIDIA_TF32_OVERRIDE`, since a Worker starts without it.
 - On unified memory, the memory freed before a VAE decode now covers the
   padding that ComfyUI's Seamless Tiling (VAE) node adds from 0.49.1 on.
@@ -3493,8 +3499,10 @@ sections after them list every change.
   call, and one behind a torch decorator. The same holds for an attention
   function from a custom node or an installed attention package, so MiniMax
   H3's VAE does not split under `--use-sage-attention`. The decode also stays
-  on the driver inside `torch.autocast`, with `--fast autotune`, and after a
-  custom node rearranged the VAE's weights in memory. The log line gives the
+  on the driver inside `torch.autocast`, with `--fast autotune` or
+  `torch.cuda.tunable` on, and after a custom node rearranged the VAE's weights
+  in memory (MiniMax H3 under DynamicVRAM still splits, because the loader hands
+  its decoder the weights in the file's order). The log line gives the
   reason and, where it can, names the function
   ([TROUBLESHOOTING #140](docs/TROUBLESHOOTING.md#140-a-vae-decode-did-not-split-over-the-workers)).
 - Worker-assisted VAE decode compares a result as well: at every split decode

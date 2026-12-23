@@ -126,6 +126,8 @@ _PLACEMENT_CONSUMERS: dict[str, frozenset[str]] = {
         "0ddd3f91ab8caa024870c1ad0c6f0ba922863631c6c9967fb4dc89cbd0af31e1",
         "e2bf158c9b4732389f44a6f867f53a9796a5dc02d97ac1e7e937349b5a33d4c3",
     }),
+    # The one ComfyUI defines on a CUDA host. It looks for the GPU's own order of attention kernels, set under Windows only.
+    "comfy.ops.scaled_dot_product_attention": frozenset({"59ed2b9d0373fac8a5b1bf94a87bce580e4f709b6930c894ec364b7f535417ee"}),
     "comfy.pinned_memory._steal_pin": frozenset({"6c437a7c73371c336f472c7266f0f2563c9ee635cbbfc6d550871038ab3f1c4c"}),
     "comfy.pinned_memory.get_pin": frozenset({"8620d6e1bb37fa309c7f2b40ad14d41632cc6ce87f1b0ea4de1467730e86b4be"}),
     "comfy.rmsnorm.rms_norm": frozenset({"f44d7270fa70b234bcc39279a766b9f5c18c4d88ecc62749259c4b5a967060ab"}),
@@ -215,7 +217,8 @@ def _compiled_placement(path: Path, name: str, line: int, stamp: tuple[int, ...]
     if len(parts) != line:
         return None
     owner, _, method = name.rpartition(".")
-    indent = b"    " * name.count(".")
+    nested = 3 if role == "comfy.ops.scaled_dot_product_attention" else name.count(".")  # inside try and two ifs
+    indent = b"    " * nested
     lines = parts[-1].split(b"\n", 1026)
     if role == "comfy.ops.disable_weight_init._zero_init_parameter":
         if not lines or lines[0] != indent + b"@staticmethod":

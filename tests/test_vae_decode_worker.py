@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from dgx_monarch import vae_decode_census, vae_decode_env
+from dgx_monarch import vae_decode_census, vae_decode_env, vae_decode_flags
 from dgx_monarch.actor import vae_decode
 from dgx_monarch.vae_decode_plan import pretouched_cpu
 from vae_decode_wire_helpers import destination, environment
@@ -79,6 +79,7 @@ def _held(env=None):
 @pytest.fixture
 def comfy_stub(monkeypatch):
     management = types.ModuleType("comfy.model_management")
+    management.raise_non_oom = lambda _exc: None  # the unit replaces it while it decodes
     management.soft_empty_cache = lambda: None
     comfy = types.ModuleType("comfy")
     comfy.model_management = management
@@ -175,6 +176,23 @@ def test_a_different_decode_environment_is_declined(monkeypatch, comfy_stub):
     reply = vae_decode.run(_worker(), _request(env=environment(torch="2.11.0", comfy="426f5eea5abc")))
     assert reply["ok"] is False
     assert reply["reason"] == "torch '2.12.0+cu132' differs from the driver's '2.11.0'"
+
+
+@pytest.mark.parametrize("name, value, said", [
+    ("NVIDIA_TF32_OVERRIDE", "0", "variables 'NVIDIA_TF32_OVERRIDE=0' differs from the driver's 'none'"),
+    ("_replaced_kernels", "_fused_rms_norm by cutedsl 4.8.0", "replaced_kernels '_fused_rms_norm by cutedsl 4.8.0' differs"),
+])
+def test_what_a_process_can_change_after_the_load_is_read_at_every_unit(monkeypatch, comfy_stub, name, value, said):
+    """A Worker keeps its VAE from one decode to the next, and code in its process can change these meanwhile."""
+    request, held = _request(), _held()
+    monkeypatch.setattr(vae_decode, "_resident", lambda worker, spec: (held, False))
+    monkeypatch.setattr(vae_decode, "_same_code", lambda *_args: pytest.fail("the unit went on"))
+    if name.isupper():
+        monkeypatch.setenv(name, value)
+    else:
+        monkeypatch.setattr(vae_decode_flags, name, lambda: value)
+    reply = vae_decode.run(_worker(), request)
+    assert reply["ok"] is False and said in reply["reason"]
 
 
 @pytest.mark.parametrize("flag", ["noncausal", "not_video"])
@@ -383,4 +401,5 @@ def test_the_compared_fields_and_their_text():
     here = {**driver, "kitchen": "0.2.37"}
     assert vae_decode_env.mismatches(driver, here) == ["kitchen '0.2.37' differs from the driver's '0.2.40'"]
     assert vae_decode_env.COMPARED == (
-        "comfy", "torch", "cuda", "kitchen", "einops", "vae_class", "gpu", "nvidia_driver", "cudnn", "variables")
+        "comfy", "torch", "cuda", "kitchen", "einops", "vae_class", "gpu", "nvidia_driver", "cudnn", "replaced_kernels",
+        "variables")

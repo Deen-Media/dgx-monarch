@@ -147,6 +147,8 @@ def _table(value: Any, reader: _Reader, out: dict[str, str], scope: frozenset[st
         return text
     if cls is getattr(sys.modules.get("torch"), "dtype", None):
         return str(value)
+    if cls is getattr(sys.modules.get("torch.nn.attention"), "SDPBackend", None):
+        return f"{qualified(cls)}.{value.name}"  # a compiled enum
     if (es := safe_enum_state(value, cls)) is not None and (ec := safe_enum_class(cls)) is not None:
         from .vae_decode_graph import _ext_digest
 
@@ -194,6 +196,11 @@ _BOOKKEEPING = {
     ("comfy.model_management", "models_for_pin_eviction"): {"current_loaded_models"},
     ("comfy.model_management", "reset_cast_buffers"): {"current_loaded_models"},
 }
+
+
+# On a CUDA host ComfyUI's attention function hands these to torch's sdpa_kernel, which only goes through them: the
+# attention kernels in the order to try them, and other orders for some GPUs under Windows. Their content is compared.
+_READ_ONLY = {("comfy.ops", "SDPA_BACKEND_PRIORITY"), ("comfy.ops", "SDPA_PRIORITY_OVERRIDES")}
 
 
 def _bookkeeping(fn: types.FunctionType, module: str, name: str, value: Any) -> bool:
@@ -271,7 +278,9 @@ def _follow(reader: _Reader, out: dict[str, str], scope: frozenset[str], owners:
                     text = hashlib.sha256(text.encode()).hexdigest()
             elif is_type(value, (dict, list, tuple, set, frozenset)):
                 table = _table(value, reader, out, scope, [4096], caller=fn)
-                if reader.entry is not None:
+                if (module, name) in _READ_ONLY:
+                    pass
+                elif reader.entry is not None:
                     table_use(fn, read, value)
                 else:
                     reader.table_reads.append((fn, read, value))

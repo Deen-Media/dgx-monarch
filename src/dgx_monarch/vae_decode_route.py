@@ -240,13 +240,19 @@ def _open(vae: Any, samples: Any, entry: str) -> _Route | None:
         publish(record)
         return None
     from .vae_decode_census import for_driver
-    from .vae_decode_env import describe
+    from .vae_decode_env import Decline, describe
     code, record.reason = for_driver(vae, lambda why: log.warning(
         "Worker-assisted VAE decode is off for this VAE while this holds: %s", why))
     if code is None:
         publish(record)
         return None
-    return _Route(handle, family, vae, ranks, source, describe(vae), record, code)
+    try:
+        environment = describe(vae)
+    except Decline as why_not:
+        record.reason = str(why_not)
+        publish(record)
+        return None
+    return _Route(handle, family, vae, ranks, source, environment, record, code)
 
 
 def _decode_device(vae: Any) -> str | None:

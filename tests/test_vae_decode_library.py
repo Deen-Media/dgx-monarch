@@ -17,7 +17,7 @@ from torch.utils._python_dispatch import TorchDispatchMode
 from dgx_monarch.vae_decode_attention import check_attention, sites
 from dgx_monarch.vae_decode_census import census
 from dgx_monarch.vae_decode_code import NoCensus
-from dgx_monarch.vae_decode_outside import _only_added, cached, check_library
+from dgx_monarch.vae_decode_outside import _only_added, cached, check_library, check_overrides
 from test_vae_decode_coverage import _generated
 from test_vae_decode_outside import FAMILIES, OUTSIDE, _pack
 from test_vae_decode_split_comfy import comfy as comfy
@@ -283,14 +283,30 @@ def test_a_cached_function_under_comfyuis_name_ends_the_split(comfy, case, name,
     assert census(vae) == stock
 
 
-def test_kernels_chosen_by_timing_end_the_split(comfy, monkeypatch):
+@pytest.mark.parametrize("owner, name, value, said", [
+    (torch.backends.cudnn, "benchmark", True, "--fast autotune"),
+    (torch._C, "_cuda_tunableop_is_enabled", lambda: True, "torch.cuda.tunable is on"),
+])
+def test_kernels_chosen_by_timing_end_the_split(comfy, monkeypatch, owner, name, value, said):
     vae = _vae(comfy, "wan21")
     stock = census(vae)
     with monkeypatch.context() as patch:
-        patch.setattr(torch.backends.cudnn, "benchmark", True)
-        with pytest.raises(NoCensus, match="--fast autotune"):
+        patch.setattr(owner, name, value, raising=False)  # a torch without CUDA lacks the second one
+        with pytest.raises(NoCensus, match=said):
             census(vae)
     assert census(vae) == stock
+
+
+def test_torchs_own_switch_for_kernels_chosen_by_timing_is_the_one_read():
+    if not torch.backends.cuda.is_built():
+        pytest.skip("a torch without CUDA has no such switch")
+    torch.cuda.tunable.enable(True)
+    try:
+        with pytest.raises(NoCensus, match=r"torch\.cuda\.tunable is on"):
+            check_overrides([])
+    finally:
+        torch.cuda.tunable.enable(False)
+    check_overrides([])
 
 
 class _FunctionMode(TorchFunctionMode):

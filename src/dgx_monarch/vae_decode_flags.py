@@ -3,14 +3,16 @@
 The driver sends them with a split VAE decode. A Worker sets them for the
 length of a unit, reads each one back and declines when one did not take
 (vae_decode_env.adopted). ``machine`` names what no process can take over from
-another: the GPU, its driver, the cuDNN library and the variables NVIDIA's
-libraries read. A Worker where one of them differs declines. Leaf module: torch is imported inside each function.
+another: the GPU, its driver, the cuDNN library, the kernels torch replaced at
+its import and the variables that torch or its libraries read. A Worker where
+one of them differs declines. Leaf module: torch is imported inside each function.
 """
 from __future__ import annotations
 
 import functools
 import os
 import re
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -22,8 +24,13 @@ _DTYPE = "default_dtype"
 _NVIDIA_DRIVER = Path("/proc/driver/nvidia/version")
 # By NVIDIA's documentation NVIDIA_TF32_OVERRIDE=0 turns TF32 off in all its libraries, whatever torch's
 # settings say. Other names were found in the libraries themselves, so all that begin like these are compared,
-# except those that only write a log. A Worker starts without them (cli/worker_process_env.py lets CUBLAS_WORKSPACE_CONFIG through).
-_LIBRARY_VARIABLE = re.compile(r"(?!.*_(LOG|NVTX|DEBUG))(CUBLAS|(TORCH_)?CUDNN|TORCH_CUBLAS|NVIDIA_TF32|CUDA_\w+_PTX_JIT)")
+# except those that only write a log. The second group picks torch's own way to a product or oneDNN's precision.
+# A Worker starts without them (cli/worker_process_env.py lets CUBLAS_WORKSPACE_CONFIG through).
+# TORCH_BLAS_PREFER_CUBLASLT is not among them: it only gives a setting its start value, which _libraries() sends.
+_LIBRARY_VARIABLE = re.compile(
+    r"(?!.*_(LOG|NVTX|DEBUG|VERBOSE))(CUBLAS|(TORCH_)?CUDNN|TORCH_CUBLAS|NVIDIA_TF32|CUDA_\w+_PTX_JIT"
+    r"|DISABLE_ADDMM_CUDA_LT|TORCH_LINEAR_FLATTEN_3D|PYTORCH_TUNABLEOP|(ONEDNN|DNNL)_DEFAULT_FPMATH_MODE)")
+_KERNEL_PACKAGES = {"cutedsl": "nvidia-cutlass-dsl", "triton": "triton"}
 
 
 @functools.cache
@@ -42,6 +49,8 @@ def _kernels() -> dict[str, tuple[Callable[[], Any], Callable[[Any], Any] | None
             kernel = name.removeprefix("_get_")
             put = getattr(torch._C, f"_set_{kernel}", None) or getattr(
                 torch._C, f"_set_sdp_use_{kernel.removesuffix('_sdp_enabled')}", None)
+            if kernel.startswith(("fa3", "fa4")):
+                put = None  # these two say that this process registered such a kernel, which no switch can do for it
             out[f"attention.{kernel}"] = (getattr(torch._C, name), put)
     return out
 
@@ -67,8 +76,38 @@ def _libraries() -> dict[str, tuple[Callable[[], Any], Callable[[Any], Any]]]:
     return out
 
 
+def _replaced_kernels() -> str:
+    """The compiled GPU kernels that torch replaced by ones written in Python, with the package that builds each.
+
+    torch does so at its import for the packages and releases it knows, such as its norm with NVIDIA's CUTLASS, and
+    a variable or ``torch.backends.python_native`` can stop it. A torch without these replacements has none.
+    """
+    from importlib import metadata
+
+    registry = sys.modules.get("torch._native.registry")
+    try:
+        nodes = [node for graph in registry._graphs.values() for node in graph
+                 if node.active and registry._filter_state.check_enabled(node)] if registry is not None else []
+        built = {node.dsl_name: metadata.version(_KERNEL_PACKAGES[node.dsl_name]) if node.dsl_name in _KERNEL_PACKAGES
+                 else "" for node in nodes}
+        return ", ".join(sorted({f"{node.op_symbol} by {node.dsl_name} {built[node.dsl_name]}".rstrip()
+                                 for node in nodes})) or "none"
+    except (AttributeError, metadata.PackageNotFoundError):
+        return "unreadable"  # by another torch release, which is compared too
+
+
+def chosen() -> dict[str, str]:
+    """What this process now lets torch and its libraries pick by: torch's replaced kernels and their variables.
+
+    Code in the process can change both after a VAE is loaded, so a Worker reads them at every unit.
+    """
+    return {"replaced_kernels": _replaced_kernels(),
+            "variables": " ".join(f"{name}={value}" for name, value in sorted(os.environ.items())
+                                  if _LIBRARY_VARIABLE.match(name)) or "none"}
+
+
 def machine(device: Any) -> dict[str, str]:
-    """The GPU a VAE decodes on, the NVIDIA driver, the cuDNN library torch loaded and the libraries' variables.
+    """The GPU a VAE decodes on, the NVIDIA driver, the cuDNN library torch loaded and what ``chosen`` reads.
 
     The two libraries of a matrix product come with the torch build, which is compared by its version.
     """
@@ -83,9 +122,7 @@ def machine(device: Any) -> dict[str, str]:
     except OSError:
         kernel_module = None
     return {"gpu": gpu, "nvidia_driver": kernel_module[1] if kernel_module else "unreadable",
-            "cudnn": str(torch.backends.cudnn.version()),
-            "variables": " ".join(f"{name}={value}" for name, value in sorted(os.environ.items())
-                                  if _LIBRARY_VARIABLE.match(name)) or "none"}
+            "cudnn": str(torch.backends.cudnn.version()), **chosen()}
 
 
 def backend_flags() -> dict[str, Any]:

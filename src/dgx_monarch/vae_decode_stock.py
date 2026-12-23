@@ -297,11 +297,12 @@ def _review_decoder(fsm: Any, kind: Any, label: str, vae: Any = None) -> None:
         own = vars(fsm)
         for attr in ("decode_temporal", "_adaptive_decode", "_decode_pixels"):
             fn = _definition("comfy.ldm.minimax.vae", f"MiniMaxH3VideoVAE.{attr}")
-            if "__wrapped__" in vars(fn) or not _h3_defaults(attr, fn.__defaults__):
+            if ("__wrapped__" in vars(fn) or not _h3_defaults(attr, fn.__defaults__) or (attr in own and not (
+                    label == "driver" and attr == "decode_temporal" and _own_h3_shadow(own[attr], vae, fsm)))):
                 raise NoCensus(f"the {label} MiniMax H3 decoder uses an unreviewed {attr}")
-            if attr in own:
-                if not (label == "driver" and attr == "decode_temporal" and _own_h3_shadow(own[attr], vae, fsm)):
-                    raise NoCensus(f"the {label} MiniMax H3 decoder uses an unreviewed {attr}")
+        for attr in ("tiled_decode", "_decode_tile_row", "blend", "_finalize_pixels"):  # the rest that gets the latent or pixels
+            if attr in own or not reviewed_placement_consumer(vars(type(fsm)).get(attr)):
+                raise NoCensus(f"the {label} MiniMax H3 decoder uses an unreviewed {attr}")
         return
     raise NoCensus(f"the {label} decode kind {kind!r} is unreviewed")
 

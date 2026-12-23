@@ -200,10 +200,15 @@ def _einops_backends() -> list[type]:
 
 
 def _kitchen_backends() -> list[dict[str, Any]]:
-    """The names in each of comfy-kitchen's backends. A function of the package picks one of them at each call."""
+    """The names in each of comfy-kitchen's enabled backends. A function of the package picks one of them at each call.
+
+    One that is switched off answers no call. On a CUDA host ComfyUI switches triton off, whose functions are not plain ones.
+    """
     module = sys.modules.get("comfy_kitchen.registry")
-    backends = module.registry._backends.values() if module is not None else ()
-    return [vars(backend) for backend in backends if is_plain_module(backend)]
+    if module is None:
+        return []
+    return [vars(backend) for name, backend in module.registry._backends.items()
+            if module.registry.is_available(name) and is_plain_module(backend)]
 
 
 def check_overrides(weights: Iterable[Mapping[str, Any]]) -> None:
@@ -217,6 +222,8 @@ def check_overrides(weights: Iterable[Mapping[str, Any]]) -> None:
     if torch.backends.cudnn.benchmark:
         raise NoCensus("torch.backends.cudnn.benchmark is on, as ComfyUI's --fast autotune sets it, "
                        "and each host then picks its kernels by its own timing")
+    if getattr(torch._C, "_cuda_tunableop_is_enabled", bool)():  # a torch without CUDA has no such switch
+        raise NoCensus("torch.cuda.tunable is on, and each host then picks its matrix kernels by its own timing")
     for held in weights:
         for name, weight in held.items():
             if weight is not None and type(weight) is not torch.nn.Parameter and type(weight) is not torch.Tensor:
@@ -258,7 +265,7 @@ def check_library(orders: Iterable[Sequence[type]], followed: Sequence[types.Fun
         if len(seen) > 8192:
             raise NoCensus("the decoder's libraries call too many functions to check")
         for read in global_reads(fn.__code__):
-            found = bound(fn.__globals__, read, _EXTERNAL_PACKAGES)
+            found = bound(fn.__globals__, read, _EXTERNAL_PACKAGES | {"comfy"})  # MiniMax H3 names comfy.quant_ops.ck
             if found is None or top(found[0]) not in _EXTERNAL_PACKAGES:
                 continue
             versions = [names[found[1]] for names in _kitchen_backends() if found[1] in names] if found[0] == "comfy_kitchen" else []

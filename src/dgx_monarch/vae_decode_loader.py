@@ -187,9 +187,9 @@ def in_file_order(vae: Any, key: str, weight: Any) -> Any:
     does not: for a 1x1 convolution both orders put the values in the same
     places, and torch still picks the kernel by the strides. MiniMax H3's
     encoder is left out: ComfyUI rearranges its weights in place at an encode,
-    and no decode runs it. A later ComfyUI cannot change that unnoticed. Every
-    function that gets a unit's latent or pixels is held to a reviewed version
-    (vae_decode_declarations.py, vae_decode_placement.py, vae_decode_capacity.py).
+    and no decode runs it. A later ComfyUI cannot change that unnoticed: the
+    seven functions of its class that get a unit's latent or pixels are held to
+    reviewed versions (vae_decode_stock.py).
     """
     if weight.stride() != sys.modules["torch"].empty(weight.shape, device="meta").stride() and not (
             key.startswith("encoder.") and type(vae.first_stage_model).__module__ == "comfy.ldm.minimax.vae"):

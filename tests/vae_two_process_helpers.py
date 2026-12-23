@@ -6,6 +6,7 @@ Worker. Tests that play both sides in one process cannot see a difference.
 """
 from __future__ import annotations
 
+import ast
 import ctypes
 import inspect
 import json
@@ -72,6 +73,60 @@ def as_served(monkeypatch, dynamic=True, flag="default"):
     monkeypatch.setattr(management, "NUM_STREAMS", 2)
     monkeypatch.setitem(management.STREAMS, torch.device("cuda", 0), [object(), object()])
     monkeypatch.setitem(management.stream_counters, torch.device("cuda", 0), 1)
+
+
+_HOST = pytest.MonkeyPatch()
+
+
+def gpu_host():
+    """Leave ComfyUI and comfy-kitchen in this process as their imports do on a CUDA GPU, until ``cpu_host``.
+
+    ComfyUI then takes torch's attention, inside a function of its own that
+    hands torch a list of kernels. comfy-kitchen has three backends, and
+    ComfyUI itself has switched the one that needs triton off. A call on the
+    CPU still ends in the eager backend, since the others take only a GPU's.
+    """
+    import comfy.model_management as management
+    import comfy.ops
+    from comfy.ldm.modules import attention
+    from comfy_kitchen.backends import cuda, triton
+    from comfy_kitchen.registry import registry
+
+    # The statement of ComfyUI's own file that asks for a GPU, run once more with one.
+    file, space = comfy.ops.__file__, vars(comfy.ops)
+    before = dict(space)
+    choice = [part for part in ast.parse(Path(file).read_bytes()).body if type(part) is ast.Try
+              and any(type(name) is ast.Name and name.id == "SDPA_BACKEND_PRIORITY" for name in ast.walk(part))]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(torch.cuda, "is_available", lambda: True)
+        exec(compile(ast.Module(choice, []), file, "exec", dont_inherit=True), space)  # noqa: S102 - ComfyUI's own code
+    made = {name: value for name, value in space.items() if name not in before or before[name] is not value}
+    assert {"SDPA_BACKEND_PRIORITY", "scaled_dot_product_attention"} <= made.keys()
+    space.clear()
+    space.update(before)
+    for name, value in made.items():
+        _HOST.setitem(space, name, value)
+
+    _HOST.setattr(management, "ENABLE_PYTORCH_ATTENTION", True)
+    _HOST.setattr(attention, "SDP_BATCH_LIMIT", 2**15)
+    for module in [held for name, held in sys.modules.items() if name.startswith("comfy.")]:
+        if "optimized_attention" in vars(module):
+            _HOST.setattr(module, "optimized_attention", attention.attention_pytorch)
+
+    assert "triton" in registry._disabled
+    _HOST.setattr(registry, "_disabled", {"triton"})
+    if "na3d" not in vars(triton):  # triton is not installed here; it comes with torch's CUDA build
+        _HOST.setattr(triton, "na3d", lambda *_args, **_kwargs: None, raising=False)
+    for name, module in (("cuda", cuda), ("triton", triton)):
+        limits = module._build_constraints()
+        _HOST.setitem(registry._backends, name, module)
+        _HOST.setitem(registry._capabilities, name, set(limits))
+        for function, limit in limits.items():
+            _HOST.setitem(registry._constraints, (name, function), limit)
+
+
+def cpu_host():
+    _HOST.undo()
 
 
 class _Server:

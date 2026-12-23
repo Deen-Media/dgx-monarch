@@ -126,6 +126,12 @@ def test_every_setting_is_the_drivers_during_a_unit_and_this_hosts_after_it():
             continue  # a torch without cuBLASLt refuses to prefer it
         wanted = {name: other.get(name, value[::-1] if type(value) is list else not value)}
         assert wanted[name] != value
+        if name in ("attention.fa3_sdp_enabled", "attention.fa4_sdp_enabled"):
+            # torch says with these two that this process registered such a kernel, and no switch can do that for it.
+            with pytest.raises(vae_decode_env.Decline, match=name), vae_decode_env.adopted(_NoModules(), {"flags": wanted}):
+                pytest.fail("the decode ran without the driver's kernel")
+            assert vae_decode_env.backend_flags() == before
+            continue
         with vae_decode_env.adopted(_NoModules(), {"flags": wanted}):
             assert vae_decode_env.backend_flags()[name] == wanted[name]
         assert vae_decode_env.backend_flags() == before
@@ -163,15 +169,34 @@ def test_another_gpu_nvidia_driver_or_cudnn_is_named_and_never_split(monkeypatch
     file.write_text("NVRM version: NVIDIA UNIX Open Kernel Module for aarch64  999.1  Release Build\n")
     found.multi_processor_count = 20
     monkeypatch.setattr(torch.backends.cudnn, "version", lambda: 1)
+    monkeypatch.setattr(vae_decode_flags, "_replaced_kernels", lambda: "_fused_rms_norm by cutedsl 4.8.0")
     monkeypatch.setenv("NVIDIA_TF32_OVERRIDE", "0")
     here = {**vae_decode_env.describe(vae), "comfy": "a" * 12}
     assert [text.split()[0] for text in vae_decode_env.mismatches(driver, here)] == [
-        "gpu", "nvidia_driver", "cudnn", "variables"]
+        "gpu", "nvidia_driver", "cudnn", "replaced_kernels", "variables"]
+
+
+def test_the_kernels_torch_replaced_are_named_with_the_package_that_builds_them(monkeypatch):
+    """torch replaces its norm for some releases of nvidia-cutlass-dsl only, and MiniMax H3's decoder calls that norm."""
+    registry = sys.modules.get("torch._native.registry")
+    if registry is None:
+        pytest.skip("this torch replaces no kernel")
+    before = vae_decode_flags.machine(None)["replaced_kernels"]
+    assert "cutedsl" not in before
+    node = registry._OverrideNode("cutedsl", "aten", "_fused_rms_norm", "CUDA", lambda: True, lambda: None, "test")
+    monkeypatch.setitem(registry._graphs, ("aten", "_fused_rms_norm", "CUDA"), [node])
+    monkeypatch.setattr("importlib.metadata.version", lambda name: {"nvidia-cutlass-dsl": "4.8.0"}.get(name, "1"))
+    assert "_fused_rms_norm by cutedsl 4.8.0" in vae_decode_flags.machine(None)["replaced_kernels"]
+    node.active = False
+    assert "cutedsl" not in vae_decode_flags.machine(None)["replaced_kernels"]
 
 
 @pytest.mark.parametrize("name, compared", [
     ("NVIDIA_TF32_OVERRIDE", True), ("CUBLAS_WORKSPACE_CONFIG", True), ("CUBLASLT_HEURISTICS_LUT_FILE", True),
     ("CUDNN_UNFUSE_FMA", True), ("TORCH_CUDNN_USE_HEURISTIC_MODE_B", True), ("CUDA_FORCE_PTX_JIT", True),
+    ("CUDNN_ERRATA_JSON_FILE", True), ("CUBLASLT_WORKSPACE_SIZE", True), ("TORCH_CUDNN_V8_API_DISABLED", True),
+    ("DISABLE_ADDMM_CUDA_LT", True), ("TORCH_LINEAR_FLATTEN_3D", True), ("ONEDNN_DEFAULT_FPMATH_MODE", True),
+    ("PYTORCH_TUNABLEOP_ENABLED", True), ("PYTORCH_TUNABLEOP_VERBOSE", False),
     ("CUBLASLT_LOG_LEVEL", False), ("CUDNN_LOGLEVEL_DBG", False), ("CUDNN_NVTX_LEVEL", False),
     ("CUDA_VISIBLE_DEVICES", False), ("TORCH_HOME", False),
 ])
@@ -189,7 +214,7 @@ def test_a_precision_that_torch_cannot_report_keeps_the_decode_here(monkeypatch)
     before = torch.backends.cudnn.conv.fp32_precision
     torch.backends.cudnn.conv.fp32_precision = "ieee"
     try:
-        with pytest.raises(NoCensus, match="cannot be read"):
+        with pytest.raises(NoCensus, match="through its newer fp32_precision setting"):
             vae_decode_stock._revalidate_live_evidence(vae, route, "multidim", None)
     finally:
         torch.backends.cudnn.conv.fp32_precision = before

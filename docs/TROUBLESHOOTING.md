@@ -10742,16 +10742,20 @@ The WARNING names the rank and its first cause:
 - `carries no digest of the driver's VAE weights`: the driver is of an older
   build than the Worker; update both together.
 - `differs from the driver's` (ComfyUI commit, torch, CUDA, comfy-kitchen, VAE
-  class, `nvidia_driver`, `cudnn` or `variables`): bring that Worker host to
+  class, `nvidia_driver`, `cudnn`, `replaced_kernels` or `variables`): bring that Worker host to
   the driver's versions; `dgxm doctor` compares torch across hosts.
   `nvidia_driver` is the version in `/proc/driver/nvidia/version`. Where the
   line names `gpu`, the two machines have different GPUs, and their decodes
-  stay on the driver. `variables` lists the environment variables that
-  NVIDIA's libraries read, such as `NVIDIA_TF32_OVERRIDE`. A Worker starts
+  stay on the driver. `replaced_kernels` lists the GPU kernels that torch
+  builds with a Python package instead of its own, with the package's release:
+  install the same releases of `triton` and `nvidia-cutlass-dsl` on both hosts.
+  `variables` lists the environment variables that torch or its libraries
+  read, such as `NVIDIA_TF32_OVERRIDE`. A Worker starts
   without them, `CUBLAS_WORKSPACE_CONFIG` aside, so start ComfyUI without them
   to split. comfy-kitchen counts with its enabled backends, in order, as in `'0.2.41 cuda,eager'`; a driver started with
   `--enable-triton-backend` lists one that no Worker enables, so start it
-  without that flag to split. The ComfyUI commit on each side is the one that
+  without that flag to split. `in this thread <name> first` means that a custom
+  node chose a backend for the thread that decodes. The ComfyUI commit on each side is the one that
   process loaded, so after a pull on every host restart ComfyUI: its next load
   or render starts new Workers, and the commits match then
   ([#8](#8-version-skew-between-hosts)).
@@ -10763,8 +10767,9 @@ The WARNING names the rank and its first cause:
   driver's attention for the decode, and ComfyUI on that host does not offer
   this one. Bring the host to the driver's ComfyUI and comfy-kitchen, or
   start ComfyUI without the flag that selects it.
-- `not enough memory to`: that Worker could not hold the VAE or one unit,
-  even after it released the memory its own process held idle.
+- `not enough memory to`, or `the decode failed: OutOfMemoryError`: that Worker
+  could not hold the VAE or one unit, even after it released the memory its own
+  process held idle.
   Clear VRAM (DGX Monarch) with `level=soft` drops a resident decode VAE.
 - `no answer for unit`, `TimeoutError` or a supervision error: the Worker was
   slow, stuck or gone; a dead actor evicts the fleet, and the next render
@@ -10834,14 +10839,15 @@ The image is the driver's own decode, with the change in it.
 | `a cached decoder function calls another function than the one it names` | a custom node put a cached function of its own over one of ComfyUI's | none while that custom node does so; without it the decode splits |
 | `a torch function or dispatch mode is active`, `torch.autocast is active`, `the decoder's <name> is a <class>, which may change what torch computes` or `einops handles torch tensors with an object that is not its own` | a custom node changed what torch's calls do around this decode, with `torch.set_default_device`, a torch mode, `torch.autocast` or a class of its own | none while that custom node does so; without it the decode splits |
 | `torch.backends.cudnn.benchmark is on` | ComfyUI's `--fast autotune`, which plain `--fast` includes, or a custom node turned on cuDNN's own choice of kernels by timing. Each process times for itself, so two hosts can choose differently | start ComfyUI without `--fast autotune` to split; name the other `--fast` options you want one by one |
+| `torch.cuda.tunable is on` | a custom node turned on torch's own choice of matrix kernels by timing (TunableOp), and each process times for itself | none while that custom node does so; without it the decode splits |
+| `torch's float32 precision was set through its newer fp32_precision setting` | code in the driver process set the precision of matrix products or convolutions in a way that torch's older names cannot report, and a Worker takes it over by those | restart ComfyUI without that code to split |
 | `a node patched <names> on this VAE's patcher` | a node set an object patch on the VAE | none while that custom node patches the VAE; without it the decode splits |
 | `its code cannot be read` or `the VAE's code could not be read` | the VAE calls an object whose code the census cannot digest, so no Worker can be held to it | none; the decode stays on the driver |
 
 A WARNING with no decode line before it, `VAE decode not split: planning the
-split failed (<error>), so the whole decode runs here`, means the driver could
-not read what a Worker must match, for example torch's matmul precision after
-code in the driver process mixed torch's legacy and new TF32 settings. The
-decode runs as ComfyUI's own; restart ComfyUI without that code to split.
+split failed (<error>), so the whole decode runs here`, means that an error
+nobody foresaw ended the planning. The decode runs as ComfyUI's own; report
+that line.
 
 **Fix:** act on the reason, then queue again. A fallback never changes the
 image: every unit a rank did not decode was decoded on the driver by
