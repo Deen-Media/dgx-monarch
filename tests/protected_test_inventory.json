@@ -2017,6 +2017,7 @@
       "test_the_restated_boundary_names_its_own_operator_entry": "77558f6bbbc4b72b"
     },
     "tests/test_gate_ledger.py": {
+      "test_a_damaged_line_is_logged_once_a_process_and_still_counts_at_every_read": "fb0c88365eec84c1",
       "test_a_first_row_whose_directory_will_not_sync_is_not_reported_durable": "1b9972d733e7b36b",
       "test_a_ledger_deleted_and_written_again_syncs_its_new_name": "488440ddb639759f",
       "test_a_ledger_moved_aside_and_made_again_by_another_writer_syncs_its_new_name": "eb695d76f57de9d6",

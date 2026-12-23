@@ -15,9 +15,7 @@ the error text or symptom; report failures not covered here.
 > Each combination is checked again on first use after an upgrade or source change.
 > A change to the artifact bytes, the ComfyUI commit, the gate protocol, the
 > canonical package-source manifest, the driver's torch or CUDA build, or the
-> effective worker, fleet or topology context also needs a fresh proof. Each process reads the source manifest once
-> and does not watch it: restart the driver and the workers after
-> changing an editable checkout.
+> effective worker, fleet or topology context also needs a fresh proof. Each process reads the source manifest once and does not watch it: restart the driver and the workers after changing an editable checkout. Each process also keeps the ComfyUI commit it loaded when it started, so a proof names the ComfyUI it ran on. After a ComfyUI update on every host, restart ComfyUI: its next load or render starts new Workers, which load the new code too. Until then the running ComfyUI and its Workers go on with the ComfyUI and the proofs they had.
 > The check uses two short test renders and compares slab against stock when
 > slab is active. A graph with no LoRA stack whose model takes no slab
 > residency has nothing to compare, so it runs no test render: the gate
@@ -1063,6 +1061,26 @@ ComfyUI, as a `git pull` and `dgxm restart` do on plain source directories
 (`dgxm update` refuses then), restart ComfyUI, which still runs the code it
 loaded. In local mode that restart is always the fix. A side that cannot read
 its own files makes no claim, and nothing warns.
+
+**ComfyUI and the Workers on two ComfyUI commits, or with different files:** a
+load or a render refuses with `distributed artifact parity check failed:
+ComfyUI and the Workers do not all have the same model/LoRA bytes and ComfyUI
+commit`, and lists what each process it compared holds: `comfy` is its ComfyUI
+commit, and `artifacts` has a signature for each model and LoRA file. The entry
+with the host `driver` is ComfyUI itself; it can be missing where the Workers
+already differ from each other. Where a signature differs, copy the same file
+to every host; no process has to restart for that. Where `comfy` differs, put
+the same ComfyUI commit on every host, then restart ComfyUI: its next load or
+render starts new Workers, so there is no mesh to reset after it. Where ComfyUI
+itself already runs that commit, as when only another host was behind, click
+**Reset attached mesh** instead; that is enough. A process keeps the commit it
+loaded, because a pull changes the files on disk and not the code that runs. So
+the refusal stays until ComfyUI and the Workers have all started on that
+commit, and a pull under a running ComfyUI can bring it when a new fleet is
+built, in local mode too; only the restart clears it then. `unknown` means that
+the process could not read its checkout's Git metadata when it started: correct
+the checkout, then do the same. This refusal is about ComfyUI's own commit. The
+warning above is about the files of dgx-monarch, and either can come alone.
 
 ## 9. Worker host death mid-render
 
@@ -2313,7 +2331,9 @@ never does.
 **Symptom:** an ordinary combination that previously passed is forced to stock
 residency, an FSDP request raises a typed clean-reload refusal, or the ledger
 contains a `RETESTING` row and no newer final verdict. Logs may also say that
-the Gate ledger is unreadable, damaged, or not writable.
+the Gate ledger is unreadable, damaged, or not writable. Each process logs a
+damaged line once, with its number. The line stays in the file and still
+counts.
 
 **Cause:** positive Gate authority fails closed. Before a retest starts, the
 Gate writes one durable `RETESTING` transaction, a revocation that survives a
@@ -10671,8 +10691,9 @@ render.
 
 **Fix:**
 
-- Update ComfyUI to 0.44.0 or newer on every host, the driver's included, and
-  restart the Worker services so the actors load it.
+- Update ComfyUI to 0.44.0 or newer on every host, the driver's included, then
+  restart ComfyUI: its next load or render starts new Workers, which load it
+  too.
 - Use the node with a MiniMax H3 checkpoint only; for another family, remove
   it.
 - Wire the node on the model the sampler or the guider's positive input takes.
@@ -10993,10 +11014,12 @@ H3 and p-h3-image file docs/MODELS.md lists has a one-block head.
 
 **Fix:** update ComfyUI to 0.45.0 or newer on the driver and on every Worker
 with the same commit on each (`dgxm setup` refuses a pair whose ComfyUI commits
-differ, and every collective render checks them again before it dispatches), then
-reset the Attached mesh so no actor keeps the old ComfyUI imported. With
-1.4.0 on ComfyUI 0.45.0, update dgx-monarch too. A true single-GPU reference
-(`mode=local`, `gpus_per_host=1`) runs stock's own forward and needs neither.
+differ, and every load and render checks the commit each process loaded), then
+restart ComfyUI: its next load or render starts new Workers, so neither ComfyUI
+nor an actor keeps the old code imported ([#8](#8-version-skew-between-hosts)).
+With 1.4.0 on ComfyUI 0.45.0, update dgx-monarch too. A true single-GPU
+reference (`mode=local`, `gpus_per_host=1`) runs stock's own forward and needs
+neither.
 
 ## 148. A render with UltraTex conditioning refuses on cfg2, dp2, ring or a wider mesh
 

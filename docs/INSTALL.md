@@ -1358,8 +1358,11 @@ Read this before the first update from 1.4.0, in this order. An install on
    ([TROUBLESHOOTING #114](TROUBLESHOOTING.md#114-every-combination-runs-its-first-use-gate-again-after-an-update)).
 4. This release needs ComfyUI 0.45.0 or newer on the driver and on every
    Worker, at the same commit on each. Neither update mode moves ComfyUI, so
-   update it your own way, then reset the attached mesh so no actor keeps the
-   old ComfyUI imported. On an older ComfyUI the node pack still imports, but
+   update it your own way on every host, then restart ComfyUI: its next load or
+   render starts new Workers, which load the new code too. A reset of the
+   attached mesh alone renews only the Workers, and the next load or render
+   then refuses ([TROUBLESHOOTING #8](TROUBLESHOOTING.md#8-version-skew-between-hosts)).
+   On an older ComfyUI the node pack still imports, but
    a MiniMax H3 file with a stacked output head refuses under sequence
    parallelism
    ([TROUBLESHOOTING #147](TROUBLESHOOTING.md#147-a-minimax-h3-render-refuses-or-fails-in-its-output-head-after-a-comfyui-update)).

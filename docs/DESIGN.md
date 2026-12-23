@@ -3077,15 +3077,35 @@ optimizations before dispatching the requested render.
   explicit-on siblings start, which the consent reader needs now that the
   Fleet context is not always second (`consent_quarantine._copied_here`; a row
   without the field had Fleet second).
+- The ComfyUI commit in a Gate row, in a grant and in the check between hosts
+  (`mesh_safety.assert_artifact_parity`) is the one the process loaded, not the
+  one its checkout is on now. The driver reads it when ComfyUI loads this
+  package and a Worker in its bootstrap, before it loads node packs or models
+  (`gate_ledger.pin_comfy_commit`), and each keeps it until it ends. A commit
+  that could not be read is kept as `unknown`, since a later reading cannot
+  name code already loaded. A pull under a running pair therefore changes
+  nothing by itself: renders go on with the code and the PASS rows they had.
+  The new commit comes with ComfyUI's restart: a fleet is known only to the
+  process that attached it, so the next load or render starts new Workers,
+  which load the code that is on disk then. A reset of the attached mesh alone
+  renews only the Workers, and the check then refuses the next load or render.
+  A process that loaded no ComfyUI reads the checkout at each call. Like the
+  VAE decode's label, the commit does not prove that the files match it or that
+  a module imported later came from it. A Worker with custom nodes disabled
+  imports ComfyUI's model code only at its first load.
 - The gate ledger's readers take its shared lock for at most 1.5 s
   (`gate_ledger_io.READ_LOCK_DEADLINE_S`), then read without it, so a stopped
   or stalled writer never holds a render; a torn row then reads as damage once.
-  Every append syncs the ledger's directory inside the lock, after its row,
-  and fails when the sync fails. When an append creates missing ancestor
-  directories, each created directory entry is synced in its parent before
-  opening the ledger file under a bounded parent lock
-  (`gate_ledger_io.DIR_LOCK_DEADLINE_S`). ComfyUI saves through any link in its
-  output directory, so the ledger follows those links too, once, when a
+  A line that stays damaged counts at every read, and each process logs it once
+  (`gate_ledger._tell_damage`), because telemetry reads the ledger at every
+  poll. The Gate's report file, which grants nothing, takes no lock and no
+  sync, but its writer also ends an unfinished last row before it adds one
+  (`nodes/gate_verdict.append_report_row`). Every append syncs the ledger's
+  directory inside the lock, after its row, and fails when the sync fails. When
+  an append creates missing ancestor directories, each created directory entry
+  is synced in its parent before opening the ledger file under a bounded parent
+  lock (`gate_ledger_io.DIR_LOCK_DEADLINE_S`). ComfyUI saves through any link
+  in its output directory, so the ledger follows those links too, once, when a
   `GateLedger` is made (`gate_ledger_path.real_directory`). The walk that then
   opens the directory follows none, so a folder that a link replaces afterwards
   is refused, and so is a link at the ledger's own name, on both reads and

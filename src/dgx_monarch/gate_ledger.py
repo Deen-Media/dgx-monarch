@@ -130,12 +130,12 @@ def artifact_set_signature(signatures: Iterable[str]) -> ArtifactSetSignature:
 
 
 def comfy_commit() -> str:
-    """Best-effort commit of the ComfyUI code checkout (no subprocess: read .git directly).
+    """The ComfyUI commit this process loaded (``pin_comfy_commit``), else its checkout's commit now.
 
-    A clone, a linked worktree and a submodule all read; anything else is "unknown".
+    A clone, a linked worktree and a submodule all read (.git, no subprocess); anything else is "unknown".
     """
     try:
-        return gate_ledger_io.comfy_commit_at(str(comfy_checkout_root()))
+        return _LOADED_COMFY[0] if _LOADED_COMFY else gate_ledger_io.comfy_commit_at(str(comfy_checkout_root()))
     except Exception:
         return "unknown"
 
@@ -211,18 +211,18 @@ class GateLedger:
                 entry = json.loads(line.decode("utf-8"))
             except (TypeError, ValueError, RecursionError):
                 last_damage_line = line_number
-                log.warning(
+                _tell_damage(
                     "gate ledger %s has a damaged record on line %d; "
                     "preserving the remaining intact history",
-                    self.path, line_number,
+                    self.path, line_number, line,
                 )
                 continue
             if not self._valid_entry_schema(entry):
                 last_damage_line = line_number
-                log.warning(
+                _tell_damage(
                     "gate ledger %s has an invalid record schema on line %d; "
                     "preserving the remaining intact history",
-                    self.path, line_number,
+                    self.path, line_number, line,
                 )
                 continue
             entries.append((line_number, entry))
@@ -432,3 +432,36 @@ class GateLedger:
         return True
 
     _entries, _scan_entries = entries, entries_with_integrity
+
+
+# What a process keeps until it ends.
+# The ComfyUI commit it loaded (pin_comfy_commit); empty where it loaded none.
+_LOADED_COMFY: list[str] = []
+# The damaged ledger lines it has logged: the file, the line's number and a digest of its bytes.
+_DAMAGE_TOLD: set[tuple[str, int, bytes]] = set()
+
+
+def pin_comfy_commit() -> None:
+    """Keep the checkout's commit as the one this process loaded; only the first call reads it.
+
+    A checkout pulled under a running process leaves the code it runs as it was, so a
+    commit read later would name code that never ran, in the check between hosts and in
+    a Gate row. The driver (the root ``__init__.py``) calls this when ComfyUI loads the
+    pack, and a Worker's bootstrap before the packs and the model code. A reading of
+    "unknown" is kept too: a later one cannot name the code already loaded. A process
+    that has not imported ComfyUI's ``folder_paths``, such as a test run, keeps nothing,
+    and this imports nothing. It never raises.
+    """
+    import sys
+
+    if not _LOADED_COMFY and "folder_paths" in sys.modules:
+        _LOADED_COMFY.append(comfy_commit())
+
+
+def _tell_damage(message: str, path: str, line_number: int, line: bytes) -> None:
+    """Log one damaged line once a process: it stays in the file, and telemetry reads the file every poll."""
+    # The next append ends a torn last line with a newline, which makes no new damage.
+    told = (path, line_number, hashlib.sha256(line.rstrip(b"\r\n")).digest())
+    if told not in _DAMAGE_TOLD:
+        _DAMAGE_TOLD.add(told)
+        log.warning(message, path, line_number)

@@ -380,7 +380,7 @@ def ensure_comfy(
 
     import comfy.model_management  # noqa: F401  (import order: after argv guard)
 
-    from .. import vae_decode_env
+    from .. import gate_ledger, vae_decode_env
 
     vae_decode_env.loaded_comfy_commit()  # a VAE decode compares the commit this process loaded, not a later pull
     _patch_uma_free_memory(gpus_per_host)
@@ -397,6 +397,7 @@ def ensure_comfy(
     comfy_dynamic.stage_b(dynamic, reserve_vram_gb=effective.get("reserve_vram_gb"))
     _BOOTSTRAP_UNFINISHED = "model folders"
     comfy_start.add_model_folders(comfy_dir)  # before the packs: the yaml can name a custom_nodes folder
+    gate_ledger.pin_comfy_commit()  # the check between hosts and the Gate name this commit, not a later pull
     _BOOTSTRAP_UNFINISHED = "custom node packs"
     if not custom_nodes_disabled:
         _load_custom_node_modules()

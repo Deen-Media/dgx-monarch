@@ -369,6 +369,16 @@ def _loaded_monarch_identity_starts_unread(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _loaded_comfy_commit_starts_unread(monkeypatch):
+    """The ComfyUI commit a process loaded is read once and kept for its life
+    (``gate_ledger.pin_comfy_commit``), as a Worker's bootstrap does in a test too;
+    each test starts unread, as a fresh process."""
+    from dgx_monarch import gate_ledger
+
+    monkeypatch.setattr(gate_ledger, "_LOADED_COMFY", [])
+
+
+@pytest.fixture(autouse=True)
 def _attach_dial_history_starts_empty(monkeypatch):
     """The ids a driver last dialed live as long as its process; each test starts fresh.
 

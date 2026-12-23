@@ -3,9 +3,11 @@
 The identity gate authorizes specific runtime optimizations after testing
 them. A `PASS` applies only to the tested combination, bounded artifact
 fingerprints, ComfyUI commit, dgx-monarch gate protocol, package version,
-canonical package-source manifest, and capability context. It does not
-establish that every use of the checkpoint or family is safe. The
-identity fields and lookup selectors are enforced in
+canonical package-source manifest, and capability context. The ComfyUI commit
+is the one each process loaded, read once while it starts: a later pull changes
+neither the PASS rows that apply nor the commit a new row names until that
+process starts again. It does not establish that every use of the checkpoint or
+family is safe. The identity fields and lookup selectors are enforced in
 [`gate_ledger.py:111-129`](../src/dgx_monarch/gate_ledger.py#L111-L129 "anchor:artifact_set_signature"),
 [`gate_ledger.py:143-146`](../src/dgx_monarch/gate_ledger.py#L143-L146 "anchor:combo_key"),
 [`gate_ledger.py:65-75`](../src/dgx_monarch/gate_ledger.py#L65-L75 "anchor:gate_verdict_token"), and

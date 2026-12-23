@@ -381,6 +381,17 @@ sections after them list every change.
   Workers that also differ from each other are refused, as above, except in a
   Fleet. The gate ledger's rows now carry the code ComfyUI loaded at its start
   ([TROUBLESHOOTING #8](docs/TROUBLESHOOTING.md#8-version-skew-between-hosts)).
+- The check that ComfyUI and every Worker run one ComfyUI commit now compares
+  the commit each process loaded, not the one its checkout is on. After a
+  ComfyUI update on every host, restart ComfyUI: its next load or render starts
+  new Workers, which load the new code too. A reset of the attached mesh alone
+  renews only the Workers, and the next load or render then refuses. Where only
+  another host was behind, the reset is enough once it has the commit. The
+  check used to pass as soon as the checkouts matched, while a Worker or
+  ComfyUI still ran the old code. A Gate PASS names the loaded commit too, so a
+  check that ran between a pull and the restart no longer counts for the new
+  ComfyUI, and renders after a pull keep the checks they had until the restart
+  ([TROUBLESHOOTING #8](docs/TROUBLESHOOTING.md#8-version-skew-between-hosts)).
 - The driver now prices what a node spends on its box before the sampler
   where the loader did not price it: Add Guide (MiniMax H3), Reference to
   Video (MiniMax H3) with a reference video, and the stock loader nodes of a
@@ -2664,6 +2675,11 @@ sections after them list every change.
   account may enter but not list is no obstacle. When the ledger cannot be read
   or written, the ComfyUI log now names the cause and the path, and the answer
   to a refused consent points to that log ([TROUBLESHOOTING #5](docs/TROUBLESHOOTING.md#5-loads-fail--oom-on-uma-boxes-dgx-spark-etc)).
+- Fix: a damaged line in the gate ledger, as a full disk or a power cut leaves,
+  is logged once by each process instead of at every telemetry poll, where it
+  filled ComfyUI's log panel. An unfinished last row in the Gate's report file
+  no longer swallows the next report, which made `dgxm gate --last` call a
+  finished run failed.
 - Turning Auto-allow capacity rescue off, like revoking one consent, now takes
   effect first and writes its audit row after, as best it can: turning a
   bypass off is the safe direction, so the ledger may show a grant that
