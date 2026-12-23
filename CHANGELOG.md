@@ -4807,11 +4807,12 @@ sections after them list every change.
   reads `no render running`, not `running`. Opened during or after a later
   request, the dashboard no longer adds the first render's time to the model
   load, and a later render that no poll saw replaces the run on screen. The
-  ticker gives each event one row, so long ones no longer hide the newest. Two
-  boxes whose names end alike get different labels, notices keep a bracketed
-  file name, `w` says when it cuts the detail, and the driver is read past a
-  proxy named in the environment. The step count of a dp>1 render no longer
-  goes back, in `dgxm top` and in the sidebar
+  time of a request that was cancelled before its render no longer counts as
+  the next request's. The ticker gives each event one row, so long ones no
+  longer hide the newest. Two boxes whose names end alike get different labels,
+  notices keep a bracketed file name, `w` says when it cuts the detail, and the
+  driver is read past a proxy named in the environment. The step count of a
+  dp>1 render no longer goes back, in `dgxm top` and in the sidebar
   ([TUI](docs/TUI.md#what-it-shows)).
 - Fix: a Studio update reads ComfyUI's queue just before it stops the
   driver service and refuses, leaving ComfyUI running, while a prompt runs or

@@ -89,8 +89,10 @@ def notice(phase: str, message: str, note: str, *,
     # the try blocks that swallow a browser or ring failure.
     log.log(level, "%s", message)
     try:
+        from . import telemetry_request
         from .telemetry import emit, render_progress
 
+        telemetry_request.since()  # its render's record tells a reader which notices are its own
         # A reader that opens later sees only the newest render. This time tells it whether
         # an earlier render, finished or not, ended between this notice and the one before it.
         emit("notice", phase=phase, note=note,

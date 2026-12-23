@@ -6028,6 +6028,8 @@ dgx-monarch/
 │   │                          #   claim for the progress tracker (stdlib leaf)
 │   ├── telemetry_pool.py      # the bounded /proc scan behind the retained-pool
 │   │                          #   figure (stdlib leaf; telemetry keeps its cache)
+│   ├── telemetry_request.py   # when the driver first heard from the ComfyUI
+│   │                          #   request a render belongs to (request_since)
 │   ├── runtime_diagnostics.py # bounded advisory phase timings shared by the
 │   │                          #   driver and actors (stdlib leaf)
 │   ├── runtime_timing.py      # advisory queue-wait and GPU-phase timers; the

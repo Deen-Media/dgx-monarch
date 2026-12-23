@@ -10,12 +10,13 @@ same contract the aggregator reads.
 """
 from __future__ import annotations
 
+import sys
 from collections import deque
 from types import SimpleNamespace
 
 import pytest
 
-from dgx_monarch import first_render, telemetry
+from dgx_monarch import first_render, telemetry, telemetry_request
 from dgx_monarch.tui.run_story import (
     MAX_LEGS,
     STALE_S,
@@ -649,13 +650,21 @@ def test_a_render_that_follows_its_gate_at_once_is_the_runs_image():
 
 
 class _Driver:
-    """The driver's own notices and render record on a fake clock, for a first render without a gate."""
+    """The driver's own notices and render record on a fake clock, for a first render without a gate.
 
-    def __init__(self, monkeypatch, emitted):
+    ``request`` is the ComfyUI prompt that runs, or None as in a headless driver.
+    """
+
+    def __init__(self, monkeypatch, emitted, request: str | None = None):
         self.now = 1000.0
         self.wall_step = 0.0  # how far the driver's wall clock was set
-        monkeypatch.setattr(telemetry, "time", SimpleNamespace(
-            time=lambda: self.now + self.wall_step, monotonic=lambda: self.now - 990.0))
+        self.request = request
+        clock = SimpleNamespace(time=lambda: self.now + self.wall_step, monotonic=lambda: self.now - 990.0)
+        monkeypatch.setattr(telemetry, "time", clock)
+        monkeypatch.setattr(telemetry_request, "time", clock)
+        monkeypatch.setattr(telemetry_request, "_SINCE", {})
+        monkeypatch.setitem(sys.modules, "comfy_execution.utils", SimpleNamespace(
+            get_executing_context=lambda: self.request and SimpleNamespace(prompt_id=self.request)))
         self.progress = telemetry.RenderProgress()
         monkeypatch.setattr(telemetry, "render_progress", self.progress)
         first_render.nccl_deferred()
@@ -898,6 +907,162 @@ def test_a_render_that_finished_before_another_one_stopped_keeps_its_time(monkey
     story.observe(_tick(1080.0, render=driver.stop(1075.0)))
     assert [(leg.label, leg.seconds) for leg in story.story().legs][-1] == ("render", 60.0)
     assert _state(story) == "total 62s"
+
+
+def _legs(story) -> list[tuple[str, float | None]]:
+    return [(leg.label, leg.seconds) for leg in story.story().legs]
+
+
+@pytest.mark.parametrize("opened", ["before", "during", "after"])
+def test_a_request_is_not_billed_for_one_cancelled_before_its_render(monkeypatch, emitted, opened):
+    driver = _Driver(monkeypatch, emitted, request="cancelled")
+    story = RunStory()
+    if opened == "before":
+        story.observe(_tick(1010.0, driver.notices))
+        assert _labels(story.story()) == ["NCCL bring-up", "cold load_model"]
+    driver.request = "next"
+    render = driver.start(1060.0)
+    if opened != "after":
+        story.observe(_tick(1061.0, driver.notices if opened == "during" else (), render))
+        assert _labels(story.story()) == ["render"] and _state(story) == "running"
+    story.observe(_tick(1101.0, driver.notices if opened == "after" else (), driver.finish(1100.0)))
+    assert _legs(story) == [("render", 40.0)] and _state(story) == "total 40s"
+
+
+@pytest.mark.parametrize("opened", ["before", "during", "after"])
+def test_a_request_keeps_its_own_stages_and_not_those_of_a_cancelled_one(monkeypatch, emitted, opened):
+    driver = _Driver(monkeypatch, emitted, request="cancelled")
+    story = RunStory()
+    if opened == "before":
+        story.observe(_tick(1010.0, driver.notices))
+    driver.request, driver.now = "next", 1055.0
+    first_render.load_deferred("load_uncond_model")
+    notices = driver.notices + emitted()
+    render = driver.start(1060.0)
+    if opened != "after":
+        story.observe(_tick(1061.0, notices[2:] if opened == "before" else notices, render))
+    story.observe(_tick(1101.0, notices if opened == "after" else (), driver.finish(1100.0)))
+    assert _legs(story) == [("cold load_uncond_model", 5.0), ("render", 40.0)]
+    assert _state(story) == "total 45s"
+
+
+@pytest.mark.parametrize("opened", ["during", "after"])
+@pytest.mark.parametrize("wall_step", [0.0, -600.0])
+def test_a_request_keeps_every_stage_of_its_own(monkeypatch, emitted, opened, wall_step):
+    driver = _Driver(monkeypatch, emitted, request="mine")
+    driver.now, driver.wall_step = 1010.0, wall_step  # its first notice came before the clock was set
+    first_render.load_deferred("load_uncond_model")
+    notices = driver.notices + emitted()
+    render = driver.start(1060.0)
+    assert render["request_since"] == 1000.0
+    story = RunStory()
+    if opened == "during":
+        story.observe(_tick(1061.0 + wall_step, notices, render))
+    story.observe(_tick(1101.0 + wall_step, notices if opened == "after" else (), driver.finish(1100.0)))
+    if opened == "during" or not wall_step:
+        assert _labels(story.story()) == [
+            "NCCL bring-up", "cold load_model", "cold load_uncond_model", "render"]
+        assert _legs(story)[-1] == ("render", 40.0)
+
+
+@pytest.mark.parametrize("request_since", ["absent", None])
+def test_without_the_requests_time_the_first_render_after_the_notices_takes_them(
+        monkeypatch, emitted, request_since):
+    # An older driver sends no such field, and a render outside a ComfyUI request has no time to send.
+    driver = _Driver(monkeypatch, emitted, request="cancelled")
+    driver.request = "next"
+    render = driver.start(1060.0)
+    if request_since is None:
+        render["request_since"] = None
+    else:
+        del render["request_since"]
+    story = RunStory()
+    story.observe(_tick(1061.0, driver.notices, render))
+    assert _labels(story.story()) == ["NCCL bring-up", "cold load_model", "render"]
+
+
+def _gate_that_passes(driver, emitted) -> list[dict]:
+    """The notices of one gate with a proof render of 10 s, from the driver's present time."""
+    began = driver.now
+    first_render.gate_started("unknown")
+    first_render.note_proof_render()
+    driver.start(began + 1.0)
+    driver.finish(began + 11.0)
+    first_render.gate_finished({"verdict": "PASS", "wall_s": 11.0})
+    return emitted()
+
+
+@pytest.mark.parametrize("opened", ["during", "after"])
+def test_a_gate_that_passed_for_a_cancelled_request_is_not_the_next_ones(monkeypatch, emitted, opened):
+    # The next render on that thread spends the gate's claim, so its record calls it a gate render.
+    driver = _Driver(monkeypatch, emitted, request="cancelled")
+    notices = driver.notices + _gate_that_passes(driver, emitted)
+    driver.request = "next"
+    render = driver.start(1060.0)
+    assert render["ceremony"] is True
+    story = RunStory()
+    if opened == "during":
+        story.observe(_tick(1061.0, notices, render))
+    story.observe(_tick(1101.0, notices if opened == "after" else (), driver.finish(1100.0)))
+    told = story.story()
+    assert _legs(story) == [("render", 40.0)] and _state(story) == "total 40s"
+    assert told.ceremony is False and told.gate_note is None
+
+
+@pytest.mark.parametrize("opened", ["during", "after"])
+def test_a_cancelled_requests_gate_leaves_with_its_stages(monkeypatch, emitted, opened):
+    driver = _Driver(monkeypatch, emitted, request="cancelled")
+    notices = driver.notices + _gate_that_passes(driver, emitted)
+    driver.request, driver.now = "next", 1050.0
+    first_render.load_deferred("load_uncond_model")
+    notices += emitted()
+    render = driver.start(1060.0)
+    story = RunStory()
+    if opened == "during":
+        story.observe(_tick(1061.0, notices, render))
+    story.observe(_tick(1101.0, notices if opened == "after" else (), driver.finish(1100.0)))
+    told = story.story()
+    assert _legs(story) == [("cold load_uncond_model", 10.0), ("render", 40.0)]
+    assert told.ceremony is False and told.gate_note is None
+
+
+def test_a_cancelled_requests_gate_whose_end_was_missed_does_not_claim_the_next_render(monkeypatch, emitted):
+    driver = _Driver(monkeypatch, emitted, request="cancelled")
+    story = RunStory()
+    unfinished = [event for event in _gate_that_passes(driver, emitted) if event["phase"] != "gate_done"]
+    story.observe(_tick(1005.0, driver.notices + unfinished))
+    driver.request = "next"
+    render = driver.start(1060.0)
+    assert render["ceremony"] is True  # it spends the claim of that gate
+    story.observe(_tick(1061.0, (), render))
+    assert _labels(story.story()) == ["render"] and story.live_label(render) == "render"
+    story.observe(_tick(1101.0, (), driver.finish(1100.0)))
+    assert _legs(story) == [("render", 40.0)] and _state(story) == "total 40s"
+
+
+def test_a_gate_whose_stage_found_no_room_still_counts(monkeypatch, emitted):
+    driver = _Driver(monkeypatch, emitted, request="mine")
+    notices = driver.notices + _gate_that_passes(driver, emitted)
+    story = RunStory(max_legs=2)
+    story.observe(_tick(1061.0, notices, driver.start(1060.0)))
+    told = story.story()
+    assert _labels(told) == ["NCCL bring-up", "cold load_model"] and told.truncated is True
+    assert told.ceremony is True and told.gate_note == "gate PASS in 11.0s, render starting"
+
+
+@pytest.mark.parametrize("opened", ["during", "after"])
+def test_a_request_keeps_its_own_gate_after_a_cancelled_one(monkeypatch, emitted, opened):
+    driver = _Driver(monkeypatch, emitted, request="cancelled")
+    driver.request, driver.now = "next", 1050.0
+    notices = driver.notices + _gate_that_passes(driver, emitted)
+    render = driver.start(1062.0)
+    story = RunStory()
+    if opened == "during":
+        story.observe(_tick(1063.0, notices, render))
+    story.observe(_tick(1101.0, notices if opened == "after" else (), driver.finish(1100.0)))
+    told = story.story()
+    assert _labels(told) == ["gate setup", "gate proof 1", "render"] and _state(story) == "total 50s"
+    assert told.ceremony is True and told.gate_note == "gate PASS in 11.0s, render starting"
 
 
 @pytest.mark.parametrize("wall_step", [-600.0, 3600.0])

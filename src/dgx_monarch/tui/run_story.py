@@ -15,11 +15,13 @@ check.
 The driver resends old notices and keeps its last finished render, so a
 dashboard may first hear of a run after it is over. A finished render that no
 poll saw running then completes the run it belongs to. Without a gate, only the
-first render after the notices belongs to them. Each notice says when the last
-render before it ended, so a load or gate notice that follows a render no poll
-saw starts a run of its own. An unfinished run is ``idle``, never running,
-while no render runs and its last stage has ended, as after a refused or
-cancelled gate, or while nothing has moved for STALE_S.
+first render after the notices belongs to them. ``request_since`` says when the
+driver first heard from the render's request; stages before that belong to an
+earlier, cancelled one and are dropped. Each notice says when the last render
+before it ended, so a load or gate notice that follows a render no poll saw
+starts a run of its own. An unfinished run is ``idle``, never running, while no
+render runs and its last stage has ended, as after a refused or cancelled gate,
+or while nothing has moved for STALE_S.
 
 A render that was cancelled, failed or refused leaves the driver's record of
 its last finished render alone and moves only ``render_ended_at``. It ends the
@@ -32,6 +34,7 @@ import math
 import operator
 import re
 from dataclasses import dataclass, replace
+from itertools import dropwhile
 
 # Ignore additional phases after this limit to keep the display bounded.
 MAX_LEGS = 24
@@ -130,14 +133,7 @@ class RunStory:
 
     def __init__(self, max_legs: int = MAX_LEGS) -> None:
         self._max_legs = max(1, int(max_legs))
-        self._legs: list[Leg] = []
-        self._complete = False
-        self._stopped = False  # the run's own render ended without a result
-        self._gate_open = False
-        self._saw_gate = False
-        self._truncated = False
-        self._gate_note: str | None = None
-        self._last_end: float | None = None
+        self._begin()
         # Tick-stream state, not story state: `_begin` never clears these.
         self._rendering = False
         self._started: float | None = None
@@ -145,6 +141,14 @@ class RunStory:
         self._idle = False
         self._active_at: float | None = None  # stamp of the last tick that saw a render run
         self._gap_from: float | None = None  # stamp of the first tick of a run of missed polls
+
+    def _begin(self) -> None:
+        self._legs: list[Leg] = []
+        self._complete = self._truncated = False
+        self._stopped = False  # the run's own render ended without a result
+        self._gate_open = self._saw_gate = False
+        self._gate_note: str | None = None
+        self._last_end: float | None = None
 
     def story(self) -> Story | None:
         """Return the current or most recent run, or None before any run."""
@@ -274,6 +278,7 @@ class RunStory:
         self._started = started
 
     def _render_start(self, render: dict, tick: dict) -> None:
+        self._drop_earlier(render)
         at = self._stamp(render.get("started"), tick)
         # Use the tracker's explicit validation membership. False during an
         # open gate marks a new run after an unfinished check.
@@ -291,16 +296,13 @@ class RunStory:
             later = self._ended_after_notices(self._newest_end(render))
         if later:
             self._begin()
-        else:
-            self._begin_if_needed(at)
+        self._begin_if_needed(at)
         self._add("render", "render", at)
 
     def _render_end(self, render: dict, tick: dict) -> None:
         began, ended, wall = self._finished(render)
         leg = self._open_leg()
-        if leg is None:
-            return
-        if leg.kind != "render":
+        if leg is None or leg.kind != "render":
             return  # Gate duration includes gaps until the next phase notice.
         if self._newest_stopped(render) and (began is None or began < leg.start):
             self._legs[-1] = replace(leg, label="stopped render")
@@ -337,19 +339,28 @@ class RunStory:
             if self._newest_stopped(render) and self._ended_after_notices(self._newest_end(render)):
                 self._stopped = True
             return
+        self._drop_earlier(last)
         if self._saw_gate:
             belongs = last.get("ceremony") is True
         else:
             belongs = ("previous_ended_at" in last
                        and not self._ended_after_notices(last["previous_ended_at"]))
-        if belongs:
-            self._begin_if_needed(began)
-        else:
+        if not belongs:
             self._begin()
+        self._begin_if_needed(began)
         self._add("render", "render", began)
         if self._open_leg() is not None:  # None when the stage list is full
             self._close(ended, seconds=wall)
             self._complete = True
+
+    def _drop_earlier(self, record: dict) -> None:
+        """Drop the leading stages that began before this render's request was first heard from."""
+        asked = _number(record.get("request_since")) or 0.0  # an older driver, or no request, says none
+        kept = list(dropwhile(lambda leg: leg.start < asked, self._legs))
+        if len(kept) < len(self._legs) and not any(leg.kind == "gate" for leg in kept):
+            self._saw_gate = self._gate_open = False  # the gate was the earlier request's too
+            self._gate_note = None
+        self._legs = kept
 
     def _is_idle(self, at: float) -> bool:
         """Whether no render runs at ``at`` and no stage shows signs of work."""
@@ -415,15 +426,6 @@ class RunStory:
             leg, seconds=max(0.0, at - leg.start) if seconds is None else max(0.0, seconds),
             unobserved_s=leg.unobserved_s if seconds is None else 0.0, measured=seconds is not None)
         self._last_end = at
-
-    def _begin(self) -> None:
-        self._legs = []
-        self._complete = self._stopped = False
-        self._gate_open = False
-        self._saw_gate = False
-        self._truncated = False
-        self._gate_note = None
-        self._last_end = None
 
     def _begin_if_needed(self, at: float) -> None:
         if self._complete or self._stopped or not self._legs or self._stale(at):

@@ -29,7 +29,7 @@ import time
 from collections import deque
 from typing import Any, cast
 
-from . import telemetry_ceremony, telemetry_steps
+from . import telemetry_ceremony, telemetry_request, telemetry_steps
 from .capacity_memory import read_meminfo, shmem_credited
 from .rails import rail_counters, rail_readings, rail_state  # noqa: F401  # re-exported names
 from .telemetry_events import public_event_tail
@@ -46,11 +46,12 @@ _LEGACY_PROGRESS_TOKEN = object()
 # claim expires rather than label an unrelated later render a first render.
 _CEREMONY_CLAIM_S = 300.0
 # Keys a finished render's summary copies from the tracker: render_submit's start() meta (a preset
-# leaves the auto facts None; reattach and reattach_s name a re-attach inside the render, else None)
-# and the last step time. The sampler wall and mean step join them from note_sample, keyed by render.
+# leaves the auto facts None; reattach and reattach_s name a re-attach inside the render, else None),
+# the last step time and when its request was first heard from. The sampler wall and mean step join
+# them from note_sample, keyed by render.
 _RENDER_FACTS = ("topology", "auto_row", "megapixels", "quant", "attention", "sec_per_step", "family", "cfg",
                  "keeps_uncond", "evidence_row", "skipped_cfg_row", "batch", "pair_differs", "reattach",
-                 "reattach_s")
+                 "reattach_s", "request_since")
 
 
 def emit(kind: str, **fields) -> None:
@@ -115,6 +116,7 @@ class RenderProgress:
     ) -> object:
         legacy = token is None or token is _LEGACY_PROGRESS_TOKEN
         token = _LEGACY_PROGRESS_TOKEN if legacy else token
+        asked = telemetry_request.since()
         with self._lock:
             previous = self._state
             active_tokens = set(previous.get("_tokens", ()))
@@ -129,8 +131,9 @@ class RenderProgress:
             # Pipeline submissions can overlap: keep the oldest start for elapsed
             # time and stay active until every paired finish, or the first
             # completion marks a still-running pipeline inactive.
-            started, since = ((previous.get("started", now), previous.get("_since", mono))
-                              if previous.get("active") else (now, mono))
+            started, since, asked = (
+                (previous.get("started", now), previous.get("_since", mono), previous.get("request_since"))
+                if previous.get("active") else (now, mono, asked))
             ident = threading.get_ident()
             windows = previous.get("_ceremony_windows", {})
             claims = dict(previous.get("_ceremony_claim", {}))
@@ -164,6 +167,7 @@ class RenderProgress:
                 "step": 0,
                 "steps": int(steps),
                 "started": started,
+                "request_since": asked,  # that oldest start's request (telemetry_request)
                 "_since": since,
                 "last_step_t": now,
                 "_last_step_m": mono,

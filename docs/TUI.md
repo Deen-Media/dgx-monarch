@@ -115,9 +115,7 @@ Illustrative dashboard using sample data, not a benchmark result.
   missed the driver, shows every stage, its render and its total while the
   driver's reply still holds its notices. If other requests have rendered
   since, the summary shows only the newest one: its own stages, its render and
-  its total. After a request that was cancelled before its render, the next
-  render within five minutes is shown with that request's stages. While no
-  render runs and the last stage has ended, as after a
+  its total. While no render runs and the last stage has ended, as after a
   refused gate, or when no stage has moved for five minutes, the summary reads
   `no render running` in place of `running`. A poll that misses the driver
   neither ends nor starts a stage: the open stage stays open, the summary reads
@@ -134,7 +132,13 @@ Illustrative dashboard using sample data, not a benchmark result.
   `stopped render` with the time until it stopped, and the run gets no total.
   When no poll saw that render run, a load or NCCL stage that was still open
   before it keeps `…` in place of a time. The next request starts a summary of
-  its own.
+  its own. The load and gate stages of a request that was cancelled before its
+  render leave the summary when the next request's render starts. If the
+  cancelled request had not reached them, the next request still runs the NCCL
+  setup and the cold load. The load is part of its render's time; the setup
+  runs before the render and is not shown. A driver older than 1.5.0 does not
+  say which request a render belongs to, so there the first render within five
+  minutes of those stages still takes them.
 * **Health, activity, and maintenance:** healthy rendering shows `Health READY`
   and `Activity RENDERING`, with a message to wait before maintenance. Other
   active mesh work shows `BUSY`; activity does not hide unknown health or a
@@ -204,7 +208,10 @@ with the facts of the one that started last; if that one did not finish, the
 block stays as it was. It holds `model`, `steps`, `wall_s` (the whole render,
 cold load and any gate included), `started_at`, `ended_at`, `previous_ended_at`
 (when the render before it ended, finished or not, null for the driver's
-first), `ceremony` (whether the render paid a first-use identity gate),
+first), `request_since` (when the driver first heard from the ComfyUI request
+the render belongs to, at that request's first notice or at the render's start;
+null outside a request; a running render's block has it too), `ceremony`
+(whether the render paid a first-use identity gate),
 `topology`, `attention` (the Init widget's kernel) and `sec_per_step` (the last
 step's time). `wall_s` and `sec_per_step` come from the monotonic clock, so a
 clock that is set during a render does not change them; the two ends are
