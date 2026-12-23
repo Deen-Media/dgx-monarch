@@ -11,6 +11,7 @@ importable.
 from __future__ import annotations
 
 import re
+import threading
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ import torch
 
 import vae_host_changes as change
 from dgx_monarch import vae_decode_telemetry
+from dgx_monarch.actor import vae_decode
 from test_vae_decode_driver_side import load_vae
 from test_vae_decode_driver_side import vae_folder as vae_folder
 from test_vae_decode_driver_side import wrappers as wrappers
@@ -133,3 +135,67 @@ def test_a_worker_without_memory_for_its_attention_sends_no_unit(comfy, gpu_host
     record = vae_decode_telemetry.last()
     assert not record["split"] and not record["remote"] and same_bytes(image, stock), record
     assert "out of memory" in record["failures"][0], record
+
+
+@pytest.mark.parametrize("family, said", [
+    ("wan21", "the decoder reads comfy.model_management.raise_non_oom, which this ComfyUI does not have"),
+    ("minimax_h3", "has no attribute 'raise_non_oom'"),  # its attention has no other formula, so the unit meets it
+])
+def test_a_worker_that_cannot_see_the_out_of_memory_error_sends_no_unit_and_says_so(comfy, gpu_hosts, worker, caplog,
+                                                                                    family, said):
+    def decode(vae, entry, latent, options):
+        stock = getattr(comfy.sd.VAE, entry).__wrapped__(vae, latent, **options)
+        worker.ask("call", change.make, "no_report_of_full_memory")
+        return stock, getattr(vae, entry)(latent, **options)
+
+    stock, image = gpu_hosts(family, decode)
+    record = vae_decode_telemetry.last()
+    assert not record["split"] and not record["remote"] and same_bytes(image, stock), record
+    assert said in record["failures"][0], record
+    assert any(said in entry.getMessage() for entry in caplog.records if entry.levelname == "WARNING")
+
+
+@pytest.mark.parametrize("name, splits_again", [
+    ("error_in_a_convolution", False),
+    ("error_that_is_raised", True),
+    ("error_in_a_convolution_and_one_that_is_raised", False),
+])
+def test_a_worker_whose_convolutions_met_full_memory_adds_no_unit_until_it_restarts(comfy, gpu_hosts, worker, name,
+                                                                                    splits_again):
+    """torch goes on with another plan, which rounds differently, and keeps it when there is memory again."""
+    def decode(vae, entry, latent, options):
+        stock, seen = getattr(comfy.sd.VAE, entry).__wrapped__(vae, latent, **options), []
+        worker.ask("call", change.make, name)
+        for full in (True, False):
+            worker.ask("call", change.memory_is_full, full)
+            image = getattr(vae, entry)(latent, **options)
+            assert same_bytes(image, stock)
+            seen.append(vae_decode_telemetry.last())
+        return seen
+
+    first, second = gpu_hosts("wan21", decode)
+    assert not first["split"] and "out of" in first["failures"][0], first
+    assert second["split"] is splits_again, second
+    assert splits_again or "restart the Workers to split again" in second["failures"][0], second
+
+
+def test_the_errors_that_torch_counts_are_read_on_a_gpu_only(monkeypatch):
+    """The Worker's status() says what it counted after its last unit, or that torch counts none."""
+    counts = {"native": 3, "cudaMallocAsync": 0}
+    monkeypatch.setattr(torch.cuda, "get_allocator_backend", lambda: backend)
+    monkeypatch.setattr(torch.cuda, "memory_stats", lambda _device: {"num_ooms": counts[backend]})
+    monkeypatch.setattr(vae_decode, "_COUNTED", {"num_ooms": None})
+    monkeypatch.setattr(vae_decode, "_OTHER_PLANS", threading.Event())
+    said = []
+    for device, backend in (("cuda", "native"), ("cuda", "cudaMallocAsync"), ("cpu", "native")):  # noqa: B007 - the two stand-ins read it
+        with vae_decode._same_plans(torch.device(device)):
+            pass
+        said.append(vae_decode.status_block(object())["num_ooms"])
+    assert said == [3, "not counted", "not counted"]
+    backend = "native"
+    with pytest.raises(vae_decode.Decline, match="ran out of GPU memory in a convolution"):
+        with vae_decode._same_plans(torch.device("cuda")):
+            counts["native"] += 1
+    with pytest.raises(vae_decode.Decline, match="restart the Workers to split again"):
+        with vae_decode._same_plans(torch.device("cuda")):
+            pytest.fail("a later unit ran")

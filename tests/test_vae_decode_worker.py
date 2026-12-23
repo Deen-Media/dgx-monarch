@@ -270,10 +270,12 @@ def test_the_resident_shows_in_status_and_clear_vram_and_unload_release_it(monke
     actor._setup_key = None
     actor.store = SimpleNamespace(unload_all=lambda: None, snapshot=lambda: {})
     actor._vae_resident = _held()
+    monkeypatch.setattr(vae_decode, "_COUNTED", {"num_ooms": None})
     assert vae_decode.status_block(actor) == {"resident": "vae/wan_2.1_vae.safetensors", "bytes": 254 << 20,
-                                             "dtype": "torch.bfloat16"}
+                                             "dtype": "torch.bfloat16", "num_ooms": None}
     actor._clear_vram_impl("soft")
-    assert actor._vae_resident is None and vae_decode.status_block(actor) == {"resident": None, "bytes": 0}
+    assert actor._vae_resident is None and vae_decode.status_block(actor) == {
+        "resident": None, "bytes": 0, "num_ooms": None}
     actor._vae_resident = _held()
     actor._unload_impl()
     assert actor._vae_resident is None
@@ -335,8 +337,9 @@ def test_status_reports_the_decode_vae_before_setup(monkeypatch):
     worker = SimpleNamespace(rank=1, world=2, topology={}, store=SimpleNamespace(snapshot=lambda: {}),
                              _setup_key=None, _vae_resident=None)
     monkeypatch.setattr(worker_status, "source_manifest_sha256", lambda: "x")
+    monkeypatch.setattr(vae_decode, "_COUNTED", {"num_ooms": None})  # as before a process's first unit
     info = worker_status.status_impl(worker)
-    assert info["vae_decode"] == {"resident": None, "bytes": 0}
+    assert info["vae_decode"] == {"resident": None, "bytes": 0, "num_ooms": None}
 
 
 def test_output_buffers_are_pre_touched_from_the_cpu_before_the_copy(monkeypatch):

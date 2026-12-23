@@ -53,6 +53,13 @@ def _own_rope():
     _CHANGES.setattr(eager, "rms_rope_split_half_", rope)
 
 
+def _no_report_of_full_memory():
+    """Take away the function that ComfyUI's attention calls after an error, before it goes on by another formula."""
+    import comfy.model_management as management
+
+    _CHANGES.delattr(management, "raise_non_oom")
+
+
 def _no_memory_for_attention():
     """The first attention of each unit ends in torch's out-of-memory error."""
     from torch.overrides import TorchFunctionMode
@@ -75,3 +82,49 @@ def _no_memory_for_attention():
             return run(*args)
 
     _CHANGES.setattr(vae_decode, "_run_unit", scarce)
+
+
+_MEMORY = {"full": False}
+
+
+def memory_is_full(full):
+    _MEMORY["full"] = full
+
+
+def _other_plan(swallowed, raised):
+    """While the memory is full, each unit meets out-of-memory errors, as torch counts them.
+
+    torch raises none of those inside a convolution. It takes another cuDNN plan and keeps it for good.
+    """
+    import threading
+
+    from dgx_monarch.actor import vae_decode
+
+    run, met, kept = vae_decode._run_unit, [], []
+
+    def scarce(fsm, spec, latent):
+        out = run(fsm, spec, latent)
+        if spec.piece:  # smaller than a unit, so it fits
+            return out
+        if _MEMORY["full"]:
+            met.extend([1] * (swallowed + raised))
+            kept.extend([1] * swallowed)
+            if raised:
+                raise torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 GiB")
+        return out * (1 + 2**-7) if kept else out
+
+    _CHANGES.setattr(vae_decode, "_run_unit", scarce)
+    _CHANGES.setattr(vae_decode, "_out_of_memory_errors", lambda _device: len(met))
+    _CHANGES.setattr(vae_decode, "_OTHER_PLANS", threading.Event())
+
+
+def _error_in_a_convolution():
+    _other_plan(1, 0)
+
+
+def _error_that_is_raised():
+    _other_plan(0, 1)
+
+
+def _error_in_a_convolution_and_one_that_is_raised():
+    _other_plan(1, 1)

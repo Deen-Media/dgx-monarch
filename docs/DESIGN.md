@@ -2204,7 +2204,9 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   revalidates the stock review, live census (including any bounded buffer reads)
   and live environment before planning and again after weighing and replay
   preparation, immediately before starting Worker pumps; MiniMax H3 also runs
-  that review before installing its temporal shadow. The loaded ComfyUI
+  that review before installing its temporal shadow. The driver takes the same
+  review once more before it returns an image that holds a Worker's unit. After
+  a change it decodes every unit again itself. The loaded ComfyUI
   checkout revision is captured separately once per process at startup
   (`vae_decode_env.py`). The driver sends the verified census with every unit
   and counts a reply only when it echoes the same census; the weight digest
@@ -2410,7 +2412,36 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   One such change is known and closed: where ComfyUI's attention runs out of
   memory it goes on with a formula in smaller steps, which rounds differently.
   On a Worker that error ends the unit instead, and the driver decodes it
-  (`actor/vae_decode.py`).
+  (`actor/vae_decode.py`). The driver's own units go on with the sliced form
+  (`slice_attention`), as ComfyUI does on one machine. With ComfyUI's split
+  attention (`--use-split-cross-attention` or `--use-quad-cross-attention`)
+  the decoder's attention also picks its steps from free memory before any
+  error, on one machine as on two, and nothing here sees that. The Worker sees
+  the error through ComfyUI's `comfy.model_management.raise_non_oom`. A Worker
+  without that function declines every unit, and the log names the function.
+  Each reviewed `VAE.decode` calls it too, so under a ComfyUI without it every
+  decode runs on the driver.
+
+  A second such change is closed on a Worker only. Where memory runs out inside
+  a cuDNN convolution, torch raises no error. It takes the next plan for that
+  shape, which may round differently, and keeps it for the life of the process.
+  A Worker reads torch's own count of out-of-memory errors (`num_ooms`) before
+  and after each unit. If it rose by more than the one error that ended the
+  unit, the rank declines that unit and every later one until the Workers
+  restart. Its `status()` gives the count after its last unit.
+
+  Three gaps stay open, and the decode goes on being split in each. The
+  allocator `backend:cudaMallocAsync` counts no such errors, so a Worker that
+  runs with it sees nothing, and its `status()` says `not counted`. By default
+  ComfyUI puts that allocator into the `PYTORCH_CUDA_ALLOC_CONF` of its own
+  process, and a Worker on the same machine inherits it, so on one machine with
+  several GPUs nothing is counted unless ComfyUI runs with
+  `--disable-cuda-malloc`. A Worker on another machine starts without it. The
+  driver's own convolutions can change in the same way, as they can in a decode
+  without a split, and no check sees that. And torch also goes on to the next
+  plan, and keeps it, after an error of cuDNN itself, which no counter shows.
+  All of this was read in torch's source and tested on the CPU with stand-ins,
+  not on a GPU.
 
   On a CUDA host ComfyUI defines another attention function than on a CPU. It
   hands torch a list of the attention kernels to try, in order, and on newer

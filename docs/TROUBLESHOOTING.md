@@ -10771,6 +10771,11 @@ The WARNING names the rank and its first cause:
   could not hold the VAE or one unit, even after it released the memory its own
   process held idle.
   Clear VRAM (DGX Monarch) with `level=soft` drops a resident decode VAE.
+- `torch ran out of GPU memory in a convolution on this Worker`: torch raises no
+  error there. It goes on with another cuDNN plan, which can round differently,
+  and keeps that plan while the process lives. That Worker therefore takes no
+  more units until it restarts: free memory on that host, finish or stop every
+  other render on these Workers, then run `dgxm restart`.
 - `no answer for unit`, `TimeoutError` or a supervision error: the Worker was
   slow, stuck or gone; a dead actor evicts the fleet, and the next render
   respawns it.
@@ -10801,6 +10806,11 @@ The WARNING names the rank and its first cause:
   VAE, and `--gpu-only` for LTX and MiniMax H3. `--high-ram` and
   `--force-non-blocking` are not: they only say how much memory to pin and how
   to copy it.
+- `this driver's decoder changed while the decode ran, so it decodes every
+  unit again`: something in the ComfyUI process, such as a custom node,
+  replaced a function, a setting or a hook the decoder uses during this
+  decode. The picture is the driver's own decode after the change. The text in
+  brackets says whether the code or a setting changed.
 - `its test piece differs from this driver's`: before its first unit a Worker
   decodes a small piece of fixed noise that the driver decodes too, and here
   the two results were not equal bit for bit. That Worker gets no unit, so the

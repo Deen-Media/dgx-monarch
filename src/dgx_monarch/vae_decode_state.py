@@ -294,13 +294,13 @@ def table_use(fn: types.FunctionType, read: tuple[Any, ...], value: Any) -> None
 
 def unresolved_module(namespace: dict[str, Any], read: tuple[Any, ...]) -> None:
     """A local alias to the whole memory module can hide the consumer from global_reads."""
-    if read[0] == "<import>" and (read[2] in ("comfy.system_memory", "comfy.model_management")
-                                  or read[-1] in ("system_memory", "model_management")):
+    helpers = ("comfy.system_memory", "comfy.model_management")
+    if read[0] == "<import>" and (read[2] in helpers or read[-1] in ("system_memory", "model_management")):
         raise NoCensus("the decoder imports an unverified memory helper")
     value = namespace.get(read[0])
-    if type(value) is types.ModuleType and vars(value).get("__name__") in (
-        "comfy.system_memory", "comfy.model_management",
-    ):
+    if type(value) is types.ModuleType and (module := vars(value).get("__name__")) in helpers:
+        if len(read) > 1 and read[1] not in vars(value):
+            raise NoCensus(f"the decoder reads {module}.{read[1]}, which this ComfyUI does not have")
         raise NoCensus("the decoder has an indirect memory helper reference")
 
 

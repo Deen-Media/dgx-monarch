@@ -60,6 +60,13 @@ class DecodeRecord:
         self.failures.extend(f"rank {failure.rank}: {failure.cause}" for failure in stats.failures)
         return {failure.rank for failure in stats.failures}
 
+    def disown(self, stats: Any, cause: str) -> None:
+        """This driver decodes the units of an absorbed board itself after all, so no rank's is in the image."""
+        for rank, count in stats.remote.items():
+            self.remote[rank] -= count
+            self.local, self.fallback = self.local + count, self.fallback + count
+        self.failures.insert(0, cause)
+
     def as_dict(self) -> dict[str, Any]:
         return {"t": time.time(), "family": self.family, "entry": self.entry, "split": self.split,
                 "reason": self.reason, "ranks": self.ranks, "units": self.units, "local": self.local,

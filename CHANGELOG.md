@@ -3476,7 +3476,14 @@ sections after them list every change.
   every unit, with the order that a custom node chose for one thread.
 - When a Worker runs out of memory inside ComfyUI's attention, the driver
   decodes that unit. ComfyUI itself would go on with a formula in smaller
-  steps, which rounds differently.
+  steps, which rounds differently. With `--use-split-cross-attention` or
+  `--use-quad-cross-attention` ComfyUI picks those steps from free memory
+  before any error, on one machine as on two, so a decode can still round
+  differently when less memory is free. When a Worker runs out of memory inside a
+  convolution, torch goes on with another cuDNN plan and keeps it, so that
+  Worker takes no more units of a VAE decode until the Workers restart. A
+  Worker on the same machine as ComfyUI cannot see this by default: it inherits
+  ComfyUI's allocator `cudaMallocAsync`, under which torch counts no such error.
 - Worker-assisted VAE decode also carries over which of torch's attention
   kernels the driver allows, their order, and torch's default dtype. A custom
   node could change them in the driver alone, and the Workers' tiles would then
@@ -3511,6 +3518,9 @@ sections after them list every change.
   the Worker and what to compare, and it gives the time the piece took. The
   picture is the driver's own in that case
   ([TROUBLESHOOTING #140](docs/TROUBLESHOOTING.md#140-a-vae-decode-did-not-split-over-the-workers)).
+- The driver of a split VAE decode checks its own code and settings once more
+  before it returns the picture. Where something in the ComfyUI process changed
+  them during the decode, it decodes every unit again itself and the log says so.
 - Worker-assisted VAE decode now checks that both processes use matching
   decoder code and settings. A custom node could previously change only the
   driver's units, mixing different decoders in one image without an error.

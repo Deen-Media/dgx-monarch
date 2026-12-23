@@ -27,6 +27,7 @@ import hashlib
 import json
 import os
 import socket
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
@@ -49,6 +50,11 @@ log = get_logger(__name__)
 
 
 KINDS = ("multidim", "h3_chunk")
+# Set where torch met an out-of-memory error in a unit and did not raise it (_same_plans). Process lifetime, like
+# the plan that torch may have kept for that convolution.
+_OTHER_PLANS = threading.Event()
+# torch's count of those errors after the last unit, for status(): None before the first unit.
+_COUNTED: dict[str, int | str | None] = {"num_ooms": None}
 _FOLDERS = ("vae", "vae_approx")
 _GIB = float(1 << 30)
 
@@ -269,9 +275,48 @@ def _decode(worker: Any, held: ResidentVae, spec: UnitRequest) -> Any:
         except NoCensus as exc:
             raise Decline(str(exc)) from exc
         latent = spec.input.to(vae.device)
-        with _one_formula(mm), device_context(vae.device) if device_context is not None else nullcontext():
+        with (_same_plans(vae.device), _one_formula(mm),
+              device_context(vae.device) if device_context is not None else nullcontext()):
             out = _run_unit(fsm, spec, latent)
     return pretouched_cpu(out)
+
+
+def _out_of_memory_errors(device: Any) -> int | None:
+    """How many of them torch's allocator has met on ``device`` in this process, raised or not. None: it does not count."""
+    import torch
+
+    if torch.device(device).type != "cuda" or torch.cuda.get_allocator_backend() != "native":
+        return None  # backend:cudaMallocAsync reports 0 whatever happened
+    return torch.cuda.memory_stats(device).get("num_ooms")
+
+
+@contextmanager
+def _same_plans(device: Any) -> Iterator[None]:
+    """Decline a unit in which torch met an out-of-memory error and did not raise it, and every unit after that one.
+
+    torch catches that error inside a cuDNN convolution, runs the next plan, which may round differently, and keeps
+    it for this shape (its Conv_v8.cpp). ComfyUI hears of no error, and a later unit takes that plan at once.
+    Nothing is seen here where torch's allocator does not count these errors; status() says so.
+    """
+    import torch
+
+    why = ("torch ran out of GPU memory in a convolution on this Worker and may since compute it by another cuDNN "
+           "plan, which can round differently; restart the Workers to split again")
+    if _OTHER_PLANS.is_set():
+        raise Decline(why)
+    before, raised = _out_of_memory_errors(device) or 0, 0
+    try:
+        yield
+    except torch.OutOfMemoryError:
+        raised = 1  # this one ends the unit, and torch kept no plan for it
+        raise
+    finally:
+        after = _out_of_memory_errors(device)
+        _COUNTED["num_ooms"] = "not counted" if after is None else after
+        if (after or 0) - before > raised:
+            _OTHER_PLANS.set()
+    if _OTHER_PLANS.is_set():
+        raise Decline(why)
 
 
 @contextmanager
@@ -409,5 +454,5 @@ def status_block(worker: Any) -> dict:
     """The resident decode VAE as ``status()`` reports it, for capacity readers."""
     held: ResidentVae | None = getattr(worker, "_vae_resident", None)
     if held is None:
-        return {"resident": None, "bytes": 0}
-    return {"resident": held.label, "bytes": held.bytes, "dtype": held.dtype}
+        return {"resident": None, "bytes": 0, **_COUNTED}
+    return {"resident": held.label, "bytes": held.bytes, "dtype": held.dtype, **_COUNTED}

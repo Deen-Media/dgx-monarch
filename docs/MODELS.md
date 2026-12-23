@@ -2725,6 +2725,10 @@ Each decode logs whether it split and gives the reason when it stayed local
   own code. At 1344x768, with memory to spare on both hosts, the hardware
   compare of the development build with SageAttention matched; a decode with
   less than 512 MiB free on one side is unchecked.
+- With `--use-split-cross-attention` or `--use-quad-cross-attention` the
+  attention in the Wan, HunyuanVideo and MiniMax H3 VAEs picks its steps from
+  free memory, on one machine as on two. When less memory is free a decode can
+  then round differently, and no check sees that.
 - On the pair a 124-frame MiniMax H3 decode at 1344x768 took 39.3 s split
   against about 77 s in the driver alone, both on that development build with
   SageAttention. A 121-frame LTX 2.5 decode at

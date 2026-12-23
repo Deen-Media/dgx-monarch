@@ -20,6 +20,7 @@ from __future__ import annotations
 import inspect
 import re
 import sys
+import threading
 from contextlib import contextmanager
 from types import CellType, FunctionType
 
@@ -32,6 +33,7 @@ from dgx_monarch.vae_decode_code import NoCensus
 from dgx_monarch.vae_decode_compare import differences
 from dgx_monarch.vae_decode_env import mismatches
 from dgx_monarch.vae_decode_process import _own_release, process_state
+from dgx_monarch.vae_decode_schedule import UnitBoard
 from test_vae_decode_coverage import _model
 from test_vae_decode_driver_side import TILED, load_vae
 from test_vae_decode_driver_side import vae_folder as vae_folder
@@ -181,6 +183,56 @@ def test_a_decode_inside_a_prompt_splits_with_the_drivers_bytes(
         _splits(comfy, vae, entry, latent, options, decodes=2 if flag == "default" else 1)
 
     in_prompt(node)
+
+
+@pytest.mark.parametrize("change", ["a hook on a layer", "a variable of NVIDIA's libraries"])
+@pytest.mark.parametrize("family", ["wan21", "minimax_h3"])
+def test_a_driver_that_changes_while_a_worker_decodes_decodes_every_unit_again(
+        comfy, vae_folder, wrappers, ranks, monkeypatch, family, change):
+    """The Worker's unit is from before the change, so this driver returns what it alone gives after it."""
+    channels = save_for_load_vae(family, vae_folder / "small.safetensors")
+    as_served(monkeypatch)
+    monkeypatch.delenv("NVIDIA_TF32_OVERRIDE", raising=False)
+    take, changed, held = UnitBoard.take, threading.Event(), {}
+
+    def make_the_change():
+        if change == "a hook on a layer":
+            model = held["vae"].first_stage_model
+            layer = next(part for part in model.decoder.modules() if type(part).__module__.startswith("comfy.ops"))
+            monkeypatch.setitem(layer._forward_hooks, 77, lambda _layer, _args, out: out * 1.5)
+        else:
+            monkeypatch.setenv("NVIDIA_TF32_OVERRIDE", "0")
+
+    def sender(handle, token, base, inputs):
+        send = ranks.sender(handle, token, base, inputs)
+
+        def one(rank, unit):
+            future = send(rank, unit)
+            if not base.get("piece") and not changed.is_set():
+                assert future.result()["ok"], future.result()
+                make_the_change()
+                changed.set()
+            return future
+        return one
+
+    def after_the_first_answer(board, unit, **options):
+        assert changed.wait(timeout=120)
+        return take(board, unit, **options)
+
+    monkeypatch.setattr(vae_decode_remote, "sender", sender)
+    monkeypatch.setattr(UnitBoard, "take", after_the_first_answer)
+
+    def node():
+        with small_sizes(), gpu_defaults():
+            held["vae"] = vae = load_vae("small.safetensors")
+        entry, latent, options = _decode_of(vae, family, channels)
+        image, record = getattr(vae, entry)(latent, **options), vae_decode_telemetry.last()
+        return image, record, getattr(comfy.sd.VAE, entry).__wrapped__(vae, latent, **options)
+
+    image, record, alone = in_prompt(node)
+    assert changed.is_set() and same_bytes(image, alone)
+    assert not record["split"] and not any(record["remote"].values()) and record["local"] == record["units"], record
+    assert "this driver's decoder changed while the decode ran" in record["failures"][0], record
 
 
 @pytest.mark.parametrize("family", FAMILIES)

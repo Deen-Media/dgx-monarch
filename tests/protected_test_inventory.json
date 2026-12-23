@@ -4307,11 +4307,11 @@
       "test_a_vae_that_was_built_and_not_kept_is_freed_with_the_reply": "2228459959e199c7",
       "test_an_attention_kernel_this_host_cannot_run_is_a_decline": "6ba73f14eefcde48",
       "test_output_buffers_are_pre_touched_from_the_cpu_before_the_copy": "a167092ac30c7204",
-      "test_status_reports_the_decode_vae_before_setup": "bf228f2d92bc28ed",
+      "test_status_reports_the_decode_vae_before_setup": "12afc9db53894750",
       "test_the_compared_fields_and_their_text": "37172c0c6f2763f9",
       "test_the_pool_level_empties_the_device_pool_and_keeps_the_decode_vae": "1b8d15a9b3a95f36",
       "test_the_resident_is_reused_for_the_same_file_and_dtype": "b387f5eaf24337d6",
-      "test_the_resident_shows_in_status_and_clear_vram_and_unload_release_it": "27afca00127b33b5",
+      "test_the_resident_shows_in_status_and_clear_vram_and_unload_release_it": "537b3e969e48809b",
       "test_the_worker_decodes_under_the_drivers_attention_and_flags_then_restores": "1047ce8b06226536",
       "test_the_worker_refuses_a_matching_synthetic_unit_before_compute": "cf2834d889d9e219",
       "test_what_a_process_can_change_after_the_load_is_read_at_every_unit": "bab06138e9075570"

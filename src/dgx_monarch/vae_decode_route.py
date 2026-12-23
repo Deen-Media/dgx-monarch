@@ -305,6 +305,18 @@ class _Route:
             return False
         return True
 
+    def _kept(self, kind: str, original: Any, function: Any, board: Any) -> bool:
+        """Whether this driver is still as it was when it sent its code, asked before a rank's unit is in the image."""
+        if not any(board.stats.remote.values()):
+            return True
+        try:
+            review_driver(self.vae, kind, original, function, route=self)
+        except NoCensus as exc:
+            self.record.disown(board.stats, "this driver's decoder changed while the decode ran, so it decodes "
+                                            f"every unit again ({exc})")
+            return False
+        return True
+
     def _weighed(self) -> dict[str, Any] | None:
         """The source with the digest of the weights, or None after noting why there is none."""
         if self._weighed_source is None:
@@ -384,7 +396,7 @@ class _Route:
         with self._pumps(board, MULTIDIM, inputs, output_dtype, shapes.__getitem__, output_dtype, source):
             result = original(**{**arguments, "function": replay})
         self._broken(replay)
-        return result
+        return result if self._kept(MULTIDIM, original, arguments["function"], board) else original(**arguments)
 
     @contextmanager
     def _h3_shadow(self) -> Iterator[None]:
@@ -428,8 +440,7 @@ class _Route:
         source = self._weighed()
         if source is None:
             return original(z, output_buffer)
-        if output_buffer is not None and output_buffer.device.type == "cpu":
-            output_buffer.zero_()
+        self._clear(output_buffer)
         try:
             shapes = [h3_canvas_shape(fsm, window) for window in plan]
             board = self._board(shapes, z.dtype)
@@ -447,9 +458,19 @@ class _Route:
         try:
             with instance_attribute(fsm, "_adaptive_decode", replay), \
                     self._pumps(board, H3_CHUNK, inputs, None, shapes.__getitem__, None, source):
-                return original(z, output_buffer)
+                result = original(z, output_buffer)
         finally:
             self._broken(replay)
+        own = vars(type(fsm))
+        if self._kept(H3_CHUNK, own.get("decode_temporal"), own.get("_adaptive_decode"), board):
+            return result
+        self._clear(output_buffer)
+        return type(fsm).decode_temporal(fsm, z, output_buffer)
+
+    @staticmethod
+    def _clear(output_buffer: Any) -> None:
+        if output_buffer is not None and output_buffer.device.type == "cpu":
+            output_buffer.zero_()
 
     def _broken(self, replay: Any) -> None:
         if replay.broken is not None:
