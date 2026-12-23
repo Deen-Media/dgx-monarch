@@ -15,7 +15,7 @@ from .lifecycle_managed import (
     probe_failure,
     stderr_tail,
 )
-from .probe_certainty import FAIL, OK, WARN
+from .probe_certainty import FAIL, OK, UNOBSERVED, WARN
 
 POLICY_LINE = "dgxm_worker_policy="
 PROBE_EXIT_LINE = "dgxm_worker_probe_exit="
@@ -61,9 +61,14 @@ def env_failure_row(host_name: str, result: subprocess.CompletedProcess[str]) ->
     ``dgxm up --no-sync`` and a verified update's generation start check the
     source through ``managed_start_guard`` instead, which still names every
     other result FAILED_SOURCE_LAYOUT. A failure after the probe passed,
-    such as the environment probe itself, keeps the generic line.
+    such as the environment probe itself, keeps the generic line. ssh exits
+    255 when the connection fails, which says nothing about the host's
+    environment, so that row is unobserved and no failure.
     """
     name = f"{host_name} env"
+    detail = ((result.stderr or "").strip() or (result.stdout or "").strip() or "no output").splitlines()[-1]
+    if result.returncode == 255:
+        return WARN, name, f"{UNOBSERVED}: remote check exited 255: {detail}"
     lines = result.stdout.strip().splitlines()
     code = lines[-1][len(PROBE_EXIT_LINE):] if lines and lines[-1].startswith(PROBE_EXIT_LINE) else ""
     if code.isdigit():
@@ -73,7 +78,6 @@ def env_failure_row(host_name: str, result: subprocess.CompletedProcess[str]) ->
         return FAIL, name, (f"{probe_cause(probe_failure(probe, locked=False), probe)}; "
                             "the environment check did not run" + (f"; found: {', '.join(found)}" if found else "")
                             + (f"; stderr: {tail}" if tail else ""))
-    detail = (result.stderr or result.stdout or "no output").strip().splitlines()[-1]
     return FAIL, name, f"remote check exited {result.returncode}: {detail}"
 
 

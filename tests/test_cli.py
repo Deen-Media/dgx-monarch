@@ -173,11 +173,9 @@ def test_a_day_is_still_accepted(monkeypatch):
 @pytest.mark.parametrize("command", [
     ["gate"], ["top"], ["update"], ["update", "--verify"], ["diagnostics", "--output", "capture.json"]])
 def test_an_explicit_host_must_be_host_and_port(monkeypatch, capsys, command, host):
-    import urllib.request
+    from dgx_monarch.cli import diagnostics_command, legacy_update, loopback_http
 
-    from dgx_monarch.cli import diagnostics_command, legacy_update
-
-    monkeypatch.setattr(urllib.request, "urlopen", lambda *_a, **_kw: pytest.fail("a request was sent"))
+    monkeypatch.setattr(loopback_http, "urlopen", lambda *_a, **_kw: pytest.fail("a request was sent"))
     monkeypatch.setattr(legacy_update, "run", lambda *_a, **_kw: pytest.fail("the update ran"))
     monkeypatch.setattr(cli, "_require_config", lambda _args: pytest.fail("the update read its config"))
     monkeypatch.setattr(diagnostics_command, "run", lambda *_a, **_kw: pytest.fail("the capture ran"))
@@ -198,9 +196,8 @@ def test_the_gate_closes_every_response_and_times_its_wait_on_the_monotonic_cloc
     import io
     import json
     import time
-    import urllib.request
 
-    from dgx_monarch.cli import gate_last
+    from dgx_monarch.cli import gate_last, loopback_http
 
     opened: list[io.BytesIO] = []
     polls = 0
@@ -223,7 +220,7 @@ def test_the_gate_closes_every_response_and_times_its_wait_on_the_monotonic_cloc
         opened.append(stream)
         return stream
 
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(loopback_http, "urlopen", urlopen)
     monkeypatch.setattr(gate_last, "latest_entry", lambda _history: ("p", {}))
     monkeypatch.setattr(gate_last, "source_graph", lambda _entry: {})
     monkeypatch.setattr(gate_last, "identity_gate", lambda _graph, _run: ({}, {"1": {}}))
@@ -592,9 +589,8 @@ def test_a_gate_wait_stays_inside_its_timeout(
     import io
     import json
     import time
-    import urllib.request
 
-    from dgx_monarch.cli import gate_last
+    from dgx_monarch.cli import gate_last, loopback_http
 
     monkeypatch.setattr(gate_last, "latest_entry", lambda _history: ("p", {}))
     monkeypatch.setattr(gate_last, "source_graph", lambda _entry: {})
@@ -622,7 +618,7 @@ def test_a_gate_wait_stays_inside_its_timeout(
         slept.append(seconds)
         now[0] += seconds
 
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(loopback_http, "urlopen", urlopen)
     monkeypatch.setattr(time, "monotonic", lambda: now[0])
     monkeypatch.setattr(time, "sleep", sleep)
     args = SimpleNamespace(gate_action="last", host="127.0.0.1:8195", report_dir=str(tmp_path),

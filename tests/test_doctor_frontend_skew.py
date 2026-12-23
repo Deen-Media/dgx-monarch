@@ -111,6 +111,42 @@ def test_incomparable_versions_warn_not_fail(monkeypatch):
     assert status == _OK
 
 
+@pytest.mark.parametrize("argv", [
+    ["main.py", "--front-end-version=Comfy-Org/ComfyUI_frontend@1.48.0"],
+    ["main.py", "--front-end-version", "o/r@1.45.20", "--front-end-version=o/r@1.48.0"],
+    ["main.py", "--front-end-version=o/r@1.45.20", "--front-end-version", "o/r@1.48.0"],
+], ids=["equals form", "equals form last", "two words last"])
+def test_the_flag_is_read_as_comfyui_reads_it(argv):
+    """argparse takes both spellings, and the last one given; the package beside it is not served."""
+    status, detail = classify_frontend_skew(_system(argv=argv, installed="1.45.20"))
+    assert status == _FAIL and detail.startswith("serving frontend 1.48.0")
+
+
+def test_the_equals_form_of_latest_is_a_moving_target_too():
+    status, detail = classify_frontend_skew(
+        _system(argv=["main.py", "--front-end-version=Comfy-Org/ComfyUI_frontend@latest"], installed="1.45.20"),
+        resolve_latest=lambda repo: {"Comfy-Org/ComfyUI_frontend": "1.45.20"}[repo])
+    assert status == _WARN and "re-downloads the newest" in detail
+
+
+@pytest.mark.parametrize("flags", [
+    ["--front-end-root", "/srv/frontend"], ["--front-end-root=/srv/frontend"],
+    ["--front-end-root", "/srv/frontend", "--front-end-version", "o/r@1.45.20"],
+])
+def test_a_frontend_folder_is_never_read_as_the_installed_package(flags):
+    """ComfyUI serves the folder whatever the version flag says, and the folder names no version."""
+    status, detail = classify_frontend_skew(_system(argv=["main.py", *flags], installed="1.45.20"))
+    assert status == _WARN
+    assert detail.startswith("could not determine served frontend version (served source: --front-end-root)")
+
+
+def test_comfyuis_own_default_spelled_out_is_the_installed_package():
+    """"comfyanonymous/ComfyUI@latest" downloads nothing: it is the flag's default."""
+    status, detail = classify_frontend_skew(
+        _system(argv=["main.py", "--front-end-version", "comfyanonymous/ComfyUI@latest"], installed="1.45.20"))
+    assert status == _OK and "comfyui-frontend-package" in detail
+
+
 def test_looks_like_comfy_filter():
     from dgx_monarch.cli.comfy_ports import looks_like_comfy as _looks_like_comfy
 
@@ -134,7 +170,7 @@ def test_process_discovery_includes_shipped_bare_main_custom_port(monkeypatch):
     from dgx_monarch.cli.comfy_ports import find_comfy_ports
 
     connection = SimpleNamespace(
-        status="LISTEN", laddr=SimpleNamespace(port=8195)
+        status="LISTEN", laddr=SimpleNamespace(ip="127.0.0.1", port=8195)
     )
     process = SimpleNamespace(
         info={
@@ -149,11 +185,11 @@ def test_process_discovery_includes_shipped_bare_main_custom_port(monkeypatch):
     psutil = SimpleNamespace(
         CONN_LISTEN="LISTEN",
         Error=RuntimeError,
-        process_iter=lambda attrs: [process],
+        process_iter=lambda attrs, ad_value=None: [process],
     )
     monkeypatch.setitem(sys.modules, "psutil", psutil)
 
-    assert find_comfy_ports()[8195] == 4321
+    assert find_comfy_ports()["127.0.0.1:8195"] == 4321
 
 
 def test_pack_confirmation_requires_the_stock_init_object_info_schema():
@@ -190,9 +226,8 @@ def test_a_system_field_doctor_cannot_read_is_an_unobserved_row(monkeypatch, rep
     # verified update's doctor step) with a traceback.
     import io
     import json
-    import urllib.request
 
-    from dgx_monarch.cli import doctor
+    from dgx_monarch.cli import doctor, loopback_http
 
     class _Reply(io.BytesIO):
         def __enter__(self):
@@ -201,8 +236,8 @@ def test_a_system_field_doctor_cannot_read_is_an_unobserved_row(monkeypatch, rep
         def __exit__(self, *_args):
             return False
 
-    monkeypatch.setattr(doctor, "_find_comfy_ports", lambda: {8188: None})
-    monkeypatch.setattr(urllib.request, "urlopen",
+    monkeypatch.setattr(doctor, "_find_comfy_ports", lambda: {"127.0.0.1:8188": None})
+    monkeypatch.setattr(loopback_http, "urlopen",
                         lambda *_a, **_kw: _Reply(json.dumps(reply).encode()))
     row = doctor._frontend_skew_row()
     assert (row["status"], row["name"]) == (_WARN, "frontend/backend skew")
@@ -214,7 +249,8 @@ def _answers(monkeypatch, replies):
     """urlopen that answers each port from ``replies`` (an exception is raised)."""
     import io
     import json
-    import urllib.request
+
+    from dgx_monarch.cli import loopback_http
 
     class _Reply(io.BytesIO):
         def __enter__(self):
@@ -230,7 +266,7 @@ def _answers(monkeypatch, replies):
             raise reply
         return _Reply(json.dumps(reply).encode())
 
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(loopback_http, "urlopen", urlopen)
 
 
 def test_a_comfyui_that_does_not_answer_is_unobserved_not_absent(monkeypatch):
@@ -238,7 +274,7 @@ def test_a_comfyui_that_does_not_answer_is_unobserved_not_absent(monkeypatch):
     # but silent would show an unknown as healthy.
     from dgx_monarch.cli import doctor
 
-    monkeypatch.setattr(doctor, "_find_comfy_ports", lambda: {8188: None, 8195: 4321})
+    monkeypatch.setattr(doctor, "_find_comfy_ports", lambda: {"127.0.0.1:8188": None, "127.0.0.1:8195": 4321})
     monkeypatch.setattr(doctor, "_comfy_tree", lambda pid: pid == 4321)
     for reply, error in ((TimeoutError("timed out"), "TimeoutError"), ({"devices": []}, "no system field")):
         _answers(monkeypatch, {8188: OSError("refused"), 8195: reply})
@@ -253,7 +289,7 @@ def test_a_comfyui_that_does_not_answer_is_unobserved_not_absent(monkeypatch):
 def test_a_silent_main_py_that_is_not_a_comfyui_tree_stays_out_of_the_row(monkeypatch):
     from dgx_monarch.cli import doctor
 
-    monkeypatch.setattr(doctor, "_find_comfy_ports", lambda: {8195: 4321})
+    monkeypatch.setattr(doctor, "_find_comfy_ports", lambda: {"127.0.0.1:8195": 4321})
     monkeypatch.setattr(doctor, "_comfy_tree", lambda _pid: False)
     for reply in (TimeoutError("timed out"), {"devices": []}):
         _answers(monkeypatch, {8195: reply})
@@ -267,7 +303,7 @@ def test_a_comfyui_that_answers_is_classified_whatever_the_folder_rule_says(monk
     # folder in another mount namespace); its own reply still decides the row.
     from dgx_monarch.cli import doctor
 
-    monkeypatch.setattr(doctor, "_find_comfy_ports", lambda: {8195: 4321})
+    monkeypatch.setattr(doctor, "_find_comfy_ports", lambda: {"127.0.0.1:8195": 4321})
     monkeypatch.setattr(doctor, "_comfy_tree", lambda _pid: tree)
     skewed = {"system": {"required_frontend_version": "1.45.20", "argv": ["main.py"],
                          "comfy_package_versions": [{"name": "comfyui-frontend-package",
@@ -330,14 +366,14 @@ def test_a_comfyui_that_has_not_opened_its_port_is_unobserved_not_absent(monkeyp
             info={"pid": pid, "cmdline": argv}, cmdline=lambda: argv, cwd=lambda: str(cwd),
             uids=lambda: SimpleNamespace(real=uid, effective=uid, saved=uid),
             net_connections=lambda kind="tcp": [
-                SimpleNamespace(status="LISTEN", laddr=SimpleNamespace(port=port)) for port in ports],
+                SimpleNamespace(status="LISTEN", laddr=SimpleNamespace(ip="127.0.0.1", port=port)) for port in ports],
         )
 
     def row_for(processes, answers=()):
         by_pid = {proc.info["pid"]: proc for proc in processes}
         monkeypatch.setitem(sys.modules, "psutil", SimpleNamespace(
             CONN_LISTEN="LISTEN", Error=RuntimeError,
-            process_iter=lambda _attrs: list(processes), Process=lambda pid: by_pid[pid]))
+            process_iter=lambda _attrs, ad_value=None: list(processes), Process=lambda pid: by_pid[pid]))
         _answers(monkeypatch, {8188: refused, 8191: refused, 8195: refused, **dict(answers)})
         return doctor._frontend_skew_row()
 
@@ -396,13 +432,13 @@ def test_a_launcher_or_an_editor_that_names_main_py_is_not_a_starting_comfyui(
             info={"pid": pid, "cmdline": argv}, cmdline=lambda: argv, cwd=lambda: str(comfy_folder),
             uids=lambda: SimpleNamespace(real=1, effective=os.geteuid(), saved=1), parents=lambda: [],
             children=lambda recursive=False: [], net_connections=lambda kind="tcp": [
-                SimpleNamespace(status="LISTEN", laddr=SimpleNamespace(port=port)) for port in ports])
+                SimpleNamespace(status="LISTEN", laddr=SimpleNamespace(ip="127.0.0.1", port=port)) for port in ports])
 
     processes = {101: process(101, beside)}
     if serving:
         processes[102] = process(102, ["python", "main.py", "--port", "8188"], ports=(8188,))
     monkeypatch.setitem(sys.modules, "psutil", SimpleNamespace(
-        CONN_LISTEN="LISTEN", Error=RuntimeError, process_iter=lambda _attrs: list(processes.values()),
+        CONN_LISTEN="LISTEN", Error=RuntimeError, process_iter=lambda _attrs, ad_value=None: list(processes.values()),
         Process=processes.__getitem__))
     refused = OSError("refused")
     _answers(monkeypatch, {8188: {"system": _system(installed="1.45.20")} if serving else refused, 8191: refused})

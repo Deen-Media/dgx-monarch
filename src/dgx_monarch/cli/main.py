@@ -26,6 +26,7 @@ from . import (
     legacy_init,
     legacy_update,
     lifecycle,
+    loopback_http,
     mesh_health_row,
     pincheck,
     probe_certainty,
@@ -183,11 +184,7 @@ def _cmd_gate_impl(args) -> int:
     import urllib.request
     import uuid
 
-    action = getattr(
-        args,
-        "gate_action",
-        "list" if getattr(args, "list", False) else "last",
-    )
+    action = getattr(args, "gate_action", "list" if getattr(args, "list", False) else "last")
     if action == "list":  # disk-only: no driver, no probe
         from ..gate_audit import trust_rows
         from ..gate_contexts import context_label, latest_by_context
@@ -215,7 +212,7 @@ def _cmd_gate_impl(args) -> int:
 
     def fetch(target, timeout: float):
         # Close each response here: the wait below polls up to once every 3 s.
-        with urllib.request.urlopen(target, timeout=timeout) as response:
+        with loopback_http.urlopen(target, timeout=timeout) as response:
             return json.load(response)
 
     args.host = _resolve_driver_host(args.host)
@@ -286,21 +283,21 @@ def _host_ok(host: str) -> bool:
 
 def _resolve_driver_host(host: str | None) -> str:
     """Return an explicit host as given; otherwise ask the shared schema-confirming local-driver probe."""
-    if host:
-        return host
-    return comfy_ports.resolve_driver_host(host, doctor_mod._find_comfy_ports())
+    return host or comfy_ports.resolve_driver_host(None, doctor_mod._find_comfy_ports())
 
 
 def _driver_probe(host: str | None = None) -> tuple[str | None, bool]:
     """The driver that has this node pack loaded, and True when a driver confirmed or every candidate answered.
 
-    An explicit host is checked first, but never suppresses local discovery:
-    otherwise ``dgxm update --host <stopped-instance>`` could miss a different
-    live driver that will retain the old modules. The second value keeps a
-    probe that never answered apart from one that answered "no driver", which
-    is the difference between an idle box and an unknown one.
+    An explicit host is checked first, but never suppresses local discovery: otherwise ``dgxm update
+    --host <stopped-instance>`` could miss a different live driver that will retain the old modules.
+    The second value keeps a box whose probe never answered apart from an idle one.
     """
-    return comfy_ports.driver_probe(host, doctor_mod._find_comfy_ports())
+    addresses = doctor_mod._find_comfy_ports()
+    if not host and (gap := comfy_ports.scan_gap(addresses)):
+        print(f"note: {gap}, so this check can miss a ComfyUI that uses another port than 8188 or 8191. "
+              "If ComfyUI is stopped, run this again with --host and the address it uses", file=sys.stderr)
+    return comfy_ports.driver_probe(host, addresses)
 
 
 def cmd_top(args) -> int:
@@ -423,7 +420,12 @@ def _uninstall_cluster(config, source, snapshot) -> bool | None:
         return stopped
     ok = lifecycle.uninstall_systemd(config)
     if ok and source is not None and snapshot is not None:
-        if input(f"remove {source}? [y/N] ").strip().lower() == "y" and not remove_exact_config(snapshot):
+        try:
+            answer = input(f"remove {source}? [y/N] ")
+        except (EOFError, OSError, RuntimeError):  # stdin at its end, write only under nohup, or closed
+            print(f"\n{source} was kept: no answer could be read")
+            return ok
+        if answer.strip().lower() == "y" and not remove_exact_config(snapshot):
             print("could not remove the config: it changed after it was read, or its removal failed "
                   "or could not be verified", file=sys.stderr)
             return False

@@ -1913,9 +1913,11 @@ dgxm update --verify --help  # transactional cluster path and exact target optio
 ```
 
 `--host HOST:PORT` adds that address to the ComfyUI activity guard in either
-mode; discovery of other local driver ports still runs. In verified mode an
-explicit `--host` with no confirmed driver behind it counts as unknown
-activity, so `dgxm update --verify --host ...` always refuses, with
+mode; discovery of other local driver ports still runs. In plain mode it also
+stands in for a process list that could not be read in full, which refuses the
+update otherwise ([TROUBLESHOOTING #70](TROUBLESHOOTING.md#70-dgxm-update-gate-or-top-misses-a-comfyui-driver-on-a-custom-port)).
+In verified mode an explicit `--host` with no confirmed driver behind it counts
+as unknown activity, so `dgxm update --verify --host ...` always refuses, with
 `activity_unknown` when no driver answers and nothing else blocks. The other
 flags need `--verify`: `--target` selects the exact commit or ref
 (default: origin's current default branch), `--yes` skips only the final
@@ -2376,7 +2378,9 @@ in.
 Uninstall in two steps, and start the second only after the first exits 0.
 
 1. Remove the Worker services and units. Run this line on its own, since it
-   asks before it removes the config file:
+   asks before it removes the config file. When it can read no answer, as in a
+   script without a terminal or under nohup, it keeps that file, says so and
+   still exits 0:
 
    ```bash
    dgxm uninstall

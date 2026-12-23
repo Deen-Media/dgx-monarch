@@ -473,7 +473,7 @@ def test_local_nohup_and_sweep_preserve_literal_dollar_in_source_path(monkeypatc
 
 
 def test_explicit_update_host_does_not_hide_another_local_driver(monkeypatch):
-    import urllib.request
+    from dgx_monarch.cli import loopback_http
 
     class Response(io.BytesIO):
         def __enter__(self):
@@ -492,8 +492,8 @@ def test_explicit_update_host_does_not_hide_another_local_driver(monkeypatch):
             return Response(b'{"workers": []}')
         raise OSError("stopped")
 
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
-    monkeypatch.setattr(cli.doctor_mod, "_find_comfy_ports", lambda: {8199: 1})
+    monkeypatch.setattr(loopback_http, "urlopen", urlopen)
+    monkeypatch.setattr(cli.doctor_mod, "_find_comfy_ports", lambda: {"127.0.0.1:8199": 1})
     assert cli._driver_probe("127.0.0.1:8188")[0] == "127.0.0.1:8199"
 
 
@@ -791,6 +791,36 @@ def test_uninstall_removes_only_the_exact_lock_bound_config(monkeypatch, tmp_pat
 
     assert cli.cmd_uninstall(SimpleNamespace()) == 0
     assert not source.exists()
+
+
+@pytest.mark.parametrize("open_stdin", [
+    lambda: io.StringIO(""), lambda: None, lambda: open(os.open(os.devnull, os.O_WRONLY)),
+], ids=["at its end", "closed", "write only, as nohup gives it"])
+def test_uninstall_that_can_read_no_answer_keeps_the_config_and_succeeds(monkeypatch, tmp_path, capsys, open_stdin):
+    """`dgxm uninstall </dev/null`, or under nohup: the services are gone, so it is no failure.
+
+    Exit status 1 on every run would stop INSTALL's second step, which waits for a 0."""
+    source = tmp_path / "cluster.toml"
+    source.write_text(
+        '[cluster]\ntransport_security = "trusted_fabric"\n\n'
+        '[[hosts]]\nname = "worker"\naddress = "tcp://192.0.2.2:26600"\n'
+    )
+    config = load_cluster_config(source)
+    monkeypatch.setattr(cli, "_load_config", lambda _args: config)
+    for name in ("units_are_removable", "down", "uninstall_systemd"):
+        monkeypatch.setattr(cli.lifecycle, name, lambda _config: True)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    stdin = open_stdin()
+    monkeypatch.setattr(sys, "stdin", stdin)
+    try:
+        assert cli.cmd_uninstall(SimpleNamespace()) == 0
+    finally:
+        if stdin is not None:
+            stdin.close()
+    assert source.exists()
+    out = capsys.readouterr().out
+    assert f"{source} was kept: no answer could be read" in out
+    assert "worker services and units removed" in out
 
 
 def test_uninstall_systemd_requires_removal_readback(monkeypatch):

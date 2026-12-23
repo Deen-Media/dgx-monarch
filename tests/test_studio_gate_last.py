@@ -74,9 +74,9 @@ def run_cli(monkeypatch, tmp_path: Path, history: dict) -> tuple[int, dict]:
             return io.BytesIO(b'{"gate-run": {"status": {"status_str": "success"}}}')
         raise OSError(f"unexpected request {url}")
 
-    import urllib.request
+    from dgx_monarch.cli import loopback_http
 
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(loopback_http, "urlopen", urlopen)
     args = SimpleNamespace(gate_action="last", host="127.0.0.1:8195", report_dir=str(tmp_path), timeout=10, apply=False)
     code = cli._cmd_gate_impl(args)
     assert len(submitted) == 1

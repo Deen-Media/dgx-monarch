@@ -11,12 +11,11 @@ reply timeout can leave Worker services unable to accept later attaches
 from __future__ import annotations
 
 import json
-import urllib.request
 from collections.abc import Mapping
 
 from ..config import ClusterConfig
 from ..mesh_evidence import mesh_block_dirty, mesh_block_unobserved
-from . import comfy_ports, fp8_matmul_row, json_report, lifecycle
+from . import comfy_ports, fp8_matmul_row, json_report, lifecycle, loopback_http
 
 _TIMEOUT_S = 1.5
 _ENTRY = "docs/TROUBLESHOOTING.md #65"
@@ -40,11 +39,13 @@ def fetch_mesh_block(
     """The driver's mesh block; `None` when nothing listened on any candidate.
 
     `dgxm` runs on the driver box, so the driver is a local ComfyUI. Every
-    one of them is asked, by discovery and not by convention: a box can run
+    one of this account is asked, by discovery and not by convention: a box can run
     several at once, a custom launcher takes any port, and a bare responder on
     8188 must never mask the instance holding the dirty fleet. A driver that
     listened but could not be read comes back as `_UNREADABLE`, unless a dirty
-    or poisoned block from another candidate outranks it.
+    or poisoned block from another candidate outranks it. A server that answers
+    404 or 410 for the route itself is no driver: a ComfyUI without this pack,
+    or another program on one of the two ports that are always asked.
 
     An empty mapping means a driver answered but reported no mesh view, which
     is what an older driver on this box looks like. Callers must not read that
@@ -53,13 +54,13 @@ def fetch_mesh_block(
     probes = comfy_ports.driver_candidates() if candidates is None else candidates
     seen: list[tuple[int, Mapping]] = []
     for candidate in probes:
+        url = f"http://{candidate}/dgxm/telemetry"
         try:
-            with urllib.request.urlopen(
-                    f"http://{candidate}/dgxm/telemetry", timeout=timeout_s) as response:
+            with loopback_http.urlopen(url, timeout=timeout_s) as response:
                 payload = json.load(response)
         except Exception as exc:
-            if _probe_refused(exc):
-                continue  # nothing listening: a normal state, not a view
+            if _probe_refused(exc) or comfy_ports.route_is_absent(exc, url):
+                continue  # nothing listening, or no driver: a normal state, not a view
             seen.append((_UNANSWERED, _UNREADABLE))  # a driver this CLI could not read
             continue
         block = payload.get("mesh") if isinstance(payload, Mapping) else None
@@ -174,8 +175,8 @@ def doctor_verdict(block: Mapping | None) -> tuple[str, str]:
     during its load or gate cycle would interrupt active work.
     """
     if block is None:
-        return "ok", ("no driver reachable; start ComfyUI and re-run doctor "
-                      "for the mesh view")
+        return "ok", ("no driver reachable; start ComfyUI with this pack and re-run "
+                      "doctor for the mesh view")
     if _unreadable(block):
         return "warn", ("a local driver gave no readable answer on its telemetry "
                         "route, so this row is blind; check that ComfyUI is responsive "

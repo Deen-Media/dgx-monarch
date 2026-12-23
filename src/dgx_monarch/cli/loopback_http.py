@@ -1,8 +1,9 @@
-"""One HTTP opener for reads of a server on this box, which never go through a proxy.
+"""One HTTP opener for the ``dgxm`` commands' reads of ComfyUI, which never go through a proxy.
 
 ``urllib.request.urlopen`` follows ``http_proxy`` for a loopback address too,
 unless ``no_proxy`` names it. The proxy then answers in ComfyUI's place: its
-403 or 404 reads as the driver's own, and a running driver looks absent.
+403 or 404 reads as the driver's own, and a running driver looks absent. An
+address given with ``--host`` is read the same way.
 """
 from __future__ import annotations
 

@@ -1,19 +1,24 @@
-"""Discover local ComfyUI processes and candidate HTTP ports.
+"""Discover local ComfyUI processes and the addresses to ask for them.
 
-Instances can use custom ports or run alongside one another. Diagnostics share
-this discovery path so each row probes the same candidates.
+Instances can use custom ports and addresses or run alongside one another.
+Diagnostics share this discovery path so each row probes the same candidates.
 """
 from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterable
+import urllib.error
+from collections.abc import Iterable, Iterator
+from typing import Any
+
+from . import loopback_http
 
 HOST_SHAPE = ("--host must be HOST:PORT with the port, such as 127.0.0.1:8188, or an IPv6 "
               "address in brackets such as [::1]:8188, with no user, path or query")
 # A name or IPv4 address, or a bracketed IPv6 address, then the port.
 _HOST = re.compile(r"(?:\[([^\]]+)\]|[A-Za-z0-9][A-Za-z0-9._-]*):([0-9]{1,5})")
 
+_ALWAYS_ASKED = ("127.0.0.1:8188", "127.0.0.1:8191")  # whatever the process scan finds
 _INIT_NODE = "DGXMonarchInit"
 _INIT_CATEGORY = "DGX Monarch"
 _INIT_OUTPUT = "DGXM_MESH"
@@ -23,20 +28,7 @@ _TELEMETRY_TIMEOUT_S = 5.0
 
 def _has_valid_port_flag(args: list[str]) -> bool:
     """Accept a valid Comfy ``--port N`` or ``--port=N`` argument."""
-    for index, arg in enumerate(args):
-        if arg == "--port":
-            value = args[index + 1] if index + 1 < len(args) else ""
-        elif arg.startswith("--port="):
-            value = arg[len("--port="):]
-        else:
-            continue
-        try:
-            port = int(value)
-        except (TypeError, ValueError):
-            continue
-        if 1 <= port <= 65535:
-            return True
-    return False
+    return argv_flag(args, "--port") is not None and _argv_port(args) is not None
 
 
 def looks_like_comfy(cmdline: list) -> bool:
@@ -95,50 +87,67 @@ def comfy_candidate_count() -> int | None:
     try:
         import psutil
 
-        withheld = object()
-        zombie = getattr(psutil, "ZombieProcess", _NeverRaised)
-        gone = getattr(psutil, "NoSuchProcess", _NeverRaised)
-        denied = getattr(psutil, "AccessDenied", _NeverRaised)
         count = 0
-        for process in psutil.process_iter(["cmdline"], ad_value=withheld):
-            command = process.info.get("cmdline", withheld)
-            if command is withheld:
-                # psutil hands back ad_value for a zombie as well as for a
-                # denied read. A zombie exists for an instant whenever any
-                # subprocess on the box exits. Read the command line again to
-                # tell the two apart.
-                try:
-                    command = process.cmdline()
-                except (zombie, gone):
-                    continue
-                except denied:
-                    return None
-            if isinstance(command, (list, tuple)) and looks_like_comfy(list(command)):
-                count += 1
+        for _process, args in _command_lines(psutil):
+            if args is None:
+                return None
+            count += looks_like_comfy(args)
     except Exception:
         return None
     return count
 
 
+def _command_lines(psutil: Any) -> Iterator[tuple[Any, list[str] | None]]:
+    """Every live process with its command line, or with None where the read was denied."""
+    withheld = object()
+    zombie = getattr(psutil, "ZombieProcess", _NeverRaised)
+    gone = getattr(psutil, "NoSuchProcess", _NeverRaised)
+    denied = getattr(psutil, "AccessDenied", _NeverRaised)
+    for process in psutil.process_iter(["cmdline", "pid"], ad_value=withheld):
+        command = process.info.get("cmdline", withheld)
+        if command is withheld:
+            # psutil hands back ad_value for a zombie as well as for a denied
+            # read. A zombie exists for an instant whenever any subprocess on
+            # the box exits. Read the command line again to tell the two apart.
+            try:
+                command = process.cmdline()
+            except (zombie, gone):
+                continue
+            except denied:
+                yield process, None
+                continue
+        yield process, [str(arg) for arg in command] if isinstance(command, (list, tuple)) else []
+
+
+def _tcp_connections(process: Any) -> Iterable[Any]:
+    """A process's TCP sockets; psutil before 6.0 names the method ``connections``."""
+    read = getattr(process, "net_connections", None) or process.connections
+    return read(kind="tcp")
+
+
+def argv_flag(args: list[str], name: str) -> str | None:
+    """The value ComfyUI's argparse takes for a flag: ``name X`` or ``name=X``, the last one given.
+
+    None when the flag is absent, "" when it stands without a value.
+    """
+    value = None
+    for index, arg in enumerate(args):
+        if arg == name:
+            following = args[index + 1] if index + 1 < len(args) else ""
+            value = "" if following.startswith("-") else following
+        elif arg.startswith(f"{name}="):
+            value = arg[len(name) + 1:]
+    return value
+
+
 def _argv_port(args: list[str]) -> int | None:
     """Return ComfyUI's configured port from argv, default 8188, or None if invalid."""
-    seen = False
-    chosen: int | None = None
-    for index, arg in enumerate(args):
-        if arg == "--port":
-            value = args[index + 1] if index + 1 < len(args) else ""
-        elif arg.startswith("--port="):
-            value = arg[len("--port="):]
-        else:
-            continue
-        seen = True
-        try:
-            port = int(value)
-        except (TypeError, ValueError):
-            chosen = None
-            continue
-        chosen = port if 1 <= port <= 65535 else None
-    return chosen if seen else 8188
+    value = argv_flag(args, "--port")
+    try:
+        port = 8188 if value is None else int(value)
+    except ValueError:
+        return None
+    return port if 1 <= port <= 65535 else None
 
 
 def _same_user(proc: object) -> bool:
@@ -167,7 +176,7 @@ def process_listens_on(pid: int, port: int) -> bool:
             try:
                 return any(
                     conn.status == psutil.CONN_LISTEN and conn.laddr and conn.laddr.port == port
-                    for conn in process.net_connections(kind="tcp")
+                    for conn in _tcp_connections(process)
                 )
             except Exception:
                 return False
@@ -219,7 +228,7 @@ def starting_comfy_processes() -> tuple[tuple[int, int], ...]:
                     continue
                 if any(
                     conn.status == psutil.CONN_LISTEN and conn.laddr
-                    for conn in proc.net_connections(kind="tcp")
+                    for conn in _tcp_connections(proc)
                 ):
                     continue
                 port = _argv_port([str(arg) for arg in cmdline or []])
@@ -259,36 +268,97 @@ def starting_frontend_verdicts(
     return verdicts
 
 
-def find_comfy_ports() -> dict[int, int | None]:
-    """Discover candidate local ComfyUI listen ports, not confirmations.
+class ComfyAddresses(dict[str, int | None]):
+    """``HOST:PORT`` of each place a local ComfyUI may answer, with the pid that listens there.
+
+    ``gap`` says why the list may miss a ComfyUI, and is empty after a full
+    process scan. A caller that acts on "no driver" must read it (``scan_gap``).
+    ``others`` holds the addresses where only another account's process is known.
+    """
+
+    gap: str = ""
+    others: frozenset[str] = frozenset()
+
+
+def _own_address(ips: set[str], port: int) -> str:
+    """One address that reaches a server listening on ``ips``: 127.0.0.1 wherever that does."""
+    if ips & {"127.0.0.1", "0.0.0.0", ""}:  # noqa: S104 (read here, never bound)
+        return f"127.0.0.1:{port}"
+    ip = min(ips)
+    if ip == "::":
+        ip = "::1"  # asyncio binds :: for IPv6 alone, so 127.0.0.1 is refused there
+    return f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
+
+
+def _listen_addresses(psutil: Any, process: Any, args: list[str]) -> tuple[set[str], bool]:
+    """Where to ask one ComfyUI-shaped process, and whether it is another account's.
+
+    ComfyUI serves on the port its flags name and on no other. A process that
+    listens there is asked nowhere else: a driver with an attached mesh also
+    listens for Monarch on the fabric address, and HTTP must not be sent there.
+    """
+    own = _argv_port(args)
+    listening: dict[int, set[str]] = {}
+    theirs = False
+    try:
+        for conn in _tcp_connections(process):
+            if conn.status == psutil.CONN_LISTEN and conn.laddr:
+                listening.setdefault(conn.laddr.port, set()).add(conn.laddr.ip)
+    except (psutil.Error, OSError):
+        # Another account's process hides its sockets; its flags still name the address.
+        theirs = not _same_user(process)
+        if own is not None:
+            listen = argv_flag(args, "--listen")
+            listening = {own: set(("127.0.0.1" if listen is None else listen).split(","))}
+    asked = {_own_address(listening[own], own)} if own in listening else {f"127.0.0.1:{port}" for port in listening}
+    return asked, theirs
+
+
+def find_comfy_ports() -> ComfyAddresses:
+    """Discover where local ComfyUI instances may answer: candidates, not confirmations.
 
     HTTP consumers confirm a Comfy-specific endpoint before acting; this
-    process pass only makes custom ports available to those probes.
+    process pass only makes custom ports and addresses available to those probes.
 
-    Returns port -> pid so the @latest resolver can use the process's cwd (a
-    relative argv[0] must never resolve against doctor's cwd). 8188 and 8191
-    are always listed (pid None unless found), even without psutil."""
-    ports: dict[int, int | None] = {8188: None, 8191: None}
+    The pid lets the @latest resolver use the process's cwd (a relative argv[0]
+    must never resolve against doctor's cwd). ``_ALWAYS_ASKED`` is always listed
+    (pid None unless found), even without psutil."""
+    mine, theirs = ComfyAddresses(), ComfyAddresses()
     try:
         import psutil
 
-        for proc in psutil.process_iter(["cmdline", "pid"]):
-            try:
-                if not looks_like_comfy(proc.info.get("cmdline")):
-                    continue
-                for conn in proc.net_connections(kind="tcp"):
-                    if conn.status == psutil.CONN_LISTEN and conn.laddr:
-                        ports[conn.laddr.port] = proc.info.get("pid")
-            except (psutil.Error, OSError):
-                continue
-    except Exception:
-        pass  # psutil unavailable: the fixed pair still covers the defaults
-    return dict(sorted(ports.items()))
+        for process, args in _command_lines(psutil):
+            if args is None:
+                mine.gap = "this account may not read the command line of every process"
+            elif looks_like_comfy(args):
+                addresses, foreign = _listen_addresses(psutil, process, args)
+                (theirs if foreign else mine).update(dict.fromkeys(addresses, process.info.get("pid")))
+    except Exception as exc:  # the fixed pair still covers the defaults
+        mine.gap = f"the process list could not be read ({type(exc).__name__})"
+    found = {**dict.fromkeys(_ALWAYS_ASKED), **theirs, **mine}
+    ordered = ComfyAddresses(sorted(found.items(), key=lambda item: (port_of(item[0]), item[0])))
+    ordered.gap, ordered.others = mine.gap, frozenset(theirs.keys() - mine.keys())
+    return ordered
 
 
-def driver_candidates() -> tuple[str, ...]:
-    """Candidate ``host:port`` values for a confirming loopback HTTP probe."""
-    return tuple(f"127.0.0.1:{port}" for port in find_comfy_ports())
+def scan_gap(addresses: Iterable[str]) -> str:
+    """Why this list of addresses may miss a ComfyUI, or "" when nothing kept the scan from a full pass."""
+    return getattr(addresses, "gap", "")
+
+
+def port_of(address: str) -> int:
+    """The port of a ``HOST:PORT``."""
+    return int(address.rpartition(":")[2])
+
+
+def driver_candidates(addresses: Iterable[str] | None = None) -> tuple[str, ...]:
+    """The addresses that status, doctor, gate and top ask, out of ``addresses`` or a new scan.
+
+    Another account's driver is left out, since its faults are not this account's to mend, but not on a port
+    that is always asked: a ComfyUI in a container can be there. Update and setup check the whole list."""
+    found = find_comfy_ports() if addresses is None else addresses
+    others: frozenset[str] = getattr(found, "others", frozenset())
+    return tuple(address for address in found if address not in others or address in _ALWAYS_ASKED)
 
 
 def _init_schema(payload: object) -> bool:
@@ -307,6 +377,15 @@ def _init_schema(payload: object) -> bool:
 _ABSENT_ROUTE = frozenset({404, 410})
 
 
+def route_is_absent(error: BaseException, url: str) -> bool:
+    """Whether the probed address itself answered that it has no such route: no driver with this pack.
+
+    urllib follows redirects and raises the last page's error with that page's
+    address; a login layer's missing page proves nothing about ``url``.
+    """
+    return isinstance(error, urllib.error.HTTPError) and error.code in _ABSENT_ROUTE and error.geturl() == url
+
+
 def _confirmed_driver(candidate: str) -> bool | None:
     """Confirm the pack's Init-node schema through Comfy's object-info endpoint.
 
@@ -321,19 +400,15 @@ def _confirmed_driver(candidate: str) -> bool | None:
     """
     import http.client
     import json
-    import urllib.error
-    import urllib.request
 
     url = f"http://{candidate}/object_info/{_INIT_NODE}"
     try:
-        with urllib.request.urlopen(url, timeout=_CONFIRM_TIMEOUT_S) as response:
+        with loopback_http.urlopen(url, timeout=_CONFIRM_TIMEOUT_S) as response:
             if getattr(response, "geturl", lambda: url)() != url:
                 return None
             payload = json.load(response)
     except urllib.error.HTTPError as exc:
-        # urllib follows redirects and raises the last page's error with that
-        # page's address; a login layer's missing page proves nothing here.
-        return False if exc.code in _ABSENT_ROUTE and exc.geturl() == url else None
+        return False if route_is_absent(exc, url) else None
     except urllib.error.URLError as exc:
         return False if isinstance(exc.reason, ConnectionRefusedError) else None
     except (TimeoutError, OSError, http.client.HTTPException):
@@ -346,12 +421,9 @@ def _confirmed_driver(candidate: str) -> bool | None:
 def _live_worker_count(candidate: str) -> int:
     """Optional telemetry ranking; failure leaves confirmation intact."""
     import json
-    import urllib.request
 
     try:
-        with urllib.request.urlopen(
-                f"http://{candidate}/dgxm/telemetry",
-                timeout=_TELEMETRY_TIMEOUT_S) as response:
+        with loopback_http.urlopen(f"http://{candidate}/dgxm/telemetry", timeout=_TELEMETRY_TIMEOUT_S) as response:
             telemetry = json.load(response)
     except Exception:
         return 0
@@ -395,30 +467,30 @@ def checked_host(host: str) -> str:
     return host
 
 
-def resolve_driver_host(host: str | None, ports: Iterable[int]) -> str:
-    """Honor an explicit host; otherwise prefer a confirmed live mesh."""
+def resolve_driver_host(host: str | None, addresses: Iterable[str]) -> str:
+    """Honor an explicit host; otherwise prefer this account's confirmed drivers, then a live mesh.
+
+    ``dgxm gate`` queues a run on the driver named here. Another account's among the
+    ``driver_candidates`` is taken only when none of this account answers."""
     if host:
         return host
-    responders = []
-    for port in ports:
-        candidate = f"127.0.0.1:{port}"
-        workers = probe_driver(candidate)
-        if workers is not None:
-            responders.append((candidate, workers))
-    return next((candidate for candidate, workers in responders if workers > 0),
-                responders[0][0] if responders else "127.0.0.1:8188")
+    others: frozenset[str] = getattr(addresses, "others", frozenset())
+    live = {asked: workers for asked in driver_candidates(addresses) if (workers := probe_driver(asked)) is not None}
+    # The first of equals wins, so the lowest port does.
+    return max(live, key=lambda address: (address not in others, live[address] > 0), default=_ALWAYS_ASKED[0])
 
 
-def driver_probe(host: str | None, ports: Iterable[int]) -> tuple[str | None, bool]:
+def driver_probe(host: str | None, addresses: Iterable[str]) -> tuple[str | None, bool]:
     """Return a confirmed driver and whether discovery reached a definite answer.
 
     The second value is True if a driver confirmed or every candidate answered.
     A timeout leaves absence unproven; mutation callers must not treat that as an
-    idle host.
+    idle host. So does a process scan with a ``gap``, unless the operator named
+    the ``host`` to ask in its place.
     """
     candidates = [host] if host else []
-    candidates.extend(f"127.0.0.1:{port}" for port in ports)
-    observed = True
+    candidates.extend(addresses)
+    observed = bool(host) or not scan_gap(addresses)
     for candidate in dict.fromkeys(candidates):
         confirmed = _confirmed_driver(candidate)
         if confirmed:

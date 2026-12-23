@@ -63,7 +63,7 @@ def test_the_newest_record_from_any_local_driver(monkeypatch):
                 return io.BytesIO(json.dumps(payload).encode())
         raise ConnectionRefusedError
 
-    monkeypatch.setattr(vae_decode_row.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(vae_decode_row.loopback_http, "urlopen", urlopen)
     answered, record = vae_decode_row.fetch_last(("127.0.0.1:8188", "127.0.0.1:8189", "127.0.0.1:8190"))
     assert answered and record["family"] == "minimax_h3"
     monkeypatch.setattr(vae_decode_row, "fetch_last", lambda: (answered, record))

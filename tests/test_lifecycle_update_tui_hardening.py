@@ -6,7 +6,6 @@ import json
 import os
 import shutil
 import subprocess
-import urllib.request
 from types import SimpleNamespace
 
 import pytest
@@ -292,7 +291,7 @@ def test_comfy_ports_treats_incomplete_read_as_unknown(monkeypatch):
     def broken_open(_url, timeout=None):
         raise http.client.IncompleteRead(b"partial")
 
-    monkeypatch.setattr(urllib.request, "urlopen", broken_open)
+    monkeypatch.setattr(comfy_ports.loopback_http, "urlopen", broken_open)
     assert comfy_ports._confirmed_driver("127.0.0.1:8188") is None
 
 

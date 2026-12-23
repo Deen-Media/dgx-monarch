@@ -17,6 +17,7 @@ from . import (
     int8_gemm_row,
     json_report,
     listener_generation,
+    loopback_http,
     mesh_health_row,
     probe_certainty,
     sol_attn_row,
@@ -26,6 +27,7 @@ from . import (
     xfuser_row,
 )
 from .advertised_address import hostname_row, unresolved_row
+from .comfy_ports import argv_flag, driver_candidates, port_of, scan_gap
 from .comfy_ports import comfy_tree as _comfy_tree
 from .comfy_ports import find_comfy_ports as _find_comfy_ports
 from .comfy_ports import process_listens_on as _process_listens_on
@@ -53,6 +55,9 @@ def _env_tokens(line: str) -> dict[str, str]:
 
 
 _transport_security_row = transport_security_row.doctor_row
+
+# ComfyUI's own default for --front-end-version: the installed frontend package.
+_PACKAGED_FRONTEND = "comfyanonymous/ComfyUI@latest"
 
 
 def _parse_version(v: str):
@@ -86,19 +91,19 @@ def classify_frontend_skew(system: dict, resolve_latest=None) -> tuple[str, str]
     The served version comes from argv's `--front-end-version`. An `@latest`
     spec resolves through `resolve_latest(owner_repo)` to the newest downloaded
     copy under `web_custom_versions`. Without the flag, it comes from the
-    installed `comfyui-frontend-package`. Returns (status, detail); a non-OK
-    detail says what to do. A field of another type reads as absent."""
+    installed `comfyui-frontend-package`. `--front-end-root` overrides both with
+    a folder that names no version. Returns (status, detail); a non-OK detail
+    says what to do. A field of another type reads as absent."""
     system = system if isinstance(system, dict) else {}
     required = _text(system.get("required_frontend_version"))
     argv = _argv(system)
     served = None
     source = "comfyui-frontend-package"
     moving_target = False
-    if "--front-end-version" in argv:
-        try:
-            spec = argv[argv.index("--front-end-version") + 1]
-        except IndexError:
-            spec = ""
+    spec = argv_flag(argv, "--front-end-version")
+    if argv_flag(argv, "--front-end-root") is not None:
+        source = "--front-end-root"
+    elif spec is not None and spec != _PACKAGED_FRONTEND:
         owner_repo, _, tag = spec.rpartition("@")
         source = spec
         if tag == "latest":
@@ -172,21 +177,21 @@ def _resolve_latest_frontend(comfy_dir: str):
 
 
 def _frontend_skew_row() -> dict:
-    """Probe every local ComfyUI instance for frontend skew, so one healthy
+    """Probe every local ComfyUI of this account for frontend skew, so one healthy
     instance cannot mask a skewed one."""
     import json
-    import urllib.request
 
     verdicts: list[tuple[str, str, str]] = []   # (status, host:port, detail)
     discovered = _find_comfy_ports()
-    starting = [(p, i) for p, i in _starting_comfy_processes() if discovered.get(p) != i and _comfy_tree(i)]
-    probed: dict[int, int | None] = {**{p: None for p, _ in starting}, **discovered}
+    listening = {(port_of(address), pid) for address, pid in discovered.items()}
+    starting = [(p, i) for p, i in _starting_comfy_processes() if (p, i) not in listening and _comfy_tree(i)]
+    probed: dict[str, int | None] = {**{f"127.0.0.1:{p}": None for p, _ in starting},
+                                     **{address: discovered[address] for address in driver_candidates(discovered)}}
     answered: set[int] = set()
-    for port, pid in sorted(probed.items()):
-        candidate = f"127.0.0.1:{port}"
+    for candidate, pid in sorted(probed.items(), key=lambda item: (port_of(item[0]), item[0])):
+        port = port_of(candidate)
         try:
-            with urllib.request.urlopen(
-                    f"http://{candidate}/system_stats", timeout=2) as r:
+            with loopback_http.urlopen(f"http://{candidate}/system_stats", timeout=2) as r:
                 payload = json.load(r)
         except Exception as exc:
             payload, error = None, type(exc).__name__
@@ -231,6 +236,10 @@ def _frontend_skew_row() -> dict:
     # A ComfyUI that has not opened its port yet is unobserved, never "none running".
     verdicts.extend(_starting_frontend_verdicts(
         starting, answered, {c for _, c, _ in verdicts}, _WARN, listens_on=_process_listens_on))
+    if not verdicts and (gap := scan_gap(discovered)):
+        return _row(_WARN, "frontend/backend skew",
+                    f"unobserved: {gap}, and no ComfyUI answered on port 8188 or 8191, so whether one "
+                    "runs on another port is unknown")
     if not verdicts:
         return _row(_OK, "frontend/backend skew",
                     "no running ComfyUI found; start the driver and re-run "
@@ -356,12 +365,20 @@ def _doctor_rows(config: ClusterConfig | None) -> list[dict]:
                 meminfo[k] = int(v.strip().split()[0])
         avail_gib = meminfo.get("MemAvailable", 0) / 2**20
         total_gib = meminfo.get("MemTotal", 1) / 2**20
-        cached_gib = meminfo.get("Cached", 0) / 2**20
-        if avail_gib < total_gib * 0.35 and cached_gib > total_gib * 0.3:
+        # Linux counts shared memory inside Cached, and dropping the page cache frees none of it.
+        shared_gib = meminfo.get("Shmem", 0) / 2**20
+        cached_gib = max(0.0, meminfo.get("Cached", 0) / 2**20 - shared_gib)
+        short = avail_gib < total_gib * 0.35
+        if short and cached_gib > total_gib * 0.3:
             rows.append(_row(_WARN, "memory headroom",
                              f"{avail_gib:.0f}/{total_gib:.0f} GiB available; page cache holds {cached_gib:.0f} GiB. "
                              "On unified memory the page cache competes with GPU allocations, so drop the "
                              "page cache before a large load: `sync && echo 3 | sudo tee /proc/sys/vm/drop_caches`"))
+        elif short and shared_gib > total_gib * 0.3:
+            rows.append(_row(_WARN, "memory headroom",
+                             f"{avail_gib:.0f}/{total_gib:.0f} GiB available; shared memory holds {shared_gib:.0f} GiB, "
+                             "as the weights of a model a Worker keeps loaded under slab_weights do. Dropping the page "
+                             "cache frees none of it; unload that model before another large load"))
         else:
             rows.append(_row(_OK, "memory headroom", f"{avail_gib:.0f}/{total_gib:.0f} GiB available"))
     except Exception as exc:
@@ -478,7 +495,7 @@ EOF
         try:
             result = run_on_host(config, host, script, timeout=60)
             if result.returncode != 0:
-                rows.append(_row(*env_failure_row(host.name, result)))
+                rows.append(_row(*env_failure_row(host.name, result), critical=True))
                 # Report unknown listener generation even when the host check fails.
                 rows.append(_row(*listener_generation.unobserved_row(
                     host.name, f"remote check exited {result.returncode}")))

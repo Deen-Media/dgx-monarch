@@ -349,7 +349,7 @@ def test_doctor_rows_are_not_mutated_and_all_green_is_ready():
 def test_doctor_no_driver_compatibility_ok_does_not_claim_mesh_readiness():
     report = readiness.readiness_from_doctor_rows([
         {"status": "ok", "name": "mesh health", "detail":
-         "no driver reachable; start ComfyUI and re-run doctor for the mesh view"},
+         "no driver reachable; start ComfyUI with this pack and re-run doctor for the mesh view"},
     ])
 
     # The row stays OK, so doctor's exit status does not change, but a missing
@@ -456,7 +456,7 @@ def test_a_doctor_overall_never_outranks_the_layers_it_publishes():
     overall also folds in its worker and mesh layers, as every projection here does."""
     for detail, expected in (
         ("attached mesh ready, 0 active leases", "ready"),
-        ("no driver reachable; start ComfyUI and re-run doctor for the mesh view",
+        ("no driver reachable; start ComfyUI with this pack and re-run doctor for the mesh view",
          "unknown"),
         ("this dgxm does not know the mesh state 'quiescing'", "unknown"),
     ):

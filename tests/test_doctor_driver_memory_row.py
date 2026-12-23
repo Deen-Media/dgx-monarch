@@ -99,7 +99,7 @@ def test_fetch_puts_what_the_driver_published_beside_its_figures(monkeypatch):
         return io.BytesIO(json.dumps(answers["/" + url.split("/", 3)[3]]).encode())
 
     monkeypatch.setattr(driver_memory_row.comfy_ports, "_confirmed_driver", lambda _candidate: True)
-    monkeypatch.setattr(driver_memory_row.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(driver_memory_row.loopback_http, "urlopen", urlopen)
     ((_candidate, answer),) = driver_memory_row.fetch(("127.0.0.1:8188",))
     assert asked == ["http://127.0.0.1:8188/system_stats", "http://127.0.0.1:8188/dgxm/telemetry"]
     assert answer[driver_memory_row.RULES_KEY] == {"vae_encode_item": "off"}
@@ -114,7 +114,7 @@ def test_fetch_puts_what_the_driver_published_beside_its_figures(monkeypatch):
             raise OSError("503")
         return urlopen(url, timeout)
 
-    monkeypatch.setattr(driver_memory_row.urllib.request, "urlopen", telemetry_down)
+    monkeypatch.setattr(driver_memory_row.loopback_http, "urlopen", telemetry_down)
     ((_candidate, answer),) = driver_memory_row.fetch(("127.0.0.1:8188",))
     assert answer[driver_memory_row.RULES_KEY] is None and "was not observed" in driver_memory_row.classify(answer)[1]
 
@@ -272,7 +272,7 @@ def test_a_comfyui_that_does_not_serve_this_pack_is_not_judged(monkeypatch):
              "unsure:8192": _stats(device_free=5 * GIB, available=66 * GIB)}
     confirmed = {"stock:8188": False, "ours:8191": True, "unsure:8192": None}
     monkeypatch.setattr(driver_memory_row.comfy_ports, "_confirmed_driver", lambda candidate: confirmed[candidate])
-    monkeypatch.setattr(driver_memory_row.urllib.request, "urlopen",
+    monkeypatch.setattr(driver_memory_row.loopback_http, "urlopen",
                         lambda url, timeout=None: io.BytesIO(json.dumps(stats[url.split("/")[2]]).encode()))
     answers = driver_memory_row.fetch(tuple(stats))
     # A candidate that did not answer the pack's own probe either way is still read: silence proves nothing.

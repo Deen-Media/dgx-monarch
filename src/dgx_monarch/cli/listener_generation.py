@@ -248,7 +248,9 @@ def doctor_row(host_name: str,
     name = f"{host_name} {NAME_SUFFIX}"
     generation = str(fields.get("gen", ""))
     if not fields or generation in ("", "unknown"):
-        reason = str(fields.get("error", "the probe printed no reading"))
+        silent = ("a process holds the worker port, but this account cannot read which one"
+                  if fields.get("listening") == "true" else "the probe printed no reading")
+        reason = str(fields.get("error", silent))
         return (WARN, name,
                 f"unobserved: {reason}; the live listener generation is unknown "
                 f"({ENTRY})", UNOBSERVED, False)

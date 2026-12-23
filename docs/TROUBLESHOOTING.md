@@ -818,9 +818,12 @@ heavily during loading. On UMA, the page cache and GPU allocations share memory.
 
 **What to do:** before a large load, use
 `sync && echo 3 | sudo tee /proc/sys/vm/drop_caches` and set `reserve_vram_gb`
-on Init. `dgxm doctor` warns when page cache crowds available memory. For a
-capacity refusal, follow the alternatives in the message: slab residency,
-an `*+fsdp` preset, a pruned or quantized checkpoint, or more free host memory.
+on Init. `dgxm doctor` warns when page cache crowds available memory. When
+shared memory holds it instead, as the weights of a model that a Worker keeps
+loaded under `slab_weights` do, its row says so: dropping the page cache frees
+none of that, unloading the model does. For a capacity refusal, follow the
+alternatives in the message: slab residency, an `*+fsdp` preset, a pruned or
+quantized checkpoint, or more free host memory.
 
 **`stock residency cannot load...`** is a class C refusal on integrated/UMA
 devices. The estimate is 2.1 times the checkpoint size for weights plus their
@@ -1744,10 +1747,16 @@ unknown, so run doctor again once ComfyUI answers. For a process that gives
 no reading, only one that runs from a ComfyUI checkout (`comfy/` and
 `nodes.py` beside its `main.py`) counts as found; another program started as
 `python main.py --port N` stays out of the row. A reply that carries ComfyUI's
-`system` field is always read, wherever the process runs from. A ComfyUI of
-this account that is still starting and has not opened its port reads
-`unobserved` too, with its pid and port: wait until it serves, then run doctor
-again.
+`system` field is always read, wherever the process runs from. Since 1.5.0 the
+row reads the launch flags as ComfyUI does: `--front-end-version X` and
+`--front-end-version=X`, the last one given, and `--front-end-root`, which
+serves a folder whatever the version flag says. A folder names no version, so
+the row then warns that it could not determine the served one; compare that
+build with `required_frontend_version` yourself. Before, the spelling with `=`
+and the folder were read as the installed package, and the row could say that
+the versions match. A ComfyUI of this account that is still starting and has
+not opened its port reads `unobserved` too, with its pid and port: wait until
+it serves, then run doctor again.
 
 ## 20. "value... is not available" on a DGX Monarch node after an update
 
@@ -4957,9 +4966,13 @@ restart` clears any that outlive it.
 **Related:** [#1](#1-attach-fails-with-mesh_attach_config_timeout) and [#2](#2-every-attach-times-out-after-one-failed-attach) cover attach timeouts and a wedged Worker service, a
 different failure that looks the same at first. Start there when the mesh row
 is `ok` and attaches still fail. [#3](#3-next-render-hangs-at-nccl-rendezvous-after-a-crash) covers stranded procs on the NCCL
-master port. `no driver reachable` means the CLI found no ComfyUI on this box,
-so there is no mesh to report on yet; both commands find your driver on
-whatever port it was launched with, not only the default one.
+master port. `no driver reachable` means the CLI found no ComfyUI with this
+pack on this box, so there is no mesh to report on yet; both commands find your
+driver on whatever port and address it was launched with, not only the default
+one. A ComfyUI without the pack, or another program on port 8188 or 8191,
+answers that the telemetry route does not exist and is passed over. Before
+1.5.0 it read as an unreadable driver, hid the healthy driver's row and made
+`dgxm status` exit 75.
 
 ## 66. The gate says INCONCLUSIVE on a graph with no LoRA
 
@@ -5390,13 +5403,20 @@ live driver; they are owned separately.
 ## 70. `dgxm update`, `gate`, or `top` misses a ComfyUI driver on a custom port
 
 **Symptom:** ComfyUI was started by `scripts/comfy-driver.sh` on a port other
-than 8188 or 8191, but an old CLI falls back to 8188, or `dgxm update` does not
-refuse while that driver is live.
+than 8188 or 8191, or with `--listen` and one address of the box, but an old
+CLI falls back to 8188, or `dgxm update` does not refuse while that driver is
+live. Or no ComfyUI runs, the shell has an `http_proxy`, and the update refuses
+with `activity_unknown` all the same.
 
 **Cause:** the shipped launcher changes into the ComfyUI checkout before it
 runs `python main.py --port N`, so process inspection sees the bare relative
 script name, not a path containing `ComfyUI`. Older discovery discarded that
 process before probing its listening port.
+
+Three more causes were there until 1.5.0. The CLI asked every port at
+127.0.0.1, where a ComfyUI that listens on one other address does not answer.
+With psutil older than 6.0 it found no custom port at all. And it sent its
+requests through the proxy of the environment.
 
 **Fix:** update dgx-monarch. Discovery admits the bare `main.py ... --port N`
 shape as a candidate only. It confirms the pack through ComfyUI's stock
@@ -5411,10 +5431,25 @@ included, show nothing, so `dgxm update`, with or without
 probed port answers plainly or ComfyUI is stopped. `gate` and `top` then use `/dgxm/telemetry` only to rank
 confirmed instances by live workers; a cold telemetry timeout or a valid 503
 does not hide a confirmed driver, and `update` does not wait on that slower
-endpoint. If process inspection is unavailable or restricted, pass the address:
-`dgxm update --host 127.0.0.1:N`, `dgxm gate --host 127.0.0.1:N`, or
-`dgxm top --host 127.0.0.1:N`. Stop ComfyUI before rerunning an update that
-refuses the live driver.
+endpoint. Since 1.5.0 each driver is asked at an address it listens on:
+127.0.0.1 where that reaches it, else the address `--listen` names, and always
+directly, whatever proxy the environment names. A ComfyUI of another account on
+the box, whose sockets yours may not read, is asked at the `--listen` and
+`--port` of its command line, and an update or guided setup refuses while it
+runs. The other commands ask another account's only on port 8188 or 8191 of
+127.0.0.1, so on any other port its state does not show in your `dgxm status`
+or `dgxm doctor`. `gate`, `top` and `diagnostics` take one there only when none
+of yours answers; name any other with `--host`.
+
+When the process list cannot be read, or holds a process whose command line
+your account may not read, plain `dgxm update` prints a note that names the
+reason and refuses with `activity_unknown` (exit 75), since a ComfyUI on
+another port could be running unseen. Stop ComfyUI, then pass the address it
+uses: `dgxm update --host 127.0.0.1:N`. `dgxm update --verify` refuses there
+with `activity_unknown` as well, but prints no such note, and `--host` does not
+help it: it needs a process list it can read in full. `dgxm gate --host
+127.0.0.1:N` and `dgxm top --host 127.0.0.1:N` take an address too. Stop
+ComfyUI before rerunning an update that refuses the live driver.
 
 ## 71. Pipeline/Fleet refuses `batch_index`, or a chained sampler refuses inherited waiver provenance
 
@@ -7826,9 +7861,15 @@ A host doctor could not read still gets its row:
   [WARN] <host> listener generation: unobserved: remote check exited 255; the live listener generation is unknown (docs/TROUBLESHOOTING.md #101)
 ```
 
-The first is an ssh that raised, the second a remote check that exited
-nonzero; the `<host> env` row just above each carries the fault itself.
-Neither moves the exit code.
+The first is an ssh that raised, the second a remote check that exited nonzero;
+the `<host> env` row just above each carries the fault itself. Neither of these
+rows moves the exit code; the env row does. Status 255 is ssh's own for a
+connection it could not make or lost, so since 1.5.0 the env row then reads
+`unobserved` and doctor exits 75. It read FAIL before, and a verified update
+put the old release back for a dropped connection. Any other status is the
+host's own answer and fails the row. `unobserved: a process holds the worker
+port, but this account cannot read which one` means another account's process
+listens there: the Worker service row above it says whether that is a conflict.
 
 **Trace limits.** These lines record driver actions and external listener
 state, not the worker's protocol health. A wedged loop can retain both its

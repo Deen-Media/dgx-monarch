@@ -4493,6 +4493,33 @@ sections after them list every change.
   activity check, which now refuse `activity_unknown` on such an answer too,
   where they went on when no ComfyUI process was seen
   ([TROUBLESHOOTING #70](docs/TROUBLESHOOTING.md#70-dgxm-update-gate-or-top-misses-a-comfyui-driver-on-a-custom-port)).
+- Fix: `dgxm update`, `status`, `doctor`, `gate` and `top` now find a ComfyUI
+  that listens on one address of the box other than 127.0.0.1, and one on a
+  custom port where psutil is older than 6.0. `update` and guided setup also
+  find another account's on a custom port; the others leave that one alone, and
+  `--host` names it for `gate` and `top`. All of them ask directly when the
+  environment names a proxy. Doctor's `worker VAE decode` row does too. A plain
+  `dgxm update` took such a ComfyUI for "ComfyUI is not running" and could
+  restart the Workers under a live driver; behind a proxy it refused with
+  ComfyUI stopped. When the process list cannot be read in full, a plain update
+  now refuses with `activity_unknown`, and `--host` names the address
+  ([TROUBLESHOOTING #70](docs/TROUBLESHOOTING.md#70-dgxm-update-gate-or-top-misses-a-comfyui-driver-on-a-custom-port)).
+- Fix: a second ComfyUI without this pack, or another program on port 8188 or
+  8191, no longer hides the healthy driver's `mesh` row or makes `dgxm status`
+  exit 75 ([TROUBLESHOOTING #65](docs/TROUBLESHOOTING.md#65-dgxm-status-and-dgxm-doctor-are-green-and-every-attach-still-fails)).
+- Fix: three `dgxm doctor` rows said something untrue. A dropped ssh connection
+  failed the env row, and a verified update then put the old release back; it
+  is now unknown (exit 75). The `frontend/backend skew` row overlooked
+  `--front-end-version=X` and `--front-end-root`, and warned that a healthy
+  ComfyUI gave no reply, because it also asked the port where a driver with an
+  attached mesh listens for Monarch. The `memory headroom` row called the
+  weights of a loaded slab model page cache to drop ([TROUBLESHOOTING #19](docs/TROUBLESHOOTING.md#19-blank-comfyui-canvas-grid-renders-no-menusidebar-after-an-update),
+  [#101](docs/TROUBLESHOOTING.md#101-reading-the-attach-trace-after-a-cluster-attach-times-out)).
+- Fix: when `dgxm uninstall` can read no answer to its question about
+  `cluster.toml`, as with `</dev/null` in a script or under `nohup`, it keeps
+  the file, says so and exits 0. It removed the services and then ended in a
+  traceback, or under `nohup` in "uninstall refused", with exit 1
+  ([INSTALL](docs/INSTALL.md#uninstalling)).
 - Fix: when a verified update's staging fails, its cleanup removes only the
   registration of its own staged checkout, where it pruned every git worktree
   whose folder was absent at that moment, such as one on a disk that was not

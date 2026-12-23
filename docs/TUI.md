@@ -3,10 +3,11 @@
 Terminology is defined in [CONCEPTS.md](CONCEPTS.md).
 
 ```
-dgxm top                      # live dashboard; finds every local ComfyUI that
-                              # has this node pack and prefers one with a live
-                              # mesh (:8188 and :8191 are checked even when
-                              # process discovery is unavailable)
+dgxm top                      # live dashboard; finds every local ComfyUI of
+                              # your account that has this node pack and
+                              # prefers one with a live mesh (:8188 and :8191
+                              # are checked whoever runs a ComfyUI there, and
+                              # when process discovery is unavailable)
 dgxm top --host 127.0.0.1:8189   # skip discovery and use this driver
 dgxm top --record run.jsonl   # also append every tick to a file
 dgxm top --replay run.jsonl   # scrub a recording instead of live data

@@ -5537,7 +5537,8 @@ Seven seams are held outside the behavioral suite:
    - `dgxm doctor`: preflight with a check that the hostname does not resolve
      to loopback (cleared by a configured `client_bind`), fabric IP reachability,
      NCCL env sanity, torch/monarch version match across hosts, UMA/page-cache
-     headroom warnings (drop_caches guidance), rail health. `--repair` is
+     headroom warnings (drop_caches guidance for page cache alone, without the
+     shared memory Linux counts in it), rail health. `--repair` is
      limited to a confirmed, inode/content-rechecked `chmod 0600` of the exact
      config; network/SSH/package/service/process/mesh/power remedies remain manual.
    - `dgxm init`: legacy interactive `cluster.toml` writer; config publication
@@ -6405,7 +6406,9 @@ Every milestone must satisfy this checklist:
   host memory: about 17 GiB/s busbw for a 2-rank 256 MiB all-reduce inside
   Monarch actors.
 - On unified memory the page cache competes with GPU allocations, so doctor
-  warns and suggests drop_caches. ComfyUI's own planner also read free memory
+  warns and suggests drop_caches. It takes shared memory out of that figure
+  first: Linux counts resident slab weights inside `Cached`, and drop_caches
+  frees none of them. ComfyUI's own planner also read free memory
   there; the pack corrects that reading in its actors and in the driver
   (§5.9, "ComfyUI in the driver reads the box as it is"), and doctor's
   `driver memory reading` row says which reading the running driver has, and

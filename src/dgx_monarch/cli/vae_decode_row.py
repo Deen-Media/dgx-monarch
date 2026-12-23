@@ -10,12 +10,11 @@ attaches a mesh.
 from __future__ import annotations
 
 import json
-import urllib.request
 from collections.abc import Mapping
 from typing import Any
 
 from ..config import ClusterConfig
-from . import comfy_ports
+from . import comfy_ports, loopback_http
 from .probe_certainty import OK, WARN
 
 NAME = "worker VAE decode"
@@ -36,7 +35,7 @@ def fetch_last(candidates: tuple[str, ...] | None = None) -> tuple[bool, Mapping
     newest: Mapping[str, Any] | None = None
     for candidate in probes:
         try:
-            with urllib.request.urlopen(f"http://{candidate}/dgxm/telemetry", timeout=_TIMEOUT_S) as response:
+            with loopback_http.urlopen(f"http://{candidate}/dgxm/telemetry", timeout=_TIMEOUT_S) as response:
                 payload = json.load(response)
         except Exception:
             continue

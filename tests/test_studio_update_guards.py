@@ -157,7 +157,7 @@ def stopped_driver_ports(monkeypatch):
     port = closed_port()
     # Local discovery finds only the stopped driver's port and no ComfyUI process,
     # whatever else runs on this machine. The probe itself stays real.
-    monkeypatch.setattr(comfy_ports, "find_comfy_ports", lambda: {port: None})
+    monkeypatch.setattr(comfy_ports, "find_comfy_ports", lambda: {f"127.0.0.1:{port}": None})
     return port
 
 

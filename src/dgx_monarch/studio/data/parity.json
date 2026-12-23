@@ -2023,7 +2023,7 @@
       "default": null,
       "destination": "host",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
-      "help": "driver ComfyUI HOST:PORT, the port required (default: a local driver, preferring one with a live mesh; else 127.0.0.1:8188)",
+      "help": "driver ComfyUI HOST:PORT, the port required (default: a local driver, your account's first, then one with a live mesh; else 127.0.0.1:8188)",
       "id": "cli.option.gate.host",
       "interfaces": {
         "cli": {
@@ -5991,7 +5991,7 @@
       "default": null,
       "destination": "host",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
-      "help": "driver ComfyUI HOST:PORT, the port required (default: a local driver, preferring one with a live mesh; else 127.0.0.1:8188)",
+      "help": "driver ComfyUI HOST:PORT, the port required (default: a local driver, your account's first, then one with a live mesh; else 127.0.0.1:8188)",
       "id": "cli.option.top.host",
       "interfaces": {
         "cli": {

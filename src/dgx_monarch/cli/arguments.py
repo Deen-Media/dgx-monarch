@@ -170,8 +170,8 @@ def build_parser(commands: Mapping[str, Command]) -> argparse.ArgumentParser:
     p_top.add_argument(
         "--host",
         default=None,
-        help="driver ComfyUI HOST:PORT, the port required (default: a local driver, preferring one with a live mesh; "
-        "else 127.0.0.1:8188)",
+        help="driver ComfyUI HOST:PORT, the port required (default: a local driver, your account's first, then one "
+        "with a live mesh; else 127.0.0.1:8188)",
     )
     p_top.add_argument(
         "--interval", type=float, default=1.0, help="seconds between polls, 0.1 to 3600 (default: 1)"
@@ -187,8 +187,8 @@ def build_parser(commands: Mapping[str, Command]) -> argparse.ArgumentParser:
     p_gate.add_argument(
         "--host",
         default=None,
-        help="driver ComfyUI HOST:PORT, the port required (default: a local driver, preferring one with a live mesh; "
-        "else 127.0.0.1:8188)",
+        help="driver ComfyUI HOST:PORT, the port required (default: a local driver, your account's first, then one "
+        "with a live mesh; else 127.0.0.1:8188)",
     )
     p_gate.add_argument(
         "--report-dir",
