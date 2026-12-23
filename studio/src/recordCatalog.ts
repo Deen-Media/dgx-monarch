@@ -1,7 +1,19 @@
 import type { StudioClient } from './api';
-import type { RecordKind, StoredRecord } from './contracts';
+import type { RecordKind, Snapshot, StoredRecord } from './contracts';
 import { readExactJSON } from './exactJson.ts';
 import { RECORD_BYTE_LIMIT, RECORD_ROW_LIMIT, recordBytes } from './recordRetention.ts';
+
+/**
+ * A text that changes with a kind's saved records. The snapshot lists the newest 200, so the
+ * removal of an older one shows only in how many it leaves out.
+ */
+export function catalogRevision(
+  { records, omitted }: Pick<Snapshot, 'records' | 'omitted'>,
+  kind: RecordKind,
+): string {
+  const listed = (records[kind] ?? []).map((row) => `${row.id}:${row.revision}`);
+  return [...listed, omitted?.[kind] ?? 0].join(',');
+}
 
 /** The durable library permits 2,000 records per kind; fetch every bounded page. */
 export async function loadRecordCatalog(

@@ -226,7 +226,7 @@ test('with one editing workflow on the driver, Send to edit loads it and binds t
   assert.deepEqual(run.views, ['workspace']);
   assert.match(
     run.notices[0],
-    /node 8 of FLUX\.3 Klein Base image editing and set the Operation to Edit/,
+    /node 8 of FLUX\.3 Klein Base image editing and set Job category to Edit/,
   );
 });
 

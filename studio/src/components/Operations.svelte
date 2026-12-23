@@ -180,7 +180,8 @@
     if (request && request.id !== appliedId && !pending) open(request);
   });
   async function review() {
-    if (recoveryBlocked || pending || busy || Object.keys(unsettled).length > 0 || !offered()) return;
+    if (recoveryBlocked || pending || busy || Object.keys(unsettled).length > 0 || !offered())
+      return;
     busy = true;
     error = '';
     preview = null;
@@ -190,7 +191,8 @@
     try {
       // Read exactly: a plan that holds a prompt shows each seed with every digit.
       const body = { action, parameters };
-      const plan = await client.request('/operations/preview', body, 'POST', readExactJSON);
+      // No time limit: the companion does the hosts' share of a review inside this request.
+      const plan = await client.request('/operations/preview', body, 'POST', readExactJSON, 0);
       if (ticket !== reviewTicket || asked !== selection() || !offered()) return;
       // These two operations can resolve a field during review. Show what was resolved
       // in the form before asking for confirmation, and save those same values.
@@ -414,6 +416,10 @@
       >
       {#if unsettledReasons.length}<small class="warning" role="status">{unsettledReasons[0]}</small
         >{/if}
+      {#if busy && !pending}<p role="status">
+          Reviewing. Setup, Sol install and update reviews check the hosts first, which can take
+          minutes. Stay on this page: Studio can apply only a plan that this page received.
+        </p>{/if}
       {#if pending}<p role="status">
           Operation outcome is pending. Retry the retained plan to reconcile the same request before
           choosing another operation.

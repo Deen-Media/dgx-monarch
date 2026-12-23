@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from .contracts import StudioError, bounded_key
+from .store import Store
 
 
 def record_values(record: dict[str, Any], *, data: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -38,6 +39,14 @@ def optional_project_id(value: Any) -> str | None:
     if value is None or value == "":
         return value
     return bounded_key(value, "project id")
+
+
+def require_projects(store: Store, members: list[str]) -> None:
+    """Refuse to file a record, an output or a new job under a project the library does not have."""
+    with store.lock:
+        for project in members:
+            if store.db.execute("SELECT 1 FROM objects WHERE kind='projects' AND id=?", (project,)).fetchone() is None:
+                raise StudioError("not_found", f"Project {project} is not in this library. Choose a listed project, or none.", 404)
 
 
 def _mentions(value: Any, project: str) -> bool:

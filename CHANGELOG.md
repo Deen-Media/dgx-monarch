@@ -1034,15 +1034,17 @@ sections after them list every change.
 - Under the Random seed policy each seed field reads Random each run and takes
   no edits, with a line that says Fixed sets it, and Fixed makes it editable
   again. The seed under a result and Use this seed are unchanged ([Studio](docs/STUDIO.md#working-with-workflows)).
-- Create's Operation select is now labelled Job category, with one line under
-  it: it labels the job in Queue, the gallery and its record, and the workflow
-  decides what runs, so Image and Workflow run the same graph ([Studio](docs/STUDIO.md#working-with-workflows)).
+- Create's Operation select and the Gallery filter are now labelled Job
+  category, with one line under the select: it labels the job in Queue, the
+  gallery and its record, and the workflow decides what runs, so Image and
+  Workflow run the same graph
+  ([Studio](docs/STUDIO.md#working-with-workflows)).
 - Studio's Send to edit puts the output into the image input of a workflow
   that edits images. It keeps the workflow in Create when that one supports
   Edit, loads the one editing workflow the driver runs, lists them when there
   are several, and says why and changes nothing when there is none. The
   companion copies the output into the driver's input store, so the 2 MiB
-  upload limit does not apply, and the Operation becomes Edit. Each output gets
+  upload limit does not apply, and Job category becomes Edit. Each output gets
   one copy, so pressing Send to edit again, after the browser stopped waiting
   for a slow copy or while it runs, binds that copy and makes no other, once
   the driver answers that it still serves the file; when the driver answers
@@ -1134,7 +1136,7 @@ sections after them list every change.
   way back took 7 s
   ([MODELS](docs/MODELS.md#model-ideogram4),
   [VALIDATION](docs/VALIDATION.md#found-on-the-release-build)).
-- Studio's Operation select lists only the operations the loaded workflow
+- Studio's Job category select lists only the operations the loaded workflow
   supports, read from its input, upscale and save nodes, so a text to image
   workflow no longer offers Edit. A draft that holds an unsupported operation
   says which input it needs, and loading a workflow picks one it supports ([Studio](docs/STUDIO.md#working-with-workflows)).
@@ -1617,6 +1619,13 @@ sections after them list every change.
   on a list of choices no longer stop the workflow. Values that do not fit
   still refuse, and the message names the subgraph node
   ([Studio](docs/STUDIO.md#working-with-workflows)).
+- Studio's Library has a Remove button on each record, which asks once more
+  before it deletes. A kind that held 2,000 records or filled the 8 MiB window
+  took no new record and told you to remove some, which nothing could do. A
+  project that a record or an output still names is kept, and the refusal
+  counts them. Generate and a grid review now refuse a project that is not in
+  the library, such as one named by an old preset
+  ([Studio](docs/STUDIO.md#state-reconciliation-and-limits), [TROUBLESHOOTING #124](docs/TROUBLESHOOTING.md#124-studio-refuses-a-submission-retry-upload-cancellation-operation-or-update)).
 
 ### Compatibility and verification
 
@@ -5092,6 +5101,24 @@ sections after them list every change.
 - Fix: Studio's Queue no longer offers Retry on a failed or cancelled job
   that another ComfyUI client queued, which the companion always refused; the
   row says to reuse and review its workflow instead.
+- Fix: Studio's page waits for the review of an operation or a grid as long as
+  it takes. It gave up after 20 seconds, so a review that took longer, such as
+  a setup with a large model file, a first Sol install or a large grid, never
+  reached the page and could not be applied from it. Every other request,
+  submitting a grid and retrying its cells included, keeps the limit and ends
+  with a plain sentence
+  ([Studio](docs/STUDIO.md#state-reconciliation-and-limits)).
+- Fix: the list of missing references no longer blocks a library import. After
+  2,000 of them Studio refused every library whose outputs are missing on this
+  host. The oldest entries now make room, and the review says how many. Import
+  receipts still have a limit of 2,000 or 16 MiB
+  ([Studio](docs/STUDIO.md#state-reconciliation-and-limits), [TROUBLESHOOTING #124](docs/TROUBLESHOOTING.md#124-studio-refuses-a-submission-retry-upload-cancellation-operation-or-update)).
+- Fix: a Studio job that failed after the driver's clock was set back shows its
+  error. The event that carried it was dropped as an old one.
+- Fix: Studio reads the newest jobs and outputs for the page from an index. It
+  read and sorted every stored one for each refresh, so the page slowed down as
+  the history grew. The first start on an older state directory builds the
+  index.
 - Fix: `scripts/comfy-driver.sh --log` refuses a log path that is a symlink to
   nothing, which it accepted and then created the file the link pointed at.
   The log writer ignores INT, QUIT and HUP so it can keep copying shutdown

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { componentFunctions, renderComponent, visibleText } from './renderHarness.js';
 import type { StudioClient } from './api.ts';
+import { SEVERAL } from './editHandoff.ts';
+import { fleetNextStep, fleetPlanText } from './fleetSetup.ts';
 import { InspectionGuard } from './inspectionGuard.ts';
 import { followIssues, issuesStale, refreshIssues } from './issueRefresh.ts';
 import {
@@ -434,4 +436,21 @@ test('Operation reads as the job category and says the workflow decides what run
   assert.match(body, /<label for="generation-operation">Job category<\/label>/);
   assert.match(body, /<select id="generation-operation" aria-describedby="operation-note">/);
   assert.match(visibleText(body), /Labels the job; the workflow decides what runs\./);
+});
+
+test('what Fleet and Send to edit say they set is named as Create labels it', async () => {
+  const body = await render({ draft: draftOf({}) });
+  const [, label] = body.match(/<label for="generation-operation">([^<]+)<\/label>/)!;
+  const entry = { id: 'fleet', title: 'Fleet' } as never;
+  for (const plan of [
+    { kind: 'keep' },
+    { kind: 'load', entry, replaces: false },
+    { kind: 'missing' },
+  ] as const)
+    assert.ok(fleetPlanText(plan).includes(`sets ${label} to Fleet`), fleetPlanText(plan));
+  assert.ok(fleetNextStep({ kind: 'missing' }).startsWith(`${label} is set to Fleet`));
+  assert.ok(SEVERAL.includes(`sets ${label} to Edit`), SEVERAL);
+  // Gallery filters by the same value, so it has the same name there.
+  const gallery = readFileSync(new URL('./views/Gallery.svelte', import.meta.url), 'utf8');
+  assert.match(gallery, new RegExp(`>${label}<select bind:value=\\{filter\\.operation\\}`));
 });

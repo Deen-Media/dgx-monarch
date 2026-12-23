@@ -8,8 +8,8 @@ from typing import Any
 
 from .contracts import StudioError, canonical, timestamp
 
-EVENTS = frozenset({"execution_start", "execution_cached", "executing", "progress", "progress_state", "execution_success",
-                    "execution_error", "execution_interrupted"})
+END_EVENTS = frozenset({"execution_success", "execution_error", "execution_interrupted"})
+EVENTS = END_EVENTS | {"execution_start", "execution_cached", "executing", "progress", "progress_state"}
 REFUSAL_HEAD_CHARS = 2000
 # The same markers as dgx_monarch.consent_descriptor and dgx_monarch.refusal,
 # repeated here because importing those modules loads the Worker stack.

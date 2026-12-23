@@ -6,7 +6,7 @@ from typing import Any
 
 from .contracts import RECORD_KINDS, canonical
 from .grid_views import projection as grid_projection
-from .store import Store
+from .store import JOB_PRIORITY, Store
 
 PAGE_BYTES = 8 * 1024 * 1024
 # A browser reads a JSON number as a double, which holds whole numbers exactly only up to
@@ -118,11 +118,10 @@ def snapshot_window(store: Store) -> tuple[dict[str, list[dict[str, Any]]], dict
         cursor = store.db.execute("SELECT COALESCE(MAX(cursor),0) FROM events").fetchone()[0]
         for kind in ("jobs", "operations", *RECORD_KINDS, "artifacts"):
             count = store.db.execute("SELECT count(*) FROM objects WHERE kind=?", (kind,)).fetchone()[0]
-            priority = ("CASE WHEN json_extract(document,'$.state') IN "
-                        "('submitting','accepted','queued','running','cancel_requested','unknown') THEN 0 ELSE 1 END,"
-                        if kind == "jobs" else "")
-            rows = store.db.execute(f"SELECT {projection(kind)} FROM objects WHERE kind=? "  # noqa: S608
-                                    f"ORDER BY {priority}updated DESC,id LIMIT 200", (kind,))
+            # Only a literal kind lets SQLite use the partial job index; both kind and order come from here.
+            priority = f"{JOB_PRIORITY}," if kind == "jobs" else ""
+            rows = store.db.execute(f"SELECT {projection(kind)} FROM objects WHERE kind='{kind}' "  # noqa: S608
+                                    f"ORDER BY {priority}updated DESC,id LIMIT 200")
             result[kind] = []
             for row in rows:
                 value = decode_row(kind, row[0])

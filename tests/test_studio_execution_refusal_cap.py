@@ -129,3 +129,35 @@ def test_the_kept_tag_grammar_is_the_refusal_modules_own():
                '[dgxm:measured {"checkpoint_bytes":1}]', "[dgxm:U guard=" + "g" * 65 + " waivable=1]"]
     for sample in samples:
         assert bool(job_observations._TAG.fullmatch(sample)) == bool(refusal._TAG_RE.fullmatch(sample)), sample
+
+
+@pytest.mark.parametrize("live", [True, False], ids=["live", "history"])
+def test_a_failure_keeps_its_reason_when_the_driver_clock_was_set_back(store, live):
+    """ComfyUI stamps its events with the wall clock, so an end can carry an earlier time than the start."""
+    jobs = Jobs(store, Driver())
+    store.create("jobs", {"id": "job", "state": "queued", "prompt_id": "prompt",
+                          "submission": {"prompt": {}, "workflow": {}, "digest": "d"}})
+
+    def consume(kind, stamp, **data):
+        jobs.consume_event({"type": kind, "data": {"prompt_id": "prompt", "timestamp": stamp, **data}}, live=live)
+        return store.get("jobs", "job")
+    assert consume("execution_start", 1_000_000)["state"] == "running"
+    # A message about the run itself is dropped as before: it can only be late.
+    late = consume("execution_cached", 460_000)
+    assert (late["phase"], late["backend_event_timestamp"]) == ("execution_start", 1_000_000)
+    text, _descriptor = long_consent_refusal()
+    failed = consume("execution_error", 470_000, exception_type="RuntimeError", exception_message=text)
+    assert failed["state"] == "failed" and failed["error"]["code"] == "RuntimeError"
+    assert "[dgxm:C guard=stock_load_preflight waivable=1]" in failed["error"]["message"]
+    assert (failed["ended_at"], failed["backend_event_timestamp"]) == (470.0, 1_000_000)
+    # The job has ended, so nothing later changes it, whatever its time.
+    assert consume("execution_success", 480_000)["state"] == "failed"
+
+
+@pytest.mark.parametrize(("kind", "state"), [("execution_interrupted", "cancelled"), ("execution_success", "succeeded")])
+def test_every_end_event_counts_after_a_clock_step(store, kind, state):
+    jobs = Jobs(store, Driver())
+    store.create("jobs", {"id": "job", "state": "queued", "prompt_id": "prompt", "submission": {}})
+    for event, stamp in (("execution_start", 1_000_000), (kind, 460_000)):
+        jobs.consume_event({"type": event, "data": {"prompt_id": "prompt", "timestamp": stamp}})
+    assert (store.get("jobs", "job")["state"], store.get("jobs", "job")["ended_at"]) == (state, 460.0)

@@ -302,3 +302,28 @@ test('the panel and the library transfer call the tested functions where the pag
   );
   assert.match(await source('LibraryTransfer'), /\n {2}onMount\(restorePending\);\n/);
 });
+
+test('a review waits as long as the hosts need, and says what it waits for', async () => {
+  const { view, calls } = panel();
+  view.choose('driver.restart');
+  const reviewing = view.review();
+  assert.deepEqual([calls[0].path, calls[0].limit], ['/operations/preview', 0]);
+  // One press at a time: a second review would meet the first one's lock on the host.
+  void view.review();
+  assert.equal(calls.length, 1);
+  calls[0].answer(plan('one', 'driver.restart'));
+  await reviewing;
+  void view.apply();
+  await settle();
+  // The companion accepts an apply at once and runs it on its own, so the usual limit stays.
+  assert.deepEqual([calls[1].path, calls[1].limit], ['/operations/one/apply', undefined]);
+  const panelSource = await readFile(
+    new URL('./components/Operations.svelte', import.meta.url),
+    'utf8',
+  );
+  const [, waiting] = panelSource.match(/\{#if busy && !pending\}<p role="status">([^<]*)<\/p>/)!;
+  assert.match(
+    waiting.replace(/\s+/g, ' '),
+    /can take minutes\. Stay on this page: Studio can apply/,
+  );
+});

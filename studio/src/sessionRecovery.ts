@@ -112,6 +112,8 @@ export interface LibraryPlan {
     incoming: unknown;
   }>;
   repair_list: unknown[];
+  /** Older rows of each kind that leave to make room; absent in a plan an older page saved. */
+  dropped?: Record<string, number>;
 }
 export interface LibraryRecovery {
   plan: LibraryPlan;

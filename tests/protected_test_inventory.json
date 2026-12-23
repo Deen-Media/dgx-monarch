@@ -3825,6 +3825,8 @@
     "tests/test_studio_execution_refusal_cap.py": {
       "test_a_class_tag_across_the_head_boundary_stays_whole": "5c23dad6fb4bf088",
       "test_a_class_tag_past_the_head_is_kept_with_the_text_after_it": "61a66e199fa6b8eb",
+      "test_a_failure_keeps_its_reason_when_the_driver_clock_was_set_back": "5afe3b996708ad03",
+      "test_every_end_event_counts_after_a_clock_step": "bfc48ee97a4c087f",
       "test_long_refusal_keeps_its_class_tag_remedy_and_consent_descriptor": "8a8f473fa923c39c",
       "test_the_kept_tag_grammar_is_the_refusal_modules_own": "c0e1f0d9d89e3569",
       "test_two_class_tags_keep_the_plain_head": "d8feab2b277d02b0"

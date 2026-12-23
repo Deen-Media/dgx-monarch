@@ -52,13 +52,13 @@ test('an older project list, or its failure, never replaces the newer one', asyn
   await older;
   assert.deepEqual(failed.view.state(), { projectOptions: [{ id: 'new' }], failures: [] });
 
-  // The newest read's own failure is still reported, and empties the list.
+  // The newest read's own failure is still reported, and leaves the list unread.
   const current = projects();
   const only = current.view.loadProjects();
   current.replies[0].reject(new Error('the catalog is unavailable'));
   await only;
   assert.deepEqual(current.view.state(), {
-    projectOptions: [],
+    projectOptions: null,
     failures: ['the catalog is unavailable'],
   });
   const source = readFileSync(new URL('./views/WorkspaceRecords.svelte', import.meta.url), 'utf8');

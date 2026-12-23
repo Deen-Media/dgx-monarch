@@ -332,9 +332,10 @@ def create_app(store: Store, client: ComfyClient, token: str, *, allowed_hosts: 
             # Sent as counted: escaping non-ASCII text could send three times the page budget.
             return web.Response(body=browser_json(library.page(kind, dict(request.query))),
                                 content_type="application/json", charset="utf-8")
-        body = await payload(request)
-        value = library.save(kind, request.match_info["id"], object_value(body.get("data")), body.get("revision"))
-        return json_response(value)
+        body, identity = await payload(request), request.match_info["id"]
+        if request.method == "DELETE":
+            return json_response(store.delete_record(kind, identity, body.get("revision")))
+        return json_response(library.save(kind, identity, object_value(body.get("data")), body.get("revision")))
 
     async def library_export(request: web.Request) -> web.Response:
         return json_response(library.export(request.query.get("project_id")))
@@ -429,6 +430,7 @@ def create_app(store: Store, client: ComfyClient, token: str, *, allowed_hosts: 
     app.router.add_post("/api/v1/grids/{id}/retry", grid_retry)
     app.router.add_get("/api/v1/records/{kind}", records)
     app.router.add_put("/api/v1/records/{kind}/{id}", records)
+    app.router.add_delete("/api/v1/records/{kind}/{id}", records)
     app.router.add_get("/api/v1/library/export", library_export)
     app.router.add_post("/api/v1/library/import/preview", library_preview)
     app.router.add_post("/api/v1/library/import", library_import)

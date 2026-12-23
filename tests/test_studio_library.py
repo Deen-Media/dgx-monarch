@@ -258,3 +258,55 @@ def test_imports_stay_inside_the_browser_catalog_window(library, monkeypatch):
     review = library.preview({"library": smaller, "choices": {"presets:a": {"action": "replace", "revision": 1}}})
     assert apply(library, review, "shrink")["imported"] == 1
     assert store.get("presets", "a")["data"]["notes"] == "n" * 10
+
+
+def missing_outputs(name, count):
+    """A project another host exported: its outputs were not copied, so each one needs repair here."""
+    return {"schema_version": "1.0", "records": {"projects": [{"id": name, "data": {"name": name}}]},
+            "artifact_references": [{"id": f"{name}-{index}", "kind": "image", "filename": f"{index}.png",
+                                     "project_ids": [name]} for index in range(count)]}
+
+
+def test_older_missing_references_make_room_for_a_new_import(library):
+    store, reviews = library.store, []
+    for name, count in (("first", 900), ("second", 900), ("third", 300)):
+        reviews.append(library.preview({"library": missing_outputs(name, count)}))
+        receipt = apply(library, reviews[-1], name)
+        assert receipt["imported"] == 1 and len(receipt["repair_list"]) == count
+        assert receipt["dropped"] == reviews[-1]["dropped"]
+    assert [review["dropped"]["library_references"] for review in reviews] == [0, 0, 100]
+    assert [row["id"] for row in store.all("projects")] == ["first", "second", "third"]
+    held = [row["project_ids"][0] for row in store.all("library_references")]
+    # The oldest rows left, and every new one is there.
+    assert {name: held.count(name) for name in ("first", "second", "third")} == {"first": 800, "second": 900, "third": 300}
+
+
+def test_one_file_can_be_imported_as_a_copy_again_and_again(library):
+    for turn in range(3):
+        apply(library, library.preview({"library": missing_outputs("project", 900), "mode": "copy"}), f"copy-{turn}")
+    projects = [row["id"] for row in library.store.all("projects")]
+    assert len(projects) == 3 and len(library.store.all("library_references")) == RECORD_LIMIT
+
+
+def test_older_references_leave_by_size_too(library, monkeypatch):
+    apply(library, library.preview({"library": missing_outputs("first", 20)}), "first")
+    rows = library.store.db.execute("SELECT length(document) FROM objects WHERE kind='library_references'").fetchall()
+    monkeypatch.setattr(library_module, "AUXILIARY_BYTES", sum(row[0] for row in rows) + 10)
+    review = library.preview({"library": missing_outputs("again", 5)})
+    assert review["dropped"] == {"library_metadata": 0, "library_references": 5}
+    apply(library, review, "again")
+    held = [row["project_ids"][0] for row in library.store.all("library_references")]
+    assert (held.count("first"), held.count("again")) == (15, 5)
+
+
+def test_an_import_whose_own_references_do_not_fit_is_refused_with_a_remedy(library):
+    document = missing_outputs("project", RECORD_LIMIT)
+    document["records"]["sessions"] = [{"id": "session", "data": {"active_job_ids": ["missing-job"]}}]
+    with pytest.raises(StudioError) as caught:
+        library.preview({"library": document})
+    assert (caught.value.code, caught.value.status) == ("library_limit", 413)
+    assert str(caught.value) == (
+        "This library brings 2001 references that need repair, past the 2000 or 16 MiB Studio keeps, so no records can be "
+        "imported from it. Export one project at a time, or move some outputs into another project before the export, and "
+        "import each file on its own.")
+    assert library.store.all("library_previews") == []

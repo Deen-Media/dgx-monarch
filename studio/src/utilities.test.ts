@@ -130,8 +130,8 @@ test('the Fleet page says what Fleet does, when to use it and what Set up Fleet 
     'Line 1 uses seed noise_seed, line 2 noise_seed + 1 and so on, and the outputs come back in prompt order.',
     'Use Fleet when you want more pictures per hour',
     'on one GPU Fleet gains nothing.',
-    'Set up Fleet loads the packaged workflow "Fleet: many prompts, one per GPU" into Create, sets Operation to Fleet and opens Create.',
-    'Operation Fleet only labels the job for Gallery and this page; the Fleet sampler node in the workflow is what spreads the prompts over the GPUs.',
+    'Set up Fleet loads the packaged workflow "Fleet: many prompts, one per GPU" into Create, sets Job category to Fleet and opens Create.',
+    'Job category Fleet only labels the job for Gallery and this page; the Fleet sampler node in the workflow is what spreads the prompts over the GPUs.',
     'Set up Fleet in Create',
     'A run takes up to 1,024 jobs.',
   ])
@@ -144,7 +144,7 @@ test('the Fleet page says what Fleet does, when to use it and what Set up Fleet 
   );
 });
 
-test('a Fleet sampler counts only where it runs, as the Operation select reads the graph', () => {
+test('a Fleet sampler counts only where it runs, as the Job category select reads the graph', () => {
   assert.equal(hasFleetSampler(fleetEntry.workflow), true, 'the packaged Fleet workflow');
   assert.equal(hasFleetSampler(other), false);
   const sub = 'a1b2c3d4-0000-4000-8000-000000000001';
@@ -180,7 +180,10 @@ test('the Fleet plan keeps a Fleet draft, loads the packaged workflow, or says i
   });
   assert.deepEqual(fleetPlan(draft(other), []), { kind: 'missing' });
   const replacing = fleetPlanText(fleetPlan(draft(other), [fleetEntry]));
-  assert.match(replacing, /into Create in place of your current workflow, sets Operation to Fleet/);
+  assert.match(
+    replacing,
+    /into Create in place of your current workflow, sets Job category to Fleet/,
+  );
   assert.match(fleetPlanText({ kind: 'missing' }), new RegExp(`a ${FLEET_SAMPLER} node`));
   const next =
     'Fleet is ready in Create. Next, put your prompts in the prompts input, one per line: each line becomes its own job, line 1 uses noise_seed, line 2 noise_seed + 1 and so on. Then generate as usual.';

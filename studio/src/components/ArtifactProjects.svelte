@@ -3,21 +3,25 @@
   import { loadRecordCatalog } from '../recordCatalog';
   import type { StudioClient } from '../api';
   import type { Artifact, StoredRecord } from '../contracts';
+  import ProjectMembership from './ProjectMembership.svelte';
   let {
     client,
     artifact,
     onsave,
   }: { client: StudioClient; artifact: Artifact; onsave: (value: Artifact) => void } = $props();
-  let projects = $state<StoredRecord[]>([]),
+  let projects = $state<StoredRecord[] | null>(null),
     selected = $state<string[]>([]),
     error = $state(''),
     busy = $state(false);
-  $effect(() => {
-    selected = Array.isArray(artifact.project_ids)
+  const held = $derived(
+    Array.isArray(artifact.project_ids)
       ? (artifact.project_ids as string[])
       : artifact.project_id
         ? [artifact.project_id]
-        : [];
+        : [],
+  );
+  $effect(() => {
+    selected = held;
   });
   onMount(() => {
     void loadRecordCatalog(client, 'projects')
@@ -43,12 +47,7 @@
   }
 </script>
 
-<label
-  >Output project membership<select multiple bind:value={selected}
-    >{#each projects as project}<option value={project.id}>{project.data.name ?? project.id}</option
-      >{/each}</select
-  ></label
->
+<ProjectMembership label="Output project membership" {projects} {held} bind:value={selected} />
 <small>Membership does not move the output or change its frozen submission.</small>
 <button disabled={busy} onclick={save}>Save output membership</button>
 {#if error}<p role="alert">{error}</p>{/if}

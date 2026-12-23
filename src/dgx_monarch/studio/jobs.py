@@ -25,7 +25,7 @@ from .contracts import (
 )
 from .embedded_workflow import ran_workflow
 from .job_observations import model_identities, observation, prompt_ended, requested_topology
-from .library_values import optional_project_id
+from .library_values import optional_project_id, require_projects
 from .preview_drafts import prepare_preview
 from .reconcile import job_for_prompt, reconcile_cycle
 from .runtime_observations import RuntimeObservations
@@ -213,6 +213,9 @@ class Jobs:
         operation = request.get("operation", "workflow")
         if operation not in {"image", "video", "edit", "upscale", "workflow", "fleet"}:
             raise StudioError("operation", "Unknown generation operation.")
+        project = optional_project_id(request.get("project_id"))
+        # A saved preset, an older output or another tab can bring back a project removed since.
+        require_projects(self.store, [project] if project else [])
         # The whole-schema digest stays as provenance; review freshness binds
         # to the identity of the classes this prompt uses.
         snapshot = {"requested": deepcopy(request), "effective": effective, "prompt": prompt, "workflow": deepcopy(workflow),
@@ -222,7 +225,7 @@ class Jobs:
                     "versions": {"dgx_monarch": __version__, "driver": runtime.get("reported", {}).get("comfyui_version", "unknown")},
                     "runtime_observation": deepcopy(runtime), "model_identities": model_identities(prompt),
                     "requested_topology": requested_topology(prompt),
-                    "project_id": optional_project_id(request.get("project_id")),
+                    "project_id": project,
                     "parent_artifact_ids": request.get("parent_artifact_ids", []),
                     "model_fingerprints": "unavailable", "effective_topology": "pending_backend_admission"}
         # A warning asks a person to decide before the job runs. A review raises none yet, so

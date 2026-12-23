@@ -91,8 +91,9 @@ allows:
 
 - Without `--allow-management`, the token submits, cancels and retries jobs on
   the driver, uploads input media, reads every job, output, prompt and saved
-  record the companion holds, imports and exports the library, and runs the
-  read-only reports such as status and doctor.
+  record the companion holds, saves and removes saved records, imports and
+  exports the library, and runs the read-only reports such as status and
+  doctor.
 - With `--allow-management`, the token also reaches setup, init, the launcher,
   update, uninstall, service installation, Worker start, stop and restart,
   reap, doctor and Gate repair, Sol install and smoke, client-owned actor recycle,

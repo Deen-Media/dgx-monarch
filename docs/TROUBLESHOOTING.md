@@ -9387,11 +9387,25 @@ one of these reasons:
 - Limits: `request_limit` (413, "Request body exceeds the 4 MiB companion
   limit."), `driver_response_limit` (502, "Driver response from <endpoint>
   exceeds its 4 MiB budget.", or 16 MiB for `/object_info`),
-  `record_window_limit` (413, "Saving this record would take the <kind> catalog
-  past the 8 MiB browser window. ..." or "Importing this library would take the
-  <kind> catalog past the 8 MiB browser window, so no records were imported.
-  ...") and `library_limit` (413, for an export past 4 MiB or 2,000 rows of one
-  collection).
+  `record_limit` (409, "The library holds 2000 <kind> records, the most it
+  keeps. ..." or "Importing this library would take the <kind> records past the
+  2000 Studio keeps, so no records were imported. ..."), `record_window_limit`
+  (413, "Saving this record would take the <kind> catalog past the 8 MiB
+  browser window. ..." or "Importing this library would take the <kind> catalog
+  past the 8 MiB browser window, so no records were imported. ...") and
+  `library_limit` (413, for an export past 4 MiB or 2,000 rows of one
+  collection, or "This library brings <n> references that need repair, past the
+  2000 or 16 MiB Studio keeps, ..."; 409, when Studio holds as many library
+  reviews or import receipts as it can).
+- Saved records: `project_in_use` (409, "This project is still in use (saved
+  records: <n>, outputs: <n>). ...") for Remove on a project,
+  `revision_conflict` (409) for a record that changed or was removed since the
+  page read it, or a library that changed after its review, and `not_found`
+  (404, "Project <id> is not in this library. Choose a listed project, or
+  none.") for a draft, a record or an output that names a project Studio does
+  not have. A grid review shows that sentence on each cell.
+- A request with no answer: "The companion did not answer within 20 seconds. It
+  may still finish this request."
 - Cancellation: `cancellation_scope` (409, "This driver has no
   prompt-specific cancellation route; only queued graph tasks can be
   cancelled.").
@@ -9461,9 +9475,23 @@ refuses Workers that run from release slots. A driver service must serve the
 - For `media_busy`, close a tab or a player that holds a video open, or wait
   for one to finish, then open the file again. Studio's own reads of the driver
   are not affected: media runs on a connection pool of its own.
-- For `record_window_limit`, shorten the record or another record of that kind.
-  For `library_limit`, export one project at a time, or move records into
-  another project.
+- For `record_limit` and `record_window_limit`, press Remove in Library on
+  records of that kind you no longer need; Export keeps a copy. A shorter
+  record also helps against the window. Changing only the name of a preset,
+  session or workflow does not, because its saved content stays.
+- For `library_limit`, export one project at a time, or move records or outputs
+  into another project before the export. When Studio holds as many reviews as
+  it can, wait ten minutes. Import receipts are never removed, so a state
+  directory full of them takes no further import; saving records still works.
+- For `project_in_use`, take the records out of the project with Edit in
+  Library and the outputs with Output project membership in Gallery, then
+  remove it.
+- For a project that is not in this library, choose another Active project in
+  the page header, or All projects for none, and press Generate or review the
+  grid again. For a record or an output, clear the entry marked "not in
+  catalog" in its project list, then save.
+- When the companion did not answer within 20 seconds, look in Queue, Library
+  or the receipts for the result before you press again.
 - For `cancellation_scope`, wait for the running job to finish, or interrupt it
   from ComfyUI; Studio kept the cancellation intent and every key that joined
   it unspent.

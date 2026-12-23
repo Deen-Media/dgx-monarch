@@ -3,6 +3,8 @@ import { writeBody } from './exactJson.ts';
 export const API_VERSION = '1';
 /** The companion's request ceiling when its capabilities do not publish one. */
 export const DEFAULT_REQUEST_BYTES = 4 * 1024 * 1024;
+/** How long the page waits for an ordinary answer. The companion's own work is not stopped by it. */
+export const REQUEST_LIMIT_MS = 20_000;
 export class ApiError extends Error {
   status: number;
   code?: string;
@@ -31,15 +33,20 @@ export class StudioClient {
   constructor(token: string) {
     this.token = token;
   }
-  /** `parse` reads the response text; readExactJSON keeps whole numbers above 2**53 - 1 exact. */
+  /**
+   * `parse` reads the response text; readExactJSON keeps whole numbers above 2**53 - 1 exact.
+   * `limit` is how long to wait in milliseconds. 0 waits until the companion answers: for a
+   * review whose work can take minutes, since only a plan the page received can be applied.
+   */
   async request<T = any>(
     path: string,
     body?: unknown,
     method?: string,
     parse: (text: string) => unknown = JSON.parse,
+    limit = REQUEST_LIMIT_MS,
   ): Promise<T> {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 20000);
+    const timeout = limit > 0 ? setTimeout(() => controller.abort(), limit) : undefined;
     try {
       const response = await fetch(`/api/v1${path}`, {
         method: method ?? (body === undefined ? 'GET' : 'POST'),
@@ -57,6 +64,13 @@ export class StudioClient {
       const text = await response.text();
       if (!response.ok) throw refusal(response.status, readable(text));
       return parse(text) as T;
+    } catch (cause) {
+      if (!controller.signal.aborted || cause instanceof ApiError) throw cause;
+      // The browser's own words name an aborted operation, which nobody aborted.
+      throw new Error(
+        `The companion did not answer within ${limit / 1000} seconds. It may still finish this request.`,
+        { cause },
+      );
     } finally {
       clearTimeout(timeout);
     }

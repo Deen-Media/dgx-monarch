@@ -1361,8 +1361,8 @@ why and names where editing workflows come from: the Workflow list, Import JSON
 and workflows saved in Library. The draft and the selected output stay as they
 are. The companion copies the output into the driver's input store as an
 upload of its own, and Studio binds the copy to the image input that the
-workflow's App Mode layout lists first, never to a mask input. It sets the
-Operation to Edit, opens the tab that lists the prompt and the image, and
+workflow's App Mode layout lists first, never to a mask input. It sets Job
+category to Edit, opens the tab that lists the prompt and the image, and
 records the output and its copy as lineage, after any lineage a kept workflow
 already has. One Undo restores the earlier draft.
 Send to edit takes no video output or uploaded mask. Under Edit, Generate and
@@ -1522,7 +1522,7 @@ one render across the GPUs instead.
 
 The page says this and gives the first step. Set up Fleet in Create loads the
 packaged workflow "Fleet: many prompts, one per GPU" into Create, unless the
-draft already holds a Fleet sampler, sets the draft's Operation to Fleet and
+draft already holds a Fleet sampler, sets the draft's Job category to Fleet and
 opens Create. A notice there names the next step: put your prompts in the
 prompts input, one per line, then generate as usual. The load and the Fleet
 label are one draft change: when the load replaces a workflow, one Undo in
@@ -1531,11 +1531,11 @@ load fails the page stays on Fleet with the error and leaves the draft, and
 what Undo restores, as they were. If you
 leave Fleet while the workflow loads, the draft still takes it, the notice
 still appears, and Studio stays on the page you chose.
-Operation only labels the job, for the
-Gallery filter and the Fleet page's list of graph tasks: a workflow without a
-Fleet sampler runs as one ordinary job whatever its Operation says. When the
-packaged workflow is missing from the catalog, the button sets the label, opens
-Create and says to load a workflow with a Fleet sampler; a loaded workflow
+Job category only labels the job, for the Gallery filter and the Fleet page's
+list of graph tasks: a workflow without a Fleet sampler runs as one ordinary
+job whatever its Job category says. When the packaged workflow is missing from
+the catalog, the button sets the label, opens Create and says to load a
+workflow with a Fleet sampler; a loaded workflow
 without one shows Fleet as not supported.
 
 A run takes up to 1,024 jobs, and the negative prompt is one value for every
@@ -1676,7 +1676,30 @@ draft cannot be restored, Studio pauses automatic saves and offers the stored
 text for export before anything replaces it. If the browser refuses a write,
 Studio says so and offers an export of the current draft. A second tab raises a
 conflict only when it saves a different draft. Exported records retain unknown
-metadata. Durable jobs and operation receipts are not silently deleted. Expired
+metadata.
+
+Remove in Library deletes one saved record for good, after a second press on
+the record. Export it first to keep a copy. Studio removes the revision on
+screen: a record that another tab or client saved since is listed again, and
+you press Remove again. A record made again under the same ID, as by an import,
+goes on from the removed one's revision, so a tab that still shows the old
+record cannot save over the new one or remove it. Jobs, outputs, grid runs and
+receipts are not records, so Remove never touches them. A script removes a
+record with `DELETE /api/v1/records/<kind>/<id>`, the owner token and the body
+`{"revision": <n>}`.
+
+Studio keeps a project while a saved record or an output names it, and says how
+many do. Take them out of the project first, with Edit in Library for a record
+and Output project membership in Gallery for an output. Edit does not change
+the draft inside a preset or session, so one that was saved in the project
+still loads with it as the Active project, shown as "not in catalog". A job
+review, a grid cell, a saved record or an output membership that names a
+project the library does not have is refused with its ID: choose another Active
+project, or All projects for none. An import lists such a project for repair. A
+job or grid reviewed before the removal, and a retry of it, still puts its
+output in the removed project; take it out in Gallery.
+
+Durable jobs and operation receipts are not silently deleted. Expired
 previews can be recreated; review a new preview after capabilities change. The
 companion deletes expired job and grid previews at startup and on later preview
 writes, at most once every five minutes, and keeps the preview each dispatched
@@ -1698,13 +1721,18 @@ review plan. Preserve-ID mode requires an explicit keep/replace decision for
 conflicts; copy mode creates new record IDs and remaps project/style
 references. Applying the reviewed digest checks revisions again and commits
 atomically with an idempotency key. Missing media or job references remain on a
-repair list. Import does not copy media, dispatch jobs or recreate missing
-source provenance. Library documents are limited to 4 MiB in the companion's
-compact JSON, which escapes non-ASCII text. Studio reads files up to 64 MiB so
-that indentation can be removed. The entire review request must also fit in 4
-MiB of UTF-8. Before saving an export, Studio checks that it fits with the
-initial review details. Each conflict choice takes more space. Studio checks
-the request again before sending it. If it is too large, export smaller
+repair list. Studio keeps 2,000 such references and 2,000 entries of fields it
+does not know, up to 16 MiB of each, and only an export reads them. When an
+import needs the room, the oldest leave; its review says how many, and an
+import that would push out more by then is refused for a new review. Each
+import receipt keeps its own repair list. A library that brings more than the
+limit by itself is refused. Import does not copy media, dispatch jobs or
+recreate missing source provenance. Library documents are limited to 4 MiB in
+the companion's compact JSON, which escapes non-ASCII text. Studio reads files
+up to 64 MiB so that indentation can be removed. The entire review request must
+also fit in 4 MiB of UTF-8. Before saving an export, Studio checks that it fits
+with the initial review details. Each conflict choice takes more space. Studio
+checks the request again before sending it. If it is too large, export smaller
 projects separately. Applying an approved plan sends its identity and
 confirmation without the library. Studio preserves the spelling of
 floating-point values such as `1e+20` in the library so they stay compact and
@@ -1800,7 +1828,13 @@ adapter never falls back to a global interrupt. Each job retains one durable
 cancellation intent, including after a lost acknowledgement or companion
 restart. Repeating that intent cannot dispatch it again. A reviewed management
 operation is single-use; its original request key reconciles the receipt. Fresh
-execution requires a fresh review. Apply sends only the plan reviewed for the
+execution requires a fresh review. A setup review hashes every listed file on
+every host, a first Sol install review builds the wheels there, and an update
+review reads each host, so a review can take minutes. The page waits for it
+without a limit of its own and says so; stay on Operations meanwhile, because
+Studio can apply only a plan the page received. A browser or a proxy can still
+end a request that gets no answer for some minutes. Use `dgxm setup` or `dgxm
+sol-install` on the driver then. Apply sends only the plan reviewed for the
 action and values on screen: choosing another action, or a review that answers
 after it, never leaves an earlier plan to apply. When the companion answers an
 apply with a definite refusal (the plan is gone, was already used, needs a new
@@ -1853,8 +1887,9 @@ list outputs with equal creation times most recently stored first, as snapshots
 do. Record storage permits 2,000 editable records per kind. The browser bounds
 loaded record windows and catalogs to 8 MiB and 2,000 rows, and the companion
 refuses a save or a library import that would take a kind's catalog past that 8
-MiB window before it commits. A new record keeps one identity per form until
-its save is confirmed, so a retried save that already committed reads as saved.
+MiB window before it commits. Remove in Library makes room under either limit.
+A new record keeps one identity per form until its save is confirmed, so a
+retried save that already committed reads as saved.
 
 Studio decodes at most 16 megapixels (4096 x 4096 pixels) per image, for input
 uploads and thumbnails alike, and checks that from the file header before it
@@ -1868,19 +1903,20 @@ same way, read from the driver's file, so the 2 MiB limit on what a browser
 sends does not apply to it. The copy waits for one of the two decode slots that
 thumbnails also use. Studio keeps one copy per output: Send to edit again on
 the same output, while its copy runs or after, binds that copy and makes no
-other. The browser stops waiting for a companion request after 20 seconds, and
-the companion finishes a copy the browser stopped waiting for, so on a busy
-driver the first press can end with the browser's abort message and the next
-press binds the copy it made. Before it binds a stored copy, Studio asks the
-driver whether it still serves that file. When the driver answers that the file
-is gone, as after a cleanup of ComfyUI's input folder, Studio copies the output
-again into the same record. When the driver cannot be asked, or answers
-anything but the file or that it is gone, Send to edit fails and binds nothing.
-Thumbnails return at most 320 pixels per edge and run at most two decodes at
-once. A 65 MiB ceiling on the normalized upload and on a thumbnail's source
-file is only a backstop that no 8-bit image within the pixel limit reaches.
-Live previews retain at most 16 identity-bound frames. Expanded style text and
-complete submission previews each have a 4 MiB JSON budget.
+other. The page stops waiting for a companion request after 20 seconds, except
+for the review of an operation or a grid, and the companion finishes a copy the
+page stopped waiting for. So on a busy driver the first press can end with "The
+companion did not answer within 20 seconds. It may still finish this request."
+and the next press binds the copy it made. Before it binds a stored copy,
+Studio asks the driver whether it still serves that file. When the driver
+answers that the file is gone, as after a cleanup of ComfyUI's input folder,
+Studio copies the output again into the same record. When the driver cannot be
+asked, or answers anything but the file or that it is gone, Send to edit fails
+and binds nothing. Thumbnails return at most 320 pixels per edge and run at
+most two decodes at once. A 65 MiB ceiling on the normalized upload and on a
+thumbnail's source file is only a backstop that no 8-bit image within the pixel
+limit reaches. Live previews retain at most 16 identity-bound frames. Expanded
+style text and complete submission previews each have a 4 MiB JSON budget.
 
 Grid expansion is bounded before copying parameters. All cell previews and the
 grid review commit together under a combined 32 MiB budget; failure leaves no

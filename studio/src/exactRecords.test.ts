@@ -370,12 +370,13 @@ test('mounted WorkspaceRecords, ExperimentLibrary and StatusMessages handle pagi
   try {
     const client = new StudioClient('tok');
     const recordsBody = await renderComponent('./views/WorkspaceRecords.svelte', {
-      allRecords: { projects: [], presets: [], styles: [], sessions: [], workflows: [], experiments: [] },
+      snapshot: { records: {} },
       draft: emptyDraft(),
       selected: null,
       activeJobs: [],
       layout: { width: 340, showTelemetry: true, showConsole: false, view: 'projects' },
-      saveRecord: async () => ({ id: 'x', revision: 1, data: {} }),
+      setNotice() {},
+      changeDraft() {},
       applyRecord: async () => {},
       fail() {},
       client,

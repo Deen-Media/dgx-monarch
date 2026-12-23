@@ -128,7 +128,7 @@
     try {
       const axes = gridState.checkedAxes(requested);
       const { seedPolicy, seedBinding, baseSeed } = requested;
-      const reviewed = await gridState.readGrid(client, '/grids/preview?summary=true', {
+      const reviewed = await gridState.reviewGrid(client, {
         draft: { ...$state.snapshot(draft), seed_policy: 'fixed' },
         axes,
         seed_policy: seedPolicy,

@@ -85,7 +85,7 @@ test('size filters are offered only when loaded rows carry dimensions', () => {
 test('Gallery opens without an empty-state flash, unreachable states or output size filters', async () => {
   const noop = async () => {};
   const body = await renderComponent('./views/Gallery.svelte', {
-    projectSummaries: [],
+    snapshot: { records: {} },
     jobs: [],
     projectId: '',
     selected: null,

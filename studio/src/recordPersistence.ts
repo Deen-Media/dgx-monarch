@@ -88,6 +88,37 @@ export async function persistRecord(
   return record;
 }
 
+/**
+ * Remove a record at the revision on screen; the companion refuses one that changed since. A record
+ * that is already gone counts as removed, so a removal whose reply was lost can be pressed again.
+ */
+export async function removeRecord(
+  client: StudioClient,
+  refresh: () => Promise<void>,
+  notice: (text: string) => void,
+  kind: RecordKind,
+  record: StoredRecord,
+): Promise<void> {
+  try {
+    await client.request(
+      `/records/${kind}/${encodeURIComponent(record.id)}`,
+      { revision: record.revision },
+      'DELETE',
+    );
+  } catch (cause) {
+    if (!(cause instanceof ApiError) || cause.code !== 'not_found') throw cause;
+  }
+  const removed = `${kind} record removed.`;
+  try {
+    await refresh();
+  } catch (cause) {
+    // The record is gone; a failed refresh must not read as a failed removal.
+    notice(`${removed} The view did not refresh: ${message(cause)}`);
+    return;
+  }
+  notice(removed);
+}
+
 /** One record identity per form session, kept until a save is confirmed or the identity is used. */
 export class RecordSession {
   #scope = '';

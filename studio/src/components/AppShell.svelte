@@ -92,7 +92,7 @@
       {#if !presentation}<div class="context-select">
           <ProjectSelect
             client={connection.client}
-            summaries={connection.snapshot.records.projects ?? []}
+            snapshot={connection.snapshot}
             value={draft.project_id}
             label="Active project"
             compact

@@ -28,6 +28,7 @@ export const OPTIONS = [
  * @typedef {object} Call
  * @property {string} path
  * @property {Record<string, any>} body
+ * @property {number | undefined} limit How long the page waits, or its usual limit.
  * @property {(value: unknown) => void} answer
  * @property {(cause: unknown) => void} refuse
  */
@@ -67,9 +68,9 @@ export function panel(saved = new Map(), request = null, options = OPTIONS) {
     const onrefresh = () => refreshed++, requireRecordIdentity = (value) => value;
     // The companion's answer is text: it is read with the reader the handler passes, as api.ts does.
     const client = {
-      request: (path, body, _method, parse = JSON.parse) =>
+      request: (path, body, _method, parse = JSON.parse, limit) =>
         new Promise((answer, refuse) => calls.push({
-          path, body, refuse,
+          path, body, limit, refuse,
           answer: (value) => answer(typeof value === 'string' ? parse(value) : value),
         })),
     };
