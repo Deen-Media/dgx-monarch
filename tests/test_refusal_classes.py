@@ -807,6 +807,28 @@ def test_two_tags_in_one_text_refuse_to_parse():
     assert parse_refusal_tag(None) is None  # type: ignore[arg-type]
 
 
+def test_a_text_past_the_limit_is_cut_in_the_middle_and_stays_a_refusal(monkeypatch):
+    """An error raised for the length would replace the typed refusal the caller was about to raise."""
+    from types import SimpleNamespace
+
+    from dgx_monarch import log
+    from dgx_monarch import refusal as module
+    from dgx_monarch.nodes import graph_load_price
+
+    whole = "The lead names the leanest box." + " One more rank is short." * 400 + " The remedy closes it."
+    logged = []
+    monkeypatch.setattr(log, "get_logger", lambda _name: SimpleNamespace(
+        warning=lambda words, *args: logged.append(words % args)))
+    text = refusal(RefusalClass.CAPACITY, whole, guard="cross_rank_capacity", waivable=False, troubleshooting=93)
+    assert parse_leading_refusal_tag(text).refusal_class is RefusalClass.CAPACITY
+    assert "The lead names the leanest box." in text and "The remedy closes it." in text
+    assert "cut here; the whole refusal is in the log" in text and logged[0].endswith(whole)
+    assert len(module.bounded(whole, 4000)) == 4000
+    short = "x" * 4000
+    assert short in refusal(RefusalClass.PHYSICS, short)
+    assert graph_load_price.bounded is module.bounded
+
+
 def test_refusal_refuses_an_inconsistent_declaration():
     import pytest
 

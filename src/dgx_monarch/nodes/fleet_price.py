@@ -10,6 +10,7 @@ from .. import (
     box_names,
     capacity_agreement,
     capacity_fit,
+    capacity_lora_change,
     capacity_reply,
     driver_footprint,
     driver_unload,
@@ -124,6 +125,8 @@ def _measured(quote: Any, size: int) -> tuple[Phase, int] | None:
         return None
     if quote.use_slab:
         slab_floor = block.get("floor_bytes")
+        if type(slab_floor) is int and 0 <= slab_floor <= required and block.get(capacity_lora_change.IN_PLACE):
+            return Phase(required, slab_floor), 0  # a LoRA change in the slab this Worker already holds
         if (block.get("probe") != capacity_fit.PROBE_SLAB_LOAD_FIT or type(slab_floor) is not int
                 or slab_floor < 0 or required < size + slab_floor):
             return None

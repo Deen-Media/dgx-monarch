@@ -115,7 +115,7 @@ def paired(monkeypatch):
     active = ctx["active_context"]
     state = NS(case=case, actors=[_actor(i, case) for i in range(2)], room=[_TIGHT, _TIGHT],
                changed=False, no_claim=False, during=lambda actor: None, unsupported=False,
-               sent=[], questions=[], replies={}, errors=[], lose=None, releases=[])
+               sent=[], questions=[], replies={}, errors=[], lose=None, releases=[], now=1.0)
     handle = NS(world=2, n_hosts=1, gpus_per_host=2, owns_hosts=False, lock=_Lock(),
                 topology=Topology(world=2, **active["resolved_topology"]), setup_generation=3,
                 active_worker_args=deepcopy(active["worker_args"]), defunct=False, setup_cleanup_state=None,
@@ -177,13 +177,14 @@ def paired(monkeypatch):
                     continue
                 state.replies[rank] = deepcopy(result)
                 if state.lose == rank:
+                    state.now = cutoff  # only the shared deadline ends the wait for a rank that never answers
                     continue
             observed[rank] = quote_wait.Observation(0.1, reply=deepcopy(result))
         return observed
 
     for module in (mesh_setup, dual_bake_wait, capacity_agreement):
-        monkeypatch.setattr(module, "time", NS(monotonic=lambda: 1.0))
-    monkeypatch.setattr(dual_bake_prequote, "monotonic", lambda: 1.0)
+        monkeypatch.setattr(module, "time", NS(monotonic=lambda: state.now))
+    monkeypatch.setattr(dual_bake_prequote, "monotonic", lambda: state.now)
     monkeypatch.setattr(dual_bake_prequote, "require_evidence", evidence)
     monkeypatch.setattr(dual_open, "capture", capture)
     monkeypatch.setattr(dual_open, "local_identity", identity)
@@ -520,6 +521,15 @@ def _unsent(driver, stop):
     assert set(driver.replies) == {0, 1} and not driver.errors
     assert driver.replies[1]["quotes"][1]["verdict"] == ("refuse" if stop == "capacity" else "fits")
     assert len(driver.questions) == 2 and all(q[BINDING] == driver.case.binding for q in driver.questions)
+    if stop == "peer":
+        # The wait for a lost answer ends at the shared deadline, which leaves no time to send a
+        # release. Each Worker's own limit retires its receipt instead.
+        assert driver.now == _END and not driver.releases
+        for actor in driver.actors:
+            assert actor._dual_bake.current is not None
+            actor._dual_bake.clock = lambda ttl=actor._dual_bake.ttl: 1.0 + ttl
+        driver.now = 1.0
+        return
     assert driver.releases == [
         (rank, driver.case.core, driver.case.receipts[rank], rank == 0 or stop != "capacity", True, False)
         for rank in (0, 1)]

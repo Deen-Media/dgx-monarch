@@ -557,7 +557,7 @@ def preflight_loader_footprint(
             # Consent cannot disable the guard when slab also exceeds capacity.
             message = (f"{message} A slab-residency consent is on file for this "
                        "checkpoint, but slab residency does not fit this graph either.")
-        # refusal() raises past 4,000 characters, which the handler below would admit.
+        # Cut here, not in refusal(), so the panel sentences still fit after it.
         message = graph_load_price.bounded(message)
         if rescue is None or grant is not None:
             # No applicable rescue remains, so omit the panel action.

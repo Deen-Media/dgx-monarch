@@ -1,5 +1,6 @@
 """Exercise the collective driver from setup capture through lease publication."""
 
+import re
 from asyncio import CancelledError
 from copy import deepcopy
 from dataclasses import replace
@@ -9,6 +10,8 @@ import pytest
 
 from dgx_monarch import (
     capacity_agreement,
+    capacity_quote_errors,
+    consent_observe,
     dual_bake_prequote,
     dual_bake_wait,
     mesh_helpers,
@@ -17,10 +20,12 @@ from dgx_monarch import (
     mesh_setup,
     quote_wait,
 )
-from dgx_monarch.actor import model_store
+from dgx_monarch.actor import capacity_quote, model_store
 from dgx_monarch.capacity_classic_bake import IN_PLACE_BAKE_PROVEN
+from dgx_monarch.capacity_quote_errors import FleetQuoteUnavailableError
 from dgx_monarch.dual_bake_binding import BINDING
 from dgx_monarch.mesh_safety import ArtifactBindingError
+from dgx_monarch.nodes import old_model_clear
 from dgx_monarch.nodes.dual_bake_candidate import CANDIDATE
 from dual_bake_examples import example
 
@@ -353,7 +358,9 @@ def test_abort_at_each_boundary_preserves_primary_without_retry(monkeypatch, pha
 def test_spent_budget_stops_the_next_operation(monkeypatch, phase):
     state = _case(monkeypatch, cached=True)
     state.expire_at = phase
-    with pytest.raises(TimeoutError):
+    # The peer read first takes the whole budget, so the other rank is never heard: the refusal names it.
+    unheard = phase in ("receipt-read-1", "parity-read-1")
+    with pytest.raises(FleetQuoteUnavailableError if unheard else TimeoutError):
         state.dispatch()
     assert state.events[-1] == phase
     assert not state.releases
@@ -412,12 +419,125 @@ def test_one_missing_rank_stops_dispatch_even_with_an_unsupported_peer(monkeypat
         pause(batch, seconds)
 
     monkeypatch.setattr(quote_wait._Batch, "_pause", hold_first)
-    with pytest.raises(TimeoutError):
+    with pytest.raises(FleetQuoteUnavailableError) as caught:
         state.dispatch()
+    text = str(caught.value)
+    assert text.startswith("[dgxm:C guard=cross_rank_capacity") and "Nothing was loaded on any rank" in text
+    asked = {"receipt": "the LoRA bake check", "parity": "its model files"}[phase]
+    assert re.search(rf"GPU 0 on [^;]* did not \w+ {asked} in time \(deadline 2\d\.\d s\)", text), text
+    assert "starved or gone" in text
+    assert re.search(r"GPU 1 on [^;]* answered in \d+\.\d\d s", text), text
+    assert not state.failures and not state.handle.defunct
     assert state.clock.now == END
     assert [i for kind, i, *_ in state.reads if kind == phase] == [1]
     assert len(state.prices) == int(phase == "parity")
     _unsent(state)
+
+
+_REAL_PRICE = capacity_agreement.agree_or_refuse
+
+
+def _price_with(monkeypatch, state, sealed, silent, faults=None):
+    """Ask the real price of Workers of which the ``silent`` ranks use up the deadline.
+
+    ``faults`` maps a rank that answers at once without a price to its error, or to the stall it reports.
+    """
+    monkeypatch.setattr(capacity_agreement, "agree_or_refuse", _REAL_PRICE)
+    monkeypatch.setattr(consent_observe, "observe_refusal", lambda *_: None)
+    if not sealed:
+        del state.request[CANDIDATE]
+    select = state.handle.workers.slice
+
+    def asked(rank, question):
+        assert (BINDING in question) is sealed
+
+        def get(*, timeout):
+            state.reads.append(("price", rank, state.clock.now, timeout, state.lock.depth))
+            if rank in silent:
+                state.clock.now += timeout
+                raise TimeoutError
+            fault = (faults or {}).get(rank)
+            if isinstance(fault, Exception):
+                raise fault
+            if fault:
+                return {"rank": rank, "world": 2, "host": "local", "setup": True, "stalled": fault}
+            rows = [capacity_quote.RankPrice("no_claim", "", slot=spec["slot"], reason="not priced here").to_row()
+                    for spec in question["specs"]]
+            return {"rank": rank, "world": 2, "host": "local", "setup": True, "quotes": rows}
+
+        return NS(get=get)
+
+    def with_price(*, gpus):
+        worker = select(gpus=gpus)
+        worker.capacity_quote = NS(call_one=lambda question: asked(gpus, question))
+        return worker
+
+    state.handle.workers.slice = with_price
+
+
+@pytest.mark.parametrize("sealed", [True, False])
+@pytest.mark.parametrize("silent", [0, 1])
+def test_a_rank_silent_in_the_price_is_named_by_the_refusal(monkeypatch, silent, sealed):
+    """The price and the dispatch share one deadline, so a silent rank always ends at it."""
+    state = _case(monkeypatch, reverse=silent == 0)  # the rank that answers is read first
+    _price_with(monkeypatch, state, sealed, {silent})
+    with pytest.raises(FleetQuoteUnavailableError) as caught:
+        state.dispatch()
+    text = str(caught.value)
+    assert text.startswith("[dgxm:C guard=cross_rank_capacity") and "Nothing was loaded on any rank" in text
+    assert re.search(rf"GPU {silent} on [^;]* did not answer in time", text), text
+    assert "starved or gone" in text
+    assert state.clock.now == END and [read[0] for read in state.reads].count("price") == 2
+    if not sealed:  # a sealed pair needs two prices, which this peer does not claim
+        assert re.search(rf"GPU {1 - silent} on [^;]* answered in", text), text
+    _unsent(state)
+
+
+@pytest.mark.parametrize("asked", ["sealed price", "price", "files"])
+def test_a_rank_asked_with_little_time_left_is_not_called_gone(monkeypatch, asked):
+    """A slow bake check can leave the next question a second or less, which a healthy rank can miss too."""
+    state = _case(monkeypatch)
+    if asked == "files":
+        state.expire_at = "parity-read-1"  # rank 0 is still unheard at the deadline
+    else:
+        _price_with(monkeypatch, state, asked == "sealed price", {0, 1})
+    before = "parity" if asked == "files" else "prepared"
+    state.mutation = (before, lambda: setattr(state.clock, "now", END - 1.0))
+    with pytest.raises(FleetQuoteUnavailableError) as caught:
+        state.dispatch()
+    text = str(caught.value)
+    missed = "confirm its model files" if asked == "files" else "answer"
+    left = "1" if asked == "price" else "0.8"  # the other two read files first, an eighth of a second each
+    assert re.search(rf"GPU 0 on [^;]* did not {missed} in time[^(]*\(deadline {re.escape(left)} s\)", text), text
+    assert "may be slow and not gone" in text and "starved or gone" not in text
+    assert text.index("Queue again.") < text.index("click Reset attached mesh")
+    _unsent(state)
+
+
+@pytest.mark.parametrize("other", ["answers", "runs out of time"])
+@pytest.mark.parametrize("fault, words", [
+    (ConnectionError("lost"), "failed to answer (ConnectionError)"),
+    ({"held_by": "the artifact identity", "held_s": 31.0}, "has held its I/O thread for 31 s")],
+    ids=["error", "stuck read"])
+def test_little_time_left_excuses_only_a_rank_that_ran_out_of_it(monkeypatch, fault, words, other):
+    """An error or a stuck read is no matter of time, so such a rank alone is not said to be slow."""
+    state = _case(monkeypatch)  # rank 1, which has the fault, is read first
+    late = other == "runs out of time"
+    _price_with(monkeypatch, state, False, {0} if late else set(), {1: fault})
+    state.mutation = ("prepared", lambda: setattr(state.clock, "now", END - 1.0))
+    with pytest.raises(FleetQuoteUnavailableError) as caught:
+        state.dispatch()
+    text = str(caught.value)
+    assert words in text and "(deadline 1 s)" in text, text
+    assert ("GPU 0 on this box did not answer in time" in text) is late, text
+    assert ("a rank that ran out of time may be slow and not gone" in text) is late, text
+    assert ("starved or gone" in text) is not late, text
+    _unsent(state)
+
+
+def test_the_shortest_fair_wait_is_the_loaders():
+    """The loader puts the same question to the Workers under its own limit."""
+    assert capacity_quote_errors._FAIR_WAIT_S == old_model_clear.LOADER_QUOTE_DEADLINE_S
 
 
 @pytest.mark.parametrize("phase", ["receipt-read-1", "prepared", "price", "parity-read-1"])

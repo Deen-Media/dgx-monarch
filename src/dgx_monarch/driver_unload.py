@@ -422,7 +422,7 @@ def check_with_unload(steps: Sequence[Callable[[], object]], *, handle: Any = No
     with swap_credit.applying(credit, current=current) as applied:
         again = _first_refusal(steps, first[0], is_refusal)
         if again is None:
-            if applied.used:  # a price that charges a load took the credit
+            if applied.used:  # a price for a pending load took the credit
                 log.info("render preflight: %s fits once %s", subject, counted)
             return applied.used
         try:

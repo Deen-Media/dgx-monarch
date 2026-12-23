@@ -3833,10 +3833,10 @@ bound or its floor.
 | rung | what it charges | file and function |
 |---|---|---|
 | `comfy_managed` | one resident copy, or 2.3 times the file where ComfyUI stages through a pinned host buffer (measured on the tested Spark pair), plus the floor | `actor/capacity_quote._managed`, then `capacity_fit.managed_required_bytes` at `actor/store_residency.preload_capacity_check` |
-| `explicit`, `vouched_auto` | the file plus a capped floor, plus the LoRA bake's stray transient where `lora_low_rss` and a stack are both set; a target the header estimate cannot map, or a key in a form it does not know, prices the whole file; `explicit` refuses a loader dtype cast, which this price cannot measure | `actor/capacity_quote._slab_rung` over `capacity_fit.slab_load_fit`, itself over `capacity_lora_bake.lora_bake_bytes`, taken again by `actor/store_slab_admit.admit`, then by the exact backstop `actor/store_slab_admit.admit_bake` once the real patch set is built |
+| `explicit`, `vouched_auto` | the file plus a capped floor, plus the LoRA bake's stray transient where `lora_low_rss` and a stack are both set; a target the header estimate cannot map, or a key in a form it does not know, prices the whole file; `explicit` refuses a loader dtype cast, which this price cannot measure. A LoRA change on the slab the slot already holds is charged the new stack's files, the working room of one key and the same floor at the fleet agreement, whichever slab rung loaded it, because the store swaps it in place and loads no file; a quantized kind that pads its weights is charged at least the stray transient | `actor/capacity_quote._slab_rung` over `capacity_fit.slab_load_fit`, itself over `capacity_lora_bake.lora_bake_bytes`, taken again by `actor/store_slab_admit.admit`, then by the exact backstop `actor/store_slab_admit.admit_bake` once the real patch set is built |
 | `consented_rescue` | the same, after both probes ran | the consent branch of `actor/capacity_quote.price`, over the same `capacity_fit.slab_load_fit`, taken again by `actor/store_slab_admit.admit` |
 | `explicit_stock`, `stock_fits` | the file plus the host copy it is placed from (2.1 times the file in all), plus the floor; the store places every weight at load time, so this is the whole peak. Under a loader dtype cast the copy the cast builds replaces the file, and the host copy stays the file's. A swap over the slot's own stock resident is charged that price less the resident's GPU copy at the fleet agreement, because the store drops it before the load; a LoRA change on a stock copy of the same file is the same credit, 1.1 times the file plus the floor, whether the store re-applies the stack in place or, when that would first copy the model off the GPU, drops the copy and loads fresh, and a change to a stack of the held stack's own files is also credited ComfyUI's backup of its weights, up to that host copy and net of the new stack's own LoRA files, while that backup is held (a backup given up for the sampler credits nothing, and the change loads base and stack fresh); the Worker's own ladder prices after its drop, with no store snapshot, and never applies a credit | `capacity_fit.stock_load_fit` over `stock_required_bytes` and, for a cast, `capacity_fit.cast_resident_bytes`, re-taken by `actor/store_residency.preload_capacity_check`; the credits are `capacity_lora_bake.credit_stock_swap` over `actor/worker_capacity._resident_bytes` and `capacity_lora_bake.credit_hot_swap` over `actor/store_bake.swaps_in_place`, whose in-place or fresh choice is `actor/store_bake.copies_off_the_gpu`, and `capacity_lora_bake.held_backup_credit` over `actor/worker_capacity._backup_bytes`, net of `capacity_lora_bake.stack_file_bytes` |
-| an FSDP launch | bf16/fp16: this rank's shards plus one block; fp8/int8 or an unreadable kind: the conservative full-file bound; every case includes the floor | `actor/capacity_quote_fsdp.fsdp_rung`, `adapters/fsdp.fsdp_load_capacity_check`, and `actor/store_residency.preload_capacity_check`, all over `capacity_fit.fsdp_required_bytes` |
+| an FSDP launch | bf16/fp16: this rank's shards plus one block; fp8/int8 or an unreadable kind: the conservative full-file bound; every case includes the floor. A LoRA change on the shard this rank already holds is charged the new stack's files, the working room of one key (at least the one block's share) and the floor at the fleet agreement, because the store swaps it in place and builds no shard | `actor/capacity_quote_fsdp.fsdp_rung`, `adapters/fsdp.fsdp_load_capacity_check`, and `actor/store_residency.preload_capacity_check`, all over `capacity_fit.fsdp_required_bytes` |
 | the gate ceremony's clean reload | the same kind-aware FSDP figure, against each rank's MemAvailable plus its resident shard pool (torch reserved, capped at one share) | `fsdp_reload_price.price_fsdp_clean_reload`, crediting `fsdp_reload_price._rank_credit_bytes` |
 | the driver host's own stack | the transient and settled windows above, one rank's share where a shard build is declared; under `auto` the transient window carries the driver models the graph loads | `nodes/loader_preflight.preflight_loader_footprint` and `nodes/render_preflight`, both over `driver_footprint.estimate_driver_footprint`, which prices a declared shard build through `driver_footprint.fsdp_shard_build_bytes` |
 | every rank at once | the leanest rank's row, before any rank allocates | `capacity_agreement.collect` and `capacity_agreement.decide` |
@@ -3889,16 +3889,26 @@ step only, after the swap credit (below): before a loader refuses it unloads
 ComfyUI's models, which ComfyUI reloads on demand for the text encoder and
 VAEs the graph still needs, or, where ComfyUI holds no model, releases the
 allocator cache it kept, and prices the load again. They do not ask the
-actors to trim. The
-agreement below credits a Worker resident that a load would replace only where
-the drop was measured: the GPU copy of the slot's own stock resident, never
-the arena a stock load retains, which an in-process unload returns only at
-the allocator's purge (below), and never a slab resident. A slab resident
-does hold MemAvailable: on 2026-11-05 the drop of a 33.02 GiB Flux 2 slab
-freed its shared memory within 2 s, and MemAvailable rose from 49 to 88 GiB.
-Two stock loads over that slab were admitted with no refusal that day, so no
-credit for it has been needed yet
-([VALIDATION](VALIDATION.md#capacity-checks-2026-11-05)).
+actors to trim. The agreement below credits a Worker resident that a load would
+replace only where the drop was measured: the GPU copy of the slot's own stock
+resident, never the arena a stock load retains, which an in-process unload
+returns only at the allocator's purge (below), and never a slab resident that
+another load replaces. A slab resident does hold MemAvailable: on 2026-11-05
+the drop of a 33.02 GiB Flux 2 slab freed its shared memory within 2 s, and
+MemAvailable rose from 49 to 88 GiB. Two stock loads over that slab were
+admitted with no refusal that day, so no credit for replacing one has been
+needed yet ([VALIDATION](VALIDATION.md#capacity-checks-2026-11-05)). A LoRA
+change on a slab or a shard of the same file replaces nothing: the store swaps
+the stack in place, one key at a time, so the agreement prices the change
+itself (`capacity_lora_change.py`). It does so only where the store's snapshot
+says it swaps in place. Another file, another dtype, a base baked with no
+un-bake record, a stack whose files cannot be sized and `slab_weights=off` keep
+the whole price. The row carries both figures, `in_place_bytes` and
+`fresh_required_bytes`; the driver reads no file for this: it recomputes the
+second from the same row, on a slab from the file size, the floor and the stray
+figure, on a shard from the file size and the number of ranks, and refuses a
+row whose figures do not agree. If the change then has to fall back to a fresh
+load, the store drops the slab first and its own ladder prices that load whole.
 
 **A pending stock load can need more than the driver estimates.** On
 2026-11-13 on dev `40af2d7`, the first-use check deferred placement under
@@ -4944,16 +4954,27 @@ determines whether the fleet may load.
 
 Each request has a deadline. This avoids leaving ranks waiting inside an
 all-reduce, allows the refusal to identify the affected rank, and handles a
-future that never returns. Silence beyond the 30 s fleet budget, missing or
-duplicate rank responses, and inconsistent checkpoint byte counts all refuse.
-So does a reply set that leaves a requested slot unpriced on a rank that will
-hold it (`capacity_reply.fleet_slot_problem`): outside the split two-machine
-CFG preset every rank holds both slots, so every rank's reply must price both;
-under it each slot must come from its own rank (`capacity_reply.slot_owners`,
-the Worker's `dm_cfg2_residency.priced_specs` read from the driver's
-published topology). That check comes before any rank's verdict is read, since
-a verdict covers only the rows a rank sent.
-These are protocol or liveness failures, not capacity verdicts.
+future that never returns. A render with an unconditional model asks its LoRA
+bake check, its price and its model file check under one shared deadline, and a
+rank silent in any of the three gets the same refusal, which names its box
+(`capacity_quote_errors.refuse_silent_round`). The refusal gives the time that
+question had, not the whole of the shared deadline. Under 10 s, the loader's
+own limit for the same question, it says a rank that ran out of time may be
+slow and not gone, and asks for another try before a reset; a rank that failed
+or reports a stuck read is not excused that way. A deadline spent with every
+answer in is a plain timeout, since no box is at fault. A refusal longer than
+4,000 characters, which a sentence for each rank and slot can reach from four
+ranks on, is cut in the middle and logged whole (`refusal.bounded`): the
+leanest rank leads it and the remedy closes it. Silence beyond the 30 s fleet
+budget, missing or duplicate rank responses, and inconsistent checkpoint byte
+counts all refuse. So does a reply set that leaves a requested slot unpriced on
+a rank that will hold it (`capacity_reply.fleet_slot_problem`): outside the
+split two-machine CFG preset every rank holds both slots, so every rank's reply
+must price both; under it each slot must come from its own rank
+(`capacity_reply.slot_owners`, the Worker's `dm_cfg2_residency.priced_specs`
+read from the driver's published topology). That check comes before any rank's
+verdict is read, since a verdict covers only the rows a rank sent. These are
+protocol or liveness failures, not capacity verdicts.
 
 If at least one rank needs rescue and none refuses, the driver offers the
 stock-load rescue before any allocation. Ranks must agree on the descriptor's
@@ -4983,9 +5004,7 @@ not change what the drop is credited. The price's own cast figure is an upper bo
 never a credit, and the sentences say the drop "frees at least" the credit. The
 quote endpoint runs outside the GPU lock, so its figures are bound to the
 request key the snapshot publishes for each slot: a slot whose resident changed
-between the two reads gets no credit and no old-model figures. The arena a stock load retains is not credited, nor is a
-slab, comfy-managed or FSDP resident, a slab rung's own price, or a slot whose
-load or cleanup is in flight: those still price as held. Until 2026-11-05 every
+between the two reads gets no credit and no old-model figures. The arena a stock load retains is not credited, nor is a slab, comfy-managed or FSDP resident, a slab rung's own price, or a slot whose load or cleanup is in flight: those still price as held, except a LoRA change the store makes in place on that slab or shard, which is priced as the change (`capacity_lora_change.py`). Until 2026-11-05 every
 swap priced as held, charging a same-slot swap its old resident twice; once a
 cast was priced, `dgx-monarch-wan22-t2v`, whose two stages swap in the cond
 slot, refused its stage 2 at 58.7 GiB available against 60.9 GiB, where the
@@ -5025,100 +5044,105 @@ it only once dispatch sets it, after these checks. It counts only what the
 Worker's own price credited, the row that names the drop and its bytes, so the
 driver never admits on a drop the agreement would not count: a stock resident
 only, never a slab-priced row, a reuse or a LoRA change that keeps its base.
-A loader refusal can still offer a clear when the Workers report enough
-memory held beyond the swap. The loader checks the same setup and both
-slots through card construction. A changed report or a newer placement
-retires the old answer, including its gain and the words describing the
-drop. The pending card and its fleet binding refresh together. The
-loader checks its answer again after waiting for the pending card list.
-Until that check succeeds, readers see the previous card, if any. A
-dismissal or a newer refresh during the check retires the older attempt.
-Every panel read either sees an approved update or closes that check.
-If the loader still owns the question, it can check twice more. If all
-three attempts overlap reads, the refusal stands without a new card.
-A published card can be dismissed even before the loader returns. If the
-loader took no swap allowance, it can still weigh a clear against its full
-price when the resident evidence stands.
-The rule under the credit is one sentence: no credit where the drop copies
-anything to the host before it frees the old model. A drop through ComfyUI's
-global unload did that in two cases. The store pins only a whole load to its
-device, so ComfyUI's detach copied the device weights of a model it held only
-partly (`model_lowvram`) to the host. And only the dropped slot was pinned, so
-a model the other slot held was unloaded to the host with it. Both copies are
-waste on unified memory, where an offload frees nothing, and both are gone
-there for a stock resident (`actor/resident_ledger.unload_dropped`; a discrete
-GPU keeps the global unload, since an offload frees device memory). The drop
-runs under the actor's GPU lock as before and touches fewer models than the
-global unload did, so nothing a running render needs is moved. It takes only
-the dropped model's records out of ComfyUI's loaded list: a whole load pinned
-and unloaded by ComfyUI's own `model_unload`, a partly loaded one by the step
-ComfyUI takes when it replaces a clone (`detach(unpatch_all=False)`), which
-moves no weight. The slot that stays is left loaded, and it is pinned to its
-device as slab and shard bases already are, so the unload ComfyUI runs at the
-next load that does not use it moves nothing either (with smart memory off, as
-on a Worker, `load_models_gpu` unloads every other model). Its next render
-therefore moves no weight. This holds within one setup. A request whose
-topology, attention kernel or `sync_ulysses` differs from the live setup's
-rebuilds the process groups first, and that teardown unloads every model in
-both slots on every rank
-([TROUBLESHOOTING #33](TROUBLESHOOTING.md#33-a-live-topology-or-residency-policy-change-times-out-while-retiring-a-large-resident)), so
-the drop then meets an empty store. After a single-model render in between, ComfyUI
-loads the pinned model again in place; a LoRA stack in hot-swap mode is
-applied again then, and its backup sits on the device from there on. ComfyUI prices the next load of an unloaded model at its whole size
-whether its weights went to the host or stayed pinned, and reads free memory
-live, so the pin changes no whole-or-partial load decision. The Worker reports
-where its drop copies nothing (`drop_copy_free` in the slot's snapshot entry,
-from the same predicate the drop runs on), and only there does the credit
-stand beside a partly loaded resident or a held other slot. It does not where
-the other slot is partly loaded or comfy-managed (the drop is the targeted one
-there too, so that slot's host copy moves from the drop to the next load that
-does not use it, unpriced there as it was at the drop), on a discrete GPU, for a
-slab or shard build, which keep the global unload their owners close after,
-or under `DGXM_DISABLE_COPY_FREE_DROP=1`, which restores the earlier drop. The
+The render memory price (`render_memory_price.py`), ComfyUI's own sample-time
+estimate, reads the same MemAvailable and takes the same credit. It charges no
+weights, so it counts the drop less the new DiT's own bytes. That estimate and
+the reference and pose price are one rank's: a data-parallel rank is priced at
+its slice of the batch, and a sequence-parallel or cfg-parallel rank at the
+whole of it. A loader refusal can still offer a clear when the Workers report
+enough memory held beyond the swap. The loader checks the same setup and both
+slots through card construction. A changed report or a newer placement retires
+the old answer, including its gain and the words describing the drop. The
+pending card and its fleet binding refresh together. The loader checks its
+answer again after waiting for the pending card list. Until that check
+succeeds, readers see the previous card, if any. A dismissal or a newer refresh
+during the check retires the older attempt. Every panel read either sees an
+approved update or closes that check. If the loader still owns the question, it
+can check twice more. If all three attempts overlap reads, the refusal stands
+without a new card. A published card can be dismissed even before the loader
+returns. If the loader took no swap allowance, it can still weigh a clear
+against its full price when the resident evidence stands. The rule under the
+credit is one sentence: no credit where the drop copies anything to the host
+before it frees the old model. A drop through ComfyUI's global unload did that
+in two cases. The store pins only a whole load to its device, so ComfyUI's
+detach copied the device weights of a model it held only partly
+(`model_lowvram`) to the host. And only the dropped slot was pinned, so a model
+the other slot held was unloaded to the host with it. Both copies are waste on
+unified memory, where an offload frees nothing, and both are gone there for a
+stock resident (`actor/resident_ledger.unload_dropped`; a discrete GPU keeps
+the global unload, since an offload frees device memory). The drop runs under
+the actor's GPU lock as before and touches fewer models than the global unload
+did, so nothing a running render needs is moved. It takes only the dropped
+model's records out of ComfyUI's loaded list: a whole load pinned and unloaded
+by ComfyUI's own `model_unload`, a partly loaded one by the step ComfyUI takes
+when it replaces a clone (`detach(unpatch_all=False)`), which moves no weight.
+The slot that stays is left loaded, and it is pinned to its device as slab and
+shard bases already are, so the unload ComfyUI runs at the next load that does
+not use it moves nothing either (with smart memory off, as on a Worker,
+`load_models_gpu` unloads every other model). Its next render therefore moves
+no weight. This holds within one setup. A request whose topology, attention
+kernel or `sync_ulysses` differs from the live setup's rebuilds the process
+groups first, and that teardown unloads every model in both slots on every rank
+([TROUBLESHOOTING #33](TROUBLESHOOTING.md#33-a-live-topology-or-residency-policy-change-times-out-while-retiring-a-large-resident)),
+so the drop then meets an empty store. After a single-model render in between,
+ComfyUI loads the pinned model again in place; a LoRA stack in hot-swap mode is
+applied again then, and its backup sits on the device from there on. ComfyUI
+prices the next load of an unloaded model at its whole size whether its weights
+went to the host or stayed pinned, and reads free memory live, so the pin
+changes no whole-or-partial load decision. The Worker reports where its drop
+copies nothing (`drop_copy_free` in the slot's snapshot entry, from the same
+predicate the drop runs on), and only there does the credit stand beside a
+partly loaded resident or a held other slot. It does not where the other slot
+is partly loaded or comfy-managed (the drop is the targeted one there too, so
+that slot's host copy moves from the drop to the next load that does not use
+it, unpriced there as it was at the drop), on a discrete GPU, for a slab or
+shard build, which keep the global unload their owners close after, or under
+`DGXM_DISABLE_COPY_FREE_DROP=1`, which restores the earlier drop. The
 store-wide unload (`unload_all`, the clear) keeps the global unload too, since
-ComfyUI must hold no model after it. A
-resident with no credit is priced as held, at the agreement and here, and the
-card's clear replaces it. The tests run the drop on ComfyUI's real classes on
-CPU (the copy-free drop seam of the canary); the dip itself, the memory that
-returns and the kept slot's next render are hardware legs.
-It counts only the slot the load goes into, and only onto a price that charges
-the DiT's own load: one that reads the weights as resident (the loader's memo;
-an explicit preset at the render-site footprint and H3 prices) has no drop to
-count. In a dual-model graph each of these prices charges one DiT alone, and
-the old models, priced as held, used to hide that. So the credit for one slot
-is taken less what the other slot's load adds to the host: that load's file
-less what its own Worker's price credits for the model it drops, read from one
-more quote that carries both loads as the sample-time agreement asks them
-(`swap_credit.growth`). Where that leaves nothing, or the other load cannot be
-read from the graph or priced, nothing is credited. A rank answers from the
-topology it last held, so under an explicit preset other than cfg2, where
-every rank loads both models, a rank that sends no row for the other slot
-counts as no answer. A load that fits
-asks no Worker. The credit is spent only against memory that is back before
-it is needed, and that depends on when the Worker drops. An eager load drops
-at the loader node, before the driver builds what it has not yet built. A
-deferred load drops at the first render, after the driver has built the
-graph's text encoder and VAEs beside the old model, so those models must fit
-on the reading as it is, with no credit. Under `auto` the load is deferred.
-Under an explicit preset it is eager unless an identity ceremony or the
-dm-cfg2 split defers it (`nodes/loaders.py`), which is decided after the
-price, on the live fleet; so there a credited price must hold both ways: the
-load is priced as one that waits, and the driver models still to build must
-fit beside the old model with no credit. The other slot's load is read from
-the nodes ComfyUI will run (`graph_live.live_nodes`, the walk the graph price
-uses), so a loader behind a lazy switch's unselected branch takes no room and
-cancels no credit. The loader's H3 and LTX activation prices, the checkpoints
-a consent covers and the Old-Model card spares (`loader_graph.unet_names`,
-which names DGX Monarch loaders only, since a stock loader's file loads on
-the driver), and the explicit dp batch check read the same live set: a canvas,
-a loader or a sampler that never runs counts for nothing there. The render
-site still checks every tensor it is handed. The credit is tried before any
-card and before the driver unloads ComfyUI's models, a refusal that still
-stands says what was counted, and the card is weighed against the uncredited
-price as at the agreement. A credited load forgets the dropped model's loader memo, so that
-model is priced when it comes back. Nothing here clears a Worker: the store
-drops the slot as it did before, and the agreement then prices the load on
-every rank with its own credit.
+ComfyUI must hold no model after it. A resident with no credit is priced as
+held, at the agreement and here, and the card's clear replaces it. The
+agreement's one exception is a LoRA change made in place on a slab or a shard,
+which replaces nothing and is priced as the change (above). The tests run the
+drop on ComfyUI's real classes on CPU (the copy-free drop seam of the canary);
+the dip itself, the memory that returns and the kept slot's next render are
+hardware legs. It counts only the slot the load goes into, and only onto a
+price for a load still to come: one that reads the weights as resident (the
+loader's memo; an explicit preset at the render-site footprint and H3 prices)
+has no drop to count. In a dual-model graph each of these prices charges one
+DiT alone, and the old models, priced as held, used to hide that. So the credit
+for one slot is taken less what the other slot's load adds to the host: that
+load's file less what its own Worker's price credits for the model it drops,
+read from one more quote that carries both loads as the sample-time agreement
+asks them (`swap_credit.growth`). Where that leaves nothing, or the other load
+cannot be read from the graph or priced, nothing is credited. A rank answers
+from the topology it last held, so under an explicit preset other than cfg2,
+where every rank loads both models, a rank that sends no row for the other slot
+counts as no answer. A load that fits asks no Worker. The credit is spent only
+against memory that is back before it is needed, and that depends on when the
+Worker drops. An eager load drops at the loader node, before the driver builds
+what it has not yet built. A deferred load drops at the first render, after the
+driver has built the graph's text encoder and VAEs beside the old model, so
+those models must fit on the reading as it is, with no credit. Under `auto` the
+load is deferred. Under an explicit preset it is eager unless an identity
+ceremony or the dm-cfg2 split defers it (`nodes/loaders.py`), which is decided
+after the price, on the live fleet; so there a credited price must hold both
+ways: the load is priced as one that waits, and the driver models still to
+build must fit beside the old model with no credit. The other slot's load is
+read from the nodes ComfyUI will run (`graph_live.live_nodes`, the walk the
+graph price uses), so a loader behind a lazy switch's unselected branch takes
+no room and cancels no credit. The loader's H3 and LTX activation prices, the
+checkpoints a consent covers and the Old-Model card spares
+(`loader_graph.unet_names`, which names DGX Monarch loaders only, since a stock
+loader's file loads on the driver), and the explicit dp batch check read the
+same live set: a canvas, a loader or a sampler that never runs counts for
+nothing there. The render site still checks every tensor it is handed. The
+credit is tried before any card and before the driver unloads ComfyUI's models,
+a refusal that still stands says what was counted, and the card is weighed
+against the uncredited price as at the agreement. A credited load forgets the
+dropped model's loader memo for its own fleet, so that model is priced when it
+comes back there. Nothing here clears a Worker: the store drops the slot as it
+did before, and the agreement then prices the load on every rank with its own
+credit.
 
 When the credit does not make room, the loader also unloads the models ComfyUI
 holds on the driver host, as the render-site checks do before they refuse, and
@@ -5544,7 +5568,8 @@ dgx-monarch/
 │   │   ├── residency_record.py # what this box's Workers hold in each model slot,
 │   │   │                      #   tracked at load and dispatch; every
 │   │   │                      #   check that credits a loaded DiT reads it
-│   │   ├── resolved_topology.py # what auto read and chose, for telemetry
+│   │   ├── resolved_topology.py # what auto read and chose, for telemetry, and
+│   │   │                      #   the ranks that split a batch, for the memory checks
 │   │   ├── sampler_wire.py    # sampler output merge and stock noise rebuild
 │   │   ├── strict_json.py     # non-finite-safe public JSON normalization
 │   │   └── setup_binding.py   # follow-up RPC topology/token reassertion
@@ -5713,6 +5738,8 @@ dgx-monarch/
 │   ├── capacity_classic_bake.py # what a LoRA stack's classic bake adds to the
 │   │                          #   stock price, and the in-place bake's own
 │   │                          #   price (§5.9)
+│   ├── capacity_lora_change.py # what a LoRA change made in place on a held
+│   │                          #   slab or shard asks for (§5.9)
 │   ├── vae_decode_relief.py   # on unified memory, before a VAE decode ComfyUI
 │   │                          #   prices above its free memory the driver has it
 │   │                          #   free that much from its text encoders (§5.9)

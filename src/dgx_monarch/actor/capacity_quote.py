@@ -24,6 +24,7 @@ from ..capacity_fit import (
     managed_required_bytes,
     preflight_wall_measured,
 )
+from ..capacity_lora_change import change_bytes, slab_row
 from ..log import get_logger
 from . import actor_footprint, slab_posture, store_family
 from .rescue_offer import CAST_SLAB_REFUSAL, COLD_MEMO_CLAUSE, build_descriptor, rescue_blocker
@@ -41,11 +42,10 @@ VERDICTS = frozenset({
     VERDICT_FITS, VERDICT_REFUSE, VERDICT_RESCUE, VERDICT_UNPRICED, VERDICT_NO_CLAIM,
 })
 
-# What the load would do to the slot. A reuse places nothing and admits. A swap
-# over a stock resident is credited the GPU copy the store drops before it loads
-# (capacity_lora_bake.credit_stock_swap); other swaps and unknown price as held: a
-# slab resident holds MemAvailable, but no load over one has yet needed its drop
-# credited. ``unknown`` reads as ``fresh``: a quote can land between a drop and a refill.
+# What the load would do to the slot. A reuse places nothing and admits. A swap over a stock
+# resident is credited the GPU copy the store drops first (capacity_lora_bake.credit_stock_swap),
+# and a LoRA change made in a slab or a shard loads nothing (capacity_lora_change); others price as
+# held. ``unknown`` reads as ``fresh``: a quote can land between a drop and a refill.
 WOULD_LOAD_FRESH = "fresh"
 WOULD_LOAD_REUSE = "reuse"
 WOULD_LOAD_SWAP = "swap"
@@ -298,8 +298,7 @@ def _managed(path: str, model_options: dict, pinned_staging: bool | None,
     flag it needs is read by the endpoint and passed in; without it this rank
     makes no claim rather than guessing which staging path comfy will take.
     """
-    # The ladder logs this sentence unchanged for every verdict.
-    # Only the adjacent no_claim tells the reader the price was not taken.
+    # The ladder logs this sentence for every verdict; only no_claim says no price was taken.
     common: dict[str, Any] = dict(
         context, rung=RUNG_COMFY_MANAGED, checkpoint_bytes=size,
         reason="this worker runs comfy-managed residency (ComfyUI's DynamicVRAM)")
@@ -313,8 +312,7 @@ def _managed(path: str, model_options: dict, pinned_staging: bool | None,
     required = managed_required_bytes(size, pinned_staging)
     fits = required <= avail
     if not fits:
-        # The rung's sentence says which residency this rank runs, which is as
-        # true of a load that fits. A refusal owes the operator the shortfall.
+        # The sentence says which residency this rank runs. A refusal owes the shortfall too.
         common["reason"] += _shortfall(required, avail)
     return RankPrice(VERDICT_FITS if fits else VERDICT_REFUSE, priced=True, **common,
                      measured=preflight_wall_measured(size, avail, required, fits))
@@ -333,9 +331,8 @@ def _slab_rung(rung: str, reason: str, slab_fit: SlabFit, size: int,
     if not slab_fit.applies:
         if rung == RUNG_EXPLICIT and slab_fit.skipped_reason == capacity_fit.SKIP_SLAB_DTYPE_CAST:
             return RankPrice(VERDICT_REFUSE, rung, use_slab=True, checkpoint_bytes=size, reason=CAST_SLAB_REFUSAL, **context)
-        # The rung's sentence is the row's reason on every rung; a probe that
-        # made no claim says so in ``priced`` and reports why to the journal,
-        # rather than rewriting the ladder's decision text.
+        # The rung's sentence is the row's reason on every rung. A probe that made no
+        # claim says so in ``priced`` and tells the journal why.
         log.debug("the slab probe made no claim on the %s rung: %s", rung,
                   slab_fit.skipped_reason)
         return RankPrice(VERDICT_NO_CLAIM, rung, use_slab=True,
@@ -454,6 +451,11 @@ def price(
             resolve_lora_path=resolve_lora_path, lora_credit_bytes=capacity_lora_bake.swap_credit_bytes(
                 snapshot.get(slot), request_key, size, context, None if authoritative_slab_retry else slab_weights)),
         charged)
+    stack = (lora_stack, resolve_lora_path)
+    in_place = slab_row(slab_fit, snapshot.get(slot), request_key, context, stack,
+                        lora_low_rss=lora_low_rss, slab_weights=slab_weights)
+    if in_place is not None:
+        return in_place
 
     # Only a detected eager no-op may retain slab; unknown models stay stock.
     memo = None
@@ -484,11 +486,12 @@ def price(
             cold_memo = COLD_MEMO_CLAUSE
 
     if fsdp_launch:
-        return _fsdp_rung(path, unet_name, model_options, world, size, charged, context)
+        return _fsdp_rung(path, unet_name, model_options, world, size, charged, context, change_bytes(
+            size, snapshot.get(slot), request_key, context, stack, lora_low_rss=lora_low_rss, sharded=True))
 
     fit = capacity_lora_bake.credit_stock_swap(capacity_lora_bake.credit_hot_swap(
         _charge(fit_probe(path, model_options), charged), snapshot.get(slot), request_key, context,
-        slab_weights, stack=(lora_stack, resolve_lora_path)), snapshot.get(slot), context)
+        slab_weights, stack=stack), snapshot.get(slot), context)
     explicit_stock = slab_weights is False or compile_blocks_slab
     if not fit.applies or fit.fits:
         rung = RUNG_EXPLICIT_STOCK if explicit_stock else RUNG_STOCK_FITS
@@ -529,9 +532,8 @@ def price(
                      reason=cold_memo, **both, **context)
 
 
-def _fsdp_rung(path: str, unet_name: str, model_options: dict, world: int | None,
-               size: int, charged: int, context: dict[str, Any]) -> RankPrice:
-    """Delegate FSDP pricing without a module-import cycle."""
+def _fsdp_rung(*args: Any) -> RankPrice:
+    """Delegate FSDP pricing (``capacity_quote_fsdp.fsdp_rung``) without a module-import cycle."""
     from .capacity_quote_fsdp import fsdp_rung
 
-    return fsdp_rung(path, unet_name, model_options, world, size, charged, context)
+    return fsdp_rung(*args)

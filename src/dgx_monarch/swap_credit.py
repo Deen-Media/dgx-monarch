@@ -39,13 +39,15 @@ credited, so the driver never admits on a drop the agreement would not count:
   (``growth``, ``less``), so a dual-model swap is not credited room its second
   DiT is about to take.
 
-And the credit goes only onto a price that charges the DiT's own load. A price
-that reads the weights as already resident charges nothing for them, so it has
-no drop to count: the callers apply the credit only beside a weight charge.
+And the credit goes only onto a price for a load still to come. A price that
+reads the weights as already resident has no drop to count, so the callers
+apply the credit only beside a weight charge. The render memory price
+(``render_memory_price``) charges no weights, so it names the new model's bytes
+and counts only what the drop frees beyond them (``credited``).
 
 Pure: no ComfyUI, no mesh call and no file read. ``nodes/loader_relief.py``
 asks the Workers and applies the credit at the loader; ``applying`` carries it
-to the render-site prices that charge a pending load.
+to the render-site prices for a pending load.
 """
 from __future__ import annotations
 
@@ -180,10 +182,11 @@ def less(credit: SwapCredit, grows: int | None) -> SwapCredit:
 # Render lifetime: the credit the render-site rescue found, read through
 # ``credited`` by the prices that charge a pending load on the driver host, and
 # by each only on the branch where it charges that load (nodes/render_preflight,
-# h3_activation, mesh_safety's reference and pose price). None outside ``applying``.
+# h3_activation, mesh_safety's reference and pose price), and by the render
+# memory price net of a load it does not charge. None outside ``applying``.
 @dataclass(slots=True)
 class Applied:
-    """A credit in force, and whether any price that charges a load took it."""
+    """A credit in force, and whether any price for a pending load took it."""
 
     bytes: int
     used: bool = False
@@ -207,17 +210,24 @@ def applying(credit: SwapCredit, *, current: Callable[[], bool] | None = None) -
 
 
 @overload
-def credited(mem_available: int) -> int: ...
+def credited(mem_available: int, uncharged: int = ...) -> int: ...
 @overload
-def credited(mem_available: None) -> None: ...
-def credited(mem_available: int | None) -> int | None:
+def credited(mem_available: None, uncharged: int = ...) -> None: ...
+def credited(mem_available: int | None, uncharged: int = 0) -> int | None:
     """A reading for a pending load: plus what the drop returns first, and the
-    credit in force is marked as taken, so its rescue says only what it counted."""
+    credit in force is marked as taken, so its rescue says only what it counted.
+
+    ``uncharged`` is the pending load's own size where the caller's price leaves
+    it out. The new model takes that much of the room the drop frees, so only
+    the rest counts, and a drop that frees no more than that is not taken."""
     applied = _PENDING.get()
     if mem_available is None or applied is None or not applied.bytes:
         return mem_available
     if applied.current is not None and not applied.current():
         applied.bytes = 0
         return mem_available
+    freed = applied.bytes - max(int(uncharged), 0)
+    if freed <= 0:
+        return mem_available
     applied.used = True
-    return mem_available + applied.bytes
+    return mem_available + freed

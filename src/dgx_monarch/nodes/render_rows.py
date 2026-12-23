@@ -2,7 +2,7 @@
 
 The driver counts rows for two kinds of family: MiniMax H3 through
 ``h3_rows``, and the reference and pose families of
-``mesh_safety.REF_POSE_TOKEN_FAMILIES`` through the token count their
+``mesh_safety.REF_POSE_TOKEN_FAMILIES`` through the token counts their
 activation preflight prices (``render_preflight``, docs/TROUBLESHOOTING.md
 #47), which reads its reference and pose shapes through ``ref_pose_shapes``
 here. ``sample_deadline_s`` turns the count into the seconds

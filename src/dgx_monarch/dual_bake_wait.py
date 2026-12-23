@@ -10,7 +10,7 @@ from contextvars import ContextVar
 from copy import deepcopy
 from typing import Any
 
-from . import capacity_reply, driver_exit, dual_bake_lock, mesh_setup, quote_wait, refusal
+from . import capacity_quote_errors, capacity_reply, driver_exit, dual_bake_lock, mesh_setup, quote_wait, refusal
 from . import dual_bake_binding as binding
 from .capacity_classic_bake import IN_PLACE_BAKE_PROVEN
 from .error_utils import safe_note
@@ -330,8 +330,7 @@ def _round(guard: _Guard, endpoint: str, payload: Any) -> list:
             coords = {"gpus": rank % guard.gpus}
             if "hosts" in labels:
                 coords["hosts"] = rank // guard.gpus
-            worker = guard.workers.slice(**coords)
-            actors[rank] = worker
+            worker = actors[rank] = guard.workers.slice(**coords)
             send = getattr(worker, endpoint).call_one
             guard.current()
             futures[rank] = send(payload)
@@ -348,6 +347,7 @@ def _round(guard: _Guard, endpoint: str, payload: Any) -> list:
             raise
         if isinstance(futures, quote_wait.ReceiptFutures):
             guard.remember(payload, actors, observed)
+        capacity_quote_errors.refuse_silent_round(guard, endpoint, observed, started, time.monotonic())
         guard.current()
         for answer in observed.values():
             if answer.failure is not None:

@@ -19,6 +19,7 @@ from typing import Any
 
 from .. import box_names, consent_pending, driver_footprint, driver_spend_marks
 from ..log import get_logger
+from ..refusal import bounded as bounded  # callers of this module read it here
 from .graph_live import SWITCH_TITLES, is_link, live_nodes
 from .graph_twins import _SHARDED_KINDS, _gib, _join, dit_twins, model_twins
 from .loader_graph import DriverStackTerms, credited_terms, note_stack_charged, remember
@@ -36,7 +37,7 @@ PAIR_PRESET = "uly2+fsdp"
 # raise site adds after it (an Old model card's, a quarantine's, a session
 # blocker's, the panel's). Past it the budget terms are cut in the middle, and
 # the alternatives go only when fewer than _MIN_TERMS characters of terms would
-# stay; the lead and the remedy always stay. ``bounded`` caps the whole.
+# stay; the lead and the remedy always stay. ``refusal.bounded`` caps the whole.
 TEXT_BUDGET = 3000
 _MIN_TERMS = 800
 # Where the price runs: the UNET loader, or the first node that renders a queue
@@ -339,21 +340,6 @@ def fits_box(window: driver_footprint.DriverFootprintEstimate) -> bool:
     models need; the hardware's second-run near-OOM was that case.
     """
     return window.projected + window.reserve <= window.mem_available
-
-
-def bounded(text: str, limit: int = 3500) -> str:
-    """``text`` cut in the middle to ``limit`` characters, the whole of it logged.
-
-    ``refusal()`` raises past 4,000 characters, and the loader preflight admits
-    on any error it does not own, so an over-long refusal would let the load
-    through; the tag and the panel sentences fit in what this leaves.
-    """
-    if len(text) <= limit:
-        return text
-    log.warning("loader refusal shortened for the prompt; the whole of it: %s", text)
-    marker = " ... (cut here; the whole refusal is in the driver log) ... "
-    keep = max(limit - len(marker), 0)
-    return text[:keep // 2] + marker + text[len(text) - (keep - keep // 2):]
 
 
 def what_would_fit(windows: tuple[driver_footprint.DriverFootprintEstimate, ...],

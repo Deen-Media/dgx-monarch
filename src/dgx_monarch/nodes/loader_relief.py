@@ -393,7 +393,7 @@ def admitted(relief: Relief, cleared: dict[str, None], unet_name: str, mem_avail
 def render_credit(model: Any, request: Any) -> swap_credit.SwapCredit:
     """The swap credit for a render whose DiT load is still pending; never raises.
 
-    The render-site checks that charge a pending load read it through
+    The render-site prices for a pending load read it through
     ``driver_unload.check_with_unload``. The question carries the model's own
     spec, LoRA stack included (``pending_load_relief.model_spec``: no request
     carries it while these checks run), so the Worker's answer is the one its

@@ -10,6 +10,8 @@ from .actor import actor_footprint
 from .actor import capacity_quote as cq
 from .actor.capacity_quote import RankPrice
 from .capacity_classic_bake import IN_PLACE_BAKE_FIXED_BYTES
+from .capacity_lora_change import FRESH, IN_PLACE, least_bytes
+from .capacity_lora_change import KEYS as _CHANGE
 from .capacity_question import Load, Question
 
 _STOCK = (cq.RUNG_STOCK_FITS, cq.RUNG_EXPLICIT_STOCK)
@@ -22,7 +24,7 @@ _BASE_KEYS = frozenset({
 _CREDIT = {"credit_bytes", "dropped", "backup_bytes", "stack_bytes"}
 _BAKE = {"bake", "bake_bytes", "in_place_note"}
 _STOCK_KEYS = _BASE_KEYS | _CREDIT | _BAKE | {"cast_bytes", "cast_gib"}
-_EXTRAS = _CREDIT | _BAKE | {"cast_bytes", "cast_gib", "floor_bytes", "lora_bytes", "stack_read_bytes", _READ_STOCK}
+_EXTRAS = _CREDIT | _BAKE | {"cast_bytes", "cast_gib", "floor_bytes", "lora_bytes", "stack_read_bytes", _READ_STOCK, *_CHANGE}
 
 
 def _require(ok: bool) -> None:
@@ -111,7 +113,7 @@ def _credit(row: RankPrice, block: dict, cast: int, load: Load | None) -> int:
 
 def _stock(row: RankPrice, block: dict, load: Load | None, question: Question | None, *,
            strict_keys: bool = False) -> int:
-    _require({"floor_bytes", "lora_bytes", "stack_read_bytes", _READ_STOCK}.isdisjoint(block))
+    _require({"floor_bytes", "lora_bytes", "stack_read_bytes", _READ_STOCK, *_CHANGE}.isdisjoint(block))
     if strict_keys:
         _require(set(block) <= _STOCK_KEYS)
     required = _reading(block, row.checkpoint_bytes)
@@ -147,14 +149,29 @@ def _stock(row: RankPrice, block: dict, load: Load | None, question: Question | 
     return required
 
 
+def _changed(row: RankPrice, block: dict, load: Load | None, whole: int, floor: int, sharded: bool) -> int:
+    """The load's ``whole`` price, or the lower one of a LoRA change made in the resident this slot holds."""
+    if _CHANGE.isdisjoint(block):
+        return whole
+    change = _bytes(block[IN_PLACE])
+    least = least_bytes(row.checkpoint_bytes, sharded)
+    _require(_bytes(block[FRESH]) == whole and least <= change < whole - floor)
+    _require(row.would_load == cq.WOULD_LOAD_SWAP and row.holds_resident.get(row.slot) == (
+        residency_mode.MODE_STOCK if sharded else residency_mode.MODE_SLAB))
+    if load:
+        _require(row.resident_names.get(row.slot) in (None, load.name))
+        _require(load.stack or change == least)  # only a stack's files or its padded weights ask for more
+    return change + floor
+
+
 def _slab(row: RankPrice, block: dict, load: Load | None) -> None:
     _require(block["probe"] == fit.PROBE_SLAB_LOAD_FIT)
-    _require((_EXTRAS - {"floor_bytes", "lora_bytes"}).isdisjoint(block))
+    _require((_EXTRAS - {"floor_bytes", "lora_bytes", *_CHANGE}).isdisjoint(block))
     size = row.checkpoint_bytes
     required = _reading(block, size)
     floor, lora = _bytes(block["floor_bytes"]), _bytes(block["lora_bytes"])
     _require(fit.slab_floor_bytes(size, None) <= floor <= fit.slab_floor_bytes(size, size))
-    _require(required == size + floor + lora)
+    _require(required == _changed(row, block, load, size + floor + lora, floor, False))
     if load:
         _require(not load.cast and (not lora or load.stack))
 
@@ -182,15 +199,19 @@ def _wall(row: RankPrice, block: dict, load: Load | None, question: Question | N
             if "backup_bytes" in child:
                 _require(child.get("stack_bytes") == files)
         return
-    _require(_EXTRAS.isdisjoint(block) and row.blocker is None and row.slab_measured is None)
+    _require((_EXTRAS - _CHANGE).isdisjoint(block) and row.blocker is None and row.slab_measured is None)
     if row.rung == cq.RUNG_COMFY_MANAGED:
+        _require(_CHANGE.isdisjoint(block))
         _require(load is None or not load.cast)  # The managed wall skips an explicit cast.
         _require(_reading(block, size) in (fit.managed_required_bytes(size, True), fit.managed_required_bytes(size, False)))
     else:
         _require(row.rung == cq.RUNG_STOCK_FITS and question is not None and question.fsdp)
-        required = _reading(block, size, adapter=row.refuses())
+        required = _reading(block, size, adapter=row.refuses() and _CHANGE.isdisjoint(block))
         if question:
-            _require(required in (fit.fsdp_required_bytes(size), fit.fsdp_required_bytes(size, question.world, "bf16")))
+            whole = block.get(FRESH, required)
+            _require(whole in (fit.fsdp_required_bytes(size), fit.fsdp_required_bytes(size, question.world, "bf16")))
+            _require(required == _changed(row, block, load, whole, fit.ABSOLUTE_HOST_FLOOR_BYTES, True))
+            _require(_CHANGE.isdisjoint(block) or question.low_rss is not False)
 
 
 def _unpriced(row: RankPrice, load: Load | None) -> None:
@@ -240,19 +261,23 @@ def _price(row: RankPrice, load: Load | None, question: Question | None, host: s
         _require(not load.cast)  # The adapter skips casts before either memory check can refuse.
     _require(row.would_load != cq.WOULD_LOAD_REUSE and row.verdict in ("fits", "refuse", "rescue"))
     stock, slab = row.measured, row.slab_measured
-    rescue = row.verdict == cq.VERDICT_RESCUE or row.rung == cq.RUNG_CONSENTED_RESCUE
+    # A LoRA change made in a slab repeats the rung that loaded it, and asks for no consent of its own.
+    change = slab is not None and IN_PLACE in slab
+    rescue = not change and (row.verdict == cq.VERDICT_RESCUE or row.rung == cq.RUNG_CONSENTED_RESCUE)
     if not rescue:
         _require(row.descriptor is None)
     if slab is not None:
         _slab(row, slab, load)
     if stock is None:
         if row.use_slab:
-            _require(row.rung in _SLAB and slab is not None and not rescue)
+            _require(row.rung in _SLAB or (change and row.rung == cq.RUNG_CONSENTED_RESCUE))
+            _require(row.verdict != cq.VERDICT_RESCUE)
             _require(slab is not None and slab["fits"] is (not row.refuses()))
         else:
             _require(bool(question and question.fsdp and row.refuses() and row.rung == cq.RUNG_STOCK_FITS
                           and row.blocker is None and slab is None))
         return
+    _require(not change)
     if stock["probe"] == fit.PROBE_PREFLIGHT_WALL:
         _require(not row.use_slab and not rescue)
         _wall(row, stock, load, question)
@@ -295,8 +320,8 @@ def _placement(row: RankPrice, load: Load, question: Question) -> None:
 
 
 def _uses_identity(row: RankPrice) -> bool:
-    block = row.measured or {}
-    return row.would_load == cq.WOULD_LOAD_REUSE or "stack_read_bytes" in block or "credit_bytes" in block
+    block = {**(row.measured or {}), **(row.slab_measured or {})}
+    return row.would_load == cq.WOULD_LOAD_REUSE or not {"stack_read_bytes", "credit_bytes", IN_PLACE}.isdisjoint(block)
 
 
 def _snapshot(prices: list[RankPrice], question: Question | None) -> tuple[RankPrice, ...]:

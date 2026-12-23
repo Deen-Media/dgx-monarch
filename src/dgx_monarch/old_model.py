@@ -6,12 +6,11 @@ preflight on the driver host, where the head's actor shares the box. The one
 exception is the slot's own stock resident a swap replaces, which the store
 drops before the load and both prices credit (``swap_credit.py`` on the driver
 host); a clear is weighed against the uncredited price, as a cleared box holds no copy to drop. A LoRA change
-on the held file is the same credit (``changes_in_place``). A clear of
-the attached mesh, the same teardown as Reset attached mesh, returns all of it.
+on the held file is the same credit (``changes_in_place``). A clear of the attached mesh,
+the same teardown as Reset attached mesh, returns all of it.
 This module decides whether a clear would make room and writes the plain
 sentences such a refusal carries, naming each box by ``box_names.py``'s rule
-("the head", "the sibling"). ``nodes/old_model_clear.py`` owns the card, the
-clear and the Always flow.
+("the head", "the sibling"). ``nodes/old_model_clear.py`` owns the card, the clear and the Always flow.
 
 A clear would make room on a short box when its shortfall is smaller than what
 the clear gives back there: the file bytes of every stock resident, whose GPU
@@ -34,6 +33,7 @@ from typing import TYPE_CHECKING, Any, NoReturn
 
 from . import box_names, clear_replay
 from .capacity_fit import gib, hot_swap_sentence, stock_second_term
+from .capacity_lora_change import FRESH, IN_PLACE
 from .driver_footprint import DriverFootprintCapacityError
 from .mesh_safety import StockLoadCapacityError
 from .refusal import RefusalClass, refusal
@@ -226,10 +226,10 @@ def rank_gain(quote: RankPrice, kept: frozenset[str] = frozenset()) -> int:
 
 
 def _numbers(quote: RankPrice, kept: frozenset[str]) -> tuple[int, int] | None:
-    """Weigh a clear against a fresh bake or restore the credit that a clear would spend."""
+    """Weigh a clear against a fresh load or bake, or restore the credit that a clear would spend."""
     block = (quote.slab_measured if quote.use_slab else quote.measured) or {}
     try:
-        required, available = int(block["required_bytes"]), int(block["mem_available_bytes"])
+        required, available = int(block.get(FRESH) or block["required_bytes"]), int(block["mem_available_bytes"])
     except (KeyError, TypeError, ValueError):
         return None
     if block.get("stack_read_bytes"):
@@ -461,8 +461,8 @@ def held_clause(pairs: Sequence[tuple[RankAnswer, RankPrice]],
     named = []
     for answer, quote in pairs:
         block = (quote.slab_measured if quote.use_slab else quote.measured) or {}
-        if quote.would_load not in ("swap", "reuse") or not block or block.get("credit_bytes"):
-            continue    # a row with no price, or one taken after the drop it names
+        if quote.would_load not in ("swap", "reuse") or not block or block.get("credit_bytes") or IN_PLACE in block:
+            continue    # a row with no price, one taken after the drop it names, or one that drops nothing
         word = quote.holds_resident.get(quote.slot)
         if word:
             named.append(f"{answer.where} holds a {word} resident in the "

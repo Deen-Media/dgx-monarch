@@ -1231,6 +1231,17 @@ sections after them list every change.
   ([TROUBLESHOOTING #18](docs/TROUBLESHOOTING.md#18-first-lora-change-on-a-quant-model-is-one-time-slow-historical),
   [#93](docs/TROUBLESHOOTING.md#93-a-multi-rank-render-refuses-before-any-rank-loads-and-names-a-box)).
 - A classic LoRA change checks room for every known file read while the old model is still loaded, even on one rank. The fleet names the affected slot.
+- On two or more machines and with `lora_low_rss` on, a LoRA change on a model
+  the Workers hold as slab or as FSDP shards is no longer priced as a second
+  whole load. The Workers swap the stack in place, so the fleet now asks for
+  the new LoRA files, room for one weight and the floor. A 60 GiB model with 47
+  GiB available used to refuse every change of strength until the mesh was
+  reset. A render with an unconditional model now names the box that did not
+  answer in time, where it used to end in a plain timeout, and a refusal too
+  long for the prompt is cut in the middle and logged whole, where it used to
+  fail with a text length error and skip Always clear and retry. CPU tests; the
+  memory figures have not been measured on hardware ([TROUBLESHOOTING
+  #93](docs/TROUBLESHOOTING.md#93-a-multi-rank-render-refuses-before-any-rank-loads-and-names-a-box)).
 - A missing LoRA file size no longer hides the other reads when a Worker prices a fresh bake, an in-place bake or a reload after a clear.
 - A Worker keeps known LoRA sizes through each slot's quote and checks them again before a swap.
 - A fleet refusal identifies the unconditional slot when its placement needs more room.
@@ -2867,6 +2878,15 @@ sections after them list every change.
   longer clip has more rows in total. CPU estimates only.
 - Fix: the driver can estimate render memory and latent dimensions from a
   legacy scaled FP8 header without reading tensor values. CPU tests.
+- Fix: the render memory check prices a batch at the share one data-parallel
+  rank samples. It priced the whole batch, so a batch that fits could be
+  refused before dispatch on dp2, on `single` on a pair, and on four Sparks
+  under `uly2`, `cfg2` or `auto`: eight Wan 14B clips of 81 frames at 720p were
+  priced at 108.9 GiB where each rank samples four, 54.4 GiB. The reference and
+  pose check counts one rank's rows the same way. The render memory check also
+  counts an old model the load drops first, as far as that frees more than the
+  new model takes, so a change to a smaller model is no longer refused for room
+  about to be free. CPU tests; not run on hardware ([TROUBLESHOOTING #79](docs/TROUBLESHOOTING.md#79-a-cross-spark-render-refuses-because-the-ranks-disagree-about-weight-residency)).
 - At CFG 1 the MiniMax H3 dispatch estimate includes Sampler Custom's
   negative when it may run, including when the sampler is unknown.
   The deadline counts whole negative calls known to run at every step.

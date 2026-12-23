@@ -2582,15 +2582,17 @@ see [#56](#56-minimax-h3-render-refused-activation-footprint-preflight).
 **Reading the error:** the message splits the estimate into weights and
 activations, gives the token count of each stream (video+ref and pose), and
 names a `tokens/rank <= N` bound. The driver prices the render as one rank, so
-the bound applies to the render's whole token count. Where the positive
-conditioning holds more than one entry, it counts the references and pose of
-the entries that can run in one step: entries whose timestep windows
-(ConditioningSetTimestepRange) never overlap never share a model call, so the
-largest set whose windows share a point is priced, with its references summed
-and the largest pose of its entries (which can raise the price of a graph whose
-entries carry poses of different sizes); windows closer than the sampler can
-tell apart are priced together, and entries with no window, or a window bound
-that is not a finite number, count throughout.
+the bound applies to the render's whole token count. Where data-parallel ranks
+split a batch, that rank holds its own share of the batch's video rows, and the
+count is that share. Where the positive conditioning holds more than one entry,
+it counts the references and pose of the entries that can run in one step:
+entries whose timestep windows (ConditioningSetTimestepRange) never overlap
+never share a model call, so the largest set whose windows share a point is
+priced, with its references summed and the largest pose of its entries (which
+can raise the price of a graph whose entries carry poses of different sizes);
+windows closer than the sampler can tell apart are priced together, and entries
+with no window, or a window bound that is not a finite number, count
+throughout.
 
 **Fix:** shrink resolution, frame count or reference-image count until the
 token count is under that bound, or free memory (`sync && echo 3 | sudo tee
@@ -3373,29 +3375,32 @@ recycle; each actor reads that file as it starts. A unit drop-in does not
 reach a Worker whose unit clears its environment, which a verified update's
 unit does ([CLUSTER.md](CLUSTER.md#setting-a-worker-side-variable)). Take the
 line out afterwards: the Worker and the driver both log the switch while it is
-set. A check that reads the new model as already loaded
-charges no load and counts no drop. Under `auto` the graph's own driver models load before the
-old model is dropped, so they must fit beside it. Under an explicit preset the
-load may wait for the first render too (an identity ceremony or a
-one-model-a-rank cfg2 split defers it), so the same holds there, and the
-refusal says "this load may wait for the first render". In a graph with two
-diffusion models each check prices one of them, so the count for one slot
-leaves the room the other slot's load takes: what that load adds beyond the
-model its own Worker drops for it. The sentence then reads "which frees at
-least 22.2 GiB, of which 8.0 GiB is set aside for the model this graph loads
-into the other slot", and where the other load takes all of it, or the driver
-cannot read or price it, nothing is counted. `DGXM_DISABLE_SWAP_CREDIT=1` on
-the driver turns the count off at the loader and at the render-site checks,
-which gives the earlier price and its card. Before 2026-11-11 this check priced the new model
-beside the old one: flux1-dev and then LTX 2.3 was 13.3 GiB short with 22.2
-GiB about to be dropped, and MiniMax-H3-Image INT8 after BF16 was 11.9 GiB
-short with 37.5 GiB about to be dropped. With the credit, on dev `dcdbc26`
-on 2026-11-11 and 12 (the first Spark under its stability clock cap, max
-2100 MHz, highest reading 2093 MHz), both pairings rendered with no card: the
-driver log read "fits on the head once the Worker there drops flux1-dev,
-which frees at least 22.2 GiB; MemAvailable read 51.6 GiB". A load that did
-not fit after the drop refused, named the drop, said a clear would not make
-room, and raised no card
+set. A check that reads the new model as already loaded charges no load and
+counts no drop. The check of ComfyUI's own sample-time estimate
+([#79](#79-a-cross-spark-render-refuses-because-the-ranks-disagree-about-weight-residency))
+charges no weights, so it counts only what the drop frees beyond the new
+model's own size: nothing, where the new model is as large as the old one.
+Under `auto` the graph's own driver models load before the old model is
+dropped, so they must fit beside it. Under an explicit preset the load may wait
+for the first render too (an identity ceremony or a one-model-a-rank cfg2 split
+defers it), so the same holds there, and the refusal says "this load may wait
+for the first render". In a graph with two diffusion models each check prices
+one of them, so the count for one slot leaves the room the other slot's load
+takes: what that load adds beyond the model its own Worker drops for it. The
+sentence then reads "which frees at least 22.2 GiB, of which 8.0 GiB is set
+aside for the model this graph loads into the other slot", and where the other
+load takes all of it, or the driver cannot read or price it, nothing is
+counted. `DGXM_DISABLE_SWAP_CREDIT=1` on the driver turns the count off at the
+loader and at the render-site checks, which gives the earlier price and its
+card. Before 2026-11-11 this check priced the new model beside the old one:
+flux1-dev and then LTX 2.3 was 13.3 GiB short with 22.2 GiB about to be
+dropped, and MiniMax-H3-Image INT8 after BF16 was 11.9 GiB short with 37.5 GiB
+about to be dropped. With the credit, on dev `dcdbc26` on 2026-11-11 and 12
+(the first Spark under its stability clock cap, max 2100 MHz, highest reading
+2093 MHz), both pairings rendered with no card: the driver log read "fits on
+the head once the Worker there drops flux1-dev, which frees at least 22.2 GiB;
+MemAvailable read 51.6 GiB". A load that did not fit after the drop refused,
+named the drop, said a clear would not make room, and raised no card
 ([VALIDATION](VALIDATION.md#release-build-passes)).
 
 **Then ComfyUI's own models.** If the drop does not make room, the loader
@@ -3801,7 +3806,8 @@ no hardware row yet
 ComfyUI's cached node outputs. The cross-rank agreement
 ([#93](#93-a-multi-rank-render-refuses-before-any-rank-loads-and-names-a-box))
 prices a load that replaces a Worker's stock resident after the drop that
-resident's slot takes first, and any other resident as held.
+resident's slot takes first, and any other resident as held, except a LoRA
+change made in place on a slab or a shard, which is priced as the change.
 `DGXM_DISABLE_DRIVER_UNLOAD=1` on the driver turns the step off, and the guard
 then refuses on the first reading.
 
@@ -5653,9 +5659,18 @@ loads, and then ComfyUI offloads every weight on that box (entry 91 shows one
 such checkpoint). The render-memory preflight refuses that case before
 dispatch, and its refusal points here. It refuses at world 1 as well, because
 the estimate is per box, so the single-box remedy above does not answer it:
-reduce the resolution or use a smaller or lower-precision checkpoint.
-Before it refuses, the driver unloads the models ComfyUI holds on the driver
-host and prices again ([#56](#56-minimax-h3-render-refused-activation-footprint-preflight)).
+reduce the resolution or use a smaller or lower-precision checkpoint. Where
+data-parallel ranks split a batch, the estimate covers one rank's share of it,
+and the refusal says so: "for one data-parallel rank's 4 of the 8 latents in
+this batch". A sequence-parallel or cfg-parallel rank samples the whole batch
+and is priced at all of it. Where the load first drops an old model, the
+reading counts what that drop frees beyond the new model's own size, and the
+refusal then reads "available once the old model is dropped and this one's 16.9
+GiB is loaded"
+([#53](#53-a-render-failed-and-the-panel-is-asking-for-one-click)). Before it
+refuses, the driver unloads the models ComfyUI holds on the driver host and
+prices again
+([#56](#56-minimax-h3-render-refused-activation-footprint-preflight)).
 `DGXM_DISABLE_ACTIVATION_PREFLIGHT=1` on the driver is its only bypass.
 
 **A render with UltraTex token masks is priced at the rows it holds.**
@@ -6853,21 +6868,32 @@ Six shapes reach the operator:
 * **A rank cannot fit.** The refusal names every refusing rank with its
   numbers, worst headroom first, and the fitting ranks with the residency they selected.
   A load the loader casts to another weight dtype is priced at the copy the cast
-  builds, and its sentence names that copy beside the file.
-  A rank that answered on slab residency is named as such. When the hosts selected
-  different residencies, one cause is one host having verified the family for slab residency
-  while the other has not.
+  builds, and its sentence names that copy beside the file. A LoRA change on a
+  model the Worker holds as slab or as an FSDP shard is priced as the change:
+  "priced a LoRA change on X, made in place on the slab copy the Worker already
+  holds". It asks for the new stack's files, room for one weight and the floor,
+  not for the file again. Before 1.5.0 such a change on a model of about half
+  the box was refused until the mesh was reset. A rank that answered on slab
+  residency is named as such. When the hosts selected different residencies,
+  one cause is one host having verified the family for slab residency while the
+  other has not.
 * **A rank did not answer.** A timeout at 30 s, a row count short of the world,
   two rows carrying one rank id, or ranks disagreeing about the checkpoint's
-  own bytes all refuse the same way. So does a reply that leaves a slot unpriced:
-  "the sibling returned no price for the requested uncond slot". Every rank
-  prices every slot it will hold, which is both on every rank except under the
-  split two-machine CFG preset, where rank 0 holds the cond model and rank 1
-  the uncond. A Worker of another build, or a reply cut short, gives this
-  shape; it refuses before any rank's own verdict is read, since that verdict
-  covers only the rows the rank sent. This is not a capacity verdict: a rank
-  that cannot answer a memory question in thirty seconds is starved or gone,
-  and it has not said it cannot load anything. Nothing is torn down and no rank
+  own bytes all refuse the same way. A render with an unconditional model asks
+  two more questions under the same 30 s, and the refusal then says the box
+  "did not answer the LoRA bake check in time" or "did not confirm its model
+  files in time". The deadline in the refusal is the time that question had.
+  When the checks before it left less than 10 s, the refusal says a rank that
+  ran out of time may be slow and not gone. Queue again, and reset the mesh
+  only if a rank is named again. A reply that leaves a slot unpriced refuses
+  the same way: "the sibling returned no price for the requested uncond slot".
+  Every rank prices every slot it will hold, which is both on every rank except
+  under the split two-machine CFG preset, where rank 0 holds the cond model and
+  rank 1 the uncond. A Worker of another build, or a reply cut short, gives
+  this shape; it refuses before any rank's own verdict is read, since that
+  verdict covers only the rows the rank sent. This is not a capacity verdict: a
+  rank that cannot answer a memory question in thirty seconds is starved or
+  gone, and it has not said it cannot load anything. Nothing is torn down and no rank
   is evicted.
 * **A rank's actor is gone.** When Monarch reports a message to a rank's
   Worker actor undeliverable while the price waits, which is what a Worker
@@ -6962,11 +6988,16 @@ priced after the Worker drops that model, which the Worker does before every
 such load, and the refusal says so: "after the Worker drops flux1-dev, which
 frees at least 22.2 GiB". Any other model is counted as still held, so a card
 can quote a figure taken with it resident, and it says so by name: "the old
-model (flux1-dev) is still loaded on the head". The quote does not price shared memory
-either: a rank holding a weight slab in the other slot, or a slab retained by a
-load that failed, reads as having more available than it has. The rank's row
-records both (`shmem_bytes`, each slot's resident and the retained-slab count)
-and draws no conclusion from them.
+model (flux1-dev) is still loaded on the head". The exception is a LoRA change
+made in place on a slab or a shard, which is priced as the change. The quote
+does not price shared memory either: a rank holding a weight slab in the other
+slot, or a slab retained by a load that failed, reads as having more available
+than it has. The rank's row records both (`shmem_bytes`, each slot's resident
+and the retained-slab count) and draws no conclusion from them.
+
+On a large fleet a refusal can pass 4,000 characters. Its middle is then
+replaced by "(cut here; the whole refusal is in the log)", and the ComfyUI log
+on the driver holds every rank's sentence.
 
 **Fix:** when the message names what would fit, start there. When it says an
 old model is still loaded, or that the model loaded earlier holds memory that
@@ -6976,11 +7007,12 @@ one attached mesh meets this, and so does putting a new LoRA on a BF16 model
 the Workers already hold with another. For another shortfall,
 run the checkpoint slab-resident on every rank, use a pruned or quantized
 artifact, or free unified memory on the short box. For a silent rank, recycle
-the fleet from the DGX Monarch panel, or check that box, then queue again. For
+the fleet from the DGX Monarch panel, or check that box, then queue again.
+Where the refusal says a rank may be slow and not gone, queue again first. For
 an undeliverable one, follow the remedy the refusal names
-([#2](#2-every-attach-times-out-after-one-failed-attach)). For
-disagreeing bytes the two boxes are looking at different files: confirm the
-checkpoint is the same artifact on both, then queue again.
+([#2](#2-every-attach-times-out-after-one-failed-attach)). For disagreeing
+bytes the two boxes are looking at different files: confirm the checkpoint is
+the same artifact on both, then queue again.
 
 **Estimate limits.** The agreement exposes every rank's answer before
 allocation; it cannot establish that the estimates are correct. A load that
@@ -7614,13 +7646,15 @@ every patched key's own live byte count immediately before the bake runs, and
 refuses typed instead of letting the kernel OOM-kill the worker. A later LoRA
 change on the same slab resident (the lazy swap) returns each key to its slab
 region as the swap finishes with it, so it holds a second copy of one key at a
-time, not of the stack, and this check does not run for it. A newly patched key
-whose baked payload would not fit its slab region turns that change into a
-fresh load, where this check prices it. A key that has stayed outside its
-region since the fresh load's bake, which this check priced, or a scale with no
-region of its size, keeps one copy in cudaMalloc while it stays in the stack,
-replaced at each swap; the Worker's `slab_quant_stray_gib` figure and the
-swap's "quant strays" log line count those bytes.
+time, not of the stack, and this check does not run for it. On two or more
+machines the fleet's price before the render asks for the same: the new stack's
+files, room for one weight and the floor. A newly patched key whose baked
+payload would not fit its slab region turns that change into a fresh load,
+where this check prices it. A key that has stayed outside its region since the
+fresh load's bake, which this check priced, or a scale with no region of its
+size, keeps one copy in cudaMalloc while it stays in the stack, replaced at
+each swap; the Worker's `slab_quant_stray_gib` figure and the swap's "quant
+strays" log line count those bytes.
 
 **What the message says.** It names the exact duplicate size, the host floor
 charged beside it, MemAvailable and the shortfall, under guard

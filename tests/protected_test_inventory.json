@@ -361,6 +361,7 @@
       "test_a_divisible_literal_batch_makes_no_claim": "7da738e01bb3dc46",
       "test_a_dm_cfg2_rank_that_prices_only_its_own_slot_still_answers": "d84b087e990fbfde",
       "test_a_failed_registration_never_swallows_the_refusal": "3719df1888a5ed5e",
+      "test_a_fleet_of_silent_ranks_keeps_the_refusal_that_says_nothing_was_loaded": "550b6750b40d9e97",
       "test_a_fleet_that_all_fits_is_admitted_and_recorded": "de182d830082fc77",
       "test_a_fresh_price_holds_nothing_and_says_nothing": "8deaf45b861e5421",
       "test_a_host_list_shorter_than_the_world_names_no_box_it_cannot": "1b09d37d07380638",
@@ -400,6 +401,7 @@
       "test_collect_checks_require_endpoint_before_any_future_is_sent": "cdaa64867ff50d2c",
       "test_collect_sends_every_future_before_it_awaits_any": "c767be128e06a69c",
       "test_each_rank_reports_the_wait_it_cost_and_not_the_fleet_total": "f08ea3405db0df08",
+      "test_eight_ranks_with_two_short_checkpoints_still_read_as_a_capacity_refusal": "64f9ac9d94689719",
       "test_every_row_carries_shmem_the_residents_and_the_retained_slabs": "d9576c1407d2b748",
       "test_malformed_setup_world_or_rank_envelope_with_positive_price_reads_as_silent": "b6bd51b2ad6f9f2d",
       "test_missing_world_against_known_setup_refuses_while_unset_no_claim_and_independent_world_one_pass": "5592a05499cb3893",
@@ -493,6 +495,7 @@
       "test_a_credited_swap_weighs_a_clear_against_the_uncredited_price": "14d531d731f96b46",
       "test_a_credited_swap_with_no_arena_to_return_says_a_clear_would_not_make_room": "eb281011f8998d81",
       "test_a_gated_or_refused_always_clear_leaves_the_card_open": "b9ff423e44f85b41",
+      "test_a_large_fleets_clear_offer_survives_the_text_limit": "0ebc6bca521cc1f6",
       "test_a_local_fleet_says_this_box_and_the_log_line_says_what_was_cleared": "a41810cf6b35b9b5",
       "test_a_model_this_graph_loads_is_never_the_old_model": "12e994c70e4eaea5",
       "test_a_refused_reset_keeps_the_card_open": "7a4407c6929c5c30",
@@ -1343,6 +1346,26 @@
       "test_the_rule_is_read_from_the_checkout_and_nowhere_else": "f7daba9fcf0391e0",
       "test_the_rule_the_gate_reads_from_the_checkout_is_comfys_own": "68e72560536258bf",
       "test_the_staged_flux3_files_pass_and_the_fp8r_variant_refuses": "40fe4011c576f99c"
+    },
+    "tests/test_dual_bake_dispatch.py": {
+      "test_a_bad_reply_is_never_a_classic_retry": "27df72835dc635b7",
+      "test_a_rank_asked_with_little_time_left_is_not_called_gone": "942eb4cc178d1de9",
+      "test_a_rank_silent_in_the_price_is_named_by_the_refusal": "4a282555cd70fedc",
+      "test_abort_at_each_boundary_preserves_primary_without_retry": "9ec847c1ab2cb1e3",
+      "test_an_ambiguous_sample_send_keeps_its_abandoned_lease": "7c0d29af5b5fa843",
+      "test_cached_marker_cannot_hide_a_changed_peer": "5cdbfef9b6368bdc",
+      "test_cancellation_inside_sample_call_cannot_release_its_receipts": "67de1dc884802203",
+      "test_collector_refuses_an_invalid_or_expired_budget_before_sending": "313c1dd04896b760",
+      "test_explicit_unsupported_needs_every_reply_and_selects_classic_once": "2215958df73a99d4",
+      "test_invalid_setup_never_starts_a_round": "37e78284432d0f22",
+      "test_little_time_left_excuses_only_a_rank_that_ran_out_of_it": "54d1ea000719ba8f",
+      "test_one_decision_reaches_both_price_and_locked_send": "75639b3315fd6728",
+      "test_one_missing_rank_stops_dispatch_even_with_an_unsupported_peer": "3e372f8dbf1339fd",
+      "test_recheck_after_waiting_for_the_final_lock": "ac4a3855ad5ec7dd",
+      "test_replacement_during_an_unlocked_operation_is_terminal": "b51dc66f1c422fc7",
+      "test_spent_budget_stops_the_next_operation": "f67228a7d878a562",
+      "test_the_shortest_fair_wait_is_the_loaders": "98f0dbfd8ea9feda",
+      "test_veto_during_post_price_refresh_does_not_fall_back": "323ebcfef1d635a3"
     },
     "tests/test_exit_sends_nothing.py": {
       "test_a_call_that_waited_for_the_lock_when_the_exit_began_sends_nothing": "b844654c9953044e",
@@ -3122,6 +3145,7 @@
       "test_without_the_exchange_the_same_two_ranks_strand_the_healthy_one": "e6e3655937d30b31"
     },
     "tests/test_refusal_classes.py": {
+      "test_a_text_past_the_limit_is_cut_in_the_middle_and_stays_a_refusal": "85c97d20cbb6b491",
       "test_class_rules_hold_at_every_classified_site": "3a8497ddde3de1e6",
       "test_classified_refusal_sites_match_the_ledger": "33fdeff547505803",
       "test_every_declared_exception_is_classified_as_refusal_or_not": "74593667a6d32161",
