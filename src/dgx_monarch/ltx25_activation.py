@@ -24,6 +24,9 @@ from typing import Any, Final
 
 from . import driver_footprint, mesh_safety
 from .ltx25_calibration import (
+    LTX_MASK_FILL_ROW_BYTES,
+    LTX_MASK_PAD_ROW_BYTES,
+    LTX_MASK_ROW_BYTES,
     LTX_RANK_FLOOR_BYTES,
     LTX_REPLICATED_AUDIO_ROW_BYTES,
     LTX_REPLICATED_VIDEO_ROW_BYTES,
@@ -35,6 +38,8 @@ from .ltx25_degree import (
     rank_split,
     sp_degree_for_mesh,  # noqa: F401  (loader_graph pairs it with the charge below)
 )
+from .ltx25_noise_mask import link_target as _link_target
+from .ltx25_noise_mask import per_token_canvases, video_only_checkpoint
 
 # Latent grid, from comfy's latent_formats.LTXV and EmptyLTXVLatentVideo.
 LTX_SPATIAL_DOWNSCALE: Final = 32
@@ -69,6 +74,8 @@ class LTXRows:
     """Rows by stream; unresolved geometry charges nothing.
 
     ``degree`` divides them, and ``dp`` is how many ranks split the batch first.
+    ``masked`` is one clip's video rows where the noise mask gives each its own
+    timestep row, else zero (``ltx25_noise_mask``).
     """
 
     video: int = 0
@@ -78,6 +85,8 @@ class LTXRows:
     guides: int = 0
     guide_video: int = 0
     unattributed_guides: int = 0
+    masked: int = 0
+    unplaced_masks: int = 0
     resolved: bool = False
     degree: int = 1
     dp: int = 1
@@ -135,18 +144,37 @@ def audio_rows(frames: int, frame_rate: object, batch: int = 1) -> int:
         _dim(frames) / rate * LTX_AUDIO_LATENTS_PER_SECOND)
 
 
+def mask_bytes(rows: LTXRows, sp_degree: int) -> int:
+    """Per-rank bytes of a timestep row for every video token of the clip.
+
+    A clip the degree does not divide is padded, and a rank then holds its own
+    rows apart from the whole clip's.
+    """
+    degree = max(int(sp_degree), 1)
+    if not rows.masked:
+        return 0
+    held = rows.video * LTX_MASK_ROW_BYTES
+    if degree > 1:
+        held += rows.video * LTX_MASK_FILL_ROW_BYTES
+    if rows.masked % degree:
+        held += rows.video_per_rank(degree) * LTX_MASK_PAD_ROW_BYTES
+    return held
+
+
 def activation_bytes(rows: LTXRows, sp_degree: int) -> int:
-    """Per-rank bytes: both sharded axes, both replicated axes, the floor."""
+    """Per-rank bytes: both sharded axes, both replicated axes, a noise mask's
+    timestep rows, the floor."""
     degree = max(int(sp_degree), 1)
     return (rows.video_per_rank(degree) * LTX_SHARDED_VIDEO_ROW_BYTES
             + rows.audio_per_rank(degree) * LTX_SHARDED_AUDIO_ROW_BYTES
             + rows.video * LTX_REPLICATED_VIDEO_ROW_BYTES
             + rows.audio * LTX_REPLICATED_AUDIO_ROW_BYTES
+            + mask_bytes(rows, degree)
             + LTX_RANK_FLOOR_BYTES)
 
 
 def max_video_rows(budget: int, sp_degree: int, audio: int = 0) -> int:
-    """Largest video-row total that clears ``budget`` at this topology.
+    """Largest unmasked video-row total that clears ``budget`` at this topology.
 
     The closed form omits ``ceil(video/N)``; a bounded walk of at most ``N - 1``
     rows corrects the floor-division result.
@@ -177,32 +205,6 @@ def _canvas_inputs(node: object, classes: tuple[str, ...]) -> Mapping[str, Any] 
         return None
     inputs = node.get("inputs") if isinstance(node, Mapping) else None
     return inputs if isinstance(inputs, Mapping) else None
-
-
-def _link_target(
-    prompt: Mapping[str | int, Any], node: object, name: str,
-) -> str | int | None:
-    """The node id an input link points at, in API format ``[id, slot]``."""
-    inputs = node.get("inputs") if isinstance(node, Mapping) else None
-    link = inputs.get(name) if isinstance(inputs, Mapping) else None
-    if not isinstance(link, (list, tuple)) or not link:
-        return None
-    target = link[0]
-    if isinstance(target, bool) or not isinstance(target, (str, int)):
-        return None
-    # A graph may key nodes by strings or numbers. Return the actual key so the
-    # caller can associate a guide with its canvas. Decimal strings get the
-    # opposite spelling too, but ``"030"`` stays distinct from node ``30``.
-    keys: tuple[str | int, ...] = (
-        (target, str(target)) if isinstance(target, int) else (target,)
-    )
-    if (isinstance(target, str) and target.isascii() and target.isdecimal()
-            and str(int(target)) == target):
-        keys += (int(target),)
-    for key in keys:
-        if key in prompt:
-            return key
-    return None
 
 
 def guide_pixel_frames(prompt: Mapping[str | int, Any], guide: object) -> int:
@@ -257,7 +259,8 @@ def guide_chain(
     return None, chain
 
 
-def rows_from_prompt_graph(prompt: Any, sp_degree: int = 1) -> LTXRows:
+def rows_from_prompt_graph(prompt: Any, sp_degree: int = 1, *,
+                           video_only: bool = False) -> LTXRows:
     """Return the costliest declared canvas on each stream, plus its own guides.
 
     Canvases in one graph are alternative or sequential renders, so peak memory
@@ -268,14 +271,18 @@ def rows_from_prompt_graph(prompt: Any, sp_degree: int = 1) -> LTXRows:
     (nodes_lt.py LTXVAddGuide.encode), which is exactly the rounding
     ``latent_frames`` already applies, so the crop moves no rows.
 
-    Three permissive undercounts remain, all deliberate: a clip whose source
+    Four permissive undercounts remain, all deliberate: a clip whose source
     states no length charges one frame, a guide whose canvas is ambiguous
-    charges nothing, and a two-stage graph hides its second canvas behind
+    charges nothing, a noise mask on a latent whose size the graph does not
+    state charges nothing, and a two-stage graph hides its second canvas behind
     ``LTXVLatentUpsampler``, whose output geometry lives on a link rather than
     in a widget. An undercount omits a charge; an invented one would refuse a
     render that fits.
 
-    A video canvas whose own geometry cannot be read is not one of those three.
+    A latent noise mask is charged to the canvas whose latent carries it to a
+    sampler (``ltx25_noise_mask``); ``video_only`` says the model is LTXV.
+
+    A video canvas whose own geometry cannot be read is not one of those four.
     It leaves nothing to undercount from, so the whole graph reads unresolved
     and the caller charges nothing and says so.
     """
@@ -346,10 +353,13 @@ def rows_from_prompt_graph(prompt: Any, sp_degree: int = 1) -> LTXRows:
         held = charged.get(lone_canvas, (0, 0))
         charged[lone_canvas] = (held[0] + loose[0], held[1] + loose[1])
 
+    masked, unplaced = per_token_canvases(
+        prompt, {key: grid for key, (_batch, _clip, _latent_t, grid) in canvases.items()},
+        video_only=video_only)
     if unreadable_canvas or (not canvases and not best_audio):
-        return LTXRows()
+        return LTXRows(unplaced_masks=unplaced)
     best = LTXRows(audio=best_audio, unattributed_guides=unattributed,
-                   resolved=True, degree=int(sp_degree))
+                   unplaced_masks=unplaced, resolved=True, degree=int(sp_degree))
     for canvas_id, (batch, clip, latent_t, grid) in canvases.items():
         # Batch stays out of the guide charge: a guide appends a batch-1 latent
         # and comfy's concatenate rejects any wider canvas.
@@ -359,7 +369,9 @@ def rows_from_prompt_graph(prompt: Any, sp_degree: int = 1) -> LTXRows:
         canvas = LTXRows(
             video=batch // dp * clip + guide_video, audio=best_audio,
             latent_t=latent_t, frame_rows=grid, guides=count, guide_video=guide_video,
-            unattributed_guides=unattributed, resolved=True, degree=degree, dp=dp)
+            unattributed_guides=unattributed, unplaced_masks=unplaced,
+            masked=clip + guide_video if canvas_id in masked else 0,
+            resolved=True, degree=degree, dp=dp)
         # By price, not by rows: two batches of one graph can split differently.
         if activation_bytes(canvas, degree) > activation_bytes(best, best.degree):
             best = canvas
@@ -385,9 +397,21 @@ def preflight_disabled() -> bool:
     return True
 
 
-def _guide_clause(rows: LTXRows) -> str:
-    """Name the guide charge, and what geometry still escapes this leaf."""
+def _unplaced_mask_clauses(rows: LTXRows) -> list[str]:
+    """Name the noise masks on a latent whose size the graph does not state, if any."""
+    if not rows.unplaced_masks:
+        return []
+    return [f"{rows.unplaced_masks} noise mask(s) sit on a latent whose "
+            "size this graph does not state and are not charged"]
+
+
+def _extras_clause(rows: LTXRows) -> str:
+    """Name the mask and guide charges, and what geometry still escapes this leaf."""
     parts = []
+    if rows.masked:
+        parts.append(f"the noise mask adds {mask_bytes(rows, rows.degree) / 2 ** 30:.1f} GiB, "
+                     "one timestep row for each video token of the clip on every rank")
+    parts += _unplaced_mask_clauses(rows)
     if rows.guides:
         frames = rows.guide_video // rows.frame_rows if rows.frame_rows else 0
         parts.append(f"{rows.guides} guide(s) add {rows.guide_video} of those "
@@ -417,9 +441,11 @@ def graph_activation_bytes(prompt: Any, sp_degree: int, *,
         degree = int(sp_degree)
         if degree < 1:
             return 0, "no sequence-parallel degree resolved"
-        rows = rows_from_prompt_graph(prompt, sp_degree)
+        rows = rows_from_prompt_graph(prompt, sp_degree,
+                                      video_only=video_only_checkpoint(prompt))
         if not rows.resolved:
-            return 0, "no LTX canvas node with readable geometry in this graph"
+            return 0, "; ".join(["no LTX canvas node with readable geometry in this graph",
+                                 *_unplaced_mask_clauses(rows)])
         degree = rows.degree
         share = f" (one of {rows.dp} data-parallel shares of the batch)" if rows.dp > 1 else ""
         return activation_bytes(rows, degree), (
@@ -429,6 +455,6 @@ def graph_activation_bytes(prompt: Any, sp_degree: int, *,
             f"plus {LTX_REPLICATED_VIDEO_ROW_BYTES // 1024} KiB that no "
             f"topology divides, over a "
             f"{LTX_RANK_FLOOR_BYTES / 2 ** 30:.1f} GiB per-rank worker floor, "
-            f"so the shortfall converts straight into rows; {_guide_clause(rows)}")
+            f"so the shortfall converts straight into rows; {_extras_clause(rows)}")
     except Exception:
         return 0, "row extraction failed; activations not charged"

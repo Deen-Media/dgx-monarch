@@ -2599,6 +2599,20 @@ sections after them list every change.
   `auto` at the sequence degree `auto` runs for a batch it does not split, the
   whole world, where it priced degree 2 and could refuse a render that `uly4`
   was admitted for.
+- The loader now counts the memory an LTX noise mask takes when it varies
+  inside a frame, as a painted mask does. ComfyUI then holds one timestep row
+  for every video token, and each Spark holds them for the whole clip. The
+  price left that out, so such a render could be admitted and then run out of
+  memory. For two Sparks that share a clip the loader adds 1.8 GiB on each at
+  1280x704 and 16.9 GiB at 3840x2176, both at 121 frames. A mask with one value
+  in every frame, as image to video sets it, adds nothing on LTX 2.3 and 2.5;
+  the video-only LTXV takes the rows under any mask and is priced so. A mask
+  that takes the rows on a clip from VAE Encode or VAE Encode (for Inpainting)
+  is not counted, because the graph does not state the clip's size. Where the
+  loader refuses such a graph, its message names the mask beside the render
+  activations. The amounts are set at or above what ComfyUI's own LTX 2.3 and
+  2.5 code holds on the CPU, scaled to the checkpoint's width; they are not a
+  hardware reading.
 - Wan 2.2 TI2V 5B image to video under sequence parallelism no longer holds one
   row of timestep modulation for every token of the clip on every rank. ComfyUI
   keeps that modulation one row a latent frame; each rank expanded it to 36,864

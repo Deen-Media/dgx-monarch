@@ -1740,6 +1740,13 @@ Use strength-1, unmasked guides for the accepted packed graph. Its guide
 attention-bias restrictions differ from the measured LTX 2.5 Ulysses path;
 do not assume settings tested on 2.5 also work on 2.3.
 
+A latent noise mask that varies inside a frame, such as a painted one, takes
+memory for every video token of the clip on every Spark that runs a part of it.
+For two Sparks that share a clip of 1280x704 and 121 frames the loader counts 2
+GB more on each. It does so where Set Latent Noise Mask sits between an empty LTX
+latent and the sampler. For a clip that comes from VAE Encode the graph states no
+size, so the loader counts neither the clip nor its mask.
+
 <a id="model-ltx-2-5-t2v-av-packed"></a>
 
 ### LTX 2.5 (t2v/AV packed)
@@ -1759,8 +1766,10 @@ Detail status (`LTX 2.5 (t2v/AV packed)`): **HW**.
 Use ComfyUI `bd34f338` or newer and keep the checkpoint's `config` metadata intact; a forced family cannot
 repair missing geometry. Strength-1 unmasked guides were compared on
 Ulysses and ring; attenuated guides use pure Ulysses and remain refused
-on ring/hybrid. Spatial masks, multishot and the two-stage graph have
-CHECK results rather than complete passing comparisons.
+on ring/hybrid. Spatial masks, multishot and the two-stage graph have CHECK
+results rather than complete passing comparisons. A latent noise mask that
+varies inside a frame costs memory on every Spark, as [LTX
+2.3](#model-ltx-2-3-i2v-av-packed) says.
 
 Stock duration, per-modality CFG and guidance nodes take MODEL and cannot
 be connected to DGXM_MODEL. Use the distributed workflows and their

@@ -409,6 +409,87 @@ def test_a_rank_modulates_from_stocks_frame_rows_and_returns_stock_bits(
             assert torch.equal(out[1], outputs[0][1]), f"rank {rank} audio differs from rank 0"
 
 
+def _timestep_widths(model, kind, mask, rows, batch=1):
+    """Hidden widths a video row that stock's timestep rows take under ``mask``, the tensor
+    ``KSampler`` hands the model, and whether stock reads the mask as uneven in some frame."""
+    sigma = torch.full((batch,), 0.7)
+    frames, height, width = mask.shape[2:]
+    latent = torch.zeros(batch, 8, frames, height, width)
+    video = model.patchifier.patchify((mask * sigma.view(-1, 1, 1, 1, 1))[:, :1])[0]
+    with torch.no_grad():
+        if kind == "av":
+            audio = torch.zeros(batch, 8, 1, 1)      # one row of the toy's eight audio channels
+            _x, _coords, extra = model._process_input([latent, audio], None, mask)
+            streams, (head, _), _ = model._prepare_timestep(video, batch, torch.float32, a_timestep=sigma, **extra)
+            held = [streams[0].data, streams[2][1].data, streams[2][2].data, head.data]
+        else:
+            extra = {}
+            held = model._prepare_timestep(video, batch, torch.float32)[:2]
+    storages = {tensor.untyped_storage()._cdata: tensor.untyped_storage().nbytes() for tensor in held}
+    return sum(storages.values()) / (batch * rows * V_DIM * 4), extra.get("has_spatial_mask")
+
+
+@pytest.mark.parametrize("name,uneven", [
+    ("painted", True), ("one painted frame", True), ("spread guide", True),
+    ("start image", False), ("solid", False), ("solid frames", False)])
+def test_the_mask_price_is_what_stock_holds(comfy_ltx, name, uneven):
+    """The loader charges a noise mask that differs inside a frame 15 hidden rows a video
+    token (``ltx25_calibration.LTX_MASK_ROW_BYTES``) and an even one nothing. ComfyUI's own
+    mask resize and timestep code, at a grid no size of the mask divides."""
+    from comfy.utils import reshape_mask
+
+    from dgx_monarch import ltx25_calibration
+
+    frames, height, width = 4, 5, 7
+    rows = frames * height * width
+    mask = {"painted": torch.ones(1, 64, 96), "one painted frame": torch.ones(frames, 64, 96),
+            "solid": torch.full((1, 64, 96), 0.3),
+            "solid frames": torch.cat([torch.zeros(9, 64, 96), torch.ones(16, 64, 96)])}.get(name)
+    if name == "painted":
+        mask[:, :32] = 0
+    if name == "one painted frame":
+        mask[2, :, :50] = 0
+    if mask is None:
+        mask = torch.ones(1, 1, frames, height, width)
+        mask[:, :, 0] = 0
+        if name == "spread guide":      # LTXVAddGuide.dilate_latent's mask, on the last frame
+            mask[:, :, -1] = -1.0
+            mask[:, :, -1, ::2, ::2] = 0.0
+    else:
+        mask = reshape_mask(mask.reshape(-1, 1, 64, 96), (1, 8, frames, height, width))[:, :1]
+    held, read_uneven = _timestep_widths(_toy(comfy_ltx), "av", mask, rows)
+    assert read_uneven is uneven
+    priced = ltx25_calibration.LTX_MASK_ROW_BYTES / (ltx25_calibration.LTX_VIDEO_DIM * 2)
+    assert held == (priced if uneven else priced / (height * width))
+    # The video-only model has no per-frame form, and its rows are narrower.
+    for cross_adaln, widths in ((False, 7), (True, 10)):
+        held, _ = _timestep_widths(_toy_ltxv(comfy_ltx, cross_adaln), "v", mask, rows)
+        assert held == widths <= priced
+
+
+@pytest.mark.parametrize("rank", range(WORLD))
+def test_a_rank_of_a_padded_clip_copies_what_the_mask_price_says(monkeypatch, comfy_ltx, rank):
+    """An even clip's rows are a view of stock's tensor and cost nothing more; a padded one's
+    are the rank's own, in the 14 widths of ``ltx25_calibration.LTX_MASK_PAD_ROW_BYTES``."""
+    from dgx_monarch import ltx25_calibration
+    from dgx_monarch.adapters import ltx
+
+    _install_stubs(monkeypatch, _KernelHarness(WORLD, comfy_ltx[0]))
+    monkeypatch.setattr(_LOCAL, "rank", rank, raising=False)
+    for rows, copied in ((12, False), (13, True)):
+        _x, _context, (video, _audio, cross, *_), _pe = _inputs(comfy_ltx[2], rows, 0, 1, True)
+        cross = [comfy_ltx[2].CompressedTimestep(torch.zeros(1, rows, part.feature_dim), None) for part in cross[1:3]]
+        own = 0
+        for stream in (video, *cross):
+            shard = ltx._shard_timestep(stream).data
+            assert shard.shape[1] == (rows + 1) // WORLD
+            if shard.untyped_storage()._cdata != stream.data.untyped_storage()._cdata:
+                own += shard.untyped_storage().nbytes()
+        widths = own / ((rows + 1) // WORLD * V_DIM * 4)
+        assert widths == (ltx25_calibration.LTX_MASK_PAD_ROW_BYTES / (ltx25_calibration.LTX_VIDEO_DIM * 2)
+                          if copied else 0)
+
+
 def test_outside_the_block_loop_every_bound_call_is_stocks(monkeypatch, comfy_ltx):
     """A bound block run with no shard geometry is stock's code on stock's rows: the same
     GEMM shapes, so its bits equal stock's on every machine."""

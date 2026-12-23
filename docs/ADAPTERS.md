@@ -1704,8 +1704,10 @@ function replaces rather than stacks on a repeat call.
    rows to the frames (`adapters/ltx_timestep.py`), because its share can begin
    and end inside a frame. Stock's own arithmetic runs on the frame rows and
    the index expands the result to the rank's rows. A spatial noise mask on
-   LTXAV, or any noise mask on the video-only LTXV, gives stock itself one row a
-   token, and that tensor shards like any other.
+   LTXAV, or any noise mask on the video-only LTXV, gives stock itself one row
+   a token. The block loop shards that tensor like any other, but every rank
+   holds the whole clip's rows, 15 hidden widths a token on LTXAV, and the
+   loader's price counts them (`ltx25_noise_mask.py`).
 
    Performance cost, sequence parallelism only. Per model call each rank runs
    every `rms_adaln` call and every gate projection over its stream's stock
@@ -1721,11 +1723,13 @@ function replaces rather than stacks on a repeat call.
    world - 1 after it. A per-frame timestep adds 2 x world copies during the
    call, for the filled scale and shift, and none after it. The LTX activation
    price (`ltx25_calibration.py`, block factor 27 against a fitted 21.5) covers
-   that at world 2; a larger world needs a refit. Where the topology leaves
-   data-parallel ranks and they divide a video-only batch, the loader prices
-   the clips one rank samples, at that topology's sequence degree
-   (`ltx25_degree.py`). Any other batch is priced whole: under `auto` at the
-   whole world, the sequence degree `auto` runs for a batch it does not split.
+   that at world 2; a larger world needs a refit. The rows of a noise mask that
+   varies inside a frame are a term of their own there, set from a CPU reading.
+   Where the topology leaves data-parallel ranks and they divide a video-only
+   batch, the loader prices the clips one rank samples, at that topology's
+   sequence degree (`ltx25_degree.py`). Any other batch is priced whole: under
+   `auto` at the whole world, the sequence degree `auto` runs for a batch it
+   does not split.
 
    **Wan per-frame timesteps.** Wan 2.2 TI2V with a start image, and any Wan or
    WanDancer call with one timestep a frame, gives stock a block modulation of

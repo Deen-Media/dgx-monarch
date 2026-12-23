@@ -6081,7 +6081,15 @@ frames (375,360 rows) is refused before load at world 2. These are memory
 observations, not accuracy gates. Both shapes were text to video. LTX 2.3 and
 2.5 image to video and guide renders use the same constants, because a rank
 holds their timestep modulation one row a latent frame; no memory reading of
-such a render backs that yet. LTX 2.5 needs ComfyUI `bd34f338` or newer and
+such a render backs that yet. A noise mask that varies inside a frame is priced
+from a CPU reading: the peak bytes alive on one rank in a whole forward of a
+toy model of ComfyUI's LTXAV class (LTX 2.3 and 2.5), less the same clip with
+no mask, in hidden rows (8,192 bytes at the checkpoint's width) a video token.
+At sequence degree 1, 2 and 4 it read 15.0, 16.0 and 17.0, and on a padded clip
+22.0 at degree 2 and 18.5 at degree 4, the same on ComfyUI 0.45.0, 0.49.1 and
+master on 2026-12-23. The loader charges 15 at degree 1 and 17 above it, and on
+a padded clip 24 at degree 2 and 20.5 at degree 4. No memory reading on
+hardware backs these figures. LTX 2.5 needs ComfyUI `bd34f338` or newer and
 checkpoint geometry metadata preserved through loading.
 
 ## H3 capacity

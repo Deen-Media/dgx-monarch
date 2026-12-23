@@ -289,6 +289,11 @@ before ComfyUI 0.45.0 the MiniMax-H3-Image seams say the model is absent
                               its one call to normalize and rotate q and k,
                               which the sharded blocks take from the whole
                               stream
+ 77. ltx noise mask nodes     the inputs a video latent and a mask pass through
+                              to reach a sampler, the nodes that replace or
+                              drop the mask, and the keys that tell LTX 2.3
+                              from LTXV and name an IC-LoRA's guide reduction,
+                              which the loader's LTX price reads
 
 Runs in the comfy-canary workflow against comfy master and the newest
 release, and as a pytest wherever comfy is importable (COMFYUI_DIR or
@@ -9491,6 +9496,93 @@ def _assert_extra_model_folders_seam() -> None:
         "extra model folders seam: main.py adds the output folders before it reads the yaml")
 
 
+def _assert_ltx_noise_mask_nodes_seam() -> None:
+    """The loader's LTX price finds a noise mask by ComfyUI's own node and input names.
+
+    ``ltx25_noise_mask`` walks from a sampler's latent back to its canvas. A renamed node
+    or input, or a new LTX node that takes a latent and returns one, would end that walk
+    early, and the timestep rows a painted mask makes every rank hold would go uncounted.
+    """
+    import nodes
+    import torch
+    from comfy.model_detection import detect_unet_config
+    from comfy_extras import (
+        nodes_custom_sampler,
+        nodes_images,
+        nodes_logic,
+        nodes_lt,
+        nodes_lt_keyframes,
+        nodes_lt_upsampler,
+        nodes_mask,
+        nodes_post_processing,
+    )
+
+    from dgx_monarch import ltx25_activation, ltx25_noise_mask
+
+    def inputs_of(cls) -> dict:
+        found: dict = {}
+        for section in cls.INPUT_TYPES().values():
+            if isinstance(section, dict):
+                found.update({name: spec[0] if isinstance(spec, tuple) else spec for name, spec in section.items()})
+        return found
+
+    known = dict(nodes.NODE_CLASS_MAPPINGS)
+    ltx_nodes = {}
+    for module in (nodes_custom_sampler, nodes_images, nodes_logic, nodes_lt, nodes_lt_keyframes,
+                   nodes_lt_upsampler, nodes_mask, nodes_post_processing):
+        for cls in vars(module).values():
+            if inspect.isclass(cls) and cls.__module__ == module.__name__ and "define_schema" in vars(cls):
+                name = cls.define_schema().node_id
+                known[name] = cls
+                if module in (nodes_lt, nodes_lt_keyframes, nodes_lt_upsampler):
+                    ltx_nodes[name] = cls
+
+    for name, latent in ltx25_noise_mask.LTX_LATENT_INPUTS.items():
+        assert name in known, f"ltx noise mask nodes seam: ComfyUI has no {name}"
+        assert inputs_of(known[name]).get(latent) == "LATENT", (
+            f"ltx noise mask nodes seam: {name} takes no latent on {latent!r}, but {inputs_of(known[name])}")
+    for name in ("KSampler", "KSamplerAdvanced", "SamplerCustom", "SamplerCustomAdvanced"):
+        assert inputs_of(known[name]).get("latent_image") == "LATENT", (
+            f"ltx noise mask nodes seam: {name} takes no latent_image")
+    for name, cls in ltx_nodes.items():
+        if "LATENT" in inputs_of(cls).values() and "LATENT" in cls.RETURN_TYPES:
+            assert name in ltx25_noise_mask.LTX_LATENT_INPUTS, (
+                f"ltx noise mask nodes seam: {name} takes a latent and returns one, and the walk does not know it")
+        elif "LATENT" in cls.RETURN_TYPES:
+            assert name in ltx25_activation.LTX_VIDEO_CANVAS_CLASSES, (
+                f"ltx noise mask nodes seam: {name} is a canvas the price misses")
+    for name in ltx25_noise_mask.LTX_EVEN_MASK_SOURCES:
+        assert name in known and not {"MASK", "IMAGE"} & set(inputs_of(known[name]).values()), (
+            f"ltx noise mask nodes seam: {name} no longer makes its plane from numbers alone")
+    for name, prefix in ltx25_noise_mask.LTX_EVEN_MASK_KEEPERS.items():
+        assert name in known and any(key.startswith(prefix) for key in inputs_of(known[name])), (
+            f"ltx noise mask nodes seam: {name} reads no input that starts with {prefix!r}")
+    for name in ltx25_noise_mask._SWITCHES:
+        assert {"switch", "on_true", "on_false"} <= set(inputs_of(known[name])), (
+            f"ltx noise mask nodes seam: {name} has other inputs")
+    for name, wanted in {"SetLatentNoiseMask": {"mask"}, "VAEEncodeForInpaint": {"mask"},
+                         "LTXVImgToVideoInplace": {"bypass"},
+                         "LTXVAddGuide": {"iclora_parameters"}, "LTXVAddLatentGuide": {"guiding_latent"},
+                         "GetICLoRAParameters": {"iclora_model"}, "LoraLoaderModelOnly": {"lora_name"}}.items():
+        assert wanted <= set(inputs_of(known[name])), (
+            f"ltx noise mask nodes seam: {name} lacks {wanted}, it has {inputs_of(known[name])}")
+    # What ends the walk: a set mask and a freeze replace the mask before them, and the upsampler drops it.
+    painted = torch.ones(1, 1, 8, 8)
+    painted[..., :4] = 0
+    latent = {"samples": torch.zeros(1, 128, 2, 4, 4), "noise_mask": painted}
+    frozen = nodes_lt_keyframes.LTXVFreezeLatent.execute(latent).result[0]["noise_mask"]
+    assert bool((frozen == frozen.flatten()[0]).all()), (
+        "ltx noise mask nodes seam: Freeze Latent no longer writes an even mask")
+    replaced = known["SetLatentNoiseMask"]().set_mask(latent, torch.zeros(1, 8, 8))[0]["noise_mask"]
+    assert not replaced.any(), "ltx noise mask nodes seam: SetLatentNoiseMask no longer replaces the mask"
+    assert 'pop("noise_mask"' in inspect.getsource(nodes_lt_upsampler), (
+        "ltx noise mask nodes seam: the latent upsampler no longer drops the mask")
+    assert "audio_adaln_single.linear.weight" in inspect.getsource(detect_unet_config), (
+        "ltx noise mask nodes seam: ComfyUI tells LTX 2.3 from LTXV by another key now")
+    assert "reference_downscale_factor" in inspect.getsource(nodes_lt), (
+        "ltx noise mask nodes seam: an IC-LoRA states its guide's reduction under another key now")
+
+
 SEAMS: tuple[tuple[str, Callable[[], None]], ...] = (
     ("sampler callback", _assert_sampler_callback_seam),
     ("packed latent layout", _assert_packed_latent_layout_seam),
@@ -9568,6 +9660,7 @@ SEAMS: tuple[tuple[str, Callable[[], None]], ...] = (
     ("managed node clean-up", _assert_managed_node_cleanup_seam),
     ("extra model folders", _assert_extra_model_folders_seam),
     ("flux row pieces", _assert_flux_row_pieces_seam),
+    ("ltx noise mask nodes", _assert_ltx_noise_mask_nodes_seam),
 )
 
 

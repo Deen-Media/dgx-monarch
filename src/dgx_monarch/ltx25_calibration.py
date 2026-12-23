@@ -75,6 +75,28 @@ LTX_SHARDED_AUDIO_ROW_BYTES = _LTX_BLOCK_FACTOR * LTX_AUDIO_DIM * _LTX_BF16_BYTE
 LTX_REPLICATED_VIDEO_ROW_BYTES = 57_344      # 56 KiB
 LTX_REPLICATED_AUDIO_ROW_BYTES = 28_672      # 28 KiB
 
+# A NOISE MASK THAT VARIES INSIDE A FRAME, 2026-12-23. ComfyUI then holds one timestep
+# row a video token instead of one a frame (av_model.py, _prepare_timestep), in widths of
+# a hidden row: 9 of block modulation, 4 of audio-video cross scale and shift, 1 of cross
+# gate, 1 for the output head. Every rank holds those 15 for the whole clip. Under
+# sequence parallelism the AdaLN route also fills a scale and a shift to the whole clip's
+# rows during a call (adapters/ltx_parity.py), and a rank of a padded clip holds its own
+# copy of the first 14. Peak bytes alive in a whole forward of toy models on the CPU, in
+# hidden rows a video row above the same clip without a mask, against this charge:
+#
+#   degree                          1      2      4      2 padded   4 padded
+#   LTX 2.3 and 2.5                 15.0   16.0   17.0   22.0       18.5
+#   LTXV, any mask                  13.0   10.0    9.0   13.0       10.0
+#   LTXV, cross-attention AdaLN     19.0   14.5   12.0   17.5       13.8
+#   charged                         15     17     17     24         20.5
+#
+# So the charge is at or above every reading but one: video-only LTXV with cross-attention
+# AdaLN on one GPU. No memory reading on hardware backs these terms.
+_LTX_HIDDEN_ROW_BYTES = LTX_VIDEO_DIM * _LTX_BF16_BYTES
+LTX_MASK_ROW_BYTES = 15 * _LTX_HIDDEN_ROW_BYTES        # 120 KiB
+LTX_MASK_FILL_ROW_BYTES = 2 * _LTX_HIDDEN_ROW_BYTES    # 16 KiB
+LTX_MASK_PAD_ROW_BYTES = 14 * _LTX_HIDDEN_ROW_BYTES    # 112 KiB, per rank row
+
 # 6.75 GiB, just under the 6.77 measured, so the margin lives in the slope
 # rather than in a term that does not grow with the request. A warm re-render
 # is charged this again while its previous floor is already inside the reading;

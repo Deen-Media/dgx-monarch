@@ -810,8 +810,17 @@ Under a per-frame noise mask, a sharded LTX 2.3 or 2.5 render keeps the video
 timestep modulation one row a latent frame on every rank, as stock does, with
 an index from the rank's rows to the frames (`adapters/ltx_timestep.py`), and
 expands one parameter set at a time. One row a token of the whole clip would
-add 114,688 bytes a video row to every rank, which the loader's activation
-price does not count.
+add 114,688 bytes a video row to every rank. A noise mask that varies inside a
+frame has no frame rows to keep: ComfyUI then holds one row a token itself, on
+every rank, and so does the video-only LTXV under any noise mask. The loader's
+activation price counts those rows where the graph shows such a mask
+(`ltx25_noise_mask.py`). It charges each rank 122,880 bytes a video token of
+the clip, 139,264 under sequence parallelism, and more there where the clip is
+padded. A mask whose graph shows one value in every frame adds nothing on LTX
+2.3 and 2.5. A mask that takes the rows on a latent whose size the graph does
+not state, such as a clip from VAE Encode, is not charged. A refusal at the
+loader node names it beside the render activations; a load that is admitted
+does not mention it. A node the walk does not know hides a mask set before it.
 
 Wan and WanDancer keep a per-frame timestep modulation the same way
 (`adapters/wan_timestep.py`): each block gets stock's own frame rows, and its
