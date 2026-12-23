@@ -52,9 +52,10 @@ Illustrative dashboard using sample data, not a benchmark result.
   reports no slab size draws a bar with no slab segment when it reports another
   weight residency or no resident model. The row reads `memory breakdown
   unknown` and shows only total and available memory when the box sends no host
-  counters, when nvidia-smi could not report GPU memory, when no scan of the
-  retained pool has completed yet, when its Worker sent `memory_error` or no
-  memory report, or when the Worker reports slab residency without a size. A
+  counters, when nvidia-smi could not report GPU memory, when its Worker sent
+  `memory_error` or no memory report, or when the Worker reports slab residency
+  without a size. While only the retained pool is unknown, the bar stays: the
+  legend reads `pool unknown`, and the anon figure holds any pool. A
   row reads `memory unknown` when the box sends no usable total or available
   memory. A box that no Worker reports, such as a driver-only box or this box
   while the driver is down, also draws its bar with no slab segment, so a slab
@@ -297,10 +298,12 @@ disclosure-reduced operator receipt: review and redact it before you share it.
 [CONCEPTS.md](CONCEPTS.md#operator-words) gives each surface's observation
 limits.
 
-The retained-pool `/proc/*/smaps` scan has a 0.5-second total budget. An
-incomplete scan keeps the last complete pool value instead of publishing a
-partial total, so polling stays responsive with the driver down; until one scan
-completes the pool is unknown. The scan leaves out another account's process
+The retained-pool `/proc/*/smaps` scan has a 0.5-second total budget, so
+polling stays responsive with the driver down, and never publishes a partial
+total. A scan that runs out of time, as it can when the CUDA processes map much
+memory, keeps the last figure until that is 60 seconds old. After any other
+failure the pool is unknown at once, until a scan completes. The next scan runs
+10 seconds later at the earliest. The scan leaves out another account's process
 whose memory map it may not read, so that process's pool counts as anon.
 Telemetry event tails have a fixed schema and hold at most 256 entries; text
 and list fields are bounded too, and non-finite JSON numbers become `null`.

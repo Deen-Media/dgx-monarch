@@ -6,7 +6,10 @@ Poller._driver_telemetry."""
 from __future__ import annotations
 
 import socket
+import subprocess
 import types
+
+import pytest
 
 from dgx_monarch.tui.braille import braille_rows
 from dgx_monarch.tui.data import Poller
@@ -209,10 +212,10 @@ def test_rail_rate_ignores_a_wall_clock_stamp_without_a_monotonic_one(monkeypatc
     assert poller.tick()["hosts"]["driver"]["rails"] == {"rail0": {"rx_gbs": 10.0, "tx_gbs": 0.0}}
 
 
-def test_retained_pool_scan_keeps_last_complete_value_when_budget_expires(monkeypatch):
+def test_a_pool_scan_that_runs_out_of_time_keeps_the_last_figure(monkeypatch):
     from dgx_monarch import telemetry
 
-    monkeypatch.setattr(telemetry, "_POOL_CACHE", {"t": float("-inf"), "gib": 12.5})
+    monkeypatch.setattr(telemetry, "_POOL_CACHE", {"t": 45.0, "gib": 12.5, "read": 45.0})
     monkeypatch.setattr(telemetry, "_POOL_INFLIGHT", False)
     monkeypatch.setattr(telemetry, "_POOL_SCAN_BUDGET_S", 0.0)
     monkeypatch.setattr(telemetry.time, "monotonic", lambda: 100.0)
@@ -228,10 +231,10 @@ def test_retained_pool_scan_keeps_last_complete_value_when_budget_expires(monkey
     )
 
     assert telemetry._retained_pool_gib() == 12.5
-    assert telemetry._POOL_CACHE == {"t": 100.0, "gib": 12.5}
+    assert telemetry._POOL_CACHE == {"t": 100.0, "gib": 12.5, "read": 45.0}
 
 
-def test_retained_pool_uses_monotonic_clock_preserves_last_good_on_failures_and_valid_empty_zero(
+def test_retained_pool_uses_monotonic_clock_is_unknown_after_a_failure_and_zero_when_empty(
     monkeypatch,
 ):
     import os
@@ -242,14 +245,14 @@ def test_retained_pool_uses_monotonic_clock_preserves_last_good_on_failures_and_
     # Both processes belong to this account; the made-up ids may be real ones here.
     monkeypatch.setattr(telemetry_pool, "process_owner", lambda _pid: os.geteuid())
     clock = [20.0]
-    monkeypatch.setattr(telemetry, "_POOL_CACHE", {"t": float("-inf"), "gib": 9.25})
+    monkeypatch.setattr(telemetry, "_POOL_CACHE", {"t": float("-inf"), "gib": 9.25, "read": 9.0})
     monkeypatch.setattr(telemetry, "_POOL_INFLIGHT", False)
     monkeypatch.setattr(telemetry, "_POOL_SCAN_BUDGET_S", 5.0)
     monkeypatch.setattr(telemetry.time, "monotonic", lambda: clock[0])
     # Wall-clock jumps backwards must not disturb the monotonic 10 s cache.
     monkeypatch.setattr(telemetry.time, "time", lambda: 1.0)
 
-    # Nonzero nvidia-smi exit preserves last complete reading and backs off within the 10 s window.
+    # Nonzero nvidia-smi exit drops the last reading, recent as it is, and backs off for 10 s.
     run_calls = 0
 
     def fail_nvidia_smi(*_a, **_k):
@@ -258,14 +261,15 @@ def test_retained_pool_uses_monotonic_clock_preserves_last_good_on_failures_and_
         return types.SimpleNamespace(stdout="", returncode=1)
 
     monkeypatch.setattr(telemetry.subprocess, "run", fail_nvidia_smi)
-    assert telemetry._retained_pool_gib() == 9.25
-    assert telemetry._POOL_CACHE == {"t": 20.0, "gib": 9.25}
+    assert telemetry._retained_pool_gib() is None
+    assert telemetry._POOL_CACHE == {"t": 20.0, "gib": None, "read": 9.0}
     clock[0] = 25.0
-    assert telemetry._retained_pool_gib() == 9.25
+    assert telemetry._retained_pool_gib() is None
     assert run_calls == 1
 
-    # Advance past 10 s: unreadable smaps on second PID preserves last complete value (no subtotal).
+    # Advance past 10 s: unreadable smaps on second PID gives no figure (no subtotal).
     clock[0] = 31.0
+    telemetry._POOL_CACHE["gib"] = 9.25
     monkeypatch.setattr(
         telemetry.subprocess, "run",
         lambda *_a, **_k: types.SimpleNamespace(stdout="101\n102\n", returncode=0),
@@ -289,11 +293,12 @@ def test_retained_pool_uses_monotonic_clock_preserves_last_good_on_failures_and_
         raise PermissionError("denied")
 
     monkeypatch.setattr("builtins.open", fake_open)
-    assert telemetry._retained_pool_gib() == 9.25
+    assert telemetry._retained_pool_gib() is None
     assert closed == ["/proc/101/smaps"]
 
     # Advance past 10 s: duplicate PIDs are deduplicated and concurrent callers run a single scan.
     clock[0] = 42.0
+    telemetry._POOL_CACHE["gib"] = 9.25
     scan_started = threading.Event()
     release_scan = threading.Event()
     scan_runs = 0
@@ -323,7 +328,7 @@ def test_retained_pool_uses_monotonic_clock_preserves_last_good_on_failures_and_
     assert scan_runs == 1
     assert opened_paths == ["/proc/101/smaps"]
     assert concurrent_out == [5.0]
-    assert telemetry._POOL_CACHE == {"t": 42.0, "gib": 5.0}
+    assert telemetry._POOL_CACHE == {"t": 42.0, "gib": 5.0, "read": 42.0}
 
     # Advance past 10 s: clean empty compute-app list legitimately records 0.0.
     clock[0] = 53.0
@@ -332,7 +337,7 @@ def test_retained_pool_uses_monotonic_clock_preserves_last_good_on_failures_and_
         lambda *_a, **_k: types.SimpleNamespace(stdout="", returncode=0),
     )
     assert telemetry._retained_pool_gib() == 0.0
-    assert telemetry._POOL_CACHE == {"t": 53.0, "gib": 0.0}
+    assert telemetry._POOL_CACHE == {"t": 53.0, "gib": 0.0, "read": 53.0}
 
 
 _FIVE_GIB = ["7f0000-7f1000 rw-p 00000000 00:00 0\n", "Rss: 5242880 kB\n"]
@@ -361,16 +366,64 @@ def _readable_smaps(monkeypatch, readable: str):
 
 
 def test_a_pool_no_scan_has_measured_is_unknown_never_zero(monkeypatch):
-    from dgx_monarch.tui.presentation import breakdown_slab
-
     telemetry = _new_process_telemetry()
     monkeypatch.setattr(telemetry.subprocess, "run",
                         lambda *_a, **_k: types.SimpleNamespace(stdout="", returncode=9))
-    pool = telemetry._retained_pool_gib()
-    assert pool is None
-    stats = {"mem_gib": {"AnonPages": 30.0, "Shmem": 1.0}, "gpu_proc_gib": 25.0, "pool_gib": pool}
-    assert breakdown_slab(stats, None) is None  # the row reads "memory breakdown unknown"
-    assert breakdown_slab({**stats, "pool_gib": 0.0}, None) == 0.0
+    assert telemetry._retained_pool_gib() is None  # tests/test_tui_memory_breakdown.py draws it
+
+
+@pytest.fixture
+def pool_scans(monkeypatch):
+    """``pool_scans(seconds, answer)``: what the driver sends after that time, if a scan then gives ``answer``."""
+    telemetry = _new_process_telemetry()
+    clock, answers = [100.0], []
+    monkeypatch.setattr(telemetry, "time", types.SimpleNamespace(monotonic=lambda: clock[0]))
+
+    def scan(_deadline):
+        answer = answers.pop()
+        if isinstance(answer, BaseException):
+            raise answer
+        return None if answer is None else answer * 2**20
+
+    def after(seconds: float, *answer) -> float | None:
+        clock[0] += seconds
+        answers[:] = answer
+        sent = telemetry._retained_pool_gib()
+        assert not answers, "no scan ran"
+        return sent
+
+    monkeypatch.setattr(telemetry, "scan_retained_pool_kb", scan)
+    return after
+
+
+@pytest.mark.parametrize("failure", [None, PermissionError("denied"), subprocess.TimeoutExpired("nvidia-smi", 3)])
+def test_a_pool_scan_that_fails_leaves_no_figure_until_one_completes(pool_scans, failure):
+    assert pool_scans(0.0, 5) == 5.0
+    assert pool_scans(11.0, failure) is None
+    assert pool_scans(9.0) is None  # no new scan for 10 s
+    assert pool_scans(2.0, TimeoutError()) is None  # and no figure to keep
+    assert pool_scans(11.0, 6) == 6.0
+
+
+def test_pool_scans_out_of_time_keep_the_last_figure_for_a_minute(pool_scans):
+    assert pool_scans(0.0, 60) == 60.0
+    assert [pool_scans(11.0, TimeoutError()) for _ in range(5)] == [60.0] * 5  # 55 s later
+    assert pool_scans(5.0) == 60.0
+    assert pool_scans(1.0) is None  # 61 s, between two scans
+    assert pool_scans(5.0, TimeoutError()) is None
+    assert pool_scans(11.0, 61) == 61.0
+
+
+def test_a_smaps_read_past_its_time_is_told_from_a_failed_one(monkeypatch):
+    from dgx_monarch import telemetry_pool
+
+    clock = iter([0.0, 0.0, 1.0])  # in time at the process and at its first line, late at the second
+    monkeypatch.setattr(telemetry_pool, "time", types.SimpleNamespace(monotonic=lambda: next(clock)))
+    monkeypatch.setattr(telemetry_pool.subprocess, "run",
+                        lambda *_a, **_k: types.SimpleNamespace(stdout="101\n", returncode=0))
+    _readable_smaps(monkeypatch, "101")
+    with pytest.raises(TimeoutError):
+        telemetry_pool.scan_retained_pool_kb(0.5)
 
 
 def test_another_accounts_cuda_process_does_not_hide_this_accounts_pool(monkeypatch):

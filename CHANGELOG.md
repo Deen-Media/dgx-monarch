@@ -4799,8 +4799,10 @@ sections after them list every change.
 - `dgxm top` no longer shows a value where it read none. A rail keeps its rate
   while the driver serves the same reading again, where a busy rail read 0.00
   GB/s on every such poll, and a first, stale or reset reading reads `unknown`.
-  GPU memory and the retained pool read `unknown` when nvidia-smi fails or no
-  scan has completed, not 0 GiB, and another account's CUDA process no longer
+  GPU memory reads `unknown` when nvidia-smi fails, and the retained pool when
+  its scan fails or none has completed, not 0 GiB. Scans that run out of time
+  keep the last pool figure for at most 60 s, an unknown pool no longer hides
+  the rest of the memory bar, and another account's CUDA process no longer
   stops the pool scan. The header's Worker dots show the driver's own service
   checks; they read `?` on every install. A first-use run that ended before the
   dashboard opened shows its render and total, and a refused or abandoned one

@@ -33,7 +33,7 @@ from . import telemetry_ceremony, telemetry_request, telemetry_steps
 from .capacity_memory import read_meminfo, shmem_credited
 from .rails import rail_counters, rail_readings, rail_state  # noqa: F401  # re-exported names
 from .telemetry_events import public_event_tail
-from .telemetry_pool import scan_retained_pool_kb
+from .telemetry_pool import recent_figure, scan_retained_pool_kb
 
 # Process lifetime, unkeyed, self-evicting: the ring drops its oldest event at 256 and the monotonic
 # sequence beside it never resets, so a reader can tell a dropped event from a quiet one.
@@ -428,35 +428,35 @@ def _gpu_stats() -> dict:
         return {}
 
 
-# Process lifetime: 10 s pool-scan cache. "gib" stays None until a scan completes.
-_POOL_CACHE: dict = {"t": float("-inf"), "gib": None}
+# Process lifetime: the pool figure, when it was read, and "t", when the last scan ended (10 s between scans).
+_POOL_CACHE: dict = {"t": float("-inf"), "gib": None, "read": float("-inf")}
 _POOL_LOCK = threading.Lock()
 _POOL_INFLIGHT = False  # process lifetime: serializes active /proc smaps pool scans
 _POOL_SCAN_BUDGET_S = 0.5
 
 
 def _retained_pool_gib() -> float | None:
-    """The last complete pool scan in GiB (telemetry_pool, 10 s monotonic cache), or None before one."""
+    """The retained pool in GiB (telemetry_pool), or None when the last scan failed or no figure is recent."""
     global _POOL_INFLIGHT
     now = time.monotonic()
     with _POOL_LOCK:
         if now - _POOL_CACHE["t"] < 10.0 or _POOL_INFLIGHT:
-            return _POOL_CACHE["gib"]
+            return recent_figure(_POOL_CACHE, now)
         _POOL_INFLIGHT = True
-    total_kb: int | None = None
+    found: dict = {"gib": None}
     try:
         total_kb = scan_retained_pool_kb(now + _POOL_SCAN_BUDGET_S)
+        if total_kb is not None:
+            found = {"gib": round(total_kb / 2**20, 2), "read": time.monotonic()}
+    except TimeoutError:
+        found = {}  # much mapped memory takes longer than the budget, so the last figure stays while it is recent
     except Exception:
-        total_kb = None
+        pass
     finally:
-        finished = time.monotonic()
         with _POOL_LOCK:
             _POOL_INFLIGHT = False
-            if total_kb is not None:
-                _POOL_CACHE.update(t=finished, gib=round(total_kb / 2**20, 2))
-            else:
-                _POOL_CACHE["t"] = finished
-            result = _POOL_CACHE["gib"]
+            _POOL_CACHE.update(found, t=time.monotonic())
+            result = recent_figure(_POOL_CACHE, _POOL_CACHE["t"])
     return result
 
 

@@ -5881,19 +5881,21 @@ accuracy-waiver cards.
 **Symptom:** after pausing or scrubbing `dgxm top`, a slow live response does not
 appear. A malformed poll creates an `UNKNOWN` tick, or only the run block says
 `run story unavailable (Type)`. The retained-pool number can hold its previous
-value while the driver is down. In the browser, **Reset attached mesh** can say
-`attached mesh busy; wait`, `reset already active; wait`, or `mesh outcome
-unknown; inspect` instead of quickly returning to its idle label.
+value for up to a minute, or read `pool unknown`. In the browser, **Reset
+attached mesh** can say `attached mesh busy; wait`, `reset already active;
+wait`, or `mesh outcome unknown; inspect` instead of quickly returning to its
+idle label.
 
 **Cause:** each of these fails closed: none publishes what it cannot prove. A
 poll started before timeline navigation is stale even if the user returns to
 `LIVE` while it is in flight. Normalization and run-narration failures are
 isolated, so stale READY data or one broken panel cannot replace current
-uncertainty. The local retained-pool scan has a 0.5-second budget and keeps its
-last complete value instead of publishing a partial `/proc/*/smaps` sum. Mesh
-reset runs one at a time and is rate-limited; a timed-out HTTP request does not
-prove that its background lifecycle operation stopped, so the gate and visible
-outcome stay until that operation settles.
+uncertainty. The local retained-pool scan has a 0.5-second budget. One that
+runs out of it keeps the last complete value for up to 60 seconds instead of
+publishing a partial `/proc/*/smaps` sum; one that fails in another way leaves
+the pool unknown. Mesh reset runs one at a time and is rate-limited; a
+timed-out HTTP request does not prove that its background lifecycle operation
+stopped, so the gate and visible outcome stay until that operation settles.
 
 **Fix:** for the TUI, return to `LIVE` and wait for the next fresh poll. Treat
 `UNKNOWN` as missing evidence; inspect `dgxm status --json` and the driver log
