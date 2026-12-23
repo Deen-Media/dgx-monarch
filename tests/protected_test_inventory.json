@@ -2478,6 +2478,17 @@
       "test_pure_ulysses_attends_stock_keys_and_returns_stock_output": "8ff8b958ba7e37f8",
       "test_the_shared_nvfp4_scale_counts_only_real_rows": "f7b8b4011c7df161"
     },
+    "tests/test_krea2_forward_contract.py": {
+      "test_a_patch_refusal_leads_with_its_class": "dc97df551b171f0b",
+      "test_a_patch_refusal_names_the_one_gpu_run": "ec2d939faf91416c",
+      "test_attn1_patches_allowed_on_cfg_pad_path": "920ca5e39ae609ac",
+      "test_attn1_patches_rejected_on_sharded_path": "9aea8dd4c00a22e2",
+      "test_plain_txt2img_call_is_accepted": "33b9daec103a432f",
+      "test_post_input_patch_is_rejected": "436b6e9263a72e42",
+      "test_rebound_forward_matches_stock_positional_order": "55b7cfbdd6688fbf",
+      "test_reference_latents_are_rejected_not_ignored": "6b6fc424211cb77c",
+      "test_reference_latents_without_method_are_not_rejected": "50b52aef92d7c8e8"
+    },
     "tests/test_ledger_v9.py": {
       "test_a_ceremony_certificate_never_invents_a_consent": "22a691f810b82dc8",
       "test_a_certificate_whose_directory_will_not_sync_says_its_row_is_in_the_ledger": "b2c1426c3afbeaf1",

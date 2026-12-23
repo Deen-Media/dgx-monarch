@@ -83,24 +83,26 @@ def _krea2_reject_global_span_features(model, ref_latents, transformer_options,
         raise UnsupportedModelError(KREA2_REF_LATENTS_REFUSAL_MESSAGE)
     patches = transformer_options.get("patches", {})
     if "post_input" in patches:
-        raise UnsupportedModelError(
+        raise UnsupportedModelError(refusal(
+            RefusalClass.PHYSICS,
             "krea2: a 'post_input' patch rewrites the GLOBAL img/txt token streams and their "
             f"position ids before the block loop, which the {path} distributed forward cannot apply "
             "faithfully. Run this workflow on topology 'single' (for a batch of one, single "
-            "needs mode=local with gpus_per_host=1)."
-        )
+            "needs mode=local with gpus_per_host=1).",
+        ))
     # The cfg path publishes complete q/k/v. The SP path would expose rank-local
     # tensors and indices, so reject those hooks rather than change their domain.
     if reject_attn_patches:
         for hook in ("attn1_patch", "attn1_output_patch"):
             if patches.get(hook):
-                raise UnsupportedModelError(
+                raise UnsupportedModelError(refusal(
+                    RefusalClass.PHYSICS,
                     f"krea2: an '{hook}' patch receives q/k/v for the whole sequence in stock "
                     "comfy, but under sequence parallelism each rank holds only its own shard, "
                     "so the patch would see rank-local tokens and indices. Run this workflow on "
                     "topology 'cfg2' or 'single' (for a batch of one, single needs mode=local "
-                    "with gpus_per_host=1)."
-                )
+                    "with gpus_per_host=1).",
+                ))
 
 
 class Krea2Adapter(Adapter):

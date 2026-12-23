@@ -3774,6 +3774,11 @@ sections after them list every change.
   cached steps on that conditioning bit for bit, and two NVFP4 ranks issue the
   same exchanges; no hardware test has run it yet ([TROUBLESHOOTING
   #134](docs/TROUBLESHOOTING.md#134-a-qwen-image-21-ulysses-render-with-the-cache-device-auto-refuses-on-comfyui-503d785f0-or-later)).
+- Fix: Krea 2 refuses a `post_input`, `attn1_patch` or `attn1_output_patch`
+  patch on a split layout as class P. The refusal carried no class, so the
+  driver took it for a fault and restarted the Workers. Every rank refuses
+  before its first exchange, so the next render now runs on the same fleet. The
+  words are the same.
 
 ### Operations
 

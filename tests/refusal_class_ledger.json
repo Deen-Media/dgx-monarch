@@ -30,7 +30,6 @@
     "adapters/fsdp_quant.py": 4,
     "adapters/hunyuan.py": 4,
     "adapters/kandinsky5.py": 2,
-    "adapters/krea2.py": 2,
     "adapters/lens.py": 2,
     "adapters/ltx.py": 1,
     "adapters/minimax_h3.py": 1,
@@ -941,6 +940,18 @@
     },
     {
       "site": "adapters/krea2.py::_krea2_reject_global_span_features::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/krea2.py::_krea2_reject_global_span_features::UnsupportedModelError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/krea2.py::_krea2_reject_global_span_features::UnsupportedModelError#2",
       "class": "P",
       "guard": null,
       "waivable": false

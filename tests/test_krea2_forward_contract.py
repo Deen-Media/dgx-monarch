@@ -26,6 +26,7 @@ import pytest
 from dgx_monarch.adapters.base import InjectionContext, UnsupportedModelError
 from dgx_monarch.adapters.krea2 import Krea2Adapter
 from dgx_monarch.comfy_surface import TOUCHPOINTS
+from dgx_monarch.refusal import RefusalClass, parse_leading_refusal_tag
 
 
 def _manifest_positional(path: str) -> tuple[str, ...]:
@@ -144,6 +145,20 @@ def test_attn1_patches_allowed_on_cfg_pad_path(hook):
     options = {"patches": {hook: [lambda *a, **k: {}]}}
     with pytest.raises((ImportError, AttributeError, TypeError)):
         forward(object(), object(), object(), None, None, options)
+
+
+@pytest.mark.parametrize(("kind", "hook"), [
+    ("usp", "post_input"), ("cfg_pad", "post_input"),
+    ("usp", "attn1_patch"), ("usp", "attn1_output_patch")])
+def test_a_patch_refusal_leads_with_its_class(kind, hook):
+    """Every rank reads the same patches and refuses before its first exchange. The
+    class says so: without it the driver restarts the Workers as after a fault."""
+    forward = _injected(kind)
+    options = {"patches": {hook: [lambda *a, **k: {}]}}
+    with pytest.raises(UnsupportedModelError) as caught:
+        forward(object(), object(), object(), None, None, options)
+    tag = parse_leading_refusal_tag(str(caught.value))
+    assert tag is not None and tag.refusal_class is RefusalClass.PHYSICS
 
 
 @pytest.mark.parametrize("hook", ["post_input", "attn1_patch", "attn1_output_patch"])
