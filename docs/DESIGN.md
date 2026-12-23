@@ -1237,7 +1237,7 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   the row. Auto reads the file's header only where its kind decides
   (`topology_cfg_evidence.nvfp4_scales_each_call`), and it does not read the
   `shared_act_scale` switch: with the shared scale off it still skips the row,
-  which costs speed only. A list it cannot read skips the row as well: gligen
+  which costs speed and can give a slightly different picture. A list it cannot read skips the row as well: gligen
   boxes, a default mark, and among several prompts a keep-mask with gaps or more
   than two sets of other inputs. One prompt with one negative keeps its row,
   with a ControlNet, a mask or a hook group on both sides too. An area on the
@@ -1248,14 +1248,18 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   machines skips it, where the Worker copies it for each side. The default mark
   and gligen boxes skip it on such a pair as well, though cfg2 runs the mark
   while memory is not short, and Boogu the boxes on a pair of two lengths: that
-  costs speed only, and the other route always runs. A hook LoRA at strength 0
+  costs speed, and on an MXFP8, NVFP4 or cast file can give a slightly different
+  picture, but the other route always runs. A hook LoRA at strength 0
   is an empty group, which ComfyUI drops before the first step where no other
   hook is registered, so auto drops it there too. A cfg topology set by hand
   stands as the user chose it. The Worker then refuses at the step that cfg2
   cannot run, which can be in the middle of a render.
   `tests/test_cfg2_list_routes_comfy.py` runs the driver and two cfg ranks over
   one grid of lists, for every family with a cfg2 row;
-- sage auto-on only for fp8 + USP at high res;
+- sage auto-on only for fp8 + USP at high res, and never where the conditionings
+  made auto skip a cfg row, a list of prompts or a Radiance pair of different
+  text rows: that row runs the Init kernel and gives one GPU's picture, the SAGE
+  routes of rows 11 and 21 do not, and they need a package the render did not;
 - FSDP only when the model does not fit resident (capacity mode), never for speed;
 - every auto decision logs its row and reason, for example
   `auto: uly2; krea2 fp8 at 1.05 MP, world 2, table row 99 (...)`. Krea 2 lost

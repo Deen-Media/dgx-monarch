@@ -56,18 +56,17 @@ def _model(monkeypatch, tmp_path, family, layout, world):
         unet_name="model.safetensors", options={})
 
 
-def _latent(px, positive, negative, batch=1):
+def _latent(px, positive, negative, batch=1, cfg=4.0):
     return render_preflight.sampler_latent(
-        {"samples": torch.zeros(batch, 16, px // 8, px // 8)}, "euler", cfg_value=4.0,
+        {"samples": torch.zeros(batch, 16, px // 8, px // 8)}, "euler", cfg_value=cfg,
         calls={"positive": positive, "negative": negative})
 
 
-def _route(monkeypatch, tmp_path, family, px, layout, positive, negative, world=2, batch=1):
+def _route(monkeypatch, tmp_path, family, px, layout, positive, negative, world=2, batch=1, cfg=4.0):
     model = _model(monkeypatch, tmp_path, family, layout, world)
-    latent = _latent(px, positive, negative, batch)
-    common._bind_packed_render_model(model, latent, 4.0)  # auto never meets the early refusal
-    topo, _sage, reason = common._resolve_topology_for_latent(model, latent, 4.0, world)
-    return topo.describe(), reason
+    latent = _latent(px, positive, negative, batch, cfg)
+    topo, sage, reason = common._resolve_topology_for_latent(model, latent, cfg, world)
+    return topo.describe(), sage, reason
 
 
 @pytest.mark.parametrize(("family", "px"), ROWS)
@@ -78,11 +77,30 @@ def test_auto_takes_ulysses_for_a_list_cfg2_may_refuse_and_keeps_cfg2_for_the_ot
         for negative, refused in (((24,), nvfp4 or family in PADS), ((40,), nvfp4 or family in PADS),
                                   ((40, 32), nvfp4 or family == "chroma"), ((40, 24), False),
                                   ((32,), not nvfp4 and family in PADS)):
-            route, reason = _route(monkeypatch, tmp_path, family, px, layout, _entries(40, 24, masked=masked),
+            route, sage, reason = _route(monkeypatch, tmp_path, family, px, layout, _entries(40, 24, masked=masked),
                                    _entries(*negative, masked=masked))
             case = (layout, negative, reason)
             assert route == ("uly2" if refused else "cfg2"), case
-            assert (REASON in reason) is refused, case
+            assert (REASON in reason) is refused and not sage, case
+
+
+@pytest.mark.parametrize("layout", ["fp8_scaled", "mxfp8"])
+@pytest.mark.parametrize(("family", "px"), [("krea2", 1280), ("chroma", 1216)])
+def test_a_list_that_leaves_cfg2_does_not_turn_sage_on(monkeypatch, tmp_path, family, px, layout):
+    """The cfg2 row runs the kernel of the Init node and gives one GPU's picture. SAGE gives
+    another, and refuses without its package, so the way out of cfg2 must not switch to it."""
+    def route(positive, negative, px=px, **kwargs):
+        return _route(monkeypatch, tmp_path, family, px, layout, positive, negative, **kwargs)
+
+    two = _entries(40, 24)
+    assert route(_entries(40), _entries(24))[:2] == ("cfg2", False)
+    topology, sage, reason = route(two, _entries(24))
+    assert (topology, common.resolve_sample_attention("TORCH_FLASH", sage)) == ("uly2", "TORCH_FLASH")
+    assert "SAGE stays off" in reason
+    assert route(two, _entries(24), world=4, batch=2)[1] is False
+    # No list decides these: cfg2 has nothing to split at CFG 1, and no row at this size.
+    for kept in (route(two, _entries(24), cfg=1.0), route(two, _entries(24), px=1600)):
+        assert kept[:2] == ("uly2", True) and "SAGE stays off" not in kept[2]
 
 
 def _parts(*parts, masked=False):
@@ -122,7 +140,7 @@ def test_four_sparks_leave_the_cfg_row_too(monkeypatch, tmp_path, layout):
         return _route(monkeypatch, tmp_path, "krea2", 1280, layout, positive, negative, 4, 2)
 
     kept, left = route(_entries(40, 24), _entries(40, 24)), route(_entries(40, 24), _entries(24))
-    assert "cfg2" in kept[0] and "cfg2" not in left[0] and REASON in left[1]
+    assert "cfg2" in kept[0] and "cfg2" not in left[0] and REASON in left[2]
     # The Worker copies each side's ControlNet to split the batch, and ComfyUI joins no two.
     control = {"control": object()}
     assert "cfg2" in route(_entries(40), _entries(24))[0]

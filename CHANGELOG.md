@@ -3876,8 +3876,13 @@ sections after them list every change.
   Ulysses, and its reason names the row it skipped. It does so too for a list it
   cannot read, as with a default conditioning, gligen boxes, a keep-mask with
   gaps, or reference images on some of the prompts only; some of those would run
-  on cfg2, so there it costs speed and no more. On two Sparks one prompt with one
-  negative keeps cfg2, with a ControlNet, a mask or a hook on both sides as well,
+  on cfg2, so there it costs speed, and on an MXFP8, NVFP4 or cast file can give
+  a slightly different picture. SAGE stays off for a list that skips a cfg2 row,
+  so on an FP8 file of Krea 2 or Chroma it runs the attention kernel you chose
+  and needs no SageAttention package. **Where `auto` already took Ulysses with
+  SAGE for such a list, as for a Kroma FP8 file or for one picture on four
+  Sparks, the render gives different pixels once.** On two Sparks one prompt with
+  one negative keeps cfg2, with a ControlNet, a mask or a hook on both sides too,
   and with a hook LoRA at strength 0 on one of them. An area on the prompt alone,
   or a mask there set to its bounds, takes such a pair to Ulysses where cfg2 can
   refuse it: over the whole latent with any weights, over a part of it with an
@@ -3885,6 +3890,11 @@ sections after them list every change.
   take it there too. A cfg2 that you set by hand still refuses such a list at the
   step that it cannot run, which can be in the middle of a render
   ([TROUBLESHOOTING #97](docs/TROUBLESHOOTING.md#97-a-cfg2-render-refuses-saying-the-model-call-does-not-split)).
+- `auto` no longer turns SAGE on for a Radiance prompt and negative of different
+  text lengths on an FP8 or FP8-cast file from 1.2 to 1.64 MP. cfg2 cannot pad
+  such a pair, so it takes Ulysses, and SAGE does not give one GPU's picture.
+  **Such a render gives different pixels once.** Above that size `auto` still
+  picks SAGE for FP8, as for every pair.
 - The refusal of an NVFP4 file on cfg2 that takes its activation scales from each
   model call named different text lengths as the only cause. It now names the
   others too: areas and masks set to their bounds, reference images and other

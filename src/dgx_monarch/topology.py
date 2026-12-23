@@ -333,6 +333,9 @@ def choose_auto_topology(
             continue
         chosen = rule
         break
+    # Conditionings that cfg2 may refuse leave a row that gives one GPU's picture. The row
+    # they fall to must not swap in a kernel that does not, or ask for a package.
+    sage = chosen is not None and chosen.sage and unpadded is None
     note = None
     if chosen is None:
         chosen = _FALLBACK_RULE
@@ -395,6 +398,8 @@ def choose_auto_topology(
                 "that holds each UltraTex sample's views")
     if note is None:
         note = chosen.note if unpadded is None else f"{chosen.note}; {_unpadded_clause(unpadded, cfg_refused)}"
+        if chosen.sage and not sage:
+            note = f"{note}; SAGE stays off, because it does not give one GPU's picture"
         excluded = cfg_evidence_for(skipped_cfg) if skipped_cfg is not None else None
         if untiled is not None:
             note = f"{note}; {untiled}"
@@ -473,4 +478,4 @@ def choose_auto_topology(
         if record is not None:
             reason = f"{reason}; {record.clause()}"
     log.info(reason)
-    return AutoDecision(topo, chosen.sage, reason, chosen, skipped_cfg)
+    return AutoDecision(topo, sage, reason, chosen, skipped_cfg)

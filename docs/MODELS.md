@@ -79,10 +79,11 @@ a negative that run in one model call, a hook LoRA on the prompt alone, and on
 an NVFP4 file that takes its activation scales from each call, two prompts of
 different length with a negative of one of their lengths. A timestep range
 counts at each step it changes. `auto` also takes Ulysses for some lists that
-cfg2 would run, which costs speed only: a default conditioning or gligen boxes,
-with one prompt and one negative as well; among several prompts, reference
-images on some of them only or of more than one size; and lists that cfg2
-refuses only when free memory is short.
+cfg2 would run, which costs speed, and on an MXFP8, NVFP4 or cast file can give
+a slightly different picture: a default conditioning or gligen boxes, with one
+prompt and one negative as well; among several prompts, reference images on some
+of them only or of more than one size; and lists that cfg2 refuses only when
+free memory is short. SAGE stays off for every list that skips a cfg2 row.
 Only a conditioning that record cannot read at all keeps cfg2 where the rows
 above keep an equal pair, and the Worker refuses it if its rows differ and no
 entry ships a keep-mask. Anima's cfg2 row was withdrawn on 2026-11-10, so
