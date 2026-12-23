@@ -2457,6 +2457,19 @@ Category **"DGX Monarch"**. The node surface is small by design:
 - `DGXMonarchBasicScheduler`: sigma computation on the worker's resident model,
   so a schedule never forces a driver-side load. It needs an explicit Init
   topology: `auto` resolves at the first render, after the sigmas are needed.
+  Its load is authorized as a render's is (`nodes/sigma_load.py`), and every
+  rank prices the load first. Under `auto_gate=first_use` a gate PASS or a
+  capacity-rescue consent keeps slab residency. The request then carries a
+  grant bound to its checkpoint, stack, topology and setup, and every Worker
+  checks that grant again; the consent covers no LoRA stack in this mode. With
+  `auto_gate=off` the consent covers a LoRA stack too, and the request carries
+  no grant. The driver alone matches the consent to the checkpoint file and the
+  stack. The consent is for a load. With `auto_gate=off` a slab the Workers
+  already hold stays, so a LoRA change made in place on it, or a revoked
+  consent, raises no card while that slab is held. The Workers still check
+  their files and their setup against the driver's, but no consent. The node
+  runs no ceremony, so under `auto_gate=first_use` a `*+fsdp` preset needs a
+  standing PASS before it can load.
 - `DGXMonarchBasicGuider` / `DGXMonarchCFGGuider`: the stock guider shapes, as
   specs the workers build against their resident models.
 - `DGXMonarchIdentityGate`: runs one ceremony on demand and writes its verdict
@@ -2652,7 +2665,7 @@ whether a bypass is allowed.
 | **P** physics | the model, ComfyUI, or the machine cannot do it: batch caps a family's DiT at 1, no kernel carries the mask, the checkpoint bytes on disk do not match themselves. | **None.** No consent, no waiver, no env var. The message must name the working alternative, because that is all the user can act on. |
 | **C** capacity-protective | a preflight: this will not fit here. | **Never a bare refusal.** Offer the fitting strategy first (slab residency through one click), refuse outright only once the ladder is spent, and then say what would fit. Consent-clearable where a rescue exists and the identity-gate ledger reads clear for those bytes. |
 | **U** unproven correctness | family validation, first-load-stock, Gate results, and untested fold degrees. Correctness is unproven; no error has been measured. | **Always consent-bypassable.** Log the bypass, write a permanent waiver row, then proceed. Neither U guard has a card this release (`waivable_now` is False for both) and no site raises class U: a rescue grant covers first-load-stock for its load, and an explicit slab request loads a family without slab validation. |
-| **K** known-wrong math | measured or by-construction wrongness: attended pad rows on ring, an approximate attention kernel the operator selected, an approximate kernel a checkpoint or LoRA pins on an attention module where nothing drops the pin (except a checkpoint's own header pins in a world of one GPU, which run as stock ComfyUI runs them and ask nothing; a `single` preset on a two-rank mesh resolves to dp2 on the Worker and keeps the guard), and a sharded nvfp4 render of a family measured past the fidelity floor. | **Refuse by default.** The ring divisibility-pad guard carries an expert waiver: one card in the accuracy style carrying the measured wrongness in its own text, `DGXM_WAIVE_KNOWN_WRONG=ring_pad` headless, never auto-eligible, and every render under it stamped. The Sol-Attn kernel carries the same shape under `DGXM_WAIVE_KNOWN_WRONG=sol_attn`, and a sharded nvfp4 render of a measured family carries it under `DGXM_WAIVE_KNOWN_WRONG=shard_quant_scale`. The card and the headless value use the unscoped name. Sol-Attn raises family-scoped at the kernel and under `sol_attn:checkpoint_pin` where a pinned approximate kernel would run outside a world of one GPU, or in one where a LoRA sets the pin or a live attention module differs from the checkpoint's (docs/ADAPTERS.md). A pinned `comfy_kitchen_spark` refuses at the same place with no guard and no card: a waiver is keyed by checkpoint, topology and world, so a grant for another kernel would cover it, and none is offered until the key carries the kernel and its parameter. Shard-quant raises family-scoped at every site; ring pad raises scoped for MiniMax H3 and unscoped at the adapter-base backstop. Historical PixelDiT waiver rows remain readable, but that guard was retired after the exact-gather fix passed hardware parity. |
+| **K** known-wrong math | measured or by-construction wrongness: attended pad rows on ring, an approximate attention kernel the operator selected, an approximate kernel a checkpoint or LoRA pins on an attention module where nothing drops the pin (except a checkpoint's own header pins in a world of one GPU, which run as stock ComfyUI runs them and ask nothing; a `single` preset on a two-rank mesh resolves to dp2 on the Worker and keeps the guard), and a sharded nvfp4 render of a family measured past the fidelity floor. | **Refuse by default.** The ring divisibility-pad guard carries an expert waiver: one card in the accuracy style carrying the measured wrongness in its own text, `DGXM_WAIVE_KNOWN_WRONG=ring_pad` headless, never auto-eligible, and every render under it stamped. The Sol-Attn kernel carries the same shape under `DGXM_WAIVE_KNOWN_WRONG=sol_attn`, and a sharded nvfp4 render of a measured family carries it under `DGXM_WAIVE_KNOWN_WRONG=shard_quant_scale`. The card and the headless value use the unscoped name. Sol-Attn raises family-scoped at the kernel and under `sol_attn:checkpoint_pin` where a pinned approximate kernel would run outside a world of one GPU, or in one where a LoRA sets the pin or a live attention module differs from the checkpoint's (docs/ADAPTERS.md). A Sol-Attn waiver is keyed by the checkpoint with its LoRA stack, the topology, the world and the exact kernels with their parameters, so a changed tau or kernel asks again, and so does the other checkpoint of a dual-model cfg2 render. A pinned `comfy_kitchen_spark` refuses at the same place with no guard and no card: its card, risk text, rank agreement, stamp and audit evidence are not built yet. Shard-quant raises family-scoped at every site; ring pad raises scoped for MiniMax H3 and unscoped at the adapter-base backstop. Historical PixelDiT waiver rows remain readable, but that guard was retired after the exact-gather fix passed hardware parity. |
 
 Two related boundaries:
 
@@ -2963,41 +2976,56 @@ optimizations before dispatching the requested render.
   and fails when the sync fails. When an append creates missing ancestor
   directories, each created directory entry is synced in its parent before
   opening the ledger file under a bounded parent lock
-  (`gate_ledger_io.DIR_LOCK_DEADLINE_S`), and symlinked directories or ledger
-  targets are refused on both reads and appends. The process remembers nothing about a ledger
-  between appends and holds no descriptor of one, so no case needs telling
-  apart: a ledger deleted and made again, or moved or hard-linked away and
-  back, by this process or another, has its name synced like any other, and a
-  failed sync leaves nothing for the retry to trust. The cost is one directory
-  sync a row, measured under 1 ms on the development machine's ext4 and one
-  more journal commit on a slower disk; rows are written per ceremony, per
-  consent and per waived render, never per plain render. A sync that fails
-  after the row is written leaves the row in the file
-  (`gate_ledger_io.NameNotDurable`), and later readers read it. A PASS or
-  FAIL so read is a real verdict, a RETESTING row denies, an audit row grants
+  (`gate_ledger_io.DIR_LOCK_DEADLINE_S`). ComfyUI saves through any link in its
+  output directory, so the ledger follows those links too, once, when a
+  `GateLedger` is made (`gate_ledger_path.real_directory`). The walk that then
+  opens the directory follows none, so a folder that a link replaces afterwards
+  is refused, and so is a link at the ledger's own name, on both reads and
+  appends. A link that cannot be followed is refused as well, by its own name
+  and with the reason, never by the name of a good link above it: its target
+  may be on a disk that is not mounted, and an append that followed it would
+  make the missing folders on the disk below. So is a path that steps up (`..`)
+  from a folder that is not there, which the system does not follow either. A
+  refused read leaves the quarantine state unknown, so no consent is granted,
+  and the guarded residency settings go off for every checkpoint on that Init
+  node. They stay off after the ledger can be read again, until that node runs
+  again ("What a FAIL takes, and from whom", below). A parent directory this
+  account may enter but not list (another owner's, mode 0711) is passed through
+  with no lock and no sync, and nothing is created in it; only the ledger's own
+  directory has to be readable, because every append syncs it. The process
+  remembers nothing about a ledger between appends and holds no descriptor of
+  one, so no case needs telling apart: a ledger deleted and made again, or
+  moved or hard-linked away and back, by this process or another, has its name
+  synced like any other, and a failed sync leaves nothing for the retry to
+  trust. The cost is one directory sync a row, measured under 1 ms on the
+  development machine's ext4 and one more journal commit on a slower disk; rows
+  are written per ceremony, per consent and per waived render, never per plain
+  render. A sync that fails after the row is written leaves the row in the file
+  (`gate_ledger_io.NameNotDurable`), and later readers read it. A PASS or FAIL
+  so read is a real verdict, a RETESTING row denies, an audit row grants
   nothing, and a WITHDRAWN row is honoured, so `record()` and the withdrawal
   answer `NAME_NOT_DURABLE`, neither True nor False, and every message about
-  such a row (the ledger's log lines, the capacity stop's sentence, `dgxm
-  gate --repair`, the panel's or Studio's answer to a refused consent, the
+  such a row (the ledger's log lines, the capacity stop's sentence, `dgxm gate
+  --repair`, the panel's or Studio's answer to a refused consent, the
   auto-rescue toggle's answer either way, a standing or environment bypass's
-  audit, a waived render's use row, a rescue load's certificate) says it is
-  in the ledger and may not survive a power cut, never that it was not
-  written or that the denial stands. A consent whose grant row answered so
-  is refused all the same, since no consent may outlive its audit row; a
-  standing or environment bypass still applies, as it does when its row is
-  not written, and the next bypass writes its row again. A revoke whose row
-  answered so, or was not written at all, revokes all the same ("Revokes go
-  first", above), with a 200 whose `notice` says which. The
-  two capacity certificates answer False as before, and the repair stops
-  there with exit 2. A failed fsync of the row itself is a plain write
-  failure (False, and the words of a row not written), though a new reader
-  may still read the row. A writer that holds the lock reads the path again:
-  if it names another file than the one locked (the ledger deleted, moved
-  aside or replaced while the writer waited) the writer opens the path again,
-  and after 3 such tries (`gate_ledger_io._OPEN_TRIES`) fails with no row
-  written. A tool that takes no lock can still replace the ledger between that
-  check and the write; a ledger path that is a symlink, and a parent directory
-  the append itself just made, have their own names left unsynced.
+  audit, a waived render's use row, a rescue load's certificate) says it is in
+  the ledger and may not survive a power cut, never that it was not written or
+  that the denial stands. A consent whose grant row answered so is refused all
+  the same, since no consent may outlive its audit row; a standing or
+  environment bypass still applies, as it does when its row is not written, and
+  the next bypass writes its row again. A revoke whose row answered so, or was
+  not written at all, revokes all the same ("Revokes go first", above), with a
+  200 whose `notice` says which. The two capacity certificates answer False as
+  before, and the repair stops there with exit 2. A failed fsync of the row
+  itself is a plain write failure (False, and the words of a row not written),
+  though a new reader may still read the row. A writer that holds the lock
+  reads the path again: if it names another file than the one locked (the
+  ledger deleted, moved aside or replaced while the writer waited) the writer
+  opens the path again, and after 3 such tries (`gate_ledger_io._OPEN_TRIES`)
+  fails with no row written. A tool that takes no lock can still replace the
+  ledger between that check and the write, and a link in the output path has
+  its own name left unsynced, because the append syncs only the folder it leads
+  to.
 - An ordinary abort on an undeliverable Worker actor (`WorkerDeliveryError`,
   issue #47) sends no worker-policy update: the actors that would take it are
   gone, and the stale mesh refuses every price until it is replaced.
@@ -3379,16 +3407,20 @@ Identity Gate node always defers it. Any doubt keeps the eager load: a Fleet
 consumer, a node the walk does not know, a linked LoRA widget, a projected
 capacity-rescue consent, or an error. A BasicScheduler (DGX Monarch) also keeps
 it: the scheduler loads the model on the Workers to compute its sigmas before
-any ceremony, and the model sampling object it reads comes from a loaded
-model, so a graph with one still loads the file twice. No trust claim changes: the ceremony
-still unloads every rank and loads its first leg from the file, now once, and a
-loader-time placement never stands in for that leg. The loader's own price is
-unchanged; the deferred load comes where the ceremony's
-reload came before, after the driver stack, and the Worker's load-time
-capacity check prices it. A deferred load writes nothing to the residency
-record (`nodes/residency_record.py`), which records loads and dispatches
-only when they run, so the render site counts that load as still to come ("A
-model load still to come", below).
+any ceremony, and the model sampling object it reads comes from a loaded model,
+so a graph with one still loads the file at least twice. A file of a family
+that `slab_weights=auto` vouches for (Krea 2, FLUX.2) loads a third time when
+the loader placed it on slab residency: with neither a PASS nor a
+capacity-rescue consent the scheduler is authorized for stock residency only,
+and a slab resident does not survive that policy. No trust claim changes: the
+ceremony still unloads every rank and loads its first leg from the file, now
+once, and a loader-time placement never stands in for that leg. The loader's
+own price is unchanged; the deferred load comes where the ceremony's reload
+came before, after the driver stack, and the Worker's load-time capacity check
+prices it. A deferred load writes nothing to the residency record
+(`nodes/residency_record.py`), which records loads and dispatches only when
+they run, so the render site counts that load as still to come ("A model load
+still to come", below).
 
 **Two windows, not one sum.** The loader checks two peaks separately. The
 transient window covers loading against MemAvailable minus the reserve: a
@@ -5519,9 +5551,12 @@ Skills call `dgxm` rather than reimplementing operations.
   follows, and the value every template holds, its default. The row leaves
   when the support floor passes the release that added the widget. A reader
   that maps `widgets_values` by a running ComfyUI's order re-reads with the
-  row only when the values outrun that order, and drops the widget only at
-  that value; the frontend extension restores the node by name. The canary
-  requires that value on every ComfyUI it runs against.
+  row only when the values outrun that order, and drops the widget only at that
+  value; the frontend extension restores the node by name. On every node it
+  restores by name, a saved choice this ComfyUI does not list stays as saved,
+  so ComfyUI reports it and refuses the prompt; the extension never puts
+  another file, sampler or option in its place. The canary requires that value
+  on every ComfyUI it runs against.
 - A model-family forward that ComfyUI rebuilt between releases this project
   supports keeps one stock form per construction
   (`comfy_forward_contracts.STOCK_FORMS`). A module constant that only that

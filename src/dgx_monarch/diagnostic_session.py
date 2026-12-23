@@ -131,6 +131,18 @@ class Capture:
         if cursor is not None and sequence < cursor:
             self.gap("identity_changed")
             cursor = None
+        # Above the cursor a row is new whatever its date, so a clock set during the capture
+        # drops none. A stream's first rows are dated by their own process's clock, and two
+        # boxes can differ by more than a capture lasts, so the start is read on that clock:
+        # early by the snapshot's age, and wrong only if the clock was set since the start.
+        # Without the snapshot's own time, this clock dates them.
+        observed = _number(block.get("observed_at"))
+        if cursor is not None:
+            began = 0.0
+        elif observed is not None:
+            began = observed - (self.duration_s - self.remaining_s)
+        else:
+            began = self.started_at
         for row in rows[-MAX_RECENT:]:
             if not isinstance(row, dict):
                 self.gap("invalid_event")
@@ -147,7 +159,7 @@ class Capture:
                 self.gap("ring_evicted")
             cursor = seq
             # First observation must not relabel old timings as a new capture.
-            if finished < self.started_at:
+            if finished < began:
                 continue
             event = {"name": row["phase"], "cat": "dgxm", "ph": "X",
                      "ts": (finished - duration) * 1_000_000, "dur": duration * 1_000_000,
@@ -224,7 +236,8 @@ class Capture:
                     "stop_reason": self._stopped or ("deadline" if self.done else "snapshot"),
                     "samples": self._samples, "max_events": self.max_events,
                     "max_bytes": self.max_bytes, "coverage": "best_effort_telemetry_snapshots",
-                    "clock_scope": "per-process durations; cross-host ordering depends on clock synchronization",
+                    "clock_scope": ("per-process durations; cross-host ordering depends on clock "
+                                    "synchronization; a phase that ended just before the start can be included"),
                     "gaps": dict(self._gaps), "identity_coverage": "partial" if missing_identity else "reported",
                     "partial": bool(self._gaps) or self._stopped is not None or missing_identity},
                 "identities": {name: dict(value) for name, value in self._identities.items()},
@@ -275,11 +288,14 @@ def validate_destination(destination: str | Path) -> Path:
     """Refuse an unusable artifact path before any capture time is spent.
 
     ``export`` repeats this check and still creates the file with O_EXCL and
-    O_NOFOLLOW, so a path that appears during the capture is refused too.
+    O_NOFOLLOW, so a path that appears during the capture is refused too. A
+    ``..`` is followed only once no directory of the path as typed is a link.
     """
     try:
-        output = Path(destination).expanduser().absolute()
-        usable = output.parent.resolve() == output.parent and output.parent.is_dir()
+        typed = Path(destination).expanduser().absolute()
+        usable = (typed.parent.is_dir()
+                  and not any(part.is_symlink() for part in (typed.parent, *typed.parent.parents)))
+        output = typed.parent.resolve() / typed.name
     except (OSError, RuntimeError):
         # resolve() raises RuntimeError naming the path for a symlink loop, and
         # expanduser() does for an unknown ~user; the fixed sentence names neither.

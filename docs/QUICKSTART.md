@@ -39,17 +39,18 @@ selects a topology for the requested resolution and logs its choice. Without
 ## 2. Only some nodes move to the cluster
 
 DGX Monarch versions of model operations run on the mesh: the diffusion-model
-loader, LoRA loader, samplers, guiders, Model Sampling SD3, Skip Layer
-Guidance, and Basic Scheduler. Templates include the DGX Monarch shift and
-skip nodes where needed; the stock nodes cannot accept a mesh model. The CLIP
-loader, text encodes, empty latent, VAE decode, and save nodes remain in the
-ComfyUI process on both paths and have no cluster variant.
+loader, LoRA loader, samplers, guiders, Model Sampling SD3,
+ModelSamplingMiniMaxH3, MiniMax H3 Context Windows, Qwen Image 2.1 Cache, Skip
+Layer Guidance, and Basic Scheduler. Templates include the DGX Monarch shift
+and skip nodes where needed; the stock nodes cannot accept a mesh model. The
+CLIP loader, text encodes, empty latent, VAE decode, and save nodes remain in
+the ComfyUI process on both paths and have no cluster variant.
 
 On Queue, the driver reports each stock-node replacement by node id and whether
 Init is missing. The advice neither blocks the queue nor edits the graph.
 [TROUBLESHOOTING.md #63](TROUBLESHOOTING.md#63-a-toast-at-queue-time-says-the-workflow-is-missing-dgx-monarch-nodes)
 contains the replacement list, the three nodes with no one-for-one swap, and
-the one swap that carries a condition.
+the two swaps that carry a condition.
 
 ## 3. Open a template instead of building one
 
@@ -81,14 +82,15 @@ in `models/diffusion_models`, `clip_l.safetensors` and
 `dgx-monarch-ltx25-i2v-guide`; take theirs from `dgx-monarch-ltx25-t2v`.
 
 Templates carry placeholder filenames, not model downloads. Put the files in
-place and select them on the loader widgets before you queue. The images,
-clips and music the input nodes name do come with the pack: at start it copies
-each one ComfyUI's input folder lacks and never replaces a file already there
-(set `DGXM_DEMO_INPUTS=off` to skip this); a demo file you delete comes back
-at the next start unless the switch is off. They are drawn shapes, a stick
-figure and a synthetic music loop, so a template opens and runs; load your own
-images, clips and music for real work. If a family is
-blocked, its Note says so and names the
+place and select them on the loader widgets before you queue. A loader keeps a
+name your ComfyUI does not list, and ComfyUI refuses the prompt until you
+select a file it has. The images, clips and music the input nodes name do come
+with the pack: at start it copies each one ComfyUI's input folder lacks and
+never replaces a file already there (set `DGXM_DEMO_INPUTS=off` to skip this);
+a demo file you delete comes back at the next start unless the switch is off.
+They are drawn shapes, a stick figure and a synthetic music loop, so a template
+opens and runs; load your own images, clips and music for real work. If a
+family is blocked, its Note says so and names the
 [TROUBLESHOOTING.md](TROUBLESHOOTING.md) entry that explains the hold; the Wan
 SCAIL Preview graph includes this warning.
 

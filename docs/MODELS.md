@@ -426,30 +426,31 @@ it there, as for Create Video's `chroma_subsampling` below
 
 For dm-cfg2, use the unconditional loader, dual-model guider and custom
 sampler; leave the negative input unconnected for the text-free unconditional
-pass. Each rank holds one checkpoint; single/DP instead keeps both on each
-rank. Leave the resident-adoption input unconnected under dm-cfg2. The shipped
-workflow leaves `sync_ulysses` on, as every shipped workflow does. Until 1.5.0
-it shipped with the setting off. The setting changes nothing on xfuser 0.7.0
-or 0.8.0, whose Ulysses all-to-all never receives it
-([Adapters](ADAPTERS.md#what-an-adapter-provides)), but it is part of a
-setup's identity, so that one difference rebuilt the setup on every move
-between this workflow and another on the same topology, and both models loaded
-from disk on the way back
-([TROUBLESHOOTING #33](TROUBLESHOOTING.md#33-a-live-topology-or-residency-policy-change-times-out-while-retiring-a-large-resident)).
+pass. Connect both loaders to one DGX Monarch Init. Since 1.5.0 the dual-model
+guider refuses two loaders whose Init nodes hold different settings; 1.4.0 used
+the conditional model's Init and ignored the other. Each rank holds one
+checkpoint; single/DP instead keeps both on each rank. Leave the
+resident-adoption input unconnected under dm-cfg2. The shipped workflow leaves
+`sync_ulysses` on, as every shipped workflow does. Until 1.5.0 it shipped with
+the setting off. The setting changes nothing on xfuser 0.7.0 or 0.8.0, whose
+Ulysses all-to-all never receives it
+([Adapters](ADAPTERS.md#what-an-adapter-provides)), but it is part of a setup's
+identity, so that one difference rebuilt the setup on every move between this
+workflow and another on the same topology, and both models loaded from disk on
+the way back ([TROUBLESHOOTING #33](TROUBLESHOOTING.md#33-a-live-topology-or-residency-policy-change-times-out-while-retiring-a-large-resident)).
 A workflow saved from the older template keeps the old setting; turn it on in
 the Init node to match. The first render after this change runs the identity
 gate again, because a gate verdict covers one setting. The records under Test
 results were taken with it off. With it on the shipped graph gave the same
-latent on 2026-11-12 (dev `e77694c`, the first Spark under its stability
-clock cap, max 2100 MHz, highest reading 2093 MHz), and its unconditional
-model stayed loaded across a render of another template
-([VALIDATION](VALIDATION.md#found-on-the-release-build)). The first render of this
-dual-model graph runs the identity gate over both models, and its PASS covers
-only that pair; on cfg2 the gate cannot run, so a cfg2 render uses stock
-residency. Its
-JSON caption reaches CLIP Text Encode through a link from Text (Multiline):
-typed into CLIP Text Encode's own box, the browser's dynamic prompt pass would
-strip its braces. On a Ulysses or ring topology the worker
+latent on 2026-11-12 (dev `e77694c`, the first Spark under its stability clock
+cap, max 2100 MHz, highest reading 2093 MHz), and its unconditional model
+stayed loaded across a render of another template
+([VALIDATION](VALIDATION.md#found-on-the-release-build)). The first render of
+this dual-model graph runs the identity gate over both models, and its PASS
+covers only that pair; on cfg2 the gate cannot run, so a cfg2 render uses stock
+residency. Its JSON caption reaches CLIP Text Encode through a link from Text
+(Multiline): typed into CLIP Text Encode's own box, the browser's dynamic
+prompt pass would strip its braces. On a Ulysses or ring topology the worker
 runs TORCH_FLASH in place of a cuDNN or sage kernel named on the Init node,
 because neither carries head dimension 256.
 

@@ -4,16 +4,17 @@ from __future__ import annotations
 from typing import Any
 
 from .. import box_names, capacity_agreement, capacity_reply, mesh_setup
+from ..actor.sigma_load import single_model_authority
 from ..actor.sigma_load import validate_inputs as validate_inputs
 from ..adapters import family_supports_dual_model_cfg
 from ..loader_options import validate_model_spec_weight_dtype
-from ..mesh_residency import RESIDENCY_MODE_CAPACITY_CONSENT
 from . import (
     attention_waiver_preflight,
     consent_projection,
     consent_waiver,
     gate_identity,
     model_patch_preflight,
+    refusal_lead,
     render_preflight,
     render_quarantine,
     residency_record,
@@ -22,19 +23,17 @@ from .common import _process_gate_verdict, resolve_sample_attention
 
 
 def _authorize(model, handle, topo):
-    # No latent, second model, guidance or sampling ceremony exists at this point.
-    projection = getattr(model.mesh, "_projection_state", None)
-    original = model.mesh.worker_args
-    model = gate_identity.model_with_worker_overrides(model, {}, handle=handle)
-    # A grant projected by an earlier loader must not enable this load by itself.
-    projected = (isinstance(projection, consent_projection.ProjectionState)
-                 and projection.policy is original and original.get("slab_weights") is True
-                 and bool(projection.checkpoint))
-    if projected and isinstance(projection, consent_projection.ProjectionState) and projection.checkpoint != model.unet_name:
-        if projection.present:
-            model.mesh.worker_args["slab_weights"] = projection.previous
-        else:
-            model.mesh.worker_args.pop("slab_weights", None)
+    """Authorize the conditional load by the sampler's own rules (nodes/render_submit.py).
+
+    No latent, second model, guidance or sampling ceremony exists at this point.
+    A capacity rescue is read from the graph's shared policy as the sampler reads
+    it: the grant is looked up for this checkpoint, options and LoRA stack, and a
+    projection whose files or stack changed is taken back. A copied policy would
+    hide the projection's record and leave a stale grant in force.
+    """
+    # The handle can be a healed one; the policy dict and its projection stay the graph's.
+    model = render_preflight._model_with_bound_handle(model, handle)
+    consent_projection.project_for_render(model)
     attention = resolve_sample_attention(model.mesh.attention, False)
     model_patch_preflight.preflight_shift_node(model)
     model_patch_preflight.preflight_lora_quant(model)
@@ -46,18 +45,9 @@ def _authorize(model, handle, topo):
     authorization = gate_identity.authorize_normal_render(
         model, handle, gate_active=False, session_verdict=_process_gate_verdict,
         resolved_topology=topo, resolved_attention=attention)
+    refusal_lead.note_if_slab_dropped(model.mesh.worker_args, authorization.worker_args)
     consent_waiver.assert_ceremony_not_blocked(model, handle, authorization)
-    if (authorization.residency_mode == RESIDENCY_MODE_CAPACITY_CONSENT
-            or (projected and isinstance(projection, consent_projection.ProjectionState)
-                and projection.checkpoint == model.unet_name
-                and authorization.residency_mode != "required")):
-        raise RuntimeError(
-            "Basic Scheduler (DGX Monarch) needs the model before the render and cannot "
-            "verify a capacity rescue. For a supported single-model graph, use KSampler "
-            "(DGX Monarch) to apply the grant during rendering. If you need custom SIGMAS, "
-            "use a checkpoint that fits without capacity rescue.")
-    if (authorization.residency_mode not in ("stock", "required", "operator_off")
-            or (authorization.residency_mode == "required") != (authorization.residency_grant is not None)):
+    if not single_model_authority(authorization.residency_mode, authorization.residency_grant):
         raise RuntimeError("No single-model authorization for this scheduler load")
     validate_model_spec_weight_dtype(authorization.model_request)
     return authorization, attention

@@ -223,7 +223,7 @@ def _synthetic_submit(patch, capture):
         return "ideogram4", "bf16"
 
     patch.setattr(model_patch_preflight, "_sniffed_checkpoint", header)
-    patch.setattr("dgx_monarch.attention_pin_scope.read_safetensors_pin_configs", lambda _path: {})
+    patch.setattr("dgx_monarch.attention_pin_scope.read_safetensors_pin_configs", lambda _path, **_kw: {})
     patch.setitem(sys.modules, "folder_paths", types.SimpleNamespace(
         get_full_path=lambda kind, name: name + ".sft"))
     patch.setattr(residency_record, "_SLOTS", {})

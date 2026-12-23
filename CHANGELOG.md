@@ -1293,6 +1293,18 @@ sections after them list every change.
   Before, after another tab dismissed a card and the render raised it again,
   the first Accept in the first tab was refused
   ([TROUBLESHOOTING #53](docs/TROUBLESHOOTING.md#53-a-render-failed-and-the-panel-is-asking-for-one-click)).
+- A workflow or template that names a model, LoRA, sampler, scheduler or option
+  this ComfyUI does not list opens in ComfyUI with that name kept on its DGX
+  Monarch node, and ComfyUI refuses the prompt until you select one it has.
+  Before, the node took the first file in the list, or the option's default,
+  with no message: the render used another file, and the next save lost the
+  name ([QUICKSTART](docs/QUICKSTART.md)).
+- The ComfyUI panel says how a consent click ended. A click the driver refuses
+  as it withdraws the card keeps its reason on screen until you queue again,
+  the panel waits 30 s for an answer the driver can take 20 s to give (it
+  waited 15 s), and "Queue this graph again" says "queued" only when ComfyUI
+  accepted the prompt ([TROUBLESHOOTING
+  #53](docs/TROUBLESHOOTING.md#53-a-render-failed-and-the-panel-is-asking-for-one-click)).
 - The ComfyUI panel's "always" box belongs to one card: a card that replaces
   one dismissed here or answered in another tab, or one whose dismiss
   failed, starts unchecked, and the same card keeps its check across polls.
@@ -1714,17 +1726,16 @@ sections after them list every change.
   named for what it is. The render record read it as `comfy_kitchen_sol` with
   no tau, because ComfyUI binds it through Sol's function; it now reads
   `comfy_kitchen_spark keep=20%`, the share read at the pin. Where the pin
-  would run it refuses class K with no waiver card: the Sol-Attn waiver is
-  keyed by checkpoint, topology and world, not by kernel and share, so a
-  grant made for another kernel would have let spark run. Sequence-parallel
-  topologies drop the pin as before, and on one GPU the checkpoint's own pin
-  runs as stock runs it; the refusal names both. The sweep matrix reads spark
-  support from `comfy/ldm/modules/attention.py` under `comfy_dir`. On ComfyUI
-  0.45 to 0.47 it skips spark and falls through to the next kernel or none. On
-  0.48.0 and later it binds valid shares and drops a set whose kept share is not
-  between 0 and 100. Where `comfy_dir` does not establish spark support, it
-  drops a set whose pin reaches spark rather than assuming modern support, while
-  resolving non-spark sets normally
+  would run it refuses class K with no waiver card: no card, stamp or audit row
+  is built for it yet, and a grant made for another kernel does not cover it.
+  Sequence-parallel topologies drop the pin as before, and on one GPU the
+  checkpoint's own pin runs as stock runs it; the refusal names both. The sweep
+  matrix reads spark support from `comfy/ldm/modules/attention.py` under
+  `comfy_dir`. On ComfyUI 0.45 to 0.47 it skips spark and falls through to the
+  next kernel or none. On 0.48.0 and later it binds valid shares and drops a
+  set whose kept share is not between 0 and 100. Where `comfy_dir` does not
+  establish spark support, it drops a set whose pin reaches spark rather than
+  assuming modern support, while resolving non-spark sets normally
   ([TROUBLESHOOTING #117](docs/TROUBLESHOOTING.md#117-a-render-refuses-because-the-checkpoint-or-a-lora-pins-an-attention-kernel)).
 - The sweep workflow converter (`benchmark/sweep/convert.py`) now refuses
   malformed workflow roots, `nodes` or `links` lists, node objects, sockets,
@@ -2459,6 +2470,19 @@ sections after them list every change.
   INCONCLUSIVE with nothing to compare, as a KSampler graph does; a LoRA,
   explicit slab, comfy-managed residency or a `*+fsdp` preset gets a real
   comparison ([TROUBLESHOOTING #61](docs/TROUBLESHOOTING.md#61-the-first-render-took-minutes-and-the-next-one-took-seconds)).
+  On a `*+fsdp` preset a graph that takes its sigmas from Basic Scheduler (DGX
+  Monarch) still needs a PASS from the Identity Gate node first, because that
+  node loads the model before the sampler can run the check.
+- Basic Scheduler (DGX Monarch) loads under the authorization a render gets.
+  Every rank prices the load first, and a capacity rescue accepted in the panel
+  covers it under the same checks, for the same checkpoint file. A LoRA stack
+  is covered only with `auto_gate=off`, as at the samplers. The notice at Queue
+  now names Dual Model Guider (DGX Monarch) and Qwen Image 2.1 Cache (DGX
+  Monarch), says which loader the second model needs, and says that a stock
+  node on the model line with no DGX Monarch version has to come out. Dual
+  Model Guider (DGX Monarch) now refuses two loaders whose Init nodes hold
+  different settings, where 1.4.0 used the conditional model's Init and ignored
+  the other. Connect both loaders to one DGX Monarch Init ([TROUBLESHOOTING #63](docs/TROUBLESHOOTING.md#63-a-toast-at-queue-time-says-the-workflow-is-missing-dgx-monarch-nodes)).
 - A dual-model render (Ideogram 4) runs the first-use gate over both of its
   models. The proof is the dual render itself, and its PASS binds both
   checkpoints and LoRA stacks under a combination key of its own, so it grants
@@ -2531,6 +2555,16 @@ sections after them list every change.
   written or kept. A consent whose audit row met this is still refused, and
   the repair still stops there with exit 2. A non-finite number is written as
   null.
+- The gate ledger follows a linked ComfyUI output folder, as ComfyUI does when
+  it saves, so an output folder that is a link to another disk, or lies below
+  one, keeps its checks, consents and residency settings. A link whose target
+  is missing, such as one to a disk that is not mounted, is refused rather than
+  followed onto the disk below, and nothing is made there. Unlike 1.4.0, a link
+  at the ledger's own name, `dgxm_gate_ledger.jsonl`, is refused too: move the
+  file it leads to into its place. A folder above the output folder that this
+  account may enter but not list is no obstacle. When the ledger cannot be read
+  or written, the ComfyUI log now names the cause and the path, and the answer
+  to a refused consent points to that log ([TROUBLESHOOTING #5](docs/TROUBLESHOOTING.md#5-loads-fail--oom-on-uma-boxes-dgx-spark-etc)).
 - Turning Auto-allow capacity rescue off, like revoking one consent, now takes
   effect first and writes its audit row after, as best it can: turning a
   bypass off is the safe direction, so the ledger may show a grant that
@@ -2685,9 +2719,12 @@ sections after them list every change.
   refusal for the Kandinsky 5 Pro template, priced while the first copy's host
   memory still counted. The loader now leaves the load to the gate's first
   proof render when the gate will run. A graph with a BasicScheduler (DGX
-  Monarch) still loads twice, because the scheduler loads the model to compute
-  its sigmas before the gate; no shipped template uses one. The gate, its
-  verdict and the render are unchanged ([TROUBLESHOOTING #61](docs/TROUBLESHOOTING.md#61-the-first-render-took-minutes-and-the-next-one-took-seconds)).
+  Monarch) still loads at least twice, because the scheduler loads the model to
+  compute its sigmas before the gate. A Krea 2 or FLUX.2 file that the loader
+  placed on slab residency loads a third time, because the scheduler runs on
+  stock residency until a PASS or an accepted capacity rescue covers the
+  combination. No shipped template uses the node. The gate, its verdict and the
+  render are unchanged ([TROUBLESHOOTING #61](docs/TROUBLESHOOTING.md#61-the-first-render-took-minutes-and-the-next-one-took-seconds)).
 - A LoRA renders as it does in stock ComfyUI. The Workers baked a LoRA with
   ComfyUI's classic merge, the math stock runs only with DynamicVRAM off,
   while stock's default applies a LoRA when a layer casts its weight, in the
@@ -4547,7 +4584,30 @@ sections after them list every change.
   parallelism) the Workers now cross the cancel at each step boundary, beside
   data parallelism within each data-parallel group, and a Worker cancelled
   before sampling passes the cancel to its peers in the first exchange they
-  reach. The driver still recycles after an interrupt for now.
+  reach. When every Worker confirms the cancel, the fleet and its loaded models
+  stay for the next render; a Fleet run, or a cancel that any Worker did not
+  confirm, still recycles.
+- Fix: the driver no longer refuses a render for an attention kernel that a
+  LoRA names in a key ComfyUI skips: one that does not start with
+  `diffusion_model.`, or, in the BFL, MOSS-Image and USO control LoRA formats,
+  one that does. The render ended before the load with a waiver card, or with
+  none for spark, although no pinned kernel would have run. The refusal for a
+  kernel that does run now says what the waiver covers: the checkpoint with its
+  LoRA stack, the topology and world, and exactly those kernels with their
+  parameters ([TROUBLESHOOTING #117](docs/TROUBLESHOOTING.md#117-a-render-refuses-because-the-checkpoint-or-a-lora-pins-an-attention-kernel)).
+  `dgxm diagnostics` and Studio's capture no longer drop the phases of a Worker
+  whose clock is behind while calling the capture complete, nor add old ones
+  from a Worker whose clock is ahead, and an `--output` path may contain `..`,
+  which was refused as a symbolic link
+  ([CLUSTER.md](docs/CLUSTER.md#monarchdiagnostics)).
+- Fix: a Cancel while a dual-model render bakes its LoRAs into the loaded
+  weights no longer breaks the next render. The Worker kept the half baked
+  model, blocked its slot and still answered a clean cancel, so the next render
+  failed with "a previous unload failed" though no unload had been tried. The
+  Worker now drops that model, and the next render loads it again. The same
+  holds when a cancel or a changed file stops a load or a LoRA swap in its last
+  checks. A cancel that leaves the Worker unable to load recycles the fleet
+  instead of counting as clean ([TROUBLESHOOTING #22](docs/TROUBLESHOOTING.md#22-a-previous-model-load-could-not-be-cleaned-up--model-reuse-is-blocked)).
 - Fix: a slab arena's memory descriptor closes on exec, so a process a Worker
   starts never inherits it, and a stock-load refusal on a discrete GPU no
   longer suggests slab_weights=on, which cannot turn slab residency on there.

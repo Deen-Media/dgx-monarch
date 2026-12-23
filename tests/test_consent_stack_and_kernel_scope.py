@@ -849,6 +849,93 @@ def test_driver_preflight_refuses_uncovered_widget_sol_and_pins_before_setup_or_
     assert consent_pending.pending_cards() == []
 
 
+INT8 = {"attention": "comfy_kitchen_int8"}
+PIN_KEY = "blocks.0.self_attn.comfy_attention.config"
+# One tensor of each key set on which ComfyUI's convert_lora prefixes every key of a file.
+CONTROL_FORMATS = {
+    "bfl": ("img_in.lora_A.weight", "single_blocks.0.norm.key_norm.scale"),
+    "moss": ("video_embedder.weight", "layers.0.proj.q.lora_A.weight"),
+    "uso": ("single_blocks.37.processor.qkv_lora.up.weight", "double_blocks.18.processor.qkv_lora2.up.weight"),
+}
+
+
+def _stacked_lora(env_rig, tensors, *, preset="cfg2", world=2):
+    lora = env_rig.lora_dir / "stacked_pin.safetensors"
+    _write_safetensors(lora, tensors)
+    model = _model_spec(env_rig.ckpt, ({"name": lora.name, "strength": 1.0},), topology_preset=preset, world=world)
+    return lora, model, topology_from_preset(preset, world)
+
+
+@pytest.mark.parametrize("config", [INT8, {"attention": attention_pins.SPARK, "keep_percent": 30}])
+@pytest.mark.parametrize("preset,world", [("cfg2", 2), ("dp2", 2), ("single", 1)])
+@pytest.mark.parametrize("prefix", ["", "model.diffusion_model.", "transformer.", "diffusion_model.diffusion_model."])
+def test_a_lora_pin_key_comfyui_skips_asks_for_nothing(env_rig, prefix, preset, world, config):
+    """ComfyUI takes a LoRA's config key as written and skips one that names no module."""
+    lora, model, topo = _stacked_lora(env_rig, {prefix + PIN_KEY: _pin_entry(config)}, preset=preset, world=world)
+    attention_waiver_preflight.preflight_attention_waivers(model, {}, topo, "TORCH_FLASH", world)
+    assert consent_pending.pending_cards() == []
+    assert attention_pin_scope.predict_request_pin_scopes(model, {}, topo, world) == []
+    bare = _model_spec(env_rig.ckpt, (), topology_preset=preset, world=world)
+    assert not attention_pin_scope.loader_defers_for_waiver_preflight(bare, topo, world, lora_names=(lora.name,))
+    assert not graph_twins._loras_pin((lora.name,))
+
+
+def test_a_lora_pin_key_comfyui_stages_still_asks(env_rig):
+    lora, model, topo = _stacked_lora(env_rig, {"diffusion_model." + PIN_KEY: _pin_entry(INT8)})
+    with pytest.raises(UnsupportedModelError) as raised:
+        attention_waiver_preflight.preflight_attention_waivers(model, {}, topo, "TORCH_FLASH", 2)
+    card = consent_descriptor.parse(str(raised.value))
+    assert card is not None and card.memo_context["kernel"] == "pin:comfy_kitchen_int8"
+    bare = _model_spec(env_rig.ckpt, (), topology_preset="cfg2", world=2)
+    assert attention_pin_scope.loader_defers_for_waiver_preflight(bare, topo, 2, lora_names=(lora.name,))
+    assert graph_twins._loras_pin((lora.name,))
+
+
+@pytest.mark.parametrize("keys", CONTROL_FORMATS.values(), ids=CONTROL_FORMATS)
+def test_in_a_control_lora_the_bare_pin_key_is_the_one_that_asks(env_rig, keys):
+    """convert_lora puts ``diffusion_model.`` before every key there, one that has it already included."""
+    weights = {key: _dummy_weight(i) for i, key in enumerate(keys, start=1)}
+    _lora, model, topo = _stacked_lora(env_rig, {**weights, PIN_KEY: _pin_entry(INT8)})
+    with pytest.raises(UnsupportedModelError, match="comfy_kitchen_int8"):
+        attention_waiver_preflight.preflight_attention_waivers(model, {}, topo, "TORCH_FLASH", 2)
+    _stacked_lora(env_rig, {**weights, "diffusion_model." + PIN_KEY: _pin_entry(INT8)})
+    attention_waiver_preflight.preflight_attention_waivers(model, {}, topo, "TORCH_FLASH", 2)
+
+
+def test_a_skipped_lora_key_leaves_the_checkpoints_own_pin_alone(env_rig):
+    """One GPU runs the checkpoint's pins as stock does; a pair asks for those pins and no other."""
+    pinned = env_rig.diff_dir / "pinned_beside_skipped_key.safetensors"
+    _write_safetensors(pinned, {"blocks.0.w": _dummy_weight(3), PIN_KEY: _pin_entry(INT8)})
+    lora = env_rig.lora_dir / "skipped_keys.safetensors"
+    _write_safetensors(lora, {
+        PIN_KEY: _pin_entry({"attention": "comfy_kitchen_sol", "tau": 0.6}),
+        "blocks.1.self_attn.comfy_attention.config": ("U8", [4], b"{bad"),
+    })
+    stack = ({"name": lora.name, "strength": 1.0},)
+    alone = _model_spec(pinned, stack, topology_preset="single", world=1)
+    attention_waiver_preflight.preflight_attention_waivers(
+        alone, {}, topology_from_preset("single", 1), "TORCH_FLASH", 1)
+    pair = _model_spec(pinned, stack, topology_preset="cfg2", world=2)
+    entries = attention_pin_scope.predict_request_pin_scopes(pair, {}, topology_from_preset("cfg2", 2), 2)
+    assert [(e.summary.approximate_scope(), e.summary.checkpoint_only) for e in entries] == [
+        ("pin:comfy_kitchen_int8", True)]
+
+
+def test_both_pin_refusals_say_the_grant_covers_the_exact_kernels(env_rig):
+    pinned = env_rig.diff_dir / "pinned_for_text.safetensors"
+    _write_safetensors(pinned, {"blocks.0.w": _dummy_weight(4), PIN_KEY: _pin_entry(INT8)})
+    model = _model_spec(pinned, (), topology_preset="cfg2", world=2)
+    with pytest.raises(UnsupportedModelError) as driver:
+        attention_waiver_preflight.preflight_attention_waivers(
+            model, {}, topology_from_preset("cfg2", 2), "TORCH_FLASH", 2)
+    with pytest.raises(UnsupportedModelError) as worker:
+        attention_pins.assert_waived(
+            attention_pins.summarize([make_patcher([Block(int8())])], sequence_parallel=False), CFG2)
+    for raised in (driver, worker):
+        assert ("covers this checkpoint with its LoRA stack, this topology and world, and exactly "
+                "these kernels with their parameters") in str(raised.value)
+
+
 def test_render_submit_sigma_load_and_eager_loader_avoid_loading_uncovered_requests(env_rig, monkeypatch):
     pinned_ckpt = env_rig.diff_dir / "pinned_sol.safetensors"
     _write_safetensors(pinned_ckpt, {

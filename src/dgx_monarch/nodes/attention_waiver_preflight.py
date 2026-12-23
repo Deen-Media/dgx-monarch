@@ -141,7 +141,7 @@ def _preflight_pinned_attention(
     model: Any, request: Mapping[str, Any] | None, topo: Any, world: object,
 ) -> None:
     from ..adapters.base import UnsupportedModelError
-    from ..attention_pins_source import ALONE_SOURCE
+    from ..attention_pins_source import ALONE_SOURCE, PIN_REMEDIES
 
     try:
         entries = attention_pin_scope.predict_request_pin_scopes(model, request, topo, world)
@@ -191,10 +191,7 @@ def _preflight_pinned_attention(
                 "parallelism, so ComfyUI runs each pinned kernel as it does on one GPU. "
                 f"{ALONE_SOURCE if alone else ''}What each kernel does: {risks}. An "
                 "approximate kernel is known-wrong math by construction, so this refuses by "
-                "default. Two remedies: grant the Sol-Attn accuracy waiver for this checkpoint, "
-                "topology and world, which stamps the output, or pick a sequence-parallel "
-                "topology such as uly2, where dgx-monarch drops the pin and the Init widget's "
-                "kernel runs (exact under TORCH_FLASH).",
+                f"default. {PIN_REMEDIES}",
                 guard=_SOL_ATTN_PIN_GUARD,
                 waivable=True,
                 panel_action=accuracy_waiver.panel_action(_SOL_ATTN_PIN_GUARD),

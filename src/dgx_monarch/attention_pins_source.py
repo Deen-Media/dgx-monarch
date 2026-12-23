@@ -16,13 +16,15 @@ keeps the class-K Sol-Attn waiver. "Its own" is read strictly:
 ``forward_modules`` names that module once per path, and both this check and
 the render record (``attention_pins.effective_pins``) read it, so the kernel the
 record names and the one the waiver asks about are the one the forward runs.
+``lora_pin_paths`` answers the same question before any load, from a LoRA's header:
+which of its config keys ComfyUI will stage.
 
 Cost: one attribute chain per pinned path and per backed-up pin path, about 50
 on the largest pinned file; no module walk. Standard library only.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any, Final
 
 # In a world of one GPU only a pin the checkpoint's header did not set reaches
@@ -30,7 +32,34 @@ from typing import Any, Final
 ALONE_SOURCE: Final = ("In a world of one GPU the checkpoint's own pins run as stock runs them and "
                        "ask nothing; this stack's LoRA changes the checkpoint's pins, or a live "
                        "attention module differs from the checkpoint's. ")
+# How to clear the class-K raise, one text for the Worker's guard and the driver's preflight.
+PIN_REMEDIES: Final = (
+    "Two remedies: grant the Sol-Attn accuracy waiver, which stamps the output and covers this "
+    "checkpoint with its LoRA stack, this topology and world, and exactly these kernels with their "
+    "parameters, or pick a sequence-parallel topology such as uly2, where dgx-monarch drops the "
+    "pin and the Init widget's kernel runs (exact under TORCH_FLASH).")
 PATCH, BACKUP, LIVE = "patch", "backup", "live"
+# The name every module path of a loaded model starts with, as ComfyUI's patcher reads it.
+_ROOT: Final = "diffusion_model."
+
+
+def lora_pin_paths(names: Collection[str]) -> dict[str, str]:
+    """The pin config keys of a LoRA file that ComfyUI stages, each with its module path.
+
+    ComfyUI resolves a LoRA's ``.config`` key as the file spells it and skips one that
+    names no module (``load_lora``, ``ModelPatcher.add_patches``). So a key without the
+    ``diffusion_model.`` prefix, or with another one before it, pins nothing. In the
+    control formats whose every key convert_lora prefixes, it is the bare key that counts.
+    A key for a module this model lacks still counts: a LoRA's header cannot tell, and
+    the driver must not miss a pin, or the Worker would refuse with no grant to find.
+    """
+    from .attention_pin_scope import PIN_CONFIG_SUFFIX
+    from .capacity_lora_bake import _comfy_rewrite
+
+    added = _ROOT if _comfy_rewrite(names.__contains__) == "whole" else ""
+    paths = {name: added + name.removesuffix(".config") for name in names if name.endswith(PIN_CONFIG_SUFFIX)}
+    return {name: path for name, path in paths.items()
+            if path.startswith(_ROOT) and not path.startswith(_ROOT * 2)}
 
 
 def _on_pin_path(path: Any) -> bool:

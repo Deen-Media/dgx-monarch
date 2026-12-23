@@ -4,15 +4,20 @@
 // labels; new consent kinds need no client-side copy.
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { ACCEPTED_TTL_MS, cardIsRenderable, consentPanelModel, consentSignature } from "./dgx_monarch_consent_model.js";
+import {
+    ACCEPTED_TTL_MS, cardIsRenderable, consentPanelModel, consentSignature, servedKeys,
+} from "./dgx_monarch_consent_model.js";
 import { button, el } from "./dgx_monarch_ui.js";
 
 const POLL_MS = 2500;
 const GET_TIMEOUT_MS = 5000;
-const POST_TIMEOUT_MS = 15000;
+// The route answers a click within 20 s and can save it until then, so the panel
+// waits longer: the server's answer arrives before the panel gives up.
+const POST_TIMEOUT_MS = 30000;
 const CAPACITY = "#facc15";
 const ACCURACY = "#f87171";
 const GRANTED = "#4ade80";
+const ACCEPT = "accept";
 const AUTO_KEY = "#auto_rescue";
 const AUTO_CLEAR_KEY = "#auto_clear";
 // A card whose accept runs a server action (card.runs) waits as long as that
@@ -43,6 +48,9 @@ const busyState = Object.create(null);
 // An action card's "always" checkbox, kept across re-renders of the card.
 const alwaysChecked = Object.create(null);
 const announced = new Set();
+// The last "Queue this graph again" click: the "Allowed" row it belongs to and
+// the id ComfyUI gave its request.
+let queueClick = null;
 
 function short(error) {
     return String((error && error.message) || error).slice(0, 120);
@@ -92,6 +100,7 @@ async function postConsent(body, timeoutMs = POST_TIMEOUT_MS) {
     const payload = await response.json().catch(() => ({}));
     if (!response.ok || !payload.ok) {
         const err = new Error(payload.detail || `HTTP ${response.status}`);
+        err.answered = true;
         if (typeof payload.notice === "string" && payload.notice) err.notice = payload.notice;
         throw err;
     }
@@ -148,7 +157,8 @@ async function answer(key, body, onDone, verbsKey) {
         // error never sits under a replaced card or a re-granted active row.
         state.labelId = typeof body.id === "string" ? body.id : null;
         state.labelRev = typeof body.grant_revision === "string" ? body.grant_revision : "";
-        state.action = body.action || null;
+        // The driver's own refusal of an accept outlives a card it withdrew.
+        state.action = error?.answered && body.action === ACCEPT ? "refused" : body.action || null;
         state.acceptedCardId = null;
     } finally {
         consentPollGen += 1;
@@ -201,7 +211,7 @@ function cardNode(row) {
     const primary = button(row.label || card.primary.label, accent);
     primary.disabled = row.busy;
     primary.onclick = () => {
-        const body = { action: "accept", key: card.key, id: card.id };
+        const body = { action: ACCEPT, key: card.key, id: card.id };
         if (always) body.always = always.checked;
         answer(card.key, body, (payload) => {
             const message = card.runs
@@ -262,7 +272,9 @@ function acceptedNode(row) {
     }
     box.appendChild(el("div", "", row.message));
     const controls = el("div", "margin-top:6px;");
-    const again = button("Queue this graph again", accent);
+    const again = button(row.queued ? "queued ✓" : "Queue this graph again", accent);
+    again.disabled = row.queued;
+    const entry = justAccepted[row.key];
     // This queues the workflow open in the tab now, as the Queue button does;
     // no stored prompt is replayed.
     again.title = "Queues the workflow open in this tab. If you switched workflow tabs since "
@@ -273,17 +285,47 @@ function acceptedNode(row) {
             return;
         }
         again.disabled = true;
+        const click = { entry, request: undefined };
+        queueClick = click;
         try {
+            // ComfyUI shows a refused prompt in its own message and queuePrompt
+            // returns as usual, as it does for a request that waits behind another
+            // submission. So only onPromptQueued marks the row queued.
             await app.queuePrompt(0, 1);
-            again.textContent = "queued ✓";
+            if (!entry.queued) {
+                again.textContent = "not queued yet; if ComfyUI shows a message, fix that and press again";
+                again.disabled = false;
+            }
         } catch (error) {
             again.textContent = `could not queue: ${short(error)}`;
             again.disabled = false;
         }
+        // ComfyUI took no request, so a later one is not this click's.
+        if (queueClick === click && click.request === undefined) queueClick = null;
     };
     controls.appendChild(again);
     box.appendChild(controls);
     return box;
+}
+
+// ComfyUI sends promptQueueing as it takes a request, then promptQueued under
+// the same id once it accepted a prompt of it. While another submission runs,
+// queuePrompt returns at once and promptQueued follows later.
+function onPromptQueueing(event) {
+    if (queueClick) queueClick.request ??= event.detail?.requestId;
+}
+
+function onPromptQueued(event) {
+    if (queueClick && event.detail?.requestId === queueClick.request) {
+        queueClick.entry.queued = true;
+        queueClick = null;
+    }
+    // A refused accept whose card is gone asks for this: queue the render again.
+    const served = servedKeys(consentState.payload);
+    for (const [key, state] of Object.entries(busyState)) {
+        if (state.action === "refused" && !served.has(key)) state.error = null;
+    }
+    renderZones(false);
 }
 
 function activeRowNode(row) {
@@ -390,7 +432,9 @@ function renderZones(force) {
     for (const row of model.rows) {
         if (row.type === "card") cards.appendChild(cardNode(row));
         else if (row.type === "accepted") cards.appendChild(acceptedNode(row));
-        else if (row.type === "malformed") {
+        else if (row.type === "refused") {
+            cards.appendChild(el("div", `font-size:11px;color:${ACCURACY};margin:6px 0;`, row.detail));
+        } else if (row.type === "malformed") {
             cards.appendChild(el("div", `font-size:11px;color:${ACCURACY};margin:6px 0;`,
                 `consent payload warning: ${row.detail}`));
         } else if (row.type === "error") {
@@ -462,11 +506,15 @@ function announce() {
     }
 }
 
-function forgetStaleLabels(payload) {
+function forgetStaleLabels(payload, fetched) {
     // Clear the label and error once the card or active grant they were
     // recorded against is gone or has a new identity. A notice may outlive its
     // row (a revoke removes the row it answers), so only a card or grant served
-    // again under that key with another id clears it.
+    // again under that key with another id clears it. So may the driver's
+    // refusal of an accept: it can withdraw the card in the same answer, and
+    // the reason then stays until the key is served again or a prompt is queued.
+    // A card still served by a payload fetched after the refusal was not
+    // withdrawn, so its reason goes with it as any other does.
     const served = Object.create(null);
     const servedActive = Object.create(null);
     const again = Object.create(null);
@@ -491,11 +539,13 @@ function forgetStaleLabels(payload) {
         if (state.labelId !== null && state.labelId !== undefined && (state.label || state.error)) {
             const keepPending = state.action !== "revoke"
                 && Object.hasOwn(served, key) && served[key] === state.labelId;
+            if (fetched && keepPending && state.action === "refused") state.action = ACCEPT;
+            const keepRefused = state.action === "refused" && !Object.hasOwn(again, key);
             const keepActive = state.action === "revoke"
                 && Object.hasOwn(servedActive, key)
                 && servedActive[key].id === (state.labelId || "")
                 && servedActive[key].rev === (state.labelRev || "");
-            if (!keepPending && !keepActive) {
+            if (!keepPending && !keepRefused && !keepActive) {
                 state.label = null;
                 state.error = null;
             }
@@ -554,7 +604,7 @@ async function refreshConsents(options) {
         const data = await response.json();
         if (gen !== consentPollGen) return;
         consentState = { payload: data, error: null };
-        forgetStaleLabels(consentState.payload);
+        forgetStaleLabels(consentState.payload, true);
     } catch (error) {
         if (gen !== consentPollGen) return;
         // Keep the last good payload so a failed poll does not drop a card mid-read.
@@ -589,6 +639,8 @@ export function startConsentPolling() {
     if (pollTimer) return;
     ensureZones();
     refreshConsents({ force: true });
+    api.addEventListener("promptQueueing", onPromptQueueing);
+    api.addEventListener("promptQueued", onPromptQueued);
     // Never cleared, like the panel's tab decoration: a user whose sidebar is
     // closed still gets the badge and the toast. Hidden tabs skip ticks and
     // refresh once when visible again.

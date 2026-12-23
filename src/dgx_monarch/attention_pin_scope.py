@@ -164,8 +164,9 @@ class SlotPinScope:
     pinned_by: str | None = None
 
 
-def read_safetensors_pin_configs(path: str) -> dict[str, Any]:
-    """Read bounded uint8 JSON ``.comfy_attention.config`` tensors directly from a safetensors file."""
+def read_safetensors_pin_configs(path: str, *, lora: bool = False) -> dict[str, Any]:
+    """Read a file's bounded uint8 JSON pin configs; of a ``lora``, only those ComfyUI stages."""
+    from .attention_pins_source import lora_pin_paths
     from .safetensors_header import (
         SafetensorsFileIdentity,
         _read_exact,
@@ -174,19 +175,17 @@ def read_safetensors_pin_configs(path: str) -> dict[str, Any]:
     )
 
     header = read_safetensors_header(path)
-    entries = [
-        (name, desc)
-        for name, desc in header.tensors.items()
-        if name.endswith(PIN_CONFIG_SUFFIX)
-    ]
-    if not entries:
+    paths = lora_pin_paths(header.tensors) if lora else {
+        name: _canonical_pin_path(name) for name in header.tensors if name.endswith(PIN_CONFIG_SUFFIX)}
+    if not paths:
         return {}
     fd = open_regular_file(path)
     try:
         if SafetensorsFileIdentity.from_stat(os.fstat(fd)) != header.file_identity:
             raise SafetensorsPinReadError(f"{os.path.basename(path)}: file changed before pin read")
         configs: dict[str, Any] = {}
-        for name, desc in sorted(entries):
+        for name, canonical in sorted(paths.items()):
+            desc = header.tensors[name]
             if desc.dtype != "U8" or desc.nbytes <= 0 or desc.nbytes > MAX_PIN_CONFIG_BYTES:
                 raise SafetensorsPinReadError(
                     f"{os.path.basename(path)}: invalid comfy_attention config tensor {name!r}"
@@ -207,7 +206,6 @@ def read_safetensors_pin_configs(path: str) -> dict[str, Any]:
                 raise SafetensorsPinReadError(
                     f"{os.path.basename(path)}: malformed comfy_attention JSON in {name!r}"
                 ) from exc
-            canonical = _canonical_pin_path(name)
             if canonical in configs:
                 raise SafetensorsPinReadError(
                     f"{os.path.basename(path)}: duplicate comfy_attention config path {canonical!r}"
@@ -234,12 +232,12 @@ def _configs_to_pins(configs: Mapping[str, Any], *, _spark_check: Any = None) ->
     return out
 
 
-def file_has_approximate_pin(path: str) -> bool:
+def file_has_approximate_pin(path: str, *, lora: bool = False) -> bool:
     """Whether ``path`` carries an approximate attention pin (unreadable headers fail closed as True)."""
     from . import attention_pins
 
     try:
-        configs = read_safetensors_pin_configs(path)
+        configs = read_safetensors_pin_configs(path, lora=lora)
     except Exception:
         return True
     if not configs:
@@ -274,7 +272,7 @@ def _slot_header_pins(
     for lora_path in lora_paths:
         if not _is_safetensors(lora_path):
             continue
-        lora_configs = read_safetensors_pin_configs(lora_path)
+        lora_configs = read_safetensors_pin_configs(lora_path, lora=True)
         if not lora_configs:
             continue
         checkpoint_only = False
@@ -492,7 +490,7 @@ def loader_defers_for_waiver_preflight(
 
                 for name in lora_names:
                     path = folder_paths.get_full_path("loras", name)
-                    if path and file_has_approximate_pin(str(path)):
+                    if path and file_has_approximate_pin(str(path), lora=True):
                         return True
             except Exception:
                 return True

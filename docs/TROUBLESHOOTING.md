@@ -872,7 +872,7 @@ identifies the missing evidence:
 | Reported condition | Next step |
 |---|---|
 | Incomplete artifact identity | Resolve the artifact identity before retrying. |
-| Unreadable ledger | Check the ComfyUI output directory on that host. |
+| Unreadable ledger | The ComfyUI log names the cause. A linked output directory is followed, but not a link whose target is missing (a disk that is not mounted) or out of this account's reach, nor a link at the name `dgxm_gate_ledger.jsonl` itself. Mount the disk, give the account access, or put the ledger file in place of its link. If a render met the unreadable ledger, it turned `slab_weights` and `lora_low_rss` off for every checkpoint on its Init node, and they stay off until that node runs again: free ComfyUI's model and node cache, or restart ComfyUI. |
 | Damage above the newest matching row, or damage not attributable to a matching capability context | Rerun Identity Gate for the combination. An unscoped read cannot order damage against a match; a scoped read may still be clear. |
 | Matching row from another protocol, package version, or source build | Rerun Identity Gate on this build. |
 | Unrecognized verdict | Rerun Identity Gate for the combination. |
@@ -3291,11 +3291,17 @@ pause execution for consent, so authorization happens after the refusal.
 
 **What to do:** read the card, then click its primary button if you accept.
 The driver must write the permanent ledger row before saving consent. A failed
-write grants nothing. Once the card says "Allowed", use "Queue this graph
-again" or queue the intended workflow yourself: the button queues the tab
-currently open, which may differ from the failed graph. A capacity-rescued
-load uses slab with a byte-verify certificate. Dismiss records no consent;
-the card returns if the next queue reaches the same refusal.
+write grants nothing. If the driver refuses the click and withdraws the card,
+as it does when the checkpoint changed after the card was raised, the reason
+stays in the panel until you queue again. Once the card says "Allowed", use
+"Queue this graph again" or queue the intended workflow yourself: the button
+queues the tab currently open, which may differ from the failed graph. It says
+"queued" once ComfyUI accepted the prompt. "Not queued yet" means that ComfyUI
+refused the prompt and shows a message, or that it is still submitting another
+prompt and yours waits its turn: press again only after a message, or the graph
+is queued twice. "Could not queue" is followed by the error that stopped it. A
+capacity-rescued load uses slab with a byte-verify certificate. Dismiss records
+no consent; the card returns if the next queue reaches the same refusal.
 
 Capacity cards offer slab when stock cannot fit. Accuracy cards concern
 `ring_pad`, `sol_attn`, or `shard_quant_scale`; read
@@ -3338,9 +3344,12 @@ for the process.
 **Scope and revocation:** panel memos bind checkpoint device, inode, size,
 mtime, ctime, consent kind, and a narrow context. Replacing or rewriting the
 file invalidates the memo and greys its panel entry. Revoke in "Consents and
-waivers" takes effect on the next render. Memo schema 2 also retains the legacy
-artifact-digest alias. Other schemas are ignored, dropping stored consents and
-Auto-allow capacity rescue with a log message; grant them again if intended.
+waivers" takes effect on the next render, with one exception: with
+`auto_gate=off`, a slab that a capacity rescue loaded keeps serving its
+checkpoint, also with another LoRA stack baked in place, until it is dropped.
+Memo schema 2 also retains the legacy artifact-digest alias. Other schemas are
+ignored, dropping stored consents and Auto-allow capacity rescue with a log
+message; grant them again if intended.
 
 **Automatic capacity rescue:** the panel toggle skips individual capacity
 prompts. Changing it requires a standing ledger row; a failed write leaves it
@@ -3643,29 +3652,30 @@ survive checkpoint replacement. They have no revocable panel row: unset the
 variable and restart the driver. Prefer the panel for narrowly scoped grants.
 
 **Panel scope:** a memo covers the checkpoint, its options and LoRA names,
-resolved topology, and world size, bound to file identity. A different degree
-asks again. An explicit pad waiver also covers `auto` if it resolves to that
-same topology: world 3 can resolve `ring3`, and at world 4 a `uly2` row with
-an odd batch resolves `uly2+ring2` where its streams divide, where the driver
-cannot count them, where the model's heads do not split four ways, or where
-a dual-model guider is selected. Dual requests stay outside the one-model
-fold even when CFG at 1 skips the negative. The driver does not read the
-second file's heads. Since 1.5.0, where a known whole stream pads
-and the heads split four ways in a render of one model, that row resolves
-`uly4` instead (MiniMax H3's does whatever its length). `auto` reads no waiver
-when it chooses: `uly4` leaves the pad rows out exactly, so such a render
-needs no waiver, spends none, writes no use row and shows no card, and its
-output changes from the pad-attended result to the exact one for the same
-seed. A `uly2+ring2` waiver, such as one granted for that render before
-1.5.0, covers nothing it now needs. It can still cover an ordinary class K
-render that `auto` keeps on `uly2+ring2`. It stays listed in "Consents and
-waivers" until you revoke it there. No preset names `uly2+ring2`, so only `auto` reaches it; an
-explicit `ring4` or `uly4` is taken as written. The panel and ledger name the
-resolved topology. The driver's MiniMax H3 ring-pad check, including for
-p-h3-image, reads the same memo ([#49](#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence)).
-Workers use that waiver only when an ordinary render actually pads on ring.
-The proof runs without waivers. MiniMax-H3-Image ring padding is class P
-and cannot be waived.
+resolved topology, and world size, bound to file identity. A `sol_attn` memo
+also covers only the exact kernels it was granted for, with their parameters. A
+different degree asks again, and so does another tau. An explicit pad waiver
+also covers `auto` if it resolves to that same topology: world 3 can resolve
+`ring3`, and at world 4 a `uly2` row with an odd batch resolves `uly2+ring2`
+where its streams divide, where the driver cannot count them, where the model's
+heads do not split four ways, or where a dual-model guider is selected. Dual
+requests stay outside the one-model fold even when CFG at 1 skips the negative.
+The driver does not read the second file's heads. Since 1.5.0, where a known
+whole stream pads and the heads split four ways in a render of one model, that
+row resolves `uly4` instead (MiniMax H3's does whatever its length). `auto`
+reads no waiver when it chooses: `uly4` leaves the pad rows out exactly, so
+such a render needs no waiver, spends none, writes no use row and shows no
+card, and its output changes from the pad-attended result to the exact one for
+the same seed. A `uly2+ring2` waiver, such as one granted for that render
+before 1.5.0, covers nothing it now needs. It can still cover an ordinary class
+K render that `auto` keeps on `uly2+ring2`. It stays listed in "Consents and
+waivers" until you revoke it there. No preset names `uly2+ring2`, so only
+`auto` reaches it; an explicit `ring4` or `uly4` is taken as written. The panel
+and ledger name the resolved topology. The driver's MiniMax H3 ring-pad check,
+including for p-h3-image, reads the same memo
+([#49](#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence)). Workers use
+that waiver only when an ordinary render actually pads on ring. The proof runs
+without waivers. MiniMax-H3-Image ring padding is class P and cannot be waived.
 
 The driver resolves consent at every dispatch and puts it on that request;
 resident models retain no authorization. Revoke in "Consents and waivers"
@@ -4246,16 +4256,19 @@ load, and the identity gate's 2-4 short test renders. With an explicit topology
 the UNET loader leaves the load to the gate's first test render when the gate
 will run, so the file loads once; before 1.5 the loader placed it, the gate
 dropped it, and the first test render loaded it again. A graph with a
-BasicScheduler (DGX Monarch) still loads it twice: the scheduler loads the
-model to compute its sigmas before the gate runs. The callout at the top of
-this file says what makes a combination new. Every release invalidates earlier
-PASS results, so the first render after an upgrade repeats the gate. Since 1.5
-a graph with no LoRA stack whose model takes no slab residency pays no test
-render: the gate has nothing to compare there, so it loads the file, asks the
-Workers what they hold, records that and starts your render
-([#66](#66-the-gate-says-inconclusive-on-a-graph-with-no-lora)). Through 1.4
-it paid two, at your own shape: 585.8 s on a pair for a MiniMax H3 still guide
-at 896x1152 and 362 frames.
+BasicScheduler (DGX Monarch) still loads it at least twice: the scheduler loads
+the model to compute its sigmas before the gate runs. A Krea 2 or FLUX.2 file
+that the loader placed on slab residency loads a third time, because the
+scheduler runs on stock residency until a PASS or an accepted capacity rescue
+covers the combination. The callout at the top of this file says what makes a
+combination new. Every release invalidates earlier PASS results, so the first
+render after an upgrade repeats the gate. Since 1.5 a graph with no LoRA stack
+whose model takes no slab residency pays no test render: the gate has nothing
+to compare there, so it loads the file, asks the Workers what they hold,
+records that and starts your render
+([#66](#66-the-gate-says-inconclusive-on-a-graph-with-no-lora)). Through 1.4 it
+paid two, at your own shape: 585.8 s on a pair for a MiniMax H3 still guide at
+896x1152 and 362 frames.
 
 **What you should see.** The driver reports these stages in the ComfyUI window,
 not only in the console. Toasts appear beside the canvas for a deferred NCCL
@@ -4657,15 +4670,31 @@ rendering. The advice neither blocks the queue nor edits the graph.
 **What it never flags.** The CLIP and VAE loaders, text encode, latent, image
 and save nodes. Those run on the driver on both paths by design, so there is
 nothing to swap them for. The advisor works from a table of known
-replacements, so any node not in that table stays silent.
+replacements, so it does not point at any other node by its id. A stock node on
+the model line that is not in the table, such as `CFGOverride` or
+`ModelSamplingAuraFlow`, has no DGX Monarch version. It takes a stock `MODEL`
+and cannot connect to a cluster model, so it has to come out of the graph, and
+the render then runs without what that node set.
 
-**One swap carries a condition.** A stock `BasicScheduler` swaps for Basic
-Scheduler (DGX Monarch), and that node needs an explicit topology on the Init
-node: ring2, uly2 or cfg2, not the `auto` default. It computes the sigmas
-against the resident model, and `auto` picks the topology at the first render,
-after the sigmas are already needed, so the node refuses with a RuntimeError
-instead. Every toast that names that node says so; set the topology while you
-make the swap and the first Queue works.
+**Two swaps carry a condition.** Every toast that names one of these nodes
+states its condition.
+
+* A stock `BasicScheduler` swaps for Basic Scheduler (DGX Monarch), and that
+  node needs an explicit topology on the Init node: ring2, uly2 or cfg2, not
+  the `auto` default. It computes the sigmas against the resident model, and
+  `auto` picks the topology at the first render, after the sigmas are already
+  needed, so the node refuses with a RuntimeError instead. Set the topology
+  while you make the swap. On a `*+fsdp` preset with `auto_gate=first_use` it
+  also needs a PASS before it can load the model, because it runs before the
+  sampler that would run the check. Run Identity Gate (DGX Monarch) once for
+  the model and its LoRA stack, and again after each DGX Monarch or ComfyUI
+  update, or set `auto_gate=off`.
+* A stock `DualModelGuider` swaps for Dual Model Guider (DGX Monarch). Its
+  `model_negative` input is optional and stays open for plain CFG on one
+  model. A loader on that input has to be Load Unconditional Diffusion Model
+  (DGX Monarch). The toast maps every stock `UNETLoader` to Load Diffusion
+  Model (DGX Monarch), which the guider refuses there. Both loaders take the
+  mesh of one Init node.
 
 **Skip Layer Guidance.** A stock `SkipLayerGuidanceDiTSimple` swaps for Skip
 Layer Guidance (DGX Monarch), which takes the same four widgets in the same
@@ -6130,12 +6159,11 @@ The `SOL_ATTN_TAU*` attention kernels (tau 0.6, 0.7 and 1.0 ship as named
 values; lower tau keeps more key blocks and runs closer to exact attention, and
 the three elapsed times sit within about 4 percent of each other) are
 approximate by construction and not identity preserving. A persisted panel
-consent covers its combination, not one tau: switching the widget between
-shipped taus on the same model and topology re-uses the standing grant, and the
-ledger's use row records which tau ran. Measured on a two-Spark pair, the same
-seed and graph give a coherent, sharp video of a different composition from
-exact attention. So it refuses by default; that refusal is intended, not a
-fault.
+consent covers one tau on its combination: switching the widget to another tau
+asks again, and the ledger's use row records which tau ran. Measured on a
+two-Spark pair, the same seed and graph give a coherent, sharp video of a
+different composition from exact attention. So it refuses by default; that
+refusal is intended, not a fault.
 
 Accept it the way any class-K waiver is accepted. In the browser the sidebar
 offers a card; headless, submit once, let it refuse, then read the pending row
@@ -6817,7 +6845,12 @@ Gate PASS (ledger=unknown, process=None)`. Identity Gate (DGX Monarch) on
 FSDP shards render bit-identically`, and the same render ran. That graph
 samples through Sampler Custom (DGX Monarch), which then ran no automatic
 check. Since 1.5 its first render on the preset runs the clean-reload proof
-itself, as a KSampler render does, so the node is no longer needed first.
+itself, as a KSampler render does, so the node is no longer needed first. One
+graph still needs it: with sigmas from Basic Scheduler (DGX Monarch), that node
+loads the model before the sampler that would run the proof, and refuses on
+every queue until a PASS stands. Run Identity Gate (DGX Monarch) once for the
+model and its LoRA stack, and again after each DGX Monarch or ComfyUI update,
+or set `auto_gate=off`.
 
 Since 1.5 every refusal of an FSDP render that no exact PASS authorizes is
 tagged class P (`[dgxm:P] automatic FSDP execution ...`). It names the model,
@@ -8242,30 +8275,35 @@ stated reason. No consent or waiver bypasses this refusal.
 
 The refusal reads "this model pins an approximate kernel on its attention
 modules" and carries the Sol-Attn waiver card. ComfyUI lets a checkpoint, or a
-LoRA with `.comfy_attention.config` keys, pin an attention kernel on each
-attention module. It ships `comfy_kitchen_sol` (sparse attention, with a
-tau), `comfy_kitchen_int8` (q, k, v and the attention weights rounded to 8
-bits) and, from ComfyUI 0.48.0, `comfy_kitchen_spark` (the top share of key
-blocks only), and all are approximate by construction. On a
-topology without sequence parallelism ComfyUI runs the pinned kernel as it
-does on one GPU. In a world of one GPU (one rank: `mode=local` with one GPU,
-or one Spark by itself) the checkpoint's own pins run as stock ComfyUI runs
-them, so nothing refuses and nothing is stamped. On cfg2 and dp2, on a
-`single` preset on a two-rank mesh, which resolves to dp2 on the Worker, on
-cfg2+fsdp and dp2+fsdp for an fp8 or int8 checkpoint, which keeps its pins,
-and in a world of one GPU when a LoRA in the stack sets, restates or changes a
-pin, dgx-monarch refuses before any sampling unless the operator has granted
-the waiver. The message names the kernels, the number of attention
-modules and the topology; [ADAPTERS.md](ADAPTERS.md) has the contract. cfg2
-and dp2 keep the card for a checkpoint's own pins because a cfg2 render
-measured a small gap against the pinned one-GPU render on a short prompt
+LoRA with `diffusion_model.<module>.comfy_attention.config` keys, pin an
+attention kernel on each attention module. ComfyUI skips a LoRA's key in
+another form, and dgx-monarch asks nothing for it, except in the BFL,
+MOSS-Image and USO control LoRA formats: ComfyUI puts `diffusion_model.` before
+every key of those files itself, so there the bare
+`<module>.comfy_attention.config` key is the one that counts. It ships
+`comfy_kitchen_sol` (sparse attention, with a tau), `comfy_kitchen_int8` (q, k,
+v and the attention weights rounded to 8 bits) and, from ComfyUI 0.48.0,
+`comfy_kitchen_spark` (the top share of key blocks only), and all are
+approximate by construction. On a topology without sequence parallelism ComfyUI
+runs the pinned kernel as it does on one GPU. In a world of one GPU (one rank:
+`mode=local` with one GPU, or one Spark by itself) the checkpoint's own pins
+run as stock ComfyUI runs them, so nothing refuses and nothing is stamped. On
+cfg2 and dp2, on a `single` preset on a two-rank mesh, which resolves to dp2 on
+the Worker, on cfg2+fsdp and dp2+fsdp for an fp8 or int8 checkpoint, which
+keeps its pins, and in a world of one GPU when a LoRA in the stack sets,
+restates or changes a pin, dgx-monarch refuses before any sampling unless the
+operator has granted the waiver. The message names the kernels, the number of
+attention modules and the topology; [ADAPTERS.md](ADAPTERS.md) has the
+contract. cfg2 and dp2 keep the card for a checkpoint's own pins because a cfg2
+render measured a small gap against the pinned one-GPU render on a short prompt
 (docs/VALIDATION.md, FLUX.3 Klein), whose cause is not established. On
 cfg2+fsdp and dp2+fsdp an fp8 or int8 checkpoint keeps its pins, and they ask
 too. A bf16 or fp16 checkpoint whose own header pins asks nothing there: the
 FSDP launch check does not count its uint8 config tensors, and the shard build
-reloads the weights without them, so its pins do not run. The Init widget's kernel runs
-instead, so the render differs from stock's pinned render on one GPU by
-construction, as on uly2, and the record says dropped (FSDP shard build).
+reloads the weights without them, so its pins do not run. The Init widget's
+kernel runs instead, so the render differs from stock's pinned render on one
+GPU by construction, as on uly2, and the record says dropped (FSDP shard
+build).
 
 The FLUX.3 Image Klein INT8 ConvRot files are the first shipped checkpoints
 that pin a kernel: comfy-kitchen's INT8 attention on 33 attention modules, the
@@ -8287,11 +8325,12 @@ templates use BF16.
 share of key blocks (the config's `keep_percent`, 20 when the config leaves it
 out) and skips the rest; the record names that share, for example
 "comfy_kitchen_spark keep=20%". Where its pin would run it refuses with no
-waiver card, because the Sol-Attn waiver is keyed by the checkpoint, topology
-and world, not by the kernel and its share, so a waiver granted for another
-kernel would let spark run. Render it on uly2, where dgx-monarch drops the
-pin, or on one GPU with the checkpoint's own pins, which run as stock runs
-them. ComfyUI 0.47 and older ignore the method, and so does dgx-monarch there.
+waiver card, because this release has no card for spark: its risk text, the
+agreement between ranks, the output stamp and the audit row are not built yet.
+A waiver granted for another kernel does not cover it. Render it on uly2, where
+dgx-monarch drops the pin, or on one GPU with the checkpoint's own pins, which
+run as stock runs them. ComfyUI 0.47 and older ignore the method, and so does
+dgx-monarch there.
 
 **Which to pick.** On one GPU a pinned file renders with its publisher's INT8
 attention, as stock ComfyUI does. On uly2 it renders with exact attention,
@@ -8303,18 +8342,24 @@ parallelism)" for exact attention.
 one GPU without the LoRA that sets the pin, or pick a sequence-parallel
 topology such as uly2, where dgx-monarch drops every pin and
 the Init widget's kernel runs (exact under TORCH_FLASH; the Sol card appears
-there only if the widget selects Sol). The card grants the Sol-Attn waiver
-for this checkpoint, topology and world; headless, set
-`DGXM_WAIVE_KNOWN_WRONG=sol_attn` on the driver or follow the consent recipe
-in [#84](#84-a-sol-attn-render-refuses-with-a-waiver-card-or-stalls-on-its-first-call).
+there only if the widget selects Sol). The card grants the Sol-Attn waiver for
+this checkpoint with its LoRA stack, this topology and world, and exactly the
+kernels it names with their parameters, so a changed tau, kernel or LoRA asks
+again; headless, set `DGXM_WAIVE_KNOWN_WRONG=sol_attn` on the driver or follow
+the consent recipe in
+[#84](#84-a-sol-attn-render-refuses-with-a-waiver-card-or-stalls-on-its-first-call).
 Under the waiver each rank whose pins would run logs KNOWN-WRONG MATH
 PROCEEDING UNDER WAIVER, dgx-monarch stamps the output rendered-under-waiver,
 and the gate ledger gets a use row under the guard `sol_attn:checkpoint_pin`.
 Removing the LoRA that carries the pin also clears the refusal. Under
-dual-model cfg2 the card names the conditional checkpoint even when only the
-unconditional one pins, because the driver keys every grant of that render on
-the conditional checkpoint; the card's detail line names the checkpoint that
-pins.
+dual-model cfg2 each checkpoint that pins gets its own card, which names that
+checkpoint and covers it with its own LoRA stack: when both pin, accept the
+first card, queue again and accept the second. One card covers both when they
+are the same file with the same options and LoRA stack. If the refusal comes
+back after the grant, a LoRA may name another kernel for a module this model
+does not have. The grant then holds a kernel that never runs and does not match
+the ones that do, and `DGXM_WAIVE_KNOWN_WRONG` does not help either: remove
+that LoRA, or pick a sequence-parallel topology.
 
 **On cfg2+fsdp and dp2+fsdp under `auto_gate=first_use` the grant is not
 enough.** FSDP has no stock residency to fall back to, so such a render needs

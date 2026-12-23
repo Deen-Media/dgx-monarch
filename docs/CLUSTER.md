@@ -276,12 +276,18 @@ seconds), retained phase events (`--max-events`, default 4096, 1 to 20000) and
 file size (`--max-bytes`, default 1048576, 65536 to 8388608); incomplete
 coverage stays explicit. The command exits 0 for a complete capture, 3 for a
 partial one, whose `capture.gaps` names what it missed, and 2 when it refuses
-or cannot finish.
-Attached-cluster admin, SQL and process-stack capture
-remain unavailable because the upstream admin API does not return a stoppable
-owned handle. The integration does not manufacture a Job around persistent
-Workers to obtain those features; [DESIGN.md section 5.8](DESIGN.md#58-progress-logging-observability)
-records the 0.7.0 facts behind that decision.
+or cannot finish. Each phase is timed on the clock of the box it ran on, and
+the capture reads its own start on that same clock, so a box whose clock is off
+loses no phase, and neither does one whose clock is set while the capture runs.
+The one exception is a clock set between the start and that box's first
+snapshot, which can hide a phase from that moment or add an older one. A phase
+that ended just before the start can appear. Phases of two boxes line up only
+as well as their clocks agree. Attached-cluster admin, SQL and process-stack
+capture remain unavailable because the upstream admin API does not return a
+stoppable owned handle. The integration does not manufacture a Job around
+persistent Workers to obtain those features; [DESIGN.md section
+5.8](DESIGN.md#58-progress-logging-observability) records the 0.7.0 facts
+behind that decision.
 
 ### Metrics reference
 

@@ -141,9 +141,13 @@ app.registerExtension({
                     named.add(name);
                     const v = coerce(w, value);
                     if (v !== undefined) w.value = v;
-                    // A value the combo does not offer (a removed option, say)
-                    // may be a shifted value from the positional pass, so it
-                    // falls back to the default when widgetDefaults has one.
+                    // The map names each value's own widget, so a choice this
+                    // ComfyUI does not list (a file it lacks, a sampler of
+                    // another node pack) stays as saved. ComfyUI then names it
+                    // and refuses the prompt, as it does for a stock node.
+                    else if (!why) w.value = value;
+                    // A value placed by position may belong to another widget,
+                    // so it falls back to the default.
                     else if (Object.hasOwn(defaults, w.name)) w.value = defaults[w.name];
                 }
                 // Widgets the save never knew about got shifted values from

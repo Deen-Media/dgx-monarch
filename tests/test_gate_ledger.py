@@ -1893,7 +1893,11 @@ def test_ledger_nested_ancestor_creation_syncs_every_created_parent_and_refuses_
     assert ("creator", False) in peer_result
     assert ("peer", False) in peer_result
 
-    # 4. Symlinked ledger file, symlinked dir, intermediate symlink, and '..' traversal all refuse before writing.
+    # 4. A symlinked ledger file is refused. The append itself follows no symlinked directory and no '..'
+    # either: ``GateLedger`` hands it a path whose links are already followed, so one met here was put there since.
+    def append(directory):
+        gate_ledger_io.append_row(os.path.join(directory, ledger_mod.LEDGER_NAME), {"key": "k"}, strict_lock=False)
+
     outside = tmp_path / "outside"
     outside.mkdir()
     outside_existing = outside / "existing_sub"
@@ -1910,19 +1914,23 @@ def test_ledger_nested_ancestor_creation_syncs_every_created_parent_and_refuses_
 
     sym_dir = tmp_path / "sym_dir"
     os.symlink(str(outside), str(sym_dir), target_is_directory=True)
-    assert GateLedger(str(sym_dir)).record("combo", "sig", "commit", "PASS") is False
+    with pytest.raises(NotADirectoryError, match="'sym_dir' is a link"):
+        append(str(sym_dir))
     assert not (outside / os.path.basename(sym_gate.path)).exists()
-    assert GateLedger(str(sym_dir / "child")).record("combo", "sig", "commit", "PASS") is False
+    with pytest.raises(NotADirectoryError, match="'sym_dir' is a link"):
+        append(str(sym_dir / "child"))
     assert not (outside / "child").exists()
     # Intermediate symlink whose target subdirectory already exists must still be refused.
-    assert GateLedger(str(sym_dir / "existing_sub")).record("combo", "sig", "commit", "PASS") is False
+    with pytest.raises(NotADirectoryError, match="'sym_dir' is a link"):
+        append(str(sym_dir / "existing_sub"))
     assert not (outside_existing / os.path.basename(sym_gate.path)).exists()
     # Traversal with '..' past a symlink must be refused before normalization can fold it away.
     parent_a = tmp_path / "parent_a"
     parent_a.mkdir()
     os.symlink(str(outside_existing), str(parent_a / "link"), target_is_directory=True)
     traversal_path = os.path.join(str(parent_a), "link", "..", "ledger_out")
-    assert GateLedger(traversal_path).record("combo", "sig", "commit", "PASS") is False
+    with pytest.raises(OSError, match="disallowed component"):
+        append(traversal_path)
     assert not (parent_a / "ledger_out").exists()
     assert not (outside / "ledger_out").exists()
 
@@ -2618,24 +2626,28 @@ def test_ledger_reads_refuse_symlinks_traversal_and_non_regular_files(tmp_path):
     with pytest.raises(ledger_mod.GateLedgerReadError, match="could not read"):
         dangling_gate.lookup("combo", "sig", "commit")
 
-    # Symlinked parent directory and intermediate symlinked ancestor refuse fail-closed.
+    # The read itself follows no symlinked parent or ancestor and no '..': ``GateLedger`` hands it a
+    # path whose links are already followed, so one met here was put there since.
+    def read(directory):
+        return ledger_mod.gate_ledger_io.read_lines(os.path.join(directory, ledger_mod.LEDGER_NAME))
+
     sym_parent = tmp_path / "sym_parent"
     os.symlink(str(forged_dir), str(sym_parent), target_is_directory=True)
-    with pytest.raises(ledger_mod.GateLedgerReadError, match="could not read"):
-        GateLedger(str(sym_parent)).lookup("combo", "sig", "commit")
+    with pytest.raises(NotADirectoryError, match="'sym_parent' is a link"):
+        read(str(sym_parent))
 
     sym_ancestor = tmp_path / "sym_ancestor"
     os.symlink(str(outside), str(sym_ancestor), target_is_directory=True)
-    with pytest.raises(ledger_mod.GateLedgerReadError, match="could not read"):
-        GateLedger(str(sym_ancestor / "sub")).lookup("combo", "sig", "commit")
+    with pytest.raises(NotADirectoryError, match="'sym_ancestor' is a link"):
+        read(str(sym_ancestor / "sub"))
 
     # '..' traversal past a symlink refuses fail-closed.
     parent_a = tmp_path / "parent_a"
     parent_a.mkdir()
     os.symlink(str(outside_sub), str(parent_a / "link"), target_is_directory=True)
     traversal_dir = os.path.join(str(parent_a), "link", "..", "forged")
-    with pytest.raises(ledger_mod.GateLedgerReadError, match="could not read"):
-        GateLedger(traversal_dir).lookup("combo", "sig", "commit")
+    with pytest.raises(OSError, match="disallowed component"):
+        read(traversal_dir)
 
     # Non-regular files (FIFO and directory) at the ledger name refuse immediately without blocking.
     fifo_dir = tmp_path / "fifo_dir"

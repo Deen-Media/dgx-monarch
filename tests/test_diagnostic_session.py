@@ -130,6 +130,63 @@ def test_old_events_and_repeated_snapshots_are_not_replayed():
     assert len(capture.report()["traceEvents"]) == 1
 
 
+def test_a_row_above_the_cursor_is_new_whatever_its_clock_says():
+    """A later snapshot's new sequence is a new phase, also where the snapshot has no time of its own."""
+    capture = sessions.Capture()
+    capture.ingest(_payload(capture, worker=True))
+    later = _payload(capture, sequence=2, worker=True)
+    later["workers"][0]["diagnostics"]["recent"][0]["finished_at"] = capture.started_at - 10
+    capture.ingest(later)
+    report = capture.report()
+    assert [event["pid"] for event in report["traceEvents"]] == ["driver", "worker-0", "driver", "worker-0"]
+    assert report["capture"]["gaps"] == {} and report["capture"]["partial"] is False
+
+
+@pytest.mark.parametrize(("skew", "step"), [
+    (0.0, 0.0), (-10.0, 0.0), (-4000.0, 0.0), (10.0, 0.0), (0.0, 10.0), (-10.0, 10.0), (10.0, -10.0)])
+def test_a_box_whose_clock_differs_neither_loses_nor_adds_a_phase(monkeypatch, skew, step):
+    """Real measurement stores on two boxes: the Worker's clock is ``skew`` seconds off this one.
+
+    A time server sets both clocks by ``step`` seconds after a phase ended and before the
+    snapshot that first shows it.
+    """
+    clock = _Clock()
+    stores = {"driver": runtime_diagnostics.PhaseMeasurements(),
+              "worker": runtime_diagnostics.PhaseMeasurements()}
+    offsets = {"driver": 0.0, "worker": skew}
+
+    def on(box, call, *args, **kwargs):
+        with monkeypatch.context() as patch:
+            patch.setattr(runtime_diagnostics, "time", SimpleNamespace(
+                time=lambda: clock.time() + offsets[box], monotonic=clock.monotonic))
+            return getattr(stores[box], call)(*args, **kwargs)
+
+    def both_record():
+        for box in stores:
+            assert on(box, "record", "compute", 0.02, return_mode="message")
+
+    def payload():
+        identity = {"source_manifest_sha256": "a" * 64, "transport_sha256": "b" * 64,
+                    "torchmonarch": "0.8.0", "dgx_monarch": "1.5.0"}
+        return {"diagnostics": on("driver", "snapshot"), "diagnostic_identity": identity,
+                "workers": [{"diagnostics": on("worker", "snapshot"), "diagnostic_identity": identity}]}
+
+    both_record()  # finished 5 s before the capture starts: never part of it
+    clock.sleep(5.0)
+    monkeypatch.setattr(sessions, "time", clock)
+    capture = sessions.Capture(duration_s=8)
+    for turn in range(3):  # the first of these finishes before the first snapshot
+        clock.sleep(0.25)
+        both_record()
+        if turn == 1:
+            offsets = {box: offset + step for box, offset in offsets.items()}
+        clock.sleep(0.25)
+        capture.ingest(payload())
+    report = capture.report()
+    assert [event["pid"] for event in report["traceEvents"]] == ["driver", "worker-0"] * 3
+    assert report["capture"]["gaps"] == {} and report["capture"]["partial"] is False
+
+
 def test_same_version_new_process_does_not_reuse_old_cursor():
     capture = sessions.Capture()
     capture.ingest(_payload(capture, sequence=10))
@@ -437,6 +494,34 @@ def test_cli_refuses_an_unusable_directory_with_the_fixed_reason(tmp_path, capsy
     assert "capture output requires an existing directory without symbolic links" in err
     assert str(tmp_path) not in err and "no-such-user" not in err
     assert list(real.iterdir()) == []
+
+
+def test_an_output_named_through_a_parent_step_is_written_where_it_points(tmp_path, monkeypatch):
+    """``..`` is no link: the relative and the absolute spelling both name the folder above."""
+    from dgx_monarch.studio import management_observe
+
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    for spelling in ("../capture.json", work / ".." / "capture.json", "../work/../capture.json"):
+        assert sessions.validate_destination(spelling) == tmp_path / "capture.json"
+    limits = {"duration_s": 1, "max_events": 10, "max_bytes": 65_536}
+    management_observe.diagnostics_plan({**limits, "output": f"{work}/../capture.json"})
+    assert sessions.Capture().export("../capture.json") == tmp_path / "capture.json"
+    assert json.loads((tmp_path / "capture.json").read_text())["schema"] == 1
+
+
+@pytest.mark.parametrize("spelling", ["link/../capture.json", "link/inner/../../capture.json",
+                                      "absent/../capture.json", "file/../capture.json"])
+def test_a_parent_step_hides_no_link_and_no_missing_directory(tmp_path, monkeypatch, spelling):
+    """The step is checked as typed: past a link it leaves another folder than the text shows."""
+    elsewhere = tmp_path / "elsewhere" / "real"
+    (elsewhere / "inner").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(elsewhere)
+    (tmp_path / "file").write_text("")
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match="existing directory without symbolic links"):
+        sessions.validate_destination(spelling)
 
 
 def test_cli_prints_fixed_budget_refusals_and_hides_other_error_text(tmp_path, capsys):

@@ -455,7 +455,7 @@ def assert_waived(summary: PinSummary | None, topology: Mapping[str, Any] | None
     """Refuse an approximate pinned kernel unless an exact slot/kernel waiver covers it."""
     from . import accuracy_waiver
     from .adapters.base import UnsupportedModelError
-    from .attention_pins_source import ALONE_SOURCE
+    from .attention_pins_source import ALONE_SOURCE, PIN_REMEDIES
     from .refusal import RefusalClass, refusal
 
     if summary is None or (alone and summary.checkpoint_only):
@@ -488,11 +488,7 @@ def assert_waived(summary: PinSummary | None, topology: Mapping[str, Any] | None
         f"config. Topology {label} runs no sequence parallelism, so ComfyUI runs each "
         f"pinned kernel as it does on one GPU. "
         f"{ALONE_SOURCE if alone else ''}What each kernel does: {risks}. An "
-        "approximate kernel is known-wrong math by construction, so this refuses by "
-        "default. Two remedies: grant the Sol-Attn accuracy waiver for this checkpoint, "
-        "topology and world, which stamps the output, or pick a sequence-parallel "
-        "topology such as uly2, where dgx-monarch drops the pin and the Init widget's "
-        "kernel runs (exact under TORCH_FLASH).",
+        f"approximate kernel is known-wrong math by construction, so this refuses by default. {PIN_REMEDIES}",
         guard=SOL_ATTN_PIN_GUARD, waivable=True,
         panel_action=accuracy_waiver.panel_action(SOL_ATTN_PIN_GUARD), troubleshooting=117,
     ) + tail)

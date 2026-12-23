@@ -23,7 +23,7 @@ import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from . import __version__, gate_ledger_io, gate_ledger_withdrawal, runtime_provenance
+from . import __version__, gate_ledger_io, gate_ledger_path, gate_ledger_withdrawal, runtime_provenance
 from .gate_artifacts import artifact_signature as artifact_signature
 from .gate_ledger_view import GateLedgerView as GateLedgerView
 from .gate_ledger_view import evaluate as _evaluate
@@ -150,7 +150,7 @@ class GateLedger:
     """Append-only verdict log with last-writer-wins lookup semantics."""
 
     def __init__(self, directory: str):
-        self.path = os.path.join(directory, LEDGER_NAME)
+        self.path = os.path.join(gate_ledger_path.real_directory(directory), LEDGER_NAME)
 
     @staticmethod
     def _valid_entry_schema(entry: object) -> bool:
@@ -200,7 +200,7 @@ class GateLedger:
             return [], 0
         except OSError as exc:
             raise GateLedgerReadError(
-                f"could not read identity-gate ledger {self.path!r}") from exc
+                f"could not read identity-gate ledger {self.path!r}: {exc}") from exc
         for line_number, line in enumerate(lines, 1):
             if not line.strip():
                 continue
@@ -356,7 +356,7 @@ class GateLedger:
                         "could lose it", exc)
             return gate_ledger_withdrawal.NAME_NOT_DURABLE
         except (OSError, TypeError, ValueError, RecursionError) as exc:
-            log.warning("gate ledger not writable (%r); verdicts will not persist", exc)
+            log.warning("gate ledger not writable (%r); verdicts will not persist in %s", exc, self.path)
             return False
         return True
 
@@ -396,7 +396,7 @@ class GateLedger:
             self._append(entry, strict_lock=True)
         except (OSError, RuntimeError, TypeError, ValueError, RecursionError) as exc:
             raise GateLedgerWriteError(
-                f"could not durably begin identity-gate retest in {self.path!r}"
+                f"could not durably begin identity-gate retest in {self.path!r}: {exc}"
             ) from exc
 
     def withdraw_retest(self, key: str, artifacts: str | ArtifactSetSignature, commit: str,
@@ -427,7 +427,7 @@ class GateLedger:
                 "would then be what a reader reads", exc)
             return gate_ledger_withdrawal.NAME_NOT_DURABLE
         except (OSError, RuntimeError, TypeError, ValueError, RecursionError) as exc:
-            log.warning("identity-gate retest was not withdrawn (%r); its denial stands", exc)
+            log.warning("identity-gate retest was not withdrawn (%r); its denial stands in %s", exc, self.path)
             return False
         return True
 

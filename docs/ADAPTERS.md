@@ -592,15 +592,26 @@ than stacks on a repeat call.
      ComfyUI bound in `function`. Injection, which includes the FSDP shard
      build, runs after that walk, so the pack then rereads only the pinned
      modules. Each render reads the cached walk and adds the pins a LoRA
-     stages: ComfyUI's patcher stages a LoRA's `.config` key as an object
-     patch at `diffusion_model.<module>.comfy_attention`, and `patch_model`
-     puts it in place before the render. At each pinned path the render reads
-     the module the forward will run: the staged patch, else the backup
-     ComfyUI restores before the forward, else the live module, so a LoRA's
-     module left live is recorded, and asked about, under its own kernel. A
-     path that no longer resolves keeps the cached pin. A model with no pin costs that one
-     walk per load and a read of the patcher's few object patches per
-     render; nothing runs per step.
+     stages: ComfyUI's patcher stages a LoRA's `.config` key as an object patch
+     at `diffusion_model.<module>.comfy_attention`, and `patch_model` puts it
+     in place before the render. It takes the key as the file spells it and
+     skips one that names no module, so the driver, which reads the LoRA's
+     header before the load, counts only keys that start with
+     `diffusion_model.`, or the bare keys of the three control formats whose
+     every key `convert_lora` prefixes
+     (`attention_pins_source.lora_pin_paths`). It cannot tell from the header
+     that this model lacks a module, so a key for one still asks. When such a
+     key names another kernel than the pins the Worker asks about, no grant
+     clears the render: the driver's grant names that key's kernel as well, the
+     Worker asks only for the kernels pinned on modules the model has, and the
+     two sets must be equal. Removing the LoRA, or a sequence-parallel
+     topology, is the way out. At each pinned path the render reads the module
+     the forward will run: the staged patch, else the backup ComfyUI restores
+     before the forward, else the live module, so a LoRA's module left live is
+     recorded, and asked about, under its own kernel. A path that no longer
+     resolves keeps the cached pin. A model with no pin costs that one walk per
+     load and a read of the patcher's few object patches per render; nothing
+     runs per step.
    * **Record.** The render finish record carries `attention_pins` (pinned
      attention modules per kernel; Sol's tau is part of the kernel's name),
      `attention_pins_ran` and `attention_pins_dropped` (modules per reason a
@@ -632,54 +643,52 @@ than stacks on a repeat call.
      `spark_topk_ratio`, attends only that share of key blocks and skips the
      rest; the record reads the share at the pin ("comfy_kitchen_spark
      keep=20%"), and an older ComfyUI ignores the method, as the pack does
-     there. No waiver covers spark yet: the Sol-Attn waiver's key is the
-     checkpoint, topology and world, not the kernel and its share, so where a
-     spark pin would run the render refuses class K with no card.
-     `comfy_kitchen_int8`
-     rounds q, k and v to signed 8-bit integers and the softmax weights to
-     unsigned ones (comfy-kitchen's `int8_attention`; the rotation it applies
-     first keeps q.k exact, and the rounding that follows does not). A SAGE
-     kernel runs because the operator picked it on the Init widget, or
-     because auto picked it on a measured combination. A pinned int8 kernel
-     is neither: the checkpoint or LoRA picked it, and it runs on both legs
-     of the cfg2 same-math gate, so that gate cannot see it. So it takes the
-     waiver too. A kernel this project has not classified counts as
-     approximate. In a world of one GPU (one rank: `mode=local` with one GPU,
-     or one Spark by itself) a checkpoint's own header pins run as stock
-     ComfyUI runs them, so they ask nothing: no refusal, no stamp and no
-     ledger row, and the first-use ceremony runs every leg with them. A
-     `single` preset on a two-rank mesh resolves to dp2 on the Worker and
-     keeps the card.
-     "Its own" is read strictly (`attention_pins_source.py`): any LoRA object
-     patch on a `comfy_attention` path counts as a LoRA pin, one that restates
-     the header pin unchanged included, and so does a module the forward would
-     run that differs from the load scan in kernel, tau or kept share, such as a LoRA's
-     module left live. Everywhere else, when a pinned approximate kernel would
-     run, the render refuses with class K under the guard
-     `sol_attn:checkpoint_pin` before any sampling, and runs, stamped, once
-     the operator grants the Sol-Attn waiver for that checkpoint, topology
-     and world
-     ([docs/TROUBLESHOOTING.md #117](TROUBLESHOOTING.md#117-a-render-refuses-because-the-checkpoint-or-a-lora-pins-an-attention-kernel)).
-     cfg2, dp2 and their `+fsdp` forms keep that rule for a header pin
-     wherever the pins run, which is the fp8 and int8 direct wrap and every
-     form without FSDP: docs/VALIDATION.md records cfg2 against the pinned
-     one-GPU render identical on the vendor-length prompt and at one-step
-     NRMS 0.015 to 0.016 on the one-block prompt, and the cause of that gap
-     is not established. A bf16 or fp16 file under `+fsdp` follows the
-     shard-build rule stated with the FSDP cases below.
-     The card says the kernel is approximate by construction and claims no
-     measurement for it. The pack decides from the pins, the LoRA stack and the
-     topology, never from whether ComfyUI could bind the kernel on this host,
-     so every rank of a fleet reaches the same verdict. That matters under
-     cfg2+fsdp and dp2+fsdp, which run no readiness exchange: a rank that
-     refused alone there would leave its peer waiting at the first collective
-     until the group timeout. On the other multi-rank topologies the check
-     also sits inside the sample path's load guard, so a rank that refuses
-     for any reason still crosses the readiness flag and its peer refuses
-     with it. A render on one GPU has no peer, so it reads its own binding: a
-     pin whose kernel ComfyUI could not bind there runs ComfyUI's default
-     backend and asks nothing. A pinned exact kernel would only be recorded;
-     ComfyUI ships none today.
+     there. No waiver covers spark yet: its card, risk text, rank agreement,
+     stamp and audit evidence are not built, so where a spark pin would run the
+     render refuses class K with no card. The Sol-Attn waiver's key holds the
+     exact kernels with their parameters, so a grant for another kernel does
+     not let spark run. `comfy_kitchen_int8` rounds q, k and v to signed 8-bit
+     integers and the softmax weights to unsigned ones (comfy-kitchen's
+     `int8_attention`; the rotation it applies first keeps q.k exact, and the
+     rounding that follows does not). A SAGE kernel runs because the operator
+     picked it on the Init widget, or because auto picked it on a measured
+     combination. A pinned int8 kernel is neither: the checkpoint or LoRA
+     picked it, and it runs on both legs of the cfg2 same-math gate, so that
+     gate cannot see it. So it takes the waiver too. A kernel this project has
+     not classified counts as approximate. In a world of one GPU (one rank:
+     `mode=local` with one GPU, or one Spark by itself) a checkpoint's own
+     header pins run as stock ComfyUI runs them, so they ask nothing: no
+     refusal, no stamp and no ledger row, and the first-use ceremony runs every
+     leg with them. A `single` preset on a two-rank mesh resolves to dp2 on the
+     Worker and keeps the card. "Its own" is read strictly
+     (`attention_pins_source.py`): any LoRA object patch on a `comfy_attention`
+     path counts as a LoRA pin, one that restates the header pin unchanged
+     included, and so does a module the forward would run that differs from the
+     load scan in kernel, tau or kept share, such as a LoRA's module left live.
+     Everywhere else, when a pinned approximate kernel would run, the render
+     refuses with class K under the guard `sol_attn:checkpoint_pin` before any
+     sampling, and runs, stamped, once the operator grants the Sol-Attn waiver
+     for that checkpoint with its LoRA stack, that topology and world, and
+     exactly those kernels with their parameters ([docs/TROUBLESHOOTING.md #117](TROUBLESHOOTING.md#117-a-render-refuses-because-the-checkpoint-or-a-lora-pins-an-attention-kernel)).
+     cfg2, dp2 and their `+fsdp` forms keep that rule for a header pin wherever
+     the pins run, which is the fp8 and int8 direct wrap and every form without
+     FSDP: docs/VALIDATION.md records cfg2 against the pinned one-GPU render
+     identical on the vendor-length prompt and at one-step NRMS 0.015 to 0.016
+     on the one-block prompt, and the cause of that gap is not established. A
+     bf16 or fp16 file under `+fsdp` follows the shard-build rule stated with
+     the FSDP cases below. The card says the kernel is approximate by
+     construction and claims no measurement for it. The pack decides from the
+     pins, the LoRA stack and the topology, never from whether ComfyUI could
+     bind the kernel on this host, so every rank of a fleet reaches the same
+     verdict. That matters under cfg2+fsdp and dp2+fsdp, which run no readiness
+     exchange: a rank that refused alone there would leave its peer waiting at
+     the first collective until the group timeout. On the other multi-rank
+     topologies the check also sits inside the sample path's load guard, so a
+     rank that refuses for any reason still crosses the readiness flag and its
+     peer refuses with it. A render on one GPU has no peer, so it reads its own
+     binding: a pin whose kernel ComfyUI could not bind there runs ComfyUI's
+     default backend and asks nothing. A pinned exact kernel would only be
+     recorded; ComfyUI ships none today.
 
    Under sequence parallelism the pack asks nothing and the record says it
    dropped the pins. The record names two other cases where a pin does not
@@ -721,10 +730,10 @@ than stacks on a repeat call.
 
    Under dual-model cfg2 each rank checks the checkpoint it holds and its
    LoRA stack, and the dm-cfg2 readiness exchange makes the other rank
-   refuse with it. The driver keys every grant of that render on the
-   conditional checkpoint, so the card names it even when only the
-   unconditional checkpoint pins, and the card's detail line names the
-   checkpoint that pins.
+   refuse with it. Each slot's card names that slot's own checkpoint and LoRA
+   stack, and a grant for one checkpoint and LoRA stack never covers another,
+   even for the same kernel. When both slots hold the same file with the same
+   options and the same stack, one grant covers both.
 
    The first-use ceremony carries no waiver, so a ceremony on a pinned
    combination that asks ends on this guard, as it does for every class-K

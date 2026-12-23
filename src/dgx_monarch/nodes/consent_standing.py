@@ -91,7 +91,7 @@ def _change(value: bool, source: str, deadline: float | None) -> tuple[int, dict
         if standing is None:
             return 503, {"ok": False, "detail": (
                 "the standing authorization could not be recorded in the identity-gate ledger, so the toggle "
-                "did not change; check that the ComfyUI output directory is writable")}
+                "did not change. The ComfyUI log says why; check that the ComfyUI output directory is there and writable")}
         if standing == NAME_NOT_DURABLE:
             return 503, {"ok": False, "detail": unsynced_words(
                 "the standing authorization's row", " and the toggle did not change")}

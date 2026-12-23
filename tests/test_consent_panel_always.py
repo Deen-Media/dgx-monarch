@@ -46,6 +46,7 @@ const posted = [];
 globalThis.setInterval = (run) => { poll = run; return 1; };
 globalThis.fake_app = { registerExtension() {} };
 globalThis.fake_api = {
+  addEventListener() {},
   async fetchApi(path, options = {}) {
     if (options.method === 'POST') {
       posted.push(JSON.parse(options.body));

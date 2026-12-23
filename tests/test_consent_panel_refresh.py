@@ -56,18 +56,41 @@ globalThis.document = {
   createElement: (tag) => new Node(tag),
   createDocumentFragment: () => new Node('#fragment'),
 };
-let payload = null, poll = null, reply = null;
-const posted = [];
+let payload = null, poll = null, reply = null, queue = null, meanwhile = [];
+const posted = [], prompts = [];
+const events = new EventTarget();
+const send = (name, requestId) => events.dispatchEvent(new CustomEvent(name, { detail: { requestId } }));
+// ComfyUI takes a request and accepts its prompt, whichever Queue button sent it.
+const takePrompt = (id) => { send('promptQueueing', id); send('promptQueued', id); };
 globalThis.setInterval = (run) => { poll = run; return 1; };
-globalThis.fake_app = { registerExtension() {} };
+globalThis.fake_app = {
+  registerExtension() {},
+  // As the frontend does it: the request gets its id at once, promptQueued follows
+  // for each accepted prompt, and a refused one ends in a plain return value.
+  async queuePrompt(...args) {
+    prompts.push(args);
+    if (queue.stops) throw new Error(queue.stops);  // before ComfyUI took the request
+    send('promptQueueing', queue.id);
+    await null;
+    for (const id of queue.accepted) send('promptQueued', id);
+    if (queue.throws) throw new Error(queue.throws);
+    return queue.returns;
+  },
+};
 globalThis.fake_api = {
+  addEventListener: (...args) => events.addEventListener(...args),
   async fetchApi(path, options = {}) {
     if (options.method === 'POST') {
       posted.push(JSON.parse(options.body));
       // A step's `reply` is the driver's answer to its click; a plain 200 otherwise.
-      const { status = 200, body = { ok: true } } = reply || {};
+      // `lost` is a click no answer came back for, and `then` is what the driver
+      // serves from its answer on.
+      const { status = 200, body = { ok: true }, lost, then } = reply || {};
+      if (then) payload = then;
+      if (lost) throw new TypeError(lost);
       return { ok: status < 400, status, json: async () => structuredClone(body) };
     }
+    for (const id of meanwhile.splice(0)) takePrompt(id);
     return { ok: true, status: 200, json: async () => structuredClone(payload) };
   },
 };
@@ -79,16 +102,23 @@ const out = [];
 for (const step of steps) {
   payload = step.payload;
   reply = step.reply || null;
+  queue = step.queue || null;
+  // Prompts accepted since the last step.
+  for (const id of step.queued || []) takePrompt(id);
   if (poll) poll(); else startConsentPolling();
   await settle();
   const { pending, active } = consentZones();
   // Read the zones before any click: a click re-renders them whatever the poll did.
-  const shown = { pending: text(pending), active: text(active), buttons: {} };
+  const shown = { pending: text(pending), active: text(active), buttons: {}, disabled: [] };
   for (const [name, zone] of [['pending', pending], ['active', active]])
-    for (const node of walk(zone).filter((node) => node.tag === 'button'))
+    for (const node of walk(zone).filter((node) => node.tag === 'button')) {
       shown.buttons[`${name}:${node.textContent}`] = node.serial;
+      if (node.disabled) shown.disabled.push(node.textContent);
+    }
   const sent = posted.length;
   if (step.click) {
+    // Prompts accepted between the driver's answer and the panel's next read.
+    meanwhile = step.meanwhile || [];
     const zone = step.click.zone === 'active' ? active : pending;
     if (step.click.toggle) {
       // A standing toggle: flip the checkbox beside its text, as a click does.
@@ -103,7 +133,7 @@ for (const step of steps) {
     }
     await settle();
   }
-  out.push({ ...shown, posted: posted.slice(sent) });
+  out.push({ ...shown, posted: posted.slice(sent), prompts: prompts.splice(0) });
 }
 process.stdout.write(JSON.stringify(out));
 """
@@ -302,6 +332,159 @@ def test_malformed_pending_entries_warn_without_hiding_valid_siblings():
     assert shown["posted"] == [{"action": "accept", "key": KEY, "id": "p-good"}]
 
 
+ALLOW = "Load with slab residency"
+AGAIN = "Queue this graph again"
+CHANGED = ("the checkpoint changed (or a LoRA in its stack changed) since this question was asked; "
+           "queue the render again")
+FULL = "consent could not be saved: No space left on device"
+
+
+def _refused(**step) -> dict:
+    """A click on Allow that the driver refuses as it withdraws the card."""
+    return {"payload": _payload([card("p-1")]), "click": {"zone": "pending", "label": ALLOW},
+            "reply": {"status": 409, "body": {"ok": False, "detail": CHANGED}, "then": _payload()}, **step}
+
+
+def _kept(**step) -> dict:
+    """A click on Allow that the driver refuses while the card stands."""
+    return _refused(reply={"status": 503, "body": {"ok": False, "detail": FULL}}, **step)
+
+
+def test_a_refused_click_keeps_its_reason_where_the_withdrawn_card_was():
+    """The driver can refuse an accept and withdraw the card in one answer (the
+    checkpoint changed, a gate FAIL arrived). The reason then takes the card's
+    place through later polls, until a prompt is queued again."""
+    first, gone, still, queued, later = _run_panel([
+        _refused(),
+        {"payload": _payload()},
+        {"payload": _payload()},
+        {"payload": _payload(), "queued": [3]},
+        {"payload": _payload()},
+    ])
+    assert first["posted"] == [{"action": "accept", "key": KEY, "id": "p-1"}]
+    for shown in (gone, still):
+        assert shown["pending"] == f"Could not allow: {CHANGED}"
+        assert CHANGED not in shown["active"]
+    assert queued["pending"] == later["pending"] == ""
+
+
+def test_a_reason_without_its_card_goes_once_the_key_is_served_again():
+    """A new card under the key asks a new question, and a grant under it (another
+    tab accepted the card) says the accept went through: neither shows the old reason."""
+    replaced = _run_panel([_refused(), {"payload": _payload()}, {"payload": _payload([card("p-2")])},
+                           {"payload": _payload()}])
+    assert CHANGED in replaced[1]["pending"]
+    assert ALLOW in replaced[2]["pending"]
+    assert CHANGED not in replaced[2]["pending"] and replaced[3]["pending"] == ""
+    granted = _run_panel([_refused(), {"payload": _payload(active=[{**grant("c-1", "panel"), "key": KEY}])}])
+    assert granted[1]["pending"] == "" and CHANGED not in granted[1]["active"]
+
+
+def test_a_reason_goes_with_a_card_its_refusal_left_standing():
+    """The words "wait, then click again" need the card's button. When the card
+    goes later (the standing toggle answers it, another tab dismisses it, it
+    expires), the reason goes too."""
+    clear = card("p-1", kind="clear-retry", runs=True, always="Always clear and retry",
+                 primary={"label": "Clear and retry", "action": "accept"})
+    busy = "another reset of the Sparks is running or just finished; wait, then click again"
+    standing = "Always clear and retry (old model in the way)"
+    _first, stands, gone, later = _run_panel([
+        {"payload": _payload([clear]), "click": {"zone": "pending", "label": "Clear and retry"},
+         "reply": {"status": 429, "body": {"ok": False, "detail": busy}}},
+        {"payload": _payload([clear]), "click": {"zone": "active", "toggle": standing},
+         "reply": {"body": {"ok": True, "auto_clear": True, "cleared": 1}, "then": _payload()}},
+        {"payload": _payload()},
+        {"payload": _payload()},
+    ])
+    assert f"Could not clear: {busy}" in stands["pending"]
+    assert stands["posted"] == [{"action": "auto_clear", "value": True}]
+    assert gone["pending"] == later["pending"] == ""
+
+
+@pytest.mark.parametrize(("meanwhile", "queued"), [([3], []), ([], [3])],
+                         ids=["before-the-next-read", "after-it"])
+def test_a_queued_prompt_leaves_the_reason_under_a_standing_card(meanwhile, queued):
+    """The card still asks for its click, so the text under it still applies."""
+    _first, shown = _run_panel([
+        _kept(meanwhile=meanwhile),
+        {"payload": _payload([card("p-1")]), "queued": queued},
+    ])
+    assert ALLOW in shown["pending"] and f"Could not allow: {FULL}" in shown["pending"]
+
+
+def test_a_click_the_driver_never_answered_leaves_no_reason_once_its_card_is_gone():
+    """No answer says nothing of the card, so a card that went may have been
+    accepted: "Could not allow" would then be untrue."""
+    lost = _refused(reply={"lost": "Failed to fetch"})
+    _first, stands, gone = _run_panel([lost, {"payload": _payload([card("p-1")])}, {"payload": _payload()}])
+    assert "Could not allow: Failed to fetch" in stands["pending"]
+    assert gone["pending"] == ""
+    withdrawn = _run_panel([_refused(reply={"lost": "Failed to fetch", "then": _payload()}), {"payload": _payload()}])
+    assert withdrawn[1]["pending"] == ""
+
+
+def test_a_failed_dismiss_leaves_no_reason_once_its_card_is_gone():
+    """A dismiss asks for the card to go, so a card that went leaves nothing to say."""
+    dismiss = {"zone": "pending", "label": "Dismiss"}
+    _first, stands, gone = _run_panel([_kept(click=dismiss), {"payload": _payload([card("p-1")])},
+                                       {"payload": _payload()}])
+    assert "Could not dismiss" in stands["pending"]
+    assert gone["pending"] == ""
+    withdrawn = _run_panel([_refused(click=dismiss), {"payload": _payload()}])
+    assert withdrawn[1]["pending"] == ""
+
+
+NOT_YET = "not queued yet; if ComfyUI shows a message, fix that and press again"
+
+
+@pytest.mark.parametrize(("queue", "label", "enabled"), [
+    # ComfyUI refused the prompt: a missing input, a value not in its list.
+    ({"id": 4, "accepted": [], "returns": False}, NOT_YET, True),
+    # ComfyUI could not be reached: the frontend shows its error and still returns true.
+    ({"id": 4, "accepted": [], "returns": True}, NOT_YET, True),
+    # Only another button's prompt was accepted while this one was refused.
+    ({"id": 4, "accepted": [5], "returns": False}, NOT_YET, True),
+    ({"id": 4, "accepted": [], "throws": "no graph"}, "could not queue: no graph", True),
+    ({"id": 4, "accepted": [4], "returns": True}, "queued \u2713", False),
+], ids=["refused", "unreachable", "another-prompt", "throws", "accepted"])
+def test_queue_again_says_queued_only_for_a_prompt_comfyui_accepted(queue, label, enabled):
+    _allowed, clicked, shown = _run_panel([
+        {"payload": _payload([card("p-1")]), "click": {"zone": "pending", "label": ALLOW}},
+        {"payload": _payload(), "click": {"zone": "pending", "label": AGAIN}, "queue": queue},
+        {"payload": _payload()},
+    ])
+    assert clicked["prompts"] == [[0, 1]]
+    assert f"pending:{label}" in shown["buttons"]
+    assert (label not in shown["disabled"]) is enabled
+
+
+def test_queue_again_says_queued_when_comfyui_accepts_the_prompt_later():
+    """While ComfyUI still submits another prompt, queuePrompt returns false at
+    once and the request waits its turn: ComfyUI has no message to look at, so the
+    label sends nobody to one. The request's own event corrects the button."""
+    _allowed, _clicked, waiting, accepted = _run_panel([
+        {"payload": _payload([card("p-1")]), "click": {"zone": "pending", "label": ALLOW}},
+        {"payload": _payload(), "click": {"zone": "pending", "label": AGAIN},
+         "queue": {"id": 4, "accepted": [], "returns": False}},
+        {"payload": _payload(), "queued": [3]},
+        {"payload": _payload(), "queued": [4]},
+    ])
+    assert f"pending:{NOT_YET}" in waiting["buttons"]
+    assert "pending:queued \u2713" in accepted["buttons"] and "queued \u2713" in accepted["disabled"]
+
+
+def test_a_click_comfyui_never_took_is_not_marked_by_the_next_prompt():
+    """queuePrompt can throw before ComfyUI takes the request (an extension wraps
+    it). The next request, from another button, is then not this click's."""
+    _allowed, _clicked, shown = _run_panel([
+        {"payload": _payload([card("p-1")]), "click": {"zone": "pending", "label": ALLOW}},
+        {"payload": _payload(), "click": {"zone": "pending", "label": AGAIN},
+         "queue": {"stops": "no graph"}},
+        {"payload": _payload(), "queued": [5]},
+    ])
+    assert "pending:could not queue: no graph" in shown["buttons"]
+
+
 SCENARIO_DRIVER = r"""
 import { registerHooks } from 'node:module';
 const scenario = process.argv[1];
@@ -359,6 +542,7 @@ if (scenario === 'stale_get_race') {
   const posts = [];
   let postReply = okResp({ ok: true, already: false });
   globalThis.fake_api = {
+    addEventListener() {},
     fetchApi(path, opts = {}) {
       if (opts.method === 'POST') { posts.push(JSON.parse(opts.body)); return Promise.resolve(postReply); }
       const d = deferred(); gets.push(d); return d.promise;
@@ -394,6 +578,7 @@ if (scenario === 'stale_get_race') {
   let payload = { pending: [CARD], active: [], auto_rescue: false };
   let postReply = { ok: true, status: 200, consent: { id: 'g-9', grant_revision: 'rev-9' }, notice: 'Saved but unsynced.' };
   globalThis.fake_api = {
+    addEventListener() {},
     async fetchApi(path, opts = {}) {
       if (opts.method === 'POST') return okResp(postReply);
       return okResp(payload);
@@ -423,6 +608,7 @@ if (scenario === 'stale_get_race') {
   const badObjKey = { key: Object.create(null), id: 'p-obj', primary: { label: 'Bad' } };
   let payload = { pending: [{ id: 'p-bad', key: 'k-bad' }, badObjKey, CARD], active: [], auto_rescue: false };
   globalThis.fake_api = {
+    addEventListener() {},
     async fetchApi() { getCount += 1; return okResp(payload); },
   };
   const { startConsentPolling } = await import(panel);
@@ -449,6 +635,7 @@ if (scenario === 'stale_get_race') {
   let nextGetPayload = { pending: [], active: [ROW('c-1', 'rev-1')], auto_rescue: false };
   let failNextGet = false;
   globalThis.fake_api = {
+    addEventListener() {},
     fetchApi(path, opts = {}) {
       if (opts.method === 'POST') return postD.promise;
       if (failNextGet) return Promise.resolve(okResp({ detail: 'down' }, 503));
@@ -474,6 +661,7 @@ if (scenario === 'stale_get_race') {
 } else if (scenario === 'non_success_notice_preserved') {
   const payload = { pending: [CARD], active: [], auto_rescue: false };
   globalThis.fake_api = {
+    addEventListener() {},
     async fetchApi(path, opts = {}) {
       if (opts.method === 'POST') {
         return okResp({ ok: false, detail: 'teardown timed out', notice: 'Toggle saved without sync.' }, 503);

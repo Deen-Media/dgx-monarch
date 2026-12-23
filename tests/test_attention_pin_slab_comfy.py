@@ -27,6 +27,10 @@ the checkpoint clone and back again, with the model already loaded, and checks
 the module a forward sees and what the guard reads. An upstream change of that
 order turns it red.
 
+The third test holds the driver's reading of a LoRA header
+(``attention_pin_scope``) against the modules ComfyUI's own ``convert_lora``,
+``load_lora`` and ``add_patches`` stage from the same file.
+
 What a hardware leg must still show: a slab-resident pinned file on GB10 binds
 and runs the kernel. Skipped where ComfyUI is not importable; the comfy-canary
 job runs it against master and the newest release.
@@ -281,3 +285,39 @@ def test_comfyui_puts_the_checkpoints_pin_back_before_the_next_clones_forward(co
             assert forward_sees(own) is header  # loading the loaded clone again changes nothing
     finally:
         comfy.management.unload_all_models()
+
+
+_KEY = "blocks.0.attn.comfy_attention.config"
+_BFL = ("img_in.lora_A.weight", "img_in.lora_B.weight", "single_blocks.0.norm.key_norm.scale")
+_MOSS = ("video_embedder.weight", "layers.0.proj.q.lora_A.weight")
+_USO = ("single_blocks.37.processor.qkv_lora.up.weight", "double_blocks.18.processor.qkv_lora2.up.weight")
+_WAN_FUN = ("lora_unet__blocks_0_cross_attn_k.lora_down.weight",)
+
+
+@pytest.mark.parametrize("beside", [(), _BFL, _MOSS, _USO, _WAN_FUN],
+                         ids=["plain", "bfl", "moss", "uso", "wan_fun"])
+@pytest.mark.parametrize("prefix", ["", "diffusion_model.", "model.diffusion_model.", "transformer.",
+                                    "diffusion_model.diffusion_model."])
+def test_the_driver_counts_the_lora_pins_comfyui_stages(comfy, tmp_path, beside, prefix):
+    """ComfyUI reads a config key as written, and its converters prefix every key of three formats."""
+    from comfy import lora, lora_convert
+    from safetensors.torch import save_file
+
+    from dgx_monarch import attention_pin_scope
+
+    config = torch.tensor(list(json.dumps([{"attention": "comfy_kitchen_int8"}]).encode()), dtype=torch.uint8)
+    path = str(tmp_path / "lora.safetensors")
+    save_file({**{key: torch.ones(2, 2) for key in beside}, prefix + _KEY: config}, path)
+    root = torch.nn.Module()
+    root.diffusion_model = _tree(comfy)
+    patcher = comfy.patcher.ModelPatcher(root, load_device=torch.device("cpu"), offload_device=torch.device("cpu"))
+    state = lora_convert.convert_lora(comfy.utils.load_torch_file(path))
+    patcher.add_patches(lora.load_lora(state, {}, log_missing=False))
+    staged = set(patcher.object_patches)
+    assert staged == ({f"diffusion_model.{_KEY.removesuffix('.config')}"}
+                      if prefix == ("" if beside in (_BFL, _MOSS, _USO) else "diffusion_model.") else set())
+    pins, checkpoint_only = attention_pin_scope._slot_header_pins(None, [path], fsdp=False, quant_kind="")
+    # A path under diffusion_model. that this model lacks still counts: the driver may ask too much, never too little.
+    lacking = {name for name in pins if attention_pins._resolve(root, name) is None}
+    assert set(pins) - lacking == staged and checkpoint_only is not bool(pins)
+    assert not lacking or (beside in (_BFL, _MOSS, _USO) and prefix in ("model.diffusion_model.", "transformer."))

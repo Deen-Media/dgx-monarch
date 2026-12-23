@@ -33,8 +33,14 @@ export function cardIsRenderable(card) {
         && typeof card.primary.label === "string");
 }
 
+// The keys the driver serves a card or an active grant for.
+export function servedKeys(payload) {
+    const { pending, active } = plainObject(payload);
+    return new Set([pending, active].filter(Array.isArray).flat().map((row) => plainObject(row).key));
+}
+
 // state: { payload: <GET /dgxm/consents body>|null, error: string|null }
-// ui:    { justAccepted: {key: {card, at, message}}, busy: {key: {busy, label, error, notice}},
+// ui:    { justAccepted: {key: {card, at, message, queued}}, busy: {key: {busy, label, error, notice}},
 //          now: epoch ms, acceptedTtlMs }
 export function consentPanelModel(state = {}, ui = {}) {
     const payload = plainObject(state.payload);
@@ -61,6 +67,7 @@ export function consentPanelModel(state = {}, ui = {}) {
             message: typeof record.message === "string" && record.message
                 ? record.message
                 : "Allowed.",
+            queued: record.queued === true,
         });
     }
 
@@ -96,7 +103,14 @@ export function consentPanelModel(state = {}, ui = {}) {
 
     const accepted = Array.from(acceptedByKey.values());
     accepted.sort((a, b) => b.at - a.at);
-    const rows = accepted.concat(cards);
+    // The driver refused an accept and withdrew its card: the reason stands
+    // where the card was. Toggle keys start with "#" and show theirs in place.
+    const served = servedKeys(payload);
+    const refused = Object.entries(busy)
+        .map(([key, local]) => ({ type: "refused", key, detail: plainObject(local).error }))
+        .filter((row) => !row.key.startsWith("#") && !served.has(row.key)
+            && typeof row.detail === "string" && row.detail);
+    const rows = accepted.concat(refused, cards);
     if (malformedPending > 0) {
         rows.push({
             type: "malformed",
@@ -191,7 +205,8 @@ export function consentSignature(model, busy = {}) {
     const active = Array.isArray(state.active) ? state.active : [];
     return JSON.stringify([
         rows.map((row) => [row.type, row.key || "", row.detail || "", row.label || "",
-            row.error || "", row.notice || "", row.busy ? 1 : 0, row.message || "", row.card || null]),
+            row.error || "", row.notice || "", row.busy ? 1 : 0, row.message || "", row.queued ? 1 : 0,
+            row.card || null]),
         active.map((row) => [row, ...localText(local, row.key)]),
         Array.isArray(state.notices) ? state.notices : [],
         typeof state.memoProblem === "string" ? state.memoProblem : "",
