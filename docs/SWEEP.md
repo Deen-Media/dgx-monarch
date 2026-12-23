@@ -763,7 +763,9 @@ Never edit the checkout a live runner is reading. The runner stamps the digest
 of the runtime source once, at session open, and every replacement fleet
 imports the runtime fresh off the disk, so an edit mid-wave runs in the next
 fleet while the records still name the old digest. The pin then names a
-runtime that did not answer.
+runtime that did not answer. The same holds for ComfyUI: the pin names the
+commit its checkout holds at session open, so restart the driver after a pull
+of ComfyUI and before the next session.
 
 **The memory floor.** Before it queues anything, every cell waits within a
 600-second window for available memory on every box of its own session to reach

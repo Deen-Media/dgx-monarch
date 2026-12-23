@@ -122,11 +122,16 @@ Illustrative dashboard using sample data, not a benchmark result.
   with every stage kept. When a stage's time is then measured from the polls
   rather than by the driver, as after a driver that died mid-render came back,
   the stage and the total say how many of their seconds no poll observed, such
-  as `render 60.0s (58s unobserved)`. A render that was cancelled, failed or
-  refused ends its run the same way: its stage reads `stopped render` with the
-  time until it stopped, and the run gets no total. When no poll saw that
-  render run, a load or NCCL stage that was still open before it keeps `…` in
-  place of a time. The next request starts a summary of its own.
+  as `render 60.0s (58s unobserved)`. Fleet renders that overlap share this one
+  summary. A load that starts while another of them renders starts the summary
+  over: the running render's stage goes, and the load has no time of its own.
+  The summary then reads `running` until both renders have ended, and for up to
+  five minutes after. The step counts of the two can alternate. A render that
+  was cancelled, failed or refused ends its run the same way: its stage reads
+  `stopped render` with the time until it stopped, and the run gets no total.
+  When no poll saw that render run, a load or NCCL stage that was still open
+  before it keeps `…` in place of a time. The next request starts a summary of
+  its own.
 * **Health, activity, and maintenance:** healthy rendering shows `Health READY`
   and `Activity RENDERING`, with a message to wait before maintenance. Other
   active mesh work shows `BUSY`; activity does not hide unknown health or a

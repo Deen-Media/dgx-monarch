@@ -900,7 +900,7 @@ identifies the missing evidence:
 | Reported condition | Next step |
 |---|---|
 | Incomplete artifact identity | Resolve the artifact identity before retrying. |
-| Unreadable ledger | The ComfyUI log names the cause. A linked output directory is followed, but not a link whose target is missing (a disk that is not mounted) or out of this account's reach, nor a link at the name `dgxm_gate_ledger.jsonl` itself. Mount the disk, give the account access, or put the ledger file in place of its link. If a render met the unreadable ledger, it turned `slab_weights` and `lora_low_rss` off for every checkpoint on its Init node, and they stay off until that node runs again: free ComfyUI's model and node cache, or restart ComfyUI. |
+| Unreadable ledger | The ComfyUI log names the cause. A linked output directory is followed, but not a link whose target is missing (a disk that is not mounted) or out of this account's reach, nor a link at the name `dgxm_gate_ledger.jsonl` itself. Mount the disk, give the account access, or put the ledger file in place of its link. The account must also be able to list the output directory itself: without that right old rows are still read, but no new verdict or consent is kept. If a render met the unreadable ledger, it turned `slab_weights` and `lora_low_rss` off for every checkpoint on its Init node, and they stay off until that node runs again: free ComfyUI's model and node cache, or restart ComfyUI. |
 | Damage above the newest matching row, or damage not attributable to a matching capability context | Rerun Identity Gate for the combination. An unscoped read cannot order damage against a match; a scoped read may still be clear. |
 | Matching row from another protocol, package version, or source build | Rerun Identity Gate on this build. |
 | Unrecognized verdict | Rerun Identity Gate for the combination. |
@@ -3455,7 +3455,14 @@ as a share mounted again can get; the next render that needs the consent asks
 again. Revoke in "Consents and waivers" takes effect on the next render,
 with one exception: with `auto_gate=off`, a slab that a capacity rescue loaded
 keeps serving its checkpoint, also with another LoRA stack baked in place,
-until it is dropped. Memo schema 2 also retains the legacy artifact-digest
+until it is dropped. The Init node keeps the setting as well, so the same model
+with the same LoRAs loads as slab again without a card until that node runs
+again: after the revoke, free ComfyUI's model and node cache, or restart
+ComfyUI. With an explicit topology, a UNET Loader that loads again refuses once
+instead, with "The projected capacity rescue for `<name>` is no longer
+authorized. Use a fresh load after the files and fleet settle.", and hands the
+setting back: queue again, and the load follows the Init node's own setting.
+Memo schema 2 also retains the legacy artifact-digest
 alias. Other schemas are ignored, dropping stored consents and Auto-allow
 capacity rescue with a log message; grant them again if intended.
 
@@ -6556,7 +6563,12 @@ transitive protobuf constraints), and readable `Python.h` for each configured
 worker interpreter. It reads package metadata without importing Sol or compiling
 a kernel. A dependency conflict is advisory for this optional backend; it does
 not make a stock `TORCH_FLASH` installation fail. Missing or unreadable metadata
-is unknown, not proof of compatibility. Inspect requirements using that worker's
+is unknown, not proof of compatibility. The `sol-attn install` row names the
+installed version and compares neither that version nor its commit with the
+pinned one; hosts that differ read as two versions, such as `0.4.0/0.5.0`.
+`dgxm sol-install` refuses one of the pinned version that records another
+commit; an installation from a wheel file, such as its own, records none and is
+taken by its version. Inspect requirements using that worker's
 Python (`python -m pip check` is a useful broader check); satisfy the installed
 packages' constraints rather than copying another machine's protobuf downgrade.
 Review the package plan and preserve the working Torch/CUDA build.

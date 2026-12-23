@@ -646,6 +646,9 @@ The unit file, its drop-ins and the ComfyUI source files Studio reads
 must be regular files you own (root may own a distribution's drop-in), and the
 interpreter yours or root's; another account may write none of them, and a
 group-writable one that carries a POSIX access list counts as writable.
+No argument of its `ExecStart` may contain a space, such as an output folder
+named `my renders`: systemd reports the command without its quotes, so Studio
+cannot match it with the running process and refuses the unit while it runs.
 This one copies the exports and the arguments of
 `scripts/comfy-driver.sh`. Replace `/home/user` and the interpreter with yours:
 

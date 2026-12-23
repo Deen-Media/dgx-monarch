@@ -20,8 +20,11 @@ before attaching a replacement. An edit the driver refuses keeps the old fleet
 attached, and reverting the edit reuses it. That holds for the settings the
 attach needs too: an empty `client_bind` or `transport_security`, or another
 `client_bind`, which needs a ComfyUI restart because a session keeps the
-transport address of its first attach. Another path is another fleet: an Init
-node that names a second cluster file attaches a second fleet, and the first
+transport address of its first attach. A fault that only the hosts can show,
+such as a host ssh cannot reach or a Worker on another torchmonarch, is found
+after the old fleet has stopped, so run `dgxm doctor` on an edited `[[hosts]]`
+list before the next Queue. Another path is another fleet: an Init node that
+names a second cluster file attaches a second fleet, and the first
 one stays attached with the models it holds until it is reset (**Reset attached
 mesh**, once for each fleet). A local mesh reads only `[worker_args]` and
 `[monarch]`, and in local mode the Init node checks a fingerprint of those two

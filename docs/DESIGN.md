@@ -2546,7 +2546,12 @@ Category **"DGX Monarch"**. The node surface is small by design:
   no grant. The driver alone matches the consent to the checkpoint file and the
   stack. The consent is for a load. With `auto_gate=off` a slab the Workers
   already hold stays, so a LoRA change made in place on it, or a revoked
-  consent, raises no card while that slab is held. The Workers still check
+  consent, raises no card while that slab is held. The Init node's policy keeps
+  the setting that consent gave it too: without `first_use`, a later load of the
+  same checkpoint, stack and options is slab again, until another model or stack
+  runs on that node, one of the files changes or the node runs again. A UNET
+  Loader that itself loads again, which takes an explicit topology, refuses once
+  instead and hands the setting back. The Workers still check
   their files and their setup against the driver's, but no consent. The node
   runs no ceremony, so under `auto_gate=first_use` a `*+fsdp` preset needs a
   standing PASS before it can load.

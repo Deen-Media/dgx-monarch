@@ -895,6 +895,13 @@ account does not own, cannot write or cannot make. Where setup cannot read an
 existing config on such a path, the plan shows the config as new. A 0775 folder
 passes when its group holds only this account and it carries no access list.
 
+The plan does not check the folder that holds setup's own lock,
+`~/.local/state/dgx-monarch/config-locks`. Apply does, by a stricter rule: no
+folder on that path may be writable by its group, whoever is in it. With
+`~/.local` at 0775 the plan has no blocker, and apply stops with
+`config_lock_unavailable` before it changes anything. Take the write right from
+the group with `chmod g-w` and run it again.
+
 Setup profiles (`--profile safe|balanced|advanced`, default `balanced`)
 compile into existing strict config keys and graph advice; the receipt
 records the profile and cluster.toml does not.
@@ -1234,6 +1241,12 @@ drop-in sets reaches it. A Worker's six diagnostic switches are set in one
 file its user owns instead, on any unit
 ([CLUSTER.md](CLUSTER.md#setting-a-worker-side-variable)).
 
+Give a Worker that runs in a container with process numbers of its own a
+`~/.local/state/dgx-monarch` of its own too, not the host's. It keeps its record
+of the processes it started there, by process number. A `dgxm` sweep or another
+Worker on the host that shares the folder finds none of those processes in its
+own process table, and removes or replaces the record.
+
 Set the Init node's `mode` to `cluster`, or leave it on `auto`, which picks
 cluster mode whenever it finds a cluster.toml.
 
@@ -1312,6 +1325,13 @@ Read this before the first update from 1.4.0, in this order. An install on
    [TROUBLESHOOTING #155](TROUBLESHOOTING.md#155-a-verified-update-refuses-foreign-distribution-inventory-is-ambiguous)
    says, or run this release's updater from a checkout of this release with
    [the recovery procedure](TROUBLESHOOTING.md#recover-an-installation-with-an-older-verifier).
+
+   With three or more hosts, check that each one answers ssh at once. The 1.4.0
+   updater starts the Workers one host after another under one limit of 180 s
+   for all of them. Two hosts that stop answering at that point can use it up,
+   the Workers after them are then not started, and the update ends with
+   `start_unknown`
+   ([TROUBLESHOOTING #118](TROUBLESHOOTING.md#118-workers-in-release-slots-still-run-the-previous-version-after-a-plain-update)).
 
    Three more checks before you start it. On the driver, while nothing else
    uses the GPU, run `dgxm doctor`: its `sageattention` row must not fail. Then
