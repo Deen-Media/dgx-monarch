@@ -35,7 +35,7 @@ from dgx_monarch.adapters import detect
 from dgx_monarch.nodes import loader_preflight, pending_load_relief, recycle_drain, residency_record, routes
 from residency_status_helpers import ready_group, status_row
 from test_capacity_old_model import _answer
-from test_core_reliability import _replaceable_fleet
+from test_core_reliability import ATTACHABLE, _replaceable_fleet
 from test_loader_swap_credit import _held
 from test_recycle import _idle_handle
 
@@ -157,7 +157,8 @@ def test_a_replaced_fleet_loses_its_credit_and_the_other_keeps_its_own(monkeypat
 
     events: list = []
     config = types.SimpleNamespace(
-        source="/etc/dgxm/first.toml", hosts=(types.SimpleNamespace(gpus=1),), comfy_dir="/comfy")
+        source="/etc/dgxm/first.toml", hosts=(types.SimpleNamespace(gpus=1),), comfy_dir="/comfy",
+        **ATTACHABLE)
     _replaceable_fleet(monkeypatch, config, events)
     mesh_mod._MESHES[("second",)] = fleets.second
     monkeypatch.setattr(monarch_launch, "prepare_driver", lambda _config: None)
@@ -186,7 +187,8 @@ def test_attaching_a_second_fleet_keeps_what_the_first_one_holds(monkeypatch, is
 
     events: list = []
     config = types.SimpleNamespace(
-        source="/etc/dgxm/third.toml", hosts=(types.SimpleNamespace(gpus=1),), comfy_dir="/comfy")
+        source="/etc/dgxm/third.toml", hosts=(types.SimpleNamespace(gpus=1),), comfy_dir="/comfy",
+        **ATTACHABLE)
     _replaceable_fleet(monkeypatch, config, events)
     monkeypatch.setattr(mesh_mod, "_MESHES", {("second",): fleets.second})
     monkeypatch.setattr(monarch_launch, "prepare_driver", lambda _config: None)

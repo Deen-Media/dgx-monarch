@@ -257,7 +257,9 @@ def test_a_cluster_file_edit_still_replaces_the_fleet(isolated_mesh_runtime, mon
     driver-only keys changes nothing there: an actor key or worker_vae_decode both recycle."""
     path = tmp_path / "cluster.toml"
     path.write_text("[worker_args]\nswap_verify = 2\n", encoding="utf-8")
-    config = types.SimpleNamespace(source=str(path), hosts=(types.SimpleNamespace(gpus=1),), comfy_dir="")
+    config = types.SimpleNamespace(
+        source=str(path), hosts=(types.SimpleNamespace(gpus=1),), comfy_dir="",
+        client_bind="tcp://192.0.2.1:0", transport_security="trusted_fabric")
     key = mesh._mesh_cache_key(str(path), "/fake/comfy", True)
     stopped = []
     handle = types.SimpleNamespace(
@@ -601,6 +603,7 @@ def test_bind_evidence_interruption_cannot_release_cluster_transport(
         comfy_dir=None,
         worker_args={},
         client_bind="tcp://192.0.2.1:0",
+        transport_security="trusted_fabric",
         hosts=[types.SimpleNamespace(gpus=1)],
     )
     monkeypatch.setattr(mesh, "find_config_path", lambda _path: config.source)

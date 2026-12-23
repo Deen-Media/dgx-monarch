@@ -1530,3 +1530,21 @@ def test_current_operator_native_posture_preserves_scope_and_safe_defaults():
     assert "separately reviewed" in security
     assert "No CI workflow, Actions runner, or scheduled job" in security
     assert "explicitly authorized" in security
+
+
+def test_the_attach_trace_section_says_what_a_refused_setting_shows() -> None:
+    """These refusals write no attach_trace line, so #101 says what the error names.
+    A changed client_bind is refused by its two addresses, without the setting's name."""
+    from dgx_monarch.config import ClusterConfig
+    from dgx_monarch.mesh_attach import settings_refusal
+
+    old, new = "tcp://192.0.2.9:0", "tcp://192.0.2.10:0"
+    changed = settings_refusal(ClusterConfig(client_bind=new, transport_security="trusted_fabric"), old)
+    assert changed and old in changed and new in changed and "client_bind" not in changed
+    no_bind = settings_refusal(ClusterConfig(transport_security="trusted_fabric"), None)
+    no_security = settings_refusal(ClusterConfig(client_bind=new), None)
+    assert no_bind and "cluster.client_bind" in no_bind
+    assert no_security and "cluster.transport_security" in no_security
+    section = " ".join(_file_text(TROUBLESHOOTING).split("\n## 101. ", 1)[1].split("\n## 102. ", 1)[0].split())
+    assert ("the error in ComfyUI names the missing setting, or the two addresses when "
+            "`client_bind` changed") in section

@@ -9,6 +9,9 @@ import pytest
 
 from dgx_monarch.mesh_stop import PROC_STOP_DEFAULT_S as STOP_S  # the old fleet's stop on a config change
 
+# Settings an attach accepts. get_mesh checks them before it replaces a fleet, so stand-in settings carry them too.
+ATTACHABLE = {"client_bind": "tcp://192.0.2.9:0", "transport_security": "trusted_fabric"}
+
 
 class _Done:
     def get(self, timeout=None):
@@ -76,6 +79,7 @@ def test_stale_config_retries_cached_shutdown_before_replacement(monkeypatch, is
         source="cluster.toml",
         hosts=(types.SimpleNamespace(gpus=1),),
         comfy_dir="",
+        **ATTACHABLE,
     )
     calls = []
 
@@ -99,6 +103,7 @@ def test_stale_config_retries_cached_shutdown_before_replacement(monkeypatch, is
     monkeypatch.setattr(mesh_mod, "_MESHES", {key: handle})
     monkeypatch.setattr(mesh_mod, "_TRANSPORT_MODE", "cluster")
     monkeypatch.setattr(mesh_mod, "_TRANSPORT_POISON", None)
+    monkeypatch.setattr(mesh_mod, "_TRANSPORT_BIND", ATTACHABLE["client_bind"])
 
     with pytest.raises(mesh_mod.MeshAttachError, match="could not be stopped safely"):
         mesh_mod.get_mesh(mode="cluster")
@@ -172,7 +177,7 @@ def test_comfy_dir_only_change_retires_same_source_fleet(monkeypatch, isolated_e
     monkeypatch.setattr(monarch_launch, "prepare_driver", lambda _config: None)
 
     config = types.SimpleNamespace(
-        source="cluster.toml", hosts=(types.SimpleNamespace(gpus=1),), comfy_dir="/new")
+        source="cluster.toml", hosts=(types.SimpleNamespace(gpus=1),), comfy_dir="/new", **ATTACHABLE)
     calls = []
     handle = types.SimpleNamespace(
         defunct=False, replacement_blocked=None, config_fingerprint="same",
@@ -188,6 +193,7 @@ def test_comfy_dir_only_change_retires_same_source_fleet(monkeypatch, isolated_e
     monkeypatch.setattr(mesh_mod, "_MESH_CREATING", {})
     monkeypatch.setattr(mesh_mod, "_TRANSPORT_MODE", "cluster")
     monkeypatch.setattr(mesh_mod, "_TRANSPORT_POISON", None)
+    monkeypatch.setattr(mesh_mod, "_TRANSPORT_BIND", ATTACHABLE["client_bind"])
     monkeypatch.setattr(
         mesh_mod, "spawn_worker_fleet",
         lambda *args: (_ for _ in ()).throw(RuntimeError("replacement reached")))
@@ -214,6 +220,7 @@ def _replaceable_fleet(monkeypatch, config, events):
     monkeypatch.setattr(mesh_mod, "_MESH_CREATING", {})
     monkeypatch.setattr(mesh_mod, "_TRANSPORT_MODE", "cluster")
     monkeypatch.setattr(mesh_mod, "_TRANSPORT_POISON", None)
+    monkeypatch.setattr(mesh_mod, "_TRANSPORT_BIND", ATTACHABLE["client_bind"])
     monkeypatch.setattr(
         mesh_mod, "spawn_worker_fleet",
         lambda *args: events.append("spawn") or (_ for _ in ()).throw(RuntimeError("replacement reached")))
@@ -226,7 +233,7 @@ def test_driver_refusal_keeps_the_live_fleet_a_config_edit_would_replace(monkeyp
     from dgx_monarch.config import ClusterConfigError
 
     config = types.SimpleNamespace(
-        source="cluster.toml", hosts=(types.SimpleNamespace(gpus=1),), comfy_dir="/comfy")
+        source="cluster.toml", hosts=(types.SimpleNamespace(gpus=1),), comfy_dir="/comfy", **ATTACHABLE)
     events: list = []
     key, handle = _replaceable_fleet(monkeypatch, config, events)
 
@@ -292,7 +299,7 @@ def test_a_save_that_lands_after_the_attach_reads_cluster_toml_is_built_at_the_n
 
     def config():
         return types.SimpleNamespace(
-            source="cluster.toml", hosts=(types.SimpleNamespace(gpus=1),), comfy_dir="/comfy")
+            source="cluster.toml", hosts=(types.SimpleNamespace(gpus=1),), comfy_dir="/comfy", **ATTACHABLE)
 
     old, edited = config(), config()
     events: list = []
@@ -320,7 +327,7 @@ def test_a_cluster_toml_that_keeps_changing_under_the_attach_is_read_once(
     from dgx_monarch import monarch_launch
 
     versions = [(f"save-{index}", types.SimpleNamespace(
-        source="cluster.toml", hosts=(types.SimpleNamespace(gpus=1),), comfy_dir="/comfy"))
+        source="cluster.toml", hosts=(types.SimpleNamespace(gpus=1),), comfy_dir="/comfy", **ATTACHABLE))
         for index in range(8)]
     events: list = []
     _replaceable_fleet(monkeypatch, versions[0][1], events)
@@ -347,7 +354,7 @@ def test_real_native_admission_refuses_before_recycling_the_fleet(monkeypatch, i
     from dgx_monarch.config import ClusterConfig, ClusterConfigError, HostConfig
 
     host = HostConfig(name="a", address="tcp://192.0.2.1:26600", gpus=1)
-    config = replace(ClusterConfig(hosts=(host,), rdma_latent_return=True), source="cluster.toml")
+    config = replace(ClusterConfig(hosts=(host,), rdma_latent_return=True, **ATTACHABLE), source="cluster.toml")
     events: list = []
     key, handle = _replaceable_fleet(monkeypatch, config, events)
     installed = monarch_policy.snapshot()
@@ -424,7 +431,8 @@ def _driver_config(policy_values):
     from dgx_monarch.monarch_policy import parse_policy
 
     host = HostConfig(name="a", address="tcp://192.0.2.1:26600", gpus=1)
-    return replace(ClusterConfig(hosts=(host,), monarch=parse_policy(policy_values)), source="cluster.toml")
+    return replace(
+        ClusterConfig(hosts=(host,), monarch=parse_policy(policy_values), **ATTACHABLE), source="cluster.toml")
 
 
 def _driver_state():
@@ -454,6 +462,7 @@ def _live_fleet(monkeypatch, old, edited, shutdown):
     monkeypatch.setattr(mesh_mod, "_MESH_CREATING", {})
     monkeypatch.setattr(mesh_mod, "_TRANSPORT_MODE", "cluster")
     monkeypatch.setattr(mesh_mod, "_TRANSPORT_POISON", None)
+    monkeypatch.setattr(mesh_mod, "_TRANSPORT_BIND", ATTACHABLE["client_bind"])
     monkeypatch.setattr(mesh_mod, "spawn_worker_fleet", lambda *a: pytest.fail("a kept fleet was replaced"))
     return key, handle, current
 
@@ -463,6 +472,110 @@ def _wait_for(predicate, timeout_s=2.0):
     while not predicate() and time.monotonic() < deadline:
         time.sleep(0.01)
     return predicate()
+
+
+REFUSED_ATTACH_EDITS = {
+    "client_bind_changed": ({"client_bind": "tcp://192.0.2.10:0"}, "requires a restart"),
+    "client_bind_removed": ({"client_bind": ""}, "missing cluster.client_bind"),
+    "transport_security_empty": ({"transport_security": ""}, "transport_security must be 'trusted_fabric'"),
+}
+
+
+def _real_attach(monkeypatch):
+    """The real fleet spawn and attach, which refuse these settings themselves, without a transport."""
+    from dgx_monarch import mesh as mesh_mod
+    from dgx_monarch import mesh_factory
+
+    actor = sys.modules.get("monarch.actor")
+    if not isinstance(actor, types.SimpleNamespace):  # _stub_native_driver put its own there
+        actor = types.SimpleNamespace()
+        monkeypatch.setitem(sys.modules, "monarch.actor", actor)
+    actor.enable_transport = lambda _bind: pytest.fail("refused settings reached the transport")
+    monkeypatch.setattr(mesh_mod, "spawn_worker_fleet", mesh_factory.spawn_worker_fleet)
+
+
+@pytest.mark.parametrize("case", sorted(REFUSED_ATTACH_EDITS))
+def test_an_edit_the_attach_refuses_keeps_the_live_fleet_and_its_revert_reuses_it(
+        monkeypatch, isolated_environ, case):
+    """cluster.toml accepts these values and the attach refuses them, so the
+    check comes before the recycle: the fleet and its loaded model stay."""
+    from dataclasses import replace
+
+    from dgx_monarch import mesh as mesh_mod
+    from dgx_monarch import monarch_launch
+
+    edit, refusal = REFUSED_ATTACH_EDITS[case]
+    old = _driver_config({})
+    events: list = []
+    key, handle, current = _live_fleet(
+        monkeypatch, old, replace(old, **edit),
+        lambda timeout_s, stop_timeout_s=None, _refuse_at_exit=False: events.append("shutdown"))
+    _real_attach(monkeypatch)
+    monkeypatch.setattr(monarch_launch, "prepare_driver", lambda _config: events.append("admit"))
+
+    with pytest.raises(mesh_mod.MeshAttachError, match=refusal):
+        mesh_mod.get_mesh(mode="cluster")
+    assert events == [] and mesh_mod._MESHES == {key: handle}
+    assert mesh_mod._MESH_CREATING == {}
+    assert mesh_mod._TRANSPORT_POISON is None
+
+    current.update(config=old, digest="old")
+    assert mesh_mod.get_mesh(mode="cluster") is handle
+    assert events == []
+
+
+def test_a_second_file_the_attach_refuses_leaves_the_driver_as_the_live_fleet_admitted_it(
+        monkeypatch, isolated_environ):
+    """One transport address serves every fleet of a session, so a second file with
+    another client_bind is refused, and before its policy replaces the first one's."""
+    from dataclasses import replace
+
+    from dgx_monarch import mesh as mesh_mod
+    from dgx_monarch import monarch_capabilities, monarch_launch
+    from dgx_monarch import monarch_diagnostics as diagnostics
+
+    _stub_native_driver(monkeypatch, _meter([]))
+    monkeypatch.setattr(monarch_capabilities, "loaded_version", lambda: "0.0.0")  # the stub has none to read
+    first = _driver_config({"diagnostics": {"metrics": True}})
+    second = replace(_driver_config({"startup_timeout_s": 240}),
+                     source="second.toml", client_bind="tcp://192.0.2.10:0")
+    try:
+        monarch_launch.prepare_driver(first)
+        expected = _driver_state()
+        key, handle, _current = _live_fleet(
+            monkeypatch, first, second, lambda **_kwargs: pytest.fail("the first fleet was stopped"))
+        _real_attach(monkeypatch)
+        with pytest.raises(mesh_mod.MeshAttachError, match="requires a restart"):
+            mesh_mod.get_mesh(mode="cluster")
+        assert mesh_mod._MESHES == {key: handle}
+        assert _driver_state() == expected
+        assert diagnostics._EXPORTER is not None and diagnostics._EXPORTER._thread.is_alive()
+    finally:
+        diagnostics.configure()
+
+
+@pytest.mark.parametrize("case", ["client_bind_removed", "transport_security_empty"])
+def test_a_first_attach_with_refused_settings_changes_nothing_in_the_session(
+        monkeypatch, isolated_environ, case):
+    """Refused before Monarch loads, so the corrected file starts from a clean session."""
+    from dataclasses import replace
+
+    from dgx_monarch import mesh as mesh_mod
+    from dgx_monarch import monarch_launch
+
+    edit, refusal = REFUSED_ATTACH_EDITS[case]
+    old = _driver_config({})
+    events: list = []
+    _live_fleet(monkeypatch, old, replace(old, **edit), None)
+    for name, value in (("_MESHES", {}), ("_TRANSPORT_MODE", None), ("_TRANSPORT_BIND", None)):
+        monkeypatch.setattr(mesh_mod, name, value)
+    _real_attach(monkeypatch)
+    monkeypatch.setattr(monarch_launch, "prepare_driver", lambda _config: events.append("admit"))
+    with pytest.raises(mesh_mod.MeshAttachError, match=refusal):
+        mesh_mod.get_mesh(mode="cluster")
+    assert events == []
+    assert mesh_mod._TRANSPORT_MODE is None and mesh_mod._TRANSPORT_POISON is None
+    assert mesh_mod._MESH_CREATING == {} and mesh_mod._MESHES == {}
 
 
 @pytest.mark.parametrize("case", sorted(REFUSED_DIAGNOSTICS_EDITS))

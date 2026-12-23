@@ -349,6 +349,7 @@ def transport_state(isolated_environ):
 def _attach_fakes(monkeypatch):
     from dgx_monarch import monarch_launch
 
+    monkeypatch.setattr(mesh_mod.mesh_attach, "settings_refusal", lambda _config, _bound: None)
     monkeypatch.setattr(monarch_launch, "prepare_driver", lambda _config: None)
     monkeypatch.setattr(mesh_mod, "_detect_comfy_dir", lambda _v: "/fake/comfy")
     monkeypatch.setattr(mesh_mod, "_visible_gpu_count", lambda: 1)

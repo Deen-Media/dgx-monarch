@@ -4154,6 +4154,13 @@ sections after them list every change.
   built from the old settings that later attaches reuse as matching the new
   file. The attach reads the file once, takes its settings and its digest
   from those bytes, and refuses a file it cannot read, naming it.
+- Fix: a cluster.toml edit that empties or changes `client_bind`, or empties
+  `transport_security`, no longer stops the attached fleet before it is
+  refused. The fleet keeps its models, and putting the setting back reuses it,
+  where it cost a fresh attach and a cold load. A second cluster file with
+  another `client_bind` is refused before its `[monarch]` settings replace the
+  ones the attached fleet runs with, and these refusals write no `attach_trace`
+  line ([CLUSTER](docs/CLUSTER.md)).
 - Fix: the restart-ComfyUI refusal after a failed bring-up that followed a
   liveness release now says the fleet it replaced was proven gone, where
   only the handle's text said so before.

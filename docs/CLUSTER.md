@@ -17,15 +17,18 @@ interactive writer.
 In cluster mode the Init node checks a fingerprint of the file's bytes on
 every Queue, and any byte change, a comment included, retires the old fleet
 before attaching a replacement. An edit the driver refuses keeps the old fleet
-attached, and reverting the edit reuses it. Another path is another fleet: an
-Init node that names a second cluster file attaches a second fleet, and the
-first one stays attached with the models it holds until it is reset (**Reset
-attached mesh**, once for each fleet). A local mesh reads only `[worker_args]`
-and `[monarch]`, and in local mode the Init node checks a fingerprint of those
-two tables on every Queue. An edit to a key the Workers read retires the live
-local fleet before attaching a replacement; an edit to `worker_vae_decode`,
-which only the driver reads, keeps the fleet and the models it holds, and the
-Init node arms the new value. A retired local fleet, after a Reset for example,
+attached, and reverting the edit reuses it. That holds for the settings the
+attach needs too: an empty `client_bind` or `transport_security`, or another
+`client_bind`, which needs a ComfyUI restart because a session keeps the
+transport address of its first attach. Another path is another fleet: an Init
+node that names a second cluster file attaches a second fleet, and the first
+one stays attached with the models it holds until it is reset (**Reset attached
+mesh**, once for each fleet). A local mesh reads only `[worker_args]` and
+`[monarch]`, and in local mode the Init node checks a fingerprint of those two
+tables on every Queue. An edit to a key the Workers read retires the live local
+fleet before attaching a replacement; an edit to `worker_vae_decode`, which
+only the driver reads, keeps the fleet and the models it holds, and the Init
+node arms the new value. A retired local fleet, after a Reset for example,
 starts again on the file the Init node's `config_path` names. If the old
 processes are not confirmed stopped, replacement is blocked to prevent two
 fleets from holding models or rendezvous ports at once.
