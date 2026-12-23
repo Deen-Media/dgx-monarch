@@ -3489,6 +3489,20 @@ sections after them list every change.
   on the driver and on every Worker rank alike. Before, only the cfg group
   holding that prompt failed, and the other waited at the cfg gather until
   the stall guard ended the render.
+- A Chroma, Flux, Flux 2 or LongCat-Image render whose prompt carries an
+  attention mask the sharded forward cannot apply now refuses on the driver
+  before dispatch, and on every Worker rank before sampling when the driver
+  cannot read the checkpoint header. ComfyUI's Apply Style Model node attaches
+  such a mask to one prompt when its `strength_type` is `attn_bias` and its
+  strength is not 1.0. Before, on uly2+cfg2 only the cfg group that ran that
+  prompt refused. On Chroma the driver then kept the fleet although the other
+  two ranks still waited at the cfg gather, so the next render could wait up to
+  600 seconds and fail. Flux, Flux 2 and LongCat-Image recycled the fleet
+  instead. Without a cfg split, a mask on an entry with a step window still
+  refuses at the step that first runs the entry. A render that takes no step
+  still returns its latent. The refusal now says that cfg2 needs two GPUs, a
+  negative prompt and CFG above 1.0, and that one GPU runs any such render
+  ([TROUBLESHOOTING #77](docs/TROUBLESHOOTING.md#77-a-chroma-omnigen2-or-z-image-usp-render-refuses-a-mask-or-sequence-length)).
 - With `fsdp_prefetch_depth` above 1, FSDP now prefetches blocks in the order
   each forward runs them. Z-Image, Omnigen2, Boogu, Kandinsky5, PixelDiT and
   FLUX.3 run a stage the wrap listed later, so the last block of the late

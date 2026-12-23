@@ -1048,9 +1048,11 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   that hides a key on Chroma, which ComfyUI hands the flux family only beside
   `attention_mask_img_shape`, so a text keep-mask never reaches it; Boogu's
   caption masks that mask a row), the sampler tags the latent
-  (`nodes/reference_preflight.py`) and the pair keeps cfg2. The tag reads
-  each mask as ComfyUI's `extra_conds` hands it on, and a test drives each
-  branch through the real sharded forward (`tests/test_sequence_tag_forwards.py`). A file's
+  (`nodes/reference_preflight.py`) and the pair keeps cfg2. The tag reads each
+  mask as ComfyUI's `extra_conds` hands it on, and a test drives each branch
+  through the real sharded forward (`tests/test_sequence_tag_forwards.py`). The
+  flux family's rule lives in `adapters/flux_shared.py`, where the scan that
+  refuses such a mask before sampling reads it too. A file's
   kind keeps the pair only on a cfg2 row this render can run: at world 4
   with an odd batch the row leaves two data-parallel ranks the batch cannot
   split, where auto refuses it (`topology.cfg_row_strands`), so there the pair
@@ -5694,7 +5696,8 @@ dgx-monarch/
 │   │   ├── metrics_route.py   # bounded finite Prometheus projection
 │   │   ├── model_patch_preflight.py # driver refusals for the per-render skip,
 │   │   │                      #   context-window, shift and LoRA patches,
-│   │   │                      #   the H3 image latent's shift, and
+│   │   │                      #   the H3 image latent's shift, the Flux
+│   │   │                      #   family's attention mask, and
 │   │   │                      #   MOSS-Image reference images and text bias
 │   │   ├── h3_context_windows.py # the node that carries ComfyUI's MiniMax H3
 │   │   │                      #   context windows to the Workers
@@ -5764,7 +5767,9 @@ dgx-monarch/
 │   │   └── rdma_handoff.py    # durable worker descriptor ownership + ACK
 │   ├── adapters/              # §5.3 registry (one file per family)
 │   │   ├── flux_shared.py     # control-span/shard helpers the flux forwards
-│   │   │                      #   share with hunyuan, lens, and qwen_image
+│   │   │                      #   share with hunyuan, lens, and qwen_image,
+│   │   │                      #   and the scan and refusal of a mask they
+│   │   │                      #   cannot apply
 │   │   ├── attention_inputs.py # what ComfyUI hands a model-level attention
 │   │   │                      #   op, and the closed keyword set it accepts
 │   │   ├── stock_attention.py # stock attention left in place under sequence

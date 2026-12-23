@@ -25,7 +25,7 @@ class MyFamilyAdapter(Adapter):
 ```
 
 The three `cfg_` strings take these values (`adapters/base.py`):
-`cfg_cond_padding` is `"none"`, `"pad"`, `"pad+mask"` or `"pad+text-mask"`;
+`cfg_cond_padding` is `"none"`, `"pad"` or `"pad+mask"`;
 `cfg_split_seam` is `"diffusion_model"` or `"apply_model"`; and
 `cfg_batch_constant` is `None` or the key of the family's `CONDConstant`.
 
@@ -1729,8 +1729,16 @@ than stacks on a repeat call.
    one (padding masks, guide attenuation), either warn-and-drop when the pad
    rows are already content-zeroed and that degradation is part of the
    measured adapter contract, or raise `UnsupportedModelError` naming the fix.
-   Chroma and Z-Image reject an effective mask before sharded work and accept
-   a noop mask. Never change semantics without a signal.
+   The Flux family and Z-Image reject an effective mask before sharded work and
+   accept a noop mask. A mask can sit on one prompt alone, and under a cfg
+   split a refusal in the forward then stops one cfg group while the other
+   waits at the cfg gather. So the Flux family's masks are read from both
+   prompts of the whole request, by the driver before dispatch and by every
+   Worker rank before sampling (`adapters/flux_shared.py`,
+   `refuse_masked_request`), and the forward's guard is the backstop. A request
+   that takes no step passes, since no rank calls the model. A tagged refusal
+   that reads one prompt needs the same. Never change semantics without a
+   signal.
 
 Bindings go through `Adapter.bind` (idempotent instance-method replacement).
 The worker calls `inject_usp` exactly once per fresh base load; clones made

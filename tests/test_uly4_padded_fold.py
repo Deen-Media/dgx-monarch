@@ -675,7 +675,7 @@ def test_the_driver_and_the_worker_agree_on_which_pairs_pad_and_refuse():
 
     assert cfg_cond_padding_for("chroma") == ChromaAdapter.cfg_cond_padding == "pad+mask"
     adapters = [ChromaAdapter(), *(SimpleNamespace(family="toy", cfg_cond_padding=rule)
-                                   for rule in ("none", "pad", "pad+text-mask"))]
+                                   for rule in ("none", "pad"))]
     masks = {"ones": _mask,
              "gaps": lambda rows: torch.cat([_mask(rows - 2), 0 * _mask(2)], dim=1),
              "unset": lambda _rows: None}

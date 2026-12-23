@@ -17,13 +17,11 @@ from .. import family_select
 # forward comes from, whose sharded forwards refuse a mask or
 # index_timestep_zero references (adapters/qwen_image.py, flux_family.py,
 # boogu.py), each read as ComfyUI hands it to the forward (comfy/model_base.py
-# extra_conds). Qwen-Image passes on any mask. The flux family passes a mask
-# only beside ``attention_mask_img_shape`` (a regional mask, resized to the
-# latent's tokens), and its forward refuses one that is not a no-op; a plain
-# text keep-mask never reaches it. Boogu passes a mask with a zero, and its
-# forward refuses where the kept rows (num_tokens) differ from the caption's.
+# extra_conds). Qwen-Image passes on any mask. The flux family's rule is
+# adapters/flux_shared.py's, which the render's own refusal reads too. Boogu
+# passes a mask with a zero, and its forward refuses where the kept rows
+# (num_tokens) differ from the caption's.
 # Krea2's references refuse cfg2 too, so they keep no pair on cfg2.
-_REFUSES_A_PUBLISHED_MASK = frozenset({"chroma", "flux", "flux2", "longcat"})
 _REFUSES_A_MASKED_ROW = frozenset({"boogu"})
 _REFUSES_ANY_MASK = frozenset({"qwen_image"})
 _REFUSES_TIMESTEP_ZERO_REFERENCES = frozenset({"qwen_image", "chroma", "flux", "flux2",
@@ -97,22 +95,6 @@ def _masks_a_row(mask: Any) -> bool:
         return True  # unreadable: assume it masks, which keeps cfg2
 
 
-def _published_and_effective(entry: dict) -> bool:
-    """Whether the flux family's forward receives this entry's mask and refuses it.
-
-    Resizing to the latent's tokens keeps an all-visible mask all visible, so
-    the mask as the conditioning holds it answers for the resized one.
-    """
-    if entry.get("attention_mask_img_shape") is None:
-        return False
-    try:
-        from ..adapters.base import _mask_is_noop
-
-        return not _mask_is_noop(entry["attention_mask"])
-    except Exception:
-        return True  # unreadable: assume it masks, which keeps cfg2
-
-
 def _default_ref_method(path: str) -> str | None:
     """The method a Qwen-Image file defaults to, as comfy's model detection
     reads it: Edit 2511 carries an ``__index_timestep_zero__`` key."""
@@ -144,14 +126,14 @@ def sequence_split_refused(model: Any, positive: object, negative: object) -> bo
         import folder_paths
 
         from ..adapters.detect import sniff_checkpoint
+        from ..adapters.flux_shared import MASKED_FAMILIES, published_mask_is_effective
 
         path = folder_paths.get_full_path("diffusion_models", model.unet_name)
         family = family_select.effective_family(
             sniff_checkpoint(path)[0], family_select.override_for_model(model))
         if masks and (
                 family in _REFUSES_ANY_MASK
-                or (family in _REFUSES_A_PUBLISHED_MASK
-                    and any(map(_published_and_effective, masks)))
+                or (family in MASKED_FAMILIES and any(map(published_mask_is_effective, masks)))
                 or (family in _REFUSES_A_MASKED_ROW
                     and any(_masks_a_row(entry["attention_mask"]) for entry in masks))):
             return True

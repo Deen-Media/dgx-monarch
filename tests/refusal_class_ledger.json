@@ -14,7 +14,6 @@
     "actor/fsdp_checkpoint_pin.py": 8,
     "actor/gate_cycle.py": 2,
     "actor/gate_fsdp_cycle.py": 2,
-    "actor/sampling.py": 1,
     "actor/store_detect.py": 1,
     "actor/store_identity.py": 1,
     "actor/unbake_file.py": 2,
@@ -26,7 +25,7 @@
     "adapters/cogvideo.py": 2,
     "adapters/detect.py": 1,
     "adapters/ernie.py": 3,
-    "adapters/flux_family.py": 3,
+    "adapters/flux_family.py": 2,
     "adapters/fsdp.py": 1,
     "adapters/fsdp_quant.py": 4,
     "adapters/hunyuan.py": 4,
@@ -821,7 +820,7 @@
       "waivable": false
     },
     {
-      "site": "adapters/flux_family.py::ChromaAdapter.inject_usp.usp_forward_orig::UnsupportedModelError#0",
+      "site": "adapters/flux_shared.py::refuse_effective_mask::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false

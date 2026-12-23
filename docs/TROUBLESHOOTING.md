@@ -932,10 +932,11 @@ documented family- and world-compatible topology whose physical cfg degree is
 
 yunchang/flash USP kernels support no arbitrary attention masks. Padded text
 batches and regional prompts may degrade under ulysses/ring. Mask-critical
-workflows need a family path that preserves their mask. For Chroma,
-use `cfg2` when the graph makes a real batched cond/uncond call, or a true
-one-GPU run with `mode=local` and `gpus_per_host=1`. Z-Image's stock Lumina
-forward passes `cap_mask` as a hard `None`, so it has no documented
+workflows need a family path that preserves their mask. For Chroma and the rest
+of the Flux family, use `cfg2` on two GPUs when the render has a negative
+prompt and CFG above 1.0, or a true one-GPU run with `mode=local` and
+`gpus_per_host=1`. Z-Image's stock Lumina forward passes `cap_mask` as a hard
+`None`, so it has no documented
 arbitrary-mask-preserving topology. See [#77](#77-a-chroma-omnigen2-or-z-image-usp-render-refuses-a-mask-or-sequence-length) for the typed guards and
 family-specific remediation.
 
@@ -5673,13 +5674,33 @@ NCCL rendering and actor-message latent return stay available.
 ## 77. A Chroma, Omnigen2, or Z-Image USP render refuses a mask or sequence length
 
 **Symptom:** a sequence-parallel render raises `UnsupportedModelError` saying
-that an effective attention mask cannot be applied, or that a sequence length
-is not divisible by the sequence-parallel degree and the adapter requires
-exact divisibility. The refusal occurs before distributed denoising.
+that it carries an effective attention mask, which the sharded kernel cannot
+apply, or that a sequence length is not divisible by the sequence-parallel
+degree and the adapter requires exact divisibility. The mask refusal covers
+Flux, Flux 2 and LongCat-Image as well as Chroma and Radiance. On those it
+occurs before sampling, or, without a cfg split, at the step where an entry
+with a step window first runs. The other refusals occur before distributed
+denoising.
 
-**Cause:** the USP kernel takes no arbitrary attention bias, so Chroma and
-Z-Image cannot keep a real caption or joint attention mask on a sharded
-forward. Separately, an adapter with no named evidence for excluding a
+**Cause:** the USP kernel takes no arbitrary attention bias, so the Flux family
+(Chroma, Radiance, Flux, Flux 2 and LongCat-Image) and Z-Image cannot keep a
+real caption or joint attention mask on a sharded forward. ComfyUI's Apply
+Style Model node attaches such a mask to the Flux family's conditioning when
+its `strength_type` is `attn_bias` and its strength is not 1.0. It attaches it
+to the one prompt it is wired to, and on uly2+cfg2 that prompt reaches one cfg
+group only. So the driver reads both prompts before dispatch, and each Worker
+rank reads them again after the load and before sampling, for a checkpoint
+header the driver cannot read. Every rank then refuses alike and the next
+render runs on the same fleet. Without a cfg split, a mask that may never reach
+the model is left to the forward, where every rank refuses alike: one on the
+negative at CFG 1.0 or of a two-model guider, or one on an entry with a step
+window. A render that takes no step calls no model, so it returns its latent
+with the mask in place: a schedule of one sigma, a denoise of 0, or a KSampler
+Advanced stage that starts at or past its last step. The `ddim_uniform`
+scheduler can give more steps than asked, and one from a node pack may, so with
+those a cfg split still refuses a stage that starts at or past the asked steps
+and has a later end. No hardware test has reached the scan of both prompts.
+Separately, an adapter with no named evidence for excluding a
 synthetic divisibility-pad row from attention refuses a stream that does not
 divide the degree: padding and trimming only at gather would leave the pad row
 as a real key in every block, so the runtime refuses instead of returning a
@@ -5690,11 +5711,12 @@ every kernel call (docs/ADAPTERS.md). The Flux, Flux2 and LongCat tests passed
 every check for the tested padded shapes; Flux 1 Schnell has no leg of its own
 and stays unmeasured on a padded stream.
 
-**Fix:** for a Chroma effective mask, use `cfg2` where the graph has a real
-batched cond/uncond call, or a true one-GPU run with `mode=local` and
-`gpus_per_host=1`; stock Chroma attention honors that mask.
-Z-Image has no supported topology for an arbitrary mask, because its stock
-Lumina forward clears `cap_mask`. Use mask-free conditioning; standard
+**Fix:** for an effective mask on the Flux family, use `cfg2` on two GPUs where
+the render has a negative prompt and CFG above 1.0, or a true one-GPU run with
+`mode=local` and `gpus_per_host=1`; ComfyUI's own forward runs there and honors
+that mask. On four GPUs `cfg2` adds data parallelism, which needs an even
+batch. Z-Image has no supported topology for an arbitrary mask, because its
+stock Lumina forward clears `cap_mask`. Use mask-free conditioning; standard
 asymmetric prompts under pure cfg2 take the exact trim path, but do not
 treat `single` as proof that an arbitrary mask was kept. For an unmasked USP
 render, choose a topology whose SP degree divides every applicable stream. The

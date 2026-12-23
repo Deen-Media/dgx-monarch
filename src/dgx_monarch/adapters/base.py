@@ -406,7 +406,6 @@ class Adapter:
     #   "none": conds already concatenate or the model tolerates them
     #   "pad": right-pad the shorter c_crossattn with zeros
     #   "pad+mask": add a key-padding attention mask
-    #   "pad+text-mask": add a text-only attention mask
     cfg_cond_padding = "none"
     # True when inject_cfg_pad_forward trims the driver's uniform pad back off
     # at a batch-1 cfg rank, so the rank makes one GPU's call for its cond;

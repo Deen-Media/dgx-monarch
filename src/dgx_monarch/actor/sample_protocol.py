@@ -366,6 +366,8 @@ def run_sample(
         refuse_moss_image_attention_bias(worker, request, getattr(resident, "family", None))
         from ..adapters.flux_views import refuse_unproven_views
         refuse_unproven_views(getattr(resident, "family", None), getattr(worker, "topology", {}) or {}, request)
+        from ..adapters.flux_shared import refuse_masked_request
+        refuse_masked_request(getattr(resident, "family", None), getattr(worker, "topology", {}) or {}, request)
 
         # Read full identities only after adoption and before any render-local
         # patching. Split guidance holds just one slot and cannot attest both.

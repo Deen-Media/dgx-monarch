@@ -263,32 +263,6 @@ def test_equalize_pad_mask_aligns_joint_extent_on_odd_grids():
     assert list(out_pos[0][1]["attention_mask"].shape) == [1, 1, padded + grid]
 
 
-def test_equalize_hunyuan_mask_is_text_only_and_additive():
-    pos, neg = _cond(9, batch=2), _cond(4, batch=2)
-    out_pos, out_neg = equalize_cond_lengths(
-        _FakeAdapter("pad+text-mask"), pos, neg, torch.zeros(2, 4, 8, 8)
-    )
-    pos_mask = out_pos[0][1]["attention_mask"]
-    neg_mask = out_neg[0][1]["attention_mask"]
-    assert list(pos_mask.shape) == [2, 16]  # aligned to a multiple of 8
-    assert list(neg_mask.shape) == [2, 16]
-    assert float(pos_mask[:, :9].abs().sum()) == 0.0
-    assert bool((pos_mask[:, 9:] < -1e30).all())
-    assert float(neg_mask[:, :4].abs().sum()) == 0.0
-    assert bool((neg_mask[:, 4:] < -1e30).all())
-    assert "attention_mask_img_shape" not in out_neg[0][1]
-
-
-@pytest.mark.parametrize("extra", ["conditioning_byt5small", "clip_vision_output"])
-def test_equalize_hunyuan_rejects_extended_text_with_asymmetric_qwen(extra):
-    pos, neg = _cond(9), _cond(4)
-    neg[0][1][extra] = object()
-    with pytest.raises(UnsupportedModelError, match="wrong width"):
-        equalize_cond_lengths(
-            _FakeAdapter("pad+text-mask"), pos, neg, torch.zeros(1, 4, 8, 8)
-        )
-
-
 def test_equalize_respects_existing_mask():
     pos = [[torch.ones(1, 9, 8), {"attention_mask": torch.zeros(1, 1, 9)}]]
     neg = _cond(4)

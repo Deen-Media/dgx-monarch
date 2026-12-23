@@ -69,8 +69,6 @@ def equalize_cond_lengths(adapter, positive, negative, latent_samples):
                     Chroma, the one family that declares it, trims both back
                     off in its own cfg-pad forward before stock sees them
                     (inject_cfg_pad_forward).
-      "pad+text-mask": append zero rows and attach a text-only additive
-                    attention bias shaped (B, text). No family declares it.
       "none": return the inputs untouched.
 
     Only pure-cfg topologies pad: under sp > 1 the USP kernels cannot apply
@@ -91,51 +89,27 @@ def equalize_cond_lengths(adapter, positive, negative, latent_samples):
     longest = max(lengths)
     if min(lengths) == longest:
         return positive, negative
-    if rule == "pad+text-mask":
-        extended = []
-        for entry in entries:
-            extras = entry[1] if len(entry) > 1 and isinstance(entry[1], dict) else {}
-            if extras.get("conditioning_byt5small") is not None:
-                extended.append("ByT5")
-            if extras.get("clip_vision_output") is not None:
-                extended.append("CLIP vision")
-        if extended:
-            from ..adapters.base import UnsupportedModelError
-
-            kinds = "/".join(sorted(set(extended)))
-            raise UnsupportedModelError(
-                f"hunyuan cfg-parallel cannot equalize asymmetric Qwen prompt lengths "
-                f"when {kinds} conditioning is present: stock Hunyuan appends those tokens "
-                "after consuming the Qwen text mask, so a padded mask would have the wrong "
-                "width. Use equal-length positive and negative prompts, or a non-cfg topology."
-            )
-
     image_keys = grid_h = grid_w = 0
-    if rule in ("pad+mask", "pad+text-mask"):
+    if rule == "pad+mask":
         for entry in entries:
             if len(entry) > 1 and isinstance(entry[1], dict) and entry[1].get("attention_mask") is not None:
                 log.warning(
                     "cfg cond equalization skipped: a conditioning already ships its own "
                     "attention_mask (regional prompt?); cfg-parallel may not engage")
                 return positive, negative
-        if rule == "pad+mask":
-            from ..adapters import cfg_parallel
+        from ..adapters import cfg_parallel
 
-            if cfg_parallel.pixel_space_pad_refused(rule, latent_samples.shape):  # no latent grid
-                cfg_parallel.refuse_pixel_space_pad_mask(adapter.family)
-            # Token grid as stock chroma computes it (patch 2); joint-key bias.
-            grid_h = (int(latent_samples.shape[-2]) + 1) // 2
-            grid_w = (int(latent_samples.shape[-1]) + 1) // 2
-            image_keys = grid_h * grid_w
-    if rule == "pad+mask":
+        if cfg_parallel.pixel_space_pad_refused(rule, latent_samples.shape):  # no latent grid
+            cfg_parallel.refuse_pixel_space_pad_mask(adapter.family)
+        # Token grid as stock chroma computes it (patch 2); joint-key bias.
+        grid_h = (int(latent_samples.shape[-2]) + 1) // 2
+        grid_w = (int(latent_samples.shape[-1]) + 1) // 2
+        image_keys = grid_h * grid_w
         # Align the joint (text + image) key extent to a multiple of 8 with
         # masked-out extra columns: same math, and an odd extent drives cudnn's
         # f16 flash-fprop SDPA into a misaligned-address fault.
         # 63x63-style grids make the image side odd, so align the sum.
         longest = -(-(longest + image_keys) // 8) * 8 - image_keys
-    elif rule == "pad+text-mask":
-        # Hunyuan builds its own joint mask from (B, text), so align the text extent.
-        longest = -(-longest // 8) * 8
     # Each entry's own row count, for a family whose cfg-pad forward cuts the
     # pad back off by it; the render is noted as stamped (cfg_pad_rows.stamps_for).
     stamps = cfg_pad_rows.stamps_for(adapter)
@@ -174,15 +148,6 @@ def equalize_cond_lengths(adapter, positive, negative, latent_samples):
                 extras["attention_mask"] = (
                     appended.to(tensor.dtype) * torch.finfo(tensor.dtype).min).reshape(1, 1, -1)
                 extras["attention_mask_img_shape"] = (grid_h, grid_w)
-            elif rule == "pad+text-mask" and tensor is not None:
-                # Hunyuan's txt_mask contract is (B, text), not Chroma's joint
-                # bias. Keep it floating/additive: stock Hunyuan uses it as-is in
-                # TokenRefiner and its own joint key mask; model_base retains an
-                # all-zero mask (concatenable conds).
-                key_pos = torch.arange(longest, device=tensor.device)
-                appended = key_pos >= rows
-                bias = appended.to(tensor.dtype) * torch.finfo(tensor.dtype).min
-                extras["attention_mask"] = bias.unsqueeze(0).expand(tensor.shape[0], -1)
             if stamps and tensor is not None:  # every entry, padded or not
                 extras = cfg_pad_rows.stamp(extras, rows)
             out.append([tensor if tensor is not None else entry[0], extras])
