@@ -2118,16 +2118,25 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   `--deterministic` decodes alone, since no Worker has that option, and the
   reason names it. A different
   ComfyUI commit, torch or CUDA build, comfy-kitchen or einops release, VAE class,
-  GPU, NVIDIA driver version or cuDNN library is a decline. So is another set
+  GPU, NVIDIA driver version, cuDNN or cuBLAS library is a decline. The GPU
+  counts with its memory up to 24 GiB, by which LTX's decoder sizes its steps.
+  cuBLAS is a package of its own. Another release can be installed over it, or
+  an installed CUDA can supply it, so one torch release can run with two of
+  them. The compare takes the version and the size of
+  the files that the process loaded for torch's own CUDA release, with the
+  release of nvrtc, which compiles some of its kernels. So is another set
   of GPU kernels that torch replaced at its import by ones built with a Python
-  package. It does that for some releases of NVIDIA's CUTLASS package alone,
-  and MiniMax H3's decoder and LTX's diffusion decoder call such a kernel,
-  torch's RMS norm. So is a variable
-  that torch, NVIDIA's libraries or oneDNN read, such as
-  `NVIDIA_TF32_OVERRIDE`, when it is set on the driver alone. Code in a process
-  can change these two after the VAE is loaded, so a Worker reads them at every
-  unit. A Worker starts
-  without them (`cli/worker_process_env.py`), and it cannot take them over,
+  package. It does that with triton, and for some releases with NVIDIA's CUTLASS
+  package, which builds torch's RMS norm that MiniMax H3's decoder and LTX's
+  diffusion decoder call. So is one of the variables that change how torch,
+  NVIDIA's libraries or oneDNN compute, such as `NVIDIA_TF32_OVERRIDE`, when it
+  is set on the driver alone; the log line names it. Variables that only state
+  a release or name a folder do not count. Another workspace size of cuBLASLt
+  is a decline too, since cuBLASLt takes no algorithm that needs more. torch can
+  set it; the Worker compares the size and never sets it. Code in a process can change the
+  replaced kernels, these variables and that size after the VAE is loaded, so a
+  Worker reads them at every unit. A Worker starts without these variables, `CUBLAS_WORKSPACE_CONFIG` aside
+  (`cli/worker_process_env.py`), and it cannot take them over,
   since a library reads them when it likes. So are other enabled comfy-kitchen backends or another order of
   them, since the first one that takes a call computes it, and an attention
   kernel the Worker cannot run (`vae_decode_env.py`). comfy-kitchen's order can

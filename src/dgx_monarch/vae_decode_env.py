@@ -42,7 +42,7 @@ from .vae_decode_loader import as_handed, handed, in_file_order
 
 log = get_logger("dgx_monarch.vae_decode")
 COMPARED = ("comfy", "torch", "cuda", "kitchen", "einops", "vae_class", "gpu", "nvidia_driver", "cudnn",
-            "replaced_kernels", "variables")
+            "cublas", "cublaslt_workspace_size", "replaced_kernels", "variables")
 # (scope, error kind) pairs already logged by warn_once; a scope's pairs go when forget(scope) runs.
 _WARNED: set[tuple[str, str]] = set()
 _WARNED_LOCK = threading.Lock()
@@ -150,9 +150,13 @@ def describe(vae: Any) -> dict[str, Any]:
     fsm = vae.first_stage_model
     try:
         flags = backend_flags()
-    except RuntimeError as exc:  # torch's older names for a precision raise after one of the newer ones was set
-        raise Decline("torch's float32 precision was set through its newer fp32_precision setting, "
-                      "which a split cannot carry") from exc
+    except RuntimeError as exc:  # after two of torch's ways to set a precision left different answers
+        raise Decline("torch cannot report one float32 precision, since code in this process set it in ways that "
+                      "do not agree, and a split cannot carry that") from exc
+    try:
+        here = machine(getattr(vae, "device", None))
+    except OSError as exc:  # pip put another release there while this process runs, or only a part of it is loaded
+        raise Decline(f"this process's cuBLAS cannot be named ({exc})") from exc
     return {
         "comfy": loaded_comfy_commit(),
         "torch": str(torch.__version__),
@@ -162,7 +166,7 @@ def describe(vae: Any) -> dict[str, Any]:
         "vae_class": qualified(type(fsm)),
         "attention": attention_bindings(fsm),
         "flags": flags,
-        **machine(getattr(vae, "device", None)),
+        **here,
     }
 
 
@@ -176,7 +180,7 @@ def require_unchanged(vae: Any, sent: dict[str, Any]) -> None:
     except Exception as exc:
         raise NoCensus(f"the driver decode environment cannot be read ({type(exc).__name__}: {exc})") from exc
     if here != sent:
-        raise NoCensus("the driver decode environment changed before dispatch")
+        raise NoCensus("the driver decode environment changed")
 
 
 # Elements read, cast and copied to host memory at a time by weight_fingerprint.

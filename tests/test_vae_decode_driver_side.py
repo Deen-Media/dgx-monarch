@@ -285,13 +285,14 @@ def test_a_decode_environment_the_driver_cannot_read_ends_the_split_not_the_deco
     assert len(stock) == 1 and stock[0] is latent
     assert armed.seen == []
     record = vae_decode_telemetry.last()
-    assert record["reason"].startswith("torch's float32 precision was set through its newer fp32_precision setting")
+    assert record["reason"].startswith("torch cannot report one float32 precision")
     assert record["family"] == "wan21" and not record["split"]
     assert not [line for line in caplog.records if line.levelno >= logging.WARNING], caplog.text
     # A fault that nobody foresaw ends the split too, with a warning.
-    monkeypatch.setattr(vae_decode_env, "describe", lambda _vae: {}["unforeseen"])
+    monkeypatch.setattr(vae_decode_env, "describe", lambda *_args: {}["unforeseen"])
     assert wrapped(vae, latent, **TILED) == "stock"
     assert len(stock) == 2 and armed.seen == []
+    assert vae_decode_telemetry.last()["reason"] == "planning the split failed (KeyError: 'unforeseen')"
     assert any("runs here" in line.getMessage() and line.levelno == logging.WARNING for line in caplog.records), caplog.text
 
 

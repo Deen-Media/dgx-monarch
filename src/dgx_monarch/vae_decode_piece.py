@@ -13,7 +13,6 @@ therefore stands without it.
 """
 from __future__ import annotations
 
-import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -104,9 +103,6 @@ class Piece:
             self.latent = noise(inputs[0], expected(0), kind)
             self.output = decode_here(route.vae, kind, self.latent)
         except Exception as exc:
-            cancelled = getattr(sys.modules.get("comfy.model_management"), "InterruptProcessingException", None)
-            if cancelled is not None and isinstance(exc, cancelled):
-                raise
             route.note(f"this driver could not decode the test piece ({_summary(exc)})")
         self._add("driver", time.perf_counter() - started)
         _interrupt()

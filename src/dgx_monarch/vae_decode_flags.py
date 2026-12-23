@@ -3,12 +3,15 @@
 The driver sends them with a split VAE decode. A Worker sets them for the
 length of a unit, reads each one back and declines when one did not take
 (vae_decode_env.adopted). ``machine`` names what no process can take over from
-another: the GPU, its driver, the cuDNN library, the kernels torch replaced at
-its import and the variables that torch or its libraries read. A Worker where
-one of them differs declines. Leaf module: torch is imported inside each function.
+another: the GPU, its driver, the cuDNN and cuBLAS libraries, the kernels torch
+replaced at its import and the variables that torch or its libraries read. A
+Worker where one of them differs declines. Leaf module: torch is imported
+inside each function.
 """
 from __future__ import annotations
 
+import contextlib
+import ctypes
 import functools
 import os
 import re
@@ -22,13 +25,17 @@ PRECISION = "float32_matmul_precision"
 DETERMINISTIC = "deterministic_debug_mode"
 _DTYPE = "default_dtype"
 _NVIDIA_DRIVER = Path("/proc/driver/nvidia/version")
+_LOADED = Path("/proc/self/maps")
 # By NVIDIA's documentation NVIDIA_TF32_OVERRIDE=0 turns TF32 off in all its libraries, whatever torch's
 # settings say. Other names were found in the libraries themselves, so all that begin like these are compared,
-# except those that only write a log. The second group picks torch's own way to a product or oneDNN's precision.
+# except those that only write a log, state a release or name a folder of the whole library, as NVIDIA's container
+# images and build scripts set them, and one that only repeats torch's default. The second group picks torch's own way
+# to a product or oneDNN's precision.
 # A Worker starts without them (cli/worker_process_env.py lets CUBLAS_WORKSPACE_CONFIG through).
 # TORCH_BLAS_PREFER_CUBLASLT is not among them: it only gives a setting its start value, which _libraries() sends.
 _LIBRARY_VARIABLE = re.compile(
-    r"(?!.*_(LOG|NVTX|DEBUG|VERBOSE))(CUBLAS|(TORCH_)?CUDNN|TORCH_CUBLAS|NVIDIA_TF32|CUDA_\w+_PTX_JIT"
+    r"(?!.*_(LOG|NVTX|DEBUG|VERBOSE|VERSION$)|(CUBLAS|CUDNN)_(PATH|HOME|ROOT|LIB|LIBRARY|INCLUDE)(_DIR|_PATH)?$"
+    r"|TORCH_CUDNN_V8_API_ENABLED$)(CUBLAS|(TORCH_)?CUDNN|TORCH_CUBLAS|NVIDIA_TF32|CUDA_\w+_PTX_JIT"
     r"|DISABLE_ADDMM_CUDA_LT|TORCH_LINEAR_FLATTEN_3D|PYTORCH_TUNABLEOP|(ONEDNN|DNNL)_DEFAULT_FPMATH_MODE)")
 _KERNEL_PACKAGES = {"cutedsl": "nvidia-cutlass-dsl", "triton": "triton"}
 
@@ -86,8 +93,7 @@ def _replaced_kernels() -> str:
 
     registry = sys.modules.get("torch._native.registry")
     try:
-        nodes = [node for graph in registry._graphs.values() for node in graph
-                 if node.active and registry._filter_state.check_enabled(node)] if registry is not None else []
+        nodes = [node for graph in registry._graphs.values() for node in graph if node.active] if registry else []
         built = {node.dsl_name: metadata.version(_KERNEL_PACKAGES[node.dsl_name]) if node.dsl_name in _KERNEL_PACKAGES
                  else "" for node in nodes}
         return ", ".join(sorted({f"{node.op_symbol} by {node.dsl_name} {built[node.dsl_name]}".rstrip()
@@ -97,32 +103,67 @@ def _replaced_kernels() -> str:
 
 
 def chosen() -> dict[str, str]:
-    """What this process now lets torch and its libraries pick by: torch's replaced kernels and their variables.
+    """What this process now lets torch and its libraries pick by, which a Worker compares and never sets.
 
-    Code in the process can change both after a VAE is loaded, so a Worker reads them at every unit.
+    cuBLASLt takes no algorithm that needs more than its workspace, whose size torch gives in bytes. Code in the
+    process can change the size, the replaced kernels and the variables after a VAE is loaded, so a Worker reads them at
+    every unit.
     """
-    return {"replaced_kernels": _replaced_kernels(),
+    import torch
+
+    size = getattr(torch._C, "_cuda_getCublasLtWorkspaceSize", None)
+    return {"cublaslt_workspace_size": str(size()) if size else "none", "replaced_kernels": _replaced_kernels(),
             "variables": " ".join(f"{name}={value}" for name, value in sorted(os.environ.items())
                                   if _LIBRARY_VARIABLE.match(name)) or "none"}
 
 
-def machine(device: Any) -> dict[str, str]:
-    """The GPU a VAE decodes on, the NVIDIA driver, the cuDNN library torch loaded and what ``chosen`` reads.
+@functools.cache
+def _cublas() -> str:
+    """The version and size of the cuBLAS files torch loaded, which choose the kernels of a matrix product.
 
-    The two libraries of a matrix product come with the torch build, which is compared by its version.
+    They are a pip package of their own, over which another release can be installed, or an installed CUDA supplies
+    them. The version function leaves out the last number of the release, so the sizes stand beside it. cuBLAS
+    compiles some kernels as it runs, with nvrtc, which is another package. Another package can load a cuBLAS for
+    another CUDA release into this process, which torch does not use.
     """
+    from importlib import metadata
+
+    import torch
+
+    release = str(torch.version.cuda).partition(".")[0]
+    files = sorted({Path(name) for name in re.findall(rf"\s(/.*/libcublas(?:Lt)?\.so\.{release}(?!\d)[^/\n]*)$",
+                                                      _LOADED.read_text(encoding="utf-8"), re.MULTILINE)},
+                   key=lambda file: ("Lt" in file.name, file.stat().st_size))
+    if not files:
+        return "none"
+    if not (versioned := [str(file) for file in files if "Lt" in file.name]):
+        raise OSError(f"{files[0].name} is loaded without libcublasLt, which gives its version")
+    version = ctypes.CDLL(versioned[0], mode=os.RTLD_NOLOAD | os.RTLD_LAZY).cublasLtGetVersion
+    version.restype = ctypes.c_size_t
+    number = version()
+    # Neither the folder nor the file's name counts: an installed CUDA calls libcublas.so.13 by its whole version.
+    held = [f"{'cublasLt' if 'Lt' in file.name else 'cublas'} {file.stat().st_size} bytes" for file in files]
+    with contextlib.suppress(metadata.PackageNotFoundError):  # an installed CUDA brings both libraries
+        held.append(f"nvrtc {metadata.version('nvidia-cuda-nvrtc')}")
+    return f"{number // 10000}.{number // 100 % 100}.{number % 100} ({', '.join(held)})"
+
+
+def machine(device: Any) -> dict[str, str]:
+    """The GPU a VAE decodes on, the NVIDIA driver, the libraries torch loaded and what ``chosen`` reads."""
     import torch
 
     gpu = "none"
     if device is not None and torch.device(device).type == "cuda":
         found = torch.cuda.get_device_properties(device)
-        gpu = f"{found.name} {found.major}.{found.minor} with {found.multi_processor_count} units"
+        # LTX's decoder sizes its steps by the GPU's memory, up to 24 GiB (ComfyUI's get_max_chunk_size).
+        memory = min(found.total_memory, 24 << 30) >> 20
+        gpu = f"{found.name} {found.major}.{found.minor} with {found.multi_processor_count} units and {memory} MiB"
     try:
         kernel_module = re.search(r"Kernel Module.*?\s(\d+\.[\d.]+)", _NVIDIA_DRIVER.read_text(encoding="utf-8"))
     except OSError:
         kernel_module = None
     return {"gpu": gpu, "nvidia_driver": kernel_module[1] if kernel_module else "unreadable",
-            "cudnn": str(torch.backends.cudnn.version()), **chosen()}
+            "cudnn": str(torch.backends.cudnn.version()), "cublas": _cublas(), **chosen()}
 
 
 def backend_flags() -> dict[str, Any]:

@@ -159,6 +159,8 @@ def _entry_wrapper(original: Callable[..., Any], entry: str) -> Callable[..., An
         except Exception as exc:
             log.warning("VAE decode not split: planning the split failed (%s: %s), so the whole decode "
                         "runs here", type(exc).__name__, exc)
+            publish(DecodeRecord(family=_class_name(self), entry=entry,
+                                 reason=f"planning the split failed ({type(exc).__name__}: {exc})"))
             route = None
         if route is None:
             return original(self, *args, **kwargs)
@@ -396,7 +398,10 @@ class _Route:
         with self._pumps(board, MULTIDIM, inputs, output_dtype, shapes.__getitem__, output_dtype, source):
             result = original(**{**arguments, "function": replay})
         self._broken(replay)
-        return result if self._kept(MULTIDIM, original, arguments["function"], board) else original(**arguments)
+        if self._kept(MULTIDIM, original, arguments["function"], board):
+            return result
+        del result  # the next decode fills a buffer of the same size
+        return original(**arguments)
 
     @contextmanager
     def _h3_shadow(self) -> Iterator[None]:
@@ -464,6 +469,7 @@ class _Route:
         own = vars(type(fsm))
         if self._kept(H3_CHUNK, own.get("decode_temporal"), own.get("_adaptive_decode"), board):
             return result
+        del result
         self._clear(output_buffer)
         return type(fsm).decode_temporal(fsm, z, output_buffer)
 

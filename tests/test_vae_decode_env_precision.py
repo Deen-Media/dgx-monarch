@@ -15,9 +15,11 @@ from __future__ import annotations
 
 import itertools
 import os
+import re
 import subprocess
 import sys
 import types
+from pathlib import Path
 
 import pytest
 import torch
@@ -159,21 +161,89 @@ def test_another_gpu_nvidia_driver_or_cudnn_is_named_and_never_split(monkeypatch
     if line:
         file.write_text(line + "\nGCC version:  gcc version 13.3.0\n")
     monkeypatch.setattr(vae_decode_flags, "_NVIDIA_DRIVER", file)
-    found = types.SimpleNamespace(name="NVIDIA GB10", major=12, minor=1, multi_processor_count=48)
+    found = types.SimpleNamespace(name="NVIDIA GB10", major=12, minor=1, multi_processor_count=48,
+                                  total_memory=128 * 10**9)
     monkeypatch.setattr(torch.cuda, "get_device_properties", lambda _device: found)
     vae = types.SimpleNamespace(first_stage_model=_NoModules(), device=torch.device("cuda", 0))
     driver = {**vae_decode_env.describe(vae), "comfy": "a" * 12}
-    assert driver["gpu"] == "NVIDIA GB10 12.1 with 48 units" and driver["nvidia_driver"] == version
+    assert driver["gpu"] == "NVIDIA GB10 12.1 with 48 units and 24576 MiB" and driver["nvidia_driver"] == version
+    found.total_memory = 120 * 10**9  # two hosts that share their memory with the GPU rarely report one size
+    assert vae_decode_env.describe(vae)["gpu"] == driver["gpu"]
+    found.total_memory = 8 * 2**30  # a card of the same name with less memory
+    assert vae_decode_env.describe(vae)["gpu"] == "NVIDIA GB10 12.1 with 48 units and 8192 MiB"
     assert driver["cudnn"] == str(torch.backends.cudnn.version())
     assert vae_decode_env.mismatches(driver, driver) == []
     file.write_text("NVRM version: NVIDIA UNIX Open Kernel Module for aarch64  999.1  Release Build\n")
     found.multi_processor_count = 20
     monkeypatch.setattr(torch.backends.cudnn, "version", lambda: 1)
+    monkeypatch.setattr(vae_decode_flags, "_cublas", lambda: "13.4.1 (cublas 1 bytes, cublasLt 1 bytes)")
+    monkeypatch.setattr(torch._C, "_cuda_getCublasLtWorkspaceSize", lambda: 2 << 20, raising=False)  # torch's is 1 MiB
     monkeypatch.setattr(vae_decode_flags, "_replaced_kernels", lambda: "_fused_rms_norm by cutedsl 4.8.0")
     monkeypatch.setenv("NVIDIA_TF32_OVERRIDE", "0")
     here = {**vae_decode_env.describe(vae), "comfy": "a" * 12}
     assert [text.split()[0] for text in vae_decode_env.mismatches(driver, here)] == [
-        "gpu", "nvidia_driver", "cudnn", "replaced_kernels", "variables"]
+        "gpu", "nvidia_driver", "cudnn", "cublas", "cublaslt_workspace_size", "replaced_kernels", "variables"]
+
+
+def test_the_cublas_that_is_loaded_is_named_and_not_the_one_torch_asks_for(monkeypatch, tmp_path):
+    """Another release can be installed over torch's, so two hosts with one torch can hold different kernels."""
+    found = vae_decode_flags._cublas()
+    sizes = dict(re.findall(r"(cublas\w*) (\d+) bytes", found))
+    if not torch.backends.cuda.is_built():
+        assert found == "none"
+        return
+    assert sizes.keys() == {"cublas", "cublasLt"} and re.match(r"\d+\.\d+\.\d+ \(", found)
+    major = torch.version.cuda.partition(".")[0]
+    loaded, other = tmp_path / "maps", tmp_path / "another build" / f"libcublas.so.{major}.4.1.2"
+    other.parent.mkdir()
+    other.touch()
+    os.truncate(other, int(sizes["cublas"]))
+    real = next(line for line in Path("/proc/self/maps").read_text(encoding="utf-8").splitlines() if "libcublasLt" in line)
+    loaded.write_text(f"{real}\n{real[:real.index('/')]}{other}\n7000-8000 rw-p 00000000 00:00 0  [heap]\n")
+    monkeypatch.setattr(vae_decode_flags, "_LOADED", loaded)
+    vae_decode_flags._cublas.cache_clear()
+    try:
+        assert vae_decode_flags._cublas() == found  # the same library, as an installed CUDA names and places it
+        other.write_bytes(b"another build")
+        vae_decode_flags._cublas.cache_clear()
+        assert "(cublas 13 bytes, cublasLt" in vae_decode_flags._cublas()
+        monkeypatch.setattr("importlib.metadata.version", lambda name: {"nvidia-cuda-nvrtc": "13.2.99"}[name])
+        vae_decode_flags._cublas.cache_clear()
+        assert vae_decode_flags._cublas().endswith("bytes, nvrtc 13.2.99)")
+        loaded.write_text(f"{real} (deleted)\n")  # pip put another release there while this process runs
+        vae_decode_flags._cublas.cache_clear()
+        with pytest.raises(OSError, match="libcublasLt"):
+            vae_decode_flags._cublas()
+        loaded.write_text("")
+        vae_decode_flags._cublas.cache_clear()
+        assert vae_decode_flags._cublas() == "none"
+    finally:
+        vae_decode_flags._cublas.cache_clear()
+
+
+def test_a_cublas_for_another_cuda_release_in_the_process_does_not_count(monkeypatch, tmp_path):
+    """A custom node's package can load one beside torch's own, and torch calls its own."""
+    found = vae_decode_flags._cublas()
+    if not torch.backends.cuda.is_built():
+        pytest.skip("this torch has no cuBLAS")
+    major = int(torch.version.cuda.partition(".")[0])
+    real = [line for line in Path("/proc/self/maps").read_text(encoding="utf-8").splitlines() if "libcublas" in line]
+    loaded = tmp_path / "maps"
+    monkeypatch.setattr(vae_decode_flags, "_LOADED", loaded)
+    vae = types.SimpleNamespace(first_stage_model=_NoModules(), device=None)
+    vae_decode_flags._cublas.cache_clear()
+    try:
+        for release in (major - 1, major * 10):
+            others = [f"7000-8000 r-xp 00000000 00:00 1  /other/lib{name}.so.{release}" for name in ("cublas", "cublasLt")]
+            loaded.write_text("\n".join([*others, *real, ""]))
+            vae_decode_flags._cublas.cache_clear()
+            assert vae_decode_flags._cublas() == found
+        loaded.write_text("\n".join([*others, *(line for line in real if "libcublasLt" not in line), ""]))
+        vae_decode_flags._cublas.cache_clear()
+        with pytest.raises(vae_decode_env.Decline, match=r"cuBLAS cannot be named \(libcublas\.so\S* is loaded without libcublasLt"):
+            vae_decode_env.describe(vae)
+    finally:
+        vae_decode_flags._cublas.cache_clear()
 
 
 def test_the_kernels_torch_replaced_are_named_with_the_package_that_builds_them(monkeypatch):
@@ -199,6 +269,10 @@ def test_the_kernels_torch_replaced_are_named_with_the_package_that_builds_them(
     ("PYTORCH_TUNABLEOP_ENABLED", True), ("PYTORCH_TUNABLEOP_VERBOSE", False),
     ("CUBLASLT_LOG_LEVEL", False), ("CUDNN_LOGLEVEL_DBG", False), ("CUDNN_NVTX_LEVEL", False),
     ("CUDA_VISIBLE_DEVICES", False), ("TORCH_HOME", False),
+    ("CUBLAS_VERSION", False), ("CUBLASMP_VERSION", False), ("CUDNN_VERSION", False), ("CUDNN_FRONTEND_VERSION", False),
+    ("CUDNN_PATH", False), ("CUDNN_HOME", False), ("CUDNN_ROOT_DIR", False), ("CUBLAS_LIB_DIR", False),
+    ("CUDNN_LIBRARY", False), ("CUDNN_INCLUDE_PATH", False), ("TORCH_CUDNN_V8_API_ENABLED", False),
+    ("CUDNN_CUTLASS_INCLUDE_DIR", True), ("CUDNN_CUFFTDX_INCLUDE_DIR", True), ("CUDNN_PCH_DIR", True),
 ])
 def test_the_variables_of_nvidias_libraries_are_compared_and_those_for_logs_are_not(monkeypatch, name, compared):
     monkeypatch.delenv(name, raising=False)
@@ -214,7 +288,7 @@ def test_a_precision_that_torch_cannot_report_keeps_the_decode_here(monkeypatch)
     before = torch.backends.cudnn.conv.fp32_precision
     torch.backends.cudnn.conv.fp32_precision = "ieee"
     try:
-        with pytest.raises(NoCensus, match="through its newer fp32_precision setting"):
+        with pytest.raises(NoCensus, match="cannot report one float32 precision"):
             vae_decode_stock._revalidate_live_evidence(vae, route, "multidim", None)
     finally:
         torch.backends.cudnn.conv.fp32_precision = before

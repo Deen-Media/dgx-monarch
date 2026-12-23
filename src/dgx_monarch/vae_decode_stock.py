@@ -258,7 +258,7 @@ def _revalidate_live_evidence(vae: Any, active: Any, kind: str, fsm: Any) -> Non
         raise NoCensus("the driver MiniMax H3 shadow is unreviewed")
     live_census = census(vae, ignore_h3_shadow=h3_hook)
     if digest(live_census) != digest(expected_census) or live_census != expected_census:
-        raise NoCensus("the driver decoder code or settings changed before dispatch")
+        raise NoCensus("the driver decoder code or settings changed")
     require_unchanged(vae, expected_env)
 
 

@@ -2673,7 +2673,7 @@ Each decode logs whether it split and gives the reason when it stayed local
 - Each Worker needs the driver's VAE file under the same name in its own
   `models/vae` folder with the same artifact signature, and the same ComfyUI
   commit, torch and CUDA build, GPU model, NVIDIA driver version, cuDNN
-  library, einops release and comfy-kitchen release with
+  and cuBLAS libraries, einops release and comfy-kitchen release with
   the same backends enabled, so a driver started with
   `--enable-triton-backend` does not split. Nor does one that runs with a
   variable that torch or its libraries read, such as `NVIDIA_TF32_OVERRIDE`.

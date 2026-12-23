@@ -10742,11 +10742,18 @@ The WARNING names the rank and its first cause:
 - `carries no digest of the driver's VAE weights`: the driver is of an older
   build than the Worker; update both together.
 - `differs from the driver's` (ComfyUI commit, torch, CUDA, comfy-kitchen, VAE
-  class, `nvidia_driver`, `cudnn`, `replaced_kernels` or `variables`): bring that Worker host to
-  the driver's versions; `dgxm doctor` compares torch across hosts.
-  `nvidia_driver` is the version in `/proc/driver/nvidia/version`. Where the
-  line names `gpu`, the two machines have different GPUs, and their decodes
-  stay on the driver. `replaced_kernels` lists the GPU kernels that torch
+  class, `nvidia_driver`, `cudnn`, `cublas`, `cublaslt_workspace_size`,
+  `replaced_kernels` or `variables`):
+  bring that Worker host to the driver's versions; `dgxm doctor` compares torch
+  across hosts. `nvidia_driver` is the version in
+  `/proc/driver/nvidia/version`. `cublas` is the library that torch loaded;
+  `pip list` shows it as `nvidia-cublas` where pip installed it. A cuBLAS for
+  another CUDA release, which another package loaded, does not count. Where the
+  line names `gpu`, the two machines have different GPUs, or two of one name
+  with different memory below 24 GiB, and their decodes stay on the driver.
+  `cublaslt_workspace_size` is in bytes: a custom node changed it with
+  `torch.backends.cuda.cublaslt_workspace_size`, so start ComfyUI without that
+  node to split. `replaced_kernels` lists the GPU kernels that torch
   builds with a Python package instead of its own, with the package's release:
   install the same releases of `triton` and `nvidia-cutlass-dsl` on both hosts.
   `variables` lists the environment variables that torch or its libraries
@@ -10809,8 +10816,7 @@ The WARNING names the rank and its first cause:
 - `this driver's decoder changed while the decode ran, so it decodes every
   unit again`: something in the ComfyUI process, such as a custom node,
   replaced a function, a setting or a hook the decoder uses during this
-  decode. The picture is the driver's own decode after the change. The text in
-  brackets says whether the code or a setting changed.
+  decode. The picture is the driver's own decode after the change.
 - `its test piece differs from this driver's`: before its first unit a Worker
   decodes a small piece of fixed noise that the driver decodes too, and here
   the two results were not equal bit for bit. That Worker gets no unit, so the
@@ -10850,12 +10856,14 @@ The image is the driver's own decode, with the change in it.
 | `a torch function or dispatch mode is active`, `torch.autocast is active`, `the decoder's <name> is a <class>, which may change what torch computes` or `einops handles torch tensors with an object that is not its own` | a custom node changed what torch's calls do around this decode, with `torch.set_default_device`, a torch mode, `torch.autocast` or a class of its own | none while that custom node does so; without it the decode splits |
 | `torch.backends.cudnn.benchmark is on` | ComfyUI's `--fast autotune`, which plain `--fast` includes, or a custom node turned on cuDNN's own choice of kernels by timing. Each process times for itself, so two hosts can choose differently | start ComfyUI without `--fast autotune` to split; name the other `--fast` options you want one by one |
 | `torch.cuda.tunable is on` | a custom node turned on torch's own choice of matrix kernels by timing (TunableOp), and each process times for itself | none while that custom node does so; without it the decode splits |
-| `torch's float32 precision was set through its newer fp32_precision setting` | code in the driver process set the precision of matrix products or convolutions in a way that torch's older names cannot report, and a Worker takes it over by those | restart ComfyUI without that code to split |
+| `this process's cuBLAS cannot be named` | pip replaced the `nvidia-cublas` package while the process runs, or only a part of that library is loaded | finish or stop every other render on these Workers, then run `dgxm restart`, and restart ComfyUI |
+| `torch cannot report one float32 precision` | code in the driver process set the precision of matrix products or convolutions in two ways that do not agree, such as `torch.set_float32_matmul_precision("medium")` and then `allow_tf32 = True`, or `fp32_precision` for convolutions alone. torch then reports none that a Worker could take over | restart ComfyUI without that code to split |
+| `the decoder reads unchecked placement state <name>` or `the decoder may inspect unchecked placement state dynamically` | a custom node wrapped a ComfyUI function that places weights, or this ComfyUI release changed one that DGX Monarch has not reviewed | start ComfyUI without that custom node, or update DGX Monarch |
 | `a node patched <names> on this VAE's patcher` | a node set an object patch on the VAE | none while that custom node patches the VAE; without it the decode splits |
 | `its code cannot be read` or `the VAE's code could not be read` | the VAE calls an object whose code the census cannot digest, so no Worker can be held to it | none; the decode stays on the driver |
 
-A WARNING with no decode line before it, `VAE decode not split: planning the
-split failed (<error>), so the whole decode runs here`, means that an error
+A WARNING `VAE decode not split: planning the split failed (<error>), so the
+whole decode runs here`, followed by the decode's own line, means that an error
 nobody foresaw ended the planning. The decode runs as ComfyUI's own; report
 that line.
 

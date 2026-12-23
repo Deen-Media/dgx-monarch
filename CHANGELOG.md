@@ -3491,12 +3491,14 @@ sections after them list every change.
 - Worker-assisted VAE decode also carries over which library torch prefers for
   matrix products (`TORCH_BLAS_PREFER_CUBLASLT` among the ways to set it) and
   which kernel it takes for a depthwise convolution. A Worker with another GPU,
-  another NVIDIA driver version or another cuDNN library than the driver
-  decodes nothing, and the log line names the difference. So does one whose
-  torch replaced other GPU kernels at its import, which depends on the release
-  of NVIDIA's CUTLASS package that is installed. The same holds while
-  ComfyUI runs with a variable that torch or its libraries read, such as
-  `NVIDIA_TF32_OVERRIDE`, since a Worker starts without it.
+  another NVIDIA driver version or another cuDNN or cuBLAS library than the
+  driver decodes nothing, and the log line names the difference. So does one whose
+  torch replaced other GPU kernels at its import, which depends on the installed
+  releases of triton and of NVIDIA's CUTLASS package, or where a custom node
+  changed the workspace size of cuBLASLt. The same holds while
+  ComfyUI runs with one of the variables that change how torch or its libraries
+  compute, such as `NVIDIA_TF32_OVERRIDE`; the log line names it. A Worker
+  starts without them, `CUBLAS_WORKSPACE_CONFIG` aside.
 - On unified memory, the memory freed before a VAE decode now covers the
   padding that ComfyUI's Seamless Tiling (VAE) node adds from 0.49.1 on.
 - Worker-assisted VAE decode stays on the driver when a custom node has

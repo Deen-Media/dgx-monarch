@@ -203,13 +203,15 @@ def test_a_piece_this_driver_cannot_decode_leaves_every_unit_here(tiled, comfy):
     assert note.startswith("this driver could not decode the test piece (") and "no room" in note
 
 
-@pytest.mark.parametrize("where", ["driver", "worker"])
+@pytest.mark.parametrize("where", ["driver", "inside a layer", "worker"])
 def test_a_cancel_during_the_piece_ends_the_decode(tiled, comfy, where):
     mm, raw = comfy.sd.model_management, _fake_decode([8, 8])
     held, answered = threading.Event(), threading.Event()
 
     def cancelled(latent):
         mm.interrupt_current_processing()
+        if where == "inside a layer":
+            mm.throw_exception_if_processing_interrupted()  # as ComfyUI's layers do; it clears the flag as it raises
         return raw(latent)
 
     def piece(_rank, latent):
@@ -220,9 +222,9 @@ def test_a_cancel_during_the_piece_ends_the_decode(tiled, comfy, where):
 
     threading.Timer(2.0, held.set).start()
     with pytest.raises(mm.InterruptProcessingException):
-        tiled(delay_s=0.005, **({"decode": cancelled} if where == "driver" else {"piece": piece}))
+        tiled(delay_s=0.005, **({"piece": piece} if where == "worker" else {"decode": cancelled}))
     assert not mm.processing_interrupted()
-    if where == "driver":
+    if where != "worker":
         assert not tiled.peers.asked
     else:
         assert answered.wait(5)

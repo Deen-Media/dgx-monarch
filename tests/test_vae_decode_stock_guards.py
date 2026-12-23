@@ -617,6 +617,39 @@ def test_dispatch_revalidates_after_planning_and_weighing(monkeypatch):
     assert any("after preparation mutation" in note for note in route_h._notes)
 
 
+@pytest.mark.parametrize("kind", [MULTIDIM, H3_CHUNK])
+def test_the_first_image_is_freed_before_the_driver_decodes_every_unit_again(monkeypatch, kind):
+    """Each has the size of the whole picture, so two at once could need more memory than the decode was given."""
+    import weakref
+    from contextlib import nullcontext
+
+    made, alive = [], []
+
+    def decode(*_args, **_kwargs):
+        alive.append([image() is not None for image in made])
+        image = torch.zeros(2)
+        made.append(weakref.ref(image))
+        return image
+
+    class _Chunked:
+        decode_temporal = _adaptive_decode = decode
+
+    fsm, latent = _Chunked(), torch.zeros(1, 4, 4, 4)
+    for name, value in (("_reviewed", True), ("_kept", False), ("_pumps", nullcontext()), ("_weighed", {})):
+        monkeypatch.setattr(vae_decode_route._Route, name, lambda *_args, value=value: value)
+    monkeypatch.setattr(vae_decode_plan, "multidim_plan", lambda *_args, **_kwargs: [
+        vae_decode_plan.Geometry(at, (1, 4, 2, 2), (16, 4, 2, 1)) for at in (0, 4)])
+    monkeypatch.setattr(vae_decode_plan, "h3_units", lambda _fsm, z: ([z, z], [z, z]))
+    monkeypatch.setattr(vae_decode_plan, "h3_canvas_shape", lambda _fsm, _window: (1, 3, 2, 4, 4))
+    vae = SimpleNamespace(first_stage_model=fsm, vae_dtype=torch.float32, vae_output_dtype=lambda: torch.float32)
+    route = vae_decode_route._Route(_handle(), Family("a family", kind, frozenset({DECODE})), vae, [1], {}, {},
+                                    DecodeRecord(family="a family", entry=DECODE), {"a": "b"})
+    image = route.split_h3(fsm, latent) if kind == H3_CHUNK else route.split_multidim(decode, {
+        "samples": latent, "function": decode, "tile": (2, 2), "overlap": 0, "upscale_amount": 2, "out_channels": 3,
+        "output_device": "cpu", "downscale": False, "index_formulas": None, "pbar": None})
+    assert image is made[1]() and alive == [[], [False]]
+
+
 @pytest.mark.parametrize("mutation", [
     "unchanged", "direct_transform", "forward_hook", "external_binding",
     "route_rebind_and_transform", "cleared_active_route", "foreign_active_route",

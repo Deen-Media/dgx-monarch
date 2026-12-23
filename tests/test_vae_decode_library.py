@@ -205,7 +205,8 @@ def test_the_backend_einops_picks_is_checked_too(comfy, case, name, monkeypatch)
     assert census(vae) == stock
 
 
-@pytest.mark.parametrize("change", ["another object", "a function on the object", "one that waits for the first call"])
+@pytest.mark.parametrize("change", ["another object", "another object for a subclass", "a function on the object",
+                                    "one that waits for the first call"])
 def test_another_backend_for_einops_ends_the_split(comfy, change, monkeypatch):
     from einops import _backends
 
@@ -215,6 +216,9 @@ def test_another_backend_for_einops_ends_the_split(comfy, change, monkeypatch):
     with monkeypatch.context() as patch:
         if change == "another object":
             patch.setitem(_backends._type2backend, torch.Tensor, type("Backend", (_backends.TorchBackend,), {})())
+        elif change == "another object for a subclass":
+            patch.setitem(_backends._type2backend, torch.nn.Parameter,
+                          type("Backend", (_backends.TorchBackend,), {})())
         elif change == "one that waits for the first call":
             patch.setattr(_backends, "_type2backend", {})
             patch.setattr(_backends, "_loaded_backends", {"mine": type("Backend", (_backends.TorchBackend,), {})()})

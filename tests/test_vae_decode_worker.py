@@ -181,6 +181,7 @@ def test_a_different_decode_environment_is_declined(monkeypatch, comfy_stub):
 @pytest.mark.parametrize("name, value, said", [
     ("NVIDIA_TF32_OVERRIDE", "0", "variables 'NVIDIA_TF32_OVERRIDE=0' differs from the driver's 'none'"),
     ("_replaced_kernels", "_fused_rms_norm by cutedsl 4.8.0", "replaced_kernels '_fused_rms_norm by cutedsl 4.8.0' differs"),
+    ("_cuda_getCublasLtWorkspaceSize", 2 << 20, "cublaslt_workspace_size '2097152' differs"),
 ])
 def test_what_a_process_can_change_after_the_load_is_read_at_every_unit(monkeypatch, comfy_stub, name, value, said):
     """A Worker keeps its VAE from one decode to the next, and code in its process can change these meanwhile."""
@@ -190,7 +191,7 @@ def test_what_a_process_can_change_after_the_load_is_read_at_every_unit(monkeypa
     if name.isupper():
         monkeypatch.setenv(name, value)
     else:
-        monkeypatch.setattr(vae_decode_flags, name, lambda: value)
+        monkeypatch.setattr(torch._C if name.startswith("_cuda_") else vae_decode_flags, name, lambda: value, raising=False)
     reply = vae_decode.run(_worker(), request)
     assert reply["ok"] is False and said in reply["reason"]
 
@@ -404,5 +405,5 @@ def test_the_compared_fields_and_their_text():
     here = {**driver, "kitchen": "0.2.37"}
     assert vae_decode_env.mismatches(driver, here) == ["kitchen '0.2.37' differs from the driver's '0.2.40'"]
     assert vae_decode_env.COMPARED == (
-        "comfy", "torch", "cuda", "kitchen", "einops", "vae_class", "gpu", "nvidia_driver", "cudnn", "replaced_kernels",
-        "variables")
+        "comfy", "torch", "cuda", "kitchen", "einops", "vae_class", "gpu", "nvidia_driver", "cudnn", "cublas",
+        "cublaslt_workspace_size", "replaced_kernels", "variables")
