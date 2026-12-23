@@ -206,13 +206,27 @@ def test_metrics_route_returns_200_prometheus_text(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_recycle_route_rejects_without_csrf_headers(monkeypatch):
+@pytest.mark.parametrize(
+    ("headers", "words"),
+    [
+        ({}, "X-DGXM-Action"),
+        ({"X-DGXM-Action": "recycle", "Sec-Fetch-Site": "cross-site"}, "cross-site"),
+        ({"X-DGXM-Action": "recycle", "Origin": "https://comfy.example"}, "Origin does not match"),
+    ],
+)
+def test_recycle_route_rejects_without_csrf_headers(monkeypatch, headers, words):
+    from dgx_monarch.nodes import routes as routes_mod
+
     async def scenario():
         client = await _build_client(monkeypatch)
+        logged: list[str] = []
+        monkeypatch.setattr(routes_mod.log, "warning", lambda text, *args: logged.append(text % args))
         try:
-            resp = await client.post("/dgxm/recycle")
+            resp = await client.post("/dgxm/recycle", headers=headers)
+            reply = await resp.text()
             assert resp.status == 403
-            assert "X-DGXM-Action" in await resp.text()
+            assert words in reply
+            assert logged == [reply]  # the reply's own words
         finally:
             await client.close()
 
@@ -349,6 +363,8 @@ def test_recycle_route_rate_limit_is_typed_json(monkeypatch):
     async def scenario():
         client = await _build_client(monkeypatch)
         routes_mod._RECYCLE_RATE["active"] = True
+        logged: list[str] = []
+        monkeypatch.setattr(routes_mod.log, "warning", lambda text, *args: logged.append(text % args))
         try:
             url = client.make_url("/")
             resp = await client.post("/dgxm/recycle", headers={
@@ -361,6 +377,7 @@ def test_recycle_route_rate_limit_is_typed_json(monkeypatch):
             assert resp.headers["Retry-After"] == "1"
             assert payload["status"] == "rate_limited"
             assert payload["retryable"] is True
+            assert logged == [payload["detail"]]  # the reply's own words
         finally:
             await client.close()
 

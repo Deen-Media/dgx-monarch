@@ -1027,6 +1027,125 @@ def test_a_stall_through_each_door_in_turn_counts_once_a_render_and_rests_at_two
     assert gate_retest.FLEET_ABORT_LIMIT == 2
 
 
+class _StuckWorker:
+    """One Worker with one read held on its real I/O thread, met through both doors."""
+
+    def __init__(self):
+        import threading
+
+        from dgx_monarch.actor import worker_io
+
+        self.worker = SimpleNamespace(rank=1, world=2, _setup_key=object())
+        self.release, entered = threading.Event(), threading.Event()
+        worker_io.executor(self.worker).submit(
+            lambda: entered.set() or self.release.wait(timeout=20), worker_io.IDENTITY)
+        assert entered.wait(timeout=10)  # the I/O thread holds the read, however late it was scheduled
+        self.identity()  # the first caller behind it gives up, and the read stays held
+
+    def identity(self):
+        """The file identity's error, pickled as Monarch carries it to the driver."""
+        import asyncio
+        import pickle
+
+        from monarch.actor import ActorError
+
+        from dgx_monarch.actor import worker_io
+
+        with pytest.raises(worker_io.IoThreadStalled) as raised:
+            asyncio.run(worker_io.off_loop(self.worker, lambda: self.release.wait(timeout=20),
+                                           limit=worker_io.Limit("the artifact identity", 0.05)))
+        return pickle.loads(pickle.dumps(ActorError(raised.value)))  # noqa: S301 - trusted round-trip
+
+    def price(self, *, named=True, beside=None):
+        """The price's refusal, from the Worker's own reply and the driver's own reader."""
+        import asyncio
+
+        from dgx_monarch import capacity_agreement
+        from dgx_monarch.actor import worker_capacity
+
+        reply = asyncio.run(worker_capacity.quote_off_loop(
+            self.worker, {"specs": [{"unet_name": "m.safetensors", "slot": "cond"}]}))
+        if not named:
+            reply["stalled"].pop("read", None)
+        answers = [beside or capacity_agreement._answer_from(0, {**reply, "rank": 0}, 0.01),
+                   capacity_agreement._answer_from(1, reply, 0.01)]
+        with pytest.raises(capacity_agreement.FleetQuoteStalledError) as raised:
+            capacity_agreement.decide(answers, 2)
+        return raised.value
+
+
+@pytest.fixture
+def stuck_worker():
+    made = []
+
+    def make():
+        made.append(_StuckWorker())
+        return made[-1]
+
+    yield make
+    for worker in made:
+        worker.release.set()
+
+
+def _counts_after(monkeypatch, tmp_path, faults):
+    """The automatic path's count after each ceremony of one combination that ``faults`` cut short."""
+    counts = []
+    for index, fault in enumerate(faults):
+        _handle, _ledger, model, _args = _fault_at(
+            monkeypatch, tmp_path / f"run-{index}", "stock", fault=fault)
+        with pytest.raises(Exception) as raised:  # each door has its own type
+            _run(model)
+        assert gate_retest.recorded_nothing(raised.value)
+        (count,) = gate_retest._FLEET_ABORTS.values()
+        assert gate_retest.outcome_of(raised.value)["capped"] is (count >= gate_retest.FLEET_ABORT_LIMIT)
+        counts.append(count)
+    return counts
+
+
+def test_one_stuck_read_met_by_several_renders_is_one_fault(monkeypatch, tmp_path, stuck_worker):
+    """One read held on one Worker cuts four ceremonies short, at the price and at the file
+    identity. It is one fault of that storage, so it does not rest the automatic check."""
+    held = stuck_worker()
+    assert _counts_after(monkeypatch, tmp_path, [
+        held.price, held.identity, held.price, held.identity]) == [1, 1, 1, 1]
+
+
+def test_two_separate_stalls_are_two_faults(monkeypatch, tmp_path, stuck_worker):
+    assert _counts_after(monkeypatch, tmp_path, [
+        stuck_worker().identity, stuck_worker().price]) == [1, 2]
+
+
+def test_a_stuck_read_already_counted_hides_no_other_fault(monkeypatch, tmp_path, stuck_worker):
+    """A lost Worker beside the counted read, or alone after it, is a new fault."""
+    from dgx_monarch import capacity_agreement
+
+    held = stuck_worker()
+    lost = capacity_agreement.RankAnswer(0, silent="was lost", failure=_lost())
+    assert _counts_after(monkeypatch, tmp_path, [
+        held.price, lambda: held.price(beside=lost)]) == [1, 2]
+    gate_retest.reset_fleet_aborts()
+    assert _counts_after(monkeypatch, tmp_path / "alone", [held.price, _lost]) == [1, 2]
+    # Another Worker's own stuck read, met beside the counted one, is a new fault too.
+    gate_retest.reset_fleet_aborts()
+    fresh = capacity_agreement.RankAnswer(0, silent="is stuck", stalled=True, stuck_read="another:0")
+    assert _counts_after(monkeypatch, tmp_path / "fresh", [
+        held.price, lambda: held.price(beside=fresh)]) == [1, 2]
+
+
+def test_a_stall_that_names_no_read_counts_every_time(monkeypatch, tmp_path, stuck_worker):
+    held = stuck_worker()
+    assert _counts_after(monkeypatch, tmp_path, [
+        held.price, lambda: held.price(named=False)]) == [1, 2]
+
+
+def test_a_completed_check_forgets_the_reads_it_counted(monkeypatch, tmp_path, stuck_worker):
+    held = stuck_worker()
+    assert _counts_after(monkeypatch, tmp_path, [held.price]) == [1]
+    gate_retest.clear_fleet_aborts(list(gate_retest._FLEET_ABORTS))
+    assert gate_retest._COUNTED_READS == {}
+    assert _counts_after(monkeypatch, tmp_path / "again", [held.price]) == [1]
+
+
 def test_under_fsdp_a_stall_through_the_price_keeps_its_class_c_words_and_costs_nothing(
         monkeypatch):
     from dgx_monarch import capacity_agreement
@@ -1422,6 +1541,24 @@ def test_gate_provenance_passes_watch_delivery_without_verdict_or_lever_change(m
     assert gate_retest.recorded_nothing(raised.value)
     assert len(ledger.withdrawals) == 1 and ledger.records == []
     assert model.mesh.worker_args == LAZY
+
+
+@pytest.mark.parametrize(("boundary", "opening"), [("pre", "before it could compare"), ("post", "after the proof render")])
+def test_a_gate_refusal_names_the_other_renders_before_the_restart(monkeypatch, boundary, opening):
+    # `dgxm restart` ends every actor on every host, whoever started it.
+    from dgx_monarch.nodes import gate_provenance
+
+    handle = SimpleNamespace(
+        config=SimpleNamespace(hosts=(SimpleNamespace(address="tcp://192.0.2.1:26600"),)),
+        defunct=False, teardown_complete=False, replacement_blocked=None)
+    monkeypatch.setattr(restart_reattach, "read_moves", lambda *_a, **_k: restart_reattach.Moves(
+        kept=("tcp://192.0.2.1:26600",)))
+    monkeypatch.setattr(restart_reattach, "_record", lambda *_a, **_k: 0.0)
+    with pytest.raises(WorkerDeliveryError) as raised:
+        gate_provenance._refuse_if_restarted(handle, _lost(), boundary=boundary)
+    text = str(raised.value)
+    assert opening in text
+    assert "finish or stop every other render on these Workers, then run `dgxm restart`" in text
 
 
 def test_post_proof_provenance_restart_omits_nothing_loaded_claim(monkeypatch):

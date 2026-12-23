@@ -192,13 +192,7 @@ def install_unhandled_fault_hook(correlation_state, held_meshes=None) -> bool:
                 return
             cause = worker_loss.hook_words(failure, held_meshes)
             hook_log.error("cluster fault: %s", f"{cause} {text}" if cause else failure)
-            try:
-                from server import PromptServer
-
-                PromptServer.instance.send_sync(
-                    "dgx-monarch.fault", {"message": f"{cause}\n{text}" if cause else text})
-            except Exception:
-                pass  # headless / non-comfy driver
+            fault_repeats.show(f"{cause}\n{text}" if cause else text)
             fault_cleanup.on_fault(failure, text)  # a held fleet reported lost is stopped now
 
         monarch_actor.unhandled_fault_hook = driver_exit.skipped_at_exit(hook)

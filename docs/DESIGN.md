@@ -294,7 +294,7 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   (`cleanup_wait`); a capacity quote never waits for it, and neither does the
   render it refused, decided by the error's type
   (`reconcile_running.unless_quote_refused`): that render starts the cleanup
-  detached, or, when the quote's own wait already started it, leaves the
+  detached, or, when the quote itself already started it, leaves the
   failure to that running cleanup and never waits on the fleet it holds
   (`stop_owns_quote_refusal`). Its own cleanup, which abandons its prepared
   sample and closes its render session, takes that fleet's lock too, so while
@@ -410,6 +410,23 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
 - `unhandled_fault_hook` is installed when the driver first loads Monarch,
   after policy admission and before any transport call: faults surface as
   ComfyUI toasts and log lines with the actor/host named, never as silent hangs.
+  Monarch gives a loss that a pending call meets to that call. When the whole
+  Worker service was killed, it also gives the hook a fault that names no mesh,
+  which shows in Monarch's own words. For a frozen box, or a Worker process
+  killed alone, the hook got nothing at the failure in the recorded two-box
+  runs. So `worker_box.warn_lost_once` sends a toast of its own, once per fleet,
+  from the wait on a render's sampling, and through `worker_box.warn_in_wait`
+  from these other calls to a render's Workers: the setup of a running fleet, a
+  model load, the file identity check, the scheduler's model load, the split
+  VAE decode and a Fleet job. Those warn before they evict the fleet, since the
+  eviction can wait for its stop. A killed service shows both toasts. A capacity
+  quote, a fleet's bring-up and, on a cluster, the Identity Gate's check of the
+  Workers' builds before and after its proof renders do not send the pack's
+  toast: the quote refuses within its own deadline and names each GPU that
+  failed to answer, a failed bring-up raises its own error, and the check waits
+  through `delivery_faults.await_rank`, which does not call `warn_in_wait`. That
+  deadline against a frozen Worker, and the recovery from a Worker loop that
+  froze before its actor started, are proven by CPU tests only.
 ### 5.2 GPUWorker actor (endpoint surface)
 
 One typed actor runs per GPU; Monarch preserves endpoint exceptions. The core
@@ -2846,7 +2863,12 @@ optimizations before dispatching the requested render.
   `TimeoutError` and `SampleStallError` are not on the list). The withdrawal
   row and the log name what each Worker met (`IoThreadStalled`,
   `WorkerLostError`), never the wrapper or the refusal, and one render counts
-  once toward the two-in-a-row rest, whichever call it stopped. Outside a
+  once toward the two-in-a-row rest, whichever call it stopped. One stuck read
+  counts once however many renders it stopped: the Worker names it by its I/O
+  thread's random name and the read's place in the queue
+  (`IoThreadStalled.read`, the `read` field of a stalled price), and a fault made
+  only of reads already counted adds nothing. Another read, another fault beside
+  it, or a stall that names no read counts as before. Outside a
   ceremony the price's refusal is the class C refusal it always was.
   Every other type the guards on the ceremony's calls raise is named in
   `gate_retest.NOT_FLEET_FAULTS` with its reason, and a test scans those guards

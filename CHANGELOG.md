@@ -2543,7 +2543,8 @@ sections after them list every change.
   that combination rests for the session and renders it on stock residency
   (under FSDP or comfy-managed residency, which have no stock to fall back
   to, the render refuses class P and names what works), saying so and naming
-  the Identity Gate node. A check decides on everything already in hand when
+  the Identity Gate node. One stuck read counts once, however many renders it
+  stops. A check decides on everything already in hand when
   the fault comes: every proof render and swap cycle counts from the moment it
   returns, so a stock reference that already differs keeps the denial. A
   fleet the driver has already marked lost is read as lost too: its dispatch,
@@ -3572,7 +3573,20 @@ sections after them list every change.
   render queued or a Reset pressed while that stop runs is refused, as
   before, but now says the driver is still stopping the old fleet and to try
   again when it ends, where it used to advise a Reset or a ComfyUI restart
-  that could not help then; the Reset's line is a WARNING, not an ERROR
+  that could not help then; the Reset's line is a WARNING, not an ERROR. A
+  Reset that is refused now logs the sentence its reply carries, also while a
+  failed bring-up blocks the session and where its time runs out before it
+  picks a fleet; a **Reset attached mesh** that finds no fleet to stop logs
+  nothing, as before, and neither does the reply that the server's deadline for
+  a Reset has passed. A consent request refused for its origin or its action
+  header logs its reply's sentence too. The WARNING of a Worker lost while a
+  render waits on it shows as a browser toast too, once per fleet. It comes from
+  the sampling, the setup of a running fleet, a model load, the file identity
+  check, the scheduler's model load, the split VAE decode and a Fleet job; a
+  capacity quote, a fleet's bring-up and, on a cluster, the Identity Gate's
+  check of the Workers' builds do not send it. A frozen box, or a Worker process
+  killed alone, sent no toast at the failure before; a killed Worker service
+  sent one in Monarch's own words, which still comes beside this one
   ([TROUBLESHOOTING #4](docs/TROUBLESHOOTING.md#4-supervisionerror--process-exited-with-non-zero-code)).
 - The ownership occupancy metrics (`[monarch.diagnostics] metrics = true`) are
   now gauges, which torchmonarch 0.8.0's meter makes, in place of up-down
@@ -3843,8 +3857,10 @@ sections after them list every change.
   stop run, and the next render waits for both at its start, whichever prompt
   it belongs to. Should that thread fail or hang, the next render, Init and
   Reset refuse the fleet with the restart, and `dgxm status`, the doctor and
-  Studio say the same rather than reading it idle. Ctrl+C during a quote ends it instead of reading as a rank
-  that did not answer.
+  Studio say the same rather than reading it idle. A refused quote no longer
+  says that the fleet was not torn down when it had met a lost Worker and the
+  driver was stopping that fleet. Ctrl+C during a quote ends it instead of
+  reading as a rank that did not answer.
 - Fix: stopping ComfyUI with Ctrl+C during a render prints the exit notice
   and nothing after it, where the render's raw "Endpoint call ... failed"
   error and a traceback followed, and, after a Worker restart, a "proc stop
@@ -3906,7 +3922,9 @@ sections after them list every change.
   bring-up dialed; anything less, or a restart that does not finish, leaves
   the refusal and its remedy as they were. None starts once ComfyUI is
   exiting. While it runs, a render or Reset refuses with words that name it,
-  so no fleet is built between its stop and its start.
+  so no fleet is built between its stop and its start. This fix, and the
+  deadline of a capacity quote against a frozen Worker above, are proven by CPU
+  tests only: no run on two Sparks has had them yet.
 - Fix: an older Worker beside one that could not read its own source digest
   is refused as two builds; a capacity reply that answers a slot more often
   than the request asked it, a slot the request did not ask for, or another

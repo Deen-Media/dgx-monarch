@@ -313,7 +313,7 @@ def active(handle: Any, deadline: float) -> _Guard:
 
 
 def _round(guard: _Guard, endpoint: str, payload: Any) -> list:
-    from . import mesh_helpers, reconcile_running
+    from . import mesh_helpers, reconcile_running, worker_box
 
     started = time.monotonic()
     guard.current()
@@ -356,6 +356,7 @@ def _round(guard: _Guard, endpoint: str, payload: Any) -> list:
         if (not driver_exit.exiting() and time.monotonic() < guard.deadline
                 and guard.workers is guard.handle.workers
                 and capacity_reply.setup_stamp(guard.handle) == guard.snapshot[1]):
+            worker_box.warn_in_wait(exc, guard.handle)
             with reconcile_running.caller_does_not_wait():
                 mesh_helpers.mark_defunct_preserving_primary(guard.handle, exc)
         raise

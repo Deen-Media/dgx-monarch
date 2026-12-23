@@ -1,4 +1,4 @@
-"""Report each distinct unhandled cluster fault, then count exact repeats.
+"""Report each distinct unhandled cluster fault, then count exact repeats; show a fault in the browser.
 
 The first report stays complete. Repeat counts include it and are logged at
 2, 4, 8, and later powers of two, keeping persistent faults visible without
@@ -13,6 +13,16 @@ from typing import Any
 def headline(text: str, limit: int = 200) -> str:
     """The first two lines of a fault: the actor that failed, then why."""
     return " ".join(part.strip() for part in text.split("\n")[:2])[:limit]
+
+
+def show(message: str) -> None:
+    """Send one fault to ComfyUI's browser toast; a headless driver shows none."""
+    try:
+        from server import PromptServer
+
+        PromptServer.instance.send_sync("dgx-monarch.fault", {"message": message})
+    except Exception:
+        pass
 
 
 class RepeatGate:

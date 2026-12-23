@@ -250,7 +250,8 @@ killed between the two rows, keeps the denial. The withdrawal row sits in the
 audit key namespace, so a build that does not know it still reads the denial.
 The automatic path stops checking a combination for the session after two such
 faults in a row once its proof renders began, and renders it on stock residency
-by authorization alone; a completed ceremony clears that count. This is
+by authorization alone; a completed ceremony clears that count, and one stuck
+read that several ceremonies met counts in it once. This is
 [`gate_retest.py`](../src/dgx_monarch/nodes/gate_retest.py) and
 [`gate_ledger_withdrawal.py`](../src/dgx_monarch/gate_ledger_withdrawal.py),
 covered by `tests/test_gate_fleet_faults.py` and the withdrawal tests in

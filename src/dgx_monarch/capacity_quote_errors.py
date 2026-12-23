@@ -31,12 +31,31 @@ class FleetQuoteStalledError(FleetQuoteUnavailableError):
     met, in rank order. A rank that did not answer in time, or failed with any
     other type, is not this: a Worker made deaf or broken by the path under test
     must still be read against that path, so one such rank among the silent
-    ones keeps the plain refusal.
+    ones keeps the plain refusal. ``reads`` identifies the stuck read of each
+    silent rank, and is empty unless every one of them named its own.
     """
 
-    def __init__(self, *args: object, faults: Sequence[str] = ()) -> None:
+    def __init__(self, *args: object, faults: Sequence[str] = (), reads: Sequence[str] = ()) -> None:
         super().__init__(*args)
         self.faults = tuple(faults)
+        self.reads = tuple(reads)
+
+
+def stuck_reads(silent: Sequence[Any]) -> tuple[str, ...]:
+    """The stuck read each silent rank met, or nothing when one met another fault or named none.
+
+    Asked only once ``fleet_faults`` has placed every rank, so its reader imports.
+    """
+    from .nodes.gate_retest import fleet_fault_cause
+
+    reads: list[str] = []
+    for answer in silent:
+        named = ((answer.stuck_read,) if answer.stalled
+                 else getattr(fleet_fault_cause(answer.failure), "reads", ()))
+        if not any(named):
+            return ()
+        reads.extend(named)
+    return tuple(reads)
 
 
 def fleet_faults(answers: Sequence[Any], silent: Sequence[Any], world: int,

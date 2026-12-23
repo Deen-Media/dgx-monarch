@@ -125,12 +125,12 @@ def unless_quote_refused(exc: BaseException) -> Iterator[None]:
 def stop_owns_quote_refusal(handle: Any) -> bool:
     """Whether a refused quote's failure hook leaves this fleet to the stop already running.
 
-    On the pair the quote's own price wait evicted the fleet first
-    (capacity_agreement.collect: a silent rank's wait falls through to
-    handle._await_or_evict without waiting), so the stop was running, with the
-    Worker's own error, when the refusal reached the render's failure hook. The
-    stop takes the fleet's lock before it marks its teardown, and a hook that
-    came in that gap waited on the lock for the whole stop (46 s). So inside
+    The quote evicts a fleet with a lost Worker first (capacity_agreement.collect
+    publishes the failure its price met, without waiting for the stop), so on
+    the pair the stop was running, with the Worker's own error, when the refusal
+    reached the render's failure hook. The stop takes the fleet's lock before it
+    marks its teardown, and a hook that came in that gap waited on the lock for
+    the whole stop (46 s). So inside
     unless_quote_refused, and only there, the hook publishes nothing while that
     stop runs: the eviction that started it published the failure once, and the
     stop publishes its outcome. The stop is this fleet's: the eviction stores
@@ -164,7 +164,7 @@ def hand_to_stop(handle: Any, exc: BaseException | None, release: Callable[[], N
     session, and both take the fleet's lock, which the stop holds for its whole
     teardown: with the stop held 32 s the refusal came back 32 s late, past the
     quote's 30 s deadline. So for a refused quote, while the stop of the
-    fleet the render dispatched on runs (started by the quote's own wait or by
+    fleet the render dispatched on runs (started by the quote itself or by
     the render's failure hook), the stop's thread takes the release and runs it
     once, after its shutdown has let the lock go (release_handed), as the render
     would have. A stop that has ended or already took its releases takes none,

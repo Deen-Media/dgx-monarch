@@ -152,7 +152,7 @@ def test_a_silent_rank_refuses_and_says_what_the_others_did():
     text = str(raised.value)
     assert "and the sibling did not answer in time" in text
     assert "The head answered in 0.03 s" in text
-    assert "the fleet was not torn down" in text
+    assert "Otherwise, if a rank did not answer, click Reset attached mesh" in text
 
 
 def test_a_short_rank_inventory_refuses():

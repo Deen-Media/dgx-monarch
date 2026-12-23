@@ -2148,3 +2148,21 @@ def test_post_replace_parent_sync_failure_retires_card_and_reports_unsynced_noti
             await client.close()
 
     asyncio.run(exercise())
+
+
+def test_a_refused_consent_request_logs_the_sentence_its_reply_carries(monkeypatch):
+    async def scenario():
+        client = await _build_client(monkeypatch)
+        logged: list[str] = []
+        monkeypatch.setattr(consent_routes.log, "warning", lambda text, *args: logged.append(text % args))
+        try:
+            for change in ({"X-DGXM-Action": ""}, {"Sec-Fetch-Site": "cross-site"},
+                           {"Origin": "http://attacker.example"}):
+                resp = await client.post("/dgxm/consent", headers={**_headers(client), **change}, data="{}")
+                assert resp.status == 403
+                assert logged == [await resp.text()]
+                logged.clear()
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())

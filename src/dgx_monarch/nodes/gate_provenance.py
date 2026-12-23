@@ -40,16 +40,16 @@ def _refuse_if_restarted(handle: Any, exc: Exception, boundary: str = "pre") -> 
             "it could compare anything, and the Worker loops did not all report a restart, so "
             "this render did not attach again. Nothing was loaded, no verdict was recorded and "
             "no residency setting changed. Queue again; if it fails the same way, click Reset "
-            "attached mesh in the DGX Monarch panel, and if that cannot stop the fleet, run "
-            "`dgxm restart`."
+            "attached mesh in the DGX Monarch panel, and if that cannot stop the fleet, "
+            "finish or stop every other render on these Workers, then run `dgxm restart`."
         )
     else:
         message = (
             f"the identity gate's call to the Worker fleet failed ({type(exc).__name__}) after "
             "the proof render, and the Worker loops did not all report a restart, so "
-            "this render did not attach again. No PASS verdict was recorded. Queue again; if it "
-            "fails the same way, click Reset attached mesh in the DGX Monarch panel, and if that "
-            "cannot stop the fleet, run `dgxm restart`."
+            "this render did not attach again. No PASS verdict was recorded. Queue again; if it fails "
+            "the same way, click Reset attached mesh in the DGX Monarch panel, and if that cannot stop the "
+            "fleet, finish or stop every other render on these Workers, then run `dgxm restart`."
         )
     refused = exc if isinstance(exc, WorkerDeliveryError) else WorkerDeliveryError(refusal(
         RefusalClass.CAPACITY,

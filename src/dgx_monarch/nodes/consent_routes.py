@@ -453,6 +453,7 @@ def register(app: Any, web: Any) -> None:
         allowed, detail = routes._action_request_allowed(
             request.headers, request.scheme, ACTION)
         if not allowed:
+            log.warning("%s", detail)  # the reply's own words
             raise web.HTTPForbidden(text=detail)
         if not _rate_limit_ok():
             return web.json_response(

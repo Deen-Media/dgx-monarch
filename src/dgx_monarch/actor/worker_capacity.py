@@ -509,4 +509,4 @@ async def quote_off_loop(worker: Any, request: Any) -> dict:
         log.warning("capacity quote could not answer: %s", exc)
         return {"host": _host(), "rank": getattr(worker, "rank", None), "world": getattr(worker, "world", None),
                 "setup": getattr(worker, "_setup_key", None) is not None, "quotes": [],
-                "stalled": {"held_by": exc.held_by, "held_s": round(float(exc.held_s), 1)}}
+                "stalled": {"held_by": exc.held_by, "held_s": round(float(exc.held_s), 1), "read": exc.read}}

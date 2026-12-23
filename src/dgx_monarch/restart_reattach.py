@@ -81,8 +81,8 @@ PRECHECK_PROBE_S = 3.0
 CHECK_EVENT = "restart_check"
 
 ALL, PARTIAL, NONE, UNKNOWN = "all", "partial", "none", "unknown"
-_RESTART_TOGETHER = (
-    "run `dgxm restart` so every Worker loop restarts together, then queue again")
+_RESTART_TOGETHER = ("finish or stop every other render on these Workers, then run `dgxm restart` so every "
+                     "Worker loop restarts together, then queue again")
 _ONE_SAMPLER_RENDER = (
     "run one render through KSampler (DGX Monarch), not KSampler Pipeline, "
     "Identity Gate or Fleet KSampler, with the loader and Init inputs unchanged: "
@@ -333,8 +333,8 @@ def _refuse_moves(handle: Any, moves: Moves, refused: BaseException) -> NoReturn
         f"{head} every Worker loop still serves the id this mesh dialed, so no "
         "loop restarted: the actor on that box is gone or unreachable for "
         "another reason. Nothing was loaded. Click Reset attached mesh in the DGX "
-        "Monarch panel, then queue again; if the reset cannot stop the fleet, run "
-        "`dgxm restart`.", refused)
+        "Monarch panel, then queue again; if the reset cannot stop the fleet, finish or stop "
+        "every other render on these Workers, then run `dgxm restart`.", refused)
 
 
 def _refuse_retire(handle: Any, moves: Moves, cause: BaseException | None, *, loaded_nothing: bool = True) -> NoReturn:

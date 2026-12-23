@@ -1,5 +1,7 @@
 """Attached-mesh reset: shutdown + eviction semantics, no monarch needed."""
 
+import pytest
+
 from topology_transition_helpers import _named_lease
 
 
@@ -269,6 +271,46 @@ def test_detailed_recycle_reports_active_render_session_without_stopping_procs(
     assert stops == []
 
 
+@pytest.mark.parametrize("held_by", ["lease", "session", "lock", "cleanup", "unknown_stop", "no_time"])
+def test_a_refused_reset_logs_the_sentence_its_reply_carries(monkeypatch, held_by):
+    """The driver's log named the internal error while the panel showed another sentence,
+    so the line for a refused Reset could not be found by the words the user read."""
+    import contextlib
+    import threading
+    import time
+
+    from dgx_monarch import mesh as mesh_mod
+    from dgx_monarch import mesh_recycle, mesh_session, mesh_teardown
+
+    handle = _idle_handle(mesh_mod, stop=lambda reason: pytest.fail("a refused Reset stops nothing"))
+    monkeypatch.setattr(mesh_mod, "_MESHES", {("k",): handle})
+    lock, bound = contextlib.nullcontext(), contextlib.nullcontext()
+    if held_by == "lease":
+        handle.sample_leases = {7: 1}
+    elif held_by == "session":
+        def refuse(*_args, **_kwargs):
+            raise mesh_session.ConcurrentRenderSessionError("another render session owns this mesh handle")
+        monkeypatch.setattr(mesh_session, "require_mutation_authority", refuse)
+    elif held_by in ("lock", "cleanup"):
+        lock = handle.lock = threading.Lock()
+        monkeypatch.setattr(mesh_teardown, "cleanup_running", lambda *_args: held_by == "cleanup")
+    elif held_by == "unknown_stop":
+        monkeypatch.setattr(mesh_mod.mesh_safety, "token_present", lambda token: token == id(handle))
+    else:
+        bound = mesh_recycle.recycle_deadline(time.monotonic() - 1.0)
+    logged: list[str] = []
+    for level in ("warning", "error"):
+        monkeypatch.setattr(mesh_recycle.log, level, lambda text, *args: logged.append(text % args))
+
+    with lock, bound:
+        outcome = handle._recycle_detailed_impl(lock_timeout_s=0.001)
+
+    assert not outcome.ok and len(logged) == 1, logged
+    assert logged[0].startswith(outcome.detail)
+    if held_by == "cleanup":
+        assert "the driver is still stopping the previous Worker fleet" in logged[0]
+
+
 def test_detailed_recycle_distinguishes_prior_unknown_from_new_stop_failure(
         monkeypatch):
     from dgx_monarch import mesh as mesh_mod
@@ -364,8 +406,6 @@ def test_clear_vram_recycle_forwards_exact_latent_after_resolved_handle_cleanup(
 
 def test_clear_vram_recycle_refuses_latent_forward_before_driver_cleanup(monkeypatch):
     import types
-
-    import pytest
 
     from dgx_monarch import mesh as mesh_mod
     from dgx_monarch.nodes import ops, recycle_drain

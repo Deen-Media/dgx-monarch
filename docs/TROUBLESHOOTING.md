@@ -723,7 +723,14 @@ no reset, so the driver may learn of it later; that case is not measured yet,
 and a test on the pair that pulls the direct cable is what will measure it.
 
 The fault toast and the render error open with the cause in plain words, then
-Monarch's own text. Since 1.5.0 the render's error has its own type,
+Monarch's own text. A Worker lost while a render waits on it for sampling, the
+setup of a running fleet, a model load, the file identity check, the
+scheduler's model load, the split VAE decode or a Fleet job sends a toast at
+the failure, with the words of the WARNING above in place of Monarch's text. A
+capacity quote, a fleet's bring-up and, on a cluster, the Identity Gate's check
+of the Workers' builds do not send it. If the whole Worker service was killed,
+Monarch's own report of the same loss shows beside it, as one more toast or two.
+Since 1.5.0 the render's error has its own type,
 `dgx_monarch.worker_loss.WorkerLostError`, which is the type ComfyUI names and
 the error code Studio shows. Before, both named Monarch's
 `monarch._rust_bindings.monarch_hyperactor.supervision.SupervisionError`, and
@@ -3994,7 +4001,11 @@ does for any timeout. After two such faults in a row once a check's proof
 renders began, the automatic check of that
 combination rests for the session and its renders run on stock residency (FSDP
 and comfy-managed residency refuse class P instead); run the Identity Gate
-node once the storage answers.
+node once the storage answers. One stuck read is one fault, however many renders
+meet it: the Worker names the read in its answer and the driver counts it once,
+so the check runs again on the first render after the storage answers. A second
+read that sticks is a second fault, and so is any other fault of the fleet. A
+stall that names no read counts each time.
 
 ## 59. `board hotspots` says the box has no temperature sensors, or names a hot one
 

@@ -86,6 +86,16 @@ def attached_fleet(handle: Any) -> Any:
     return None
 
 
+def _refused(status: str, detail: str, code: int = 200) -> tuple[dict[str, Any], int]:
+    """A Reset this module refuses, logged in the words its reply carries (as mesh_recycle's own are)."""
+    log.error("%s", detail)
+    return {"ok": False, "status": status, "retryable": False, "detail": detail}, code
+
+
+def _out_of_time() -> tuple[dict[str, Any], int]:
+    return _refused("timed_out", "clear request ran out of time before teardown started; nothing was stopped", 503)
+
+
 def _poisoned_reset(mesh_mod: Any) -> tuple[dict[str, Any], int]:
     """A Reset with no attached mesh while a failed bring-up poisoned the session.
 
@@ -104,13 +114,8 @@ def _poisoned_reset(mesh_mod: Any) -> tuple[dict[str, Any], int]:
                       "the next render attaches a fresh fleet",
         }, 200)
     poison = mesh_mod._TRANSPORT_POISON
-    return ({
-        "ok": False,
-        "status": "poisoned",
-        "retryable": False,
-        "detail": (failed_bring_up.refusal(poison) if poison is not None else
-                   "no attached mesh to reset; worker services are unchanged"),
-    }, 200)
+    return _refused("poisoned", failed_bring_up.refusal(poison) if poison is not None else
+                    "no attached mesh to reset; worker services are unchanged")
 
 
 def recycle_attached_mesh(only: Any = None) -> tuple[dict[str, Any], int]:
@@ -130,12 +135,7 @@ def recycle_attached_mesh(only: Any = None) -> tuple[dict[str, Any], int]:
     if deadline is not None:
         remaining = deadline - time.monotonic()
         if remaining <= 0.0 or not _MESH_LOCK.acquire(timeout=remaining):
-            return ({
-                "ok": False,
-                "status": "timed_out",
-                "retryable": False,
-                "detail": "clear request ran out of time before teardown started; nothing was stopped",
-            }, 503)
+            return _out_of_time()
     else:
         _MESH_LOCK.acquire()
     try:
@@ -143,12 +143,7 @@ def recycle_attached_mesh(only: Any = None) -> tuple[dict[str, Any], int]:
     finally:
         _MESH_LOCK.release()
     if deadline is not None and time.monotonic() >= deadline:
-        return ({
-            "ok": False,
-            "status": "timed_out",
-            "retryable": False,
-            "detail": "clear request ran out of time before teardown started; nothing was stopped",
-        }, 503)
+        return _out_of_time()
     if not attached and only is None and mesh_mod._TRANSPORT_POISON is not None:
         return _poisoned_reset(mesh_mod)  # the panel's Reset; a card's clear names its own fleet
     if not attached:
@@ -190,6 +185,7 @@ def _reset_beside_poison(mesh_mod: Any, outcome: Any, status: int) -> tuple[dict
         answer = outcome.as_dict()
         answer["detail"] = (f"{outcome.detail}. The failed bring-up's poison was not checked: the "
                             "attached fleet is not stopped, and its processes keep every host busy")
+        log.error("%s", answer["detail"])  # longer than the line the Reset itself logged
         return answer, status
     reset = "the attached mesh was reset"
     if failed_bring_up.release(mesh_mod.__dict__, fresh=True) or mesh_mod._TRANSPORT_POISON is None:
@@ -200,12 +196,8 @@ def _reset_beside_poison(mesh_mod: Any, outcome: Any, status: int) -> tuple[dict
             "detail": f"{reset}, and then the processes the failed bring-up spawned were gone on "
                       "every host; the next render attaches a fresh fleet",
         }, 200)
-    return ({
-        "ok": False,
-        "status": "poisoned",
-        "retryable": False,
-        "detail": f"{reset}, but {failed_bring_up.refusal(mesh_mod._TRANSPORT_POISON, mesh_mod.__dict__)}",
-    }, 200)
+    return _refused(
+        "poisoned", f"{reset}, but {failed_bring_up.refusal(mesh_mod._TRANSPORT_POISON, mesh_mod.__dict__)}")
 
 
 def evict_render_fleet(handle: Any, exc: Exception, *,

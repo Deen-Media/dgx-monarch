@@ -1416,7 +1416,8 @@ def test_one_loop_moved_refuses_fast_and_leaves_the_mesh_alone(driver, monkeypat
     with pytest.raises(WorkerDeliveryError) as raised:
         restart_reattach.heal(handle, _refused())
     assert time.monotonic() - started < 1.0
-    assert "dgxm restart" in str(raised.value)
+    # A restart ends every actor on every host: the other renders come first.
+    assert "finish or stop every other render on these Workers, then run `dgxm restart`" in str(raised.value)
     assert ("the Worker loops on the head serve new proc ids while those on the sibling "
             "still serve the id this mesh dialed") in str(raised.value)
     assert "10.0.0." not in str(raised.value) and "h2" not in str(raised.value)
@@ -1427,8 +1428,9 @@ def test_one_loop_moved_refuses_fast_and_leaves_the_mesh_alone(driver, monkeypat
 
 def test_no_loop_moved_refuses_with_the_reset_remedy(driver):
     handle = mesh_mod.get_mesh(mode="cluster", config_path=SOURCE)
-    with pytest.raises(WorkerDeliveryError, match="Reset attached mesh"):
+    with pytest.raises(WorkerDeliveryError, match="Reset attached mesh") as raised:
         restart_reattach.heal(handle, _refused())
+    assert "finish or stop every other render on these Workers, then run `dgxm restart`" in str(raised.value)
     assert handle.defunct is False and len(driver.dials) == 1
 
 

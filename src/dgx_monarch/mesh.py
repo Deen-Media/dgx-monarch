@@ -28,6 +28,7 @@ from . import (
     mesh_teardown,
     residency_doors,
     retired_meshes,
+    worker_box,
 )
 from .config import ClusterConfig, find_config_path, load_cluster_config, local_config
 from .config_schema import actor_worker_args
@@ -165,17 +166,16 @@ class MeshHandle:
             self, topology, attention, sync_ulysses, worker_args, timeout_s, fleet)
 
     def _await_or_evict(self, future, timeout_s: float, *, holding_lock: bool = False):
-        """Await off ComfyUI's loop. Supervision failures evict the fleet so
-        the next Init or render respawns. Endpoint errors leave live actors reusable.
-
-        apply_worker_args, ensure_setup, call_all, collect_one, artifact verification
-        and capacity agreement await here. mesh_lease.collect_sample uses the same
-        rule. Callers holding self.lock must pass holding_lock=True so eviction
-        stops the fleet on a detached thread without deadlocking its scratch thread.
+        """Await off ComfyUI's loop. A supervision failure warns of a lost Worker, then evicts the
+        fleet, so the next Init or render respawns; an endpoint error leaves live actors reusable.
+        Setup, call_all, collect_one, artifact verification and the split VAE decode await here;
+        mesh_lease.collect_sample uses the same rule. A caller holding self.lock must pass
+        holding_lock=True: the eviction then stops the fleet on a detached thread, with no deadlock.
         """
         try:
             return mesh_helpers.get_off_loop(future, timeout_s)
         except Exception as exc:
+            worker_box.warn_in_wait(exc, self)  # before the eviction, which can wait for the fleet's stop
             mesh_helpers.mark_defunct_preserving_primary(self, exc, holding_lock=holding_lock)
             raise
     def call_all(self, endpoint_name: str, *args, timeout_s: float = 900.0,
