@@ -11,6 +11,7 @@ import torch
 from dgx_monarch import vae_decode_census as code
 from dgx_monarch import vae_decode_env as env
 from vae_attention_helpers import own_digest
+from vae_decode_witness import stand_ins as stand_ins
 
 
 def _module(name, source, **bindings):
@@ -142,7 +143,7 @@ def test_two_helpers_of_the_same_name_cannot_hide_a_difference(monkeypatch, atte
     ("comfy.system_memory", "_own_cgroup_dirs", "CGROUP_V1_MEMORY_ROOT"),
     ("comfy.system_memory", "_own_cgroup_dirs", "CGROUP_V2_ROOT"),
 ])
-def test_bookkeeping_exceptions_apply_only_to_the_named_reads(module, consumer, attribute):
+def test_bookkeeping_exceptions_apply_only_to_the_named_reads(stand_ins, module, consumer, attribute):
     def digest(owner, function, field, factor):
         helper = types.ModuleType(owner)
         vars(helper)[field] = factor

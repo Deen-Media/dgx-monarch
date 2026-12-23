@@ -6,6 +6,7 @@ import pytest
 
 from dgx_monarch import vae_decode_census as census
 from dgx_monarch import vae_decode_outside as outside
+from dgx_monarch import vae_decode_piece as piece
 from dgx_monarch import vae_decode_remote as remote
 from dgx_monarch import vae_decode_route as route
 from dgx_monarch import vae_decode_stock as stock
@@ -48,6 +49,9 @@ def driver_example(monkeypatch, driver, peer, loop, operation, *, kind=MULTIDIM,
     compute = getattr(peer, "compute", None)
     other = getattr(peer, "vae", None)
     pixels = getattr(model, "_decode_pixels", None) if kind == H3_CHUNK else None
+    if compute is not None or not hasattr(driver, "device"):
+        # A simulated peer: tests/test_vae_decode_piece.py holds the comparison of the test piece.
+        monkeypatch.setattr(piece, "decode_here", lambda _vae, _kind, latent: (compute or type(latent).clone)(latent))
 
     def review(vae, unit, original, function, *, route=None):
         assert vae is driver and unit == kind and original is loop

@@ -4048,6 +4048,14 @@ from NVIDIA's documentation and this project's code. No GPU has shown it.
 TF32 concerns float32 only, and the VAEs that split decode in half precision
 unless ComfyUI starts with `--fp32-vae`.
 
+**The test piece, not measured.** The driver and each Worker compare one small
+decode before a Worker's first unit ([DESIGN.md](DESIGN.md), section 5.6). Two
+machines with equal hardware, driver and software are expected to agree in
+every bit of it. No GPU pair has shown that yet, for any family, and the time
+the piece takes, which the decode line prints, is not recorded either. The CPU
+tests show the comparison itself: a Worker that computes other values gets no
+unit, and an equal one splits.
+
 ## ComfyUI 0.44.0 additions
 
 ComfyUI 0.44.0, tagged on 2026-11-03, carries changes that touch this

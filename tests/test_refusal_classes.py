@@ -268,6 +268,9 @@ NOT_REFUSAL_CLASSES = frozenset({
     # The same for a VAE whose code no Worker can be shown to hold: the decode
     # runs on the driver with the stock code (2026-12-08).
     "NoCensus",
+    # And for a rank whose test piece differs from the driver's: it gets no
+    # unit, and the unit board already holds the reason.
+    "Unfit",
     "WorkerSpawnError",
     "_Abort",
     "_InvalidQuantConfError",

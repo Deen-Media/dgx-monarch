@@ -670,7 +670,8 @@ def test_pre_dispatch_revalidation_catches_late_wan_mutations_with_real_review_d
 
     def worker_compute(tile):
         sent_units.append(1)
-        return worker_vae.first_stage_model.decode(tile)
+        with torch.inference_mode():  # as a Worker decodes
+            return worker_vae.first_stage_model.decode(tile)
 
     simulated = _Ranks(worker_compute, delay_s=0.0)
     monkeypatch.setattr(vae_decode_remote, "sender", simulated.sender)

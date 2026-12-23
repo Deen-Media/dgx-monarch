@@ -3497,6 +3497,12 @@ sections after them list every change.
   custom node rearranged the VAE's weights in memory. The log line gives the
   reason and, where it can, names the function
   ([TROUBLESHOOTING #140](docs/TROUBLESHOOTING.md#140-a-vae-decode-did-not-split-over-the-workers)).
+- Worker-assisted VAE decode compares a result as well: at every split decode
+  the driver and each Worker first decode the same small piece of fixed noise,
+  and a Worker whose result differs in one bit gets no unit. The log line names
+  the Worker and what to compare, and it gives the time the piece took. The
+  picture is the driver's own in that case
+  ([TROUBLESHOOTING #140](docs/TROUBLESHOOTING.md#140-a-vae-decode-did-not-split-over-the-workers)).
 - Worker-assisted VAE decode now checks that both processes use matching
   decoder code and settings. A custom node could previously change only the
   driver's units, mixing different decoders in one image without an error.

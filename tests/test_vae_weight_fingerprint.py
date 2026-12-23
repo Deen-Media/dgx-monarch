@@ -385,7 +385,7 @@ def test_the_worker_imports_no_driver_mesh_module_for_its_decode():
     # Leaves: log imports only the stdlib, safetensors_header adds log, gate_ledger_io adds finite_json.
     leaf_modules = {
         "vae_decode_attention", "vae_decode_buffers", "vae_decode_capacity", "vae_decode_census", "vae_decode_classes",
-        "vae_decode_code", "vae_decode_compare", "vae_decode_declarations", "vae_decode_env", "vae_decode_graph",
+        "vae_decode_code", "vae_decode_compare", "vae_decode_declarations", "vae_decode_env", "vae_decode_flags", "vae_decode_graph",
         "vae_decode_history", "vae_decode_instance", "vae_decode_loader", "vae_decode_outside", "vae_decode_placement",
         "vae_decode_process", "vae_decode_protocol", "vae_decode_reads",
         "vae_decode_state", "vae_decode_stock", "vae_decode_taint", "vae_decode_wrappers",
@@ -398,7 +398,7 @@ def test_the_worker_imports_no_driver_mesh_module_for_its_decode():
         assert not {name for name in own if name in ("vae_decode_remote", "vae_decode_route") or name.startswith("mesh")}
         external = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and not n.level}
         external.update(a.name for n in ast.walk(tree) for a in (n.names if isinstance(n, ast.Import) else ()))
-        allowed_ext = sys.stdlib_module_names | ({"torch"} if module == "vae_decode_buffers" else set())
+        allowed_ext = sys.stdlib_module_names | ({"torch"} if module in ("vae_decode_buffers", "vae_decode_flags") else set())
         assert {name.partition(".")[0] for name in external} <= allowed_ext, (module, external)
 
 
@@ -679,6 +679,7 @@ def test_the_unit_requests_carry_the_weighed_source(monkeypatch):
     monkeypatch.setattr(vae_decode_remote, "sender", lambda _h, _t, base, _inputs: bases.append(base) or None)
     monkeypatch.setattr(vae_decode_remote, "waiter", lambda _handle: None)
     monkeypatch.setattr(vae_decode_pumps, "pump", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(vae_decode_route, "_interrupt", lambda: None)  # asks ComfyUI, which the regular CI job lacks
     cheap = {"folder": "vae", "name": "wan.safetensors", "signature": "s", "metadata": None,
              "dtype": "torch.bfloat16"}
     route = vae_decode_route._Route(_handle(), Family("wan21", "multidim", frozenset({DECODE_TILED})),

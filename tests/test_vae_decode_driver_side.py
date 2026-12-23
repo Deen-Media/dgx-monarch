@@ -29,7 +29,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from dgx_monarch import vae_decode_relief, vae_decode_remote, vae_decode_route
+from dgx_monarch import vae_decode_env, vae_decode_relief, vae_decode_remote, vae_decode_route
 from dgx_monarch.gate_artifacts import artifact_signature
 from dgx_monarch.vae_decode_families import DECODE, DECODE_TILED, classify
 from test_vae_decode_split_comfy import _handle, _Ranks, same_bytes
@@ -239,7 +239,7 @@ def test_the_latent_is_read_under_another_custom_nodes_plain_wrapper(comfy, vae_
     assert len(tiled) == 2 and all("stills at or under 1.2 MP" in line for line in tiled), tiled
 
 
-def test_a_driver_vae_on_the_cpu_keeps_the_whole_decode(comfy, vae_file, vae_folder, wrappers, armed, caplog):
+def test_a_driver_vae_on_the_cpu_keeps_the_whole_decode(comfy, vae_file, vae_folder, wrappers, armed, monkeypatch, caplog):
     (vae_folder / "wan_small.safetensors").write_bytes(vae_file.read_bytes())
     vae = load_vae("wan_small.safetensors")
     # ComfyUI's own placement under --cpu here; --cpu-vae gives the same on a GPU driver.
@@ -257,6 +257,7 @@ def test_a_driver_vae_on_the_cpu_keeps_the_whole_decode(comfy, vae_file, vae_fol
     assert len(lines) == 1 and "decodes this VAE on the CPU" in lines[0], lines
     # The same VAE on a GPU driver opens a route.
     vae.device = torch.device("cuda", 0)
+    monkeypatch.setattr(vae_decode_env, "machine", lambda _device: {"gpu": "a GPU"})
     assert vae_decode_route._open(vae, latent, DECODE_TILED) is not None
 
 
@@ -851,8 +852,8 @@ def test_the_real_h3_class_splits_through_the_entry_wrapper_with_the_census_on_b
     from dgx_monarch.vae_decode_env import Decline
 
     fsm, rank_fsm = _real_h3(comfy), _real_h3(comfy)
-    vae = SimpleNamespace(first_stage_model=fsm, handles_tiling=True, latent_dim=3, not_video=False)
-    rank_vae = SimpleNamespace(first_stage_model=rank_fsm, handles_tiling=True, latent_dim=3, not_video=False)
+    vae, rank_vae = (SimpleNamespace(first_stage_model=model, handles_tiling=True, latent_dim=3, not_video=False,
+                                     device=None) for model in (fsm, rank_fsm))
     z = torch.randn(1, 24, 12, 6, 7, generator=torch.Generator().manual_seed(12))
     with torch.inference_mode():
         stock = fsm.decode(z)

@@ -39,6 +39,9 @@ class DecodeRecord:
     budget_waits: int = 0
     peak_reply_bytes: int = 0
     stopped: str = ""  # the exception that ended the decode, by class name
+    # What the test piece took (vae_decode_piece.py), on the "driver" and for each rank with its transfer and
+    # code check, without loading the VAE.
+    piece_seconds: dict[str, float] = field(default_factory=dict)
 
     @property
     def ranks(self) -> int:
@@ -64,10 +67,24 @@ class DecodeRecord:
                 "fallback": self.fallback, "failures": list(self.failures[:4]),
                 "seconds": round(self.seconds, 2), "budget_waits": self.budget_waits,
                 "peak_reply_gib": round(self.peak_reply_bytes / (1 << 30), 2),
+                "piece_seconds": {who: round(took, 3) for who, took in sorted(self.piece_seconds.items())},
                 **({"stopped": self.stopped} if self.stopped else {})}
 
 
 _NODES = {"decode": "VAE Decode", "decode_tiled": "VAE Decode (Tiled)"}
+
+
+def _took(what: str, seconds: dict[str, float]) -> str:
+    """``; <what> 0.50 s here, 0.61 s on rank 1``, or nothing while no rank was asked."""
+    ranks = sorted((rank, took) for rank, took in seconds.items() if rank != "driver")
+    if not ranks:
+        return ""
+    return f"; {what} " + ", ".join([f"{seconds.get('driver', 0.0):.2f} s here",
+                                     *(f"{took:.2f} s on rank {rank}" for rank, took in ranks)])
+
+
+def _checks(record: DecodeRecord) -> str:
+    return _took("test piece", record.piece_seconds)
 
 
 def info_line(record: DecodeRecord) -> str:
@@ -78,13 +95,14 @@ def info_line(record: DecodeRecord) -> str:
         return (f"VAE decode stopped before it finished ({record.family or 'unknown'}, {node}): {record.stopped}, "
                 f"with {taken} of {record.units} units taken")
     if not record.split:
-        return f"VAE decode not split ({record.family or 'unknown'}, {node}): {record.reason}"
+        return f"VAE decode not split ({record.family or 'unknown'}, {node}): {record.reason}{_checks(record)}"
     shares = ", ".join(f"{count} on rank {rank}" for rank, count in sorted(record.remote.items()) if count)
     waits = (f"; ranks paused {record.budget_waits} times on the reply budget, "
              f"{record.peak_reply_bytes / (1 << 30):.2f} GiB held at most" if record.budget_waits else "")
     alone = f"; not every part was split: {record.reason}" if record.reason else ""
     return (f"VAE decode split over {record.ranks} ranks ({record.family}, {node}): "
-            f"{record.units} units, {record.local} here, {shares}, {record.seconds:.1f} s{waits}{alone}")
+            f"{record.units} units, {record.local} here, {shares}, {record.seconds:.1f} s{waits}"
+            f"{_checks(record)}{alone}")
 
 
 def warning_line(record: DecodeRecord) -> str | None:

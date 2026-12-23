@@ -10796,6 +10796,20 @@ The WARNING names the rank and its first cause:
   VAE, and `--gpu-only` for LTX and MiniMax H3. `--high-ram` and
   `--force-non-blocking` are not: they only say how much memory to pin and how
   to copy it.
+- `its test piece differs from this driver's`: before its first unit a Worker
+  decodes a small piece of fixed noise that the driver decodes too, and here
+  the two results were not equal bit for bit. That Worker gets no unit, so the
+  picture is the driver's own. Something on the two machines differs that no
+  other check reads. The text in brackets is the start of each result's
+  SHA-256; the same two values another time mean the same difference. Compare
+  the ComfyUI and torch versions, the NVIDIA driver, the start flags, the
+  custom nodes and the environment variables of ComfyUI and of the Worker
+  service, and make them equal. Finish or stop every other render on these
+  Workers, then run `dgxm restart`, and restart ComfyUI.
+- `this driver could not decode the test piece`: the error after it says why.
+  No Worker is asked in that decode.
+- `the test piece: <error>`: the Worker did not answer for the piece. The error
+  is one of those above.
 - If a Worker answered without the current decode proof or code census,
   update the driver and Workers together and restart them. A reply for
   another rank, world size, decode or unit also leaves the work on the driver.

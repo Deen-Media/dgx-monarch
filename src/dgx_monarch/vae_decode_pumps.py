@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
+from .vae_decode_piece import Piece
 from .vae_decode_schedule import UnitBoard, pump
 
 _JOIN_S = 5.0
@@ -38,7 +39,10 @@ def unit_wait_s() -> float:
 def pumps(self: Any, board: UnitBoard, kind: str, inputs: Any, output_dtype: Any,
           expected: Callable[[int], tuple[int | None, ...]], reply_dtype: Any,
           source: dict[str, Any]) -> Iterator[None]:
-    """Run one pump per usable rank while the block runs. A rank whose fleet is gone gets none."""
+    """Run one pump per usable rank while the block runs. A rank whose fleet is gone gets none.
+
+    Each rank first decodes the test piece this driver decoded (vae_decode_piece.py).
+    """
     from . import vae_decode_remote as remote
     from .vae_decode_census import digest, remember_difference
     base = remote.request_base(kind, source, self.env, output_dtype)
@@ -46,26 +50,33 @@ def pumps(self: Any, board: UnitBoard, kind: str, inputs: Any, output_dtype: Any
     differs = functools.partial(remember_difference, self.vae, sent)
     send = remote.sender(self.handle, self.token, base, inputs)
     wait = remote.waiter(self.handle)
-    threads = []
+    bound = {}
     for rank in self.ranks:
         if rank in self._retired:
             continue
         try:
-            bound = remote.address(self.handle, rank, base["context"])
+            bound[rank] = remote.address(self.handle, rank, base["context"])
         except Exception as exc:
             self.note(f"rank {rank} could not be asked for a unit ({type(exc).__name__}: {exc})")
             self._retired.add(rank)
-            continue
-        accept = remote.acceptor(reply_dtype, expected, census=sent, differs=differs, **bound)
-        thread = threading.Thread(
-            target=contextvars.copy_context().run,
-            args=(pump, board, rank, send, wait),
-            kwargs={"first_timeout_s": remote.FIRST_UNIT_TIMEOUT_S, "unit_timeout_s": remote.UNIT_TIMEOUT_S,
-                    "accept": accept, "unwrap": lambda reply: reply["output"]},
-            name=f"dgxm-vae-decode-rank{rank}", daemon=True)
-        thread.start()
-        threads.append(thread)
+    threads = []
     try:
+        piece = Piece(self, kind, inputs, expected) if bound else None
+        if piece is not None and piece.output is not None:
+            ask = remote.sender(self.handle, self.token, {**base, "piece": True, "output_dtype": None},
+                                {piece.unit: piece.latent})
+            for rank, address in bound.items():
+                accept = remote.acceptor(reply_dtype, expected, census=sent, differs=differs, **address)
+                accept_piece = remote.acceptor(piece.output.dtype, piece.shape, census=sent, differs=differs, **address)
+                checked = piece.first(board, send, ask, wait, accept_piece, remote.FIRST_UNIT_TIMEOUT_S)
+                thread = threading.Thread(
+                    target=contextvars.copy_context().run,
+                    args=(pump, board, rank, checked, wait),
+                    kwargs={"first_timeout_s": remote.FIRST_UNIT_TIMEOUT_S, "unit_timeout_s": remote.UNIT_TIMEOUT_S,
+                            "accept": accept, "unwrap": lambda reply: reply["output"]},
+                    name=f"dgxm-vae-decode-rank{rank}", daemon=True)
+                thread.start()
+                threads.append(thread)
         yield
     finally:
         board.close()

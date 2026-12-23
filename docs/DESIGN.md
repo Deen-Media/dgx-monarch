@@ -2433,6 +2433,31 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   specific helpers covered by dependency versions. It exercises one input
   per decoder. Other shapes, dynamic lookups, compiled kernels and changes
   inside a dependency without a version change can escape these checks.
+- **A Worker shows its result before it gets a unit.** Reading code, settings
+  and weights cannot find every difference: a compiled library can read a
+  variable of its own machine or hold a switch that Python does not show.
+  So the driver and each Worker also decode the same test piece
+  (`vae_decode_piece.py`), at every split decode. It is fixed noise of about
+  128 by 128 pixels and three latent frames, or one chunk's length for
+  MiniMax H3, and never larger than a unit. Each side decodes it the way it
+  decodes a unit, up to the cast to the output dtype. The driver decodes its
+  own before any rank starts. A rank decodes it before its first unit, and the
+  driver compares every bit. A rank whose output differs gets no unit, the
+  others go on, and one line names the rank. There is no tolerance and no
+  setting. The piece never enters the picture, and both sides put torch's
+  random state back after it. A piece that cannot be decoded, for want of
+  memory or because the Worker is lost, leaves the units on the driver, and a
+  cancel ends the decode as it does at any unit.
+
+  Two machines with equal hardware, driver and software are expected to give
+  equal bits here, as they must for the units. The CPU tests do not show it
+  for a GPU, so the piece's result on a pair is a measurement
+  ([VALIDATION.md](VALIDATION.md)). The piece cannot show a difference that
+  depends on a unit's size or values, on free memory or on the time. MiniMax
+  H3 is the plain case: it decodes the tiles of a chunk in batches whose size
+  follows the free memory of its own machine. Nor can it show a fault that
+  begins after it, in a later unit. The checks above and below therefore hold
+  without it.
 - **A Worker's decode must use the driver's weights.** A Worker refuses a
   file whose stat changed between its signature check and its load, and a load
   whose weights do not hash to the digest the driver sent
@@ -6203,6 +6228,8 @@ dgx-monarch/
 │   │                          #   the keyed stock-decode wrappers and the split
 │   ├── vae_decode_pumps.py    # one thread per Worker rank that carries units out
 │   │                          #   and replies back
+│   ├── vae_decode_piece.py    # the small decode that the driver and each Worker
+│   │                          #   compare before a Worker's first unit
 │   ├── vae_decode_plan.py     # unit plans read off ComfyUI's own loops, and
 │   │                          #   their verified replays
 │   ├── vae_decode_schedule.py # the two-ended unit board: the driver takes the

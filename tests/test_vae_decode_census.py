@@ -1058,7 +1058,8 @@ def test_the_same_code_on_both_sides_splits_and_every_unit_carries_the_census(dr
     route = vae_decode_route._open(driver.vae, samples, DECODE_TILED)
     split = route.split_multidim(_row_loop, _tile_arguments(samples, operation))
     assert _same_bytes(split, expected_image)
-    assert sum(route.record.remote.values()) == len(rank.asked) >= 1 and not route.record.failures
+    # The first request is the test piece.
+    assert sum(route.record.remote.values()) == len(rank.asked) - 1 >= 1 and not route.record.failures
 
 
 def test_a_worker_from_before_the_census_takes_no_unit(driver_side, monkeypatch):

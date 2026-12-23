@@ -28,6 +28,7 @@ import json
 import os
 import socket
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 
@@ -37,6 +38,7 @@ from ..log import get_logger
 from ..transfer_utils import failure_summary
 from ..vae_decode_code import NoCensus
 from ..vae_decode_env import Decline, adopted, describe, mismatches, qualified
+from ..vae_decode_piece import random_state_kept
 from ..vae_decode_plan import pretouched_cpu
 from ..vae_decode_protocol import SCHEMA, require_envelope, require_evidence
 from ..vae_decode_stock import review_worker
@@ -78,6 +80,7 @@ class UnitRequest:
     output_dtype: Any
     env: dict
     weight_fingerprint: str = ""
+    piece: bool = False  # the driver compares this decode and uses it for nothing else (vae_decode_piece.py)
 
 
 class VaeDecodeMixin:
@@ -127,7 +130,7 @@ def _validated(request: object) -> UnitRequest:
         kind=str(kind), unit=int(request.get("unit", -1)), input=tensor, folder=str(folder), name=name,
         signature=str(vae.get("signature", "")), metadata=metadata if isinstance(metadata, dict) else None,
         dtype=_dtype(vae.get("dtype")), output_dtype=None if output_dtype is None else _dtype(output_dtype),
-        env=env, weight_fingerprint=digest)
+        env=env, weight_fingerprint=digest, piece=request.get("piece") is True)
 
 
 def _available_bytes() -> int:
@@ -257,7 +260,8 @@ def _decode(worker: Any, held: ResidentVae, spec: UnitRequest) -> Any:
     import comfy.model_management as mm
 
     device_context = getattr(mm, "cuda_device_context", None)
-    with torch.inference_mode(), adopted(fsm, spec.env):
+    with (torch.inference_mode(), adopted(fsm, spec.env),
+          random_state_kept(vae.device) if spec.piece else nullcontext()):
         try:
             review_worker(worker, vae, spec)
         except NoCensus as exc:

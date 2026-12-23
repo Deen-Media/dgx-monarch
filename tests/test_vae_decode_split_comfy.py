@@ -138,7 +138,8 @@ class _Ranks:
 
     def sender(self, handle, token, base, inputs):
         def send(rank, unit):
-            self.seen.append((rank, unit))
+            if not base.get("piece"):
+                self.seen.append((rank, unit))
             return self.pool.submit(self._reply, rank, unit, inputs[unit],
                                     {**vae_decode_remote.address(handle, rank, base["context"]),
                                      "census": digest(base["census"])})

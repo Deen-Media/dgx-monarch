@@ -572,14 +572,16 @@ class _Sends:
         self.built: list[tuple[int, str]] = []
 
     def sender(self, handle, token, base, inputs):
-        self.inputs = inputs
-        self.at_start = isinstance(inputs, (list, tuple))  # every input already built and held
+        if not base.get("piece"):
+            self.inputs = inputs
+            self.at_start = isinstance(inputs, (list, tuple))  # every input already built and held
 
         def send(rank, unit):
             if unit in self.fail_build:
                 raise MemoryError(f"no room for the input of unit {unit}")
             latent = inputs[unit]
-            self.built.append((unit, threading.current_thread().name))
+            if not base.get("piece"):
+                self.built.append((unit, threading.current_thread().name))
             return {"schema": 2, "ok": True, "unit": unit, "host": "sibling", "census": digest(base["census"]),
                     **vae_decode_remote.address(handle, rank, base["context"]),
                     "output": self.compute(latent)}
