@@ -206,6 +206,21 @@ no columns for reference latents. Two Flux 2 prompts of at most 512 rows still
 share one call, since ComfyUI's own pad makes them equal.
 `tests/test_cfg2_unequal_pairs_comfy.py` holds each of them to one GPU's calls.
 
+A pair with a ControlNet is not padded on any family. ComfyUI runs the
+ControlNet before the model's forward, on the text of the call it makes
+(`comfy/controlnet.py` `get_control`), and hands most ControlNets no text mask,
+so a pad that the family's forward cuts off again would still be real text to
+the ControlNet. `equalize_cond_lengths` leaves such a pair as it came, and the
+dispatch gives each rank ComfyUI's own call for its prompt, ControlNet
+included. `tests/test_cfg2_control_pairs_comfy.py` holds Chroma, Qwen-Image,
+Mage-Flow and Lens, the padding families whose forward adds a ControlNet's
+output, to one GPU's calls. The one exception is the refusal on a pixel-space
+latent (Radiance), which comes first. With data parallelism beside cfg2,
+`split_conditioning_for_dp` copies the ControlNet once for the prompt and once
+for the negative. ComfyUI joins no two ControlNet objects and the dispatch
+reads two as different ones, so a ControlNet set on both sides refuses there,
+class P, at any prompt length.
+
 Chroma is the one `"pad+mask"` family. A stock forward that applied the
 driver-attached bias as it is would pay the masked-SDPA cost, and because the
 mask sends the call to a different SDPA kernel than an unmasked one, it would

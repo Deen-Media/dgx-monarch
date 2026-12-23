@@ -270,6 +270,28 @@ def test_equalize_respects_existing_mask():
     assert out_pos is pos and out_neg is neg
 
 
+@pytest.mark.parametrize("rule", ["pad", "pad+mask"])
+def test_equalize_leaves_a_pair_with_a_controlnet_unpadded(rule):
+    """ComfyUI hands a ControlNet the text of the call it makes, pad rows included,
+    before the family's forward can cut them (tests/test_cfg2_control_pairs_comfy.py
+    runs it). Apply ControlNet sets it on both sides, or on the prompt alone with
+    word that the negative gets it too, or an entry among several has one."""
+    restores = rule == "pad+mask"  # with "pad" it also stamps, which needs comfy
+    adapter, latent, control = _FakeAdapter(rule, restores_stock_call=restores), torch.zeros(1, 4, 8, 8), object()
+    for on_prompt, on_negative, on_second in ((control, control, None), (control, None, None),
+                                              (None, None, control)):
+        pos, neg = _cond(9), [*_cond(4), *_cond(6)]
+        for entry, value in zip([*pos, *neg], (on_prompt, on_negative, on_second), strict=True):
+            entry[1]["control"] = value
+        out_pos, out_neg = equalize_cond_lengths(adapter, pos, neg, latent)
+        assert out_pos is pos and out_neg is neg
+        assert cfg_dispatch.cfg_pair_folds() is not restores
+    pos, neg = _cond(9), _cond(4)
+    neg[0][1]["control"] = None  # the key alone is no ControlNet
+    out_pos, out_neg = equalize_cond_lengths(adapter, pos, neg, latent)
+    assert out_pos[0][0].shape == out_neg[0][0].shape
+
+
 def test_equalize_none_rule_is_identity():
     pos, neg = _cond(9), _cond(4)
     assert equalize_cond_lengths(_FakeAdapter("none"), pos, neg, None) == (pos, neg)

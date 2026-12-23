@@ -71,6 +71,11 @@ def equalize_cond_lengths(adapter, positive, negative, latent_samples):
                     (inject_cfg_pad_forward).
       "none": return the inputs untouched.
 
+    A pair with a ControlNet is not padded either: ComfyUI hands the ControlNet
+    the call's text before any forward here could cut the rows back off
+    (comfy/controlnet.py ``get_control``). Its two prompts then run as ComfyUI's
+    own two calls, one on each rank (adapters/cfg_dispatch.py).
+
     Only pure-cfg topologies pad: under sp > 1 the USP kernels cannot apply
     the pad mask. The caller (actor/sample_protocol.py) gates on sp == 1 and
     says what uly*+cfg* topologies take instead. Every call records
@@ -105,6 +110,11 @@ def equalize_cond_lengths(adapter, positive, negative, latent_samples):
         grid_h = (int(latent_samples.shape[-2]) + 1) // 2
         grid_w = (int(latent_samples.shape[-1]) + 1) // 2
         image_keys = grid_h * grid_w
+    if any(len(entry) > 1 and isinstance(entry[1], dict) and entry[1].get("control") is not None
+           for entry in entries):
+        log.info("cfg cond equalization skipped: a ControlNet reads the text as ComfyUI sends it")
+        return positive, negative
+    if rule == "pad+mask":
         # Align the joint (text + image) key extent to a multiple of 8 with
         # masked-out extra columns: same math, and an odd extent drives cudnn's
         # f16 flash-fprop SDPA into a misaligned-address fault.

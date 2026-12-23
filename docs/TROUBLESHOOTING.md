@@ -7635,15 +7635,16 @@ every Sampler Custom render, even when the negative pass runs.
 sampler's `CALC_COND_BATCH` seam installs for every family on a cfg topology
 and decides at each step by ComfyUI's own concat and memory rules. Each rank
 runs its own conditionings whole, so no batched call is needed. Two prompts of
-different length on a family that pads nothing are the common case, with an
-area, a mask, a timestep range or a hook group both sides share as well as
-without. An earlier 1.5.0 build, or an earlier release, refuses
-these additions and the memory split with this card, and neither CFG nor the
-prompts can clear a memory split there: free memory, or use a Ulysses or ring
-topology. A family that publishes the real caption length as a `CONDConstant`
-takes the same path: comfy compares a constant by value, so such a pair never
-folds, and padding would add rows the constant does not count. Older builds
-without per-condition dispatch carried a second card for that case, telling you
+different length on a family that pads nothing, or with a ControlNet on any
+family, are the common case, with an area, a mask, a timestep range or a hook
+group both sides share as well as without. An earlier 1.5.0 build, or an
+earlier release, refuses these additions and the memory split with this card,
+and neither CFG nor the prompts can clear a memory split there: free memory, or
+use a Ulysses or ring topology. A family that publishes the real caption length
+as a `CONDConstant` takes the same path: comfy compares a constant by value, so
+such a pair never folds, and padding would add rows the constant does not
+count. Older builds without per-condition dispatch carried a second card for
+that case, telling you
 to give the two prompts the same real token count; that card is gone.
 
 What still reaches this card besides the sampler case:
@@ -7651,6 +7652,9 @@ What still reaches this card besides the sampler case:
 - a list with a default conditioning or a gligen patch;
 - a prompt side and a negative side that differ in their hook groups or
   ControlNets, such as a hook LoRA on one side only;
+- a ControlNet set on both sides where cfg2 also splits the batch, as on four
+  Sparks: the Worker copies the ControlNet once for each side, and ComfyUI
+  joins no two ControlNets;
 - three conditionings of one length that ComfyUI runs as one call;
 - under `+fsdp`, a list that would give the two ranks different numbers of
   model calls, unless each of ComfyUI's calls holds an even number of
@@ -7660,9 +7664,10 @@ What still reaches this card besides the sampler case:
   more would wait.
 
 There, use a ulysses or ring topology, or cfg2 without fsdp for the last case.
-On HunyuanImage 2.1, HunyuanVideo 1.5, Flux 1, Flux 2 and LongCat-Image some of
-these lists rendered on earlier builds, because the Worker padded every prompt
-to one length and ComfyUI then joined them.
+On HunyuanImage 2.1, HunyuanVideo 1.5, Flux 1, Flux 2 and LongCat-Image, and
+with a ControlNet on Chroma, Qwen-Image, Mage-Flow and Lens, some of these
+lists rendered on earlier builds, because the Worker padded every prompt to one
+length and ComfyUI then joined them.
 
 At an even latent batch the card can name a batch that looks as if it would
 split: `batch=2, which does not split into 2 equal slices of whole

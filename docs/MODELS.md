@@ -3210,8 +3210,12 @@ or GGUF checkpoints. Generic stale-math accelerators such as TeaCache are
 outside the exact-math policy. The named Qwen Image 2.1 worker cache is a
 separate model feature. Its tests compare the same cache settings on native
 and distributed paths; they do not compare compressed caches with cache off.
-Chroma control tensors shard when present, but no cluster ControlNet loader
-is provided.
+Chroma control tensors shard when present, but no cluster ControlNet loader is
+provided. On cfg2 a prompt and a negative of different length that carry a
+ControlNet run as ComfyUI's own two calls, one on each GPU, so the ControlNet
+reads the text it reads on one GPU. That is proved on CPU at toy size only.
+Where cfg2 also splits the batch, as on four Sparks, a ControlNet set on both
+the prompt and the negative refuses, class P ([TROUBLESHOOTING #97](TROUBLESHOOTING.md#97-a-cfg2-render-refuses-saying-the-model-call-does-not-split)).
 
 
 This table is maintained from the linked [test results](VALIDATION.md).

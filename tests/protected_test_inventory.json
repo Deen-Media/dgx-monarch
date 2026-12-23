@@ -743,6 +743,7 @@
       "test_cross_attn_pair_folds_zero_length_never_folds": "9e8fd5694c615ae9",
       "test_dispatch_install_is_idempotent_across_a_reload": "244b18d10bc97293",
       "test_each_rank_gets_the_prefix_cache_slots_of_its_own_conditionings": "752b11a53be38721",
+      "test_equalize_leaves_a_pair_with_a_controlnet_unpadded": "087048bc0e47a184",
       "test_equalize_none_rule_is_identity": "38d737b8a56f5f7c",
       "test_equalize_noop_when_lengths_match": "76b874a27f2e4a2b",
       "test_equalize_pad_extends_a_shipped_keep_mask_so_lens_batches": "fa02395c0c965228",
