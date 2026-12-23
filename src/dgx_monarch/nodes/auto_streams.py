@@ -12,7 +12,8 @@
   (cfg_pair.text_rows_differ) reads one plain entry a side, its answer
   stands, as before; where it cannot, the tag of every entry answers as the
   equalizer would (``cfg_pair_refused``). Without that tag, the pair tag
-  answers.
+  answers. A list of prompts that cfg2 cannot be shown to run at every step
+  skips the cfg rows too (adapters/cfg_list_plan.py).
 - ``stream_rows`` and ``header_heads``: at four Sparks, the rows each
   sharded stream holds on the calls the render makes whole
   (adapters/stream_rows.py), and the head counts of the model the file's
@@ -29,13 +30,14 @@ from collections.abc import Mapping
 from functools import lru_cache
 from typing import Any
 
-from ..adapters import cfg_cond_padding_for, family_supports_dual_model_cfg
+from ..adapters import cfg_cond_padding_for, cfg_list_plan, cfg_list_rule_for, family_supports_dual_model_cfg
 from ..adapters.cfg_parallel import pixel_space_pad_refused
 from ..adapters.ring_refusals import head_counts, refuse_indivisible_ulysses_heads, ulysses_head_counts
 from ..log import get_logger
-from ..topology import PRESETS
+from ..topology import PRESETS, REFUSED_LIST
+from ..topology_cfg_evidence import nvfp4_scales_each_call
 from ..topology_fold import PADDED_FOLD_WORLD
-from .called_rows import CUSTOM_NEGATIVE, MASK, SIDES_ALIKE, UNCOND_MODEL, Entry, extras_of, runs_whole
+from .called_rows import CUSTOM_NEGATIVE, MASK, SIDES_ALIKE, UNCOND_MODEL, Entry, extras_of, list_plan_of, runs_whole
 
 log = get_logger(__name__)
 
@@ -79,6 +81,9 @@ def call_tags(path: str, family: str, shape: tuple[int, ...], world: int, pair_d
     tags: dict[str, Any] = {}
     if cfg_pair_refused(cfg_cond_padding_for(family), shape, pair_differs, entries):
         tags["cfg_refused"] = True
+    elif cfg_list_plan.leaves_cfg2(list_plan_of(entries), cfg_list_rule_for(family), world,
+                                   lambda: nvfp4_scales_each_call(path)):
+        tags["cfg_refused"] = REFUSED_LIST
     if world != PADDED_FOLD_WORLD or entries is None or _dual_model(entries):
         return tags
     from ..adapters.stream_rows import sharded_stream_rows

@@ -20,7 +20,8 @@ import contextlib
 import inspect
 import math
 from collections.abc import Iterator
-from typing import NamedTuple
+from functools import partial
+from typing import NamedTuple, NoReturn
 
 import torch
 
@@ -277,8 +278,14 @@ def conds_fold(conds: list, x_in: torch.Tensor, key: str | None = None) -> bool:
     return calls is None or len(calls) < 2
 
 
-def _takes_dispatch(model, running: list[list[dict]], x_in: torch.Tensor, key: str | None,
-                    world: int, sharded_weights: bool) -> bool:
+def rank_groups(running: list[list[dict]], world: int) -> list[list[dict]]:
+    """The conditionings of each rank's slots, in order."""
+    return [[item for entry in running[slice(*cond_group_bounds(len(running), world, rank))]
+             for item in entry] for rank in range(world)]
+
+
+def takes_dispatch(model, running: list[list[dict]], x_in: torch.Tensor, key: str | None,
+                   world: int, sharded_weights: bool) -> bool:
     """Whether each rank runs its own group of conditionings at this step.
 
     Read off the calls comfy would make on one GPU and the calls each rank would
@@ -296,9 +303,10 @@ def _takes_dispatch(model, running: list[list[dict]], x_in: torch.Tensor, key: s
     Under fsdp every model call gathers weights over all ranks, so the dispatch
     also needs the same number of calls on each. Without that the slice path
     keeps the step, and every rank refuses alike a call that does not split.
+
+    adapters/cfg_step.py asks here, for the Worker and for the driver.
     """
-    groups = [[item for entry in running[slice(*cond_group_bounds(len(running), world, rank))]
-               for item in entry] for rank in range(world)]
+    groups = rank_groups(running, world)
     per_rank = [comfy_calls(model, group, x_in) for group in groups]
     equally_many = None not in per_rank and len({len(calls or []) for calls in per_rank}) == 1
     entries = [item for group in groups for item in group]
@@ -339,8 +347,8 @@ def _gather_cond_outputs(local: list, count: int, world: int,
     return [gathered[index] for index in range(count)]
 
 
-def _refuse_split_hook_groups(running: list[list[dict]], family: str) -> None:
-    """Refuse, class P, a dispatch that runs different hook groups on ranks sharing shards.
+def hook_groups_differ(running: list[list[dict]]) -> bool:
+    """Whether a dispatch would run different hook groups, which ranks sharing shards cannot.
 
     Stock patches each conditioning's hook group (a hook LoRA, say) into the
     weights before that call (comfy/samplers.py, ``apply_hooks``). Under fsdp
@@ -351,8 +359,11 @@ def _refuse_split_hook_groups(running: list[list[dict]], family: str) -> None:
     hook groups by identity.
     """
     groups = [item.get("hooks") for item in _present_conds(running)]
-    if all(group is None for group in groups) or all(group is groups[0] for group in groups):
-        return
+    return not (all(group is None for group in groups) or all(group is groups[0] for group in groups))
+
+
+def refuse_split_hook_groups(family: str) -> NoReturn:
+    """Refuse, class P, the dispatch ``hook_groups_differ`` names."""
     raise UnsupportedModelError(refusal(
         RefusalClass.PHYSICS,
         f"{family}: cfg-parallel with fsdp would run conditionings that carry different "
@@ -368,32 +379,35 @@ def make_cond_dispatch_wrapper(adapter: Adapter, *, sharded_weights: bool = Fals
     """Build the keyed CALC_COND_BATCH wrapper for `adapter`'s family.
 
     ``sharded_weights`` is true under fsdp, where the cfg ranks share one set
-    of weight shards (``_refuse_split_hook_groups``).
+    of weight shards (``hook_groups_differ``).
     """
-    key = getattr(adapter, "cfg_batch_constant", None)
+    from . import cfg_scale_calls, cfg_step
 
-    from . import cfg_scale_calls
+    family = getattr(adapter, "family", "model")
+    length_of = partial(cfg_scale_calls.text_length, adapter)
 
     def cond_dispatch_wrapper(executor, *args, **kwargs):
         bound = inspect.signature(executor.original).bind_partial(*args, **kwargs)
         conds = bound.arguments["conds"]
         x_in = bound.arguments["x_in"]
         world = cfg_world()
-        running = _running_conds(conds, bound.arguments["timestep"])
+        if world <= 1 or len(_present_cond_indices(conds)) < 2:
+            _record_path("slice")
+            return executor(*bound.args, **bound.kwargs)
+        model, timestep = bound.arguments["model"], bound.arguments["timestep"]
+        rules = cfg_step.rules_of(adapter, model, world, sharded_weights)
         # Decided before any collective of the call, from facts every rank
         # holds: the cond list the sampler built, the step, cfg_world() and the
         # agreed free memory. Both ranks reach the same branch, so neither
         # enters a gather the other skipped.
-        if world <= 1 or len(_present_cond_indices(conds)) < 2 or not _takes_dispatch(
-                bound.arguments["model"], running, x_in, key, world, sharded_weights):
+        answer = cfg_step.step(model, _running_conds(conds, timestep), x_in, rules, length_of)
+        if answer.refused and answer.dispatch:  # on the slice path the call itself refuses
+            cfg_step.refuse(answer, family)
+        if not answer.dispatch:
             _record_path("slice")
             return executor(*bound.args, **bound.kwargs)
 
         _record_path("dispatch")
-        cfg_scale_calls.assert_own_calls(
-            bound.arguments["model"], running, x_in, world, getattr(adapter, "family", "model"))
-        if sharded_weights:
-            _refuse_split_hook_groups(running, getattr(adapter, "family", "model"))
         if any(len(entry) > 1 for entry in conds if entry):
             # One entry per slot is stock's own split: each rank runs one of
             # the calls stock runs, so an output hook sees what it sees on one
@@ -403,8 +417,7 @@ def make_cond_dispatch_wrapper(adapter: Adapter, *, sharded_weights: bool = Fals
             # compares conditions refuses, as on the slice path.
             transformer_options = (bound.arguments.get("model_options") or {}).get(
                 "transformer_options") or {}
-            assert_cfg_attention_output_patches_safe(
-                transformer_options, getattr(adapter, "family", "model"))
+            assert_cfg_attention_output_patches_safe(transformer_options, family)
         count = len(conds)
         start, stop = cond_group_bounds(count, world, cfg_rank())
         bound.arguments["conds"] = [

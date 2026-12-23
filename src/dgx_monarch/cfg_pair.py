@@ -39,17 +39,17 @@ _CHANGING_KEYS = ("default", "area", "mask", "gligen", "timestep_start", "timest
 # The same for these, read by value because the key can hold None.
 _GROUPING_VALUES = ("hooks", "control")
 # Values every entry has a model input for, given or not, or that no model input is made of.
-_NEVER_JOINED_BY = frozenset({"pooled_output", "guidance", "strength", "mask", "mask_strength",
+NEVER_JOINED_BY = frozenset({"pooled_output", "guidance", "strength", "mask", "mask_strength",
                               "set_area_to_bounds", "control_apply_to_uncond"})
 
 
-def _compared(value: object) -> str:
+def compared(value: object) -> str:
     """What ComfyUI compares of an input: a plain value itself, the shape of a tensor, or
     each item of a list; empty for anything else."""
     if isinstance(value, str | int | float):
         return repr(value)
     if isinstance(value, list | tuple):
-        return f"[{', '.join(map(_compared, value))}]"
+        return f"[{', '.join(map(compared, value))}]"
     shape = getattr(value, "shape", None)
     return "" if shape is None else str(tuple(shape))
 
@@ -67,9 +67,9 @@ def _joined_by(extras: object) -> tuple:
     objects = [*_GROUPING_VALUES]
     if extras.get("set_area_to_bounds"):  # ComfyUI makes an area of this mask
         objects.append("mask")
-    apart = {*_NEVER_JOINED_BY, *_GROUPING_VALUES, "gligen"}
+    apart = {*NEVER_JOINED_BY, *_GROUPING_VALUES, "gligen"}
     return (*((key, id(extras[key])) for key in objects if extras.get(key) is not None),
-            *sorted((str(key), _compared(value)) for key, value in extras.items()
+            *sorted((str(key), compared(value)) for key, value in extras.items()
                     if value is not None and key not in apart),
             *((object(),) if extras.get("gligen") is not None else ()))
 
@@ -90,6 +90,27 @@ def sides_alike(positive: object, negative: object) -> bool:
 
     return (isinstance(positive, list | tuple) and isinstance(negative, list | tuple)
             and Counter(map(facts, positive)) == Counter(map(facts, negative)))
+
+
+def unpadded_because(rule: str, positive: list, negative: list) -> str | None:
+    """Why the Worker's pad for cfg2 leaves two sides as they came, or None where it pads.
+
+    ``rule`` is the family's ``cfg_cond_padding``: "none" pads nothing, "equal" says that
+    the lengths are alike already, on every entry or on both sides (``sides_alike``), "mask"
+    that an entry ships a keep-mask where the pad would set its own, and "control" that a
+    ControlNet reads the text as ComfyUI sends it. The Worker pads by this answer
+    (actor/sampling.equalize_cond_lengths) and the driver reads a list by it
+    (adapters/cfg_list_plan.py)."""
+    shapes = [tuple(getattr(entry[0], "shape", ())) for entry in (*positive, *negative)]
+    extras = [entry[1] if len(entry) > 1 and isinstance(entry[1], dict) else {} for entry in (*positive, *negative)]
+    lengths = {int(shape[1]) for shape in shapes if len(shape) == 3}
+    if rule == "none":
+        return "none"
+    if len(lengths) < 2 or sides_alike(positive, negative):
+        return "equal"
+    if rule == "pad+mask" and any(extra.get("attention_mask") is not None for extra in extras):
+        return "mask"
+    return "control" if any(extra.get("control") is not None for extra in extras) else None
 
 
 def _text_rows(conditioning: object) -> int | None:

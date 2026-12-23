@@ -291,7 +291,7 @@ def test_the_tag_records_every_entry_and_which_run_whole():
     tagged = called_rows.called_rows(source, {}, 3.5)
     assert [(side, rows, runs) for side, rows, _extras, runs in tagged] == [
         ("positive", 7, True), ("positive", 9, False), ("negative", 5, True)]
-    assert dict(tagged[0][2]) == {"pooled_output": ((1, 4),)}
+    assert called_rows.extras_of(tagged[0]) == {"pooled_output": ((1, 4),)}
     assert dict(tagged[2][2]) == {"reference_latents": ((1, 16, 4, 6),)}
     # At CFG 1.0 the negative makes no call unless the sampler keeps it.
     at_one = called_rows.called_rows(source, {}, 1.0)

@@ -149,7 +149,7 @@ conditionings of both ranks, a rank's calls hold fewer conditionings than
 ComfyUI's. The outputs are the same with plain weights. NVFP4 weights whose
 activation scale is measured on each call would get another scale on each rank
 than one GPU takes over the whole call, so such a step refuses there, class P
-(`cfg_scale_calls.assert_own_calls`). Two prompts and one negative, where the
+(`cfg_scale_calls.ranks_run_own_calls`). Two prompts and one negative, where the
 negative has the length of one of the prompts, are such a list: ComfyUI makes
 one call of one prompt and one of the other prompt with the negative.
 
@@ -237,6 +237,15 @@ refuses, class P. The families that pad hold their text as `CONDRegular`, so a
 length and its double are two calls. `tests/test_cfg2_step_scales_comfy.py`
 holds Chroma, Qwen-Image, Mage-Flow and Lens to one GPU's outputs on both sides
 of a step boundary, with and without a ControlNet.
+
+One function, `cfg_step.step`, says which path the conditionings of a step take
+and whether cfg2 refuses them. The Worker asks it at each step. The driver asks
+it for `auto`, with stand-ins for the conditionings
+(`adapters/cfg_list_plan.py`), and takes no cfg row where any possible answer is
+a refusal. Put a new refusal of the dispatch, the pad or the scale rule into
+that function, and both ends keep to it. The Worker does not ask ahead for later
+steps: ComfyUI reads its free memory again at each step, and with less of it
+makes smaller calls, which cfg2 may run.
 
 A pair with a ControlNet is not padded on any family. ComfyUI runs the
 ControlNet before the model's forward, on the text of the call it makes

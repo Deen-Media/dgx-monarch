@@ -8,6 +8,9 @@ instead (adapters/cfg_pad_rows.py).
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
+from typing import NoReturn
+
 import torch
 
 from ..refusal import RefusalClass, refusal
@@ -30,6 +33,21 @@ def padded_text_lengths(text_len: int, attention_mask: torch.Tensor) -> torch.Te
         torch.arange(text_len, device=real.device).unsqueeze(0) < lengths.unsqueeze(1)
     )
     return lengths if bool(is_prefix.all()) else None
+
+
+def one_length(lengths: Iterable[int | None]) -> bool:
+    """Whether one trim fits a rank's whole call: every row has the same length before the pad."""
+    return len(set(lengths)) < 2
+
+
+def refuse_two_lengths() -> NoReturn:
+    raise UnsupportedModelError(refusal(
+        RefusalClass.PHYSICS,
+        "chroma: this cfg-parallel rank's batch holds more than one real text "
+        "length after the trailing pad is removed, so no single trim reproduces "
+        "stock's unpadded call for every row. Use one prompt length across the "
+        "image batch, or a non-cfg topology.",
+    ))
 
 
 def _chroma_cfg_pad_trim(context: torch.Tensor, attention_mask):
@@ -61,14 +79,8 @@ def _chroma_cfg_pad_trim(context: torch.Tensor, attention_mask):
     if lengths is None:
         return context, attention_mask
     rows = int(lengths[0])
-    if bool((lengths != rows).any()):
-        raise UnsupportedModelError(refusal(
-            RefusalClass.PHYSICS,
-            "chroma: this cfg-parallel rank's batch holds more than one real text "
-            "length after the trailing pad is removed, so no single trim reproduces "
-            "stock's unpadded call for every row. Use one prompt length across the "
-            "image batch, or a non-cfg topology.",
-        ))
+    if not one_length(lengths.tolist()):
+        refuse_two_lengths()
     if rows == text_len:
         return context, None
     return context[:, :rows], None

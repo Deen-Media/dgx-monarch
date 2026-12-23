@@ -659,7 +659,7 @@ def test_the_option_module_imports_only_the_standard_library():
              "heavy = sorted(name for name in ('torch', 'triton', 'comfy_kitchen', 'comfy') if name in sys.modules)\n"
              "print(heavy)\n")
     result = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=120,
-                            env={"PYTHONPATH": str(REPO / "src"), "PATH": "/usr/bin:/bin"}, check=False)
+                            env={"PYTHONPATH": str(REPO / "src"), "PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"}, check=False)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "[]"
 

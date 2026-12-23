@@ -43,6 +43,7 @@ on:
       - "tests/test_cfg2_zeroed_negative.py"
       - "tests/test_cfg2_unequal_pairs_comfy.py"
       - "tests/test_cfg2_control_pairs_comfy.py"
+      - "tests/test_cfg2_list_routes_comfy.py"
       - "tests/test_cfg2_step_scales_comfy.py"
       - "tests/real_comfy_helpers.py"
       - "tests/test_cfg_pad_stamp_delivery.py"
@@ -383,6 +384,7 @@ jobs:
           COMFYUI_DIR: ../ComfyUI
         run: >-
           pytest -q tests/test_cfg2_unequal_pairs_comfy.py tests/test_cfg2_control_pairs_comfy.py
+          tests/test_cfg2_list_routes_comfy.py
           tests/test_cfg2_step_scales_comfy.py
       # The sequence tag that keeps an equal pair on cfg2 reads each mask as
       # ComfyUI's extra_conds hands it on; each branch against the real
@@ -875,6 +877,7 @@ jobs:
           tests/test_cfg2_zeroed_negative.py
           tests/test_cfg2_unequal_pairs_comfy.py
           tests/test_cfg2_control_pairs_comfy.py
+          tests/test_cfg2_list_routes_comfy.py
           tests/test_cfg2_step_scales_comfy.py
           tests/test_cfg_pad_stamp_delivery.py
           tests/test_sequence_tag_forwards.py

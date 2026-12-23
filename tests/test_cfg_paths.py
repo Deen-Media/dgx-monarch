@@ -2,11 +2,14 @@
 records, the stamped trim of the Worker's pad, the wrapper's batch slicing on
 both split seams, the per-cond dispatch, and the nvfp4 shared scale on the two
 cfg paths."""
+import functools
+import types
+
 import pytest
 import torch
 
 from dgx_monarch.actor.sampling import equalize_cond_lengths
-from dgx_monarch.adapters import cfg_dispatch, cfg_pad_rows, cfg_scale_calls
+from dgx_monarch.adapters import cfg_dispatch, cfg_pad_rows, cfg_scale_calls, cfg_step
 from dgx_monarch.adapters.base import UnsupportedModelError
 from dgx_monarch.adapters.cfg_parallel import (
     _leading_batch,
@@ -445,6 +448,72 @@ def test_a_padded_call_shares_a_scale_where_one_gpu_makes_one_call_of_it():
     # Three ranks, two of them with halves of one call: a scale over all three is not that call's.
     with pytest.raises(UnsupportedModelError, match="this NVFP4 file"):
         _folds(adapter, _stamped(40, 40, 24), world=3)
+
+
+def _cond_of(kind, **extras):
+    """A conditioning as ComfyUI's cond batch holds it: two of one ``kind`` may share a call."""
+    same = types.SimpleNamespace(cond=kind, process_cond=lambda **_kw: same,
+                                 can_concat=lambda other: other.cond == kind)
+    return {"model_conds": {"c_crossattn": same}, **extras}
+
+
+def _padded_cond(kind, rows, **extras):
+    item, count = _cond_of(kind, **extras), torch.tensor([rows])
+    item["model_conds"][cfg_pad_rows.TEXT_ROWS] = types.SimpleNamespace(
+        cond=count, process_cond=lambda **_kw: item["model_conds"][cfg_pad_rows.TEXT_ROWS],
+        can_concat=lambda _other: True)
+    return item
+
+
+def test_a_dispatched_step_shares_no_scale_where_a_rank_would_hold_several_calls():
+    """On the per-cond dispatch a rank keeps its own scales. That is one GPU's only where the
+    rank's calls are, so any other step refuses for a file that shares scales, and for no other."""
+    one, x = _cond_of("one"), torch.zeros(1, 4, 8, 8)
+    length_of = functools.partial(cfg_scale_calls.text_length, _FakeAdapter("pad", restores_stock_call=True))
+
+    def refused(*running):
+        return not cfg_scale_calls.ranks_run_own_calls(None, list(running), x, 2, length_of)
+
+    # A default mark or gligen boxes: which calls ComfyUI makes is not read. One conditioning
+    # a rank is a call of its own, and more may not be.
+    unread = {"default": True}
+    assert not refused([_cond_of("one", **unread)], [_cond_of("two")])
+    assert refused([one, _cond_of("two", **unread)], [_cond_of("three")])      # on one rank
+    assert refused([_cond_of("one", **unread)], [_cond_of("two"), _cond_of("three")])  # and beside it
+    assert refused([one, _cond_of("two", **unread)], [])  # the timestep range of the other side has ended
+    # The pad made one call of two lengths, where one GPU makes a call a length.
+    first, second = ([_padded_cond(side, rows) for rows in (40, 24)] for side in ("one", "two"))
+    assert refused(first, second)
+    for shares, answer in ((True, cfg_step.SCALE), (False, None)):  # and no other file refuses it
+        assert cfg_step.step(None, [first, second], x, cfg_step.Rules(None, 2, False, shares, False),
+                             length_of).refused == answer
+    assert not refused([_padded_cond("one", 40), _padded_cond("one", 40)], [_padded_cond("two", 24)] * 2)
+
+
+def test_a_split_call_refuses_the_step_where_a_rank_would_hold_two_lengths():
+    """A list with a hook keeps its pad, so ComfyUI makes one call of all four entries. Split
+    in two it gives a rank two lengths, for which one GPU takes two scales."""
+    x, rules = torch.zeros(1, 4, 8, 8), cfg_step.Rules(None, 2, False, True, False)
+    length_of = functools.partial(cfg_scale_calls.text_length, _FakeAdapter("pad", restores_stock_call=True))
+
+    def step(prompts, negatives, rules=rules):
+        running = [[_padded_cond("one", rows) for rows in side] for side in (prompts, negatives)]
+        return cfg_step.step(None, running, x, rules, length_of)
+
+    assert step((40, 24), (40, 32)) == cfg_step.Step(False, cfg_step.SCALE)
+    assert step((40, 24), (40, 32), rules._replace(shares_scale=False)) == cfg_step.Step(False)
+    assert step((40, 40), (24, 24)) == step((40, 40), (40, 40)) == cfg_step.Step(False)
+
+
+def test_two_hook_groups_refuse_the_dispatch_only_where_the_ranks_share_the_weights():
+    """ComfyUI patches a group into the weights before its call. Under fsdp the ranks hold
+    parts of one set of weights, and each would patch another group into them."""
+    first, second = object(), object()
+    running = [[_cond_of(side, hooks=group) for group in (first, second)] for side in ("one", "two")]
+    for sharded, refused in ((True, cfg_step.HOOK_GROUPS), (False, None)):
+        rules = cfg_step.Rules(None, 2, sharded, False, False)
+        assert cfg_step.step(None, running, torch.zeros(1, 4, 8, 8), rules, lambda _item: None) == (
+            cfg_step.Step(True, refused))
 
 
 def test_chromas_padded_call_is_read_from_its_mask():

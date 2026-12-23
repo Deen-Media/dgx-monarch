@@ -73,6 +73,16 @@ rows, so a pair of two entries, a ControlNet, a timestep range or an area is
 read too. A pair of two entries or with a ControlNet in which an entry ships
 a keep-mask cfg2 does not pad, and runs each side on its own GPU, so it keeps
 cfg2; so does a pair of combined prompts whose two sides hold the same rows.
+A list of prompts that two
+Sparks may not be able to share takes Ulysses on every family: two prompts and
+a negative that run in one model call, a hook LoRA on the prompt alone, and on
+an NVFP4 file that takes its activation scales from each call, two prompts of
+different length with a negative of one of their lengths. A timestep range
+counts at each step it changes. `auto` also takes Ulysses for some lists that
+cfg2 would run, which costs speed only: a default conditioning or gligen boxes,
+with one prompt and one negative as well; among several prompts, reference
+images on some of them only or of more than one size; and lists that cfg2
+refuses only when free memory is short.
 Only a conditioning that record cannot read at all keeps cfg2 where the rows
 above keep an equal pair, and the Worker refuses it if its rows differ and no
 entry ships a keep-mask. Anima's cfg2 row was withdrawn on 2026-11-10, so

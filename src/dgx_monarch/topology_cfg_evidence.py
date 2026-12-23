@@ -342,6 +342,22 @@ def checkpoint_variant(family: str, metadata_keys: tuple[str, ...]) -> str | Non
     return None
 
 
+def nvfp4_scales_each_call(path: str) -> bool:
+    """Whether a file holds an NVFP4 layer that takes its activation scale from each model call.
+
+    ComfyUI loads no NVFP4 layer without a ``weight_scale_2``, which no other format has,
+    and the layer takes its scale from the call unless the file holds an ``input_scale``
+    for it, or a ``pre_quant_scale``. An unreadable header answers no."""
+    from .adapters.detect import CheckpointSniffError, read_safetensors_keys
+
+    try:
+        names = set(read_safetensors_keys(path)[0])
+    except (CheckpointSniffError, OSError):
+        return False
+    layers = (name.removesuffix("weight_scale_2") for name in names if name.endswith(".weight_scale_2"))
+    return any(f"{layer}input_scale" not in names and f"{layer}pre_quant_scale" not in names for layer in layers)
+
+
 def loaded_quant_kind(quant_kind: str, weight_dtype: object) -> str:
     """The kind auto reads for a header's ``quant_kind`` under the loader's ``weight_dtype``.
 

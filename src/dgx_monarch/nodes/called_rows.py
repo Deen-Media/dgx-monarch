@@ -22,13 +22,15 @@ runs on this model only where the sampler keeps the unconditional pass, and
 an entry with a step window, an area or a default may not run whole). The one
 value it reads is whether a text keep-mask keeps every row (``MASK_ALL_ONES``);
 beside that it notes whether the two sides hold the same entries as ComfyUI
-joins them (``SIDES_ALIKE``). So the tag is cheap and the same on every site.
+joins them (``SIDES_ALIKE``), and what decides whether cfg2 runs a list of prompts
+(adapters/cfg_list_plan.py). So the tag is cheap and the same on every site.
 """
 from __future__ import annotations
 
 from collections.abc import Mapping
 from typing import Any
 
+from ..adapters import cfg_list_plan
 from ..cfg_pair import sides_alike
 from .h3_ring_pad import _called_whole, _entries, _uncond_runs
 
@@ -53,7 +55,7 @@ UNCOND_MODEL = "uncond_model"
 CUSTOM_NEGATIVE = "custom_negative"
 
 Shapes = tuple[tuple[int, ...], ...] | None
-Entry = tuple[str, int | None, tuple[tuple[str, Shapes], ...], bool]
+Entry = tuple[str, int | None, tuple[tuple[str, Any], ...], bool]
 
 
 def _shape(value: Any) -> tuple[int, ...] | None:
@@ -131,10 +133,14 @@ def called_rows(source: Any, latent: Mapping[str, Any], cfg_value: Any) -> tuple
             if read is None:
                 return None
             tagged.append(read)
-    if (not dual and len({rows for _side, rows, *_rest in tagged} - {None}) > 1
+    if (len({rows for _side, rows, *_rest in tagged} - {None}) > 1
             and sides_alike(source.get("positive"), negative)):
         side, rows, extras, whole = tagged[0]
         tagged[0] = side, rows, (*extras, (SIDES_ALIKE, ())), whole
+    if uncond and (plan := cfg_list_plan.read_list(
+            source.get("positive"), negative, _shape(latent.get("samples")))) is not None:
+        side, rows, extras, whole = tagged[0]
+        tagged[0] = side, rows, (*extras, (cfg_list_plan.TAG, plan)), whole
     return tuple(tagged) or None
 
 
@@ -144,4 +150,9 @@ def runs_whole(entries: tuple[Entry, ...] | None) -> list[Entry]:
 
 
 def extras_of(entry: Entry) -> dict[str, Shapes]:
-    return dict(entry[2])
+    return {name: shapes for name, shapes in entry[2] if name != cfg_list_plan.TAG}
+
+
+def list_plan_of(entries: tuple[Entry, ...] | None) -> cfg_list_plan.ListPlan | None:
+    """What decides whether cfg2 runs these entries, from the first one; None for a plain pair."""
+    return dict(entries[0][2]).get(cfg_list_plan.TAG) if entries else None

@@ -651,7 +651,7 @@
       "waivable": false
     },
     {
-      "site": "adapters/cfg_dispatch.py::_refuse_split_hook_groups::UnsupportedModelError#0",
+      "site": "adapters/cfg_dispatch.py::refuse_split_hook_groups::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false
@@ -699,13 +699,13 @@
       "waivable": false
     },
     {
-      "site": "adapters/cfg_scale_calls.py::_refuse::UnsupportedModelError#0",
+      "site": "adapters/cfg_scale_calls.py::refuse_scale::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false
     },
     {
-      "site": "adapters/chroma_cfg_pad.py::_chroma_cfg_pad_trim::UnsupportedModelError#0",
+      "site": "adapters/chroma_cfg_pad.py::refuse_two_lengths::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false

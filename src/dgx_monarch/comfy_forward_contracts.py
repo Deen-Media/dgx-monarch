@@ -338,8 +338,17 @@ MODEL_PATCH_TOUCHPOINTS: tuple[Touchpoint, ...] = (
 )
 
 
+# What ComfyUI adds to a list of prompts before sampling, asked by the driver
+# for stand-ins of the conditionings (adapters/cfg_list_plan.py).
+LIST_OF_PROMPTS_TOUCHPOINTS: tuple[Touchpoint, ...] = (
+    _call("comfy.samplers", "create_cond_with_same_area_if_none", positional=("conds", "c")),
+    _call("comfy.samplers", "apply_empty_x_to_equal_area",
+          positional=("conds", "uncond", "name", "uncond_fill_func")),
+)
+
 FAMILY_FORWARD_TOUCHPOINTS: tuple[Touchpoint, ...] = (
     HELPER_LEAF_TOUCHPOINTS
+    + LIST_OF_PROMPTS_TOUCHPOINTS
     + REBOUND_FORWARD_TOUCHPOINTS
     + REBOUND_CALLER_TOUCHPOINTS
     + REWRITTEN_FORWARD_CALLEE_TOUCHPOINTS

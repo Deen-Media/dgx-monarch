@@ -3861,6 +3861,34 @@ sections after them list every change.
   lengths of the prompts, a `uly2` topology or one GPU renders it. Proved on
   CPU with ComfyUI's own classes at toy size, for Chroma, Qwen-Image, Mage-Flow
   and Lens; not compared on the pair yet.
+- `auto` no longer picks cfg2 for a list of prompts that the Worker can refuse
+  there. It read the sizes and the lengths of the texts, not which of them share
+  a model call. So two combined prompts with a negative of one of their lengths
+  ended in a refusal on Krea 2, Qwen-Image and Chroma at the sizes and in the
+  weight formats of their cfg2 rows (Krea 2 in BF16 and Qwen-Image FP8 storage
+  files took Ulysses already), on LongCat in BF16 where all three texts have one
+  length, and on Boogu with an NVFP4 file. With a timestep range the refusal
+  could come in the middle of a render. A hook LoRA or a ControlNet on one side
+  only ended the same way. One function now says whether cfg2 runs the
+  conditionings of a step. The Worker refuses by it, and `auto` asks it for every
+  part of the schedule, for the step that falls on the end of a timestep range,
+  and for every amount of free memory. Where the answer can be no, `auto` takes
+  Ulysses, and its reason names the row it skipped. It does so too for a list it
+  cannot read, as with a default conditioning, gligen boxes, a keep-mask with
+  gaps, or reference images on some of the prompts only; some of those would run
+  on cfg2, so there it costs speed and no more. On two Sparks one prompt with one
+  negative keeps cfg2, with a ControlNet, a mask or a hook on both sides as well,
+  and with a hook LoRA at strength 0 on one of them. An area on the prompt alone,
+  or a mask there set to its bounds, takes such a pair to Ulysses where cfg2 can
+  refuse it: over the whole latent with any weights, over a part of it with an
+  NVFP4 file with no static input scale. A default conditioning and gligen boxes
+  take it there too. A cfg2 that you set by hand still refuses such a list at the
+  step that it cannot run, which can be in the middle of a render
+  ([TROUBLESHOOTING #97](docs/TROUBLESHOOTING.md#97-a-cfg2-render-refuses-saying-the-model-call-does-not-split)).
+- The refusal of an NVFP4 file on cfg2 that takes its activation scales from each
+  model call named different text lengths as the only cause. It now names the
+  others too: areas and masks set to their bounds, reference images and other
+  inputs, a default conditioning, and too little free memory for one call.
 - An FSDP quantized weight with rows, split at a size of zero or less, now
   refuses and names the size and the least one it takes. Before, that split
   never returned and grew without bound. A weight with no rows now refuses a

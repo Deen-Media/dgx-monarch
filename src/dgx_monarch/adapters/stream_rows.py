@@ -19,6 +19,8 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from . import cfg_list_plan
+
 Shapes = tuple[tuple[int, ...], ...] | None
 Reader = Callable[[Mapping[str, Any], tuple[int, ...], int | None, dict[str, Shapes]],
                   tuple[int, ...] | None]
@@ -74,7 +76,7 @@ FAMILY_NEUTRAL = {"lens": frozenset({"num_layers_stacked"}),
 
 def normalized_extras(family: str, extras: dict[str, Shapes]) -> dict[str, Shapes]:
     """``extras`` less what adds no row for this family; anything left is the reader's."""
-    drop = {SIDES_ALIKE, *FAMILY_NEUTRAL.get(family, ())}
+    drop = {SIDES_ALIKE, cfg_list_plan.TAG, *FAMILY_NEUTRAL.get(family, ())}
     if (family in MASK_NEVER_READ | MASK_UNREAD_BY_FORWARD
             or (family in MASK_OF_ONES_ONLY and MASK_ALL_ONES in extras)):
         drop |= {MASK, MASK_ALL_ONES}

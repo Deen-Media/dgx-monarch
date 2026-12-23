@@ -243,12 +243,15 @@ def _two_ranks_at_once(comfy, monkeypatch, name, positive, negative, x, sharded_
         try:
             patcher, options = patchers[rank], {}
             adapter = adapter_for(patcher.model, None)
-            adapter.inject_cfg_pad_forward(patcher.model.diffusion_model)
+            if hasattr(adapter, "inject_cfg_pad_forward"):  # as actor/worker.py does
+                adapter.inject_cfg_pad_forward(patcher.model.diffusion_model)
             quant_activation_scale.install(
                 patcher.model.diffusion_model, {"cfg": 2}, family=adapter.family,
                 reducers={"cfg": lambda peak: torch.maximum(*exchange(peak))})
             sides = _with_its_own_control(positive, negative)
-            if not cfg_scale_calls.keeps_own_calls(patcher.model, *sides):  # as actor/sample_protocol.py does
+            # As actor/sample_protocol.py does.
+            if not (cfg_parallel.cfg_dispatches_per_cond(adapter)
+                    or cfg_scale_calls.keeps_own_calls(patcher.model, *sides)):
                 sides = equalize_cond_lengths(adapter, *sides, x)
             cfg_parallel.install_cfg_parallel_wrapper(adapter, options)
             cfg_dispatch.install_cond_dispatch_wrapper(adapter, options, sharded_weights=sharded_weights)

@@ -7706,7 +7706,9 @@ What still reaches this card besides the sampler case:
 - a ControlNet set on both sides where cfg2 also splits the batch, as on four
   Sparks: the Worker copies the ControlNet once for each side, and ComfyUI
   joins no two ControlNets;
-- three conditionings of one length that ComfyUI runs as one call;
+- three conditionings of one length that ComfyUI runs as one call, such as two
+  prompts and a negative, or one prompt with an area over the whole latent and
+  one negative, which ComfyUI then gives a second entry;
 - under `+fsdp`, a list that would give the two ranks different numbers of
   model calls, unless each of ComfyUI's calls holds an even number of
   conditionings: two combined prompts and one negative of three lengths, or one
@@ -7715,10 +7717,26 @@ What still reaches this card besides the sampler case:
   more would wait.
 
 There, use a ulysses or ring topology, or cfg2 without fsdp for the last case.
+`auto` takes Ulysses by itself for all of them, and for a list it cannot read,
+so a list of prompts ends here only on a cfg2 that you set by hand. That render
+refuses at the step that cfg2 cannot run. Where a timestep range starts or ends,
+or free memory changes, that can be in the middle of the render.
 On HunyuanImage 2.1, HunyuanVideo 1.5, Flux 1, Flux 2 and LongCat-Image, and
 with a ControlNet on Chroma, Qwen-Image, Mage-Flow and Lens, some of these
 lists rendered on earlier builds, because the Worker padded every prompt to one
 length and ComfyUI then joined them.
+
+**An NVFP4 file refuses more lists.** Where its layers take one activation scale
+from each model call, the card says so instead. ComfyUI then joins some entries
+of the two sides in one call and runs the others apart, and no even split gives
+each Spark whole calls of ComfyUI's. Entries part by their text length, by the
+size of an area or of a mask set to its bounds, by reference images and other
+inputs, by a default conditioning, and where free memory does not hold them all.
+An area counts even where all texts have one length: ComfyUI gives the negative
+a second entry for it. Give the negative the same entries as the prompts, with
+their text lengths, areas and inputs, as a Conditioning Zero Out copy does, and
+keep more memory free, or use a ulysses topology, one GPU, or an FP8 or INT8
+file.
 
 At an even latent batch the card can name a batch that looks as if it would
 split: `batch=2, which does not split into 2 equal slices of whole

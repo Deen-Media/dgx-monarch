@@ -13,7 +13,7 @@ from typing import Any
 import torch
 import torch.nn.functional as F
 
-from ..cfg_pair import sides_alike
+from ..cfg_pair import unpadded_because
 from ..log import get_logger
 from ..sampling_contract import custom_schedule_steps
 from ..transfer_utils import failure_summary, safe_call
@@ -90,20 +90,18 @@ def equalize_cond_lengths(adapter, positive, negative, latent_samples):
     from ..adapters import cfg_pad_rows
     rule = adapter.cfg_cond_padding
     entries = [*positive, *negative]
+    unpadded = unpadded_because(rule, positive, negative)
+    if unpadded in ("none", "equal"):
+        return positive, negative
+    if unpadded == "mask":
+        log.warning(
+            "cfg cond equalization skipped: a conditioning already ships its own "
+            "attention_mask (regional prompt?); cfg-parallel may not engage")
+        return positive, negative
     lengths = [t.shape[1] for t in map(_cond_tensor, entries) if t is not None]
-    if rule == "none" or not lengths:
-        return positive, negative
     longest = max(lengths)
-    if min(lengths) == longest or sides_alike(positive, negative):
-        return positive, negative
     image_keys = grid_h = grid_w = 0
     if rule == "pad+mask":
-        for entry in entries:
-            if len(entry) > 1 and isinstance(entry[1], dict) and entry[1].get("attention_mask") is not None:
-                log.warning(
-                    "cfg cond equalization skipped: a conditioning already ships its own "
-                    "attention_mask (regional prompt?); cfg-parallel may not engage")
-                return positive, negative
         from ..adapters import cfg_parallel
 
         if cfg_parallel.pixel_space_pad_refused(rule, latent_samples.shape):  # no latent grid
@@ -112,8 +110,7 @@ def equalize_cond_lengths(adapter, positive, negative, latent_samples):
         grid_h = (int(latent_samples.shape[-2]) + 1) // 2
         grid_w = (int(latent_samples.shape[-1]) + 1) // 2
         image_keys = grid_h * grid_w
-    if any(len(entry) > 1 and isinstance(entry[1], dict) and entry[1].get("control") is not None
-           for entry in entries):
+    if unpadded == "control":
         log.info("cfg cond equalization skipped: a ControlNet reads the text as ComfyUI sends it")
         return positive, negative
     if rule == "pad+mask":
