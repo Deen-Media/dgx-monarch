@@ -258,7 +258,7 @@ const pickHarness = new Function(
   'initial',
   `'use strict';
   const guard = new InspectionGuard();
-  let draft = initial, undoDraft = null, workflowId = '', dirty = false, notice = '', error = '';
+  let draft = initial, undoDraft = null, undoWorkflowId = '', workflowId = '', dirty = false, notice = '', error = '';
   let bindings = [], connections = [], bindingErrors = [], rawWorkflow = '', controlTab = '';
   const errors = [], submission = { preview: null };
   const $state = { snapshot: (value) => value };

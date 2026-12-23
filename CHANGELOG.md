@@ -1502,6 +1502,53 @@ sections after them list every change.
 - Studio's grid tutorial no longer says that every difference between the two
   pictures comes from the steps: two runs of the same settings are not
   guaranteed to match pixel for pixel.
+- Studio's page no longer loses or misstates what it holds. A reconnect keeps
+  Undo, the Workflow choice, the tab you opened and JSON typed on Layout, and
+  Undo brings back the Workflow choice; before, a reconnect replaced the draft
+  Undo held with the current one. A sign-in link pasted over the open page
+  signs it in; before, nothing happened. Zoom out and Zoom in start from the
+  size Fit shows; before, they started from 100%, so Zoom out could make a
+  large output larger. Operation receipts start with the newest. An experiment
+  opened from Library loads when it belongs to another project. An appended
+  style no longer resets Library's project filter, and Edit on a saved style
+  opens its prompt. The telemetry sample you inspect stays the same reading.
+  The LoRA list says when it shows only 100 entries. Review settings names the
+  seed inputs that another node feeds and the seed policy leaves as they are,
+  and says when text with braces or comments goes out as typed, which ComfyUI's
+  page would rewrite. The number of an Int node or a primitive that feeds only
+  seed inputs reads Random each run under the Random policy. Use this seed
+  fills an Int node's number, and a primitive's when it is the draft's only
+  seed field and the output has one recorded seed. When the viewer shows no
+  output of a job that ended, it says whether the job has one to choose, or
+  that it finds no image or video, and names a saved file that Studio does not
+  list. Reuse settings says when it loaded nothing because the workflow, its
+  values or the connection changed, and an uploaded input says that it has no
+  recorded settings ([Studio](docs/STUDIO.md#working-with-workflows)).
+- Studio lists the saved images and videos of the formats
+  [STUDIO](docs/STUDIO.md#workspace-controls-and-media) names, whatever key a node
+  reports them under, and the job's record counts the other files, such as FLAC
+  audio, and names the first 32. Outputs with a colon in the name or folder, as
+  `%date:yyyy-MM-dd%` leaves it, and MKV, AVIF and EXR files no longer vanish.
+  Queue's search and the Model
+  filters find text outside ASCII and quoted phrases. A saved file opens in
+  ComfyUI with the settings that ran, in the layout of the workflow, also when
+  a subgraph shows the seed on its outside. When Studio cannot set a value in
+  the workflow, as for a LoRA loader it added or for one outside seed that
+  feeds two samplers under the Random seed policy, or when the job started from
+  Reuse settings, the file carries only its prompt, and a custom node that
+  needs the workflow while it runs fails in that job. The Random seed policy
+  also changes a seed that ComfyUI's Int node feeds. A 16-bit grey upload keeps
+  its shades instead of turning white, and an unreadable EXIF block no longer
+  fails an upload ([Studio](docs/STUDIO.md#working-with-workflows)).
+- Studio reads the widget values saved on a subgraph as ComfyUI does. A text,
+  number, switch or choice input of a subgraph that feeds only a plain socket,
+  ahead of the widgets, used to move each later value by one place, so a wrong
+  prompt or size could go to the render with no message. Image, model and other
+  such inputs never did this. Subgraphs with the older `proxyWidgets` list,
+  which many stock ComfyUI templates and blueprints have, and a primitive node
+  on a list of choices no longer stop the workflow. Values that do not fit
+  still refuse, and the message names the subgraph node
+  ([Studio](docs/STUDIO.md#working-with-workflows)).
 
 ### Compatibility and verification
 

@@ -159,6 +159,15 @@ export function appendTelemetry(
   }
   return [...output.values()].slice(-256);
 }
+/**
+ * The index of the sample a reader chose by its time, or of the newest one when nothing is
+ * chosen. Each new sample drops the oldest one of a full history, so an index would move on to
+ * another reading; a chosen sample that was dropped itself gives the oldest one left.
+ */
+export function sampleIndex(points: MetricPoint[], chosen: number | null): number {
+  const index = chosen === null ? -1 : points.findIndex((point) => point.time >= chosen);
+  return index < 0 ? points.length - 1 : index;
+}
 export function chartPath(points: MetricPoint[], width = 600, height = 120): string {
   const known = points.filter((point) => point.value !== null);
   if (!known.length) return '';

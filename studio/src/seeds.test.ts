@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { emptyDraft, isSeedBinding, restoreDraft, seedChange } from './model.ts';
+import { emptyDraft, isSeedBinding, restoreDraft, seedChange, seedFields } from './model.ts';
+import type { Binding } from './model.ts';
 import { artifactDraft } from './artifactDraft.ts';
 import { experimentDefinition } from './experimentRecords.ts';
 import { recordedSeeds, recordedSettings, seedText } from './recordedSettings.ts';
@@ -53,6 +54,102 @@ test('seed fields follow the companion rule: an integer seed or noise_seed input
   assert.equal(isSeedBinding({ ...seedField('8'), resolved: false }), false);
   assert.equal(isSeedBinding({ ...seedField('8'), schema: { type: 'COMBO' } }), false);
   assert.equal(isSeedBinding(steps), false);
+});
+
+// A UI graph and its bindings as the companion lists them: node 5 holds a number that feeds the
+// named inputs of other nodes, each `[node, input]`.
+const INT = { type: 'INT', min: 0, max: 2 ** 53 - 1 };
+const control = { ...INT, control_after_generate: 'fixed' };
+const input = (node: string, name: string, schema: object, resolved = true): Binding => ({
+  id: `main:${node}:${name}`,
+  graph_id: 'main',
+  node_id: node,
+  execution_node_id: node,
+  input_name: name,
+  schema,
+  resolved,
+  value: resolved ? 7 : undefined,
+});
+function fedBy(type: string, readers: [string, string][], own = [input('5', 'value', control)]) {
+  const nodes = [...new Set(readers.map(([node]) => node))].map((id) => ({
+    id: Number(id),
+    type: 'KSampler',
+    inputs: readers.flatMap(([node, name], link) =>
+      node === id ? [{ name, type: 'INT', link }] : [],
+    ),
+  }));
+  return {
+    graph: {
+      id: 'main',
+      nodes: [{ id: 5, type, outputs: [{ name: 'INT', type: 'INT' }] }, ...nodes],
+      links: readers.map(([node], link) => [link, 5, 0, Number(node), 0, 'INT']),
+    },
+    bindings: [...own, ...readers.map(([node, name]) => input(node, name, INT, false))],
+  };
+}
+const fieldIds = ({ graph, bindings }: ReturnType<typeof fedBy>) =>
+  seedFields(graph, bindings).map((b) => b.id);
+
+test('the number of a node that feeds only seed inputs is a seed field', () => {
+  for (const type of ['PrimitiveInt', 'PrimitiveNode']) {
+    assert.deepEqual(fieldIds(fedBy(type, [['3', 'seed']])), ['main:5:value'], type);
+    const both: [string, string][] = [
+      ['3', 'seed'],
+      ['7', 'noise_seed'],
+    ];
+    assert.deepEqual(fieldIds(fedBy(type, both)), ['main:5:value'], type);
+    // It also sets the steps, in either order of the wires, so its value stays the user's.
+    assert.deepEqual(fieldIds(fedBy(type, [...both, ['3', 'steps']])), [], type);
+    assert.deepEqual(fieldIds(fedBy(type, [['3', 'steps'], ...both])), [], type);
+  }
+  // A node with no such number, with two of them, or with one that a wire feeds is not one.
+  const seed: [string, string][] = [['3', 'seed']];
+  assert.deepEqual(fieldIds(fedBy('SeedMath', seed, [input('5', 'value', INT)])), []);
+  const two = [input('5', 'a', control), input('5', 'b', control)];
+  assert.deepEqual(fieldIds(fedBy('SeedMath', seed, two)), []);
+  assert.deepEqual(fieldIds(fedBy('SeedMath', seed, [input('5', 'value', control, false)])), []);
+  // A graph read in part may hide what else the node feeds.
+  const large = fedBy('PrimitiveInt', seed);
+  const inner = Array.from({ length: 10_000 }, (_, id) => ({ id, type: 'KSampler' }));
+  const definitions = { subgraphs: [{ id: 'large', nodes: inner, links: [] }] };
+  large.graph.nodes.push({ id: 9, type: 'large', inputs: [] });
+  assert.deepEqual(fieldIds({ ...large, graph: { ...large.graph, definitions } as never }), []);
+  // An API prompt links by node id.
+  const prompt = {
+    '3': { class_type: 'KSampler', inputs: { seed: ['5', 0] } },
+    '5': { class_type: 'PrimitiveInt', inputs: { value: 7 } },
+  };
+  const api = fedBy('PrimitiveInt', seed).bindings.map((b) => ({ ...b, graph_id: 'root' }));
+  assert.deepEqual(
+    seedFields(prompt, api).map((b) => b.id),
+    ['main:5:value'],
+  );
+});
+
+test('Use this seed fills the field of the node that feeds the seed', () => {
+  const readers: [string, string][] = [
+    ['3', 'seed'],
+    ['7', 'noise_seed'],
+  ];
+  const { graph, bindings } = fedBy('PrimitiveInt', readers);
+  const held = { ...emptyDraft(), workflow: graph, values: { 'main:5:value': 7 } };
+  const used = seedChange(held, bindings, { '5.value': 77 });
+  assert.deepEqual('change' in used && used.change, {
+    values: { 'main:5:value': 77 },
+    seed_policy: 'fixed',
+  });
+  // A primitive is no node of the prompt, so the seed is recorded at the input it feeds.
+  const primitive = fedBy('PrimitiveNode', [['3', 'seed']]);
+  const use = (from: typeof primitive, seeds: Record<string, number>, own: Binding[] = []) =>
+    JSON.stringify(
+      seedChange({ ...held, workflow: from.graph }, [...from.bindings, ...own], seeds),
+    );
+  assert.match(use(primitive, { '3.seed': 78 }), /"values":{"main:5:value":78}/);
+  // With two recorded seeds its number stays as it is, and the page says so.
+  const two = { '3.seed': 11, '7.noise_seed': 22 };
+  assert.match(use(fedBy('PrimitiveNode', readers), two), /"error":"The draft has 1 seed field/);
+  const beside = use(primitive, two, [input('7', 'noise_seed', INT)]);
+  assert.match(beside, /"values":{"main:5:value":7,"main:7:noise_seed":22}.* 1 recorded seed\(s\)/);
 });
 
 test('recorded seeds keep every digit, and a rounded number reads as unknown', () => {
@@ -160,7 +257,7 @@ const appHarness = new Function(
   const $state = { snapshot: (value) => value };
   const guard = { edit() {} };
   const submission = { preview: { id: 'stale review' } };
-  let draft = start, undoDraft = null, dirty = false, notice = '', error = '', workflowId = 'kroma';
+  let draft = start, undoDraft = null, undoWorkflowId = '', dirty = false, notice = '', error = '', workflowId = 'kroma';
   let bindings = fields, connections = [], bindingErrors = [], rawWorkflow = '';
   // Undo inspects the restored workflow again, which lists the same bindings.
   const inspect = async () => { bindings = fields; };
@@ -207,7 +304,7 @@ test('the viewer footer shows the recorded seed and offers Use this seed', async
     'Seeds 8.seed = 1, 13.noise_seed = 2 Use these seeds',
   );
   assert.equal(await body({ job: summary({ '8.seed': 1 }), onuseseed: undefined }), 'Seed 1');
-  assert.equal(await body({ job: summary({}) }), 'No seed input');
+  assert.equal(await body({ job: summary({}) }), 'No recorded seed');
   assert.equal(
     await body({ job: summary({ '8.seed': '18446744073709551615' }) }),
     'Seed 18446744073709551615 Use this seed',
@@ -285,13 +382,31 @@ test('under Random the seed field reads Random each run and says how to set it',
   const random = visibleText(await renderComponent('./views/Generation.svelte', props('random')));
   assert.ok(
     random.includes(
-      'Random: each job gets new seeds. Review settings shows them before it starts.',
+      'Random: each job gets new seeds. Review settings shows them, and any seed another node keeps the same.',
     ),
   );
   assert.equal(random.split('Choose the Fixed seed policy to set this seed.').length, 2);
   const fixed = visibleText(await renderComponent('./views/Generation.svelte', props('fixed')));
   assert.ok(fixed.includes('Fixed: jobs use the seed fields as they are.'));
   assert.doesNotMatch(fixed, /Chosen for each job|Choose the Fixed seed policy/);
+  // The Int node that feeds the seed takes no typed value under Random either.
+  const graph = fedBy('PrimitiveInt', [['3', 'seed']]);
+  const fed = async (seed_policy: string) =>
+    visibleText(
+      await renderComponent('./views/Generation.svelte', {
+        ...props(seed_policy),
+        draft: {
+          ...emptyDraft(),
+          workflow: graph.graph,
+          values: { 'main:5:value': 7 },
+          seed_policy,
+        },
+        bindings: graph.bindings,
+        controlTab: 'advanced',
+      }),
+    );
+  assert.equal((await fed('random')).split('Choose the Fixed seed policy to set').length, 2);
+  assert.doesNotMatch(await fed('fixed'), /Random each run|Choose the Fixed seed policy/);
 });
 
 // Run the shipped Gallery copy handler against a fake clipboard.

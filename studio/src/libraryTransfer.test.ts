@@ -176,6 +176,18 @@ test('a refused import takes its plan and tick with it, so Import is off until a
   assert.equal(calls.length, 2, 'a second click sends nothing');
 });
 
+test('the notice of an earlier import does not stay beside the next file', async () => {
+  for (const next of [file('{"records":{}}', 'b.json'), file('{"records":', 'b.json')]) {
+    const { view, calls } = await confirmedImport();
+    const applying = view.apply();
+    calls[1].answer({ id: 'receipt', imported: 1, repair_list: [] });
+    await applying;
+    assert.match(view.state().notice, /^1 records imported/);
+    await view.read(next);
+    assert.equal(view.state().notice, '');
+  }
+});
+
 test('an import whose outcome is unknown keeps its plan and identity for the retry', async () => {
   const { view, calls, saved } = await confirmedImport();
   const applying = view.apply();

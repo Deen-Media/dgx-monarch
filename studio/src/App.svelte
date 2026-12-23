@@ -21,7 +21,7 @@
   import { isActiveJob, requestJobAction } from './jobActions';
   import { OperationOpener } from './operationOpener.svelte';
   import { persistRecord } from './recordPersistence';
-  import { artifactDraft, reuseNotice } from './artifactDraft';
+  import { artifactDraft, droppedReuse, reuseNotice } from './artifactDraft';
   import { freshGraphNotice, inspectDraft, rebuildBindings } from './workflowInspector';
   import StatusMessages from './components/StatusMessages.svelte';
   import AppShell from './components/AppShell.svelte';
@@ -45,7 +45,8 @@
     guard = new InspectionGuard(),
     opener = new OperationOpener(navigate);
   let draft = $state<Draft>(emptyDraft()),
-    undoDraft = $state.raw<Draft | null>(null);
+    undoDraft = $state.raw<Draft | null>(null),
+    undoWorkflowId = ''; // the packaged workflow undoDraft came from, or ''
   let bindings = $state<Binding[]>([]),
     bindingErrors = $state<string[]>([]),
     rawWorkflow = $state(''),
@@ -93,19 +94,26 @@
       if (client !== connection.client) return;
       const degraded = connection.degradedNotice();
       if (degraded) setNotice(degraded);
-      if (draft.workflow) await inspect(draft.workflow, draft.workflowName, true);
+      const rebuilt = await rebuildBindings(connection, guard, () => draft, draft.values);
+      if (!rebuilt) return;
+      const first = !bindings.length && !bindingErrors.length; // a later read keeps tab and JSON
+      if (first && controlTab === 'inputs') controlTab = rebuilt.controlTab;
+      if (first) rawWorkflow ||= rebuilt.rawWorkflow;
+      ({ bindings, connections, errors: bindingErrors, draft } = rebuilt);
+      submission.preview = null;
     });
   }
   async function importDraft(value: Draft, templateId = '') {
-    const previous = structuredClone($state.snapshot(draft));
+    const previous = [structuredClone($state.snapshot(draft)), workflowId] as const;
     changeDraft(value);
     draft = value;
+    workflowId = templateId;
     bindings = [];
     connections = [];
     bindingErrors = [];
     rawWorkflow = '';
     if (draft.workflow) await inspect(draft.workflow, draft.workflowName, true, templateId);
-    undoDraft = previous;
+    [undoDraft, undoWorkflowId] = previous;
   }
   function setNotice(message: string) {
     notice = message;
@@ -116,15 +124,15 @@
   }
   function changeDraft(change: Partial<Draft>) {
     guard.edit(change);
+    [undoDraft, undoWorkflowId] = [structuredClone($state.snapshot(draft)), workflowId];
     if (change.workflow !== undefined) workflowId = '';
-    undoDraft = structuredClone($state.snapshot(draft));
     draft = { ...draft, ...change };
     dirty = true;
     submission.preview = null;
   }
   async function undo() {
     if (undoDraft) {
-      await importDraft(undoDraft);
+      await importDraft(undoDraft, undoWorkflowId);
       if (!error) setNotice('Draft change undone.');
     }
   }
@@ -194,7 +202,8 @@
       ticket = guard.begin(api);
     // The exact record, so a seed above 2**53 - 1 is refused by name rather than loaded rounded.
     const job = await exactJob(api, artifact.job_id);
-    if (guard.inspected(ticket, connection.client) !== 'current') return;
+    const state = guard.inspected(ticket, connection.client);
+    if (state !== 'current') return void (state !== 'newer' && fail(droppedReuse(state)));
     if (!job?.submission?.workflow && !job?.submission?.prompt) {
       error = 'Source workflow is unavailable. Restore the job provenance before reuse.';
       return;
@@ -253,10 +262,12 @@
     submission.pending = restored.pending;
     const storage = (e: StorageEvent) => autosave.observe(e.key, e.newValue);
     window.addEventListener('storage', storage);
-    const stopConnection = connection.observeVisibility();
+    const stopConnection = connection.observeVisibility(),
+      stopLinks = connection.observeLinks(connect, fail);
     if (connection.token) void connect();
     return () => {
       stopConnection();
+      stopLinks();
       window.removeEventListener('storage', storage);
     };
   });
@@ -345,13 +356,7 @@
       if (kind === 'notice') notice = '';
       else error = '';
     }}
-    onload={() => {
-      try {
-        void importDraft(autosave.loadNewer());
-      } catch (e) {
-        fail(e);
-      }
-    }}
+    onload={() => void withBusy(() => importDraft(autosave.loadNewer()))}
   />
   <main id="main-heading" tabindex="-1">
     {#if !connection.connected}<Connect

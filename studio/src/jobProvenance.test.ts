@@ -1,8 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import type { StudioClient } from './api.ts';
 import type { Job } from './contracts.ts';
-import { comparableSubmission, exactJob, fullJob, RETRY_RUNTIME_FIELD } from './jobProvenance.ts';
+import {
+  comparableSubmission,
+  exactJob,
+  fullJob,
+  jobSummary,
+  RETRY_RUNTIME_FIELD,
+} from './jobProvenance.ts';
 import { readExactJSON } from './exactJson.ts';
 import { parameterDifferences } from './gallery.ts';
 
@@ -149,4 +156,34 @@ test('comparison reads the runtime and versions a retry recorded for itself', ()
   );
   assert.equal(comparableSubmission(original), original.submission);
   assert.equal(retry.submission.schema_digest, 'old-schema', 'the immutable request is untouched');
+});
+
+test('an uploaded input, which has no job, asks the companion for nothing and says why', async () => {
+  const paths: string[] = [];
+  const client = {
+    request: async (path: string) => {
+      paths.push(path);
+      return {};
+    },
+  } as unknown as StudioClient;
+  const reason = /^An uploaded input has no job behind it, so no settings are recorded for it\.$/;
+  for (const id of [null, '']) {
+    const read = await exactJob(client, id as string).catch((cause: Error) => cause);
+    assert.match(String((read as Error).message), reason);
+    const summary = await jobSummary(client, id as string).catch((cause: Error) => cause);
+    assert.match(String((summary as Error).message), reason);
+  }
+  assert.deepEqual(paths, []);
+});
+
+test('comparing an uploaded input gives that reason in place of the differences', async () => {
+  const component = readFileSync(
+    new URL('./components/ComparisonDetails.svelte', import.meta.url),
+    'utf8',
+  );
+  const key = /\(\) => \(\{ id: (`[^\n]*`) \}\)/.exec(component)?.[1];
+  assert.ok(key);
+  const pairOf = new Function('left', 'right', `return ${key};`);
+  assert.deepEqual(pairOf({ job_id: 'a' }, { job_id: null }).split('\n'), ['a', '']);
+  assert.deepEqual(pairOf({ job_id: null }, { job_id: 'b' }).split('\n'), ['', 'b']);
 });

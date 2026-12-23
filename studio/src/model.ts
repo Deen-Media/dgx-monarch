@@ -1,5 +1,6 @@
 import { DRIVER_NOT_RUNNING } from './firstRun.ts';
 import { writeBody } from './exactJson.ts';
+import { bindingIndex, workflowGraph } from './workflowGraph.ts';
 
 export interface Binding {
   id: string;
@@ -40,6 +41,10 @@ export interface Binding {
     dynamic?: boolean;
     /** Text the driver draws as a multi-line box, such as a prompt. */
     multiline?: boolean;
+    /** Text whose {a|b} choices and comments ComfyUI's page resolves when it queues. */
+    dynamicPrompts?: boolean;
+    /** A number ComfyUI's page can change after each run; the schema names the first setting. */
+    control_after_generate?: unknown;
   };
   required?: boolean;
   validation?: {
@@ -289,13 +294,37 @@ export function restoreDraft(value: unknown): Draft {
   };
 }
 
+const isSeedInput = (b: Binding | undefined): boolean =>
+  !!b && bindingType(b) === 'INT' && ['seed', 'noise_seed'].includes(b.input_name ?? '');
+
 /** An integer seed input, which the Random policy replaces at review as the companion does. */
 export function isSeedBinding(b: Binding): boolean {
-  return (
-    b.resolved !== false &&
-    bindingType(b) === 'INT' &&
-    ['seed', 'noise_seed'].includes(b.input_name ?? '')
-  );
+  return b.resolved !== false && isSeedInput(b);
+}
+
+/**
+ * The fields whose value the Random policy replaces, by the companion's rule: each seed input, and
+ * for a node that feeds seed inputs and nothing else, its one integer that ComfyUI's page can
+ * change after each run. ComfyUI's Int node and a primitive are such nodes.
+ */
+export function seedFields(workflow: Draft['workflow'], bindings: Binding[]): Binding[] {
+  const { nodes, byKey, limited } = workflowGraph(workflow);
+  const inputs = bindingIndex(bindings);
+  const onlySeeds = new Map<string, boolean>();
+  // A graph read in part may leave out what else a node feeds, so there only the inputs count.
+  for (const node of limited ? [] : nodes)
+    for (const [name, source] of node.sources) {
+      const seed = isSeedInput(inputs(node).get(name));
+      if (source) onlySeeds.set(source.key, seed && onlySeeds.get(source.key) !== false);
+    }
+  const feeding = [...onlySeeds].flatMap(([key, only]) => {
+    const node = only ? byKey.get(key) : undefined;
+    const own = [...(node ? inputs(node).values() : [])].filter(
+      (b) => bindingType(b) === 'INT' && !!b.schema?.control_after_generate,
+    );
+    return own.length === 1 && own[0].resolved !== false ? own : [];
+  });
+  return [...new Set([...bindings.filter(isSeedBinding), ...feeding])];
 }
 
 /**
@@ -312,7 +341,7 @@ export function seedChange(
   const recorded = Object.entries(seeds);
   if (!draft.workflow) return { error: 'Load a workflow before using a recorded seed.' };
   if (!recorded.length) return { error: 'This output has no recorded seed.' };
-  const fields = bindings.filter(isSeedBinding);
+  const fields = seedFields(draft.workflow, bindings);
   const byKey = new Map(
     fields.map((b) => [`${b.execution_node_id ?? b.node_id}.${b.input_name}`, b]),
   );

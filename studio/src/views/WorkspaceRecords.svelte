@@ -136,11 +136,14 @@
     projectFilter;
     void load();
   });
+  // Every draft change hands this view a new draft, so the effects read the project alone: an
+  // appended style leaves the filter and the membership the user chose.
+  const draftProject = $derived(draft.project_id);
   $effect(() => {
-    projectFilter = draft.project_id;
+    projectFilter = draftProject;
   });
   $effect(() => {
-    if (!selectedRecord) membership = draft.project_id ? [draft.project_id] : [];
+    if (!selectedRecord) membership = draftProject ? [draftProject] : [];
   });
   function exportRecord(record: StoredRecord) {
     try {
@@ -258,7 +261,8 @@
               onclick={() => {
                 selectedRecord = record;
                 recordName = record.data?.name ?? '';
-                recordText = record.data?.notes ?? record.data?.prompt ?? '';
+                recordText =
+                  (recordKind === 'styles' ? record.data?.prompt : record.data?.notes) ?? '';
                 negativeText = record.data.negative_prompt ?? '';
                 gridId = typeof record.data.grid_id === 'string' ? record.data.grid_id : '';
                 membership = recordProjects(record.data);

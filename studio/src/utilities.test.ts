@@ -306,7 +306,7 @@ function fleetApp(start: Draft, refuse = false) {
     const { fleetPlan, fleetNextStep, hasFleetSampler, loadWorkflow, inspectDraft, InspectionGuard,
       droppedInspection, freshGraphNotice, entry } = helpers;
     const guard = new InspectionGuard();
-    let draft = start, undoDraft = null, workflowId = '', dirty = false, notice = '', error = '';
+    let draft = start, undoDraft = null, undoWorkflowId = '', workflowId = '', dirty = false, notice = '', error = '';
     let bindings = [], connections = [], bindingErrors = [], rawWorkflow = '', controlTab = '';
     let loading = false, open = true, plan;
     const submission = { preview: null };

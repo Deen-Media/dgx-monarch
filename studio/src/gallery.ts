@@ -55,7 +55,7 @@ export function scalarLeaves(value: unknown, prefix = '', depth = 0): Record<str
 export function galleryEntries(artifacts: Artifact[], jobs: Job[]): GalleryEntry[] {
   const byId = new Map(jobs.map((job) => [job.id, job]));
   return artifacts.map((artifact) => {
-    const job = byId.get(artifact.job_id);
+    const job = byId.get(artifact.job_id ?? '');
     const leaves = scalarLeaves(job?.submission ?? artifact.metadata ?? {});
     const models = [
       ...new Set(

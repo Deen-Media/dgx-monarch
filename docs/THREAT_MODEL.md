@@ -139,16 +139,16 @@ The token can land in these places:
   history manager can keep it there, and clipboard sync can copy it to other
   devices. The page's own Copy buttons never copy the token;
 - the browser's address bar and session history, from the moment the link
-  loads until the page's script removes the fragment with
-  `history.replaceState`, and the browser profile's history database, which
-  keeps the link with its token after the strip until the user clears
-  history. Measured on 2026-10-22, Firefox 158 kept both a link opened through
-  `sign-in.html` and a link opened directly in its history database
+  loads, or is pasted over an open Studio page, until the page's script removes
+  the fragment with `history.replaceState`, and the browser profile's history
+  database, which keeps the link with its token after the strip until the user
+  clears history. Measured on 2026-10-22, Firefox 158 kept both a link opened
+  through `sign-in.html` and a link opened directly in its history database
   (`moz_places` and `moz_historyvisits`). Brave, driven through its developer
   protocol on 2026-10-22, wrote no history entry at all, not even for a page
   without a token, both headless and in a window, so that test says nothing
-  about the link; treat every browser's history as holding it. The Sign-in
-  link row of the [interface QA record](STUDIO_INTERFACE_QA.md#browser-evidence)
+  about the link; treat every browser's history as holding it. The Sign-in link
+  row of the [interface QA record](STUDIO_INTERFACE_QA.md#browser-evidence)
   confirmed that on 2026-10-22 after a real sign-in: in each of its two runs,
   headless Firefox 158 opened `sign-in.html`, the page removed the fragment
   from the address bar, and once the browser had closed, its profile's

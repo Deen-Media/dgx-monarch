@@ -9563,8 +9563,8 @@ failure shows the driver as unavailable with `driver_unknown`.
 **Fix:**
 
 - Run the command the panel shows on the Studio host. The panel says where the
-  command came from: `[studio] driver_service`, `[studio] driver_command` or
-  the repository launcher
+  command came from: `[studio] driver_service` or the `--driver-service`
+  option, `[studio] driver_command` or the repository launcher
   ([STUDIO.md](STUDIO.md#when-the-driver-is-not-running)). Studio checks every
   few seconds and connects by itself when the driver answers, with no reload.
 - Check what listens on the origin's port with `ss -ltn 'sport = :<port>'`.

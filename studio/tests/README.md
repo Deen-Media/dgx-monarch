@@ -17,7 +17,7 @@ the repository. Do not use a temporary directory that the host clears:
 
 ```sh
 SCRATCH="$HOME/.local/state/dgxm-studio-fixture"
-mkdir -p "$SCRATCH" && chmod 700 "$SCRATCH"
+(umask 077; mkdir -p "$SCRATCH") && chmod 700 "$SCRATCH"
 ```
 
 Start the fixture and export a workflow:
@@ -152,6 +152,8 @@ The checks:
   and open the old link: the page shows "This sign-in link was not accepted:
   it is from an earlier start of Studio, or it was cut short when copied. Run
   dgxm studio open on the Studio host for a new link." and the token form.
+  Then paste the new link over the address of that open tab: the workspace
+  connects without a reload and `location.hash` is empty again.
   Close the browser, copy the profile's `places.sqlite` with its
   `places.sqlite-wal` file, and record what
   `SELECT url FROM moz_places WHERE url LIKE '%token=%'` returns, with each

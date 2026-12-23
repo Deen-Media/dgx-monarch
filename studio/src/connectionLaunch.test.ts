@@ -212,6 +212,76 @@ test('a whole sign-in link pasted into the form signs in with its token', async 
   });
 });
 
+test('a link pasted over the open page signs in without a reload', async () => {
+  const store = setup({ [KEY]: STORED });
+  const connection = new Connection();
+  const page = new EventTarget();
+  globalThis.window = page as unknown as Window & typeof globalThis;
+  let state = 'unset';
+  globalThis.history = {
+    state: null,
+    replaceState: (_state: unknown, _title: string, url: string) => (state = url),
+  } as unknown as History;
+  const failures: unknown[] = [];
+  let connecting: Promise<void> = Promise.resolve();
+  const connects: string[] = [];
+  const connect = async () => {
+    connects.push(connection.token);
+    connecting = connection.connect();
+    await connecting.catch((cause) => failures.push(errorText(cause, connection.fromLink)));
+  };
+  /** Only the fragment changes, so the browser fires hashchange and loads nothing. */
+  const paste = async (hash: string) => {
+    Object.assign(globalThis.location, { hash, pathname: '/', search: '' });
+    state = 'unset';
+    page.dispatchEvent(new Event('hashchange'));
+    await connecting.catch(() => {});
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+  assert.equal(typeof connection.observeLinks, 'function', 'the open page follows its address');
+  const stop = connection.observeLinks(connect, (cause: unknown) =>
+    failures.push(errorText(cause)),
+  );
+  await withCompanion({ token: LINK, catalog: 'ok', driver: up }, async () => {
+    try {
+      await paste(`#token=${LINK}`);
+      assert.equal(state, '/', 'the token leaves the address bar');
+      assert.deepEqual(connects, [LINK]);
+      assert.equal(connection.connected, true);
+      assert.equal(store.get(KEY), LINK);
+      assert.deepEqual(failures, []);
+      // A link cut short changes nothing that works, and is named.
+      await paste(`#token=${LINK.slice(0, 20)}`);
+      assert.equal(state, '/');
+      assert.deepEqual(failures, [STALE_LINK]);
+      assert.equal(connection.connected, true);
+      assert.equal(connection.token, LINK);
+      // Another fragment is no link.
+      await paste('#workspace');
+      assert.equal(state, 'unset');
+      // A link the companion refuses reads as it does in a new tab.
+      await paste(`#token=${FRESH}`);
+      assert.deepEqual(failures, [STALE_LINK, STALE_LINK]);
+      assert.equal(connection.connected, false);
+      assert.equal(store.get(KEY), LINK, 'the stored token is kept');
+      stop();
+      await paste(`#token=${LINK}`);
+      assert.deepEqual(connects, [LINK, FRESH], 'nothing listens after the page is gone');
+    } finally {
+      connection.stop();
+      Reflect.deleteProperty(globalThis, 'window');
+      Reflect.deleteProperty(globalThis, 'history');
+    }
+  });
+});
+
+test('the page follows its address for as long as it is mounted', async () => {
+  const app = await readFile(new URL('./App.svelte', import.meta.url), 'utf8');
+  const mount = app.slice(app.indexOf('onMount(() => {'), app.indexOf('</script>'));
+  assert.match(mount, /stopLinks = connection\.observeLinks\(connect, fail\);/);
+  assert.match(mount, /return \(\) => \{[^}]*stopLinks\(\);/);
+});
+
 test('a 401 at connect with a stored token gives the restart sentence', async () => {
   setup({ [KEY]: STORED });
   const connection = new Connection();

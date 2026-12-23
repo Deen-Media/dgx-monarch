@@ -96,6 +96,8 @@ export interface Job {
   /** The companion's own clock, like `server_time`, when it first saw the job running. */
   running_observed_at?: number | null;
   error?: { code?: string; message?: string; [key: string]: unknown } | null;
+  /** The files the job saved that Studio does not list, with the sentence that says so. */
+  skipped_outputs?: { count: number; message: string; [key: string]: unknown } | null;
   monarch?: {
     schema_version: number;
     event_count: number;
@@ -117,7 +119,8 @@ export interface RuntimeRender {
 }
 export interface Artifact {
   id: string;
-  job_id: string;
+  /** The job that made this output; an upload and a copy Send to edit made have none. */
+  job_id: string | null;
   kind: 'image' | 'video';
   filename: string;
   created_at: number;

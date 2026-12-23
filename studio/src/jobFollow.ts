@@ -167,27 +167,53 @@ export function jobWorkflow(job: Job, workflows: readonly WorkflowEntry[]): stri
   return entry ? entry.title || entry.name : name;
 }
 
-/** What the viewer shows in place of an output while it follows a job with no result shown. */
-export function pendingView(job: { state: string; workflow?: string }): {
+/**
+ * What the viewer shows in place of an output while it follows a job with no result shown. A job
+ * that ended can have an output all the same, as after a saved session cleared the choice, so
+ * `listed` says whether the snapshot holds one.
+ */
+export function pendingView(job: {
+  state: string;
+  workflow?: string;
+  skipped?: string;
+  listed?: boolean;
+}): {
   title: string;
   tag: string;
   heading: string;
   note: string;
 } {
   const title = job.workflow || 'Unnamed workflow';
-  return isInFlightJob(job)
-    ? {
-        title,
-        tag: 'No output yet',
-        heading: 'Waiting for the new output',
-        note: 'It appears here when the job finishes. Recent Outputs keeps the earlier results.',
-      }
-    : {
-        title,
-        tag: 'No output',
-        heading: 'No new output',
-        note: 'This job has no output to show. Choose an earlier result in Recent Outputs.',
-      };
+  if (isInFlightJob(job))
+    return {
+      title,
+      tag: 'No output yet',
+      heading: 'Waiting for the new output',
+      note: 'It appears here when the job finishes. Recent Outputs keeps the earlier results.',
+    };
+  if (job.listed)
+    return {
+      title,
+      tag: 'Not shown',
+      heading: 'This job has an output',
+      note: 'Choose it in Recent Outputs or Gallery to show it here.',
+    };
+  const earlier = 'Choose an earlier result in Recent Outputs.';
+  // The snapshot holds the newest outputs only, so a missing one is not proof that there is none.
+  // A job that saved a file Studio does not list has an output, also when it failed afterwards.
+  if (job.state === 'succeeded' || job.skipped)
+    return {
+      title,
+      tag: 'Not listed',
+      heading: 'No image or video to show',
+      note: `${job.skipped || 'Recent Outputs holds no image or video from this job. Gallery may still list one, and a file of another kind is where ComfyUI saved it.'} ${earlier}`,
+    };
+  return {
+    title,
+    tag: 'No output',
+    heading: 'No new output',
+    note: `This job has no output to show. ${earlier}`,
+  };
 }
 
 export function sameFollow(left: Follow, right: Follow): boolean {

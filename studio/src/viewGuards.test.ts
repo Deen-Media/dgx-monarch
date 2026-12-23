@@ -391,7 +391,7 @@ test('the last draft change can still be undone after a render', async () => {
   const app = new Function(
     `'use strict';
     let draft = { values: { seed: 1 }, workflow: null, workflowName: '' }, undoDraft = null;
-    let dirty = false, error = '', notice = '', workflowId = '', pendingActions = 0, busy = false;
+    let dirty = false, error = '', notice = '', workflowId = '', undoWorkflowId = '', pendingActions = 0, busy = false;
     let bindings = [], connections = [], bindingErrors = [], rawWorkflow = '';
     const guard = { edit() {} }, tracker = { own() {} }, connection = { fromLink: false };
     const submission = { preview: null, submit: async () => ({ id: 'job-1' }) };
@@ -414,7 +414,7 @@ test('the last draft change can still be undone after a render', async () => {
 test('the Undo button follows the held draft, not whether the draft has unrendered changes', async () => {
   const app = readFileSync(new URL('./App.svelte', import.meta.url), 'utf8');
   // The held draft is state, so the button's condition follows it.
-  assert.match(app, /undoDraft = \$state\.raw<Draft \| null>\(null\);/);
+  assert.match(app, /undoDraft = \$state\.raw<Draft \| null>\(null\)[,;]/);
   assert.match(app, /undo=\{undoDraft \? undo : undefined\}/);
   const generationProps = (overrides: Record<string, unknown>) => ({
     client: {},

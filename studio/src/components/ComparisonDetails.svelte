@@ -9,7 +9,7 @@
   // Exact records keep seeds above 2**53 - 1 apart, so adjacent seeds still show as a difference.
   const pair = keyedRecord<Job[]>(
     (key) => Promise.all(key.split('\n').map((id) => exactJob(client, id))),
-    () => ({ id: `${left.job_id}\n${right.job_id}` }),
+    () => ({ id: `${left.job_id ?? ''}\n${right.job_id ?? ''}` }),
   );
   const differences = $derived(
     pair.value?.length === 2

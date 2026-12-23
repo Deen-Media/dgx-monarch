@@ -1,6 +1,6 @@
 import { bindingType, fieldLabel, type Binding } from './model.ts';
 import { seedText } from './recordedSettings.ts';
-import type { JobPreview } from './contracts';
+import type { JobPreview, Seeds, Workflow } from './contracts';
 import { writeBody } from './exactJson.ts';
 
 export interface ReviewText {
@@ -27,8 +27,12 @@ export interface ReviewSummary {
   models: string[];
   seeds: string;
   seedSource: string;
+  /** The seed inputs another node feeds, which the seed policy leaves alone, or ''. */
+  linkedSeeds: string;
   texts: ReviewText[];
   styles: string;
+  /** Says that text ComfyUI's page would rewrite is sent as typed, or ''. */
+  asTyped: string;
   topology: string[];
   warnings: ReviewWarning[];
   expiry: string;
@@ -175,6 +179,57 @@ export function startReviewClock(
   return () => timers.cancel(every, after);
 }
 
+/** The text the prompt sends for a binding, or undefined when it sends none. */
+function sentText(preview: JobPreview, b: Binding): string | undefined {
+  const text = preview.prompt?.[b.execution_node_id ?? b.node_id ?? '']?.inputs?.[b.input_name!];
+  return typeof text === 'string' ? text : undefined;
+}
+
+/** An opening brace or a comment: ComfyUI's page takes each of them out of a dynamic prompt. */
+const DYNAMIC_MARKS = /\{|\/\/|\/\*[^]*?\*\//;
+
+/**
+ * When ComfyUI's page queues an input that declares dynamicPrompts, it picks one choice from each
+ * pair of braces, which removes the braces of a JSON prompt too, and drops the comments. Studio
+ * sends the text as typed, so it says so.
+ */
+function sentAsTyped(preview: JobPreview, bindings: Binding[]): string {
+  return bindings.some((b) => {
+    return !!b.schema?.dynamicPrompts && DYNAMIC_MARKS.test(sentText(preview, b) ?? '');
+  })
+    ? "Studio sends braces and comments as typed. ComfyUI's own page would pick one choice from {a|b}, remove the braces and leave comments out."
+    : '';
+}
+
+/**
+ * Names each seed input that takes its value from another node, as `node.input`. The Random
+ * policy draws the seeds the review records, so an input is left out when a recorded seed belongs
+ * to a node upstream of it.
+ */
+function linkedSeeds(preview: JobPreview, seeds: Seeds): string {
+  const drawn = new Set(Object.keys(seeds).map((key) => key.slice(0, key.lastIndexOf('.'))));
+  const prompt: Workflow = preview.prompt ?? {};
+  const inputs = (id: string): [string, unknown][] => Object.entries(prompt[id]?.inputs ?? {});
+  const source = (value: unknown) =>
+    Array.isArray(value) && value.length === 2 && Object.hasOwn(prompt, String(value[0]))
+      ? String(value[0])
+      : '';
+  const fed = Object.keys(prompt).flatMap((id) =>
+    inputs(id).flatMap(([name, value]) => {
+      if (!['seed', 'noise_seed'].includes(name) || !source(value)) return [];
+      const upstream = new Set([source(value)]);
+      for (const node of upstream) {
+        if (drawn.has(node)) return [];
+        for (const [, next] of inputs(node)) if (source(next)) upstream.add(source(next));
+      }
+      return [`${id}.${name}`];
+    }),
+  );
+  return fed.length
+    ? `Fed by another node, so the seed policy does not change ${fed.length === 1 ? 'it' : 'them'}: ${fed.join(', ')}.`
+    : '';
+}
+
 /**
  * The text inputs a reader checks before submitting: the multi-line ones, such as prompts, and
  * any input a style rewrote. A workflow with no multi-line text input shows every text input.
@@ -184,8 +239,8 @@ function reviewTexts(preview: JobPreview, bindings: Binding[]): ReviewText[] {
   const strings = bindings.filter((b) => b.resolved !== false && bindingType(b) === 'STRING');
   const prompts = strings.filter((b) => b.schema?.multiline || styled.has(b.id));
   return (prompts.length ? prompts : strings).flatMap((b) => {
-    const text = preview.prompt?.[b.execution_node_id ?? b.node_id ?? '']?.inputs?.[b.input_name!];
-    if (typeof text !== 'string') return [];
+    const text = sentText(preview, b);
+    if (text === undefined) return [];
     const draft = preview.requested?.values?.[b.id] ?? b.value;
     return [
       {
@@ -207,6 +262,7 @@ export function reviewSummary(
 ): ReviewSummary {
   const requested = preview.requested ?? ({} as Partial<JobPreview['requested']>);
   const seeds = preview.effective?.seeds ?? {};
+  const linked = linkedSeeds(preview, seeds);
   const random = requested.seed_policy === 'random';
   const order = (preview.effective?.styles as { style_order?: string[] } | undefined)?.style_order;
   const names = new Map(
@@ -227,16 +283,18 @@ export function reviewSummary(
     models: (preview.model_identities ?? []).map(
       (model) => `${model.name} (${model.input}, node ${model.node_id})`,
     ),
-    seeds: seedText(seeds) || 'This workflow has no seed input.',
+    seeds: seedText(seeds) || (linked ? '' : 'This workflow has no seed input.'),
     seedSource: !Object.keys(seeds).length
       ? ''
       : random
         ? 'Chosen for this job by the Random policy. Your seed fields keep their values.'
         : 'Taken from your seed fields by the Fixed policy.',
+    linkedSeeds: linked,
     texts: reviewTexts(preview, bindings),
     styles: order?.length
       ? `Styles applied in this order: ${order.map((id) => names.get(id) ?? id).join(', ')}.`
       : '',
+    asTyped: sentAsTyped(preview, bindings),
     topology: (preview.requested_topology ?? [])
       .filter((entry) => Object.keys(entry.parameters ?? {}).length)
       .map(

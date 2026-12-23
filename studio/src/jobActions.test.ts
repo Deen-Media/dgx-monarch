@@ -93,6 +93,7 @@ test('reconnecting while a retry is in flight does not unlock another job action
     let busy = false, error = '', pendingActions = 0;
     const connection = { client, connect: () => connecting.promise, degradedNotice: () => '' };
     const draft = { workflow: null }, tracker = { own() {} }, setNotice = () => {};
+    const guard = {}, rebuildBindings = async () => null; // no workflow, so nothing to read
     const refresh = async () => {}, fail = (error) => { throw error; };
     ${code}
     return { connect, jobAction, busy: () => busy };

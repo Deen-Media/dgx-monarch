@@ -32,7 +32,7 @@
         onclick={() => onuseseed(seeds!)}
         >{count === 1 ? 'Use this seed' : 'Use these seeds'}</button
       >{/if}
-  {:else if seeds}<span class="muted">No seed input</span>
+  {:else if seeds}<span class="muted">No recorded seed</span>
   {:else if record.error}<span class="muted">Seed unavailable: {record.error}</span>
   {:else}<span class="muted">Reading the recorded seed…</span>{/if}
 </span>

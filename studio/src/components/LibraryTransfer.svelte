@@ -75,6 +75,8 @@
     choices = {};
     confirmed = false;
     error = '';
+    // The receipt line of an earlier import would read as the outcome of this one.
+    notice = '';
     try {
       checkLibraryFile(file.size);
       const incoming = parseLibrary(await file.text());

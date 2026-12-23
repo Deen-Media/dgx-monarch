@@ -387,7 +387,7 @@ test('the driver panel shows the start command and names the setting it came fro
         config: CONFIG,
       },
       'systemctl --user start comfyui-driver.service',
-      `From the driver_service setting in ${CONFIG}. If it fails, read: journalctl --user -u comfyui-driver.service -n 50`,
+      `From driver_service in ${CONFIG}, or from the --driver-service option this Studio started with. If it fails, read: journalctl --user -u comfyui-driver.service -n 50`,
     ],
     [
       {

@@ -196,3 +196,82 @@ test('while the job runs the viewer names its workflow and progress, never an ol
   const idle = visibleText(await viewer(null));
   assert.match(idle, /^OUTPUT VIEWER A space for your next idea No output selected/);
 });
+
+test('a finished job with no picture or clip says so without denying its other files', async () => {
+  const plain = visibleText(await viewer(followed('succeeded')));
+  assert.doesNotMatch(plain, /has no output to show/);
+  assert.match(plain, /^OUTPUT VIEWER MiniMax H3 MP4 with sound Not listed Finished/);
+  assert.match(
+    plain,
+    /No image or video to show Recent Outputs holds no image or video from this job\. Gallery may still list one, and a file of another kind is where ComfyUI saved it\. Choose an earlier result/,
+  );
+  // The companion's own sentence names the file; it comes with the job, listed or read by id.
+  const message =
+    'This job saved a file that Studio does not list: mesh.glb. It is where ComfyUI saved it.';
+  const { connection, tracker } = setup();
+  connection.snapshot = {
+    ...connection.snapshot,
+    jobs: [job('j', 'succeeded', { skipped_outputs: { count: 1, message } })],
+  };
+  tracker.own('j');
+  assert.equal(tracker.status?.skipped, message);
+  const named = visibleText(await viewer({ ...followed('succeeded'), ...tracker.status }));
+  assert.ok(named.includes(`${message} Choose an earlier result in Recent Outputs.`), named);
+  assert.doesNotMatch(named, /holds no image|No output|No new output/);
+  // A job that saved the file and then failed or was cancelled is not said to have no output.
+  for (const state of ['failed', 'cancelled']) {
+    const ended = setup();
+    ended.tracker.own('j');
+    ended.poll([job('j', state, { skipped_outputs: { count: 1, message } })]);
+    const text = visibleText(await viewer(ended.tracker.status));
+    assert.match(text, /^OUTPUT VIEWER MiniMax H3 MP4 with sound Not listed /, state);
+    assert.ok(text.includes(`No image or video to show ${message} Choose an earlier`), text);
+    assert.doesNotMatch(text, /No output|No new output/);
+  }
+});
+
+test('an ended job whose output is listed is never said to have none', async () => {
+  const says = /Not shown .*This job has an output Choose it in Recent Outputs or Gallery/;
+  const denies = /holds no image|No image or video|No output|No new output|no output to show/;
+  const shows = async (tracker: InstanceType<typeof JobTracker>) => {
+    assert.equal(tracker.shown, null);
+    const text = visibleText(await viewer(tracker.status));
+    assert.match(text, says);
+    assert.doesNotMatch(text, denies);
+  };
+  // A saved session without a chosen output clears the viewer after the render.
+  const session = setup();
+  session.tracker.own('mine');
+  session.poll([job('mine', 'succeeded')], [output('picture', 'mine')]);
+  assert.equal(session.tracker.shown?.id, 'picture');
+  session.tracker.selected = null;
+  await shows(session.tracker);
+  // A reload finds the job of an unanswered submit, and that job has already ended.
+  const reload = setup();
+  reload.submission.pending = { key: 'key' };
+  reload.poll(
+    [job('mine', 'succeeded', { idempotency_key: 'key' })],
+    [output('picture', 'mine'), output('other', 'old')],
+  );
+  assert.equal(reload.tracker.follow.id, 'mine');
+  await shows(reload.tracker);
+  // A preview is listed too, and so is what a job stored before it failed.
+  const preview = setup();
+  preview.tracker.own('mine');
+  preview.poll([job('mine', 'succeeded')], [{ ...output('look', 'mine'), intermediate: true }]);
+  await shows(preview.tracker);
+  const failed = setup();
+  failed.tracker.own('mine');
+  failed.poll([job('mine', 'failed')], [output('partial', 'mine')]);
+  await shows(failed.tracker);
+  // Another job's output, an upload and a live preview are no output of this one.
+  const none = setup();
+  none.tracker.own('mine');
+  none.poll([job('mine', 'succeeded')], [
+    output('other', 'old'),
+    { ...output('upload', ''), job_id: undefined },
+    { ...output('live', 'mine'), source: 'live_preview' },
+  ] as Artifact[]);
+  assert.equal(none.tracker.status?.listed, false);
+  assert.match(visibleText(await viewer(none.tracker.status)), /Not listed .*holds no image/);
+});
