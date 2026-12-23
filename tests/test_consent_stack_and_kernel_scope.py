@@ -504,7 +504,7 @@ def test_lora_file_identity_at_registration_click_and_use(env_rig, mutation):
         _equal_size_rewrite(env_rig.lora_b, 0x5A)
         status, payload = consent_routes.handle_action({"action": "accept", "key": card["key"], "id": card["id"]})
         assert status == 409 and payload["ok"] is False
-        assert "checkpoint changed" in payload["detail"]
+        assert "missing, changed or on a disk mounted again" in payload["detail"]
         assert consent_store.read()["consents"] == {}
         return
     if mutation == "replace_inode":

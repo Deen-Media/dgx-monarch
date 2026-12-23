@@ -301,7 +301,8 @@ def test_a_clip_short_of_room_refuses_before_anything_encodes(rig, reached):
     else:
         assert "ComfyUI kept its output from an earlier queue, or runs this node before it" in text
     assert "Nothing was encoded. Use a shorter clip or a smaller canvas, or free memory on this box." in text
-    assert "itemises the whole graph's figures" in text
+    # A reset frees memory. It leaves ComfyUI's kept loader output, so it promises no loader run.
+    assert text.count("also frees what the Workers hold on this box.") == 1 and "next queue" not in text
     assert driver_spend_price.DISABLE_ENV not in text
 
 

@@ -93,10 +93,9 @@ def _assert_bring_up_not_failed() -> None:
         "classic residency in a worker whose policy still claims comfy-managed "
         "residency, and an identity-gate PASS from it would bind to a capability "
         "context the worker never honored. Nothing was loaded and nothing was quarantined. "
-        "What works instead: reset the attached mesh (the panel's Reset attached mesh "
-        "button), restart the worker service with dgxm restart only if needed, and "
-        "either fix the cause in that first refusal or "
-        "turn the Init node's comfy_managed widget off.",
+        "What works instead: fix the cause in that first refusal and reset the attached "
+        f"mesh (the panel's Reset attached mesh button), or {residency_mode.TURN_OFF}. "
+        "Restart the worker service with dgxm restart only if needed.",
         troubleshooting=residency_mode.TROUBLESHOOTING))
 
 
@@ -379,7 +378,7 @@ def assert_rdma_compatible() -> None:
         "host buffers for the multi-NIC scatter; that collision has never been "
         "measured. Nothing was loaded and nothing was quarantined. What works "
         "instead: leave rdma_latent_return off, its default since 2026-07-29, or "
-        "turn the Init node's comfy_managed widget off and reset the attached mesh.",
+        f"{residency_mode.TURN_OFF}.",
         troubleshooting=residency_mode.TROUBLESHOOTING))
 
 

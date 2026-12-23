@@ -58,10 +58,10 @@ FSDP_BOUNCE_BUFFER_BYTES = 256 * 1024 * 1024
 
 
 def fsdp_shard_fraction(world: int) -> float:
-    """The share of the file one rank holds, never under this rig's world 2.
+    """The share of the file the price charges one rank, never under a pair's half.
 
-    No leg has measured a world past 2, and the clamp keeps a stale handle's
-    world from charging under what the pair itself costs.
+    A rank's own shard is 1/world. No leg has measured a world past 2, and the
+    clamp keeps a stale handle's world from charging under what the pair costs.
     """
     return max(1.0 / max(int(world), 1), 0.5)
 
@@ -84,15 +84,15 @@ FEWER_REFS = (
     "length (the reference node truncates every reference video to the "
     "generation frame count, so submitting fewer frames alone changes nothing)"
 )
-FREE_MEMORY = (
-    "free host memory (drop caches, stop co-resident LLM servers, dgxm reap)"
-)
+# No page-cache step: MemAvailable, the figure these checks read, already counts it.
+FREE_MEMORY = "free host memory (stop co-resident LLM servers, dgxm reap)"
 SMALLER_CANVAS = (
     "shrink the canvas or the clip length: video rows are latent frames times "
     "(height//32) times (width//32), so both axes are linear"
 )
 SPLIT_SEQUENCE = (
-    "run this on world 2 with a uly* or ring* preset: sequence parallel is the "
+    "split the rows over every Spark you have, with a uly* or ring* preset whose "
+    "degree is the whole world (uly2 on two, uly4 on four): sequence parallel is the "
     "only degree that shards a row axis, and cfg and dp shard none of it"
 )
 
@@ -255,11 +255,13 @@ def estimate_driver_footprint(
     elif sharded:
         charged_weights = fsdp_shard_build_bytes(
             file_bytes, fsdp_world)
+        held, priced = 1.0 / int(fsdp_world), fsdp_shard_fraction(fsdp_world)
+        basis = "that shard" if held == priced else (
+            f"a pair's {priced:.2f} of it (no larger world has been measured)")
         notes["weights"] = (
-            f"a Worker on this box, FSDP shard build: it holds "
-            f"{fsdp_shard_fraction(fsdp_world):.2f} of the "
+            f"a Worker on this box, FSDP shard build: it holds {held:.2f} of the "
             f"{_gib(file_bytes)} GiB file at world {int(fsdp_world)}, charged "
-            f"at {FSDP_SHARD_BUILD_FACTOR:.2f}x that shard plus a "
+            f"at {FSDP_SHARD_BUILD_FACTOR:.2f}x {basis} plus a "
             f"{FSDP_BOUNCE_BUFFER_BYTES // 2 ** 20} MiB pinned bounce buffer "
             f"(this price assumes the bounce copy is deployed)")
     else:

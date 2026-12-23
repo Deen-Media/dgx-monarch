@@ -206,8 +206,7 @@ def _refusal_text(spend: Spend, needed: int, room: int, floor: int, why: str) ->
     return (f"{spend.what} needs {_gib_up(needed)} GiB on the driver's box, and the box has "
             f"{_gib_down(max(0, room - floor))} GiB above its {_gib(floor)} GiB floor. {why} Nothing was "
             f"{spend.verb}. {spend.remedy} Clearing the Sparks (Reset attached mesh in the sidebar) also frees what "
-            "the Workers hold on this box, and the next queue then runs the loader, which itemises the whole "
-            "graph's figures.")
+            "the Workers hold on this box.")
 
 
 def check(spend: Spend, prompt_id: str | None = None, worker_args: Mapping[str, Any] | None = None) -> None:

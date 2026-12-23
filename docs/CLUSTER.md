@@ -429,9 +429,10 @@ before setting it. Loading the file enforces two cross-key rules, as the Init
 node does: `comfy_managed = true` is rejected beside `slab_weights = true` and
 beside `lora_low_rss = true`, because this residency forces both settings off
 inside the worker. `slab_weights = "auto"` is allowed beside it: `auto` lets the worker choose, and the worker turns slab off in this case.
-Like `disable_custom_nodes`, it is a startup setting: changing it for an
-actor that has already bootstrapped is refused until the Attached mesh is
-reset.
+Like `disable_custom_nodes`, it is a startup setting: changing it for an actor
+that has already bootstrapped is refused until the Attached mesh is reset.
+While the file sets it, the Init node's widget cannot turn it off: remove the
+key.
 
 **Omit the key when you do not want it. Never write `comfy_managed = false`.**
 `[worker_args]` supplies defaults for the graph, and the merged dictionary is

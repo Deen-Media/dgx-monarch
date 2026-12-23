@@ -144,7 +144,7 @@ def assert_normal_render_residency_mode(
                 "for one render. Nothing was loaded and nothing was quarantined. What works "
                 "instead: for a single-model render, render this combination once with "
                 "auto_gate=first_use (the default) so the first-use ceremony can prove it. For any "
-                "render, turn the Init node's comfy_managed widget off and reset the Attached mesh. If "
+                f"render, {residency_mode.TURN_OFF}. If "
                 "that reset cannot confirm teardown, restart the Worker service (`dgxm restart`) and then ComfyUI.",
                 troubleshooting=residency_mode.TROUBLESHOOTING))
         if risky:

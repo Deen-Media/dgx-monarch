@@ -1143,8 +1143,9 @@ to `psutil.virtual_memory().available` on integrated CUDA devices (host RAM
 and VRAM are one physical pool), divided by the number of GPUWorker actors on
 the host. bf16 krea2 then renders single-copy. Confirm the log line
 `patched get_free_memory for GB10 unified memory`. Discrete GPUs are
-untouched and fp8 is unchanged (it always fit the estimate). Still tight?
-Drop the page cache too ([#5](#5-loads-fail--oom-on-uma-boxes-dgx-spark-etc)) so host-available is not crowded.
+untouched and fp8 is unchanged (it always fit the estimate). Still tight? Stop
+other processes that hold memory on the host, or run `dgxm reap`. Dropping the
+page cache does not raise this reading, which already counts it.
 
 **The driver's ComfyUI has the same reading, with another symptom.** With
 DynamicVRAM on, ComfyUI's default, its weights are placed by comfy-aimdo,
@@ -1597,7 +1598,11 @@ dp=2 (each rank renders a batch slice), which needs `batch % 2 == 0`. Only
 always interpreted literally.
 
 **Fix:** use batch size 2 (two images, one per rank), or Init `mode=local` +
-`gpus_per_host=1` for a true one-GPU render, or leave topology on `auto`.
+`gpus_per_host=1` for a true one-GPU render, or leave topology on `auto`. A
+ComfyUI session that has used the cluster must restart before it can use
+`mode=local`. A refusal that sends a render to topology `single`, as Krea2's
+does for reference latents, ends here on two or more GPUs at batch 1. Take the
+one-GPU run then, because `auto` can pick the topology that refused.
 A batch that VAEEncode turns into video frames, as in the Kroma upscale graph,
 stays at 1 whatever the batch widget says, so only the last two fixes apply
 there; see [the Kroma notes](MODELS.md#model-kroma).
@@ -1616,8 +1621,11 @@ its batch never splits and the loader never refuses it, and a branch on
 another loader answers to that loader alone. A batch wired from another node,
 one the loader cannot read as a literal, or a sampler the loader cannot tie
 to its model (a switch or a third-party node in between) gets its answer at
-render submit from the real tensor. The MiniMax H3 audio+video latent states no batch
-at all; the packed-latent rule refuses its packed shape above dp1 instead.
+render submit from the real tensor. The MiniMax H3 audio+video latent states no
+batch at all; the packed-latent rule refuses its packed shape above dp1
+instead, as it does LTX's audio and video latent. No batch size helps there:
+use a `uly*` preset whose degree is the whole world (`uly2` on two Sparks,
+`uly4` on four), or the one-GPU run.
 
 ## 17. FSDP load refused: LoRA or non-bf16 checkpoint
 
@@ -2643,9 +2651,9 @@ with no window, or a window bound that is not a finite number, count
 throughout.
 
 **Fix:** shrink resolution, frame count or reference-image count until the
-token count is under that bound, or free memory (`sync && echo 3 | sudo tee
-/proc/sys/vm/drop_caches`, stop co-resident LLM servers, and `dgxm reap`). If
-this preflight refuses a config you know fits, set
+token count is under that bound, or free memory (stop co-resident LLM servers,
+and `dgxm reap`; `MemAvailable` already counts the page cache, so dropping it
+does not help). If this preflight refuses a config you know fits, set
 `DGXM_DISABLE_ACTIVATION_PREFLIGHT=1` on the driver process before launch to
 bypass it. The same variable also turns off the H3 activation preflight
 ([#56](#56-minimax-h3-render-refused-activation-footprint-preflight)) and the
@@ -3095,9 +3103,10 @@ beside a LoRA. For H3,
 try a smaller text encoder, a pruned/quantized DiT, fewer or smaller references,
 a smaller canvas/clip, or more free host memory. Pruned int8/fp8 reference-video
 files are 19.5 GiB versus bf16's 61.7 GiB. For LTX, start with a smaller canvas
-or clip and a world-2 `uly*` or `ring*` preset, then the same artifact and memory
-options. To free memory: `sync && echo 3 | sudo tee /proc/sys/vm/drop_caches`,
-stop co-resident LLM servers, or use `dgxm reap`.
+or clip and a `uly*` or `ring*` preset whose degree is the whole world (`uly2`
+on two Sparks, `uly4` on four), then the same artifact and memory options. To
+free memory, stop co-resident LLM servers or use `dgxm reap`. Dropping the page
+cache does not help: the check reads `MemAvailable`, which already counts it.
 
 H3 truncates reference video to the generation length before encoding. A
 48-frame reference in a 5-frame generation costs five encoded frames;
@@ -3228,14 +3237,17 @@ protect work that ran before the sampler. Predictions that `auto` would have
 refused the historical H3 failure are derived from its memory curve, not a
 recorded rerun.
 
-**FSDP charges differ.** The loader charges `1.05 * file/world + 256 MiB` and
-omits the host copy only when all five conditions hold: an explicit FSDP preset
-(not `auto`), world >= 2, one rank per host with rank 0 on the driver, a
-bf16/fp16 header, and comfy-managed residency off. Otherwise it charges the
-whole file. FP8/int8 direct wrapping still moves full blocks. `slab_weights`
-does not affect a sharded rank. This check at the render site, and the
-MiniMax H3 check there, charge a load still to come the same figure by the
-same rule, so a render the loader admitted as a shard build is not charged
+**FSDP charges differ.** The loader charges `1.05 * file * max(1/world, 0.5) +
+256 MiB`. A world past 2 is charged the pair's half, more than the `1/world`
+its rank holds, because no larger world has been measured, and the refusal says
+so. It charges this share and omits the host copy only when all five conditions
+hold: an explicit FSDP preset (not `auto`), world >= 2, one rank per host with
+rank 0 on the driver, a bf16/fp16 header, and comfy-managed residency off.
+Otherwise it charges the whole file. FP8/int8 direct wrapping still moves full
+blocks. `slab_weights` does not affect a sharded rank. This check at the render
+site, and the MiniMax H3 check there, charge a load still to come the same
+figure by the same rule, so a render the loader admitted as a shard build is
+not charged
 the whole file one node later.
 
 The worker uses `(1/world + 0.08) * file + 5 GiB` for known-world bf16/fp16;
@@ -3364,9 +3376,9 @@ offering consent. Follow their "What would fit" clause; all cases below are
 
 | Guard/path | Why no rescue is offered |
 |---|---|
-| `stock_load_preflight` | Slab is off or quarantined; the file is not safetensors; FSDP/`compile_dit` is active; `lora_low_rss` is off; or slab also cannot fit. The message names the blocker. When the Init node sets `slab_weights=on` but the combination has no Identity Gate PASS for its current state, the driver ran the render on stock and the message says that: run Identity Gate (DGX Monarch) with `slab_weights=on` where its stock reference fits, for p-h3-image with the upsampler switched off, then queue again. On a one-Spark fleet on 2026-11-05 this refusal came from the Worker's own wall, which named the box by its host name and said "this host", the one refusal of the `7c3eecb` checks to name a host. Since pull request #147 the Worker says "here"; on the pair the driver opens the sentence with the box's name, and on one box the sentence stands as it is ([#93](#93-a-multi-rank-render-refuses-before-any-rank-loads-and-names-a-box)). |
+| `stock_load_preflight` | Slab is off or quarantined; the file is not safetensors; FSDP/`compile_dit` is active; `lora_low_rss` is off; or slab also cannot fit. The message names the blocker. When the Init node sets `slab_weights=on` but the combination has no Identity Gate PASS for its current state, the driver ran the render on stock and the message says that: run Identity Gate (DGX Monarch) with `slab_weights=on` where its stock reference fits, for p-h3-image with the upsampler switched off, then queue again with `slab_weights=on`. A Fleet node says it on `slab_weights=auto` too, because Fleet runs no check of its own. Under a SOL_ATTN kernel no check runs at all, so the message names an exact attention kernel instead of the gate. After an identity check that could not finish, the message names that check, and a ComfyUI restart clears it. With `lora_low_rss` off on the Init node or in `cluster.toml` no slab runs at all, so the message asks for `lora_low_rss=on` first, together with `slab_weights=on` where that is off too. On a one-Spark fleet on 2026-11-05 this refusal came from the Worker's own wall, which named the box by its host name and said "this host", the one refusal of the `7c3eecb` checks to name a host. Since pull request #147 the Worker says "here"; on the pair the driver opens the sentence with the box's name, and on one box the sentence stands as it is ([#93](#93-a-multi-rank-render-refuses-before-any-rank-loads-and-names-a-box)). |
 | `slab_load_preflight` | Slab itself does not fit. The message includes the larger stock estimate, so disabling slab cannot help. |
-| Comfy-managed `stock_load_preflight` | That residency cannot fit and has forced slab off. Turn off `comfy_managed` and follow its reset requirements in [#62](#62-comfy-managed-residency-what-the-comfy_managed-widget-does-and-everything-it-refuses) before using slab. |
+| Comfy-managed `stock_load_preflight` | That residency cannot fit and has forced slab off. The message names slab only where slab's one copy of the file would fit over the 5 GiB floor, which is with pinned staging (a larger `uma_reserve_gb` can still refuse it); to use it, turn `comfy_managed` off as [#62](#62-comfy-managed-residency-what-the-comfy_managed-widget-does-and-everything-it-refuses) says. Without pinned staging slab costs the same, and only more free memory or a smaller file helps. |
 
 The slab and comfy-managed checks retain a 5 GiB floor to prevent partial
 loading during sampling. A larger `uma_reserve_gb` wins where applicable,
@@ -3822,15 +3834,18 @@ artifact or free memory.
 
 1. Shrink the canvas or the clip length. Rows grow linearly in latent frames
    and in canvas area, and at 1344x768 every latent frame is 1008 rows.
-2. Run it on world 2 with a `uly*` preset. Sequence parallel is the only degree
-   that shards the packed row axis for this family, and `cfg` and `dp` are
-   refused for it outright ([#48](#48-minimax-h3-refuses-cfg2-dp2-and-single-at-world-2)). The 1344x768x124 bf16 shape completed this
-   way in 727.6 s.
+2. Split the rows over every Spark you have, with a `uly*` preset whose degree
+   is the whole world (`uly2` on two, `uly4` on four). Sequence parallel is the
+   only degree that shards the packed row axis for this family, and `cfg` and
+   `dp` are refused for it outright
+   ([#48](#48-minimax-h3-refuses-cfg2-dp2-and-single-at-world-2)). The
+   1344x768x124 bf16 shape completed on `uly2` in 727.6 s.
 3. Cut the number, resolution or length of reference blocks and keyframes.
    Every reference row stays in the packed sequence for every sampling step.
 4. Use a pruned or quantized DiT artifact. The pruned int8 and fp8
    reference-to-video files are 19.5 GiB each against bf16's 61.7.
-5. Free host memory: drop caches, stop co-resident LLM servers, `dgxm reap`.
+5. Free host memory: stop co-resident LLM servers, `dgxm reap`. Dropping the
+   page cache does not help, because `MemAvailable` already counts it.
 
 **ComfyUI's own models go first.** On the driver host this reading also counts
 the models ComfyUI loaded for the graph: the text encoder, the VAEs and any
@@ -4416,16 +4431,20 @@ the bare `[dgxm:P]` tag, no guard, no card, and no consent clears them, because
 inside a running process there is no bypass. Each names the working
 alternative, and none of them loads, bakes or quarantines anything.
 
+**Turning it off.** Two places can turn this residency on: the Init node's
+widget, and `comfy_managed = true` under `[worker_args]` in `cluster.toml`. The
+widget off does not undo the file, because Init writes the key only when the
+widget is on. So turn the widget off, remove the key from `cluster.toml` if it
+is there, and use **Reset attached mesh**. `dgxm restart` is needed only when
+that reset cannot confirm teardown.
+
 1. **`comfy-managed residency is on for this worker and this render carries N LoRA(s)`**
-   Turn the widget off for graphs that use LoRAs and **Reset attached mesh**, or
-   render the graph without a stack. Nothing was loaded and nothing was
-   quarantined: the refusal fires before the load.
+   Turn it off, as above, for graphs that use LoRAs, or render the graph
+   without a stack. Nothing was loaded and nothing was quarantined: the refusal
+   fires before the load.
 2. **`comfy-managed residency is on for this worker and FSDP is active for this render`**
    FSDP reshards weights into DTensors after the load while DynamicVRAM pages
-   the same weights independently on every rank. The combination is untested. Turn the widget off for FSDP topologies, or pick a topology
-   without FSDP. The driver also raises this
-   sentence at the loader node, above the footprint card, whenever the preset
-   carries `fsdp` and the widget is on. The worker's copy needs a `load_model`
+   the same weights independently on every rank. The combination is untested. Turn it off, as above, for FSDP topologies, or pick a topology without FSDP. The driver also raises this sentence at the loader node, above the footprint card, whenever the preset carries `fsdp` and this residency is on. The worker's copy needs a `load_model`
    call, so without the driver's copy a large artifact would meet a capacity
    card offering slab residency, which this residency cannot use. Both sites raise
    the same string.
@@ -4438,7 +4457,7 @@ alternative, and none of them loads, bakes or quarantines anything.
    bootstrap policy off for one call, so it refuses. Render the combination
    once through a normal single-model DGX Monarch KSampler on a topology
    resolving without FSDP so the check can prove it, then Fleet takes the exact
-   PASS; or turn `comfy_managed` off and reset the attached mesh.
+   PASS; or turn it off, as above.
 5. **`comfy_managed is a bootstrap policy and this worker process already started with it ...`**
    You changed the widget on a live actor. Use the panel's **Reset attached
    mesh** button and queue the render again. Restart the persistent Worker
@@ -4448,8 +4467,8 @@ alternative, and none of them loads, bakes or quarantines anything.
    comfy-managed capability context. The other is a **dual-model** render: under
    this residency a graph that dispatches a second, unconditional model is
    always stamped stock, because no comfy-managed check covers two models. Dual-model families are
-   therefore out of scope for this residency in this release; run them with the
-   widget off.
+   therefore out of scope for this residency in this release; turn it off, as
+   above, to run them.
 7. **`comfy-managed residency is on for this worker and the first-use identity ceremony for this combination cannot prove it`**
    The check's own proof render meets a class-K guard, and a check
    renders without accuracy waivers deliberately, so the waiver that clears that
@@ -4460,9 +4479,8 @@ alternative, and none of them loads, bakes or quarantines anything.
    after half an hour and this class-P refusal carries no panel sentence of its
    own. Then set the Init node's `auto_gate` widget to off for this graph, and
    every render is stamped rendered-under-waiver; [#67](#67-what-auto_gateoff-costs-and-what-it-does-not) says what
-   `auto_gate=off` costs. Or turn `comfy_managed` off and use **Reset attached
-   mesh**. If reset cannot confirm actor cleanup, follow its recovery message
-   before retrying.
+   `auto_gate=off` costs. Or turn it off, as above. If reset cannot confirm
+   actor cleanup, follow its recovery message before retrying.
 
    The first render of such a combination in a ComfyUI session meets the
    class-K refusal itself, with its one-click card, rather than either class-P
@@ -4583,8 +4601,8 @@ own `/system_stats` route reads torch's figures on another thread.
 
 **If a render still ends this way.** The error reads `render stalled: the
 fleet reported no progress` with `comfy_managed` on and memory to spare.
-Queue the render again (the Workers come back by themselves), or turn the
-widget off for that graph, and report it with the Worker's log
+Queue the render again (the Workers come back by themselves), or turn this
+residency off for that graph, and report it with the Worker's log
 ([#4](#4-supervisionerror--process-exited-with-non-zero-code)).
 
 ### Why a change needs an Attached mesh reset
@@ -4625,12 +4643,20 @@ The estimate is `file size + 5 GiB`, or `2.3 * file size + 5 GiB` with a
 pinned budget. It includes no legacy load arena and never charges less than
 the file. The measured 61.7 GiB artifact used an 86.3 GiB working set with
 28.4 GiB MemAvailable remaining; lazy placement did not reduce it below file
-size. Slab is forced off, so this path cannot offer slab rescue.
+size. Slab is forced off, so this path cannot offer slab rescue. The refusal
+says how much more free memory the load needs and the largest file that would
+fit. It names slab residency only with a pinned budget, where slab's one copy
+of the file fits and the two copies do not; without one the two prices are the
+same. It prices that copy over the 5 GiB floor, so with a larger
+`uma_reserve_gb` the slab check can still refuse.
 
 On UMA, DynamicVRAM sees host available memory divided by the number of GPU
 workers on that host, rather than stock `torch.cuda.mem_get_info`. Placement
-can therefore differ from stock. Watch for lowvram, partial-load, or
-models-unloaded lines on any rank.
+can therefore differ from stock. The dynamic loader prints no lowvram and no
+partial-load line. Its own line, `Model ... prepared for dynamic VRAM loading.
+NMB Staged.`, says what it staged, not what is on the device, and a weight that
+finds no room is copied again at each use without a line. So when memory is
+tight, watch the step time, MemAvailable, and `N models unloaded.` on any rank.
 
 The worker reserves only the 5 GiB floor. A larger `uma_reserve_gb` is enforced
 only by driver-side checks on the driver host, and only for the families
@@ -4651,6 +4677,13 @@ Each Worker's status carries these fields (`memory_detail` in
     aimdo_enabled: true
     weight_residency: comfy_managed
     patcher_class: ModelPatcherDynamic
+
+Four other fields read `null` under this residency: `full_load`,
+`model_loaded_weight_gib`, `lora_backup_keys` and `lora_backup_gib`, with the
+two `uncond_` ones and each slot's `full_load`. ComfyUI fills them in for its
+classic loader only. The dynamic loader's ledger counts the small weights it
+loads ahead, and it sets no flag when a large one finds no room, so before
+1.5.0 status said `full_load: true` whatever was on the device.
 
 `dgxm status` does not print them: it shows each host's service and port, the
 `mesh:` line and, when cluster.toml sets it, the FP8 matmul setting. The Worker
@@ -5136,7 +5169,10 @@ gets under `first_use`. So, with `auto_gate=off` on a single-model render:
    Fleet job still runs and still applies your LoRAs; it bakes them, at the
    residency the `lora_low_rss` tooltip describes for its OFF setting. Prove
    the combination once with the Identity Gate node or `dgxm gate` and Fleet
-   takes that exact PASS.
+   takes that exact PASS. A memory refusal of such a call names the missing
+   PASS and the gate. Where it still lists `lora_low_rss` on among what would
+   fit, it adds that the driver turned the setting off whatever the Init node
+   says, and that a PASS gives it back.
 2. **A FAILED check still quarantines.** `off` skips a missing proof, never
    a measured one. A FAIL for this exact combination and capability context,
    persisted or measured earlier in the session, turns both residency
@@ -5715,7 +5751,9 @@ partially. Every rank raises the same message. Just before it, each box's
 worker journal carries one line, `partial-load guard: local full_load=...
 world=...`, and a box that reported `False` is short. ComfyUI's own line above
 it says `loaded partially` on a short box and `loaded completely` on a whole
-one.
+one. Under comfy-managed residency the guard's line says instead that ComfyUI's
+dynamic loader reports no partial load: this check cannot see one there
+([#62](#62-comfy-managed-residency-what-the-comfy_managed-widget-does-and-everything-it-refuses)).
 
 **Cause:** ComfyUI decides how much of a model it can hold when sampling
 starts, not when the file loads, and it decides per box against the unified
@@ -5748,24 +5786,29 @@ places at sample time instead and can meet this guard.
 **Fix:** reduce memory pressure, then rerun. Load an int8 or fp8 checkpoint
 in place of bf16; turn `lora_low_rss` on so the stack bakes and the weight
 backup is freed; or run the shape on a single box, where a partial load is
-ComfyUI's ordinary correct behavior and nothing can disagree with it. The
-refusal is not waivable and has no card: going ahead would authorize ranks that
-compute different weights. The mesh survives it. The lease is consumed, not
-abandoned, so the next render dispatches on the same fleet with no recycle.
+ComfyUI's ordinary correct behavior and nothing can disagree with it. Where the
+driver had turned `lora_low_rss` off for a render with a LoRA stack, the
+refusal in most cases also says why, and what gives the setting back where
+something does. The refusal is not waivable and has no card: going ahead would
+authorize ranks that compute different weights. The mesh survives it. The lease
+is consumed, not abandoned, so the next render dispatches on the same fleet
+with no recycle.
 
 ComfyUI's own sample-time estimate can also exceed the box before any rank
 loads, and then ComfyUI offloads every weight on that box (entry 91 shows one
 such checkpoint). The render-memory preflight refuses that case before
 dispatch, and its refusal points here. It refuses at world 1 as well, because
 the estimate is per box, so the single-box remedy above does not answer it:
-reduce the resolution or use a smaller or lower-precision checkpoint. Where
-data-parallel ranks split a batch, the estimate covers one rank's share of it,
-and the refusal says so: "for one data-parallel rank's 4 of the 8 latents in
-this batch". A sequence-parallel or cfg-parallel rank samples the whole batch
-and is priced at all of it. Where the load first drops an old model, the
-reading counts what that drop frees beyond the new model's own size, and the
-refusal then reads "available once the old model is dropped and this one's 16.9
-GiB is loaded"
+reduce the resolution, frame count or batch size, or use a smaller model. A
+lower-precision file of the same model does not lower the estimate, which reads
+shapes and no weights; it helps only where the available figure is the room
+left with the model's weights loaded. Where data-parallel ranks split a batch,
+the estimate covers one rank's share of it, and the refusal says so: "for one
+data-parallel rank's 4 of the 8 latents in this batch". A sequence-parallel or
+cfg-parallel rank samples the whole batch and is priced at all of it. Where the
+load first drops an old model, the reading counts what that drop frees beyond
+the new model's own size, and the refusal then reads "available once the old
+model is dropped and this one's 16.9 GiB is loaded"
 ([#53](#53-a-render-failed-and-the-panel-is-asking-for-one-click)). Before it
 refuses, the driver unloads the models ComfyUI holds on the driver host and
 prices again
@@ -6089,9 +6132,8 @@ at its size, the loader has not priced this prompt, or another prompt ran
 beside it) and that nothing was encoded, and then says what the driver unloaded
 or released before it, only where it did. Use a shorter clip or a smaller
 canvas, or free memory on the box.
-Clearing the Sparks (Reset attached mesh) frees what the Workers hold there,
-and the next queue then runs the loader, whose refusal itemises the whole
-graph. The same check prices Reference to Video (MiniMax H3)'s reference video
+Clearing the Sparks (Reset attached mesh) frees what the Workers hold there.
+The same check prices Reference to Video (MiniMax H3)'s reference video
 at 40 GiB, and the stock loader nodes' files
 ([#56](#56-minimax-h3-render-refused-activation-footprint-preflight)). Where
 the loader charged a spend at its size in this prompt, and no other prompt has
@@ -6405,7 +6447,9 @@ the gate logs that it did not run and writes nothing, and no residency setting
 is quarantined, because a kernel choice does not implicate slab or lazy-swap
 residency. The stated limit that follows: with no PASS for that context, a sol
 render on a risky combination (a LoRA stack, or slab residency requested) runs
-under stock residency, which means baked LoRA and no slab. Renders with no LoRA
+under stock residency, which means baked LoRA and no slab. A memory refusal of
+such a render says so and names an exact attention kernel, whose first use runs
+the check, instead of the gate. Renders with no LoRA
 and no slab request are unaffected. That limit stands until a cross-kernel
 measurement verifies a tau. That instrument is separate from the check, and
 this project does not ship one.
@@ -7146,11 +7190,16 @@ old model is still loaded, or that the model loaded earlier holds memory that
 this change needs, and offers Old model in the way, click Clear and retry on that
 card, or Reset attached mesh, then queue again; moving between large models on
 one attached mesh meets this, and so does putting a new LoRA on a BF16 model
-the Workers already hold with another. For another shortfall,
+the Workers already hold with another. For another shortfall of a stock load,
 run the checkpoint slab-resident on every rank, use a pruned or quantized
-artifact, or free unified memory on the short box. For a silent rank, recycle
-the fleet from the DGX Monarch panel, or check that box, then queue again.
-Where the refusal says a rank may be slow and not gone, queue again first. For
+artifact, or free unified memory on the short box. An FSDP load, a LoRA stack's
+read and a comfy-managed load have no slab rescue, and their refusal names
+figures: how much more free memory, and the largest file or LoRA stack that
+would fit. Under FSDP a smaller quantized file can need more than the BF16 one:
+a pair charges a streamed BF16 or FP16 file 0.58 of its size and an fp8 or int8
+file 1.2 times its size. For a silent rank, recycle the fleet from the DGX
+Monarch panel, or check that box, then queue again. Where the refusal says a
+rank may be slow and not gone, queue again first. For
 an undeliverable one, follow the remedy the refusal names
 ([#2](#2-every-attach-times-out-after-one-failed-attach)). For disagreeing
 bytes the two boxes are looking at different files: confirm the checkpoint is
@@ -7282,11 +7331,11 @@ an unclassified layout before a render meets it.
    `DGXM_WAIVE_KNOWN_WRONG=shard_quant_scale`, and it grants on every render
    until it is unset. The guard is family scoped, so a grant for one family
    never silences another.
-4. If the message tells you to turn the shared scale back on, set
-   `shared_act_scale = true` in worker_args, or remove the key, and reload the
-   model. The log line `shared activation scale: N/M nvfp4 linears wrapped`
-   says whether the hook ran. On chroma this changes the message, not the
-   outcome, but the hook removes a real term.
+4. If the message says the shared scale is off here, `shared_act_scale = true`
+   in worker_args, or the key removed, and a reload of the model turn it back
+   on. The log line `shared activation scale: N/M nvfp4 linears wrapped` says
+   whether the hook ran. On chroma this does not clear the refusal, but the
+   hook removes a real term.
 
 **The off switch reaches every box.** `shared_act_scale` decides whether a rank
 issues the shared-scale collective, so since 1.5.0 every Worker sets
@@ -7805,10 +7854,13 @@ run and nothing was quarantined: the refusal lands before `_merge_and_free`
 allocates anything.
 
 **What helps.** Free unified memory that is not this render's own model
-(another resident model, the driver's own text encoder, `dgxm reap`), use a
-smaller or narrower-rank LoRA stack, or set `slab_weights=off`, which bakes the
-same stack through the stock residency's load arena instead: larger, but
-priced by the stock preflight.
+(another resident model, the driver's own text encoder, `dgxm reap`), or use a
+smaller LoRA stack. One that patches fewer of the model's weights helps most,
+because the duplicate is the size of the patched weights. A narrower rank helps
+by what it takes off the LoRA files, which the Worker already holds when it
+checks. A lower strength changes nothing, short of 0, which leaves the LoRA
+out. `slab_weights=off` is no way out at the default reserve: a stock load of
+the same file and stack needs more memory than the slab load and its bake.
 
 **What it does not mean.** It is not evidence that the LoRA price is wrong in
 general. The estimate errs high where it cannot map a target, and this backstop
@@ -10727,8 +10779,11 @@ a step. An FP8, NVFP4 or MXFP8 layer needs more than the weight (ComfyUI's
 classic forward leaves its input unquantized while a cast-time patch is
 attached), so there the render stops before sampling with a
 `[dgxm:C guard=partial_load_divergence]` message that says what was tried.
-With `lora_low_rss` on (the default on a Spark) the LoRA is baked at load time
-and none of this arises. Comfy-managed residency runs ComfyUI's
+Where the driver had turned `lora_low_rss` off, for want of an Identity Gate
+PASS, after a recorded FAIL, or by a check that could not finish, the message
+in most cases also says why, and what gives the setting back where something
+does. With `lora_low_rss` on (the default on a Spark) the LoRA is baked at load
+time and none of this arises. Comfy-managed residency runs ComfyUI's
 own patcher and was always stock. MOSS-Image's INT8 files keep the #129
 refusal until a hardware run measures a LoRA on them with this bake.
 

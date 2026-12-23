@@ -69,6 +69,11 @@ def fsdp_rung(path: str, unet_name: str, model_options: dict, world: int | None,
             checkpoint_kind=checkpoint_kind)
     except StockLoadCapacityError as exc:
         # The adapter owns the sentence; the tag comes off (a mid-card tag names no boundary).
+        # It read memory for itself, so the block takes the lower of the reading above and one
+        # made now: memory that fell in between then shows in the figures beside the sentence.
+        now = adapter.mem_available_bytes()
+        if avail is not None and now is not None:
+            avail = min(avail, now)
         return RankPrice(VERDICT_REFUSE, priced=True, reason=untagged(str(exc)), **common,
                          measured=(preflight_wall_measured(size, avail - charged, required, False)
                                    if avail is not None else None))

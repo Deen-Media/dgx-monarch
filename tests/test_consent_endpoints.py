@@ -981,7 +981,7 @@ def test_a_checkpoint_that_changed_since_the_refusal_is_refused_not_laundered(
             assert resp.status == 409
             body = await resp.json()
             assert body["ok"] is False
-            assert "checkpoint changed" in body["detail"]
+            assert "missing, changed or on a disk mounted again" in body["detail"]
         finally:
             await client.close()
 

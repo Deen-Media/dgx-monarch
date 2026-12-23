@@ -97,11 +97,16 @@ def test_every_read_fits_before_adoption_or_refuses_before_build(swap, slot, mod
     assert short.measured["required_bytes"] == FLOOR + READ
     assert short.measured["stack_read_bytes"] == READ
     if slot == "cond" and mode == "stock":
-        with pytest.raises(mesh_safety.StockLoadCapacityError, match="read the LoRA stack"):
+        with pytest.raises(mesh_safety.StockLoadCapacityError, match="read the LoRA stack") as fleet:
             capacity_agreement.decide(_fleet(short), 2, unet_name=BASE)
+        assert "What would fit: a little more free memory" in str(fleet.value)
+        assert "a LoRA stack whose files come to at most" in str(fleet.value)
+        assert "same precision" not in str(fleet.value)  # the words of an FSDP shard build
     with pytest.raises(mesh_safety.StockLoadCapacityError, match="read the LoRA stack") as raised:
         swap.ensure()
     assert "less than 0.1 GiB short" in str(raised.value)
+    assert "What would fit: a little more free memory" in str(raised.value)
+    assert "docs/TROUBLESHOOTING.md #93" in str(raised.value)
     assert parse_leading_refusal_tag(str(raised.value)).refusal_class == RefusalClass.CAPACITY
     assert swap.calls == [] and held.active_patcher is original and swap.store._stored(slot) is held
     fits, = swap.ask(FLOOR + READ)

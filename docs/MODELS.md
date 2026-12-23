@@ -22,7 +22,7 @@ Templates > dgx-monarch** in ComfyUI, or use the links below.
 
 | Model | Workflows | Before you start |
 |---|---|---|
-| [Krea2 RAW and Turbo](#model-krea2-raw-turbo) | Text-to-image | Auto picks cfg2 for FP8 and BF16 from 1.2 to 2.36 MP, including the template's CFG++ sampler at CFG 1, and Ulysses elsewhere. Reference images require `single`. |
+| [Krea2 RAW and Turbo](#model-krea2-raw-turbo) | Text-to-image | Auto picks cfg2 for FP8 and BF16 from 1.2 to 2.36 MP, including the template's CFG++ sampler at CFG 1, and Ulysses elsewhere. Reference images require `single`; for a batch of one that is a one-GPU run, Init `mode=local` with `gpus_per_host=1`. |
 | [Kroma](#model-kroma) | BF16, INT8 and two-pass 2x upscale | Uses the Krea2 loader and native shift. Start with 8 steps, CFG 1, Euler/simple. BF16, local INT8 and BF16 refinement matched their own stock references. See the [tested configurations](VALIDATION.md#evidence-kroma). |
 | [FLUX.3 Klein](#model-flux-3-klein) | Step-distilled and base text-to-image and reference editing | Needs ComfyUI 0.41.0 or newer. Start with the BF16 workflows: the INT8 files pin an approximate attention kernel. BF16 and NVFP4 Ulysses text to image up to 1536 square matched one GPU exactly. After the fused-norm parity change the five edits tested on 2026-10-16 matched stock, and text to image at 512 and 704 square matched one GPU; those edits ran BF16 at one step, and NVFP4 edits have not run since. See the [tested configurations](VALIDATION.md#evidence-flux-3-klein). |
 | [MOSS-Image SFT and Base](#model-moss-image-sft) | Text-to-image, and a JSON layout prompt on SFT | Needs ComfyUI 0.42.0 or newer. Start with the BF16 workflows: the INT8 files pin an approximate attention kernel. Keep the template's 50 Euler steps at CFG 3 on the `normal` scheduler and its Skip Layer Guidance (DGX Monarch) node, which skips layer 22 on the negative pass; cfg2 refuses while that skip is on. BF16 Ulysses matched one GPU exactly, up to 2048 square on SFT; see the [tested configurations](VALIDATION.md#evidence-moss-image-sft). |
@@ -105,7 +105,7 @@ that match the tested configurations in its model details. See
 
 | Model | single | cfg2 | Ulysses | ring | FSDP | Status | Notes |
 |---|:--:|:--:|:--:|:--:|:--:|:--:|---|
-| Krea2 (RAW+Turbo) | ✓ | ★ | ★ | 🔒 | ✓ | **HW** | Auto cfg2 covers FP8 and BF16 from 1.2 to 2.36 MP; padded ring needs a waiver; reference-image graphs use single. [Details](#model-krea2-raw-turbo) · [Workflow](../example_workflows/dgx-monarch-krea2-t2i.json) |
+| Krea2 (RAW+Turbo) | ✓ | ★ | ★ | 🔒 | ✓ | **HW** | Auto cfg2 covers FP8 and BF16 from 1.2 to 2.36 MP; padded ring needs a waiver; reference-image graphs use single, on one GPU at batch 1. [Details](#model-krea2-raw-turbo) · [Workflow](../example_workflows/dgx-monarch-krea2-t2i.json) |
 | Kroma | ✓ | 🔒 | ★ | 🔒 | ✓ | **HW** | BF16 and local INT8, pure Ulysses; BF16 2x refinement. Manual `uly2+fsdp`, batch 1; `dp2+fsdp` batch 2 **CHECK**. LoRA untested. cfg2 is measured, not the same math: on the shipped zeroed negative it read one-step NRMS 0.009 to 0.011 against one GPU at 1152 and 1536 and full renders diverged (2026-10-16), so `auto` keeps Ulysses. Padded ring needs a waiver. [Details](#model-kroma) · [Workflow](../example_workflows/dgx-monarch-kroma-t2i.json) |
 | Chroma | ✓ | ★ | ★ | ✓ | ✓ | **HW** | NVFP4 is waiver-only; Ulysses rejects effective masks. Auto cfg2 covers a prompt and a negative of different text rows below 1.64 MP, as on the shipped graph; an equal pair is measured, not the same math (BF16 NRMS 0.034 on cfg2), so `auto` keeps Ulysses for it. Two kinds of pair stay on cfg2 below 1.64 MP: FP8 from 1.2 MP up, where Ulysses runs SAGE and is not bytes equal to one GPU, and an MXFP8, NVFP4 or cast file. At 1.64 MP and above every pair takes Ulysses. [Details](#model-chroma) · [Workflow](../example_workflows/dgx-monarch-chroma-t2i.json) |
 | Radiance | ✓ | ★ | ★ | ✓ | ✓ | **HW** | cfg2 requires equal-length prompts, so `auto` skips Chroma's cfg2 rows for a Radiance pair of different text rows, a ControlNet, a timestep range or an area included: such a pair takes Ulysses, as the shipped zeroed negative does. A pair of two entries or with a ControlNet in which an entry ships a keep-mask keeps cfg2, which runs it unpadded. [Details](#model-radiance) · [Workflow](../example_workflows/dgx-monarch-radiance-t2i.json) |
@@ -176,9 +176,11 @@ Detail status (`Krea2 (RAW+Turbo)`): **HW**.
 **Tested configurations.** RAW/Turbo resident Ulysses, cfg2, and named BF16/FP8/INT8 paths, including blank-negative cfg2 and the FSDP comparisons linked below. Pure-Ulysses one-step renders on Torch Flash produced identical tensors to one GPU: RAW BF16 at 1536 and 1448 with odd and even text and image streams, at batch 2 and on the template, and the template on RAW INT8 ConvRot and Turbo FP8-scaled. Campaign K (2026-10-14) timed cfg2 on the template against one GPU and uly2: Turbo FP8-scaled at 1152, 1216, 1280, 1408 and 1536 square, plus a CFG 4.5 Euler control at 1536, RAW BF16 and RAW INT8 ConvRot at 1152, 1216, 1280 and 1536, and Turbo BF16 at 1536. Every cfg2 render read bit-identical to one GPU over the full schedule. The same campaign read the SAGE route at 1-step NRMS 0.030 to 0.058 against one GPU at 1152 to 1536. Auto now picks that route for FP8 above 2.36 MP, and from 1.2 MP at CFG 1 under a plain sampler.
 
 **Known limitations.** Reference latents refuse cfg2 and sequence parallelism;
-run reference-image renders on `single`. Padded ring needs a waiver and has no passing
-output comparison. Use NVFP4 only with the checkpoint and settings listed in
-the test results.
+run reference-image renders on `single`. On two GPUs `single` is dp2, which
+refuses a batch of one, so render one image on one GPU, with Init `mode=local`
+and `gpus_per_host=1` ([TROUBLESHOOTING #16](TROUBLESHOOTING.md#16-single-preset-refuses-because-the-latent-batch-does-not-divide-dp)).
+Padded ring needs a waiver and has no passing output comparison. Use NVFP4 only
+with the checkpoint and settings listed in the test results.
 LoRA on FSDP refuses class P: it needs `lora_low_rss` on, quantized shards
 refuse by contract, and the RAW BF16 file's fp32-stored weights refuse because
 they run as BF16. Run Krea2
@@ -295,8 +297,9 @@ text negative it matched one GPU exactly and ran 1.24x to 1.31x faster than
 Kroma by the merge record in the BF16 release's header; a Kroma file saved
 without that record reads as Krea2 and can take row 15, so select `uly2`
 there. Explicit `cfg2` still runs. [The cfg2 comparison](VALIDATION.md#kroma-cfg2)
-records the tested settings. Reference-image conditioning requires `single`; padded ring retains
-the Krea2 waiver boundary. LoRA remains untested and retains the
+records the tested settings. Reference-image conditioning requires `single`
+(for a batch of one, with `mode=local` and `gpus_per_host=1`); padded ring
+retains the Krea2 waiver boundary. LoRA remains untested and retains the
 [Krea2 restrictions](#model-krea2-raw-turbo). The full 8-step BF16 and local
 INT8 graphs at 1024×1024 matched
 their own stock one-GPU references exactly under pure Ulysses on two GPUs.

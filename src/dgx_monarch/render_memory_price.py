@@ -288,7 +288,9 @@ def refuse_render_memory(
         "not fit filled the host's memory with no OOM kill. Across ranks the partial loads "
         "also diverge, and the cross-rank divergence guard refuses only after "
         "every rank has loaded (issue #339). Reduce the resolution, frame count "
-        "or batch size, use a smaller or lower-precision checkpoint, or set "
+        "or batch size, use a smaller model (a lower-precision file of the same "
+        "model does not lower this estimate; it helps only where the available "
+        "figure is the room left with the model's weights loaded), or set "
         f"{ACTIVATION_PREFLIGHT_DISABLE_ENV}=1 to bypass this preflight "
         "(docs/TROUBLESHOOTING.md #79).",
         guard=_GUARD, waivable=False))

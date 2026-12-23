@@ -153,6 +153,16 @@ def test_a_world_one_render_is_priced_through_the_real_caller(
     assert tag.waivable is False
 
 
+def test_the_refusal_does_not_offer_a_lower_precision_file_as_a_way_out(monkeypatch):
+    """The estimate reads shapes: the same model in another precision gives the same figure."""
+    with pytest.raises(RenderMemoryPriceError) as raised:
+        rmp.preflight_render_memory(**_arm(monkeypatch, bound=137 * 2**30, avail=93 * 2**30))
+    text = str(raised.value)
+    assert "smaller or lower-precision checkpoint" not in text
+    assert "a lower-precision file of the same model does not lower this estimate" in text
+    assert "Reduce the resolution, frame count or batch size, use a smaller model" in text
+
+
 def test_the_price_raises_its_own_type_not_the_stock_load_family(monkeypatch):
     """A refusal inside a ceremony leg must not read as a load that failed.
 

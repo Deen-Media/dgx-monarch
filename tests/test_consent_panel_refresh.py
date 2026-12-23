@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -322,6 +323,48 @@ def test_failed_revoke_keeps_reason_only_for_matching_active_grant_revision():
     assert "Could not revoke: disk full" not in different["active"]
 
 
+STALE = "its checkpoint or a LoRA file is missing, changed or on a disk mounted again since you allowed this"
+
+
+@pytest.mark.parametrize("case", ["checkpoint_changed", "only_a_lora_changed", "file_missing", "disk_mounted_again"])
+def test_a_stale_row_gives_a_reason_that_holds_for_every_way_a_grant_goes_stale(monkeypatch, tmp_path, case):
+    """The driver sends one ``stale`` flag for all of these, so the row's text must be true in each."""
+    from dgx_monarch import consent_store
+
+    monkeypatch.setattr(consent_store, "MEMO_PATH", str(tmp_path / "cache" / "consent_memo.json"))
+    checkpoint, lora = tmp_path / "a_checkpoint.safetensors", tmp_path / "a_lora.safetensors"
+    for path in (checkpoint, lora):
+        path.write_bytes(b"weights")
+    context, loras = {"combo_key": "a" * 24, "weight_dtype": "default"}, (str(lora),)
+    consent_store.grant(consent_store.ConsentRecord(
+        id="1" * 32, kind="rescue-slab", target_guard="stock_load_preflight", waiver_class="C",
+        artifact=checkpoint.name, path=str(checkpoint), file_identity=consent_store.file_identity(str(checkpoint)),
+        memo_context=context, granted_at="2026-08-04 13:22:07", granted_epoch=time.time(),
+        consent_source="panel", reason="Stock residency cannot fit it.", ledger_key="waiver:rescue-slab",
+        combo_key=context["combo_key"], artifacts="b" * 64, artifacts_legacy="legacy-digest",
+        artifacts_legacy_complete=True, loras=1, lora_paths=loras,
+        lora_identities=(consent_store.file_identity(str(lora)),)),
+        consent_store.memo_key("rescue-slab", str(checkpoint), context, loras))
+    fresh = consent_store.list_active()
+    if case == "file_missing":
+        checkpoint.unlink()
+    elif case == "disk_mounted_again":
+        recorded = consent_store.file_identity
+
+        def on_a_new_device_number(path):
+            device, rest = recorded(path).split(":", 1)
+            return f"{int(device) + 1}:{rest}"
+
+        monkeypatch.setattr(consent_store, "file_identity", on_a_new_device_number)
+    else:
+        (lora if case == "only_a_lora_changed" else checkpoint).write_bytes(b"other weights")
+    gone = consent_store.list_active()
+    assert [row["stale"] for row in (*fresh, *gone)] == [False, True]
+    allowed, stale = _run_panel([{"payload": _payload(active=fresh)}, {"payload": _payload(active=gone)}])
+    assert checkpoint.name in allowed["active"] and "since you allowed this" not in allowed["active"]
+    assert STALE in stale["active"]
+
+
 def test_malformed_pending_entries_warn_without_hiding_valid_siblings():
     (shown,) = _run_panel([
         {"payload": _payload(pending=[{"id": "p-bad", "key": "k-bad"}, None, card("p-good")]),
@@ -334,7 +377,7 @@ def test_malformed_pending_entries_warn_without_hiding_valid_siblings():
 
 ALLOW = "Load with slab residency"
 AGAIN = "Queue this graph again"
-CHANGED = ("the checkpoint changed (or a LoRA in its stack changed) since this question was asked; "
+CHANGED = ("the checkpoint or a LoRA file is missing, changed or on a disk mounted again since this question was asked; "
            "queue the render again")
 FULL = "consent could not be saved: No space left on device"
 

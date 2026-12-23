@@ -332,8 +332,9 @@ def _submit_render_guarded(
             resolved_topology=topo,
             resolved_attention=sample_attention,
         )
-        refusal_lead.note_if_slab_dropped(model.mesh.worker_args, authorization.worker_args,
-                                          state=forced_stock_state(request, topo))
+        refusal_lead.note_if_slab_dropped(
+            model.mesh.worker_args, authorization.worker_args, state=forced_stock_state(request, topo), handle=handle,
+            attention=sample_attention, models=(authorization.model_request, request.get("uncond_model")))
 
         # Under comfy-managed residency a dual-model request runs no ceremony
         # (nodes/gate_dual.py), so a blocked ceremony is not what refuses it.

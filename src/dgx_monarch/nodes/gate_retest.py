@@ -283,7 +283,7 @@ def cut_twice(model: Any, uncond: dict | None, token: tuple[str, ...], *,
             RefusalClass.PHYSICS,
             f"{head}, and comfy-managed residency has no stock residency to fall back to. "
             "What works instead: run the Identity Gate node on this graph to try the check "
-            "again, or turn the Init node's comfy_managed widget off.",
+            f"again, or {residency_mode.TURN_OFF}.",
             troubleshooting=residency_mode.TROUBLESHOOTING))
     _mark(refused)
     setattr(refused, CAP, True)

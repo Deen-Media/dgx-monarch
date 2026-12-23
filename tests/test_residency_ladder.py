@@ -820,6 +820,15 @@ def test_a_slab_rung_that_does_not_fit_is_refused_and_offers_no_card(
     assert "nothing was loaded and nothing was quarantined" in message
 
 
+def test_a_short_slab_does_not_offer_to_drop_the_page_cache(monkeypatch):
+    """The price reads MemAvailable, which already counts the cache."""
+    _slab_probe(monkeypatch, SLAB_SHORT)
+    with pytest.raises(mesh_safety.StockLoadCapacityError) as raised:
+        _resolve(slab_weights=True)
+    assert "drop caches" not in str(raised.value)
+    assert "stop co-resident LLM servers, dgxm reap" in str(raised.value)
+
+
 def test_a_consent_memo_is_not_spent_on_a_slab_that_does_not_fit(monkeypatch):
     """The consent is untouched, and the refusal is the plain capacity one.
 
@@ -1016,6 +1025,10 @@ def test_final_stock_wall_reprices_the_full_stock_fit(monkeypatch):
 
     assert f"{short.required_gib} GiB" in str(raised.value)
     assert "5.0 GiB host floor" in str(raised.value)
+    # Class C names what would fit: this one used to end at the shortfall.
+    text = str(raised.value)
+    assert f"What would fit: {-short.headroom_gib:.1f} GiB more free memory" in text
+    assert "a pruned or quantized file" in text and "docs/TROUBLESHOOTING.md #53" in text
 
 
 @pytest.mark.parametrize(
@@ -1051,6 +1064,8 @@ def test_final_fsdp_wall_reprices_the_shared_kind_aware_price(
     assert measured["checkpoint_bytes"] == 10 * (1 << 30)
     assert measured["mem_available_bytes"] == required - 1
     assert expected in str(raised.value)
+    assert "What would fit: a little more free memory" in str(raised.value)
+    assert "docs/TROUBLESHOOTING.md #53" in str(raised.value)
 
 
 def test_the_card_names_no_lever_it_cannot_prove_exists(monkeypatch):

@@ -1069,3 +1069,25 @@ def test_driver_footprint_is_a_leaf_module():
         pytest.fail(f"driver_footprint must stay a leaf, imports {hits}")
     if len(path.read_text().splitlines()) > 500:
         pytest.fail("driver_footprint must stay under the 500-line rule")
+
+
+def test_the_ltx_split_option_is_true_on_four_sparks():
+    """uly2 or ring2 at world 4 leaves data-parallel ranks, which refuse LTX's
+    audio and video latent, and it shards the rows less than uly4 does."""
+    ltx = driver_footprint.DRIVER_STACK_FAMILIES["ltx"]
+    estimate = driver_footprint.estimate_driver_footprint(
+        profile=ltx, mem_available=int(20.0 * _GIB), weight_bytes=DIT_REF2VA_INT8)
+    message = driver_footprint.render_refusal(estimate, "x.safetensors", ltx)
+    assert "world 2" not in message
+    assert "whose degree is the whole world (uly2 on two, uly4 on four)" in message
+
+
+@pytest.mark.parametrize("family", sorted(driver_footprint.DRIVER_STACK_FAMILIES))
+def test_no_refusal_offers_to_drop_the_page_cache(family):
+    """The refusal compares with MemAvailable, which already counts the cache."""
+    profile = driver_footprint.DRIVER_STACK_FAMILIES[family]
+    estimate = driver_footprint.estimate_driver_footprint(
+        profile=profile, mem_available=int(20.0 * _GIB), weight_bytes=DIT_REF2VA_INT8)
+    message = driver_footprint.render_refusal(estimate, "x.safetensors", profile)
+    assert "MemAvailable" in message and "cache" not in message
+    assert "stop co-resident LLM servers, dgxm reap" in message

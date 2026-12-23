@@ -16,6 +16,7 @@ from ..runtime_provenance import (
 )
 from ..runtime_provenance import runtime_provenance_snapshot as _runtime_snapshot
 from ..transfer_utils import failure_summary
+from . import partial_load_guard
 
 log = get_logger(__name__)
 
@@ -444,7 +445,10 @@ def _patcher_figures(patcher) -> dict[str, Any]:
 
     A backup weight counts at its stored bytes (``nbytes``), as ComfyUI's own
     ``module_size`` counts: a quantized wrapper's storage, not its dequantized size.
+    Under comfy-managed residency these figures measure nothing, so each is None.
     """
+    if not partial_load_guard.reports_residency(patcher):
+        return dict.fromkeys(("lora_backup_keys", "lora_backup_gib", "model_loaded_weight_gib", "full_load"))
     vals = list(getattr(patcher, "backup", {}).values())  # snapshot: status is lock-free
     backup_bytes = sum(
         int(w.nbytes) for bk in vals if (w := getattr(bk, "weight", None)) is not None and hasattr(w, "nbytes"))

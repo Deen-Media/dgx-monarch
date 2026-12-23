@@ -64,7 +64,8 @@ KREA2_REF_LATENTS_REFUSAL_MESSAGE = refusal(
     "tokens onto the image stream, and ref_latents_method='index_timestep_zero' "
     "modulates every block at a global token boundary; neither survives sequence "
     "sharding or cfg-parallel padding. Run reference-image renders on topology 'single' "
-    "(docs/MODELS.md).",
+    "(for a batch of one, single needs mode=local with gpus_per_host=1; docs/MODELS.md).",
+    troubleshooting=16,
 )
 
 
@@ -85,7 +86,8 @@ def _krea2_reject_global_span_features(model, ref_latents, transformer_options,
         raise UnsupportedModelError(
             "krea2: a 'post_input' patch rewrites the GLOBAL img/txt token streams and their "
             f"position ids before the block loop, which the {path} distributed forward cannot apply "
-            "faithfully. Run this workflow on topology 'single'."
+            "faithfully. Run this workflow on topology 'single' (for a batch of one, single "
+            "needs mode=local with gpus_per_host=1)."
         )
     # The cfg path publishes complete q/k/v. The SP path would expose rank-local
     # tensors and indices, so reject those hooks rather than change their domain.
@@ -96,7 +98,8 @@ def _krea2_reject_global_span_features(model, ref_latents, transformer_options,
                     f"krea2: an '{hook}' patch receives q/k/v for the whole sequence in stock "
                     "comfy, but under sequence parallelism each rank holds only its own shard, "
                     "so the patch would see rank-local tokens and indices. Run this workflow on "
-                    "topology 'cfg2' or 'single'."
+                    "topology 'cfg2' or 'single' (for a batch of one, single needs mode=local "
+                    "with gpus_per_host=1)."
                 )
 
 

@@ -1171,6 +1171,27 @@ sections after them list every change.
   and its no-room sentence quotes the same window and figure as the lead
   ([TROUBLESHOOTING #52](docs/TROUBLESHOOTING.md#52-driver-side-footprint-preflight-refused-a-render),
   [#53](docs/TROUBLESHOOTING.md#53-a-render-failed-and-the-panel-is-asking-for-one-click)).
+- Fix: several refusals offered a setting or a step that changes nothing. A
+  Fleet node on the Init defaults with no Identity Gate PASS refused for memory
+  and asked for `slab_weights=on`, which Fleet turned off again on the next
+  queue; it now names the missing PASS and the gate. A LoRA stack that ran with
+  `lora_low_rss` off for want of a PASS, or after a recorded FAIL, was told
+  only to turn the default back on; the refusal now also says why it was off
+  and what gives it back. Under a SOL_ATTN kernel, where no identity check
+  runs, both refusals name an exact kernel and not the gate. After an identity
+  check that could not finish, both name that check and the ComfyUI restart
+  that clears it, but not for a setting that cluster.toml holds off. With
+  `lora_low_rss` off no Worker runs slab, so a memory refusal that asked for
+  `slab_weights=on` now asks for `lora_low_rss=on` first, or for both where
+  both are off. The render memory check no longer offers a lower-precision
+  file, which does not lower its estimate. The Chroma NVFP4 refusal puts the
+  options that work first and says that `shared_act_scale` does not clear it.
+  The refusal of a guide encode on the driver no longer says that a queue after
+  Reset attached mesh runs the loader, because ComfyUI keeps the loader's
+  output. CPU tests; not run on hardware ([TROUBLESHOOTING #53](docs/TROUBLESHOOTING.md#53-a-render-failed-and-the-panel-is-asking-for-one-click),
+  [#79](docs/TROUBLESHOOTING.md#79-a-cross-spark-render-refuses-because-the-ranks-disagree-about-weight-residency),
+  [#84](docs/TROUBLESHOOTING.md#84-a-sol-attn-render-refuses-with-a-waiver-card-or-stalls-on-its-first-call),
+  [#95](docs/TROUBLESHOOTING.md#95-a-sharded-nvfp4-render-refuses-with-a-waiver-card-about-activation-scales)).
 - A load that does not fit because a model loaded earlier is still
   held now says so: "the old model (<name>) is still loaded on <box>". When a
   clear of the attached mesh would make room on every short box, the panel
@@ -1334,6 +1355,9 @@ sections after them list every change.
 - The ComfyUI panel's "always" box belongs to one card: a card that replaces
   one dismissed here or answered in another tab, or one whose dismiss
   failed, starts unchecked, and the same card keeps its check across polls.
+- A greyed row under Consents and waivers says that its checkpoint or a LoRA
+  file is missing, changed or on a disk mounted again. It said the checkpoint
+  had changed in every case ([TROUBLESHOOTING #53](docs/TROUBLESHOOTING.md#53-a-render-failed-and-the-panel-is-asking-for-one-click)).
 - When Studio cannot cancel a running job because the driver has no
   prompt-specific route, every request that joined the cancellation stays
   unspent, as the first one did. Before, a second request that joined while the
@@ -2955,8 +2979,19 @@ sections after them list every change.
   proves a shard build on the driver's box. They charged the whole file, so a
   first render the loader admitted could be refused one node later. Both
   sites call the one rule; where it proves no shard build both charge the
-  whole file. CPU tests; not run on hardware
-  ([TROUBLESHOOTING #52](docs/TROUBLESHOOTING.md#52-driver-side-footprint-preflight-refused-a-render)).
+  whole file. CPU tests; not run on hardware ([TROUBLESHOOTING #52](docs/TROUBLESHOOTING.md#52-driver-side-footprint-preflight-refused-a-render)).
+- Fix: several refusals named a way out that is refused as well, or that cannot
+  help. A Krea2 render with reference latents was sent to topology `single`,
+  which on two GPUs is dp2 and refuses a batch of one; that refusal, the one
+  for audio and video latents, and the Krea2 and LTX texts now name the one-GPU
+  run, Init `mode=local` with `gpus_per_host=1`. On four Sparks the MiniMax H3
+  and LTX refusals offered a two-rank layout; they now name a preset whose
+  degree is the whole world, `uly4` there. The driver, slab and LoRA bake
+  capacity refusals no longer offer to drop the page cache, which their
+  MemAvailable reading already counts, and the bake refusal no longer offers
+  `slab_weights=off`, which needs more memory. The FSDP price past world 2 now
+  says that it charges a pair's half and not the rank's own share. Only the
+  words changed. CPU tests ([TROUBLESHOOTING #16](docs/TROUBLESHOOTING.md#16-single-preset-refuses-because-the-latent-batch-does-not-divide-dp)).
 - Fix: with `lora_low_rss` off the loader node and the render-site footprint
   check charge the stock host copy, as they do for `slab_weights=off`. The
   Worker turns slab off without `lora_low_rss` and loads stock, but the
@@ -4995,6 +5030,21 @@ sections after them list every change.
   restarted, as the UNET Loader's eager load does. It refused on every queue
   while ComfyUI kept the loader's output
   ([TROUBLESHOOTING #2](docs/TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach)).
+- Refusals about comfy-managed residency now say how to leave it wherever it
+  was turned on: turn the Init node's `comfy_managed` widget off, or remove
+  `comfy_managed` from `cluster.toml`, and reset the attached mesh. Several
+  named the widget alone, which changes nothing when the file sets the key, and
+  asked for `dgxm restart` where the reset is enough. Worker status no longer
+  calls a comfy-managed model fully loaded: `full_load`,
+  `model_loaded_weight_gib` and the LoRA backup figures are null there, since
+  ComfyUI's dynamic loader does not report them, and the partial-load guard's
+  journal line says so. The capacity refusals of an FSDP load, of a LoRA
+  stack's read and of a comfy-managed load now say what would fit, in figures,
+  on the fleet card and on one box, and so does the last stock check before a
+  load. The comfy-managed one offers slab residency only where one copy of the
+  file fits over the 5 GiB host floor; a larger `uma_reserve_gb` can still
+  refuse it. No price and no limit changed ([TROUBLESHOOTING #62](docs/TROUBLESHOOTING.md#62-comfy-managed-residency-what-the-comfy_managed-widget-does-and-everything-it-refuses),
+  [#93](docs/TROUBLESHOOTING.md#93-a-multi-rank-render-refuses-before-any-rank-loads-and-names-a-box)).
 
 ### Development
 

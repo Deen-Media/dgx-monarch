@@ -2750,11 +2750,48 @@ prompt error keeps names the box on its own first line ("On the sibling, actor
 call dgxm_worker.load_model failed."), by the rule under "A Worker's own
 refusal says here". When the driver
 sends a render on stock although `slab_weights=on`, for want of an Identity
-Gate PASS, after a failed authorization, for a second model, or from Fleet,
-the Worker sees only the setting arrive off; the same seam replaces its
-"slab_weights is off" clause and its "set slab_weights=on" option with that
-cause, and with the Identity Gate run where its stock reference fits as the
-remedy where a PASS would help.
+Gate PASS, after a recorded FAIL or a failed authorization, for a second model,
+or from Fleet, the Worker sees only the setting arrive off; the same seam
+replaces its "slab_weights is off" clause and its "set slab_weights=on" option
+with that cause, and with the Identity Gate run where its stock reference fits
+as the remedy where a PASS would help. On Fleet it does so on
+`slab_weights=auto` too, because a Fleet call runs no check and would send
+`slab_weights=on` off again. In a normal render on auto the Worker's words
+stand, because `slab_weights=on` is there a context of its own that the
+render's first use checks. Under a SOL_ATTN kernel nothing checks it, so auto
+is covered there too, and the remedy is an exact attention kernel and not the
+gate. Nothing checks it for a pair of models on a cfg-parallel topology either,
+so auto is covered there as well, with no remedy.
+
+Where the graph or cluster.toml turned `lora_low_rss` off, the Worker turns
+slab off itself, whatever `slab_weights` says (`residency_mode.slab_request`),
+so neither `slab_weights=on` nor a PASS nor a restart brings slab back. The
+stock text then names that setting as the cause and `lora_low_rss=on` as the
+first step, or both settings where `slab_weights` is turned off too, with the
+gate, the exact kernel or the pair's first use as the next, also where the
+driver turned nothing off. A pair of models with no way back to slab keeps its
+own cause. The fleet's own refusal, raised before any rank loads, prints the
+options without the Worker's sentence on slab, so there the cause goes ahead of
+them.
+
+A Worker's text that asks for `lora_low_rss` on keeps that option and gets one
+sentence more where the driver had turned the setting off for one of the same
+reasons: the cause, and what gives the setting back where something does. The
+text of ranks that disagree about weight residency gets it only where the
+dispatch is known to carry a LoRA stack, because a render without one meets the
+same text. A FAIL of a pair of models is named with no remedy, because the
+first use does not check that pair again and the gate node proves one model.
+
+After an identity check that could not finish, both settings are off on the
+Init node for the session and Identity Gate runs with them off, so both kinds
+of text name that check and the restart that clears it
+(`gate_quarantine_scope.session_blocker`). Apart from a stock text under
+`lora_low_rss` off, a setting that the graph or cluster.toml turned off keeps
+the Worker's words, and after such a check that is read from the graph as it
+stood before. Three cases keep them although the driver turned the setting off:
+a ledger that cannot be read, a pair of models under `auto_gate=off`, and
+`lora_low_rss` after an unfinished check on a graph that had set `slab_weights`
+off itself.
 
 `refusal.GUARDS` is the frozen guard vocabulary shared by the refusal sites,
 the consent subsystem and the WAIVER row's `target_guard` field. A guard
@@ -3103,8 +3140,13 @@ It starts ComfyUI's DynamicVRAM and delegates weight placement to ComfyUI.
 It has no `auto` value and takes precedence over the request-level choices.
 It forces both residency optimizations off and refuses LoRA stacks, FSDP,
 dual-model renders, Fleet calls without an exact PASS, and RDMA latent return.
-It writes no capacity certificate or capacity audit row because it performs
-no byte verification.
+It writes no capacity certificate or capacity audit row because it performs no
+byte verification. The Init widget and `cluster.toml` can each turn it on and
+an omitted widget leaves the file's value, so every text that says how to leave
+it takes its words from `residency_mode.TURN_OFF` or spells them out, and a
+test holds each to both places. ComfyUI's dynamic patcher sets no partial-load
+flag and its ledger counts only the weights it loads ahead, so Worker status
+reports those figures as null rather than as a full load.
 
 Its Gate run tests repeatability within comfy-managed residency. It cannot
 compare against classic residency in the same process: DynamicVRAM installs
@@ -3690,10 +3732,9 @@ driver prices the spend at the node that makes it (`driver_spend_price.py`):
   ComfyUI's models, it says only where that ran, as every render-site refusal
   does (`driver_unload.py`). Its remedies are a shorter clip, a smaller canvas
   or file, and memory freed on the box; clearing the Sparks frees what the
-  Workers hold there, and the next queue then runs the loader, whose refusal
-  itemises the whole graph.
-  A spend it admits logs one line with its charge and room.
-  `DGXM_DISABLE_DRIVER_SPEND_PRICE=1` on the driver turns it off, for
+  Workers hold there. It leaves ComfyUI's node cache alone, so a kept loader
+  does not run again for it. A spend it admits logs one line with its charge
+  and room. `DGXM_DISABLE_DRIVER_SPEND_PRICE=1` on the driver turns it off, for
   diagnosis. A class another pack registers over one of these names is not
   wrapped, and the first loader price in the process logs a WARNING naming it.
 - **Not priced.** VAE loader nodes, 6 GiB at most here, under the floor's
@@ -3790,7 +3831,10 @@ file-backed rows into shards rather than copying the file, so it retains no
 legacy arena either. The loader node charges that placement one rank's share
 times `driver_footprint.FSDP_SHARD_BUILD_FACTOR`, plus the pinned bounce
 buffer the build allocates, and drops the arena term; the text encoder, the
-VAEs, the reference encodes and the activations are unchanged. Five facts
+VAEs, the reference encodes and the activations are unchanged. No world past 2
+has been measured, so a larger one is charged the pair's half of the file
+(`driver_footprint.fsdp_shard_fraction`), and the note on the card gives that
+half beside the `1/world` a rank holds. Five facts
 decide it, all on the driver before any RPC: the preset declares fsdp, the
 world resolves to 2 or more, the driver host holds one of the shards and not
 several (`gpus_per_host` is 1; a host running two ranks holds two shards, and
@@ -3909,6 +3953,17 @@ bound or its floor.
 | the driver host's own stack | the transient and settled windows above, one rank's share where a shard build is declared; under `auto` the transient window carries the driver models the graph loads | `nodes/loader_preflight.preflight_loader_footprint` and `nodes/render_preflight`, both over `driver_footprint.estimate_driver_footprint`, which prices a declared shard build through `driver_footprint.fsdp_shard_build_bytes` |
 | every rank at once | the leanest rank's row, before any rank allocates | `capacity_agreement.collect` and `capacity_agreement.decide` |
 | a model in the way | nothing: it prices no load, it decides whether a refusal offers a clear, from what a clear would give back on each short box | `old_model.rank_gain`, `old_model.fleet_offer` and `actor/actor_footprint.arena_bytes` |
+
+The prices with no slab rescue (the FSDP shard build, a classic LoRA stack's
+read and the comfy-managed load) take the refusal's "What would fit" from their
+own measured block (`actor/wall_remedy.py`), in each of the Worker's checks and
+on the fleet card alike. A quote row carries no words for it. The sharding
+check reads memory for itself, so when it refuses, the block takes the lower of
+its own reading and a new one, and the figures show memory that fell in
+between. The block does not carry `uma_reserve_gb`, so the comfy-managed
+refusal prices slab over the 5 GiB floor. A file size is named at the price
+that refused, because half the bytes are no remedy where the smaller file is
+priced higher.
 
 CPU tests require `actor/capacity_quote.UNPRICED_RUNGS` to stay empty. They also compare this table's internal residency names and function names with the source, rejecting missing rows and stale function references. ComfyUI's sample-time memory accounting is separate from these residency choices. A slab or an FSDP shard runs ComfyUI's full load once its weights are
 resident (`actor/resident_ledger.declare`), and a

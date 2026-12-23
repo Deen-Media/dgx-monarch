@@ -30,6 +30,7 @@ from ..log import get_logger
 from ..mesh import MeshHandle
 from ..topology import Topology
 from ..worker_runtime import WorkerRuntimeMismatch
+from . import refusal_lead
 from .gate_identity import model_with_worker_overrides
 from .gate_quarantine_scope import combination_label
 
@@ -184,6 +185,11 @@ def _enforce_persisted_quarantine(
         "worker cannot change it for one dispatch"
         if residency_mode.WORKER_ARG in levers else "",
     )
+    # The clone carries the settings off, so only this step still knows what was asked for.
+    refusal_lead.note_if_slab_dropped(
+        model.mesh.worker_args, quarantined.mesh.worker_args, effective=effective,
+        state="fail" if uncond is None else refusal_lead.DUAL_FAILED,
+        context=None if uncond is None else failed_label, models=({"loras": model.loras}, uncond))
     try:
         from ..telemetry import emit
 

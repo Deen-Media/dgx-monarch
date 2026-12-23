@@ -510,7 +510,7 @@ copied from historical evidence.
    and compile preparation. The sole authoritative live-precision scan runs
    after that preparation and immediately before the first FSDP parameter
    mutation; direct calls use the same path. This is enforced by
-   [`store_fsdp.py:112-129`](../src/dgx_monarch/actor/store_fsdp.py#L112-L129 "anchor:validate_injection") and
+   [`store_fsdp.py:111-128`](../src/dgx_monarch/actor/store_fsdp.py#L111-L128 "anchor:validate_injection") and
    [`fsdp.py:369-430`](../src/dgx_monarch/adapters/fsdp.py#L369-L430 "anchor:apply_fsdp_capacity_mode"), with one-scan and same-patcher drift coverage in
    [`test_fsdp_capacity.py:1228-1228`](../tests/test_fsdp_capacity.py#L1228-L1228 "anchor:test_worker_runs_one_live_precision_scan_after_preparation"),
    [`test_fsdp_capacity.py:1258-1258`](../tests/test_fsdp_capacity.py#L1258-L1258 "anchor:test_worker_live_scan_observes_same_patcher_model_replacement"), and
@@ -579,7 +579,7 @@ copied from historical evidence.
    carries it. The two residency levers go off on a per-dispatch clone, so
    other checkpoints on the same Init node keep their own; `comfy_managed`, a
    bootstrap policy, goes off for the whole Init node. Both happen at
-   [`render_quarantine.py:77-184`](../src/dgx_monarch/nodes/render_quarantine.py#L77-L184 "anchor:_enforce_persisted_quarantine").
+   [`render_quarantine.py:78-190`](../src/dgx_monarch/nodes/render_quarantine.py#L78-L190 "anchor:_enforce_persisted_quarantine").
    Lever selection, successful row content, and exact-row recovery are covered by
    [`test_gate_orchestration.py:355-445`](../tests/test_gate_orchestration.py#L355-L445 "anchor:test_canonical_failure_quarantines_and_persists"),
    [`test_gate_orchestration.py:1252-1278`](../tests/test_gate_orchestration.py#L1252-L1278 "anchor:test_persisted_fail_quarantines_fresh_model_before_setup"),
@@ -599,7 +599,7 @@ copied from historical evidence.
    an exact separately scoped world-1 `pass` carries a risky-residency grant;
    every other state, lookup error, and source-manifest failure forces `slab_weights=False` and
    `lora_low_rss=False` for that call. Driver authorization is
-   [`fleet_policy.py:26-156`](../src/dgx_monarch/nodes/fleet_policy.py#L26-L156 "anchor:_fleet_worker_policy"). The grant
+   [`fleet_policy.py:27-163`](../src/dgx_monarch/nodes/fleet_policy.py#L27-L163 "anchor:_fleet_worker_policy"). The grant
    carries the exact source-bound Gate token. It is validated against context,
    world, policy, full requests, artifacts, selected-worker parity, and finally
    recomputed from the worker's source identity before load and adoption at
@@ -693,7 +693,7 @@ copied from historical evidence.
     Authorization, setup binding, driver validation, and
     worker revalidation are
     [`gate_identity.py:346-485`](../src/dgx_monarch/nodes/gate_identity.py#L346-L485 "anchor:authorize_normal_render"),
-    [`render_submit.py:233-488`](../src/dgx_monarch/nodes/render_submit.py#L233-L488 "anchor:_submit_render_guarded"),
+    [`render_submit.py:233-489`](../src/dgx_monarch/nodes/render_submit.py#L233-L489 "anchor:_submit_render_guarded"),
     [`mesh_residency.py:96-161`](../src/dgx_monarch/mesh_residency.py#L96-L161 "anchor:assert_normal_render_residency_mode"),
     [`mesh_residency.py:253-397`](../src/dgx_monarch/mesh_residency.py#L253-L397 "anchor:assert_normal_render_residency_grant"),
     [`mesh_rpc.py:324-472`](../src/dgx_monarch/mesh_rpc.py#L324-L472 "anchor:verify_request_artifacts"), and
@@ -725,7 +725,7 @@ copied from historical evidence.
     [`gate_process_verdicts.py:81-82`](../src/dgx_monarch/nodes/gate_process_verdicts.py#L81-L82 "anchor:process_gate_verdict_locked"),
     [`auto_gate.py:208-272`](../src/dgx_monarch/nodes/auto_gate.py#L208-L272 "anchor:auto_gate_required"),
     [`auto_gate.py:279-496`](../src/dgx_monarch/nodes/auto_gate.py#L279-L496 "anchor:maybe_auto_gate"), and
-    [`fleet_policy.py:26-156`](../src/dgx_monarch/nodes/fleet_policy.py#L26-L156 "anchor:_fleet_worker_policy").
+    [`fleet_policy.py:27-163`](../src/dgx_monarch/nodes/fleet_policy.py#L27-L163 "anchor:_fleet_worker_policy").
     Damage-triggered cache refusal/reproof, unconsumable-PASS denial, Fleet
     refusal, bounded positive-cache eviction, and non-evicting denial are covered by
     [`test_gate_orchestration.py:207-232`](../tests/test_gate_orchestration.py#L207-L232 "anchor:test_auto_gate_ignores_cached_pass_when_ledger_damage_is_unhealed"),
@@ -984,7 +984,7 @@ copied from historical evidence.
   boundaries are
   [`gate_identity.py:288-301`](../src/dgx_monarch/nodes/gate_identity.py#L288-L301 "anchor:model_for_request"),
   [`gate_identity.py:346-485`](../src/dgx_monarch/nodes/gate_identity.py#L346-L485 "anchor:authorize_normal_render"),
-  [`render_submit.py:233-488`](../src/dgx_monarch/nodes/render_submit.py#L233-L488 "anchor:_submit_render_guarded"),
+  [`render_submit.py:233-489`](../src/dgx_monarch/nodes/render_submit.py#L233-L489 "anchor:_submit_render_guarded"),
   [`mesh_rpc.py:324-472`](../src/dgx_monarch/mesh_rpc.py#L324-L472 "anchor:verify_request_artifacts"),
   [`worker_authorization.py:9-65`](../src/dgx_monarch/actor/worker_authorization.py#L9-L65 "anchor:verify_sample_artifact_authorization"), and
   [`worker_authorization.py:145-155`](../src/dgx_monarch/actor/worker_authorization.py#L145-L155 "anchor:assert_resident_artifact_identity"), with source-skew coverage in
@@ -1055,7 +1055,7 @@ copied from historical evidence.
   [`gate_ledger.py:186-230`](../src/dgx_monarch/gate_ledger.py#L186-L230 "anchor:entries_with_integrity"),
   [`gate_ledger.py:256-272`](../src/dgx_monarch/gate_ledger.py#L256-L272 "anchor:lookup_with_integrity"),
   [`gate_identity.py:346-485`](../src/dgx_monarch/nodes/gate_identity.py#L346-L485 "anchor:authorize_normal_render"), and
-  [`fleet_policy.py:26-156`](../src/dgx_monarch/nodes/fleet_policy.py#L26-L156 "anchor:_fleet_worker_policy").
+  [`fleet_policy.py:27-163`](../src/dgx_monarch/nodes/fleet_policy.py#L27-L163 "anchor:_fleet_worker_policy").
 - Process-local FAIL, INCONCLUSIVE, and ERROR verdicts are retained separately
   from the bounded positive cache. They override an older durable PASS for
   normal and Fleet calls until a later successful exact ceremony atomically
@@ -1214,7 +1214,7 @@ copied from historical evidence.
   integration, ownership, refusal, status, platform binding, and release are
   [`comfy_bridge.py:161-267`](../src/dgx_monarch/actor/comfy_bridge.py#L161-L267 "anchor:slab_load"),
   [`comfy_bridge.py:270-329`](../src/dgx_monarch/actor/comfy_bridge.py#L270-L329 "anchor:load_diffusion_model_slab"),
-  [`model_store.py:233-320`](../src/dgx_monarch/actor/model_store.py#L233-L320 "anchor:ensure"),
+  [`model_store.py:234-321`](../src/dgx_monarch/actor/model_store.py#L234-L321 "anchor:ensure"),
   [`slab_lifetime.py:22-22`](../src/dgx_monarch/actor/slab_lifetime.py#L22-L22 "anchor:_RETAINED_FAILED_LOAD_SLABS"),
   [`slab_lifetime.py:28-28`](../src/dgx_monarch/actor/slab_lifetime.py#L28-L28 "anchor:_RETAINED_FAILED_LOAD_RESOURCES"),
   [`slab_lifetime.py:32-32`](../src/dgx_monarch/actor/slab_lifetime.py#L32-L32 "anchor:_FAILED_LOAD_CLEANUP_POISONED"),
@@ -1238,10 +1238,10 @@ copied from historical evidence.
   [`slab.py:395-439`](../src/dgx_monarch/actor/slab.py#L395-L439 "anchor:close"),
   [`slab_lifetime.py:203-252`](../src/dgx_monarch/actor/slab_lifetime.py#L203-L252 "anchor:release_after_explicit_unload"),
   [`slab_lifetime.py:255-378`](../src/dgx_monarch/actor/slab_lifetime.py#L255-L378 "anchor:cleanup_failed_load"),
-  [`model_store.py:361-410`](../src/dgx_monarch/actor/model_store.py#L361-L410 "anchor:_drop"),
-  [`model_store.py:435-435`](../src/dgx_monarch/actor/model_store.py#L435-L435 "anchor:unload_all"),
-  [`model_store.py:437-446`](../src/dgx_monarch/actor/model_store.py#L437-L446 "anchor:release_retained_cleanup"), and
-  [`model_store.py:462-472`](../src/dgx_monarch/actor/model_store.py#L462-L472 "anchor:snapshot").
+  [`model_store.py:362-411`](../src/dgx_monarch/actor/model_store.py#L362-L411 "anchor:_drop"),
+  [`model_store.py:436-436`](../src/dgx_monarch/actor/model_store.py#L436-L436 "anchor:unload_all"),
+  [`model_store.py:438-447`](../src/dgx_monarch/actor/model_store.py#L438-L447 "anchor:release_retained_cleanup"), and
+  [`model_store.py:463-474`](../src/dgx_monarch/actor/model_store.py#L463-L474 "anchor:snapshot").
   Retention, refusal, and recovery are covered by
   [`test_slab.py:258-281`](../tests/test_slab.py#L258-L281 "anchor:test_close_attempts_annex_after_primary_arena_failure"),
   [`test_slab.py:1140-1151`](../tests/test_slab.py#L1140-L1151 "anchor:test_close_retains_live_export_until_retry"),

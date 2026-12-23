@@ -335,7 +335,9 @@ function activeRowNode(row) {
     // checkpoint apart: without it the ring2 and uly2+ring2 waivers read alike.
     const text = `${row.style === "accuracy" ? "⚠ " : ""}${row.kind} · ${row.artifact}`
         + (row.context ? ` · ${row.context}` : "")
-        + (row.stale ? " · checkpoint changed since you allowed this" : "")
+        + (row.stale
+            ? " · its checkpoint or a LoRA file is missing, changed or on a disk mounted again since you allowed this"
+            : "")
         + (row.grantedBy ? ` · ${row.grantedBy}` : "");
     const style = row.style === "accuracy" ? `color:${ACCURACY};` : "";
     line.appendChild(el("span", row.stale ? `opacity:.6;${style}` : style, text));

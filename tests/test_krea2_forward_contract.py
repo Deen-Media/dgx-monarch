@@ -144,3 +144,12 @@ def test_attn1_patches_allowed_on_cfg_pad_path(hook):
     options = {"patches": {hook: [lambda *a, **k: {}]}}
     with pytest.raises((ImportError, AttributeError, TypeError)):
         forward(object(), object(), object(), None, None, options)
+
+
+@pytest.mark.parametrize("hook", ["post_input", "attn1_patch", "attn1_output_patch"])
+def test_a_patch_refusal_names_the_one_gpu_run(hook):
+    """On two GPUs 'single' is dp2, which refuses a batch of one."""
+    forward = _injected("usp")
+    options = {"patches": {hook: [lambda *a, **k: {}]}}
+    with pytest.raises(UnsupportedModelError, match="single needs mode=local with gpus_per_host=1"):
+        forward(object(), object(), object(), None, None, options)

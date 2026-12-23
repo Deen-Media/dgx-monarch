@@ -3,6 +3,7 @@ against: the host floor, the pinned-staging factor and the refusal text."""
 from __future__ import annotations
 
 import inspect
+import re
 import sys
 from types import SimpleNamespace
 
@@ -282,3 +283,41 @@ def test_the_model_store_routes_its_stock_arm_through_the_wall():
 
     assert "preload_capacity_check" in inspect.getsource(store_load)
     assert "stock_load_preflight" in inspect.getsource(model_store)
+
+
+def _refused(monkeypatch, tmp_path, size, room, pinned):
+    path = tmp_path / "sized.safetensors"
+    with path.open("wb") as handle:
+        handle.truncate(size)
+    _avail(monkeypatch, room)
+    with pytest.raises(mesh_safety.StockLoadCapacityError) as raised:
+        _check(rung=True, path=path, pinned=pinned)
+    return path, " ".join(str(raised.value).split())
+
+
+@pytest.mark.parametrize("pinned", [False, True], ids=["one copy", "pinned staging"])
+def test_slab_is_offered_only_where_one_copy_would_fit(_integrated, monkeypatch, tmp_path, pinned):
+    """Slab holds one copy over the same floor. Where ComfyUI stages no second one the two
+    prices are equal, and the offer led straight to the next refusal."""
+    from dgx_monarch import capacity_fit
+
+    path, text = _refused(monkeypatch, tmp_path, 60 * GIB, (80 if pinned else 64) * GIB, pinned)
+    assert ("comfy_managed widget off (or remove comfy_managed from cluster.toml)" in text) is pinned
+    assert ("slab residency" in text) is pinned
+    assert capacity_fit.slab_load_fit(str(path), {}).fits is pinned
+    assert "What would fit: " in text and "drop caches" not in text
+
+
+@pytest.mark.parametrize("pinned", [False, True], ids=["one copy", "pinned staging"])
+def test_the_file_size_the_managed_wall_names_is_one_it_admits(_integrated, monkeypatch, tmp_path, pinned):
+    room = 50 * GIB
+    _path, text = _refused(monkeypatch, tmp_path, 60 * GIB, room, pinned)
+    size = float(re.search(r"quantized file of at most ([0-9.]+) GiB", text).group(1))
+    fits = tmp_path / "named.safetensors"
+    with fits.open("wb") as handle:
+        handle.truncate(int(size * GIB))
+    assert _check(rung=True, path=fits, pinned=pinned) == []
+    with fits.open("wb") as handle:
+        handle.truncate(int((size + 0.2) * GIB))
+    with pytest.raises(mesh_safety.StockLoadCapacityError):
+        _check(rung=True, path=fits, pinned=pinned)

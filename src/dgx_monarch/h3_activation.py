@@ -48,9 +48,9 @@ SMALLER_CANVAS = (
     "shrink the canvas or the clip length: packed rows grow linearly in latent "
     "frames and in canvas area, and at 1344x768 every latent frame is 1008 rows")
 SPLIT_SEQUENCE = (
-    "run this on world 2 with a uly* preset: sequence parallel is the only "
-    "degree that shards the packed row axis for this family, and cfg and dp are "
-    "refused for it")
+    "split the rows over every Spark you have, with a uly* preset whose degree is the "
+    "whole world (uly2 on two, uly4 on four): sequence parallel is the only degree that "
+    "shards the packed row axis for this family, and cfg and dp are refused for it")
 FEWER_REF_ROWS = (
     "cut the number, resolution or length of reference blocks and keyframes: "
     "every reference row stays in the packed sequence for every sampling step")
@@ -306,7 +306,7 @@ def preflight_h3_activation_for_request(
     (nodes/render_preflight), and ``doubt`` the weights note where it could not
     credit a model the Workers may hold. ``fsdp_world`` is the shard build the
     loader's own rule proves for this load (``render_preflight.shard_world``):
-    at 2 or more a load still to come is charged one rank's shard, the price the
+    at 2 or more a load still to come is charged as a shard build, the price the
     loader charges. Only a completed over-budget estimate fails closed.
     ``latent_shape`` is the grid the workers will sample."""
     try:
@@ -333,7 +333,7 @@ def preflight_h3_activation_for_request(
         if not resident and int(fsdp_world) >= 2:
             weight_bytes = driver_footprint.fsdp_shard_build_bytes(weight_bytes, fsdp_world)
             note = note or (f"a Worker on this box, FSDP shard build at world {int(fsdp_world)}: "
-                            "one rank's shard, priced as the loader prices it")
+                            "charged the share of the file the loader charges")
         if not resident and cast_bytes is None:
             weight_bytes, note = 0, CAST_NOTE
         elif not resident and cast_bytes:

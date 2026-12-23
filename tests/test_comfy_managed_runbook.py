@@ -242,3 +242,15 @@ def test_the_falsified_dynamic_vram_claim_is_withdrawn():
     # The paragraph's advice stays.
     assert "Never disable DynamicVRAM in stock ComfyUI on a Spark" in text
     assert "accidental lowvram mode" in text
+
+
+def test_the_runbook_says_where_the_policy_is_turned_off_and_what_the_loader_prints():
+    """The widget off does not undo cluster.toml, and ComfyUI's dynamic loader prints no lowvram
+    or partial-load line, which entry 62 told the operator to watch for."""
+    entry = " ".join(_entry_62().split())
+    assert "The widget off does not undo the file" in entry
+    assert "Watch for lowvram, partial-load" not in entry
+    assert "prepared for dynamic VRAM loading." in entry
+    assert "`full_load`, `model_loaded_weight_gib`, `lora_backup_keys` and `lora_backup_gib`" in entry
+    cluster = " ".join((REPO / "docs" / "CLUSTER.md").read_text().split())
+    assert "the Init node's widget cannot turn it off: remove the key" in cluster

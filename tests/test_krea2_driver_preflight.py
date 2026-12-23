@@ -247,3 +247,16 @@ def test_a_healed_retry_still_runs_the_reference_preflight(monkeypatch, first_re
                                        _claimed_adoption_context=None) == "pending"
     assert seen == [(True, "index_timestep_zero")] * 2
     assert "_dgxm_krea2_ref_preflight" not in request
+
+
+def test_the_refusal_names_the_run_that_takes_one_reference_image(monkeypatch):
+    """Its one remedy was "topology 'single'", which on two GPUs is dp2 and
+    refuses a batch of one (docs/TROUBLESHOOTING.md #16)."""
+    _install_fake_folder_paths(monkeypatch)
+    monkeypatch.setattr(detect_mod, "sniff_checkpoint", lambda path: ("krea2", "bf16"))
+    with pytest.raises(UnsupportedModelError) as raised:
+        preflight_krea2_reference_latents(
+            _fake_model(), (True, "index_timestep_zero"), _Topo(sequence_parallel=2, cfg=1))
+    text = str(raised.value)
+    assert "for a batch of one, single needs mode=local with gpus_per_host=1" in text
+    assert "docs/MODELS.md" in text and text.endswith("See docs/TROUBLESHOOTING.md #16.")

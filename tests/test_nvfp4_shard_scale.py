@@ -886,6 +886,18 @@ def test_the_off_switch_is_named_only_when_the_off_switch_is_the_cause(monkeypat
     assert "0.131" in message and "fp8, mxfp8 or int8" in message
 
 
+def test_the_options_that_work_come_before_the_switch_that_does_not(monkeypatch):
+    """With the scale back on the same guard refuses again, so the switch is a remark."""
+    monkeypatch.setenv(qas.ENABLE_ENV, "0")
+    tree = _Tree(nvfp4=_Linear(NVFP4))
+    qas.install(tree, {"ulysses": 2}, family="chroma", reducers={"sp": lambda t: t})
+    text = qas._refusal_text(qas.coverage_of(tree))
+    options = text.split("refused either way. ")[1]
+    assert options.startswith("Use a single or dp topology")
+    assert options.index("fp8, mxfp8 or int8") < options.index(qas.ENABLE_ARG)
+    assert options.endswith("turns it back on and does not clear this refusal.")
+
+
 def test_krea2_is_not_refused_because_its_measurement_is_under_the_floor():
     assert set(qas.SHARD_QUANT_GUARDS) == {"chroma"}
     _bind()

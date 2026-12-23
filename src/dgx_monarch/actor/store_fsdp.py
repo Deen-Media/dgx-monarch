@@ -56,8 +56,7 @@ def _assert_comfy_managed_supported(worker, args, kwargs) -> None:
             "and comfy's ModelPatcherDynamic replaces exactly the patch, unpatch, load "
             "and backup methods that path depends on. No LoRA render has been proven "
             "under it on this hardware. Nothing was loaded and nothing was quarantined. "
-            "What works instead: turn the Init node's comfy_managed widget off for "
-            "graphs that use LoRAs and restart the Worker service (`dgxm restart`), "
+            f"What works instead: for graphs that use LoRAs, {residency_mode.TURN_OFF}, "
             "which gives this box "
             "slab residency and the low-RSS lazy un-bake again, or render this graph "
             "without a LoRA stack.",

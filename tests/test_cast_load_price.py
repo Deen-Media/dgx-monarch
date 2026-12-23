@@ -446,6 +446,9 @@ def test_explicit_slab_refuses_a_cast_rather_than_admitting_it_unpriced(tmp_path
     with pytest.raises(mesh_safety.StockLoadCapacityError) as ladder:
         store_residency.resolve(**_ladder(path, {"dtype": torch.bfloat16}, slab_weights=True))
     assert "slab_weights=on cannot load a checkpoint the loader casts" in str(ladder.value)
+    assert str(ladder.value).endswith(
+        "What would fit: set slab_weights to off, or the loader's weight_dtype to default. "
+        "See docs/TROUBLESHOOTING.md #53.")
 
 
 # Round three: the words on a credited row, and two narrow routes (review of 54403be).

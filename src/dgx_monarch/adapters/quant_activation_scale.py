@@ -444,18 +444,18 @@ def _refusal_text(coverage: ScaleCoverage) -> str:
                 f"render: {CHROMA_MEASUREMENT}. The rest of that gap is not "
                 f"explained yet. Use {REMEDY}")
     # The off switch is named only when it is the cause: an operator who never
-    # set it would go hunting for it, and nobody can edit a layer out of a
-    # checkpoint.
-    first = (f"Turn the shared scale back on ({ENABLE_ARG} = true in "
-             "worker_args, or the key removed), or use"
-             if not coverage.enabled else "Use")
+    # set it would go hunting for it. It follows what works, as a remark: this
+    # refusal stands with it on.
+    switch = (f" The shared scale is off here; {ENABLE_ARG} = true in worker_args, or the key "
+              "removed, turns it back on and does not clear this refusal."
+              if not coverage.enabled else "")
     return (f"{coverage.declined} nvfp4 layer(s) of this {family} render would "
             "quantize their activations against a scale each rank computes from "
             "its own shard, which is measured wrong math: the rank that misses "
             "the outlier picks a scale about twenty times too small. The shared "
             f"scale removes that term and {family} still reads past the floor "
             f"with it on ({CHROMA_MEASUREMENT}), so this topology is refused "
-            f"either way. {first} {REMEDY}")
+            f"either way. Use {REMEDY}{switch}")
 
 
 @torch.compiler.disable
