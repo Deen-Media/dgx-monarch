@@ -37,6 +37,7 @@ from typing import Any
 from monarch.actor import concurrent_endpoint
 
 from ..log import get_logger
+from ..restart_words import RESTART
 from ..transfer_utils import failure_summary
 from ..vae_decode_code import NoCensus
 from ..vae_decode_env import Decline, adopted, describe, kitchen, mismatches, qualified
@@ -301,7 +302,7 @@ def _same_plans(device: Any) -> Iterator[None]:
     import torch
 
     why = ("torch ran out of GPU memory in a convolution on this Worker and may since compute it by another cuDNN "
-           "plan, which can round differently; restart the Workers to split again")
+           f"plan, which can round differently; to split again, {RESTART}")
     if _OTHER_PLANS.is_set():
         raise Decline(why)
     before, raised = _out_of_memory_errors(device) or 0, 0

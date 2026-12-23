@@ -184,7 +184,7 @@ def test_a_worker_whose_convolutions_met_full_memory_adds_no_unit_until_it_resta
     first, second = gpu_hosts("wan21", decode)
     assert not first["split"] and "out of" in first["failures"][0], first
     assert second["split"] is splits_again, second
-    assert splits_again or "restart the Workers to split again" in second["failures"][0], second
+    assert splits_again or "to split again, finish or stop every other render" in second["failures"][0], second
 
 
 def test_the_errors_that_torch_counts_are_read_on_a_gpu_only(monkeypatch):
@@ -204,6 +204,6 @@ def test_the_errors_that_torch_counts_are_read_on_a_gpu_only(monkeypatch):
     with pytest.raises(vae_decode.Decline, match="ran out of GPU memory in a convolution"):
         with vae_decode._same_plans(torch.device("cuda")):
             counts["native"] += 1
-    with pytest.raises(vae_decode.Decline, match="restart the Workers to split again"):
+    with pytest.raises(vae_decode.Decline, match="to split again, finish or stop every other render"):
         with vae_decode._same_plans(torch.device("cuda")):
             pytest.fail("a later unit ran")
