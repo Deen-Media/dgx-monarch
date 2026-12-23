@@ -1704,6 +1704,48 @@ def test_receipt_publication_cancellation_recovers_receipt_then_re_raises(tmp_pa
     assert any(step["name"] == "receipt_recovery" for step in written[0]["steps"])
 
 
+@pytest.mark.parametrize("presses", [1, 2])
+def test_ctrl_c_in_the_receipt_of_a_finished_setup_takes_services_and_config_back(tmp_path: Path, presses: int):
+    """docs/INSTALL.md: the verified setup is undone, and a second Ctrl-C leaves that without a receipt."""
+    runner, _calls = _runner()
+    config = tmp_path / "cluster.toml"
+    earlier = b'[cluster]\nclient_bind = "tcp://198.51.100.40:0"\n'
+    config.write_bytes(earlier)
+    config.chmod(0o600)
+    calls: list[str] = []
+    written: list[dict[str, object]] = []
+
+    def writer(receipt, _path=None):
+        calls.append("receipt")
+        if calls.count("receipt") == 1:
+            assert receipt["status"] == "succeeded" and config.read_bytes() != earlier
+        if calls.count("receipt") <= presses:
+            raise KeyboardInterrupt
+        written.append(dict(receipt))
+        return Path("/not/exposed/receipt.json")
+
+    smoke = {"result": "PASS", "world": 1, "status_rank_coverage": 1, "source_manifest_sha256": "d" * 64,
+             "source_rank_coverage": 1, "teardown_confirmed": True}
+    with pytest.raises(KeyboardInterrupt):
+        setup_command.run_setup(
+            _request(tmp_path, apply=True, assume_yes=True, install_service=True, start_workers=True, verify=True),
+            ops=_ops(
+                runner,
+                execute_services=lambda request: calls.append("service") or _successful_services(request),
+                compensate_services=lambda request, result: (
+                    calls.append("compensate") or _compensated_services(request, result)
+                ),
+                run_smoke=lambda _path, _comfy: SimpleNamespace(as_dict=lambda: smoke),
+                run_doctor=lambda _config: True,
+                write_receipt=writer,
+            ),
+        )
+
+    assert calls == ["service", "receipt", "compensate", "receipt"]
+    assert config.read_bytes() == earlier
+    assert [receipt["status"] for receipt in written] == (["partial"] if presses == 1 else [])
+
+
 def test_cancellation_after_success_receipt_link_rolls_back_and_replaces_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

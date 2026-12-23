@@ -6205,6 +6205,8 @@ dgx-monarch/
 │       ├── setup_services_compensation_script.py # intent-latched owned cleanup
 │       ├── setup_services_generation.py # embedded generation marker/fence helpers
 │       ├── setup_services_platform.py # concrete SSH/systemd transaction adapter
+│       ├── setup_services_probe_script.py # read-back of what the transaction published
+│       ├── setup_services_report.py # words for a host that refused or keeps the new service
 │       ├── setup_services_evidence.py # what setup must see on a host before any change
 │       ├── private_group.py    # one rule for folders only this account can write, and a helper that creates them 0700
 │       ├── setup_services_activation_scripts.py # exact systemd effect scripts

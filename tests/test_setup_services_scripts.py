@@ -53,6 +53,7 @@ case "$1" in
   if [ -f "$unit" ]; then echo LoadState="${DGXM_TEST_LOAD_STATE:-loaded}"; echo FragmentPath="${DGXM_TEST_FRAGMENT:-$unit}"
   else echo LoadState=not-found; echo FragmentPath=; fi
   echo DropInPaths="${DGXM_TEST_DROPIN_PATHS:-}"
+  if [ -e "$HOME/.unit-changed-since-load" ]; then echo NeedDaemonReload=yes; else echo NeedDaemonReload=no; fi
   state=""; [ -z "${DGXM_TEST_STATE_FILE:-}" ] || [ ! -f "$DGXM_TEST_STATE_FILE" ] || state=$(cat "$DGXM_TEST_STATE_FILE")
   if [ "$state" = activating ]; then echo ActiveState=activating; echo SubState=start-pre; echo MainPID=0
   elif $alive; then echo ActiveState=active; echo SubState=running; echo MainPID=123
@@ -120,7 +121,8 @@ def _generation_payload(token: str, pid: int, birth: int) -> str:
     return f"{GENERATION_FORMAT}\n{token}\n{BOOT_ID}\n{pid}:{birth}\n"
 
 
-def _prepare(root: Path, *, local: bool) -> tuple[dict[str, str], str, str, Path]:
+def _machine(root: Path, *, local: bool) -> tuple[dict[str, str], str, str, Path]:
+    """A host of its own: home folder, process list and service commands; setup did nothing there yet."""
     home = root / "home"
     home.mkdir(mode=0o700)
     binary = _fake_commands(root)
@@ -144,6 +146,12 @@ def _prepare(root: Path, *, local: bool) -> tuple[dict[str, str], str, str, Path
         DGXM_TEST_ADDRESS=address,
         DGXM_TEST_PROC=str(proc),
     )
+    return env, digest, address, candidate
+
+
+def _prepare(root: Path, *, local: bool) -> tuple[dict[str, str], str, str, Path]:
+    env, digest, address, candidate = _machine(root, local=local)
+    home = Path(env["HOME"])
     reserved = _run(scripts.build_reserve_script(sys.executable, TOKEN, 1, digest), env)
     assert reserved.returncode == 0 and reserved.stdout.strip() == "RESERVED"
     package = home / scripts.release_rel(TOKEN, 1) / "site/dgx_monarch"

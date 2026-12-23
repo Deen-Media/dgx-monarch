@@ -4194,6 +4194,16 @@ sections after them list every change.
   while its threads run.
 - A guided setup cleanup cut off part way is finished by the next cleanup of
   the same setup run.
+- Guided setup takes its service back when the new Worker crashes at its start
+  or does not listen in time. It used to leave the unit enabled there, so
+  systemd started the crashing Worker again every three seconds, while no
+  config was written, `dgxm uninstall` had nothing to work with and a second
+  setup refused. It still leaves everything it cannot prove to be its own, and
+  now prints the commands that remove the rest by hand.
+- Guided setup says why a host refused at the last check before the install,
+  such as lingering that is off, a lock another `dgxm` command holds or a
+  Worker that appeared, and what to do. It used to say only that the activation
+  is unknown.
 - Guided setup and the Sol-Attn install accept a 0775 folder writable only by
   the account's own group; the Worker's lock folders stay strictly private.
   A folder that carries a POSIX access list is refused there, as in the

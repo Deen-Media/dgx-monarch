@@ -5740,8 +5740,13 @@ answers yet or not; stop it first. `service_activity_unknown` means process
 enumeration was incomplete, or a ComfyUI that setup does not count, such as one
 started as plain `python main.py`, gave no definite answer
 ([#70](#70-dgxm-update-gate-or-top-misses-a-comfyui-driver-on-a-custom-port)),
-and `service_ownership_unknown` means setup could not prove the
-exact source or unit it would change; neither authorizes config publication.
+and `service_ownership_unknown` means setup could not prove the exact source or
+unit it would change; neither authorizes config publication.
+`service_activation_unknown` means that a host did not get a Worker that runs
+and listens. Setup prints the reason for that host. With the status `failed` it
+has taken its service back; with `partial` something may be left there, and
+setup prints the commands that remove it
+([INSTALL](INSTALL.md#recovery-after-an-interrupted-setup)).
 `verification_unknown` means doctor or smoke transport, evidence or cleanup was
 incomplete after apply. In that state setup leaves the config and Worker
 services in place, attempts no optimistic compensation, and records a partial

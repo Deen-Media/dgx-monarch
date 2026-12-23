@@ -937,9 +937,12 @@ own `/usr/lib` folders, is refused as `service_ownership_conflict` and named,
 because an old override would shape the new Worker's command; remove it and
 rerun. A drop-in only the manager sees after the reload stops the start and is
 named, and compensation removes the unit.
-If setup cannot determine the state, it makes no changes. `--yes` skips only the
-final plan prompt; it bypasses no unreachable-host, trust, artifact, profile,
-ownership or verification check.
+If setup cannot determine the state, it makes no changes. A host can also
+refuse at the last check, right before the unit is installed: lingering is off,
+another `dgxm` command holds the lock, or a Worker appeared since the first
+check. Setup then prints the reason and the next step for that host. `--yes`
+skips only the final plan prompt; it bypasses no unreachable-host, trust,
+artifact, profile, ownership or verification check.
 
 A successful installation is not recreated on every rerun. Inspect and reuse
 its exact config, source, interpreter and services, then run doctor, status and
@@ -985,9 +988,21 @@ and compensation readback and mutation. Before its first owned stop, setup
 fsyncs a stop intent bound to the transaction. If that stop's outcome is lost,
 later settlement only reads state back and never issues a second stop; exact
 inactive readback (`inactive`/`dead`, `MainPID=0`, no queued job, and zero
-Worker/actor/listener runtime) may finish removing owned artifacts. Missing or
-replaced generation or intent authority stays `partial` and keeps the
-artifacts for inspection. A stop that leaves the unit `failed` holds
+Worker/actor/listener runtime) may finish removing owned artifacts. A replaced
+marker, or a stop intent that does not match, stays `partial` and keeps the
+artifacts for inspection. A missing marker has two meanings, because every
+start of the unit removes it first: the Worker never came up, or it did and
+somebody restarted it since. A record in setup's transaction folder,
+`start.json`, tells them apart. Setup writes it before it asks systemd for the
+start, and changes it once the Worker listens, before it writes the marker.
+Setup takes a service without a marker back only when that record says that the
+start was never proven, the unit file, its enable link and the `src` link are
+the very ones this run wrote, systemd has loaded the unit file as it is on
+disk, no drop-in outside the distribution's own folders shapes it, and nothing
+else holds the Worker's port. Setup then names the log to read, and a second
+setup can run once the cause is gone. In every other case, such as a Worker
+that was restarted after its proven start, setup stops nothing and the result
+stays `partial`. A stop that leaves the unit `failed` holds
 nothing; setup clears that state and reads the unit again. On systemd 255 a
 stop that runs past its timeout ends `failed` with `Result=timeout` until
 `systemctl --user reset-failed`, while a crash on start under the Worker's
@@ -999,6 +1014,26 @@ before it removes anything, so a cleanup cut off part way is finished by the
 next cleanup of the same setup run. The token belongs to that run: after a
 reboot or a killed setup the folder stays. It holds small records and blocks no
 later setup; when no setup is running, you can delete it by hand.
+
+When setup cannot prove that a service it started is still only its own, it
+leaves the rest on that host. The unit can still be enabled there, and systemd
+can start its Worker again. `dgxm uninstall` cannot help after a first setup,
+because no config was written. Setup prints the commands for that host, with
+the token of the run and the number of the host filled in. For a host that got
+its own copy of the source they are:
+
+```bash
+grep -q '^# dgxm-setup-token=TOKEN ordinal=NUMBER ' ~/.config/systemd/user/dgxm-worker.service && systemctl --user disable --now dgxm-worker.service && rm -- ~/.config/systemd/user/dgxm-worker.service && systemctl --user daemon-reload
+[ "$(readlink ~/.local/share/dgx-monarch/src)" = releases/TOKEN-NUMBER/site ] && rm -- ~/.local/share/dgx-monarch/src
+```
+
+Run them on that host while nothing renders. The first acts only on a unit
+with the mark of that run in it, the second only on a link to that run's copy;
+on the driver's own host the link names the source folder instead. If
+`systemctl --user status dgxm-worker.service` still says `failed`, clear that
+with `systemctl --user reset-failed dgxm-worker.service`. Then rerun setup.
+The run's folders `~/.local/share/dgx-monarch/releases/TOKEN-NUMBER` and
+`~/.local/state/dgx-monarch/setup/TOKEN-NUMBER` block no later setup.
 
 To bring an existing managed source or unit under guided setup, stop and
 inspect that deployment, then use the verified update where it applies, or
@@ -1025,9 +1060,11 @@ Once mutation has begun, a `KeyboardInterrupt` or `SystemExit` first settles
 any owned cleanup setup can prove, records unresolved steps as `unknown`,
 attempts the receipt, and then re-raises the original interruption.
 Cancellation after the smoke is dispatched neither erases a compensation
-already observed nor authorizes a new rollback. A failed publication can still
-leave settled state without a receipt: keep the private output and inspect
-config, unit and source state before you retry. "Operator receipts" below says
+already observed nor authorizes a new rollback. A failed publication, or Ctrl-C
+while the last receipt is being written, can still leave settled state without
+a receipt: keep the private output and inspect config, unit and source state
+before you retry. Ctrl-C while a finished setup writes its receipt also undoes
+that setup before the command ends. "Operator receipts" below says
 when setup must write a receipt and when it may return without one.
 
 Verification distinguishes failure from uncertainty. A doctor result of exactly

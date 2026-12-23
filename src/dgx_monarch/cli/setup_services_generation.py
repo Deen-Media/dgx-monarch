@@ -1,4 +1,4 @@
-"""Python fragments that setup service scripts embed to read and write the worker generation marker."""
+"""Python fragments that setup service scripts embed for the worker generation marker and their start record."""
 
 from __future__ import annotations
 
@@ -9,10 +9,14 @@ def generation_reader_source(token: str) -> str:
     """Return marker and lock helpers; the host program first defines ``home`` and ``acquire_generation_lock``."""
     return f"""generation=home/{GENERATION_MARKER_REL!r}; expected_generation={token!r}
 generation_format={GENERATION_FORMAT!r}
-def acquire_generation_fence():
- try:
-  return acquire_generation_lock(home,True)
- except (BlockingIOError,OSError,RuntimeError): return None
+def acquire_generation_fence(seconds=0):
+ deadline=time.monotonic()+seconds
+ while True:
+  try: return acquire_generation_lock(home,True)
+  except BlockingIOError:
+   if time.monotonic()>=deadline: return None
+  except (OSError,RuntimeError): return None
+  time.sleep(.05)
 def release_generation_fence(fd):
  if fd is None: return
  try: fcntl.flock(fd,fcntl.LOCK_UN)
@@ -61,4 +65,40 @@ def record_generation(fencefd,pid='0',birth='0',invalidate=False):
    except OSError: pass
   return False
  return generation_identity()==(pid,birth)
+"""
+
+
+# Every start of the unit removes the marker, so a missing one has two meanings:
+# this run's start was never proven, or it was, and somebody restarted the Worker
+# since. The transaction folder's start.json tells them apart. It says "asked"
+# from before systemd is asked to start the unit, and "proven" from before the
+# marker is written. Setup can end between any two of these steps: a marker, and so
+# a Worker somebody may have restarted since, never exists beside an "asked".
+_START_RECORD = """
+def start_record(state):
+ return {'schema':1,'token':reservation.get('token'),'ordinal':reservation.get('ordinal'),
+         'source_manifest':reservation.get('source_manifest'),'txn_dev':reservation.get('txn_dev'),
+         'txn_ino':reservation.get('txn_ino'),'state':state}
+"""
+
+
+def start_writer_source() -> str:
+    """Return ``record_start``; the host program first defines ``txn`` and its checked ``reservation``."""
+    return _START_RECORD + """
+def record_start(state):
+ fd=os.open(txn/'start.tmp',os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,'O_NOFOLLOW',0),0o600)
+ with os.fdopen(fd,'w',encoding='ascii') as out:
+  json.dump(start_record(state),out,sort_keys=True,separators=(',',':')); out.flush(); os.fsync(out.fileno())
+ os.replace(txn/'start.tmp',txn/'start.json')
+ parent=os.open(txn,os.O_RDONLY|getattr(os,'O_DIRECTORY',0)|getattr(os,'O_NOFOLLOW',0)); os.fsync(parent); os.close(parent)
+"""
+
+
+def start_reader_source() -> str:
+    """Return ``start_unproven``, true only for this run's own record of a start that was never proven."""
+    return _START_RECORD + """
+def start_unproven():
+ try: record,_=trusted_json(txn/'start.json')
+ except (OSError,RuntimeError,ValueError): return False
+ return record==start_record('asked')
 """
