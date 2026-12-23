@@ -899,7 +899,11 @@ sections after them list every change.
   names those colors. A demo file you delete comes back
   at the next start unless `DGXM_DEMO_INPUTS=off` is set, which skips the
   copy ([INSTALL.md](docs/INSTALL.md#install-from-source)), and
-  `tools/gen_demo_inputs.py` draws the files again. An input folder that takes
+  `tools/gen_demo_inputs.py` draws the files again. A Ctrl+C during the copy
+  waits until the file in hand is whole or gone, so it leaves no empty file
+  that later starts would keep as yours, and a start removes the pack's own
+  part files (`.dgxm-demo-*.tmp`) that a killed start left more than an hour
+  ago. An input folder that takes
   no hard link, whichever error it gives, gets each file as a direct copy. At a
   first start on hardware (2026-11-11, a Spark under its clock cap, max 2100 MHz, reading 2067 to 2099 MHz under load) the pack
   placed the 10 files the input folder lacked, removed none, and left the 12
@@ -2593,16 +2597,18 @@ sections after them list every change.
   The permission read the stock policy the render fell back to for want of a
   lora-off PASS, which is the very case it exists for, so it was never sent
   and the refusal's advice looped.
-- Every view of the gate ledger names the context a verdict was read in, and
-  keeps one row per combination and context: `dgxm gate list`, the panel's
-  summary, the Cluster Status node, Studio's gate inspection, the first-use
-  notice ("this model+stack combination on topology uly2 is ...") and its
-  closing verdict, the PASS and quarantine log lines, the normal render's and
-  Fleet's stock fallback lines, and the stock refusal that says no PASS
-  stands ("(stale, read in the context topology uly2, slab on, low-RSS
-  auto)"). A view kept only the newest row per
-  combination, so a RETESTING row under one preset read as the state of a
-  render under another, which kept its own PASS.
+- Every view of the gate ledger keeps one row per combination and context, the
+  settings a verdict was read in. `dgxm gate list`, the `l` key of `dgxm top`,
+  Studio's gate inspection, the PASS log line (except an FSDP reload check's),
+  the quarantine log line, the normal render's and Fleet's stock fallback
+  lines, and the stock refusal that says no PASS stands ("(stale, read in the
+  context topology uly2, slab on, low-RSS auto)") name that context. The
+  first-use notice ("this model+stack combination on topology uly2 is ...")
+  and its closing verdict name the topology. The panel's summary and the
+  Cluster Status node show counts, one per combination and context, and name
+  none. A view kept only the newest row per combination, so a RETESTING row
+  under one preset read as the state of a render under another, which kept its
+  own PASS.
 - Fleet KSampler and the Identity Gate node give a combination the levers its
   graph asked for when another combination's aborted check had turned them
   off, as the samplers already did, so that check no longer changes their

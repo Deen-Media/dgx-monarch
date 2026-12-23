@@ -282,3 +282,23 @@ def test_a_recording_row_without_a_numeric_time_is_refused_by_line(tmp_path, row
     path.write_text('{"t": 1}\n' + row + "\n")
     with pytest.raises(ValueError, match=r"bad\.jsonl:2: recording row must be an object with a numeric `t`"):
         RingStore.load(str(path))
+
+
+def test_the_ledger_key_names_each_rows_context_in_the_words_of_gate_list(tmp_path, monkeypatch, capsys):
+    from rich.text import Text
+
+    from dgx_monarch.cli import main as cli_main
+    from dgx_monarch.gate_contexts import ledger_summary
+    from dgx_monarch.gate_ledger import GateLedger
+
+    ledger = GateLedger(str(tmp_path / "ledger"))
+    for preset, verdict in (("uly2", "FAIL"), ("cfg2", "PASS")):
+        ledger.record("combo", "art", "comfy1", verdict, {"model": "krea2.safetensors"},
+                      {"topology_preset": preset, "worker_args": {"slab_weights": True}})
+    assert cli_main.main(["gate", "--list", "--report-dir", str(tmp_path / "ledger")]) == 0
+    listed = [line[line.rindex(" ["):] for line in capsys.readouterr().out.splitlines()]
+    notices = _press(monkeypatch, _recording(tmp_path, ledger=ledger_summary(ledger.entries())), "l")
+    # Rich markup is how older Textual reads a notice: an unescaped "[topology ...]" vanishes in it.
+    shown = Text.from_markup(notices[0][0]).plain.splitlines()
+    assert [line[line.rindex(" ["):] for line in shown] == listed == [
+        " [topology uly2, slab on, low-RSS auto]", " [topology cfg2, slab on, low-RSS auto]"]

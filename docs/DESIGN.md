@@ -5336,9 +5336,13 @@ import, and only the demo inputs its shipped templates name
 `demo_inputs.py` copies each one into that folder when its name is absent
 there. It never creates the folder. It creates each file exclusively, never
 replaces, truncates or follows a file, link or folder already there, removes
-a copy it could not finish, logs every name it placed, and never raises into
-ComfyUI's startup; a copy that stops part way logs one WARNING that names
-what it placed. A demo file a user deletes returns at the next start.
+a copy it could not finish, logs every name it placed, and raises no error of
+its own into ComfyUI's startup; a copy that stops part way logs one WARNING
+that names what it placed. A Ctrl+C is held back while one file is made and
+acts right after it, so it leaves no empty or part file. A process killed there
+can: the next start removes a part file under the pack's own temporary name once
+it is over an hour old, and keeps a short file under a demo name, which it cannot
+tell from the user's own. A demo file a user deletes returns at the next start.
 `DGXM_DEMO_INPUTS=off` turns the copy off. pytest imports the entrypoint as
 the root package before any fixture runs, so the test battery assigns that
 switch when its conftest loads, and the entrypoint canary assigns it before it
