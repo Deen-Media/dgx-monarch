@@ -171,6 +171,7 @@ TOUCHPOINTS: tuple[Touchpoint, ...] = (
     _attr("comfy.model_management", "InterruptProcessingException"),
     _attr("comfy.k_diffusion.sampling", "BatchedBrownianTree"),
     _call("comfy.samplers", "resolve_areas_and_cond_masks_multidim", positional=("conditions", "dims", "device")),
+    _call("comfy.samplers", "get_area_and_mult", positional=("conds", "x_in", "timestep_in")),
     _call("comfy.utils", "resize_to_batch_size", positional=("tensor", "batch_size")),
     _call("utils.extra_config", "load_extra_path_config", positional=("yaml_path",)),  # a Worker's own start
     _call("folder_paths", "add_model_folder_path", positional=("folder_name", "full_folder_path")),

@@ -76,17 +76,18 @@ cfg2; so does a pair of combined prompts whose two sides hold the same rows.
 Where a mask hides a row, combined prompts take Ulysses, and only one prompt
 with one negative keeps cfg2.
 A list of prompts that two Sparks may not be able to share takes Ulysses on
-every family, unless Ulysses refuses what the list carries, such as references
-with the `index_timestep_zero` method: two prompts and a negative that run in
-one model call, a hook LoRA on the prompt alone, and on an NVFP4 file that
-takes its activation scales from each call, two prompts of different length
-with a negative of one of their lengths. A timestep range counts at each step
-it changes. `auto` also takes Ulysses for some lists that cfg2 would run, which
-costs speed, and on an MXFP8, NVFP4 or cast file can give another picture: a
-default conditioning or gligen boxes, with one prompt and one negative as well;
-among several prompts, reference images on some of them only or of more than
-one size; and lists that cfg2 refuses only when free memory is short. SAGE
-stays off for every list that skips a cfg2 row.
+every family, unless Ulysses refuses what the list carries, as references with
+the `index_timestep_zero` method or, on Qwen-Image and Boogu, a text mask that
+hides a row: two prompts and a negative that run in one model call, a hook LoRA
+on the prompt alone, and on an NVFP4 file that takes its activation scales from
+each call, two prompts of different length with a negative of one of their
+lengths. A timestep range counts at each step it changes. `auto` also takes
+Ulysses for some lists that cfg2 would run, which costs speed, and on an MXFP8,
+NVFP4 or cast file can give another picture: a default conditioning or gligen
+boxes, with one prompt and one negative as well; among several prompts,
+reference images on some of them only or of more than one size; and lists that
+cfg2 refuses only when free memory is short. SAGE stays off for every list that
+skips a cfg2 row.
 Only a conditioning that record cannot read at all keeps cfg2 where the rows
 above keep an equal pair, and the Worker refuses it if its rows differ and no
 entry ships a keep-mask. Anima's cfg2 row was withdrawn on 2026-11-10, so

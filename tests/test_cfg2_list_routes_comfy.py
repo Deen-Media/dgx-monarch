@@ -266,6 +266,61 @@ def test_a_rank_that_runs_two_lengths_in_one_call_leaves_cfg2(comfy, monkeypatch
         assert _worker(comfy, monkeypatch, "Chroma", sides, False) is leaves
 
 
+# Lists that the Worker still pads on an NVFP4 file: prompts, negatives, whether each entry has a
+# hook, what the last entry of each side adds, the conditionings that fit in memory, and whether
+# cfg2 refuses. The pad lets texts of 40 and 24 rows share a call, which one GPU runs apart.
+HALF_STRENGTH, DEFAULT = {"strength": 0.5}, {"default": True}
+ALL_OF_IT = {"mask": torch.ones(1)}  # made as large as the latent
+STILL_PADDED = {
+    "memory parts two of one length": ((40, 40, 40), (24,), True, PLAIN, PLAIN, 3, True),
+    "with less memory one GPU parts them too": ((40, 40, 40), (24,), True, PLAIN, PLAIN, 2, False),
+    "each rank holds the calls of its length": ((40, 40), (24,) * 4, True, PLAIN, PLAIN, 4, False),
+    "a default that has nothing left to it": ((40, 40), (24,) * 4, False, PLAIN, DEFAULT, 3, True),
+    "whole calls beside such a default": ((40, 40), (24, 24), False, PLAIN, DEFAULT, 2, False),
+    "a default that takes the other half": ((40, 40), (24, 24), False, HALF_STRENGTH, DEFAULT, 2, True),
+    "two halves leave a default nothing": ((40,) * 3, (24,) * 3, False, HALF_STRENGTH, DEFAULT, 4, False),
+    "masks leave a default nothing, and memory parts two": (
+        (40, 40), (40, 40, 24, 40), False, ALL_OF_IT, DEFAULT, 3, True),
+    "masks leave a default nothing": ((40,) * 3, (24,) * 3, False, ALL_OF_IT, DEFAULT, 4, False),
+    "a default beside timestep ranges": ((40, 40), (24, 24), False, {"start_percent": 0.0, "end_percent": 1.0},
+                                         DEFAULT, 2, False),
+    "a default around an area": ((40,) * 3, (24,) * 3, False, {"area": (2, 2, 0, 0)}, DEFAULT, 4, False),
+}
+
+
+@pytest.mark.parametrize("batch", [1, 2])
+@pytest.mark.parametrize("case", list(STILL_PADDED))
+@pytest.mark.parametrize("name", sorted(toys.MODELS))
+def test_a_padded_list_gives_one_gpus_picture_or_refuses(comfy, monkeypatch, name, case, batch):  # noqa: F811
+    prompts, negatives, hooked, every, last, holds, refused = STILL_PADDED[case]
+    every = {**every, **({"hooks": _hook_lora(comfy, name, 1.0)} if hooked else {})}
+    if "mask" in every:
+        every["mask"] = every["mask"].expand(1, *pairs.MODELS[name][2][-2:])
+    sides = _sides(*([(rows, last if last and at == len(side) - 1 else every) for at, rows in enumerate(side)]
+                     for side in (prompts, negatives)))
+    x, patcher = pairs._latent(name, batch), _patchers(True, holds * batch)
+    monkeypatch.setattr(toys, "_peak_reading_patcher", patcher)
+    if refused:
+        with pytest.raises(AssertionError, match=r"UnsupportedModelError.*this NVFP4 file"):
+            toys._two_ranks_at_once(comfy, monkeypatch, name, *sides, x)
+        return
+    stock, _calls = pairs._run(comfy[:6], patcher(comfy, name), *sides, x, {})
+    outputs, _calls = toys._two_ranks_at_once(comfy, monkeypatch, name, *sides, x)
+    # A rank's smaller batch rounds by up to 1e-4 on these models. A wrong scale moves them by 2e-3 or more.
+    assert max(float((got - want).abs().max()) for out in outputs for got, want in zip(out, stock, strict=True)) < 5e-4
+
+
+@pytest.mark.parametrize(("entries", "leaves"), [(2, False), (3, True), (4, False)])
+@pytest.mark.parametrize("name", [*sorted(toys.MODELS), "Krea2"])
+def test_auto_leaves_cfg2_where_memory_can_part_a_hooked_list(comfy, monkeypatch, name, entries, leaves):  # noqa: F811
+    """As many prompts of one length as negatives of another, one hook on all. Memory for two
+    parts three of a length into one and two, and the padded six into three pairs."""
+    hook = {"hooks": _hook_lora(comfy, name, 1.0)}
+    sides = _sides([(40, hook)] * entries, [(24, hook)] * entries)
+    assert _driver(pairs.MODELS[name][1], sides, True, monkeypatch) is leaves
+    assert _worker(comfy, monkeypatch, name, sides, True) is leaves
+
+
 def test_what_the_driver_cannot_read_leaves_cfg2():
     """Two prompts of one length and as many negatives run on every family and file. With an
     entry that the driver does not read, cfg2 cannot be shown to run them, so auto leaves it."""

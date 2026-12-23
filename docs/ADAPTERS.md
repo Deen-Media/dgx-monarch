@@ -231,12 +231,15 @@ more than one prompt a side is padded, unless an entry has a hook group, gligen
 boxes or the default mark: which entries share a call can change from step to
 step with their timestep ranges, and a padded call can stand for several of
 ComfyUI's. A padded pair settles its scale on each model call from the entries
-in it (`adapters/cfg_scale_calls.py`): one length and the ranks share one
-scale, a length on each rank and each keeps its own, anything else and the step
-refuses, class P. The families that pad hold their text as `CONDRegular`, so a
-length and its double are two calls. `tests/test_cfg2_step_scales_comfy.py`
-holds Chroma, Qwen-Image, Mage-Flow and Lens to one GPU's outputs on both sides
-of a step boundary, with and without a ControlNet.
+in it (`adapters/cfg_scale_calls.py`): one length and the ranks share one scale,
+a length on each rank and each keeps its own, anything else and the step
+refuses, class P. A list that keeps its pad can also be parted by free memory in
+other places than one GPU parts the entries of each length. The step then
+refuses too (`cfg_scale_calls.padded_calls_hold_one_gpus`). The families that
+pad hold their text as `CONDRegular`, so a length and its double are two calls.
+`tests/test_cfg2_step_scales_comfy.py` holds Chroma, Qwen-Image, Mage-Flow and
+Lens to one GPU's outputs on both sides of a step boundary, with and without a
+ControlNet.
 
 One function, `cfg_step.step`, says which path the conditionings of a step take
 and whether cfg2 refuses them. The Worker asks it at each step. The driver asks

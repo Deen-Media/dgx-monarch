@@ -169,6 +169,34 @@ def _running_conds(conds: list, timestep: torch.Tensor) -> list[list[dict]]:
              and _in_its_window(item, timestep)] for entry in conds]
 
 
+def _leaves_some(side: list[dict], x_in: torch.Tensor) -> bool:
+    """Whether the other conditionings of a side leave its default ones a part of the latent.
+    ComfyUI runs those only there (samplers.py ``finalize_default_conds``)."""
+    if not any("default" in item for item in side):
+        return False
+    from comfy import samplers
+
+    left = torch.ones_like(x_in)
+    for item in side:
+        if "default" not in item:  # it runs at this step, so its timestep range is not asked
+            read = samplers.get_area_and_mult(
+                {key: value for key, value in item.items() if key not in ("timestep_start", "timestep_end")},
+                x_in, None)
+            part, dims = left, len(read.area or ()) // 2
+            for dim in range(dims):
+                part = part.narrow(dim + 2, read.area[dims + dim], read.area[dim])
+            part -= read.mult
+    return bool(left.max() > 0)
+
+
+def in_running_order(running: list[list[dict]], x_in: torch.Tensor) -> list[dict]:
+    """The conditionings of a step as ComfyUI batches them: the default ones after all others,
+    and none that has nothing left to it."""
+    return [item for side in running for item in side if "default" not in item] + [
+        {key: value for key, value in item.items() if key != "default"}
+        for side in running if _leaves_some(side, x_in) for item in side if "default" in item]
+
+
 def _area_of(item: dict, x_in: torch.Tensor) -> list[int] | None:
     """The part of the latent this conditioning covers, one size and then one
     offset a dimension, cut to the latent as ``get_area_and_mult`` cuts it."""
@@ -401,7 +429,8 @@ def make_cond_dispatch_wrapper(adapter: Adapter, *, sharded_weights: bool = Fals
         # agreed free memory. Both ranks reach the same branch, so neither
         # enters a gather the other skipped.
         answer = cfg_step.step(model, _running_conds(conds, timestep), x_in, rules, length_of)
-        if answer.refused and answer.dispatch:  # on the slice path the call itself refuses
+        # On the slice path the call itself refuses what it can see. It cannot see the others.
+        if answer.refused and (answer.dispatch or answer.refused == cfg_step.SCALE):
             cfg_step.refuse(answer, family)
         if not answer.dispatch:
             _record_path("slice")

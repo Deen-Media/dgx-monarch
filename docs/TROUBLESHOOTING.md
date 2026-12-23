@@ -7718,11 +7718,12 @@ What still reaches this card besides the sampler case:
 
 There, use a ulysses or ring topology, or cfg2 without fsdp for the last case.
 `auto` takes Ulysses by itself for all of them, and for a list it cannot read,
-unless Ulysses refuses what the list carries, such as references with the
-`index_timestep_zero` method. Then it keeps cfg2. Otherwise a list of prompts
-ends here only on a cfg2 that you set by hand. The render refuses at the step
-that cfg2 cannot run. Where a timestep range starts or ends, or free memory
-changes, that can be in the middle of the render.
+unless Ulysses refuses what the list carries, as references with the
+`index_timestep_zero` method or, on Qwen-Image and Boogu, a text mask that hides
+a row. Then it keeps cfg2. Otherwise a list of prompts ends here only on a cfg2
+that you set by hand. The render refuses at the step that cfg2 cannot run. Where
+a timestep range starts or ends, or free memory changes, that can be in the
+middle of the render.
 On HunyuanImage 2.1, HunyuanVideo 1.5, Flux 1, Flux 2 and LongCat-Image, and
 with a ControlNet on Chroma, Qwen-Image, Mage-Flow and Lens, some of these
 lists rendered on earlier builds, because the Worker padded every prompt to one
@@ -7739,6 +7740,14 @@ a second entry for it. Give the negative the same entries as the prompts, with
 their text lengths, areas and inputs, as a Conditioning Zero Out copy does, and
 keep more memory free, or use a ulysses topology, one GPU, or an FP8 or INT8
 file.
+
+Such a file also refuses some lists only while memory is short. The Worker still
+pads a list with a hook LoRA or a default conditioning to one text length. Where
+free memory holds only two or three of its entries, the padded calls can part
+two texts of one length that one GPU runs together, and each part would take a
+scale of its own. ComfyUI reads its free memory at each step, so this too can
+stop a render in the middle. Keep more memory free, set the topology to `auto`,
+or use a ulysses topology.
 
 At an even latent batch the card can name a batch that looks as if it would
 split: `batch=2, which does not split into 2 equal slices of whole

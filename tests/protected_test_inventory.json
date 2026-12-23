@@ -659,10 +659,12 @@
       "test_the_target_width_reads_torch_dtypes_and_names_and_an_unknown_one_prices_high": "da26c136f89268f8"
     },
     "tests/test_cfg2_list_routes_comfy.py": {
+      "test_a_padded_list_gives_one_gpus_picture_or_refuses": "619e26ac8c44034e",
       "test_a_rank_that_runs_two_lengths_in_one_call_leaves_cfg2": "7f4d12988a1a9a47",
       "test_an_empty_hook_group_counts_where_a_controlnet_brings_a_hook": "8be2f7c674b4ae9d",
       "test_an_ordinary_pair_leaves_cfg2_only_for_an_area": "c62cf155c1f8b9fa",
       "test_auto_leaves_cfg2_only_where_the_worker_may_refuse": "c33e0c2ccf554eb0",
+      "test_auto_leaves_cfg2_where_memory_can_part_a_hooked_list": "bb8ad9748683b913",
       "test_auto_reads_hooks_and_controlnets_as_the_worker_does": "70fde9675f5e2350",
       "test_every_family_with_a_cfg2_row_is_held_here": "bd3a783e9ba47596",
       "test_what_the_driver_cannot_read_leaves_cfg2": "71489e2ac18f377a"

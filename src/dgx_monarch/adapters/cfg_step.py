@@ -73,6 +73,9 @@ def step(model: Any, running: list[list[dict]], x_in: torch.Tensor, rules: Rules
             return Step(False, SCALE)
         if any(mixed(call[start:start + each]) for start in range(0, len(call), each)):
             return Step(False, LENGTHS)
+    if rules.shares_scale and not cfg_scale_calls.padded_calls_hold_one_gpus(
+            model, running, x_in, length_of):
+        return Step(False, SCALE)
     return Step(False)
 
 

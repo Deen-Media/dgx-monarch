@@ -20,7 +20,7 @@ call. A model that shares no activation scale over the cfg ranks is not read.
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any, NoReturn
 
 import torch
@@ -139,13 +139,44 @@ def ranks_run_own_calls(model: Any, running: list[list[dict]], x_in: torch.Tenso
             return False
         ranks_calls += [[len(entries) + index for index in call] for call in own]
         entries += group
-    calls = cfg_dispatch.comfy_calls(model, entries, x_in)
+    calls = _one_gpus_calls(model, entries, x_in, length_of)
     if calls is None:
         return len(entries) <= world
-    parted: list[list[int]] = []
-    for call in calls:
-        by_length: dict[int | None, list[int]] = {}
-        for index in call:
-            by_length.setdefault(length_of(entries[index]), []).append(index)
-        parted += by_length.values()
-    return sorted(map(sorted, parted)) == sorted(map(sorted, ranks_calls))
+    return calls == sorted(map(sorted, ranks_calls))
+
+
+def _by_length(entries: list[dict], indices: Iterable[int],
+               length_of: Callable[[dict], int | None]) -> list[list[int]]:
+    parts: dict[int | None, list[int]] = {}
+    for index in indices:
+        parts.setdefault(length_of(entries[index]), []).append(index)
+    return list(parts.values())
+
+
+def _one_gpus_calls(model: Any, entries: list[dict], x_in: torch.Tensor,
+                    length_of: Callable[[dict], int | None]) -> list[list[int]] | None:
+    """The calls one GPU makes of these conditionings, whose texts it does not pad: it parts
+    the entries of each length by its free memory. None where ``comfy_calls`` does not read
+    two that may share one."""
+    found: list[list[int]] = []
+    for alike in _by_length(entries, range(len(entries)), length_of):
+        calls = cfg_dispatch.comfy_calls(model, [entries[index] for index in alike], x_in)
+        if calls is None:
+            return None
+        found += [sorted(alike[index] for index in call) for call in calls]
+    return sorted(found)
+
+
+def padded_calls_hold_one_gpus(model: Any, running: list[list[dict]], x_in: torch.Tensor,
+                               length_of: Callable[[dict], int | None]) -> bool:
+    """Whether the calls the ranks split hold whole calls of one GPU, for the lengths before
+    the pad. The pad lets entries of several lengths share a call, so where free memory
+    does not hold them all, it can part two of one length that one GPU runs together.
+    True beside gligen boxes, the one entry not read here: ComfyUI joins it to no other, and
+    a call of one conditioning refuses by itself."""
+    entries = cfg_dispatch.in_running_order(running, x_in)
+    calls = cfg_dispatch.comfy_calls(model, entries, x_in)
+    if calls is None:
+        return True
+    parted = [sorted(part) for call in calls for part in _by_length(entries, call, length_of)]
+    return sorted(parted) == _one_gpus_calls(model, entries, x_in, length_of)

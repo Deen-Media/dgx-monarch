@@ -3874,33 +3874,47 @@ sections after them list every change.
   every part of the schedule, for the step that falls on the end of a timestep
   range, and for every amount of free memory. Where the answer can be no, `auto`
   takes Ulysses, and its reason names the row it skipped. Only where Ulysses
-  refuses what the list carries, such as references with the
-  `index_timestep_zero` method, does it keep cfg2, which can then refuse. It
-  takes Ulysses too for a list it cannot read, as with a default conditioning,
-  gligen boxes, a keep-mask that hides a row, or reference images on some of the
-  prompts only; some of those would run on cfg2, so there it costs speed, and on
-  an MXFP8, NVFP4 or cast file can give another picture. SAGE stays off for a
-  list that skips a cfg2 row, so on an FP8 file of Krea 2 or Chroma it runs the
-  attention kernel you chose and needs no SageAttention package. **Where `auto`
-  already took Ulysses with SAGE, such a render gives different pixels once: on
-  a Kroma FP8 file, and on four or more Sparks for a number of pictures that
-  cfg2 cannot share out, such as one.** It goes for a list of prompts, and for
-  one prompt with one negative where the prompt has an area over the whole
-  latent, a default conditioning or gligen boxes, or, on four or more Sparks,
-  where both have a ControlNet. On two Sparks one prompt with one negative keeps
-  cfg2, with a ControlNet, a mask or a hook on both sides too, and with a hook
-  LoRA at strength 0 on one of them. An area on the prompt alone, or a mask
-  there set to its bounds, takes such a pair to Ulysses where cfg2 can refuse
-  it: over the whole latent with any weights, over a part of it with an NVFP4
-  file with no static input scale. A default conditioning and gligen boxes take
-  it there too. A cfg2 that you set by hand still refuses such a list at the
-  step that it cannot run, which can be in the middle of a render
+  refuses what the list carries, as references with the `index_timestep_zero`
+  method or, on Qwen-Image and Boogu, a text mask that hides a row, does it keep
+  cfg2, which can then refuse. It takes Ulysses too for a list it cannot read,
+  as with a default conditioning, gligen boxes, a keep-mask that hides a row, or
+  reference images on some of the prompts only; some of those would run on cfg2,
+  so there it costs speed, and on an MXFP8, NVFP4 or cast file can give another
+  picture. SAGE stays off for a list that skips a cfg2 row, so on an FP8 file of
+  Krea 2 or Chroma it runs the attention kernel you chose and needs no
+  SageAttention package. **Any render whose conditionings make `auto` pass over
+  the cfg2 row, and that took Ulysses with SAGE before, gives different pixels
+  once.** Examples: a list of prompts on a Kroma FP8 file from 1.2 to 2.36 MP,
+  with any batch; and on four or eight Sparks, with a batch that they cannot
+  share out, a list on Krea 2 or Chroma, or one prompt with one negative that
+  both have a ControlNet. On two Sparks one prompt with one negative keeps cfg2,
+  with a ControlNet, a mask or a hook on both sides too, and with a hook LoRA at
+  strength 0 on one of them. An area on the prompt alone, or a mask there set to
+  its bounds, takes such a pair to Ulysses where cfg2 can refuse it: over the
+  whole latent with any weights, over a part of it with an NVFP4 file with no
+  static input scale. A default conditioning and gligen boxes take it there too.
+  A cfg2 that you set by hand still refuses such a list at the step that it
+  cannot run, which can be in the middle of a render
   ([TROUBLESHOOTING #97](docs/TROUBLESHOOTING.md#97-a-cfg2-render-refuses-saying-the-model-call-does-not-split)).
 - `auto` no longer turns SAGE on for a Radiance prompt and negative of different
   text lengths on an FP8 or FP8-cast file from 1.2 to 1.64 MP. cfg2 cannot pad
   such a pair, so it takes Ulysses, and SAGE does not give one GPU's picture.
   **Such a render gives different pixels once.** Above that size `auto` still
   picks SAGE for FP8, as for every pair.
+- On cfg2, an NVFP4 file with no static input scale now refuses, class P, some
+  combined prompts with a hook LoRA or a default conditioning, where free memory
+  does not hold all of them in one call. Two prompts of one length then landed
+  in two calls that one GPU makes in one, each with its own activation scale, so
+  the picture was another than one GPU's, with no message. `auto` too kept cfg2
+  for a few such lists, as three prompts of one length and three negatives of
+  another with a hook LoRA on each, and now takes Ulysses. On a cfg2 that you
+  set by hand, more free memory can help, and `auto`, a `uly2` topology, one
+  GPU, or an FP8 or INT8 file renders them. Some lists with a hook refused
+  though each Spark ran whole calls of ComfyUI's. They now render, and `auto`
+  keeps cfg2 for a few of them, as four such prompts and four negatives. Other
+  weight formats are not affected. Proved on CPU with ComfyUI's own classes at
+  toy size, for Chroma, Qwen-Image, Mage-Flow and Lens; not compared on the pair
+  yet.
 - The refusal of an NVFP4 file on cfg2 that takes its activation scales from each
   model call named different text lengths as the only cause. It now names the
   others too: areas and masks set to their bounds, reference images and other
