@@ -3385,9 +3385,12 @@ sections after them list every change.
   ranks, and `dgxm doctor` shows the last one. The key stays out of the
   Gate's contexts and the trust fingerprint. CPU tests compare bytes against
   real ComfyUI. On the pair the saved PNG frames were pixel-identical for
-  Wan 2.1 and LTX 2.5 on 2026-10-31, MiniMax H3 on 2026-11-01, HunyuanVideo 1.5
-  and 1.0 (through Kandinsky5 Video Lite) on 2026-11-03 and Wan 2.2 TI2V 5B on
-  2026-11-04; LTX 2.3 is unchecked
+  Wan 2.1 and LTX 2.5 on 2026-10-31, MiniMax H3 on 2026-11-01 (on a development
+  build with SageAttention), HunyuanVideo 1.5 and 1.0 (through Kandinsky5 Video
+  Lite) on 2026-11-03 and Wan 2.2 TI2V 5B on 2026-11-04.
+  The MiniMax H3 split of this release, with torch's attention, has had no
+  hardware compare or timing yet.
+  LTX 2.3 is unchecked
   ([Models](docs/MODELS.md#worker-assisted-vae-decode),
   [VALIDATION](docs/VALIDATION.md#worker-assisted-vae-decode),
   [TROUBLESHOOTING #140](docs/TROUBLESHOOTING.md#140-a-vae-decode-did-not-split-over-the-workers)).
@@ -3451,8 +3454,11 @@ sections after them list every change.
   ([TROUBLESHOOTING #140](docs/TROUBLESHOOTING.md#140-a-vae-decode-did-not-split-over-the-workers)).
 - Worker-assisted VAE decode works with ComfyUI's default settings: with the
   DynamicVRAM loader, inside a running prompt, and with the memory and stream
-  settings that only the driver or only a Worker has. The driver compares the
-  weights as ComfyUI hands them to each layer. A layer class that a newer
+  settings that only the driver or only a Worker has, `--high-ram` and
+  `--force-non-blocking` among them. The driver compares the
+  weights as ComfyUI hands them to each layer. That includes HunyuanVideo
+  1.5's published file, which lacks eight entries that the model has, and
+  MiniMax H3's F16 file with `--bf16-vae` or `--fp32-vae`. A layer class that a newer
   ComfyUI adds, such as `CenteredRMSNorm` of 2026-12-22, is compared between
   both processes like the others. An LTX VAE splits under `--fp32-vae` too. A
   decoder that builds on a torch class the check does not know, or that fails
@@ -3462,11 +3468,22 @@ sections after them list every change.
   releases the memory its own process holds idle.
 - FlowRVS's mask VAE, whose decoder gives one channel, splits under
   Worker-assisted VAE decode too.
-- A VAE decode that a cancel or an error ends is logged as `stopped before it
-  finished`, and `dgxm doctor` keeps showing the last decode that finished.
+- A split VAE decode that a cancel or an error ends is logged as `stopped
+  before it finished`, and `dgxm doctor` does not show it as the last decode.
 - Worker-assisted VAE decode compares comfy-kitchen's enabled backends as well
   as its release, so a driver started with `--enable-triton-backend` decodes
-  alone unless its Workers have that backend too.
+  alone, since no Worker enables that backend.
+- Worker-assisted VAE decode also carries over which of torch's attention
+  kernels the driver allows, their order, and torch's default dtype. A custom
+  node could change them in the driver alone, and the Workers' tiles would then
+  round differently.
+- Worker-assisted VAE decode also carries over which library torch prefers for
+  matrix products (`TORCH_BLAS_PREFER_CUBLASLT` among the ways to set it) and
+  which kernel it takes for a depthwise convolution. A Worker with another GPU,
+  another NVIDIA driver version or another cuDNN library than the driver
+  decodes nothing, and the log line names the difference. The same holds while
+  ComfyUI runs with a variable that NVIDIA's libraries read, such as
+  `NVIDIA_TF32_OVERRIDE`, since a Worker starts without it.
 - On unified memory, the memory freed before a VAE decode now covers the
   padding that ComfyUI's Seamless Tiling (VAE) node adds from 0.49.1 on.
 - Worker-assisted VAE decode stays on the driver when a custom node has

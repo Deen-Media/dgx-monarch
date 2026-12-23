@@ -5,6 +5,8 @@ driver fixture of test_restart_reattach (no Monarch, no ssh).
 """
 from __future__ import annotations
 
+import logging
+
 import torch
 
 from dgx_monarch import vae_decode_remote, vae_decode_route, vae_decode_telemetry
@@ -52,7 +54,7 @@ def test_a_fleet_lost_before_the_first_unit_leaves_the_decode_to_the_driver(
     assert not record["split"] and record["reason"] == LOST
 
 
-def test_a_fleet_lost_between_two_h3_decodes_leaves_the_second_to_the_driver(monkeypatch):
+def test_a_fleet_lost_between_two_h3_decodes_leaves_the_second_to_the_driver(monkeypatch, caplog):
     """ComfyUI decodes a batch of MiniMax H3 latents one after another inside one routed decode."""
     from types import SimpleNamespace
 
@@ -65,9 +67,18 @@ def test_a_fleet_lost_between_two_h3_decodes_leaves_the_second_to_the_driver(mon
     h3_example(monkeypatch, route.vae, peer)
     z = torch.randn(1, 24, 23, 4, 4, generator=torch.Generator().manual_seed(9))
     expected = fsm.decode_temporal(z)
-    assert same_bytes(route.split_h3(fsm, z), expected)
-    units = route.record.units
-    route.handle.setup_key = None
-    sent = len(peer.built)
-    assert same_bytes(route.split_h3(fsm, z), expected)
-    assert len(peer.built) == sent and route.record.units == 2 * units and LOST in route._notes
+    counts = []
+
+    def batch():
+        first = route.split_h3(fsm, z)
+        counts.append((route.record.units, len(peer.built)))
+        route.handle.setup_key = None
+        return first, route.split_h3(fsm, z)
+
+    caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
+    assert all(same_bytes(image, expected) for image in route.run(batch))
+    (units, sent), = counts
+    assert len(peer.built) == sent and route.record.units == 2 * units
+    assert route.record.split and not route.record.failures
+    line, = [record.getMessage() for record in caplog.records if "VAE decode" in record.getMessage()]
+    assert line.startswith("VAE decode split over 2 ranks") and line.endswith(f"; not every part was split: {LOST}")

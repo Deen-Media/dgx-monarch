@@ -4,8 +4,9 @@ ComfyUI's start turns DynamicVRAM and the asynchronous allocator on in the
 driver only. For the length of a prompt, its executor says how much host
 memory to keep free and which cached node outputs to drop for it. Earlier
 nodes leave streams, cast buffers and pinned memory, and on unified memory a
-Worker runs without streams. These values steer how layers are built, where
-their weights wait and which stream copies them, never what a layer computes.
+Worker runs without streams. Two start options say how much memory to pin and
+how to copy. These values steer how layers are built, where their weights wait
+and which stream copies them, never what a layer computes.
 ``process_state`` leaves them out of the comparison for the reviewed ComfyUI
 functions that read them and for no other reader. Leaf module: the standard
 library and sibling ``vae_decode_*`` leaves only.
@@ -40,6 +41,9 @@ _VALUES: dict[tuple[str, str], tuple[tuple[type, ...], set[tuple[str, str]]]] = 
     ("comfy.memory_management", "extra_ram_release_callback"): (
         (type(None), types.MethodType), {("comfy.memory_management", "extra_ram_release")}),
     ("comfy.ops", "args.cuda_malloc"): ((bool,), {("comfy.ops", "cast_bias_weight")}),
+    ("comfy.ops", "args.high_ram"): ((bool,), {("comfy.ops", "cast_modules_with_vbar")}),
+    (_MM, "args.high_ram"): ((bool,), {(_MM, "ensure_pin_budget"), (_MM, "pinned_hostbuf_size")}),
+    (_MM, "args.force_non_blocking"): ((bool,), {(_MM, "device_supports_non_blocking")}),
     (_MM, "DISABLE_PINNED_MEMORY"): (
         (bool,), {("comfy.pinned_memory", "get_pin"), ("comfy.pinned_memory", "pin_memory")}),
     (_MM, "MAX_PINNED_MEMORY"): ((int, float), {(_MM, "ensure_pin_registerable"), (_MM, "free_registrations")}),

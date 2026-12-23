@@ -203,6 +203,7 @@ def test_a_path_loaded_module_triggers_and_an_unrun_test_import_does_not():
 
 
 _ONE_PROCESS = "Real-comfy test files in one process (cross-file leaks, CPU)"
+_VAE_JOB = "vae-decode-split-against-comfy"
 _PYTEST_FILE = re.compile(r"(?<![\w/])(tests/test_\w+\.py)")
 
 
@@ -211,10 +212,20 @@ def _pytest_steps(workflow: dict) -> list[dict]:
             if "pytest" in (step.get("run") or "")]
 
 
-def test_the_one_process_step_runs_every_test_file_the_other_steps_run():
+def _split_decode_files(workflow: dict) -> set[str]:
+    """What the one test step of the split VAE decode's job runs."""
+    (alone,) = [run for step in workflow["jobs"][_VAE_JOB]["steps"] if _PYTEST_FILE.search(run := step.get("run") or "")]
+    return set(_PYTEST_FILE.findall(alone))
+
+
+def test_the_one_process_step_runs_every_test_file_the_other_steps_of_its_job_run():
     """The one-process step exists to show what a file breaks beside the others,
-    so a file another step runs and this one leaves out is a leak it cannot see."""
-    steps = _pytest_steps(_workflow())
+    so a file another step runs and this one leaves out is a leak it cannot see.
+    The job of the split VAE decode has one step, so its files share a process too."""
+    workflow = _workflow()
+    assert len(_split_decode_files(workflow)) > 10
+    del workflow["jobs"][_VAE_JOB]
+    steps = _pytest_steps(workflow)
     (together,) = [step for step in steps if step.get("name") == _ONE_PROCESS]
     listed = set(_PYTEST_FILE.findall(together["run"]))
     others = {path for step in steps if step is not together
@@ -222,6 +233,25 @@ def test_the_one_process_step_runs_every_test_file_the_other_steps_run():
     assert len(others) > 40, "the step parser found too few pytest files; the check would pass vacuously"
     missing = sorted(others - listed)
     assert not missing, f"other canary steps run these files, but the one-process step does not: {missing}"
+
+
+def test_the_split_decode_job_runs_every_file_about_it_that_needs_comfyui():
+    """These files skip in the ordinary CI job, so one that no step names runs nowhere."""
+    listed = _split_decode_files(_workflow())
+    harness = "tests/test_vae_decode_split_comfy.py"
+    needing = {harness} | {
+        path for path in (file.relative_to(REPO).as_posix() for file in (REPO / "tests").glob("test_vae_*.py"))
+        if "import comfy as comfy" in (REPO / path).read_text() and harness in _imported_files(path, root=True)}
+    assert len(needing) > 10
+    assert not needing - listed, f"these files need a ComfyUI and no canary step runs them: {sorted(needing - listed)}"
+
+
+def test_both_canary_jobs_set_up_comfyui_the_same_way():
+    jobs = _workflow()["jobs"]
+    main, split = jobs["import-against-comfy"], jobs[_VAE_JOB]
+    assert split["strategy"] == main["strategy"] and split["env"] == main["env"]
+    assert split["steps"][:-1] == main["steps"][:len(split["steps"]) - 1]
+    assert split["steps"][-2]["name"] == "Install"
 
 
 def test_the_driver_reading_and_the_load_renames_run_against_comfy():

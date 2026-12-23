@@ -55,6 +55,24 @@ def naming(fn: types.FunctionType) -> Iterator[None]:
                        "a function from outside ComfyUI and torch") from exc
 
 
+@contextmanager
+def naming_methods(orders: Iterable[Sequence[type]]) -> Iterator[None]:
+    """Let a refusal name the function a custom node put on one of the decoder's own classes, if there is one.
+
+    A check can stop at what such a function hides, such as the cleanup in
+    the stock one, before the census has reached the function itself.
+    """
+    try:
+        yield
+    except NoCensus as exc:
+        if "a function from outside ComfyUI and torch" not in str(exc):
+            owners = {id(o): o for order in orders for o in order if not _outside(o)}.values()
+            parts = [part for owner in owners for _, part in _members(owner) if type(part) is types.FunctionType]
+            found = [(part, *is_real_external_module(part.__globals__)) for part in parts]
+            refuse([part for part, package, library in found if not library and package not in ("comfy", top(__name__))])
+        raise
+
+
 @functools.lru_cache(maxsize=64)
 def _own_names(module: str, name: str) -> frozenset[str] | None:
     """The names torch's own class statement sets, read from its compiled file, or None if unreadable."""
@@ -172,11 +190,12 @@ def _einops_backends() -> list[type]:
     module = sys.modules.get("einops._backends")
     if module is None:
         return []
-    torch = sys.modules["torch"]
-    backend = module._type2backend.get(torch.Tensor)
-    if backend is not None and (type(backend) is not module.TorchBackend
-                                or not all(map(_library_own, vars(backend).values()))):
-        raise NoCensus("einops handles torch tensors with an object that is not its own")
+    tensor = sys.modules["torch"].Tensor
+    module.get_backend(sys.modules["torch"].empty(0))  # the decoder's first call would pick one and keep it
+    for kind, backend in list(module._type2backend.items()):
+        if issubclass(kind, tensor) and (type(backend) is not module.TorchBackend
+                                         or not all(map(_library_own, vars(backend).values()))):
+            raise NoCensus("einops handles torch tensors with an object that is not its own")
     return [module.TorchBackend, module.AbstractBackend]
 
 
@@ -217,8 +236,8 @@ def check_library(orders: Iterable[Sequence[type]], followed: Sequence[types.Fun
     """
     owners = list({id(o): o for order in (*orders, (sys.modules["torch"].Tensor,)) for o in order if _outside(o)}.values())
     owners += _einops_backends()
-    methods = [part for owner in owners for _, part in _members(owner)
-               if type(part) is types.FunctionType and _library_own(part)]
+    methods = [part for owner in owners for name, part in _members(owner)
+               if name != "reset_parameters" and type(part) is types.FunctionType and _library_own(part)]
     used = frozenset(name for fn in (*followed, *methods) for code in _nested(fn.__code__)
                      for name in (*code.co_names, *(c for c in code.co_consts if type(c) is str)))
     for owner in owners:

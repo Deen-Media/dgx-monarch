@@ -3,14 +3,24 @@
 The driver's side runs as a node of ComfyUI's own executor, with DynamicVRAM
 on and in the default cache mode. The Worker is a second process that the
 pack's own start sets up. Both hold settings that the other one lacks, and
-none of them changes a pixel (``vae_decode_process.py``). Only the GPU and
-comfy_aimdo's native library are stand-ins. Skipped where ComfyUI is not
-importable.
+none of them changes a pixel (``vae_decode_process.py``).
+
+Real are ComfyUI's Load VAE node, its executor and its loaders, the split
+with its checks, and the Worker's whole endpoint. These are stand-ins: both
+sides compute on the CPU, comfy_aimdo's native library and its file mapping
+are small Python classes, a pipe takes the place of Monarch and its mesh, and
+the Worker's memory reading always finds room. The models are small ones with
+random weights. Their files have the dtypes of the published files and lack
+what those lack (``vae_published_files.json``). So these tests say nothing
+about a GPU's kernels, a real address range or a real size. Skipped where
+ComfyUI is not importable.
 """
 from __future__ import annotations
 
 import inspect
+import sys
 from contextlib import contextmanager
+from types import CellType, FunctionType
 
 import pytest
 import torch
@@ -20,6 +30,7 @@ from dgx_monarch.vae_decode_census import census
 from dgx_monarch.vae_decode_code import NoCensus
 from dgx_monarch.vae_decode_compare import differences
 from dgx_monarch.vae_decode_env import mismatches
+from dgx_monarch.vae_decode_process import _own_release, process_state
 from test_vae_decode_coverage import _model
 from test_vae_decode_driver_side import TILED, load_vae
 from test_vae_decode_driver_side import vae_folder as vae_folder
@@ -222,6 +233,103 @@ def test_a_change_on_the_driver_alone_leaves_the_picture_to_the_driver(
     record = vae_decode_telemetry.last()
     assert not same_bytes(plain, stock), "the change does nothing here, so this case shows nothing"
     assert not record["split"] and same_bytes(image, stock), record
+
+
+def _torchs_attention(vae):
+    """Give the decoder ComfyUI's functions around torch's attention, which it picks by itself only on a GPU."""
+    from comfy.ldm.modules import attention
+    from comfy.ldm.modules.diffusionmodules.model import pytorch_attention
+
+    home = sys.modules[type(vae.first_stage_model).__module__]
+    if hasattr(home, "optimized_attention"):
+        return [(home, attention.attention_pytorch)]
+    return [(layer, pytorch_attention) for layer in vae.first_stage_model.decoder.modules()
+            if hasattr(layer, "optimized_attention")]
+
+
+@pytest.mark.parametrize("family", ["wan21", "minimax_h3"])
+def test_a_worker_decodes_with_the_attention_kernels_that_the_driver_lets_torch_use(
+        comfy, vae_folder, wrappers, ranks, monkeypatch, family):
+    """A custom node can turn one of them off for its process, and the next one rounds differently."""
+    channels = save_for_load_vae(family, vae_folder / "small.safetensors")
+    as_served(monkeypatch)
+
+    def node():
+        with small_sizes(), gpu_defaults():
+            vae = load_vae("small.safetensors")
+        for owner, function in _torchs_attention(vae):
+            monkeypatch.setattr(owner, "optimized_attention", function)
+        entry, latent, options = _decode_of(vae, family, channels)
+        decode = getattr(comfy.sd.VAE, entry).__wrapped__
+        plain = decode(vae, latent, **options)
+        torch.backends.cuda.enable_flash_sdp(False)
+        try:
+            assert not same_bytes(plain, decode(vae, latent, **options)), "this case shows nothing"
+            _splits(comfy, vae, entry, latent, options, decodes=1)
+        finally:
+            torch.backends.cuda.enable_flash_sdp(True)
+
+    in_prompt(node)
+
+
+@pytest.mark.parametrize("option", ["high_ram", "force_non_blocking"])
+@pytest.mark.parametrize("family", FAMILIES)
+def test_a_start_option_that_only_moves_memory_leaves_the_split_alone(
+        comfy, vae_folder, wrappers, ranks, monkeypatch, family, option):
+    import comfy.cli_args
+
+    channels = save_for_load_vae(family, vae_folder / "small.safetensors")
+    as_served(monkeypatch)
+    monkeypatch.setattr(comfy.cli_args.args, option, True)
+
+    def node():
+        with small_sizes(), gpu_defaults():
+            vae = load_vae("small.safetensors")
+        _splits(comfy, vae, *_decode_of(vae, family, channels), decodes=1)
+
+    in_prompt(node)
+
+
+@pytest.mark.parametrize("family, option", [("wan21", "deterministic"), ("minimax_h3", "gpu_only"), ("ltx", "gpu_only")])
+def test_a_driver_with_another_start_option_decodes_alone_and_the_line_names_the_option(
+        comfy, vae_folder, wrappers, ranks, monkeypatch, family, option):
+    import comfy.cli_args
+
+    channels = save_for_load_vae(family, vae_folder / "small.safetensors")
+    as_served(monkeypatch)
+    monkeypatch.setattr(comfy.cli_args.args, option, True)
+
+    def node():
+        with small_sizes(), gpu_defaults():
+            vae = load_vae("small.safetensors")
+        entry, latent, options = _decode_of(vae, family, channels)
+        return getattr(vae, entry)(latent, **options), getattr(comfy.sd.VAE, entry).__wrapped__(vae, latent, **options)
+
+    image, stock = in_prompt(node)
+    record = vae_decode_telemetry.last()
+    assert not record["split"] and same_bytes(image, stock)
+    named = f"ComfyUI's start option --{option.replace('_', '-')} is not the same on both hosts"
+    assert named in record["failures"][0], record
+    assert "custom node" not in record["failures"][0]
+
+
+def test_a_variable_that_nvidias_libraries_read_on_the_driver_alone_keeps_the_decode_here(
+        comfy, vae_folder, wrappers, ranks, monkeypatch):
+    """By NVIDIA's documentation this one turns TF32 off in its libraries. No Worker is started with it."""
+    channels = save_for_load_vae("wan21", vae_folder / "small.safetensors")
+    as_served(monkeypatch)
+    monkeypatch.setenv("NVIDIA_TF32_OVERRIDE", "0")
+
+    def node():
+        with small_sizes(), gpu_defaults():
+            vae = load_vae("small.safetensors")
+        entry, latent, options = _decode_of(vae, "wan21", channels)
+        return getattr(vae, entry)(latent, **options), getattr(comfy.sd.VAE, entry).__wrapped__(vae, latent, **options)
+
+    image, stock = in_prompt(node)
+    record = vae_decode_telemetry.last()
+    assert not record["split"] and same_bytes(image, stock)
+    assert "variables 'none' differs from the driver's 'NVIDIA_TF32_OVERRIDE=0'" in record["failures"][0], record
 
 
 def _rearrange(vae, part="decoder"):
@@ -427,6 +535,15 @@ def test_a_changed_reader_has_its_values_compared(served, monkeypatch, reader, e
         pass  # refused before the comparison
 
 
+def test_a_reviewed_function_has_only_its_own_values_left_out(comfy):
+    """``get_cast_buffer`` is reviewed for the cast buffers. The number of streams is not its to read."""
+    import comfy.model_management as management
+
+    entry = ("comfy.model_management", "NUM_STREAMS", 2, vars(management))
+    assert process_state(management.get_offload_stream, *entry)
+    assert not process_state(management.get_cast_buffer, *entry)
+
+
 def _release(monkeypatch, change):
     import comfy.memory_management as memory
     from comfy_execution import caching
@@ -441,23 +558,32 @@ def _release(monkeypatch, change):
     elif change == "method":
         monkeypatch.setattr(caching.RAMPressureCache, "ram_release", lambda self, target, free_active=False: 0)
         callback = cache.ram_release
+    elif change in ("code", "closure"):  # the right name in the right module
+        fn = vars(caching.RAMPressureCache)["ram_release"]
+        code = fn.__code__.replace(**({"co_consts": (*fn.__code__.co_consts, "changed")} if change == "code"
+                                      else {"co_freevars": ("held",)}))
+        cells = None if change == "code" else (CellType(1),)
+        monkeypatch.setattr(caching.RAMPressureCache, "ram_release",
+                            FunctionType(code, fn.__globals__, fn.__name__, fn.__defaults__, cells))
+        callback = cache.ram_release
     elif change == "helper":
         monkeypatch.setattr(caching, "all_outputs_dynamic", lambda outputs: False)
     elif change == "memory reading":
         monkeypatch.setattr(caching, "virtual_memory_available", lambda: 1 << 40)
     monkeypatch.setattr(memory, "extra_ram_release_callback", callback)
+    return callback
 
 
 def test_comfyuis_own_release_of_cached_outputs_is_left_out(served, monkeypatch):
     vae, before = served
-    _release(monkeypatch, None)
+    assert _own_release(_release(monkeypatch, None))
     assert census(vae) == before
 
 
-@pytest.mark.parametrize("change", ["function", "subclass", "method", "helper", "memory reading"])
+@pytest.mark.parametrize("change", ["function", "subclass", "method", "code", "closure", "helper", "memory reading"])
 def test_a_release_that_is_not_comfyuis_own_is_never_left_out(served, monkeypatch, change):
     vae, before = served
-    _release(monkeypatch, change)
+    assert not _own_release(_release(monkeypatch, change))
     try:
         assert differences(census(vae), before)
     except NoCensus:

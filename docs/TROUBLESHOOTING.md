@@ -10674,10 +10674,13 @@ When a rank failed partway, a WARNING follows the decode's line:
 A line `VAE decode stopped before it finished` means that a cancel or an error
 ended the decode; the exception it names says which.
 
-`dgxm doctor` shows the last finished decode in its `worker VAE decode` row. A split
-line that ends `ranks paused N times on the reply budget` is no fault: the
+`dgxm doctor` shows the last decode in its `worker VAE decode` row, without a
+split decode that was stopped. A split line that says `ranks paused N times on the reply budget` is no fault: the
 decoded units waiting on the driver reached their 2 GiB budget, and the Workers
-waited for the driver to catch up.
+waited for the driver to catch up. A split line that ends
+`not every part was split: <reason>` means that this driver decoded one part
+alone, such as a later clip of a batch after a Worker was lost. The reason is
+one of those below.
 
 **Cause:** the split runs only where it can be byte-identical to ComfyUI's
 one-host tiled decode (DESIGN.md section 5.6), and every doubt keeps the
@@ -10738,10 +10741,15 @@ The WARNING names the rank and its first cause:
   taken.
 - `carries no digest of the driver's VAE weights`: the driver is of an older
   build than the Worker; update both together.
-- `differs from the driver's` (ComfyUI commit, torch, CUDA, comfy-kitchen or
-  VAE class): bring that Worker host to the driver's versions; `dgxm doctor`
-  compares torch across hosts. comfy-kitchen counts with its enabled backends,
-  in order, as in `'0.2.41 cuda,eager'`; a driver started with
+- `differs from the driver's` (ComfyUI commit, torch, CUDA, comfy-kitchen, VAE
+  class, `nvidia_driver`, `cudnn` or `variables`): bring that Worker host to
+  the driver's versions; `dgxm doctor` compares torch across hosts.
+  `nvidia_driver` is the version in `/proc/driver/nvidia/version`. Where the
+  line names `gpu`, the two machines have different GPUs, and their decodes
+  stay on the driver. `variables` lists the environment variables that
+  NVIDIA's libraries read, such as `NVIDIA_TF32_OVERRIDE`. A Worker starts
+  without them, `CUBLAS_WORKSPACE_CONFIG` aside, so start ComfyUI without them
+  to split. comfy-kitchen counts with its enabled backends, in order, as in `'0.2.41 cuda,eager'`; a driver started with
   `--enable-triton-backend` lists one that no Worker enables, so start it
   without that flag to split. The ComfyUI commit on each side is the one that
   process loaded, so after a pull on every host restart ComfyUI: its next load
@@ -10781,6 +10789,13 @@ The WARNING names the rank and its first cause:
   other render on these Workers, then run `dgxm restart`. Then restart ComfyUI, or free ComfyUI's model and node
   cache, so that Load VAE builds the VAE again; a change on the driver's side
   needs the ComfyUI restart in any case.
+- `ComfyUI's start option --<name> is not the same on both hosts`: the option
+  changes how the decoder computes, and only one side has it. The Workers
+  start without the driver's options, so the decode stays on the driver while
+  ComfyUI runs with this one. `--deterministic` is such an option for every
+  VAE, and `--gpu-only` for LTX and MiniMax H3. `--high-ram` and
+  `--force-non-blocking` are not: they only say how much memory to pin and how
+  to copy it.
 - If a Worker answered without the current decode proof or code census,
   update the driver and Workers together and restart them. A reply for
   another rank, world size, decode or unit also leaves the work on the driver.

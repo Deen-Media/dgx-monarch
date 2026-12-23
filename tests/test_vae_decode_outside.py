@@ -87,6 +87,28 @@ def test_one_custom_node_with_a_setting_per_host_ends_the_split(comfy, case, mon
     assert census(vae) == stock
 
 
+@pytest.mark.parametrize("place", ["the decoder's own forward", "cast_bias_weight", "get_free_memory"])
+@pytest.mark.parametrize("case", FAMILIES)
+def test_the_reason_names_the_nodes_function_and_not_the_one_it_calls(comfy, case, place, monkeypatch):
+    """The node's function runs the stock one, which is then reached from outside ComfyUI as well."""
+    import comfy.model_management
+    import comfy.ops
+
+    with torch.inference_mode():
+        vae, _, _ = _generated(comfy, case)
+    stock_entries = census(vae)
+    owner, name = {"cast_bias_weight": (comfy.ops, "cast_bias_weight"),
+                   "get_free_memory": (comfy.model_management, "get_free_memory")}.get(
+        place, (type(vae.first_stage_model.decoder), "forward"))
+    pack = _pack("def forward(*args, **kwargs):\n    return stock(*args, **kwargs)\n", stock=getattr(owner, name))
+    monkeypatch.setattr(owner, name, pack.forward)
+    if place == "get_free_memory" and case in ("ltx", "ltx_na"):  # no code of these decoders asks for it
+        assert census(vae) == stock_entries
+        return
+    with pytest.raises(NoCensus, match=f"some_pack.nodes.forward, {OUTSIDE}"):
+        census(vae)
+
+
 def _scaled_source(stock) -> str:
     """The function's own source, with its answer multiplied by a value from the environment."""
     tree = ast.parse(textwrap.dedent(inspect.getsource(stock)))
@@ -143,6 +165,9 @@ def test_a_custom_node_that_leaves_the_decoder_alone_changes_nothing(comfy, case
     # LLaVA's disable_torch_init() replaces these two for the life of the process.
     monkeypatch.setattr(torch.nn.Linear, "reset_parameters", pack.forward)
     monkeypatch.setattr(torch.nn.LayerNorm, "reset_parameters", pack.forward)
+    # Others skip the random weights of a model they are about to fill.
+    for name in ("kaiming_uniform_", "uniform_", "ones_", "zeros_"):
+        monkeypatch.setattr(torch.nn.init, name, pack.forward)
     assert census(vae) == stock
 
 

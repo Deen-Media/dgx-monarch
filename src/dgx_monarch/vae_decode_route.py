@@ -334,7 +334,7 @@ class _Route:
         finally:
             self.record.seconds = time.perf_counter() - started
             self.record.split = any(self.record.remote.values())
-            if not self.record.split and not self.record.reason:
+            if not self.record.reason and (self._notes or not self.record.split):
                 self.record.reason = (self._notes[0] if self._notes else
                                       "every unit was decoded here" if self.record.units else
                                       "the stock decode asked for no unit the split can take")

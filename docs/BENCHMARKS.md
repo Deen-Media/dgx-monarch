@@ -942,6 +942,8 @@ every frame pixel for pixel
 the development builds `746a229` and `4b71822` with `--use-sage-attention`.
 The release decodes MiniMax H3 video on the driver alone under that flag, so
 the split needs a driver started without it.
+The MiniMax H3 split of this release, with torch's attention, has had no
+hardware compare or timing yet.
 
 <a id="the-fsdp-round-capacity-path-not-speed"></a>
 

@@ -2106,10 +2106,21 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   to the driver's output dtype, and decodes under the driver's attention
   functions and torch backend flags, putting its own back after. The flags
   include torch's deterministic mode, which ComfyUI's `--deterministic` turns
-  on and which torch hands to each convolution, and whether cuDNN is used at
-  all. A different
-  ComfyUI commit, torch or CUDA build, comfy-kitchen or einops release or VAE class is a
-  decline. So are other enabled comfy-kitchen backends or another order of
+  on and which torch hands to each convolution, whether cuDNN is used at all,
+  which of torch's attention kernels may run and in which order, which library
+  multiplies matrices, which kernel a depthwise convolution takes, and torch's
+  default dtype (`vae_decode_flags.py`). ComfyUI sets that order itself for
+  large inputs only, and the kernels round differently. The variable
+  `TORCH_BLAS_PREFER_CUBLASLT` picks the matrix library on one machine; the
+  driver's choice travels all the same. The start option itself is compared below, so a driver started with
+  `--deterministic` decodes alone, since no Worker has that option, and the
+  reason names it. A different
+  ComfyUI commit, torch or CUDA build, comfy-kitchen or einops release, VAE class,
+  GPU, NVIDIA driver version or cuDNN library is a decline. So is a variable
+  that NVIDIA's libraries or torch's use of them read, such as
+  `NVIDIA_TF32_OVERRIDE`, when it is set on the driver alone. A Worker starts
+  without them (`cli/worker_process_env.py`), and it cannot take them over,
+  since a library reads them when it likes. So are other enabled comfy-kitchen backends or another order of
   them, since the first one that takes a call computes it, and an attention
   kernel the Worker cannot run (`vae_decode_env.py`). A Worker records the revision after importing
   `comfy.model_management`. The driver records it when ComfyUI loads this
@@ -2343,6 +2354,8 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   executor sets how much host memory to keep free and a callback that drops
   cached node outputs for it. Earlier nodes leave streams, cast buffers and
   pinned memory behind, and on unified memory a Worker runs without streams.
+  The start options `--high-ram` and `--force-non-blocking` say how much memory
+  to pin and how to copy.
   These values steer how layers are built, where their weights wait and which
   stream copies them, never what a layer computes. The census leaves each one
   out for the reviewed ComfyUI functions that read it and for no other
@@ -2353,9 +2366,11 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   weights and fills it from the file, which leaves a plain `bias = None` and
   the file's order where torch registers both parameters. The census reads
   such a layer as torch's constructor leaves it (`vae_decode_instance.py`).
-  For every family a test runs a whole split decode inside a prompt of
-  ComfyUI's own executor, with DynamicVRAM on, from ComfyUI's Load VAE node.
-  The Worker decodes in a second process that the pack's own start sets up.
+  For every family a test runs whole split decodes inside a prompt of
+  ComfyUI's own executor, from ComfyUI's Load VAE node, at each VAE dtype flag
+  and with DynamicVRAM on and off. Its small file has the dtype of the
+  published one and lacks the entries that one lacks. The Worker decodes in a
+  second process that the pack's own start sets up.
 
   The comparison leaves out the loader's placement counters and patch
   identifiers. Specific memory accounting functions can read local cgroup
@@ -2517,7 +2532,8 @@ driver's decode environment. The reply is the decoded unit in the dtype the
 stock function returns, copied into CPU pages the Worker touched first
 (`vae_decode_remote.py`). Every decode logs one INFO line on the driver saying
 whether it split and over how many ranks, or that a cancel or an error stopped
-it, and `dgxm doctor` reads the last one that finished.
+it, and `dgxm doctor` reads the last one, without a split decode that was
+stopped.
 The hardware byte compare per family is in
 [VALIDATION.md](VALIDATION.md#worker-assisted-vae-decode).
 
@@ -6195,6 +6211,8 @@ dgx-monarch/
 │   │                          #   and why the rest do not
 │   ├── vae_decode_env.py      # what a Worker's decode shares with the
 │   │                          #   driver's: compared, or adopted for the decode
+│   ├── vae_decode_flags.py    # torch's settings that change what a decode
+│   │                          #   computes, read and set by name (leaf)
 │   ├── vae_decode_protocol.py # required evidence for each unit request
 │   ├── vae_decode_census.py   # the census of a VAE's code both sides take,
 │   │                          #   so a split runs only on the same code

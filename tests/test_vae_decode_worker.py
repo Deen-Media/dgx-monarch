@@ -9,8 +9,10 @@ torch backend flags and puts its own back after.
 """
 from __future__ import annotations
 
+import gc
 import sys
 import types
+import weakref
 from types import SimpleNamespace
 
 import pytest
@@ -116,6 +118,31 @@ def test_a_decoded_unit_comes_back_on_the_wire_as_the_stock_function_returns_it(
     chunk = vae_decode.run(worker, request)
     assert chunk["ok"] is True and chunk["output"].dtype == torch.bfloat16
     assert torch.equal(chunk["output"], latent.repeat_interleave(4, dim=2))
+
+
+@pytest.mark.parametrize("fault", [vae_decode.Decline, RuntimeError])
+def test_a_vae_that_was_built_and_not_kept_is_freed_with_the_reply(monkeypatch, comfy_stub, fault):
+    """A VAE's model and its patcher hold each other, so without a collection they stay on the GPU for a while."""
+    class Linked:
+        pass
+
+    built = []
+
+    def load(worker, spec):
+        model, patcher = Linked(), Linked()
+        model.current_patcher, patcher.model = patcher, model
+        built.append(weakref.ref(model))
+        raise fault("the placed weights differ")
+
+    monkeypatch.setattr(vae_decode, "_load", load)
+    gc.disable()
+    try:
+        replies = [vae_decode.run(_worker(), _request()) for _ in range(3)]
+        kept = [model for model in built if model() is not None]
+    finally:
+        gc.enable()
+    assert len(built) == 3 and not any(reply["ok"] for reply in replies)
+    assert not kept
 
 
 def test_a_poisoned_context_declines_and_a_failed_decode_is_probed(monkeypatch, comfy_stub):
@@ -355,4 +382,5 @@ def test_the_compared_fields_and_their_text():
     assert vae_decode_env.mismatches(driver, dict(driver)) == []
     here = {**driver, "kitchen": "0.2.37"}
     assert vae_decode_env.mismatches(driver, here) == ["kitchen '0.2.37' differs from the driver's '0.2.40'"]
-    assert vae_decode_env.COMPARED == ("comfy", "torch", "cuda", "kitchen", "einops", "vae_class")
+    assert vae_decode_env.COMPARED == (
+        "comfy", "torch", "cuda", "kitchen", "einops", "vae_class", "gpu", "nvidia_driver", "cudnn", "variables")

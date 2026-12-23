@@ -17,10 +17,11 @@ from torch.utils._python_dispatch import TorchDispatchMode
 from dgx_monarch.vae_decode_attention import check_attention, sites
 from dgx_monarch.vae_decode_census import census
 from dgx_monarch.vae_decode_code import NoCensus
-from dgx_monarch.vae_decode_outside import _only_added, cached
+from dgx_monarch.vae_decode_outside import _only_added, cached, check_library
 from test_vae_decode_coverage import _generated
 from test_vae_decode_outside import FAMILIES, OUTSIDE, _pack
 from test_vae_decode_split_comfy import comfy as comfy
+from vae_decode_witness import stand_ins as stand_ins
 
 SCALED = "def scaled(*args, **kwargs):\n    return stock(*args, **kwargs) * 1.5\n"
 
@@ -116,6 +117,42 @@ def test_every_family_notices_code_below_its_layers(comfy, case, monkeypatch):
     assert census(vae) == stock
 
 
+@pytest.mark.usefixtures("stand_ins")
+def test_a_function_the_decoder_runs_may_not_hold_the_vae(comfy, monkeypatch):
+    """ComfyUI's price of a MiniMax H3 decode may, since no layer runs it."""
+    from comfy.ldm.wan import vae as wan
+
+    vae, made = _vae(comfy, "wan21"), {}
+    source = "def make(held):\n    def forward(self, x):\n        return x if held is None else x\n    return forward\n"
+    exec(source, vars(wan), made)  # noqa: S102 - fixed test source
+    monkeypatch.setattr(wan.RMS_norm, "forward", made["make"](None))
+    assert census(vae)
+    monkeypatch.setattr(wan.RMS_norm, "forward", made["make"](vae))
+    with pytest.raises(NoCensus, match="captures an input that cannot be compared"):
+        census(vae)
+
+
+def test_a_function_run_in_torchs_own_namespace_does_not_pass_for_torchs(comfy, monkeypatch):
+    """Its globals are torch's, so only the code of torch's file tells them apart."""
+    vae, space = _vae(comfy, "wan21"), vars(torch.nn.functional)
+    stock = census(vae)
+    with monkeypatch.context() as patch:
+        patch.setitem(space, "silu", space["silu"])  # put back at the end
+        exec("def silu(input, inplace=False):\n    return input * 2\n", space)  # noqa: S102 - fixed test source
+        with pytest.raises(NoCensus, match="silu is not the library's own function"):
+            census(vae)
+    assert census(vae) == stock
+
+
+def test_a_function_that_only_torchs_functions_call_is_checked(monkeypatch):
+    """``SiLU.forward`` calls ``silu``, which calls this one. No decoder is involved, since other checks see one."""
+    check_library([], [torch.nn.SiLU.forward], [])
+    replaced = _pack("def handle_torch_function(*args, **kwargs):\n    return None\n").handle_torch_function
+    monkeypatch.setattr(torch.nn.functional, "handle_torch_function", replaced)
+    with pytest.raises(NoCensus, match=OUTSIDE):
+        check_library([], [torch.nn.SiLU.forward], [])
+
+
 @pytest.mark.parametrize("name", ["clamp_min", "expand_as", "permute", "type_as"])
 @pytest.mark.parametrize("case", FAMILIES)
 def test_a_tensor_method_from_the_compiled_base_is_checked_too(comfy, case, name, monkeypatch):
@@ -168,7 +205,7 @@ def test_the_backend_einops_picks_is_checked_too(comfy, case, name, monkeypatch)
     assert census(vae) == stock
 
 
-@pytest.mark.parametrize("change", ["another object", "a function on the object"])
+@pytest.mark.parametrize("change", ["another object", "a function on the object", "one that waits for the first call"])
 def test_another_backend_for_einops_ends_the_split(comfy, change, monkeypatch):
     from einops import _backends
 
@@ -178,6 +215,9 @@ def test_another_backend_for_einops_ends_the_split(comfy, change, monkeypatch):
     with monkeypatch.context() as patch:
         if change == "another object":
             patch.setitem(_backends._type2backend, torch.Tensor, type("Backend", (_backends.TorchBackend,), {})())
+        elif change == "one that waits for the first call":
+            patch.setattr(_backends, "_type2backend", {})
+            patch.setattr(_backends, "_loaded_backends", {"mine": type("Backend", (_backends.TorchBackend,), {})()})
         else:
             patch.setattr(backend, "transpose", _pack(SCALED, stock=backend.transpose).scaled, raising=False)
         with pytest.raises(NoCensus, match="an object that is not its own"):

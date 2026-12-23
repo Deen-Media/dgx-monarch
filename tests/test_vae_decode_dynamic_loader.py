@@ -243,6 +243,10 @@ def _writable(vae):
     vae.first_stage_model.comfy_writable = True
 
 
+def _writable_pins(vae):
+    vae.first_stage_model.dynamic_pins[DEVICE]["writable"] = True
+
+
 def _subclass(vae):
     cls = type(vae.patcher)
     vae.patcher.__class__ = type("Other", (cls,), {})
@@ -277,8 +281,8 @@ def _hook(vae):
     vae.patcher.current_hooks = object()
 
 
-@pytest.mark.parametrize("change", [_patch, _writable, _subclass, _transform, _in_flight, _foreign_range,
-                                    _foreign_pins, _lowvram, _object_patch, _hook])
+@pytest.mark.parametrize("change", [_patch, _writable, _writable_pins, _subclass, _transform, _in_flight,
+                                    _foreign_range, _foreign_pins, _lowvram, _object_patch, _hook])
 def test_the_split_ends_when_the_dynamic_loader_could_change_a_weight(driver, wrappers, rank, change):
     latent = torch.randn(1, 16, 3, 12, 12)
     with torch.inference_mode():
@@ -294,6 +298,15 @@ def _reviewed(vae):
 
     census(vae)
     _review_transfers(vae, vae.first_stage_model, lazy=True)
+
+
+@pytest.mark.parametrize("change", [_writable, _writable_pins])
+def test_a_loader_that_may_write_to_the_weights_is_refused_by_that_reason(driver, change):
+    _prepare(driver)
+    assert dynamic_loader(driver.patcher)
+    change(driver)
+    with pytest.raises(NoCensus, match="may write to this VAE's weights"):
+        dynamic_loader(driver.patcher)
 
 
 def test_a_worker_never_decodes_with_the_dynamic_loader(driver):

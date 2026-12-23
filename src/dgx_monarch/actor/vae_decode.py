@@ -291,7 +291,7 @@ def _same_code(request: Any, vae: Any, reply: dict[str, Any]) -> None:
     sent = request.get("census")
     if sent is None:
         raise Decline("the request carries no decoder census")
-    from ..vae_decode_census import NoCensus, census, differences, digest, interpreters
+    from ..vae_decode_census import NoCensus, causes, census, differences, digest, interpreters
 
     try:
         here = census(vae)
@@ -303,13 +303,13 @@ def _same_code(request: Any, vae: Any, reply: dict[str, Any]) -> None:
     if differing:
         more = f" and {len(differing) - 3} more" if len(differing) > 3 else ""
         raise Decline(f"this host's VAE code differs from the driver's in {', '.join(differing[:3])}{more}"
-                      f"{interpreters(sent, here)}: a custom node changed it on one host only, or the hosts "
-                      "run different Python or ComfyUI code")
+                      f"{interpreters(sent, here)}: {causes(differing)}")
 
 
 def run(worker: Any, request: object) -> dict:
     """The endpoint body: decode one unit or say why not. Never raises."""
     started = time.perf_counter()
+    spec: UnitRequest | None = None
     reply: dict[str, Any] = {"schema": SCHEMA, "host": _host(), "rank": getattr(worker, "rank", None),
                              "world": getattr(worker, "world", None),
                              "unit": request.get("unit") if type(request) is dict else None}
@@ -346,6 +346,8 @@ def run(worker: Any, request: object) -> dict:
 
         _note_poison_if_context_dead(worker)  # a sticky fault met here refuses the next GPU endpoint at once
         reply.update(ok=False, reason=f"the decode failed: {failure_summary(exc)}")
+    if spec is not None and not reply["ok"] and getattr(worker, "_vae_resident", None) is None:
+        _empty_cache()  # a VAE that was built and declined: its model and patcher hold each other until a collection
     reply["seconds"] = round(time.perf_counter() - started, 3)
     return reply
 

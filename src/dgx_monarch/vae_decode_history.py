@@ -20,7 +20,7 @@ from .vae_decode_declarations import enum_descriptor_items, safe_enum_class, saf
 from .vae_decode_graph import Graph, Settings, active_constructors
 from .vae_decode_instance import attributes
 from .vae_decode_outside import cached, naming, refuse
-from .vae_decode_reads import _nested, bound, global_reads, is_type, reviewed_use
+from .vae_decode_reads import _nested, bound, global_reads, is_type, reviewed_use, top
 from .vae_decode_state import _arguments, _selection, captures, global_writes, is_real_external_module, table_use
 from .vae_decode_wrappers import unsafe_init_ref, writes_local
 
@@ -445,6 +445,7 @@ def check_external_and_class_state(
     pending, seen, seen_classes = list[types.FunctionType](), dict[int, types.FunctionType](), dict[int, type]()
     direct, ext_ctors = set[int](), dict[int, tuple[types.FunctionType, int]]()
     ctx, outside = (pending, seen, seen_classes, direct, ext_ctors), list[types.FunctionType]()
+    via = dict[int, types.FunctionType]()  # for a function of ComfyUI's, the outside one that led to it
     for fn in external_fns:
         inner = _cm_inner(fn, ctx, [4096], 0)
         direct.add(id(inner))
@@ -468,7 +469,8 @@ def check_external_and_class_state(
         if is_real_external_module(namespace)[1] or is_real_state_library(module, namespace):
             continue
         outside.append(fn)
-        with naming(fn):
+        root, held = via.get(id(fn), fn) if top(module) == "comfy" else fn, len(pending)
+        with naming(root):
             for key in global_writes(fn):
                 if not (bookkeeping(fn, module, key, namespace.get(key)) or _reviewed_stock_global_write(fn, key)):
                     raise NoCensus("the decoder may rebind a global")
@@ -480,6 +482,7 @@ def check_external_and_class_state(
                     if is_type(found[2], (dict, list, tuple, set, frozenset)) and not _reviewed_stock_table_read(fn, read):
                         table_use(fn, read, found[2])
                     _scan_external_value(found[2], ctx, [4096])
+        via.update((id(child), root) for child in pending[held:])
     all_classes = [cls for cls, _ in classes.values()] + [cls for cid, cls in seen_classes.items() if cid not in classes]
     all_fns = list(dict.fromkeys([*followed, *seen.values()]))
     check_async_and_dispatch(all_fns, all_classes, _nested)

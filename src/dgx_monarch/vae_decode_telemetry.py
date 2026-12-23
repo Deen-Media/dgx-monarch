@@ -82,8 +82,9 @@ def info_line(record: DecodeRecord) -> str:
     shares = ", ".join(f"{count} on rank {rank}" for rank, count in sorted(record.remote.items()) if count)
     waits = (f"; ranks paused {record.budget_waits} times on the reply budget, "
              f"{record.peak_reply_bytes / (1 << 30):.2f} GiB held at most" if record.budget_waits else "")
+    alone = f"; not every part was split: {record.reason}" if record.reason else ""
     return (f"VAE decode split over {record.ranks} ranks ({record.family}, {node}): "
-            f"{record.units} units, {record.local} here, {shares}, {record.seconds:.1f} s{waits}")
+            f"{record.units} units, {record.local} here, {shares}, {record.seconds:.1f} s{waits}{alone}")
 
 
 def warning_line(record: DecodeRecord) -> str | None:

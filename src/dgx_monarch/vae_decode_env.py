@@ -8,11 +8,12 @@ default actor. Three rules follow, applied by the Worker before each unit:
 * Compared, never adopted: the ComfyUI commit each process loaded (read once,
   when it imports ComfyUI, not from the checkout at each decode), torch and
   CUDA versions, the comfy-kitchen release with its enabled backends, the
-  einops release and the VAE class. A difference means a different decode
+  einops release, the VAE class, the GPU, its NVIDIA driver, cuDNN and the
+  variables that NVIDIA's libraries read. A difference means a different decode
   function, so that rank declines and the driver decodes its units.
 * Adopted for the decode: the VAE dtype (the Worker builds its VAE with the
   driver's), the output dtype, the attention function each VAE module calls
-  and the torch backend flags that change matmul and convolution numerics.
+  and torch's settings that change its numbers (vae_decode_flags.py).
   The Worker sets them under its GPU lock and puts its own back after.
 * Each global or instance binding needs a matching digest of the resolved
   attention function and its helpers. A missing kernel, changed code and any
@@ -34,10 +35,14 @@ from .log import get_logger
 from .vae_decode_attention import NAME as _ATTENTION_NAME
 from .vae_decode_attention import sites
 from .vae_decode_code import NoCensus
+from .vae_decode_flags import PRECISION as _PRECISION
+from .vae_decode_flags import backend_flags, machine
+from .vae_decode_flags import set_flag as _set_flag
 from .vae_decode_loader import as_handed, handed, in_file_order
 
 log = get_logger("dgx_monarch.vae_decode")
-COMPARED = ("comfy", "torch", "cuda", "kitchen", "einops", "vae_class")
+COMPARED = ("comfy", "torch", "cuda", "kitchen", "einops", "vae_class", "gpu", "nvidia_driver", "cudnn",
+            "variables")
 # (scope, error kind) pairs already logged by warn_once; a scope's pairs go when forget(scope) runs.
 _WARNED: set[tuple[str, str]] = set()
 _WARNED_LOCK = threading.Lock()
@@ -102,26 +107,6 @@ def attention_bindings(fsm: Any) -> dict[str, dict[str, Any]]:
     return out
 
 
-def backend_flags() -> dict[str, Any]:
-    """Torch settings that change matmul or convolution results, by name."""
-    import torch
-
-    matmul = torch.backends.cuda.matmul
-    flags: dict[str, Any] = {
-        "float32_matmul_precision": torch.get_float32_matmul_precision(),
-        "cudnn.allow_tf32": bool(torch.backends.cudnn.allow_tf32),
-        "cudnn.benchmark": bool(torch.backends.cudnn.benchmark),
-        "cudnn.deterministic": bool(torch.backends.cudnn.deterministic),
-        "cudnn.enabled": bool(torch.backends.cudnn.enabled),
-        _DETERMINISTIC: torch.get_deterministic_debug_mode(),
-    }
-    for name in ("allow_tf32", "allow_fp16_reduced_precision_reduction",
-                 "allow_bf16_reduced_precision_reduction", "allow_fp16_accumulation"):
-        if hasattr(matmul, name):
-            flags[f"cuda.matmul.{name}"] = getattr(matmul, name)
-    return flags
-
-
 # The ComfyUI commit this process loaded, once read (loaded_comfy_commit).
 _LOADED_COMFY: list[str] = []
 _LOADED_LOCK = threading.Lock()
@@ -166,7 +151,19 @@ def describe(vae: Any) -> dict[str, Any]:
         "vae_class": qualified(type(fsm)),
         "attention": attention_bindings(fsm),
         "flags": backend_flags(),
+        **machine(getattr(vae, "device", None)),
     }
+
+
+def require_unchanged(vae: Any, sent: dict[str, Any]) -> None:
+    """``NoCensus`` unless this driver's environment is still the one it sent. An unreadable one is a reason too:
+    torch raises for some mixes of its older and newer precision settings, and that must not fail the decode."""
+    try:
+        here = describe(vae)
+    except Exception as exc:
+        raise NoCensus(f"the driver decode environment cannot be read ({type(exc).__name__}: {exc})") from exc
+    if here != sent:
+        raise NoCensus("the driver decode environment changed before dispatch")
 
 
 # Elements read, cast and copied to host memory at a time by weight_fingerprint.
@@ -413,24 +410,6 @@ def _resolve(binding: dict[str, Any], registry: dict[str, Any]) -> Any:
         if callable(obj):
             return obj
     raise Decline(f"attention {name!r} cannot be found on this host")
-
-
-_PRECISION = "float32_matmul_precision"
-# torch.use_deterministic_algorithms as one number: 0 off, 1 warn only, 2 error. ComfyUI's --deterministic sets 1.
-_DETERMINISTIC = "deterministic_debug_mode"
-
-
-def _set_flag(name: str, value: Any) -> None:
-    import torch
-
-    if name == _PRECISION:
-        torch.set_float32_matmul_precision(value)
-    elif name == _DETERMINISTIC:
-        torch.set_deterministic_debug_mode(value)
-    elif name.startswith("cudnn."):
-        setattr(torch.backends.cudnn, name.split(".", 1)[1], value)
-    elif name.startswith("cuda.matmul."):
-        setattr(torch.backends.cuda.matmul, name.rsplit(".", 1)[1], value)
 
 
 def _apply_flags(wanted: dict[str, Any]) -> None:

@@ -2616,19 +2616,21 @@ the driver decodes its own share and each Worker rank on another GPU decodes
 the rest. The output is byte-identical to ComfyUI's one-host tiled decode for
 that VAE, because ComfyUI's own loop runs once on the driver with only the
 per-unit decode swapped (DESIGN.md section 5.6). It is off by default. On the
-pair the byte compare passed for MiniMax H3, Wan 2.1, Wan 2.2 TI2V 5B,
-HunyuanVideo 1.0, HunyuanVideo 1.5 and LTX 2.5 with the driver started with
+pair the byte compare passed for Wan 2.1, Wan 2.2 TI2V 5B, HunyuanVideo 1.0,
+HunyuanVideo 1.5 and LTX 2.5 with the driver started with
 `--use-sage-attention`, `--bf16-vae` and `--bf16-text-enc`, so with one of
-those families you can set `"auto"`. MiniMax H3 is the exception to that
-flag: its check ran on a development build, and in this release its decode
-does not split when the driver runs with `--use-sage-attention`. LTX 2.3 and LTX 2.5's convolutional VAE
-are unchecked
+those families you can set `"auto"`. MiniMax H3 passed it with the same flags
+on a development build, but in this release its decode does not split when the
+driver runs with `--use-sage-attention`.
+The MiniMax H3 split of this release, with torch's attention, has had no
+hardware compare or timing yet.
+LTX 2.3 and LTX 2.5's convolutional VAE are unchecked
 ([VALIDATION](VALIDATION.md#worker-assisted-vae-decode)).
 
 | family | VAE files the templates load | splits under | unit | hardware byte compare |
 |---|---|---|---|---|
 | MiniMax H3 video | `minimax_h3_video_vae_fp16.safetensors` | VAE Decode and VAE Decode (Tiled), which run the same decode on this VAE | one temporal chunk, which the VAE tiles inside | passed 2026-11-01 on dev `4b71822` with `--use-sage-attention`, under which this release does not split it: 124 of 124 frames at 1344x768, saved as PNG straight from the decoder |
-| Wan 2.1 (also Wan 2.2 14B, FlowRVS, SCAIL, WanDancer, Wan-Animate 2, and Qwen Image and Krea 2 stills above 1.2 MP) | `wan_2.1_vae.safetensors`, `Wan2_1_VAE_bf16.safetensors`, `wan21_flow_rvs_mask_vae_bf16.safetensors`, `qwen_image_vae.safetensors` | VAE Decode (Tiled) | one tile of the tiled decode | passed 2026-10-31 with `wan_2.1_vae.safetensors`, 33 of 33 frames. The other files are unchecked. |
+| Wan 2.1 (also Wan 2.2 14B, FlowRVS, SCAIL, WanDancer, Wan-Animate 2, and Qwen Image, Krea 2, Anima and Kroma stills above 1.2 MP) | `wan_2.1_vae.safetensors`, `Wan2_1_VAE_bf16.safetensors`, `wan21_flow_rvs_mask_vae_bf16.safetensors`, `qwen_image_vae.safetensors` | VAE Decode (Tiled) | one tile of the tiled decode | passed 2026-10-31 with `wan_2.1_vae.safetensors`, 33 of 33 frames. The other files are unchecked. |
 | Wan 2.2 TI2V 5B | `wan2.2_vae.safetensors` | VAE Decode (Tiled) | one tile of the tiled decode | passed 2026-11-04: 121 of 121 frames at 1280x704 |
 | HunyuanVideo 1.0 (also Kandinsky5 Video) | `hunyuan_video_vae_bf16.safetensors` | VAE Decode (Tiled) | one tile | passed 2026-11-03 through Kandinsky5 Video Lite: 33 of 33 frames |
 | HunyuanVideo 1.5 | `hunyuanvideo15_vae_fp16.safetensors` | VAE Decode (Tiled) | one tile | passed 2026-11-03: 33 of 33 frames |
@@ -2670,9 +2672,14 @@ Each decode logs whether it split and gives the reason when it stayed local
 
 - Each Worker needs the driver's VAE file under the same name in its own
   `models/vae` folder with the same artifact signature, and the same ComfyUI
-  commit, torch and CUDA build, einops release and comfy-kitchen release with
+  commit, torch and CUDA build, GPU model, NVIDIA driver version, cuDNN
+  library, einops release and comfy-kitchen release with
   the same backends enabled, so a driver started with
-  `--enable-triton-backend` does not split.
+  `--enable-triton-backend` does not split. Nor does one that runs with a
+  variable NVIDIA's libraries read, such as `NVIDIA_TF32_OVERRIDE`.
+  While two machines have different NVIDIA driver versions, the ComfyUI
+  machine decodes alone and the log line names both versions; bring both
+  machines to the same driver version to split again.
   Update the driver and Workers together. A Worker missing the current
   decode checks cannot supply a unit. The commit is the
   one each process loaded, so restart ComfyUI after a pull on every host: its
@@ -2714,10 +2721,11 @@ Each decode logs whether it split and gives the reason when it stayed local
 - MiniMax H3's decoder batches up to four spatial tiles per call by the free
   memory it reads, and Comfy's tiled loop casts and blends in the order of its
   own code. At 1344x768, with memory to spare on both hosts, the hardware
-  compare matched; a decode with less than 512 MiB free on one side is
-  unchecked.
+  compare of the development build with SageAttention matched; a decode with
+  less than 512 MiB free on one side is unchecked.
 - On the pair a 124-frame MiniMax H3 decode at 1344x768 took 39.3 s split
-  against about 77 s in the driver alone. A 121-frame LTX 2.5 decode at
+  against about 77 s in the driver alone, both on that development build with
+  SageAttention. A 121-frame LTX 2.5 decode at
   1280x704 took 18.8 s split, in a prompt that ran 110.1 s against 120.1 s
   without the split. Both split figures include the sibling building its
   decode VAE, and each MiniMax H3 chunk carries about 173 MB of pixels back to

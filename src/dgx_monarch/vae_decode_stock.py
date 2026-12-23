@@ -247,7 +247,7 @@ def _own_h3_shadow(hook: Any, vae: Any, fsm: Any) -> bool:
 
 def _revalidate_live_evidence(vae: Any, active: Any, kind: str, fsm: Any) -> None:
     from .vae_decode_census import census, digest
-    from .vae_decode_env import describe
+    from .vae_decode_env import require_unchanged
 
     expected_census = vars(active).get("census")
     expected_env = vars(active).get("env")
@@ -257,11 +257,9 @@ def _revalidate_live_evidence(vae: Any, active: Any, kind: str, fsm: Any) -> Non
     if h3_hook is not None and not _own_h3_shadow(h3_hook, vae, fsm):
         raise NoCensus("the driver MiniMax H3 shadow is unreviewed")
     live_census = census(vae, ignore_h3_shadow=h3_hook)
-    live_env = describe(vae)
     if digest(live_census) != digest(expected_census) or live_census != expected_census:
         raise NoCensus("the driver decoder code or settings changed before dispatch")
-    if live_env != expected_env:
-        raise NoCensus("the driver decode environment changed before dispatch")
+    require_unchanged(vae, expected_env)
 
 
 def _review_transfers(vae: Any, fsm: Any, *, lazy: bool) -> None:

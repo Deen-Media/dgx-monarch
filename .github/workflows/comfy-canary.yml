@@ -11,6 +11,8 @@ permissions:
 # master beside a green release indicates an upstream change. A red release on
 # an unchanged tag indicates a change in this repository or in torch and
 # ComfyUI's requirements, which the job installs unpinned.
+# The tests of the Worker-assisted VAE decode have a job of their own beside
+# the main one, with the same set-up, because one job has no time for both.
 
 on:
   schedule:
@@ -130,6 +132,18 @@ on:
       - "tests/test_vae_decode_driver_side.py"
       - "tests/test_vae_decode_stock_guards.py"
       - "tests/test_vae_weight_fingerprint.py"
+      - "tests/test_vae_decode_attention.py"
+      - "tests/test_vae_decode_dynamic_loader.py"
+      - "tests/test_vae_decode_library.py"
+      - "tests/test_vae_decode_lost_fleet.py"
+      - "tests/test_vae_decode_outside.py"
+      - "tests/test_vae_decode_two_processes.py"
+      - "tests/vae_dynamic_loader_helpers.py"
+      - "tests/vae_two_process_helpers.py"
+      - "tests/vae_published_files.json"
+      # The lost-Worker file takes its mesh stand-in from these two.
+      - "tests/test_lost_fleet_cleanup.py"
+      - "tests/test_restart_reattach.py"
       - "tests/test_vae_decode_route.py"
       - "tests/test_driver_uma_memory.py"
       - "tests/test_load_renames.py"
@@ -210,7 +224,7 @@ jobs:
   import-against-comfy:
     # The master entry keeps the job's original check name.
     name: import-against-comfy-${{ matrix.comfy }}
-    strategy:
+    strategy: &each_comfy
       # The pair is the signal, so one failing entry must not cancel the other.
       fail-fast: false
       matrix:
@@ -218,17 +232,21 @@ jobs:
     # Pin the runner image; review Ubuntu upgrades explicitly.
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    env:
+    env: &which_comfy
       # Which ComfyUI this entry tests, for every step. The weight-only linear
       # dispatch seam reads it: on the release entry a format still on the
       # pack's ahead-of-a-release list fails once the release lists it.
       DGXM_COMFY_CANARY_TARGET: ${{ matrix.comfy }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      # The VAE decode job below repeats the steps that have a name with "&".
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Clone ComfyUI master
+      - &clone_master
+        name: Clone ComfyUI master
         if: matrix.comfy == 'master'
         run: |
           git clone --depth 1 https://github.com/comfyanonymous/ComfyUI ../ComfyUI
@@ -236,7 +254,8 @@ jobs:
       # Resolve the newest release at run time. Only vX.Y.Z tags count, since
       # sort -V ranks a pre-release such as v0.44.0rc1 above v0.44.0. The run
       # shell has no pipefail, so a failed ls-remote shows as an empty tag.
-      - name: Clone the newest ComfyUI release tag
+      - &clone_release
+        name: Clone the newest ComfyUI release tag
         if: matrix.comfy == 'release'
         run: |
           tag="$(git ls-remote --tags --refs https://github.com/comfyanonymous/ComfyUI 'v*' \
@@ -257,7 +276,8 @@ jobs:
       # earlier check failed, so one red check hides none after it. The job
       # still ends red when any step failed; no step uses continue-on-error,
       # which would turn a failure green.
-      - name: Install
+      - &install
+        name: Install
         id: install
         run: |
           # PEP 639 requires setuptools>=77 with --no-build-isolation; torch
@@ -666,33 +686,6 @@ jobs:
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_compile_surface.py
-      # Worker-assisted VAE decode replays ComfyUI's own tile loop and MiniMax
-      # H3's chunked decode with simulated ranks, and the bytes must match
-      # stock; the first file also pins the stock seams the split replays. The
-      # second loads a small real Wan VAE through Load VAE and holds what the
-      # driver decides before a split: the file name a Worker loads, a keyword
-      # latent, a CPU decode, an unreadable environment and quantized layers.
-      # The third traces a generated CPU unit for each supported decoder and
-      # checks that removing the entry point from the evidence is detected.
-      # The fourth builds ComfyUI's own VAEs, under DynamicVRAM on the driver and
-      # stock on a Worker, and checks the weight digest maps each file's entries
-      # onto the model, an entry ComfyUI builds that the file lacks included.
-      # The regular CI job has no ComfyUI, so they skip there.
-      - name: Worker-assisted VAE decode split vs comfy master (CPU)
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        env:
-          COMFYUI_DIR: ../ComfyUI
-        run: >-
-          pytest -q tests/test_vae_decode_split_comfy.py tests/test_vae_decode_driver_side.py
-          tests/test_vae_decode_coverage.py
-          tests/test_vae_decode_arguments.py
-          tests/test_vae_decode_captures.py
-          tests/test_vae_decode_classes.py
-          tests/test_vae_decode_bookkeeping.py
-          tests/test_vae_decode_callback_state.py
-          tests/test_vae_decode_history.py
-          tests/test_vae_decode_stock_guards.py
-          tests/test_vae_weight_fingerprint.py
       # The driver's unified-memory reading (driver_uma_memory.py) adds stock's
       # cached-free term to MemAvailable: on a device that answers as a GB10,
       # stock's term must still be reserved less active bytes. The load-rename
@@ -770,8 +763,8 @@ jobs:
       # Run the real-ComfyUI files and canary wrappers in one process to expose
       # sys.modules leaks that isolated runs miss. conftest.py identifies the
       # leaking file. Every real-ComfyUI test resolves COMFYUI_DIR (or COMFY_DIR)
-      # through tests/checkout_dir_helpers.py. Every test file another step runs is
-      # listed here too, which tests/test_canary_path_filter.py checks.
+      # through tests/checkout_dir_helpers.py. Every test file another step of this
+      # job runs is listed here too, which tests/test_canary_path_filter.py checks.
       # After green per-file and ci.yml runs, failures here can reflect cross-file
       # leaks, CPU-wheel or ComfyUI dependency differences, or the current-ComfyUI
       # case in test_int8_linear_layout.py, which runs only in this step.
@@ -864,17 +857,6 @@ jobs:
           tests/test_wan22_ti2v_templates.py
           tests/test_lora_shape_guard.py
           tests/test_moss_image_skip_end_to_end.py
-          tests/test_vae_decode_split_comfy.py
-          tests/test_vae_decode_coverage.py
-          tests/test_vae_decode_arguments.py
-          tests/test_vae_decode_captures.py
-          tests/test_vae_decode_classes.py
-          tests/test_vae_decode_bookkeeping.py
-          tests/test_vae_decode_callback_state.py
-          tests/test_vae_decode_history.py
-          tests/test_vae_decode_driver_side.py
-          tests/test_vae_decode_stock_guards.py
-          tests/test_vae_weight_fingerprint.py
           tests/test_driver_uma_memory.py
           tests/test_load_renames.py
           tests/test_minimax_h3_image_comfy_detection.py
@@ -919,3 +901,58 @@ jobs:
           tests/test_spend_queue_key.py
           tests/test_worker_comfy_start.py
           tests/test_worker_ephemeral_release.py
+
+  vae-decode-split-against-comfy:
+    name: vae-decode-split-against-comfy-${{ matrix.comfy }}
+    strategy: *each_comfy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env: *which_comfy
+    steps:
+      - *checkout
+      - *python
+      - *clone_master
+      - *clone_release
+      - *install
+      # Worker-assisted VAE decode replays ComfyUI's own tile loop and MiniMax
+      # H3's chunked decode with simulated ranks, and the bytes must match
+      # stock; the first file also pins the stock seams the split replays. The
+      # second loads a small real Wan VAE through Load VAE and holds what the
+      # driver decides before a split: the file name a Worker loads, a keyword
+      # latent, a CPU decode, an unreadable environment and quantized layers.
+      # The third traces a generated CPU unit for each supported decoder and
+      # checks that removing the entry point from the evidence is detected.
+      # The fourth builds ComfyUI's own VAEs, under DynamicVRAM on the driver and
+      # stock on a Worker, and checks the weight digest maps each file's entries
+      # onto the model, an entry ComfyUI builds that the file lacks included.
+      # The last six hold what lets a stock ComfyUI split at all: the attention
+      # both sides share, the DynamicVRAM loader's records, code from outside
+      # ComfyUI and torch, a lost Worker, and whole decodes of every family with
+      # the Worker in a second process. These run here for every family with
+      # DynamicVRAM, at the default VAE dtype and with --bf16-vae, and for
+      # HunyuanVideo 1.5 and MiniMax H3 with --fp32-vae too. The other VAE dtype
+      # flags and the classic loader have the mark beyond_ci: a full run of the
+      # suite beside a ComfyUI takes them, and this job counts them as deselected.
+      # The regular CI job has no ComfyUI, so they skip there. One process runs all
+      # of them, which also shows what one of these files leaves behind for another.
+      - name: Worker-assisted VAE decode split vs comfy master (CPU)
+        env:
+          COMFYUI_DIR: ../ComfyUI
+        run: >-
+          pytest -q -m "not beyond_ci"
+          tests/test_vae_decode_split_comfy.py tests/test_vae_decode_driver_side.py
+          tests/test_vae_decode_coverage.py
+          tests/test_vae_decode_arguments.py
+          tests/test_vae_decode_captures.py
+          tests/test_vae_decode_classes.py
+          tests/test_vae_decode_bookkeeping.py
+          tests/test_vae_decode_callback_state.py
+          tests/test_vae_decode_history.py
+          tests/test_vae_decode_stock_guards.py
+          tests/test_vae_weight_fingerprint.py
+          tests/test_vae_decode_attention.py
+          tests/test_vae_decode_dynamic_loader.py
+          tests/test_vae_decode_library.py
+          tests/test_vae_decode_lost_fleet.py
+          tests/test_vae_decode_outside.py
+          tests/test_vae_decode_two_processes.py

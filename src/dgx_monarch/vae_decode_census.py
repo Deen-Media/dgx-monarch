@@ -22,6 +22,7 @@ from .vae_decode_capacity import check_capacity, consumer
 from .vae_decode_classes import _class_binding, _record_class, _record_order
 from .vae_decode_code import _BUILTIN, _PLAIN, NoCensus, _outside, _Reader, qualified, unwrapped
 from .vae_decode_compare import PYTHON, digest
+from .vae_decode_compare import causes as causes
 from .vae_decode_compare import differences as differences
 from .vae_decode_compare import interpreters as interpreters
 from .vae_decode_declarations import enum_descriptor_digest, safe_enum_class, safe_enum_state
@@ -30,7 +31,7 @@ from .vae_decode_history import check_declarations, check_history
 from .vae_decode_instance import STORES, as_constructed, attributes, memo_owner
 from .vae_decode_instance import held as held
 from .vae_decode_loader import LOADER_STATE
-from .vae_decode_outside import cached, check_comfys_own, check_library, check_overrides, home, refuse
+from .vae_decode_outside import cached, check_comfys_own, check_library, check_overrides, home, naming_methods, refuse
 from .vae_decode_placement import is_asynccontextmanager
 from .vae_decode_process import process_state
 from .vae_decode_reads import bound, global_reads, is_type, stock_consumer, top
@@ -235,6 +236,8 @@ def _follow(reader: _Reader, out: dict[str, str], scope: frozenset[str], owners:
                 continue
             reader.external_fns.append(fn)
             continue
+        if fn.__name__ == "reset_parameters":
+            continue  # runs only while a layer is built, and the weights are compared by value
         if package == "comfy":
             check_comfys_own(fn)
         _tensor_methods(fn, reader, out)
@@ -408,10 +411,11 @@ def _census(vae: Any, *, ignore_h3_shadow: Any = None) -> dict[str, str]:
     scope = home(module for _, module in graph.nodes)
     _follow(reader, out, scope, frozenset(owners))
     reader.check_placement(omitted, vae, graph)
-    inactive = check_history(graph, settings)
-    check_decoder_state(reader.followed_fns, reader.table_reads, inactive, _bookkeeping,
-                        reader.external_fns, reader.external_reads, reader._classes,
-                        scope=scope, held_vals=held_vals, settings=settings)
+    with naming_methods(reader.orders.values()):
+        inactive = check_history(graph, settings)
+        check_decoder_state(reader.followed_fns, reader.table_reads, inactive, _bookkeeping,
+                            reader.external_fns, reader.external_reads, reader._classes,
+                            scope=scope, held_vals=held_vals, settings=settings)
     check_library(reader.orders.values(), reader.followed_fns, reader.library_fns)
     out["tree"] = tree.hexdigest()
     if graph.transient:

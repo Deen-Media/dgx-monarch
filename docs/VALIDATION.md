@@ -3923,12 +3923,14 @@ against real ComfyUI with simulated ranks and compares bytes for 1-D, 2-D and
 3-D tiles, odd sizes and overlaps, the Wan and MiniMax H3 index formulas, a
 batch of two, a single tile, more ranks than tiles, more tiles than ranks, and
 ranks that raise, decline, time out or answer in the wrong dtype. Where the
-files are on disk, the same file splits a real `wan_2.1_vae.safetensors` and
-`wan2.2_vae.safetensors` decode through a Worker's own decode body,
-byte-identical to the stock tiled decode. On the pair,
-the byte compare passed for Wan 2.1 and LTX 2.5 on 2026-10-31, for MiniMax
-H3 on 2026-11-01, for HunyuanVideo 1.5 and for HunyuanVideo 1.0 through
-Kandinsky5 Video Lite on 2026-11-03, and for Wan 2.2 TI2V 5B on 2026-11-04.
+files are on disk, the same file splits a real decode of
+`wan_2.1_vae.safetensors`, `wan2.2_vae.safetensors`,
+`wan21_flow_rvs_mask_vae_bf16.safetensors` and `qwen_image_vae.safetensors`
+through a Worker's own decode body, byte-identical to the stock tiled decode.
+On the pair, the byte compare passed for Wan 2.1 and LTX 2.5 on 2026-10-31,
+for MiniMax H3 on 2026-11-01 (on a development build with SageAttention), for
+HunyuanVideo 1.5 and for HunyuanVideo 1.0 through Kandinsky5 Video Lite on
+2026-11-03, and for Wan 2.2 TI2V 5B on 2026-11-04.
 LTX 2.3 and LTX 2.5's convolutional VAE are unchecked, and the option stays off
 by default. (Correction,
 2026-12-22: the CPU tests compare the decoder's float output byte for byte. The
@@ -3956,11 +3958,11 @@ That lossless rerun carries the byte claim, and the renders of 2026-10-31 give
 the timing and the saved-output evidence. Each split decode was the first of
 its session, so the sibling built its decode VAE inside it.
 
-(Note, 2026-12-22: both MiniMax H3 rows come from development builds that
-shared the driver's SageAttention function with the Worker. The release does
-not: a driver started with `--use-sage-attention` decodes MiniMax H3 video
-alone. The other rows ran with that flag too, but their VAEs do not use the
-package.)
+(Note, 2026-12-22: both MiniMax H3 rows, and the MiniMax H3 checks of
+2026-11-03 and 04 below, come from development builds that shared the driver's
+SageAttention function with the Worker. The release does not: a driver started
+with `--use-sage-attention` decodes MiniMax H3 video alone. The other rows ran
+with that flag too, but their VAEs do not use the package.)
 
 | family, graph and node | build and time | frames compared | split line in the driver log | prompt wall, absent / auto |
 |---|---|---|---|---|
@@ -4032,10 +4034,19 @@ the key absent (590.1 s):
 Not run: the LTX 2.3 row above; a MiniMax H3 decode with less than 512 MiB
 free on one side, where the model batches fewer tiles per call and the bytes
 may differ; and whether the 2 GiB reply budget binds, read from the decode
-line's pauses and `render.vae_decode.peak_reply_gib`. Neither the CPU tests
-nor the hardware checks show whether cuDNN and cuBLAS choose the same kernels
+line's pauses and `render.vae_decode.peak_reply_gib`.
+The MiniMax H3 split of this release, with torch's attention, has had no
+hardware compare or timing yet.
+Neither the CPU tests nor the hardware checks show whether cuDNN and cuBLAS choose the same kernels
 on both boxes at other shapes, how fast a 173 MB reply crosses Monarch
 messaging, or how much the pre-touched return buffers save.
+
+**NVIDIA's own variables, not measured.** A decode stays on the driver while
+ComfyUI runs with a variable such as `NVIDIA_TF32_OVERRIDE=0`, which a Worker
+does not get. That the driver's tiles would differ from a Worker's follows
+from NVIDIA's documentation and this project's code. No GPU has shown it.
+TF32 concerns float32 only, and the VAEs that split decode in half precision
+unless ComfyUI starts with `--fp32-vae`.
 
 ## ComfyUI 0.44.0 additions
 

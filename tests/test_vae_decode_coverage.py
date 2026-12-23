@@ -94,6 +94,11 @@ def test_other_enabled_kernel_backends_are_another_decode_environment(comfy, mon
         change.setattr(registry, "_backends", {**registry._backends, "triton": object()})
         problem, = env.mismatches(here, env.describe(vae))
         assert problem.startswith("kitchen ") and "triton" in problem
+        before = env.describe(vae)
+        assert len([*filter(registry.is_available, registry._priority)]) > 1
+        change.setattr(registry, "_priority", registry._priority[::-1])  # the same backends, another one asked first
+        problem, = env.mismatches(before, env.describe(vae))
+        assert problem.startswith("kitchen ")
         change.setattr(registry, "_priority", None)
         with pytest.raises(env.Decline, match="enabled backends cannot be read"):
             env.describe(vae)

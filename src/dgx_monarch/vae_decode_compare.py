@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 # An entry that says where a difference may come from. It is not compared.
@@ -28,6 +28,16 @@ def differences(driver: Any, here: Mapping[str, str]) -> list[str]:
     differing = (name for name in (set(driver) | set(here)) - set(LABELS) if driver.get(name) != here.get(name))
     return sorted(differing, key=lambda name: (name.startswith(("class ", "bases ")),
                                                name not in driver or name not in here, name))
+
+
+def causes(differing: Sequence[str]) -> str:
+    """Words for what may have made these entries differ."""
+    options = sorted({name.rpartition(".args.")[2] for name in differing if name.startswith("data ") and ".args." in name})
+    named = ", ".join("--" + option.replace("_", "-") for option in options)
+    words = [f"ComfyUI's start option {named} is not the same on both hosts"] if options else []
+    if any(".args." not in name for name in differing):
+        words.append("a custom node changed it on one host only, or the hosts run different Python or ComfyUI code")
+    return "; ".join(words)
 
 
 def interpreters(driver: Any, here: Mapping[str, str]) -> str:

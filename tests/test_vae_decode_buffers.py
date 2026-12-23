@@ -250,7 +250,10 @@ def test_the_census_does_not_sample_persistent_tensors(monkeypatch):
         pytest.fail("sampled a persistent weight")
 
     monkeypatch.setattr("dgx_monarch.vae_decode_buffers._read", fail)
-    assert code.census(vae)
+    with monkeypatch.context() as patch:
+        patch.setattr(code, "check_library", lambda *found: None)  # it refuses the replaced method below
+        patch.setattr(torch.Tensor, "cpu", fail)
+        assert code.census(vae)
     root.left.scale = root.permanent
     with pytest.raises(code.NoCensus):
         code.census(vae)
