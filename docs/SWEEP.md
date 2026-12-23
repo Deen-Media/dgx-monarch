@@ -444,8 +444,11 @@ evicts it. If that recycle does not answer `ok`, the session summary's
 response the runner cannot read, a body that is not JSON or one cut short,
 is such an answer. The fleet may still be up, so restart the driver and the
 worker loops before the next session. The cell records stand. A session that
-ends on another client's work (section 5) leaves the fleet to that work: it
-skips the recycle, `close_recycle` says so, and the runner exits 3.
+ends while another client's work is queued leaves the fleet to that work: it
+skips the recycle, `close_recycle` says so, and the runner exits 3. The runner
+asks the driver for such work before the recycle, whether the session finished
+its cells, stopped early or found a rejected template. Only a wedge (section 5)
+recycles without that question, because it asks for a driver restart.
 
 **To stop a run early**, send the runner a plain `kill`, or Ctrl-C where it
 runs in the foreground: the launch above detaches it from the terminal. It
@@ -453,11 +456,11 @@ cancels the prompt of the leg that is running, and only that one, waits up to
 two minutes for the queue to empty, recycles the fleet, writes the session
 summary with the reason under `interrupted`, and exits 130. A second signal
 cuts that wait short. A cell the signal cut short writes no record, so a resume
-runs it. Before the recycle the runner asks the driver what is queued, whenever
-the signal came: if another client's work is, the session leaves the fleet to
-it and exits 3, as above. A signal during that request or during the recycle,
-also the recycle of a session that ended by itself, ends the runner at once,
-without the summary. So does `kill -9` at any time, or closing the terminal of
+runs it. If another client's work is queued, the session leaves the fleet to
+it and exits 3, as above, whenever the signal came. A signal while the closing
+session asks for that work or during its recycle, also at the end of a session
+that finished by itself, ends the runner at once, without the summary. So does
+`kill -9` at any time, or closing the terminal of
 a runner started in the foreground without `nohup`. The cell records already
 written stand, but the fleet may still be up: once no other client's work is
 queued, restart the driver and the worker loops before the next session. A
@@ -771,7 +774,10 @@ says so.
 
 **Fleet recycles.** The runner replaces the fleet at session open, on every
 template change, whenever the comfy-managed lever moves, after any cell that
-did not render, and at session close. The summary keeps the session-open
+did not render, and at session close. A replacement before the close first
+waits up to five minutes for another client's queued work, which would lose
+the fleet; work still there then ends the session with exit 3, as in section 5.
+The summary keeps the session-open
 answer under `open_recycle`; one that is not `ok` goes on to the transport
 probe, which decides whether the session runs. A cold leg that crashes with a type in
 `RECOVERABLE_CRASHES` gets one retry on a new fleet. If that recycle does not

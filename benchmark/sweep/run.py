@@ -1283,6 +1283,18 @@ def fleet_is_dirty(block: dict) -> bool:
     return mesh_block_dirty(block)
 
 
+def replace_fleet(driver: str, client_id: str) -> str:
+    """Recycle the fleet once no other client's work is queued; recycle's answer.
+
+    That work would lose the fleet, or its render holds the lease and the driver
+    refuses with a 409, which leaves the next cell on the old fleet. Work still
+    there after OTHERS_WAIT_S ends the session, as it does after a drain.
+    """
+    if left := others_queued(driver, client_id, OTHERS_WAIT_S):
+        raise OtherClientWork(f"the fleet was not replaced ({left})")
+    return recycle(driver)
+
+
 def reset_fleet(config: dict, client_id: str, managed: str, mode: str,
                 watch: SessionWatch | None = None) -> dict:
     """Clear the driver's residency, then replace the fleet.
@@ -1306,7 +1318,7 @@ def reset_fleet(config: dict, client_id: str, managed: str, mode: str,
         reset["drain"] = drain(driver, prompt_id)
         if reset["drain"] != "drained":
             raise session_end(f"the clear graph did not leave the queue ({reset['drain']})")
-    reset["recycle"] = recycle(driver)
+    reset["recycle"] = replace_fleet(driver, client_id)
     if watch is not None:
         watch.recycled(reset["recycle"])
     return reset
@@ -1711,7 +1723,9 @@ REJECT_RUN = 3
 OTHER_WORK_EXIT = 3
 # The exit code of a session a signal stopped, as a shell reports a Ctrl-C.
 INTERRUPTED_EXIT = 130
-# The summary's close_recycle when that session left the fleet to the other work.
+# How long a fleet replacement waits for another client's queued work, seconds.
+OTHERS_WAIT_S = 300.0
+# The summary's close_recycle when a session left the fleet to the other work.
 CLOSE_LEFT_TO_OTHER_WORK = "skipped: another client's work holds the driver"
 
 
@@ -2152,7 +2166,7 @@ def run_cells(args, config: dict, runnable: list[dict], rerender: Mapping[str, s
             # Any answer but a rate limit that outlasts its retries comes back
             # as a string, an unreadable response included, and is kept. One
             # that is not "ok" goes on to the probe, which decides.
-            summary["open_recycle"] = answer = recycle(config["driver"])
+            summary["open_recycle"] = answer = replace_fleet(config["driver"], client_id)
             watch.recycled(answer)
             print(f"session open recycle: {answer}", flush=True)
             print("transport probe: "
@@ -2349,11 +2363,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"interrupted: {summary['interrupted']}", flush=True)
         if OTHER_WORK in summary["interrupted"]:
             summary["other_work"] = summary["interrupted"]
-        elif left := others_queued(config["driver"], client_id):
-            # Only that leg's drain asks whose work is queued. A signal that cut
-            # it short, or landed where no leg ran, leaves the question open.
-            summary["other_work"] = left
-            print(f"OtherClientWork: {left}", flush=True)
+    if runnable and not summary["other_work"] and not summary["wedged"] and (
+            left := others_queued(config["driver"], client_id)):
+        # Only a drain or a cache reset that waited names that work, so every
+        # other end asks. Not a wedged one: it calls for a driver restart.
+        summary["other_work"] = left
+        print(f"OtherClientWork: {left}", flush=True)
     # Release the mesh before the operator stops the driver: a driver killed
     # with a live mesh strands its actors and the next session's first render
     # spins in a collective until the stall guard evicts it. Not under another

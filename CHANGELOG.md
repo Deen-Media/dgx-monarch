@@ -5421,6 +5421,12 @@ sections after them list every change.
   ran, and refuses an output path it cannot write before the first render. The
   campaign export accepts a leg whose memory sampler failed
   ([SWEEP](docs/SWEEP.md#4-running-a-scoped-sweep)).
+- Fix: the sweep no longer replaces the fleet under another client's queued
+  work. A session that finished its cells, or ended on a rejected template,
+  recycled the fleet without asking, and so did the replacements at session
+  open and between cells. Those two now wait up to five minutes for that work,
+  and a session that meets it leaves the fleet to it and exits 3.
+  ([SWEEP](docs/SWEEP.md#6-rig-rules)).
 - Fix: the sweep's audio note says when the samples differ, and the
   bit-identical bar says it holds the frames only
   ([SWEEP](docs/SWEEP.md#5-reading-results)).

@@ -281,6 +281,7 @@ def test_the_runner_renders_such_a_reference_again_before_its_dependent(tmp_path
 
     monkeypatch.setattr(driver, "_open", no_network)
     monkeypatch.setattr(run, "session_pin", lambda config: PIN)
+    monkeypatch.setattr(run, "others_queued", lambda *_args, **_kwargs: "")
     monkeypatch.setattr(run, "recycle", lambda driver: "ok")
     monkeypatch.setattr(run, "reset_fleet", lambda *args, **kwargs: {"recycle": "ok"})
     monkeypatch.setattr(run.SessionWatch, "mesh_block", lambda self: {})
@@ -888,6 +889,7 @@ def _resume(monkeypatch, tmp_path, out: Path, cell: dict) -> list[str]:
     config = tmp_path / "sweep.toml"
     config.write_text(f'out_dir = "{out}"\ncomfy_dir = "{tmp_path}"\n')
     monkeypatch.setattr(run, "session_pin", lambda config: PIN)
+    monkeypatch.setattr(run, "others_queued", lambda *_args, **_kwargs: "")
     monkeypatch.setattr(run, "recycle", lambda driver: "ok")
     monkeypatch.setattr(run.SessionWatch, "mesh_block", lambda self: {})
     monkeypatch.setattr(run, "probe_transport", lambda *args, **kwargs: "cluster")

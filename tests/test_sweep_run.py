@@ -18,8 +18,14 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
+from benchmark.sweep import driver as sweep_driver  # noqa: E402
 from benchmark.sweep import matrix, run  # noqa: E402
-from benchmark.sweep.driver import SessionWedged, queue_and_wait, waiver_run_ids  # noqa: E402
+from benchmark.sweep.driver import (  # noqa: E402
+    OtherClientWork,
+    SessionWedged,
+    queue_and_wait,
+    waiver_run_ids,
+)
 
 from dgx_monarch import mesh_runtime  # noqa: E402
 from dgx_monarch.accuracy_waiver import STAMPED_RESULT_KEY  # noqa: E402
@@ -35,6 +41,17 @@ ACTIVATION_WALL = ("activation footprint preflight refuses ltx.safetensors: esti
 DRIVER_WALL = ("[dgxm:K] driver-side footprint preflight at the loader node: 61.7 GiB "
                "to place on the driver host, 53.8 GiB usable. Refuses a bf16 checkpoint "
                "at the resident window.")
+
+
+@pytest.fixture(autouse=True)
+def _no_live_driver(monkeypatch):
+    """No request leaves the test, and the queue a session reads before it replaces
+    the fleet is empty until the test says otherwise."""
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("a test reached the network")
+
+    monkeypatch.setattr(sweep_driver, "_open", refuse)
+    monkeypatch.setattr(sweep_driver, "get", lambda url, timeout=60.0: {})
 
 
 class _FakeSampler:
@@ -2218,12 +2235,14 @@ def test_an_interrupted_session_releases_the_fleet_and_writes_its_summary(
 
 class _QueueDriver:
     """A driver as far as its queue goes. A row holds what ComfyUI's /queue answers
-    of a prompt: number, id, graph, the extra data with its client's id, outputs."""
+    of a prompt: number, id, graph, the extra data with its client's id, outputs.
+    The ``others`` queue their work once the session has opened on its first fleet."""
 
     def __init__(self, monkeypatch, *others: str) -> None:
         from benchmark.sweep import driver
 
-        self.rows = [[1, name, {}, {"client_id": "another"}, []] for name in others]
+        self.others = [[1, name, {}, {"client_id": "another"}, []] for name in others]
+        self.rows: list[list] = []
         self.posts: list[tuple[str, dict]] = []
         self.on_history = self.on_queue = lambda: None
         self.interrupts = True
@@ -2236,6 +2255,8 @@ class _QueueDriver:
             self.rows.insert(0, [0, "p1", {}, {"client_id": body["client_id"]}, []])
         elif url.endswith("/interrupt") and self.interrupts:
             self.rows = [row for row in self.rows if row[1] != body["prompt_id"]]
+        elif url.endswith("/recycle"):
+            self.rows, self.others = self.rows + self.others, []
         return {"prompt_id": "p1"}
 
     def get(self, url, timeout=60.0):
@@ -2279,7 +2300,11 @@ def test_a_session_stopped_outside_the_first_drain_still_reads_whose_work_is_que
             rig.on_queue = lambda: None
             raise KeyboardInterrupt
 
-        rig.on_history, rig.on_queue = _stop, second
+        def first() -> None:
+            rig.on_queue = second
+            raise KeyboardInterrupt
+
+        rig.on_history = first
     else:
         def rendered(*_args, **_kwargs):
             monkeypatch.setattr(run.time, "sleep", _stop)
@@ -2296,6 +2321,150 @@ def test_a_session_stopped_outside_the_first_drain_still_reads_whose_work_is_que
     else:
         assert code == 130 and rig.recycles() == 2
         assert summary["other_work"] == "" and summary["close_recycle"] == "ok"
+
+
+@pytest.mark.parametrize("others", [("tab",), ()], ids=["other work", "empty queue"])
+@pytest.mark.parametrize("ending", ["every cell ran", "a template was rejected", "the driver wedged"])
+def test_a_session_that_ends_by_itself_leaves_the_fleet_to_queued_work(
+        monkeypatch, tmp_path, ending, others):
+    # Only a stopped session asked whose work is queued. One whose cells all ran
+    # recycled the fleet, and the queued work of another client lost it.
+    rejected, wedged = ending == "a template was rejected", ending == "the driver wedged"
+    _session_config(tmp_path, [_plain_cell()])
+    _quiet_rig(monkeypatch)
+    rig = _QueueDriver(monkeypatch, *others)
+
+    record = {"observed": "render", "verdict": "PASS", "findings": [], "legs": {}}
+    if rejected:
+        record |= {"observed": "graph-rejected", "verdict": "FINDING",
+                   "rejection": json.dumps({"node_errors": {"7": {"class_type": "KSampler"}}})}
+
+    def ran(*_args, **_kwargs) -> dict:
+        if wedged:
+            raise SessionWedged("restart the driver")
+        return record
+
+    monkeypatch.setattr(run, "run_cell", ran)
+    code, summary = _stopped_session(tmp_path)
+    assert summary["ran"] == int(not wedged) and bool(summary["wedged"]) is wedged
+    assert summary["interrupted"] == ""
+    assert summary["rejected_templates"] == (["t"] if rejected else [])
+    if others and not wedged:  # a wedge calls for a driver restart, so it does not ask
+        assert code == run.OTHER_WORK_EXIT and rig.recycles() == 1  # the open recycle alone
+        assert "another client's work is still queued (1 prompt(s))" in summary["other_work"]
+        assert summary["close_recycle"] == run.CLOSE_LEFT_TO_OTHER_WORK
+    else:
+        assert code == int(rejected or wedged) and rig.recycles() == 2
+        assert summary["other_work"] == "" and summary["close_recycle"] == "ok"
+
+
+def _unreadable() -> None:
+    raise ConnectionError("the driver did not answer")
+
+
+def test_a_session_whose_queue_cannot_be_read_still_closes(monkeypatch, tmp_path):
+    # The question must not cost the summary of a session whose cells all ran.
+    _session_config(tmp_path, [_plain_cell()])
+    _quiet_rig(monkeypatch)
+    rig = _QueueDriver(monkeypatch)
+    rig.on_queue = _unreadable
+    monkeypatch.setattr(run, "run_cell", lambda *_args, **_kwargs: {
+        "observed": "render", "verdict": "PASS", "findings": [], "legs": {}})
+    code, summary = _stopped_session(tmp_path)
+    assert code == 0 and summary["close_recycle"] == "ok" and rig.recycles() == 2
+
+
+def _stepped_clock(monkeypatch, rig: _QueueDriver, leaves_after_s: float) -> None:
+    """A clock only sleep moves; the other client's work leaves the queue at that time."""
+    now = [1000.0]
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+        if now[0] - 1000.0 >= leaves_after_s:
+            rig.rows = [row for row in rig.rows if row[3].get("client_id") != "another"]
+
+    monkeypatch.setattr(sweep_driver.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(sweep_driver.time, "sleep", sleep)
+
+
+@pytest.mark.parametrize("finishes", [True, False], ids=["work that finishes", "work that stays"])
+@pytest.mark.parametrize("moment", ["open", "between cells"])
+def test_the_fleet_is_replaced_only_once_no_other_work_is_queued(
+        monkeypatch, tmp_path, moment, finishes):
+    # The recycle of the session open and of a reset between two cells took the
+    # fleet from another client's work, as the close recycle did.
+    cells = [_plain_cell(), _plain_cell(id="bbb222", preset="uly2")]
+    config = _session_config(tmp_path, cells)
+    _quiet_rig(monkeypatch)
+    rig = _QueueDriver(monkeypatch, "tab")
+    if moment == "open":
+        rig.rows, rig.others = rig.others, []
+    _stepped_clock(monkeypatch, rig, 120.0 if finishes else float("inf"))
+    monkeypatch.setattr(run, "clear_graph", lambda *_args, **_kwargs: {})
+    # The clear graph itself runs: that work is behind it in the queue.
+    monkeypatch.setattr(run, "queue_and_wait", lambda *_args: (1.0, {}, "", "p1"))
+    ran: list[str] = []
+    queued_at_recycle: list[int] = []
+    answer = run.recycle
+
+    def recycle(url: str) -> str:
+        queued_at_recycle.append(len(rig.rows))
+        return answer(url)
+
+    def rendered(cell, *_args, **_kwargs):
+        ran.append(cell["id"])
+        # No memory reading, so the next cell replaces the fleet.
+        return {"observed": "render", "verdict": "PASS", "findings": [], "legs": {}}
+
+    monkeypatch.setattr(run, "recycle", recycle)
+    monkeypatch.setattr(run, "run_cell", rendered)
+    code = run.main(["--config", str(config), "--session", "cluster"])
+    summary = json.loads((tmp_path / "out" / "run_summary_cluster.json").read_text())
+    assert queued_at_recycle == [0] * len(queued_at_recycle)
+    if finishes:
+        assert code == 0 and ran == ["aaa111", "bbb222"] and rig.recycles() == 3
+        assert summary["other_work"] == "" and summary["close_recycle"] == "ok"
+    else:
+        assert code == run.OTHER_WORK_EXIT and summary["wedged"] == ""
+        assert "the fleet was not replaced (another client's work" in summary["other_work"]
+        assert ran == ([] if moment == "open" else ["aaa111"])
+        assert rig.recycles() == (0 if moment == "open" else 1)
+
+
+@pytest.mark.parametrize("finishes", [True, False], ids=["work that finishes", "work that stays"])
+def test_a_failed_queue_read_does_not_undo_what_an_earlier_one_found(monkeypatch, finishes):
+    # One failed poll in the wait read as an empty queue, so the fleet was
+    # recycled under the work the poll before it had found.
+    rig = _QueueDriver(monkeypatch)
+    rig.rows = [[1, "tab", {}, {"client_id": "another"}, []]]
+    _stepped_clock(monkeypatch, rig, 120.0 if finishes else float("inf"))
+    reads: list[int] = []
+
+    def answer() -> None:
+        reads.append(len(rig.rows))
+        if len(reads) == 2 or (len(reads) > 1 and not finishes):
+            _unreadable()
+
+    rig.on_queue = answer
+    if finishes:
+        assert run.replace_fleet("http://fake", "client") == "ok" and reads[-1] == 0
+    else:
+        with pytest.raises(OtherClientWork, match=r"another client's work is still queued \(1 prompt"):
+            run.replace_fleet("http://fake", "client")
+    assert len(reads) > 2 and rig.recycles() == int(finishes)
+
+
+def test_a_reset_does_not_wait_for_the_sweeps_own_prompt(monkeypatch):
+    rig = _QueueDriver(monkeypatch)
+    rig.rows = [[0, "p0", {}, {"client_id": "client"}, []]]
+    monkeypatch.setattr(sweep_driver.time, "sleep", lambda seconds: pytest.fail("it waited"))
+    assert run.replace_fleet("http://fake", "client") == "ok" and rig.recycles() == 1
+    # A row that names no client is not the sweep's.
+    rig.rows = [[0, "p0", {}, {}, []], ["odd"]]
+    monkeypatch.setattr(run, "OTHERS_WAIT_S", 0.0)
+    with pytest.raises(OtherClientWork, match=r"another client's work is still queued \(2 prompt"):
+        run.replace_fleet("http://fake", "client")
+    assert rig.recycles() == 1
 
 
 def test_a_plain_kill_during_a_leg_cancels_its_prompt_and_closes_the_session(
