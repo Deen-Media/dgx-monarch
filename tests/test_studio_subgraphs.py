@@ -379,6 +379,73 @@ def test_a_shown_input_the_new_choice_does_not_have_is_left_out(choice, sizes):
         "input": ["4", 0], "resize_type": choice, **sizes, "scale_method": "area"}
 
 
+def resize_inside(wired=False, **host):
+    """Resize Image/Mask as stock blueprints hold it: its width and height come from outside the node, its choice does not.
+
+    They come from the interface, or with ``wired`` from another node of the subgraph.
+    """
+    source, info = resize_instance("scale dimensions")
+    child = instance("ResizeImageMaskNode", ["input", "resize_type.width", "resize_type.height"],
+                     ["scale dimensions", 512, 512, "center", "area"])["definitions"]["subgraphs"][0]
+    source["definitions"]["subgraphs"][0] = child
+    source["nodes"][0].update(widgets_values=[800, 600], **host)
+    if wired:
+        del child["inputs"][1:]
+        child["nodes"].append({"id": 5, "type": "Number", "widgets_values": [640]})
+        child["links"][1:3] = [[11, 5, 0, 1, 1, "INT"], [12, 5, 0, 1, 2, "INT"]]
+        source["nodes"][0]["widgets_values"] = []
+    return source, info
+
+
+@pytest.mark.parametrize(("choice", "sizes"), [
+    ("scale width", {"resize_type.width": 800}), ("scale height", {"resize_type.height": 600}),
+    ("scale by multiplier", {"resize_type.multiplier": 1.0})])
+@pytest.mark.parametrize("wired", [False, True])
+def test_another_choice_picked_in_studio_drops_the_inputs_of_the_saved_one(choice, sizes, wired):
+    """Picked on the node inside, another choice takes the old one's inputs off, and in ComfyUI their wires go too."""
+    source, info = resize_inside(wired)
+    if wired:
+        sizes = {name: ["__studio_subgraph__2/5", 0] if value in (800, 600) else value for name, value in sizes.items()}
+    before = copy.deepcopy(source)
+    edits = {"child:1:resize_type": choice}
+    inspected = inspect_workflow(source, info, edits)
+    assert inspected["errors"] == []
+    shown = {row["input_name"]: row["resolved"] for row in inspected["bindings"] if row["node_id"] == "1"}
+    assert shown == {"resize_type": True, "scale_method": True, **{name: name.endswith("multiplier") for name in sizes}}
+    assert compile_workflow(source, info, edits)[INSIDE]["inputs"] == {
+        "input": ["4", 0], "resize_type": choice, **sizes, "scale_method": "area"}
+    assert source == before
+
+
+@pytest.mark.parametrize("edits", [{}, {"child:1:scale_method": "lanczos"}])
+def test_an_older_list_with_another_choice_still_refuses_the_inputs_of_the_saved_one(edits):
+    """The list changes no socket of the node inside, so ComfyUI would miss the new choice's input. Only an edit of the choice does."""
+    source, info = resize_inside(properties={"proxyWidgets": [["1", "resize_type"]]})
+    source["nodes"][0]["widgets_values"] = ["scale by multiplier"]
+    with pytest.raises(WorkflowError, match=f"unsupported subgraph input sockets: {INSIDE}.resize_type.width"):
+        compile_workflow(source, info, edits)
+    prompt = compile_workflow(source, info, {**edits, "child:1:resize_type": "scale width"})
+    assert prompt[INSIDE]["inputs"]["resize_type.width"] == 512
+
+
+SUB = ["COMFY_DYNAMICCOMBO_V3", {"options": [{"key": key, "inputs": {"required": dict(inputs)}} for key, inputs in (
+    ("x", {"k": ["INT", {}]}), ("y", {"k": ["INT", {}]}), ("z", {}))]}]
+NESTED = {**WIDE, "Choice": {"input": {"required": {"mode": ["COMFY_DYNAMICCOMBO_V3", {"options": [
+    {"key": "a", "inputs": {"required": {"sub": SUB}}}, {"key": "b", "inputs": {}}]}]}}, "output": ["STRING"]}}
+
+
+@pytest.mark.parametrize(("edits", "inputs"), [
+    ({}, {"mode": "a", "mode.sub": "x", "mode.sub.k": ["4", 0]}),
+    ({"child:1:mode.sub": "y"}, {"mode": "a", "mode.sub": "y", "mode.sub.k": ["4", 0]}),
+    ({"child:1:mode.sub": "z"}, {"mode": "a", "mode.sub": "z"}),
+    ({"child:1:mode": "b"}, {"mode": "b"})])
+def test_an_edit_of_either_of_two_nested_choices_drops_only_what_belongs_to_it(edits, inputs):
+    source = instance("Choice", ["mode.sub.k"], ["a", "x", 7], inputs=[{"name": "mode.sub.k", "link": 3}])
+    source["nodes"].append({"id": 4, "type": "Number", "widgets_values": [9]})
+    source["links"].append([3, 4, 0, 2, 0, "INT"])
+    assert compile_workflow(source, NESTED, edits)[INSIDE]["inputs"] == inputs
+
+
 def test_a_new_choice_names_its_missing_input_when_inputs_of_the_old_one_are_shown():
     source, info = resize_instance("scale by multiplier")
     with pytest.raises(WorkflowError, match=f"Required input is missing: {INSIDE}.resize_type.multiplier"):

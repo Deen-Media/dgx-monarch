@@ -1105,11 +1105,16 @@ saved choice has is left out, and a required input that only the other choice
 has is missing. ComfyUI refuses a workflow with such a missing input and so
 does Studio, except when the input is a further choice: then both go on without
 it, and the node may fail. When the subgraph node shows inputs of the choice
-but not the choice itself, giving it another value in Studio, or in an older
-`proxyWidgets` list, is refused, and the message names the input that only the
-saved choice has: change the choice inside the subgraph in ComfyUI. Save the
-same choice on both nodes. When a primitive node feeds the choice on the
-subgraph node, Studio uses the primitive's value. Inside the subgraph a connected choice is greyed
+but not the choice itself, you can pick another choice in Studio. As on
+ComfyUI's page, the inputs that only the old choice had then leave the node,
+with any wire into them, and a new input starts at its default. A new input
+that needs a wire, such as the picture of `match size`, is refused as missing:
+connect it in ComfyUI. Another value for such a choice in an older
+`proxyWidgets` list is refused too, and the message names the input that only
+the saved choice has: pick the choice in Studio, or change it inside the
+subgraph in ComfyUI. Save the same choice on both nodes. When a primitive node
+feeds the choice on the subgraph node, Studio uses the primitive's value.
+Inside the subgraph a connected choice is greyed
 out: disconnect it there, pick the choice, and connect it again.
 
 Studio sends prompt text as typed. When the ComfyUI page queues a prompt typed
