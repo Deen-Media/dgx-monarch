@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .vae_decode_code import NoCensus, qualified
-from .vae_decode_graph import _MISSING, _lookup, attributes, held
+from .vae_decode_instance import _MISSING, _lookup, attributes, held
 
 _ON_MODEL = frozenset({"dynamic_vbars", "dynamic_pins", "dynamic_patchers", "comfy_writable"})
 _ON_LAYER = frozenset({"_v", "_v_signature", "_v_weight", "_v_bias", "_v_relayout", "_v_block",
@@ -31,7 +31,7 @@ _DYNAMIC = "comfy.model_patcher.ModelPatcherDynamic"
 # What the census leaves out. Placement flags, counters and the dynamic loader's records vary with
 # local residency even when all the decoder settings agree. Transforms are checked separately.
 LOADER_STATE = _ON_MODEL | _ON_LAYER | {
-    "weight_function", "bias_function", "comfy_cast_weights", "prev_comfy_cast_weights",
+    "weight_function", "bias_function", "comfy_need_lazy_init_bias", "comfy_cast_weights", "prev_comfy_cast_weights",
     "comfy_patched_weights", "comfy_force_cast_weights", "weight_lowvram_function",
     "bias_lowvram_function", "seed_key", "_prefetch", "current_patcher",
     # A patch identifier and the placement and byte counters that ComfyUI updates on load and offload.
@@ -126,6 +126,8 @@ def check_transfers(node: Any, loader: Dynamic | None = None) -> None:
     for key in ("comfy_cast_weights", "comfy_force_cast_weights", "comfy_need_lazy_init_bias"):
         value, at = _lookup(type(node), key), own.get(key, False)
         lazy = loader is not None and key == "comfy_cast_weights" and at is True
+        if key == "comfy_need_lazy_init_bias" and at is True and own.get("bias") is not None:
+            continue  # the file, or ComfyUI's zeros for a bias it lacks, filled the layer when it was loaded
         if (at is not False and not lazy) or (value is not _MISSING and value is not False):
             raise NoCensus(f"the decoder may require an unverified {key}")
 

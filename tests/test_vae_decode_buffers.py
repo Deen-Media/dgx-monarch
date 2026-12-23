@@ -115,6 +115,19 @@ def test_registration_and_logical_content_are_unambiguous(kind):
     assert side(False) == side(False) != side(True)
 
 
+@pytest.mark.parametrize("inference", [False, True])
+def test_a_view_that_repeats_one_value_counts_as_its_copy_on_the_gpu(inference):
+    """LTX's decoder holds expanded buffers; a driver reads its census before ComfyUI places the VAE, a Worker after."""
+    with torch.inference_mode(inference):
+        views = [torch.tensor([0.5, 2.0]).unsqueeze(1).expand(2, 32), torch.tensor([3.0]).expand(4)]
+        copies = [torch.empty_like(view).copy_(view) for view in views]
+        assert [view.stride() for view in views] == [(1, 0), (0,)] and [copy.stride() for copy in copies] == [(32, 1), (1,)]
+        before, after = (code.digest(code.census(_model(*pair))) for pair in (views, copies))
+        assert before == after
+        copies[0][1, 5] += 1
+        assert code.digest(code.census(_model(*copies))) != before
+
+
 def test_none_empty_and_absent_are_distinct():
     vae = _model(None, None)
     layer = vae.first_stage_model.left

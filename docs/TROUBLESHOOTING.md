@@ -10671,7 +10671,10 @@ When a rank failed partway, a WARNING follows the decode's line:
 [dgx-monarch <host>] WARNING Worker-assisted VAE decode fell back to this driver for 3 of 7 units, so the image is the one-host decode: rank 1: rank 1 on <host> declined: this host's vae/minimax_h3_video_vae_fp16.safetensors is not the driver's file (artifact signature differs)
 ```
 
-`dgxm doctor` shows the last decode in its `worker VAE decode` row. A split
+A line `VAE decode stopped before it finished` means that a cancel or an error
+ended the decode; the exception it names says which.
+
+`dgxm doctor` shows the last finished decode in its `worker VAE decode` row. A split
 line that ends `ranks paused N times on the reply budget` is no fault: the
 decoded units waiting on the driver reached their 2 GiB budget, and the Workers
 waited for the driver to catch up.
@@ -10696,6 +10699,7 @@ decode, or one unit of it, on the driver. The line names the reason:
 | `may transform weights` or `may transform a weight` | a pending wrapper or layer callback can change weights after loading | keep this decode on the driver while the transform is installed |
 | `decodes this VAE on the CPU` | the driver's ComfyUI runs with `--cpu-vae` or `--cpu`, and a Worker decodes on its GPU, a different result | none while the driver decodes on the CPU; drop the flag to split |
 | `holds quantized layers` | Load VAE builds a quantized VAE's layers to compute in a dtype of its own, and a Worker builds them in the VAE dtype, so a Worker's decode could differ | none: it decodes on the driver |
+| `rank <n> could not be asked for a unit (Decline: the mesh was stopped while this decode was under way)` | a Worker was lost, or the mesh was stopped, between the start of the decode and its first unit | none for this image, which the driver decoded; the next render starts the mesh again |
 | `the mesh is busy or not ready` | another render session held the mesh | queue again once it ends |
 | `one tile`, `one temporal chunk` | the decode has a single unit | none |
 | `the Sol-H3-VAE decoder decodes the whole clip in one pass`, `the p-h3-image VAE decodes single frames` | two MiniMax H3 VAEs in ComfyUI 0.44.0 or newer that this project does not split: one has no temporal chunks, the other decodes one frame ([MODELS](MODELS.md#model-minimax-h3-t2va-fl2va-ref2va-av)) | none: it decodes on the driver |
@@ -10718,6 +10722,10 @@ The WARNING names the rank and its first cause:
   dtype only, and the file entries the model does not hold by their bytes. A
   Worker whose ComfyUI builds other entries than the driver's also lands
   here; bring it to the driver's ComfyUI commit.
+- `placing <folder>/<name> on this host's GPU changed its weights`: something
+  on that Worker, such as a custom node that wraps ComfyUI's model loading,
+  changed the VAE while it was moved to the GPU. Remove that custom node from
+  the Worker, or leave the decode on the driver.
 - `cannot prove its <folder>/<name> holds the driver's weights: <cause>`: the
   Worker could not map its file onto the model it built; the cause reads as in
   the driver's row above. `changed between load and digest` names a file
@@ -10732,7 +10740,10 @@ The WARNING names the rank and its first cause:
   build than the Worker; update both together.
 - `differs from the driver's` (ComfyUI commit, torch, CUDA, comfy-kitchen or
   VAE class): bring that Worker host to the driver's versions; `dgxm doctor`
-  compares torch across hosts. The ComfyUI commit on each side is the one that
+  compares torch across hosts. comfy-kitchen counts with its enabled backends,
+  in order, as in `'0.2.41 cuda,eager'`; a driver started with
+  `--enable-triton-backend` lists one that no Worker enables, so start it
+  without that flag to split. The ComfyUI commit on each side is the one that
   process loaded, so after a pull on every host restart ComfyUI: its next load
   or render starts new Workers, and the commits match then
   ([#8](#8-version-skew-between-hosts)).
@@ -10744,7 +10755,8 @@ The WARNING names the rank and its first cause:
   driver's attention for the decode, and ComfyUI on that host does not offer
   this one. Bring the host to the driver's ComfyUI and comfy-kitchen, or
   start ComfyUI without the flag that selects it.
-- `not enough memory to`: that Worker could not hold the VAE or one unit.
+- `not enough memory to`: that Worker could not hold the VAE or one unit,
+  even after it released the memory its own process held idle.
   Clear VRAM (DGX Monarch) with `level=soft` drops a resident decode VAE.
 - `no answer for unit`, `TimeoutError` or a supervision error: the Worker was
   slow, stuck or gone; a dead actor evicts the fleet, and the next render

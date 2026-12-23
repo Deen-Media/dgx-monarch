@@ -17,7 +17,8 @@ a loop whose units decode independently and that the split can replay:
 Left out on purpose: CogVideoX tiles frames inside its spatial loop, so its
 tiles are not independent; an LTX VAE whose decode draws unseeded noise
 (timestep conditioning or injected noise) has no reproducible reference;
-image VAEs and every unknown class run the reference decode. So do two
+image VAEs of any other class and every unknown class run the reference
+decode (Qwen Image's VAE is a Wan 2.1 VAE, so its larger stills split). So do two
 MiniMax H3 decoders in ComfyUI 0.44.0 or newer: the Sol-H3-VAE decoder
 (``noncausal``) decodes the whole clip in one pass, with no temporal chunk for
 a Worker, and the p-h3-image VAE (``PH3ImageVAE``) decodes one frame, as does

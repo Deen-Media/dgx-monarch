@@ -7,22 +7,22 @@ default actor. Three rules follow, applied by the Worker before each unit:
 
 * Compared, never adopted: the ComfyUI commit each process loaded (read once,
   when it imports ComfyUI, not from the checkout at each decode), torch and
-  CUDA versions, the comfy-kitchen and einops releases and the VAE class. A difference
-  means a different decode function, so that rank declines and the driver
-  decodes its units.
+  CUDA versions, the comfy-kitchen release with its enabled backends, the
+  einops release and the VAE class. A difference means a different decode
+  function, so that rank declines and the driver decodes its units.
 * Adopted for the decode: the VAE dtype (the Worker builds its VAE with the
   driver's), the output dtype, the attention function each VAE module calls
   and the torch backend flags that change matmul and convolution numerics.
   The Worker sets them under its GPU lock and puts its own back after.
 * Each global or instance binding needs a matching digest of the resolved
-  attention function and its helpers. Missing kernels and unreadable or
-  changed code keep the unit on the driver. A function that is neither
-  ComfyUI's nor this package's gets no digest (``vae_decode_attention``).
+  attention function and its helpers. A missing kernel, changed code and any
+  function not of ComfyUI or this package keep the unit on the driver.
 """
 from __future__ import annotations
 
 import importlib
 import os
+import sys
 import threading
 import types
 from collections.abc import Iterator
@@ -60,6 +60,16 @@ def _dist_version(*names: str) -> str:
         except metadata.PackageNotFoundError:
             continue
     return "absent"
+
+
+def _kitchen() -> str:
+    """The comfy-kitchen release and its enabled backends in the order it tries them, which picks each kernel."""
+    release, module = _dist_version("comfy-kitchen", "comfy_kitchen"), sys.modules.get("comfy_kitchen")
+    try:
+        return release if module is None else (
+            f"{release} {','.join(filter(module.registry.is_available, module.registry._priority))}")
+    except Exception as exc:
+        raise Decline(f"comfy-kitchen's enabled backends cannot be read ({type(exc).__name__}: {exc})") from exc
 
 
 def _registry() -> dict[str, Any]:
@@ -102,6 +112,8 @@ def backend_flags() -> dict[str, Any]:
         "cudnn.allow_tf32": bool(torch.backends.cudnn.allow_tf32),
         "cudnn.benchmark": bool(torch.backends.cudnn.benchmark),
         "cudnn.deterministic": bool(torch.backends.cudnn.deterministic),
+        "cudnn.enabled": bool(torch.backends.cudnn.enabled),
+        _DETERMINISTIC: torch.get_deterministic_debug_mode(),
     }
     for name in ("allow_tf32", "allow_fp16_reduced_precision_reduction",
                  "allow_bf16_reduced_precision_reduction", "allow_fp16_accumulation"):
@@ -149,7 +161,7 @@ def describe(vae: Any) -> dict[str, Any]:
         "comfy": loaded_comfy_commit(),
         "torch": str(torch.__version__),
         "cuda": str(torch.version.cuda),
-        "kitchen": _dist_version("comfy-kitchen", "comfy_kitchen"),
+        "kitchen": _kitchen(),
         "einops": _dist_version("einops"),
         "vae_class": qualified(type(fsm)),
         "attention": attention_bindings(fsm),
@@ -405,6 +417,8 @@ def _resolve(binding: dict[str, Any], registry: dict[str, Any]) -> Any:
 
 
 _PRECISION = "float32_matmul_precision"
+# torch.use_deterministic_algorithms as one number: 0 off, 1 warn only, 2 error. ComfyUI's --deterministic sets 1.
+_DETERMINISTIC = "deterministic_debug_mode"
 
 
 def _set_flag(name: str, value: Any) -> None:
@@ -412,6 +426,8 @@ def _set_flag(name: str, value: Any) -> None:
 
     if name == _PRECISION:
         torch.set_float32_matmul_precision(value)
+    elif name == _DETERMINISTIC:
+        torch.set_deterministic_debug_mode(value)
     elif name.startswith("cudnn."):
         setattr(torch.backends.cudnn, name.split(".", 1)[1], value)
     elif name.startswith("cuda.matmul."):
@@ -421,13 +437,10 @@ def _set_flag(name: str, value: Any) -> None:
 def _apply_flags(wanted: dict[str, Any]) -> None:
     """Set ``wanted``, the float32 matmul precision last.
 
-    ``cuda.matmul.allow_tf32`` is a legacy alias of that precision. Writing
-    the alias, after the precision, to a value that precision does not imply
-    ("high", then False) leaves torch's legacy and new state mixed, and the
-    precision getter raises. Writing the value the alias already reads
-    changes nothing. Both were measured on torch 2.12.0 and 2.15.0. Written
-    last, the precision sets every backend at once and the alias reads the
-    value that precision implies.
+    ``cuda.matmul.allow_tf32`` is a legacy alias of that precision. Written
+    after it, with a value the precision does not imply, the alias leaves
+    torch's state mixed, and the precision getter raises (measured on torch
+    2.12.0 and 2.15.0). Written last, the precision sets every backend at once.
     """
     for name, value in wanted.items():
         if name != _PRECISION:

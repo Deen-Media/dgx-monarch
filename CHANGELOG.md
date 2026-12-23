@@ -3449,26 +3449,34 @@ sections after them list every change.
   decode stays on the driver, with one line saying why, and the replacement
   stays in place. Before, the split decoded past it and then removed it
   ([TROUBLESHOOTING #140](docs/TROUBLESHOOTING.md#140-a-vae-decode-did-not-split-over-the-workers)).
-- Worker-assisted VAE decode works with ComfyUI's default loader, DynamicVRAM,
-  and on ComfyUI master. Before, a driver with that loader kept every decode,
-  because the checks refused the loader's own records on the VAE. The driver
-  now compares the weights as ComfyUI hands them to each layer. ComfyUI master
-  added the layer class `CenteredRMSNorm` on 2026-12-22, which also kept every
-  decode on the driver; a new layer class is now compared between both
-  processes like the others. The other checks on the decoder's code are
-  unchanged: one that builds on a torch class the check does not know, or
-  that fails one of those checks, still keeps the decode on the driver, with
-  one line saying why.
+- Worker-assisted VAE decode works with ComfyUI's default settings: with the
+  DynamicVRAM loader, inside a running prompt, and with the memory and stream
+  settings that only the driver or only a Worker has. The driver compares the
+  weights as ComfyUI hands them to each layer. A layer class that a newer
+  ComfyUI adds, such as `CenteredRMSNorm` of 2026-12-22, is compared between
+  both processes like the others. An LTX VAE splits under `--fp32-vae` too. A
+  decoder that builds on a torch class the check does not know, or that fails
+  another of its checks, stays on the driver, with one line saying why.
+- When a Worker is lost just before its first unit of a VAE decode, the driver
+  decodes every unit. A Worker that is short of memory for a unit first
+  releases the memory its own process holds idle.
+- FlowRVS's mask VAE, whose decoder gives one channel, splits under
+  Worker-assisted VAE decode too.
+- A VAE decode that a cancel or an error ends is logged as `stopped before it
+  finished`, and `dgxm doctor` keeps showing the last decode that finished.
+- Worker-assisted VAE decode compares comfy-kitchen's enabled backends as well
+  as its release, so a driver started with `--enable-triton-backend` decodes
+  alone unless its Workers have that backend too.
+- On unified memory, the memory freed before a VAE decode now covers the
+  padding that ComfyUI's Seamless Tiling (VAE) node adds from 0.49.1 on.
 - Worker-assisted VAE decode stays on the driver when a custom node has
   replaced code the VAE's decoder uses, even if both hosts have that custom
-  node. Before, the split went ahead when the code matched, and a setting of
-  the custom node that differed between the hosts could put two different
-  decoders into one image. This includes a function put over one of torch's
-  own that only torch's layers call, and one behind a torch decorator. The
-  same holds for an attention function from a custom node or an installed
-  attention package, so MiniMax H3's VAE does not split under
-  `--use-sage-attention`. The log line gives the reason and, where it can,
-  names the function
+  node, since a setting of the custom node can differ between the hosts. This
+  includes a function put over one of torch's own that only torch's layers
+  call, and one behind a torch decorator. The same holds for an attention
+  function from a custom node or an installed attention package, so MiniMax
+  H3's VAE does not split under `--use-sage-attention`. The log line gives the
+  reason and, where it can, names the function
   ([TROUBLESHOOTING #140](docs/TROUBLESHOOTING.md#140-a-vae-decode-did-not-split-over-the-workers)).
 - Worker-assisted VAE decode now checks that both processes use matching
   decoder code and settings. A custom node could previously change only the

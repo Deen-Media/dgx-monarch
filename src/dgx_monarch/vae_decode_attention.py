@@ -11,7 +11,8 @@ import types
 from typing import Any
 
 from .vae_decode_code import NoCensus
-from .vae_decode_graph import Graph, attributes
+from .vae_decode_graph import Graph
+from .vae_decode_instance import attributes
 from .vae_decode_outside import home
 
 NAME = "optimized_attention"

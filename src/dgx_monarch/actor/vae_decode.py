@@ -151,6 +151,9 @@ def _require_room(worker: Any, need: int, what: str) -> None:
     keep = max(ABSOLUTE_HOST_FLOOR_BYTES, reserve)
     available = _available_bytes()
     if need + keep > available:
+        _empty_cache()  # memory that an earlier unit or a sampler left idle in this process
+        available = _available_bytes()
+    if need + keep > available:
         raise Decline(f"not enough memory to {what}: {need / _GIB:.1f} GiB plus a {keep / _GIB:.1f} GiB "
                       f"floor against {available / _GIB:.1f} GiB available")
 
@@ -214,6 +217,15 @@ def _load(worker: Any, spec: UnitRequest) -> ResidentVae:
     # Placed directly rather than through load_models_gpu: ComfyUI's manager
     # frees memory by unloading other models, and the DiT must stay resident.
     vae.patcher.patch_model(device_to=vae.device, lowvram_model_memory=0, load_weights=True)
+    try:
+        placed = weight_fingerprint(vae, path, f"{spec.folder}/{spec.name}").digest
+    except Decline:
+        from .failure import _note_poison_if_context_dead
+
+        _note_poison_if_context_dead(worker)  # this digest reads placed weights, so its error can be the GPU's
+        raise
+    if placed != loaded_fp:
+        raise Decline(f"placing {spec.folder}/{spec.name} on this host's GPU changed its weights, as a custom node may do")
     return ResidentVae(
         key=(spec.folder, spec.name, spec.signature, str(spec.dtype), _metadata_digest(spec.metadata)),
         vae=vae, label=f"{spec.folder}/{spec.name}", bytes=size, dtype=str(spec.dtype),
@@ -324,9 +336,9 @@ def run(worker: Any, request: object) -> dict:
         reply.update(ok=True, output=_decode(worker, held, spec), loaded=loaded,
                      load_s=round(held.load_s, 3) if loaded else None)
     except Decline as decline:
-        # A digest error arrives here as a Decline and skips the poison check below. Safe while the
-        # Worker digests only a VAE _load built a moment earlier, whose weights ComfyUI's VAE() leaves
-        # in host memory, and a reuse compares the stored digest without hashing: no CUDA work runs.
+        # A digest error arrives here as a Decline and skips the poison check below. Safe for the digest
+        # of a VAE just built, whose weights ComfyUI's VAE() leaves in host memory, and for a reuse, which
+        # hashes nothing. The digest of the placed weights reads the GPU, so _load checks for poison there.
         reply.update(ok=False, reason=str(decline))
     except Exception as exc:
         _empty_cache()

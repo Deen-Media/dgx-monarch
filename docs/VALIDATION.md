@@ -3956,6 +3956,12 @@ That lossless rerun carries the byte claim, and the renders of 2026-10-31 give
 the timing and the saved-output evidence. Each split decode was the first of
 its session, so the sibling built its decode VAE inside it.
 
+(Note, 2026-12-22: both MiniMax H3 rows come from development builds that
+shared the driver's SageAttention function with the Worker. The release does
+not: a driver started with `--use-sage-attention` decodes MiniMax H3 video
+alone. The other rows ran with that flag too, but their VAEs do not use the
+package.)
+
 | family, graph and node | build and time | frames compared | split line in the driver log | prompt wall, absent / auto |
 |---|---|---|---|---|
 | MiniMax H3 video, 1344x768x124, 20 steps, pruned INT8 ConvRot; `dgx-monarch-minimax-h3-mp4.json` with a SaveImage node on the VAE Decode output | dev `4b71822`, 2026-11-01 09:53 to 10:16 | 124 of 124 PNG frames pixel-identical | `7 units, 3 here, 4 on rank 1, 39.9 s` | 670.5 s / 535.2 s |

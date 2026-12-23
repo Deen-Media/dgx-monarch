@@ -259,7 +259,8 @@ class _Reader:
             raise NoCensus("the decoder placement traversal is incomplete")
         stock_ok = False
         if vae is not None or graph is not None:
-            from .vae_decode_graph import Graph, attributes
+            from .vae_decode_graph import Graph
+            from .vae_decode_instance import attributes
 
             if (type(graph) is not Graph or not graph.nodes
                     or attributes(vae).get("first_stage_model") is not graph.nodes[0][1]):

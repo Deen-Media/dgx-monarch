@@ -418,6 +418,42 @@ def test_the_decode_record_and_its_lines(caplog):
     assert any(event.get("kind") == "vae_decode" for event in telemetry.events_tail(16))
 
 
+@pytest.mark.parametrize("remote", [0, 1])
+def test_a_cancelled_decode_is_not_reported_as_finished(monkeypatch, caplog, remote):
+    """ComfyUI's interrupt leaves the unit loop, after a few of the 40 units."""
+    class Interrupted(BaseException):
+        pass
+
+    finished = DecodeRecord(family="wan22", entry=DECODE_TILED, reason="one tile")
+    vae_decode_telemetry.publish(finished)
+    before = vae_decode_telemetry.last()
+    route = _route_for(monkeypatch, SimpleNamespace(), MULTIDIM, _Sends(_tile_decode))
+    board = UnitBoard(40)
+    if remote:
+        assert board.claim(1) == 39
+        board.deliver(39, 1, "tile")
+        assert board.take(39, max_wait_s=1) == (True, "tile")
+
+    def decode():
+        try:
+            for unit in range(3):
+                board.take(unit, max_wait_s=1)
+            raise Interrupted
+        finally:
+            route.record.absorb(board.stats)
+
+    caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
+    caplog.clear()
+    with pytest.raises(Interrupted):
+        route.run(decode)
+    line, = [record.getMessage() for record in caplog.records if "VAE decode" in record.getMessage()]
+    assert line == ("VAE decode stopped before it finished (test, VAE Decode (Tiled)): Interrupted, "
+                    f"with {3 + remote} of 40 units taken")
+    assert vae_decode_telemetry.last() == before
+    route.record.failures.append("rank 1: lost")
+    assert "one-host decode" not in vae_decode_telemetry.warning_line(route.record)
+
+
 def test_each_tile_has_its_full_expected_shape_and_its_bytes_on_the_board():
     from dgx_monarch.vae_decode_plan import Geometry, multidim_output_shapes
 

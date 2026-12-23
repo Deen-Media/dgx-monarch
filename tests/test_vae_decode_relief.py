@@ -171,6 +171,23 @@ def test_the_need_is_comfyuis_own_price_and_its_loaders_reserve():
                                          _Vae(price=5 * GIB), latent) == (5 * GIB, 13 * GIB)
 
 
+def _pad_18(self, x, dims, _scale):
+    """What ComfyUI 0.49.1's ``VAE.seamless_pad`` does with both axes tiled."""
+    for dim in dims:
+        x = x.index_select(dim, torch.arange(-18, x.shape[dim] + 18, device=x.device) % x.shape[dim])
+    return x
+
+
+def test_a_seamless_decode_is_priced_with_the_padding_comfyui_adds(monkeypatch):
+    monkeypatch.setattr(_Vae, "seamless_pad", _pad_18, raising=False)
+    mm, vae = _model_management([0]), _Vae()
+    vae_decode_relief.decode_need(mm, vae, torch.zeros(1, 16, 128, 128))
+    assert vae.priced == [((1, 16, 164, 164), "bf16")]
+    image = _Vae(latent_dim=2)
+    vae_decode_relief.decode_need(mm, image, torch.zeros(2, 16, 1, 104, 60))
+    assert image.priced == [((2, 16, 140, 96), "bf16")]
+
+
 def test_a_decode_that_fits_is_left_alone(monkeypatch, caplog):
     ran = []
     mm = _model_management([5 * GIB], held=[_loaded(_TextEncoder())], ran=ran)
@@ -732,6 +749,26 @@ def _toy_vae(sd, channels=4):
         for parameter in vae.first_stage_model.parameters():
             parameter.copy_(torch.randn(parameter.shape, generator=generator) * 0.05)
     return vae
+
+
+def test_on_real_comfyui_a_seamless_decode_is_priced_as_comfyui_prices_it(comfy_sd, real_comfy, monkeypatch):
+    if not hasattr(comfy_sd.VAE, "seamless_pad"):
+        pytest.skip("this ComfyUI has no seamless tiling")
+    vae = _toy_vae(comfy_sd)
+    asked = []
+
+    def stop(_models, memory_required=0, **_kwargs):
+        asked.append(memory_required)
+        raise InterruptedError
+
+    monkeypatch.setattr(real_comfy, "load_models_gpu", stop)
+    latent = torch.zeros(1, 4, 40, 24)
+    for tiling in ((False, False), (True, False), (True, True)):
+        vae.seamless_tiling = tiling
+        with pytest.raises(InterruptedError):
+            comfy_sd.VAE.decode(vae, latent)
+        assert vae_decode_relief.decode_price(vae, latent) == asked[-1]
+    assert asked[0] < asked[1] < asked[2]
 
 
 def test_on_real_comfyui_a_decode_is_the_same_tensor_with_the_relief_acting(comfy_sd, real_comfy, monkeypatch,

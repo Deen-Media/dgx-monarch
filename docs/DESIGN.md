@@ -2104,10 +2104,14 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
 - **A Worker's decode must be the driver's decode.** The Worker loads the same
   file (same name, same artifact signature) with the driver's VAE dtype, casts
   to the driver's output dtype, and decodes under the driver's attention
-  functions and torch backend flags, putting its own back after. A different
+  functions and torch backend flags, putting its own back after. The flags
+  include torch's deterministic mode, which ComfyUI's `--deterministic` turns
+  on and which torch hands to each convolution, and whether cuDNN is used at
+  all. A different
   ComfyUI commit, torch or CUDA build, comfy-kitchen or einops release or VAE class is a
-  decline, and so is an attention kernel the Worker cannot run
-  (`vae_decode_env.py`). A Worker records the revision after importing
+  decline. So are other enabled comfy-kitchen backends or another order of
+  them, since the first one that takes a call computes it, and an attention
+  kernel the Worker cannot run (`vae_decode_env.py`). A Worker records the revision after importing
   `comfy.model_management`. The driver records it when ComfyUI loads this
   package. Both identify the checkout from loaded package and module paths,
   including a namespace package without an initializer. Only one consistent
@@ -2226,12 +2230,19 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   DGX Monarch's own replacements are looked through to the function they
   stand in front of.
   A custom node that leaves the decoder, its helpers and those library
-  functions alone changes nothing here. The same rule holds for the attention function a decoder
-  calls (`vae_decode_attention.check_attention`): ComfyUI's and this
-  package's are compared as described below, and any other keeps the decode
-  on the driver. That includes a ComfyUI function that calls an installed
-  attention package, as its SageAttention, FlashAttention and xformers paths
-  do. Code that reads
+  functions alone changes nothing here. The same rule holds for the
+  attention function a decoder calls
+  (`vae_decode_attention.check_attention`): ComfyUI's and this package's are
+  compared as described below, and any other keeps the decode on the driver.
+  That includes a ComfyUI function that calls an installed attention package,
+  as its SageAttention, FlashAttention and xformers paths do. Comparing the
+  package's files would not be enough. ComfyUI's SageAttention and
+  FlashAttention functions catch every error of the package, running out of
+  memory included, and then compute that call with torch's attention, with
+  one log line. Two hosts with equal files can so use different attention in
+  one image. Equal files are rare as well, since the package is often compiled
+  on each host: three installs of SageAttention 2.2.0 that were compared had
+  equal Python files and different libraries. Code that reads
   `__slots__`, `__firstlineno__` or `__static_attributes__` also keeps the
   decode local, since those follow the layout of a source file and are not
   compared.
@@ -2248,7 +2259,9 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   checks them separately on each request, including names, owners, order,
   aliases, dtype, shape, strides and logical bytes. Each of at most 256
   registrations can hold up to 64 KiB, with 2 MiB total. An expanded view
-  counts at its logical size. Only ordinary strided CPU and CUDA tensors
+  counts at its logical size and with the strides of its copy, since placing
+  the VAE on a GPU makes that copy, on the driver only after its census. Only
+  ordinary strided CPU and CUDA tensors
   with no active dispatch override are eligible. Unsupported or unreadable
   buffers keep a decode local. The comparison can require a device copy.
 
@@ -2309,6 +2322,26 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   operation with the bytes, shapes and strides it receives. They cannot show
   that a GPU picks the same kernel for a weight inside the loader's address
   range, nor that its pages keep their bytes under memory pressure.
+
+  The two processes also hold settings that the other one lacks
+  (`vae_decode_process.py`). ComfyUI's start turns DynamicVRAM and the
+  asynchronous allocator on in the driver only. While a prompt runs, its
+  executor sets how much host memory to keep free and a callback that drops
+  cached node outputs for it. Earlier nodes leave streams, cast buffers and
+  pinned memory behind, and on unified memory a Worker runs without streams.
+  These values steer how layers are built, where their weights wait and which
+  stream copies them, never what a layer computes. The census leaves each one
+  out for the reviewed ComfyUI functions that read it and for no other
+  reader, and only while it has a type ComfyUI gives it. The callback must be
+  `ram_release` of ComfyUI's own output cache, and it and every function it
+  calls must be what ComfyUI's files define. A cast in flight is still
+  compared. With DynamicVRAM on, ComfyUI also builds a `Linear` without
+  weights and fills it from the file, which leaves a plain `bias = None` and
+  the file's order where torch registers both parameters. The census reads
+  such a layer as torch's constructor leaves it (`vae_decode_instance.py`).
+  For every family a test runs a whole split decode inside a prompt of
+  ComfyUI's own executor, with DynamicVRAM on, from ComfyUI's Load VAE node.
+  The Worker decodes in a second process that the pack's own start sets up.
 
   The comparison leaves out the loader's placement counters and patch
   identifiers. Specific memory accounting functions can read local cgroup
@@ -2405,7 +2438,12 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   then runs here alone, where an unguarded error failed the user's decode;
   on a Worker the rank refuses the split with that cause, where an unguarded
   error came back as a refusal that named only the failure. A cancel or an
-  exit still passes through. A held decode VAE whose digest differs
+  exit still passes through. The Worker takes the digest a second time after
+  ComfyUI has placed the weights on its GPU, because a custom node can wrap
+  that step (`ModelPatcher.patch_model`), and declines the load when the two
+  differ. The first digest stays where it is, before any CUDA work. The
+  second makes each load slower by about the time below; a reuse takes
+  neither. A held decode VAE whose digest differs
   is loaded again, a request without a digest is declined, a driver that
   cannot prove its weights keeps the decode, and so does a VAE whose patcher
   carries weight patches, which a Worker loading the file would not apply.
@@ -2423,7 +2461,10 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   evicts the DiT. Its load is priced against MemAvailable before any byte is
   read (the stock placement factor times the file, plus the absolute host
   floor or the operator's larger reserve), and each unit's working set before
-  it runs; a price that does not fit is a decline. `status()` reports it with
+  it runs. MemAvailable does not count what an earlier unit or a sampler left
+  idle in the actor's own allocator, so a short reading releases that memory
+  and is taken again; a price that still does not fit is a decline.
+  `status()` reports it with
   its bytes, and `clear_vram` at either level, `unload` and a teardown that
   releases models drop it, so the driver's free-before-refusing step (§5.9)
   reclaims it like any other reloadable cache. A DiT price reads MemAvailable, which counts a resident
@@ -2435,7 +2476,8 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   retired for that decode, and its units are decoded on the driver with one WARNING naming
   the cause: a failure costs time, never a wrong image. Whatever ends a
   rank's pump retires the rank first, so the loop never waits for a rank that
-  no longer has one. An error while the
+  no longer has one. A rank whose mesh was stopped before its first unit gets
+  no pump, and the driver decodes everything it would have taken. An error while the
   driver plans the split ends the split, never the decode: the whole decode
   runs on the driver with one WARNING. `worker_vae_decode`
   never reaches an actor, so it stays out of the published worker policy,
@@ -2447,7 +2489,8 @@ the VAE's file identity, dtype and header metadata, the output dtype and the
 driver's decode environment. The reply is the decoded unit in the dtype the
 stock function returns, copied into CPU pages the Worker touched first
 (`vae_decode_remote.py`). Every decode logs one INFO line on the driver saying
-whether it split and over how many ranks, and `dgxm doctor` reads the last one.
+whether it split and over how many ranks, or that a cancel or an error stopped
+it, and `dgxm doctor` reads the last one that finished.
 The hardware byte compare per family is in
 [VALIDATION.md](VALIDATION.md#worker-assisted-vae-decode).
 
@@ -6115,6 +6158,8 @@ dgx-monarch/
 │   │                          #   free that much from its text encoders (§5.9)
 │   ├── vae_decode_route.py    # Worker-assisted VAE decode (§5.6): the knob,
 │   │                          #   the keyed stock-decode wrappers and the split
+│   ├── vae_decode_pumps.py    # one thread per Worker rank that carries units out
+│   │                          #   and replies back
 │   ├── vae_decode_plan.py     # unit plans read off ComfyUI's own loops, and
 │   │                          #   their verified replays
 │   ├── vae_decode_schedule.py # the two-ended unit board: the driver takes the
@@ -6130,6 +6175,10 @@ dgx-monarch/
 │   ├── vae_decode_attention.py # where a decoder binds its attention, and
 │   │                          #   which functions may be shared (stdlib leaf)
 │   ├── vae_decode_compare.py  # where two censuses differ (stdlib leaf)
+│   ├── vae_decode_instance.py # a decoder object's own attributes, read without
+│   │                          #   running its code (stdlib leaf)
+│   ├── vae_decode_process.py  # memory and transfer settings that only one of
+│   │                          #   the two processes has (stdlib leaf)
 │   ├── vae_decode_loader.py   # what ComfyUI's two model loaders keep on a VAE,
 │   │                          #   and the weights a layer is handed (stdlib leaf)
 │   ├── vae_decode_outside.py  # refuses functions from outside ComfyUI and

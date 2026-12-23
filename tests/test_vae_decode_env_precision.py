@@ -29,8 +29,10 @@ class _NoModules:
 @pytest.fixture(autouse=True)
 def _restore_torch_precision():
     """Leave the process as it started: these flags are process-global."""
-    cudnn = torch.backends.cudnn.allow_tf32
+    cudnn, enabled = torch.backends.cudnn.allow_tf32, torch.backends.cudnn.enabled
     yield
+    torch.backends.cudnn.enabled = enabled
+    torch.set_deterministic_debug_mode(0)
     torch.set_float32_matmul_precision("highest")
     torch.backends.cudnn.allow_tf32 = cudnn
 
@@ -78,4 +80,26 @@ def test_a_flag_this_host_cannot_hold_is_a_decline_and_restores(monkeypatch):
     with pytest.raises(vae_decode_env.Decline, match=r"cudnn\.allow_tf32"):
         with vae_decode_env.adopted(_NoModules(), {"flags": driver_flags}):
             pytest.fail("the decode ran under flags that did not take")
+    assert vae_decode_env.backend_flags() == before
+
+
+@pytest.mark.parametrize("here, driver", [(0, 1), (0, 2), (1, 0), (2, 1)])
+def test_a_worker_decodes_under_the_drivers_deterministic_mode(here, driver):
+    """torch hands this mode to each convolution, and ``cudnn.deterministic`` does not show it."""
+    before = vae_decode_env.backend_flags()
+    torch.set_deterministic_debug_mode(driver)
+    driver_flags = vae_decode_env.backend_flags()
+    assert driver == 0 or driver_flags != before
+    assert driver_flags["cudnn.deterministic"] == before["cudnn.deterministic"]
+    torch.set_deterministic_debug_mode(here)
+    with vae_decode_env.adopted(_NoModules(), {"flags": driver_flags}):
+        assert torch.get_deterministic_debug_mode() == driver
+    assert torch.get_deterministic_debug_mode() == here
+
+
+def test_a_worker_decodes_without_cudnn_when_the_driver_does():
+    before = vae_decode_env.backend_flags()
+    driver_flags = {**before, "cudnn.enabled": not before["cudnn.enabled"]}
+    with vae_decode_env.adopted(_NoModules(), {"flags": driver_flags}):
+        assert torch.backends.cudnn.enabled is driver_flags["cudnn.enabled"]
     assert vae_decode_env.backend_flags() == before

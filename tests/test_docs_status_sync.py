@@ -1549,3 +1549,11 @@ def test_the_attach_trace_section_says_what_a_refused_setting_shows() -> None:
     section = " ".join(_file_text(TROUBLESHOOTING).split("\n## 101. ", 1)[1].split("\n## 102. ", 1)[0].split())
     assert ("the error in ComfyUI names the missing setting, or the two addresses when "
             "`client_bind` changed") in section
+
+
+def test_the_split_decode_table_lists_every_file_that_loads_as_a_wan_21_vae():
+    """Qwen Image's VAE has the Wan 2.1 layout, so ComfyUI builds the same class and its larger stills split."""
+    with open(MODELS, encoding="utf-8") as fh:
+        row, = [line for line in fh if line.startswith("| Wan 2.1 (also")]
+    for name in ("wan_2.1_vae", "wan21_flow_rvs_mask_vae_bf16", "qwen_image_vae"):
+        assert f"`{name}.safetensors`" in row

@@ -17,7 +17,8 @@ from typing import Any, cast
 from .vae_decode_classes import _top_fast_local
 from .vae_decode_code import _BUILTIN, _METADATA, _PLAIN, NoCensus, _outside, _Reader, canonical, qualified
 from .vae_decode_declarations import enum_descriptor_items, safe_enum_class, safe_enum_state
-from .vae_decode_graph import Graph, Settings, active_constructors, attributes
+from .vae_decode_graph import Graph, Settings, active_constructors
+from .vae_decode_instance import attributes
 from .vae_decode_outside import naming, refuse
 from .vae_decode_reads import _nested, bound, global_reads, is_type, reviewed_use
 from .vae_decode_state import _arguments, _selection, captures, global_writes, is_real_external_module, table_use

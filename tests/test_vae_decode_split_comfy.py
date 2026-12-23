@@ -470,8 +470,10 @@ def test_a_plan_the_stock_loop_leaves_decodes_the_rest_here(comfy, ranks, monkey
 class _FakeVae:
     """The attributes VAE.decode_tiled_3d reads, around a deterministic decoder."""
 
-    def __init__(self, dtype):
-        self.first_stage_model = SimpleNamespace(decode=_fake_decode([lambda a: max(0, a * 4 - 3), 8, 8]))
+    def __init__(self, dtype, head_channels=3):
+        self.first_stage_model = SimpleNamespace(
+            decode=_fake_decode([lambda a: max(0, a * 4 - 3), 8, 8], head_channels))
+        self.conv_out_channels = head_channels
         self.vae_dtype = dtype
         self.device = torch.device("cpu")
         self.output_device = torch.device("cpu")
@@ -519,6 +521,24 @@ def test_the_stock_decode_tiled_3d_path_splits_through_the_installed_wrappers(co
     assert same_bytes(split, stock)
     assert route.record.units > 1 and route.record.local + sum(route.record.remote.values()) == route.record.units
     assert simulated.seen and all(rank == 1 for rank, _unit in simulated.seen)
+    assert sum(route.record.remote.values()) >= 1 and not route.record.failures
+
+
+def test_a_mask_vaes_one_channel_tiles_come_from_the_workers(comfy, ranks, monkeypatch):
+    """FlowRVS's mask VAE decodes one channel, which ComfyUI's loop spreads over its three channel buffer."""
+    from vae_decode_witness import driver_example
+
+    vae_decode_route.install()
+    fake = _FakeVae(torch.bfloat16, head_channels=1)
+    samples = torch.randn(1, 16, 9, 21, 27)
+    stock = comfy.decode_tiled_3d(fake, samples, tile_t=4, tile_x=8, tile_y=8, overlap=(1, 2, 2))
+    simulated = ranks(_Ranks(lambda latent: fake.first_stage_model.decode(latent).to(torch.float32)))
+    route = _route(fake, MULTIDIM, [1])
+    driver_example(monkeypatch, fake, simulated, comfy.tiled, fake.first_stage_model.decode,
+                   caller=comfy.decode_tiled_3d)
+    split = route.run(lambda: comfy.sd.VAE.decode_tiled_3d(fake, samples, tile_t=4, tile_x=8, tile_y=8,
+                                                          overlap=(1, 2, 2)))
+    assert same_bytes(split, stock) and split.shape[1] == 3
     assert sum(route.record.remote.values()) >= 1 and not route.record.failures
 
 
@@ -611,7 +631,8 @@ def test_h3_still_and_a_failing_rank_keep_the_stock_bytes(comfy, ranks, monkeypa
 
 # The Wan 2.1 VAE, and the Wan 2.2 VAE the TI2V 5B template loads: 48 latent
 # channels and a 16x spatial ratio, still one tile per call of the stock decode.
-REAL_VAE_FILES = [("wan_2.1_vae.safetensors", 16), ("wan2.2_vae.safetensors", 48)]
+REAL_VAE_FILES = [("wan_2.1_vae.safetensors", 16), ("wan2.2_vae.safetensors", 48),
+                  ("wan21_flow_rvs_mask_vae_bf16.safetensors", 16), ("qwen_image_vae.safetensors", 16)]
 
 
 @pytest.mark.parametrize("name, channels", REAL_VAE_FILES)

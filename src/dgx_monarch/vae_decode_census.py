@@ -25,12 +25,14 @@ from .vae_decode_compare import PYTHON, digest
 from .vae_decode_compare import differences as differences
 from .vae_decode_compare import interpreters as interpreters
 from .vae_decode_declarations import enum_descriptor_digest, safe_enum_class, safe_enum_state
-from .vae_decode_graph import STORES, Graph, Settings, attributes, empty_store, memo_owner, record_external
-from .vae_decode_graph import held as held
+from .vae_decode_graph import Graph, Settings, empty_store, record_external
 from .vae_decode_history import check_declarations, check_history
+from .vae_decode_instance import STORES, as_constructed, attributes, memo_owner
+from .vae_decode_instance import held as held
 from .vae_decode_loader import LOADER_STATE
 from .vae_decode_outside import check_library, check_overrides, home, refuse
 from .vae_decode_placement import is_asynccontextmanager
+from .vae_decode_process import process_state
 from .vae_decode_reads import bound, global_reads, is_type, stock_consumer, top
 from .vae_decode_state import _EXTERNAL_PACKAGES as _EXTERNAL
 from .vae_decode_state import check_decoder_state, global_writes, is_real_external_module, table_use, unresolved_module
@@ -249,7 +251,7 @@ def _follow(reader: _Reader, out: dict[str, str], scope: frozenset[str], owners:
                 continue
             module, name, value, source = found
             if (module == namespace.get("__name__") and len(read) == 1
-                    and _bookkeeping(fn, module, name, value)):
+                    and _bookkeeping(fn, module, name, value)) or process_state(fn, module, name, value, source):
                 continue
             if name in LEFT_TO_ENVIRONMENT and module in owners:
                 # Adoption changes only the currently published module.
@@ -351,7 +353,7 @@ def _census(vae: Any, *, ignore_h3_shadow: Any = None) -> dict[str, str]:
         # Follow the decoder's reads. The outer VAE contributes code and base order only.
         reader.following = obj is not vae
         order = _record_order(reader, out, cls)
-        own, fields = attributes(obj), held(obj)
+        own, fields = as_constructed(obj, attributes(obj)), held(obj)
         if reader.following:
             _check_transforms(obj, where, fields)
             owners.add(vars(type)["__module__"].__get__(cls))
@@ -391,7 +393,8 @@ def _census(vae: Any, *, ignore_h3_shadow: Any = None) -> dict[str, str]:
                 if name.endswith("_comfy_model_dtype"):
                     base = name.removesuffix("_comfy_model_dtype")
                     torch_mod = sys.modules.get("torch")
-                    if (type(torch_mod) is not types.ModuleType or type(value) is not vars(torch_mod).get("dtype")
+                    if (type(torch_mod) is not types.ModuleType
+                            or (value is not None and type(value) is not vars(torch_mod).get("dtype"))
                             or (base not in own.get("_parameters", ()) and base not in own.get("_buffers", ()))):
                         raise NoCensus(f"{where}.{name}: the decoder holds an unsupported model dtype setting")
                     omitted.add(name)

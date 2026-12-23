@@ -180,6 +180,22 @@ def test_a_unit_that_does_not_fit_is_declined(monkeypatch, comfy_stub):
                                "against 32.0 GiB available")
 
 
+def test_a_unit_that_fits_once_the_idle_pool_is_empty_is_decoded(monkeypatch, comfy_stub):
+    """MemAvailable does not count what an earlier unit left idle in this process, so the first reading is short."""
+    from vae_decode_witness import worker_example
+
+    held = _held()
+    held.vae.memory_used_decode = lambda shape, dtype: 3 << 30
+    free = {"gib": 6}
+    monkeypatch.setattr(vae_decode, "_resident", lambda worker, spec: (held, False))
+    monkeypatch.setattr(vae_decode, "_available_bytes", lambda: free["gib"] << 30)
+    comfy_stub.soft_empty_cache = lambda: free.update(gib=13)
+    worker, request = _worker(), _request(model=held.vae)
+    worker_example(monkeypatch, worker, held.vae, request)
+    reply = vae_decode.run(worker, request)
+    assert reply["ok"] is True, reply["reason"]
+
+
 def test_the_resident_is_reused_for_the_same_file_and_dtype(monkeypatch, caplog):
     loads = []
 

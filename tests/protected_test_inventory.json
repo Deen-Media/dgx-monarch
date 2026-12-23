@@ -4279,8 +4279,9 @@
       "test_a_decode_that_starts_at_exit_stays_here_unlogged": "2be6bfa611fea92f",
       "test_a_decode_under_way_at_exit_decodes_here_and_logs_nothing": "3889d36dff20249b",
       "test_a_failing_rank_falls_back_with_the_stock_bytes": "bcdc4bc90a7f3a10",
+      "test_a_mask_vaes_one_channel_tiles_come_from_the_workers": "c1511b11cd2c7d66",
       "test_a_plan_the_stock_loop_leaves_decodes_the_rest_here": "01d3a722aa90a662",
-      "test_a_real_vae_file_splits_through_the_stock_decode_and_the_worker_body": "fe803532687f3959",
+      "test_a_real_vae_file_splits_through_the_stock_decode_and_the_worker_body": "79a46338d828d78e",
       "test_a_tight_reply_budget_keeps_the_stock_bytes_and_its_bound": "fa6d3a57ccaa1ee2",
       "test_a_vae_compute_dtype_clone_stays_on_the_driver": "5f9dab40cbf8d809",
       "test_a_wrong_size_reply_is_refused_before_the_stock_blend": "7c718479fb56316c",
@@ -4292,7 +4293,7 @@
       "test_synthetic_operations_inside_the_stock_tile_loop_stay_local": "ba4eaccafef686f1",
       "test_the_minimax_h3_image_vae_stays_on_the_driver": "c399c09765a5270a",
       "test_the_sol_h3_and_p_h3_image_vaes_stay_on_the_driver_with_one_info_line": "0960fcfc9ab1184a",
-      "test_the_stock_decode_tiled_3d_path_splits_through_the_installed_wrappers": "b4973a01c09fbb44"
+      "test_the_stock_decode_tiled_3d_path_splits_through_the_installed_wrappers": "7bf4f9edd823a751"
     },
     "tests/test_vae_decode_worker.py": {
       "test_a_decoded_unit_comes_back_on_the_wire_as_the_stock_function_returns_it": "1bd54db87811c13f",
@@ -4301,6 +4302,7 @@
       "test_a_poisoned_context_declines_and_a_failed_decode_is_probed": "81650b3054fb29e9",
       "test_a_teardown_that_releases_models_drops_the_decode_vae": "91039ba17405b394",
       "test_a_unit_that_does_not_fit_is_declined": "86aa17b04bb76ecb",
+      "test_a_unit_that_fits_once_the_idle_pool_is_empty_is_decoded": "54fdfedda7ba5383",
       "test_a_unit_this_rank_cannot_decode_is_declined_not_raised": "a89500d16983152a",
       "test_an_attention_kernel_this_host_cannot_run_is_a_decline": "6ba73f14eefcde48",
       "test_output_buffers_are_pre_touched_from_the_cpu_before_the_copy": "a167092ac30c7204",

@@ -255,10 +255,12 @@ def decode_price(vae: Any, samples: Any) -> int:
     """ComfyUI's price for this decode, in bytes: ``VAE.memory_used_decode`` on the shape ``VAE.decode`` prices.
 
     Called, not copied, so a ComfyUI that changes a VAE's price is followed.
-    The one line mirrored is the first of ``VAE.decode``: a 2-D VAE given a
-    5-D latent drops the frame axis before it prices it.
+    Mirrored are the lines of ``VAE.decode`` before it: seamless tiling pads
+    the latent, and a 2-D VAE drops the frame axis of a 5-D one.
     """
     shape = tuple(int(size) for size in samples.shape)
+    if hasattr(vae, "seamless_pad"):  # ComfyUI 0.49.1 and later; a meta tensor holds no memory
+        shape = tuple(vae.seamless_pad(samples.new_empty(shape, device="meta"), (-2, -1), 1).shape)
     if getattr(vae, "latent_dim", None) == 2 and len(shape) == 5:
         shape = shape[:2] + shape[3:]
     return int(vae.memory_used_decode(shape, vae.vae_dtype))

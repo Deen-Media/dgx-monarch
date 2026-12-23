@@ -1,5 +1,4 @@
 """Compare the small nonpersistent buffers omitted by state_dict, on every census."""
-
 from __future__ import annotations
 
 import builtins
@@ -79,10 +78,11 @@ def proof(entries: list[tuple[int, str, str, Any]]) -> str:
         storage = value.untyped_storage()
         if type(storage) is not torch.UntypedStorage or not _fits(shape, stride, offset, width, storage.nbytes()):
             raise NoCensus("a decoder buffer has unsupported storage or view")
+        # An expanded view counts as the copy that placing it on the GPU makes of it, on either side.
+        stride = tuple(torch.empty_like(value, device="meta").stride())
         metadata = (position, "torch.Tensor", buffer_index(objects, value), buffer_index(storages, storage),
                     str(value.dtype), shape, "strided", stride, offset, size)
         plan.append((metadata, value, size))
-
     digest = hashlib.sha256()
     for metadata, value, size in plan:
         digest.update(ascii(metadata).encode() + b"\0")

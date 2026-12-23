@@ -79,6 +79,26 @@ def test_wan_unit_declarations_are_verified_again_after_rebinding(comfy, monkeyp
     review_wan_declarations()
 
 
+@torch.inference_mode()
+def test_other_enabled_kernel_backends_are_another_decode_environment(comfy, monkeypatch):
+    """comfy-kitchen gives a call to the first enabled backend that takes it, so the release alone is not enough."""
+    import comfy_kitchen
+
+    registry = comfy_kitchen.registry
+    monkeypatch.setattr(env, "_LOADED_COMFY", ["a" * 12])
+    vae = _generated(comfy, "ltx_na")[0]
+    here = env.describe(vae)
+    assert env.mismatches(here, env.describe(vae)) == []
+    with monkeypatch.context() as change:
+        change.setattr(registry, "_disabled", set())
+        change.setattr(registry, "_backends", {**registry._backends, "triton": object()})
+        problem, = env.mismatches(here, env.describe(vae))
+        assert problem.startswith("kitchen ") and "triton" in problem
+        change.setattr(registry, "_priority", None)
+        with pytest.raises(env.Decline, match="enabled backends cannot be read"):
+            env.describe(vae)
+
+
 def test_the_tiled_caller_and_only_reviewed_primitives_are_recognized(comfy):
     from comfy.ldm.modules.diffusionmodules import model
 
