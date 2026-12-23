@@ -2047,6 +2047,12 @@ sections after them list every change.
   gate refuses a file that either rule refuses. The comfy canary's
   dropped-scale gate step, red against master, passes again
   ([TROUBLESHOOTING #120](docs/TROUBLESHOOTING.md#120-a-render-refuses-because-comfyui-would-drop-the-checkpoints-weight-scales)).
+- The guides now name more of what this release has not run or measured: a
+  graphics card with its own memory, a fresh ARM64 pair, four machines and
+  memory exhausted on purpose ([VALIDATION](docs/VALIDATION.md)); the matmul
+  precision of a split VAE decode on torch 2.13 and 2.14; and Wan-Animate 2
+  close to the memory limit. Two Radiance checkpoints stay refused on cfg2
+  ([MODELS](docs/MODELS.md#model-radiance)).
 
 ### Rendering
 

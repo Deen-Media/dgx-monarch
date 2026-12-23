@@ -1464,7 +1464,9 @@ Read this before the first update from 1.4.0, in this order. An install on
    nodes split a video decode over the Workers, byte-identical to the
    one-host tiled decode. MiniMax H3, Wan 2.1, Wan 2.2 TI2V 5B, HunyuanVideo
    1.0, HunyuanVideo 1.5 and LTX 2.5 have passed the hardware byte compare,
-   and LTX 2.3 and LTX 2.5's convolutional VAE are unchecked
+   and LTX 2.3 and LTX 2.5's convolutional VAE are unchecked. For the decode a
+   Worker takes over the driver's float32 matmul precision; how torch keeps that
+   setting was measured on 2.12.0 and 2.15.0, not on 2.13 and 2.14
    ([MODELS](MODELS.md#worker-assisted-vae-decode),
    [TROUBLESHOOTING #140](TROUBLESHOOTING.md#140-a-vae-decode-did-not-split-over-the-workers)).
 9. The MiniMax H3 activation preflight charges each rank an 11.0 GiB floor

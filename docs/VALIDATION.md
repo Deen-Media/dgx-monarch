@@ -553,6 +553,15 @@ rounds (NOT RUN below).
   - NVFP4 edits on FLUX.3 Klein since the fused-norm parity change
     ([record](#evidence-flux-3-klein)).
   - A whole release test v5 on the release candidate.
+- **NOT RUN for this release, because the machines are not at hand or the test
+  would harm them.** What the CPU tests can show of these, they hold:
+  - A graphics card with its own memory. Every hardware record is from DGX
+    Sparks, whose CPU and GPU share one memory.
+  - The installation on a fresh ARM64 pair, `scripts/setup_env.sh` included.
+  - Four machines: `auto` taking `uly4` for a stream that pads, a cancel that
+    one data-parallel group agrees on, and one refusal on every rank of a
+    combined cfg and sequence split.
+  - Memory exhausted on purpose, on the driver or on a Worker.
 - **NOT RUN in part for three p-h3-image rows of 2026-11-05**
   ([record](#evidence-p-h3-image)): a trace of the W4A8 kernels, an even-total
   `ring2` render, and the INT8 ConvRot DiT beside the BF16 prompt upsampler.
