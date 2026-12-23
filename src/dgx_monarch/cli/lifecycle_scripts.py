@@ -16,7 +16,13 @@ from .lifecycle_generation import (
     start_generation_shell,
     systemd_generation_invalidator,
 )
-from .lifecycle_host import LifecycleResult, owned_listener_probe_shell, terminal_marker_result
+from .lifecycle_host import (
+    _RECORD,
+    RECORD_LOCK_HINT,
+    LifecycleResult,
+    owned_listener_probe_shell,
+    terminal_marker_result,
+)
 from .lifecycle_managed import managed_start_guard, probe_failure, start_failure_detail, stderr_tail
 from .lifecycle_systemd import (
     MANAGER_VIEW_UNKNOWN,
@@ -326,12 +332,18 @@ _NEVER_RAN = {
     "FAILED_WORKER_INTERPRETER": "the shell could not run cluster.python there (missing or not executable)",
     "FAILED_LIFECYCLE_LOCK": "the lifecycle lock could not be taken there",
 }
-# What a start prints last when it could not record its new loop, or could not show that its cleanup left none.
-_UNSETTLED_START = "UNKNOWN_START_SETTLEMENT"
-_UNSETTLED_START_DETAIL = (
-    "the new loop was not seen listening in time, or its start could not be recorded, and a loop may still be "
-    f"there; {OTHERS_FIRST}, then run dgxm up again: it first ends a loop that is left, or names it"
-)
+# What a start prints last when its outcome is open, and why. The first word: it could not record its new loop,
+# or could not show that its cleanup left none. The second comes before its first change, or from that record or
+# that cleanup, when the new loop can be alive: its words must hold for both, so not that nothing was started.
+# While that lock is held, the next start stops at it too.
+_OPEN_START_CAUSES = {
+    "UNKNOWN_START_SETTLEMENT": "the new loop was not seen listening in time, or its start could not be recorded, "
+                                f"and a loop may still be there; {OTHERS_FIRST}, then run dgxm up again: it first "
+                                "ends a loop that is left, or names it",
+    "UNKNOWN_GENERATION_FENCE": f"the lock on {_RECORD} is held or could not be taken, so the start did not finish, "
+                                f"and an old or a new loop may be there; {OTHERS_FIRST}, then run dgxm up again: once "
+                                f"it has the lock, it first ends a loop that is left, or names it; {RECORD_LOCK_HINT}",
+}
 
 
 def no_verdict_detail(result: subprocess.CompletedProcess[str], *, nothing_done: str = "") -> str:
@@ -343,10 +355,11 @@ def no_verdict_detail(result: subprocess.CompletedProcess[str], *, nothing_done:
     lines = result.stdout.splitlines()
     began = not {STOP_BEGAN, START_BEGAN}.isdisjoint(lines)
     kind = "" if began else probe_failure(result)
+    open_start = next((why for word, why in _OPEN_START_CAUSES.items() if word in lines), None)
     if kind in _NEVER_RAN:
         said = f"{kind}: {_NEVER_RAN[kind]}, exit {result.returncode}{nothing_done}"
-    elif _UNSETTLED_START in lines:
-        said = _UNSETTLED_START_DETAIL
+    elif open_start is not None:
+        said = open_start
     else:
         said = "no terminal lifecycle marker" + (f", exit {result.returncode}" if result.returncode else "")
     tail = stderr_tail(result.stderr)

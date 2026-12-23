@@ -191,6 +191,9 @@ def terminal_marker_result(
 _VENDOR_DROPIN = "NOTE_VENDOR_DROPIN "
 _MARKER_LINE = re.compile(rf"[A-Z]+(?:_[A-Z]+)+|(?:{_VENDOR_DROPIN}|{SUMMARY_PREFIX} ).*")
 _RECORD = "the record of its Worker (~/.local/state/dgx-monarch/worker-generation)"
+# A lock held for a moment is free at the next try. One with another owner or mode is refused every time.
+RECORD_LOCK_HINT = ("if this comes back, check on that host what holds ~/.local/state/dgx-monarch/worker-generation.lock, "
+                    "and its owner and mode (0600)")
 _NOT_LISTENING = "the new loop was not seen listening in time, and none was left running"
 # What a marker means where the script may say nothing else.
 _MARKER_CAUSES = {

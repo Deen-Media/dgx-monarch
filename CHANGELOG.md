@@ -3952,10 +3952,12 @@ sections after them list every change.
   to end, where it looked once after half a second. A loop that is still there
   after that is not killed, and the start stays unknown, but its line says that
   a loop may still be there and what to run, where it named a missing marker. A
-  failed `dgxm up` or `dgxm install-service` says why in words, with the state,
-  the last log lines and a drop-in of the distribution that shapes the unit,
-  where it printed the marker words of its own script, and an install that
-  ended early says how far it came. The updater accepts its private folder
+  start that cannot take the lock on its Worker's record says so in the same
+  way, and it and `dgxm down` name the lock file to check when that comes back.
+  A failed `dgxm up` or `dgxm install-service` says why in words, with the
+  state, the last log lines and a drop-in of the distribution that shapes the
+  unit, where it printed the marker words of its own script, and an install
+  that ended early says how far it came. The updater accepts its private folder
   below a folder with the setgid bit, which every new folder there takes. `dgxm
   top` says in its header that the cluster.toml it found could not be read,
   with the error, where it showed no Workers and no reason. The wait of `dgxm

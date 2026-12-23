@@ -54,8 +54,22 @@ print("the port is held by another program", flush=True)
 while True:
     time.sleep(60)
 """
+# A Worker loop that never listens and keeps the lock on the record of its Worker, which its
+# unit's own start line takes for a moment at each try.
+LOCKING_LOOP = """
+import fcntl, os, pathlib, signal, time
+signal.alarm(120)
+held = os.open(pathlib.Path.home() / ".local/state/dgx-monarch/worker-generation.lock", os.O_RDWR)
+fcntl.flock(held, fcntl.LOCK_EX)
+pathlib.Path.home().joinpath("locked").touch()
+while True:
+    time.sleep(60)
+"""
 # A word that a host script prints for its caller alone, such as FAILED_SYSTEMD or ACTOR_SWEEP.
 MARKER = re.compile(r"\b[A-Z]+(?:_[A-Z]+)+\b")
+# What a start and a stop add when they could not take the lock on the record of the Worker.
+LOCK_HINT = ("if this comes back, check on that host what holds ~/.local/state/dgx-monarch/worker-generation.lock, "
+             "and its owner and mode (0600)")
 # How a host script lists a drop-in of the distribution, and what a person reads.
 VENDOR_DROPIN = "NOTE_VENDOR_DROPIN /usr/lib/systemd/user/service.d/10-site.conf"
 VENDOR_NOTE = "note: the distribution's drop-in /usr/lib/systemd/user/service.d/10-site.conf also shapes the unit"
@@ -287,6 +301,49 @@ def test_a_failed_start_whose_loop_stays_says_so_and_the_next_start_names_that_l
     assert lifecycle.up(config, sync=False) is False
     assert f"its Worker loop (pid {left}) was told to stop and is still there" in capsys.readouterr().out
     assert box.started.read_text().split() == [left]
+
+
+def test_a_start_that_cannot_lock_the_record_says_so_and_that_a_loop_may_be_there(box, tmp_path, monkeypatch, capsys):
+    """It said only that a marker was missing, also with its new loop alive, as after the first start here."""
+    program = tmp_path / "locking_loop.py"
+    program.write_text(LOCKING_LOOP, encoding="ascii")
+    box.loop(f'exec "{sys.executable}" "{program}" "$@"')
+    monkeypatch.setattr(lifecycle_scripts, "LISTENER_WAIT_S", 0)
+    monkeypatch.setattr(lifecycle_scripts, "owned_listener_probe_shell", lambda *_a, **_k: (
+        loop_lookup.loop_lookup_shell() + "dgxm_owned_listener_ready() {\n"
+        f'  while [ ! -e "{box.home}/locked" ]; do sleep 0.1; done\n  return 1\n}}\n'))
+    config = box.config(f"tcp://192.0.2.10:{20000 + os.getpid() % 40000}")
+    said = ("worker: UNKNOWN (the lock on the record of its Worker (~/.local/state/dgx-monarch/worker-generation) is "
+            "held or could not be taken, so the start did not finish, and an old or a new loop may be there; finish or "
+            "stop every other render on these Workers, then run dgxm up again: once it has the lock, it first ends a "
+            f"loop that is left, or names it; {LOCK_HINT})\n")
+    # The first start meets the lock in its cleanup, the second before its first change.
+    for _start in range(2):
+        assert lifecycle.up(config, sync=False) is None
+        output = capsys.readouterr().out
+        assert said in output and not MARKER.search(output)
+        [left] = box.started.read_text().split()
+        os.kill(int(left), 0)  # the loop of the first start, still there
+    os.kill(int(left), signal.SIGKILL)  # and with it the lock
+    box.loop("exit 1")
+    assert lifecycle.up(config, sync=False) is False
+    assert "none was left running" in capsys.readouterr().out
+
+
+def test_a_lock_that_is_refused_every_time_is_named_with_what_to_check(box, capsys):
+    """"Run dgxm up again" alone would send the reader in a circle."""
+    box.no_processes()
+    lock = box.home / ".local/state/dgx-monarch/worker-generation.lock"
+    lock.touch()
+    lock.chmod(0o640)
+    for command, said in (("up", "it first ends a loop that is left, or names it"),
+                          ("down", "worker: UNKNOWN (worker generation fence unavailable")):
+        assert _commands(box.config())[command]() is None
+        output = capsys.readouterr().out
+        assert f"{said}; {LOCK_HINT})\n" in output and not MARKER.search(output)
+    assert not box.started.exists()
+    lock.chmod(0o600)
+    assert lifecycle.down(box.config()) is True, capsys.readouterr().out
 
 
 def test_an_install_whose_unit_runs_and_never_listens_is_not_called_active(box, monkeypatch, capsys):

@@ -14,6 +14,7 @@ from ..log import get_logger
 from ..restart_words import OTHERS_FIRST, START
 from . import actor_sweep
 from .lifecycle_host import (
+    RECORD_LOCK_HINT,
     LifecycleResult,
     owned_listener_probe_shell,
     refuse_local_other_account,
@@ -317,7 +318,7 @@ def _stop_host(
         stopped.append(host)
     unknown = (
         "lifecycle transport exited 255" if result.returncode == 255
-        else "worker generation fence unavailable" if "UNKNOWN_GENERATION_FENCE" in lines
+        else f"worker generation fence unavailable; {RECORD_LOCK_HINT}" if "UNKNOWN_GENERATION_FENCE" in lines
         else "worker generation changed" if "REFUSED_GENERATION" in lines
         else LOOKUP_UNKNOWN_DETAIL if LOOKUP_UNKNOWN in lines
         else MANAGER_VIEW_UNKNOWN_DETAIL if MANAGER_VIEW_UNKNOWN in lines
