@@ -593,6 +593,38 @@ def test_radiance_reads_every_entry_the_worker_pads(monkeypatch, tmp_path):
     assert _radiance_route(monkeypatch, tmp_path, [_entry(77)], [_entry(77)])[0] == "cfg2"
 
 
+def test_radiance_keeps_cfg2_for_two_prompts_against_the_same_lengths(monkeypatch, tmp_path):
+    """Two combined prompts and their zeroed copy: the Worker leaves them unpadded, the
+    ranks split each of ComfyUI's two calls, and auto keeps cfg2 for them. Where the two
+    sides agree in their lengths but not in what ComfyUI joins or schedules them by, the
+    Worker still refuses, so auto takes Ulysses."""
+    from dgx_monarch.actor.sampling import equalize_cond_lengths
+    from dgx_monarch.adapters.base import UnsupportedModelError
+    from dgx_monarch.adapters.flux_family import ChromaAdapter
+
+    pixel, hook, control = torch.zeros(PIXEL), object(), object()
+    early, late = {"start_percent": 0.0, "end_percent": 0.5}, {"start_percent": 0.5, "end_percent": 1.0}
+    for on_pos, on_neg in ((({}, {}),) * 2, (({"hooks": hook},) * 2,) * 2,
+                           (({"control": control},) * 2,) * 2, ((early, late),) * 2):
+        for order in (1, -1):
+            positive = [_entry(77, **on_pos[0]), _entry(84, **on_pos[1])]
+            negative = [_entry(77, **on_neg[0]), _entry(84, **on_neg[1])][::order]
+            out = equalize_cond_lengths(ChromaAdapter(), positive, negative, pixel)
+            assert out[0] is positive and out[1] is negative
+            assert _radiance_route(monkeypatch, tmp_path, positive, negative)[0] == "cfg2"
+    for on_pos, on_neg in ((({"hooks": hook},) * 2, ({}, {})), (({"hooks": hook},) * 2, ({"hooks": object()},) * 2),
+                           ((early, late), (late, early)), ((early, late), ({}, {})),
+                           (({"control": control},) * 2, ({}, {})),
+                           (({"reference_latents": [pixel]}, {}), ({}, {"reference_latents": [pixel]})),
+                           (({"gligen": ("position", hook, [])},) * 2,) * 2):
+        positive = [_entry(77, **on_pos[0]), _entry(84, **on_pos[1])]
+        negative = [_entry(77, **on_neg[0]), _entry(84, **on_neg[1])]
+        with pytest.raises(UnsupportedModelError, match="pixel-space cfg-parallel"):
+            equalize_cond_lengths(ChromaAdapter(), positive, negative, pixel)
+        route, reason = _radiance_route(monkeypatch, tmp_path, positive, negative)
+        assert route == "uly2" and "pixel-space" in reason, (on_pos, on_neg)
+
+
 class _Regular:
     """comfy.conds.CONDRegular as the fold rule calls it: it concatenates at equal shape."""
 

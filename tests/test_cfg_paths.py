@@ -285,11 +285,66 @@ def test_equalize_leaves_a_pair_with_a_controlnet_unpadded(rule):
             entry[1]["control"] = value
         out_pos, out_neg = equalize_cond_lengths(adapter, pos, neg, latent)
         assert out_pos is pos and out_neg is neg
-        assert cfg_dispatch.cfg_pair_folds() is not restores
+        assert cfg_dispatch.cfg_pair_folds() is True  # nothing was padded
     pos, neg = _cond(9), _cond(4)
     neg[0][1]["control"] = None  # the key alone is no ControlNet
     out_pos, out_neg = equalize_cond_lengths(adapter, pos, neg, latent)
     assert out_pos[0][0].shape == out_neg[0][0].shape
+
+
+def test_a_masked_list_left_as_it_came_shares_the_scale_of_comfyuis_calls():
+    pos, neg = [*_cond(9), *_cond(4)], [*_cond(9), *_cond(9)]
+    pos[0][1]["attention_mask"] = torch.zeros(1, 1, 9)
+    adapter = _FakeAdapter("pad+mask", restores_stock_call=True)
+    out_pos, out_neg = equalize_cond_lengths(adapter, pos, neg, torch.zeros(1, 4, 8, 8))
+    assert out_pos is pos and out_neg is neg
+    assert cfg_dispatch.cfg_pair_folds() is True
+
+
+# What ComfyUI joins or schedules a conditioning by, beside its text rows and a ControlNet.
+_JOINED_BY = {"hooks": object(), "default": True, "area": (8, 8, 0, 0), "start_percent": 0.2,
+              "end_percent": 0.5, "clip_start_percent": 0.2, "clip_end_percent": 0.5}
+
+
+@pytest.mark.parametrize("rule", ["pad", "pad+mask"])
+def test_equalize_leaves_two_sides_of_the_same_lengths_as_they_came(rule):
+    """Two combined prompts of 9 and 4 rows against a zeroed copy, in either order: ComfyUI
+    makes one call of each length, which the ranks split (tests/test_cfg2_control_pairs_comfy.py
+    runs it). An entry more, or something on one side alone, can leave a call that does not
+    split, so such a list is padded as before."""
+    adapter, latent = _FakeAdapter(rule, restores_stock_call=rule == "pad+mask"), torch.zeros(1, 4, 8, 8)
+    for lengths in ((9, 4), (4, 9)):
+        for on_both in ({}, _JOINED_BY):
+            pos, neg = [*_cond(9), *_cond(4)], [entry for rows in lengths for entry in _cond(rows)]
+            for entry in (*pos, *neg):
+                entry[1].update(on_both)
+            out_pos, out_neg = equalize_cond_lengths(adapter, pos, neg, latent)
+            assert out_pos is pos and out_neg is neg
+            assert cfg_dispatch.cfg_pair_folds() is True
+    # A distilled guidance or a pooled vector on one side alone changes no call.
+    pos, neg = [*_cond(9), *_cond(4)], [*_cond(9), *_cond(4)]
+    pos[0][1].update(guidance=3.5, pooled_output=torch.zeros(1, 8))
+    out_pos, out_neg = equalize_cond_lengths(adapter, pos, neg, latent)
+    assert out_pos is pos and out_neg is neg
+    for other in ((9, 9, 4), (4, 4, 9), (9,), (9, 5)):
+        out_pos, out_neg = equalize_cond_lengths(
+            adapter, [*_cond(9), *_cond(4)], [entry for rows in other for entry in _cond(rows)], latent)
+        assert len({entry[0].shape[1] for entry in (*out_pos, *out_neg)}) == 1
+    bounded_mask = {"mask": torch.ones(1, 8, 8), "set_area_to_bounds": True}
+    gligen = {"gligen": ("position", object(), [])}   # ComfyUI never joins two entries with one
+    reference = {"reference_latents": [torch.zeros(1, 16, 8, 8)]}   # nor one with a reference and one without
+    wider = {"reference_latents": [torch.zeros(1, 16, 8, 16)]}
+    early, late = {"start_percent": 0.0, "end_percent": 0.5}, {"start_percent": 0.5, "end_percent": 1.0}
+    for on_pos, on_neg in (*((({key: value},) * 2, ({}, {})) for key, value in _JOINED_BY.items()),
+                           ((bounded_mask,) * 2, ({}, {})), ((gligen,) * 2, (gligen,) * 2),
+                           ((reference, {}), ({}, reference)), ((reference,) * 2, (wider,) * 2),
+                           # at every step one side runs nine rows and the other four
+                           ((early, late), (late, early))):
+        pos, neg = [*_cond(9), *_cond(4)], [*_cond(9), *_cond(4)]
+        for entry, extras in zip((*pos, *neg), (*on_pos, *on_neg), strict=True):
+            entry[1].update(extras)
+        out_pos, out_neg = equalize_cond_lengths(adapter, pos, neg, latent)
+        assert len({entry[0].shape[1] for entry in (*out_pos, *out_neg)}) == 1, (on_pos, on_neg)
 
 
 def test_equalize_none_rule_is_identity():

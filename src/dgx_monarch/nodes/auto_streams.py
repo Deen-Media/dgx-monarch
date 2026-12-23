@@ -6,7 +6,9 @@
   it. A pair in which an entry ships its own keep-mask the equalizer leaves
   unpadded (actor/sampling.equalize_cond_lengths), and cfg2 runs it, each
   side on its own GPU where the per-cond dispatch takes it
-  (adapters/cfg_dispatch.py). Where the single-entry pair tag
+  (adapters/cfg_dispatch.py). So it does two sides of the same lengths, such
+  as two combined prompts and their zeroed copy, and the ranks split each of
+  ComfyUI's calls. Where the single-entry pair tag
   (cfg_pair.text_rows_differ) reads one plain entry a side, its answer
   stands, as before; where it cannot, the tag of every entry answers as the
   equalizer would (``cfg_pair_refused``). Without that tag, the pair tag
@@ -33,7 +35,7 @@ from ..adapters.ring_refusals import head_counts, refuse_indivisible_ulysses_hea
 from ..log import get_logger
 from ..topology import PRESETS
 from ..topology_fold import PADDED_FOLD_WORLD
-from .called_rows import CUSTOM_NEGATIVE, MASK, UNCOND_MODEL, Entry, extras_of, runs_whole
+from .called_rows import CUSTOM_NEGATIVE, MASK, SIDES_ALIKE, UNCOND_MODEL, Entry, extras_of, runs_whole
 
 log = get_logger(__name__)
 
@@ -56,16 +58,17 @@ def cfg_pair_refused(rule: str, shape: tuple[int, ...], pair_differs: bool,
     ``rule`` is the family's ``cfg_cond_padding``, ``pair_differs`` the single-entry
     pair tag's answer, which stands where it reads the pair (where it reads equal
     rows, the entries agree), and ``entries`` the tag of every entry, read where it
-    cannot: rows of more than one length and no entry whose keep-mask is set (the
-    tag holds its shape), as actor/sampling.equalize_cond_lengths reads them. A
-    dual-model guider's pair the Worker never pads. tests/test_uly4_padded_fold.py
-    runs the two over one grid of pairs.
+    cannot: rows of more than one length, not the same on both sides, and no entry
+    whose keep-mask is set (the tag holds its shape), as
+    actor/sampling.equalize_cond_lengths reads them. A dual-model guider's pair the
+    Worker never pads. tests/test_uly4_padded_fold.py runs the two over one grid of
+    pairs.
     """
     if not pixel_space_pad_refused(rule, shape):
         return False
     if pair_differs or entries is None:
         return pair_differs
-    if _dual_model(entries):
+    if _dual_model(entries) or SIDES_ALIKE in extras_of(entries[0]):
         return False
     return _rows_differ(entries) and all(extras_of(entry).get(MASK) is None for entry in entries)
 

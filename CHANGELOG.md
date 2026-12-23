@@ -217,14 +217,17 @@ sections after them list every change.
   LongCat-Image give another picture once where the prompt and the negative
   encode to different text rows, because the Worker no longer pads the shorter
   one, and so do Chroma, Qwen-Image, Mage-Flow and Lens where such a pair
-  carries a ControlNet. So does an NVFP4 Kandinsky 5 file, and on ComfyUI
-  0.48.0 and later an NVFP4 MiniMax H3 or MiniMax-H3-Image file, on a
+  carries a ControlNet. On cfg2, an NVFP4 file with no static input scale of
+  Krea 2, Qwen-Image, Mage-Flow or Lens does so too where several combined
+  prompts of different length meet a negative of the same lengths, such as
+  their Conditioning Zero Out copy. So does an NVFP4 Kandinsky 5 file, and on
+  ComfyUI 0.48.0 and later an NVFP4 MiniMax H3 or MiniMax-H3-Image file, on a
   sequence-parallel topology with more than 8,192 rows in total and at most
   8,192 on each rank. On ComfyUI 0.47.0 and later, so does an NVFP4 FLUX file
   with no static input scale and UltraTex token masks on `uly2`, with more than
   16,384 kept image and text rows together and at most 16,384 on each rank. Any
-  other FLUX file with those masks can too, on `uly2` or `uly2+fsdp`, once
-  those rows pass 16,384 in total, whatever each rank holds, because ComfyUI
+  other FLUX file with those masks can too, on `uly2` or `uly2+fsdp`, once those
+  rows pass 16,384 in total, whatever each rank holds, because ComfyUI
   normalizes and rotates q and k in one kernel there, and the fused norm picks
   its kernel by the rows of a piece.
 - Sampler Custom renders and dual-model renders now run the first-use identity
@@ -3664,6 +3667,20 @@ sections after them list every change.
   GPU ([TROUBLESHOOTING #97](docs/TROUBLESHOOTING.md#97-a-cfg2-render-refuses-saying-the-model-call-does-not-split)).
   Proved on CPU with ComfyUI's own classes at toy size on 0.45.0, 0.49.1 and
   master; neither has been compared on the pair yet.
+- On cfg2, several combined prompts of different length against a negative of
+  the same lengths, such as their Conditioning Zero Out copy, now give one
+  GPU's picture on an NVFP4 file with no static input scale, with and without a
+  ControlNet. ComfyUI joins the entries of each length in one call and takes
+  one activation scale for it. Without a ControlNet the Worker padded the list
+  into a single call with a single scale, and in this release's development
+  builds a ControlNet left each rank on a scale of its own. Such a list is no
+  longer padded, and the ranks share the scale of each of ComfyUI's calls.
+  **Such a render of Krea 2, Qwen-Image, Mage-Flow or Lens gives different
+  pixels once**; other weight formats keep theirs. Chroma, Z-Image and
+  Kandinsky 5 refused such a list on cfg2, whatever its weights, and so did
+  Radiance: they now render it. Proved on CPU with ComfyUI's own classes at toy
+  size on 0.45.0, 0.49.1 and master, for Chroma, Qwen-Image, Mage-Flow and Lens;
+  not compared on the pair yet.
 - An FSDP quantized weight with rows, split at a size of zero or less, now
   refuses and names the size and the least one it takes. Before, that split
   never returned and grew without bound. A weight with no rows now refuses a
@@ -3705,7 +3722,9 @@ sections after them list every change.
   canvas that divides and the one-GPU reference.
 - Radiance on `auto` now also skips cfg2 for a pair of different rows the old
   check could not read (two entries, a ControlNet, a timestep range or an
-  area) where no entry ships a keep-mask: the driver reads every entry's rows
+  area) where no entry ships a keep-mask, unless both sides hold the same
+  lengths, as combined prompts and their zeroed copy do: the driver reads
+  every entry's rows
   and masks from the sampler's tag, as the Worker does before it pads, so
   such a pair takes Ulysses instead of meeting the Worker's refusal, which
   came before the first step. A pair with a keep-mask the Worker does not

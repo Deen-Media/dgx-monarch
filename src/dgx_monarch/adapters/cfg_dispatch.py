@@ -104,9 +104,9 @@ def record_cfg_pair_lengths(lengths: list[int]) -> None:
     length against the first as `conds_fold` does. Called once per render
     (`sample_protocol.run_sample`, as the default) and, where
     `equalize_cond_lengths` runs (pure cfg, and only when
-    `cfg_dispatches_per_cond` is false), again by it: with the real lengths for
-    a family whose cfg-pad forward restores the stock call, with an empty list
-    (fold) otherwise."""
+    `cfg_dispatches_per_cond` is false), again by it: with the real lengths where
+    it pads for a family whose cfg-pad forward restores the stock call, with an
+    empty list (fold) otherwise."""
     global _cfg_pair_folds
     _cfg_pair_folds = (
         all(cross_attn_pair_folds(lengths[0], length) for length in lengths[1:])

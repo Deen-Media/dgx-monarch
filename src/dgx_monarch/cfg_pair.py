@@ -30,11 +30,65 @@ it can take the scope.
 """
 from __future__ import annotations
 
+from collections import Counter
+from collections.abc import Mapping
+
 # Present on either side, these change what comfy runs or how it groups the
 # pair, and no cfg record was measured on such a pair.
 _CHANGING_KEYS = ("default", "area", "mask", "gligen", "timestep_start", "timestep_end")
 # The same for these, read by value because the key can hold None.
 _GROUPING_VALUES = ("hooks", "control")
+# Where and at which steps comfy runs an entry (samplers.py ``get_area_and_mult``,
+# ``calculate_start_end_timesteps``; a CLIP hook schedule sets the ``clip_`` pair).
+_SCHEDULING_KEYS = ("area", "default", "start_percent", "end_percent", "clip_start_percent",
+                    "clip_end_percent", "timestep_start", "timestep_end")
+# Values every entry has a model input for, given or not, or that no model input is made of.
+_NEVER_JOINED_BY = frozenset({"pooled_output", "guidance", "strength", "mask", "mask_strength",
+                              "set_area_to_bounds", "control_apply_to_uncond"})
+
+
+def _shapes(value: object) -> str:
+    """The shape of a tensor, or of each item of a list; empty for anything else."""
+    if isinstance(value, list | tuple):
+        return f"[{', '.join(map(_shapes, value))}]"
+    shape = getattr(value, "shape", None)
+    return "" if shape is None else str(tuple(shape))
+
+
+def _joined_by(extras: object) -> tuple:
+    """What ComfyUI joins and schedules a conditioning by, beside its text: entries
+    with one answer run at the same steps and may share a call. Objects count by
+    identity, as ComfyUI compares them, and any other input, such as reference
+    latents, by its name and shape. An entry with gligen boxes has no equal: ComfyUI
+    makes a patch of its own of them."""
+    extras = extras if isinstance(extras, Mapping) else {}
+    objects = [*_GROUPING_VALUES]
+    if extras.get("set_area_to_bounds"):  # ComfyUI makes an area of this mask
+        objects.append("mask")
+    apart = {*_NEVER_JOINED_BY, *_GROUPING_VALUES, *_SCHEDULING_KEYS, "gligen"}
+    return (*((key, id(extras[key])) for key in objects if extras.get(key) is not None),
+            *((key, repr(extras[key])) for key in _SCHEDULING_KEYS if extras.get(key) is not None),
+            *sorted((str(key), _shapes(value)) for key, value in extras.items()
+                    if value is not None and key not in apart),
+            *((object(),) if extras.get("gligen") is not None else ()))
+
+
+def sides_alike(positive: object, negative: object) -> bool:
+    """Whether the two sides hold the same text lengths, each as often, on entries that
+    ComfyUI runs at the same steps and may join.
+
+    It then joins each length's entries in calls that the cfg ranks split evenly, so the
+    Worker leaves the pair unpadded (actor/sampling.equalize_cond_lengths). The driver asks
+    here too, for auto (nodes/called_rows.py)."""
+    def facts(entry: object) -> tuple:
+        if not isinstance(entry, list | tuple) or not entry:
+            return (None, ())
+        shape = getattr(entry[0], "shape", None)
+        rows = int(shape[1]) if shape is not None and len(shape) == 3 else None
+        return rows, _joined_by(entry[1] if len(entry) > 1 else None)
+
+    return (isinstance(positive, list | tuple) and isinstance(negative, list | tuple)
+            and Counter(map(facts, positive)) == Counter(map(facts, negative)))
 
 
 def _text_rows(conditioning: object) -> int | None:

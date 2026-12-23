@@ -13,6 +13,7 @@ from typing import Any
 import torch
 import torch.nn.functional as F
 
+from ..cfg_pair import sides_alike
 from ..log import get_logger
 from ..sampling_contract import custom_schedule_steps
 from ..transfer_utils import failure_summary, safe_call
@@ -71,6 +72,11 @@ def equalize_cond_lengths(adapter, positive, negative, latent_samples):
                     (inject_cfg_pad_forward).
       "none": return the inputs untouched.
 
+    Two sides of the same text lengths, as two combined prompts and their
+    zeroed copy, are not padded (``cfg_pair.sides_alike``): the ranks split each
+    of ComfyUI's own calls, one a length, where a pad would make one call of
+    them all, whose activation scale is none of ComfyUI's.
+
     A pair with a ControlNet is not padded either: ComfyUI hands the ControlNet
     the call's text before any forward here could cut the rows back off
     (comfy/controlnet.py ``get_control``). Its two prompts then run as ComfyUI's
@@ -80,19 +86,20 @@ def equalize_cond_lengths(adapter, positive, negative, latent_samples):
     the pad mask. The caller (actor/sample_protocol.py) gates on sp == 1 and
     says what uly*+cfg* topologies take instead. Every call records
     nvfp4's cfg fold fact (`cfg_dispatch.record_cfg_pair_lengths`): the original
-    lengths, before any pad, when the family's `cfg_pad_restores_stock_call` is
-    true, and otherwise an empty list, which reads as a fold.
+    lengths, before the pad, where this call pads for a family whose
+    `cfg_pad_restores_stock_call` is true, and otherwise an empty list, which
+    reads as a fold: the ranks of a pair left as it came split ComfyUI's own
+    call and share its scale.
     """
     from ..adapters import cfg_dispatch, cfg_pad_rows
     rule = adapter.cfg_cond_padding
     entries = [*positive, *negative]
     lengths = [t.shape[1] for t in map(_cond_tensor, entries) if t is not None]
-    cfg_dispatch.record_cfg_pair_lengths(
-        lengths if getattr(adapter, "cfg_pad_restores_stock_call", False) else [])
+    cfg_dispatch.record_cfg_pair_lengths([])
     if rule == "none" or not lengths:
         return positive, negative
     longest = max(lengths)
-    if min(lengths) == longest:
+    if min(lengths) == longest or sides_alike(positive, negative):
         return positive, negative
     image_keys = grid_h = grid_w = 0
     if rule == "pad+mask":
@@ -114,6 +121,8 @@ def equalize_cond_lengths(adapter, positive, negative, latent_samples):
            for entry in entries):
         log.info("cfg cond equalization skipped: a ControlNet reads the text as ComfyUI sends it")
         return positive, negative
+    if getattr(adapter, "cfg_pad_restores_stock_call", False):
+        cfg_dispatch.record_cfg_pair_lengths(lengths)
     if rule == "pad+mask":
         # Align the joint (text + image) key extent to a multiple of 8 with
         # masked-out extra columns: same math, and an odd extent drives cudnn's

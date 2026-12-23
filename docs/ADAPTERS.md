@@ -211,6 +211,21 @@ no columns for reference latents. Two Flux 2 prompts of at most 512 rows still
 share one call, since ComfyUI's own pad makes them equal.
 `tests/test_cfg2_unequal_pairs_comfy.py` holds each of them to one GPU's calls.
 
+Two sides that hold the same text lengths, each as often as the other, are not
+padded on any family: two combined prompts and their Conditioning Zero Out copy
+are the common case. ComfyUI joins the entries of each length in a call of
+their own, the ranks split each call, and an NVFP4 layer with no static input
+scale takes one scale a call, as on one GPU. A pad would make one call of them
+all. The rule holds where the entries also agree in what ComfyUI joins and
+schedules them by: hook group, ControlNet, area, timestep range, default mark
+and the other inputs they hold, such as reference latents
+(`cfg_pair.sides_alike`); no two entries with gligen boxes do. A list with a
+hook on the prompts alone is still padded, because each of its entries would
+otherwise be a call of its own, which cfg2 refuses, and so is one whose two
+sides run the same lengths at different steps. Radiance, whose pixel-space
+latent takes no pad, renders a list that agrees on cfg2, and `auto` reads the
+same facts from the sampler's tag, so it keeps cfg2 for it.
+
 A pair with a ControlNet is not padded on any family. ComfyUI runs the
 ControlNet before the model's forward, on the text of the call it makes
 (`comfy/controlnet.py` `get_control`), and hands most ControlNets no text mask,
@@ -219,8 +234,9 @@ the ControlNet. `equalize_cond_lengths` leaves such a pair as it came, and the
 dispatch gives each rank ComfyUI's own call for its prompt, ControlNet
 included. `tests/test_cfg2_control_pairs_comfy.py` holds Chroma, Qwen-Image,
 Mage-Flow and Lens, the padding families whose forward adds a ControlNet's
-output, to one GPU's calls. The one exception is the refusal on a pixel-space
-latent (Radiance), which comes first. With data parallelism beside cfg2,
+output, to one GPU's calls, with and without one. The one exception is the
+refusal on a pixel-space latent (Radiance), which comes first. With data
+parallelism beside cfg2,
 `split_conditioning_for_dp` copies the ControlNet once for the prompt and once
 for the negative. ComfyUI joins no two ControlNet objects and the dispatch
 reads two as different ones, so a ControlNet set on both sides refuses there,

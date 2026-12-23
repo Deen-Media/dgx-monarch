@@ -397,9 +397,9 @@ def run_sample(
     from ..family_select import override_for_worker
 
     # Fold, and no stamp, are this render's defaults. Where equalize_cond_lengths
-    # runs, it records the real lengths in its place only for a family whose cfg
-    # pad restores the stock call (cfg_pad_restores_stock_call), and notes a pair
-    # it stamped.
+    # pads, it records the real lengths in its place for a family whose cfg pad
+    # restores the stock call (cfg_pad_restores_stock_call), and notes a pair it
+    # stamped.
     cfg_dispatch.record_cfg_pair_lengths([])
     cfg_pad_rows.record_render(None)
     family_override = override_for_worker(worker)

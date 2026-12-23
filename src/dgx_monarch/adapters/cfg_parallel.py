@@ -242,7 +242,7 @@ def refuse_pixel_space_pad_mask(family: str) -> None:
     Stock mask upscaling factorizes the joint [text, image] bias onto a latent
     grid; a pixel-space token layout has none, so the forward dies inside
     einops instead of rendering. Refuse on the Worker, before its first model
-    call, with the remedy. ``auto`` sends no pair it reads as unequal to a cfg
+    call, with the remedy. ``auto`` sends no pair the Worker would pad to a cfg
     row, and the sampler's tag lets it read every entry (two entries, a
     ControlNet, a timestep range or an area included; nodes/called_rows.py).
     Only a conditioning the tag cannot read at all keeps cfg2 where the row

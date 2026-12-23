@@ -1615,7 +1615,11 @@ Read this before the first update from 1.4.0, in this order. An install on
     LongCat-Image give another picture once where the prompt and the negative
     encode to different text rows, because the Worker no longer pads the
     shorter one, and so do Chroma, Qwen-Image, Mage-Flow and Lens where such a
-    pair carries a ControlNet. So does an NVFP4 Kandinsky 5 file, and on
+    pair carries a ControlNet. On cfg2, an NVFP4 file with no static input
+    scale of Krea 2, Qwen-Image, Mage-Flow or Lens does so too where several
+    combined prompts of different length meet a negative of the same lengths,
+    such as their Conditioning Zero Out copy. So does an NVFP4 Kandinsky 5
+    file, and on
     ComfyUI 0.48.0 and later an NVFP4 MiniMax H3 or MiniMax-H3-Image file, on a
     sequence-parallel topology with more than 8,192 rows in total and at most
     8,192 on each rank. On ComfyUI 0.47.0 and later, so does an NVFP4 FLUX file
