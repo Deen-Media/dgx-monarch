@@ -7,9 +7,10 @@ permissions:
 # node schemas against master on CPU each day. Behavioral seam checks
 # (DESIGN.md §5.10) catch changes that leave names and signatures intact.
 # A second matrix entry runs the same steps against the newest ComfyUI
-# release tag. That entry changes only when ComfyUI tags a release, so a red
-# master beside a green release indicates an upstream change, and a red
-# release on an unchanged tag indicates a change in this repository.
+# release tag. That tag changes only when ComfyUI tags a release, so a red
+# master beside a green release indicates an upstream change. A red release on
+# an unchanged tag indicates a change in this repository or in torch and
+# ComfyUI's requirements, which the job installs unpinned.
 
 on:
   schedule:

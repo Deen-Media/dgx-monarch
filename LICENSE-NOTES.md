@@ -15,7 +15,7 @@ install separately. It is not legal advice.
 | yunchang | Apache-2.0 | Runtime dependency installed separately; also required by xfuser |
 | ComfyUI | GPL-3.0 | Runtime host installed separately by the user |
 | Textual | MIT | Optional TUI dependency installed separately |
-| nvidia-ml-py | BSD | Optional TUI telemetry dependency installed separately |
+| nvidia-ml-py | BSD | Runtime dependency installed with the pinned torchmonarch package and also declared in the optional `tui` extra |
 | sol-attn | see its own notices | Optional sparse-attention kernel installed separately; its distribution declares no single license expression, and its `THIRD_PARTY_NOTICES.md` names BSD-3-Clause and Apache-2.0 components |
 | apache-tvm-ffi | Apache-2.0 | Optional; the Sol-Attn path needs it beside sol-attn, installed separately |
 | nvidia-cutlass-dsl | NVIDIA Software License Agreement | Optional CuTe compiler for the Sol-Attn path, installed separately |
@@ -87,10 +87,11 @@ contributor has the right to submit under this repository's license. When a
 change depends on an external specification, API, or behavior, identify that
 source in the pull request. Do not copy third-party implementation code into
 this repository; the INT8 GEMM kernel above is the one reviewed exception.
-Install xfuser and other runtime dependencies separately. The
-temporary xFuser wheel is rebuilt locally from a SHA-verified official wheel;
-no third-party wheel or source is committed. The Studio bundle is build output
-from locked packages, not copied source; rebuild it rather than edit it.
+Install xfuser and other runtime dependencies separately; no third-party wheel
+or source is committed. Earlier releases rebuilt a temporary xFuser wheel
+locally from a SHA-verified official wheel. 1.5.0 takes stock xFuser 0.8.0 from
+the package index. The Studio bundle is build output from locked packages, not
+copied source; rebuild it rather than edit it.
 
 ## Contributions
 

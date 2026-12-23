@@ -196,8 +196,9 @@ Method:
   text encoding and VAE decode, so these numbers read lower than the
   whole-prompt walls in the tables above. Compare within this table.
 - **One GPU.** At world 2 the reference is a dp2 render of batch 2. Each rank
-  renders one image alone, so batch row 0 carries one-GPU math and its wall is
-  the capped first Spark's one-GPU wall.
+  renders one image alone, so batch row 0 carries one-GPU math, and the timed
+  call wall (dispatch, slower rank, and collection) stands in for the capped
+  first Spark's one-GPU wall.
 - **uly2** ran on Torch Flash. **Auto SAGE uly2** is the route auto took
   before this campaign for Krea2 and Chroma FP8 above 1.2 MP, measured where
   it applies.
@@ -304,7 +305,9 @@ Method:
   legs ran once, for fidelity. A sampler wall leaves out text encoding and VAE
   decode. Compare within each table.
 - **One GPU.** Batch row 0 of a dp2 render of batch 2: each rank renders one
-  image alone, so its wall is the capped first Spark's one-GPU wall.
+  image alone, so batch row 0 carries one-GPU math and the timed call wall
+  (dispatch, slower rank, and collection) stands in for the capped first
+  Spark's one-GPU wall.
 - **Recipes.** The base model ran 25 Euler/simple steps at CFG 3.5 with an
   empty negative, and the step-distilled model 16 steps at CFG 1, both with
   the BF16 Qwen3-VL encoder and Torch Flash. The one-block prompt encodes to
@@ -456,7 +459,9 @@ Method:
   holds. A sampler wall leaves out text encoding and VAE decode. Compare
   within each table.
 - **One GPU.** Batch row 0 of a dp2 render of batch 2: each rank renders one
-  image alone, so its wall is the capped first Spark's one-GPU wall.
+  image alone, so batch row 0 carries one-GPU math and the timed call wall
+  (dispatch, slower rank, and collection) stands in for the capped first
+  Spark's one-GPU wall.
 - **Recipe.** 50 Euler steps on ComfyUI's `simple` scheduler, CFG 3, layer 22
   skipped on the negative pass over the whole schedule, the vendor's tag
   negative, the BF16 Qwen3.5-9B encoder and Torch Flash. The shipped graphs

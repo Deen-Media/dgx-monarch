@@ -225,8 +225,12 @@ and so does one whose template left its folder, so no cell is derived from a
 graph that is not today's template. A template folder that is absent is a
 failure too, and leaves the graphs the run could not renew. A run whose
 `cells.jsonl` still names a template whose graph is gone stops before it
-touches the fleet and names the template: convert and derive again. A template token
-in `--cells` keeps the template's waivable cells.
+touches the fleet and names the template: convert and derive again. A template
+token in `--cells` keeps the template's waivable cells. Without `--limit` a run
+takes every selected image cell but only the first video cell, also when
+`--cells` names several, and `run_pruned_<session>.json` lists the rest under
+`video_beyond_first`. To cover every cell of a video family, select it with
+`--cells` and give a `--limit` of at least as many cells as it has.
 
 Every PR must pass the CPU and doctrine tests. Family PRs must also pass this
 hardware gate.
@@ -553,9 +557,10 @@ fold, so the cell reads `either`. The record carries the expected path beside th
 an ineffective split.
 
 One more finding reads CHECK. A cfg cell whose warm leg takes at least nine
-tenths of its single reference's warm render time did not split: two ranks that each
-render the whole cond and uncond batch take as long as one GPU. The pixels are
-right either way, so only the timing can show it. The line reads
+tenths of its single reference's warm render time probably did not split: two
+ranks that each render the whole cond and uncond batch take as long as one GPU.
+The pixels are right either way, so only the timing can show it, and it is a
+hint, not proof, since a busy rank can reach the same ratio. The line reads
 "cfg2 did not split" and names the reference cell it was read against. A cell
 with no single reference, an FSDP cell among them, makes no claim: its
 reference is the same render at another residency, which prices nothing about
@@ -565,7 +570,7 @@ one rank's work.
 
 | bar | what it compares | floor |
 |---|---|---|
-| `step-nrms` | this cell's one-step probe against the reference's own | 0.10, over it reads CHECK |
+| `step-nrms` | the PNG frames this cell's one-step probe saved, against the reference's own | 0.10, over it reads CHECK |
 | `bit-identical` | an FSDP cell against its resident twin, or a residency or inert lever against its auto cell, on the full warm render's frames | any frame difference is a FINDING; audio samples are reported, not scored (see Audio below) |
 | `waived-nrms` | a render the runtime already knows to be wrong, against the reference: a kernel the matrix names as approximate, a reference that runs a checkpoint's pinned approximate kernel, or any leg that rendered under a granted class K card, whether this cell granted it or an earlier cell of the same shape left it live | none, the number is the deliverable |
 | `full-render-nrms` | two full warm renders, where no probe leg is available | none; the number is reported, and the cell reads CHECK unless the two renders match to the pixel |
@@ -607,10 +612,11 @@ samples differing behind identical audio latents),
 so a sample difference on that bar is not a fault the sweep can name. A cell
 whose frames match and whose samples differ keeps its PASS, with the note.
 
-**What a step-nrms number contains above cfg 1.0.** The probe scores the latent
-one step produces, which is the cfg combination of the cond legs, so the number
-carries each leg at its cfg weight. At cfg 1.0 the combination is the positive
-leg exactly, and the negative leg is not scored at all. At cfg 3.5 both enter,
+**What a step-nrms number contains above cfg 1.0.** The probe scores the PNG
+frames decoded from the latent one step produces. That latent is the cfg
+combination of the cond legs, so the number carries each leg at its cfg weight.
+At cfg 1.0 the combination is the positive leg exactly, and the negative leg is
+not scored at all. At cfg 3.5 both enter,
 weighted 3.5 and 2.5. That matters when comfy does not fold the two
 conditionings into one model call: two calls round independently, and the
 combine scales both roundings. Comfy's concat rule decides the fold, and it can

@@ -10,7 +10,9 @@ update results and limits. The benchmark
 campaign covers a documented subset, not the full matrix. The package declares
 version 1.5.0 and moves the Monarch dependency from 0.7.0, which 1.2.0 moved
 to and which has local CPU, native-load and [exact-source paired hardware evidence](VALIDATION.md#gpu-checks-for-the-070-migration),
-to 0.8.0, which so far has local CPU and native-load evidence only.
+to 0.8.0, which has local CPU and native-load evidence and
+[paired hardware runs on dev builds](VALIDATION.md#pair-runs-late-1-5-0), none
+of them the release candidate.
 Clean cancellation remains unproven despite successful explicit recovery;
 native cancellation and fabric-failure recovery remain untested.
 [Release history](../CHANGELOG.md) records what changed since 1.2.0 and how to
@@ -816,9 +818,10 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
 (model family, quant, megapixels, world size):
 
 - families with explicit resolution-crossover rows use cfg-parallel in a
-  measured band and USP elsewhere: below 1.2 MP for Chroma, LongCat, Boogu and
-  Anima, and from 1.2 MP up to 1.64 MP for Chroma, 1.77 MP for Qwen-Image and
-  2.36 MP for Krea 2. Per-model thresholds are stored as data; other
+  measured band and USP elsewhere: below 1.2 MP for Chroma, LongCat and Boogu,
+  and from 1.2 MP up to 1.64 MP for Chroma, 1.77 MP for Qwen-Image and 2.36 MP
+  for Krea 2. Anima's row was withdrawn on 2026-11-10. Per-model thresholds are
+  stored as data; other
   families have explicit full-range ring or Ulysses rows. Mage Flow, Qwen
   Image 2.1, FLUX.3 Klein and MOSS-Image have no row, and Flux, Flux 2, Krea 2, Lens, Qwen-Image and Z-Image
   have no row below 1.2 MP; those cases take the generic uly2 fallback
@@ -987,15 +990,23 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   (`CfgEvidence.pair_quants`): Krea2 BF16 falls to row 12, Qwen-Image FP8 to
   row 71, Chroma BF16 and INT8 from 1.2 MP to row 22 and Boogu FP8 to row 78,
   all uly2 on the Init kernel, while Krea2 FP8 would fall to row 11's SAGE
-  route and Chroma FP8 from 1.2 to 1.64 MP to row 21's, both further from the
-  one-GPU reference than cfg2, and keep every pair. A reading against row 0 of
+  route and Chroma FP8 from 1.2 to 1.64 MP to row 21's. Neither SAGE route reads
+  bytes equal to one GPU, so those FP8 rows keep every pair on cfg2. On Chroma
+  that is the rule, not a ranking: the 0.034 equal-pair reading is BF16, and no
+  FP8 equal pair has been measured on both routes. A reading against row 0 of
   a same-build dp2 render counts as a reading against one GPU: each dp2 rank
   renders its latent alone, with one GPU's cond and uncond batching. The scope
   reads a finer kind than the row (`topology_cfg_evidence.pair_kind`): an MXFP8
-  or NVFP4 file reads fp8 like an FP8 one, but no sharded render of it is bytes
-  equal, so its equal pair keeps cfg2 on every pair-scoped row, as does that
-  of a full-precision file the loader casts to fp8, which no record measured:
-  each scope names the kinds it covers. The Ulysses row must also be one this
+  or NVFP4 file reads fp8 like an FP8 one, but no record on these families reads
+  one bytes equal on the route its equal pair would take. Krea2 RAW NVFP4 on
+  uly2 read one-step NRMS 0.025 to 0.034 at 1008, 1024 and 1040 square, and
+  bytes equal at 1536 square on Torch Flash, not on row 11's SAGE route. So its
+  equal pair keeps cfg2 on every pair-scoped row, as does that of a
+  full-precision file the loader casts to fp8, which no record measured:
+  each scope names the kinds it covers. A reading on one family says nothing of
+  another: FLUX.3 Klein's NVFP4 file, which ships a static input scale, matched
+  one GPU on uly2 at 1008, 1024 and 1040 square. The Ulysses row must also be
+  one this
   very render can run: where the family's sharded forward refuses what the
   pair carries and cfg2's stock forward runs it (Qwen-Image's text masks and
   index_timestep_zero references, Edit 2511's by default; a regional mask
@@ -2436,7 +2447,11 @@ input names, and defaults are semver-governed API.** New inputs are optional or
 hidden and go at the end, because ComfyUI stores widget values by position.
 `tests/test_node_contract.py` snapshots the keys, ordered input names, types
 and defaults (`tests/node_input_contract.json`). Ten of the 21 nodes declare a
-hidden `UNIQUE_ID`; no node reads its value, but it is part of that contract.
+hidden `UNIQUE_ID`. Only the two UNET loaders read its value
+(`nodes/loaders.py`): their checks of the graph start from that node, such as
+the batch and adaptive-step preflights, the dual-model Ulysses checks and the
+Gate's reload deferral. On the other eight it is part of that contract and
+nothing reads it.
 
 ### 5.8 Progress, logging, observability
 
@@ -3585,9 +3600,9 @@ ComfyUI's code does not show, so there, and where the header cannot be read,
 the whole checkpoint is still the charge. On dev `0f133d8` (2026-11-13, one
 roomy load of each Gemma 3 12B file beside the distilled fp8 checkpoint, the
 first Spark under its clock cap, max 2100 MHz, highest reading 2093 MHz)
-the load read at or within 0.2 GiB of its charge: the box fell 26.1 GiB
-against 28.3 with the bf16 file (ComfyUI staged 25,440 MB) and 12.5 against
-12.3 with the fp4 file (11,200 MB). A long prompt's encode then took about
+the box fell 26.1 GiB against 28.3 charged with the bf16 file (ComfyUI staged
+25,440 MB), 2.2 below its charge, and 12.5 against 12.3 with the fp4 file
+(11,200 MB), 0.2 above it. A long prompt's encode then took about
 3 GiB more on the box, 29.15 and 15.37 at the lowest, which no text
 encoder's charge covers and the 5 GiB floor absorbs
 ([VALIDATION](VALIDATION.md#proof-block-0f133d8)).
@@ -5380,10 +5395,11 @@ Skills call `dgxm` rather than reimplementing operations.
   hold the exact list; a Gate PASS names the xFuser build (section 3.1, rule 3).
 - ComfyUI: track nightly (project policy), with a CI canary job that runs the
   node-pack import and a CPU-only graph-build daily against comfy master and
-  the newest release tag. The release entry changes only when ComfyUI tags a
-  release, so a red master beside a green release indicates an upstream
-  change, and a red release on an unchanged tag indicates a change in this
-  repository.
+  the newest release tag. The release entry's ComfyUI changes only when ComfyUI
+  tags a release, so a red master beside a green release indicates an upstream
+  change. A red release on an unchanged tag indicates a change in this
+  repository or in torch and ComfyUI's requirements, which the job installs
+  unpinned.
 - Templates follow master's widget order. A stock widget that ComfyUI
   inserts mid-node or appends, and that a ComfyUI release this project
   supports still lacks, is a row in `stock_widget_drift.py`: the widget, the widget it
@@ -5895,9 +5911,9 @@ to that list. A ceiling
 includes no allowance for future additions. Changing the set or a ceiling
 requires a reviewed ledger edit; new behavior should prefer an extracted
 module. An exception is not permission to fold a focused lifecycle, policy,
-validation, or compatibility module back into the listed file. The table below
-mirrors the ledger by hand; no test reads it, and its reasons are context, not
-an enforced requirement. The current exceptions are:
+validation, or compatibility module back into the listed file. No test reads the
+reasons column; it is context, not an enforced requirement. The current
+exceptions are:
 
 | module | ceiling | cohesive reason |
 |---|---:|---|
@@ -6008,8 +6024,15 @@ Every milestone must satisfy this checklist:
 
 1. **Failure reports are actionable.** Dispatch and shutdown use bounded
    timeouts and typed errors wherever possible.
-2. **LoRA changes avoid base reloads.** Re-rendering a changed LoRA stack does
-   not reload the base checkpoint.
+2. **A LoRA change swaps in place where it can.** Re-rendering a changed LoRA
+   stack bakes the new stack into the loaded base without loading the whole
+   base again; with `lora_low_rss` on, it first reads the weights the old stack
+   changed back from the checkpoint. It loads base and LoRA fresh instead
+   (`actor/store_bake.py`) when a swap would first have to copy the whole model
+   off the device, as adding a LoRA to a bare base does with `lora_low_rss`
+   off, when there is no complete record of the weights the last bake replaced,
+   when the new stack does not fit the slab, or when the swap fails
+   recoverably.
 3. **Recovery retires the whole fleet.** A supervision failure evicts the
    fleet, and the next Init or render brings up a fresh one once the old
    processes are confirmed gone; until then the attach refuses with its

@@ -533,6 +533,29 @@ rounds (NOT RUN below).
     for the file beside them. The retry's reference and pose check (#47)
     should credit the file ("weights resident, credited") and let the render
     run; it used to charge the file again and refuse.
+- **Run on two Sparks for the changes after 2026-11-16 (added 2026-12-22)**, on
+  dev builds from 2026-11-24 to 2026-12-15, all on torchmonarch 0.8.0
+  ([record](#pair-runs-late-1-5-0)): the attach within a render after the
+  Workers restart, the error a lost Worker gives, a Worker service that is
+  killed, a Worker loop that is frozen, the count of actor processes at exit,
+  the split VAE decode of three families, five template graphs and the
+  equal-pair readings
+  ([record](#equal-pairs-krea2-qwen-2026-11-24)). Fixes for faults those runs
+  found are in later commits than any of these builds.
+- **NOT RUN for the changes after 2026-11-16 (added 2026-12-22)**, each held by
+  CPU tests until the release candidate runs on hardware:
+  - Every change merged after dev `30937bf`, the last build that ran. Among
+    them are the fixes for a Reset pressed right after `dgxm restart`, for the
+    Identity Gate node after one, for a Worker loop that freezes before its
+    actor has started, and for a refused price that arrived after its deadline.
+  - Stock xFuser 0.8.0 in a render, and `sync_ulysses` on it.
+  - The update from 1.4.0, and the browser checks on the rebuilt Studio bundle.
+  - NVFP4 edits on FLUX.3 Klein since the fused-norm parity change
+    ([record](#evidence-flux-3-klein)).
+  - A whole release test v5 on the release candidate.
+- **NOT RUN in part for three p-h3-image rows of 2026-11-05**
+  ([record](#evidence-p-h3-image)): a trace of the W4A8 kernels, an even-total
+  `ring2` render, and the INT8 ConvRot DiT beside the BF16 prompt upsampler.
 - Build and install, on `35f1486`, the release commit of 2026-11-01, in a
   disposable Python 3.12 venv that holds only `build` and `pip`:
   `python -m build` wrote the sdist and the wheel (540 files, the `dgxm` and
@@ -551,6 +574,48 @@ rounds (NOT RUN below).
   public indexes. The torch 2.15.0 ladder has passed since
   ([record](#torch-2-15)), and [INSTALL](INSTALL.md#inspect-before-installing)
   records the torchaudio finding.
+
+<a id="pair-runs-late-1-5-0"></a>
+
+### Runs on the dev builds of 2026-11-24 to 2026-12-15
+
+**Two DGX Sparks with GB10 GPUs, ComfyUI 0.45.0 (`4d64a8bc0`), torch
+2.15.0+cu132 and torchmonarch 0.8.0 on both.** The doctor records of `c5d9084`,
+`7e0a3b0` and `30937bf` name xFuser `0.7.0+dgxm.npuimport1`; those of `525778e`
+have no xFuser row. The first Spark ran under a 2100 MHz clock cap and the
+second uncapped. CPU test suites ran on the first Spark beside many of these
+runs, so no time here is a speed figure. None of these builds is the release
+candidate.
+
+| Build and date | What ran | Result |
+|---|---|---|
+| `525778e`, 2026-11-24 | A KSampler render in a ComfyUI that stayed open, after `dgxm restart`, and after both Worker services were down 40 and 90 s | Attached again and rendered 4 of 4 after a restart and 6 of 6 after 40 s; after 90 s the attach failed, 2 of 2 |
+| `c5d9084`, 2026-11-24 | The same after `dgxm restart`, and after 15, 40, 90 and 150 s down | Attached again and rendered 3 of 3, then 2 of 2, 5 of 5, 3 of 3 and 1 of 1; the re-attach took 9.5 to 12.3 s |
+| `30937bf`, 2026-12-08 | The same after `dgxm restart` | Attached again in 12.4 and 12.6 s and rendered, 2 of 2 |
+| `525778e` and `c5d9084`, 2026-11-24 | The second Spark's Worker service restarted alone, then `dgxm restart` | The render refused in 1.1 s, and rendered after `dgxm restart`, 2 of 2 |
+| `c5d9084`, 2026-11-24 | A KSampler Pipeline after `dgxm restart` and after 40 s down, three runs each | Refused after about 6 s with "The Worker loops restarted; queue again", and rendered on the next queue, 6 of 6 |
+| `c5d9084`, 2026-11-24 | The Identity Gate node after `dgxm restart` | Failed after 51 to 53 s with the lost-contact error, 3 of 3; the next queue ran. The later fix has not run on hardware |
+| `30937bf`, 2026-12-08 | The second Spark's whole Worker service killed (signal 9 to its main process, the Worker loop) during a render | The render ended 22 to 23 s later with an error that says the driver lost contact with that Spark, and the next render rendered in the same ComfyUI, 3 of 3 |
+| `7e0a3b0`, 2026-12-01, and `30937bf`, 2026-12-08 | The second Spark's whole Worker service killed the same way during a fleet's bring-up | The render failed about 35 s after the kill. The next one rendered in the same ComfyUI, 4 of 5 and 3 of 3; in the other run on `7e0a3b0` two renders refused first |
+| `7e0a3b0`, 2026-12-01, and `30937bf`, 2026-12-08 | The second Spark's Worker loop frozen for 43 to 44 s right after the attach, before its actor started | FAIL, 2 of 2: the render failed after about 34 s, and all 16 renders queued after it in each session refused, the last one after a Reset. In one more run on `30937bf` the first render after `dgxm restart` rendered. The later fix has not run on hardware |
+| `c5d9084`, 2026-11-24, `7e0a3b0`, 2026-12-01, and `30937bf`, 2026-12-08 | The second Spark's Worker loop and actor frozen, then a render queued, whose price needs an answer from both | Refused 3 of 3, but late: after 94, 94 and 59 s, where the refusal names a 30 s deadline. The later fix has not run on hardware |
+| `30937bf`, 2026-12-08 | Reset pressed 3 s after `dgxm restart` | FAIL, 2 of 3: `proc_stop_timed_out` after 32 s, and every render queued after it in that session refused (1 and 15 renders). The third answered `recycled` in 5.5 s. The later fix has not run on hardware |
+| `30937bf`, 2026-12-08 | ComfyUI ended once each by Ctrl+C while idle, during a render and during a re-attach, and by SIGTERM while idle, with every process of both Worker services listed each second | Only the Worker loop was left on both Sparks 3 s after the idle Ctrl+C, 11 s after the one during a render and 111 s after the SIGTERM. During the re-attach no actor was running, and none started after |
+| `30937bf`, 2026-12-08 | Worker-assisted VAE decode on `auto` against the driver's own decode: Wan 2.2 TI2V, HunyuanVideo 1.5 and MiniMax H3 | Every frame identical: 121, 33 and 124 |
+| `30937bf`, 2026-12-15 | The FlowRVS, CogVideoX 1.5 T2V and I2V, WanDancer and Wan SCAIL2 templates as shipped, and each at one step on uly2 against one GPU | Each shipped graph rendered to the end, on uly2 by `auto`; each one-step uly2 latent was bytes equal to one GPU's, both stages of WanDancer included |
+
+The table does not list every run of these builds. On `c5d9084` and `7e0a3b0`,
+at their default settings, the error after a whole Worker service was killed
+during a render came about 107 s after the kill. On `c5d9084` a service killed
+during a bring-up left a session that refused all 15 renders after it, in one
+run. On `30937bf` a render during which the second Spark's loop was frozen for
+90 s ended 60 to 63 s after the freeze, 6 of 6; in the three runs that froze the
+actor as well, a render queued 6 to 7 s after the resume refused and the next
+one rendered.
+
+The Krea2 readings of the same builds are under
+[equal pairs](#equal-pairs-krea2-qwen-2026-11-24). Records: the private
+evidence directory, the run folders of these builds.
 
 <a id="release-1-4-0-checks"></a>
 
@@ -601,6 +666,11 @@ This release's own test is release test v5 on dev `07cc636`, passed on
 2026-11-15 ([below](#release-test-v5-07cc636)). The pass on `f297c70`
 ([below](#release-test-v5-f297c70)) is the one before it, and the passes here
 are the earlier ones they are compared against.
+
+**Correction, 2026-12-22.** The pass of 2026-11-15 on `07cc636` is a baseline,
+not the test of the build this release ships. The changes after it have not run
+release test v5 (the NOT RUN list above); the release candidate's own pass gets
+its own record.
 
 The release test renders every shipped template once on the pair: one step at
 seed 1031 on uly2, or ring2 for Omnigen2, which Ulysses cannot run, in one
@@ -1045,7 +1115,8 @@ auto keeps Ulysses for an equal pair ([equal pairs](#campaign-k-equal-pairs)).
 
 **Addition, 2026-11-24.** On FP8 from 1.2 to 1.64 MP, and on an MXFP8, NVFP4
 or cast file at any size, an equal pair now keeps cfg2
-([equal pairs](#campaign-k-equal-pairs)).
+([equal pairs](#campaign-k-equal-pairs)). (Correction, 2026-12-22: on Chroma
+this holds only below 1.64 MP. From there up every pair takes Ulysses.)
 
 BF16 pure Ulysses matched same-build local references at 1024 and
 1536 for 100/28 and 44/44 prompts, and across 26-step controls including
@@ -1106,7 +1177,10 @@ dimension 256 exceeds the other supported kernels. `sync_ulysses=off` was
 the faster measured setting, 24 versus 26 seconds, with unchanged output.
 Those two times are one 2-second polling interval apart, and the setting
 has no effect on the pinned xfuser 0.7.0, whose Ulysses all-to-all never
-receives it (see [Adapters](ADAPTERS.md#what-an-adapter-provides)). The
+receives it (see [Adapters](ADAPTERS.md#what-an-adapter-provides)).
+(Added 2026-12-22: stock xFuser 0.8.0, which a new 1.5.0 install takes, does
+not pass the setting on either, by its source; no hardware run has read it
+there.) The
 shipped workflow carried the setting off until 1.5.0 and leaves it on now, so
 that its setup matches the other shipped workflows'
 ([Models](MODELS.md#model-ideogram4)). Every record above was taken with it
@@ -1381,7 +1455,11 @@ base E1 on dp2) read bit-identical to stock ComfyUI, and text to image at 512
 and 704 square (step-distilled) and 512 square (base) read bit-identical to
 one GPU where they had differed. The NVFP4 edit readings
 are inferred to be the same switch, larger after 4-bit rounding; the probe
-rendered BF16 only. The base model's cfg2 edit reading of 0.020 has another
+rendered BF16 only. (Correction, 2026-12-22: the five edit legs on `dab81e3`
+all loaded BF16 files and ran one step, four on uly2 and the base E1 on dp2,
+and matched stock BF16. NVFP4 edits have not run since the change, so no
+measurement shows them bit-identical.) The base model's cfg2
+edit reading of 0.020 has another
 cause: each of its calls stays on the same side of the branch as stock's, and
 it reads like the batch-fold difference under
 [FLUX.3 Klein Base](#evidence-flux-3-klein-base).
@@ -2062,6 +2140,12 @@ A fail is any other outcome in a cell: a refusal where the table expects a
 render, a render where it expects a refusal, latents that differ across
 ranks, or a uly2 image that differs from one rank at one step.
 
+**Correction, 2026-12-22.** Three of these passes cover part of their row, and
+the rest is NOT RUN. The ring2 row holds the odd-total refusal; no even total
+has rendered. The W4A8 row holds two renders that match; no trace shows which
+kernel each call took. The upsampler row holds the refusal and each named way
+but one; the INT8 ConvRot DiT beside the BF16 upsampler has not rendered.
+
 The three DiT files. The load and 8-step columns come from the head Worker's
 journal on the pair, the one-step column from the one-rank sessions. Each 8-step
 cell says whether its time includes the file's load; the 8-step INT8 ConvRot
@@ -2578,6 +2662,10 @@ runs above, and the FlowRVS rows of
 [BENCHMARKS](BENCHMARKS.md#campaign-render-times-video-2026-09-27-to-2026-09-28-head-capped),
 are of the earlier graph. The graph as it now ships has no hardware run.
 
+**Addition, 2026-12-22.** The graph as shipped ran on two Sparks on dev
+`30937bf` on 2026-12-15: under `auto` it rendered to the end on uly2 at its one
+step, and its latent was bytes equal to one GPU's.
+
 <a id="evidence-wan-bernini-r"></a>
 
 ### Wan Bernini-R
@@ -2699,6 +2787,10 @@ graph does, so the global stage encodes another text than these runs did.
 The runs above are of the earlier graph; the graph as it now ships has no
 hardware run.
 
+**Addition, 2026-12-22.** The graph as shipped ran on two Sparks on dev
+`30937bf` on 2026-12-15: under `auto` both stages rendered to the end on uly2,
+and at one step each stage's uly2 latent was bytes equal to one GPU's.
+
 <a id="evidence-wan-animate-2"></a>
 
 ### Wan-Animate 2
@@ -2766,6 +2858,11 @@ lengths too. Every uly2 render of CogVideoX changes; the descriptor is proved
 on CPU against the unsplit forward at even and odd lengths
 (`tests/test_cogvideo_pad_exclusion.py`), and no reading on the pair has been
 taken since.
+
+**Addition, 2026-12-22.** On two Sparks on dev `30937bf` on 2026-12-15 the
+one-step uly2 latents of the T2V template (720x480) and the I2V template
+(1360x768), 45 frames each, were bytes equal to one GPU's, and both templates
+rendered their shipped 50 steps to the end under `auto` on uly2.
 
 <a id="evidence-cogvideox-1-5-i2v"></a>
 
@@ -3227,6 +3324,18 @@ one-GPU reference. Below 1.2 MP row 20 sends a BF16, FP8 or INT8 equal pair to
 the uly2 fallback as before; on every scoped row an MXFP8, NVFP4 or cast
 file's equal pair keeps cfg2.
 
+**Correction, 2026-12-22.** Two limits apply to the addition above. An equal
+pair of an MXFP8, NVFP4 or cast file keeps cfg2 only at the sizes the family's
+cfg2 rows cover: below 1.64 MP on Chroma, where it takes Ulysses from there up,
+and below 1.2 MP on Boogu. And the 0.034 reading of an equal pair on cfg2 is
+BF16, so it does not show that FP8 cfg2 reads closer than the SAGE route. Row
+19 keeps the FP8 pairs because no route they could take instead reads bytes
+equal to one GPU; no Chroma FP8 equal pair has been measured on both routes.
+One was read on a third route: on `7e0a3b0` on 2026-12-01 Chroma1-HD FP8-mixed
+at 1024 square, CFG 3.5 and one step took the Ulysses fallback below 1.2 MP
+(row 99, uly2 on Torch Flash) and read bytes equal to one GPU. Row 19 starts
+above that size, so it changes no route.
+
 <a id="equal-pairs-krea2-qwen-2026-11-24"></a>
 
 **Equal prompt pairs on Krea2 and Qwen-Image 2.1, 2026-11-24, dgx-monarch
@@ -3272,6 +3381,22 @@ record measured. A render that runs cfg2 on an equal pair now
 says so: every render in the log, and a hand-chosen cfg2 also in a browser
 notice once per queued prompt; one `auto` kept (Krea2 FP8, an MXFP8 or NVFP4
 file, or a cast file) only in the log.
+
+**Correction, 2026-12-22.** That no sharded render of an MXFP8 or NVFP4 file is
+bytes equal is too broad. Krea2 RAW NVFP4 on uly2 read NRMS 0.025 to 0.034 at
+1008, 1024 and 1040 square (CFG 3.5, euler) on `c5d9084` on 2026-11-24, and
+bytes equal to one GPU at 1536 square (CFG 1, euler_cfg_pp, one step, Torch
+Flash) on `7e0a3b0` on 2026-12-01, where the reduced amax and scale of all 160
+logged layers also equaled one GPU's. The two differ in size, settings and
+build, so they do not show the cause. Row 15 still keeps such a file on cfg2,
+because an equal pair would fall to row 11, the SAGE route, which the
+bytes-equal reading did not use. FLUX.3 Klein's NVFP4 file,
+which ships a static input scale, read bytes equal to one GPU on uly2 at 1008,
+1024 and 1040 square on 2026-11-24. The Krea2 comparison above sets FP8 on the
+SAGE route against cfg2 readings of 0.0104 to 0.040 that are BF16. No Krea2 FP8
+equal pair has been measured on both routes, so it does not rank one above the
+other; row 15 keeps the FP8 pairs because no route they could take instead
+reads bytes equal to one GPU.
 
 <a id="fused-adaln-switch-other-families"></a>
 
@@ -3777,7 +3902,10 @@ byte-identical to the stock tiled decode. On the pair,
 the byte compare passed for Wan 2.1 and LTX 2.5 on 2026-10-31, for MiniMax
 H3 on 2026-11-01, for HunyuanVideo 1.5 and for HunyuanVideo 1.0 through
 Kandinsky5 Video Lite on 2026-11-03, and for Wan 2.2 TI2V 5B on 2026-11-04.
-LTX 2.3 is unchecked, and the option stays off by default.
+LTX 2.3 is unchecked, and the option stays off by default. (Correction,
+2026-12-22: the CPU tests compare the decoder's float output byte for byte. The
+checks on the pair compared the saved PNG frames pixel for pixel, which are
+8-bit RGB, so they do not compare the float output.)
 
 **Method.** Each graph rendered twice at seed 1031 on the pair, uly2: once
 with `[worker_args] worker_vae_decode` absent, so the driver decoded alone,
@@ -5049,7 +5177,9 @@ to no text encoder and which the 5 GiB floor is there to absorb. The charge
 it replaced was the whole fp8 checkpoint, 27.5 GiB, and no text encoder:
 under the bf16 file's lowest reading (29.15) and about 12 GiB over the fp4
 file's (15.37). So the new charge stands, and both are recorded as
-readings.
+readings. (Correction, 2026-12-22: "at or within 0.2 GiB" holds for the fp4
+file, which read 0.2 GiB over its charge. The bf16 file read 2.2 GiB under
+its own.)
 
 Seen on the way: the line saying the loader priced the prompt and nothing
 was priced here never printed. On each first queue the loader ran last, and
@@ -5387,6 +5517,9 @@ merged as `07cc636`, and the release's test is the pass on that commit
 ([below](#release-test-v5-07cc636)).
 
 <a id="release-test-v5-07cc636"></a>
+
+(Correction, 2026-12-22: the pass below is a baseline, not the test of the
+build this release ships, [above](#release-test-2026-11-04).)
 
 **Release test v5 on dev `07cc636`: the release's test, passed**
 (2026-11-15, 16:40 to 19:46 MST; both Workers on the commit, ComfyUI
@@ -5727,6 +5860,9 @@ RSS growth exceeded it
 by the 6.0 GiB of shared memory every actor holds, and the clear returned
 37.7 GiB on the head and 61.5 GiB on the sibling against 28.2 and 52.0 GiB
 credited. The rule errs low, so the card shows less often, never wrongly.
+(Correction, 2026-12-22: "never wrongly" says what these clears read, one after
+one template and one after four on one Worker generation. No other load was
+measured.)
 After the same four loads the sibling's actor kept 29.9 GiB by that rule
 against the head's 6.0 GiB.
 
@@ -6376,7 +6512,8 @@ dependency alone did not fix same-driver replacement. Per-start ids close
 [issue #2](https://github.com/Deen-Media/dgx-monarch/issues/2)
 ([TROUBLESHOOTING #2](TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach)),
 which records their two-Spark recheck of 2026-10-15; the recheck of the
-re-attach within the first sampler render after a restart is pending.
+re-attach within the first sampler render after a restart is pending. (Added
+2026-12-22: it ran on 2026-11-24 and 2026-12-08, [record](#pair-runs-late-1-5-0).)
 
 Under torchmonarch 0.6.0, a 62-log two-host study supported retaining both
 in-flight and grace-window teardown handling. Log counts were upper bounds

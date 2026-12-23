@@ -71,9 +71,10 @@ torch 2.15.0+cu132: on 2026-11-05 and 06 its ladder passed on the pair
 ([VALIDATION](VALIDATION.md#torch-2-15)) with cuDNN 9.26, Triton 3.9.0,
 torchvision 0.29.2 and torchaudio 2.11.1, and with NCCL 2.32.3 loaded through
 a symlink from the wheel's `libnccl.so.2` to a 2.32.3 build, in place of the
-2.30.7 torch 2.15 pins, and release test v5, the release's own test, ran
-whole on it on dev `07cc636` on 2026-11-15: of 75 templates, 73 rendered in
-the main pass and the 2 LoRA templates in its second leg, with no error
+2.30.7 torch 2.15 pins, and release test v5 ran whole on it on 2026-11-15 on
+dev `07cc636`, an earlier build than the one this release ships: of 75
+templates, 73 rendered in the main pass and the 2 LoRA templates in its second
+leg, with no error
 ([VALIDATION](VALIDATION.md#release-test-v5-07cc636)). Most of its other
 hardware checks ran on torch 2.12.0+cu132, and the steps below complete with
 either build.
@@ -1452,8 +1453,8 @@ Read this before the first update from 1.4.0, in this order. An install on
     `auto` takes cfg2 on Boogu FP8 below 1.2 MP and on Chroma below 1.64 MP
     only when the prompt and the negative encode to different text rows, and
     Ulysses for an equal pair, except on Chroma FP8 from 1.2 to 1.64 MP, where
-    every pair keeps cfg2 as on 1.4.0, since Ulysses there runs SAGE, further
-    from one GPU than cfg2
+    every pair keeps cfg2 as on 1.4.0, since Ulysses there runs SAGE, which
+    does not read bytes equal to one GPU
     ([VALIDATION](VALIDATION.md#campaign-k-equal-pairs)). uly2 renders of
     Flux 1, Flux 2, Chroma, LongCat and Qwen Image 2.1, and LTX renders
     under sequence parallelism, run comfy-kitchen's fused AdaLN, and LTX's

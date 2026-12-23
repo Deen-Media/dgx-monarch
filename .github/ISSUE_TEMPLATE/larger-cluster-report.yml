@@ -88,7 +88,8 @@ body:
         The latent's sha256 from the rank stats on the layout under report, and
         on a layout this project has validated for the same graph and seed: a
         two-Spark pair on its `auto` layout, or one GPU with `mode=local`.
-        Name which validated layout you used.
+        Name which validated layout you used. If the render was refused before
+        sampling, write `n/a (refused before sampling)`.
       render: text
       placeholder: |
         four Sparks, uly4: 0123abcd...
@@ -102,7 +103,8 @@ body:
       label: Rank identity line
       description: >-
         The driver's line that reads `cross-rank latent identity: ...` for the
-        layout under report.
+        layout under report, or `n/a (refused before sampling)` if the render
+        never sampled.
       placeholder: "cross-rank latent identity: 6 comparisons across 1 DP groups bit-identical"
     validations:
       required: true
@@ -112,9 +114,10 @@ body:
     attributes:
       label: A second shape or length
       description: >-
-        The same report for at least one more shape or length, with its hashes.
-        Where the family has a divisibility-pad guard, one of the shapes must
-        need a pad row; a ring layout's refusal text gives the count.
+        The same report for at least one more shape or length, with its hashes,
+        or `n/a (refused before sampling)` if no render sampled. Where the
+        family has a divisibility-pad guard, one of the shapes must need a pad
+        row; a ring layout's refusal text gives the count.
       placeholder: |
         Same graph at 768x1024, 89 frames: needs 2 pad rows at degree 4.
         four Sparks, uly4: ...
@@ -149,7 +152,10 @@ body:
     attributes:
       label: Before you file
       options:
-        - label: I ran the same graph and seed on a layout this project has validated and gave both hashes.
+        - label: >-
+            I ran the same graph and seed on a layout this project has validated
+            and gave both hashes, or the render was refused before sampling and
+            the fields above say so.
           required: true
         - label: >-
             I replaced private hosts, addresses, usernames, paths, UUIDs, model

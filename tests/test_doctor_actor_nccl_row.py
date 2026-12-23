@@ -132,3 +132,14 @@ def test_the_row_has_a_bounded_updater_category():
 
     assert update_doctor_diagnostics._CHECKS["actor NCCL backend"] == "actor_nccl_backend"
     assert doctor.actor_nccl_row is actor_nccl_row
+
+
+def test_actor_nccl_row_reports_local_torch_while_remote_mismatch_fails_version_match(monkeypatch, capsys):
+    skewed = _REMOTE_OK.replace("torch=2.test", "torch=2.12.0+cu132")
+    ok, output, _ = _run_doctor(monkeypatch, capsys, {"head": _REMOTE_OK + LINE, "worker": skewed + LINE})
+    assert ok is False
+    lines = [line.strip() for line in output.splitlines()]
+    nccl_row = next(line for line in lines if line.startswith("[ ok ] actor NCCL backend: "))
+    assert "torch 2.test here" in nccl_row
+    assert "each Worker host's actors import the torch its env row shows" in nccl_row
+    assert any("torch version match" in line and line.startswith("[FAIL]") for line in lines)

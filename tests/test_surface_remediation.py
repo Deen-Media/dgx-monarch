@@ -426,12 +426,32 @@ def test_module_line_limit_exception_ledger():
     )
 
 
+def _parse_design_ceilings(text: str) -> dict[str, int]:
+    return {
+        name: int(ceiling)
+        for name, ceiling in re.findall(r"^\| `([^`]+\.py)` \| (\d+) \|", text, flags=re.MULTILINE)
+    }
+
+
 def test_design_ceiling_table_matches_the_ledger():
     # A ceiling raised in the ledger alone left DESIGN.md naming the old one.
     design = (REPO / "docs" / "DESIGN.md").read_text(encoding="utf-8")
-    table = {name: int(ceiling)
-             for name, ceiling in re.findall(r"^\| `([^`]+\.py)` \| (\d+) \|", design, flags=re.MULTILINE)}
-    assert table == CEILINGS
+    assert _parse_design_ceilings(design) == CEILINGS
+
+
+def test_design_ceiling_parser_flags_number_drift_not_reason_prose():
+    design = (REPO / "docs" / "DESIGN.md").read_text(encoding="utf-8")
+    target = next(iter(CEILINGS))
+    ceiling = CEILINGS[target]
+    row_pattern = re.compile(
+        rf"^(\| `{re.escape(target)}` \| )({ceiling})( \| )([^|\n]+)( \|)$",
+        flags=re.MULTILINE,
+    )
+    assert row_pattern.search(design), target
+    reason_mutated = row_pattern.sub(r"\g<1>\g<2>\g<3>alternative wording only\g<5>", design, count=1)
+    assert _parse_design_ceilings(reason_mutated) == CEILINGS
+    number_mutated = row_pattern.sub(rf"\g<1>{ceiling + 1}\g<3>\g<4>\g<5>", design, count=1)
+    assert _parse_design_ceilings(number_mutated) != CEILINGS
 
 
 def test_mesh_safety_remains_a_leaf_without_mesh_imports():

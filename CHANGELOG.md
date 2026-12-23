@@ -452,7 +452,9 @@ sections after them list every change.
   heal, as after a delivery failure, attaches again at once and carries on,
   where it refused with "click Reset attached mesh"; a Pipeline or Identity
   Gate render retires it instead (next item). Anything else is evicted as
-  before. These were checked on CPU; the pair checks have not run.
+  before. These were checked on CPU only: in the restart and outage runs on two
+  Sparks on dev `c5d9084` and `30937bf` every sampler and Pipeline price ended
+  on a delivery failure ([VALIDATION](docs/VALIDATION.md#pair-runs-late-1-5-0)).
 - A KSampler Pipeline or Identity Gate render, which cannot leave the mesh its
   session started on, now retires the stale mesh when every Worker loop
   restarted, with the same short stop and liveness proof, and refuses with
@@ -464,8 +466,11 @@ sections after them list every change.
   known outcome, and an earlier pipelined render's result still in flight
   keep the old behaviour, except that while the driver's own cleanup is
   still stopping that fleet the refusal says so and to try again when it
-  ends; the gate's quarantine on an aborted run is unchanged. Checked on CPU;
-  the pair checks have not run.
+  ends; the gate's quarantine on an aborted run is unchanged. On two Sparks on
+  2026-11-24, on dev `c5d9084`, a KSampler Pipeline refused this way after a
+  delivery failure and rendered on the next queue, 6 of 6
+  ([VALIDATION](docs/VALIDATION.md#pair-runs-late-1-5-0)); the rest was checked
+  on CPU only.
 - A normal ComfyUI exit while a render attaches again after a Worker restart,
   or while a Pipeline or Gate render retires the stale mesh, ends that detour
   with no warning and no error after the exit's notice: the render's own stop
@@ -915,14 +920,15 @@ sections after them list every change.
   every tensor in the file holds, where ComfyUI's default picked fp16; its
   note had asked you to set the loader by hand. Its default prompt now names
   the red box its stand-in clip draws, in place of a person the clip does
-  not hold. The bf16 graph has no hardware run yet
-  ([MODELS](docs/MODELS.md#model-wan-flowrvs)).
+  not hold. On two Sparks on 2026-12-15 the bf16 graph's one-step latent was
+  bytes equal to one GPU's ([MODELS](docs/MODELS.md#model-wan-flowrvs)).
 - The WanDancer template's global prompt now carries the frame-rate phrase
   WanDancer Encode Audio writes from the track, joined after a space with
   Concatenate Text, as ComfyUI's own WanDancer graph does; it was missing,
   so the global stage encoded another text than the vendor's recipe. Type
-  the global prompt in Concatenate Text's first box. This graph has no
-  hardware run yet ([MODELS](docs/MODELS.md#model-wandancer)).
+  the global prompt in Concatenate Text's first box. On two Sparks on
+  2026-12-15 this graph rendered to the end, and at one step each stage's
+  latent was bytes equal to one GPU's ([MODELS](docs/MODELS.md#model-wandancer)).
 - The notes of the Krea 2, Qwen Image 2.1 and LTX 2.3 and 2.5 templates whose
   ComfyUI counterparts can rewrite the request with a prompt enhancer now say
   that this graph leaves the enhancer out, so the prompt is written in full,
@@ -1454,10 +1460,15 @@ sections after them list every change.
   fleet, a stop sent more than about 8 s after the loss confirmed once
   Monarch's state query of the dead host ended, so that cleanup left no
   ComfyUI restart to do; one sent sooner still ends unknown. A powered-off
-  box or a cut link was not measured, and the leg on a pair of Sparks is
-  still to run. Where the lost host sits beside a live one the stop does not
-  confirm, and these two cleanups then wait up to 65 s for the same unknown
-  outcome, where 0.7.0 waited 30 s and 60 s. When the lost host's procs sit beside a live host's,
+  box or a cut link was not measured. On two Sparks, with one whole Worker
+  service killed during a fleet's bring-up (dev `7e0a3b0` on 2026-12-01 and
+  `30937bf` on 2026-12-08), the render failed about 35 s after the kill, and the
+  next one rendered with no ComfyUI restart in 7 of 8 runs; in the eighth two
+  renders refused first
+  ([VALIDATION](docs/VALIDATION.md#pair-runs-late-1-5-0)). Where
+  the lost host sits beside a live one the stop does not confirm, and these two
+  cleanups then wait up to 65 s for the same unknown outcome, where 0.7.0
+  waited 30 s and 60 s. When the lost host's procs sit beside a live host's,
   0.8.0 ends the stop about 30 s after the stop starts (up to 90 s when the
   stop follows the loss within a minute) without confirming them, and never
   completes it. The pack spawns every proc mesh under a name of its own and
@@ -1490,8 +1501,10 @@ sections after them list every change.
   changes, and Monarch's stop report for a lost rank beside a live one on two
   loopback Worker loops, and it records direct spawn and the two stop
   limits. It installs Torch 2.15.0, and its
-  checked baseline comes from its own run. Local CPU checks and native loading pass on 0.8.0;
-  hardware checks have not run.
+  checked baseline comes from its own run. Local CPU checks and native loading
+  pass on 0.8.0, and dev builds ran on it on two Sparks from 2026-11-24 to
+  2026-12-15 ([VALIDATION](docs/VALIDATION.md#pair-runs-late-1-5-0)); the
+  release candidate has not.
 - Stock xFuser 0.8.0 from the package index replaces the local
   `0.7.0+dgxm.npuimport1` build: 0.8.0 guards the NPU ring import that stock
   0.7.0 made while it built CUDA attention, which closes issue 3.
@@ -1557,10 +1570,10 @@ sections after them list every change.
   torch 2.15.0+cu132. Ideogram4's MODELS row now says its fp8_scaled pair
   reads 0.161 against the BF16 pair, from the file's quantization, and the
   p-h3-image template's note says what its edit's hardware record shows.
-  The template release test on torch 2.15, the release's own test, ran whole
-  on dev `07cc636` on 2026-11-15 and passed, as it had on dev `f297c70` on
-  2026-11-14: of 75 templates 73 rendered and 2 were skipped and rendered in
-  a second leg with a public LoRA, with no reading under 8 GiB
+  The template release test on torch 2.15 ran whole on dev `07cc636`, an
+  earlier build than the one this release ships, on 2026-11-15 and passed, as
+  it had on dev `f297c70` on 2026-11-14: of 75 templates 73 rendered and 2 were
+  skipped and rendered in a second leg with a public LoRA, with no reading under 8 GiB
   ([VALIDATION](docs/VALIDATION.md#release-test-v5-07cc636)). Still NOT RUN:
   LTX 2.3's decode split, a Worker on ComfyUI 0.43 with context windows,
   every layout at world 4 and the full sweep runbook
@@ -1744,7 +1757,9 @@ sections after them list every change.
   backend takes an allocator snapshot that ComfyUI's cudaMallocAsync allocator
   refuses, which ended each actor at its first process group; torch 2.12
   ignores the setting. `dgxm doctor` gains an `actor NCCL backend` row that
-  names the torch the actors import and checks the setting. Each Gate PASS now
+  names the torch doctor's own Python imports and checks the actor start
+  setting. On a cluster each host's env row and the `torch version match` row
+  say which torch its actors import. Each Gate PASS now
   also names the driver's torch and CUDA build, so a torch change runs the gate
   again on each gated combination's first render, and the notice names both
   builds when only the build moved. A row written before this change carries
@@ -1827,9 +1842,13 @@ sections after them list every change.
   Those renders run about 1.25 times slower than they did on cfg2. Krea2 FP8
   keeps every pair on cfg2, since its other route is the approximate SAGE one,
   and on every row that takes only a differing pair (Krea2, Qwen-Image, Chroma
-  and Boogu) so does an MXFP8 or NVFP4 file, which reads as FP8 but has no
-  bytes-equal sharded route, and a full-precision file cast to fp8 at load,
-  which no record has measured. So does an equal pair whose Ulysses route
+  and Boogu) so does, at the sizes that row covers, an MXFP8 or NVFP4 file,
+  which reads as FP8 and has no bytes-equal record on the route such a pair
+  would take (Krea2 NVFP4 on uly2 read 0.025 to 0.034 at 1008 to 1040 square,
+  and bytes equal at 1536 square on Torch Flash, not on row 11's SAGE route;
+  FLUX.3 Klein's NVFP4 file did match one GPU on uly2 at 1008, 1024 and 1040
+  square, so this says nothing of another family), and a full-precision file cast to fp8 at load, which no
+  record has measured. So does an equal pair whose Ulysses route
   would refuse what it carries, which cfg2 runs: a Qwen-Image text mask or
   index_timestep_zero references (a Qwen-Image-Edit 2511 file's default), and
   a Chroma regional mask that hides a key, or a Boogu caption mask that
@@ -2358,14 +2377,15 @@ sections after them list every change.
   ([VALIDATION](docs/VALIDATION.md#ltx-2-3-latent-reread)).
 - `auto` takes cfg2 on Boogu FP8 below 1.2 MP and on Chroma below 1.64 MP
   only when the prompt and the negative encode to different text rows, as on
-  the shipped graphs, and Ulysses for an equal pair, except on Chroma FP8 from
-  1.2 to 1.64 MP, where Ulysses runs SAGE and reads further from the one-GPU
-  reference than cfg2 (one-step NRMS 0.057 to 0.078 against row 0 of a
-  same-build dp2 render, the one-GPU reference), so every pair keeps cfg2
-  there; Anima's row had the same scope until its withdrawal (the Anima entry
-  above). One GPU folds
-  an equal pair into one batch-2 call, which cfg2's two calls do not
-  reproduce: on 2026-11-07 such pairs read one-step NRMS 0.014 to 0.042
+  the shipped graphs, and Ulysses for an equal pair. Chroma FP8 from 1.2 to
+  1.64 MP is the exception: Ulysses runs SAGE there and reads one-step NRMS
+  0.057 to 0.078 against row 0 of a same-build dp2 render, the one-GPU
+  reference, so no bytes-equal route replaces cfg2 and every pair keeps it. No
+  Chroma FP8 equal pair has been measured on both routes; the 0.034 cfg2 reading
+  below is BF16. At 1.64 MP and above Chroma takes Ulysses for every pair.
+  Anima's row had the same scope until its withdrawal (the Anima entry above).
+  One GPU folds an equal pair into one batch-2 call, which cfg2's two calls do
+  not reproduce: on 2026-11-07 such pairs read one-step NRMS 0.014 to 0.042
   against one GPU on Anima and Boogu, and no full schedule matched, while the
   shipped pairs stayed bit-identical; Chroma BF16 had read NRMS 0.034 on an
   equal pair. The sampler nodes tag the pair on the latent, and the render's
@@ -2863,8 +2883,9 @@ sections after them list every change.
   frames) is charged 15.9 GiB per rank under uly2 where the whole clip was
   25.0. With `sequential_steps` above 0 both checks still charge the whole
   clip because the sequential peak remains unmeasured. A canary seam
-  checks the stock contract. The recorded one-GPU and uly2 runs used
-  joint windows and produced identical latents
+  checks the stock contract. The recorded one-GPU and uly2 runs of 2026-11-04
+  used joint windows and produced identical latents; a Worker on ComfyUI 0.43
+  and `sequential_steps` above 0 have not run on hardware
   ([MODELS](docs/MODELS.md#model-minimax-h3-t2va-fl2va-ref2va-av),
   [VALIDATION](docs/VALIDATION.md#minimax-h3-context-windows),
   [TROUBLESHOOTING #142](docs/TROUBLESHOOTING.md#142-a-render-with-minimax-h3-context-windows-dgx-monarch-refuses)).
@@ -2935,8 +2956,10 @@ sections after them list every change.
   within a 2 GiB budget. Each decode logs whether it split and over how many
   ranks, and `dgxm doctor` shows the last one. The key stays out of the
   Gate's contexts and the trust fingerprint. CPU tests compare bytes against
-  real ComfyUI. On the pair, MiniMax H3, Wan 2.1 and LTX 2.5 passed the
-  hardware byte compare, and the other families are unchecked
+  real ComfyUI. On the pair the saved PNG frames were pixel-identical for
+  Wan 2.1 and LTX 2.5 on 2026-10-31, MiniMax H3 on 2026-11-01, HunyuanVideo 1.5
+  and 1.0 (through Kandinsky5 Video Lite) on 2026-11-03 and Wan 2.2 TI2V 5B on
+  2026-11-04; LTX 2.3 is unchecked
   ([Models](docs/MODELS.md#worker-assisted-vae-decode),
   [VALIDATION](docs/VALIDATION.md#worker-assisted-vae-decode),
   [TROUBLESHOOTING #140](docs/TROUBLESHOOTING.md#140-a-vae-decode-did-not-split-over-the-workers)).
@@ -2947,7 +2970,8 @@ sections after them list every change.
   image to video, and the Wan adapter shards the per-frame timesteps that
   image brings. Its VAE splits under Worker-assisted VAE decode through VAE
   Decode (Tiled), and on CPU the real file splits byte-identical to the stock
-  tiled decode. No hardware comparison has run, so the row is impl
+  tiled decode. On 2026-11-04, over the shipped 20 steps, one GPU matched stock
+  ComfyUI pixel for pixel and uly2 matched one GPU, so the row is HW
   ([MODELS](docs/MODELS.md#model-wan-2-2-ti2v-5b),
   [VALIDATION](docs/VALIDATION.md#evidence-wan-2-2-ti2v-5b)).
 - p-h3-image, PrunaAI's 8 MP image model on MiniMax H3 (ComfyUI #17506),
@@ -2960,8 +2984,9 @@ sections after them list every change.
   family, and a one-frame image latent that no H3 shift reaches refuses
   rather than sample at 12.0 and 3.0. The W4A8 file reads as `w4a8`, not
   `fp8`, and FSDP refuses it. On CPU the H3 sharded forward returns stock's
-  bits on the image graph; no hardware has run it, so the row is impl. Studio
-  names the text that reaches a Basic Guider the prompt. MODELS also
+  bits on the image graph, and the hardware comparisons on the pair passed, so
+  the row is HW; VALIDATION names three observations that are still open.
+  Studio names the text that reaches a Basic Guider the prompt. MODELS also
   documents the Sol-H3-VAE decoder, which decodes on the driver
   ([MODELS](docs/MODELS.md#model-p-h3-image),
   [VALIDATION](docs/VALIDATION.md#evidence-p-h3-image),
@@ -2996,12 +3021,19 @@ sections after them list every change.
   decode stays on the driver, with one line saying why, and the replacement
   stays in place. Before, the split decoded past it and then removed it
   ([TROUBLESHOOTING #140](docs/TROUBLESHOOTING.md#140-a-vae-decode-did-not-split-over-the-workers)).
-- Worker-assisted VAE decode works again on ComfyUI master, which added the
-  layer class `CenteredRMSNorm` to its operations on 2026-12-22. Every decode
-  then stayed on the driver. A layer class ComfyUI adds there is now compared
-  between both processes like the others. One that builds on a torch class the
-  check does not know, or sets up or places its weights in a way it does not
-  know, still keeps the decode on the driver, with one line saying why.
+- One check of Worker-assisted VAE decode no longer refuses every VAE when
+  ComfyUI adds a layer class to its operations. ComfyUI master did so on
+  2026-12-22 with `CenteredRMSNorm`, and every decode then stayed on the
+  driver. A layer class ComfyUI adds there is now compared between both
+  processes like the others. The other checks on the decoder's code are
+  unchanged: one that builds on a torch class the check does not know, or that
+  fails one of those checks, still keeps the decode on the driver, with one
+  line saying why. This removes one refusal only. With ComfyUI's
+  default settings other checks still refuse every VAE: they do not accept what
+  the default loader on an NVIDIA GPU (DynamicVRAM) sets on the VAE, nor what
+  the default cache mode sets while a prompt runs. The decode then stays on the
+  driver: the result is right, the work is not shared. The change was tested on
+  CPU, not yet by a split decode on two machines.
 - Worker-assisted VAE decode now checks that both processes use matching
   decoder code and settings. A custom node could previously change only the
   driver's units, mixing different decoders in one image without an error.
@@ -4065,8 +4097,9 @@ sections after them list every change.
 - Doctor's `sageattention fallbacks` row counts the driver log one line at a
   time, where it read the whole log into memory first.
 - Doctor's `actor NCCL backend` row reads unobserved (WARN) when torch does
-  not import in doctor's interpreter, and confirms only the actor start
-  setting; it read OK and said local actors import that torch.
+  not import in doctor's own interpreter, and confirms only the actor start
+  setting; it read OK and said local actors import that torch. On a cluster
+  each host's env row and `torch version match` show the actors' torch.
 - A `/system_stats` reply of an unexpected shape no longer ends `dgxm doctor`
   with a traceback (which a verified update read as a failed doctor step):
   a `system` field doctor cannot read gives an unobserved (WARN) frontend
@@ -4315,12 +4348,15 @@ sections after them list every change.
   held, read at that load; a larger file put under the same name afterwards
   inflated the credit and could admit a load the memory would not hold.
 - Fix: a Worker that makes room for its GPU context now also weighs a cgroup
-  memory limit on its unit or above it, so it never writes past a
-  `MemoryMax=` or `MemoryHigh=` an operator added; it read only the host's
-  available memory. This holds under cgroup v1 and on a hybrid host as under
-  v2. A limit the Worker cannot read, or a limit file that holds no byte
-  count, leaves no room, so the step writes nothing and logs a WARNING
-  naming the file; before, it read as no limit.
+  memory limit on its unit or above it: the step counts as available no more
+  than the least room it reads under a `MemoryMax=` or `MemoryHigh=` an
+  operator added; it read only the host's available memory. This holds under
+  cgroup v1 and on a hybrid host as under v2. The reading is one sample, not a
+  reservation, so another process can use that room before the step writes. A
+  limit the Worker cannot read, a limit or usage file that holds no byte count,
+  or a set limit with no usage file beside it leaves no room, so the step
+  writes nothing and logs a WARNING naming the file; before, it read as no
+  limit.
 - Fix: a Worker that fails inside ComfyUI's sampling preparation now still
   crosses the exchange its peers wait in, so the healthy Worker refuses at once
   naming a peer's failure, where it waited for supervision or the 600 s stall

@@ -475,10 +475,14 @@ file and says so.
 A stop from outside dgxm, such as `systemctl --user stop`, a logout without
 linger or a shutdown, ends any management command the companion started, and
 so does a crash of the companion. systemd then stops the unit's whole control
-group, which ends a Studio update's controller, restarts Studio three seconds
-later, and `Wants=` starts the driver unit again, possibly on a checkout whose
-update was cut off. Studio records the interrupted operation as unknown; check
-the checkout and the cluster before you render again.
+group, which ends a Studio update's controller. After a crash systemd restarts
+Studio three seconds later (`Restart=on-failure`), and `Wants=` starts the
+driver unit again, possibly on a checkout whose update was cut off. After
+`systemctl --user stop` Studio stays stopped until you start it or until your
+next login or boot. After a logout without linger or a shutdown it starts again
+at the next login or boot, and `Wants=` starts the driver unit with it. Studio
+records the interrupted operation as unknown; check the checkout and the
+cluster before you render again.
 
 Run `dgxm studio down` before `dgxm uninstall`; uninstall refuses while the
 unit is installed. The page's own uninstall operation, under

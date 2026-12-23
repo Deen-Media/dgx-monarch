@@ -160,3 +160,17 @@ def test_the_step_takes_nothing_under_a_limit_it_cannot_know(tmp_path, monkeypat
     outcome = context_room.make_room(shares=lambda: True, take=taken.append, preload=lambda: None)
     assert outcome.state == "skipped" and taken == []
     assert outcome.why.startswith("0.0 GiB available is under the")
+
+
+def test_room_reading_is_a_point_in_time_sample_not_a_reservation(tmp_path, monkeypatch):
+    proc, root = _tree(
+        tmp_path,
+        {"worker.slice/memory.max": str(30 * GIB), "worker.slice/memory.current": str(5 * GIB)},
+        V2,
+    )
+    monkeypatch.setattr(context_room, "meminfo", lambda: (int(4 * GIB), int(60 * GIB)))
+    monkeypatch.setattr(context_room, "cgroup_headroom", functools.partial(cgroup_room.cgroup_headroom, proc, root))
+    assert context_room.room_reading() == (int(4 * GIB), int(25 * GIB))
+    # Another process consumes 15 GiB between samples; the next read reflects the tighter bound.
+    (tmp_path / "sys/worker.slice/memory.current").write_text(f"{20 * GIB}\n")
+    assert context_room.room_reading() == (int(4 * GIB), int(10 * GIB))

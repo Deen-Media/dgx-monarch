@@ -228,11 +228,12 @@ def stop_with_reason(handle: Any, reason: str, timeout_s: float) -> None:
 # When a stop after a reported Worker death asks every host whether the fleet's
 # processes are gone, in seconds after the proc stop is sent: these slots, then
 # one every PROOF_EVERY_S after the last of them, up to the stop's own bound.
-# A stop whose whole wait is shorter than one fleet probe's budget
+# A stop whose whole wait is no longer than one fleet probe's budget
 # (PROOF_BUDGET_S, mesh_liveness's fleet budget) asks nothing: a restart heal's
 # 2 s stop. Otherwise a slot is asked while more than PROOF_MIN_S of the wait is
 # left (a probe takes 1 to 2 s on the pair), and that probe's own budget is cut
-# to the time left, so no probe outlives the stop's bound (_wait_or_prove). The
+# to the time left. A probe can still overrun its budget; the stop then returns
+# at its bound and does not use the late answer (_wait_or_prove). The
 # live host's actors leave when Monarch's controller gives up its state query of
 # the lost host (get_proc_state_max_idle), 60 to 70 s into the stop at Monarch's
 # 1 min default and about 23 s at the driver's 15 s on the pair, so the slots run
@@ -282,11 +283,11 @@ class _FleetProof:
 def _wait_or_prove(ended: Any, wait_s: float, proof: Any) -> bool:
     """Wait for the stop to end; True when ``proof`` showed the processes gone first.
 
-    The proof never lengthens the stop. A wait shorter than one probe budget
+    The proof never lengthens the stop. A wait no longer than one probe budget
     (PROOF_BUDGET_S) asks nothing; otherwise a slot is asked while more than
     PROOF_MIN_S is left, measured when the slot comes, and one that takes a
-    budget gets the time left, so a probe ends by the stop's bound and slow
-    probes cannot run back to back past it. Each probe runs on a thread of its
+    budget gets the time left, so slow probes cannot run back to back past the
+    stop's bound. Each probe runs on a thread of its
     own while this one keeps watching the stop, so a stop that ends during a
     probe is seen within PROOF_POLL_S, and a probe that overruns its budget is
     left at the stop's own wait; either way the probe finishes on its own, and

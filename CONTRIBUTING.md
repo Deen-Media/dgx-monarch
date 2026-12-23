@@ -268,6 +268,11 @@ For the project to act on a report, it must carry:
 - at least two shapes or lengths, one of which needs a divisibility pad row
   where the family has that guard.
 
+A render refused before sampling has no hash and no identity line. For such a
+report send the full text of the refusal, and write
+`n/a (refused before sampling)` for the hashes, the identity line and the
+second shape.
+
 Timings are welcome, with the box's clock state and whether the render was
 cold or warm.
 
