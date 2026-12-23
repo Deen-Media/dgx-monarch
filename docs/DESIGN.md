@@ -6087,7 +6087,8 @@ dgx-monarch/
 │       │                       #   history entry, shared with Studio
 │       ├── launcher.py         # managed local command ownership and publication
 │       ├── loopback_http.py    # the opener for reads of a server on this box,
-│       │                       #   which ignores the environment's proxy
+│       │                       #   which ignores the environment's proxy, and
+│       │                       #   a JSON read with a limit on the whole reply
 │       ├── comfy_ports.py      # the addresses where a local ComfyUI may answer,
 │       │                       #   and whether a driver with this pack is there
 │       ├── comfy_processes.py  # which processes are ComfyUI, what their flags

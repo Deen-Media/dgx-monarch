@@ -238,17 +238,20 @@ def save_new_recording(stem: str, ticks: list) -> tuple[str, int]:
     raise FileExistsError(f"no free recording name after {_NEW_NAME_TRIES} tries ({stem}.jsonl)")
 
 
-def _configured_loops(config_path: str | None = None) -> tuple[str, ...]:
-    """Worker endpoints from the same config search path used by the mesh."""
+def _configured_loops(config_path: str | None = None) -> tuple[tuple[str, ...], str | None]:
+    """Worker endpoints from the same config search path used by the mesh, and why they could not be read.
+
+    A config named on the command line that cannot be read raises instead.
+    """
     try:
         path = find_config_path(config_path)
         if path is None:
-            return ()
-        return tuple(host.address for host in load_cluster_config(path).hosts)
-    except (ClusterConfigError, OSError):
+            return (), None
+        return tuple(host.address for host in load_cluster_config(path).hosts), None
+    except (ClusterConfigError, OSError) as exc:
         if config_path:
             raise
-        return ()
+        return (), " ".join(str(exc).split()) or type(exc).__name__
 
 
 def _normalize_loop(value) -> str | None:
@@ -289,7 +292,11 @@ class Poller:
                  config_path: str | None = None, interval: float = 1.0):
         self.driver = driver
         self.interval = interval
-        candidates = _configured_loops(config_path) if loops is None else loops
+        # Why cluster.toml named no Worker, for the header; None when it was read or there is none.
+        self.config_error: str | None = None
+        candidates = loops
+        if candidates is None:
+            candidates, self.config_error = _configured_loops(config_path)
         self.loops = tuple(
             endpoint for value in candidates if (endpoint := _normalize_loop(value)) is not None)
         self._prev_rails: dict = {}

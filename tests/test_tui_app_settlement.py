@@ -60,6 +60,22 @@ def _app_module(monkeypatch):
     return importlib.import_module("dgx_monarch.tui.app")
 
 
+@pytest.mark.parametrize("polled", [False, True])
+@pytest.mark.parametrize("error", ["cluster.toml: no [[hosts]] entries", None])
+def test_the_header_says_why_the_cluster_config_named_no_worker(monkeypatch, polled, error):
+    tui_app = _app_module(monkeypatch)
+    application = tui_app.DgxmTopApp()
+    application.poller = types.SimpleNamespace(tick=_tick, config_error=error)
+    application.console = types.SimpleNamespace(color_system=None)
+    application.size = types.SimpleNamespace(width=80)
+    monkeypatch.setattr(tui_app, "readiness_text", lambda *_args: tui_app.Text(""))
+    monkeypatch.setattr(tui_app.Text, "append_text", lambda self, other: self.append(other.text), raising=False)
+
+    header = application.draw_header(_tick() if polled else None).text
+    assert ("The cluster config could not be read" in header) is (error is not None)
+    assert (error or "") in header
+
+
 def _tick():
     return {"t": 1.0, "events": [], "hosts": {}, "loops": [], "driver_up": False}
 

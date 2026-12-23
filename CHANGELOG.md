@@ -3956,7 +3956,12 @@ sections after them list every change.
   the last log lines and a drop-in of the distribution that shapes the unit,
   where it printed the marker words of its own script, and an install that
   ended early says how far it came. The updater accepts its private folder
-  below a folder with the setgid bit, which every new folder there takes.
+  below a folder with the setgid bit, which every new folder there takes. `dgxm
+  top` says in its header that the cluster.toml it found could not be read,
+  with the error, where it showed no Workers and no reason. The wait of `dgxm
+  gate` for its run ends at `--timeout` also when the driver sends its answer
+  in slow pieces, and an answer cut off in the middle is one error line, not a
+  traceback.
 - A line that a login shell prints, a missing Python at `cluster.python` and a
   lifecycle lock that cannot be taken no longer read as a foreign unit: `up`,
   `down`, `install-service` and `uninstall` name the cause, a home folder that

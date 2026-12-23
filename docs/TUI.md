@@ -17,10 +17,13 @@ dgxm --config PATH top        # label Worker services from another cluster.toml
 ```
 
 `--config` is a global `dgxm` option, so it comes before `top`. The file
-supplies the Worker service endpoints the dashboard labels.
-The poll interval defaults to one second. Its bounds, 0.1 and 3600 seconds,
-limit the one-hour history to 36,000 samples and keep timer values valid;
-`dgxm top` rejects a value outside them before it starts.
+supplies the Worker service endpoints the dashboard labels. When `dgxm top`
+finds a cluster.toml by itself and cannot read it, the header says so with the
+error, and only Workers that the driver reports are shown until you fix the
+file and start `dgxm top` again. A file named with `--config` that cannot be
+read stops the start. The poll interval defaults to one second. Its bounds, 0.1
+and 3600 seconds, limit the one-hour history to 36,000 samples and keep timer
+values valid; `dgxm top` rejects a value outside them before it starts.
 
 `dgxm top` needs the optional `[tui]` extra, installed with the same
 interpreter that starts ComfyUI. Installation commands and update behavior are

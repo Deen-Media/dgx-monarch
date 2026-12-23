@@ -1,7 +1,12 @@
 """dgxm CLI surface: help, version, config plumbing (no cluster needed)."""
+import contextlib
+import http.server
+import json
+import select
 import signal
 import subprocess
 import sys
+import threading
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace
@@ -683,20 +688,22 @@ def test_ctrl_c_ends_a_command_with_one_line_and_by_the_signal_itself():
 
 
 @pytest.mark.parametrize(
-    ("timeout_s", "polls", "code", "poll_timeouts", "sleeps"),
+    ("timeout_s", "polls", "code", "poll_timeouts", "poll_ends", "sleeps"),
     [
         # An empty poll leaves 0.2 s of a 1 s budget: one short sleep and no later request.
-        (1, [(0.8, False)], 2, [1.0], [0.2]),
+        (1, [(0.8, False)], 2, [1.0], [1.0], [0.2]),
         # A success that arrives after the budget does not count.
-        (1, [(1.05, True)], 2, [1.0], []),
+        (1, [(1.05, True)], 2, [1.0], [1.0], []),
         # The second poll waits only for what is left.
-        (5, [(0.4, False), (0.5, True)], 0, [5.0, 1.6], [3.0]),
+        (5, [(0.4, False), (0.5, True)], 0, [5.0, 1.6], [5.0, 1.6], [3.0]),
         # The last poll still waits for its answer when the budget ends: that is the timeout, not a lost driver.
-        (4, [(0.6, False), (0.6, True)], 2, [4.0, 0.4], [3.0]),
+        (4, [(0.6, False), (0.6, True)], 2, [4.0, 0.4], [4.0, 0.4], [3.0]),
+        # A silent driver is noticed after 15 s; a whole answer has all the time that is left at its poll, and no more.
+        (60, [(1.0, False), (1.0, True)], 0, [15.0, 15.0], [60.0, 56.0], [3.0]),
     ],
 )
 def test_a_gate_wait_stays_inside_its_timeout(
-    monkeypatch, tmp_path, capsys, timeout_s, polls, code, poll_timeouts, sleeps,
+    monkeypatch, tmp_path, capsys, timeout_s, polls, code, poll_timeouts, poll_ends, sleeps,
 ):
     import io
     import json
@@ -710,6 +717,7 @@ def test_a_gate_wait_stays_inside_its_timeout(
     monkeypatch.setattr(cli, "_find_gate_report", lambda _dir, _run: {"verdict": "PASS"})
     now = [0.0]
     asked: list[float] = []
+    ends: list[float] = []
     slept: list[float] = []
     steps = iter(polls)
 
@@ -718,6 +726,7 @@ def test_a_gate_wait_stays_inside_its_timeout(
         body: dict = {"prompt_id": "gate-run"}
         if "/history/" in url:
             asked.append(timeout)
+            ends.append(target.ends - now[0])
             cost, done = next(steps)
             if cost > timeout + 0.1:  # as a socket does; the 1.05 s answer above arrives just in time to be read
                 now[0] += timeout
@@ -736,10 +745,97 @@ def test_a_gate_wait_stays_inside_its_timeout(
     args = SimpleNamespace(gate_action="last", host="127.0.0.1:8195", report_dir=str(tmp_path),
                            timeout=timeout_s, apply=False)
     assert cli.cmd_gate(args) == code
-    assert asked == pytest.approx(poll_timeouts)
+    assert asked == pytest.approx(poll_timeouts) and ends == pytest.approx(poll_ends)
     assert slept == pytest.approx(sleeps)
     said = capsys.readouterr()
     assert ("gate timed out" in said.out) is (code == 2) and "could not reach ComfyUI" not in said.err
+
+
+@contextlib.contextmanager
+def _slow_driver(where: str, pieces: int):
+    """A ComfyUI on a free loopback port whose answer about the gate's own run comes in ``pieces``, 50 ms apart.
+
+    ``where`` is the part of that answer that is slow, or "cut" for one whose connection ends in the middle.
+    Yields its HOST:PORT and the list of the pieces that went out before the reader left.
+    """
+    sent: list[bytes] = []
+    done = json.dumps({"gate-run": {"status": {"status_str": "success"}}}).encode()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def trickle(self, piece: bytes) -> None:
+            while len(sent) < pieces and not select.select([self.connection], [], [], 0.05)[0]:
+                self.wfile.write(piece)
+                sent.append(piece)
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.wfile.write(b'HTTP/1.0 200 OK\r\n\r\n{"prompt_id": "gate-run"}')
+
+        def do_GET(self):
+            if self.path.startswith("/history?"):
+                self.wfile.write(b'HTTP/1.0 200 OK\r\n\r\n{"p": {}}')
+                return
+            self.wfile.write(b"HTTP/1.0 200 OK\r\nX-Slow: ")
+            if where == "headers":
+                self.trickle(b"a")
+            spaces = pieces if where == "body" else 0
+            self.wfile.write(b"\r\nContent-Length: %d\r\n\r\n" % (spaces + len(done)))
+            if where == "body":
+                self.trickle(b" ")
+            self.wfile.write(done[:10] if where == "cut" else done)
+
+        def log_message(self, *_args):
+            pass
+
+    class Server(http.server.HTTPServer):
+        def handle_error(self, *_args):
+            pass  # the reader left before the end
+
+    server = Server(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"127.0.0.1:{server.server_port}", sent
+    finally:
+        server.shutdown()  # waits for the answer that is still going out
+        thread.join()
+        server.server_close()
+
+
+@pytest.mark.parametrize(("where", "pieces", "timeout_s", "code"), [
+    # The whole answer would take ten seconds: the command leaves at its own limit.
+    ("body", 200, 1, 2), ("headers", 200, 1, 2),
+    # A slow answer that ends in time is read to its end.
+    ("body", 10, 120, 0), ("headers", 10, 120, 0),
+])
+def test_a_reply_in_slow_pieces_does_not_outlast_the_gates_timeout(
+    monkeypatch, tmp_path, capsys, where, pieces, timeout_s, code,
+):
+    from dgx_monarch.cli import gate_last
+
+    monkeypatch.setattr(gate_last, "source_graph", lambda _entry: {})
+    monkeypatch.setattr(gate_last, "identity_gate", lambda _graph, _run: ({}, {"1": {}}))
+    monkeypatch.setattr(cli, "_find_gate_report", lambda _dir, _run: {"verdict": "PASS"})
+    with _slow_driver(where, pieces) as (address, sent):
+        args = SimpleNamespace(gate_action="last", host=address, report_dir=str(tmp_path),
+                               timeout=timeout_s, apply=False)
+        assert cli.cmd_gate(args) == code
+    said = capsys.readouterr()
+    assert ("gate timed out" in said.out) is (code == 2) and said.err == ""
+    assert (len(sent) < pieces) is (code == 2)
+
+
+def test_a_reply_that_is_cut_off_is_one_error_line_and_no_stack(monkeypatch, tmp_path, capsys):
+    from dgx_monarch.cli import gate_last
+
+    monkeypatch.setattr(gate_last, "source_graph", lambda _entry: {})
+    monkeypatch.setattr(gate_last, "identity_gate", lambda _graph, _run: ({}, {"1": {}}))
+    with _slow_driver("cut", 0) as (address, _sent):
+        args = SimpleNamespace(gate_action="last", host=address, report_dir=str(tmp_path),
+                               timeout=120, apply=False)
+        assert cli.cmd_gate(args) == 2
+    said = capsys.readouterr().err
+    assert said.startswith("gate could not reach ComfyUI, or could not read its response") and said.count("\n") == 1
 
 
 def test_a_gate_poll_that_fails_before_the_timeout_is_a_connection_fault():

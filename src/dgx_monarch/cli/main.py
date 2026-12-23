@@ -211,10 +211,9 @@ def _cmd_gate_impl(args) -> int:
         return gate_repair.repair(
             args.report_dir, apply=getattr(args, "apply", False))
 
-    def fetch(target, timeout: float):
-        # Close each response here: the wait below polls up to once every 3 s.
-        with loopback_http.urlopen(target, timeout=timeout) as response:
-            return json.load(response)
+    def fetch(target, timeout: float, whole: float = args.timeout):
+        # ``timeout`` ends a silent driver, ``whole`` a reply in slow pieces.
+        return loopback_http.read_json(target, timeout=timeout, whole=max(timeout, whole))
 
     args.host = _resolve_driver_host(args.host)
     base = f"http://{args.host}"
@@ -232,7 +231,7 @@ def _cmd_gate_impl(args) -> int:
                                  headers={"Content-Type": "application/json"})
     pid = fetch(req, 60)["prompt_id"]
     print(f"gating the last prompt (id {pid}) ...")
-    h = gate_last.wait_for_run(lambda left: fetch(f"{base}/history/{pid}", left), args.timeout)
+    h = gate_last.wait_for_run(lambda left: fetch(f"{base}/history/{pid}", min(15.0, left), left), args.timeout)
     if h is None:
         print("gate timed out; check the driver log, or raise --timeout")
         return 2
@@ -250,6 +249,7 @@ def _cmd_gate_impl(args) -> int:
 def cmd_gate(args) -> int:
     """Run `dgxm gate`; a driver or network failure, or a JSON, key, type or value
     error in a response, prints one error and returns 2."""
+    import http.client
     import json
     import urllib.error
 
@@ -261,7 +261,8 @@ def cmd_gate(args) -> int:
         return 2
     try:
         return _cmd_gate_impl(args)
-    except (OSError, urllib.error.URLError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+    except (OSError, urllib.error.URLError, http.client.HTTPException, json.JSONDecodeError,
+            KeyError, TypeError, ValueError) as exc:
         print(f"gate could not reach ComfyUI, or could not read its response or the gate ledger: {exc}",
               file=sys.stderr)
         return 2
