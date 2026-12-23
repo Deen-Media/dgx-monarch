@@ -256,6 +256,16 @@ def test_an_empty_hook_group_counts_where_a_controlnet_brings_a_hook(comfy, monk
         assert _worker(comfy, monkeypatch, name, sides, False) is leaves
 
 
+def test_a_rank_that_runs_two_lengths_in_one_call_leaves_cfg2(comfy, monkeypatch):  # noqa: F811
+    """Chroma cuts each call to the text length it holds. The hook on one entry a side makes each
+    rank run its own calls, and the padded negatives of 40 and 24 then share one."""
+    hook = {"hooks": _hook_lora(comfy, "Chroma", 1.0)}
+    for last, leaves in ((24, True), (40, False)):
+        sides = _sides([(40, PLAIN), (40, hook)], [(40, PLAIN), (40, hook), (last, PLAIN)])
+        assert _driver(pairs.MODELS["Chroma"][1], sides, False, monkeypatch) is leaves
+        assert _worker(comfy, monkeypatch, "Chroma", sides, False) is leaves
+
+
 def test_what_the_driver_cannot_read_leaves_cfg2():
     """Two prompts of one length and as many negatives run on every family and file. With an
     entry that the driver does not read, cfg2 cannot be shown to run them, so auto leaves it."""
@@ -285,6 +295,10 @@ def test_what_the_driver_cannot_read_leaves_cfg2():
     # Apart, the call that the second prompt shares with a negative spans the ranks.
     assert leaves("none", rows=(40, 24), against=(40, 24), nvfp4=True, **references)
     assert not leaves("none", rows=(40, 24), against=(40, 24), nvfp4=True)
+    # Inputs of three kinds could share calls in more ways than the driver asks about.
+    unlike = _sides([(24, {"reference_latents": [torch.zeros(1, 16, side, side)]}) for side in (4, 6)],
+                    [(24, PLAIN)] * 2)
+    assert cfg_list_plan.leaves_cfg2(_plan(unlike, torch.zeros(1, 16, 8, 8))[0], "pad", 2, lambda: False)
 
 
 def test_every_family_with_a_cfg2_row_is_held_here():
