@@ -45,7 +45,7 @@ from dgx_monarch.delivery_faults import WorkerDeliveryError
 from dgx_monarch.refusal import parse_leading_refusal_tag
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "dgx_monarch"
-A, B = "tcp://10.0.0.1:26600", "tcp://10.0.0.2:26600"
+A, B = "tcp://192.0.2.1:26600", "tcp://192.0.2.2:26600"
 OLD = {A: "aaaaaaaaaaaa0001", B: "bbbbbbbbbbbb0001"}
 NEW = {A: "aaaaaaaaaaaa0002", B: "bbbbbbbbbbbb0002"}
 SOURCE = "/fake/cluster.toml"
@@ -68,14 +68,14 @@ def _fault(address: str, mesh: str = f"dgxm_worker<{LIVE}>") -> str:
 def test_a_failure_names_its_own_address_and_never_a_longer_port():
     assert delivery_faults.record(_fault(A))
     assert delivery_faults.failed_since(0.0, [A, B], LIVE) == [A]
-    assert delivery_faults.failed_since(0.0, ["tcp://10.0.0.1:2660"], LIVE) == []
+    assert delivery_faults.failed_since(0.0, ["tcp://192.0.2.1:2660"], LIVE) == []
 
 
 def test_a_failure_for_another_actor_or_with_no_marker_is_not_kept():
-    controller = ("undeliverable message to host_agent.service<Agent01>@tcp://10.0.0.1:26600: "
+    controller = ("undeliverable message to host_agent.service<Agent01>@tcp://192.0.2.1:26600: "
                   "delivery failure: ttl expired")
     assert not delivery_faults.record(controller)
-    assert not delivery_faults.record("dgxm_worker<Mesh01> answered tcp://10.0.0.1:26600")
+    assert not delivery_faults.record("dgxm_worker<Mesh01> answered tcp://192.0.2.1:26600")
     assert delivery_faults.failed_since(0.0, [A], LIVE) == []
 
 
@@ -247,7 +247,7 @@ def test_a_failure_recorded_during_the_wait_ends_it_within_one_poll(monkeypatch)
     assert fleet.sent == [0, 1]
     text = str(raised.value)
     assert "Worker actor on the sibling undeliverable" in text
-    assert "10.0.0." not in text and "h1" not in text
+    assert "192.0.2." not in text and "h1" not in text
     assert "KSampler (DGX Monarch)" in text and "TROUBLESHOOTING.md #2" in text
     assert "run `dgxm restart`" not in text  # restarting the loops again clears nothing
     tag = parse_leading_refusal_tag(text)
@@ -275,7 +275,7 @@ def test_without_a_failure_the_wait_keeps_its_deadline_and_asks_each_rank_once(m
 
 def test_a_failure_from_another_address_or_before_the_wait_does_not_end_it():
     delivery_faults.record(_fault(B), now=time.monotonic() - 5.0)
-    delivery_faults.record(_fault("tcp://10.0.0.9:26600"))
+    delivery_faults.record(_fault("tcp://192.0.2.9:26600"))
     fleet = _Fleet({0: True, 1: False})
     answers = capacity_agreement.collect(fleet, {}, 2, deadline_s=1.0)
     assert answers[1].silent == "did not answer in time"
@@ -375,7 +375,7 @@ def test_a_supervision_error_after_a_restart_heals_before_any_eviction(monkeypat
     assert raised.value.moves is moves
     text = str(raised.value)
     assert "failed (SupervisionError)" in text and "every Worker loop serves a new proc id" in text
-    assert "on the head and the sibling" in text and "10.0.0." not in text
+    assert "on the head and the sibling" in text and "192.0.2." not in text
     assert "KSampler (DGX Monarch)" in text and "TROUBLESHOOTING.md #2" in text
     tag = parse_leading_refusal_tag(text)
     assert (tag.refusal_class.value, tag.guard) == ("C", capacity_agreement.GUARD)
@@ -510,7 +510,7 @@ def _config():
 
     return ClusterConfig(
         hosts=(HostConfig(name="h1", address=A), HostConfig(name="h2", address=B)),
-        client_bind="tcp://10.0.0.9:0", auto_heal=False,
+        client_bind="tcp://192.0.2.9:0", auto_heal=False,
         transport_security="trusted_fabric", source=SOURCE)
 
 
@@ -537,7 +537,7 @@ def test_an_unreadable_id_or_a_missing_dial_record_is_unknown(monkeypatch):
     assert moves.verdict == restart_reattach.UNKNOWN
     assert "ssh failed" in moves.unknown[0] and "no dialed id" in moves.unknown[1]
     # The refusal reads these: each box by its plain name, never its address.
-    assert moves.unknown[0].startswith("the head (") and "10.0.0." not in moves.unknown[0]
+    assert moves.unknown[0].startswith("the head (") and "192.0.2." not in moves.unknown[0]
     assert moves.unknown[1] == "the sibling (this driver holds no dialed id for it)"
 
     def broken(_config, **_kwargs):
@@ -848,7 +848,7 @@ class _ClientStoppedProcs:
             self.stops.append(timeout)
             if self.exit_first:
                 driver_exit._EXITING.set()
-            raise ValueError("error stopping mesh: client.local<C1>@tcp://10.0.0.9:1: owner "
+            raise ValueError("error stopping mesh: client.local<C1>@tcp://192.0.2.9:1: owner "
                              "terminated: stopped: client stopped")
 
         return SimpleNamespace(get=get)
@@ -1420,7 +1420,7 @@ def test_one_loop_moved_refuses_fast_and_leaves_the_mesh_alone(driver, monkeypat
     assert "finish or stop every other render on these Workers, then run `dgxm restart`" in str(raised.value)
     assert ("the Worker loops on the head serve new proc ids while those on the sibling "
             "still serve the id this mesh dialed") in str(raised.value)
-    assert "10.0.0." not in str(raised.value) and "h2" not in str(raised.value)
+    assert "192.0.2." not in str(raised.value) and "h2" not in str(raised.value)
     assert handle.defunct is False and driver.procs[0].stops == []
     assert len(driver.dials) == 1
     assert _trace(driver, "restart_reattach")[-1]["reason"] == "partial"
@@ -1443,7 +1443,7 @@ def test_old_processes_not_proven_gone_refuse_and_attach_nothing(driver, monkeyp
         restart_reattach.heal(handle, _refused())
     assert ("(the head: alive, the sibling: alive)" in str(raised.value)
             and "(on the head and the sibling)" in str(raised.value))
-    assert "10.0.0." not in str(raised.value)
+    assert "192.0.2." not in str(raised.value)
     assert handle.teardown_complete is False and handle.replacement_blocked
     assert mesh_teardown.block_cause(handle) == mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH
     assert len(driver.dials) == 1

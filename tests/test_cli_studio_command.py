@@ -33,7 +33,7 @@ EPOCH = 1_800_000_000.0  # the fake wall clock minus the fake monotonic clock
 DRIVER = "http://127.0.0.1:8191"
 DEFAULT = "http://127.0.0.1:8188"
 DRIVER_UNIT = "comfyui-driver.service"
-HOSTS = '[cluster]\nclient_bind = "tcp://10.0.0.1:0"\n\n[[hosts]]\nname = "n1"\naddress = "tcp://10.0.0.1:26600"\n'
+HOSTS = '[cluster]\nclient_bind = "tcp://192.0.2.1:0"\n\n[[hosts]]\nname = "n1"\naddress = "tcp://192.0.2.1:26600"\n'
 PYTHON = "/home/user/venv/bin/python"
 DIRECT = ("{{ path={python} ; argv[]={python} /home/user/ComfyUI/main.py --listen 127.0.0.1 --port {port} ; "
           "ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }}")

@@ -1860,8 +1860,11 @@ logs do not turn a local mistake into a second disclosure.
 Remove or replace the private value; rotate it if it was a real credential.
 Do not add a credential or rig identifier to the allowlist: the code accepts
 allowances only for the fictional `GPU-deadbeef` / `examplebox-*` fixture
-namespaces, each pinned to an exact file and match count. Write example
-addresses from `192.0.2.0/24`, which the address rule does not match.
+namespaces, each pinned to an exact file and match count. The address rule
+reports a private, link-local or carrier-grade NAT address, IPv4 or IPv6. Write
+example addresses from `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24` or
+`2001:db8::/32`, which it does not match. A test that needs a private address
+builds it at run time.
 
 A location marked `(uncompressed)` counts its line and column in the text
 inside a gzip file, which the check reads as well as the bytes on disk. A gzip
@@ -4613,8 +4616,8 @@ refusals.
 
 **Symptom:** both diagnostics report a healthy cluster,
 
-    10.0.0.1: worker_service=running listener=open (tcp://10.0.0.1:26600, nohup)
-    10.0.0.2: worker_service=running listener=open (tcp://10.0.0.2:26600, nohup)
+    192.0.2.1: worker_service=running listener=open (tcp://192.0.2.1:26600, nohup)
+    192.0.2.2: worker_service=running listener=open (tcp://192.0.2.2:26600, nohup)
 
 while every queued render raises `MeshAttachError`, or a `LifecycleBusyError`
 counting abandoned samples. The driver log usually shows the identity gate

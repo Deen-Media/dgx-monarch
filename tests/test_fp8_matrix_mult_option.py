@@ -368,7 +368,7 @@ def test_cluster_doctor_reads_each_hosts_gpu_for_the_fp8_row(monkeypatch, capsys
     from dgx_monarch.config import HostConfig
     from test_doctor_hostname_row import _REMOTE_OK, _stub_driver
 
-    _stub_driver(monkeypatch, "10.0.0.1")
+    _stub_driver(monkeypatch, "192.0.2.1")
     monkeypatch.setattr(doctor.shutil, "which", lambda _name: "/usr/bin/rsync")
     monkeypatch.setattr(doctor, "_tcp_probe", lambda *_a, **_kw: False)
     monkeypatch.setattr(doctor, "passive_worker_health",
@@ -378,8 +378,8 @@ def test_cluster_doctor_reads_each_hosts_gpu_for_the_fp8_row(monkeypatch, capsys
     monkeypatch.setattr(doctor, "run_on_host",
                         lambda *_a, **_kw: subprocess.CompletedProcess([], 0, remote, ""))
     doctor.run_doctor(ClusterConfig(
-        hosts=(HostConfig(name="worker", address="tcp://10.0.0.2:26600"),),
-        client_bind="tcp://10.0.0.1:0", fabric_profile="generic-roce",
+        hosts=(HostConfig(name="worker", address="tcp://192.0.2.2:26600"),),
+        client_bind="tcp://192.0.2.1:0", fabric_profile="generic-roce",
         transport_security="trusted_fabric", source="test.toml",
         worker_args={"fp8_matrix_mult": "on"},
     ))

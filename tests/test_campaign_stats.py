@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import gzip
 import importlib.util
+import ipaddress
 import json
 import sys
 from pathlib import Path
@@ -181,6 +182,16 @@ def test_private_names_are_replaced_everywhere_and_public_ones_kept(tmp_path):
     assert "rank 0 (host head)" in rows[2]["legs.cold.message"]
     assert "~/ComfyUI" in rows[2]["legs.cold.message"]
     assert "~/.config" in rows[1]["ledger.blocked_contexts"]
+
+
+@pytest.mark.parametrize("block", ["10.0.0.0/8", "169.254.0.0/16", "fc00::/7", "fe80::/10"])
+def test_an_export_replaces_every_address_the_leak_check_reports(block):
+    address = ipaddress.ip_network(block)[258]
+    scrub = campaign_stats.Scrubber({}, {})
+    assert scrub.text(f"peer {address}: lost, then {address}") == "peer <ip>: lost, then <ip>"
+    # The candidates the leak check rejects stay as they are.
+    for kept in ("built with v10.1.2.3", "at 10:20:30", "std::fd00::find", f"any of {block}"):
+        assert scrub.text(kept) == kept
 
 
 def test_the_report_pairs_a_cell_with_its_one_gpu_reference(tmp_path):

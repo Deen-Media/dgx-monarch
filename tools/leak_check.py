@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import hashlib
+import ipaddress
 import os
 import re
 import stat
@@ -23,7 +24,7 @@ import sys
 import tomllib
 import zlib
 from bisect import bisect_left
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 
@@ -37,6 +38,22 @@ class Rule:
     name: str
     pattern: re.Pattern[bytes]
     description: str
+    # For a rule whose pattern only finds candidates: yields the real matches.
+    decide: Callable[[bytes], Iterator[re.Match[bytes]]] | None = None
+
+    def matches(self, data: bytes) -> Iterator[re.Match[bytes]]:
+        """This rule's matches in ``data``, in order and without overlap."""
+        return self.decide(data) if self.decide else self.pattern.finditer(data)
+
+    def redact(self, data: bytes, replacement: bytes) -> bytes:
+        """``data`` with ``replacement`` in place of every match."""
+        pieces: list[bytes] = []
+        cursor = 0
+        for match in self.matches(data):
+            pieces.extend((data[cursor:match.start()], replacement))
+            cursor = match.end()
+        pieces.append(data[cursor:])
+        return b"".join(pieces)
 
 
 # Rules match the shape of a private identifier, not its value, so the scanner
@@ -68,18 +85,90 @@ _CUSTOM_PRIVATE_KEY_FILENAME = re.compile(
     re.IGNORECASE,
 )
 
-_IPV4_OCTET = rb"(?:25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})"
-_NETWORK_ADDRESS = re.compile(
-    rb"(?<![0-9])(?:"
-    rb"100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\."
-    + _IPV4_OCTET
-    + rb"|192\.168\."
-    + _IPV4_OCTET
-    + rb")"
-    + rb"\."
-    + _IPV4_OCTET
-    + rb"(?![0-9])"
+_PRIVATE_NETWORKS = tuple(
+    ipaddress.ip_network(block)
+    for block in (
+        "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",  # RFC 1918
+        "100.64.0.0/10",  # carrier-grade NAT, Tailscale among its users
+        "169.254.0.0/16", "fe80::/10",  # link-local
+        "fc00::/7",  # IPv6 unique local
+    )
 )
+# A block's own name defines a range and is no machine's address, so code and
+# docs may write these seven exact names. Any other prefix length is reported.
+_BLOCK_NAMES = frozenset(str(network).encode() for network in _PRIVATE_NETWORKS)
+
+_IPV4_OCTET = rb"(?:25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})"
+_IPV4 = _IPV4_OCTET + rb"(?:\." + _IPV4_OCTET + rb"){3}(?![0-9])"
+_HEXTET = rb"[0-9A-Fa-f]{1,4}"
+# Text shaped like an address. ``_is_private_address`` decides whether it is
+# one of a private network. An IPv6 candidate may end in a dotted IPv4 address
+# and may carry a zone. It starts a word, or follows the letter of an escape
+# such as the \n of a quoted log, a terminal colour code or a percent escape.
+# An address written another way, such as the hexadecimal of /proc/net/tcp or
+# with its colons percent-encoded, is no candidate. The first line only saves
+# time: every address opens with at most four digits and a colon or a dot.
+_ADDRESS_CANDIDATE = re.compile(
+    rb"(?=[0-9A-Fa-f]{0,4}[:.])"
+    rb"(?:(?:(?<![0-9A-Za-z_])|(?<=\\[nrt])|(?<=[\[0-9;]m)|(?<=%[0-9A-Fa-f]{2}))(?P<ipv6>"
+    rb"(?:" + _HEXTET + rb":){7}" + _HEXTET
+    + rb"|(?:" + _HEXTET + rb":){6}" + _IPV4
+    + rb"|(?:" + _HEXTET + rb"(?::" + _HEXTET + rb"){0,6})?::(?:(?:" + _HEXTET + rb":){0,5}" + _IPV4
+    + rb"|" + _HEXTET + rb"(?::" + _HEXTET + rb"){0,6})?"
+    + rb")(?![0-9A-Za-z_]|::)(?P<zone>%[0-9A-Za-z_.-]{0,63}[0-9A-Za-z])?"
+    + rb"|(?:(?<![0-9])|(?<=%[0-9A-Fa-f]{2}))(?P<ipv4>" + _IPV4 + rb"))"
+    + rb"(?=(?P<prefix>/[0-9]{1,3}(?![0-9]))?)"
+)
+# What marks four dotted numbers as part of a version: a "v" or another number
+# before them, or a pre-release, development or build part after them. Only a
+# build tag counts after a plus sign: in a URL's query a plus sign is a space.
+_VERSION_BEFORE = re.compile(rb"(?<![0-9A-Za-z_-])(?:[vV]|[vV]?[0-9]{1,4}\.)\Z")
+_VERSION_AFTER = re.compile(rb"(?:a|b|rc|\.dev|\.post|\+cu|\+rocm)[0-9]")
+
+
+def _is_private_address(match: re.Match[bytes]) -> bool:
+    text = match["ipv6"] or match["ipv4"]
+    if not match["zone"] and (text + (match["prefix"] or b"")).lower() in _BLOCK_NAMES:
+        return False
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address
+    if match["ipv4"]:
+        address = ipaddress.IPv4Address(bytes(map(int, text.split(b"."))))
+        # Of the private ranges, only these two open like a version number. A
+        # bare four-part version in them still reads as an address.
+        if address.packed[0] in (10, 172) and (
+            _VERSION_BEFORE.search(match.string[max(0, match.start() - 7):match.start()])
+            or _VERSION_AFTER.match(match.string, match.end())
+        ):
+            return False
+    else:
+        try:
+            parsed = ipaddress.IPv6Address(text.decode("ascii"))
+        except ipaddress.AddressValueError:
+            return False
+        # An IPv4-mapped address is the IPv4 address it carries.
+        address = parsed.ipv4_mapped or parsed
+    return any(address in network for network in _PRIVATE_NETWORKS)
+
+
+def _private_addresses(data: bytes) -> Iterator[re.Match[bytes]]:
+    """Every private address in ``data``, in order and without overlap."""
+    position = 0
+    while match := _ADDRESS_CANDIDATE.search(data, position):
+        if _is_private_address(match):
+            yield match
+            position = match.end()
+        elif match["ipv4"]:
+            position = match.start() + 1
+        else:
+            # An address may follow a line number or a time and its colon, and
+            # the last group may open a dotted IPv4 address. No other part of
+            # a public address is an address of its own.
+            first = match["ipv6"].partition(b":")[0]
+            position = match.start() + (
+                len(first) if first.isdigit() else match["ipv6"].rindex(b":")
+            ) + 1
+
+
 _PEM_PRIVATE_KEY = re.compile(
     b"-----BEGIN "
     + rb"(?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?"
@@ -110,8 +199,9 @@ RULES = (
     ),
     Rule(
         "network-address",
-        _NETWORK_ADDRESS,
-        "IPv4 address in 192.168 or the CGNAT range",
+        _ADDRESS_CANDIDATE,
+        "private, link-local or carrier-grade NAT address",
+        _private_addresses,
     ),
     Rule(
         "machine-hostname",
@@ -306,7 +396,7 @@ def _display_path(value: str) -> str:
     raw = os.fsencode(value)
     spans: list[tuple[int, int]] = []
     for rule in RULES:
-        spans.extend((match.start(), match.end()) for match in rule.pattern.finditer(raw))
+        spans.extend((match.start(), match.end()) for match in rule.matches(raw))
     merged: list[tuple[int, int]] = []
     for start, end in sorted(spans):
         if merged and start <= merged[-1][1]:
@@ -587,7 +677,7 @@ def scan_bytes(
     candidates: list[Finding] = []
     path_bytes = os.fsencode(relative)
     for rule in RULES:
-        for match in rule.pattern.finditer(path_bytes):
+        for match in rule.matches(path_bytes):
             candidates.append(
                 Finding(
                     path=relative,
@@ -599,7 +689,7 @@ def scan_bytes(
                     is_filename=True,
                 )
             )
-        for match, line, column in _positions(data, rule.pattern.finditer(data)):
+        for match, line, column in _positions(data, rule.matches(data)):
             candidates.append(
                 Finding(
                     path=relative,
@@ -698,7 +788,10 @@ def _parser() -> argparse.ArgumentParser:
             "more letters and digits, and also ghs_ and 36 or more letters, digits, dots, dashes "
             "and underscores with a digit among the first 128. Its known false alarms are names "
             'in which a word ends in "ghs" and is followed by a digit within 128 characters, or '
-            "by a run of 20 or more letters and digits: rename them."
+            "by a run of 20 or more letters and digits: rename them. "
+            "The network-address rule reads a bare four-part version number in 10.0.0.0/8 or "
+            "172.16.0.0/12 as an address: write it with a leading v. It also reads four numbers "
+            "run together in SVG path data that way: put a space between them."
         ),
     )
     parser.add_argument(

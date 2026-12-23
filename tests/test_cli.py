@@ -278,7 +278,7 @@ def test_verified_update_default_tracks_the_remote_default_branch(monkeypatch):
 def test_init_propagates_worker_setup_failure(monkeypatch, tmp_path, outcome):
     monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
     answers = iter([
-        "worker", "10.0.0.2", "1", "",  # one host
+        "worker", "192.0.2.2", "1", "",  # one host
         "", "", "", "",                 # profile, client, python, ssh key
         "trusted_fabric", "y",            # security acknowledgement, install
     ])
@@ -292,7 +292,7 @@ def test_init_propagates_worker_setup_failure(monkeypatch, tmp_path, outcome):
 
 def test_init_does_not_self_attest_an_unconfirmed_trusted_fabric(monkeypatch, tmp_path):
     answers = iter([
-        "worker", "10.0.0.2", "1", "",  # one host
+        "worker", "192.0.2.2", "1", "",  # one host
         "", "", "", "",                 # profile, client, python, ssh key
         "",                                # no security acknowledgement
     ])
@@ -304,7 +304,7 @@ def test_init_does_not_self_attest_an_unconfirmed_trusted_fabric(monkeypatch, tm
 
 def test_legacy_init_asks_again_for_a_host_name_the_loader_refuses(monkeypatch, tmp_path, capsys):
     answers = iter([
-        "user@worker", "worker", "10.0.0.2", "1", "",
+        "user@worker", "worker", "192.0.2.2", "1", "",
         "", "", "", "",
         "trusted_fabric", "n", "n",
     ])
@@ -322,8 +322,8 @@ def test_legacy_init_checks_the_whole_config_before_replacing_a_good_one(monkeyp
     # host's IPv4-mapped address: nothing may be published, and the earlier
     # config must survive byte for byte.
     answers = iter([
-        "worker", "10.0.0.2", "1",
-        "worker2", "::ffff:10.0.0.3", "1", "",
+        "worker", "192.0.2.2", "1",
+        "worker2", "::ffff:192.0.2.3", "1", "",
         "", "", "", "",
         "trusted_fabric", "y",
     ])
@@ -344,7 +344,7 @@ def test_legacy_init_restores_the_earlier_config_when_the_written_one_does_not_l
     from dgx_monarch.config import ClusterConfigError
 
     answers = iter([
-        "worker", "10.0.0.2", "1", "",
+        "worker", "192.0.2.2", "1", "",
         "", "", "", "",
         "trusted_fabric", "y",
     ])
@@ -365,7 +365,7 @@ def test_legacy_init_restores_the_earlier_config_when_the_written_one_does_not_l
 
 def test_legacy_init_refuses_a_contended_config_destination(monkeypatch, tmp_path):
     answers = iter([
-        "worker", "10.0.0.2", "1", "",
+        "worker", "192.0.2.2", "1", "",
         "", "", "", "",
         "trusted_fabric",
     ])
@@ -382,7 +382,7 @@ def test_legacy_init_refuses_a_contended_config_destination(monkeypatch, tmp_pat
 
 def test_legacy_init_holds_config_lock_through_optional_lifecycle(monkeypatch, tmp_path):
     answers = iter([
-        "worker", "10.0.0.2", "1", "",
+        "worker", "192.0.2.2", "1", "",
         "", "", "", "",
         "trusted_fabric", "n", "",
     ])
@@ -405,7 +405,7 @@ def test_legacy_init_holds_config_lock_through_optional_lifecycle(monkeypatch, t
 
 
 def test_cmd_up_warns_but_proceeds_on_torchmonarch_pin_mismatch(monkeypatch, capsys):
-    host = HostConfig(name="worker", address="tcp://10.0.0.2:26600")
+    host = HostConfig(name="worker", address="tcp://192.0.2.2:26600")
     reported_pin = "unexpected-test-pin"
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     monkeypatch.setattr(cli, "_load_config", lambda _args: config)
@@ -424,7 +424,7 @@ def test_cmd_up_warns_but_proceeds_on_torchmonarch_pin_mismatch(monkeypatch, cap
 
 
 def test_cmd_restart_silent_when_every_host_matches_the_pin(monkeypatch, capsys):
-    host = HostConfig(name="worker", address="tcp://10.0.0.2:26600")
+    host = HostConfig(name="worker", address="tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     monkeypatch.setattr(cli, "_load_config", lambda _args: config)
     monkeypatch.setattr(cli.lifecycle, "restart", lambda _config, sync=True: True)
@@ -459,7 +459,7 @@ def test_pin_probe_reads_the_worker_release_the_way_doctor_does(monkeypatch, cap
     from dgx_monarch.cli import pincheck
     from dgx_monarch.cli.doctor_worker_context import worker_context
 
-    host = HostConfig(name="worker", address="tcp://10.0.0.2:26600")
+    host = HostConfig(name="worker", address="tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric",
                            python_bin=sys.executable)
     scripts: list[str] = []
@@ -493,7 +493,7 @@ def test_pin_probe_runs_doctors_real_release_selection_on_a_plain_host(monkeypat
 
     from dgx_monarch.cli import pincheck
 
-    host = HostConfig(name="worker", address="tcp://10.0.0.2:26600")
+    host = HostConfig(name="worker", address="tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric",
                            python_bin=sys.executable)
     monkeypatch.setattr(pincheck, "run_on_host", _run_pin_probe_locally(tmp_path))
@@ -511,7 +511,7 @@ def test_recovery_commands_refuse_an_unacknowledged_transport_before_the_pin_pro
 ):
     """A start the config refuses must refuse before the pin probe, which costs
     each host a locality lookup and each remote host an SSH command."""
-    host = HostConfig(name="worker", address="tcp://10.0.0.2:26600")
+    host = HostConfig(name="worker", address="tcp://192.0.2.2:26600")
     monkeypatch.setattr(cli, "_load_config", lambda _args: ClusterConfig(hosts=(host,)))
     touched: list[str] = []
     monkeypatch.setattr(

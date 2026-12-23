@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import fcntl
 import io
+import ipaddress
 import os
 from pathlib import Path
 
@@ -41,6 +42,8 @@ from dgx_monarch.studio.tunnel import (
 FAKE_TOKEN = "fake_" + "0" * 38
 SESSION = {"SSH_CONNECTION": "192.0.2.20 50022 192.0.2.10 22"}
 SESSION_HOST = "user@192.0.2.10"
+# Only a link-local address reaches sshd with a zone; indexed by host number.
+LINK_LOCAL = ipaddress.ip_network("fe80::/10")
 # The readiness clocks: wall time NOW and monotonic time MONO are the same instant.
 NOW, MONO = 1_800_000_000.0, 5_000.0
 
@@ -204,8 +207,8 @@ def test_accepted_hosts_reach_the_forward_line(rig, host):
 
 @pytest.mark.parametrize("host", [
     "-oProxyCommand=x", "a b", "a;b", "$(x)", "a`id`b", "ssh://studio-host", "user@host@x", "host:22", "a%b",
-    "_lead", "studio\x1bhost", "", "fe80::1%eth0", "fe80::1%`id`", "fe80::1%$(id)", "2001:db8::5%;id",
-    "::1%-oX=y", "fe80::1%\n", "user@fe80::1%eth0",
+    "_lead", "studio\x1bhost", "", f"{LINK_LOCAL[1]}%eth0", f"{LINK_LOCAL[1]}%`id`", f"{LINK_LOCAL[1]}%$(id)",
+    "2001:db8::5%;id", "::1%-oX=y", f"{LINK_LOCAL[1]}%\n", f"user@{LINK_LOCAL[1]}%eth0",
 ])
 def test_refused_hosts_print_bad_host_and_nothing_else(rig, host):
     rig.companion()
@@ -225,7 +228,7 @@ def test_the_derived_host_comes_from_the_ssh_session(rig, ssh_port, forward):
 
 
 @pytest.mark.parametrize("environ", [
-    {"SSH_CONNECTION": "fe80::2%eth0 50022 fe80::1%eth0 22"},
+    {"SSH_CONNECTION": f"{LINK_LOCAL[2]}%eth0 50022 {LINK_LOCAL[1]}%eth0 22"},
     {"SSH_CONNECTION": "192.0.2.20 50022"},
     {},
 ])

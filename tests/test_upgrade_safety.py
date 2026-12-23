@@ -148,7 +148,7 @@ def test_doctor_reports_the_release_row_for_each_host(cluster_rig, capsys, versi
               "fabric_iface=up rdma_active=2\ndgxm_worker_policy=MANAGED\n"
               f"dgxm_worker_release=SLOT {TOKEN} {version}\n")
     cluster_rig.setattr(doctor, "run_on_host", lambda *_a, **_kw: subprocess.CompletedProcess([], 0, stdout, ""))
-    rows = doctor._doctor_rows(_config("tcp://10.0.0.1:26600"))
+    rows = doctor._doctor_rows(_config("tcp://192.0.2.1:26600"))
     capsys.readouterr()
     [row] = [row for row in rows if row["name"] == "h1 worker release version"]
     assert row["status"] == status
@@ -255,7 +255,7 @@ def test_local_mode_plain_update_probes_no_host(tmp_path, monkeypatch):
     ("PLAIN", "PLAIN", False),
 ])
 def test_pin_warning_sends_only_a_release_slot_to_verify(monkeypatch, capsys, policy, release, in_slot):
-    host = HostConfig(name="spark-b", address="tcp://10.0.0.2:26600")
+    host = HostConfig(name="spark-b", address="tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     stdout = f"dgxm_worker_policy={policy}\ndgxm_worker_release={release}\n0.0.0rc0\n"
     monkeypatch.setattr(pincheck, "run_on_host", lambda *_a, **_kw: subprocess.CompletedProcess([], 0, stdout, ""))

@@ -477,7 +477,7 @@ def test_a_doctor_overall_never_outranks_the_layers_it_publishes():
 def test_an_unknown_worker_layer_also_refuses_a_ready_doctor_overall():
     report = readiness.readiness_from_doctor_rows([
         {"status": "warn", "name": "w1 worker service",
-         "detail": "10.0.0.2:29500 process=unknown listener=unknown",
+         "detail": "192.0.2.2:29500 process=unknown listener=unknown",
          "reason": "unobserved"},
         {"status": "ok", "name": "mesh health",
          "detail": "attached mesh ready, 0 active leases"},

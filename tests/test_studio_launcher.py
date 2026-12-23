@@ -12,6 +12,7 @@ from __future__ import annotations
 import errno
 import fcntl
 import io
+import ipaddress
 import logging
 import os
 import shlex
@@ -35,6 +36,8 @@ from dgx_monarch.studio import server as server_module
 from dgx_monarch.studio import sign_in, token_record
 
 OWNER_FILE = "owner-token"
+# Only a link-local address reaches sshd with a zone; indexed by host number.
+LINK_LOCAL = ipaddress.ip_network("fe80::/10")
 SESSION_VARIABLES = ("DISPLAY", "WAYLAND_DISPLAY", "SSH_CONNECTION", "TMUX", "STY")
 REAL_BIND = sign_in.bind_listener
 REAL_OPEN = sign_in.open_in_browser
@@ -111,7 +114,7 @@ def lock_is_free(directory):
 
 
 @pytest.mark.parametrize(("host", "port"), [
-    ("0.0.0.0", 8220), ("10.0.0.5", 8220), ("::", 8220), ("localhost", 8220),  # noqa: S104
+    ("0.0.0.0", 8220), ("192.0.2.5", 8220), ("::", 8220), ("localhost", 8220),  # noqa: S104
     ("127.0.0.1", 0), ("127.0.0.1", 65536),
 ])
 def test_launcher_refuses_a_non_loopback_host_or_a_bad_port_before_touching_state(tmp_path, launch, host, port):
@@ -862,7 +865,7 @@ def fake_desktop(answers, opened, exit_code=0):
     {"DISPLAY": ":0"}, {"WAYLAND_DISPLAY": "wayland-0"},
     {"DISPLAY": ":0", "SSH_CONNECTION": "203.0.113.7 51000 192.0.2.10 22"},
     {"DISPLAY": "localhost:10.0", "SSH_CONNECTION": "203.0.113.7 51000 192.0.2.10 2222"},
-    {"SSH_CONNECTION": "fe80::2%eth0 51000 fe80::1%eth0 22"},
+    {"SSH_CONNECTION": f"{LINK_LOCAL[2]}%eth0 51000 {LINK_LOCAL[1]}%eth0 22"},
     {"DISPLAY": ":0", "TMUX": "tmux-socket,1,0"}, {"DISPLAY": ":0", "STY": "1.pts-0.studio-host"},
     {},
 ], ids=["x11", "wayland", "ssh", "ssh_x11_port", "ssh_scoped", "tmux", "screen", "headless"])

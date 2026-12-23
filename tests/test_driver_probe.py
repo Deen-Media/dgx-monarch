@@ -55,7 +55,7 @@ def test_explicit_host_wins(monkeypatch):
     from dgx_monarch.cli import main as cli
 
     monkeypatch.setattr(cli.doctor_mod, "_find_comfy_ports", unexpected_discovery)
-    assert resolve("10.0.0.5:9000") == "10.0.0.5:9000"
+    assert resolve("192.0.2.5:9000") == "192.0.2.5:9000"
 
 
 def test_prefers_the_instance_with_a_mesh(monkeypatch):

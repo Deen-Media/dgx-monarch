@@ -533,7 +533,7 @@ def test_bind_evidence_interruption_cannot_release_cluster_transport(
         source="/fake/cluster.toml",
         comfy_dir=None,
         worker_args={},
-        client_bind="tcp://10.0.0.1:0",
+        client_bind="tcp://192.0.2.1:0",
         hosts=[types.SimpleNamespace(gpus=1)],
     )
     monkeypatch.setattr(mesh, "find_config_path", lambda _path: config.source)

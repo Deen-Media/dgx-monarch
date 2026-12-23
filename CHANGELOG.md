@@ -4722,6 +4722,16 @@ sections after them list every change.
   can still be (`--help` names both false alarms). A gzip file of many small
   members, and a long run full of token prefixes, are each read in time that
   grows with their size.
+- The leak check's address rule covers 10.0.0.0/8, 172.16.0.0/12,
+  169.254.0.0/16, fc00::/7 and fe80::/10 beside 192.168.0.0/16 and
+  100.64.0.0/10. It finds IPv6 addresses in compressed, full, IPv4-mapped and
+  zone-scoped form. A pattern finds the candidates and Python's `ipaddress`
+  decides, so a version such as v10.1.2.3, a time, a hash, a C++ scope or a
+  Python slice is not reported. The exact names of these seven blocks pass. An
+  address written as hexadecimal, as in `/proc/net/tcp`, and an IPv6 address
+  whose colons are percent-encoded are not found. The
+  campaign export tool replaces the same addresses. Examples and test
+  fixtures now use the documentation ranges.
 - `tools/check_protected_tests.py` fingerprints a test's reachable code in
   file order, including repeated statements and the test's position relative to
   them. Format 3 recomputes the digests. A comparison across formats cannot

@@ -35,8 +35,8 @@ def _pair(*builds, reported=True):
     handle = SimpleNamespace(
         config=SimpleNamespace(
             worker_args={}, source="/configs/cluster.toml",
-            hosts=(SimpleNamespace(name="head-host", address="10.0.0.1"),
-                   SimpleNamespace(name="sibling-host", address="10.0.0.2"))),
+            hosts=(SimpleNamespace(name="head-host", address="192.0.2.1"),
+                   SimpleNamespace(name="sibling-host", address="192.0.2.2"))),
         config_fingerprint="config-a", world=2, n_hosts=2, gpus_per_host=1)
     if reported:
         handle.worker_capabilities = [
@@ -65,7 +65,7 @@ def test_a_sibling_on_another_build_refuses_gate_authority_naming_each_box():
     assert "Use one torch and CUDA build on every box" in text
     assert "docs/TROUBLESHOOTING.md #8" in text
     # Plain names only: no host name, address or rank number.
-    assert "sibling-host" not in text and "10.0.0.2" not in text and "rank" not in text
+    assert "sibling-host" not in text and "192.0.2.2" not in text and "rank" not in text
 
 
 def test_a_report_that_lacks_the_build_refuses_too():

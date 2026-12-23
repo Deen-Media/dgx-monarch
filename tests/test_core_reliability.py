@@ -348,7 +348,7 @@ def test_real_native_admission_refuses_before_recycling_the_fleet(monkeypatch, i
     from dgx_monarch import monarch_policy
     from dgx_monarch.config import ClusterConfig, ClusterConfigError, HostConfig
 
-    host = HostConfig(name="a", address="tcp://10.0.0.1:26600", gpus=1)
+    host = HostConfig(name="a", address="tcp://192.0.2.1:26600", gpus=1)
     config = replace(ClusterConfig(hosts=(host,), rdma_latent_return=True), source="cluster.toml")
     events: list = []
     key, handle = _replaceable_fleet(monkeypatch, config, events)
@@ -425,7 +425,7 @@ def _driver_config(policy_values):
     from dgx_monarch.config import ClusterConfig, HostConfig
     from dgx_monarch.monarch_policy import parse_policy
 
-    host = HostConfig(name="a", address="tcp://10.0.0.1:26600", gpus=1)
+    host = HostConfig(name="a", address="tcp://192.0.2.1:26600", gpus=1)
     return replace(ClusterConfig(hosts=(host,), monarch=parse_policy(policy_values)), source="cluster.toml")
 
 

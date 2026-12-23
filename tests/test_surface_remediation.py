@@ -85,7 +85,7 @@ def test_doctor_treats_local_torchmonarch_version_skew_as_failure(monkeypatch, c
     )
     monkeypatch.setattr(doctor, "_spark_health_rows", lambda _config: [])
     monkeypatch.setattr(doctor.socket, "gethostname", lambda: "driver")
-    monkeypatch.setattr(doctor.socket, "gethostbyname", lambda _name: "10.0.0.1")
+    monkeypatch.setattr(doctor.socket, "gethostbyname", lambda _name: "192.0.2.1")
 
     assert not doctor.run_doctor(None)
     output = capsys.readouterr().out
@@ -114,7 +114,7 @@ def test_doctor_rejects_remote_torchmonarch_postrelease(monkeypatch, capsys):
     )
     monkeypatch.setattr(doctor, "_spark_health_rows", lambda _config: [])
     monkeypatch.setattr(doctor.socket, "gethostname", lambda: "driver")
-    monkeypatch.setattr(doctor.socket, "gethostbyname", lambda _name: "10.0.0.1")
+    monkeypatch.setattr(doctor.socket, "gethostbyname", lambda _name: "192.0.2.1")
     monkeypatch.setattr(doctor.shutil, "which", lambda _name: "/usr/bin/rsync")
     monkeypatch.setattr(
         doctor,
@@ -144,8 +144,8 @@ def test_doctor_rejects_remote_torchmonarch_postrelease(monkeypatch, capsys):
         lambda *_args, **_kwargs: subprocess.CompletedProcess([], 0, output, ""),
     )
     config = ClusterConfig(
-        hosts=(HostConfig(name="worker", address="tcp://10.0.0.2:26600"),),
-        client_bind="tcp://10.0.0.1:0",
+        hosts=(HostConfig(name="worker", address="tcp://192.0.2.2:26600"),),
+        client_bind="tcp://192.0.2.1:0",
         fabric_profile="generic-roce",
         transport_security="trusted_fabric",
         source="test.toml",
@@ -319,8 +319,8 @@ def test_template_check_does_not_create_a_missing_output_directory(tmp_path):
 
 def test_render_cluster_toml_escapes_interactive_strings(tmp_path):
     text = render_cluster_toml(
-        hosts=[('ssh-alias"quoted', "10.0.0.2", 1)], client_ip="10.0.0.1",
-        fabric_profile="generic-roce", master_addr="10.0.0.1",
+        hosts=[('ssh-alias"quoted', "192.0.2.2", 1)], client_ip="192.0.2.1",
+        fabric_profile="generic-roce", master_addr="192.0.2.1",
         python_bin='/opt/venv "gpu"/bin/python', ssh_key='~/.ssh/key"name',
     )
     path = tmp_path / "cluster.toml"
@@ -332,7 +332,7 @@ def test_render_cluster_toml_escapes_interactive_strings(tmp_path):
 
 
 def test_systemd_down_requires_verified_stop(monkeypatch):
-    host = HostConfig(name="worker", address="tcp://10.0.0.2:26600")
+    host = HostConfig(name="worker", address="tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,))
     scripts = []
 
@@ -349,11 +349,11 @@ def test_systemd_down_requires_verified_stop(monkeypatch):
 def test_poller_uses_explicit_config(monkeypatch, tmp_path):
     path = tmp_path / "chosen.toml"
     path.write_text(render_cluster_toml(
-        hosts=[("worker", "10.1.2.3", 1)], client_ip="10.1.2.1",
-        fabric_profile="generic-roce", master_addr="10.1.2.3",
+        hosts=[("worker", "198.51.100.3", 1)], client_ip="198.51.100.1",
+        fabric_profile="generic-roce", master_addr="198.51.100.3",
     ))
     poller = Poller(config_path=str(path))
-    assert poller.loops == ("tcp://10.1.2.3:26600",)
+    assert poller.loops == ("tcp://198.51.100.3:26600",)
 
 
 @pytest.mark.parametrize("interval", [0.0, -1.0, 1e-9, 1e-320, 1e308, float("inf"), float("nan")])

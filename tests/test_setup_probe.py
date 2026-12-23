@@ -91,8 +91,8 @@ def test_artifact_paths_are_bounded_and_deduplicated():
 
 def test_probe_contacts_exact_candidates_once_and_public_rows_are_sanitized():
     hosts = (
-        HostConfig("secret-spark-a", "tcp://10.20.30.40:26600"),
-        HostConfig("secret-spark-b", "tcp://10.20.30.41:26600"),
+        HostConfig("secret-spark-a", "tcp://198.51.100.40:26600"),
+        HostConfig("secret-spark-b", "tcp://198.51.100.41:26600"),
     )
     config = ClusterConfig(
         hosts=hosts,
@@ -116,17 +116,17 @@ def test_probe_contacts_exact_candidates_once_and_public_rows_are_sanitized():
     assert [probe.ordinal for probe in probes] == [1, 2]
     assert all(probe.reachable for probe in probes)
     public = json.dumps([probe.as_dict() for probe in probes], sort_keys=True)
-    for secret in ("secret-spark", "10.20.30", "/home/operator", "secret stderr"):
+    for secret in ("secret-spark", "198.51.100", "/home/operator", "secret stderr"):
         assert secret not in public
     assert probes[0].model_fingerprint == probes[1].model_fingerprint
 
 
 def test_transport_exception_and_malformed_output_collapse_to_stable_failures():
-    host = HostConfig("secret-node", "tcp://10.0.0.8:26600")
+    host = HostConfig("secret-node", "tcp://192.0.2.8:26600")
     config = ClusterConfig(hosts=(host,))
 
     def unavailable(*_args, **_kwargs):
-        raise OSError("ssh to secret-node at 10.0.0.8 failed")
+        raise OSError("ssh to secret-node at 192.0.2.8 failed")
 
     failed = setup_probe.probe_hosts(config, runner=unavailable)[0]
     assert failed.failure == "transport_unavailable"

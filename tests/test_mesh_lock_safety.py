@@ -686,7 +686,7 @@ def test_lost_cluster_attach_return_poisons_before_any_same_mode_retry(
     def attached(_config, _handoff):
         nonlocal attach_calls
         attach_calls += 1
-        mesh_mod._TRANSPORT_BIND = "tcp://10.0.0.1:0"
+        mesh_mod._TRANSPORT_BIND = "tcp://192.0.2.1:0"
         return object()
 
     monkeypatch.setattr(mesh_mod, "_attach_cluster", attached)
@@ -857,8 +857,8 @@ def test_cluster_native_baseexception_preserves_identity_without_extra_work(
         lambda _config, exc, _log: restart_calls.append(exc))
     config = types.SimpleNamespace(
         transport_security="trusted_fabric",
-        client_bind="tcp://10.0.0.1:0",
-        hosts=[types.SimpleNamespace(address="tcp://10.0.0.2:26600")],
+        client_bind="tcp://192.0.2.1:0",
+        hosts=[types.SimpleNamespace(address="tcp://192.0.2.2:26600")],
         auto_heal=native_step == "retry_attach",
     )
     handoff = mesh_factory.FleetHandoff()
@@ -867,7 +867,7 @@ def test_cluster_native_baseexception_preserves_identity_without_extra_work(
         mesh_mod._attach_cluster(config, handoff)
 
     assert failure.value is interrupted
-    assert enable_calls == ["tcp://10.0.0.1:0"]
+    assert enable_calls == ["tcp://192.0.2.1:0"]
     assert len(attach_calls) == expected_attach_calls
     assert restart_calls == []
     assert handoff.transport_failure_safe is False

@@ -199,7 +199,7 @@ class Scrubber:
         data = value.encode("utf-8")
         for rule in leak_check.RULES:
             replacement = b"<ip>" if rule.name == "network-address" else b"<redacted>"
-            data = rule.pattern.sub(replacement, data)
+            data = rule.redact(data, replacement)
         return data.decode("utf-8")
 
     def host(self, key: str) -> str:

@@ -403,24 +403,24 @@ def test_tick_publishes_unknown_if_normalization_raises(monkeypatch):
 
 
 def test_tick_prefers_driver_reported_loop_state(monkeypatch):
-    poller = Poller(loops=("tcp://10.0.0.2:26600", "tcp://[fd00::2]:26600"))
+    poller = Poller(loops=("tcp://192.0.2.2:26600", "tcp://[2001:db8::2]:26600"))
     monkeypatch.setattr(poller, "_driver_telemetry", lambda: {
         "loops": [
-            {"address": "10.0.0.2:26600", "up": True},
-            {"addr": "tcp://[fd00::2]:26600", "healthy": False},
+            {"address": "192.0.2.2:26600", "up": True},
+            {"addr": "tcp://[2001:db8::2]:26600", "healthy": False},
         ],
     })
 
     assert poller.tick()["loops"] == [
-        {"addr": "tcp://10.0.0.2:26600", "up": True},
-        {"addr": "tcp://[fd00::2]:26600", "up": False},
+        {"addr": "tcp://192.0.2.2:26600", "up": True},
+        {"addr": "tcp://[2001:db8::2]:26600", "up": False},
     ]
 
 
 def test_tick_reports_unknown_without_driver_attestation(monkeypatch):
     from dgx_monarch import telemetry
 
-    poller = Poller(loops=("tcp://10.0.0.2:26600",))
+    poller = Poller(loops=("tcp://192.0.2.2:26600",))
     monkeypatch.setattr(poller, "_driver_telemetry", lambda: None)
     monkeypatch.setattr(telemetry, "host_stats", lambda: {"host": "driver", "rails": {}})
     monkeypatch.setattr(
@@ -433,15 +433,15 @@ def test_tick_reports_unknown_without_driver_attestation(monkeypatch):
 
     tick = poller.tick()
     assert tick["driver_up"] is False
-    assert tick["loops"] == [{"addr": "tcp://10.0.0.2:26600", "up": None}]
+    assert tick["loops"] == [{"addr": "tcp://192.0.2.2:26600", "up": None}]
 
 
 def test_tick_reports_observation_errors_as_unknown(monkeypatch):
-    poller = Poller(loops=("tcp://10.0.0.2:26600",))
+    poller = Poller(loops=("tcp://192.0.2.2:26600",))
     monkeypatch.setattr(poller, "_driver_telemetry", lambda: {
-        "loops": [{"address": "10.0.0.2:26600", "status_error": "TimeoutError"}],
+        "loops": [{"address": "192.0.2.2:26600", "status_error": "TimeoutError"}],
     })
 
     assert poller.tick()["loops"] == [
-        {"addr": "tcp://10.0.0.2:26600", "up": None},
+        {"addr": "tcp://192.0.2.2:26600", "up": None},
     ]

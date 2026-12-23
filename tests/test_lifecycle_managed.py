@@ -17,7 +17,7 @@ TOKEN = 'u-123456789abc-0123456789abcdef'  # noqa: S105 - fixture release identi
 
 def layout(tmp_path, monkeypatch, *, absolute=False):
     monkeypatch.setenv('HOME', str(tmp_path))
-    host = HostConfig(name='worker', address='tcp://10.0.0.2:26600')
+    host = HostConfig(name='worker', address='tcp://192.0.2.2:26600')
     config = ClusterConfig(hosts=(host,), python_bin=sys.executable)
     base = tmp_path / '.local/share/dgx-monarch'
     site = base / 'releases' / TOKEN / 'site'
@@ -94,14 +94,14 @@ def test_managed_start_uses_installed_slot_not_checkout(tmp_path, monkeypatch):
 
 def test_plain_source_is_still_syncable(tmp_path, monkeypatch):
     monkeypatch.setenv('HOME', str(tmp_path))
-    host = HostConfig(name='worker', address='tcp://10.0.0.2:26600')
+    host = HostConfig(name='worker', address='tcp://192.0.2.2:26600')
     config = ClusterConfig(hosts=(host,), python_bin=sys.executable)
     assert run(managed_source_probe(config, host)).stdout.strip() == 'PLAIN'
 
 
 def test_managed_renderer_needs_no_locality(monkeypatch):
     monkeypatch.setattr(lifecycle_systemd, 'is_local', lambda h: pytest.fail('no lookup'))
-    host = HostConfig(name='worker', address='tcp://10.0.0.2:26600')
+    host = HostConfig(name='worker', address='tcp://192.0.2.2:26600')
     text = lifecycle_systemd.systemd_worker_unit(ClusterConfig(), host, managed_source=True, update_token=TOKEN)
     assert text.startswith(f'# dgxm-update-token={TOKEN}\n')
     assert 'ExecStartPre=' in text
@@ -111,7 +111,7 @@ def test_managed_renderer_needs_no_locality(monkeypatch):
 def test_unknown_locality_never_ssh_falls_back(monkeypatch):
     monkeypatch.setattr(lifecycle, '_is_local', lambda h: None)
     monkeypatch.setattr(lifecycle.subprocess, 'run', lambda *a, **kw: pytest.fail('no transport'))
-    host = HostConfig(name='worker', address='tcp://10.0.0.2:26600')
+    host = HostConfig(name='worker', address='tcp://192.0.2.2:26600')
     with pytest.raises(OSError, match='locality'):
         lifecycle.run_on_host(ClusterConfig(), host, 'echo mutation', require_known_locality=True)
     assert lifecycle.sync_package(ClusterConfig(), host) is None
@@ -119,12 +119,12 @@ def test_unknown_locality_never_ssh_falls_back(monkeypatch):
 
 def test_verified_pair_allows_local_but_refuses_other_user_and_aliases(monkeypatch):
     monkeypatch.setattr(lifecycle_host.socket, 'getaddrinfo', lambda *a: [])
-    local = HostConfig(name='local', address='tcp://10.0.0.1:26600')
-    remote = HostConfig(name='remote', address='tcp://10.0.0.2:26600')
+    local = HostConfig(name='local', address='tcp://192.0.2.1:26600')
+    remote = HostConfig(name='remote', address='tcp://192.0.2.2:26600')
     def probe(host):
         return host.name == 'local'
     assert lifecycle_host.remote_colocation_error((local, remote), probe) is None
-    alias = HostConfig(name='alias', address='tcp://10.0.0.2:26601')
+    alias = HostConfig(name='alias', address='tcp://192.0.2.2:26601')
     assert 'duplicate' in lifecycle_host.remote_colocation_error((remote, alias), probe)
     other = HostConfig(name='local', address=local.address, ssh_user=pwd.getpwuid(os.geteuid()).pw_name + '-other')
     assert 'different SSH user' in lifecycle_host.remote_colocation_error((other, remote), probe)
@@ -166,11 +166,11 @@ def test_setup_slot_is_authenticated(tmp_path, monkeypatch):
 
 
 def test_unknown_aliases_and_multiple_local_hosts_are_refused(monkeypatch):
-    first = HostConfig(name='first', address='tcp://10.0.0.1:26600')
-    second = HostConfig(name='second', address='tcp://10.0.0.2:26600')
+    first = HostConfig(name='first', address='tcp://192.0.2.1:26600')
+    second = HostConfig(name='second', address='tcp://192.0.2.2:26600')
     assert 'definite' in lifecycle_host.remote_colocation_error((first, second), lambda h: None)
     assert 'duplicate' in lifecycle_host.remote_colocation_error((first, second), lambda h: True)
-    monkeypatch.setattr(lifecycle_host.socket, 'getaddrinfo', lambda *a: [(0, 0, 0, '', ('10.2.3.4', 0))])
+    monkeypatch.setattr(lifecycle_host.socket, 'getaddrinfo', lambda *a: [(0, 0, 0, '', ('198.51.100.4', 0))])
     assert 'duplicate' in lifecycle_host.remote_colocation_error((first, second), lambda h: False)
 
 
@@ -290,7 +290,7 @@ def test_managed_ownership_private_primary_group_only(
     import stat
     from types import SimpleNamespace
 
-    host = HostConfig(name='worker', address='tcp://10.0.0.2:26600')
+    host = HostConfig(name='worker', address='tcp://192.0.2.2:26600')
     script = managed_source_probe(ClusterConfig(python_bin=sys.executable), host)
     code = shlex.split(script.partition(' -c ')[2])[0]
     namespace = {}
@@ -343,7 +343,7 @@ def test_strict_managed_directory_needs_no_group_lookup():
     import stat
     from types import SimpleNamespace
 
-    host = HostConfig(name='worker', address='tcp://10.0.0.2:26600')
+    host = HostConfig(name='worker', address='tcp://192.0.2.2:26600')
     script = managed_source_probe(ClusterConfig(python_bin=sys.executable), host)
     code = shlex.split(script.partition(' -c ')[2])[0]
     namespace = {}

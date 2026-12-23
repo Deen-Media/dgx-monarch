@@ -26,8 +26,8 @@ from dgx_monarch.cli.probe_certainty import FAIL, OK, UNOBSERVED, WARN
 # get the answer of a machine with none, never this machine's own.
 pytestmark = pytest.mark.usefixtures("no_user_manager")
 
-ADDRESS_A ="tcp://10.0.0.1:26600"
-ADDRESS_B = "tcp://10.0.0.2:26600"
+ADDRESS_A ="tcp://192.0.2.1:26600"
+ADDRESS_B = "tcp://192.0.2.2:26600"
 BOOT = "6f1c2d3e-0000-4000-8000-000000000001"
 # The torchmonarch a driver imported, for the gate tests that build readings by hand.
 DRIVER = "0.7.0"
@@ -123,9 +123,9 @@ def test_a_reading_that_is_not_an_id_never_becomes_a_dial(value):
 def test_the_prime_names_each_address_the_way_monarch_spells_a_channel():
     from monarch._rust_bindings.monarch_hyperactor.proc import ActorAddr
 
-    assert worker_proc_id.channel_addr(ADDRESS_A) == "tcp:10.0.0.1:26600"
-    assert worker_proc_id.channel_addr("tcp://[fd00::1]:26600") == "tcp:[fd00::1]:26600"
-    for address in (ADDRESS_A, "tcp://[fd00::1]:26600"):
+    assert worker_proc_id.channel_addr(ADDRESS_A) == "tcp:192.0.2.1:26600"
+    assert worker_proc_id.channel_addr("tcp://[2001:db8::1]:26600") == "tcp:[2001:db8::1]:26600"
+    for address in (ADDRESS_A, "tcp://[2001:db8::1]:26600"):
         ActorAddr(addr=worker_proc_id.channel_addr(address), proc_name="p", actor_name="a")
 
 

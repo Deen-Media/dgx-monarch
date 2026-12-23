@@ -1808,7 +1808,7 @@ def test_an_exact_repeat_of_a_cluster_fault_is_counted_not_reprinted(
     monkeypatch.setattr(mesh_safety, "_TEARDOWN_STATE", ({}, float("-inf"), 0))
     fault = ("Supervision event: actor <RootClientActor client> failed:\n"
              "  undeliverable message to cast.anon-0<abc>:castmessage<def>"
-             "@anon-0<abc>.tcp://10.0.0.1:26600:\n"
+             "@anon-0<abc>.tcp://192.0.2.1:26600:\n"
              "  \terror: delivery failure: ttl expired for cast.anon-0<abc>")
     for _ in range(9):
         hook(fault)

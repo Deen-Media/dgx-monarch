@@ -29,7 +29,7 @@ from dgx_monarch import (
 from dgx_monarch import mesh as mesh_mod
 from dgx_monarch.cli import listener_generation
 
-ADDRESS = "tcp://10.0.0.2:26600"
+ADDRESS = "tcp://192.0.2.2:26600"
 OLD_ID, NEW_ID = "aaaaaaaaaaaa0001", "bbbbbbbbbbbb0002"
 SOURCE = "/fake/cluster.toml"
 
@@ -64,7 +64,7 @@ def driver(isolated_environ, monkeypatch):
     monkeypatch.setattr(attach_trace, "_LAST_SEEN", {})
 
     config = ClusterConfig(
-        hosts=(HostConfig(name="h1", address=ADDRESS),), client_bind="tcp://10.0.0.1:0",
+        hosts=(HostConfig(name="h1", address=ADDRESS),), client_bind="tcp://192.0.2.1:0",
         auto_heal=False, transport_security="trusted_fabric", source=SOURCE)
     monkeypatch.setattr(monarch_launch, "prepare_driver", lambda _config: None)
     monkeypatch.setattr(mesh_mod, "_detect_comfy_dir", lambda _value: "/fake/comfy")

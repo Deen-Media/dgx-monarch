@@ -19,9 +19,9 @@ LINE = "nccl_lib=23007 nccl_sha=a1b2c3d4e5f6\n"
 
 
 def _cluster() -> ClusterConfig:
-    return ClusterConfig(hosts=(HostConfig(name="head", address="tcp://10.0.0.2:26600"),
-                                HostConfig(name="worker", address="tcp://10.0.0.3:26600")),
-                         client_bind="tcp://10.0.0.1:0")
+    return ClusterConfig(hosts=(HostConfig(name="head", address="tcp://192.0.2.2:26600"),
+                                HostConfig(name="worker", address="tcp://192.0.2.3:26600")),
+                         client_bind="tcp://192.0.2.1:0")
 
 
 def test_the_launcher_pins_the_legacy_backend():

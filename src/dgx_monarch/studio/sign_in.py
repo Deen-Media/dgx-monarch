@@ -333,7 +333,7 @@ def ssh_session_destination(environ: Mapping[str, str]) -> tuple[str, int | None
     """user@address from SSH_CONNECTION's third field, and its fourth field when it is not 22.
 
     None when SSH_CONNECTION is absent or malformed, or the destination fails
-    valid_ssh_destination (sshd can report fe80::1%eth0, which has a zone).
+    valid_ssh_destination (sshd reports a link-local address with its zone, such as %eth0).
     """
     fields = environ.get("SSH_CONNECTION", "").split()
     if len(fields) != 4 or not fields[3].isascii() or not fields[3].isdigit():
