@@ -13,6 +13,7 @@
     selected,
     comparison,
     artifacts,
+    omitted = 0,
     telemetry,
     history,
     presentation,
@@ -35,6 +36,8 @@
     selected: Artifact | null;
     comparison: Artifact | null;
     artifacts: Artifact[];
+    /** How many stored outputs, uploads and masks the snapshot's list leaves out. */
+    omitted?: number;
     telemetry: Telemetry;
     history: MetricSeries[];
     presentation?: Presentation;
@@ -56,7 +59,8 @@
     onconsent?: () => void;
   } = $props();
   // Uploads and masks have no job, and a live preview is a running job's approximate frame.
-  const outputs = $derived((artifacts ?? []).filter(isJobOutput).slice(0, 8));
+  const listed = $derived((artifacts ?? []).filter(isJobOutput));
+  const outputs = $derived(listed.slice(0, 8));
   /** Left and Right on a tile select the previous or next output, as a click does, and take focus. */
   function stepRecent(event: KeyboardEvent, index: number) {
     const target = recentStep(event, index, outputs.length);
@@ -101,6 +105,10 @@
         >{/each}{#if !outputs.length}<span class="muted">Completed outputs will appear here.</span
         >{/if}
     </div>
+    {#if listed.length > outputs.length}<p class="muted">
+        Showing {outputs.length} of {omitted ? 'at least ' : ''}{listed.length} outputs. Press View gallery
+        to see more.
+      </p>{/if}
   </div>
 </div>
 {#if showTelemetry}<TelemetryPanel

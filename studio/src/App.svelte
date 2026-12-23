@@ -407,6 +407,7 @@
           selected={tracker.shown}
           comparison={tracker.shownComparison}
           artifacts={connection.snapshot.artifacts}
+          omitted={connection.snapshot.omitted?.artifacts}
           telemetry={connection.snapshot.telemetry}
           history={connection.metricHistory}
           presentation={connection.capabilities.presentation}

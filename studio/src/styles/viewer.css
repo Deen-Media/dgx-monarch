@@ -372,6 +372,10 @@
 .recent-list > .muted {
   font-size: 10px;
 }
+.recent-strip > .muted {
+  margin: 10px 0 0;
+  font-size: 10px;
+}
 .telemetry-panel {
   width: 236px;
   flex-shrink: 0;

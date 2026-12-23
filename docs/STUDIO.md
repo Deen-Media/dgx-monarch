@@ -862,9 +862,13 @@ viewer, never the draft. A job this page submitted counts as new even when its
 submit reply was lost. After a reload Studio shows no result of a job that had
 already ended, so an earlier result never shows as new. The recent outputs
 strip shows previews of job outputs only: uploads, masks and live previews stay
-out of it, and an intermediate output carries a Preview label. The telemetry
-panel names this tab's job, or the newest active job, with its state and time,
-and while it runs the step count and node the status line shows; it never ties
+out of it, and an intermediate output carries a Preview label. It holds the
+newest eight and, when there are more in the snapshot, says so, as in "Showing
+8 of 23 outputs"; the Gallery has the others; clear Current project there to
+see every project's. Where the companion stores more outputs than the snapshot
+lists, that line says "at least". The telemetry panel names this tab's job, or
+the newest active job, with its state and time, and while it runs the step
+count and node the status line shows; it never ties
 the driver's last render to a job. The raw host sample stays closed until you
 open it.
 

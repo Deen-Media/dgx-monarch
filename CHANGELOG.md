@@ -1587,7 +1587,8 @@ sections after them list every change.
   opened from Library loads when it belongs to another project. An appended
   style no longer resets Library's project filter, and Edit on a saved style
   opens its prompt. The telemetry sample you inspect stays the same reading.
-  The LoRA list says when it shows only 100 entries. Review settings names the
+  The LoRA list says when it shows only 100 entries, and Recent Outputs when it
+  shows only the newest eight. Review settings names the
   seed inputs that another node feeds and the seed policy leaves as they are,
   and says when text with braces or comments goes out as typed, which ComfyUI's
   page would rewrite. The number of an Int node or a primitive that feeds only

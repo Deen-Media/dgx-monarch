@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import type { Artifact } from './contracts.ts';
 import { recentStep, type StepKey } from './recentOutputs.ts';
-import { componentFunctions, renderComponent } from './renderHarness.js';
+import { componentFunctions, renderComponent, visibleText } from './renderHarness.js';
 
 const key = (value: string, changes: Partial<StepKey> = {}): StepKey => ({
   key: value,
@@ -77,20 +77,11 @@ test('an arrow on a tile selects the next output, updates the viewer and moves f
   assert.deepEqual(selected, ['middle', 'oldest', 'middle']);
 });
 
-test('only the strip tiles listen for the arrows and the selected tile says it is pressed', async () => {
-  const source = await readFile(new URL('./views/WorkspaceOutput.svelte', import.meta.url), 'utf8');
-  assert.equal((source.match(/onkeydown=/g) ?? []).length, 1);
-  assert.match(
-    source,
-    /onclick=\{\(\) => onselect\(artifact\)\}\s+onkeydown=\{\(event\) => stepRecent\(event, index\)\}/,
-  );
-  const app = await readFile(new URL('./App.svelte', import.meta.url), 'utf8');
-  assert.doesNotMatch(app, /Arrow(Left|Right)/, 'no page-wide arrow shortcut');
-  const body = await renderComponent('./views/WorkspaceOutput.svelte', {
+const workspace = (properties: Record<string, unknown>) =>
+  renderComponent('./views/WorkspaceOutput.svelte', {
     client: { request: async () => ({}), thumbnail: async () => new Blob() },
-    selected: output('middle'),
+    selected: null,
     comparison: null,
-    artifacts: [output('newest'), output('middle'), output('oldest')],
     telemetry: {},
     history: [],
     connectionState: 'connected',
@@ -102,6 +93,51 @@ test('only the strip tiles listen for the arrows and the selected tile says it i
     oncompare: () => {},
     navigate: () => {},
     reuse: async () => {},
+    ...properties,
+  });
+
+test('the strip says how many outputs there are only when it leaves some out', async () => {
+  const outputs = (count: number) => Array.from({ length: count }, (_, i) => output(`o${i}`));
+  const upload = { ...output('upload'), job_id: null } as unknown as Artifact;
+  const strip = async (artifacts: Artifact[], omitted?: number) => {
+    const body = await workspace({ artifacts, omitted });
+    return visibleText(body.slice(body.indexOf('class="recent-strip"')));
+  };
+  const cut = await strip([...outputs(9), upload]);
+  assert.match(cut, /Showing 8 of 9 outputs\. Press View gallery to see more\./);
+  assert.match(cut, /o7\.png/);
+  assert.doesNotMatch(cut, /o8\.png/);
+  for (const [artifacts, omitted] of [
+    [outputs(8), 0],
+    [[...outputs(8), upload], 0],
+    [[], 0],
+    [outputs(8), 5], // what the snapshot leaves out can be uploads and masks alone
+  ] as const)
+    assert.doesNotMatch(await strip([...artifacts], omitted), /Showing/);
+  // The snapshot lists the newest rows only, so its count is the least there can be.
+  assert.match(await strip(outputs(9), 5), /Showing 8 of at least 9 outputs\./);
+});
+
+test('the workspace hands the strip the number of outputs its snapshot leaves out', async () => {
+  const app = await readFile(new URL('./App.svelte', import.meta.url), 'utf8');
+  assert.match(
+    app,
+    /<WorkspaceOutput[^>]*artifacts=\{connection\.snapshot\.artifacts\}\s+omitted=\{connection\.snapshot\.omitted\?\.artifacts\}/,
+  );
+});
+
+test('only the strip tiles listen for the arrows and the selected tile says it is pressed', async () => {
+  const source = await readFile(new URL('./views/WorkspaceOutput.svelte', import.meta.url), 'utf8');
+  assert.equal((source.match(/onkeydown=/g) ?? []).length, 1);
+  assert.match(
+    source,
+    /onclick=\{\(\) => onselect\(artifact\)\}\s+onkeydown=\{\(event\) => stepRecent\(event, index\)\}/,
+  );
+  const app = await readFile(new URL('./App.svelte', import.meta.url), 'utf8');
+  assert.doesNotMatch(app, /Arrow(Left|Right)/, 'no page-wide arrow shortcut');
+  const body = await workspace({
+    selected: output('middle'),
+    artifacts: [output('newest'), output('middle'), output('oldest')],
   });
   const pressed = [...body.matchAll(/aria-pressed="(true|false)" title="([^"]+)"/g)].map(
     ([, state, title]) => `${title}:${state}`,
