@@ -1416,6 +1416,14 @@ def test_an_unlisted_proc_root_with_no_ledger_keeps_the_dirty_latch(monkeypatch,
     assert handle.teardown_complete is not True
 
 
+def _join_probe_threads():
+    """A probe thread logs its answer after its runner returned, so wait for the thread itself."""
+    for thread in threading.enumerate():
+        if thread.name.startswith("dgxm-liveness-"):
+            thread.join(timeout=30.0)
+            assert not thread.is_alive()
+
+
 def test_probe_fleet_overlaps_hosts_preserves_order_and_bounds_silent_host(monkeypatch):
     # 1. Simultaneous entry (barrier impossible under sequential loop) and reversed completion order.
     barrier = threading.Barrier(2)
@@ -1425,9 +1433,9 @@ def test_probe_fleet_overlaps_hosts_preserves_order_and_bounds_silent_host(monke
 
     def concurrent_runner(_config, host, _script, *, timeout=None):
         del timeout
-        barrier.wait(timeout=2.0)
+        barrier.wait(timeout=30.0)
         if host.address == ADDRESS_A:
-            assert second_done.wait(timeout=2.0)
+            assert second_done.wait(timeout=30.0)
             return SimpleNamespace(stdout=_line(loop_gens=(gen_a,)), stderr="", returncode=0)
         out = SimpleNamespace(stdout=_line(actors=1, loop_gens=(gen_b,)), stderr="", returncode=0)
         second_done.set()
@@ -1440,23 +1448,31 @@ def test_probe_fleet_overlaps_hosts_preserves_order_and_bounds_silent_host(monke
     assert ev.loops == ((ADDRESS_A, (gen_a,)), (ADDRESS_B, (gen_b,)))
 
     # 2. Silent host hits the single fleet budget without hanging; alive still wins, gone becomes unknown.
+    # The budget runs out once the other host's thread has ended, so a busy machine cannot cut that answer too.
     for other_fields, expected in (({"actors": 1}, mesh_liveness.ALIVE), ({}, mesh_liveness.UNKNOWN)):
         release = threading.Event()
         late_done = threading.Event()
+        answered: list[threading.Thread] = []
 
-        def silent_runner(_config, host, _script, *, timeout=None, _other=other_fields, _rel=release, _done=late_done):
+        def silent_runner(_config, host, _script, *, timeout=None, _other=other_fields, _rel=release, _done=late_done,
+                          _answered=answered):
             del timeout
             if host.address == ADDRESS_A:
-                try:
-                    _rel.wait(timeout=5.0)
-                    return SimpleNamespace(stdout=_line(actors=1), stderr="", returncode=0)
-                finally:
-                    _done.set()
+                _rel.wait(timeout=10.0)
+                _done.set()
+                return SimpleNamespace(stdout=_line(actors=1), stderr="", returncode=0)
+            _answered.append(threading.current_thread())
             return SimpleNamespace(stdout=_line(**_other), stderr="", returncode=0)
 
-        ev_silent = mesh_liveness.probe_fleet(handle, runner=silent_runner, budget_s=0.05)
-        release.set()
-        assert late_done.wait(timeout=2.0)
+        def budget_clock(_answered=answered):
+            return 100.06 if _answered and not _answered[0].is_alive() else 100.0
+
+        with monkeypatch.context() as patched:
+            patched.setattr(mesh_liveness.time, "monotonic", budget_clock)
+            ev_silent = mesh_liveness.probe_fleet(handle, runner=silent_runner, budget_s=0.05)
+            assert not late_done.is_set()  # the probe returned while the silent host was still asked
+            release.set()
+            _join_probe_threads()
         expected_b = mesh_liveness.ALIVE if other_fields else mesh_liveness.GONE
         assert ev_silent.per_host == ((ADDRESS_A, mesh_liveness.UNKNOWN), (ADDRESS_B, expected_b))
         assert ev_silent.answer == expected
@@ -1472,6 +1488,7 @@ def test_probe_fleet_overlaps_hosts_preserves_order_and_bounds_silent_host(monke
         return SimpleNamespace(stdout=_line(), stderr="", returncode=0)
 
     ev_late = mesh_liveness.probe_fleet(handle, now=lambda: 0.0, runner=late_runner, budget_s=0.5)
+    _join_probe_threads()
     assert ev_late.per_host[0] == (ADDRESS_A, mesh_liveness.UNKNOWN)
     assert ev_late.answer == mesh_liveness.UNKNOWN
 
