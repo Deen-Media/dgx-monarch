@@ -204,12 +204,10 @@ def writable_cache_sets_the_reductions(model: Any, transformer_options: Any) -> 
     forward runs: the cache device is auto, the only one ComfyUI admits that
     cache for, and Linears of the model share an activation scale over the cfg
     ranks (NVFP4 without a static input scale, quant_activation_scale.py)."""
-    from .quant_activation_scale import coverage_of
+    from .cfg_scale_calls import shares_scale
 
     policy = (transformer_options or {}).get("qwen_image21_cache") or {}
-    coverage = coverage_of(model)
-    return (policy.get("device", "auto") == "auto" and coverage is not None
-            and coverage.wrapped > 0 and "cfg" in coverage.reducers)
+    return policy.get("device", "auto") == "auto" and shares_scale(model)
 
 
 def agree_on_writable_cache(arguments: dict, world: int) -> None:

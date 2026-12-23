@@ -172,11 +172,11 @@ DISPATCH_EXCLUDED = frozenset({"cfg"})  # sp stays: a rank holds part of its con
 def plan_for_call(plan: SharedScalePlan) -> SharedScalePlan:
     """Omit CFG reduction when each rank runs an independent stock cond call.
 
-    This applies to per-cond dispatch and to families whose CFG-pad forward
-    restores stock inputs when the original pair would not fold. Only those
-    families record ``cfg_pair_folds``. Reducing across CFG in these cases
-    would combine activation maxima that stock computes separately; retain
-    any SP reduction within each call.
+    This applies to per-cond dispatch and to a split call of a family whose
+    CFG-pad forward restores stock inputs, where the conditionings in that call
+    would not fold on one GPU (``cfg_scale_calls.split_call`` records it for each
+    call). Reducing across CFG in these cases would combine activation maxima
+    that stock computes separately; retain any SP reduction within each call.
     """
     if not plan.reducers:
         return plan

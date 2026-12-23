@@ -699,6 +699,12 @@
       "waivable": false
     },
     {
+      "site": "adapters/cfg_scale_calls.py::_refuse::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "adapters/chroma_cfg_pad.py::_chroma_cfg_pad_trim::UnsupportedModelError#0",
       "class": "P",
       "guard": null,

@@ -610,7 +610,7 @@ copied from historical evidence.
    [`worker_authorization.py:9-65`](../src/dgx_monarch/actor/worker_authorization.py#L9-L65 "anchor:verify_sample_artifact_authorization"), and
    [`worker_authorization.py:145-155`](../src/dgx_monarch/actor/worker_authorization.py#L145-L155 "anchor:assert_resident_artifact_identity"),
    with production call order at
-   [`sample_protocol.py:188-484`](../src/dgx_monarch/actor/sample_protocol.py#L188-L484 "anchor:run_sample").
+   [`sample_protocol.py:188-482`](../src/dgx_monarch/actor/sample_protocol.py#L188-L482 "anchor:run_sample").
    Driver and worker failures are covered by
    [`test_fleet.py:679-713`](../tests/test_fleet.py#L679-L713 "anchor:test_fleet_forces_stock_policy_until_exact_context_pass"),
    [`test_fleet.py:754-823`](../tests/test_fleet.py#L754-L823 "anchor:test_fleet_preserves_requested_policy_only_for_exact_context_pass"),

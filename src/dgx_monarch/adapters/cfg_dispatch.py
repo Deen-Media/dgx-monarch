@@ -61,36 +61,37 @@ def _record_path(path: str) -> None:
     log.info("cfg-parallel cond batch takes the %s path", path)
 
 
-_dispatching = False
+class _CallState:
+    """What this rank's model call in progress is to the calls ComfyUI makes on one
+    GPU. Compute is serialized on one thread, so one object a process suffices."""
+
+    dispatching = False  # inside this rank's own per-cond call
+    pair_folds = True    # the split call's conditionings share one call on one GPU
+
+
+_state = _CallState()
 
 
 def dispatch_in_progress() -> bool:
     """Whether this rank is inside its own per-cond call. The slice wrapper
-    reads it and passes such a call through: the rank owns every row already.
-    Compute is serialized on one thread, so a flag suffices."""
-    return _dispatching
+    reads it and passes such a call through: the rank owns every row already."""
+    return _state.dispatching
 
 
 @contextlib.contextmanager
 def _dispatch_scope() -> Iterator[None]:
-    global _dispatching
-    previous, _dispatching = _dispatching, True
+    previous, _state.dispatching = _state.dispatching, True
     try:
         yield
     finally:
-        _dispatching = previous
-
-
-# Whether this render's original (pre-pad) text lengths fold, which decides
-# nvfp4's cfg scale (docs/VALIDATION.md). Like `_dispatching`, a
-# module global set from a rank-replicated input and read with no collective.
-_cfg_pair_folds = True
+        _state.dispatching = previous
 
 
 def cross_attn_pair_folds(a: int, b: int) -> bool:
     """Comfy's `CONDCrossAttn.can_concat` length rule (comfy/conds.py): equal
     folds; unequal folds only at an LCM repeat of 4 or less. Models the length
-    axis alone, not that method's shape/device checks."""
+    axis alone, not that method's shape/device checks. The rule a cfg record or a
+    cfg pad needs before a family with such a text can take either (docs/DESIGN.md)."""
     if a == b:
         return True
     lo, hi = (a, b) if a < b else (b, a)
@@ -100,22 +101,17 @@ def cross_attn_pair_folds(a: int, b: int) -> bool:
 
 
 def record_cfg_pair_lengths(lengths: list[int]) -> None:
-    """Set `cfg_pair_folds` from this render's original text lengths, every
-    length against the first as `conds_fold` does. Called once per render
-    (`sample_protocol.run_sample`, as the default) and, where
-    `equalize_cond_lengths` runs (pure cfg, and only when
-    `cfg_dispatches_per_cond` is false), again by it: with the real lengths where
-    it pads for a family whose cfg-pad forward restores the stock call, with an
-    empty list (fold) otherwise."""
-    global _cfg_pair_folds
-    _cfg_pair_folds = (
-        all(cross_attn_pair_folds(lengths[0], length) for length in lengths[1:])
-        if lengths else True)
+    """Set `cfg_pair_folds` for the model call the cfg ranks are about to split,
+    from each of its rows' text length before the Worker's pad. Every family whose
+    cfg-pad forward restores ComfyUI's own call holds its text as `CONDRegular`,
+    which joins equal lengths only. An empty list, a call the Worker did not pad,
+    folds. adapters/cfg_scale_calls.py records it around each split call."""
+    _state.pair_folds = len(set(lengths)) < 2
 
 
 def cfg_pair_folds() -> bool:
     """The last `record_cfg_pair_lengths` answer; true (fold) by default."""
-    return _cfg_pair_folds
+    return _state.pair_folds
 
 
 def cond_group_bounds(count: int, world: int, rank: int) -> tuple[int, int]:
@@ -376,6 +372,8 @@ def make_cond_dispatch_wrapper(adapter: Adapter, *, sharded_weights: bool = Fals
     """
     key = getattr(adapter, "cfg_batch_constant", None)
 
+    from . import cfg_scale_calls
+
     def cond_dispatch_wrapper(executor, *args, **kwargs):
         bound = inspect.signature(executor.original).bind_partial(*args, **kwargs)
         conds = bound.arguments["conds"]
@@ -392,6 +390,8 @@ def make_cond_dispatch_wrapper(adapter: Adapter, *, sharded_weights: bool = Fals
             return executor(*bound.args, **bound.kwargs)
 
         _record_path("dispatch")
+        cfg_scale_calls.assert_own_calls(
+            bound.arguments["model"], running, x_in, world, getattr(adapter, "family", "model"))
         if sharded_weights:
             _refuse_split_hook_groups(running, getattr(adapter, "family", "model"))
         if any(len(entry) > 1 for entry in conds if entry):

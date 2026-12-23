@@ -84,18 +84,13 @@ def equalize_cond_lengths(adapter, positive, negative, latent_samples):
 
     Only pure-cfg topologies pad: under sp > 1 the USP kernels cannot apply
     the pad mask. The caller (actor/sample_protocol.py) gates on sp == 1 and
-    says what uly*+cfg* topologies take instead. Every call records
-    nvfp4's cfg fold fact (`cfg_dispatch.record_cfg_pair_lengths`): the original
-    lengths, before the pad, where this call pads for a family whose
-    `cfg_pad_restores_stock_call` is true, and otherwise an empty list, which
-    reads as a fold: the ranks of a pair left as it came split ComfyUI's own
-    call and share its scale.
+    says what uly*+cfg* topologies take instead, and leaves out the lists that
+    adapters/cfg_scale_calls.py keeps as they came (`keeps_own_calls`).
     """
-    from ..adapters import cfg_dispatch, cfg_pad_rows
+    from ..adapters import cfg_pad_rows
     rule = adapter.cfg_cond_padding
     entries = [*positive, *negative]
     lengths = [t.shape[1] for t in map(_cond_tensor, entries) if t is not None]
-    cfg_dispatch.record_cfg_pair_lengths([])
     if rule == "none" or not lengths:
         return positive, negative
     longest = max(lengths)
@@ -121,8 +116,6 @@ def equalize_cond_lengths(adapter, positive, negative, latent_samples):
            for entry in entries):
         log.info("cfg cond equalization skipped: a ControlNet reads the text as ComfyUI sends it")
         return positive, negative
-    if getattr(adapter, "cfg_pad_restores_stock_call", False):
-        cfg_dispatch.record_cfg_pair_lengths(lengths)
     if rule == "pad+mask":
         # Align the joint (text + image) key extent to a multiple of 8 with
         # masked-out extra columns: same math, and an odd extent drives cudnn's

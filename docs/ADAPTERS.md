@@ -146,12 +146,12 @@ one length, is still refused.
 
 One limit: where the calls do not all divide and one of them holds
 conditionings of both ranks, a rank's calls hold fewer conditionings than
-ComfyUI's. The outputs are the same with plain weights. With NVFP4 weights
-whose activation scale is measured on each call, each rank measures it over its
-own conditionings and not over the whole call. Two prompts and one negative,
-where the negative has the length of one of the prompts, are such a list:
-ComfyUI makes one call of one prompt and one of the other prompt with the
-negative.
+ComfyUI's. The outputs are the same with plain weights. NVFP4 weights whose
+activation scale is measured on each call would get another scale on each rank
+than one GPU takes over the whole call, so such a step refuses there, class P
+(`cfg_scale_calls.assert_own_calls`). Two prompts and one negative, where the
+negative has the length of one of the prompts, are such a list: ComfyUI makes
+one call of one prompt and one of the other prompt with the negative.
 
 The dispatch costs one all-gather of `world * ceil(conds / world)` latent-sized
 tensors per sampler step. Where Qwen Image 2.1's older prefix cache is on and
@@ -225,6 +225,18 @@ otherwise be a call of its own, which cfg2 refuses, and so is one whose two
 sides run the same lengths at different steps. Radiance, whose pixel-space
 latent takes no pad, renders a list that agrees on cfg2, and `auto` reads the
 same facts from the sampler's tag, so it keeps cfg2 for it.
+
+Where NVFP4 Linears share an activation scale over the cfg ranks, no list of
+more than one prompt a side is padded, unless an entry has a hook group, gligen
+boxes or the default mark: which entries share a call can change from step to
+step with their timestep ranges, and a padded call can stand for several of
+ComfyUI's. A padded pair settles its scale on each model call from the entries
+in it (`adapters/cfg_scale_calls.py`): one length and the ranks share one
+scale, a length on each rank and each keeps its own, anything else and the step
+refuses, class P. The families that pad hold their text as `CONDRegular`, so a
+length and its double are two calls. `tests/test_cfg2_step_scales_comfy.py`
+holds Chroma, Qwen-Image, Mage-Flow and Lens to one GPU's outputs on both sides
+of a step boundary, with and without a ControlNet.
 
 A pair with a ControlNet is not padded on any family. ComfyUI runs the
 ControlNet before the model's forward, on the text of the call it makes

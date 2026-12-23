@@ -1624,9 +1624,13 @@ Read this before the first update from 1.4.0, in this order. An install on
     pair carries a ControlNet. On cfg2, an NVFP4 file with no static input
     scale of Krea 2, Qwen-Image, Mage-Flow or Lens does so too where several
     combined prompts of different length meet a negative of the same lengths,
-    such as their Conditioning Zero Out copy. So does an NVFP4 Kandinsky 5
-    file, and on
-    ComfyUI 0.48.0 and later an NVFP4 MiniMax H3 or MiniMax-H3-Image file, on a
+    such as their Conditioning Zero Out copy. So does such a file of these, of
+    Z-Image or of Kandinsky 5 where one text of the pair is twice, three or
+    four times as long as the other, or 3 to 2 or 4 to 3, where the texts that
+    run change length between timestep ranges, and where as many negatives of
+    other lengths meet several combined prompts. So does an NVFP4 Kandinsky 5
+    file, and on ComfyUI 0.48.0 and later an NVFP4 MiniMax H3 or
+    MiniMax-H3-Image file, on a
     sequence-parallel topology with more than 8,192 rows in total and at most
     8,192 on each rank. On ComfyUI 0.47.0 and later, so does an NVFP4 FLUX file
     with no static input scale and UltraTex token masks on `uly2`, with more

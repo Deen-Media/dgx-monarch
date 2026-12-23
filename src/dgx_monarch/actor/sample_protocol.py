@@ -392,15 +392,11 @@ def run_sample(
     # under comfy's own repeat rule where it allows; otherwise they take the
     # per-cond dispatch (adapters/cfg_dispatch.py), and they reach the cfg
     # wrapper's typed error only where that dispatch also declines.
-    from ..adapters import adapter_for, cfg_dispatch, cfg_pad_rows
+    from ..adapters import adapter_for, cfg_pad_rows, cfg_scale_calls
     from ..adapters.cfg_parallel import cfg_dispatches_per_cond
     from ..family_select import override_for_worker
 
-    # Fold, and no stamp, are this render's defaults. Where equalize_cond_lengths
-    # pads, it records the real lengths in its place for a family whose cfg pad
-    # restores the stock call (cfg_pad_restores_stock_call), and notes a pair it
-    # stamped.
-    cfg_dispatch.record_cfg_pair_lengths([])
+    # No stamp is this render's default; equalize_cond_lengths notes a pair it stamped.
     cfg_pad_rows.record_render(None)
     family_override = override_for_worker(worker)
     sp_degree = int(worker.topology.get("ulysses", 1)) * int(worker.topology.get("ring", 1))
@@ -417,15 +413,15 @@ def run_sample(
             # will run, size tags applied, by shape arithmetic: no second fixed
             # latent beside the sampler's own, and no second fix.
             latent_samples = latent_outputs.fixed_latent_grid(patcher, request["latent"])
-        if request.get("positive") is not None:
-            request["positive"], request["negative"] = equalize_cond_lengths(
-                adapter, request["positive"], request["negative"], latent_samples)
-        else:
+        sides: dict | None = request
+        if request.get("positive") is None:
             # SamplerCustom path: conds live inside the guider spec.
             guider_spec = request.get("guider") or {}
-            if guider_spec.get("kind") == "cfg":
-                guider_spec["positive"], guider_spec["negative"] = equalize_cond_lengths(
-                    adapter, guider_spec["positive"], guider_spec["negative"], latent_samples)
+            sides = guider_spec if guider_spec.get("kind") == "cfg" else None
+        if sides is not None and not cfg_scale_calls.keeps_own_calls(
+                patcher.model, sides["positive"], sides["negative"]):
+            sides["positive"], sides["negative"] = equalize_cond_lengths(
+                adapter, sides["positive"], sides["negative"], latent_samples)
 
     from .comfy_bridge import gpu_load_seconds_reset
     from .comfy_ephemeral import ephemeral_models_released

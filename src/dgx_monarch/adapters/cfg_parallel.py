@@ -364,7 +364,7 @@ def make_cfg_parallel_wrapper(adapter: Adapter):
     assert_cfg_parallel_supported(adapter, 2)
 
     def cfg_parallel_wrapper(executor, *args, **kwargs):
-        from . import cfg_pad_rows
+        from . import cfg_pad_rows, cfg_scale_calls
         from .cfg_dispatch import dispatch_in_progress
 
         if cfg_pad_rows.TEXT_ROWS in kwargs:
@@ -444,12 +444,14 @@ def make_cfg_parallel_wrapper(adapter: Adapter):
                 bound.arguments[name] = _slice_forward_argument(
                     name, value, batch, world, rank)
 
-        # Read from facts every rank shares, so all of them exchange or none does.
-        if "prefix_cache" in signature.parameters and cache_agreement.writable_cache_sets_the_reductions(
-                executor.class_obj, transformer_options):
-            cache_agreement.agree_on_writable_cache(bound.arguments, world)
-        with cache_agreement.whole_call(executor, batched, transformer_options):
-            local = executor(*bound.args, **bound.kwargs)
+        call = {**batched, **(variadic_kwargs or {})}
+        with cfg_scale_calls.split_call(getattr(executor, "class_obj", None), adapter, call, world):
+            # Read from facts every rank shares, so all of them exchange or none does.
+            if "prefix_cache" in signature.parameters and cache_agreement.writable_cache_sets_the_reductions(
+                    executor.class_obj, transformer_options):
+                cache_agreement.agree_on_writable_cache(bound.arguments, world)
+            with cache_agreement.whole_call(executor, batched, transformer_options):
+                local = executor(*bound.args, **bound.kwargs)
         return _all_gather_cfg(local)
 
     return cfg_parallel_wrapper

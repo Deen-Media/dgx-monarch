@@ -14,6 +14,24 @@ from ..refusal import RefusalClass, refusal
 from .base import UnsupportedModelError
 
 
+def padded_text_lengths(text_len: int, attention_mask: torch.Tensor) -> torch.Tensor | None:
+    """Each batch row's text length before the equalizer's pad, read from its bias, or
+    None for a mask the equalizer did not make (``_chroma_cfg_pad_trim`` has the rule)."""
+    bias = attention_mask.reshape(attention_mask.shape[0], -1)
+    if bias.shape[-1] < text_len:
+        return None
+    text_zone, image_zone = bias[:, :text_len], bias[:, text_len:]
+    real = text_zone == 0
+    if (image_zone.numel() and bool((image_zone != 0).any())) or not bool(
+            (real | (text_zone <= torch.finfo(torch.float16).min)).all()):
+        return None
+    lengths = real.sum(dim=1)
+    is_prefix = real == (
+        torch.arange(text_len, device=real.device).unsqueeze(0) < lengths.unsqueeze(1)
+    )
+    return lengths if bool(is_prefix.all()) else None
+
+
 def _chroma_cfg_pad_trim(context: torch.Tensor, attention_mask):
     """Undo the cfg2 equalizer's trailing text pad and joint-key bias.
 
@@ -39,19 +57,8 @@ def _chroma_cfg_pad_trim(context: torch.Tensor, attention_mask):
     if attention_mask is None:
         return context, None
     text_len = context.shape[1]
-    bias = attention_mask.reshape(attention_mask.shape[0], -1)
-    if bias.shape[-1] < text_len:
-        return context, attention_mask
-    text_zone, image_zone = bias[:, :text_len], bias[:, text_len:]
-    real = text_zone == 0
-    if (image_zone.numel() and bool((image_zone != 0).any())) or not bool(
-            (real | (text_zone <= torch.finfo(torch.float16).min)).all()):
-        return context, attention_mask
-    lengths = real.sum(dim=1)
-    is_prefix = real == (
-        torch.arange(text_len, device=real.device).unsqueeze(0) < lengths.unsqueeze(1)
-    )
-    if not bool(is_prefix.all()):
+    lengths = padded_text_lengths(text_len, attention_mask)
+    if lengths is None:
         return context, attention_mask
     rows = int(lengths[0])
     if bool((lengths != rows).any()):

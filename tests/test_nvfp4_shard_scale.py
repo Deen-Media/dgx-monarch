@@ -625,15 +625,18 @@ def test_a_pair_that_would_not_fold_drops_the_cfg_reducer_at_pure_cfg2():
     assert applied == ["cfg"]
 
 
-def test_an_lcm_repeat_at_the_cap_keeps_the_cfg_reducer():
-    """44/44 (equal) and a pair at an LCM repeat of 4 both fold and keep cfg;
-    only a repeat past 4 drops it."""
+def test_only_equal_lengths_keep_the_cfg_reducer():
+    """The families that pad hold their text as CONDRegular, which ComfyUI joins at
+    equal lengths only. The repeat rule of CONDCrossAttn is not theirs."""
     reducers, applied = _naming_reducers()
     tree = _Tree(proj=_Linear())
     qas.install(tree, {"cfg": 2}, family="chroma", reducers=reducers)
     x = torch.randn(8, 4, dtype=torch.bfloat16)
 
-    cfg_dispatch.record_cfg_pair_lengths([2, 8])  # lcm repeat 4, at the cap
+    cfg_dispatch.record_cfg_pair_lengths([2, 8])
+    tree.proj(x)
+    assert applied == []
+    cfg_dispatch.record_cfg_pair_lengths([8, 8])
     tree.proj(x)
     assert applied == ["cfg"]
 

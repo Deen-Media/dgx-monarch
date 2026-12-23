@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from dgx_monarch.actor.sampling import equalize_cond_lengths
-from dgx_monarch.adapters import cfg_dispatch, cfg_pad_rows
+from dgx_monarch.adapters import cfg_dispatch, cfg_pad_rows, cfg_scale_calls
 from dgx_monarch.adapters.base import UnsupportedModelError
 from dgx_monarch.adapters.cfg_parallel import (
     _leading_batch,
@@ -18,8 +18,8 @@ from dgx_monarch.adapters.pixeldit import Ideogram4Adapter
 
 @pytest.fixture(autouse=True)
 def _cfg_pair_folds_starts_true():
-    """equalize_cond_lengths records a fold fact as a side effect, so every
-    test here starts and ends at the default, whatever an earlier one recorded."""
+    """Every test here starts and ends at the default fold fact, whatever an
+    earlier one recorded."""
     cfg_dispatch.record_cfg_pair_lengths([])
     yield
     cfg_dispatch.record_cfg_pair_lengths([])
@@ -285,7 +285,6 @@ def test_equalize_leaves_a_pair_with_a_controlnet_unpadded(rule):
             entry[1]["control"] = value
         out_pos, out_neg = equalize_cond_lengths(adapter, pos, neg, latent)
         assert out_pos is pos and out_neg is neg
-        assert cfg_dispatch.cfg_pair_folds() is True  # nothing was padded
     pos, neg = _cond(9), _cond(4)
     neg[0][1]["control"] = None  # the key alone is no ControlNet
     out_pos, out_neg = equalize_cond_lengths(adapter, pos, neg, latent)
@@ -298,7 +297,6 @@ def test_a_masked_list_left_as_it_came_shares_the_scale_of_comfyuis_calls():
     adapter = _FakeAdapter("pad+mask", restores_stock_call=True)
     out_pos, out_neg = equalize_cond_lengths(adapter, pos, neg, torch.zeros(1, 4, 8, 8))
     assert out_pos is pos and out_neg is neg
-    assert cfg_dispatch.cfg_pair_folds() is True
 
 
 # What ComfyUI joins or schedules a conditioning by, beside its text rows and a ControlNet.
@@ -320,7 +318,6 @@ def test_equalize_leaves_two_sides_of_the_same_lengths_as_they_came(rule):
                 entry[1].update(on_both)
             out_pos, out_neg = equalize_cond_lengths(adapter, pos, neg, latent)
             assert out_pos is pos and out_neg is neg
-            assert cfg_dispatch.cfg_pair_folds() is True
     # A distilled guidance or a pooled vector on one side alone changes no call.
     pos, neg = [*_cond(9), *_cond(4)], [*_cond(9), *_cond(4)]
     pos[0][1].update(guidance=3.5, pooled_output=torch.zeros(1, 8))
@@ -409,28 +406,90 @@ def test_record_cfg_pair_lengths_checks_every_length_against_the_first():
     assert cfg_dispatch.cfg_pair_folds() is True
 
 
-def test_equalize_records_the_fold_fact_from_the_original_lengths():
-    """The decision reads the lengths before any pad, not the padded shapes
-    the family rule produces: a pad that makes 100/28 read as 100/100 must
-    not make this read True."""
-    trimmer = _FakeAdapter("pad+mask", restores_stock_call=True)
-    equalize_cond_lengths(trimmer, _cond(100), _cond(28), torch.zeros(1, 4, 8, 8))
-    assert cfg_dispatch.cfg_pair_folds() is False
-    equalize_cond_lengths(trimmer, _cond(44), _cond(44), torch.zeros(1, 4, 8, 8))
+def _nvfp4_model():
+    """A model with one NVFP4 Linear that shares its activation scale over the cfg ranks."""
+    from dgx_monarch.adapters import quant_activation_scale
+
+    model = torch.nn.Module()
+    coverage = quant_activation_scale.ScaleCoverage(
+        family="fake", reducers=("cfg",), wrapped=1, declined=0, shard_dependent=1, enabled=True)
+    setattr(model, quant_activation_scale.COVERAGE_ATTR, coverage)
+    return model
+
+
+def _stamped(*rows):
+    return {"context": torch.zeros(len(rows), max(rows), 4), cfg_pad_rows.TEXT_ROWS: torch.tensor(rows)}
+
+
+def _folds(adapter, arguments, model=None, world=2):
+    """What a split call's layers read of it, and that nothing of it stays behind."""
+    with cfg_scale_calls.split_call(model or _nvfp4_model(), adapter, arguments, world):
+        folds = cfg_dispatch.cfg_pair_folds()
     assert cfg_dispatch.cfg_pair_folds() is True
+    return folds
+
+
+def test_a_padded_call_shares_a_scale_where_one_gpu_makes_one_call_of_it():
+    """The lengths are those before the pad, of the conditionings in this very call: ComfyUI
+    joins equal lengths and no others, a length and its double included."""
+    adapter = _FakeAdapter("pad", restores_stock_call=True)
+    assert _folds(adapter, _stamped(44, 44)) is True
+    assert _folds(adapter, {"context": torch.zeros(2, 44, 4)}) is True    # not padded
+    for rows in ((100, 28), (48, 24), (40, 40, 24, 24)):
+        assert _folds(adapter, _stamped(*rows)) is False, rows
+    for rows in ((40, 24, 24, 40), (40, 24, 32, 32), (40, 40, 40, 24)):
+        with pytest.raises(UnsupportedModelError, match="this NVFP4 file") as caught:
+            _folds(adapter, _stamped(*rows))
+        assert "[dgxm:P]" in str(caught.value)
+        assert _folds(adapter, _stamped(*rows), torch.nn.Module()) is True   # no layer shares a scale
+    # Three ranks, two of them with halves of one call: a scale over all three is not that call's.
+    with pytest.raises(UnsupportedModelError, match="this NVFP4 file"):
+        _folds(adapter, _stamped(40, 40, 24), world=3)
+
+
+def test_chromas_padded_call_is_read_from_its_mask():
+    trimmer, latent = _FakeAdapter("pad+mask", restores_stock_call=True), torch.zeros(1, 4, 8, 8)
+    for rows, folds in (((100, 28), False), ((44, 22), False), ((44, 44), True)):
+        sides = equalize_cond_lengths(trimmer, _cond(rows[0]), _cond(rows[1]), latent)
+        arguments = {"context": torch.cat([side[0][0] for side in sides])}
+        if "attention_mask" in sides[0][0][1]:
+            arguments["attention_mask"] = torch.cat([side[0][1]["attention_mask"] for side in sides])
+        assert _folds(trimmer, arguments) is folds, rows
 
 
 @pytest.mark.parametrize("rule", ["none", "pad", "pad+mask"])
 def test_a_family_that_keeps_the_pad_keeps_the_shared_scale(rule):
     """Only a family whose cfg-pad forward trims back to stock's own call
-    reads the original pair's fold. One that kept the pad would run every cfg
-    rank on the padded batch, which no single-GPU call makes either, so its
-    fold fact stays true and it keeps the cfg reducer. A family that pads
-    nothing (Flux, LongCat) leaves an unequal pair to the per-cond dispatch,
-    which drops the reducer itself."""
-    latent = None if rule == "none" else torch.zeros(1, 4, 8, 8)
-    equalize_cond_lengths(_FakeAdapter(rule), _cond(100), _cond(28), latent)
-    assert cfg_dispatch.cfg_pair_folds() is True
+    reads the lengths before the pad. One that kept the pad would run every cfg
+    rank on the padded batch, which no single-GPU call makes either, so it keeps
+    the cfg reducer. A family that pads nothing (Flux, LongCat) leaves an unequal
+    pair to the per-cond dispatch, which drops the reducer itself."""
+    adapter = _FakeAdapter(rule)
+    pos, neg = equalize_cond_lengths(adapter, _cond(100), _cond(28), torch.zeros(1, 4, 8, 8))
+    if rule == "none":
+        assert (pos[0][0].shape[1], neg[0][0].shape[1]) == (100, 28)
+        return
+    arguments = {"context": torch.cat([pos[0][0], neg[0][0]])}
+    if rule == "pad+mask":
+        arguments["attention_mask"] = torch.cat([pos[0][1]["attention_mask"], neg[0][1]["attention_mask"]])
+    assert _folds(adapter, arguments) is True
+
+
+def test_a_list_keeps_comfyuis_calls_where_nvfp4_layers_share_a_scale(monkeypatch):
+    """The pad would put several of ComfyUI's calls in one. A pair of one prompt a side keeps
+    it, and so does an entry that cfg2 refuses without it."""
+    from dgx_monarch.adapters import cfg_scale_calls
+
+    def padded(pos, neg, scale_shared=True):
+        monkeypatch.setattr(cfg_scale_calls, "shares_scale", lambda _model: scale_shared)
+        return not cfg_scale_calls.keeps_own_calls(object(), pos, neg)
+
+    assert not padded([*_cond(9), *_cond(4)], _cond(6)) and not padded(_cond(9), [*_cond(9), *_cond(4)])
+    assert padded([*_cond(9), *_cond(4)], _cond(6), scale_shared=False) and padded(_cond(9), _cond(4))
+    for key, value in (("hooks", object()), ("default", True), ("gligen", ("position", object(), []))):
+        held = [*_cond(9), *_cond(4)]
+        held[0][1][key] = value
+        assert padded(held, _cond(6)), key
 
 
 def test_the_measured_trimming_families_declare_it():
@@ -453,9 +512,9 @@ def test_the_measured_trimming_families_declare_it():
         assert cls.cfg_pad_restores_stock_call is False, cls.__name__
 
 
-def test_both_ranks_derive_the_fold_fact_from_the_shipped_conds_alone(monkeypatch):
-    """Rank replicated: the fact comes only from lengths every rank's request
-    carries, never from this rank's own identity."""
+def test_both_ranks_derive_the_fold_fact_from_the_whole_call_alone(monkeypatch):
+    """Rank replicated: the fact comes only from the call every rank holds
+    before the split, never from this rank's own identity."""
     import dgx_monarch.adapters.base as base
 
     def _boom(*_a, **_k):
@@ -465,13 +524,8 @@ def test_both_ranks_derive_the_fold_fact_from_the_shipped_conds_alone(monkeypatc
     monkeypatch.setattr(base, "sp_rank", _boom, raising=False)
     monkeypatch.setattr(base, "cfg_world", _boom, raising=False)
 
-    pos, neg = _cond(100), _cond(28)
-    seen = set()
-    for _rank in (0, 1):
-        equalize_cond_lengths(_FakeAdapter("pad+mask", restores_stock_call=True),
-                              pos, neg, torch.zeros(1, 4, 8, 8))
-        seen.add(cfg_dispatch.cfg_pair_folds())
-    assert seen == {False}
+    adapter = _FakeAdapter("pad", restores_stock_call=True)
+    assert {_folds(adapter, _stamped(100, 28)) for _rank in (0, 1)} == {False}
 
 
 # The forward cuts the Worker's pad by each entry's stamped row count

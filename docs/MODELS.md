@@ -3078,8 +3078,12 @@ Runtime Gate authorization and model fidelity are separate, as the status
 legend explains.
 
 The shared NVFP4 activation scale follows the conditioning calls stock
-ComfyUI makes, and it does not lift a family's accuracy refusal
-([docs/TROUBLESHOOTING.md #95](TROUBLESHOOTING.md#95-a-sharded-nvfp4-render-refuses-with-a-waiver-card-about-activation-scales)). Set `shared_act_scale` in cluster.toml
+ComfyUI makes at each step, and it does not lift a family's accuracy refusal
+([docs/TROUBLESHOOTING.md #95](TROUBLESHOOTING.md#95-a-sharded-nvfp4-render-refuses-with-a-waiver-card-about-activation-scales)).
+On cfg2 a step refuses, class P, where ComfyUI joins a prompt and the negative in
+one call and another prompt keeps the ranks from an even split of all calls, as
+two prompts of different length do when the negative has the length of one of
+them. Set `shared_act_scale` in cluster.toml
 `[worker_args]` or on the Init node; every Worker reads it from the worker args
 the driver sends, an absent key reading on, because it decides whether a rank
 issues a collective, and since 1.5.0

@@ -30,7 +30,14 @@ import torch
 
 import test_cfg2_unequal_pairs_comfy as pairs
 from dgx_monarch.actor.sampling import equalize_cond_lengths
-from dgx_monarch.adapters import adapter_for, cfg_dispatch, cfg_pad_rows, cfg_parallel, quant_activation_scale
+from dgx_monarch.adapters import (
+    adapter_for,
+    cfg_dispatch,
+    cfg_pad_rows,
+    cfg_parallel,
+    cfg_scale_calls,
+    quant_activation_scale,
+)
 from pad_rows_comfy_helpers import fill_parameters, same
 from real_comfy_helpers import real_comfy
 
@@ -68,16 +75,13 @@ def comfy():
 
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
-    """One CPU thread, and the two facts the pad records left as they were found."""
+    """One CPU thread, and what the pad records of a render left as it was found."""
     threads = torch.get_num_threads()
     torch.set_num_threads(1)
     for name, entry in MODELS.items():
         monkeypatch.setitem(pairs.MODELS, name, entry[:3])
-    monkeypatch.setattr(cfg_dispatch, "_dispatching", False)   # two ranks on threads share this flag
-    cfg_dispatch.record_cfg_pair_lengths([])
     cfg_pad_rows.record_render(None)
     yield
-    cfg_dispatch.record_cfg_pair_lengths([])
     cfg_pad_rows.record_render(None)
     torch.set_num_threads(threads)
 
@@ -202,9 +206,19 @@ def _peak_reading_patcher(comfy, name):
     return patcher
 
 
-def _two_ranks_at_once(comfy, monkeypatch, name, positive, negative, x):
+def _with_its_own_control(*sides):
+    """The two sides with a copy of their ControlNet, which keeps its hint on itself, so that
+    a rank on a thread of its own does not meet its peer's. Entries that share one still do."""
+    copies: dict = {}
+    return [[[text, {**extras, **({"control": copies.setdefault(id(extras["control"]), extras["control"].copy())}
+                                  if extras.get("control") is not None else {})}]
+             for text, extras in side] for side in sides]
+
+
+def _two_ranks_at_once(comfy, monkeypatch, name, positive, negative, x, sharded_weights=False, steps=(0.5,)):
     """Both ranks of a cfg2 render on two threads, each with its own model, so that a rank's
-    peak meets its peer's in the middle of a call. Returns each rank's outputs and calls."""
+    peak meets its peer's in the middle of a call. Returns each rank's outputs and calls,
+    those of one render's steps one after another."""
     here, meet, slots = threading.local(), threading.Barrier(2, timeout=60), [None, None]
 
     def exchange(value):
@@ -218,6 +232,8 @@ def _two_ranks_at_once(comfy, monkeypatch, name, positive, negative, x):
         monkeypatch.setattr(module, "cfg_world", lambda: 2)
         monkeypatch.setattr(module, "cfg_rank", lambda: here.rank)
     monkeypatch.setattr(cfg_parallel, "_all_gather_cfg", lambda part: torch.cat(exchange(part)))
+    # A rank is a process of its own, so each thread holds its own state of the call in progress.
+    monkeypatch.setattr(cfg_dispatch, "_state", type("_Rank", (type(cfg_dispatch._state), threading.local), {})())
     results: list = [None, None]
     patchers = [_peak_reading_patcher(comfy, name) for _rank in (0, 1)]
 
@@ -231,10 +247,13 @@ def _two_ranks_at_once(comfy, monkeypatch, name, positive, negative, x):
             quant_activation_scale.install(
                 patcher.model.diffusion_model, {"cfg": 2}, family=adapter.family,
                 reducers={"cfg": lambda peak: torch.maximum(*exchange(peak))})
-            sides = equalize_cond_lengths(adapter, positive, negative, x)
+            sides = _with_its_own_control(positive, negative)
+            if not cfg_scale_calls.keeps_own_calls(patcher.model, *sides):  # as actor/sample_protocol.py does
+                sides = equalize_cond_lengths(adapter, *sides, x)
             cfg_parallel.install_cfg_parallel_wrapper(adapter, options)
-            cfg_dispatch.install_cond_dispatch_wrapper(adapter, options, sharded_weights=False)
-            results[rank] = pairs._run(comfy[:6], patcher, *sides, x, options)
+            cfg_dispatch.install_cond_dispatch_wrapper(adapter, options, sharded_weights=sharded_weights)
+            runs = [pairs._run(comfy[:6], patcher, *sides, x, options, step) for step in steps]
+            results[rank] = tuple([item for run in runs for item in run[part]] for part in (0, 1))
         except BaseException as error:  # raised in the test below
             results[rank] = error
             meet.abort()

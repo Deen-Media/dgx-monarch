@@ -220,7 +220,11 @@ sections after them list every change.
   carries a ControlNet. On cfg2, an NVFP4 file with no static input scale of
   Krea 2, Qwen-Image, Mage-Flow or Lens does so too where several combined
   prompts of different length meet a negative of the same lengths, such as
-  their Conditioning Zero Out copy. So does an NVFP4 Kandinsky 5 file, and on
+  their Conditioning Zero Out copy. So does such a file of these, of Z-Image or
+  of Kandinsky 5 where one text of the pair is twice, three or four times as
+  long as the other, or 3 to 2 or 4 to 3, where the texts that run change
+  length between timestep ranges, and where as many negatives of other lengths
+  meet several combined prompts. So does an NVFP4 Kandinsky 5 file, and on
   ComfyUI 0.48.0 and later an NVFP4 MiniMax H3 or MiniMax-H3-Image file, on a
   sequence-parallel topology with more than 8,192 rows in total and at most
   8,192 on each rank. On ComfyUI 0.47.0 and later, so does an NVFP4 FLUX file
@@ -3729,6 +3733,28 @@ sections after them list every change.
   Radiance: they now render it. Proved on CPU with ComfyUI's own classes at toy
   size on 0.45.0, 0.49.1 and master, for Chroma, Qwen-Image, Mage-Flow and Lens;
   not compared on the pair yet.
+- On cfg2, an NVFP4 file with no static input scale now takes its activation
+  scales over the calls ComfyUI makes at each step. The Worker settled once a
+  render, from the whole list of prompts, whether the two ranks share a scale.
+  Three cases gave another picture than one GPU, with no message. Where a
+  prompt or a negative has a timestep range and the texts that run change
+  length at its end, the steps on one side of it took the wrong scale. Where
+  one text of the pair is twice, three or four times as long as the other, or 3
+  to 2 or 4 to 3, the ranks shared a scale, though ComfyUI makes two calls
+  there. And several combined prompts of different length against as many
+  negatives of other lengths were padded into one call, so a rank took one
+  scale for texts that ComfyUI runs apart. **Such a render of Krea 2,
+  Qwen-Image, Mage-Flow, Lens, Z-Image or Kandinsky 5 gives different pixels
+  once**; other weight formats keep theirs. Such a list is no longer padded for
+  such a file, and each rank runs ComfyUI's own calls, so two prompts and one
+  negative of three lengths, which cfg2 refused, now render. Where ComfyUI
+  joins a prompt and the negative in one call and another prompt keeps the
+  ranks from an even split, as with two prompts of different length and a
+  negative of the length of one of them, the step now refuses, class P, on
+  every family, where it took the wrong scale before. A negative with the
+  lengths of the prompts, a `uly2` topology or one GPU renders it. Proved on
+  CPU with ComfyUI's own classes at toy size, for Chroma, Qwen-Image, Mage-Flow
+  and Lens; not compared on the pair yet.
 - An FSDP quantized weight with rows, split at a size of zero or less, now
   refuses and names the size and the least one it takes. Before, that split
   never returned and grew without bound. A weight with no rows now refuses a
