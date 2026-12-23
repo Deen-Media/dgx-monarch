@@ -75,6 +75,27 @@ def test_studio_screenshot_is_a_small_png_at_the_documented_size():
     assert struct.unpack(">II", data[16:24]) == (1440, 900)
 
 
+def test_the_studio_records_say_which_bundle_was_seen_in_a_browser():
+    """BRANDING called an older bundle the one RESOURCE_SHA256 names, and the acceptance
+    record called an older browser round the last on the release's bundle."""
+    from dgx_monarch.studio.resource_hashes import RESOURCE_SHA256
+
+    shipped = {name: digest for name, digest in RESOURCE_SHA256.items() if name.startswith("studio/static/")}
+    [script] = [name.rsplit("/", 1)[-1] for name in shipped if name.endswith(".js")]
+    branding, qa, acceptance = (
+        " ".join((REPO / "docs" / name).read_text(encoding="utf-8").split())
+        for name in ("BRANDING.md", "STUDIO_INTERFACE_QA.md", "STUDIO_ACCEPTANCE.md"))
+    shown = dict(re.findall(r"\| `(studio/static/[^`]+)` \| `([0-9a-f]{64})` \|", branding))
+    assert len(shown) == 3
+    assert ("It shows an earlier bundle than the one this checkout ships" in branding) is (shown != shipped)
+    # A round on the shipped bundle names its script; until one does, both records say there is none.
+    # A note that the script has no browser run is not a round.
+    ran = script in re.sub(rf"`{re.escape(script)}`,? has no browser run", "", qa)
+    none_yet = "The bundle this checkout ships, which `RESOURCE_SHA256` names, has no recorded browser run yet"
+    for record in (qa, acceptance):
+        assert (none_yet in record) is (not ran)
+
+
 def test_branding_records_how_the_studio_screenshot_is_captured():
     flat = " ".join(BRANDING.read_text(encoding="utf-8").split())
     for phrase in ("dgxm-studio.png", "1440 by 900", ".workflow-actions input[type=file]", PROMPT,

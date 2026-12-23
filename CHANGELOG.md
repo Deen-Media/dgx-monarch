@@ -1317,6 +1317,15 @@ sections after them list every change.
   request again with conflict choices. Expanding numbers or adding indentation
   used to make some exports too large to import
   ([Studio](docs/STUDIO.md#state-reconciliation-and-limits)).
+- Studio lists every record it let you save. The companion counted a page's
+  records with each non-ASCII character escaped, and the save check counted
+  them as the browser does, so a catalog of accented or Chinese text could be
+  saved and then not shown whole.
+- Studio's preview ignores the old `mode` field of a saved style whatever it
+  holds, as the guide says; it refused any value but `append` and `template`.
+  A LoRA stack no longer fails a preview with HTTP 500 when the draft holds a
+  same-named input of another node, and an API workflow whose node inputs are
+  not an object is refused with the node's id, where it gave HTTP 500.
 - Studio's library import drops the earlier plan and its confirmation as soon
   as another file is chosen or another review starts. Each new plan needs a
   fresh confirmation, even when only the repair list changes. A refused

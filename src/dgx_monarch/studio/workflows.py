@@ -79,6 +79,9 @@ def graph_index(workflow: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
         prompt_nodes = api_prompt_nodes(workflow)
         if any(not isinstance(node["class_type"], str) for node in prompt_nodes.values()):
             raise WorkflowError("API node class_type must be a string")
+        for nid, node in prompt_nodes.items():
+            if not isinstance(node.get("inputs", {}), dict):
+                raise WorkflowError(f"Node {nid} inputs must be an object")
         nodes = {str(nid): {**node, "id": str(nid), "type": node["class_type"]}
                  for nid, node in prompt_nodes.items()}
         graphs["root"] = {"graph": {}, "nodes": nodes}

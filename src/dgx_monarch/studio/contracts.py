@@ -56,6 +56,16 @@ def canonical(value: Any) -> str:
         raise StudioError("invalid_json", "Only finite JSON values are accepted.") from exc
 
 
+def browser_json(value: Any) -> bytes:
+    """The compact UTF-8 JSON the browser's JSON.stringify writes: only a lone surrogate stays escaped.
+
+    Some floats take fewer bytes here than in the browser: 1e-05 for its
+    0.00001, 1e+16 for its 10000000000000000.
+    """
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+                      allow_nan=False).encode("utf-8", "backslashreplace")
+
+
 def digest(value: Any) -> str:
     return hashlib.sha256(canonical(value).encode()).hexdigest()
 

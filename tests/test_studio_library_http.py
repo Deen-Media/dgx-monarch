@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
 from contextlib import asynccontextmanager
 
@@ -118,6 +119,23 @@ def test_library_http_review_revision_idempotency_membership_and_project_filter(
             exported = await request("GET", "/library/export?project_id=project")
             assert exported["records"]["styles"][0]["revision"] == 2
             assert exported["artifact_references"][0]["id"] == "artifact"
+    asyncio.run(scenario())
+
+
+def test_a_record_page_is_sent_in_the_bytes_the_page_counts(tmp_path):
+    notes = "\u00e9\u753b\U0001f3a8" * 200 + "\ud800"
+
+    async def scenario():
+        async with companion(tmp_path) as (_store, browser, headers, request):
+            saved = await request("PUT", "/records/styles/style", json={"revision": 0, "data": {"notes": notes}})
+            response = await browser.get("/api/v1/records/styles", headers=headers)
+            body = await response.read()
+            assert response.status == 200 and response.content_type == "application/json"
+            # Read as a browser reads it: json.loads of the bytes would take a raw lone surrogate.
+            assert json.loads(body.decode("utf-8")) == {"next_offset": None, "records": [saved]}
+            assert saved["data"]["notes"] == notes
+            # 1,800 bytes of UTF-8 text would be 4,806 as escapes.
+            assert len(body) < 2200
     asyncio.run(scenario())
 
 

@@ -195,6 +195,15 @@ def test_api_prompt_roundtrip_validation_and_cycle(workflow, info):
         compile_workflow(prompt, info)
 
 
+@pytest.mark.parametrize("inputs", [[1], [["text"]], [], [["text", "ok"]], "text", 7, None])
+def test_api_node_inputs_must_be_an_object(workflow, info, inputs):
+    prompt = compile_workflow(workflow, info)
+    prompt["1"]["inputs"] = inputs
+    for read in (inspect_workflow, compile_workflow):
+        with pytest.raises(WorkflowError, match="Node 1 inputs must be an object"):
+            read(prompt, info)
+
+
 def test_video_output_and_duplicate_nodes(workflow, info):
     info["Sampler"]["output"] = ["VIDEO"]
     info["Save"]["input"]["required"]["image"] = ["VIDEO"]

@@ -128,8 +128,9 @@ on the bundle you intend to ship, with any WebDriver BiDi client:
 The current image was captured on 2026-10-22 with these steps in Mozilla
 Firefox 158.0, build 20261007201254, headless on Linux for arm64, at 1440 by
 900 and device pixel ratio 1. The profile held the three preferences of step 5;
-the fixture, companion and prompt were those of steps 3, 4 and 7. It shows the
-bundle that `RESOURCE_SHA256` names:
+the fixture, companion and prompt were those of steps 3, 4 and 7. It shows an
+earlier bundle than the one this checkout ships, the one `RESOURCE_SHA256`
+named on that date:
 
 | File | SHA-256 |
 |---|---|

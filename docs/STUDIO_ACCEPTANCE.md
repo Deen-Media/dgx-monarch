@@ -5,12 +5,15 @@ supported interface of DGX Monarch. That decision sets the product's status; it
 closes no gate below, and every open item and **NOT RUN** check stays open.
 What ran, and when: the CPU suite, mocked service tests and the packaged-file
 check, last recorded here on 2026-10-21 ([current result](#current-result));
-headless browser rounds on 2026-10-21, 2026-10-22, 2026-10-28 and 2026-11-03,
-the last on the 1.5.0 bundle
-([interface QA record](STUDIO_INTERFACE_QA.md#browser-evidence-2026-11-03)); a live
+headless browser rounds on 2026-10-21, 2026-10-22, 2026-10-28, 2026-11-03 and
+2026-11-15, each on the bundle of its day
+([last full round](STUDIO_INTERFACE_QA.md#browser-evidence-2026-11-15)), and
+narrower browser checks on 2026-12-16 and 2026-12-17 on later bundles
+([last of them](STUDIO_INTERFACE_QA.md#masks-and-session-recovery-2026-12-17)); a live
 service start on the maintainer's rig on 2026-10-22; and the lifecycle hardware
 pass on 2026-10-21, which ran the driver's observation hooks with no Studio
-companion. Baseline: `5604ac77799f1f3e1a077a2f841dfce59fbcb892` (v1.2.0).
+companion. The bundle this checkout ships, which `RESOURCE_SHA256` names, has no
+recorded browser run yet. Baseline: `5604ac77799f1f3e1a077a2f841dfce59fbcb892` (v1.2.0).
 
 The original [specification](STUDIO_SPEC.md) remains the complete deliverable.
 Unimplemented work below is not a proposed reduction of that scope.
@@ -25,7 +28,7 @@ Unimplemented work below is not a proposed reduction of that scope.
 | Workspace features | Mask/input uploads, bounded thumbnails, virtualized gallery, paginated queue, synchronized comparisons and telemetry charts are implemented. Durable grids include frozen named-style axes, per-cell inspection and selective retry. LoRA chains support typed insertion and extension; LoRA model compatibility has no data source and stays pending backend validation. Saved records and artifacts have project membership; reviewed library import/export preserves definitions and source references. Complete end-to-end acceptance remains **NOT RUN**. |
 | App Mode | Canonical/legacy identities, metadata preservation, primitive/reroute conversion, nested virtual interfaces and separate repeated-instance bindings have fixtures. Nested promoted scalar widgets resolve through explicit serialized mappings. Ambiguous legacy references, duplicate mappings and unsupported custom serialization refuse with a repair reason. Broader source-version fixtures remain an acceptance requirement; arbitrary widget JavaScript is outside the agreed scope. |
 | Security | Token/Host/Origin/content-type checks, body limits, fixed driver routes, safe artifact descriptors, typed confirmed actions (every mutating action, both retries and one HTTP case refuse an unconfirmed apply with no reservation) and stale-plan rejection have CPU tests. [THREAT_MODEL.md](THREAT_MODEL.md#browser-to-studio-companion) records the companion's two boundaries and the owner token's scope. Full abuse testing and deployment review remain required. |
-| Accessibility | Typed labels, focus styling, responsive layouts, reduced motion and keyboard actions implemented. The [interface QA record](STUDIO_INTERFACE_QA.md) separates authored-control inspection from scoped browser checks. Its twelve browser rows ran on 2026-10-22 in headless Firefox 158.0 on the bundle of the `dgxm studio` launch, and all twelve passed at every viewport where their check applies; the 26 rows of the procedure passed again on the 1.5.0 bundle on 2026-11-03. On 2026-10-21 a first run of the ten earlier rows found the video metadata panel at zero height at 1024×600, before the viewer fix. Comprehensive keyboard/screen-reader/contrast/hidden-tab acceptance is **NOT RUN**. |
+| Accessibility | Typed labels, focus styling, responsive layouts, reduced motion and keyboard actions implemented. The [interface QA record](STUDIO_INTERFACE_QA.md) separates authored-control inspection from scoped browser checks. Its twelve browser rows ran on 2026-10-22 in headless Firefox 158.0 on the bundle of the `dgxm studio` launch, and all twelve passed at every viewport where their check applies; the 26 rows of the procedure passed on 2026-11-03 and again on 2026-11-15, each on the bundle of its day. On 2026-10-21 a first run of the ten earlier rows found the video metadata panel at zero height at 1024×600, before the viewer fix. Comprehensive keyboard/screen-reader/contrast/hidden-tab acceptance is **NOT RUN**. |
 | Performance and retention | Explicit event, console and media limits implemented. Expired job and grid previews are swept at startup and on later preview writes. Spark/browser overhead, long-session growth and variance-based regression budgets are **NOT RUN**. No zero-overhead or fastest-performance claim is made. |
 
 Completed local feature work includes:
@@ -111,10 +114,12 @@ earlier builds. On 2026-10-28 the twelve rows ran again on the release
 candidate in headless Firefox 159.0, with fourteen new rows for the controls
 added since; that round fixed the three faults it found, which its
 [record](STUDIO_INTERFACE_QA.md#browser-evidence-2026-10-28) lists, and did not
-repeat those items either. On 2026-11-03 the 26 rows ran again on the 1.5.0
+repeat those items either. On 2026-11-03 the 26 rows ran again on that day's
 bundle in headless Firefox 159.0.1, and the eleven tester round 4 rows ran again
 the same day; every row passed and the round found no Studio fault
-([record](STUDIO_INTERFACE_QA.md#browser-evidence-2026-11-03)). Its rows cover
+([record](STUDIO_INTERFACE_QA.md#browser-evidence-2026-11-03)). On 2026-11-15
+the 26 rows ran once more, on the bundle rebuilt that day, and every row passed
+([record](STUDIO_INTERFACE_QA.md#browser-evidence-2026-11-15)). Those rows cover
 the saved style axes list and the gallery's actions menu, but not grid dispatch
 and its durable outcomes, the gallery's contents, project and experiment
 records or the quarantine screens, so those still rest on the earlier builds.

@@ -1691,8 +1691,8 @@ Snapshots return compact windows of up to 200 rows per kind under a shared byte
 budget, prioritizing unresolved jobs and reporting omitted counts. Job history
 returns summaries; full job provenance and operation receipts load by identity
 when opened or exported. Artifact lists omit only the derived search index.
-Record and history pages are limited to 8 MiB; cursors advance by actual
-returned rows. Artifact pages list outputs with equal creation times most
+Record and history pages are limited to 8 MiB, counted for records as the browser
+counts its window: compact JSON in UTF-8. Cursors advance by actual returned rows. Artifact pages list outputs with equal creation times most
 recently stored first, as snapshots do. Record storage permits 2,000 editable
 records per kind. The browser bounds loaded record windows and catalogs to
 8 MiB and 2,000 rows, and the companion refuses a save or a library import
