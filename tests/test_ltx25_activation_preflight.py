@@ -842,14 +842,19 @@ def test_auto_prices_at_the_degree_auto_runs(world):
 
 @pytest.mark.parametrize("world,batch", [(4, 2), (6, 3), (8, 4), (8, 8)])
 def test_auto_prices_a_batch_dp_splits_at_the_share_a_rank_samples(world, batch):
-    """A batch that splits keeps dp. The rows this price counts hold the whole batch, so
-    sequence degree times dp is still the share of them a rank samples."""
+    """A batch that splits keeps dp, and a rank samples its own clips on the row's sequence
+    degree. The whole batch over the world would charge the rows no degree divides for
+    clips the rank never holds."""
     from dgx_monarch.topology import choose_auto_topology
 
     topology = choose_auto_topology("ltx", "bf16", 8.3, world, batch_size=batch).topology
-    assert topology.cfg == 1 and topology.dp > 1
-    share = topology.sequence_parallel * topology.dp
-    assert loader_graph.activation_sp_degree(_Mesh(preset="auto", world=world), "ltx") == share
+    assert topology.cfg == 1 and topology.dp > 1 and batch % topology.dp == 0
+    priced = _terms(_graph(CONFIG_B, batch=batch, audio_canvas=False),
+                    sp=loader_graph.activation_sp_degree(_Mesh(preset="auto", world=world), "ltx"))
+    share = ltx25_activation.LTXRows(
+        video=ltx25_activation.video_rows(*CONFIG_B, batch // topology.dp), resolved=True)
+    assert priced.activation_bytes == ltx25_activation.activation_bytes(
+        share, topology.sequence_parallel)
 
 
 def test_an_unreadable_mesh_prices_at_one():

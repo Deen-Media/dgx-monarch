@@ -18,7 +18,6 @@ runtime-heavy dependencies.
 """
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final
@@ -31,8 +30,11 @@ from .ltx25_calibration import (
     LTX_SHARDED_AUDIO_ROW_BYTES,
     LTX_SHARDED_VIDEO_ROW_BYTES,
 )
-
-LTX_FAMILY: Final = "ltx"
+from .ltx25_degree import (
+    LTX_FAMILY,
+    rank_split,
+    sp_degree_for_mesh,  # noqa: F401  (loader_graph pairs it with the charge below)
+)
 
 # Latent grid, from comfy's latent_formats.LTXV and EmptyLTXVLatentVideo.
 LTX_SPATIAL_DOWNSCALE: Final = 32
@@ -62,15 +64,12 @@ LTX_GUIDE_FRAME_WIDGETS: Final[Mapping[str, str]] = {"RepeatImageBatch": "amount
 # graph is two guides deep. The cap bounds the walk on a malformed graph.
 LTX_GUIDE_CHAIN_LIMIT: Final = 16
 
-# Presets whose parallel degree does not divide a row axis. Sequence parallel is
-# the only one that does.
-_NON_SEQUENCE_PRESET_PREFIXES: Final[tuple[str, ...]] = (
-    "cfg", "dp", "single", "stock", "local")
-
-
 @dataclass(frozen=True, slots=True)
 class LTXRows:
-    """Rows by stream; unresolved geometry charges nothing."""
+    """Rows by stream; unresolved geometry charges nothing.
+
+    ``degree`` divides them, and ``dp`` is how many ranks split the batch first.
+    """
 
     video: int = 0
     audio: int = 0
@@ -80,6 +79,8 @@ class LTXRows:
     guide_video: int = 0
     unattributed_guides: int = 0
     resolved: bool = False
+    degree: int = 1
+    dp: int = 1
 
     @property
     def total(self) -> int:
@@ -256,8 +257,8 @@ def guide_chain(
     return None, chain
 
 
-def rows_from_prompt_graph(prompt: Any) -> LTXRows:
-    """Return the largest declared canvas on each stream, plus its own guides.
+def rows_from_prompt_graph(prompt: Any, sp_degree: int = 1) -> LTXRows:
+    """Return the costliest declared canvas on each stream, plus its own guides.
 
     Canvases in one graph are alternative or sequential renders, so peak memory
     is their maximum rather than their sum, exactly as ``h3_rows`` treats an H3
@@ -280,7 +281,8 @@ def rows_from_prompt_graph(prompt: Any) -> LTXRows:
     """
     if not isinstance(prompt, Mapping):
         return LTXRows()
-    canvases: dict[str | int, tuple[int, int, int]] = {}
+    # Per canvas: batch, one clip's rows, latent frames, rows of one latent frame.
+    canvases: dict[str | int, tuple[int, int, int, int]] = {}
     best_audio = 0
     unreadable_canvas = False
     guide_ids: list[str | int] = []
@@ -296,7 +298,7 @@ def rows_from_prompt_graph(prompt: Any) -> LTXRows:
             batch = _dim(inputs.get("batch_size")) or 1
             if width and height and length:
                 canvases[node_id] = (
-                    video_rows(width, height, length, batch),
+                    batch, video_rows(width, height, length),
                     latent_frames(length),
                     (height // LTX_SPATIAL_DOWNSCALE) * (width // LTX_SPATIAL_DOWNSCALE),
                 )
@@ -347,52 +349,21 @@ def rows_from_prompt_graph(prompt: Any) -> LTXRows:
     if unreadable_canvas or (not canvases and not best_audio):
         return LTXRows()
     best = LTXRows(audio=best_audio, unattributed_guides=unattributed,
-                   resolved=True)
-    for canvas_id, (rows, latent_t, grid) in canvases.items():
+                   resolved=True, degree=int(sp_degree))
+    for canvas_id, (batch, clip, latent_t, grid) in canvases.items():
         # Batch stays out of the guide charge: a guide appends a batch-1 latent
         # and comfy's concatenate rejects any wider canvas.
         count, frames = charged.get(canvas_id, (0, 0))
         guide_video = frames * grid
-        if rows + guide_video <= best.video:
-            continue
-        best = LTXRows(
-            video=rows + guide_video, audio=best_audio, latent_t=latent_t,
-            frame_rows=grid, guides=count, guide_video=guide_video,
-            unattributed_guides=unattributed, resolved=True)
+        dp, degree = rank_split(batch, sp_degree, best_audio)
+        canvas = LTXRows(
+            video=batch // dp * clip + guide_video, audio=best_audio,
+            latent_t=latent_t, frame_rows=grid, guides=count, guide_video=guide_video,
+            unattributed_guides=unattributed, resolved=True, degree=degree, dp=dp)
+        # By price, not by rows: two batches of one graph can split differently.
+        if activation_bytes(canvas, degree) > activation_bytes(best, best.degree):
+            best = canvas
     return best
-
-
-def sp_degree_for_mesh(mesh: Any) -> int:
-    """Return the sequence-parallel degree this render will use.
-
-    An explicit cfg, dp or single-rank preset shards no row axis, so it prices
-    at one. A uly or ring preset prices at the product of its named degrees,
-    capped at world. ``auto`` prices at world: ltx has no cfg row, and at batch 1
-    ``choose_auto_topology`` folds the ranks its ulysses 2 leaves over into the
-    sequence degree, or runs pure ring where 2 does not divide world. Where a
-    larger batch keeps dp instead, dp divides the batch rows this price counts
-    whole. Any other preset, and unreadable state, prices at one, which keeps
-    the larger charge.
-    """
-    try:
-        preset = str(getattr(mesh, "topology_preset", "auto") or "auto").lower()
-        if preset.startswith(_NON_SEQUENCE_PRESET_PREFIXES):
-            return 1
-        world = getattr(mesh, "world", None)
-        if isinstance(world, bool) or not isinstance(world, int) or world < 1:
-            world = getattr(getattr(mesh, "handle", None), "world", 1)
-        if isinstance(world, bool) or not isinstance(world, int) or world < 1:
-            return 1
-        if preset == "auto":
-            return world
-        degree = 1
-        for token in ("uly", "ring"):
-            match = re.search(token + r"(\d+)", preset)
-            if match:
-                degree *= int(match.group(1))
-        return max(1, min(degree, world))
-    except Exception:
-        return 1
 
 
 _DISABLE_LOGGED = False
@@ -446,11 +417,13 @@ def graph_activation_bytes(prompt: Any, sp_degree: int, *,
         degree = int(sp_degree)
         if degree < 1:
             return 0, "no sequence-parallel degree resolved"
-        rows = rows_from_prompt_graph(prompt)
+        rows = rows_from_prompt_graph(prompt, sp_degree)
         if not rows.resolved:
             return 0, "no LTX canvas node with readable geometry in this graph"
+        degree = rows.degree
+        share = f" (one of {rows.dp} data-parallel shares of the batch)" if rows.dp > 1 else ""
         return activation_bytes(rows, degree), (
-            f"{rows.video} video and {rows.audio} audio rows over {degree} "
+            f"{rows.video} video and {rows.audio} audio rows{share} over {degree} "
             f"rank(s), {rows.video_per_rank(degree)} video rows/rank; a video "
             f"row costs {LTX_SHARDED_VIDEO_ROW_BYTES // 1024} KiB per rank "
             f"plus {LTX_REPLICATED_VIDEO_ROW_BYTES // 1024} KiB that no "

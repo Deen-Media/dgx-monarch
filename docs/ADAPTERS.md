@@ -1680,8 +1680,11 @@ than stacks on a repeat call.
    world - 1 after it. A per-frame timestep adds 2 x world copies during the
    call, for the filled scale and shift, and none after it. The LTX activation
    price (`ltx25_calibration.py`, block factor 27 against a fitted 21.5) covers
-   that at world 2; a larger world needs a refit. Under `auto` the loader
-   prices LTX at the whole world, the sequence degree `auto` runs at batch 1.
+   that at world 2; a larger world needs a refit. Where the topology leaves
+   data-parallel ranks and they divide a video-only batch, the loader prices
+   the clips one rank samples, at that topology's sequence degree
+   (`ltx25_degree.py`). Any other batch is priced whole: under `auto` at the
+   whole world, the sequence degree `auto` runs for a batch it does not split.
 
    **Wan per-frame timesteps.** Wan 2.2 TI2V with a start image, and any Wan or
    WanDancer call with one timestep a frame, gives stock a block modulation of

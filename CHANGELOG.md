@@ -2574,8 +2574,9 @@ sections after them list every change.
   run out of memory. A rank now keeps ComfyUI's frame rows and reads its own
   rows from them. The figures are arithmetic from the checkpoint's widths, not
   a hardware reading. On three or more Sparks the loader also prices LTX under
-  `auto` at the sequence degree `auto` runs at batch 1, the whole world, where
-  it priced degree 2 and could refuse a render that `uly4` was admitted for.
+  `auto` at the sequence degree `auto` runs for a batch it does not split, the
+  whole world, where it priced degree 2 and could refuse a render that `uly4`
+  was admitted for.
 - Wan 2.2 TI2V 5B image to video under sequence parallelism no longer holds one
   row of timestep modulation for every token of the clip on every rank. ComfyUI
   keeps that modulation one row a latent frame; each rank expanded it to 36,864
@@ -2584,6 +2585,15 @@ sections after them list every change.
   ComfyUI's frame rows and reads its own rows from them, and WanDancer does the
   same. The output stays bit-equal to ComfyUI's in the CPU tests. The figure is
   arithmetic from the checkpoint's widths, not a hardware reading.
+- The loader prices a video-only LTX batch at the clips one data-parallel rank
+  samples. It charged the whole batch, so on a pair `dp2` at 1280x704, 121
+  frames and batch 4 was priced at 21.4 GiB of render activations where a rank
+  holds 14.1, and the loader could refuse a render that fits. The same holds
+  wherever a preset or `auto` leaves ranks to data parallelism, as `uly2` does
+  on four Sparks. A batch the data-parallel degree does not divide, and video
+  packed with audio, keep the whole batch's price: a named preset refuses the
+  first and `auto` runs it as sequence parallelism, and data parallelism
+  refuses the second.
 - `auto` takes cfg2 on Boogu FP8 below 1.2 MP and on Chroma below 1.64 MP
   only when the prompt and the negative encode to different text rows, as on
   the shipped graphs, and Ulysses for an equal pair. Chroma FP8 from 1.2 to
