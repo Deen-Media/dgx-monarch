@@ -15,6 +15,7 @@ from dgx_monarch.cli import setup_services_platform as platform
 from dgx_monarch.cli import setup_services_scripts as scripts
 from dgx_monarch.cli.lifecycle_generation import GENERATION_FORMAT, GENERATION_MARKER_REL
 from dgx_monarch.cli.lifecycle_lock import locked_script
+from dgx_monarch.cli.lifecycle_managed import managed_source_probe
 from dgx_monarch.cli.setup_services import ActivitySnapshot, SetupServiceRequest
 from dgx_monarch.config import ClusterConfig, HostConfig
 from dgx_monarch.runtime_provenance import dgx_source_manifest_sha256
@@ -231,6 +232,23 @@ def test_generated_service_transaction_round_trips_exact_owned_state(tmp_path: P
     assert not (Path(env["HOME"]) / scripts.release_rel(TOKEN, 1)).exists()
     if local:
         assert (candidate / "__init__.py").read_text(encoding="utf-8") == "# simulated local update\n"
+
+
+def test_a_home_below_a_linked_folder_starts_the_slot_setup_published(tmp_path: Path) -> None:
+    """/home may be a link to another disk: the start's source check accepts what setup itself wrote there."""
+    (tmp_path / "disk").mkdir()
+    (tmp_path / "linked").symlink_to(tmp_path / "disk")
+    env, digest, address, _candidate = _prepare(tmp_path / "linked", local=False)
+    host = HostConfig("worker", address)
+    config = ClusterConfig(hosts=(host,), python_bin=sys.executable)
+    ops = platform.SystemSetupServiceOps(
+        SetupServiceRequest(config, SOURCE, digest, True, False), local_detector=lambda _host: False,
+        token_factory=lambda: TOKEN)
+    published = _run(scripts.build_activate_script(
+        sys.executable, TOKEN, 1, digest, ops._unit(host, 1), address, start_service=False, source_site=None), env)
+    assert published.returncode == 0 and published.stdout.strip() == "PUBLISHED", published.stderr
+    probe = _run(managed_source_probe(config, host), env)
+    assert (probe.returncode, probe.stdout.strip()) == (0, "MANAGED")
 
 
 def test_rc4_not_found_allows_activation_and_owned_cleanup(tmp_path: Path) -> None:
@@ -1012,6 +1030,25 @@ def test_a_cleanup_cut_off_part_way_is_finished_by_the_next(tmp_path: Path, cut:
     assert not (home / scripts.release_rel(TOKEN, 1)).exists()
     again = _run(script, env)
     assert again.stdout.strip() == "UNKNOWN"
+
+
+def test_a_later_setup_run_neither_finishes_nor_trips_over_a_cleanup_another_run_left(tmp_path: Path) -> None:
+    """The folder is named by its run's token, so only a cleanup of that same run finishes it."""
+    env, digest, _address, _candidate = _stage(tmp_path, start=False, local=False)
+    assert _run(scripts.build_compensate_script(sys.executable, TOKEN, 1, digest), env).stdout.strip() == "COMPENSATED"
+    script = scripts.build_cleanup_script(sys.executable, TOKEN, 1, digest)
+    cut_off = _run(script.replace("print(finish(created))\nPY", "raise SystemExit(9)\nPY"), env)
+    assert cut_off.returncode == 9
+    left = Path(env["HOME"]) / f".local/state/dgx-monarch/.setup-cleanup-{TOKEN}-1"
+    held = sorted(entry.name for entry in left.iterdir())
+
+    later = "s-" + "f" * 16
+    assert later != TOKEN
+    assert _run(scripts.build_reserve_script(sys.executable, later, 1, digest), env).stdout.strip() == "RESERVED"
+    cleaned = _run(scripts.build_cleanup_script(sys.executable, later, 1, digest), env)
+
+    assert cleaned.stdout.strip() == "CLEANED", cleaned.stderr
+    assert held and sorted(entry.name for entry in left.iterdir()) == held
 
 
 def test_compensation_clears_a_unit_its_stop_left_failed(tmp_path: Path) -> None:

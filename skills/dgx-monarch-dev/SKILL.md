@@ -81,11 +81,14 @@ order").
 * **Concurrent endpoints, serial compute (§5.2):** every `GPUWorker` endpoint
   is `async def`; the blocking GPU/CUDA/NCCL body runs on one `max_workers=1`
   executor (`_gpu_exec`) via `_on_gpu`, serialized by a single `asyncio.Lock`
-  (`_gpu_lock`). Every endpoint that takes `_gpu_lock`, or otherwise holds
-  the actor for more than an instant (`artifact_identity`, `capacity_quote`),
-  must be `@concurrent_endpoint`; the dispatch comment at the top of
-  `actor/worker.py` says why and names the instant endpoints, `status` among
-  them, that stay plain and lock-free so supervision answers during a render.
+  (`_gpu_lock`). Every endpoint that takes `_gpu_lock` must be
+  `@concurrent_endpoint`. So must the slow reads that never take it
+  (`artifact_identity`, `capacity_quote`, `status`), and each awaits its body
+  on the I/O thread (`actor/worker_io.py`): a plain endpoint holds the actor's
+  event loop until it returns, and cancellation and the client lease heartbeat
+  run on that loop. Only three short endpoints that never take it stay plain:
+  `renew_client_lease`, `cancel_sample` and `ack_latent_handoff`. The dispatch
+  comment at the top of `actor/worker.py` gives the rule.
   `_on_gpu` copies contextvars: RDMABuffer reads the actor context, which is
   unset off-thread and would misbind to the client. Worker setup
   (`actor/worker_env.setup_impl`) pins `torch.set_num_threads(16)`

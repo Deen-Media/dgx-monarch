@@ -3341,15 +3341,17 @@ ledger authorization and produces the same consent record a click does, held
 in driver memory and never written to the memo file, so its authority lasts
 for the process.
 
-**Scope and revocation:** panel memos bind checkpoint device, inode, size,
-mtime, ctime, consent kind, and a narrow context. Replacing or rewriting the
-file invalidates the memo and greys its panel entry. Revoke in "Consents and
-waivers" takes effect on the next render, with one exception: with
-`auto_gate=off`, a slab that a capacity rescue loaded keeps serving its
-checkpoint, also with another LoRA stack baked in place, until it is dropped.
-Memo schema 2 also retains the legacy artifact-digest alias. Other schemas are
-ignored, dropping stored consents and Auto-allow capacity rescue with a log
-message; grant them again if intended.
+**Scope and revocation:** panel memos bind device, inode, size, mtime and ctime
+of the checkpoint and of each LoRA, the consent kind, and a narrow context.
+Replacing, rewriting or moving away one of those files invalidates the memo and
+greys its panel entry, and so does a new device number for the disk it is on,
+as a share mounted again can get; the next render that needs the consent asks
+again. Revoke in "Consents and waivers" takes effect on the next render,
+with one exception: with `auto_gate=off`, a slab that a capacity rescue loaded
+keeps serving its checkpoint, also with another LoRA stack baked in place,
+until it is dropped. Memo schema 2 also retains the legacy artifact-digest
+alias. Other schemas are ignored, dropping stored consents and Auto-allow
+capacity rescue with a log message; grant them again if intended.
 
 **Automatic capacity rescue:** the panel toggle skips individual capacity
 prompts. Changing it requires a standing ledger row; a failed write leaves it
@@ -5495,14 +5497,19 @@ dgxm-worker.service` in a login shell there; a shell without
 `XDG_RUNTIME_DIR` reaches no user manager), then rerun the command.
 
 **Guided setup:** fix the named host or prerequisite and rerun the dry run; do
-not add `--apply` to make a blocker go away. For an ownership conflict, stop
-and inspect the existing unit, enablement and source deployment, then use
-verified update where it applies, or retire or move the legacy managed source
-by hand, before retrying. `config_lock_unavailable` means another
-cooperating config operation is active or the private lock state is unsafe;
-let the operation finish or inspect that state, and do not run competing
-config writers. `service_activity_unknown` means process enumeration was
-incomplete, and `service_ownership_unknown` means setup could not prove the
+not add `--apply` to make a blocker go away. The plan's `remediations` list
+gives the step for many blockers: `probe_failed` and `transport_unavailable`
+mean the host did not answer the probe, `rdma_port_not_active` that it has no
+active RDMA port, `artifact_N_unreadable` that a host could not read the file
+or it changed during the read, and a `config_folder_...` blocker that the
+folder for the cluster config, or one above it, is not safe or not usable. For
+an ownership conflict, stop and inspect the existing unit, enablement and
+source deployment, then use verified update where it applies, or retire or move
+the legacy managed source by hand, before retrying. `config_lock_unavailable`
+means another cooperating config operation is active or the private lock state
+is unsafe; let the operation finish or inspect that state, and do not run
+competing config writers. `service_activity_unknown` means process enumeration
+was incomplete, and `service_ownership_unknown` means setup could not prove the
 exact source or unit it would change; neither authorizes config publication.
 `verification_unknown` means doctor or smoke transport, evidence or cleanup was
 incomplete after apply. In that state setup leaves the config and Worker
@@ -5510,12 +5517,12 @@ services in place, attempts no optimistic compensation, and records a partial
 top-level result with `unknown` receipt steps. Inspect the named evidence
 before deciding whether to stop, repair or retry. `verification_failed`, by
 contrast, is exact negative evidence with settled smoke ownership, and may
-compensate the owned services and roll back the config.
-After an interruption, keep the private output and inspect the config, unit,
-source and receipt state. The complete plan, confirmation, recheck, ownership,
-verification, compensation and settlement rules are in
-[INSTALL.md](INSTALL.md#guided-multi-node-setup); the profile mapping and Gate
-digest effect are in [CLUSTER.md](CLUSTER.md#guided-setup-profiles).
+compensate the owned services and roll back the config. After an interruption,
+keep the private output and inspect the config, unit, source and receipt state.
+The complete plan, confirmation, recheck, ownership, verification, compensation
+and settlement rules are in [INSTALL.md](INSTALL.md#guided-multi-node-setup);
+the profile mapping and Gate digest effect are in
+[CLUSTER.md](CLUSTER.md#guided-setup-profiles).
 
 **Safe doctor repair:** if a safety recheck refuses, apply the named non-file
 remedy by hand. If receipt publication fails, inspect the config mode first:
@@ -6610,6 +6617,19 @@ That is what the second row counts from the driver log
 (`~/comfyui-monarch.log`); lines that carry `Unsupported head_dim` are the
 normal per-shape fallback and are not counted.
 
+**The first `dgxm update --verify` from 1.4.0 went back to 1.4.0 and printed
+`doctor diagnostics: other fail (1)`.** A `sageattention` that does not work on
+this torch is one cause. The 1.4.0 updater runs this release's doctor, which
+fails on that build, but has no name for the row. An `other warn` line beside
+it is not the cause: a row that only warns sends no update back. Run the
+restored `dgxm doctor` on the driver while nothing else uses the GPU: a build
+whose kernel fails, fails there too. A build that stops with an ImportError,
+such as an undefined symbol, reads `not installed` there, so also run
+`"$COMFY_PYTHON" -c 'import sageattention'`: any error but `No module named
+'sageattention'` is this one. Rebuild or uninstall the package, then rerun the
+update. This release's updater names the row, `doctor diagnostics:
+sageattention fail (1)`.
+
 **What to do.** Rebuild sageattention against the installed torch in the same
 venv (`"$COMFY_PYTHON" -m pip install --no-build-isolation --no-deps` on the
 sageattention checkout, with `TORCH_CUDA_ARCH_LIST` naming this GPU's
@@ -6742,7 +6762,9 @@ the only teardown guided setup has. Guided setup will not take over a
 pre-existing unit either, so removal comes first whichever installer you rerun.
 The `~/.local/share/dgx-monarch/src` link guided setup published into its
 release slot survives that removal. Source sync refuses a link without its
-matching managed unit. Remove the link by hand on every host that
+matching managed unit. With no unit there, the refusal reads
+`FAILED_SOURCE_LAYOUT` and ends with `found: ~/.local/share/dgx-monarch/src
+(remove or move it, then rerun)`. Remove the link by hand on every host that
 carried the setup unit, in the same pass.
 
 **Fix:** inspect the unit privately with `systemctl --user cat
@@ -8123,12 +8145,24 @@ print them with the host, the exit code and, when there is one, the last
 stderr line:
 `FAILED_WORKER_INTERPRETER` (exit 126 or 127: the shell could not run
 `cluster.python` on that host), `FAILED_LIFECYCLE_LOCK` (the lifecycle lock
-wrapper failed before the check gave a verdict, for example on an unsafe
-`~/.local/state/dgx-monarch`) and `FAILED_SOURCE_PROBE` (the check exited
-without a verdict). Doctor runs the check without the lock, so it never
-reports `FAILED_LIFECYCLE_LOCK`; an exit without a verdict reads
-`FAILED_SOURCE_PROBE` there. Fix the cause the line names on that
-host, then run the command again; the remedy below is for `POLICY_STALE` only.
+wrapper failed before the check gave a verdict, for example because the group
+or others can write a folder above its lock) and `FAILED_SOURCE_PROBE` (the
+check exited without a verdict). Doctor runs the check without the lock, so it
+never reports `FAILED_LIFECYCLE_LOCK`; an exit without a verdict reads
+`FAILED_SOURCE_PROBE` there. Fix the cause the line names on that host, then
+run the command again; the remedy below is for `POLICY_STALE` only.
+
+A stderr line that ends in `unsafe lock parent` means that `~/.local`,
+`~/.local/state` or `~/.local/state/dgx-monarch` on that host belongs to
+another account or can be written by its group or by others. Earlier
+releases created these folders that way under Ubuntu's `0002` umask when a
+command such as an update, Studio or the desktop entry's installer was the
+first to need them. Run this on that host, then repeat the command (`chmod`
+only reports a folder that does not exist yet):
+
+```bash
+chmod go-w ~/.local ~/.local/state ~/.local/state/dgx-monarch
+```
 
 **Remedy:** stop ComfyUI, then run a verified update to the commit the driver
 checkout already has:
@@ -8559,6 +8593,13 @@ the two differ.
    `--target HEAD`: read
    [Upgrading from 1.1.0](INSTALL.md#upgrading-from-110), then run
    `dgxm update --verify` to update to the new release in one step.
+
+   On a driver still on 1.4.0 or older, with a Worker home below a symlink
+   such as a linked `/home`, neither command can confirm the release it
+   starts, and every Worker ends stopped again. Run
+   [the recovery procedure in #110](#recover-an-installation-with-an-older-verifier)
+   in its place. [Upgrading from 1.4.0](INSTALL.md#upgrading-from-140),
+   item 1, says how to tell.
 
    The usual [verified-update conditions](INSTALL.md#updating) apply: a clean
    checkout, a reachable `origin`, and no ComfyUI, Render session or actor

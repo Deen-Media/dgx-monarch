@@ -784,7 +784,22 @@ def test_command_refuses_concurrent_verified_update_before_any_operation(
         )
 
     assert rc == 2
-    assert "already active" in capsys.readouterr().err
+    assert capsys.readouterr().err == "another dgxm update is already active\n"
+
+
+def test_command_names_why_its_lock_was_not_taken(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+):
+    ops = _HappyOps()
+    ops.resolve_target = lambda _target: pytest.fail("operation ran without lock")  # type: ignore[method-assign]
+    lock_root = tmp_path / "locks"
+    lock_root.write_text("")
+    monkeypatch.setattr(update_entrypoint, "UpdateLock", lambda repo: UpdateLock(repo, state_root=lock_root))
+
+    rc = update_command.run_verified_update(ClusterConfig(), repo=tmp_path, assume_yes=True, ops=ops)
+
+    assert rc == 2
+    assert capsys.readouterr().err == "the update lock could not be taken safely: update lock root is unsafe\n"
 
 
 def test_command_publishes_partial_receipt_and_preserves_interrupt_identity(

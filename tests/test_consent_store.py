@@ -252,6 +252,27 @@ def test_a_malformed_row_is_treated_as_absent(tmp_path):
     assert consent_store.list_active() == []
 
 
+def test_a_1_4_0_consent_for_a_lora_render_stays_listed_and_covers_nothing(tmp_path):
+    """1.4.0 keyed a consent by the checkpoint alone and stored ``loras`` 0 for a LoRA render.
+    A capacity consent it stored for a render without a LoRA still covers that render."""
+    from dgx_monarch.gate_ledger import combo_key
+
+    path, lora = _checkpoint(tmp_path), _checkpoint(tmp_path, "style.safetensors", b"lora")
+    kind, rows = "rescue-slab", {}
+    plain, with_lora = ({"combo_key": combo_key(os.path.basename(path), {"weight_dtype": "default"}, names),
+                         "weight_dtype": "default"} for names in ((), ("style.safetensors",)))
+    for context in (plain, with_lora):
+        row = _record(path, kind, memo_context=context, combo_key=context["combo_key"]).as_json()
+        for newer in ("grant_revision", "lora_paths", "lora_identities"):
+            row.pop(newer, None)
+        rows[consent_store.memo_key(kind, path, context)] = row
+    _write_memo_bytes(json.dumps({"schema": 2, "consents": rows}).encode())
+
+    assert [(row["kind"], row["stale"]) for row in consent_store.list_active()] == [(kind, False)] * 2
+    assert consent_store.lookup(kind, path, with_lora, lora_paths=(lora,)) is None
+    assert consent_store.lookup(kind, path, plain) is not None
+
+
 def test_schema_one_memos_are_invalidated_before_projection_or_regrant(tmp_path):
     path = _checkpoint(tmp_path)
     key = consent_store.memo_key("rescue-slab", path, CONTEXT)

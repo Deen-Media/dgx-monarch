@@ -5,11 +5,12 @@ from __future__ import annotations
 import difflib
 import functools
 import hashlib
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
-from ..operator_profiles import ProfileResolution, compile_profile
+from ..operator_profiles import ProfileRefusal, ProfileResolution, compile_profile
 from . import operator_receipt
 from .operator_receipt import publish_receipt, receipt_failure
 from .setup_config_carry import KEPT_WARNING, CarriedCandidate, carry_existing_tables, kept_counts
@@ -20,6 +21,7 @@ from .setup_config_io import (
     render_setup_config,
     setup_readiness,
 )
+from .setup_config_parent import FOLDER_LINKED, FOLDER_UNUSABLE, FOLDER_WRITABLE, config_parent_blocker
 from .setup_models import CandidateHost as CandidateHost
 from .setup_models import (
     SetupOps,
@@ -27,7 +29,12 @@ from .setup_models import (
     SetupPlan,
     SetupRequest,
 )
-from .setup_probe import compare_artifacts, probe_hosts, validate_artifact_paths
+from .setup_probe import HostProbe, compare_artifacts, probe_hosts, validate_artifact_paths
+
+FABRIC_BLOCKER = "fabric_profile_not_inferred"
+PROFILE_BLOCKER = "profile_hardware_not_observed"
+# Stands in for a fabric profile until the probes settle one, so the plan can still be rendered.
+_STAND_IN_FABRIC = "generic-roce"
 
 
 def build_setup_plan(request: SetupRequest, *, ops: SetupOps | None = None) -> SetupPlan:
@@ -36,17 +43,12 @@ def build_setup_plan(request: SetupRequest, *, ops: SetupOps | None = None) -> S
     source = ops.source_snapshot()
     artifacts = validate_artifact_paths(request.artifacts)
     provisional_profile = compile_profile("balanced", observations=())
-    provisional_fabric = request.fabric_profile or ("single-node" if len(request.hosts) == 1 else "generic-roce")
+    provisional_fabric = request.fabric_profile or ("single-node" if len(request.hosts) == 1 else _STAND_IN_FABRIC)
     provisional_text = _render_candidate(request, provisional_fabric, provisional_profile)
     provisional = ops.roundtrip(provisional_text)
     probes = probe_hosts(provisional, artifacts=artifacts, runner=ops.run_host)
-    observations = tuple(probe.hardware_observation() for probe in probes)
-    resolution = compile_profile(request.profile, observations=observations)
-    recommended_fabric = recommend_fabric(probes)
-    fabric_profile = request.fabric_profile or recommended_fabric
-    if fabric_profile is None:
-        raise ValueError("fabric profile could not be inferred from the candidate hosts; pass --fabric-profile")
-    snapshot = ops.snapshot(request.config_path)
+    resolution, fabric_profile, unsettled = _choices(request, probes)
+    snapshot = _existing_config(request, ops, unsettled)
     candidate = _carried_candidate(request, fabric_profile, resolution, snapshot)
     text = candidate.text
     config = ops.roundtrip(text)
@@ -65,7 +67,7 @@ def build_setup_plan(request: SetupRequest, *, ops: SetupOps | None = None) -> S
         verify=request.verify,
         transport_security=request.transport_security,
     )
-    blockers = sorted({*blockers, *candidate.blockers})
+    blockers = sorted({*blockers, *candidate.blockers, *unsettled})
     warnings.extend(_existing_config_warnings(snapshot, changed, candidate))
     return SetupPlan(
         config_path=Path(request.config_path).expanduser().absolute(),
@@ -98,7 +100,7 @@ def run_setup(request: SetupRequest, *, ops: SetupOps | None = None, plan: Setup
     ops = ops or SetupOps()
     plan = build_setup_plan(request, ops=ops) if plan is None else _validated_plan(request, plan, ops)
     builder = plan.receipt_start.materialize(
-        ops.receipt_builder, plan.resolution.name, plan.config_digest, plan.source.manifest
+        ops.receipt_builder, request.profile, plan.config_digest, plan.source.manifest
     )
     reachable = sum(probe.reachable for probe in plan.probes)
     builder.add_step(
@@ -106,7 +108,11 @@ def run_setup(request: SetupRequest, *, ops: SetupOps | None = None, plan: Setup
         "succeeded" if reachable == len(plan.probes) else "failed",
         counts={"hosts": len(plan.probes), "reachable": reachable},
     )
-    builder.add_step("profile_compile", "succeeded", counts={"hosts": len(plan.probes)})
+    builder.add_step(
+        "profile_compile",
+        "succeeded" if PROFILE_BLOCKER not in plan.blockers else "failed",
+        counts={"hosts": len(plan.probes)},
+    )
     builder.add_step(
         "config_plan",
         "succeeded" if not plan.blockers else "failed",
@@ -185,6 +191,45 @@ def _lock_failure(
     return SetupOutcome(status, plan, False, False, False, False, failure, receipt, written)
 
 
+def _choices(request: SetupRequest, probes: Sequence[HostProbe]) -> tuple[ProfileResolution, str, list[str]]:
+    """Return the plan's profile and fabric, and the blockers for what this machine and the probes leave unsettled.
+
+    A host that did not answer leaves the fabric, and the advanced profile, undecided, and hosts whose ports differ
+    leave the fabric so. A stand-in then fills the plan and a blocker says so, beside any blocker that names a host.
+    """
+    folder = config_parent_blocker(request.config_path.expanduser().absolute().parent)
+    blockers = [folder] if folder is not None else []
+    try:
+        resolution = compile_profile(
+            request.profile, observations=tuple(probe.hardware_observation() for probe in probes)
+        )
+    except ProfileRefusal as refusal:
+        if refusal.hardware_class != "unknown":
+            raise  # the hosts answered, and their hardware rules the profile out
+        resolution = compile_profile("balanced", observations=())
+        blockers.append(PROFILE_BLOCKER)
+    fabric = request.fabric_profile or recommend_fabric(probes)
+    if fabric is None:
+        fabric = _STAND_IN_FABRIC
+        blockers.append(FABRIC_BLOCKER)
+        blockers.extend(
+            f"host_{probe.ordinal}_rdma_port_not_active"
+            for probe in probes
+            if probe.python_available and not probe.link_layers
+        )
+    return resolution, fabric, blockers
+
+
+def _existing_config(request: SetupRequest, ops: SetupOps, unsettled: Sequence[str]) -> ConfigSnapshot:
+    """Read the existing config. Where it cannot be read and its folder blocks the plan, show the config as new."""
+    try:
+        return ops.snapshot(request.config_path)
+    except (PermissionError, NotADirectoryError):
+        if {FOLDER_LINKED, FOLDER_UNUSABLE, FOLDER_WRITABLE}.isdisjoint(unsettled):
+            raise
+        return ConfigSnapshot(request.config_path.expanduser().absolute(), False, b"", None, None, None)
+
+
 def _carried_candidate(
     request: SetupRequest, fabric_profile: str, resolution: ProfileResolution, snapshot: ConfigSnapshot
 ) -> CarriedCandidate:
@@ -223,9 +268,7 @@ def _validated_plan(request: SetupRequest, plan: SetupPlan, ops: SetupOps) -> Se
     path = request.config_path.expanduser().absolute()
     if len(plan.probes) != len(request.hosts):
         raise ValueError("supplied setup plan does not match the current request")
-    observations = tuple(probe.hardware_observation() for probe in plan.probes)
-    resolution = compile_profile(request.profile, observations=observations)
-    fabric = request.fabric_profile or recommend_fabric(plan.probes)
+    resolution, fabric, unsettled = _choices(request, plan.probes)
     candidate = _carried_candidate(request, plan.fabric_profile, resolution, plan.snapshot)
     rendered = candidate.text
     config = ops.roundtrip(rendered)
@@ -240,7 +283,7 @@ def _validated_plan(request: SetupRequest, plan: SetupPlan, ops: SetupOps) -> Se
         verify=request.verify,
         transport_security=request.transport_security,
     )
-    blockers = sorted({*blockers, *candidate.blockers})
+    blockers = sorted({*blockers, *candidate.blockers, *unsettled})
     warnings.extend(_existing_config_warnings(plan.snapshot, plan.gate_context_changes, candidate))
     mismatch = (
         plan.request_binding != request.binding()

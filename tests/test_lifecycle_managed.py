@@ -9,7 +9,7 @@ import sys
 import pytest
 
 from dgx_monarch.cli import lifecycle, lifecycle_host, lifecycle_systemd
-from dgx_monarch.cli.lifecycle_managed import managed_source_probe, managed_start_guard
+from dgx_monarch.cli.lifecycle_managed import managed_source_probe, managed_start_guard, probe_kind, probe_refusal
 from dgx_monarch.config import ClusterConfig, HostConfig
 
 TOKEN = 'u-123456789abc-0123456789abcdef'  # noqa: S105 - fixture release identifier
@@ -73,8 +73,10 @@ def test_foreign_layout_refused_before_sync(tmp_path, monkeypatch, damage):
         site.rename(base / 'saved')
         site.symlink_to(base / 'saved')
     result = run(managed_source_probe(config, host))
-    # A drop-in refusal names the file it found before its verdict.
-    found = ['FOUND ~/.config/systemd/user/dgxm-worker.service.d/foreign.conf'] if damage == 'dropin' else []
+    # A refusal names what the operator has to remove before its verdict: the
+    # drop-in, or the link that an uninstall leaves when it removes the unit.
+    found = {'dropin': ['FOUND ~/.config/systemd/user/dgxm-worker.service.d/foreign.conf'],
+             'missing': ['FOUND ~/.local/share/dgx-monarch/src']}.get(damage, [])
     assert result.returncode != 0 and result.stdout.splitlines() == [*found, 'FAILED_SOURCE_LAYOUT']
     monkeypatch.setattr(lifecycle, '_is_local', lambda host: False)
     monkeypatch.setattr(lifecycle, 'run_on_host', lambda c, h, script, timeout=60: run(script))
@@ -90,6 +92,52 @@ def test_managed_start_uses_installed_slot_not_checkout(tmp_path, monkeypatch):
     unit.unlink()
     result = run(managed_start_guard(config, host, '/unrelated/checkout') + '\necho STARTED')
     assert result.returncode != 0 and 'STARTED' not in result.stdout
+
+
+@pytest.fixture
+def linked_home(tmp_path):
+    """A home whose parent folder is a link, as when /home is a link to a data disk."""
+    (tmp_path / 'disk/user').mkdir(parents=True)
+    (tmp_path / 'home').symlink_to(tmp_path / 'disk')
+    return tmp_path / 'home/user'
+
+
+@pytest.mark.parametrize('absolute', [False, True])
+def test_a_home_below_a_linked_folder_keeps_its_release_slot(linked_home, monkeypatch, absolute):
+    config, host, base, site, _unit = layout(linked_home, monkeypatch, absolute=absolute)
+    assert site.resolve() != site  # the layout under test: only a folder above the home is a link
+    result = run(managed_source_probe(config, host))
+    assert (result.returncode, result.stdout.strip()) == (0, 'MANAGED')
+    started = run(managed_start_guard(config, host, '/unrelated/checkout', allow_stale=True)
+                  + '\nprintf "%s" "$DGXM_START_SOURCE"')
+    assert (started.returncode, started.stdout) == (0, str(base / 'src'))
+
+
+@pytest.mark.parametrize('level', ['.local', '.local/share/dgx-monarch', '.local/share/dgx-monarch/releases',
+                                   f'.local/share/dgx-monarch/releases/{TOKEN}',
+                                   f'.local/share/dgx-monarch/releases/{TOKEN}/site'])
+@pytest.mark.parametrize('above', ['plain', 'linked'])
+def test_a_link_from_the_home_down_is_still_refused(tmp_path, linked_home, monkeypatch, above, level):
+    home = linked_home if above == 'linked' else tmp_path / 'disk/user'
+    config, host, _base, _site, _unit = layout(home, monkeypatch)
+    moved = home / 'moved'
+    (home / level).rename(moved)
+    (home / level).symlink_to(moved)
+    result = run(managed_source_probe(config, host))
+    assert (result.returncode, result.stdout.strip()) == (1, 'FAILED_SOURCE_LAYOUT')
+
+
+def test_a_link_left_without_its_unit_is_named_with_a_true_cause(tmp_path, monkeypatch):
+    """dgxm uninstall removes the unit and leaves the link: the next start has to name the link."""
+    config, host, base, _site, unit = layout(tmp_path, monkeypatch)
+    unit.unlink()
+    result = run(managed_source_probe(config, host))
+    refusal = probe_refusal('worker', probe_kind(result), result)
+    assert 'or the link was left behind when its unit was removed;' in refusal
+    assert refusal.endswith('found: ~/.local/share/dgx-monarch/src (remove or move it, then rerun)')
+    # What the text asks for is enough.
+    (base / 'src').unlink()
+    assert run(managed_source_probe(config, host)).stdout.strip() == 'PLAIN'
 
 
 def test_plain_source_is_still_syncable(tmp_path, monkeypatch):

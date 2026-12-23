@@ -203,6 +203,16 @@ def test_invalid_loader_input_refuses_before_gpu_dispatch_or_failure_cleanup(
     assert worker.store.current is resident
 
 
+def test_only_the_short_lock_free_endpoints_are_plain():
+    """A plain endpoint holds the actor's loop until it returns, which is the loop that
+    cancellation and the lease heartbeat need. The tests below call the unwrapped bodies,
+    so the decorator itself is checked here."""
+    plain = {name for name in dir(GPUWorker)
+             if isinstance(prop := getattr(GPUWorker, name, None), EndpointProperty)
+             and not prop._explicit_response_port}
+    assert plain == {"renew_client_lease", "cancel_sample", "ack_latent_handoff"}
+
+
 def _slow_read_worker():
     """A bare worker for the three slow lock-free reads, cancellable like the real one."""
     worker = GPUWorker.__new__(GPUWorker)

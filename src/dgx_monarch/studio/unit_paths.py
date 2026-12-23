@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from importlib.util import find_spec
 from pathlib import Path
 
+from ..cli.private_group import make_private_directories
 from ..runtime_provenance import SOURCE_ONLY_PYCACHE_PREFIX
 from .driver_service import _others_can_write
 
@@ -135,20 +136,6 @@ def unit_runtime(environ: Mapping[str, str] = os.environ) -> UnitRuntime:
     runtime = UnitRuntime(interpreter=interpreter, source=source, dependencies=aiohttp)
     check_runtime(runtime)
     return runtime
-
-
-def make_private_directories(path: Path) -> None:
-    """Create each missing directory down to ``path`` with mode 0700."""
-    missing: list[Path] = []
-    probe = path
-    while not os.path.lexists(probe) and probe != probe.parent:
-        missing.append(probe)
-        probe = probe.parent
-    for entry in reversed(missing):
-        try:
-            os.mkdir(entry, 0o700)
-        except FileExistsError:
-            pass
 
 
 def check_unit_directory(path: Path, *, create: bool) -> None:

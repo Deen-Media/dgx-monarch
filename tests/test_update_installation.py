@@ -202,6 +202,55 @@ def test_cleanup_refuses_live_release_and_preserves_recovery(layout):
     assert (external / "do-not-delete").exists()
 
 
+def test_cleanup_sees_the_live_release_below_a_linked_folder(tmp_path, monkeypatch):
+    """/home may be a link: the live release is still the live release, and its files stay."""
+    (tmp_path / "disk/user").mkdir(parents=True)
+    (tmp_path / "home").symlink_to(tmp_path / "disk")
+    home = tmp_path / "home/user"
+    monkeypatch.setattr(Path, "home", lambda: home)
+    base = home / ".local/share/dgx-monarch"
+    root = base / "releases" / TOKEN
+    (root / "site").mkdir(parents=True)
+    (root / ".reservation").write_text("a" * 32)
+    (base / "src").symlink_to(root / "site")
+    with pytest.raises(ValueError, match="still active"):
+        remote.main({"operation": "cleanup", "token": TOKEN, "reservation": "a" * 32})
+    assert (root / "site").is_dir()
+
+
+@pytest.mark.parametrize("left", ["link", "file"])
+def test_a_link_a_stopped_switch_left_behind_never_blocks_a_later_one(layout, capsys, left):
+    """A host that lost power between making the link and moving it into place takes the next update."""
+    base, _unit, external, live, request = layout
+    stale = base / ".src-update-next"  # the one name every switch used through 1.4.0
+    if left == "link":
+        stale.symlink_to(base / "releases/u-000000000000-0000000000000000/site")
+    else:
+        stale.write_text("")
+    remote.main(request)
+    assert capsys.readouterr().out.strip() == "ACTIVATED"
+    assert live.resolve() == base / "releases" / TOKEN / "site"
+    remote.main({**request, "operation": "compensate"})
+    assert capsys.readouterr().out.strip() == "COMPENSATED"
+    assert live.resolve() == external
+
+
+def test_a_switch_that_fails_leaves_the_old_link_and_no_other(layout, monkeypatch, capsys):
+    base, _unit, external, live, request = layout
+    real = os.replace
+
+    def refuses_the_link(source, destination):
+        if Path(destination) == live:
+            raise OSError(errno.EIO, "input/output error")
+        return real(source, destination)
+
+    monkeypatch.setattr(remote.os, "replace", refuses_the_link)
+    remote.main(request)
+    assert capsys.readouterr().out.strip() == "ACTIVATION_PROBE_PRIOR"
+    assert live.resolve() == external
+    assert [path.name for path in base.iterdir() if path.is_symlink()] == ["src"]
+
+
 @pytest.mark.parametrize(("fenced", "attempted"), [(False, True), (True, True), (False, False), (True, False)])
 def test_legacy_rollback_start_records_real_generation_identity(layout, monkeypatch, tmp_path, fenced, attempted):
     """A started prior Worker is confirmed on every host, one the update never reached included.

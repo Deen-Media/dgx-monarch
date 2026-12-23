@@ -17,7 +17,7 @@ from typing import Any
 
 from ..cli import probe_certainty
 from ..cli.receipt_sanitize import sanitize_note
-from ..cli.update_bootstrap import _LOADER, _regular_bytes, _snapshot, _write_private
+from ..cli.update_bootstrap import _LOADER, _regular_bytes, _snapshot, _write_private, make_output_optional
 from ..cli.update_types import UpdateResult
 from ..runtime_provenance import dgx_source_manifest_sha256
 from .contracts import StudioError
@@ -304,6 +304,8 @@ def child(root: Path, manifest: dict[str, Any]) -> int:
     from ..cli.update_receipt import interrupted_receipt
     from ..cli.update_transaction import UpdateRequest, execute_verified_update
     from .management_update import ReviewedUpdate
+
+    make_output_optional()
 
     def interrupt(_signum: int, _frame: object) -> None:
         signal.signal(signal.SIGINT, signal.SIG_IGN)

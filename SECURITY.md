@@ -78,7 +78,13 @@ missing, changed, or replaced-and-restored marker (an ABA mismatch) also
 blocks mutation, and a verified update starts an existing
 systemd Worker unit only if it carries the canonical generation-invalidating
 `ExecStartPre`. After a positively confirmed target start, a verified update
-may stop that confirmed Worker-service generation once to contain the updated workers. It never issues a second stop. [INSTALL.md](docs/INSTALL.md#updating) describes the marker, fence,
+may stop that confirmed Worker-service generation once to contain the updated
+Workers when a later step ends unknown, throws or is interrupted. It then
+neither restores nor starts the prior release, and never sends that generation
+a second stop. When the target start or a later check definitely fails instead,
+the update confirms that the new Workers stopped, restores the prior release
+and starts it, and stops the services once more only if that prior start
+definitely fails. [INSTALL.md](docs/INSTALL.md#updating) describes the marker, fence,
 readback, and settlement mechanics behind those rules.
 
 `dgxm update --verify` fetches and resolves an operator-selected ref to an exact

@@ -5936,7 +5936,7 @@ dgx-monarch/
 │       ├── setup_config_fd.py  # cancellation-safe bounded fd primitives
 │       ├── setup_config_io.py  # strict rendering/snapshot/atomic config I/O
 │       ├── setup_config_lock.py # shared per-destination config-mutation lock
-│       ├── setup_config_parent.py # durable no-follow parent creation
+│       ├── setup_config_parent.py # durable no-follow parent creation and the plan's read-only check of it
 │       ├── setup_config_transaction.py # prepublished config recovery authority
 │       ├── setup_config_types.py # config snapshot/mutation records
 │       ├── setup_models.py     # immutable setup requests, plans, and outcomes
@@ -5951,7 +5951,7 @@ dgx-monarch/
 │       ├── setup_services_generation.py # embedded generation marker/fence helpers
 │       ├── setup_services_platform.py # concrete SSH/systemd transaction adapter
 │       ├── setup_services_evidence.py # what setup must see on a host before any change
-│       ├── private_group.py    # one rule for folders only this account can write
+│       ├── private_group.py    # one rule for folders only this account can write, and a helper that creates them 0700
 │       ├── setup_services_activation_scripts.py # exact systemd effect scripts
 │       ├── setup_services_manifest_script.py # trusted remote manifest/JSON reader
 │       ├── setup_services_scripts.py # bounded remote ownership/effect scripts

@@ -11,12 +11,14 @@ import stat
 import subprocess
 import sys
 import tempfile
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 from ..config import ClusterConfig, load_cluster_config
 from ..runtime_provenance import dgx_source_manifest_sha256
+from .private_group import make_private_directories
 from .receipt_preflight import check_receipt_destination
 
 # Verify the inventory before importing its package initializer.
@@ -32,7 +34,7 @@ def regular(path):
         with os.fdopen(fd,"rb",closefd=False) as stream: return stream.read()
     finally: os.close(fd)
 st=root.lstat()
-if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode)!=0o700:
+if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode&0o777!=0o700:
     raise RuntimeError("unsafe bootstrap directory")
 data=regular(root/"manifest.json")
 if hashlib.sha256(data).hexdigest()!=sys.argv[2]: raise RuntimeError("bootstrap manifest changed")
@@ -77,9 +79,9 @@ def _private_root(path: Path) -> None:
     for item in reversed((path, *path.parents)):
         if item.is_symlink():
             raise ValueError("bootstrap root contains a symlink")
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    make_private_directories(path)
     info = path.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o777 != 0o700:
         raise ValueError("bootstrap root must be a private directory owned by this user")
 
 
@@ -113,7 +115,7 @@ def _snapshot(source: Path, root: Path, request: dict[str, Any]) -> tuple[Path, 
                 payload = _regular_bytes(source_file)
                 relative = Path("dgx_monarch") / source_file.relative_to(source)
                 target = snapshot / relative
-                target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                make_private_directories(target.parent)
                 _write_private(target, payload)
                 files[relative.as_posix()] = hashlib.sha256(payload).hexdigest()
         if before != dgx_source_manifest_sha256(source) or before != dgx_source_manifest_sha256(snapshot / "dgx_monarch"):
@@ -198,10 +200,46 @@ def _check_recovery_original(repo: Path, request: dict, source_manifest: str) ->
         raise ValueError("cluster configuration changed during recovery")
 
 
+class _OptionalOutput:
+    """A standard stream that drops what it can no longer write.
+
+    The controller outlives its terminal: once an SSH session drops, a pipe
+    closes or a log file's disk is full, a print raises. The update would read
+    that as an unknown outcome and leave out the restore a definite failure
+    gets. Reads are not covered, so a question nobody can answer still stops
+    the update before it changes anything.
+    """
+
+    def __init__(self, stream: TextIO) -> None:
+        self._stream = stream
+
+    def write(self, text: str) -> int:
+        with suppress(OSError, ValueError):
+            self._stream.write(text)
+        return len(text)
+
+    def flush(self) -> None:
+        with suppress(OSError, ValueError):
+            self._stream.flush()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._stream, name)
+
+
+def make_output_optional() -> None:
+    """Let this process, an update controller, run on when nobody can read what it prints."""
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name)
+        if stream is not None:
+            setattr(sys, name, _OptionalOutput(stream))
+
+
 def _child(root: Path, manifest: dict[str, Any]) -> int:
     from .update_command import SystemUpdateOps
     from .update_entrypoint import run_serialized_update
     from .update_transaction import UpdateRequest
+
+    make_output_optional()
 
     def interrupt(_signum: int, _frame: object) -> None:
         signal.signal(signal.SIGINT, signal.SIG_IGN)

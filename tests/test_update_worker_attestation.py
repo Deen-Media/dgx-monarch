@@ -345,3 +345,36 @@ def test_a_vanished_shared_path_refuses_on_the_worker_and_names_it(installed_wor
     assert result.returncode == 1 and "RELEASE_MATCH" not in result.stdout
     assert ("DGXM_ATTEST_REFUSAL=shared_payload_missing distribution=torchmonarch "
             "path=tests/conftest.py") in result.stdout
+
+
+@pytest.mark.parametrize("above", ["plain", "linked"])
+@pytest.mark.parametrize("damage", [None, "site", "releases", "other"])
+def test_the_live_link_check_takes_a_link_above_the_home_and_none_below_it(installed_worker, tmp_path, above, damage):
+    """/home may be a link to another disk; from the home down the live link must lead straight to the release."""
+    source, tools, packages, _run = installed_worker
+    home = tmp_path / "home"
+    if above == "linked":
+        (tmp_path / "link").symlink_to(tmp_path)
+        home = tmp_path / "link/home"
+    base = home / ".local/share/dgx-monarch"
+    target = base / "releases" / tools.parent.name / "site"
+    shutil.copytree(source, target)
+    (base / "src").symlink_to(target)  # the text a verified update writes
+    if damage == "other":
+        (base / "src").unlink()
+        (base / "src").symlink_to(source)
+    elif damage is not None:
+        real = target if damage == "site" else base / "releases"
+        real.rename(home / "moved")
+        real.symlink_to(home / "moved")
+    identity = attestation.WorkerReleaseIdentity(
+        __version__, "0.6.0", dgx_source_manifest_sha256(source / "dgx_monarch"), site_payload_digest(packages, "0.6.0"))
+    script = attestation.release_attestation_script(
+        ClusterConfig(python_bin=str(tmp_path / "home/venv/bin/python")),
+        site="$HOME/.local/share/dgx-monarch/src", tools="$HOME/" + str(tools.relative_to(tmp_path / "home")),
+        identity=identity, verifier_digest=attestation.verifier_tree_digest(tools / "dgx_monarch"),
+        link_target=f"$HOME/.local/share/dgx-monarch/releases/{tools.parent.name}/site")
+    result = subprocess.run(["bash", "-s"], input=script, capture_output=True, text=True,
+                            env={**os.environ, "HOME": str(home)}, timeout=60)
+    assert ("RELEASE_MATCH" in result.stdout) is (damage is None), (result.returncode, result.stdout, result.stderr)
+    assert (result.returncode == 0) is (damage is None)

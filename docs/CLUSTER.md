@@ -40,7 +40,7 @@ missing information as unknown:
 |---|---|
 | `safe` | native latent RDMA off, and stock residency (`lora_low_rss = false`, `slab_weights = false`) on every hardware class |
 | `balanced` (default) | the `safe` residency settings on discrete, mixed, or unidentified hardware; on a positively identified homogeneous UMA fleet it removes both residency keys, so the worker's model-aware defaults decide |
-| `advanced` | only on a positively identified homogeneous UMA fleet: `lora_low_rss = true` and `slab_weights = true`; mixed, discrete, and unknown fleets receive a typed refusal |
+| `advanced` | only on a positively identified homogeneous UMA fleet: `lora_low_rss = true` and `slab_weights = true`; mixed and discrete fleets receive a typed refusal; when a host's GPU facts could not be read, the plan shows the `balanced` settings in their place and carries the blocker `profile_hardware_not_observed` |
 
 Every choice also recommends topology `auto`, `auto_gate=first_use` and
 pipeline depth 1 for the graph; setup shows these and never writes them into
@@ -556,15 +556,18 @@ touched. To undo it, remove the line or the file and recycle again.
 | `dgxm install-service` with no dependency path of its own | the same | reaches the Worker |
 | a verified update, or an install that names its dependency path | `/usr/bin/env -i ...`, which clears the environment on purpose | is cleared and does nothing |
 
-Where a drop-in does reach the Worker, `dgxm install-service`,
-`dgxm uninstall` and the verified update refuse while it exists
-([TROUBLESHOOTING #90](TROUBLESHOOTING.md#90-install-service-or-uninstall-refuses-an-existing-worker-unit)),
-and it needs a Worker restart. The file needs neither, so use it there too.
+Where a drop-in does reach the Worker, it takes effect only when the Worker
+restarts, and `dgxm up`, `dgxm restart`, `dgxm install-service` and the
+verified update refuse while it exists. `dgxm uninstall` does not refuse: it
+removes the unit and names the drop-in as `left behind:` ([TROUBLESHOOTING #90](TROUBLESHOOTING.md#90-install-service-or-uninstall-refuses-an-existing-worker-unit)).
+The file needs no Worker restart and no command refuses it, so use it there
+too.
 
 **Precedence.** A name already set in the actor's environment wins over the
-file: from a drop-in on a unit that passes it on, or, on a local mesh, from
-the environment ComfyUI starts in. The Worker's line says where each switch
-came from, `(environment)` or `(worker.env)`.
+file: from a drop-in on a unit that passes it on, when systemd itself started
+that unit (dgxm starts none that has a drop-in of yours), or, on a local mesh,
+from the environment ComfyUI starts in. The Worker's line says where each
+switch came from, `(environment)` or `(worker.env)`.
 
 **Other Worker variables.** The file is for the six switches alone. The
 worker loop passes on a short reviewed list of other names

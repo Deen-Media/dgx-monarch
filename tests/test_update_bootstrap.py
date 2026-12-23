@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import signal
+import stat
 import subprocess
 import sys
 from unittest.mock import Mock
@@ -45,6 +47,21 @@ def test_snapshot_late_import_survives_original_checkout_change(tmp_path):
     assert result.stdout.splitlines() == ["original", original_repo]
     assert snapshot.stat().st_mode & 0o777 == 0o700
     assert not list(snapshot.rglob("*.pyc"))
+
+
+def test_a_home_with_the_set_group_id_bit_is_accepted_by_the_snapshot_and_its_loader(tmp_path):
+    """The folders made below such a home have that bit too, which gives nobody access."""
+    home = tmp_path / "home"
+    home.mkdir()
+    os.chmod(home, 0o2755)  # noqa: S103 - the home under test
+    probe = home / "probe"
+    probe.mkdir()
+    if not probe.stat().st_mode & stat.S_ISGID:
+        pytest.skip("this file system does not pass the set-group-ID bit on")
+    snapshot, digest = bootstrap._snapshot(source_tree(tmp_path), home / "private", {"repo": "/original"})
+    assert stat.S_IMODE(snapshot.stat().st_mode) == 0o2700
+    result = run_snapshot(snapshot, digest)
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize("mutation", ["source", "manifest", "extra", "symlink"])

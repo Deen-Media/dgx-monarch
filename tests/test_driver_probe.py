@@ -1,9 +1,13 @@
 """dgxm --host probe: prefer the instance with a live mesh, and never read a
 probe that got no answer as "no driver"."""
+import errno
 import io
 import json
+import os
 import sys
 from types import ModuleType, SimpleNamespace
+
+import pytest
 
 _INIT_INFO = {"DGXMonarchInit": {
     "name": "DGXMonarchInit",
@@ -206,7 +210,55 @@ def test_legacy_update_refuses_while_verified_update_holds_checkout_lock(
         )
 
     assert result == 2
-    assert "another dgxm update is already active" in capsys.readouterr().err
+    assert capsys.readouterr().err == "another dgxm update is already active\n"
+
+
+def _plain_update(tmp_path, lock_root):
+    from dgx_monarch.cli import legacy_update
+    from dgx_monarch.cli.update_lock import UpdateLock
+
+    repo = tmp_path / "repo"
+    repo.mkdir(exist_ok=True)
+    (repo / "pyproject.toml").write_text("[project]\nname='dgx-monarch'\n")
+    return legacy_update.run(
+        SimpleNamespace(host=None), load_config=lambda _args: None, driver_probe=lambda _host: (None, True),
+        repo=repo, lock_factory=lambda checkout: UpdateLock(checkout, state_root=lock_root))
+
+
+@pytest.mark.parametrize("fault", ["link", "file", "owner", "full"])
+def test_plain_update_names_why_its_lock_was_not_taken(tmp_path, capsys, monkeypatch, fault):
+    """No other update runs in any of these, so none is named; each cause is."""
+    from dgx_monarch.cli import update_lock
+
+    root = tmp_path / "update-locks"
+    if fault == "link":
+        (tmp_path / "elsewhere").mkdir()
+        root.symlink_to(tmp_path / "elsewhere")
+        cause = "update lock root is unsafe"
+    elif fault == "file":
+        root.write_text("")
+        cause = "update lock root is unsafe"
+    elif fault == "owner":
+        monkeypatch.setattr(update_lock.os, "geteuid", lambda uid=os.geteuid(): uid + 1)
+        cause = "update lock root has the wrong owner"
+    else:
+        def full(*_args, **_kwargs):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        monkeypatch.setattr(update_lock.os, "open", full)
+        cause = "No space left on device"
+    assert _plain_update(tmp_path, root) == 2
+    err = capsys.readouterr().err
+    assert "the update lock could not be taken safely" in err and cause in err
+    assert "already active" not in err
+
+
+def test_plain_update_without_git_names_git(tmp_path, capsys, monkeypatch):
+    """Only the lock tells of another update: a fault in the update itself is reported as what it is."""
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    (tmp_path / "repo/.git").mkdir(parents=True)
+    assert _plain_update(tmp_path, tmp_path / "update-locks") == 1
+    err = capsys.readouterr().err
+    assert "'git'" in err and "already active" not in err
 
 
 def test_gate_uses_discovered_custom_port(monkeypatch):

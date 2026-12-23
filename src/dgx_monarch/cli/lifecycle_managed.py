@@ -221,6 +221,8 @@ def classify():
        and hashlib.sha256(text.encode()).hexdigest() not in LEGACY_DIGESTS):
     raise Found([str(unit)])
   return 'PLAIN'
+ # A removed unit leaves its link behind. Name the link: no unit or override is at fault.
+ if not present: raise Found([str(src)])
  overrides()
  parents(src); parents(unit); safe(unit,stat.S_ISREG)
  if src.lstat().st_uid!=os.geteuid(): raise ValueError('link owner')
@@ -233,7 +235,9 @@ def classify():
   raise ValueError('foreign release path')
  token=relative.parts[1]
  for path in (base/'releases',target.parent,target): safe(path,stat.S_ISDIR)
- if target.resolve()!=target: raise ValueError('indirect release path')
+ # A folder above the home may be a link, such as /home on another disk: only a
+ # link from the home down makes the path indirect.
+ if target.resolve()!=home.resolve()/target.relative_to(home): raise ValueError('indirect release path')
  if re.fullmatch(r'u-[0-9a-f]{12}-[0-9a-f]{16}',token):
   kind=policy(text,CANONICAL.replace(SENTINEL,token),LEGACY_CANONICAL.replace(SENTINEL,token))
   if kind is None:
@@ -337,11 +341,12 @@ def probe_failure(result: subprocess.CompletedProcess[str], *, locked: bool = Tr
 
 _PROBE_FAILURES = {
     "FAILED_SOURCE_LAYOUT": "its managed source link or Worker unit is not one dgx-monarch wrote, "
-                            "or a unit override exists",
+                            "a unit override exists, or the link was left behind when its unit was removed",
     "FAILED_WORKER_INTERPRETER": "the shell could not run cluster.python there (missing or not "
                                  "executable), so the source check never ran",
     "FAILED_LIFECYCLE_LOCK": "the lifecycle lock wrapper failed before the source check gave a verdict, "
-                             "for example on an unsafe ~/.local/state/dgx-monarch",
+                             "for example because the group or others can write a folder above its lock (on "
+                             "that host run `chmod go-w ~/.local ~/.local/state ~/.local/state/dgx-monarch`)",
     "FAILED_SOURCE_PROBE": "the managed source check exited without a verdict",
 }
 _HOME_PREFIX = re.compile(r"(?:/home|/Users|/var/home)/[^/\s'\":]+|/root(?=[/\s'\":]|$)")

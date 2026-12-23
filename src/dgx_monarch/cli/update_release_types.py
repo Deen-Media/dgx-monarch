@@ -17,6 +17,7 @@ from typing import Any, Protocol
 
 from ..config import ClusterConfig, HostConfig
 from . import lifecycle
+from .private_group import make_private_directories
 from .update_transaction import Certainty, OperationResult
 
 _SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
@@ -106,7 +107,7 @@ def _result(certainty: Certainty) -> OperationResult:
 
 
 def _private_directory(path: Path) -> Path:
-    path.mkdir(parents=True, mode=0o700, exist_ok=True)
+    make_private_directories(path)
     metadata = path.lstat()
     if path.is_symlink() or not stat.S_ISDIR(metadata.st_mode):
         raise ReleaseLayoutError("private release root is not a real directory")

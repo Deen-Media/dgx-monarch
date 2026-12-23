@@ -1,17 +1,22 @@
 """Doctor diagnostics expose fixed categories without affecting updater outcomes."""
 from __future__ import annotations
 
+import ast
+import inspect
 import json
 import subprocess
+import sys
 from io import StringIO
 from types import SimpleNamespace
 
 import pytest
 
+from dgx_monarch.cli import doctor, doctor_probes, probe_certainty, transport_security_row
 from dgx_monarch.cli import update_doctor_diagnostics as diagnostics
 from dgx_monarch.cli.json_report import doctor_payload
 from dgx_monarch.cli.update_command import SystemUpdateOps
 from dgx_monarch.cli.update_worker_lifecycle import operation_from_exit
+from dgx_monarch.config import ClusterConfig, HostConfig
 
 
 def report(rows):
@@ -47,6 +52,77 @@ def test_release_slot_version_row_has_its_own_category(capsys):
         "doctor diagnostics: worker_release_version fail (1)",
         "doctor diagnostics: worker_policy warn (1)",
     ]
+
+
+def _reported(rows, capsys):
+    """The updater's lines for these doctor rows, through the real JSON payload."""
+    payload = doctor_payload([{"name": name, "status": status, "detail": detail}
+                              for status, name, detail in rows], len(rows))
+    diagnostics.report_doctor_result(1, json.dumps(payload), ("secret-host",))
+    return capsys.readouterr().err.splitlines()
+
+
+def test_a_sageattention_build_that_cannot_import_is_named(tmp_path, monkeypatch, capsys):
+    """This failure restores the prior release, whose own doctor can read the same build as OK."""
+    import torch
+
+    package = tmp_path / "sageattention"
+    package.mkdir()
+    (package / "__init__.py").write_text("raise ImportError('undefined symbol: secret')\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "sageattention", raising=False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    row = doctor_probes.sage_kernel_row(sys.executable)
+    assert row[0] == probe_certainty.FAIL
+    assert _reported([row], capsys) == ["doctor diagnostics: sageattention fail (1)"]
+
+
+def test_the_transport_python_and_skew_rows_have_a_category(monkeypatch, capsys):
+    """The row names come from the functions that build them."""
+    host = HostConfig(name="secret-host", address="tcp://192.0.2.2:26600")
+    config = ClusterConfig(hosts=(host,), client_bind="tcp://192.0.2.1:0", transport_security="unset")
+    monkeypatch.setattr(doctor, "_find_comfy_ports", dict)
+    transport = transport_security_row.doctor_row(config)
+    python = doctor_probes.system_python_row(
+        config, host, lambda *_args, **_kwargs: subprocess.CompletedProcess([], 1, "", "secret"))
+    assert transport["status"] == python[0] == probe_certainty.FAIL
+    skew = doctor._frontend_skew_row()["name"]
+    capsys.readouterr()
+    assert _reported([("FAIL", transport["name"], "secret"), python, ("FAIL", skew, "secret")], capsys) == [
+        "doctor diagnostics: frontend_skew fail (1)",
+        "doctor diagnostics: transport_security fail (1)",
+        "doctor diagnostics: worker_system_python fail (1)",
+    ]
+
+
+def test_every_row_doctor_py_can_fail_has_a_category():
+    """A failing row with no category reads as "other", which names no cause.
+
+    Every row doctor.py writes out counts, unless its status can be nothing but OK or
+    WARN. A row another module builds, `_row(*...)`, is not read here."""
+    def never_fails(status):
+        if isinstance(status, ast.IfExp):
+            return never_fails(status.body) and never_fails(status.orelse)
+        return ast.unparse(status) in ("_OK", "_WARN")
+
+    plain, per_host, computed = set(), set(), set()
+    for node in ast.walk(ast.parse(inspect.getsource(doctor))):
+        if not isinstance(node, ast.Call) or ast.unparse(node.func) != "_row" or isinstance(node.args[0], ast.Starred):
+            continue
+        status, name = node.args[:2]
+        if never_fails(status):
+            continue
+        if isinstance(name, ast.JoinedStr):  # f"{host.name} env": the suffix is the host check
+            per_host.add("".join(part.value for part in name.values if isinstance(part, ast.Constant)).strip())
+        elif isinstance(name, ast.Constant):
+            plain.add(name.value)
+        else:
+            computed.add(ast.unparse(name))
+    assert {"torch CUDA", "Worker host account", "frontend/backend skew"} <= plain and {"fabric", "env"} <= per_host
+    assert plain - set(diagnostics._CHECKS) == set()
+    assert per_host - set(diagnostics._HOST_CHECKS) == set()
+    assert computed == {"permissions['name']"}  # doctor_permissions writes "config permissions"
+    assert "config permissions" in diagnostics._CHECKS
 
 
 @pytest.mark.parametrize("payload", [None, "secret raw traceback", "x" * (128 * 1024 + 1),

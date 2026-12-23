@@ -20,25 +20,26 @@ host. Before the update, install `nvidia-ml-py` into the driver's Python and
 into the Python cluster.toml names on every Worker host: neither update mode
 installs it, and an update to this pin stops before any change until every
 Python holds it. The 1.4.0 updater names only the first Python that lacks
-it, so install it on every one before you start; this release's updater
-names each
-([INSTALL](docs/INSTALL.md#upgrading-from-140)). The xFuser
-requirement now admits stock xFuser 0.8.0 beside the patched build 1.4.0
-installed, so the first update from 1.4.0 keeps the xFuser you have. Stock
-xFuser 0.8.0 goes in after that update, never before it: the 1.4.0 updater's
-verified mode refuses the `tests/conftest.py` it shares with torchmonarch
-([TROUBLESHOOTING #104](docs/TROUBLESHOOTING.md#104-worker-setup-refuses-the-installed-xfuser-or-doctor-warns-about-it)).
+it, so install it on every one before you start; this release's updater names
+each ([INSTALL](docs/INSTALL.md#upgrading-from-140)). Before the update, also
+check that an installed `sageattention` imports and passes `dgxm doctor`, and
+that no Worker unit has a drop-in or another file, such as a renamed copy, in
+your account's drop-in folders for it: a broken `sageattention` makes a
+verified update from 1.4.0 go back to 1.4.0 and name no cause, and such a file
+stops a plain update at its Worker restart, half done
+([INSTALL](docs/INSTALL.md#upgrading-from-140)). The xFuser requirement now
+admits stock xFuser 0.8.0 beside the patched build 1.4.0 installed, so the
+first update from 1.4.0 keeps the xFuser you have. Stock xFuser 0.8.0 goes in
+after that update, never before it: the 1.4.0 updater's verified mode refuses
+the `tests/conftest.py` it shares with torchmonarch ([TROUBLESHOOTING #104](docs/TROUBLESHOOTING.md#104-worker-setup-refuses-the-installed-xfuser-or-doctor-warns-about-it)).
 Gate protocol 14 does not change, but a saved Gate grant names the package
 version, and now the xFuser build too, so each model, residency and LoRA
 combination runs its first-use Gate again, once, and once more after the move
-to xFuser 0.8.0
-([TROUBLESHOOTING #114](docs/TROUBLESHOOTING.md#114-every-combination-runs-its-first-use-gate-again-after-an-update)).
+to xFuser 0.8.0 ([TROUBLESHOOTING #114](docs/TROUBLESHOOTING.md#114-every-combination-runs-its-first-use-gate-again-after-an-update)).
 This release needs ComfyUI 0.45.0 or newer on the driver and on every Worker,
-at the same commit on each
-([TROUBLESHOOTING #147](docs/TROUBLESHOOTING.md#147-a-minimax-h3-render-refuses-or-fails-in-its-output-head-after-a-comfyui-update)).
+at the same commit on each ([TROUBLESHOOTING #147](docs/TROUBLESHOOTING.md#147-a-minimax-h3-render-refuses-or-fails-in-its-output-head-after-a-comfyui-update)).
 The INT8 GEMM kernel that is now the default needs the Python headers on the
-driver and every Worker host
-([TROUBLESHOOTING #138](docs/TROUBLESHOOTING.md#138-the-log-shows-an-int8-gemm-warning-and-int8-renders-run-stock-cutlass)).
+driver and every Worker host ([TROUBLESHOOTING #138](docs/TROUBLESHOOTING.md#138-the-log-shows-an-int8-gemm-warning-and-int8-renders-run-stock-cutlass)).
 The three lists below hold the changes an install on 1.4.0 meets first; the
 sections after them list every change.
 
@@ -305,6 +306,18 @@ sections after them list every change.
   `listener generation` row now shows the
   torchmonarch each running loop imported and fails when it is not the pin
   ([TROUBLESHOOTING #8](docs/TROUBLESHOOTING.md#8-version-skew-between-hosts)).
+- `dgxm up` and `dgxm restart` refuse a Worker unit that has a drop-in, or
+  another file, such as a renamed copy, in your account's drop-in folders for
+  it. 1.4.0 started such a unit on a plain source directory. The refusal names
+  the files; remove or move them and run the command again. A plain `dgxm
+  update` from 1.4.0 meets it at its restart, after it moved the driver and the
+  pins: remove the files, then run `dgxm restart` ([TROUBLESHOOTING #90](docs/TROUBLESHOOTING.md#90-install-service-or-uninstall-refuses-an-existing-worker-unit)).
+- A Sol-Attn waiver granted on 1.4.0, and any consent granted there for a
+  render with a LoRA, are asked for once more, because a waiver now names the
+  exact kernels with their parameters and a consent names each LoRA file.
+  Accept the card again. An old consent for a LoRA render stays in the panel's
+  list until you revoke it, and covers nothing
+  ([INSTALL](docs/INSTALL.md#upgrading-from-140)).
 - An `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`, `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`
   or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` in ComfyUI's environment, harmless
   on 1.4.0, now stops every mesh build, because torchmonarch 0.8.0 exports
@@ -3750,7 +3763,8 @@ sections after them list every change.
 - The sweep, Doctor's orphan report, the verified update's actor count and
   the idle check before a Sol-Attn install see a process whose leader exited
   while its threads run.
-- A guided setup cleanup cut off part way is finished by the next cleanup.
+- A guided setup cleanup cut off part way is finished by the next cleanup of
+  the same setup run.
 - Guided setup and the Sol-Attn install accept a 0775 folder writable only by
   the account's own group; the Worker's lock folders stay strictly private.
   A folder that carries a POSIX access list is refused there, as in the
@@ -3896,8 +3910,25 @@ sections after them list every change.
   instead of raising out of the liveness check and the sweep.
 - `dgxm setup` accepts the same `--artifact` twice: the plan it prints and the
   plan it validates now count the paths once.
-- `dgxm setup`'s cleanup of a reserved release slot refuses, and keeps the
-  slot, when its site holds anything beside the package.
+- Fix: `dgxm setup` names the real cause in its plan, before it installs
+  anything. With two or more hosts and no `--fabric-profile`, a host that did
+  not answer, has no interpreter or has no active RDMA port, or hosts whose
+  ports differ in link layer, ended the run as "setup input is invalid"; the
+  plan now shows with the blocker `fabric_profile_not_inferred` and one for
+  each host at fault. With `--profile advanced`, a host whose GPU facts could
+  not be read no longer reads as unsuitable hardware: the plan shows the
+  `balanced` settings and the blocker `profile_hardware_not_observed`. Such a
+  dry run now exits 0 with `ready` false, like any other blocked dry run, where
+  it exited 2, so a script must read `ready`. A config folder that another
+  account can write, that is reached through a link or that this account cannot
+  use blocks the plan; with `--install-service` the apply met it only after the
+  Workers were installed, and a folder that this account cannot enter ended
+  even the dry run as a failed local read, with exit 1. A 0775 folder of the
+  account's own private group is now accepted, by `dgxm init` too. An artifact
+  a host cannot read is reported as unreadable and no longer voids the host's
+  whole reply. A `--fabric-profile` setup cannot use is named as the wrong
+  option ([INSTALL](docs/INSTALL.md#prerequisites-checked-by-setup),
+  [CLUSTER](docs/CLUSTER.md#guided-setup-profiles)).
 - The desktop entry quotes paths for both of the Desktop Entry format's escape
   layers, so a path with a backslash, a quote, a backtick or a dollar sign
   reaches the launcher unchanged, and the icon path keeps its backslashes.
@@ -4273,6 +4304,30 @@ sections after them list every change.
 - Fix: a verified update no longer refuses the driver pin's payload check when
   a folder above the site, such as `/home`, is a symlink. A symlink at the
   site itself or inside it still refuses.
+- Fix: a verified update with a Worker host, other than the driver, whose home
+  lies below a symlinked folder, such as `/home` on another disk, no longer
+  stops the Workers and then refuses both the new release and the restore;
+  `dgxm up` and `dgxm restart` accept a release slot there too. A symlink from
+  the home down still refuses. The first update from 1.4.0 still runs the 1.4.0
+  checks, which leave every Worker stopped there, so run this release's updater
+  for it ([INSTALL](docs/INSTALL.md#upgrading-from-140)).
+- Fix: a verified update restores the prior release after a failed start or
+  check even when its SSH session, pipe or log disk is gone by then. It read
+  the failed print as an unknown outcome and restored nothing: the Workers
+  stayed down after a failed activation, or on the new release after a failed
+  check.
+- Fix: Studio, an update, the actor ledger or the desktop entry's installer no
+  longer creates `~/.local/state/dgx-monarch`, or a folder above it, writable
+  by the group under Ubuntu's `0002` umask, which made every later Worker
+  command refuse. For folders an earlier release created that way, the refusal
+  of `dgxm restart`, and of `dgxm up` unless it runs with `--no-sync`, prints
+  the `chmod` that repairs them ([TROUBLESHOOTING #113](docs/TROUBLESHOOTING.md#113-lifecycle-commands-refuse-with-policy_stale-after-a-policy-edit)).
+- After `dgxm uninstall`, the refusal of a source link that has no Worker unit
+  names the link to remove, where it blamed a foreign unit or an override. A
+  temporary link that a stopped update left behind no longer fails every later
+  verified update on that host.
+- `dgxm update` prints why its lock was not taken, or what stopped it, such as
+  a missing git. It said that another update was active for each of them.
 - Fix: the uninstall steps in the install guide no longer delete the checkout
   when `dgxm uninstall` refuses, as it does while Studio's service is
   installed; that left Worker and Studio services behind with no `dgxm` to
@@ -4294,6 +4349,11 @@ sections after them list every change.
   TROUBLESHOOTING entry 89 says. It read such a build as "not installed" and
   OK; only the package itself missing reads that way now, as ComfyUI reads it
   at launch.
+- Fix: a verified update that goes back because doctor failed names four more
+  rows on its `doctor diagnostics:` lines: `sageattention`, `frontend_skew`,
+  `transport_security` and `worker_system_python`. It printed them as `other`,
+  which names no cause. Doctor's new `Worker host account` row reads
+  `worker_host_account` there ([TROUBLESHOOTING #89](docs/TROUBLESHOOTING.md#89-doctors-sageattention-row-fails-its-kernel-probe-or-counts-fallbacks)).
 - Doctor's `sageattention fallbacks` row counts the driver log one line at a
   time, where it read the whole log into memory first.
 - Doctor's `actor NCCL backend` row reads unobserved (WARN) when torch does
