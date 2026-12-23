@@ -91,3 +91,28 @@ def test_a_call_the_ranks_cannot_share_evenly_refuses(comfy, monkeypatch, name, 
     _one_gpu(comfy, name, sides, x, stocks_calls)
     with pytest.raises(AssertionError, match=r"UnsupportedModelError.*this NVFP4 file"):
         toys._two_ranks_at_once(comfy, monkeypatch, name, *sides, x, False, STEPS)
+
+
+@pytest.mark.parametrize("name", sorted(toys.MODELS))
+def test_a_padded_list_runs_where_each_rank_holds_whole_calls_of_one_gpu(comfy, monkeypatch, name):  # noqa: F811
+    """With a hook group in a list the Worker pads every entry to one length, which joins the two
+    hooked prompts with the hooked negative. One GPU runs the prompts in one call and the negative
+    in another, and so do the ranks."""
+    hooked = {"hooks": comfy[5].HookGroup()}
+    case = ([(40, hooked), (40, hooked), (40, {})], [(24, hooked), (24, {})],
+            ([(2, 40), (1, 24), (1, 40), (1, 24)],) * 2)
+    _assert_one_gpus_pictures(comfy, monkeypatch, name, case, controlled=False)
+
+
+@pytest.mark.parametrize("name", sorted(toys.MODELS))
+def test_a_padded_call_of_two_text_lengths_refuses(comfy, monkeypatch, name):  # noqa: F811
+    """With memory for two entries a call, the pad joins the two entries of each side, and a rank
+    would take one scale over both. One GPU makes a call for each of the four lengths."""
+    monkeypatch.setattr(comfy[0].BaseModel, "memory_required", lambda _model, shape, **_conds: float(shape[0]))
+    monkeypatch.setattr(comfy[4].ModelPatcher, "get_free_memory", lambda *_args: 3.1, raising=False)
+    hooked = {"hooks": comfy[5].HookGroup()}
+    x = pairs._latent(name, 1)
+    sides = _sides(comfy, name, [(40, hooked), (24, hooked)], [(32, hooked), (16, hooked)], False)
+    _one_gpu(comfy, name, sides, x, ([(1, 40), (1, 24), (1, 32), (1, 16)],) * 2)
+    with pytest.raises(AssertionError, match=r"UnsupportedModelError.*this NVFP4 file"):
+        toys._two_ranks_at_once(comfy, monkeypatch, name, *sides, x, False, STEPS)
