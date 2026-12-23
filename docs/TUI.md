@@ -89,11 +89,11 @@ Illustrative dashboard using sample data, not a benchmark result.
   same reading, for display only.
 * **Render line:** live step progress (fed by the driver's own progress
   channel), seconds per step and the estimated time remaining, or, when idle,
-  the last render's model, duration and steps, then the gate ledger's count of
-  each verdict. A step count the driver does not send reads `unknown`, with no
-  progress bar or estimate. The label names the active stage, such as
-  `gate proof 2 of 2-4`, `cross-residency check`, or `render`. A poll that did
-  not reach the driver, or could not read its telemetry, reads
+  the model, duration and steps of the last render that finished, then the gate
+  ledger's count of each verdict. A step count the driver does not send reads
+  `unknown`, with no progress bar or estimate. The label names the active
+  stage, such as `gate proof 2 of 2-4`, `cross-residency check`, or `render`. A
+  poll that did not reach the driver, or could not read its telemetry, reads
   `driver unobserved`, never `idle`.
 * **Driver phases:** under the render line, in `dgxm top` and in the sidebar,
   `Recent driver phases:` names the driver's last four completed phases, such
@@ -121,7 +121,11 @@ Illustrative dashboard using sample data, not a benchmark result.
   with every stage kept. When a stage's time is then measured from the polls
   rather than by the driver, as after a driver that died mid-render came back,
   the stage and the total say how many of their seconds no poll observed, such
-  as `render 60.0s (58s unobserved)`.
+  as `render 60.0s (58s unobserved)`. A render that was cancelled, failed or
+  refused ends its run the same way: its stage reads `stopped render` with the
+  time until it stopped, and the run gets no total. When no poll saw that
+  render run, a load or NCCL stage that was still open before it keeps `…` in
+  place of a time. The next request starts a summary of its own.
 * **Health, activity, and maintenance:** healthy rendering shows `Health READY`
   and `Activity RENDERING`, with a message to wait before maintenance. Other
   active mesh work shows `BUSY`; activity does not hide unknown health or a
@@ -138,11 +142,11 @@ Illustrative dashboard using sample data, not a benchmark result.
   verdicts, and quarantines appear as events in the ticker and as a marker glyph
   (S, G, L, Q) under the rail graphs. The ticker shows the newest four events,
   one row each; a row that does not fit ends in `...`. A `notice` event also
-  carries `render_ended_at`, when the driver's last render before it ended
-  (null before the first). The run summary reads it to tell one request's
-  stages from another's; the ticker and the sidebar leave it out of their rows.
-  First-render notices (NCCL bring-up, cold load, and identity-gate phases)
-  stay in the ticker only, so they cannot overwrite a marker.
+  carries `render_ended_at`, when the driver's last render before it ended,
+  finished or not (null before the first). The run summary reads it to tell one
+  request's stages from another's; the ticker and the sidebar leave it out of
+  their rows. First-render notices (NCCL bring-up, cold load, and identity-gate
+  phases) stay in the ticker only, so they cannot overwrite a marker.
 
 The ComfyUI memory sidebar draws a worker's card only after that worker's full
 host-memory report arrives, so a worker still starting up never shows a card of
@@ -163,10 +167,10 @@ ranks shows the same rates on both of its cards. A rail appears when it
 carries traffic, or when its link is physically up but its port is down. An
 unused or uncabled port stays off the line, and so does a rail that never
 trained at boot, because sysfs reads it the same as an uncabled port;
-`dgxm doctor` reports that rail. When the panel is idle, the last render's
-line also names the topology it ran, its auto table row, its last seconds per
-step, and any attention kernel the model pinned per attention module, with
-whether it was kept
+`dgxm doctor` reports that rail. When the panel is idle, the line of the last
+render that finished also names the topology it ran, its auto table row, its
+last seconds per step, and any attention kernel the model pinned per attention
+module, with whether it was kept
 ([TROUBLESHOOTING #117](TROUBLESHOOTING.md#117-a-render-refuses-because-the-checkpoint-or-a-lora-pins-an-attention-kernel)).
 When both models of a dual-model cfg2 render pin, that part gives one clause
 per model, such as
@@ -178,23 +182,31 @@ move the step count back either. `dgxm top` draws the same facts on a second
 line under its idle render line. Both read them from the `render.last` block of
 `/dgxm/telemetry`.
 
-That block holds `model`, `steps`, `wall_s` (the whole render, cold load and
-any gate included), `ended_at`, `previous_ended_at` (when the render before it
-ended, null for the driver's first), `ceremony` (whether the render paid a
-first-use identity gate), `topology`, `attention` (the Init widget's kernel)
-and `sec_per_step` (the last step's time). `sample_s` is the slowest rank's
-sampler time and `mean_step_s` is `sample_s` over the render's own steps, so
-neither holds load or gate time. The auto facts are `auto_row`, `family`,
-`quant`, `megapixels`, `cfg`, `keeps_uncond` (whether the sampler keeps the
-negative pass at CFG 1, as the cfg++ samplers do), `evidence_row` (the record
-that admitted cfg2), `skipped_cfg_row` (a cfg row auto passed over for want of
-evidence, or that would keep an equal pair where it leaves data-parallel ranks
-the batch cannot split), `batch` and `pair_differs` (whether the prompt and the
-negative encode to different text rows, which the Boogu and Chroma cfg2 rows
-need). A preset leaves them null, and a one-GPU render has no `auto_row`. When
-the render re-attached after a Worker restart, `reattach` reads
-`restart_reattach` and `reattach_s` gives the re-attach seconds; both are null
-otherwise. The pin fields `attention_pins`, `attention_pins_ran` and
+That block describes the last render that finished. A render that was
+cancelled, failed or refused leaves it as it was and moves only
+`render_ended_at` beside it, the end of the driver's newest render, finished or
+not. When renders overlap, the block is written once, as the last of them ends,
+with the facts of the one that started last; if that one did not finish, the
+block stays as it was. It holds `model`, `steps`, `wall_s` (the whole render,
+cold load and any gate included), `started_at`, `ended_at`, `previous_ended_at`
+(when the render before it ended, finished or not, null for the driver's
+first), `ceremony` (whether the render paid a first-use identity gate),
+`topology`, `attention` (the Init widget's kernel) and `sec_per_step` (the last
+step's time). `wall_s` and `sec_per_step` come from the monotonic clock, so a
+clock that is set during a render does not change them; the two ends are
+wall-clock times. `sample_s` is the slowest rank's sampler time and
+`mean_step_s` is `sample_s` over the render's own steps, so neither holds load
+or gate time. The auto facts are `auto_row`, `family`, `quant`, `megapixels`,
+`cfg`, `keeps_uncond` (whether the sampler keeps the negative pass at CFG 1, as
+the cfg++ samplers do), `evidence_row` (the record that admitted cfg2),
+`skipped_cfg_row` (a cfg row auto passed over for want of evidence, or that
+would keep an equal pair where it leaves data-parallel ranks the batch cannot
+split), `batch` and `pair_differs` (whether the prompt and the negative encode
+to different text rows, which the Boogu and Chroma cfg2 rows need). A preset
+leaves them null, and a one-GPU render has no `auto_row`. When the render
+re-attached after a Worker restart, `reattach` reads `restart_reattach` and
+`reattach_s` gives the re-attach seconds; both are null otherwise. The pin
+fields `attention_pins`, `attention_pins_ran` and
 `attention_pins_dropped`, plus `attention_pins_models` when both models of a
 dual-model cfg2 render pin, are described in [TROUBLESHOOTING #117](TROUBLESHOOTING.md#117-a-render-refuses-because-the-checkpoint-or-a-lora-pins-an-attention-kernel).
 

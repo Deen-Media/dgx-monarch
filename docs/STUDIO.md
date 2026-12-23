@@ -754,12 +754,12 @@ layer in yellow. Workers report their hosts only while a Monarch render's mesh
 is attached, so with no mesh attached, for example before the first Monarch
 render after the driver starts, the panel lists the driver's host alone and
 says why. Metric history charts one series at a time. Host picks a host or
-Render progress, the driver's step count, step time and last render duration;
-Metric picks one of that host's metrics, with a rail rate for each rail. A
-choice with a single option shows as text, and the chart opens on GPU
-utilization. A reading whose host or rail clock runs more than 5 seconds ahead
-of the companion's adds no point, as a whole sample from the future adds none,
-so a Worker clock set right again charts at once.
+Render progress, the driver's step count, step time and the duration of the
+last render that finished; Metric picks one of that host's metrics, with a rail
+rate for each rail. A choice with a single option shows as text, and the chart
+opens on GPU utilization. A reading whose host or rail clock runs more than 5
+seconds ahead of the companion's adds no point, as a whole sample from the
+future adds none, so a Worker clock set right again charts at once.
 
 The telemetry panel keeps the job rows, a Readiness line and both hosts in view.
 Readiness, under the driver's state, gives the worst state among the readiness

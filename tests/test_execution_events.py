@@ -209,7 +209,7 @@ def test_real_fleet_collection_emits_each_settled_item_once(journal, monkeypatch
     from dgx_monarch.nodes import fleet
     from dgx_monarch.nodes.fleet_cleanup import _FleetPending
     journal.read()
-    items = [_FleetPending(index, object(), object(), render_id=f"r{index}", rank=index,
+    items = [_FleetPending(index, object(), SimpleNamespace(), render_id=f"r{index}", rank=index,
                            _execution_scope=events.Scope("p", "n", 0, f"r{index}", index)) for index in range(2)]
     monkeypatch.setattr(fleet, "read_latent_result", lambda *_args: "validated-latent")
     monkeypatch.setattr(fleet, "_retire_fleet_audit", lambda *_args: None)

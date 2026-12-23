@@ -91,10 +91,10 @@ def notice(phase: str, message: str, note: str, *,
     try:
         from .telemetry import emit, render_progress
 
-        # A reader that opens later sees only the newest render. This time tells it
-        # whether an earlier render ended between this notice and the one before it.
-        last = render_progress.snapshot().get("last") or {}
-        emit("notice", phase=phase, note=note, render_ended_at=last.get("ended_at"))
+        # A reader that opens later sees only the newest render. This time tells it whether
+        # an earlier render, finished or not, ended between this notice and the one before it.
+        emit("notice", phase=phase, note=note,
+             render_ended_at=render_progress.snapshot().get("render_ended_at"))
     except Exception:
         pass  # telemetry must never fail the render
     try:

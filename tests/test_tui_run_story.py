@@ -653,8 +653,9 @@ class _Driver:
 
     def __init__(self, monkeypatch, emitted):
         self.now = 1000.0
+        self.wall_step = 0.0  # how far the driver's wall clock was set
         monkeypatch.setattr(telemetry, "time", SimpleNamespace(
-            time=lambda: self.now, monotonic=lambda: self.now))
+            time=lambda: self.now + self.wall_step, monotonic=lambda: self.now - 990.0))
         self.progress = telemetry.RenderProgress()
         monkeypatch.setattr(telemetry, "render_progress", self.progress)
         first_render.nccl_deferred()
@@ -671,6 +672,11 @@ class _Driver:
         self.now = at
         self.progress.finish(self.token)
         return self.progress.snapshot()
+
+    def stop(self, at: float) -> dict:
+        """End the render as a cancelled, failed or refused one does."""
+        self.progress.stopped(self.token)
+        return self.finish(at)
 
 
 @pytest.mark.parametrize("opened", ["before", "after"])
@@ -791,14 +797,133 @@ def test_a_later_render_no_poll_saw_replaces_the_run_before_it(monkeypatch, emit
     assert _state(story) == "total 30s"
 
 
+def _older(render: dict) -> dict:
+    """The same reply from a driver that sends neither the new stamps nor the end before."""
+    old = {key: value for key, value in render.items() if key != "render_ended_at"}
+    old["last"] = {key: value for key, value in render["last"].items()
+                   if key not in ("previous_ended_at", "started_at")}
+    return old
+
+
 def test_an_older_drivers_render_is_shown_without_stages_it_may_not_own(monkeypatch, emitted):
     driver = _Driver(monkeypatch, emitted)
     driver.start(1002.0)
-    render = driver.finish(1062.0)
-    render["last"] = {key: value for key, value in render["last"].items() if key != "previous_ended_at"}
+    render = _older(driver.finish(1062.0))
     story = RunStory()
     story.observe(_tick(1070.0, driver.notices, render))
     assert _labels(story.story()) == ["render"] and _state(story) == "total 60s"
+
+
+@pytest.mark.parametrize("earlier", [False, True])
+def test_a_stopped_render_ends_its_run_without_completing_it(monkeypatch, emitted, earlier):
+    # The driver's last finished render is an older one, or there is none.
+    driver = _Driver(monkeypatch, emitted)
+    if earlier:
+        driver.start(900.0)
+        driver.finish(960.0)
+    story = RunStory()
+    story.observe(_tick(1010.0, driver.notices, driver.start(1002.0)))
+    stopped = driver.stop(1012.0)
+    for at in (1013.0, 1014.0):  # the reply repeats the same record
+        story.observe(_tick(at, render=stopped))
+        told = story.story()
+        assert [(leg.label, leg.seconds) for leg in told.legs] == [
+            ("NCCL bring-up", 0.5), ("cold load_model", 1.5), ("stopped render", 10.0)]
+        assert told.complete is False and _state(story) == "no render running"
+
+    story.observe(_tick(1025.0, render=driver.start(1020.0)))  # the next request
+    assert _labels(story.story()) == ["render"] and _state(story) == "running"
+    story.observe(_tick(1051.0, render=driver.finish(1050.0)))
+    assert _state(story) == "total 30s"
+
+
+def test_a_load_notice_after_a_stopped_render_starts_the_next_run(monkeypatch, emitted):
+    # One poll brings both: the first render has ended, and the next request loads another model.
+    driver = _Driver(monkeypatch, emitted)
+    story = RunStory()
+    story.observe(_tick(1010.0, driver.notices, driver.start(1002.0)))
+    driver.stop(1012.0)
+    driver.now = 1012.2
+    first_render.load_deferred("load_uncond_model")
+    story.observe(_tick(1012.5, emitted(), driver.progress.snapshot()))
+    assert _labels(story.story()) == ["cold load_uncond_model"] and _state(story) == "running"
+
+
+def test_a_stopped_render_no_poll_saw_leaves_its_stage_open_and_nothing_running(monkeypatch, emitted):
+    driver = _Driver(monkeypatch, emitted)
+    driver.start(1002.0)
+    story = RunStory()
+    story.observe(_tick(1020.0, driver.notices, driver.stop(1012.0)))
+    told = story.story()
+    assert [(leg.label, leg.seconds) for leg in told.legs] == [("NCCL bring-up", 0.5), ("cold load_model", None)]
+    assert told.complete is False and _state(story) == "no render running"
+
+
+@pytest.mark.parametrize("opened", ["before", "during", "after"])
+def test_the_render_after_a_stopped_one_is_never_billed_for_its_stages(monkeypatch, emitted, opened):
+    driver = _Driver(monkeypatch, emitted)
+    story = RunStory()
+    first = driver.start(1002.0)
+    if opened == "before":
+        story.observe(_tick(1010.0, driver.notices, first))
+        story.observe({"t": 1011.0, "driver_up": False, "events": [], "render": {"active": False}})
+    driver.stop(1012.0)
+    second = driver.start(1020.0)
+    if opened == "during":
+        story.observe(_tick(1025.0, driver.notices, second))
+        assert _labels(story.story()) == ["render"] and _state(story) == "running"
+    story.observe(_tick(1051.0, driver.notices if opened == "after" else (), driver.finish(1050.0)))
+    assert _labels(story.story()) == ["render"] and _state(story) == "total 30s"
+
+
+def test_a_request_after_a_stopped_render_no_poll_saw_keeps_only_its_own_stages(monkeypatch, emitted):
+    driver = _Driver(monkeypatch, emitted)
+    driver.start(1002.0)
+    driver.stop(1012.0)
+    driver.now = 1015.0
+    first_render.load_deferred("load_uncond_model")
+    later = emitted()
+    driver.start(1020.0)
+    story = RunStory()
+    story.observe(_tick(1051.0, driver.notices + later, driver.finish(1050.0)))
+    assert _labels(story.story()) == ["cold load_uncond_model", "render"] and _state(story) == "total 35s"
+
+
+def test_a_render_that_finished_before_another_one_stopped_keeps_its_time(monkeypatch, emitted):
+    driver = _Driver(monkeypatch, emitted)
+    story = RunStory()
+    story.observe(_tick(1010.0, driver.notices, driver.start(1002.0)))
+    driver.finish(1062.0)
+    driver.start(1070.0)  # no poll sees this one
+    story.observe(_tick(1080.0, render=driver.stop(1075.0)))
+    assert [(leg.label, leg.seconds) for leg in story.story().legs][-1] == ("render", 60.0)
+    assert _state(story) == "total 62s"
+
+
+@pytest.mark.parametrize("wall_step", [-600.0, 3600.0])
+def test_a_clock_set_during_a_render_keeps_its_stages_time_and_total(monkeypatch, emitted, wall_step):
+    driver = _Driver(monkeypatch, emitted)
+    story = RunStory()
+    story.observe(_tick(1010.0, driver.notices, driver.start(1002.0)))
+    driver.wall_step = wall_step
+    ended = driver.finish(1062.0)
+    for at in (1063.0, 1064.0):
+        story.observe(_tick(at + wall_step, render=ended))
+        told = story.story()
+        assert [(leg.label, leg.seconds) for leg in told.legs] == [
+            ("NCCL bring-up", 0.5), ("cold load_model", 1.5), ("render", 60.0)]
+        assert _state(story) == "total 62s"
+
+
+def test_a_clock_set_on_during_a_render_no_poll_saw_keeps_its_stages(monkeypatch, emitted):
+    driver = _Driver(monkeypatch, emitted)
+    driver.start(1002.0)
+    driver.wall_step = 3600.0
+    story = RunStory()
+    story.observe(_tick(4670.0, driver.notices, driver.finish(1062.0)))
+    assert [(leg.label, leg.seconds) for leg in story.story().legs] == [
+        ("NCCL bring-up", 0.5), ("cold load_model", 1.5), ("render", 60.0)]
+    assert _state(story) == "total 62s"
 
 
 def test_a_stage_nothing_moves_stops_reading_running():

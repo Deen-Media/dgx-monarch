@@ -4577,6 +4577,14 @@ sections after them list every change.
   could hold one read for several times its window. The connect shares the
   same window across every address a name resolves to, where each address
   had the whole window.
+- Fix: a render that was cancelled, failed or refused, a Fleet wave's included,
+  is no longer shown as the last render with all its planned steps. The panel,
+  `dgxm top` and Studio keep the last render that finished, and the run summary
+  in `dgxm top` reads `stopped render` and `no render running` in place of a
+  total. A clock that is set during a render no longer gives a wrong or
+  negative render time or step time. A Cancel that arrives while the Workers
+  price a dual-model render ends as interrupted, not as a node error about
+  changed files ([TUI](docs/TUI.md#what-it-shows)).
 - `dgxm top` no longer reads one failed telemetry poll as the end of a live
   render: the run summary keeps the open stage, and the gate stages before
   it, and reads `driver unobserved` until the next good poll; the render box

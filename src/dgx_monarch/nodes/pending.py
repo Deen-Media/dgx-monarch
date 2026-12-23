@@ -113,6 +113,7 @@ class PendingRender:
     _render_id: str = ""
     _residency_mode: str | None = None
     _capability_context: Any = None
+    _rendered = False  # set once its result is read; any other close is a stopped render
 
     def __init__(self, handle: Any, future: Any, progress: Any, topo: Any,
                  latent: dict, timeout: float, render_id: str, finish: Any,
@@ -228,6 +229,8 @@ class PendingRender:
         if not self._telemetry_finished:
             for _attempt in range(2):
                 try:
+                    if not self._rendered:
+                        render_progress.stopped(self._telemetry_token)
                     if self._telemetry_token is None:
                         render_progress.finish()
                     else:
@@ -420,7 +423,7 @@ class PendingRender:
                 clean_cancel = True
                 raise cancel_exc
             _throw_if_comfy_interrupted()
-            finished = self._finish(results, self._topo, self._latent, self._future)
+            finished, self._rendered = self._finish(results, self._topo, self._latent, self._future), True
             phase = "release"
             self._close(abandoned=False)
             residency_record.settled(self.residency)

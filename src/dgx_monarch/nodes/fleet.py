@@ -93,7 +93,7 @@ def _collect_fleet_wave(handle, pending: list, results: list, timeout_s: float,
         guard = (item.future,) if isinstance(item.future, mesh_setup.SetupBoundFuture) else ()
         latent_out = runtime_observer.fleet_read(item, native_return_latch.typed_read,  # #115 on a latched fault
             read_latent_result, result["latent"], *guard)
-        item.consumed = True
+        item.consumed = item.progress.rendered = True
         if job_outputs is not None:
             output = {**(latent_template or {}), "samples": latent_out}
             extra = result.get("latent_extra")

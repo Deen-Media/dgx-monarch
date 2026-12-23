@@ -467,15 +467,30 @@ endpoints:
   another), and before the sampler a cancelled rank crosses a cancel vote in the
   exchange its peers reach first, which they read as their own cancel
   (`actor/cancel_agreement.py`). No rank is left inside a collective by a
-  cancel. When every expected rank returns a clean affirmative cancellation
-  reply for the exact render ID, world, distinct rank set, and setup generation
-  after healthy post-failure cleanup (`actor/cancellation.py`,
-  `sample_drain.py`), the driver retires the sample lease as consumed once and
-  leaves the mesh clean; any single wrapped error, failed cleanup, poisoned
-  CUDA context, silence, crash, or mixed, duplicate, or stale reply still
-  abandons the lease. Cleanup counts as failed, too, while the model store
-  refuses the next load because a slot's drop or a failed load's cleanup did
-  not finish (`actor/failure.py`).
+  cancel. A cancel can also reach the Workers before the sample is sent, and
+  the price round of a render that may bake in place then refuses. Once such a
+  submit has cleaned up, `submit_render` raises ComfyUI's own interrupt in
+  place of any ordinary error and does not retry, so ComfyUI reports a cancel
+  and Studio records one. A fault of the fleet keeps its own error when the
+  render runs in the session of a KSampler Pipeline or an identity check
+  (`nodes.submit_guard.raise_if_cancelled`), because the session's owner acts
+  on that error by its type: the pipeline leaves its cleanup to a thread only
+  for the refused quote itself (section 5.1), a fleet whose Worker loops all
+  restarted is retired, and the check withdraws its retest. In an identity
+  check a class-tagged refusal keeps its own error too, because the check acts
+  on its class ("What an aborted ceremony may take, and from whom"): a waivable
+  class K refusal takes no residency setting, and a refusal that answered an
+  FSDP proof withdraws the proof's denial. A cancel causes no such refusal
+  there: the one answer it spoils is the receipt of a dual render's in-place
+  bake, and a check never asks for that bake. When every expected rank returns
+  a clean affirmative cancellation reply for the exact render ID, world,
+  distinct rank set, and setup generation after healthy post-failure cleanup
+  (`actor/cancellation.py`, `sample_drain.py`), the driver retires the sample
+  lease as consumed once and leaves the mesh clean; any single wrapped error,
+  failed cleanup, poisoned CUDA context, silence, crash, or mixed, duplicate,
+  or stale reply still abandons the lease. Cleanup counts as failed, too, while
+  the model store refuses the next load because a slot's drop or a failed
+  load's cleanup did not finish (`actor/failure.py`).
 - `status()`: VRAM/UMA snapshot, resident model key, topology, NCCL initialized.
   It never waits on the GPU thread: it reads torch's device figures on the
   actor's event loop, only while the GPU lock is free, and while a load or a

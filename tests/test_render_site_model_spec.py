@@ -201,7 +201,8 @@ def test_the_retry_after_a_worker_restart_asks_with_the_models_stack(monkeypatch
     render_submit, state = _render_rig(monkeypatch, heal=lambda _handle, _exc: (
         restart_reattach.Reattached(fresh, 4.25, (A, B), "liveness_release")))
     box.mem = _h3_need(weights=DIT_BYTES) - 15 * _GIB
-    _comfy(monkeypatch, box, models=())
+    calls = _comfy(monkeypatch, box, models=())
+    calls.mm.processing_interrupted = lambda: False  # a failed submit asks whether the user cancelled
     asked: list = []
     monkeypatch.setattr(capacity_agreement, "collect", lambda handle, request, world, *, deadline_s:
                         asked.append(request) or [_answer(rank, _stock(

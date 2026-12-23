@@ -1,9 +1,10 @@
 """A finished render keeps its summary, and the gate chip keeps its scope.
 
-The tracker retains the last render's model, steps, wall time and end stamp,
-and its ceremony flag tells a cold first render from a warm one.
+The tracker retains the last finished render's model, steps, wall time and end
+stamp, and its ceremony flag tells a cold first render from a warm one. A
+render that was cancelled, failed or refused leaves that summary alone.
 
-Pure telemetry: no comfy import, no route, no browser.
+Pure telemetry: no ComfyUI, no route, no browser.
 """
 from __future__ import annotations
 
@@ -16,8 +17,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from dgx_monarch import first_render, telemetry
+import comfy_interrupt_helpers
+import dgx_monarch.nodes.common as common
+from dgx_monarch import first_render, mesh_setup, telemetry
+from dgx_monarch.nodes.pending import PendingRender, PendingRenderHandoff
 from dgx_monarch.telemetry import RenderProgress
+from render_sessions_helpers import _real_handle, _stub_direct_submit
 
 REPO = Path(__file__).parents[1]
 PANEL = REPO / "web" / "js" / "dgx_monarch_panel.js"
@@ -74,7 +79,8 @@ def test_the_summary_keeps_where_the_render_ran_and_its_last_step_rate():
     last = progress.snapshot()["last"]
     assert {key: last[key] for key in meta} == meta
     assert last["sec_per_step"] == final_rate
-    assert set(last) == {"model", "steps", "wall_s", "ended_at", "previous_ended_at", "ceremony", *_FACTS}
+    assert set(last) == {"model", "steps", "wall_s", "started_at", "ended_at", "previous_ended_at",
+                         "ceremony", *_FACTS}
 
 
 def test_the_summary_keeps_the_slowest_rank_sampler_wall_and_its_mean_step():
@@ -115,9 +121,8 @@ def test_an_unkeyed_sampler_wall_belongs_to_the_only_render_in_flight():
 
 def test_an_overlapping_render_never_publishes_another_renders_sampler_wall():
     # Pipelined submissions overlap. Render a reports its wall and finishes;
-    # render b, whose facts the record carries, is cancelled before its result
-    # is collected. The record must not show a's wall under b's settings, nor
-    # a's wall over b's step count.
+    # render b, whose facts the record carries, reported none. The record must
+    # not show a's wall under b's settings, nor a's wall over b's step count.
     progress = RenderProgress()
     first = progress.start(8, {"model": "a", "topology": "cfg2", "auto_row": 15},
                            token=object())
@@ -189,14 +194,19 @@ def test_a_start_without_facts_records_each_as_unknown():
 
 
 class _Clock:
-    """A settable wall clock for the tracker, so step times are exact.
+    """Settable clocks for the tracker, so step times are exact.
 
     Times count from a nonzero base: a start stamped 0.0 reads as no stamp.
+    The monotonic clock has a base of its own, as on a host, so a time read from
+    one clock and used with the other shows. ``wall_step`` is how far the wall
+    clock was set, which the monotonic clock never sees.
     """
 
     def __init__(self, monkeypatch):
         self.now = 1000.0
-        monkeypatch.setattr(telemetry, "time", SimpleNamespace(time=lambda: self.now))
+        self.wall_step = 0.0
+        monkeypatch.setattr(telemetry, "time", SimpleNamespace(
+            time=lambda: self.now + self.wall_step, monotonic=lambda: self.now - 990.0))
 
     def at(self, seconds: float) -> None:
         self.now = 1000.0 + seconds
@@ -305,6 +315,212 @@ def test_the_next_render_replaces_the_retained_summary_and_survives_its_start():
     assert last["steps"] == 6
     assert last["ended_at"] >= first["ended_at"]
     assert first["previous_ended_at"] is None and last["previous_ended_at"] == first["ended_at"]
+
+
+def _finished_then_started(monkeypatch) -> tuple[RenderProgress, dict, object]:
+    """A tracker with one finished 8 step render and a 50 step one that is 3 s and 3 steps in."""
+    clock, tracker = _Clock(monkeypatch), RenderProgress()
+    monkeypatch.setattr(telemetry, "render_progress", tracker)
+    _run(tracker, "finished.safetensors", 8)
+    finished = tracker.snapshot()["last"]
+    clock.at(100.0)
+    token = tracker.start(50, {"model": "stopped.safetensors"}, token=object())
+    for step in range(1, 4):
+        clock.at(100.0 + step)
+        tracker.step(step, 50, token=token)
+    return tracker, finished, token
+
+
+def _pending(token: object, collect=lambda *_args, **_kwargs: []) -> PendingRender:
+    return PendingRender(
+        SimpleNamespace(collect_sample=collect), object(),
+        SimpleNamespace(__exit__=lambda *_args: None), None, {}, 1.0, "render",
+        lambda *_args: {"samples": "done"}, telemetry_token=token)
+
+
+@pytest.mark.parametrize("how", ["abandoned", "failed", "cancelled"])
+def test_a_stopped_render_leaves_the_last_finished_summary(monkeypatch, how):
+    # Shown as the last render, it would read as 50 steps in the seconds until the Cancel.
+    tracker, finished, token = _finished_then_started(monkeypatch)
+    flag = comfy_interrupt_helpers.install(monkeypatch)
+    monkeypatch.setattr(mesh_setup, "abandon_sample", lambda _future: None)
+    monkeypatch.setattr(mesh_setup, "release_sample", lambda _future: None)
+
+    def fails(*_args, **_kwargs):
+        raise RuntimeError("a Worker failed")
+
+    if how == "abandoned":
+        _pending(token).abandon()
+    elif how == "failed":
+        with pytest.raises(RuntimeError, match="a Worker failed"):
+            _pending(token, fails).result()
+    else:
+        flag.interrupt_current_processing()
+        with pytest.raises(comfy_interrupt_helpers.InterruptProcessingException):
+            _pending(token).result()
+
+    snapshot = tracker.snapshot()
+    assert snapshot["active"] is False
+    assert snapshot["last"] == finished and snapshot["last_wall_s"] == finished["wall_s"]
+    # The end of the stopped render is kept apart, for a reader that saw it run.
+    assert (finished["ended_at"], snapshot["render_ended_at"]) == (1000.0, 1103.0)
+
+
+def test_a_render_whose_result_was_read_replaces_the_summary(monkeypatch):
+    tracker, finished, token = _finished_then_started(monkeypatch)
+    comfy_interrupt_helpers.install(monkeypatch)
+    monkeypatch.setattr(mesh_setup, "release_sample", lambda _future: None)
+
+    assert _pending(token).result() == {"samples": "done"}
+
+    snapshot = tracker.snapshot()
+    assert (snapshot["last"]["model"], snapshot["last"]["steps"]) == ("stopped.safetensors", 50)
+    assert snapshot["last"]["wall_s"] == 3.0
+    assert snapshot["last"]["previous_ended_at"] == finished["ended_at"] == 1000.0
+    assert snapshot["render_ended_at"] == snapshot["last"]["ended_at"] == 1103.0
+
+
+def test_a_refused_submit_leaves_the_last_finished_summary(monkeypatch):
+    # The tracker starts before the Workers price the render, so a refusal ends it with no step.
+    clock = _Clock(monkeypatch)
+
+    def refuse(*_args, **_kwargs):
+        clock.at(7.0)
+        raise RuntimeError("the Workers refused the price")
+
+    spec = _stub_direct_submit(monkeypatch, _real_handle(), refuse)
+    tracker = RenderProgress()
+    monkeypatch.setattr(telemetry, "render_progress", tracker)
+    _run(tracker, "finished.safetensors", 8)
+    finished = tracker.snapshot()["last"]
+
+    with pytest.raises(RuntimeError, match="refused the price"):
+        common.submit_render(spec, {}, {"samples": object()}, cfg_value=1.0, steps_hint=50,
+                             handoff=PendingRenderHandoff())
+
+    snapshot = tracker.snapshot()
+    assert snapshot["active"] is False and snapshot["last"] == finished
+    assert (finished["ended_at"], snapshot["render_ended_at"]) == (1000.0, 1007.0)
+
+
+def test_only_the_render_the_record_describes_decides_whether_it_is_written():
+    # Overlapping renders drain into one record with the last start's facts. When that render
+    # stopped there is nothing true to write, though the one beside it finished.
+    progress = RenderProgress()
+    _run(progress, "before", 2)
+    before = progress.snapshot()["last"]
+    first = progress.start(4, {"model": "a"}, token=object())
+    second = progress.start(8, {"model": "b"}, token=object())
+    progress.stopped(second)
+    progress.finish(second)
+    progress.finish(first)
+    assert progress.snapshot()["last"] == before
+
+    first = progress.start(4, {"model": "a"}, token=object())
+    progress.stopped(first)
+    second = progress.start(8, {"model": "b"}, token=object())
+    progress.finish(first)
+    progress.stopped(first)  # a render that already ended marks nothing
+    progress.finish(second)
+    assert progress.snapshot()["last"]["model"] == "b"
+
+    _run(progress, "after", 2)  # the mark ends with its render
+    assert progress.snapshot()["last"]["model"] == "after"
+
+
+def test_a_first_render_that_stopped_leaves_no_summary():
+    progress = RenderProgress()
+    token = progress.start(8, {"model": "m"}, token=object())
+    progress.stopped(token)
+    progress.finish(token)
+    snapshot = progress.snapshot()
+    assert "last" not in snapshot and snapshot["last_wall_s"] is None
+
+    _run(progress, "next", 2)
+    assert progress.snapshot()["last"]["previous_ended_at"] == snapshot["render_ended_at"]
+
+
+@pytest.mark.parametrize("wall_step", [-600.0, 3600.0])
+def test_a_clock_set_during_a_render_changes_no_render_time_and_no_step_time(monkeypatch, wall_step):
+    clock = _Clock(monkeypatch)
+    progress = RenderProgress()
+    token = progress.start(2, {"model": "m"}, token=object())
+    clock.at(20.0)
+    progress.step(1, 2, token=token)
+    clock.wall_step = wall_step
+    clock.at(40.0)
+    progress.step(2, 2, token=token)
+    running = progress.snapshot()
+    assert running["sec_per_step"] == 20.0
+    # Both stamps stay wall times: a reader compares them with a clock.
+    assert (running["started"], running["last_step_t"]) == (1000.0, 1040.0 + wall_step)
+    clock.at(60.0)
+    progress.finish(token)
+
+    snapshot = progress.snapshot()
+    last = snapshot["last"]
+    assert last["wall_s"] == snapshot["last_wall_s"] == 60.0 and last["sec_per_step"] == 20.0
+    assert (last["started_at"], last["ended_at"]) == (1000.0, 1060.0 + wall_step)
+
+
+def test_a_step_without_its_renders_token_is_timed_past_a_clock_that_was_set(monkeypatch):
+    # Such a step has no mark of its own, so it is timed from the last step that counted.
+    clock = _Clock(monkeypatch)
+    progress = RenderProgress()
+    token = progress.start(3, {"model": "m"}, token=object())
+    clock.wall_step = -600.0
+    clock.at(5.0)
+    progress.step(1, 3)
+    assert progress.snapshot()["sec_per_step"] == 5.0
+    clock.wall_step = 3600.0
+    clock.at(10.0)
+    progress.step(2, 3)
+    assert progress.snapshot()["sec_per_step"] == 5.0
+    progress.finish(token)
+
+
+def test_a_step_without_a_token_is_timed_from_the_step_that_counted_before_it(monkeypatch):
+    clock = _Clock(monkeypatch)
+    progress = RenderProgress()
+    token = progress.start(3, {"model": "m"}, token=object())
+    clock.at(5.0)
+    progress.step(1, 3, token=token)
+    clock.at(12.0)
+    progress.step(2, 3)
+    assert progress.snapshot()["sec_per_step"] == 7.0
+    progress.finish(token)
+
+
+def test_overlapping_renders_are_timed_from_the_oldest_start(monkeypatch):
+    clock = _Clock(monkeypatch)
+    progress = RenderProgress()
+    first = progress.start(2, {"model": "a"}, token=object())
+    clock.at(30.0)
+    second = progress.start(2, {"model": "b"}, token=object())
+    clock.at(50.0)
+    progress.finish(first)
+    clock.at(70.0)
+    progress.finish(second)
+    last = progress.snapshot()["last"]
+    assert (last["model"], last["started_at"], last["wall_s"]) == ("b", 1000.0, 70.0)
+
+
+def test_a_clock_set_after_the_gate_keeps_its_render_a_first_render(monkeypatch):
+    clock = _Clock(monkeypatch)
+    progress = RenderProgress()
+    progress.note_ceremony()
+    progress.close_ceremony()
+    clock.wall_step = 3600.0
+    clock.at(1.0)
+    _run(progress, "cold.safetensors", 2)
+    assert progress.snapshot()["last"]["ceremony"] is True
+
+    progress.note_ceremony()
+    progress.close_ceremony()
+    clock.wall_step = -3600.0
+    clock.at(2.0 + telemetry._CEREMONY_CLAIM_S)  # the claim is too old, whatever the wall clock says
+    _run(progress, "warm.safetensors", 2)
+    assert progress.snapshot()["last"]["ceremony"] is False
 
 
 def test_the_ceremony_flag_covers_the_proof_legs_and_the_render_they_cleared():
