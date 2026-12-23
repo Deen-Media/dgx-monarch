@@ -704,12 +704,12 @@ torchmonarch 0.8.0):
   loss refuses within its own deadline and leaves that wait to the next
   render. In a KSampler Pipeline whose earlier seeds are still in flight
   then, a thread of their own lets them go without their results ("a refused
-  quote ended this KSampler Pipeline with <n> render(s) in flight ..."), which
+  quote ended this KSampler Pipeline with `<n>` render(s) in flight ..."), which
   lets the stop run, and the next render waits for that and the stop; the
   figure below then adds 5 s a seed. Should that thread fail, end without an
   outcome or outlive its bound, the next render, Init and Reset refuse with
   "a KSampler Pipeline's cleanup after a refused quote failed (...)" (or
-  "ended without an outcome", or "has not ended within about <n> s"): while
+  "ended without an outcome", or "has not ended within about `<n>` s"): while
   a seed's lease still lives, since the stop waits for it, and after the stop
   until that thread has ended with its render session let go. `dgxm status`,
   the doctor and Studio say the same meanwhile: the mesh row reads DIRTY with
@@ -3484,7 +3484,7 @@ that then fits goes ahead with no card, and the driver log says why: "fits on
 the head once the Worker there drops flux1-dev, which frees at least 22.2
 GiB". A refusal that still stands says what it counted: "The Worker on the
 head drops flux1-dev before this load, which frees at least 22.2 GiB, and
-<model> is still N GiB short after that." The driver counts only what the
+`<model>` is still N GiB short after that." The driver counts only what the
 Worker's own price counted, so only the model in the slot the load goes into,
 and only a stock one: a slab or comfy-managed resident, an FSDP shard, a load
 priced slab-resident and a model in the other slot are priced as still held.
@@ -3568,7 +3568,7 @@ after the unload, and that line says what the driver freed.
 
 **Old model in the way:** when a model loaded earlier still holds the
 memory a load needs, and a clear of the attached mesh would make room on every
-short box, the refusal says "the old model (<name>) is still loaded on the
+short box, the refusal says "the old model (`<name>`) is still loaded on the
 head" (or on the sibling, or on this box for a fleet on the driver's box
 alone) and the card is
 titled Old model in the way. Its Clear and retry button resets
@@ -7290,7 +7290,7 @@ Six shapes reach the operator:
   the copy the Worker holds, but that copy keeps a host copy of every weight
   its LoRA patches, and the price cannot tell which weights a new LoRA patches,
   so it credits none of that host copy. Then the card reads "The model loaded
-  earlier (<name>) holds about <N> GiB on the head that this change needs.
+  earlier (`<name>`) holds about `<N>` GiB on the head that this change needs.
   Clear the Sparks and run again?", and it appears only when a cleared box
   would hold a fresh load of the model and its LoRA, which costs more than the
   change. A new strength, a new order or a LoRA removed from the stack it holds
@@ -9431,42 +9431,42 @@ startup, before it does anything else
 management review or update returns one of these codes, or a job settles with
 one of these reasons:
 
-- Submission and retry: `choice_unavailable` (HTTP 409, "<node>.<input>: the
+- Submission and retry: `choice_unavailable` (HTTP 409, "`<node>.<input>`: the
   driver no longer offers the selected option; review a fresh preview."),
   `schema_changed` (409), `preview_expired` (409, "Preview expired; review a
   fresh submission."), `grid_preview` (409), `lora_binding` (400, "LoRA slot
-  <n> (<node>.<input>): <reason>") and `workflow` (400, for example "<input>
+  `<n>` (`<node>.<input>`): `<reason>`") and `workflow` (400, for example "`<input>`
   uses COMFY_DYNAMICGROUP_V3, which needs an explicit adapter").
 - Job outcomes: an error `prompt_rejected` ("Driver refused the prompt before
-  queueing it (HTTP <status>)."), with the failing nodes; a settlement reason
+  queueing it (HTTP `<status>`)."), with the failing nodes; a settlement reason
   `absent_from_driver` ("The driver no longer holds this prompt in its queue or
   history."); or a `node_errors` warning on a job that stays queued.
 - Uploads and media: `image_limit` (413, "Use a PNG, JPEG or WebP image." or
   "Downscale the image to at most 16 megapixels (4096 x 4096 pixels) and try
   again."), `asset_limit` (413, "The normalized image exceeds the 65 MiB
   backstop. ..."), `thumbnail_limit` (413, "Source exceeds the 65 MiB
-  thumbnail backstop.") and `media_busy` (503, "Studio is already reading <n>
+  thumbnail backstop.") and `media_busy` (503, "Studio is already reading `<n>`
   media files from the driver. Close a playing video or wait for one to finish,
   then try again.") for a file, thumbnail or Send to edit copy past the cap of
   eight media reads at once.
 - Limits: `request_limit` (413, "Request body exceeds the 4 MiB companion
-  limit."), `driver_response_limit` (502, "Driver response from <endpoint>
+  limit."), `driver_response_limit` (502, "Driver response from `<endpoint>`
   exceeds its 4 MiB budget.", or 16 MiB for `/object_info`),
-  `record_limit` (409, "The library holds 2000 <kind> records, the most it
-  keeps. ..." or "Importing this library would take the <kind> records past the
+  `record_limit` (409, "The library holds 2000 `<kind>` records, the most it
+  keeps. ..." or "Importing this library would take the `<kind>` records past the
   2000 Studio keeps, so no records were imported. ..."), `record_window_limit`
-  (413, "Saving this record would take the <kind> catalog past the 8 MiB
-  browser window. ..." or "Importing this library would take the <kind> catalog
-  past the 8 MiB browser window, so no records were imported. ...") and
+  (413, "Saving this record would take the `<kind>` catalog past the 8 MiB
+  browser window. ..." or "Importing this library would take the `<kind>`
+  catalog past the 8 MiB browser window, so no records were imported. ...") and
   `library_limit` (413, for an export past 4 MiB or 2,000 rows of one
-  collection, or "This library brings <n> references that need repair, past the
+  collection, or "This library brings `<n>` references that need repair, past the
   2000 or 16 MiB Studio keeps, ..."; 409, when Studio holds as many library
   reviews or import receipts as it can).
 - Saved records: `project_in_use` (409, "This project is still in use (saved
-  records: <n>, outputs: <n>). ...") for Remove on a project,
+  records: `<n>`, outputs: `<n>`). ...") for Remove on a project,
   `revision_conflict` (409) for a record that changed or was removed since the
   page read it, or a library that changed after its review, and `not_found`
-  (404, "Project <id> is not in this library. Choose a listed project, or
+  (404, "Project `<id>` is not in this library. Choose a listed project, or
   none.") for a draft, a record or an output that names a project Studio does
   not have. A grid review shows that sentence on each cell.
 - A request with no answer: "The companion did not answer within 20 seconds. It
@@ -9481,15 +9481,15 @@ one of these reasons:
   "Enter both the pending consent key and id, or leave both empty to list
   pending requests."), `operation_path` (400, "Management paths must be
   absolute."), `consent_state` (502), `operation_plan` (409, "The backend could
-  not prepare a safe management plan: <cause>"), `gate_sampler` and `gate_history` (409),
+  not prepare a safe management plan: `<cause>`"), `gate_sampler` and `gate_history` (409),
   and `driver_service_identity` (409, "The selected driver service serves
-  <scheme> on <addresses> port <port>, not the --driver origin; select the unit
-  that runs that driver.", "systemd shows the driver unit <unit> as failed.
-  ..." or "The driver unit <unit> is <state> (<substate>) with main process
-  <pid>, so Studio cannot take it as running or stopped. ..."). An operation
+  `<scheme>` on `<addresses>` port `<port>`, not the --driver origin; select the
+  unit that runs that driver.", "systemd shows the driver unit `<unit>` as failed.
+  ..." or "The driver unit `<unit>` is `<state>` (`<substate>`) with main process
+  `<pid>`, so Studio cannot take it as running or stopped. ..."). An operation
   that ended as failed can hold one of these under `refusal` in its receipt:
   `operation_unavailable`, `operation_changed` (also "The check just before the
-  action failed: <cause>", when a file it reads is gone or cannot be used),
+  action failed: `<cause>`", when a file it reads is gone or cannot be used),
   `operation_path` ("Launcher files must be bounded regular files."),
   `config_changed`, `config_locked`, `uninstall_ownership`, `gate_changed`,
   `gate_schema`, `recording` ("Recording is not a bounded owner-private regular
@@ -9501,11 +9501,11 @@ one of these reasons:
 - Update: `update_config`, `update_driver_service`, `update_repository`,
   `update_interpreter`, `update_controller_source`, `update_release_slot`,
   `update_release_slot_unknown`, `update_changed`, `update_receipt` ("The
-  receipt path cannot take a new receipt (<reason>), so nothing changed;
+  receipt path cannot take a new receipt (`<reason>`), so nothing changed;
   review the update again with a new path or none."), `update_lock` ("Another
   dgxm update holds this checkout's update lock, or the lock could not be
   taken safely, so nothing changed; review the update again once that update
-  ends.") and `update_driver_busy` ("ComfyUI has <n> running and <n> queued
+  ends.") and `update_driver_busy` ("ComfyUI has `<n>` running and `<n>` queued
   prompts, so Studio did not stop it and nothing changed; review the update
   again once its queue is empty." or "Studio could not read ComfyUI's queue,
   so it did not stop the driver and nothing changed; review the update again
@@ -11406,12 +11406,12 @@ on the Workers once an adapter for it lands
 
 **Symptom:** `dgxm update --verify` stops with "the driver's torchmonarch does
 not match the current checkout's exact pin: foreign distribution inventory is
-ambiguous (distribution=<name>; relative path=<name>-<version>.dist-info/RECORD)
+ambiguous (`distribution=<name>; relative path=<name>-<version>.dist-info/RECORD`)
 ... no package repair was attempted", on every try, when nothing about
 torchmonarch has changed. That is the 1.4.0 updater's text, which runs the
 first update from 1.4.0. From 1.5.0 the same check reads "foreign distribution
 RECORD lists files outside site-packages that are not bytecode compiled for its
-own sources (distribution=<name>; relative path=...). That RECORD lists a file
+own sources (`distribution=<name>; relative path=...`). That RECORD lists a file
 outside site-packages the check cannot vouch for ... See them with `grep
 '^\.\./' <site-packages>/<relative path>` ...", or "RECORD is malformed", or
 "is installed more than once", each with what clears it. A Worker whose
@@ -11547,16 +11547,16 @@ at the sampler and the Identity Gate node, and `dp2+fsdp`, `uly2+fsdp` and
   503, and the text after "consent could not be saved:" (or "could not be
   revoked:", or "the toggle could not be saved:", which Auto-allow capacity
   rescue words "the toggle could not be saved and did not change:") reads
-  "consent memo '<path>' could not be read (<error>), so nothing was changed.
+  "consent memo '`<path>`' could not be read (`<error>`), so nothing was changed.
   Make it readable by the account ComfyUI runs as, or move it aside (every
   consent in it is then gone), then try again". The driver log holds the same
   text at ERROR, followed by "it holds no grant until it is fixed, and the
   next grant, revoke or toggle is refused".
-- The driver log holds an ERROR line "consent memo '<path>' does not decode
-  (<error>)" or "consent memo '<path>' is not a memo object", followed by "it
+- The driver log holds an ERROR line "consent memo '`<path>`' does not decode
+  (`<error>`)" or "consent memo '`<path>`' is not a memo object", followed by "it
   holds no grant until it is fixed, and the next grant, revoke or toggle sets
   it aside and starts an empty memo". After the next click it logs "moved it
-  to <path>.corrupt-1 and started an empty memo, so every earlier grant is
+  to `<path>.corrupt-1` and started an empty memo, so every earlier grant is
   gone: grant each consent again, and turn the standing toggles back on if
   they were on".
 

@@ -1231,7 +1231,7 @@ sections after them list every change.
   [#84](docs/TROUBLESHOOTING.md#84-a-sol-attn-render-refuses-with-a-waiver-card-or-stalls-on-its-first-call),
   [#95](docs/TROUBLESHOOTING.md#95-a-sharded-nvfp4-render-refuses-with-a-waiver-card-about-activation-scales)).
 - A load that does not fit because a model loaded earlier is still
-  held now says so: "the old model (<name>) is still loaded on <box>". When a
+  held now says so: "the old model (`<name>`) is still loaded on `<box>`". When a
   clear of the attached mesh would make room on every short box, the panel
   raises an Old model in the way card whose Clear and retry runs the same reset
   as Reset attached mesh, then you queue again. Its Always clear and retry
@@ -5429,6 +5429,9 @@ sections after them list every change.
   `comfy_attention` key names no module path ComfyUI resolves pins nothing and
   no longer costs its template the lora-on cells
   ([SWEEP](docs/SWEEP.md#6-rig-rules)).
+- The documents name every placeholder in code marks. Outside them GitHub drops
+  `<name>` as an unknown tag and leaves a hole in the sentence;
+  `tests/test_public_docs.py` looks for one that is not in them.
 - Fix: the sweep's audio note says when the samples differ, and the
   bit-identical bar says it holds the frames only
   ([SWEEP](docs/SWEEP.md#5-reading-results)).

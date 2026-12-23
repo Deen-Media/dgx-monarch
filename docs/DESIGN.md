@@ -5128,13 +5128,13 @@ its refusal says so and names Reset attached mesh.
 
 **A refusal names a box the way the user does.** The box the driver runs on is
 "the head". With one other box, that box is "the sibling"; with more, each is
-"the sibling at <host name>", so no two read alike. A fleet on the driver's box
+"the sibling at `<host name>`", so no two read alike. A fleet on the driver's box
 alone, a local fleet or a cluster.toml that lists only that box, is "this box",
 and a box that runs more than one rank names its GPU too ("GPU 1 on the head").
 The head is the `[[hosts]]` entry that resolves to the driver's own machine, the
 check rank 0's co-residency already makes, never the first entry by position;
 when that check cannot resolve the driver's entry, every box reads "the sibling
-at <host name>". One module words it (`box_names.py`). The agreement stamps the
+at `<host name>`". One module words it (`box_names.py`). The agreement stamps the
 name on every rank's answer, and the refusals under its guard (its own, and the
 undeliverable-actor refusals that end its wait, `restart_reattach.py`), the Old
 model in the way card, the agreement's log line, the FSDP clean-reload
