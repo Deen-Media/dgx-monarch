@@ -3138,9 +3138,10 @@ sections after them list every change.
   Wan-Animate-2, Boogu, Qwen-Image 2.1, Z-Image, CogVideoX, Ernie, Kandinsky 5
   and the Wan family that name `single`, and the one for ring pads. On four
   Sparks the MiniMax H3 and LTX refusals offered a two-rank layout; they now
-  name a preset whose degree is the whole world, `uly4` there, and MiniMax H3's
-  offers it only for more Sparks than the render uses, because that family
-  already runs on all it has. The driver, slab and LoRA bake
+  name a preset whose degree is the whole world, `uly4` there, and offer it only
+  for more Sparks than the render uses. LTX's also names `cfg2` for video without
+  audio whose prompt and negative run in one call: each Spark then holds one of
+  the two clips. The driver, slab and LoRA bake
   capacity refusals no longer offer to drop the page cache, which their
   MemAvailable reading already counts, and the bake refusal no longer offers
   `slab_weights=off`, which needs more memory. The FSDP price past world 2 now
@@ -3723,10 +3724,9 @@ sections after them list every change.
   the same lengths, such as their Conditioning Zero Out copy, now give one
   GPU's picture on an NVFP4 file with no static input scale, with and without a
   ControlNet. ComfyUI joins the entries of each length in one call and takes
-  one activation scale for it. Without a ControlNet the Worker padded the list
-  into a single call with a single scale, and in this release's development
-  builds a ControlNet left each rank on a scale of its own. Such a list is no
-  longer padded, and the ranks share the scale of each of ComfyUI's calls.
+  one activation scale for it. The Worker padded the list into a single call
+  with a single scale. Such a list is no longer padded, and the ranks share the
+  scale of each of ComfyUI's calls.
   **Such a render of Krea 2, Qwen-Image, Mage-Flow or Lens gives different
   pixels once**; other weight formats keep theirs. Chroma, Z-Image and
   Kandinsky 5 refused such a list on cfg2, whatever its weights, and so did
@@ -5781,8 +5781,8 @@ sections after them list every change.
   run code on that machine
   ([GHSA-p4f5-76q4-ffq7](https://github.com/advisories/GHSA-p4f5-76q4-ffq7)).
   Users were not exposed: the package ships the built files and not that
-  server, and `npm run dev` binds 127.0.0.1. The built files are the same, byte
-  for byte. In a checkout with `studio/node_modules`, run `npm ci` in
+  server, and `npm run dev` binds 127.0.0.1. The change of version alone leaves
+  the built files the same, byte for byte. In a checkout with `studio/node_modules`, run `npm ci` in
   `studio/`.
 - The repository tools say what they could not do: `tools/fp8_paths.py` exits 1
   with no prediction for a file or folder it cannot read or find,

@@ -280,3 +280,16 @@ def test_the_pair_that_does_not_fit_is_refused_and_one_clip_loads(monkeypatch, l
     assert loader_preflight.preflight_loader_footprint(rig._Mesh(), "ltx23.safetensors", {}, fits) is None
     message = rig._refuse(rig._Mesh(), "ltx23.safetensors", _graph(canvas=rig.CONFIG_4K))
     assert TWICE in message
+    _names_only_ways_out_with_a_lower_price(message)
+
+
+def _names_only_ways_out_with_a_lower_price(message: str) -> None:
+    """A uly2 rank holds both clips, so the refusal must not offer uly2 again on two Sparks nor
+    rule out cfg2, whose rank holds one."""
+    assert "over more Sparks than this render uses" in message and "every Spark you have" not in message
+    assert "a cfg2 preset gives each Spark one of the two clips" in message
+    assert "cfg and dp shard none" not in message
+    graph = _graph(canvas=rig.CONFIG_4K)
+    refused = _terms(graph).activation_bytes
+    assert _terms(graph, "uly4", 4).activation_bytes < refused
+    assert _terms(graph, "cfg2", 2).activation_bytes < refused

@@ -41,6 +41,7 @@ on:
       - "tests/test_cfg2_zeroed_negative.py"
       - "tests/test_cfg2_unequal_pairs_comfy.py"
       - "tests/test_cfg2_control_pairs_comfy.py"
+      - "tests/test_cfg2_step_scales_comfy.py"
       - "tests/real_comfy_helpers.py"
       - "tests/test_cfg_pad_stamp_delivery.py"
       - "tests/test_sequence_tag_forwards.py"
@@ -146,6 +147,14 @@ on:
       - "tests/test_custom_node_comfy_order.py"
       - "tests/test_stream_rows.py"
       - "tests/test_uly4_padded_fold.py"
+      - "tests/test_boogu_quant_projections.py"
+      - "tests/test_gate_orchestration.py"
+      - "tests/test_kroma_support.py"
+      - "tests/test_moss_image_cond_branch.py"
+      - "tests/test_overlapping_prompts.py"
+      - "tests/test_render_request_time.py"
+      - "tests/test_spend_queue_key.py"
+      - "tests/test_worker_comfy_start.py"
       # No step runs these files, but the files the steps run import them. The
       # pad-exclusion file holds the Ernie, FLUX.3, Hunyuan, Ideogram4, Lens and
       # MOSS-Image two-rank harness. tests/test_canary_path_filter.py checks
@@ -153,10 +162,13 @@ on:
       - "tests/attention_pin_helpers.py"
       - "tests/comfy_managed_helpers.py"
       - "tests/fake_model_base_helpers.py"
+      - "tests/gate_orchestration_helpers.py"
       - "tests/gemm_layout_helpers.py"
       - "tests/minimax_h3_image_headers.py"
       - "tests/module_location_helpers.py"
+      - "tests/prompt_queue_helpers.py"
       - "tests/rank_exit_helpers.py"
+      - "tests/test_driver_spend_price.py"
       - "tests/scale_rows_combo_helpers.py"
       - "tests/test_rank_readiness.py"
       - "tests/stock_prefix_checkouts.py"
@@ -335,12 +347,15 @@ jobs:
       # Real comfy Hunyuan, Flux, Flux 2 and LongCat-Image: a prompt pair of
       # unequal length and one that ComfyUI's memory rule splits, each cfg rank
       # held to stock's call. Chroma, Qwen-Image, Mage-Flow and Lens: the same
-      # for a pair with a ControlNet. They skip in the regular CI job.
+      # for a pair with a ControlNet, and the NVFP4 scales on both sides of a step
+      # boundary. They skip in the regular CI job.
       - name: cfg2 unequal and memory-split pairs vs comfy master (CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
-        run: pytest -q tests/test_cfg2_unequal_pairs_comfy.py tests/test_cfg2_control_pairs_comfy.py
+        run: >-
+          pytest -q tests/test_cfg2_unequal_pairs_comfy.py tests/test_cfg2_control_pairs_comfy.py
+          tests/test_cfg2_step_scales_comfy.py
       # The sequence tag that keeps an equal pair on cfg2 reads each mask as
       # ComfyUI's extra_conds hands it on; each branch against the real
       # sharded forward. It skips in the regular CI job.
@@ -769,6 +784,25 @@ jobs:
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_custom_node_comfy_order.py
+      # Forwards of Krea 2, Mage-Flow, Boogu, MOSS-Image and Kroma, ComfyUI's own
+      # prompt queue and request names, its nested tensor in the Gate, and the
+      # model folders a Worker adds. Their ComfyUI cases skip in the regular CI job.
+      - name: More forwards, the prompt queue and the Worker's start vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          COMFYUI_DIR: ../ComfyUI
+        run: >-
+          pytest -q
+          tests/test_boogu_quant_projections.py
+          tests/test_gate_orchestration.py
+          tests/test_krea2_comfy_exactness.py
+          tests/test_kroma_support.py
+          tests/test_mage_flow_stock_exact.py
+          tests/test_moss_image_cond_branch.py
+          tests/test_overlapping_prompts.py
+          tests/test_render_request_time.py
+          tests/test_spend_queue_key.py
+          tests/test_worker_comfy_start.py
       - name: Real-comfy test files in one process (cross-file leaks, CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
@@ -851,6 +885,7 @@ jobs:
           tests/test_cfg2_zeroed_negative.py
           tests/test_cfg2_unequal_pairs_comfy.py
           tests/test_cfg2_control_pairs_comfy.py
+          tests/test_cfg2_step_scales_comfy.py
           tests/test_cfg_pad_stamp_delivery.py
           tests/test_sequence_tag_forwards.py
           tests/test_cogvideo_pad_exclusion.py
@@ -872,4 +907,14 @@ jobs:
           tests/test_custom_node_comfy_order.py
           tests/test_stream_rows.py
           tests/test_uly4_padded_fold.py
+          tests/test_boogu_quant_projections.py
+          tests/test_gate_orchestration.py
+          tests/test_krea2_comfy_exactness.py
+          tests/test_kroma_support.py
+          tests/test_mage_flow_stock_exact.py
+          tests/test_moss_image_cond_branch.py
+          tests/test_overlapping_prompts.py
+          tests/test_render_request_time.py
+          tests/test_spend_queue_key.py
+          tests/test_worker_comfy_start.py
           tests/test_worker_ephemeral_release.py

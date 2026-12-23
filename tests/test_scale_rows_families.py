@@ -496,6 +496,29 @@ def test_flux_cuts_beside_a_marked_attention_patch(monkeypatch):
         _assert_one_scale_a_piece(calls, 5, image=9, joint=16, whole=(".img_attn.qkv",))
 
 
+def test_flux_hands_a_marked_attention_patch_the_positions_and_rows_stock_does(monkeypatch):
+    """Under an attn1 patch stock normalizes q and k and rotates them after the patch ran,
+    so the patch gets the positions, and what it does to q comes before the rotation."""
+    from dgx_monarch.adapters.attention_patches import (
+        ATTENTION_PATCH_CAPABILITIES_ATTR,
+        SEQUENCE_SHARD_LOCAL_CAPABILITY,
+    )
+
+    seen = []
+
+    def scale_by_position(q, k, v, pe=None, attn_mask=None, extra_options=None):
+        seen.append((extra_options["block_type"], pe is not None))
+        cosines = pe[..., 0, 0].repeat_interleave(2, -1).to(q)
+        return {"q": q * cosines, "k": k, "v": v}
+
+    setattr(scale_by_position, ATTENTION_PATCH_CAPABILITIES_ATTR, (SEQUENCE_SHARD_LOCAL_CAPABILITY,))
+    for family in ("flux2", "flux"):
+        with monkeypatch.context() as patched:
+            _flux(patched, family, 7, 5, options={"patches": {"attn1_patch": [scale_by_position]}})
+    assert {kind for kind, _positions in seen} == {"double", "single"}
+    assert all(positions for _kind, positions in seen)
+
+
 def _cut_flux_rows_above(monkeypatch, layers, limit) -> None:
     if limit is None:
         return

@@ -91,9 +91,10 @@ SMALLER_CANVAS = (
     "(height//32) times (width//32), so both axes are linear"
 )
 SPLIT_SEQUENCE = (
-    "split the rows over every Spark you have, with a uly* or ring* preset whose "
-    "degree is the whole world (uly2 on two, uly4 on four): sequence parallel is the "
-    "only degree that shards a row axis, and cfg and dp shard none of it"
+    "split the rows over more Sparks than this render uses, with a uly* or ring* preset "
+    "whose degree is the whole world (uly2 on two, uly4 on four): only sequence parallel "
+    "divides the rows of one clip. For video without audio whose prompt and negative run in "
+    "one call, a cfg2 preset gives each Spark one of the two clips"
 )
 
 

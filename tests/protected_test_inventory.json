@@ -3527,6 +3527,7 @@
       "test_flux_cuts_at_every_degree_and_batch": "9fcd69e5e68a69a2",
       "test_flux_cuts_beside_a_marked_attention_patch": "bd9b7f1bc32d30b9",
       "test_flux_cuts_its_rows_where_stock_does": "78d99dfaf9bc2a7e",
+      "test_flux_hands_a_marked_attention_patch_the_positions_and_rows_stock_does": "bad41a648dd27107",
       "test_hunyuan": "5f1bfc61a71b5fa7",
       "test_ideogram4": "e8351d77416bf28d",
       "test_ideogram46": "4a8a073f65b15af4",

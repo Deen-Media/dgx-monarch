@@ -29,6 +29,7 @@ from gate_orchestration_helpers import (  # noqa: F401  # autouse fixture import
     _identity,
     _run,
 )
+from real_comfy_helpers import real_comfy
 
 
 def _quarantine_push(handle) -> dict:
@@ -1821,27 +1822,26 @@ def test_nested_normal_ceremony_passes_and_serializes_without_latents(
 
 
 def test_real_comfy_nested_tensor_runs_identity_ceremony(monkeypatch, tmp_path):
-    comfy_nested = pytest.importorskip("comfy.nested_tensor")
+    with real_comfy("gate-nested-tensor", "comfy.nested_tensor") as (_ops, comfy_nested):
+        def packed(video=0.0, audio=0.0):
+            return comfy_nested.NestedTensor((
+                torch.full((1, 2, 2), video),
+                torch.full((1, 3), audio),
+            ))
 
-    def packed(video=0.0, audio=0.0):
-        return comfy_nested.NestedTensor((
-            torch.full((1, 2, 2), video),
-            torch.full((1, 3), audio),
-        ))
+        worker_args = {"lora_low_rss": True, "slab_weights": False}
+        stock = packed()
+        _handle, ledger, model = _cross_mode_rig(
+            monkeypatch, tmp_path, [stock, packed()], worker_args,
+        )
 
-    worker_args = {"lora_low_rss": True, "slab_weights": False}
-    stock = packed()
-    _handle, ledger, model = _cross_mode_rig(
-        monkeypatch, tmp_path, [stock, packed()], worker_args,
-    )
+        result = _run(model)
 
-    result = _run(model)
-
-    assert result["verdict"] == "PASS"
-    assert result["latents_identical"] is True
-    assert result["max_abs_latent_diff"] == 0.0
-    assert type(result["latent"]["samples"]) is comfy_nested.NestedTensor
-    assert ledger.records[0][3] == "PASS"
+        assert result["verdict"] == "PASS"
+        assert result["latents_identical"] is True
+        assert result["max_abs_latent_diff"] == 0.0
+        assert type(result["latent"]["samples"]) is comfy_nested.NestedTensor
+        assert ledger.records[0][3] == "PASS"
 
 
 def test_first_use_auto_gate_runs_production_nested_ceremony(
