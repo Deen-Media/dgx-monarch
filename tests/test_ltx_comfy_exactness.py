@@ -12,6 +12,8 @@ tests/test_flux_pad_exclusion.py). The claims:
   first and equal to stock's gate input for those rows, then zero rows;
 * every fused AdaLN call on a rank launches over its stream's stock row count;
 * each rank's self-attentions reach comfy's paired rope helper as often as stock's do;
+* under a per-frame noise mask each rank computes its video modulation from stock's own frame
+  rows, one a frame, and never holds one row a token of the whole clip;
 * each rank's gathered output equals stock's, and the two ranks' outputs equal each other.
 
 "Equal" follows tests/test_flux3_comfy_exactness.py: bit equality on this rig's aarch64 CPU,
@@ -54,6 +56,10 @@ _EXACT_GEMM = platform.machine() == "aarch64"
 # route and is outside what this file claims.
 CASES = [(12, 0, 1, False), (13, 0, 1, False), (12, 0, 2, True), (13, 6, 1, False),
          (12, 7, 2, True)]
+# (video rows, audio rows, batch, rows a frame) under a per-frame noise mask, as image to
+# video and a guide set it: the split on a frame border, inside a frame, and inside a frame
+# with a padded video stream.
+FRAME_CASES = [(48, 0, 1, 12), (48, 6, 2, 16), (51, 6, 1, 17), (45, 0, 1, 9)]
 # LTXV: (video rows, batch, per-token timestep, cross-attention AdaLN). At batch 2 a rank's shard
 # and a padded attention's output are strided views; the odd batch-2 cases pin that the plain text
 # cross attention and the ungated to_out get them contiguous, as stock's linears do.
@@ -186,8 +192,10 @@ def _rotation(generator, batch, rows, heads):
     return (matrix.reshape(batch, rows, heads, HEAD_DIM // 2, 2, 2), True)
 
 
-def _inputs(av_module, v_rows, a_rows, batch, per_token):
-    """The block loop's arguments, built fresh each call: stock updates the streams in place."""
+def _inputs(av_module, v_rows, a_rows, batch, per_token, frame_rows=None):
+    """The block loop's arguments, built fresh each call: stock updates the streams in place.
+
+    ``frame_rows`` gives the three video modulations one row a latent frame of that many tokens."""
     g = torch.Generator().manual_seed(v_rows * 1000 + a_rows * 10 + batch)
     vx = torch.randn(batch, v_rows, V_DIM, generator=g)
     ax = torch.randn(batch, a_rows, A_DIM, generator=g)
@@ -198,12 +206,16 @@ def _inputs(av_module, v_rows, a_rows, batch, per_token):
     def emb(rows, width):
         return torch.randn(batch, rows, width, generator=g) * 0.1
 
-    video_ts = compressed(emb(v_rows if per_token else 1, 9 * V_DIM), None if per_token else 4)
+    def video(params):
+        if frame_rows is not None:
+            return compressed(emb(v_rows // frame_rows, params * V_DIM), frame_rows, per_frame=True)
+        return compressed(emb(1, params * V_DIM), 4)
+
+    video_ts = compressed(emb(v_rows, 9 * V_DIM), None) if per_token else video(9)
     # comfy builds the audio and cross-modal timesteps even with no audio latent
     # (LTXAV.process_timestep always passes a_timestep), one broadcast row each.
     audio_ts = emb(1, 9 * A_DIM)
-    cross = [emb(1, 4 * A_DIM), compressed(emb(1, 4 * V_DIM), 4),
-             compressed(emb(1, V_DIM), 4), emb(1, A_DIM)]
+    cross = [emb(1, 4 * A_DIM), video(4), video(1), emb(1, A_DIM)]
     timestep = [video_ts, audio_ts, cross, emb(1, 2 * V_DIM), emb(1, 2 * A_DIM)]
     pe = [(_rotation(g, batch, v_rows, V_HEADS), _rotation(g, batch, v_rows, A_HEADS)),
           (_rotation(g, batch, a_rows, A_HEADS), _rotation(g, batch, a_rows, A_HEADS))]
@@ -353,6 +365,48 @@ def test_each_rank_launches_stock_row_counts_and_returns_stock_bits(monkeypatch,
     assert len(spies.paired[None]) == expected_pairs
     for rank in range(WORLD):
         assert len(spies.paired.get(rank, [])) == expected_pairs, f"rank {rank} rope"
+
+
+@pytest.mark.parametrize("case", FRAME_CASES, ids=lambda c: f"v{c[0]}-a{c[1]}-b{c[2]}-f{c[3]}")
+def test_a_rank_modulates_from_stocks_frame_rows_and_returns_stock_bits(
+        monkeypatch, comfy_ltx, case):
+    """Every video modulation a block computes on a rank reads a tensor as large as stock's,
+    one row a frame. One row a token of the whole clip, or of the rank's half, is what the
+    loader's activation price does not hold."""
+    v_rows, a_rows, batch, frame_rows = case
+    av_module = comfy_ltx[2]
+    held: dict = {}
+    lock = threading.Lock()
+    stock_expand = av_module.CompressedTimestep.expand_for_computation
+
+    def expand_for_computation(self, table, *args, **kwargs):
+        values = stock_expand(self, table, *args, **kwargs)
+        with lock:
+            held.setdefault(getattr(_LOCAL, "rank", None), []).append(
+                (self.feature_dim, self.data.untyped_storage().nbytes()))
+        return values
+
+    monkeypatch.setattr(av_module.CompressedTimestep, "expand_for_computation",
+                        expand_for_computation)
+
+    def make_call():
+        x, context, timestep, pe = _inputs(av_module, v_rows, a_rows, batch, False, frame_rows)
+        return (x, context, None, timestep, pe), {}
+
+    stock, outputs, _spies = _compare(monkeypatch, comfy_ltx, _toy(comfy_ltx), make_call)
+
+    frames = v_rows // frame_rows
+    assert held[None]
+    assert {size for _width, size in held[None]} == {
+        batch * frames * width * 4 for width, _size in held[None]}
+    for rank, out in enumerate(outputs):
+        assert held[rank] == held[None], f"rank {rank} holds more than stock's frame rows"
+        assert _same(out[0], stock[0]), f"rank {rank} video differs from stock: {_gap(out[0], stock[0])}"
+        assert torch.equal(out[0], outputs[0][0]), f"rank {rank} video differs from rank 0"
+        if a_rows:
+            assert _same(out[1], stock[1]), (
+                f"rank {rank} audio differs from stock: {_gap(out[1], stock[1])}")
+            assert torch.equal(out[1], outputs[0][1]), f"rank {rank} audio differs from rank 0"
 
 
 def test_outside_the_block_loop_every_bound_call_is_stocks(monkeypatch, comfy_ltx):

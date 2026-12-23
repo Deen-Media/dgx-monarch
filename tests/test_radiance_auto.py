@@ -47,7 +47,8 @@ def _pair(positive_rows, negative_rows):
 
 @pytest.mark.parametrize(("adapter", "latent", "refused"), [
     (ChromaAdapter(), PIXEL, True), (ChromaAdapter(), LATENT, False),
-    (FluxAdapter(), PIXEL, True), (FluxAdapter(), LATENT, False),
+    # Flux pads nothing, so no mask needs the latent grid.
+    (FluxAdapter(), PIXEL, False), (FluxAdapter(), LATENT, False),
 ])
 def test_one_predicate_decides_the_worker_refusal(adapter, latent, refused):
     """The Worker refuses a pair of different rows on cfg2 exactly where the predicate says."""

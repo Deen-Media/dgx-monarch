@@ -694,7 +694,14 @@ length; a family whose attention gathers the keys itself and trims the pad in
 the gather never meets a pad key. Adapters may require exact divisibility
 only as an explicit, independently validated exception (Omnigen2, Z-Image).
 The same rows stay out of the shared nvfp4 activation scale
-(`adapters/scale_rows.py`).
+(`adapters/scale_rows.py`). Above a row count some of ComfyUI's models run a
+layer over pieces of the stream, and each piece quantizes against its own amax.
+The pieces are cut from the whole stream, so a rank's shard cut the same way
+gives other pieces and other scales. Under the shared scale a sharded forward
+therefore places stock's pieces on its own rows and runs the layer once a piece
+on every rank (`scale_rows.stock_pieces`): the Kandinsky 5 feed-forward (and
+its query and key where stock cuts them) and the MLP of a MiniMax H3 block. A
+model with no layer under the shared scale keeps stock's own forward.
 
 A row-local op is not always row-count-invariant. Measured on 2026-10-16,
 comfy-kitchen 0.2.37's fused AdaLN took one CUDA kernel for calls of 1024
@@ -748,6 +755,13 @@ globals refuses a sharded render. HunyuanVideo 1.5 runs the same Flux blocks
 in its own sharded forward, unfilled and unchecked
 ([issue #54](https://github.com/Deen-Media/dgx-monarch/issues/54)).
 
+Under a per-frame noise mask, a sharded LTX 2.3 or 2.5 render keeps the video
+timestep modulation one row a latent frame on every rank, as stock does, with
+an index from the rank's rows to the frames (`adapters/ltx_timestep.py`), and
+expands one parameter set at a time. One row a token of the whole clip would
+add 114,688 bytes a video row to every rank, which the loader's activation
+price does not count.
+
 Ranks must also agree on each model call's batch. ComfyUI's
 `_calc_cond_batch` runs cond and uncond as one call only when its estimate of
 that call, times 1.5, is under the free memory the model's patcher reports, and
@@ -760,14 +774,18 @@ ring above 1, cfg above 1, or FSDP), a `CALC_COND_BATCH` wrapper takes the
 minimum of the figures of the ranks that share the call, once per call, and
 lets ComfyUI's rule run against it (`actor/cond_batch_agreement.py`), installed
 beside the partial-load guard on every base either slot loads. Each of them
-takes the leanest one's batch, for one 8-byte all-reduce per model call. A pure
-data-parallel call runs no collective, so its ranks need not agree, and there
-the exchange would only leave a rank's peer waiting until the stall budget when
-it stops early; it is not installed there. The same holds between
-data-parallel groups when a layout also shards the call without FSDP (every
-such layout with dp above 1: `uly2`, `ring2` or `cfg2` with dp2 at four
-Sparks, `uly4+dp2`, `ring4+dp2` and `uly2+cfg2+dp2` at eight, and the dp3 and
-dp4 forms at six and eight): each group samples its own slice, and
+takes the leanest one's batch, for one 8-byte all-reduce per model call. Where
+that splits a cond and uncond pair under cfg-parallel, no batched call is left
+to slice, so the cfg ranks put the same question to ComfyUI's rule with the
+same figure and each runs one conditioning (`adapters/cfg_dispatch.py`): the
+calls one GPU makes there. With FSDP on top they do so only where each makes
+the same number of calls. A pure data-parallel call runs no collective, so its
+ranks need not agree, and there the exchange would only leave a rank's peer
+waiting until the stall budget when it stops early; it is not installed there.
+The same holds between data-parallel groups when a layout also shards the call
+without FSDP (every such layout with dp above 1: `uly2`, `ring2` or `cfg2` with
+dp2 at four Sparks, `uly4+dp2`, `ring4+dp2` and `uly2+cfg2+dp2` at eight, and
+the dp3 and dp4 forms at six and eight): each group samples its own slice, and
 `dpm_adaptive` sizes its steps from that slice, so the groups can make
 different numbers of calls. There the exchange runs over the ranks of one
 data-parallel group only, on the sequence-parallel group when cfg is 1 and the
@@ -776,13 +794,12 @@ runs, and on xFuser's model replica group where both are above 1. With one
 data-parallel group, and under FSDP, it stays on the default process group:
 FSDP gathers every call's weights from all ranks, so there every rank shares
 every call, and the driver refuses `dpm_adaptive` under data parallelism with
-FSDP, which only the explicit `+fsdp` presets resolve (`auto` never adds
-FSDP): at the preset's UNET loader, before the loader's own setup step and
-before its model loads, where the graph names the sampler, and at the sampler
-node otherwise
-(`nodes/adaptive_steps.py`, TROUBLESHOOTING #156). The pinned figure lasts
-through the whole call, so code in the forward that reads the patcher's free
-memory, such as Qwen Image 2.1's prefix-cache placement, reads the leanest
+FSDP, which only the explicit `+fsdp` presets resolve (`auto` never adds FSDP):
+at the preset's UNET loader, before the loader's own setup step and before its
+model loads, where the graph names the sampler, and at the sampler node
+otherwise (`nodes/adaptive_steps.py`, TROUBLESHOOTING #156). The pinned figure
+lasts through the whole call, so code in the forward that reads the patcher's
+free memory, such as Qwen Image 2.1's prefix-cache placement, reads the leanest
 rank's figure from the start of the call.
 
 The estimate behind ComfyUI's load decision must count the rows the forward
@@ -5590,6 +5607,7 @@ dgx-monarch/
 │   │   │                      #   pad rows
 │   │   ├── moss_image_seams.py # MOSS-Image window cut, block-patch vetting,
 │   │   │                      #   fused-norm route and attention ledger
+│   │   ├── ltx_timestep.py    # LTXAV's per-frame timestep rows on one rank
 │   │   └── minimax_h3_packing.py # MiniMax H3 per-token packing, masked-row
 │   │                          #   times and checkpoint timestep embeddings
 │   ├── kernels/               # proven-exact kernel replacements (§4)
@@ -5974,7 +5992,7 @@ exceptions are:
 | `adoption_evidence.py` | 726 | opt-in, request-bound resident-adoption authority, full-file identity/cache, and strict worker/result validation; the render path retains only narrow integration hooks; the stat record and the load's stat keys live in `gate_artifacts.py` |
 | `actor/unbake.py` | 692 | byte-verified checkpoint capture/restore engine |
 | `config.py` | 638 | typed cluster schema, fabric profiles, validation, and TOML rendering; strict table-key vocabulary lives in `config_schema.py` |
-| `actor/sampling.py` | 620 | worker sampler protocol and distributed execution paths; per-adapter data-parallel exemptions keep raw token/weight sequences intact across ranks |
+| `actor/sampling.py` | 620 | worker sampler protocol and distributed execution paths; per-adapter data-parallel exemptions keep raw token/weight sequences intact across ranks; what a data-parallel rank takes from the full batch (step noise, masks, joined images) lives in `actor/dp_rows.py` |
 | `actor/comfy_bridge.py` | 531 | Comfy worker bootstrap and narrowly-scoped runtime patching; DynamicVRAM state, latches, and policy live in `actor/comfy_dynamic.py`, the pread shim lives in `pread_backend.py`, and the INT8 GEMM option lives in `kernels/int8_gemm.py`, which bootstrap configures before ComfyUI imports comfy-kitchen |
 | `actor/capacity_quote.py` | 539 | residency memory estimates and the response fields parsed by the driver, including slab LoRA bake memory and default LoRA-path selection |
 | `capacity_agreement.py` | 567 | the driver's collection, its one pure decision function and the fleet card it composes |

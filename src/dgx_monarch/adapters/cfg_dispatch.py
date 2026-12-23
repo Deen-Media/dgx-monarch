@@ -1,16 +1,18 @@
 """Distribute separate conditioning calls at ComfyUI's CALC_COND_BATCH wrapper.
 
-When conditionings do not concatenate, ``cfg_parallel`` has no batch to split.
-Give each CFG rank a contiguous group of condition indices and mask the rest
-with ``None``. Stock ``_calc_cond_batch`` initializes each output to zeros,
-so masked indices remain zero while active calls retain single-GPU semantics.
-Gather outputs back in condition order.
+When conditionings do not concatenate, or ComfyUI's memory rule splits a group
+that does, ``cfg_parallel`` has a call it cannot split. Give each CFG rank a
+contiguous group of condition indices and mask the rest with ``None``. Stock
+``_calc_cond_batch`` returns zeros for a masked index, so masked indices remain
+zero while active calls retain single-GPU semantics. Gather outputs back in
+condition order.
 
 Each step costs one all-gather of ``world * ceil(conds / world)`` latent-sized
 tensors plus the local stack. ``multigpu_clones`` and ``context_handler`` remain
 unchanged. Use ComfyUI's ``can_concat_cond`` and each condition object's
 ``can_concat`` rules for shapes, repeats, and constants rather than inferring
-compatibility from text length alone. See docs/ADAPTERS.md.
+compatibility from text length alone, and its ``memory_required`` rule for how
+many of them share a call. See docs/ADAPTERS.md.
 """
 from __future__ import annotations
 
@@ -18,6 +20,7 @@ import contextlib
 import inspect
 import math
 from collections.abc import Iterator
+from typing import NamedTuple
 
 import torch
 
@@ -34,11 +37,10 @@ CFG_DISPATCH_SEAM = "calc_cond_batch"
 # No value for the family's constant: a unique object, so it never equals a published value.
 _ABSENT = object()
 
-# Keys comfy tests by presence before it compares two conds: they narrow
-# ``input_x``, or drop the cond for this step. The rule below models none, so a
-# cond carrying one keeps the slice path, the path every family was measured on.
-_UNMODELLED_COND_KEYS = ("default", "area", "mask", "gligen",
-                         "timestep_start", "timestep_end")
+# Keys comfy tests by presence that ``comfy_calls`` does not read: a default cond
+# runs only where the rest of its slot leaves the latent uncovered, and a gligen
+# patch is a new object on every call. A cond carrying one keeps the slice path.
+_UNREAD_COND_KEYS = ("default", "gligen")
 
 CFG_PATHS = ("slice", "dispatch")
 _last_path: str | None = None
@@ -125,7 +127,7 @@ def cond_group_bounds(count: int, world: int, rank: int) -> tuple[int, int]:
 
 
 def _present_conds(conds: list) -> list[dict]:
-    """Every conditioning dict this step will run, flattened over the slots."""
+    """Every conditioning dict in the list, flattened over the slots."""
     return [item for entry in conds or [] if entry for item in entry
             if isinstance(item, dict)]
 
@@ -155,52 +157,170 @@ def _readable(model_conds) -> bool:
         for value in model_conds.values())
 
 
-def _conditionings_concat(first: dict, other: dict, batch: int) -> bool:
-    """comfy's ``cond_equal_size``: same keys, then each cond's own
-    ``can_concat``, over the processed conds comfy itself compares."""
-    if first.keys() != other.keys():
+def _in_its_window(item: dict, timestep: torch.Tensor) -> bool:
+    """Whether comfy runs this conditioning at this step. The timestep range is
+    the first thing ``get_area_and_mult`` reads, and outside it the cond drops out."""
+    if "timestep_start" in item and timestep[0] > item["timestep_start"]:
         return False
-    for name, value in first.items():
-        left = value.process_cond(batch_size=batch, area=None)
-        right = other[name].process_cond(batch_size=batch, area=None)
-        if not left.can_concat(right):
-            return False
-    return True
+    return not ("timestep_end" in item and timestep[0] < item["timestep_end"])
+
+
+def _running_conds(conds: list, timestep: torch.Tensor) -> list[list[dict]]:
+    """The conditionings each slot runs at this step."""
+    return [[item for item in entry or [] if isinstance(item, dict)
+             and _in_its_window(item, timestep)] for entry in conds]
+
+
+def _area_of(item: dict, x_in: torch.Tensor) -> list[int] | None:
+    """The part of the latent this conditioning covers, one size and then one
+    offset a dimension, cut to the latent as ``get_area_and_mult`` cuts it."""
+    if "area" not in item:
+        return None
+    dims, area = tuple(x_in.shape[2:]), list(item["area"])
+    half = len(area) // 2
+    lead = max(len(dims) - half, 0)  # comfy fills a missing leading dimension whole
+    sizes = ([2147483648] * lead + area[:half])[:len(dims)]
+    offsets = ([0] * lead + area[half:])[:len(dims)]
+    return [min(dim - offset, size)
+            for dim, size, offset in zip(dims, sizes, offsets, strict=True)] + offsets
+
+
+class _Read(NamedTuple):
+    """What comfy compares and prices of one conditioning."""
+
+    hooks: object     # comfy groups by hook group before it compares anything
+    control: object
+    shape: list[int]  # of the part of the latent it covers
+    conds: dict       # its model conds, processed to the latent batch
+
+
+def _read(item: dict, x_in: torch.Tensor) -> _Read:
+    area = _area_of(item, x_in)
+    shape = list(x_in.shape) if area is None else [*x_in.shape[:2], *area[:len(area) // 2]]
+    conds = {name: value.process_cond(batch_size=int(x_in.shape[0]), area=area)
+             for name, value in item["model_conds"].items()}
+    return _Read(item.get("hooks"), item.get("control"), shape, conds)
+
+
+def _concatenates(first: _Read, other: _Read) -> bool:
+    """One hook group, then comfy's ``can_concat_cond``: one control object, the
+    same part of the latent, the same keys and each cond's own ``can_concat``,
+    which comfy asks of the conditioning that may join, not of the first."""
+    return (first.hooks is other.hooks and first.control is other.control
+            and first.shape == other.shape and first.conds.keys() == other.conds.keys()
+            and all(value.can_concat(first.conds[name]) for name, value in other.conds.items()))
+
+
+def _sides_match(conds: list) -> bool:
+    """Whether every slot carries the same hook groups and the same control
+    objects. A group or a control on one side only has no measurement on the
+    dispatch, so it keeps the slice path. Read by value: the keys can hold None."""
+    return all(len({frozenset(id(item.get(key)) for item in entry) for entry in conds if entry}) < 2
+               for key in ("hooks", "control"))
+
+
+def comfy_calls(model, entries: list[dict], x_in: torch.Tensor) -> list[list[int]] | None:
+    """The model calls comfy makes for these conditionings, each a list of indices.
+
+    None where the rules here do not read one of them. This is the loop of
+    comfy/samplers.py ``_calc_cond_batch``: take the first conditioning still
+    waiting, find every one that concatenates with it, and call the model on the
+    largest share of those whose ``memory_required``, half as much again, is
+    under the free memory. Every rank gets one answer, because
+    ``actor/cond_batch_agreement.py`` runs outside this seam and holds
+    ``get_free_memory`` at the leanest rank's figure. It holds none for a model
+    without a patcher, whose memory is then not read here either.
+    """
+    if len(entries) < 2:
+        return [[0]] if entries else []
+    if any(name in item for item in entries for name in _UNREAD_COND_KEYS) or not all(
+            _readable(item.get("model_conds")) for item in entries):
+        return None
+    read = [_read(item, x_in) for item in entries]
+    patcher = getattr(model, "current_patcher", None)
+
+    def fits(call: list[int]) -> bool:
+        if patcher is None:
+            return True
+        shapes: dict[str, list] = {}
+        for index in call:
+            for name, value in read[index].conds.items():
+                shapes.setdefault(name, []).append(value.size())
+        batch, *rest = read[call[0]].shape
+        needed = model.memory_required([len(call) * batch, *rest], cond_shapes=shapes)
+        return needed * 1.5 < patcher.get_free_memory(x_in.device)
+
+    waiting, calls = list(range(len(entries))), []
+    while waiting:
+        first = waiting[0]
+        alike = [index for index in reversed(waiting)
+                 if index == first or _concatenates(read[first], read[index])]
+        shares = (alike[:len(alike) // parts] for parts in range(1, len(alike)))
+        call = next((share for share in shares if fits(share)), alike[:1])
+        waiting = [index for index in waiting if index not in call]
+        calls.append(call)
+    return calls
 
 
 def conds_fold(conds: list, x_in: torch.Tensor, key: str | None = None) -> bool:
-    """Whether comfy can batch this step's conditionings into one model call.
+    """Whether comfy's concat rule lets these conditionings share one model call.
 
-    Every conditioning is taken against the first, the group comfy's own loop
-    builds before it looks at anything else. The declared constant answers
-    first and alone; after it, a cond this rule does not model keeps the slice.
+    The declared constant answers first and alone; after it, a cond the rules
+    here do not read counts as folding, which keeps the slice path.
 
     Rank-replicated by construction: the cond tensors and constants, the latent
-    shape and the family's key, all shipped identically to every rank. Comfy's
-    loop reads free memory too, which differs per rank, but that only decides
-    how many concatenable conds share one call, never whether they can concat.
+    shape and the family's key, all shipped identically to every rank. Free
+    memory decides how many of them share one call, which ``comfy_calls`` reads
+    with a model.
     """
     entries = _present_conds(conds)
-    if len(entries) < 2:
-        return True
     if key is not None and not _constants_agree(entries, key):
         return False
-    if any(name in item for item in entries for name in _UNMODELLED_COND_KEYS):
-        return True
-    # Comfy groups by hook group first, and a rank running one group alone
-    # would patch weights the other did not. Read by value: the key can be None.
-    if any(item.get("hooks") is not None for item in entries):
-        return True
-    first = entries[0]
-    # comfy compares control by identity: one shared object concatenates.
-    if any(item.get("control") is not first.get("control") for item in entries):
-        return True
-    conditionings: list = [item.get("model_conds") for item in entries]
-    if not all(_readable(value) for value in conditionings):
-        return True
-    batch = int(x_in.shape[0])
-    return all(_conditionings_concat(conditionings[0], other, batch)
-               for other in conditionings[1:])
+    calls = comfy_calls(None, entries, x_in) if _sides_match(conds) else None
+    return calls is None or len(calls) < 2
+
+
+def _takes_dispatch(model, running: list[list[dict]], x_in: torch.Tensor, key: str | None,
+                    world: int, sharded_weights: bool) -> bool:
+    """Whether each rank runs its own group of conditionings at this step.
+
+    Read off the calls comfy would make on one GPU and the calls each rank would
+    make for its group:
+
+    * the ranks' calls are comfy's own, equally many each: the dispatch;
+    * every call of comfy's holds a number of conditionings the ranks can share
+      out evenly: the slice path. It gives a rank whole conditionings, so the
+      latent batch does not count: one conditioning of two latents stays whole;
+    * one call that does not split and holds several ranks' conditionings (three
+      in one, say): the slice path, which refuses it;
+    * anything else: the dispatch. A rank's calls can then hold fewer
+      conditionings than comfy's.
+
+    Under fsdp every model call gathers weights over all ranks, so the dispatch
+    also needs the same number of calls on each. Without that the slice path
+    keeps the step, and every rank refuses alike a call that does not split.
+    """
+    groups = [[item for entry in running[slice(*cond_group_bounds(len(running), world, rank))]
+               for item in entry] for rank in range(world)]
+    per_rank = [comfy_calls(model, group, x_in) for group in groups]
+    equally_many = None not in per_rank and len({len(calls or []) for calls in per_rank}) == 1
+    entries = [item for group in groups for item in group]
+    calls = comfy_calls(model, entries, x_in) if _sides_match(running) else None
+    if calls is None:
+        dispatch = not conds_fold(running, x_in, key)
+    else:
+        ranks_calls, start = [], 0
+        for group, own in zip(groups, per_rank, strict=True):
+            ranks_calls += [[start + index for index in call] for call in own or []]
+            start += len(group)
+        comfys_own = sorted(calls) == sorted(ranks_calls)
+        if comfys_own and equally_many:
+            dispatch = bool(calls)
+        elif all(len(call) % world == 0 for call in calls):
+            dispatch = False
+        else:
+            dispatch = comfys_own or len(calls) > 1
+    return dispatch and (equally_many or not sharded_weights)
 
 
 def _present_cond_indices(conds: list) -> list[int]:
@@ -222,17 +342,18 @@ def _gather_cond_outputs(local: list, count: int, world: int,
     return [gathered[index] for index in range(count)]
 
 
-def _refuse_split_hook_groups(conds: list, family: str) -> None:
+def _refuse_split_hook_groups(running: list[list[dict]], family: str) -> None:
     """Refuse, class P, a dispatch that runs different hook groups on ranks sharing shards.
 
     Stock patches each conditioning's hook group (a hook LoRA, say) into the
     weights before that call (comfy/samplers.py, ``apply_hooks``). Under fsdp
     the cfg ranks hold one set of weights between them, each rank a shard, so
     a rank patching its own conditioning's group would leave the gathered
-    weights holding two groups' patches. Read from the cond list every rank
-    holds, before any collective. comfy keys hook groups by identity.
+    weights holding two groups' patches. Read from the conditionings of this
+    step, which every rank holds, before any collective of the call. comfy keys
+    hook groups by identity.
     """
-    groups = [item.get("hooks") for item in _present_conds(conds)]
+    groups = [item.get("hooks") for item in _present_conds(running)]
     if all(group is None for group in groups) or all(group is groups[0] for group in groups):
         return
     raise UnsupportedModelError(refusal(
@@ -259,17 +380,19 @@ def make_cond_dispatch_wrapper(adapter: Adapter, *, sharded_weights: bool = Fals
         conds = bound.arguments["conds"]
         x_in = bound.arguments["x_in"]
         world = cfg_world()
-        # Decided before any collective, from facts every rank holds: the cond
-        # list the sampler built and cfg_world(). Both ranks reach the same
-        # branch, so neither enters a gather the other skipped.
-        if world <= 1 or len(_present_cond_indices(conds)) < 2 \
-                or conds_fold(conds, x_in, key):
+        running = _running_conds(conds, bound.arguments["timestep"])
+        # Decided before any collective of the call, from facts every rank
+        # holds: the cond list the sampler built, the step, cfg_world() and the
+        # agreed free memory. Both ranks reach the same branch, so neither
+        # enters a gather the other skipped.
+        if world <= 1 or len(_present_cond_indices(conds)) < 2 or not _takes_dispatch(
+                bound.arguments["model"], running, x_in, key, world, sharded_weights):
             _record_path("slice")
             return executor(*bound.args, **bound.kwargs)
 
         _record_path("dispatch")
         if sharded_weights:
-            _refuse_split_hook_groups(conds, getattr(adapter, "family", "model"))
+            _refuse_split_hook_groups(running, getattr(adapter, "family", "model"))
         if any(len(entry) > 1 for entry in conds if entry):
             # One entry per slot is stock's own split: each rank runs one of
             # the calls stock runs, so an output hook sees what it sees on one
@@ -298,9 +421,9 @@ def install_cond_dispatch_wrapper(adapter: Adapter, model_options: dict, *,
                                   sharded_weights: bool = False) -> str:
     """Install per-condition dispatch for every family on a CFG topology.
 
-    ComfyUI's concatenation rule decides eligibility without a family opt-in.
-    Pairs that concatenate pass through to batch slicing. Check the existing
-    key first because ``add_wrapper_with_key`` appends rather than replaces.
+    ComfyUI's concatenation and memory rules decide eligibility without a family
+    opt-in. Calls the ranks can split pass through to batch slicing. Check the
+    existing key first because ``add_wrapper_with_key`` appends rather than replaces.
     ``sharded_weights`` is the topology's fsdp switch.
     """
     import comfy.patcher_extension as pe

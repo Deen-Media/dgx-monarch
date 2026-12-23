@@ -893,6 +893,11 @@ template, on the same preset and the same CFG but asking for `euler`, refuses.
 Sampler Custom keeps the automatic cfg2 skip at CFG one. A forced negative
 still counts for MiniMax H3 even when the sampler comes from a separate node.
 
+ComfyUI also runs prompts as separate calls when their lengths differ or when
+free memory does not hold them in one call. Those render, each Spark running its
+own. A few lists do not and end in this error: see
+[#97](#97-a-cfg2-render-refuses-saying-the-model-call-does-not-split).
+
 **Fix:** for a family that supports cfg-parallel, raise CFG above 1.0, or keep
 CFG 1.0 and pick a `cfg_pp` sampler, and use conditioning that can share one
 batched call. On a pure cfg topology,
@@ -7088,8 +7093,10 @@ an unclassified layout before a render meets it.
 **Fix, in order:**
 
 1. Render on one GPU (`mode=local` with `gpus_per_host=1`) or a dp topology,
-   where each rank sees the whole activation tensor and no scale is shard
-   dependent.
+   where each rank runs whole model calls on its own latents and no scale is
+   shard dependent. Under dp a rank measures the scale over its own latents,
+   so a batch can still differ from the same batch on one GPU
+   ([#159](#159-a-data-parallel-render-of-an-earlier-seed-gives-another-picture-after-the-update)).
 2. Use an fp8, mxfp8 or int8 artifact of the same model. fp8 falls back to a
    constant, mxfp8 scales per 32-element block inside a row, and int8 does not
    quantize activations at all, so none of the three depends on the shard.
@@ -7180,15 +7187,18 @@ the model call reaches the split as a single row).
 ## 97. A cfg2 render refuses saying the model call does not split
 
 **Symptom:** a `cfg2` render stops with a class P refusal saying cfg-parallel
-got a model call of batch 1 which does not split into 2 equal slices. The card
-describes the batched call ComfyUI builds and the sampler that decides it
-exists.
+got a model call of batch 1 which does not split into 2 equal slices, or at a
+larger latent batch one that does not split into 2 equal slices of whole
+conditionings. The card describes the batched call ComfyUI builds and the
+sampler that decides it exists.
 
 **Cause:** ComfyUI can batch conditional and unconditional predictions only
 when it runs both passes. With ordinary CFG at 1.0 plain Euler skips the
 negative pass, while a stock `_cfg_pp` sampler or alternative Euler can
-force it. Even then, an area, a mask, a hook or a timestep range can make
-ComfyUI issue separate calls.
+force it. Even then, prompts of different length, an area, a hook or a timestep
+range can make ComfyUI issue separate calls, and so can low memory: ComfyUI
+joins conditionings only while 1.5 times its estimate for the joint call is
+free on the leanest Spark.
 
 **Fix.** If the two prompts can share a call, raise CFG above 1.0 or choose
 a stock `_cfg_pp` sampler. Otherwise use a supported Ulysses or ring
@@ -7197,22 +7207,44 @@ on a DGX Monarch KSampler node when ComfyUI folds the pair into a call
 of batch 2. At that scale auto skips cfg2 for other sampler names and for
 every Sampler Custom render, even when the negative pass runs.
 
-**Unequal prompts render through the dispatch.** The per-cond
-dispatch at the sampler's `CALC_COND_BATCH` seam installs for every family on a
-cfg topology and decides per render by ComfyUI's own concat rule.
-Each rank runs one whole conditioning, so no batched call is needed. Two prompts
-of very different length on a family that pads nothing are the common case. A
-family that publishes the real caption length as a `CONDConstant` takes the
-same path: comfy compares a constant by value, so such a pair never folds, and
-padding would add rows the constant does not count. Older builds without per-condition dispatch carried a
-second card for that case, telling you to give the two prompts the same real
-token count; that card is gone.
+**Separate calls render through the dispatch.** The per-cond dispatch at the
+sampler's `CALC_COND_BATCH` seam installs for every family on a cfg topology
+and decides at each step by ComfyUI's own concat and memory rules. Each rank
+runs its own conditionings whole, so no batched call is needed. Two prompts of
+different length on a family that pads nothing are the common case, with an
+area, a mask, a timestep range or a hook group both sides share as well as
+without. An earlier 1.5.0 build, or an earlier release, refuses
+these additions and the memory split with this card, and neither CFG nor the
+prompts can clear a memory split there: free memory, or use a Ulysses or ring
+topology. A family that publishes the real caption length as a `CONDConstant`
+takes the same path: comfy compares a constant by value, so such a pair never
+folds, and padding would add rows the constant does not count. Older builds
+without per-condition dispatch carried a second card for that case, telling you
+to give the two prompts the same real token count; that card is gone.
 
-What still reaches this card besides the sampler case is a conditioning the
-rule declines to read: an area, a mask, a gligen patch, a timestep window, a
-hook group, or two conditionings on different control objects. There, use a
-ulysses or ring topology, or write two prompts close enough in length that
-ComfyUI batches them on its own.
+What still reaches this card besides the sampler case:
+
+- a list with a default conditioning or a gligen patch;
+- a prompt side and a negative side that differ in their hook groups or
+  ControlNets, such as a hook LoRA on one side only;
+- three conditionings of one length that ComfyUI runs as one call;
+- under `+fsdp`, a list that would give the two ranks different numbers of
+  model calls, unless each of ComfyUI's calls holds an even number of
+  conditionings: two combined prompts and one negative of three lengths, or one
+  prompt at a step where the timestep range of the other side has ended. Every
+  model call gathers weights over both ranks there, so a rank with one call
+  more would wait.
+
+There, use a ulysses or ring topology, or cfg2 without fsdp for the last case.
+On HunyuanImage 2.1, HunyuanVideo 1.5, Flux 1, Flux 2 and LongCat-Image some of
+these lists rendered on earlier builds, because the Worker padded every prompt
+to one length and ComfyUI then joined them.
+
+At an even latent batch the card can name a batch that looks as if it would
+split: `batch=2, which does not split into 2 equal slices of whole
+conditionings: it holds 1`. Each rank runs whole conditionings, so one prompt
+with two latents is one rank's work. On earlier builds such a call stopped with
+the bare error `cfg-parallel rank slicing would split a cond_or_uncond chunk`.
 
 **Related:** entry 96 (the same families before the seam fix, where the render
 completed and only elapsed time showed that the topology did nothing).

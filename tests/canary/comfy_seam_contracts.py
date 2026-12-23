@@ -273,6 +273,11 @@ before ComfyUI 0.45.0 the MiniMax-H3-Image seams say the model is absent
  72. pin load base            dual_open.Pin.load_base against real
                               comfy.sd.load_diffusion_model: cached_patcher_init
                               contract, checked reopen, and post-close revocation
+ 73. stock row pieces         the layers stock runs in pieces above a row
+                              count, one activation scale a piece, and where
+                              it cuts them, for Kandinsky 5 and MiniMax H3;
+                              and the row limits and fixed cuts in the source
+                              of every sharded family
 
 Runs in the comfy-canary workflow against comfy master and the newest
 release, and as a pytest wherever comfy is importable (COMFYUI_DIR or
@@ -8983,6 +8988,240 @@ def _assert_pin_load_base_seam() -> None:
         assert revoked, "pin load base: closing Pin did not revoke cached_patcher_init reopen"
 
 
+# Every place the stock code of a sharded family compares a size with a limit, or
+# cuts by a fixed one, by file and enclosing function, and what the sharded
+# forward does there. Above such a limit an NVFP4 layer with no static scale takes
+# one scale a piece, so a new one leaves the ranks with another scale than one GPU
+# until the family's adapter cuts the whole stream there too.
+_ROW_LIMIT_SITES: dict[tuple[str, str], str] = {
+    ("comfy/ldm/kandinsky5/model.py", "FeedForward.forward"):
+        "kandinsky5.py cuts the whole visual stream there",
+    ("comfy/ldm/kandinsky5/model.py", "SelfAttention.forward"):
+        "kandinsky5.py cuts the query and key there (releases through 0.49.3)",
+    ("comfy/ldm/minimax/model.py", "DiTBlock.forward"):
+        "minimax_h3.py cuts the whole packed stream there (0.48.0 and later)",
+    # From 0.47.0, and only when background tokens are dropped. The sharded FLUX
+    # forwards leave these cuts to stock's blocks, on the rank's own rows.
+    ("comfy/ldm/flux/layers.py", "chunk_tokens"): "the limit the two blocks below read",
+    ("comfy/ldm/flux/layers.py", "DoubleStreamBlock.forward"): "the image q|k|v and MLP",
+    ("comfy/ldm/flux/layers.py", "SingleStreamBlock.forward"): "both projections",
+    # No layer runs in pieces at these.
+    ("comfy/ldm/kandinsky5/model.py", "Kandinsky5.rope_encode_3d"):
+        "the RoPE scale of a large grid",
+    ("comfy/ldm/wan/model.py", "modulate"): "which kernel the norm runs in",
+    ("comfy/ldm/modules/attention.py", "attention_xformers"): "batch rows, which kernel",
+    ("comfy/ldm/modules/attention.py", "attention_pytorch"): "batch rows of an attention call",
+    ("comfy/ldm/modules/attention.py", "attention3_sage"): "which kernel",
+}
+_ROW_CUTS = frozenset({"split", "chunk", "tensor_split", "range"})
+
+
+def _row_limit_sites(root: Path, modules: set[str]) -> set[tuple[str, str]]:
+    """Where ``modules`` and the comfy.ldm modules they import may cut rows, by
+    file and enclosing function.
+
+    A limit is a number of 1,024 or more, or an upper-case constant. A site
+    orders a value against one (``x.shape[1] > 8192``, ``rows <= LIMIT``), or
+    gives one to split, chunk or tensor_split, or to range as its step. A cut
+    whose size is in a lower-case name (``self.num_chunks``) and is under no such
+    comparison is not seen.
+    """
+    import ast
+
+    def is_limit(node: ast.AST) -> bool:
+        if isinstance(node, ast.Constant):
+            return type(node.value) is int and node.value >= 1024
+        name = node.id if isinstance(node, ast.Name) else getattr(node, "attr", "")
+        return name.isupper() and len(name) > 3
+
+    def has_limit(*nodes: ast.AST) -> bool:
+        return any(is_limit(part) for node in nodes for part in ast.walk(node))
+
+    def cuts(node: ast.AST) -> bool:
+        if isinstance(node, ast.Compare):
+            return (any(isinstance(op, ast.Lt | ast.LtE | ast.Gt | ast.GtE) for op in node.ops)
+                    and has_limit(node.left, *node.comparators))
+        if not isinstance(node, ast.Call):
+            return False
+        name = getattr(node.func, "attr", getattr(node.func, "id", ""))
+        sizes = [*node.args, *(keyword.value for keyword in node.keywords)]
+        return name in _ROW_CUTS and has_limit(*(sizes[2:] if name == "range" else sizes))
+
+    def imported(node: ast.AST, module: str) -> list[str]:
+        if isinstance(node, ast.Import):
+            return [alias.name for alias in node.names]
+        if not isinstance(node, ast.ImportFrom):
+            return []
+        parts = module.split(".")[:-node.level] if node.level else []
+        package = ".".join([*parts, *filter(None, [node.module])])
+        return [package, *(f"{package}.{alias.name}" for alias in node.names)]
+
+    sites: set[tuple[str, str]] = set()
+
+    def visit(node: ast.AST, scope: str, path: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            inner = scope
+            if isinstance(child, ast.FunctionDef | ast.ClassDef):
+                inner = f"{scope}.{child.name}".lstrip(".")
+            elif cuts(child):
+                sites.add((path, scope))
+            visit(child, inner, path)
+
+    waiting, read = sorted(modules), set()
+    while waiting:
+        module = waiting.pop()
+        file = root.joinpath(*module.split(".")).with_suffix(".py")
+        if module in read or not module.startswith("comfy.ldm.") or not file.is_file():
+            continue
+        read.add(module)
+        tree = ast.parse(file.read_text(encoding="utf-8"))
+        visit(tree, "", file.relative_to(root).as_posix())
+        for node in ast.walk(tree):
+            waiting += imported(node, module)
+    return sites
+
+
+def _assert_stock_row_pieces_seam() -> None:
+    """Where stock runs a layer in pieces, which the sharded forwards repeat.
+
+    Above 8,192 rows stock's Kandinsky 5 runs its feed-forward in four pieces
+    (and in every release through 0.49.3 the query and key in two), and stock's
+    MiniMax H3 block, from ComfyUI 0.48.0, its MLP in two. An NVFP4 layer with no
+    static scale takes one a piece, so each rank runs these layers over the same
+    pieces of the whole stream (adapters/scale_rows.stock_pieces). Pinned here: (a) each
+    Linear of a real block sees the rows the adapter's own cut gives, at 8,192
+    rows, one more, and a long clip's, and every other Linear the whole stream;
+    (b) the bound layers, on one rank under the shared scale, see the same rows
+    and return the same bits; (c) the source of every sharded family, and what it
+    imports from comfy.ldm, has no row limit or fixed cut that
+    ``_ROW_LIMIT_SITES`` does not name, in the forms ``_row_limit_sites`` reads.
+    """
+    import comfy.model_base
+    import torch
+    from comfy.ldm.kandinsky5 import model as k5
+
+    from dgx_monarch.adapters import kandinsky5, minimax_h3, scale_rows
+    from dgx_monarch.adapters import quant_activation_scale as shared_scale
+    from dgx_monarch.adapters.base import InjectionContext
+    from dgx_monarch.comfy_rebound_signatures import REBOUND_METHOD_CONTRACTS
+
+    h3 = _require_h3_image("stock row pieces")
+
+    def attend(q, k, v, heads, drop_rows=None):
+        # Stands for the kernel on (B, L, H * D) operands, linear in the rows.
+        return q + v.mean(1, keepdim=True)
+
+    def stock_kernel(q, k, v, heads, **_options):
+        q, k, v = (t if isinstance(t, torch.Tensor) else t.take() for t in (q, k, v))
+        return attend(*(t.transpose(1, 2).flatten(2) for t in (q, k, v)), heads)
+
+    def h3_model():
+        return _h3_image_tiny(h3, layers=1)
+
+    def h3_call(model, rows):
+        rope = h3.rope_rotation_table(
+            model.rope_freqs(torch.zeros(rows, 3), torch.device("cpu")), torch.float32)
+        generator = torch.Generator().manual_seed(rows)
+        x = torch.randn(rows, 48, generator=generator)
+        t_emb = torch.randn(1, 8, generator=generator)
+        return model.blocks[0](x, t_emb, [(0, rows, 0)], rope, transformer_options={})
+
+    def h3_cut(block, name):
+        return minimax_h3._stock_mlp_cut if ".mlp." in name else None
+
+    def k5_call(model, rows):
+        side = math.isqrt(rows) + 1
+        freqs = model.rope_encode_3d(1, 2 * side, 2 * side, device="cpu", dtype=torch.float32)
+        generator = torch.Generator().manual_seed(rows)
+        x, text = (torch.randn(1, n, 32, generator=generator) for n in (rows, 5))
+        return model.visual_transformer_blocks[0](
+            x, text, torch.randn(1, 16, generator=generator), freqs=freqs[:, :rows],
+            transformer_options={})
+
+    def k5_cut(block, name):
+        if ".feed_forward." in name:
+            return kandinsky5._stock_cut(block.feed_forward)
+        if name.endswith((".self_attention.to_query", ".self_attention.to_key")):
+            return kandinsky5._stock_cut(block.self_attention)
+        return None
+
+    def bind_k5(model):
+        kandinsky5.Kandinsky5Adapter().inject_usp(model, InjectionContext(
+            topology_sp=2, usp_attention=attend))
+
+    def rows_seen(model, role, call, rows):
+        seen: dict[str, list[int]] = {}
+        hooks = [module.register_forward_pre_hook(
+                     lambda _module, args, name=name:
+                     seen.setdefault(name, []).append(args[0].shape[-2]))
+                 for name, module in model.named_modules()
+                 if isinstance(module, torch.nn.Linear) and role(name) in ("packed", "visual")]
+        try:
+            with torch.no_grad():
+                out = call(model, rows)
+        finally:
+            for hook in hooks:
+                hook.remove()
+        return out, seen
+
+    cases = (
+        ("MiniMax H3", h3, h3_model, minimax_h3.H3_SCALE_ROLES, "packed", h3_call, h3_cut,
+         minimax_h3.bind_h3_blocks, lambda model: model.blocks[0]),
+        ("Kandinsky 5", k5, _tiny_kandinsky, kandinsky5._SCALE_ROLES, "visual", k5_call, k5_cut,
+         bind_k5, lambda model: model.visual_transformer_blocks[0]),
+    )
+    switch = os.environ.pop(shared_scale.ENABLE_ENV, None)
+    try:
+        for family, module, build, role, stream, call, cut, bind, block_of in cases:
+            kernel = module.optimized_attention
+            module.optimized_attention = stock_kernel
+            try:
+                for rows in (8192, 8193, 120_001):
+                    model = build()
+                    stock, seen = rows_seen(model, role, call, rows)
+                    whole = torch.empty(rows, device="meta")
+                    assert seen, f"stock row pieces seam: {family} ran no Linear on its stream"
+                    for name, counts in seen.items():
+                        rule = cut(block_of(model), name)
+                        want = [rows] if rule is None else [part.numel() for part in rule(whole)]
+                        assert counts == want, (
+                            f"stock row pieces seam: {family} runs {name} on {counts} rows of "
+                            f"{rows}, where the sharded forward expects {want}. An NVFP4 layer "
+                            "takes one activation scale a piece, so the adapter must cut the "
+                            "whole stream where stock does")
+                    model = build()
+                    bind(model)
+                    for part in model.modules():
+                        if isinstance(part, torch.nn.Linear):
+                            part.layout_type = "TensorCoreNVFP4Layout"
+                    shared_scale.install(model, {"ulysses": 2}, family="canary",
+                                         reducers={"sp": lambda value: value})
+                    one_rank = scale_rows.stream((rows, rows), rank=0, world=1)
+                    with scale_rows.real_rows(role, {stream: one_rank}):
+                        ours, ours_seen = rows_seen(model, role, call, rows)
+                    assert ours_seen == seen, (
+                        f"stock row pieces seam: at {rows} rows the bound {family} layers see "
+                        f"{ours_seen} where stock's see {seen}")
+                    assert torch.equal(ours, stock), (
+                        f"stock row pieces seam: at {rows} rows the bound {family} block no "
+                        "longer returns stock's bits")
+            finally:
+                module.optimized_attention = kernel
+    finally:
+        if switch is not None:
+            os.environ[shared_scale.ENABLE_ENV] = switch
+
+    root = Path(comfy.model_base.__file__).resolve().parents[1]
+    found = _row_limit_sites(root, {contract.module for contract in REBOUND_METHOD_CONTRACTS})
+    assert ("comfy/ldm/kandinsky5/model.py", "FeedForward.forward") in found, (
+        "stock row pieces seam: the scan no longer sees stock's known row limit")
+    unknown = sorted(found - set(_ROW_LIMIT_SITES))
+    assert not unknown, (
+        f"stock row pieces seam: ComfyUI has a row limit or a fixed cut in {unknown}. If a "
+        "layer runs in pieces there, the family's adapter must cut the whole stream at the "
+        "same rows (adapters/scale_rows.stock_pieces); then add the place to _ROW_LIMIT_SITES")
+
+
 SEAMS: tuple[tuple[str, Callable[[], None]], ...] = (
     ("sampler callback", _assert_sampler_callback_seam),
     ("packed latent layout", _assert_packed_latent_layout_seam),
@@ -9056,6 +9295,7 @@ SEAMS: tuple[tuple[str, Callable[[], None]], ...] = (
     ("kandinsky projections", _assert_kandinsky_projections_seam),
     ("minimax h3 masked rows", _assert_minimax_h3_masked_rows_seam),
     ("pin load base", _assert_pin_load_base_seam),
+    ("stock row pieces", _assert_stock_row_pieces_seam),
 )
 
 

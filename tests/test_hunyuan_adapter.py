@@ -6,8 +6,10 @@ comfy.model_base lazily, so a fake module with the real class hierarchy stands
 in; the guards fire before the forward's first comfy import, so plain fakes
 reach the real bound forward_orig.
 """
+import json
 import sys
 import types
+from pathlib import Path
 
 import pytest
 import torch
@@ -191,5 +193,17 @@ def test_unrelated_model_declines_without_raise(model_base):
 def test_contract_declared():
     adapter = HunyuanAdapter()
     assert adapter.family == "hunyuan"
-    assert adapter.cfg_cond_padding == "pad+text-mask"
+    # A pad row changes the refiner's pooled text (tests/test_cfg2_unequal_pairs_comfy.py).
+    assert adapter.cfg_cond_padding == "none"
     assert adapter.model_base_classes == ("HunyuanImage21", "HunyuanVideo")
+
+
+@pytest.mark.parametrize("template", ["dgx-monarch-hunyuan-image", "dgx-monarch-hunyuan-video"])
+def test_the_shipped_note_asks_for_no_prompts_of_one_length(template):
+    """cfg2 runs an unequal pair, quoted text included, one prompt on each rank,
+    so the note must not ask for equal lengths or name a pad."""
+    workflow = Path(__file__).parents[1] / "example_workflows" / f"{template}.json"
+    note = next(node for node in json.loads(workflow.read_text())["nodes"] if node["type"] == "Note")
+    text = note["widgets_values"][0]
+    assert "explicit cfg2 preset" in text and "of the two" in text
+    assert "equal-length" not in text and "equalizer" not in text

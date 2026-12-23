@@ -280,12 +280,13 @@ class FluxAdapter(Adapter):
     model_base_classes = ("Flux",)
     # The single exact model_base type this adapter (or a subclass) binds.
     exact_model_base = "Flux"
-    # Flux's blocks honor an additive attention mask over the joint keys
-    # (comfy.ldm.flux.math.attention mask kwarg), so asymmetric cfg-parallel
-    # prompts get pad + key mask. On Chroma that mask moved the call to another
-    # SDPA kernel than stock's unmasked one. Distilled dev/schnell
-    # run cfg 1.0 and skip cfg-parallel rows in the auto table anyway.
-    cfg_cond_padding = "pad+mask"
+    # An unequal prompt pair is not padded: each cfg rank runs its own
+    # conditioning (cfg_dispatch), as one GPU does. A pad would need a mask over
+    # the joint keys, which picks another SDPA kernel than stock's unmasked call
+    # and has no columns for the reference latents Flux._forward appends.
+    # Inherited by flux2, whose text positions are row numbers, and by longcat,
+    # whose image positions start at the text's row count.
+    cfg_cond_padding = "none"
     usp_pad_exclusion_probe = PAD_FIDELITY_PROBE   # inherited by flux2, longcat
 
     def matches(self, base_model) -> bool:
@@ -331,8 +332,7 @@ class FluxAdapter(Adapter):
                 )
             if attn_mask is not None and not _mask_is_noop(attn_mask):
                 # Only this sharded forward refuses: cfg-parallel and single run
-                # the stock forward, which honors the mask (the pad+mask cond
-                # rule this adapter declares).
+                # the stock forward, which honors the mask.
                 raise UnsupportedModelError(
                     f"{family}: this render carries an attention mask, which the "
                     "sharded USP attention kernel cannot apply. Run masked "
@@ -513,15 +513,11 @@ class FluxAdapter(Adapter):
 class Flux2Adapter(FluxAdapter):
     """Flux2 (~32B): the same stock forward. global_modulation and txt_norm
     are per-batch/per-token branches the parent forward mirrors inline. Split
-    out only for the exact-type bind and the cond-padding rule."""
+    out only for the exact-type bind."""
 
     family = "flux2"
     model_base_classes = ("Flux2",)
     exact_model_base = "Flux2"
-    # comfy front-pads a flux2 text cond shorter than 512 tokens to 512
-    # (model_base.Flux2.extra_conds), so cond+uncond concat for cfg-parallel
-    # needs zero-pad only, no key mask.
-    cfg_cond_padding = "pad"
 
 
 class LongCatAdapter(FluxAdapter):
@@ -533,4 +529,3 @@ class LongCatAdapter(FluxAdapter):
     family = "longcat"
     model_base_classes = ("LongCatImage",)
     exact_model_base = "LongCatImage"
-    cfg_cond_padding = "pad+mask"

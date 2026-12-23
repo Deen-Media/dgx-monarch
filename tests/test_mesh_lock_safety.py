@@ -1174,6 +1174,8 @@ _OFF_LOOP_BY_CONSTRUCTION = {
         "ContextVar read, not a monarch future",
     ("adapters/scale_rows.py", "check_streams_read"):
         "ContextVar read, not a monarch future",
+    ("adapters/scale_rows.py", "stock_pieces"):
+        "ContextVar and mapping reads, not a monarch future",
     ("adoption_evidence.py", "active_context_wire"):
         "ContextVar read, not a monarch future",
     ("execution_events.py", "native_ack"):

@@ -24,6 +24,12 @@ reduction copies nothing beyond the ``abs`` the whole-tensor amax took
 already. A rank whose rows are all padding contributes zero, so it still
 issues every reduction its peers issue.
 
+Above a row count some of ComfyUI's models run a layer over pieces of the
+stream, and each piece quantizes against its own amax. The pieces are cut from
+the whole stream, so a rank's shard cut the same way gives other pieces and
+other scales. ``stock_pieces`` places stock's pieces on this rank's rows, and
+the layer runs once a piece on every rank, each piece under a scope of its own.
+
 A scope belongs to the block call it was opened around. A forward of the
 whole model that starts inside one, run by a patch or a wrapper, starts with
 no scope and gets the caller's back on return (``clear_at_model_entry``).
@@ -59,11 +65,16 @@ class Stream:
     """One sharded stream as this rank holds it.
 
     ``segments`` lists ``(local rows, real rows)`` along ``axis`` in the order
-    the stream concatenates them; the real rows lead each segment.
+    the stream concatenates them; the real rows lead each segment. A stream of
+    one segment also keeps ``whole``, its rows before the shard, and ``rank``,
+    the rank it was built for (None: the sequence-parallel group's), which
+    place this rank's rows in the whole stream (``stock_pieces``).
     """
 
     segments: tuple[tuple[int, int], ...]
     axis: int = -2
+    whole: int | None = None
+    rank: int | None = None
 
     @property
     def rows(self) -> int:
@@ -141,7 +152,8 @@ def stream(*segments: tuple[int, int], rank: int | None = None, world: int | Non
            axis: int = -2) -> Stream:
     """A stream from ``(original, local)`` pairs, the way ``shard_seq`` reports them."""
     return Stream(tuple((local, real_count(original, local, rank, world))
-                        for original, local in segments), axis)
+                        for original, local in segments), axis,
+                  segments[0][0] if len(segments) == 1 else None, rank)
 
 
 @contextlib.contextmanager
@@ -289,6 +301,80 @@ def spans(path: str, value: torch.Tensor) -> Sequence[torch.Tensor]:
             out.append(value.narrow(axis, offset, real))
         offset += local
     return tuple(out)
+
+
+@dataclass(frozen=True)
+class StockPieces:
+    """The pieces stock runs a layer over, as this rank holds them.
+
+    ``spans`` lists ``(first row, rows, real rows)`` on this rank, one entry a
+    piece of the whole stream, in order. A piece this rank holds no row of has
+    0 rows. The pad tail goes with the last piece and is not counted.
+    """
+
+    scope: _Scope
+    name: str
+    axis: int
+    spans: tuple[tuple[int, int, int], ...]
+
+    @torch.compiler.disable
+    def run(self, call: Callable[..., torch.Tensor],
+            *inputs: torch.Tensor) -> list[torch.Tensor]:
+        """``call`` on this rank's rows of each piece; one result a piece it holds.
+
+        The results in order cover this rank's rows. Every rank runs every
+        piece, so all issue the same reductions: a rank with no row of a piece
+        runs a copy of one row, counts none of it and drops the result.
+        """
+        results = []
+        for first, rows, real in self.spans:
+            piece = Stream(((rows or 1, real),), self.scope.streams[self.name].axis)
+            with real_rows(self.scope.role, {**self.scope.streams, self.name: piece}):
+                if rows:
+                    results.append(call(*(value.narrow(self.axis, first, rows)
+                                          for value in inputs)))
+                else:
+                    call(*(value.narrow(self.axis, 0, 1).clone() for value in inputs))
+        return results
+
+
+def stock_pieces(layer: torch.nn.Module, name: str, value: torch.Tensor,
+                 cut: Callable[[torch.Tensor], Sequence[torch.Tensor]]) -> StockPieces | None:
+    """Where stock cuts ``layer``'s input from stream ``name``, or None.
+
+    ``cut`` is stock's own rule. It gets a tensor with one element a row of the
+    whole stream, so the torch call stock makes places the bounds. ``value`` is
+    this rank's rows. None means the layer runs as it would have: it holds no
+    Linear with the shared scale, no scope names the stream, stock runs the
+    whole stream in one call, or ``value`` does not have the stream's rows,
+    which the layer's own scale then refuses (``spans``).
+    """
+    from .quant_activation_scale import WRAPPED_ATTR
+
+    if not any(getattr(module, WRAPPED_ATTR, None) for module in layer.modules()):
+        return None
+    scope = _SCOPE.get()
+    found = None if scope is None else scope.streams.get(name)
+    if scope is None or found is None or value.shape[found.axis] != found.rows:
+        return None
+    if found.whole is None:
+        _refuse(name, "a stream of several segments, which this build cannot cut where "
+                      "ComfyUI cuts the whole stream")
+        raise AssertionError("unreachable")
+    sizes = [piece.numel() for piece in cut(torch.empty(found.whole, device="meta"))]
+    if len(sizes) < 2:
+        return None
+    (local, real), = found.segments
+    start = (base.sp_rank() if found.rank is None else found.rank) * local
+    spans = []
+    edge = 0
+    for index, size in enumerate(sizes):
+        first = max(0, min(real, edge - start))
+        edge += size
+        stop = max(0, min(real, edge - start))
+        rows = (local if index == len(sizes) - 1 else stop) - first
+        spans.append((first, rows, stop - first))
+    return StockPieces(scope, name, found.axis % value.ndim, tuple(spans))
 
 
 def by_pattern(rules: Sequence[tuple[str, str | None]]) -> Callable[[str], str | None]:

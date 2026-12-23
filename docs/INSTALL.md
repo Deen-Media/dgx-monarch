@@ -1471,9 +1471,20 @@ Read this before the first update from 1.4.0, in this order. An install on
     gate projection, at the row count one GPU uses, because those calls pick
     their kernel by row count. A render below about 1024 square, or of LTX,
     can differ from the same render on 1.4.0
-    ([VALIDATION](VALIDATION.md#fused-adaln-switch-other-families)). A forced
-    `family_adapter` binds a model only where its adapter would take it
-    under `auto`
+    ([VALIDATION](VALIDATION.md#fused-adaln-switch-other-families)).
+    Under data parallelism (`dp2`, `dp2+fsdp`, or `single` on more than one
+    Spark) a batch rendered with a sampler that adds noise while it runs, such
+    as `euler_ancestral`, an SDE sampler or `lcm`, gives another picture once
+    for the same seed, and so do the other cases that [TROUBLESHOOTING
+    #159](TROUBLESHOOTING.md#159-a-data-parallel-render-of-an-earlier-seed-gives-another-picture-after-the-update)
+    lists. On cfg2, HunyuanImage 2.1, HunyuanVideo 1.5, Flux 1, Flux 2 and
+    LongCat-Image give another picture once where the prompt and the negative
+    encode to different text rows, because the Worker no longer pads the
+    shorter one. So does an NVFP4 Kandinsky 5 file, and on ComfyUI 0.48.0 and
+    later an NVFP4 MiniMax H3 or MiniMax-H3-Image file, on a sequence-parallel
+    topology with more than 8,192 rows in total and at most 8,192 on each rank.
+    A forced `family_adapter` binds a model only where its adapter would take
+    it under `auto`
     ([TROUBLESHOOTING #154](TROUBLESHOOTING.md#154-a-forced-family_adapter-refuses-a-model-its-adapter-does-not-take-under-auto)).
     Sampler Custom renders and dual-model renders run the first-use identity
     gate, so the first render of a new combination on the six LTX graphs, on

@@ -206,6 +206,17 @@ sections after them list every change.
   pick their kernel by row count. A render below about 1024 square, or of LTX,
   can differ from the same render on 1.4.0
   ([VALIDATION](docs/VALIDATION.md#fused-adaln-switch-other-families)).
+- Under data parallelism (`dp2`, `dp2+fsdp`, or `single` on more than one
+  Spark) a batch rendered with a sampler that adds noise while it runs, such as
+  `euler_ancestral`, an SDE sampler or `lcm`, gives another picture once for
+  the same seed, and so do the other cases that [TROUBLESHOOTING
+  #159](docs/TROUBLESHOOTING.md#159-a-data-parallel-render-of-an-earlier-seed-gives-another-picture-after-the-update)
+  lists. On cfg2, HunyuanImage 2.1, HunyuanVideo 1.5, Flux 1, Flux 2 and
+  LongCat-Image give another picture once where the prompt and the negative
+  encode to different text rows, because the Worker no longer pads the shorter
+  one. So does an NVFP4 Kandinsky 5 file, and on ComfyUI 0.48.0 and later an
+  NVFP4 MiniMax H3 or MiniMax-H3-Image file, on a sequence-parallel topology
+  with more than 8,192 rows in total and at most 8,192 on each rank.
 - Sampler Custom renders and dual-model renders now run the first-use identity
   gate, so the first render of a new combination on the six LTX graphs, on
   p-h3-image and on Ideogram 4 runs its check first
@@ -2392,6 +2403,17 @@ sections after them list every change.
   under its clock cap (max 2100 MHz, reading 2067 to 2099 MHz under load), uly2 matched one GPU bit
   for bit at the three geometries, and at batch 2 and on a padded stream
   ([VALIDATION](docs/VALIDATION.md#ltx-2-3-latent-reread)).
+- LTX 2.3 and 2.5 image to video and guide renders under sequence parallelism
+  no longer hold one row of timestep modulation for every token of the clip on
+  every rank. ComfyUI keeps that modulation one row a latent frame; each rank
+  expanded it to 114,688 bytes a video row through the whole block loop, 1.5
+  GiB at 1280x704 and 13.9 GiB at 3840x2176, both at 121 frames, and the
+  loader's price did not count it, so a large render could be admitted and then
+  run out of memory. A rank now keeps ComfyUI's frame rows and reads its own
+  rows from them. The figures are arithmetic from the checkpoint's widths, not
+  a hardware reading. On three or more Sparks the loader also prices LTX under
+  `auto` at the sequence degree `auto` runs at batch 1, the whole world, where
+  it priced degree 2 and could refuse a render that `uly4` was admitted for.
 - `auto` takes cfg2 on Boogu FP8 below 1.2 MP and on Chroma below 1.64 MP
   only when the prompt and the negative encode to different text rows, as on
   the shipped graphs, and Ulysses for an equal pair. Chroma FP8 from 1.2 to
@@ -3314,6 +3336,21 @@ sections after them list every change.
   starts its forward with no rows named, so its input, time and final layers
   count their whole input, and a second model run there is no longer read
   against the first one's rows.
+- An NVFP4 Kandinsky 5 file, and on ComfyUI 0.48.0 and later an NVFP4 MiniMax
+  H3 or MiniMax-H3-Image file, now renders on a sequence-parallel topology
+  above 8,192 rows with the scales one GPU takes. Above that count ComfyUI runs
+  Kandinsky 5's feed-forward in four pieces (and, in every release through
+  0.49.3, its query and key in two) and the MLP of an H3 block in two, and an
+  NVFP4 layer with no static input scale takes one activation scale a piece.
+  Each rank cut its own rows instead of the whole stream. With more than 8,192
+  rows on a rank, which every shipped Kandinsky 5 video size and most H3 clips
+  reach on uly2, the render refused, class P, as a dgx-monarch fault; with more
+  than 8,192 only in total it completed on one scale where one GPU takes two or
+  four, so **such a render gives different pixels once**. Each rank now runs
+  these layers once for each of ComfyUI's pieces of the whole stream. BF16 and
+  FP8 files, and any render below the limit, take the same path as before.
+  Proved on CPU with ComfyUI's own classes at toy width on 0.45.0, 0.49.1 and
+  master; no NVFP4 file of either family has been compared on the pair yet.
 - An FSDP quantized weight with rows, split at a size of zero or less, now
   refuses and names the size and the least one it takes. Before, that split
   never returned and grew without bound. A weight with no rows now refuses a
@@ -3362,6 +3399,65 @@ sections after them list every change.
   pad, so `auto` keeps cfg2 for it as before; cfg2 runs such a pair of two
   entries or with a ControlNet, each side on its own GPU. No render that ran
   before changes route.
+- Fix: on cfg2, HunyuanImage 2.1, HunyuanVideo 1.5, Flux 1, Flux 2 and
+  LongCat-Image give a prompt and a negative of different length one GPU's own
+  calls, one on each rank. The Worker padded the shorter one, which changed the
+  pooled text on Hunyuan, the text positions on Flux 2 and the image positions
+  on LongCat-Image with no message, and stopped the render on Hunyuan at a
+  latent batch above one or with ByT5 or CLIP vision text, and on Flux 1 with a
+  reference latent and a prompt over 256 tokens. **Such a render gives
+  different pixels once on cfg2**: the old result was not what one GPU gives.
+- On cfg2 every family now runs more of the lists that ComfyUI turns into
+  separate model calls, each rank its own part. A render no longer refuses when
+  free memory is too short for ComfyUI to run the prompt and the negative as
+  one call, or when prompts of different length carry an area, a mask, a
+  timestep range or a hook group that both sides share, or when the timestep
+  range of one side has ended.
+- cfg2 with fsdp now refuses, class P, a step that would give the two ranks
+  different numbers of model calls, unless each of ComfyUI's calls holds an
+  even number of conditionings. Two combined prompts and one negative of three
+  lengths are such a step. Every model call gathers weights over both ranks
+  there, so the rank with one call more would have waited for its peer. A
+  family that pads nothing took that path before.
+- A cfg2 step that cannot be split at an even latent batch, such as plain Euler
+  at CFG 1.0 with two latents, now refuses, class P, with the card a single
+  latent gets. It stopped with a bare error about a `cond_or_uncond` chunk.
+- Some lists rendered on the five families named above only because the pad
+  gave every prompt one length, and refuse now where the lengths differ, with a
+  card that names the way out. On cfg2: a list with a default conditioning, and
+  one whose two sides differ in their hook groups or ControlNets, such as one
+  prompt with a hook LoRA against three negatives of which one carries it. On
+  cfg2 with fsdp also: a list with two hook groups, and one of an even number
+  of conditionings that would give the two ranks different numbers of model
+  calls, such as three prompts and one negative, two prompts and two negatives
+  of which only one side shares a call, or two prompts while the negative's
+  timestep range is over. Use a Ulysses topology, or for the fsdp lists cfg2
+  without fsdp. CPU tests against ComfyUI 0.45.0, 0.49.1 and master cover the
+  first four entries, and a CPU run on 0.45.0 the last; none was run on
+  hardware ([TROUBLESHOOTING #97](docs/TROUBLESHOOTING.md#97-a-cfg2-render-refuses-saying-the-model-call-does-not-split)).
+- Data-parallel ranks now get their rows of the batch one GPU renders. Samplers
+  that add noise while they run (`euler_ancestral`, the SDE samplers, `lcm`,
+  LCM Upscale, `er_sde`, `seeds_2`, `sa_solver` and others), `ddim` with a
+  noise mask, `s_churn` above 0 and the input noise of the HunyuanImage 2.1
+  refiner and HunyuanVideo 1.5 super resolution drew that noise for each rank's
+  latents alone, so every rank drew the same noise and the batch differed from
+  the one a single GPU renders. Each rank now draws it for the whole batch and
+  keeps its rows. **The same seed gives different pixels once under data
+  parallelism with these samplers**: the old result was wrong, and each latent
+  now gets the noise a single GPU gives it. Six inputs were wrong in the same
+  way and are fixed with it: a noise mask or conditioning mask with one plane
+  per video frame, of which each rank used only its own share; several noise
+  masks on an image model whose latent has a frame axis (Krea2, Qwen-Image),
+  which ComfyUI blends over that one frame where each rank blended only its
+  own; a mask of height and width only, which was cut by its lines; a CLIP
+  vision output of several images, of which every rank used the first; a
+  conditioning mask set to its bounds, which each rank cropped to its own rows;
+  and images joined to the latent whose count is neither one nor the batch
+  size. `dpm_adaptive` still sizes its steps per rank, a custom sampler that
+  draws noise with its own code still draws it per rank, and an NVFP4 file
+  without a static input scale still takes its activation scales per rank, so
+  these three can differ from one GPU ([TROUBLESHOOTING
+  #159](docs/TROUBLESHOOTING.md#159-a-data-parallel-render-of-an-earlier-seed-gives-another-picture-after-the-update)).
 
 ### Operations
 

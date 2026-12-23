@@ -62,9 +62,8 @@ LTX_GUIDE_FRAME_WIDGETS: Final[Mapping[str, str]] = {"RepeatImageBatch": "amount
 # graph is two guides deep. The cap bounds the walk on a malformed graph.
 LTX_GUIDE_CHAIN_LIMIT: Final = 16
 
-# Presets whose parallel degree does not divide a row axis. Sequence parallel
-# is the only degree that does, and the auto table gives ltx ulysses 2 at every
-# canvas size (topology.AUTO_TABLE row 40), so auto prices at 2, capped at world.
+# Presets whose parallel degree does not divide a row axis. Sequence parallel is
+# the only one that does.
 _NON_SEQUENCE_PRESET_PREFIXES: Final[tuple[str, ...]] = (
     "cfg", "dp", "single", "stock", "local")
 
@@ -368,10 +367,12 @@ def sp_degree_for_mesh(mesh: Any) -> int:
 
     An explicit cfg, dp or single-rank preset shards no row axis, so it prices
     at one. A uly or ring preset prices at the product of its named degrees,
-    and ``auto`` at 2, because the ltx auto rule is ulysses 2 at every canvas
-    size and carries no cfg row; both cap at world. The packed audio+video path
-    refuses cfg and dp outright. Any other preset, and unreadable state, prices
-    at one, which keeps the larger charge.
+    capped at world. ``auto`` prices at world: ltx has no cfg row, and at batch 1
+    ``choose_auto_topology`` folds the ranks its ulysses 2 leaves over into the
+    sequence degree, or runs pure ring where 2 does not divide world. Where a
+    larger batch keeps dp instead, dp divides the batch rows this price counts
+    whole. Any other preset, and unreadable state, prices at one, which keeps
+    the larger charge.
     """
     try:
         preset = str(getattr(mesh, "topology_preset", "auto") or "auto").lower()
@@ -382,15 +383,13 @@ def sp_degree_for_mesh(mesh: Any) -> int:
             world = getattr(getattr(mesh, "handle", None), "world", 1)
         if isinstance(world, bool) or not isinstance(world, int) or world < 1:
             return 1
+        if preset == "auto":
+            return world
         degree = 1
         for token in ("uly", "ring"):
             match = re.search(token + r"(\d+)", preset)
             if match:
                 degree *= int(match.group(1))
-        if degree <= 1:
-            # Under auto, a world above 2 leaves dp behind, which the packed
-            # preflight refuses, so the smaller divisor only ever charges more.
-            degree = 2 if preset == "auto" else 1
         return max(1, min(degree, world))
     except Exception:
         return 1

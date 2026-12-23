@@ -220,7 +220,8 @@ AUTO_TABLE: tuple[AutoRule, ...] = (
     AutoRule(46, "hunyuan", (), 0.0, _INF, 2, {"ulysses": 2}, False,
              "USP default for both the image (2.1) and video (1.5/SR) checkpoints "
              "of this family; per-frame megapixels cannot separate them, so no "
-             "cfg2 row. Image cfg2 is an explicit preset (cfg_cond_padding pad+mask); "
+             "cfg2 row. cfg2 is an explicit preset (cfg_cond_padding none: a prompt "
+             "pair of unequal length runs one conditioning on each rank); "
              "even head counts tile uly2; uly2 HW-vouched for Image 2.1, refiner, "
              "and Video 1.5 on 2026-07-15; split-custom SR stays explicit-topology; "
              "2026-10-06 Image 2.1 FP8 and Video 1.5 FP16 uly2 bit-identical to "

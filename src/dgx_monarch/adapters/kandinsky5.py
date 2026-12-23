@@ -10,7 +10,11 @@ text k/v. Both keep stock attention, which runs with no per-block kernel pin
 
 Self-attention is bound directly because decoder blocks share one options dict
 between self- and cross-attention. Each rank calls stock's query and key
-helper on its own rows, without the older full-grid chunking step.
+helper on its own rows in one call. Above 8,192 tokens stock runs the
+feed-forward in four pieces and, in every release through 0.49.3, the query and
+key in two, so an NVFP4 layer there takes one activation scale a piece. With the
+shared scale on, each rank runs those layers over stock's pieces of the whole
+stream.
 For the 4096-dim video model, full-grid `h*w >= 14080` controls RoPE scaling, so
 USP leaves `_forward` stock: it computes the frequencies from the full grid
 before `forward_orig` shards them.
@@ -19,7 +23,10 @@ patchify and sequence sharding.
 """
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from typing import Any
+
+import torch
 
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
@@ -51,6 +58,17 @@ _SCALE_ROLES = scale_rows.by_pattern([
      r"|visual_modulation\.out_layer)", None),
     (r"text_transformer_blocks\.\d+\.[\w.]+", None),
 ])
+
+
+# Above this many rows FeedForward.forward, and SelfAttention.forward where it
+# has num_chunks, run torch.chunk(x, num_chunks) instead of the whole stream.
+_STOCK_PIECES_ABOVE = 8192
+
+
+def _stock_cut(module: Any) -> Callable[[torch.Tensor], Sequence[torch.Tensor]]:
+    """Stock's own cut of the rows ``module`` runs (scale_rows.stock_pieces)."""
+    count = getattr(module, "num_chunks", 1)
+    return lambda rows: rows.chunk(count) if rows.shape[0] > _STOCK_PIECES_ABOVE else (rows,)
 
 
 def _trim_context_or_raise(context, rows=None):
@@ -115,17 +133,32 @@ class Kandinsky5Adapter(Adapter):
         # visual self-attention (one cell per bound model).
         pads: list[list[int] | None] = [None]
 
+        def query_or_key(self, x, freqs, projection, norm):
+            def compute(rows, at):
+                return self._compute_qk(rows, at, projection, norm)
+
+            pieces = scale_rows.stock_pieces(projection, "visual", x, _stock_cut(self))
+            if pieces is None:
+                return compute(x, freqs)
+            return torch.cat(pieces.run(compute, x, freqs), dim=1)
+
         def usp_self_attention(self, x, freqs, transformer_options={}):
             # Use stock's projection, norm weight handling and rotation on
             # the local rows. The last parameter changed name between releases.
             b, s = x.shape[:2]
             n, d = self.num_heads, self.head_dim
-            q = self._compute_qk(x, freqs, self.to_query, self.query_norm)
-            k = self._compute_qk(x, freqs, self.to_key, self.key_norm)
+            q = query_or_key(self, x, freqs, self.to_query, self.query_norm)
+            k = query_or_key(self, x, freqs, self.to_key, self.key_norm)
             v = self.to_value(x).view(b, s, n * d)
             out = attn(q.view(b, s, n * d), k.view(b, s, n * d), v, heads=n,
                        drop_rows=pads[0])
             return self.out_layer(out)
+
+        def usp_feed_forward(self, x):
+            pieces = scale_rows.stock_pieces(self, "visual", x, _stock_cut(self))
+            if pieces is None:
+                return type(self).forward(self, x)
+            return torch.cat(pieces.run(self._forward, x), dim=1)
 
         def usp_forward_orig(self, x, timestep, context, y, freqs, freqs_text,
                              transformer_options={}, **kwargs):
@@ -188,6 +221,7 @@ class Kandinsky5Adapter(Adapter):
 
         for block in diffusion_model.visual_transformer_blocks:
             self.bind(block.self_attention, "forward", usp_self_attention)
+            self.bind(block.feed_forward, "forward", usp_feed_forward)
         self.bind(diffusion_model, "forward_orig", usp_forward_orig)
         log.info("kandinsky5 USP injected: %d visual blocks, sp=%d",
                  len(diffusion_model.visual_transformer_blocks), ctx.topology_sp)

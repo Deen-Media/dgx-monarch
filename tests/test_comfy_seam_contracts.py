@@ -274,6 +274,58 @@ def test_the_inference_mode_scan_skips_tests_packs_and_data_folders(tmp_path):
     assert _mode_scanner()(tmp_path) == {("comfy/kept.py", "<module>", "is_inference_mode_enabled"): 1}
 
 
+# The stock row pieces seam reads stock's source for places that may run a layer in
+# pieces. Each form a cut takes, as the smallest module that holds it.
+ROW_CUT_FORMS = {
+    "a shape and a number": "if x.shape[1] > 8192: pass",
+    "a local count and a constant": "n = x.shape[1]\n        if n <= CHUNK_ROWS: pass",
+    "split by a constant": "for part in x.split(CHUNK_ROWS, dim=1): pass",
+    "torch.split by a number": "torch.split(x, 8192, dim=1)",
+    "split by a keyword": "x.split(split_size=self.CHUNK_ROWS, dim=1)",
+    "a constant count of chunks": "torch.chunk(x, PIECES, dim=1)",
+    "tensor_split by a constant": "x.tensor_split(PIECES)",
+    "a range that steps by a constant": "for s in range(0, x.shape[1], CHUNK_ROWS): pass",
+}
+_ROW_CUT_MODULE = "import torch\nclass Block:\n    def forward(self, x):\n        {}\n"
+
+
+def _row_cut_scan(root, files):
+    for relative, source in files.items():
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source)
+    return _suite_module("comfy_seam_contracts_rows")._row_limit_sites(
+        root, {"comfy.ldm.family.model"})
+
+
+@pytest.mark.parametrize("form", sorted(ROW_CUT_FORMS))
+def test_the_row_limit_scan_finds_every_cut_form(tmp_path, form):
+    model = "comfy/ldm/family/model.py"
+    source = _ROW_CUT_MODULE.format(ROW_CUT_FORMS[form])
+    assert _row_cut_scan(tmp_path, {model: source}) == {(model, "Block.forward")}
+
+
+@pytest.mark.parametrize("line", [
+    "from comfy.ldm.shared.layers import Block", "from comfy.ldm.shared import layers",
+    "import comfy.ldm.shared.layers", "from ..shared.layers import Block"])
+def test_the_row_limit_scan_reads_the_modules_a_family_imports(tmp_path, line):
+    """Anima's blocks, for one, are comfy.ldm.cosmos.predict2's."""
+    layers = "comfy/ldm/shared/layers.py"
+    found = _row_cut_scan(tmp_path, {
+        "comfy/ldm/family/model.py": f"{line}\n",
+        layers: _ROW_CUT_MODULE.format("x.split(8192, dim=1)"),
+        "comfy/ldm/family/vae.py": _ROW_CUT_MODULE.format("x.split(8192, dim=1)")})
+    assert found == {(layers, "Block.forward")}
+
+
+@pytest.mark.parametrize("line", [
+    "shift, scale = x.chunk(2, dim=-1)", "q, mlp = torch.split(x, [3 * self.width, self.mlp], -1)",
+    "for i in range(4096): pass", "if self.width == 4096: pass", "if x.shape[1] > 512: pass"])
+def test_the_row_limit_scan_leaves_other_splits_alone(tmp_path, line):
+    assert not _row_cut_scan(tmp_path, {
+        "comfy/ldm/family/model.py": _ROW_CUT_MODULE.format(line)})
+
+
 def test_a_broken_seam_stops_no_later_seam(monkeypatch, capsys):
     """One run names every broken seam: the seams after a broken one still
     run, and the run fails at the end naming each, raised from the first."""

@@ -36,7 +36,7 @@ from .base import (
     sp_world,
     usp_options,
 )
-from .minimax_h3 import H3_SCALE_ROLES, h3_ways_out
+from .minimax_h3 import H3_SCALE_ROLES, bind_h3_blocks, h3_ways_out
 from .minimax_h3_packing import (
     assert_image_grid,
     h3_image_modulation_plan,
@@ -235,6 +235,7 @@ class MiniMaxH3ImageAdapter(Adapter):
         # transformer_options; its stock attention must ignore a pinned kernel.
         for block in getattr(getattr(diffusion_model, "token_refiner", None), "blocks", ()):
             bind_stock_attention(block.attn, "minimax_h3_image token refiner attention")
+        bind_h3_blocks(diffusion_model)
         self.bind(diffusion_model, "_forward", usp_forward)
         log.info("minimax_h3_image USP injected: %d blocks, sp=%d",
                  len(diffusion_model.blocks), ctx.topology_sp)

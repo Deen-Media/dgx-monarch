@@ -166,6 +166,12 @@ TOUCHPOINTS: tuple[Touchpoint, ...] = (
     # forwards those adapters rebind, and their stock callers and callees
     # (comfy_forward_contracts.py).
     *FAMILY_FORWARD_TOUCHPOINTS,
+    # A Cancel the progress bar's hook took is given back (progress.py) or raised (nodes/fleet_cleanup.py).
+    _call("comfy.model_management", "interrupt_current_processing", positional=("value",)),
+    _attr("comfy.model_management", "InterruptProcessingException"),
+    _attr("comfy.k_diffusion.sampling", "BatchedBrownianTree"),
+    _call("comfy.samplers", "resolve_areas_and_cond_masks_multidim", positional=("conditions", "dims", "device")),
+    _call("comfy.utils", "resize_to_batch_size", positional=("tensor", "batch_size")),
 )
 
 
@@ -225,6 +231,7 @@ OPTIONAL_TOUCHPOINTS: tuple[str, ...] = (
     # ModelSamplingMiniMaxH3 (DGX Monarch): absent, an H3 shift render refuses class P.
     "comfy_extras.nodes_minimax_h3.MiniMaxH3SigmaShift.execute",
     "comfy.model_management.cleanup_ephemeral_models",  # absent (0.47), a sample registers nothing to release
+    "comfy.ldm.minimax.model.MLP_CHUNK_TOKENS",  # absent (before 0.48.0), a block runs its MLP in one call
 )
 
 

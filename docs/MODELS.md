@@ -121,7 +121,7 @@ that match the tested configurations in its model details. See
 | p-h3-image | 🔒 | ✗ | ★ | 🔒 | 🔒 | **HW** | A MiniMax H3 DiT with one video latent frame, on the H3 adapter: batch one, cfg2 and dp2 refuse, padded ring needs a waiver, and the W4A8 file refuses FSDP. Needs ModelSamplingMiniMaxH3 (DGX Monarch) at 1.0 and 1.0; without any H3 shift the image latent refuses class P ([TROUBLESHOOTING #144](TROUBLESHOOTING.md#144-a-p-h3-image-render-or-modelsamplingminimaxh3-dgx-monarch-refuses)). BF16, INT8 ConvRot and W4A8 on one rank are pixel-identical to stock and uly2 to one rank; the LoRA route on the pruned INT8 H3 file is pixel-identical to stock; BF16 on `uly2+fsdp` runs after the first-use gate's clean-reload proof on that preset. On four Sparks `auto` takes uly4: p-h3-image reads as `minimax_h3` and runs H3's DiT attention (56 heads of 128), so H3's fold applies to it, though no one has run p-h3-image there. On one Spark the BF16 DiT beside the BF16 prompt upsampler refuses at the loader, before any load, and the refusal names the INT8 ConvRot and W4A8 files ([TROUBLESHOOTING #52](TROUBLESHOOTING.md#52-driver-side-footprint-preflight-refused-a-render)). [Details](#model-p-h3-image) · [Workflow](../example_workflows/dgx-monarch-p-h3-image.json) |
 | MiniMax-H3-Image | 🔒 | ✗ | ★ | 🔒 | ✓ | impl | Its own adapter, on ComfyUI 0.45.0 or newer. Batch one only. cfg2 and dp2 refuse. On four Sparks, `auto` can choose `uly4` for one model when a known whole stream would pad and all head counts split four ways. Otherwise `uly2+ring2` can remain. Ring padding refuses without a waiver option. The driver checks known whole calls before sampler setup and Workers check actual packed rows. One GPU runs stock's forward with the header attention pins. Text to image and edit templates ship. On 2026-11-11, with the first Spark capped at max 2100 MHz (reading 2067 to 2099 MHz under load), uly2 matched stock ComfyUI exactly on a pin-stripped copy of the INT8 ConvRot and W4A8 files, one GPU with the pins matched stock with the pins, and `uly2+fsdp` matched uly2 exactly at 2048 square on the BF16 and INT8 ConvRot files; the BF16 file has no record against stock. [Details](#model-minimax-h3-image) · [Workflow](../example_workflows/dgx-monarch-minimax-h3-image-t2i.json) |
 | LongCat-Image | ✓ | ★ | ★ | ✓ | ✓ | **HW** | Padded image streams use Ulysses; ring/hybrid padding is guarded. [Details](#model-longcat-image) · [Workflow](../example_workflows/dgx-monarch-longcat-t2i.json) |
-| HunyuanImage 2.1 (+refiner) | ✓ | 🔒 | ★ | ✓ | ✓ | **HW** | Extended-text cfg2 needs equal Qwen lengths; refiner FSDP measured at FP8 only; SR FSDP unmeasured. [Details](#model-hunyuanimage-2-1-refiner) · [Workflow](../example_workflows/dgx-monarch-hunyuan-image.json) |
+| HunyuanImage 2.1 (+refiner) | ✓ | 🔒 | ★ | ✓ | ✓ | **HW** | Unequal-prompt cfg2 runs one prompt on each rank and is unmeasured on hardware; refiner FSDP measured at FP8 only; SR FSDP unmeasured. [Details](#model-hunyuanimage-2-1-refiner) · [Workflow](../example_workflows/dgx-monarch-hunyuan-image.json) |
 | Qwen-Image | ✓ | ★ | ★ | ✓ | ✓ | **HW** | Auto cfg2 covers base 2512 FP8 from 1.2 to 1.77 MP. Edit reference-method limits differ from base; sharded Edit can refuse. [Details](#model-qwen-image) · [Workflow](../example_workflows/dgx-monarch-qwen-image-t2i.json) |
 | Mage-Flow (T2I/Edit, quality + Turbo) | ✓ | ✓ | ★ | 🔒 | ✓ | **HW** | T2I/Edit/Turbo Ulysses tested; FSDP tested only on Base BF16 without LoRA. [Details](#model-mage-flow-t2i-edit-quality-turbo) · [Workflow](../example_workflows/dgx-monarch-mage-flow-t2i.json) |
 | Qwen Image 2.1 | ✓ | 🔒 | ★ | 🔒 | 🔒 | **HW** | Torch Flash only; Compressed caches were compared with the same cache settings in native ComfyUI, not with cache off. On ComfyUI 503d785f0 or later, cache device `auto` under dynamic VRAM refuses on Ulysses; use `gpu` or `cpu` ([TROUBLESHOOTING #134](TROUBLESHOOTING.md#134-a-qwen-image-21-ulysses-render-with-the-cache-device-auto-refuses-on-comfyui-503d785f0-or-later)). [Details](#model-qwen-image-2-1) · [Workflow](../example_workflows/dgx-monarch-qwen-image21-t2i.json) |
@@ -153,7 +153,7 @@ that match the tested configurations in its model details. See
 | Wan SCAIL2 | ✓ | ✗ | ★ | ✓ | ✓ | **HW** | Tested with synthetic conditioning. Supply both masks; the workflow produces one chunk. [Details](#model-wan-scail2) · [Workflow](../example_workflows/dgx-monarch-wan-scail2.json) |
 | WanDancer | ✓ | n/a | ★ | ✓ | ✓ | **HW** | Two-pass FP8 tested; reference_latent is unsupported. [Details](#model-wandancer) · [Workflow](../example_workflows/dgx-monarch-wandancer.json) |
 | Wan-Animate 2 | ✓ | n/a | ★ | 🔒 | 🔒 | **HW** | Warm INT8/BF16 workflows tested; FSDP, ring and cache have not been tested on hardware. [Details](#model-wan-animate-2) · [Workflow](../example_workflows/dgx-monarch-wan-animate2.json) |
-| HunyuanVideo 1.5 (+SR) | ✓ | 🔒 | ★ | ✓ | 🔒 | **HW** | cfg2 plain-text only; SR uses explicit topology; FSDP unmeasured. [Details](#model-hunyuanvideo-1-5-sr) · [Workflow](../example_workflows/dgx-monarch-hunyuan-video.json) |
+| HunyuanVideo 1.5 (+SR) | ✓ | 🔒 | ★ | ✓ | 🔒 | **HW** | Unequal-prompt cfg2 runs one prompt on each rank and is unmeasured on hardware; SR uses explicit topology; FSDP unmeasured. [Details](#model-hunyuanvideo-1-5-sr) · [Workflow](../example_workflows/dgx-monarch-hunyuan-video.json) |
 | CogVideoX 1.5 (t2v) | ✓ | ✓ | ★ | ✓ | ✓ | **HW** | Fixed 226-token conditioning; the tested 1.0-layout LoRA did not apply. [Details](#model-cogvideox-1-5-t2v) · [Workflow](../example_workflows/dgx-monarch-cogvideox-t2v.json) |
 | CogVideoX 1.5 (i2v) | ✓ | ✓ | ★ | ✓ | ✓ | **HW** | Use the ComfyUI BF16 I2V checkpoint; Diffusers loading and inpaint have not been compared. [Details](#model-cogvideox-1-5-i2v) · [Workflow](../example_workflows/dgx-monarch-cogvideox-i2v.json) |
 | CogVideoX 1.5 (inpaint) | ✓ | ✓ | ★ | ✓ | ✓ | impl | No inpaint comparison; no template yet. [Details](#model-cogvideox-1-5-inpaint) |
@@ -1465,7 +1465,7 @@ Detail status (`LongCat-Image`): **HW**.
 
 **Recommended workflow.** [Open workflow](../example_workflows/dgx-monarch-longcat-t2i.json).
 
-**Tested configurations.** BF16 Ulysses at 1024 and padded 1448 square; cfg2 with unequal-prompt padding and masks; BF16 FSDP against ordinary residency.
+**Tested configurations.** BF16 Ulysses at 1024 and padded 1448 square; cfg2 with prompts of its fixed text width; BF16 FSDP against ordinary residency.
 
 **Known limitations.** Padded ring and hybrid renders are guarded; no claim covers unlisted artifacts, LoRAs or topologies. Below 1.2 MP auto selects cfg2 only for BF16, at any CFG other than 1 and at CFG 1 under a CFG++ sampler, because only BF16 cfg2 has been compared; other quantizations take uly2 there. From 1.2 MP auto keeps Ulysses: in Campaign K (2026-10-14) BF16 cfg2 at 1152 to 1280 ran 1.26x to 1.27x faster than uly2 but read 1-step NRMS 0.006 to 0.007 against one GPU, where uly2 read bit-identical.
 
@@ -2034,7 +2034,7 @@ Detail status (`HunyuanVideo 1.5 (+SR)`): **HW**.
 
 **Tested configurations.** Video 1.5 and 720p/1080p SR rank-identity checks, reference comparisons and completed renders; a separate FP16 Video decoded 121-frame probe read NRMS 0.049519 against its local reference, inside the 0.10 limit. A pure-Ulysses one-step render of the FP16 720p Video 1.5 file at 1280x720, 121 frames and 77 text rows produced identical tensors to one GPU; SR was not part of that reading.
 
-**Known limitations.** cfg2 is plain-text only; split-custom SR needs explicit topology. FP16 Video and FP8 SR FSDP are admitted but unmeasured. Video tests do not establish SR accuracy.
+**Known limitations.** cfg2 with prompts of different length has no hardware reading since it stopped padding them; split-custom SR needs explicit topology. FP16 Video and FP8 SR FSDP are admitted but unmeasured. Video tests do not establish SR accuracy.
 
 **Test results.** [Comparisons and limits](VALIDATION.md#evidence-hunyuanvideo-1-5-sr).
 
@@ -3035,21 +3035,26 @@ on to divide it. Each family names every Linear its sharded block loop runs,
 either with the stream it reads or as one that reads a replicated or per-batch
 input, under every layout ComfyUI's detection can build for the family (Flux's
 gated Ovis MLP included), so a Linear the name list does not know refuses,
-class P, naming its path, instead of taking its padded input into the scale; `log_act_scale` only logs. What is proven, and where: on CPU,
-with ComfyUI's own model classes, each family's test shows every rank's scale
-equals the amax a one-GPU forward takes for the same layer; on the pair, on
-2026-12-01, Krea2 RAW NVFP4 at 1536 square (CFG 1, euler_cfg_pp, one step) had
-the same reduced amax and scale as one GPU on all 160 logged layers, and its
-uly2 latent was bytes equal to one GPU's. The render can still differ from one
-GPU: Krea2 RAW NVFP4 on uly2 read one-step latent
-NRMS 0.025 to 0.034 against one GPU on 2026-11-24 at 1008, 1024 and 1040
-square (CFG 3.5, euler), and 1024 pads nothing. That difference is not
-explained yet. In September one GPU gave the same rows from the bf16, fp8 and
-nvfp4 GEMMs in a full call and in a half call, which ruled out the GEMM's row
-count on that build. A one-GPU render now logs comfy's own amax too
+class P, naming its path, instead of taking its padded input into the scale;
+`log_act_scale` only logs. Where ComfyUI runs a layer in pieces above 8,192
+rows (Kandinsky 5's feed-forward and, in every release through 0.49.3, its
+query and key; the MLP of a MiniMax H3 or MiniMax-H3-Image block on ComfyUI
+0.48.0 and later), the ranks take one scale for each of ComfyUI's pieces, as
+one GPU does. What is proven, and where: on CPU, with ComfyUI's own model
+classes, each family's test shows every rank's scale equals the amax a one-GPU
+forward takes for the same layer; on the pair, on 2026-12-01, Krea2 RAW NVFP4
+at 1536 square (CFG 1, euler_cfg_pp, one step) had the same reduced amax and
+scale as one GPU on all 160 logged layers, and its uly2 latent was bytes equal
+to one GPU's. The render can still differ from one GPU: Krea2 RAW NVFP4 on uly2
+read one-step latent NRMS 0.025 to 0.034 against one GPU on 2026-11-24 at 1008,
+1024 and 1040 square (CFG 3.5, euler), and 1024 pads nothing. That difference
+is not explained yet. In September one GPU gave the same rows from the bf16,
+fp8 and nvfp4 GEMMs in a full call and in a half call, which ruled out the
+GEMM's row count on that build. A one-GPU render now logs comfy's own amax too
 ([TROUBLESHOOTING #95](TROUBLESHOOTING.md#95-a-sharded-nvfp4-render-refuses-with-a-waiver-card-about-activation-scales));
-at the three sizes that differ, no run has compared it with the pair's. The [quant catalog](#model-adoption-quant-artifact-catalog)
-identifies the separately measured new-model encodings.
+at the three sizes that differ, no run has compared it with the pair's. The
+[quant catalog](#model-adoption-quant-artifact-catalog) identifies the
+separately measured new-model encodings.
 
 ### Video workflow boundaries
 
@@ -3100,6 +3105,18 @@ SDE-noise custom samplers (RES4LYF eta > 0): keep an explicit noise seed
 wired (stock RandomNoise or the sampler's own seed widget). Seed -1 derives
 from ambient torch RNG state, which the cross-rank identity gate flags if the
 ranks diverge.
+
+Under data parallelism each rank gives ComfyUI's own noise sources the shape
+of the full batch and keeps its rows, so every latent gets the noise one GPU
+would give it. A custom sampler that uses those sources
+(`default_noise_sampler`, `BrownianTreeNoiseSampler`) is covered. One that
+draws noise with its own code, as RES4LYF does, is not: it draws for the
+latents of its rank only, so latents on different Sparks can share step noise
+and the batch differs from one GPU's. Render such a sampler on a preset
+without data parallelism, or at batch 1 with topology `auto`; a preset that
+leaves data parallelism refuses batch 1
+([TROUBLESHOOTING #16](TROUBLESHOOTING.md#16-single-preset-refuses-because-the-latent-batch-does-not-divide-dp),
+[TROUBLESHOOTING #159](TROUBLESHOOTING.md#159-a-data-parallel-render-of-an-earlier-seed-gives-another-picture-after-the-update)).
 
 ## Running finetunes
 

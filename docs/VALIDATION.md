@@ -2165,8 +2165,12 @@ BF16 and W4A8 files.
 BF16 Ulysses matched DP2 latents at 1024 and padded 1448,
 and the template probe matched one-GPU pixels exactly. The unchanged cfg2
 control read NRMS 0.005598. FSDP matched resident output exactly.
-CFG2 uses asymmetric-prompt padding and masks. Text is fixed-width; odd
-canvases exercise the padding path. Padded ring/hybrid remains refused.
+Text is fixed-width, so a text-to-image pair needs no pad on cfg2. Odd canvases
+exercise the padding path. Padded ring/hybrid remains refused. An edit whose
+reference image reaches one prompt only makes the pair unequal: since
+1.5.0 cfg2 runs one prompt on each rank there, without the pad and mask it
+used before, which shifted the image's positions. CPU tests with a toy model
+hold it to one GPU's calls; no hardware reading covers it.
 
 <a id="evidence-hunyuanimage-2-1-refiner"></a>
 
@@ -2185,13 +2189,18 @@ native comparison. Twenty resident Flash/cuDNN records completed cold then
 refused warm for capacity; four lacked reference frames. All 12 resident
 SAGE_AUTO records passed. SR FSDP remains unmeasured.
 
-Plain unequal prompts work through the cfg2 text-mask equalizer; the measured
-12/42 pair aligned to 48. ByT5/extended text requires equal-length Qwen
-prompts. No tested ComfyUI-loadable LoRA passed a hot-swap comparison; the checked
-Diffusers/PEFT artifact mapped zero patches. Earlier Image/refiner/Video/SR
-acceptance included seven local-to-DP2 equal references and 16 topology
-probes below 0.10, maximum 0.0825655; later records do not generalize those
-specific schedules.
+On cfg2 a prompt and a negative of different Qwen row counts run one on each
+rank, unpadded, since 1.5.0, ByT5 and other extended text included. Before
+that the Worker padded the pair under a text mask (the 12/42 pair below was
+aligned to 48), and ComfyUI's token refiner divides the text's sum by its row
+count, so both prompts were modulated by a wrong pooled text: at 0.875 and 0.25
+of one GPU's value for that pair. The cfg2 readings of unequal pairs below
+predate the change. CPU tests with a toy model hold the new path to one GPU's
+calls at latent batches 1 and 2; no hardware reading covers it. No tested
+ComfyUI-loadable LoRA passed a hot-swap comparison; the checked Diffusers/PEFT
+artifact mapped zero patches. Earlier Image/refiner/Video/SR acceptance
+included seven local-to-DP2 equal references and 16 topology probes below 0.10,
+maximum 0.0825655; later records do not generalize those specific schedules.
 
 <a id="evidence-qwen-image"></a>
 
@@ -2838,7 +2847,9 @@ rows matched DP2 one-step latents exactly. The campaign decoded local-reference
 probe read NRMS 0.049519. SR does not inherit either result. Earlier testing
 included bounded 720p/1080p SR schedules, but SR FSDP remains unmeasured.
 FP16 Video and stored-byte FP8 SR FSDP admission is not a measured FSDP
-render. CFG2 is plain-text only; split-custom SR needs explicit topology.
+render. Since 1.5.0 cfg2 takes prompts of different length with extended
+text too, one prompt on each rank; that path has CPU tests and no hardware
+reading. Split-custom SR needs explicit topology.
 
 <a id="evidence-cogvideox-1-5-t2v"></a>
 
@@ -6059,9 +6070,12 @@ replicated term at world 2. Settled weights leave a 6.77-GiB per-worker
 runtime floor. BF16 and INT8 use the same BF16 activation loop; the measured
 sum does not independently identify each activation component.
 Native 4K at 121 frames (130,560 video rows) completed; 3840x2176 at 361
-frames (375,360 rows) is refused before load. These are memory observations,
-not accuracy gates. LTX 2.5 needs ComfyUI `bd34f338` or newer and checkpoint
-geometry metadata preserved through loading.
+frames (375,360 rows) is refused before load at world 2. These are memory
+observations, not accuracy gates. Both shapes were text to video. LTX 2.3 and
+2.5 image to video and guide renders use the same constants, because a rank
+holds their timestep modulation one row a latent frame; no memory reading of
+such a render backs that yet. LTX 2.5 needs ComfyUI `bd34f338` or newer and
+checkpoint geometry metadata preserved through loading.
 
 ## H3 capacity
 

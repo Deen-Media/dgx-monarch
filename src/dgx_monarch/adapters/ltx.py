@@ -17,18 +17,19 @@ Injection points:
   * LTXAV also shards the audio sequence and routes the bidirectional
     audio<->video cross attentions through USP. Video-to-audio needs the
     full video keys on every rank, which the ulysses all-to-all provides.
-    Video-side per-frame CompressedTimestep tensors are expanded to per-token
-    before sharding (contiguous token splits do not align to frame borders),
-    while a timestep stream of one broadcast row is left whole on every rank.
+    A video-side CompressedTimestep keeps stock's one row a frame on every rank,
+    beside an index from the rank's rows to those frames (adapters/ltx_timestep.py),
+    since a contiguous token split does not align to frame borders. A timestep
+    stream of one broadcast row is left whole on every rank.
 
 Image conditioning needs no shard-side work. A per-frame noise mask (both i2v
-routes) keeps comfy on its compressed timestep path, so the video timestep
-still arrives one row per frame and expands to per-token before sharding; only
-a spatial mask turns it per-token, and that carries a real token axis, so the
-one-row broadcast guard never misfires. LTXV Add Guide appends whole latent
-frames plus their `keyframe_idxs`, which comfy consumes in `_process_input`
-ahead of this wrapper, so guide tokens ride the block loop as ordinary tokens
-at the tail of the video stream.
+routes) keeps LTXAV on its compressed timestep path, so its video timestep
+arrives one row per frame and stays so; a spatial mask on LTXAV, or any mask on
+LTXV, gives one row a token. That is a real token axis, so the one-row broadcast
+guard never misfires. LTXV Add Guide appends whole latent frames plus their
+`keyframe_idxs`, which comfy consumes in `_process_input` ahead of this
+wrapper, so guide tokens ride the block loop as ordinary tokens at the tail of
+the video stream.
 
 Per-guide attention attenuation (guide strength != 1.0 / spatial guide masks)
 biases the video self-attention. comfy applies that by splitting the query axis
@@ -68,6 +69,7 @@ from .base import (
 from .ltx_parity import AUDIO as _AUDIO_STREAM
 from .ltx_parity import VIDEO as _VIDEO_STREAM
 from .ltx_parity import ShardRows, StockRows, bind_stock_row_parity
+from .ltx_timestep import rank_frames
 from .stock_attention import bind_stock_attention, stock_attention_options
 
 log = get_logger(__name__)
@@ -122,6 +124,46 @@ _ATTENTION_BIAS_REFUSAL = refusal(
 )
 
 
+def _own_rows(t: torch.Tensor, dim: int = 1) -> tuple[torch.Tensor, int]:
+    """``shard_seq``, with this rank's rows copied out of a padded stream.
+
+    The chunk is a view. Of an unpadded stream it holds stock's own tensor, which
+    the caller keeps anyway; of a padded one it would hold a second copy of the
+    whole stream through the block loop.
+    """
+    local, orig = shard_seq(t, dim=dim)
+    return (local.clone() if _stream_pad_rows(orig, local.shape[dim]) else local), orig
+
+
+def _shard_timestep(ts):
+    """This rank's share of one LTXAV timestep stream, tensor or CompressedTimestep.
+
+    Per-frame rows stay per frame, as stock holds them, and the rank reads them
+    through a row to frame index. A pad row reads the first frame; the
+    attentions and the gather drop pad rows. Any other token axis shards.
+
+    A stream that carries one row carries a broadcast value, not a token axis,
+    and every rank must keep it whole, in both arms. comfy builds that form for
+    the video streams whenever the sampler passes a scalar sigma (no denoise
+    mask, so `CompressedTimestep` falls back to patches_per_frame 1 over a
+    single row). Sharding it pads length 1 up to the SP degree and hands every
+    rank after the first an all-zero AdaLN embedding.
+    """
+    from comfy.ldm.lightricks.av_model import CompressedTimestep
+
+    if isinstance(ts, CompressedTimestep):
+        if ts.num_frames * ts.patches_per_frame <= 1:
+            return ts
+        if ts.patches_per_frame == 1:
+            return CompressedTimestep(_own_rows(ts.data)[0], None)
+        frames = torch.arange(ts.num_frames, device=ts.data.device)
+        rows, _ = shard_seq(frames.repeat_interleave(ts.patches_per_frame), dim=0)
+        return rank_frames(ts, rows)
+    if torch.is_tensor(ts) and ts.ndim == 3 and ts.shape[1] > 1:
+        return _own_rows(ts)[0]
+    return ts
+
+
 def _shard_pe(pe):
     """Shard each supported RoPE payload along its token axis.
 
@@ -136,13 +178,13 @@ def _shard_pe(pe):
     """
     if len(pe) == 2:
         rotation_matrix, split_mode = pe
-        rotation_matrix, _ = shard_seq(rotation_matrix, dim=1)
+        rotation_matrix, _ = _own_rows(rotation_matrix, dim=1)
         return (rotation_matrix, split_mode)
     if len(pe) == 3:
         cos, sin, split_mode = pe
         dim = 2 if cos.ndim == 4 else 1
-        cos, _ = shard_seq(cos, dim=dim)
-        sin, _ = shard_seq(sin, dim=dim)
+        cos, _ = _own_rows(cos, dim=dim)
+        sin, _ = _own_rows(sin, dim=dim)
         return (cos, sin, split_mode)
     raise UnsupportedModelError(refusal(
         RefusalClass.PHYSICS,
@@ -334,7 +376,7 @@ class LTXAdapter(Adapter):
             assert_no_foreign_attention_override(transformer_options, family)
             if self_attention_mask is not None:
                 _reject_ring_guide_bias()
-            x, orig_len = shard_seq(x, dim=1)
+            x, orig_len = _own_rows(x)
             # At batch 2 the shard is a strided view; a Linear fuses its bias only for a
             # contiguous input, as stock's is (LTXV's plain text cross attention reads it raw).
             x = x.contiguous()
@@ -343,7 +385,7 @@ class LTXAdapter(Adapter):
             guide_bias = _shard_guide_bias(self_attention_mask, orig_len)
             pe = _shard_pe(pe)
             if timestep is not None and torch.is_tensor(timestep) and timestep.ndim == 3 and timestep.shape[1] > 1:
-                timestep, _ = shard_seq(timestep, dim=1)
+                timestep, _ = _own_rows(timestep)
 
             # The pad rows stay out of the shared nvfp4 activation scale too.
             with rows.sharded({VIDEO: _stream(orig_len, x)}), scale_rows.real_rows(
@@ -375,37 +417,6 @@ class LTXAdapter(Adapter):
         rows = StockRows()
         gates = bind_stock_row_parity(diffusion_model, rows)
 
-        def shard_maybe_compressed(ts):
-            """Per-token shard for plain tensors and CompressedTimestep.
-
-            Per-frame compression cannot survive a contiguous token split, so
-            compressed video timesteps are expanded to per-token first (small:
-            tokens x feature dim at bf16) and re-wrapped uncompressed.
-
-            A stream that carries one row carries a broadcast value, not a token
-            axis, and every rank must keep it whole, in both arms. comfy builds
-            that form for the video streams whenever the sampler passes a scalar
-            sigma (no denoise mask, so `_prepare_timestep` takes neither the
-            per-token nor the per-frame path and `CompressedTimestep` falls back
-            to patches_per_frame 1 over a single row). Sharding it pads length 1
-            up to the SP degree and hands every rank after the first an all-zero
-            AdaLN embedding.
-            """
-            from comfy.ldm.lightricks.av_model import CompressedTimestep
-
-            if ts is None:
-                return None
-            if isinstance(ts, CompressedTimestep):
-                if ts.num_frames * ts.patches_per_frame <= 1:
-                    return ts
-                expanded = ts.expand()
-                local, _ = shard_seq(expanded, dim=1)
-                return CompressedTimestep(local, None)
-            if torch.is_tensor(ts) and ts.ndim == 3 and ts.shape[1] > 1:
-                local, _ = shard_seq(ts, dim=1)
-                return local
-            return ts
-
         def usp_process_blocks(self, x, context, attention_mask, timestep, pe,
                                transformer_options={}, self_attention_mask=None, **kwargs):
             # Before the first shard, so every rank refuses on the same request.
@@ -415,7 +426,7 @@ class LTXAdapter(Adapter):
             vx, ax = x[0], x[1]
             (v_pe, av_cross_v), (a_pe, av_cross_a) = pe[0], pe[1]
 
-            vx, v_orig = shard_seq(vx, dim=1)
+            vx, v_orig = _own_rows(vx)
             vx = vx.contiguous()
             # The bias is built over the video stream alone: comfy sizes it from
             # x[0] and hands it to attn1 only (BasicAVTransformerBlock.forward),
@@ -428,23 +439,23 @@ class LTXAdapter(Adapter):
             has_audio = ax is not None and ax.numel() > 0
             a_orig = 0
             if has_audio:
-                ax, a_orig = shard_seq(ax, dim=1)
+                ax, a_orig = _own_rows(ax)
                 ax = ax.contiguous()
                 a_pe = _shard_pe(a_pe)
                 av_cross_a = _shard_pe(av_cross_a)
                 pad_rows[AUDIO] = _stream_pad_rows(a_orig, ax.shape[1])
             _reject_ring_padding(pad_rows, self)
 
-            v_ts = shard_maybe_compressed(timestep[0])
-            a_ts = shard_maybe_compressed(timestep[1]) if has_audio else timestep[1]
+            v_ts = _shard_timestep(timestep[0])
+            a_ts = _shard_timestep(timestep[1]) if has_audio else timestep[1]
             cross_ts = timestep[2]
             if cross_ts:
                 a_ss, v_ss, a2v_gate, v2a_gate = cross_ts
                 cross_ts = [
-                    shard_maybe_compressed(a_ss) if has_audio else a_ss,
-                    shard_maybe_compressed(v_ss),
-                    shard_maybe_compressed(a2v_gate),
-                    shard_maybe_compressed(v2a_gate) if has_audio else v2a_gate,
+                    _shard_timestep(a_ss) if has_audio else a_ss,
+                    _shard_timestep(v_ss),
+                    _shard_timestep(a2v_gate),
+                    _shard_timestep(v2a_gate) if has_audio else v2a_gate,
                 ]
             timestep = [v_ts, a_ts, cross_ts, timestep[3], timestep[4]]
 

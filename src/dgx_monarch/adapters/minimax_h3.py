@@ -28,7 +28,9 @@ completion does not establish FSDP fidelity; see docs/VALIDATION.md.
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from numbers import Real  # noqa: F401  (the audio-scale gate's type, registered through here)
+from typing import Any
 
 import torch
 
@@ -79,6 +81,48 @@ log = get_logger(__name__)
 # block layout.
 H3_SCALE_ROLES = scale_rows.by_pattern([(r"blocks\.\d+\.(attn|mlp)\.\w+", "packed"),
                                          (r"blocks\.\d+\.adaln_proj\.linear", None)])
+
+
+def _stock_mlp_cut(rows: torch.Tensor) -> Sequence[torch.Tensor]:
+    """Stock's own cut of a block's MLP rows (DiTBlock.forward; none before 0.48.0)."""
+    from comfy.ldm.minimax import model as stock
+
+    limit = getattr(stock, "MLP_CHUNK_TOKENS", None)
+    return (rows,) if limit is None or rows.shape[0] <= limit else rows.tensor_split(2)
+
+
+def h3_block_forward(self, x, t_emb, mod_segments, rope_freqs, transformer_options={},
+                     attention=None):
+    """Stock's DiTBlock.forward, with the MLP cut where stock cuts the whole stream.
+
+    ComfyUI 0.48.0 and later run the MLP in two halves above 8,192 rows, and an
+    NVFP4 layer takes one activation scale a half. A rank's rows halved are not
+    stock's halves, so under the shared scale the MLP runs once a half of the
+    whole packed stream. Any other call is stock's own forward. The canary's
+    stock row pieces seam holds this copy to stock's block.
+    """
+    pieces = scale_rows.stock_pieces(self.mlp, "packed", x, _stock_mlp_cut)
+    if pieces is None:
+        return type(self).forward(self, x, t_emb, mod_segments, rope_freqs,
+                                  transformer_options=transformer_options, attention=attention)
+    from comfy.ldm.minimax import model as stock
+
+    attention = self.attn if attention is None else attention
+    shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = self.adaln_proj(t_emb)
+    h = stock._mod_scale_shift(self.norm1(x), shift_msa, scale_msa, mod_segments)
+    h = attention(h, rope_freqs=rope_freqs, transformer_options=transformer_options)
+    x = stock._mod_gate(x, gate_msa, h, mod_segments)
+    h = stock._mod_scale_shift(self.norm2(x), shift_mlp, scale_mlp, mod_segments)
+    # In place, as stock does, so no second buffer of the stream is held.
+    pieces.run(lambda rows: rows.copy_(self.mlp(rows)), h)
+    return stock._mod_gate(x, gate_mlp, h, mod_segments)
+
+
+def bind_h3_blocks(diffusion_model: Any) -> None:
+    """Bind ``h3_block_forward`` on every block; MiniMax-H3-Image runs the same blocks."""
+    for block in diffusion_model.blocks:
+        Adapter.bind(block, "forward", h3_block_forward)
+
 
 # Exact ComfyUI model class allowed for this family. detect.py owns checkpoint
 # discrimination.
@@ -395,6 +439,7 @@ class MiniMaxH3Adapter(Adapter):
         # transformer_options; its stock attention must ignore a pinned kernel.
         for block in getattr(getattr(diffusion_model, "token_refiner", None), "blocks", ()):
             bind_stock_attention(block.attn, "minimax_h3 token refiner attention")
+        bind_h3_blocks(diffusion_model)
         self.bind(diffusion_model, "_forward", usp_forward)
         log.info("minimax_h3 USP injected: %d blocks, sp=%d",
                  len(diffusion_model.blocks), ctx.topology_sp)

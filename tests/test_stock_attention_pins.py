@@ -467,6 +467,7 @@ class _K5VisualBlock(torch.nn.Module):
         super().__init__()
         self.self_attention = torch.nn.Module()
         self.cross_attention = StockAttention(pins, pinned)
+        self.feed_forward = torch.nn.Module()
 
     def forward(self, visual_embed, text_embed, time_embed, freqs=None,
                 transformer_options=None):

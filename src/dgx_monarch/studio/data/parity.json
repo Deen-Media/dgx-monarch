@@ -18715,7 +18715,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "c408297a68c32989bac4dcca9b2cfde4e44ed39c98af4ce0e11366cf74f31f8f",
+      "digest": "450f59fd91261e7881d95dc6b0ff574f7c13acb6ba8aad1085fa6935bb36b9cc",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-hunyuan-image",
       "interfaces": {
@@ -18756,7 +18756,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "f2e74bcf862b49610a589bd63aa79fe5b76821b93e87d6dfb7ff564f92c1802e",
+      "digest": "081f6139d16240258fe4b870844d290f894e3248e34584954e564ba0fa13ab41",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-hunyuan-video",
       "interfaces": {
