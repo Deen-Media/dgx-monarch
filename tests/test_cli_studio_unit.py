@@ -976,6 +976,57 @@ def test_a_start_time_that_cannot_be_read_leaves_the_clocks_time(tmp_path, monke
                                      timeout=0.5, status_fn=read) == outcome
 
 
+def file_server(monkeypatch, clock, behind: float):
+    """Every file synced to the state directory from now on gets the server's time, ``behind`` seconds before this host's."""
+    synced = []
+    real = os.fsync
+
+    def fsync(descriptor):
+        real(descriptor)
+        synced.append(descriptor)
+        stamp = Clock.wall_ns(clock.now + clock.moved - behind)
+        os.utime(descriptor, ns=(stamp, stamp))
+    monkeypatch.setattr(os, "fsync", fsync)
+    return synced
+
+
+@pytest.mark.parametrize(("behind", "written", "outcome"), [
+    (10.0, 1002.5, "ready"),   # by the running process, dated 992.5 for a start at 1000.5
+    (10.0, 997.5, "unknown"),  # by a process that ended before the start
+    (0.0, 997.5, "unknown"), (-30.0, 1002.5, "ready"),
+])
+def test_a_file_server_whose_clock_is_behind_does_not_age_the_running_process_files(
+        tmp_path, monkeypatch, behind, written, outcome):
+    clock = Clock(monkeypatch)
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    write_token_and_page(state, FIRST, Clock.wall_ns(written - behind))
+    clock.now = 5000.0
+    synced = file_server(monkeypatch, clock, behind)
+    for management in (False, True):
+        assert unit_state.wait_ready(state, management=management, after_monotonic=None, previous_token=None,
+                                     timeout=2.0, status_fn=lambda: status(start=1000.5)) == outcome
+    # The measuring file is gone, and there was at most one for each wait, none for files that read as new.
+    assert sorted(path.name for path in state.iterdir()) == sorted([sign_in.OWNER_FILE, sign_in.SIGN_IN_FILE])
+    assert len(synced) == (0 if written - behind >= 999.5 else 2)
+
+
+def test_a_state_directory_that_takes_no_file_leaves_the_clocks_compared_as_they_are(tmp_path, monkeypatch):
+    import tempfile
+
+    clock = Clock(monkeypatch)
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    write_token_and_page(state, FIRST, Clock.wall_ns(990.0))
+    clock.now = 5000.0
+
+    def full(**kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(tempfile, "TemporaryFile", full)
+    assert unit_state.wait_ready(state, management=False, after_monotonic=None, previous_token=None, timeout=0.5,
+                                 status_fn=lambda: status(start=1000.5)) == "unknown"
+
+
 def test_wait_ready_reports_failed_and_unknown(tmp_path, monkeypatch):
     clock = Clock(monkeypatch)
     state = tmp_path / "state"

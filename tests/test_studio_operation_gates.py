@@ -210,7 +210,8 @@ def test_diagnostics_write_authority_is_rechecked_before_execution(store, tmp_pa
         ops.execution_lock.release()
         await asyncio.gather(*ops.tasks)
         result = store.get("operations", accepted["id"])
-        assert result["state"] == "unknown" and result["receipt"]["error"] == "operation_unavailable"
+        # Refused before it ran, so the outcome is known.
+        assert result["state"] == "failed" and result["receipt"]["refusal"]["code"] == "operation_unavailable"
         assert not (tmp_path / "capture.json").exists()
     asyncio.run(scenario())
 
@@ -226,7 +227,7 @@ def fake_child(code, output=b""):
 
         async def wait():
             return code
-        return SimpleNamespace(pid=4321, stdout=stream, wait=wait)
+        return SimpleNamespace(pid=4321, stdout=stream, stderr=None, wait=wait)
     return spawn, calls
 
 
@@ -329,7 +330,7 @@ def test_a_config_shared_while_an_operation_waits_stops_it(store, config, monkey
         return store.get("operations", accepted["id"])
 
     result = asyncio.run(scenario())
-    assert result["state"] == "unknown" and result["receipt"]["error"] == "operation_unavailable"
+    assert result["state"] == "failed" and launch.CONFIG_NOT_PRIVATE in result["receipt"]["refusal"]["message"]
     assert calls == []
 
 

@@ -9281,8 +9281,8 @@ startup, before it does anything else
 - Config: `dgxm-studio --config` takes only a regular file you own that no
   other account can write, as `dgxm studio` does. A missing file, or one that
   is not valid TOML, does not stop the start, but the operations that need the
-  file fail without naming the cause. `dgxm --config FILE doctor` in a
-  terminal names it.
+  file fail. A review refused with `operation_plan` and an operation's receipt
+  name the cause; `dgxm --config FILE doctor` in a terminal names it too.
 - State root: an empty `XDG_STATE_HOME` counts as unset. A relative
   `XDG_STATE_HOME` is refused, and so is a relative `--state-dir` or
   `--token-file` (`--state-dir must be an absolute path`), because a relative
@@ -9397,12 +9397,24 @@ one of these reasons:
   nothing; try again once Studio answers."), `operation_fields` (400,
   "Enter both the pending consent key and id, or leave both empty to list
   pending requests."), `operation_path` (400, "Management paths must be
-  absolute."), `consent_state` (502), `gate_sampler` and `gate_history` (409),
+  absolute."), `consent_state` (502), `operation_plan` (409, "The backend could
+  not prepare a safe management plan: <cause>"), `gate_sampler` and `gate_history` (409),
   and `driver_service_identity` (409, "The selected driver service serves
   <scheme> on <addresses> port <port>, not the --driver origin; select the unit
   that runs that driver.", "systemd shows the driver unit <unit> as failed.
   ..." or "The driver unit <unit> is <state> (<substate>) with main process
-  <pid>, so Studio cannot take it as running or stopped. ...").
+  <pid>, so Studio cannot take it as running or stopped. ..."). An operation
+  that ended as failed can hold one of these under `refusal` in its receipt:
+  `operation_unavailable`, `operation_changed` (also "The check just before the
+  action failed: <cause>", when a file it reads is gone or cannot be used),
+  `operation_path` ("Launcher files must be bounded regular files."),
+  `config_changed`, `config_locked`, `uninstall_ownership`, `gate_changed`,
+  `gate_schema`, `recording` ("Recording is not a bounded owner-private regular
+  file."), `recording_changed` or `sol_plan`; for a driver start, stop or
+  restart `driver_service_identity`; for an update that code or one of the
+  update codes below; and for a gate run whose driver did not give its node
+  definitions `driver_not_running`, `driver_unknown`, `driver_rejected` or
+  `driver_response_limit`.
 - Update: `update_config`, `update_driver_service`, `update_repository`,
   `update_interpreter`, `update_controller_source`, `update_release_slot`,
   `update_release_slot_unknown`, `update_changed`, `update_receipt` ("The
@@ -9470,6 +9482,14 @@ refuses Workers that run from release slots. A driver service must serve the
 - When `dgxm studio up`, `down` or `token --rotate` is stopping or restarting
   Studio, nothing was accepted or changed; review the operation again once
   Studio answers.
+- An operation whose receipt has a `refusal` changed nothing: read its message
+  and review again. After `config_locked`, wait for the other `dgxm` command to
+  end. After `uninstall_ownership`, read the companion's own output
+  (`journalctl --user -u dgxm-studio.service -n 50` for the service) for the
+  cause on each host the message counts. After `recording`, the file must be a
+  regular file of yours, of at most 4 MiB, that no other account can read: run
+  `chmod 600` on it, or choose another. After a driver code, see that ComfyUI
+  answers.
 - For update refusals, start the companion with `--config` and
   `--driver-service`, select the checkout the driver's
   `custom_nodes/dgx-monarch` links to, and start Studio from that checkout.

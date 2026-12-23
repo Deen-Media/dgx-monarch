@@ -1,6 +1,8 @@
 """Typed config, guided setup, launcher and owned uninstall adapters."""
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -9,11 +11,13 @@ from ..cli import launcher, lifecycle
 from ..cli.config_removal import remove_exact_config
 from ..cli.setup_command import build_setup_plan, run_setup
 from ..cli.setup_config_io import apply_config, private_roundtrip, read_snapshot, rollback_config
-from ..cli.setup_config_lock import SetupConfigLock
+from ..cli.setup_config_lock import SetupConfigLock, SetupConfigLockUnavailable
 from ..cli.setup_config_transaction import ConfigTransaction
-from ..cli.setup_models import CandidateHost, SetupRequest
-from ..config import load_cluster_config, render_cluster_toml
+from ..cli.setup_models import CandidateHost, SetupOps, SetupRequest
+from ..config import ClusterConfig, load_cluster_config, render_cluster_toml
 from .contracts import StudioError, digest
+from .operation_receipts import last_check
+from .setup_smoke import SetupSmoke
 
 
 def absolute(value: str) -> Path:
@@ -78,6 +82,43 @@ def file_identity(path: Path) -> dict[str, Any]:
         os.close(descriptor)
 
 
+def told_in_output() -> str:
+    """Where a lifecycle call's own lines went: they name each host and its cause."""
+    print(end="", flush=True)  # a service's output is held back in blocks otherwise
+    return "The companion's own output names each host and its cause."
+
+
+@contextmanager
+def config_lock(path: Path) -> Iterator[None]:
+    """Hold the config lock of every dgxm command; not getting it is a refusal before any change."""
+    lock = SetupConfigLock(path)
+    try:
+        lock.__enter__()
+    except SetupConfigLockUnavailable as exc:
+        raise StudioError("config_locked", "Another dgxm command holds this configuration's lock, or the lock "
+                          "could not be taken safely.", 409) from exc
+    try:
+        yield
+    finally:
+        lock.__exit__(None, None, None)
+
+
+def worker_units(config: ClusterConfig) -> tuple[list[dict[str, Any]], str | None]:
+    """Whether dgxm may remove each host's Worker unit, and the refusal when it may not on every host.
+
+    A host is named by its place in cluster.toml, counted from 1.
+    """
+    answers = [lifecycle.units_are_removable(replace(config, hosts=(host,))) for host in config.hosts]
+    rows = [{"host": place, "removable": answer} for place, answer in enumerate(answers, 1)]
+    if all(answer is True for answer in answers):
+        return rows, None
+    causes = [f"host {row['host']} did not answer the unit check" if row["removable"] is None else
+              f"host {row['host']} has a Worker unit or an account that dgxm does not manage"
+              for row in rows if row["removable"] is not True]
+    return rows, (f"Worker unit ownership cannot be established, in cluster.toml order: {'; '.join(causes)}. "
+                  f"{told_in_output()}")
+
+
 def preview(action: str, path: Path, parameters: dict[str, Any]) -> dict[str, Any]:
     if action == "setup":
         return setup_view(build_setup_plan(setup_request(path, parameters)))
@@ -97,28 +138,35 @@ def preview(action: str, path: Path, parameters: dict[str, Any]) -> dict[str, An
         status = launcher.install(str(executable), str(path), str(destination), apply=False)
         return {"status": status, "target": file_identity(executable), "destination": file_identity(destination)}
     config = load_cluster_config(path)
-    removable = lifecycle.units_are_removable(config)
-    return {"removable": removable is True, "hosts": len(config.hosts), "snapshot": snapshot(path),
+    units, refusal = worker_units(config)
+    return {"ready": refusal is None, **({"refusal": refusal} if refusal else {}),
+            "removable": refusal is None, "hosts": len(config.hosts), "units": units, "snapshot": snapshot(path),
             "scope": "Remove owned Worker services and units; preserve node pack, Python environments and models."}
 
 
 def execute(action: str, path: Path, parameters: dict[str, Any], reviewed: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Apply a reviewed plan; a StudioError from here says that nothing was changed."""
     if action == "setup":
         request = setup_request(path, parameters)
-        plan = build_setup_plan(request)
-        if setup_view(plan) != reviewed:
-            raise StudioError("operation_changed", "Setup probes or the exact config plan changed; review again.", 409)
-        outcome = run_setup(replace(request, apply=True, assume_yes=True), plan=plan)
+        with last_check():
+            plan = build_setup_plan(request)
+            if setup_view(plan) != reviewed:
+                raise StudioError("operation_changed", "Setup probes or the exact config plan changed; review again.", 409)
+        smoke = SetupSmoke(host.name for host in request.hosts)
+        outcome = run_setup(replace(request, apply=True, assume_yes=True), plan=plan, ops=SetupOps(run_smoke=smoke))
         return ("succeeded" if outcome.status == "succeeded" else "failed" if outcome.status == "failed" else "unknown",
-                {"source": "guided_setup", **outcome.as_dict()})
+                {"source": "guided_setup", **outcome.as_dict(), **({"smoke": smoke.evidence} if smoke.evidence else {})})
     if action == "launcher":
-        if preview(action, path, parameters) != reviewed:
-            raise StudioError("operation_changed", "Launcher identity changed after review.", 409)
+        with last_check():
+            if preview(action, path, parameters) != reviewed:
+                raise StudioError("operation_changed", "Launcher identity changed after review.", 409)
+        # The install can fail after it put the launcher in place, so its own errors are no refusal.
         value = launcher.install(parameters["executable"], str(path), parameters["destination"], apply=True)
         return "succeeded", {"source": "owned_launcher", "result": value}
-    with SetupConfigLock(path):
-        if snapshot(path) != reviewed["snapshot"]:
-            raise StudioError("config_changed", "Configuration identity changed after review.", 409)
+    with config_lock(path):
+        with last_check():
+            if snapshot(path) != reviewed["snapshot"]:
+                raise StudioError("config_changed", "Configuration identity changed after review.", 409)
         if action == "init":
             transaction = ConfigTransaction(path, reviewed["config_text"], read_snapshot(path), apply_config)
             try:
@@ -133,14 +181,18 @@ def execute(action: str, path: Path, parameters: dict[str, Any], reviewed: dict[
                 return "failed" if restored else "unknown", {"source": "config_transaction", "rollback_confirmed": restored}
             return "succeeded", {"source": "config_transaction", "config_digest": mutation.new_digest,
                                  "changed": mutation.changed, "durable": True}
-        config = load_cluster_config(path)
-        if not reviewed["removable"] or not lifecycle.units_are_removable(config):
-            raise StudioError("uninstall_ownership", "Worker unit ownership cannot be established.", 409)
-        original = read_snapshot(path)
+        with last_check():
+            config = load_cluster_config(path)
+            _units, refusal = worker_units(config)
+            if refusal or not reviewed["removable"]:
+                raise StudioError("uninstall_ownership", refusal or "Worker unit ownership cannot be established.", 409)
+            original = read_snapshot(path)
         if lifecycle.down(config) is not True:
-            return "unknown", {"source": "owned_uninstall", "step": "worker_stop", "config_retained": True}
+            return "unknown", {"source": "owned_uninstall", "step": "worker_stop", "config_retained": True,
+                               "recovery": told_in_output()}
         if lifecycle.uninstall_systemd(config) is not True:
-            return "unknown", {"source": "owned_uninstall", "step": "unit_removal", "config_retained": True}
+            return "unknown", {"source": "owned_uninstall", "step": "unit_removal", "config_retained": True,
+                               "recovery": told_in_output()}
         removed = remove_exact_config(original) if parameters["remove_config"] else False
         return ("unknown" if parameters["remove_config"] and not removed else "succeeded",
                 {"source": "owned_uninstall", "services_removed": True, "config_removed": removed})

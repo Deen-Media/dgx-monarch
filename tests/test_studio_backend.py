@@ -366,7 +366,7 @@ def test_authority_is_rechecked_after_waiting_for_operation_lock(store):
         ops.execution_lock.release()
         await asyncio.gather(*ops.tasks)
         assert not driver.calls
-        assert store.get("operations", result["id"])["state"] == "unknown"
+        assert store.get("operations", result["id"])["state"] == "failed"
     asyncio.run(scenario())
 
 

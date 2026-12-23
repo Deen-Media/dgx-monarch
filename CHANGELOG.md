@@ -4802,6 +4802,27 @@ sections after them list every change.
   MiB limit says so. On a driver without the prompt cancel route, cancelling a
   queued job deletes it from the queue as documented, where a 405 answer left
   it to render ([Studio](docs/STUDIO.md#keep-studio-running)).
+- Fix: a Studio operation that a check refused before it changed anything, for
+  example because the config or the plan changed after the review, a file it
+  checks was gone or another `dgxm` command held the config lock, records
+  failed with the reason, where it recorded unknown with a code. An outcome
+  nobody saw stays unknown and keeps the known cause. Worker, reap and doctor
+  repair receipts keep the last 200 lines the command printed, cleaned; they
+  kept an exit code only. An uninstall review names the hosts that hold it
+  back. A Sol review without idle maintenance is refused before it stages
+  packages, and staging of an apply that was refused is removed at the next
+  review. Gate reports past 4,096 rows keep the newest and count the rest,
+  where they kept the oldest. Guided setup's cluster smoke runs in a process of
+  its own: it ran inside the companion, so after one failed attach the check of
+  every later setup with verify on ended as unknown, with the config and Worker
+  service left in place, until Studio restarted. `dgxm studio up`, `open` and
+  `token --rotate` accept a service whose state directory is on a file server
+  with a clock behind this host's. Checked with stand-ins on the CPU; a failed
+  attach followed by a second setup on two machines, and a start on such a file
+  server, are **NOT RUN** ([TROUBLESHOOTING #124](docs/TROUBLESHOOTING.md#124-studio-refuses-a-submission-retry-upload-cancellation-operation-or-update)).
+- Fix: a cleaned receipt note shows a path as one `[path redacted]` when a
+  folder in it has a hyphen or a part of it reads as a host name. It was cut in
+  pieces and read, for example, `[path redacted] redacted]`.
 - Fix: a Studio gate operation's `timeout_s` and a reap's `grace_s` are now
   at most 86400 seconds. A management number too large for a float (a 310-digit integer, say) is a
   field refusal (HTTP 400) in place of an HTTP 500. Studio's status report

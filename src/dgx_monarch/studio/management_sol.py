@@ -4,7 +4,8 @@ A Sol install review stages a pip resolution and wheel build on every host.
 Studio reuses the staging of a live review of the same plan rather than
 building another, and removes staging that only its own abandoned reviews
 used: reviews that expired or that a newer review of the same plan replaced,
-with no apply ever started from them.
+with no apply ever started from them, and reviews whose apply was refused
+before it changed a host.
 """
 from __future__ import annotations
 
@@ -21,6 +22,8 @@ from .contracts import StudioError, digest, timestamp
 from .store import Store
 
 REVIEW_SCAN = 256
+IDLE_REQUIRED = ("Explicit idle-maintenance authority is required: close ComfyUI, settle actors, "
+                 "then review again with idle_maintenance on.")
 
 
 def allowed_names(values: list[str]) -> list[str]:
@@ -32,10 +35,11 @@ def allowed_names(values: list[str]) -> list[str]:
 
 def read_plans(config: ClusterConfig, token: str, allowed: list[str], action: str) -> dict[str, Any]:
     plans = {}
-    for host in config.hosts:
+    for place, host in enumerate(config.hosts, 1):
         result = sol_install._host(config, host, action, token, allowed)
         if result is None or result.get("status") != "ok":
-            raise StudioError("sol_plan", "Sol plan is incomplete; private staging is retained without package apply.", 409)
+            raise StudioError("sol_plan", f"The staged Sol plan could not be read back on host {place} in cluster.toml order "
+                              f"({sol_install.refusal_reason(result)}); no package was applied.", 409)
         plans[host.name] = result["plan"]
     return plans
 
@@ -131,6 +135,12 @@ def _live(review: dict[str, Any], reviews: list[dict[str, Any]], now: float) -> 
                    for other in reviews)
 
 
+def _refused(documents: list[dict[str, Any]]) -> set[str]:
+    """The applies that were refused before they changed a host: they used no staging."""
+    return {document["id"] for document in documents if document.get("review_id") and document.get("state") == "failed"
+            and isinstance(document.get("receipt"), dict) and "refusal" in document["receipt"]}
+
+
 def reusable_token(documents: list[dict[str, Any]], allowed: list[str], identity: str, now: float) -> str | None:
     """The token of the newest live review of this exact plan."""
     reviews = _reviews(documents)
@@ -160,13 +170,16 @@ def abandoned_tokens(documents: list[dict[str, Any]], now: float, config: Cluste
     hosts hold the staging, so only they can say it is gone. The filter comes
     before the bound, so another list's tokens never crowd this one's out.
     """
-    applied = {_plan(document).get("token") for document in documents if document.get("review_id")}
+    refused = _refused(documents)
+    applied = {_plan(document).get("token") for document in documents
+               if document.get("review_id") and document["id"] not in refused}
     reviews = _reviews(documents)
     grouped: dict[str, list[dict[str, Any]]] = {}
     for review in reviews:
         grouped.setdefault(_plan(review)["token"], []).append(review)
     tokens = [token for token, group in grouped.items()
-              if token not in applied and not any(review.get("consumed_by") or review.get("staging_discard") for review in group)
+              if token not in applied and not any(review.get("staging_discard") for review in group)
+              and all(not review.get("consumed_by") or review["consumed_by"] in refused for review in group)
               and not any(_live(review, reviews, now) for review in group)
               and (config is None or all(_staged_on(review, config) for review in group))]
     return sorted(tokens)[:sol_staging.DISCARD_LIMIT]
@@ -215,7 +228,7 @@ def review_install(store: Store, config: ClusterConfig, parameters: dict[str, An
 
 def execute(action: str, config: ClusterConfig, parameters: dict[str, Any], reviewed: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     if parameters["idle_maintenance"] is not True:
-        raise StudioError("idle_maintenance", "Explicit idle-maintenance authority is required; close ComfyUI and settle actors first.", 409)
+        raise StudioError("idle_maintenance", IDLE_REQUIRED, 409)
     if reviewed.get("ready") is False:
         raise StudioError("sol_plan", "The reviewed plan is incomplete and cannot be applied.", 409)
     rows: list[dict[str, Any]] = []

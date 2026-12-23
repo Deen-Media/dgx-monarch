@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from dgx_monarch.studio import launch, sign_in, unit, unit_state
+from dgx_monarch.studio import launch, sign_in, state_clock, unit, unit_state
 from dgx_monarch.studio.tunnel import (
     BAD_HOST,
     BROWSE,
@@ -70,6 +70,7 @@ class Rig:
         monkeypatch.chdir(self.work)
         monkeypatch.setattr(unit_state, "_monotonic", lambda: MONO)
         monkeypatch.setattr(unit_state, "_realtime", lambda: NOW)
+        monkeypatch.setattr(state_clock, "written_ns", lambda directory: int(NOW * 1e9))
         self.status: unit_state.UnitStatus | None = None
         self.status_calls = 0
         monkeypatch.setattr(unit_state, "unit_status", self._unit_status)

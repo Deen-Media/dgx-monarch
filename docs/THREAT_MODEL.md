@@ -310,14 +310,15 @@ Interface isolation provides this boundary's protection.
 NCCL, Gloo, UCX, RDMA, and upstream torchmonarch are also trusted
 dependencies at this boundary.
 
-The setup and update cluster smoke runs as a transient client at this
-boundary. It attaches a data-parallel ProcMesh, establishes NCCL, checks
-all-rank source and status evidence, and retires only the ProcMesh it owns
-through the typed mesh recycle transaction. Cleanup never calls the broad
-`hosts.shutdown()` API. Normal attach auto-heal may restart an unhealthy Worker
-service as part of an already authorized setup or update. Those
-ownership checks limit accidental teardown; they do not authenticate the fabric
-peer or sandbox actor code.
+The setup and update cluster smoke runs as a transient client at this boundary,
+in a process that ends with it; a setup applied in Studio starts one for it, so
+the companion is never that client. The smoke attaches a data-parallel
+ProcMesh, establishes NCCL, checks all-rank source and status evidence, and
+retires only the ProcMesh it owns through the typed mesh recycle transaction.
+Cleanup never calls the broad `hosts.shutdown()` API. Normal attach auto-heal
+may restart an unhealthy Worker service as part of an already authorized setup
+or update. Those ownership checks limit accidental teardown; they do not
+authenticate the fabric peer or sandbox actor code.
 
 ### CLI operator workflows
 

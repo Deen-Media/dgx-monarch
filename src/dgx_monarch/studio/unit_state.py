@@ -28,6 +28,7 @@ from typing import Any, Literal
 
 from .contracts import StudioError
 from .driver_service import _direct_command, _others_can_write, listen_endpoint, origin_mismatch
+from .state_clock import FilesBehind
 from .unit import (
     DRIVER_UNIT_NOTE,
     DRIVER_UNIT_ORIGIN,
@@ -164,7 +165,7 @@ def started_at(status: UnitStatus) -> float:
 
 
 def _ready(state: Path, status: UnitStatus, *, management: bool, after_monotonic: float | None,
-           previous_token: str | None) -> bool:
+           previous_token: str | None, behind: Callable[[], int]) -> bool:
     from .sign_in import OWNER_FILE, SIGN_IN_FILE, read_sign_in_page, read_token_file
 
     if not unit_active(status) or status.main_pid <= 0 or status.start_monotonic_us <= 0:
@@ -179,11 +180,11 @@ def _ready(state: Path, status: UnitStatus, *, management: bool, after_monotonic
         page = None if management else read_sign_in_page(state / SIGN_IN_FILE)
     except StudioError:
         return False
-    if token is None or token[1] < floor_ns:
+    if token is None or token[0] == previous_token or (page is None and not management):
         return False
-    if previous_token is not None and token[0] == previous_token:
-        return False
-    return management or (page is not None and page[1] >= floor_ns)
+    written = token[1] if page is None else min(token[1], page[1])
+    # The clocks are compared only for a file that reads as too old: a file server may date it behind this host.
+    return written >= floor_ns or written + behind() >= floor_ns
 
 
 def wait_ready(state: Path, *, management: bool, after_monotonic: float | None, previous_token: str | None,
@@ -197,14 +198,14 @@ def wait_ready(state: Path, *, management: bool, after_monotonic: float | None, 
     time like every ``run`` default here, so a test's replacement applies.
     """
     status_fn = status_fn or unit_status
-    deadline = _monotonic() + timeout
+    deadline, behind = _monotonic() + timeout, FilesBehind(state, _realtime)
     while True:
         status = status_fn()
         if status is not None:
             if status.active_state == "failed" or (after_monotonic is not None and status.active_state == "inactive"):
                 return "failed"
             if _ready(state, status, management=management, after_monotonic=after_monotonic,
-                      previous_token=previous_token):
+                      previous_token=previous_token, behind=behind):
                 return "ready"
         if _monotonic() >= deadline:
             return "unknown"

@@ -11,6 +11,10 @@ from ..gate_contexts import context_label, latest_by_context
 from ..gate_ledger import GateLedger
 from .contracts import StudioError, digest
 from .management_config import absolute
+from .operation_receipts import last_check
+
+# The rows of one report. A longer list is cut, so a caller whose rows can be more says which it keeps.
+ROW_LIMIT = 4096
 
 
 def safe_report(value: Any, depth: int = 0) -> Any:
@@ -22,7 +26,7 @@ def safe_report(value: Any, depth: int = 0) -> Any:
     if value is None or type(value) in {bool, int, float}:
         return value
     if isinstance(value, list):
-        return [safe_report(item, depth + 1) for item in value[:4096]]
+        return [safe_report(item, depth + 1) for item in value[:ROW_LIMIT]]
     if isinstance(value, dict):
         return {sanitize_note(str(key)): safe_report(item, depth + 1) for key, item in list(value.items())[:256]}
     return None
@@ -60,21 +64,27 @@ def command_report(action: str, retained: bytes) -> dict[str, Any] | None:
     return {**report, "fp8_matrix_mult": setting} if setting is not None else report
 
 
+def newest(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """The newest of these rows, which come oldest first, and how many older ones the report leaves out."""
+    return {"rows": safe_report(rows[-ROW_LIMIT:]), "omitted_rows": max(0, len(rows) - ROW_LIMIT)}
+
+
 def gate_plan(action: str, parameters: dict[str, Any]) -> dict[str, Any]:
     ledger = GateLedger(str(absolute(parameters["report_dir"])))
     entries, damage = ledger.entries_with_integrity()
     if action == "gate.inspect":  # one row per combination and context, where its verdict holds
         latest = [{**entry, "context": context_label(context)} for (_key, context), entry
                   in latest_by_context(trust_rows(ledger.entries())).items()]
-        return {"rows": safe_report(latest), "damage_line": damage, "ledger_digest": digest(entries)}
+        return {**newest(latest), "damage_line": damage, "ledger_digest": digest(entries)}
     orphans, inert = gate_repair.find_orphans(entries)
-    return {"rows": safe_report([{"line": line, "entry": row, "contexts": contexts} for line, row, contexts in orphans]),
+    return {**newest([{"line": line, "entry": row, "contexts": contexts} for line, row, contexts in orphans]),
             "inert_rows": inert, "damage_line": damage, "ledger_digest": digest(entries),
             "scope": "Append only INCONCLUSIVE terminal rows; never authorize a previously refused context."}
 
 
 def gate_execute(action: str, parameters: dict[str, Any], reviewed: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    current = gate_plan(action, parameters)
+    with last_check():
+        current = gate_plan(action, parameters)
     if action == "gate.repair.apply":
         if current != reviewed:
             raise StudioError("gate_changed", "Gate ledger changed since review; prepare another repair.", 409)

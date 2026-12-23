@@ -54,7 +54,7 @@ def test_dispatch_uses_local_adapter_only_without_explicit_config(tmp_path, monk
 
         async def spawn(argv0, *args, **kwargs):
             calls.append(list(args))
-            return SimpleNamespace(pid=123, stdout=None, wait=wait)
+            return SimpleNamespace(pid=123, stdout=None, stderr=None, wait=wait)
 
         monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
         await operations.execute_owned({"id": "operation", "action": action, "parameters": {"grace_s": 2.5}})

@@ -155,11 +155,14 @@ review. Leave key and id empty to list them; with one pending request the
 review selects it. Studio offers accept only; dismiss, revoke and the automatic
 rescue setting stay in the ComfyUI panel. The driver's waiver ledger records a
 Studio accept with `consent_source` set to `studio`, where a panel click
-records `panel`. A Sol install review with no plan token reuses the staging of
-a live review of the same plan. Each review first removes, on every host,
-staging that only expired or replaced Studio reviews used; staging an apply
-used and staging for a token you supplied stay. Staging sits under the SSH
-user's home on each host, so a review removes it after the interpreter, a
+records `panel`. A Sol install or Sol smoke review without `idle_maintenance`
+on is refused before it reaches a host. A Sol install review with no plan token
+reuses the staging of a live review of the same plan. Each review first
+removes, on every host, staging that only expired or replaced Studio reviews
+used, or a review whose apply was refused before it changed a host; staging any
+other apply used and staging for a token you supplied stay. Staging sits under
+the SSH user's home on each host, so a review removes it after the interpreter,
+a
 Worker address or the host order changed. Staging made on other machines,
 another host's SSH name or user, is left alone and listed as `other_hosts`,
 never as removed: only those machines hold it, and a review that reaches them
@@ -167,6 +170,30 @@ again removes it. A gate operation's `timeout_s` is at most 86400 seconds, so a
 gate run that hangs frees Studio's locks within a day, and a reap's `grace_s`
 is at most 86400 seconds. The status operation's report keeps the
 `fp8_matrix_mult` setting and its source, as `dgxm status --json` prints them.
+Gate inspect and gate repair preview list at most 4,096 rows, the newest ones,
+and `omitted_rows` counts the older ones left out. An uninstall review that
+cannot be applied says which hosts, by their place in cluster.toml, did not
+answer or hold a Worker unit that dgxm does not manage; the companion's own
+output names each cause. A setup with verify on runs the cluster smoke in a
+process of its own for at most 600 seconds and keeps its result under `smoke`,
+so the companion never becomes a client of the Workers and a failed attach does
+not hold back the next setup.
+
+An action refused by a check just before it acts records failed with the reason
+under `refusal`, and nothing was changed: the unit, the configuration, the plan
+or the companion's authority changed after the review, a file the check reads
+is gone or cannot be used, or another `dgxm` command holds the configuration's
+lock. Review it again. Guided setup takes that lock and looks at the hosts once
+more itself; when one of these two refuses, the receipt names the reason under
+`failure`, as `config_lock_unavailable` or `live_readiness_changed`, and
+nothing was changed either. Once an action began, a result Studio cannot
+confirm records unknown, with the cause it knows under `reason`. A command
+without a report of its own, such as a Worker start, a reap or a doctor repair,
+leaves the last 200 lines it printed under `output`, cleaned of addresses and
+paths; `complete` says whether they are all of them. A host whose name the
+cleaning would redact, such as `spark-b`, is named there by its place in
+cluster.toml, counted from 1. Status and doctor leave their error lines there
+when no report came.
 
 The optional `--driver-service` setting names an already installed owner-managed
 ComfyUI systemd user unit. It neither installs a unit nor grants permissions.
@@ -358,7 +385,9 @@ The other actions:
   not reach the service.
 - `dgxm studio open` prints the sign-in link of the running Studio and opens it
   when this session has a display. While the service is starting it waits up to
-  30 seconds for a sign-in page newer than the service's start.
+  30 seconds for a sign-in page newer than the service's start. When the state
+  directory is on a file server whose clock is behind this host's, `up`, `open`
+  and `token --rotate` allow for the difference.
 - `dgxm studio token` prints where the token file is. `--value` also prints the
   token itself, on a terminal only. `--rotate` restarts the service for a new
   token; tabs signed in with the old one need the new link.
