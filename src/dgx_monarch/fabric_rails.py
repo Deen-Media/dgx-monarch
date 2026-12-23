@@ -107,7 +107,7 @@ def fixup_fabric_ifaces(env: dict[str, str], sys_root: str = "/sys") -> tuple[di
 
     A selector that selects an active interface passes through unchanged.
     Otherwise sysfs supplies the active RDMA rails used to rewrite socket and
-    HCA variables. The note is empty only when a selected interface is up or
+    HCA variables, a rail that a ``^`` selector excludes included. The note is empty only when a selected interface is up or
     the selector is unset.
     """
     want = env.get("NCCL_SOCKET_IFNAME", "")

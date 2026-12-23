@@ -84,6 +84,27 @@ def test_an_nccl_selector_whose_interfaces_are_all_down_or_absent_is_repaired(tm
     assert f"{selector!r} is {state}" in note
 
 
+def test_an_exclusion_holds_only_while_an_interface_it_allows_is_up(tmp_path):
+    """With the one allowed interface down, the repair takes the excluded rails and says which."""
+    from pathlib import Path
+
+    root = _fake_sysfs(tmp_path, {"mlx5_0": "rail0", "mlx5_1": "rail1"}, up={"rail0", "rail1"})
+    allowed = tmp_path / "class" / "net" / "eth7"
+    allowed.mkdir()
+    (allowed / "operstate").write_text("down\n")
+    env = {"NCCL_SOCKET_IFNAME": "^rail", "UCX_NET_DEVICES": "eth7", "NCCL_IB_HCA": "^mlx5"}
+
+    healed, note = fixup_fabric_ifaces(env, root)
+
+    assert healed == {"NCCL_SOCKET_IFNAME": "rail0", "UCX_NET_DEVICES": "rail0", "NCCL_IB_HCA": "mlx5_0,mlx5_1"}
+    assert "'^rail' is not up" in note and "rail0" in note and "rail1" in note
+    guide = (Path(__file__).parents[1] / "docs" / "CLUSTER.md").read_text(encoding="utf-8")
+    assert "exclusion holds only while an interface it allows is up" in " ".join(guide.split())
+
+    (allowed / "operstate").write_text("up\n")
+    assert fixup_fabric_ifaces(env, root) == (env, "")
+
+
 def test_nccl_selected_follows_nccls_own_rules():
     names = ["eth0", "eth1", "eth10", "lo", "docker0"]
     assert nccl_selected("eth1", names) == ["eth1", "eth10"]

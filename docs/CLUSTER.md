@@ -702,7 +702,13 @@ RDMA rails it finds up and logs a warning; `dgxm doctor` warns when the same
 holds on the host it runs on. The value is read as NCCL reads it: a
 comma-separated list of name prefixes, `=` before the list for exact names,
 `^` before it to exclude what it names. A selector that selects an interface
-that is up, such as `=eth7`, `eth` or `^docker,lo`, is left as written.
+that is up, such as `=eth7`, `eth` or `^docker,lo`, is left as written. An
+exclusion holds only while an interface it allows is up. When none is, the
+rewrite takes every RDMA rail that is up, one your selector excludes included,
+and the warning names the rails it took. To keep a rail out of NCCL for good,
+take its link down on that host. The `RDMA rails` row of `dgxm doctor` then
+warns, and names the cable, if fewer rails are up than the profile names: that
+is expected here.
 
 `NCCL_PROTO` is not an operator fabric-profile knob; every configured value
 is rejected. Leave it unset. `LL` breaks
