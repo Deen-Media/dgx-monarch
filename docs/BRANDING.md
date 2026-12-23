@@ -55,7 +55,7 @@ on the bundle you intend to ship, with any WebDriver BiDi client:
 
    ```bash
    SHOT="$HOME/.local/state/dgxm-studio-fixture/screenshot"
-   mkdir -p "$SHOT/profile" && chmod 700 "$HOME/.local/state/dgxm-studio-fixture" "$SHOT" "$SHOT/profile"
+   (umask 077; mkdir -p "$SHOT/profile") && chmod 700 "$HOME/.local/state/dgxm-studio-fixture" "$SHOT" "$SHOT/profile"
    ```
 
    Run steps 3 to 5 from the repository root, each in its own terminal with

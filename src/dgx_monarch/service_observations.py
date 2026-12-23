@@ -41,6 +41,8 @@ def observe(config: ClusterConfig) -> list[dict]:
         health = passive_worker_health(config, host, runner=run_on_host, timeout=timeout)
         rows.append({
             "ordinal": ordinal,
+            # Which Worker this is: a reader's own cluster.toml can hold other hosts in another order.
+            "address": host.address,
             "running": health.get("running"),
             "listening": health.get("listening"),
             "healthy": health.get("healthy"),

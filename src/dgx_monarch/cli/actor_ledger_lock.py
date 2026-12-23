@@ -24,6 +24,7 @@ import time
 from collections.abc import Callable, Iterator
 
 from ..log import get_logger
+from .private_group import make_private_directories
 
 log = get_logger(__name__)
 
@@ -34,7 +35,6 @@ LOCK_SUFFIX = ".lock"
 # long means a holder is stopped or the folder is unusable.
 LOCK_WAIT_S = 3.0
 _LOCK_TRY_S = 0.05
-_DIR_MODE = 0o700
 _FILE_MODE = 0o600
 
 
@@ -45,7 +45,7 @@ def lock_path(target: str) -> str:
 
 def _open(target: str) -> int | None:
     try:
-        os.makedirs(os.path.dirname(target) or ".", mode=_DIR_MODE, exist_ok=True)
+        make_private_directories(os.path.dirname(target) or ".")
         return os.open(lock_path(target),
                        os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0), _FILE_MODE)
     except OSError:

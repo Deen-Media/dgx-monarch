@@ -115,11 +115,11 @@ def shipped_files() -> frozenset[tuple[str, str]]:
                      for row in rows if isinstance(row, Mapping))
 
 
-def _pins_attention(path: str) -> bool:
+def _pins_attention(path: str, *, lora: bool = False) -> bool:
     """Whether the file pins an approximate attention kernel (attention_pins.py), from its header."""
     from ..attention_pin_scope import file_has_approximate_pin
 
-    return file_has_approximate_pin(path)
+    return file_has_approximate_pin(path, lora=lora)
 
 
 def _loras_pin(loras: tuple[str, ...]) -> bool:
@@ -129,7 +129,7 @@ def _loras_pin(loras: tuple[str, ...]) -> bool:
     for name in loras:
         try:
             path = folder_paths.get_full_path("loras", name)
-            if not path or _pins_attention(str(path)):
+            if not path or _pins_attention(str(path), lora=True):
                 return True
         except Exception:  # a LoRA that cannot be read could pin anything
             return True

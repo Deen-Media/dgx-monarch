@@ -193,7 +193,9 @@ allowed_names={{'reservation.json','slot.json','mutation.lock','closed.json','ve
                'stop-intent.json','unit.tmp','live.tmp','enable.tmp','removed-unit_tmp','removed-live_tmp','removed-enable_tmp',
                'objects.json'}}
 # A cleanup renames the checked transaction here before it removes anything, so
-# one cut off part way is found and finished by the next, with no step by hand.
+# one cut off part way is finished by the next cleanup of the same setup run.
+# A later run has a token of its own and does not look here: what a power loss
+# or a killed setup leaves blocks nothing and can be removed by hand.
 tomb=home/f'.local/state/dgx-monarch/.setup-cleanup-{{sys.argv[2]}}-{{sys.argv[3]}}'
 def remove_created(created):
  for row in reversed(created):

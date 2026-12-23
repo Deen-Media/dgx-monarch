@@ -20,8 +20,9 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -52,7 +53,7 @@ ACTIVE_STATES = frozenset({"active", "activating", "reloading", "deactivating"})
 LOCK_FILE = "companion.lock"
 UNIT_LOCK_FILE = "studio-unit.lock"
 _STATUS_PROPERTIES = ("LoadState", "ActiveState", "SubState", "MainPID", "ControlGroup", "FragmentPath",
-                      "ExecMainStartTimestampMonotonic")
+                      "ExecMainStartTimestampMonotonic", "ExecMainStartTimestamp")
 
 # Clocks and kernel trees are read through these names, so a test replaces
 # them without reading the machine's clocks, control groups or processes.
@@ -76,16 +77,20 @@ class UnitStatus:
     control_group: str
     fragment_path: str
     start_monotonic_us: int
+    start_epoch: float | None  # the wall clock at the start, as systemd recorded it, when it can be read
 
 
 def show_unit(properties: Sequence[str], *, unit: str = UNIT_NAME, run: Run | None = None,
               timeout: float = 10.0) -> dict[str, str] | None:
-    """The named properties of a user unit, or ``None`` when the user manager does not answer."""
+    """The named properties of a user unit, or ``None`` when the user manager does not answer.
+
+    systemctl prints a wall-clock time in its own zone, so it gets UTC: ``Sat 2026-01-31 10:00:00 UTC``.
+    """
     run = run or subprocess.run
     try:
         result = run(["systemctl", "--user", "show", "--no-pager", "--property=" + ",".join(properties), "--", unit],
-                     stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
-                     timeout=timeout, check=False)
+                     env={**os.environ, "TZ": "UTC"}, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                     errors="replace", timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if result.returncode != 0:
@@ -116,6 +121,15 @@ def user_manager(*, run: Run | None = None,
     return "ok" if result.returncode == 0 else "absent"
 
 
+def _recorded_epoch(value: str) -> float | None:
+    """The epoch of a wall-clock time from ``show_unit``; ``None`` for no time (empty or ``n/a``) or another form."""
+    try:
+        _weekday, date, clock, zone = value.split()
+        return datetime.fromisoformat(f"{date}T{clock}+00:00").timestamp() if zone == "UTC" else None
+    except ValueError:
+        return None
+
+
 def unit_status(*, run: Run | None = None) -> UnitStatus | None:
     """The Studio unit's state, or ``None`` when the user manager does not answer in 10 seconds."""
     fields = show_unit(_STATUS_PROPERTIES, run=run)
@@ -127,6 +141,7 @@ def unit_status(*, run: Run | None = None) -> UnitStatus | None:
             main_pid=int(fields["MainPID"] or 0), control_group=fields["ControlGroup"],
             fragment_path=fields["FragmentPath"],
             start_monotonic_us=int(fields["ExecMainStartTimestampMonotonic"] or 0),
+            start_epoch=_recorded_epoch(fields["ExecMainStartTimestamp"]),
         )
     except ValueError:
         return None
@@ -137,18 +152,28 @@ def unit_active(status: UnitStatus) -> bool:
     return status.active_state in ACTIVE_STATES
 
 
+def started_at(status: UnitStatus) -> float:
+    """The main process's start in wall time, to compare with its files and its journal lines.
+
+    This is the time systemd recorded, in whole seconds. The time the clocks give now is later than
+    that by every suspend and every forward clock step since the start, so it counts only when it is
+    the earlier one, because the clock was set back after the start, or the only one.
+    """
+    now = status.start_monotonic_us / 1_000_000 + _realtime() - _monotonic()
+    return now if status.start_epoch is None else min(status.start_epoch, now)
+
+
 def _ready(state: Path, status: UnitStatus, *, management: bool, after_monotonic: float | None,
            previous_token: str | None) -> bool:
     from .sign_in import OWNER_FILE, SIGN_IN_FILE, read_sign_in_page, read_token_file
 
     if not unit_active(status) or status.main_pid <= 0 or status.start_monotonic_us <= 0:
         return False
-    start = status.start_monotonic_us / 1_000_000
-    if after_monotonic is not None and start <= after_monotonic:
+    if after_monotonic is not None and status.start_monotonic_us / 1_000_000 <= after_monotonic:
         return False
-    # The main process start in wall time, less one second of slack; a page left
-    # by a crashed process is older, because a restart waits RestartSec=3.
-    floor_ns = int((start + _realtime() - _monotonic() - 1.0) * 1_000_000_000)
+    # The main process start less one second of slack; a page left by a crashed
+    # process is older, because a restart waits RestartSec=3.
+    floor_ns = int((started_at(status) - 1.0) * 1_000_000_000)
     try:
         token = read_token_file(state / OWNER_FILE)
         page = None if management else read_sign_in_page(state / SIGN_IN_FILE)
@@ -472,12 +497,3 @@ def remove_leftovers(state: Path) -> list[Path]:
             if sign_in.remove_matching(path, pattern):
                 removed.append(path)
     return removed
-
-
-def specifier_values(environ: Mapping[str, str]) -> tuple[str, str, str]:
-    """``HOME``, ``USER`` and ``XDG_RUNTIME_DIR`` as the user manager fills ``%h``, ``%u`` and ``%t``."""
-    import pwd
-
-    entry = pwd.getpwuid(os.getuid())
-    runtime = environ.get("XDG_RUNTIME_DIR", "") or f"/run/user/{os.getuid()}"
-    return entry.pw_dir, entry.pw_name, runtime

@@ -19,12 +19,15 @@ list check alone, for payloads that keep their own group test.
 The Worker's lock folders (``~/.local``, ``~/.local/state`` and
 ``~/.local/state/dgx-monarch``) stay strictly private: the generation helper
 inside every installed Worker unit checks them that way, and its bytes cannot
-change.
+change. So every command that may be the first to create one of them creates
+each missing level without group write, whatever the umask;
+``make_private_directories`` does that for a command with no walk of its own.
 """
 from __future__ import annotations
 
 import inspect
 import os
+from pathlib import Path
 
 
 def has_access_list(where):
@@ -58,6 +61,24 @@ def others_can_write(info: os.stat_result, where) -> bool:
     except KeyError:
         return True
     return bool((members | set(group.gr_mem)) - {user}) or has_access_list(where)
+
+
+def make_private_directories(path: Path | str) -> None:
+    """Create each missing directory down to ``path`` with mode 0700.
+
+    ``mkdir(parents=True, mode=0o700)`` and ``os.makedirs`` give that mode to
+    the last directory alone: the others take the umask, 0775 on Ubuntu.
+    """
+    missing: list[Path] = []
+    probe = Path(path)
+    while not os.path.lexists(probe) and probe != probe.parent:
+        missing.append(probe)
+        probe = probe.parent
+    for entry in reversed(missing):
+        try:
+            os.mkdir(entry, 0o700)
+        except FileExistsError:
+            pass
 
 
 ACCESS_LIST_SOURCE = inspect.getsource(has_access_list)

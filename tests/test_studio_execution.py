@@ -13,6 +13,7 @@ from PIL import Image
 from dgx_monarch.studio.contracts import StudioError
 from dgx_monarch.studio.experiments import GridExperiments
 from dgx_monarch.studio.history import page_artifacts, page_jobs
+from dgx_monarch.studio.job_artifacts import import_artifacts
 from dgx_monarch.studio.jobs import Jobs
 from dgx_monarch.studio.live_preview import accept_preview, parse_frame, preview_frame
 from dgx_monarch.studio.store import Store
@@ -251,6 +252,23 @@ def test_history_keyset_filtering_retains_all_pages_and_literal_search(store):
         page_artifacts(store, {"cursor": cursor, "q": "changed"})
     saved_job(store)
     assert page_jobs(store, {"status": "queued"})["items"][0]["id"] == "job"
+
+
+@pytest.mark.parametrize("typed", [
+    "\u043c\u0430\u044f\u043a", "\u706f\u5854", "caf\u00e9", "\U0001f5fc", 'a "quoted" sign', "\\(style\\)", "at dusk",
+])
+def test_job_search_and_the_model_filters_find_text_as_it_is_typed(store, typed):
+    prompt = ('\u043c\u0430\u044f\u043a \u706f\u5854 caf\u00e9 \U0001f5fc a "quoted" sign it\'s \\(style\\) at dusk')
+    models = [{"node_id": "1", "input": "unet_name", "name": typed + ".safetensors"}]
+    submission = {"effective": {"values": {"root:1:text": prompt}}, "requested": {}, "model_identities": models}
+    store.create("jobs", {"id": "match", "state": "queued", "created_at": 1, "submission": submission})
+    store.create("jobs", {"id": "other", "state": "queued", "created_at": 2, "submission": {
+        "effective": {"values": {"root:1:text": "a plain sign"}}, "requested": {}, "model_identities": []}})
+    import_artifacts(store, "match", {"9": {"images": [{"filename": "a.png"}]}})
+    import_artifacts(store, "other", {"9": {"images": [{"filename": "b.png"}]}})
+    for query in ({"q": typed}, {"model": typed}, {"q": typed, "model": typed}):
+        assert [row["id"] for row in page_jobs(store, query)["items"]] == ["match"], query
+        assert [row["job_id"] for row in page_artifacts(store, query)["items"]] == ["match"], query
 
 
 def test_live_previews_require_prompt_metadata_and_do_not_become_final_outputs(store, monkeypatch):

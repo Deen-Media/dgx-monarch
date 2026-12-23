@@ -171,10 +171,21 @@ def test_a_revoke_forgets_the_local_allowed_row_for_its_key():
     assert "delete justAccepted[row.key]" in done
 
 
+def test_a_click_waits_longer_than_the_route_that_answers_it():
+    """The route can save a click until its own deadline. A panel that gave up
+    first would say "Could not allow" of a consent the driver then saves."""
+    from dgx_monarch.nodes import consent_routes, routes
+
+    waits = {name: int(ms) for name, ms in re.findall(
+        r"^const (\w*POST_TIMEOUT_MS) = (\d+);", CONSENT.read_text(), re.M)}
+    assert waits["POST_TIMEOUT_MS"] > consent_routes._ACTION_TIMEOUT_S * 1000
+    assert waits["ACTION_POST_TIMEOUT_MS"] > routes._RECYCLE_TIMEOUT_S * 1000
+
+
 def test_an_action_card_is_server_driven_and_waits_as_long_as_its_reset():
     """The Old model in the way card: its checkbox and its button come from the
     server (card.runs, card.always), and its accept waits out the reset's 260 s
-    server deadline rather than the 15 s a consent click gets."""
+    server deadline rather than the 30 s a consent click gets."""
     source = CONSENT.read_text()
     assert "clear-retry" not in source
     assert "card.runs && card.always" in source

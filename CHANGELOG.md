@@ -20,25 +20,26 @@ host. Before the update, install `nvidia-ml-py` into the driver's Python and
 into the Python cluster.toml names on every Worker host: neither update mode
 installs it, and an update to this pin stops before any change until every
 Python holds it. The 1.4.0 updater names only the first Python that lacks
-it, so install it on every one before you start; this release's updater
-names each
-([INSTALL](docs/INSTALL.md#upgrading-from-140)). The xFuser
-requirement now admits stock xFuser 0.8.0 beside the patched build 1.4.0
-installed, so the first update from 1.4.0 keeps the xFuser you have. Stock
-xFuser 0.8.0 goes in after that update, never before it: the 1.4.0 updater's
-verified mode refuses the `tests/conftest.py` it shares with torchmonarch
-([TROUBLESHOOTING #104](docs/TROUBLESHOOTING.md#104-worker-setup-refuses-the-installed-xfuser-or-doctor-warns-about-it)).
+it, so install it on every one before you start; this release's updater names
+each ([INSTALL](docs/INSTALL.md#upgrading-from-140)). Before the update, also
+check that an installed `sageattention` imports and passes `dgxm doctor`, and
+that no Worker unit has a drop-in or another file, such as a renamed copy, in
+your account's drop-in folders for it: a broken `sageattention` makes a
+verified update from 1.4.0 go back to 1.4.0 and name no cause, and such a file
+stops a plain update at its Worker restart, half done
+([INSTALL](docs/INSTALL.md#upgrading-from-140)). The xFuser requirement now
+admits stock xFuser 0.8.0 beside the patched build 1.4.0 installed, so the
+first update from 1.4.0 keeps the xFuser you have. Stock xFuser 0.8.0 goes in
+after that update, never before it: the 1.4.0 updater's verified mode refuses
+the `tests/conftest.py` it shares with torchmonarch ([TROUBLESHOOTING #104](docs/TROUBLESHOOTING.md#104-worker-setup-refuses-the-installed-xfuser-or-doctor-warns-about-it)).
 Gate protocol 14 does not change, but a saved Gate grant names the package
 version, and now the xFuser build too, so each model, residency and LoRA
 combination runs its first-use Gate again, once, and once more after the move
-to xFuser 0.8.0
-([TROUBLESHOOTING #114](docs/TROUBLESHOOTING.md#114-every-combination-runs-its-first-use-gate-again-after-an-update)).
+to xFuser 0.8.0 ([TROUBLESHOOTING #114](docs/TROUBLESHOOTING.md#114-every-combination-runs-its-first-use-gate-again-after-an-update)).
 This release needs ComfyUI 0.45.0 or newer on the driver and on every Worker,
-at the same commit on each
-([TROUBLESHOOTING #147](docs/TROUBLESHOOTING.md#147-a-minimax-h3-render-refuses-or-fails-in-its-output-head-after-a-comfyui-update)).
+at the same commit on each ([TROUBLESHOOTING #147](docs/TROUBLESHOOTING.md#147-a-minimax-h3-render-refuses-or-fails-in-its-output-head-after-a-comfyui-update)).
 The INT8 GEMM kernel that is now the default needs the Python headers on the
-driver and every Worker host
-([TROUBLESHOOTING #138](docs/TROUBLESHOOTING.md#138-the-log-shows-an-int8-gemm-warning-and-int8-renders-run-stock-cutlass)).
+driver and every Worker host ([TROUBLESHOOTING #138](docs/TROUBLESHOOTING.md#138-the-log-shows-an-int8-gemm-warning-and-int8-renders-run-stock-cutlass)).
 The three lists below hold the changes an install on 1.4.0 meets first; the
 sections after them list every change.
 
@@ -71,7 +72,8 @@ sections after them list every change.
   ([TROUBLESHOOTING #93](docs/TROUBLESHOOTING.md#93-a-multi-rank-render-refuses-before-any-rank-loads-and-names-a-box)).
 - The deadline for a render's sample call grows with the work for MiniMax H3
   and Wan SCAIL, SCAIL-2 and Animate 2, up to six hours, and
-  `DGXM_SAMPLE_TIMEOUT` stays the floor
+  `DGXM_SAMPLE_TIMEOUT` stays the floor. Fleet KSampler jobs follow the same
+  rule; on 1.4.0 they had 900 s or 120 s a step, whatever the setting
   ([TROUBLESHOOTING #139](docs/TROUBLESHOOTING.md#139-a-long-render-fails-with-timeouterror-when-the-sample-deadline-passes)).
 - A capacity-rescue consent now keeps slab residency when stock residency
   cannot load the checkpoint, and `DGXM_ALLOW_SLAB_RESCUE=1`,
@@ -206,6 +208,17 @@ sections after them list every change.
   pick their kernel by row count. A render below about 1024 square, or of LTX,
   can differ from the same render on 1.4.0
   ([VALIDATION](docs/VALIDATION.md#fused-adaln-switch-other-families)).
+- Under data parallelism (`dp2`, `dp2+fsdp`, or `single` on more than one
+  Spark) a batch rendered with a sampler that adds noise while it runs, such as
+  `euler_ancestral`, an SDE sampler or `lcm`, gives another picture once for
+  the same seed, and so do the other cases that [TROUBLESHOOTING
+  #159](docs/TROUBLESHOOTING.md#159-a-data-parallel-render-of-an-earlier-seed-gives-another-picture-after-the-update)
+  lists. On cfg2, HunyuanImage 2.1, HunyuanVideo 1.5, Flux 1, Flux 2 and
+  LongCat-Image give another picture once where the prompt and the negative
+  encode to different text rows, because the Worker no longer pads the shorter
+  one. So does an NVFP4 Kandinsky 5 file, and on ComfyUI 0.48.0 and later an
+  NVFP4 MiniMax H3 or MiniMax-H3-Image file, on a sequence-parallel topology
+  with more than 8,192 rows in total and at most 8,192 on each rank.
 - Sampler Custom renders and dual-model renders now run the first-use identity
   gate, so the first render of a new combination on the six LTX graphs, on
   p-h3-image and on Ideogram 4 runs its check first
@@ -293,6 +306,18 @@ sections after them list every change.
   `listener generation` row now shows the
   torchmonarch each running loop imported and fails when it is not the pin
   ([TROUBLESHOOTING #8](docs/TROUBLESHOOTING.md#8-version-skew-between-hosts)).
+- `dgxm up` and `dgxm restart` refuse a Worker unit that has a drop-in, or
+  another file, such as a renamed copy, in your account's drop-in folders for
+  it. 1.4.0 started such a unit on a plain source directory. The refusal names
+  the files; remove or move them and run the command again. A plain `dgxm
+  update` from 1.4.0 meets it at its restart, after it moved the driver and the
+  pins: remove the files, then run `dgxm restart` ([TROUBLESHOOTING #90](docs/TROUBLESHOOTING.md#90-install-service-or-uninstall-refuses-an-existing-worker-unit)).
+- A Sol-Attn waiver granted on 1.4.0, and any consent granted there for a
+  render with a LoRA, are asked for once more, because a waiver now names the
+  exact kernels with their parameters and a consent names each LoRA file.
+  Accept the card again. An old consent for a LoRA render stays in the panel's
+  list until you revoke it, and covers nothing
+  ([INSTALL](docs/INSTALL.md#upgrading-from-140)).
 - An `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`, `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`
   or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` in ComfyUI's environment, harmless
   on 1.4.0, now stops every mesh build, because torchmonarch 0.8.0 exports
@@ -427,6 +452,12 @@ sections after them list every change.
   `OnSuccess=` names
   ([TROUBLESHOOTING #124](docs/TROUBLESHOOTING.md#124-studio-refuses-a-submission-retry-upload-cancellation-operation-or-update),
   [TROUBLESHOOTING #132](docs/TROUBLESHOOTING.md#132-dgxm-studio-up-refuses-or-the-always-on-studio-does-not-start)).
+- `dgxm-studio --config` refuses to start on a cluster.toml that another
+  account can write, or that is a symbolic link, as `dgxm studio` already did
+  and as the threat model says. Correct the owner or the mode, for example with
+  `chmod 600`, or name the file itself. A running Studio holds back the
+  operations that read the file, `doctor.repair` included, while another
+  account can write it ([TROUBLESHOOTING #123](docs/TROUBLESHOOTING.md#123-studio-refuses-to-start-or-refuses-the-browsers-host-origin-or-token)).
 
 ### Everyday use
 
@@ -940,6 +971,13 @@ sections after them list every change.
   the global prompt in Concatenate Text's first box. On two Sparks on
   2026-12-15 this graph rendered to the end, and at one step each stage's
   latent was bytes equal to one GPU's ([MODELS](docs/MODELS.md#model-wandancer)).
+- The notes of the two CogVideoX 1.5 templates list lengths that work: 45, 53,
+  61, 69, 77 or 85 frames. They named 48, 56, 80 and 88, which ComfyUI's length
+  box changes to 49, 57, 81 and 89; those give an odd latent count, and the
+  model then wraps the first latent frame onto the end of the clip. The notes
+  also give the clip time at the model's own 16 frames a second, about 2.8 s
+  for 45 frames, where they gave 8 frames a second and 5.6 s. The graphs'
+  settings are unchanged ([MODELS](docs/MODELS.md#model-cogvideox-1-5-t2v)).
 - The notes of the Krea 2, Qwen Image 2.1 and LTX 2.3 and 2.5 templates whose
   ComfyUI counterparts can rewrite the request with a prompt enhancer now say
   that this graph leaves the enhancer out, so the prompt is written in full,
@@ -1220,6 +1258,17 @@ sections after them list every change.
   ([TROUBLESHOOTING #18](docs/TROUBLESHOOTING.md#18-first-lora-change-on-a-quant-model-is-one-time-slow-historical),
   [#93](docs/TROUBLESHOOTING.md#93-a-multi-rank-render-refuses-before-any-rank-loads-and-names-a-box)).
 - A classic LoRA change checks room for every known file read while the old model is still loaded, even on one rank. The fleet names the affected slot.
+- On two or more machines and with `lora_low_rss` on, a LoRA change on a model
+  the Workers hold as slab or as FSDP shards is no longer priced as a second
+  whole load. The Workers swap the stack in place, so the fleet now asks for
+  the new LoRA files, room for one weight and the floor. A 60 GiB model with 47
+  GiB available used to refuse every change of strength until the mesh was
+  reset. A render with an unconditional model now names the box that did not
+  answer in time, where it used to end in a plain timeout, and a refusal too
+  long for the prompt is cut in the middle and logged whole, where it used to
+  fail with a text length error and skip Always clear and retry. CPU tests; the
+  memory figures have not been measured on hardware ([TROUBLESHOOTING
+  #93](docs/TROUBLESHOOTING.md#93-a-multi-rank-render-refuses-before-any-rank-loads-and-names-a-box)).
 - A missing LoRA file size no longer hides the other reads when a Worker prices a fresh bake, an in-place bake or a reload after a clear.
 - A Worker keeps known LoRA sizes through each slot's quote and checks them again before a swap.
 - A fleet refusal identifies the unconditional slot when its placement needs more room.
@@ -1270,6 +1319,18 @@ sections after them list every change.
   Before, after another tab dismissed a card and the render raised it again,
   the first Accept in the first tab was refused
   ([TROUBLESHOOTING #53](docs/TROUBLESHOOTING.md#53-a-render-failed-and-the-panel-is-asking-for-one-click)).
+- A workflow or template that names a model, LoRA, sampler, scheduler or option
+  this ComfyUI does not list opens in ComfyUI with that name kept on its DGX
+  Monarch node, and ComfyUI refuses the prompt until you select one it has.
+  Before, the node took the first file in the list, or the option's default,
+  with no message: the render used another file, and the next save lost the
+  name ([QUICKSTART](docs/QUICKSTART.md)).
+- The ComfyUI panel says how a consent click ended. A click the driver refuses
+  as it withdraws the card keeps its reason on screen until you queue again,
+  the panel waits 30 s for an answer the driver can take 20 s to give (it
+  waited 15 s), and "Queue this graph again" says "queued" only when ComfyUI
+  accepted the prompt ([TROUBLESHOOTING
+  #53](docs/TROUBLESHOOTING.md#53-a-render-failed-and-the-panel-is-asking-for-one-click)).
 - The ComfyUI panel's "always" box belongs to one card: a card that replaces
   one dismissed here or answered in another tab, or one whose dismiss
   failed, starts unchecked, and the same card keeps its check across polls.
@@ -1454,6 +1515,53 @@ sections after them list every change.
 - Studio's grid tutorial no longer says that every difference between the two
   pictures comes from the steps: two runs of the same settings are not
   guaranteed to match pixel for pixel.
+- Studio's page no longer loses or misstates what it holds. A reconnect keeps
+  Undo, the Workflow choice, the tab you opened and JSON typed on Layout, and
+  Undo brings back the Workflow choice; before, a reconnect replaced the draft
+  Undo held with the current one. A sign-in link pasted over the open page
+  signs it in; before, nothing happened. Zoom out and Zoom in start from the
+  size Fit shows; before, they started from 100%, so Zoom out could make a
+  large output larger. Operation receipts start with the newest. An experiment
+  opened from Library loads when it belongs to another project. An appended
+  style no longer resets Library's project filter, and Edit on a saved style
+  opens its prompt. The telemetry sample you inspect stays the same reading.
+  The LoRA list says when it shows only 100 entries. Review settings names the
+  seed inputs that another node feeds and the seed policy leaves as they are,
+  and says when text with braces or comments goes out as typed, which ComfyUI's
+  page would rewrite. The number of an Int node or a primitive that feeds only
+  seed inputs reads Random each run under the Random policy. Use this seed
+  fills an Int node's number, and a primitive's when it is the draft's only
+  seed field and the output has one recorded seed. When the viewer shows no
+  output of a job that ended, it says whether the job has one to choose, or
+  that it finds no image or video, and names a saved file that Studio does not
+  list. Reuse settings says when it loaded nothing because the workflow, its
+  values or the connection changed, and an uploaded input says that it has no
+  recorded settings ([Studio](docs/STUDIO.md#working-with-workflows)).
+- Studio lists the saved images and videos of the formats
+  [STUDIO](docs/STUDIO.md#workspace-controls-and-media) names, whatever key a node
+  reports them under, and the job's record counts the other files, such as FLAC
+  audio, and names the first 32. Outputs with a colon in the name or folder, as
+  `%date:yyyy-MM-dd%` leaves it, and MKV, AVIF and EXR files no longer vanish.
+  Queue's search and the Model
+  filters find text outside ASCII and quoted phrases. A saved file opens in
+  ComfyUI with the settings that ran, in the layout of the workflow, also when
+  a subgraph shows the seed on its outside. When Studio cannot set a value in
+  the workflow, as for a LoRA loader it added or for one outside seed that
+  feeds two samplers under the Random seed policy, or when the job started from
+  Reuse settings, the file carries only its prompt, and a custom node that
+  needs the workflow while it runs fails in that job. The Random seed policy
+  also changes a seed that ComfyUI's Int node feeds. A 16-bit grey upload keeps
+  its shades instead of turning white, and an unreadable EXIF block no longer
+  fails an upload ([Studio](docs/STUDIO.md#working-with-workflows)).
+- Studio reads the widget values saved on a subgraph as ComfyUI does. A text,
+  number, switch or choice input of a subgraph that feeds only a plain socket,
+  ahead of the widgets, used to move each later value by one place, so a wrong
+  prompt or size could go to the render with no message. Image, model and other
+  such inputs never did this. Subgraphs with the older `proxyWidgets` list,
+  which many stock ComfyUI templates and blueprints have, and a primitive node
+  on a list of choices no longer stop the workflow. Values that do not fit
+  still refuse, and the message names the subgraph node
+  ([Studio](docs/STUDIO.md#working-with-workflows)).
 
 ### Compatibility and verification
 
@@ -1691,17 +1799,16 @@ sections after them list every change.
   named for what it is. The render record read it as `comfy_kitchen_sol` with
   no tau, because ComfyUI binds it through Sol's function; it now reads
   `comfy_kitchen_spark keep=20%`, the share read at the pin. Where the pin
-  would run it refuses class K with no waiver card: the Sol-Attn waiver is
-  keyed by checkpoint, topology and world, not by kernel and share, so a
-  grant made for another kernel would have let spark run. Sequence-parallel
-  topologies drop the pin as before, and on one GPU the checkpoint's own pin
-  runs as stock runs it; the refusal names both. The sweep matrix reads spark
-  support from `comfy/ldm/modules/attention.py` under `comfy_dir`. On ComfyUI
-  0.45 to 0.47 it skips spark and falls through to the next kernel or none. On
-  0.48.0 and later it binds valid shares and drops a set whose kept share is not
-  between 0 and 100. Where `comfy_dir` does not establish spark support, it
-  drops a set whose pin reaches spark rather than assuming modern support, while
-  resolving non-spark sets normally
+  would run it refuses class K with no waiver card: no card, stamp or audit row
+  is built for it yet, and a grant made for another kernel does not cover it.
+  Sequence-parallel topologies drop the pin as before, and on one GPU the
+  checkpoint's own pin runs as stock runs it; the refusal names both. The sweep
+  matrix reads spark support from `comfy/ldm/modules/attention.py` under
+  `comfy_dir`. On ComfyUI 0.45 to 0.47 it skips spark and falls through to the
+  next kernel or none. On 0.48.0 and later it binds valid shares and drops a
+  set whose kept share is not between 0 and 100. Where `comfy_dir` does not
+  establish spark support, it drops a set whose pin reaches spark rather than
+  assuming modern support, while resolving non-spark sets normally
   ([TROUBLESHOOTING #117](docs/TROUBLESHOOTING.md#117-a-render-refuses-because-the-checkpoint-or-a-lora-pins-an-attention-kernel)).
 - The sweep workflow converter (`benchmark/sweep/convert.py`) now refuses
   malformed workflow roots, `nodes` or `links` lists, node objects, sockets,
@@ -2392,6 +2499,17 @@ sections after them list every change.
   under its clock cap (max 2100 MHz, reading 2067 to 2099 MHz under load), uly2 matched one GPU bit
   for bit at the three geometries, and at batch 2 and on a padded stream
   ([VALIDATION](docs/VALIDATION.md#ltx-2-3-latent-reread)).
+- LTX 2.3 and 2.5 image to video and guide renders under sequence parallelism
+  no longer hold one row of timestep modulation for every token of the clip on
+  every rank. ComfyUI keeps that modulation one row a latent frame; each rank
+  expanded it to 114,688 bytes a video row through the whole block loop, 1.5
+  GiB at 1280x704 and 13.9 GiB at 3840x2176, both at 121 frames, and the
+  loader's price did not count it, so a large render could be admitted and then
+  run out of memory. A rank now keeps ComfyUI's frame rows and reads its own
+  rows from them. The figures are arithmetic from the checkpoint's widths, not
+  a hardware reading. On three or more Sparks the loader also prices LTX under
+  `auto` at the sequence degree `auto` runs at batch 1, the whole world, where
+  it priced degree 2 and could refuse a render that `uly4` was admitted for.
 - `auto` takes cfg2 on Boogu FP8 below 1.2 MP and on Chroma below 1.64 MP
   only when the prompt and the negative encode to different text rows, as on
   the shipped graphs, and Ulysses for an equal pair. Chroma FP8 from 1.2 to
@@ -2425,6 +2543,19 @@ sections after them list every change.
   INCONCLUSIVE with nothing to compare, as a KSampler graph does; a LoRA,
   explicit slab, comfy-managed residency or a `*+fsdp` preset gets a real
   comparison ([TROUBLESHOOTING #61](docs/TROUBLESHOOTING.md#61-the-first-render-took-minutes-and-the-next-one-took-seconds)).
+  On a `*+fsdp` preset a graph that takes its sigmas from Basic Scheduler (DGX
+  Monarch) still needs a PASS from the Identity Gate node first, because that
+  node loads the model before the sampler can run the check.
+- Basic Scheduler (DGX Monarch) loads under the authorization a render gets.
+  Every rank prices the load first, and a capacity rescue accepted in the panel
+  covers it under the same checks, for the same checkpoint file. A LoRA stack
+  is covered only with `auto_gate=off`, as at the samplers. The notice at Queue
+  now names Dual Model Guider (DGX Monarch) and Qwen Image 2.1 Cache (DGX
+  Monarch), says which loader the second model needs, and says that a stock
+  node on the model line with no DGX Monarch version has to come out. Dual
+  Model Guider (DGX Monarch) now refuses two loaders whose Init nodes hold
+  different settings, where 1.4.0 used the conditional model's Init and ignored
+  the other. Connect both loaders to one DGX Monarch Init ([TROUBLESHOOTING #63](docs/TROUBLESHOOTING.md#63-a-toast-at-queue-time-says-the-workflow-is-missing-dgx-monarch-nodes)).
 - A dual-model render (Ideogram 4) runs the first-use gate over both of its
   models. The proof is the dual render itself, and its PASS binds both
   checkpoints and LoRA stacks under a combination key of its own, so it grants
@@ -2497,6 +2628,16 @@ sections after them list every change.
   written or kept. A consent whose audit row met this is still refused, and
   the repair still stops there with exit 2. A non-finite number is written as
   null.
+- The gate ledger follows a linked ComfyUI output folder, as ComfyUI does when
+  it saves, so an output folder that is a link to another disk, or lies below
+  one, keeps its checks, consents and residency settings. A link whose target
+  is missing, such as one to a disk that is not mounted, is refused rather than
+  followed onto the disk below, and nothing is made there. Unlike 1.4.0, a link
+  at the ledger's own name, `dgxm_gate_ledger.jsonl`, is refused too: move the
+  file it leads to into its place. A folder above the output folder that this
+  account may enter but not list is no obstacle. When the ledger cannot be read
+  or written, the ComfyUI log now names the cause and the path, and the answer
+  to a refused consent points to that log ([TROUBLESHOOTING #5](docs/TROUBLESHOOTING.md#5-loads-fail--oom-on-uma-boxes-dgx-spark-etc)).
 - Turning Auto-allow capacity rescue off, like revoking one consent, now takes
   effect first and writes its audit row after, as best it can: turning a
   bypass off is the safe direction, so the ledger may show a grant that
@@ -2651,9 +2792,12 @@ sections after them list every change.
   refusal for the Kandinsky 5 Pro template, priced while the first copy's host
   memory still counted. The loader now leaves the load to the gate's first
   proof render when the gate will run. A graph with a BasicScheduler (DGX
-  Monarch) still loads twice, because the scheduler loads the model to compute
-  its sigmas before the gate; no shipped template uses one. The gate, its
-  verdict and the render are unchanged ([TROUBLESHOOTING #61](docs/TROUBLESHOOTING.md#61-the-first-render-took-minutes-and-the-next-one-took-seconds)).
+  Monarch) still loads at least twice, because the scheduler loads the model to
+  compute its sigmas before the gate. A Krea 2 or FLUX.2 file that the loader
+  placed on slab residency loads a third time, because the scheduler runs on
+  stock residency until a PASS or an accepted capacity rescue covers the
+  combination. No shipped template uses the node. The gate, its verdict and the
+  render are unchanged ([TROUBLESHOOTING #61](docs/TROUBLESHOOTING.md#61-the-first-render-took-minutes-and-the-next-one-took-seconds)).
 - A LoRA renders as it does in stock ComfyUI. The Workers baked a LoRA with
   ComfyUI's classic merge, the math stock runs only with DynamicVRAM off,
   while stock's default applies a LoRA when a layer casts its weight, in the
@@ -2845,6 +2989,15 @@ sections after them list every change.
   longer clip has more rows in total. CPU estimates only.
 - Fix: the driver can estimate render memory and latent dimensions from a
   legacy scaled FP8 header without reading tensor values. CPU tests.
+- Fix: the render memory check prices a batch at the share one data-parallel
+  rank samples. It priced the whole batch, so a batch that fits could be
+  refused before dispatch on dp2, on `single` on a pair, and on four Sparks
+  under `uly2`, `cfg2` or `auto`: eight Wan 14B clips of 81 frames at 720p were
+  priced at 108.9 GiB where each rank samples four, 54.4 GiB. The reference and
+  pose check counts one rank's rows the same way. The render memory check also
+  counts an old model the load drops first, as far as that frees more than the
+  new model takes, so a change to a smaller model is no longer refused for room
+  about to be free. CPU tests; not run on hardware ([TROUBLESHOOTING #79](docs/TROUBLESHOOTING.md#79-a-cross-spark-render-refuses-because-the-ranks-disagree-about-weight-residency)).
 - At CFG 1 the MiniMax H3 dispatch estimate includes Sampler Custom's
   negative when it may run, including when the sampler is unknown.
   The deadline counts whole negative calls known to run at every step.
@@ -3115,6 +3268,16 @@ sections after them list every change.
   the driver stopped reading at the first one, so a slower group's steps were
   dropped and a gap longer than `DGXM_SAMPLE_STALL_TIMEOUT_S` marked a healthy
   mesh stalled ([TROUBLESHOOTING #86](docs/TROUBLESHOOTING.md#86-a-render-error-says-the-fleet-stalled-or-a-worker-refuses-with-a-poisoned-cuda-context)).
+- A Cancel is no longer lost when a step arrives in the tenth of a second
+  before the driver looks for it. ComfyUI's progress bar hook clears the
+  interrupt flag as it raises, and the driver's progress thread died there, so
+  no Worker heard of the Cancel and the render ran to its end. A KSampler
+  Pipeline render that waits more than an hour for its turn also keeps its
+  progress; before, the driver declared its healthy Workers stalled 600 s into
+  sampling and the finished seeds were lost. Fleet KSampler now gives each job
+  the deadline of a render on one GPU, `DGXM_SAMPLE_TIMEOUT` included, in place
+  of its own 900 s or 120 s a step, and a cancelled Fleet queue ends as a
+  cancel in ComfyUI and in Studio, not as a failed node ([TROUBLESHOOTING #139](docs/TROUBLESHOOTING.md#139-a-long-render-fails-with-timeouterror-when-the-sample-deadline-passes)).
 - The loader's early batch check reads only the samplers that take its model.
   A dp2 mesh feeding the Fleet KSampler with a batch of one, or a batch-one
   branch on another loader, no longer refuses a valid load; a sampler the
@@ -3314,6 +3477,21 @@ sections after them list every change.
   starts its forward with no rows named, so its input, time and final layers
   count their whole input, and a second model run there is no longer read
   against the first one's rows.
+- An NVFP4 Kandinsky 5 file, and on ComfyUI 0.48.0 and later an NVFP4 MiniMax
+  H3 or MiniMax-H3-Image file, now renders on a sequence-parallel topology
+  above 8,192 rows with the scales one GPU takes. Above that count ComfyUI runs
+  Kandinsky 5's feed-forward in four pieces (and, in every release through
+  0.49.3, its query and key in two) and the MLP of an H3 block in two, and an
+  NVFP4 layer with no static input scale takes one activation scale a piece.
+  Each rank cut its own rows instead of the whole stream. With more than 8,192
+  rows on a rank, which every shipped Kandinsky 5 video size and most H3 clips
+  reach on uly2, the render refused, class P, as a dgx-monarch fault; with more
+  than 8,192 only in total it completed on one scale where one GPU takes two or
+  four, so **such a render gives different pixels once**. Each rank now runs
+  these layers once for each of ComfyUI's pieces of the whole stream. BF16 and
+  FP8 files, and any render below the limit, take the same path as before.
+  Proved on CPU with ComfyUI's own classes at toy width on 0.45.0, 0.49.1 and
+  master; no NVFP4 file of either family has been compared on the pair yet.
 - An FSDP quantized weight with rows, split at a size of zero or less, now
   refuses and names the size and the least one it takes. Before, that split
   never returned and grew without bound. A weight with no rows now refuses a
@@ -3362,6 +3540,65 @@ sections after them list every change.
   pad, so `auto` keeps cfg2 for it as before; cfg2 runs such a pair of two
   entries or with a ControlNet, each side on its own GPU. No render that ran
   before changes route.
+- Fix: on cfg2, HunyuanImage 2.1, HunyuanVideo 1.5, Flux 1, Flux 2 and
+  LongCat-Image give a prompt and a negative of different length one GPU's own
+  calls, one on each rank. The Worker padded the shorter one, which changed the
+  pooled text on Hunyuan, the text positions on Flux 2 and the image positions
+  on LongCat-Image with no message, and stopped the render on Hunyuan at a
+  latent batch above one or with ByT5 or CLIP vision text, and on Flux 1 with a
+  reference latent and a prompt over 256 tokens. **Such a render gives
+  different pixels once on cfg2**: the old result was not what one GPU gives.
+- On cfg2 every family now runs more of the lists that ComfyUI turns into
+  separate model calls, each rank its own part. A render no longer refuses when
+  free memory is too short for ComfyUI to run the prompt and the negative as
+  one call, or when prompts of different length carry an area, a mask, a
+  timestep range or a hook group that both sides share, or when the timestep
+  range of one side has ended.
+- cfg2 with fsdp now refuses, class P, a step that would give the two ranks
+  different numbers of model calls, unless each of ComfyUI's calls holds an
+  even number of conditionings. Two combined prompts and one negative of three
+  lengths are such a step. Every model call gathers weights over both ranks
+  there, so the rank with one call more would have waited for its peer. A
+  family that pads nothing took that path before.
+- A cfg2 step that cannot be split at an even latent batch, such as plain Euler
+  at CFG 1.0 with two latents, now refuses, class P, with the card a single
+  latent gets. It stopped with a bare error about a `cond_or_uncond` chunk.
+- Some lists rendered on the five families named above only because the pad
+  gave every prompt one length, and refuse now where the lengths differ, with a
+  card that names the way out. On cfg2: a list with a default conditioning, and
+  one whose two sides differ in their hook groups or ControlNets, such as one
+  prompt with a hook LoRA against three negatives of which one carries it. On
+  cfg2 with fsdp also: a list with two hook groups, and one of an even number
+  of conditionings that would give the two ranks different numbers of model
+  calls, such as three prompts and one negative, two prompts and two negatives
+  of which only one side shares a call, or two prompts while the negative's
+  timestep range is over. Use a Ulysses topology, or for the fsdp lists cfg2
+  without fsdp. CPU tests against ComfyUI 0.45.0, 0.49.1 and master cover the
+  first four entries, and a CPU run on 0.45.0 the last; none was run on
+  hardware ([TROUBLESHOOTING #97](docs/TROUBLESHOOTING.md#97-a-cfg2-render-refuses-saying-the-model-call-does-not-split)).
+- Data-parallel ranks now get their rows of the batch one GPU renders. Samplers
+  that add noise while they run (`euler_ancestral`, the SDE samplers, `lcm`,
+  LCM Upscale, `er_sde`, `seeds_2`, `sa_solver` and others), `ddim` with a
+  noise mask, `s_churn` above 0 and the input noise of the HunyuanImage 2.1
+  refiner and HunyuanVideo 1.5 super resolution drew that noise for each rank's
+  latents alone, so every rank drew the same noise and the batch differed from
+  the one a single GPU renders. Each rank now draws it for the whole batch and
+  keeps its rows. **The same seed gives different pixels once under data
+  parallelism with these samplers**: the old result was wrong, and each latent
+  now gets the noise a single GPU gives it. Six inputs were wrong in the same
+  way and are fixed with it: a noise mask or conditioning mask with one plane
+  per video frame, of which each rank used only its own share; several noise
+  masks on an image model whose latent has a frame axis (Krea2, Qwen-Image),
+  which ComfyUI blends over that one frame where each rank blended only its
+  own; a mask of height and width only, which was cut by its lines; a CLIP
+  vision output of several images, of which every rank used the first; a
+  conditioning mask set to its bounds, which each rank cropped to its own rows;
+  and images joined to the latent whose count is neither one nor the batch
+  size. `dpm_adaptive` still sizes its steps per rank, a custom sampler that
+  draws noise with its own code still draws it per rank, and an NVFP4 file
+  without a static input scale still takes its activation scales per rank, so
+  these three can differ from one GPU ([TROUBLESHOOTING
+  #159](docs/TROUBLESHOOTING.md#159-a-data-parallel-render-of-an-earlier-seed-gives-another-picture-after-the-update)).
 
 ### Operations
 
@@ -3451,8 +3688,8 @@ sections after them list every change.
   just building. The error names the host and the reason and gives `dgxm restart`,
   which works as before. A wedged Worker service that no actor uses still repairs
   itself ([TROUBLESHOOTING #1](docs/TROUBLESHOOTING.md#self-heal-default-on)). The
-  attach errors, and Doctor's `nccl master port` and `orphaned actor procs`
-  rows, no longer advise a restart that would end another client's render.
+  attach errors, and Doctor's `orphaned actor procs` row, no longer advise a
+  restart that would end another client's render.
 - Guided setup counts a process it cannot read as unknown, where a process
   with an empty command line and no readable status read as neither a Worker
   nor an actor.
@@ -3586,7 +3823,8 @@ sections after them list every change.
 - The sweep, Doctor's orphan report, the verified update's actor count and
   the idle check before a Sol-Attn install see a process whose leader exited
   while its threads run.
-- A guided setup cleanup cut off part way is finished by the next cleanup.
+- A guided setup cleanup cut off part way is finished by the next cleanup of
+  the same setup run.
 - Guided setup and the Sol-Attn install accept a 0775 folder writable only by
   the account's own group; the Worker's lock folders stay strictly private.
   A folder that carries a POSIX access list is refused there, as in the
@@ -3732,8 +3970,25 @@ sections after them list every change.
   instead of raising out of the liveness check and the sweep.
 - `dgxm setup` accepts the same `--artifact` twice: the plan it prints and the
   plan it validates now count the paths once.
-- `dgxm setup`'s cleanup of a reserved release slot refuses, and keeps the
-  slot, when its site holds anything beside the package.
+- Fix: `dgxm setup` names the real cause in its plan, before it installs
+  anything. With two or more hosts and no `--fabric-profile`, a host that did
+  not answer, has no interpreter or has no active RDMA port, or hosts whose
+  ports differ in link layer, ended the run as "setup input is invalid"; the
+  plan now shows with the blocker `fabric_profile_not_inferred` and one for
+  each host at fault. With `--profile advanced`, a host whose GPU facts could
+  not be read no longer reads as unsuitable hardware: the plan shows the
+  `balanced` settings and the blocker `profile_hardware_not_observed`. Such a
+  dry run now exits 0 with `ready` false, like any other blocked dry run, where
+  it exited 2, so a script must read `ready`. A config folder that another
+  account can write, that is reached through a link or that this account cannot
+  use blocks the plan; with `--install-service` the apply met it only after the
+  Workers were installed, and a folder that this account cannot enter ended
+  even the dry run as a failed local read, with exit 1. A 0775 folder of the
+  account's own private group is now accepted, by `dgxm init` too. An artifact
+  a host cannot read is reported as unreadable and no longer voids the host's
+  whole reply. A `--fabric-profile` setup cannot use is named as the wrong
+  option ([INSTALL](docs/INSTALL.md#prerequisites-checked-by-setup),
+  [CLUSTER](docs/CLUSTER.md#guided-setup-profiles)).
 - The desktop entry quotes paths for both of the Desktop Entry format's escape
   layers, so a path with a backslash, a quote, a backtick or a dollar sign
   reaches the launcher unchanged, and the icon path keeps its backslashes.
@@ -3851,6 +4106,27 @@ sections after them list every change.
   cannot be told apart, so a second, separate cluster driven from the same
   session waits for that stop too. Fleets that stopped or still run are left
   as before.
+- Fix: a second fleet of one ComfyUI session, attached from another
+  `cluster.toml` path, no longer fails its first render with EADDRINUSE. It was
+  given the rendezvous port of the first fleet's own first setup, which failed
+  while the first fleet still held that one, and got the same one again after
+  each failure that replaced the fleet. The ports are now given out in turn
+  across all fleets of the session, and one that another attached fleet holds,
+  or that is in use on the driver's own box (by a second ComfyUI, or by a
+  process a killed one left), is passed over ([TROUBLESHOOTING #3](docs/TROUBLESHOOTING.md#3-next-render-hangs-at-nccl-rendezvous-after-a-crash)).
+- `dgxm doctor` no longer has an `nccl master port` row. A healthy fleet serves
+  its rendezvous port for as long as it is attached, and the row then warned of
+  a stale TCPStore and advised `dgxm restart`, which ends that fleet.
+- Fix: with two Worker fleets attached in one session (graphs that name two
+  cluster files), Reset attached mesh and the panel's Worker rows now act on
+  the fleet that the mesh status describes, where they took the one attached
+  first: a Reset could stop the healthy fleet and leave the one the status
+  called DIRTY. The answer names the cluster file of the fleet that stays
+  attached, and the button says that another stays. A model that only one of
+  the two fleets had loaded is no longer credited as loaded on the other, at
+  the loader node or at the render, and a Reset, an unload or the attach of one
+  fleet no longer makes the driver charge again for a model the other still
+  holds ([TROUBLESHOOTING #65](docs/TROUBLESHOOTING.md#65-dgxm-status-and-dgxm-doctor-are-green-and-every-attach-still-fails)).
 - Fix: a cluster bring-up that fails with its spawned processes rolled back,
   or before it starts any process, no longer leaves the session refusing
   every render until ComfyUI restarts. Its rollback stop completed without
@@ -4109,6 +4385,30 @@ sections after them list every change.
 - Fix: a verified update no longer refuses the driver pin's payload check when
   a folder above the site, such as `/home`, is a symlink. A symlink at the
   site itself or inside it still refuses.
+- Fix: a verified update with a Worker host, other than the driver, whose home
+  lies below a symlinked folder, such as `/home` on another disk, no longer
+  stops the Workers and then refuses both the new release and the restore;
+  `dgxm up` and `dgxm restart` accept a release slot there too. A symlink from
+  the home down still refuses. The first update from 1.4.0 still runs the 1.4.0
+  checks, which leave every Worker stopped there, so run this release's updater
+  for it ([INSTALL](docs/INSTALL.md#upgrading-from-140)).
+- Fix: a verified update restores the prior release after a failed start or
+  check even when its SSH session, pipe or log disk is gone by then. It read
+  the failed print as an unknown outcome and restored nothing: the Workers
+  stayed down after a failed activation, or on the new release after a failed
+  check.
+- Fix: Studio, an update, the actor ledger or the desktop entry's installer no
+  longer creates `~/.local/state/dgx-monarch`, or a folder above it, writable
+  by the group under Ubuntu's `0002` umask, which made every later Worker
+  command refuse. For folders an earlier release created that way, the refusal
+  of `dgxm restart`, and of `dgxm up` unless it runs with `--no-sync`, prints
+  the `chmod` that repairs them ([TROUBLESHOOTING #113](docs/TROUBLESHOOTING.md#113-lifecycle-commands-refuse-with-policy_stale-after-a-policy-edit)).
+- After `dgxm uninstall`, the refusal of a source link that has no Worker unit
+  names the link to remove, where it blamed a foreign unit or an override. A
+  temporary link that a stopped update left behind no longer fails every later
+  verified update on that host.
+- `dgxm update` prints why its lock was not taken, or what stopped it, such as
+  a missing git. It said that another update was active for each of them.
 - Fix: the uninstall steps in the install guide no longer delete the checkout
   when `dgxm uninstall` refuses, as it does while Studio's service is
   installed; that left Worker and Studio services behind with no `dgxm` to
@@ -4130,6 +4430,11 @@ sections after them list every change.
   TROUBLESHOOTING entry 89 says. It read such a build as "not installed" and
   OK; only the package itself missing reads that way now, as ComfyUI reads it
   at launch.
+- Fix: a verified update that goes back because doctor failed names four more
+  rows on its `doctor diagnostics:` lines: `sageattention`, `frontend_skew`,
+  `transport_security` and `worker_system_python`. It printed them as `other`,
+  which names no cause. Doctor's new `Worker host account` row reads
+  `worker_host_account` there ([TROUBLESHOOTING #89](docs/TROUBLESHOOTING.md#89-doctors-sageattention-row-fails-its-kernel-probe-or-counts-fallbacks)).
 - Doctor's `sageattention fallbacks` row counts the driver log one line at a
   time, where it read the whole log into memory first.
 - Doctor's `actor NCCL backend` row reads unobserved (WARN) when torch does
@@ -4210,6 +4515,23 @@ sections after them list every change.
   skip loop and event entries of another shape. The live view no longer
   copies the whole history at every redraw, and the header reuses one
   console to measure its lines.
+- `dgxm top` no longer shows a value where it read none. A rail keeps its rate
+  while the driver serves the same reading again, where a busy rail read 0.00
+  GB/s on every such poll, and a first, stale or reset reading reads `unknown`.
+  GPU memory and the retained pool read `unknown` when nvidia-smi fails or no
+  scan has completed, not 0 GiB, and another account's CUDA process no longer
+  stops the pool scan. The header's Worker dots show the driver's own service
+  checks; they read `?` on every install. A first-use run that ended before the
+  dashboard opened shows its render and total, and a refused or abandoned one
+  reads `no render running`, not `running`. Opened during or after a later
+  request, the dashboard no longer adds the first render's time to the model
+  load, and a later render that no poll saw replaces the run on screen. The
+  ticker gives each event one row, so long ones no longer hide the newest. Two
+  boxes whose names end alike get different labels, notices keep a bracketed
+  file name, `w` says when it cuts the detail, and the driver is read past a
+  proxy named in the environment. The step count of a dp>1 render no longer
+  goes back, in `dgxm top` and in the sidebar
+  ([TUI](docs/TUI.md#what-it-shows)).
 - Fix: a Studio update reads ComfyUI's queue just before it stops the
   driver service and refuses, leaving ComfyUI running, while a prompt runs or
   waits there or when the queue does not answer; a render sent after the
@@ -4291,6 +4613,24 @@ sections after them list every change.
   and `dgxm studio tunnel` reads its port once, so a save at that instant can
   no longer mix two versions of the file. The tunnel's last advice line
   names `[::1]` for a Studio that listens there.
+- Fix: Studio's driver start, stop and restart, and Studio update, accept the
+  driver unit STUDIO.md shows. They refused every unit with "The user service
+  manager omitted required identity properties", because systemctl prints no
+  line for a unit's empty command lists. A unit systemd shows as failed is
+  refused by that name with the commands that clear it, and a driver start,
+  stop or restart whose unit check refuses it before it is sent records failed
+  with the reason, not unknown. Checked against systemd 255 by reading units; a
+  start, stop, restart and update of a live driver unit are **NOT RUN**
+  ([TROUBLESHOOTING
+  #124](docs/TROUBLESHOOTING.md#124-studio-refuses-a-submission-retry-upload-cancellation-operation-or-update)).
+- Fix: `dgxm studio`, `studio open` and `studio token` no longer refuse a
+  healthy always-on Studio after the machine was suspended or its clock was set
+  forward. They compare its files with the start time systemd recorded, where
+  they worked that time out from the clocks. A Python warning no longer costs
+  Studio's Doctor or status report. A telemetry recording that ends at its 4
+  MiB limit says so. On a driver without the prompt cancel route, cancelling a
+  queued job deletes it from the queue as documented, where a 405 answer left
+  it to render ([Studio](docs/STUDIO.md#keep-studio-running)).
 - Fix: a Studio gate operation's `timeout_s` and a reap's `grace_s` are now
   at most 86400 seconds. A management number too large for a float (a 310-digit integer, say) is a
   field refusal (HTTP 400) in place of an HTTP 500. Studio's status report
@@ -4361,6 +4701,19 @@ sections after them list every change.
 - Fix: in local mode, a selected `cluster.toml` that exists but cannot be read
   is now an error that names the file, as in cluster mode; it was read as
   default settings.
+- Fix: what the driver remembers of its own configuration. A local fleet that a
+  Reset, a Clear VRAM node or a lost Worker retired now starts again on the
+  `config_path` the Init node names; it took the `[worker_args]` and
+  `[monarch]` tables of the file the default search finds, or none. One failed
+  name lookup no longer makes the driver count its own box as remote, which
+  skips the checkpoint weights in the capacity checks and the MiniMax H3
+  activation check, until ComfyUI restarts; it asks again after 60 seconds,
+  without holding the render for a slow resolver. A cluster.toml that is not
+  UTF-8, or that the account cannot read, stops a mesh build, and any `dgxm`
+  command that needs the file, with an error that names it; `dgxm` printed a
+  traceback. Removing or changing `[monarch.diagnostics] otlp_endpoint` while
+  ComfyUI runs now asks for a ComfyUI restart, not for a variable to be unset
+  that only dgx-monarch had set.
 - Fix: a checkpoint replaced while a Worker loads it, or in the moment after,
   no longer inherits the old file's model family in the family memo, which
   chooses the residency of its next load; the memo files a family only under
@@ -4372,6 +4725,26 @@ sections after them list every change.
   their packs, as ComfyUI does, about 1.7 s once per Worker process on a Spark
   when a pack is there to load
   ([TROUBLESHOOTING #11](docs/TROUBLESHOOTING.md#11-custom-sampler-renders-as-euler--sampler--is-not-registered-on-this-worker)).
+- Fix: a Worker now also searches the extra model folders of its host's
+  ComfyUI. When it starts it reads `extra_model_paths.yaml` in the ComfyUI
+  folder, with ComfyUI's own reader, and adds the model folders under `output`;
+  before, a model or a custom node pack in such a folder was in the driver's
+  list and missing on every Worker. A file that cannot be read stops the
+  Worker, and the message gives its path and the reason. A missing model names
+  the folders searched. A pack that imports one of ComfyUI's inner modules by
+  its bare name, such as `import model_management`, loads in a Worker too, and
+  a failed import says when the pack has a `prestartup_script.py`, which a
+  Worker does not run. Under comfy-managed residency a Worker now ends each
+  sample with ComfyUI's own end-of-node clean-up, so no allocation graph
+  outlives the render. When the Init node's `uma_reserve_gb` is set back to 0
+  and `cluster.toml` names none under `[worker_args]`, a live Worker's reserve
+  goes back to 0; before, it kept the last value until the mesh was set up
+  again. The memory figures count the slabs of both models of a dual-model
+  render. A load error from the checked file reader names the user's own file,
+  not `weights.safetensors`, a model that is read again says why in the log,
+  and a family memo that is not text is rebuilt with a warning instead of
+  failing the load. No render has measured these on hardware yet
+  ([TROUBLESHOOTING #158](docs/TROUBLESHOOTING.md#158-was-not-found-here-for-a-model-the-driver-lists-or-a-worker-that-cannot-read-extra_model_pathsyaml)).
 - Fix: a Worker whose ComfyUI start-up stopped part-way, as when a custom node
   pack exits the interpreter at import, now refuses its next setup and names
   the stage, where it reported success without its later custom node packs.
@@ -4420,7 +4793,30 @@ sections after them list every change.
   parallelism) the Workers now cross the cancel at each step boundary, beside
   data parallelism within each data-parallel group, and a Worker cancelled
   before sampling passes the cancel to its peers in the first exchange they
-  reach. The driver still recycles after an interrupt for now.
+  reach. When every Worker confirms the cancel, the fleet and its loaded models
+  stay for the next render; a Fleet run, or a cancel that any Worker did not
+  confirm, still recycles.
+- Fix: the driver no longer refuses a render for an attention kernel that a
+  LoRA names in a key ComfyUI skips: one that does not start with
+  `diffusion_model.`, or, in the BFL, MOSS-Image and USO control LoRA formats,
+  one that does. The render ended before the load with a waiver card, or with
+  none for spark, although no pinned kernel would have run. The refusal for a
+  kernel that does run now says what the waiver covers: the checkpoint with its
+  LoRA stack, the topology and world, and exactly those kernels with their
+  parameters ([TROUBLESHOOTING #117](docs/TROUBLESHOOTING.md#117-a-render-refuses-because-the-checkpoint-or-a-lora-pins-an-attention-kernel)).
+  `dgxm diagnostics` and Studio's capture no longer drop the phases of a Worker
+  whose clock is behind while calling the capture complete, nor add old ones
+  from a Worker whose clock is ahead, and an `--output` path may contain `..`,
+  which was refused as a symbolic link
+  ([CLUSTER.md](docs/CLUSTER.md#monarchdiagnostics)).
+- Fix: a Cancel while a dual-model render bakes its LoRAs into the loaded
+  weights no longer breaks the next render. The Worker kept the half baked
+  model, blocked its slot and still answered a clean cancel, so the next render
+  failed with "a previous unload failed" though no unload had been tried. The
+  Worker now drops that model, and the next render loads it again. The same
+  holds when a cancel or a changed file stops a load or a LoRA swap in its last
+  checks. A cancel that leaves the Worker unable to load recycles the fleet
+  instead of counting as clean ([TROUBLESHOOTING #22](docs/TROUBLESHOOTING.md#22-a-previous-model-load-could-not-be-cleaned-up--model-reuse-is-blocked)).
 - Fix: a slab arena's memory descriptor closes on exec, so a process a Worker
   starts never inherits it, and a stock-load refusal on a discrete GPU no
   longer suggests slab_weights=on, which cannot turn slab residency on there.
@@ -4513,10 +4909,18 @@ sections after them list every change.
   but requires a regular `torchaudio/__init__.py`. A namespace alone
   fails the local import check. The helper judges an IPv4-mapped
   `DGXM_SIBLING` by the IPv4 address inside it.
+- Fix: the read-only process inspector (`tools/process_inspection.py --serve`)
+  keeps serving on a host whose `/usr/bin/python3` is 3.9. It ended with a
+  timeout traceback a quarter second after it said it was ready.
 - Fix: `tools/collect_network_state.py --sudo` reports whether a timed-out
   command ended, was killed or refused the signal. In the first two cases
   it tries to restore the saved terminal settings. For the privileged
   read, `killed` means the child exited on `SIGKILL`.
+- Fix: `tools/collect_network_state.py --output-dir` accepts the directory it
+  makes below a parent with the set-group-ID bit, as group-shared folders have.
+  It refused its own private directory there and left it behind empty.
+- Fix: `tools/collect_network_state.py` starts on Python 3.9 and 3.10. It ended
+  with an ImportError there.
 - A guided render's spend marks, and the loader's record of the checkpoint it
   priced, are keyed by the task id ComfyUI's queue gives each run. Where the
   driver cannot read that id, nothing matches and every spend is priced live,
@@ -4679,6 +5083,19 @@ sections after them list every change.
   as a body cut short or a malformed status line, as a transport error at
   every call, so it ends the session with its summary instead of a traceback
   ([SWEEP](docs/SWEEP.md)).
+- Fix: the sweep tools keep what a session measured. A damaged gate ledger row
+  costs only itself, not the cell's record and the session. A cell whose
+  reference could not be read runs again once it can. A cell that runs again
+  starts new memory files and keeps the earlier ones. Ctrl-C or a plain `kill`
+  cancels the leg's own prompt, recycles the fleet, writes the summary and
+  exits 130; where another client's work is queued, it leaves the fleet to that
+  work and exits 3. The driver is asked directly, past any proxy the shell
+  names, and a driver without the pack's nodes no longer stops the converter.
+  `memsample` passes over damaged rows and exits 1 when it cannot write its
+  file. `benchmark/run_matrix.py` names the layout a four-Spark render really
+  ran, and refuses an output path it cannot write before the first render. The
+  campaign export accepts a leg whose memory sampler failed
+  ([SWEEP](docs/SWEEP.md#4-running-a-scoped-sweep)).
 - Fix: the sweep's audio note says when the samples differ, and the
   bit-identical bar says it holds the frames only
   ([SWEEP](docs/SWEEP.md#5-reading-results)).
@@ -4821,18 +5238,18 @@ sections after them list every change.
 - Studio's parity baseline counts (18 nodes, 66 graphs) are the release's
   own pinned numbers, where the inventory recounted them from the working
   tree and so could never differ from it.
-- The repository tools say what they could not do: `tools/fp8_paths.py`
-  exits 1 with no prediction for a file it cannot read,
-  `tools/h3_image_row_check.py` refuses a rank count below 1 in `--world`
-  and assigns zero real rows to fully padded ranks.
-  `tools/campaign_stats.py` counts a recycle only when it succeeded
-  (`recycle_failed` holds the rest). It checks ordered CSV headers even in
-  exports with no rows and refuses unreadable gzip files, missing or duplicate
-  names and rows with the wrong field count. `tools/check_artifacts.py`
-  holds the manifest to the table `--sync` would write from the templates'
-  own lists. `tools/count_t5_tokens.py` follows a chain of string primitives
-  to its prompt. It exits 2 on a cycle, an unreadable prompt or a workflow
-  with no prompt.
+- The repository tools say what they could not do: `tools/fp8_paths.py` exits 1
+  with no prediction for a file or folder it cannot read or find,
+  `tools/h3_image_row_check.py` refuses a rank count below 1 in `--world`, and
+  `--self-check` on one rank, where its control cannot differ, and assigns zero
+  real rows to fully padded ranks. `tools/campaign_stats.py` counts a recycle
+  only when it succeeded (`recycle_failed` holds the rest). It checks ordered
+  CSV headers even in exports with no rows and refuses unreadable gzip files,
+  missing or duplicate names and rows with the wrong field count.
+  `tools/check_artifacts.py` holds the manifest to the table `--sync` would
+  write from the templates' own lists. `tools/count_t5_tokens.py` follows a
+  chain of string primitives to its prompt. It exits 2 on a cycle, an
+  unreadable prompt or a workflow with no prompt.
 - The H3 context-window and sigma-shift tests against a real ComfyUI skip only
   on a ComfyUI older than 0.44.0. On 0.44.0 or newer a missing H3 node or
   helper fails the test, naming the version, where it skipped green.
@@ -4903,6 +5320,13 @@ sections after them list every change.
 - `benchmark/rdma_return_bench.py` refuses a timing report whose repeat count
   or row count is a Boolean, whose minimum, median and maximum are out of
   order, or whose single repeat reports a spread.
+- `benchmark/rdma_return_bench.py` says HOLD only when something may be left on
+  a Worker. A Worker that is down, or on another torchmonarch, now ends the run
+  as `REFUSED`, where the script parked and asked the operator to leave healthy
+  Workers alone. The script also renews its actors' client lease until it stops
+  them, so a HOLD over an unsettled return still keeps its actors and their
+  buffers now that an actor no client speaks to exits by itself
+  ([CLUSTER](docs/CLUSTER.md)).
 - `tools/check_artifacts.py --strict` and `--pending` apply after `--sync`
   and `--capture` too: a write that leaves rows pending fails under
   `--strict`, where it returned 0

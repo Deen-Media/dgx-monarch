@@ -2,13 +2,15 @@
 
 ``nodes/render_submit`` hands this deadline to ``PendingRender``, whose
 collect stops waiting once it passes, asks the actors to cancel and abandons
-the result. The deadline grows with the work: the step count times a per-step
+the result. ``nodes/fleet`` waits for a wave by the longest deadline among its
+jobs. The deadline grows with the work: the step count times a per-step
 allowance that scales with the packed rows each rank samples, for the families
 whose rows the driver counts (``nodes/render_rows.packed_rows_for_request``),
 once for each model call a MiniMax H3 step makes.
 A render with no row count keeps the older rule, the larger of the floor and
 ``STEP_FLOOR_S`` per step. The stall guard in ``mesh_lease`` still catches a
-silent fleet long before any of these bounds (docs/TROUBLESHOOTING.md #86).
+silent fleet long before any of these bounds (docs/TROUBLESHOOTING.md #86);
+it does not watch Fleet jobs.
 docs/TROUBLESHOOTING.md #139 states the rule and the renders it was set from.
 
 Standard library only, like ``h3_rows``, so the rule tests without torch.

@@ -1,6 +1,6 @@
 # Studio measurement record
 
-Asset sizes updated: 2026-12-21 (UTC). Observer timings updated: 2026-10-21
+Asset sizes updated: 2026-12-22 (UTC). Observer timings updated: 2026-10-21
 (UTC). Status: partial engineering measurements; performance acceptance remains
 **NOT RUN**.
 
@@ -13,11 +13,11 @@ overhead.
 
 | Asset | Bytes | Gzip bytes |
 |---|---:|---:|
-| `index.html` | 450 | 309 |
-| `index-BBHsbGZR.js` | 385,522 | 135,847 |
+| `index.html` | 450 | 310 |
+| `index-CC9lAZfT.js` | 389,835 | 137,273 |
 | `index-DZRUgSeS.css` | 42,709 | 9,864 |
 
-The preceding bundle used `index-FSDPTsIv.js` (370,674 bytes, 131,279
+The preceding bundle used `index-BBHsbGZR.js` (385,522 bytes, 135,847
 gzip bytes) and the same stylesheet. Its `index.html` measured 450 bytes
 and 309 gzip bytes.
 

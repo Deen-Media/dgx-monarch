@@ -1,9 +1,12 @@
 """Network collection tests use synthetic commands, never inspect the host network."""
+import datetime
 import importlib.util
 import json
+import os
 import stat
 import sys
 from pathlib import Path
+from types import ModuleType
 from unittest.mock import Mock
 
 import pytest
@@ -18,6 +21,16 @@ def normal_user(monkeypatch):
     monkeypatch.setattr(collector.os, 'getuid', lambda: 1000)
 
 
+def test_starts_on_a_python_without_datetime_utc(monkeypatch):
+    """The documented command is plain ``python3``, which may be 3.9 on a host; ``datetime.UTC`` is new in 3.11."""
+    older = ModuleType('datetime')
+    vars(older).update({name: value for name, value in vars(datetime).items() if name != 'UTC'})
+    monkeypatch.setitem(sys.modules, 'datetime', older)
+    module = importlib.util.module_from_spec(SPEC)
+    SPEC.loader.exec_module(module)
+    assert module.utc_now().endswith('+00:00')
+
+
 def test_private_report_and_summary(tmp_path, monkeypatch, capsys):
     # Keep real ownership for output validation; only root rejection is stubbed.
     monkeypatch.setattr(collector.os, 'geteuid', lambda: 1000)
@@ -30,6 +43,44 @@ def test_private_report_and_summary(tmp_path, monkeypatch, capsys):
     assert stat.S_IMODE(output.stat().st_mode) == 0o600
     assert json.loads(output.read_text()) == report
     assert 'PRIVATE RAW' not in capsys.readouterr().out
+
+
+def test_a_group_shared_parent_does_not_make_the_new_directory_look_open(tmp_path, monkeypatch):
+    """Below a set-group-ID parent the new directory has that bit too, which gives nobody access."""
+    monkeypatch.setattr(collector.os, 'geteuid', lambda: 1000)
+    monkeypatch.setattr(collector, 'collect', lambda sudo: {'reads': {}, 'isolation_verified': False})
+    parent = tmp_path / 'shared'
+    parent.mkdir()
+    os.chmod(parent, 0o2775)  # noqa: S103 - the shared parent under test
+    probe = parent / 'probe'
+    probe.mkdir()
+    if not probe.stat().st_mode & stat.S_ISGID:
+        pytest.skip('this file system does not pass the set-group-ID bit on')
+    directory = parent / 'report'
+    assert collector.main(['--output-dir', str(directory)]) == 0
+    assert directory.stat().st_mode & 0o777 == 0o700
+    assert stat.S_IMODE((directory / 'report.json').stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize('mode', [0o750, 0o705, 0o2770])
+def test_a_directory_others_can_enter_is_refused_before_collection(tmp_path, monkeypatch, capsys, mode):
+    """As on a mount that sets its own modes, whatever mkdir asked for."""
+    monkeypatch.setattr(collector.os, 'geteuid', lambda: 1000)
+    collect = Mock(side_effect=AssertionError('must not collect'))
+    monkeypatch.setattr(collector, 'collect', collect)
+    make = os.mkdir
+
+    def open_mkdir(path, _mode):
+        make(path)
+        os.chmod(path, mode)
+
+    directory = tmp_path / 'open'
+    with monkeypatch.context() as patch:
+        patch.setattr(collector.os, 'mkdir', open_mkdir)
+        assert collector.main(['--output-dir', str(directory)]) == 2
+    assert 'must be private' in capsys.readouterr().err
+    collect.assert_not_called()
+    assert not list(directory.iterdir())
 
 
 def test_existing_output_refused_before_collection(tmp_path, monkeypatch):

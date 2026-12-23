@@ -118,6 +118,54 @@ def test_random_seed_lower_bound_also_preserves_browser_precision(monkeypatch):
     assert jobs_module._random_seed({"min": -2**64, "max": 0}) == -(2**53 - 1)
 
 
+INT_NODE = {"input": {"required": {"value": ["INT", {
+    "min": -(2**63 - 1), "max": 2**63 - 1, "control_after_generate": "fixed"}]}}, "output": ["INT"]}
+WIRED = {
+    "PrimitiveInt": INT_NODE,
+    "Noise": {"input": {"required": {"noise_seed": ["INT", {"min": 0, "max": 2**64 - 1}]}}, "output": ["NOISE"]},
+    "Sampler": {"input": {"required": {"seed": ["INT", {"min": 10, "max": 90}], "steps": ["INT", {"min": 1, "max": 900}]}},
+                "output": ["NOISE"]},
+    "Sink": {"input": {"required": {"one": ["NOISE"], "two": ["NOISE"]}}, "output": [], "output_node": True},
+}
+
+
+def wired_prompt(steps):
+    return {"5": {"class_type": "PrimitiveInt", "inputs": {"value": 77}},
+            "1": {"class_type": "Noise", "inputs": {"noise_seed": ["5", 0]}},
+            "2": {"class_type": "Sampler", "inputs": {"seed": ["5", 0], "steps": steps}},
+            "9": {"class_type": "Sink", "inputs": {"one": ["1", 0], "two": ["2", 0]}}}
+
+
+def test_a_random_seed_reaches_the_node_that_feeds_the_seed_inputs(tmp_path, monkeypatch):
+    """One new value for a shared source, inside the range of every input it feeds, on the record."""
+    counts = []
+    monkeypatch.setattr(jobs_module.secrets, "randbelow", lambda count: counts.append(count) or len(counts))
+    store = Store(tmp_path / "state")
+    try:
+        jobs = Jobs(store, None)
+        first, second = (jobs.build_preview({"workflow": wired_prompt(20), "seed_policy": "random"}, schema=WIRED)
+                         for _ in range(2))
+        assert counts == [81, 81]
+        assert first["effective"]["seeds"] == {"5.value": 11}
+        assert second["effective"]["seeds"] == {"5.value": 12}
+        assert second["prompt"] == {**wired_prompt(20), "5": {"class_type": "PrimitiveInt", "inputs": {"value": 12}}}
+        fixed = jobs.build_preview({"workflow": wired_prompt(20), "seed_policy": "fixed"}, schema=WIRED)
+        assert fixed["prompt"] == wired_prompt(20) and fixed["effective"]["seeds"] == {"5.value": 77}
+    finally:
+        store.close()
+
+
+def test_a_node_that_also_feeds_another_setting_keeps_its_value(tmp_path):
+    """A random number for the seed would also be the step count."""
+    store = Store(tmp_path / "state")
+    try:
+        preview = Jobs(store, None).build_preview(
+            {"workflow": wired_prompt(["5", 0]), "seed_policy": "random"}, schema=WIRED)
+        assert preview["prompt"] == wired_prompt(["5", 0]) and preview["effective"]["seeds"] == {}
+    finally:
+        store.close()
+
+
 def test_random_seed_rejects_boolean_schema_bound(tmp_path):
     store = Store(tmp_path / "state")
     try:

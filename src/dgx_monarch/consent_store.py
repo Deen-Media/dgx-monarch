@@ -10,9 +10,9 @@ because revoked grants remain in its history.
 
 Memo keys bind ``dev:ino:size:mtime_ns:ctime_ns`` so replacement and same-size
 rewrites invalidate consent. Residency context binds combination and loader
-dtype; accuracy context binds combination, topology, and world. Full trust
-context is audit data only: including worker policy would invalidate a rescue
-when it changes the residency it authorizes. See docs/DESIGN.md section 5.9.
+dtype; accuracy context binds combination, topology, world and, for Sol-Attn, the
+exact kernels. Full trust context is audit data only: including worker policy would
+invalidate a rescue when it changes the residency it authorizes (docs/DESIGN.md 5.9).
 
 Mutations raise ``ConsentStoreError`` on persistence failure so the endpoint
 can report HTTP 503. A memo the OS will not let them read is such a failure,

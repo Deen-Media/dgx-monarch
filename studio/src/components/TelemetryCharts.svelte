@@ -1,26 +1,29 @@
 <script lang="ts">
   import type { MetricSeries, Presentation } from '../telemetryHistory';
-  import { chartPath } from '../telemetryHistory';
+  import { chartPath, sampleIndex } from '../telemetryHistory';
   import { chartChoice, sameMetricOn, seriesLabel } from '../chartChoice';
   import { exportJSON } from '../files';
   let { history, presentation }: { history: MetricSeries[]; presentation?: Presentation } =
     $props();
   let host = $state(''),
-    selected = $state(''),
-    point = $state(-1);
+    selected = $state('');
+  // The time of the sample to show, or null for the newest one.
+  let chosen = $state<number | null>(null);
   const choice = $derived(chartChoice(history, host, selected));
   const series = $derived(choice.series);
   /** A new host keeps the metric in view when that host reports it too. */
   function chooseHost(value: string) {
     selected = sameMetricOn(history, value, series)?.id ?? '';
     host = value;
-    point = -1;
+    chosen = null;
   }
-  const current = $derived(
-    series?.points[
-      point < 0 ? series.points.length - 1 : Math.min(point, series.points.length - 1)
-    ],
-  );
+  const index = $derived(sampleIndex(series?.points ?? [], chosen));
+  const current = $derived(series?.points[index]);
+  /** Hold the sample under the slider by its time; the right end follows the newest one. */
+  function inspectSample(position: number) {
+    const points = series?.points ?? [];
+    chosen = position < points.length - 1 ? points[position].time : null;
+  }
   const known = $derived(
     series?.points.filter((point) => point.value !== null).map((point) => point.value!) ?? [],
   );
@@ -50,7 +53,7 @@
             value={series?.id ?? ''}
             onchange={(event) => {
               selected = event.currentTarget.value;
-              point = -1;
+              chosen = null;
             }}
             >{#each choice.metrics as item (item.id)}<option value={item.id}
                 >{seriesLabel(item)}</option
@@ -83,8 +86,8 @@
           type="range"
           min="0"
           max={Math.max(0, series.points.length - 1)}
-          value={point < 0 ? series.points.length - 1 : point}
-          oninput={(event) => (point = Number(event.currentTarget.value))}
+          value={index}
+          oninput={(event) => inspectSample(Number(event.currentTarget.value))}
         /></label
       >
       <small

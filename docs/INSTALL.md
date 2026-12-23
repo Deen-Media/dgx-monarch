@@ -551,12 +551,21 @@ On every host (driver and workers):
 2. A ComfyUI checkout on every host. Workers import ComfyUI code but do not run
    its server.
 3. The model files under the same relative names (`models/diffusion_models/…`,
-   `models/loras/…`). Workers resolve model names against their local
-   directories. Check all files required by the selected workflow on both
-   hosts; the [Chroma file list](QUICKSTART.md#first-render-files) applies only
-   to that optional recipe. Compare existing bytes before transferring anything, copy
-   only missing approved files, and never replace a different file silently.
-   Pass each required file to setup with `--artifact`, relative to ComfyUI.
+   `models/loras/…`). Workers resolve model names against the folders of their
+   own host's ComfyUI: its `models` folder, the folders
+   `extra_model_paths.yaml` in the ComfyUI folder names, and the model folders
+   under `output`. A Worker reads that file when it starts, so after a change
+   click **Reset attached mesh**. It does not see ComfyUI's start flags, so a
+   folder given only with `--extra-model-paths-config`, `--base-directory`,
+   `--models-directory` or `--output-directory` also has to be named in that
+   file, on every Worker host. Write each folder there without a shell variable
+   such as `$MODELS`: the Worker service starts without your shell's variables,
+   so the name would stay as it is written. Check all files required by the
+   selected workflow on both hosts; the [Chroma file
+   list](QUICKSTART.md#first-render-files) applies only to that optional
+   recipe. Compare existing bytes before transferring anything, copy only
+   missing approved files, and never replace a different file silently. Pass
+   each required file to setup with `--artifact`, relative to ComfyUI.
 4. Passwordless ssh from the driver to each worker host.
 5. A dedicated, trusted network for all Monarch transport traffic, declared
    with `transport_security = "trusted_fabric"` under `[cluster]`; `dgxm doctor`
@@ -847,6 +856,23 @@ installation, started or not, also needs rsync, systemd user services and
 lingering on each host. The dry run reports each missing prerequisite as a
 blocker against its host; fix it there and rerun the dry run.
 
+With two or more hosts and no `--fabric-profile`, setup picks the profile only
+when every host answers, each has an active RDMA port and all those ports share
+one link layer, Ethernet or InfiniBand. Otherwise the plan shows `generic-roce`
+in its place and carries the blocker `fabric_profile_not_inferred`. A host that
+gave no valid answer, has no interpreter or has no active RDMA port has its own
+blocker beside it. Ports that differ in link layer have no blocker of their
+own, so compare `link_layers` in the probes.
+
+The plan also checks the path to the folder that will hold the cluster config,
+before anything is installed. Each of these blocks the plan: a folder on that
+path that its group or others can write (one with the sticky bit, such as
+`/tmp`, passes above the last folder), a symbolic link on that path, a folder
+on it that this account cannot read or enter, and a last folder that this
+account does not own, cannot write or cannot make. Where setup cannot read an
+existing config on such a path, the plan shows the config as new. A 0775 folder
+passes when its group holds only this account and it carries no access list.
+
 Setup profiles (`--profile safe|balanced|advanced`, default `balanced`)
 compile into existing strict config keys and graph advice; the receipt
 records the profile and cluster.toml does not.
@@ -929,9 +955,12 @@ stop that runs past its timeout ends `failed` with `Result=timeout` until
 `systemctl --user reset-failed`, while a crash on start under the Worker's
 `Restart=on-failure` reads `activating` and then `inactive` after a stop, never
 `failed`. `dgxm down`, a failed start's settlement and the verified update's
-stop clear and report that state the same way. A cleanup renames its checked transaction to
-`~/.local/state/dgx-monarch/.setup-cleanup-<token>-<host>` before it removes
-anything, so a cleanup cut off part way is finished by the next one.
+stop clear and report that state the same way. A cleanup renames its checked
+transaction to `~/.local/state/dgx-monarch/.setup-cleanup-<token>-<host>`
+before it removes anything, so a cleanup cut off part way is finished by the
+next cleanup of the same setup run. The token belongs to that run: after a
+reboot or a killed setup the folder stays. It holds small records and blocks no
+later setup; when no setup is running, you can delete it by hand.
 
 To bring an existing managed source or unit under guided setup, stop and
 inspect that deployment, then use the verified update where it applies, or
@@ -1255,6 +1284,46 @@ Read this before the first update from 1.4.0, in this order. An install on
    [TROUBLESHOOTING #155](TROUBLESHOOTING.md#155-a-verified-update-refuses-foreign-distribution-inventory-is-ambiguous)
    says, or run this release's updater from a checkout of this release with
    [the recovery procedure](TROUBLESHOOTING.md#recover-an-installation-with-an-older-verifier).
+
+   Three more checks before you start it. On the driver, while nothing else
+   uses the GPU, run `dgxm doctor`: its `sageattention` row must not fail. Then
+   run `"$COMFY_PYTHON" -c 'import sageattention'`. No output is fine, and so
+   is `No module named 'sageattention'`. Any other error means the installed
+   build cannot load on this torch, and the 1.4.0 doctor does not always say
+   so: it reads a build that stops with an ImportError, such as an undefined
+   symbol, as `not installed`. If either check fails, rebuild the package, or
+   uninstall it, first, because this release's doctor fails on such a build.
+   `dgxm update --verify` would then stop the new Workers, restore 1.4.0 and
+   name the cause only as `doctor diagnostics: other fail (1)`, and a plain
+   `dgxm update` would install this release and exit 1 at its doctor
+   ([TROUBLESHOOTING #89](TROUBLESHOOTING.md#89-doctors-sageattention-row-fails-its-kernel-probe-or-counts-fallbacks)).
+
+   On each Worker host that has a Worker unit, run `systemctl --user cat
+   dgxm-worker.service`. After the unit it lists every drop-in that changes it.
+   Move away each one that is not under `/usr/lib/systemd/user` or
+   `/usr/local/lib/systemd/user`. Then look into the folders
+   `dgxm-worker.service.d`, `dgxm-.service.d` and `service.d` under each of
+   `~/.config/systemd/user`, `~/.local/share/systemd/user` and
+   `$XDG_RUNTIME_DIR/systemd/user`, and move every file out of them: systemd
+   reads only names that end in `.conf`, so `cat` does not show a renamed or
+   backup copy, but it is refused too. This release's `dgxm up` and `dgxm
+   restart` refuse to start a unit while any of these files is there, where
+   1.4.0 started it on a plain source directory. A plain `dgxm update` would
+   stop there with the checkout, the driver's package and the torchmonarch pin
+   on every host already moved, and the Workers still on the old loop. If yours
+   stopped there, remove the files the refusal names and run `dgxm restart`
+   ([TROUBLESHOOTING #90](TROUBLESHOOTING.md#90-install-service-or-uninstall-refuses-an-existing-worker-unit)).
+   A diagnostic switch that a drop-in set goes into `worker.env` (item 22).
+
+   On every Worker host other than the driver, run `echo ~; readlink -f ~`. If
+   it prints two different paths, the home lies below a symlink, such as
+   `/home` on another disk, and the 1.4.0 updater cannot confirm the new
+   release there: it ends with `doctor_unknown`, every Worker stopped and
+   nothing restored. Do not run it there; run this release's updater with the
+   same recovery procedure instead. If it already ended that way, use the
+   `doctor_unknown` case of [TROUBLESHOOTING #118](TROUBLESHOOTING.md#118-workers-in-release-slots-still-run-the-previous-version-after-a-plain-update).
+   In step 6 of its repair, run the recovery procedure in place of `dgxm update
+   --verify`.
 2. If your Workers run from release slots, update only with
    `dgxm update --verify`, as [Upgrading from 1.2.0](#upgrading-from-120)
    describes
@@ -1284,9 +1353,16 @@ Read this before the first update from 1.4.0, in this order. An install on
    until one single-model DGX Monarch KSampler render on a topology resolving
    without FSDP passes the Gate on the new commit, a Fleet job runs with
    `slab_weights` and `lora_low_rss` off, or refuses under comfy-managed
-   residency. A capacity-rescue consent does not ask again: its key holds no
-   ComfyUI commit, and each render stamps the commit it runs on, which a
-   Worker refuses only when its own commit differs from the driver's.
+   residency. A capacity-rescue consent for a render without a LoRA does not
+   ask again: its key holds no ComfyUI commit, and each render stamps the
+   commit it runs on, which a Worker refuses only when its own commit differs
+   from the driver's. Two kinds of 1.4.0 consent no longer count, because their
+   keys now name more, so a render that needs one asks once more: a Sol-Attn
+   waiver, whose key now names the exact kernels with their parameters, and any
+   consent given for a render with a LoRA, whose key now names each LoRA file.
+   Answer them before you leave a queue alone. The old Sol-Attn waiver is gone
+   from the panel's list; an old consent for a LoRA render stays listed until
+   you revoke it, and it covers nothing.
    ComfyUI's `--max-concurrent-workflows` stays at 1 by default, and there
    nothing changes. Above 1 a second prompt can run while the first waits on an
    async node, such as an API node. What the UNET Loader priced for a prompt
@@ -1359,11 +1435,12 @@ Read this before the first update from 1.4.0, in this order. An install on
 11. The driver's deadline for a render's sample call grows with the work for
     MiniMax H3 and Wan SCAIL, SCAIL-2 and Animate 2, up to six hours.
     `DGXM_SAMPLE_TIMEOUT` stays the floor, 3600 s unless set, and wins over
-    that cap. A floor you raised on 1.4.0 for long clips still applies to
-    every render, so a hung render holds the queue that long; drop it once
-    the new deadline covers your clips. Above 180 steps the cap gives those
-    families less time than 1.4.0 did, so raise the floor for such a render
-    ([TROUBLESHOOTING #139](TROUBLESHOOTING.md#139-a-long-render-fails-with-timeouterror-when-the-sample-deadline-passes)).
+    that cap. Fleet KSampler jobs now follow the same rule; 1.4.0 gave them 900
+    s or 120 s a step, whatever the setting. A floor you raised on 1.4.0 for
+    long clips still applies to every render, so a hung render holds the queue
+    that long; drop it once the new deadline covers your clips. Above 180 steps
+    the cap gives those families less time than 1.4.0 did, so raise the floor
+    for such a render ([TROUBLESHOOTING #139](TROUBLESHOOTING.md#139-a-long-render-fails-with-timeouterror-when-the-sample-deadline-passes)).
 12. `compile_dit` no longer forces stock residency on the families it leaves
     eager, such as Qwen-Image, Qwen Image 2.1, LTX and Ideogram4, so their
     slab residency stays available. Worker services keep torch inductor's
@@ -1471,9 +1548,20 @@ Read this before the first update from 1.4.0, in this order. An install on
     gate projection, at the row count one GPU uses, because those calls pick
     their kernel by row count. A render below about 1024 square, or of LTX,
     can differ from the same render on 1.4.0
-    ([VALIDATION](VALIDATION.md#fused-adaln-switch-other-families)). A forced
-    `family_adapter` binds a model only where its adapter would take it
-    under `auto`
+    ([VALIDATION](VALIDATION.md#fused-adaln-switch-other-families)).
+    Under data parallelism (`dp2`, `dp2+fsdp`, or `single` on more than one
+    Spark) a batch rendered with a sampler that adds noise while it runs, such
+    as `euler_ancestral`, an SDE sampler or `lcm`, gives another picture once
+    for the same seed, and so do the other cases that [TROUBLESHOOTING
+    #159](TROUBLESHOOTING.md#159-a-data-parallel-render-of-an-earlier-seed-gives-another-picture-after-the-update)
+    lists. On cfg2, HunyuanImage 2.1, HunyuanVideo 1.5, Flux 1, Flux 2 and
+    LongCat-Image give another picture once where the prompt and the negative
+    encode to different text rows, because the Worker no longer pads the
+    shorter one. So does an NVFP4 Kandinsky 5 file, and on ComfyUI 0.48.0 and
+    later an NVFP4 MiniMax H3 or MiniMax-H3-Image file, on a sequence-parallel
+    topology with more than 8,192 rows in total and at most 8,192 on each rank.
+    A forced `family_adapter` binds a model only where its adapter would take
+    it under `auto`
     ([TROUBLESHOOTING #154](TROUBLESHOOTING.md#154-a-forced-family_adapter-refuses-a-model-its-adapter-does-not-take-under-auto)).
     Sampler Custom renders and dual-model renders run the first-use identity
     gate, so the first render of a new combination on the six LTX graphs, on
@@ -1950,6 +2038,14 @@ Only after those checks pass does it promote the verified driver pin,
 fast-forward and read back the driver checkout, then finalize the transaction.
 Source backups and installation journals are retained.
 
+On a Worker host other than the driver, a folder above the account's home
+may be a symlink, such as `/home` on another disk. From the home down to the
+release, the only link the checks accept is
+`~/.local/share/dgx-monarch/src` itself. The driver's own home must have no
+symlink above it: there the command refuses before it changes anything. The
+1.4.0 updater does not accept a symlink above a Worker home;
+[Upgrading from 1.4.0](#upgrading-from-140) says how to update from it.
+
 Once every host is finalized, the update has succeeded, and a separate
 `release_retirement` step removes old release slots under
 `~/.local/share/dgx-monarch/releases`. On each host it holds the lifecycle
@@ -2058,6 +2154,14 @@ unknown activation the command prints each host's state while every Worker
 stays stopped: the hosts before the one it could not read hold the new release
 on disk, and the hosts after it were never sent an activation and still hold
 the old release.
+
+The update runs in a session of its own, so it goes on when the terminal,
+SSH session or pipe that shows its lines is gone, and it still restores the
+prior release after a definite failure. Lines it can no longer print are
+lost; the receipt records every step. If the terminal or SSH session is lost
+before you answer the final confirmation, the command ends without a change.
+If only a pipe is lost, it keeps waiting for the answer on the terminal. With
+`--yes` there is no question, so the update goes on.
 
 After target start is confirmed, an unknown, thrown, or cancelled doctor,
 cluster smoke, exact readback, or driver-commit step authorizes exactly one

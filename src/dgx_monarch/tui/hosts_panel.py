@@ -1,18 +1,41 @@
 """The memory panel of ``dgxm top``: one stacked bar and its legend per box."""
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from rich.text import Text
 
 from ..studio.presentation import available_memory_status, format_metric
 from .braille import segmented_bar
 from .presentation import breakdown_slab, gpu_summary, known_number
 
+_TAIL = 4  # a factory name carries its unique tag in its last four characters
+_MIN_BAR_CELLS = 8
+
+
+def host_labels(hosts: Iterable[str]) -> dict[str, str]:
+    """Each box's row label: the last four characters of its name, or every name in
+    full when two of them end alike. All labels are equally long."""
+    names = list(hosts)
+    unique = len({name[-_TAIL:] for name in names}) == len(names)
+    labels = {name: name[-_TAIL:] if unique else name for name in names}
+    room = 1 + max([_TAIL, *map(len, labels.values())])
+    return {name: label.rjust(room) for name, label in labels.items()}
+
 
 def hosts_text(tick: dict | None, pal: dict, width: int) -> Text:
-    """Draw every box's memory bar ``width`` cells wide, with the palette ``pal``."""
+    """Draw every box's memory bar with the palette ``pal``.
+
+    ``width`` is the bar's cells beside a four-character label; a longer label
+    takes its extra cells from the bar, so the row still fits the panel.
+    """
     if not tick or not tick.get("hosts"):
         return Text("no host telemetry yet", style="dim")
     out = Text()
+    labels = host_labels(tick["hosts"])
+    longer = max(map(len, labels.values())) - (_TAIL + 1)
+    if longer:
+        width = max(_MIN_BAR_CELLS, width - longer)
     for i, (host, entry) in enumerate(sorted(tick["hosts"].items())):
         stats = entry["stats"]
         mem = stats.get("mem_gib", {})
@@ -23,7 +46,7 @@ def hosts_text(tick: dict | None, pal: dict, width: int) -> Text:
         if not known_number(total) or total <= 0 or not known_number(mem.get("MemAvailable")):
             if i:
                 out.append("\n")
-            out.append(f"{host[-4:]:>5s} memory unknown", style=pal["bad"])
+            out.append(f"{labels[host]} memory unknown", style=pal["bad"])
             continue
         avail = mem["MemAvailable"]
         anon = mem.get("AnonPages") or 0
@@ -34,7 +57,7 @@ def hosts_text(tick: dict | None, pal: dict, width: int) -> Text:
         if slab_gib is None:
             if i:
                 out.append("\n")
-            out.append(f"{host[-4:]:>5s} total {format_metric(total, 'GiB')} "
+            out.append(f"{labels[host]} total {format_metric(total, 'GiB')} "
                        f"avail {format_metric(avail, 'GiB')} · memory breakdown unknown", style="dim")
             if stats.get("gpu"):
                 out.append("\n      " + gpu_summary(stats), style="dim")
@@ -65,7 +88,7 @@ def hosts_text(tick: dict | None, pal: dict, width: int) -> Text:
                    else min(avail, max(0.0, cache - (mem.get("Shmem") or 0))))
         if i:
             out.append("\n")
-        out.append(f"{host[-4:]:>5s} ", style=f"bold {pal['accent']}")
+        out.append(f"{labels[host]} ", style=f"bold {pal['accent']}")
         out.append("[")
         for span, style_key in segmented_bar(
                 [(gpu_mem, pal["model"]), (slab, pal["slab"]),
@@ -79,15 +102,16 @@ def hosts_text(tick: dict | None, pal: dict, width: int) -> Text:
         if gpu:
             out.append("\n      " + gpu_summary(stats), style="dim")
         mm = wmem
-        if mm:
+        fails = mm.get("swap_verify_failures")
+        # A Worker that holds no model sends neither field, and counted no failure.
+        if fails is not None or mm.get("lora_mode") is not None:
             out.append("\n      ")
             out.append(f"{mm.get('lora_mode', '?')} ", style=pal["accent"])
             fb = mm.get("unbake_file_backed_gib")
             if fb is not None:
                 out.append(f"unbake {fb} GiB file-backed  ", style="dim")
-            fails = mm.get("swap_verify_failures", 0)
-            out.append(f"verify✓ fails {fails}",
-                       style=pal["good"] if not fails else f"bold {pal['bad']}")
+            out.append(f"verify✓ fails {'unknown' if fails is None else fails}",
+                       style="dim" if fails is None else pal["good"] if not fails else f"bold {pal['bad']}")
         out.append("\n      ", style="dim")
         out.append("█", style=pal["model"])
         out.append(f" gpu {gpu_mem:.1f} GiB (models+CUDA)  ", style="dim")

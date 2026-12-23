@@ -284,21 +284,31 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   its processes are proven gone (`mesh_creation.admission_occupant`), and no
   creation under another cache key starts while another fleet of this session
   has an unconfirmed stop: every fleet of one session counts as sharing
-  machines, since a machine's addresses cannot be told apart. A stop
-  after a reported Worker death ends as soon as every host shows the fleet's
-  processes gone (`mesh_stop.stop_procs`, which asks at 2, 5 and 10 s and then
-  every 5 s while more than 5 s of its bound is left, each probe cut to the
-  time left, one at a time), and a status poll that meets a dead
-  fleet starts its cleanup without waiting for it. The fault hook starts the
-  same cleanup when Monarch reports a held fleet's Worker mesh with crashed
-  ranks (`fault_cleanup`), so an idle loss needs no one to ask. A render that
-  meets a running cleanup waits for it, within that cleanup's own limit and
-  holding no lock, and then decides as after any ended stop
-  (`cleanup_wait`); a capacity quote never waits for it, and neither does the
-  render it refused, decided by the error's type
+  machines, since a machine's addresses cannot be told apart. The fleets of one
+  session share its 16 rendezvous ports: each setup starts at the port after
+  the last one given out, whichever fleet asks, and passes over one that
+  another live fleet may serve, that a setup before it did not come up on, or
+  that is in use on the driver's box, which a bind of its own shows without a
+  connection (`rendezvous_port.choose`). A port the fleet itself came up on
+  before is asked about too, since its process may have given it up. When no
+  port is surely free, the next in turn is taken among two kinds: one the same
+  rank of the fleet came up on before that is in use here, and one not seen in
+  use here that its fleet has moved on from. One that is in use here and not
+  that rank's own, or that another fleet was last set up on, comes last. The
+  setup generation stays the fleet's own and picks no port. A stop after a
+  reported Worker death ends as soon as every host shows the fleet's processes
+  gone (`mesh_stop.stop_procs`, which asks at 2, 5 and 10 s and then every 5 s
+  while more than 5 s of its bound is left, each probe cut to the time left,
+  one at a time), and a status poll that meets a dead fleet starts its cleanup
+  without waiting for it. The fault hook starts the same cleanup when Monarch
+  reports a held fleet's Worker mesh with crashed ranks (`fault_cleanup`), so
+  an idle loss needs no one to ask. A render that meets a running cleanup waits
+  for it, within that cleanup's own limit and holding no lock, and then decides
+  as after any ended stop (`cleanup_wait`); a capacity quote never waits for
+  it, and neither does the render it refused, decided by the error's type
   (`reconcile_running.unless_quote_refused`): that render starts the cleanup
-  detached, or, when the quote itself already started it, leaves the
-  failure to that running cleanup and never waits on the fleet it holds
+  detached, or, when the quote itself already started it, leaves the failure to
+  that running cleanup and never waits on the fleet it holds
   (`stop_owns_quote_refusal`). Its own cleanup, which abandons its prepared
   sample and closes its render session, takes that fleet's lock too, so while
   the cleanup runs the render leaves both to the cleanup's thread, which
@@ -306,72 +316,72 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   go (`reconcile_running.hand_to_stop`). So the refused render's deadline is
   the wait it states, in the KSampler Pipeline node too. There, with the Init
   node's `pipeline_depth` at 2 or more, earlier seeds can still be in flight,
-  and their sample leases hold the fleet's stop back until they retire. After
-  a refused quote on a fleet whose failure is published and deferred to those
+  and their sample leases hold the fleet's stop back until they retire. After a
+  refused quote on a fleet whose failure is published and deferred to those
   leases, the pipeline's abort runs on a thread of its own
   (`nodes.pipeline_abort`), handed over once the refused submission's own
   handoff is cleaned up: it abandons those seeds without waiting for their
   results, which lets the stop run, waits for that stop holding no lock, and
-  closes the pipeline's session. The fleet's handle carries every such
-  cleanup from before the refusal is raised (`reconcile_running.PipelineAbort`),
+  closes the pipeline's session. The fleet's handle carries every such cleanup
+  from before the refusal is raised (`reconcile_running.PipelineAbort`),
   whichever prompt reaches a door next: the next render waits at its door for
   the cleanup and then the stop, the Reset and status say the stop is running
   until it has an outcome, and neither cleanup thread waits at a door for the
   other. A cleanup that failed, ended without an outcome or outlived its bound
   is never read as done (`reconcile_running.unfinished_abort`): no fleet is
-  attached over it until its leases, its thread and its render session have
-  all let the fleet go, and the mesh health block reads the same function, so
+  attached over it until its leases, its thread and its render session have all
+  let the fleet go, and the mesh health block reads the same function, so
   status, the doctor and Studio report the doors' refusal and remedy and never
   read that fleet as idle. A refused quote on a fleet not marked lost, a
-  stalled I/O thread's included, cancels the seeds in flight and waits for
-  them on the prompt thread, up to `DGXM_PIPELINE_ABORT_TIMEOUT` (30 s by
-  default), since no stop waits on their leases; any other pipeline error, a
-  refused first push and depth 1 abort on the prompt thread as before. A
-  cluster bring-up that
-  failed with a Worker's loss poisons the session only until every host shows
-  the processes it spawned gone (`failed_bring_up`): the next render and the
-  Reset ask. One that failed before every rank's process started may still
-  have a spawn queued in a stalled Worker loop, so it also needs the loop it
-  attached to gone on every host, and the refusal names a host where it still
-  runs. With `auto_heal` on, the driver restarts every Worker service itself
-  for that hold and asks every host again: once for that bring-up, and only
-  when every host answered gone and every host it holds on still runs the
+  stalled I/O thread's included, cancels the seeds in flight and waits for them
+  on the prompt thread, up to `DGXM_PIPELINE_ABORT_TIMEOUT` (30 s by default),
+  since no stop waits on their leases; any other pipeline error, a refused
+  first push and depth 1 abort on the prompt thread as before. A cluster
+  bring-up that failed with a Worker's loss poisons the session only until
+  every host shows the processes it spawned gone (`failed_bring_up`): the next
+  render and the Reset ask. One that failed before every rank's process started
+  may still have a spawn queued in a stalled Worker loop, so it also needs the
+  loop it attached to gone on every host, and the refusal names a host where it
+  still runs. With `auto_heal` on, the driver restarts every Worker service
+  itself for that hold and asks every host again: once for that bring-up, and
+  only when every host answered gone and every host it holds on still runs the
   dialed loop. Anything less, or a restart that does not go ahead or does not
-  finish, keeps the refusal and its remedy. While that restart runs, no door asks
-  the hosts or lifts the poison, and the refusal names the restart, so no
-  fleet is built between its stop and its start. One whose rollback stop completed without error, or that started no
-  process, poisons nothing (`mesh_factory.left_nothing_running`). A mutation RPC that times out
-  or is interrupted after its send latches the mesh DIRTY until a recycle
+  finish, keeps the refusal and its remedy. While that restart runs, no door
+  asks the hosts or lifts the poison, and the refusal names the restart, so no
+  fleet is built between its stop and its start. One whose rollback stop
+  completed without error, or that started no process, poisons nothing
+  (`mesh_factory.left_nothing_running`). A mutation RPC that times out or is
+  interrupted after its send latches the mesh DIRTY until a recycle
   (`mesh_rpc.call_all_bound`). `dgxm up` restarts wedged Worker services
   idempotently, and the driver restarts dead services before attaching
-  (`auto_heal`). After the last attach attempt fails, the driver restarts
-  every Worker service without asking for proof that a loop is dead, on
-  purpose: loops that look alive while every attach times out (TROUBLESHOOTING
-  entry 2) end only through that restart. Like every restart, it refuses a
-  host it cannot reach, and anything its start would refuse, before stopping
-  any Worker, and it starts again every Worker whose stop began, except on a
-  host where an old loop did not end.
-  A restart ends every actor on every host, and another ComfyUI, or a fleet of
-  another `cluster.toml` in the same one, may be rendering there. So each
-  restart the driver makes by itself (before an attach, after the last failed
-  one, and for a queued spawn) goes ahead only while every host answers and
-  shows no live actor, whoever started it (`automatic_restart`,
-  `actor_reaper --idle`). An actor, a process or actor record that cannot be
-  read, an older package or no answer all mean no restart. Every host is asked
-  first, and each again right before its own stop; when one refuses, the
-  Workers already stopped start again. The error names the host and the
-  reason and gives `dgxm restart`, which a person may always run and which asks
-  nothing. The driver's session stays as the failure left it: usable when
-  nothing dialed yet, otherwise refusing until ComfyUI restarts.
-  One gap is left, and it is short. The look reads processes, so it cannot see
-  a fleet that another driver is still building: one that has read the Worker
-  ids but not dialed, or has attached but whose first process has not started.
-  In two recorded starts on the pair an attach took at most 0.016 s and a spawn
-  call at most 0.002 s ([VALIDATION](VALIDATION.md)), and the look took about
-  0.1 s on one host; a stalled Worker loop stretches the wait for its first
-  process for as long as it stalls. A restart in that gap costs the other
-  driver the fleet it was building, as the loss of a Worker does. It never
-  costs a render that runs, since that one has an actor on every host it uses.
+  (`auto_heal`). After the last attach attempt fails, the driver restarts every
+  Worker service without asking for proof that a loop is dead, on purpose:
+  loops that look alive while every attach times out (TROUBLESHOOTING entry 2)
+  end only through that restart. Like every restart, it refuses a host it
+  cannot reach, and anything its start would refuse, before stopping any
+  Worker, and it starts again every Worker whose stop began, except on a host
+  where an old loop did not end. A restart ends every actor on every host, and
+  another ComfyUI, or a fleet of another `cluster.toml` in the same one, may be
+  rendering there. So each restart the driver makes by itself (before an
+  attach, after the last failed one, and for a queued spawn) goes ahead only
+  while every host answers and shows no live actor, whoever started it
+  (`automatic_restart`, `actor_reaper --idle`). An actor, a process or actor
+  record that cannot be read, an older package or no answer all mean no
+  restart. Every host is asked first, and each again right before its own stop;
+  when one refuses, the Workers already stopped start again. The error names
+  the host and the reason and gives `dgxm restart`, which a person may always
+  run and which asks nothing. The driver's session stays as the failure left
+  it: usable when nothing dialed yet, otherwise refusing until ComfyUI
+  restarts. One gap is left, and it is short. The look reads processes, so it
+  cannot see a fleet that another driver is still building: one that has read
+  the Worker ids but not dialed, or has attached but whose first process has
+  not started. In two recorded starts on the pair an attach took at most 0.016
+  s and a spawn call at most 0.002 s ([VALIDATION](VALIDATION.md)), and the
+  look took about 0.1 s on one host; a stalled Worker loop stretches the wait
+  for its first process for as long as it stalls. A restart in that gap costs
+  the other driver the fleet it was building, as the loss of a Worker does. It
+  never costs a render that runs, since that one has an actor on every host it
+  uses.
 - torchmonarch's in-process reaping (keepalive orphan timeout, parent death
   signal) stays the fast path. Under it, the driver renews a client lease
   against every live fleet, so an actor whose client is gone exits itself
@@ -392,13 +402,18 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   survivors by exact identity while `dgxm doctor` names any that remain. The
   grace sits above the 240 s teardown token authority, so an in-flight
   deliberate teardown always resolves first and no absorption or idempotency
-  rule changes. After a proc stop times out, the driver uses the same record to check
-  liveness. Only confirmation from every configured host that its processes
-  are gone releases the replacement latch. A cluster host leaves out only a
-  process it can place as another program's (a live non-loop parent with no
-  Worker loop above it, the same session, no ledger row:
-  `cli/fleet_placement`); whatever it cannot place still counts. Supervision text, an unanswered
-  probe, and every other result leave the latch set. See [TROUBLESHOOTING.md #51](TROUBLESHOOTING.md#51-a-worker-actor-outlives-its-client-and-holds-tens-of-gib) and [#87](TROUBLESHOOTING.md#87-a-log-line-says-the-abandoned-lease-wedge-healed-and-the-render-paid-a-respawn).
+  rule changes. The RDMA return qualifier (section 5.6) starts its actors the
+  same way, so it renews the same lease from their first use until just before
+  it stops them, and through a HOLD that begins between the two. After a proc
+  stop times out, the driver uses the same record to check liveness. Only
+  confirmation from every configured host that its processes are gone releases
+  the replacement latch. A cluster host leaves out only a process it can place
+  as another program's (a live non-loop parent with no Worker loop above it,
+  the same session, no ledger row: `cli/fleet_placement`); whatever it cannot
+  place still counts. Supervision text, an unanswered probe, and every other
+  result leave the latch set. See [TROUBLESHOOTING.md #51](TROUBLESHOOTING.md#51-a-worker-actor-outlives-its-client-and-holds-tens-of-gib)
+  and
+  [#87](TROUBLESHOOTING.md#87-a-log-line-says-the-abandoned-lease-wedge-healed-and-the-render-paid-a-respawn).
 - The driver sets Monarch's proc-state query limit (`get_proc_state_max_idle`)
   to 15 s in its Runtime layer and reads it back at admission
   (`monarch_policy._DRIVER_STATE`). Its mesh controllers handle one message at
@@ -458,7 +473,9 @@ endpoints:
   `sample_drain.py`), the driver retires the sample lease as consumed once and
   leaves the mesh clean; any single wrapped error, failed cleanup, poisoned
   CUDA context, silence, crash, or mixed, duplicate, or stale reply still
-  abandons the lease.
+  abandons the lease. Cleanup counts as failed, too, while the model store
+  refuses the next load because a slot's drop or a failed load's cleanup did
+  not finish (`actor/failure.py`).
 - `status()`: VRAM/UMA snapshot, resident model key, topology, NCCL initialized.
   It never waits on the GPU thread: it reads torch's device figures on the
   actor's event loop, only while the GPU lock is free, and while a load or a
@@ -694,7 +711,14 @@ length; a family whose attention gathers the keys itself and trims the pad in
 the gather never meets a pad key. Adapters may require exact divisibility
 only as an explicit, independently validated exception (Omnigen2, Z-Image).
 The same rows stay out of the shared nvfp4 activation scale
-(`adapters/scale_rows.py`).
+(`adapters/scale_rows.py`). Above a row count some of ComfyUI's models run a
+layer over pieces of the stream, and each piece quantizes against its own amax.
+The pieces are cut from the whole stream, so a rank's shard cut the same way
+gives other pieces and other scales. Under the shared scale a sharded forward
+therefore places stock's pieces on its own rows and runs the layer once a piece
+on every rank (`scale_rows.stock_pieces`): the Kandinsky 5 feed-forward (and
+its query and key where stock cuts them) and the MLP of a MiniMax H3 block. A
+model with no layer under the shared scale keeps stock's own forward.
 
 A row-local op is not always row-count-invariant. Measured on 2026-10-16,
 comfy-kitchen 0.2.37's fused AdaLN took one CUDA kernel for calls of 1024
@@ -748,6 +772,13 @@ globals refuses a sharded render. HunyuanVideo 1.5 runs the same Flux blocks
 in its own sharded forward, unfilled and unchecked
 ([issue #54](https://github.com/Deen-Media/dgx-monarch/issues/54)).
 
+Under a per-frame noise mask, a sharded LTX 2.3 or 2.5 render keeps the video
+timestep modulation one row a latent frame on every rank, as stock does, with
+an index from the rank's rows to the frames (`adapters/ltx_timestep.py`), and
+expands one parameter set at a time. One row a token of the whole clip would
+add 114,688 bytes a video row to every rank, which the loader's activation
+price does not count.
+
 Ranks must also agree on each model call's batch. ComfyUI's
 `_calc_cond_batch` runs cond and uncond as one call only when its estimate of
 that call, times 1.5, is under the free memory the model's patcher reports, and
@@ -760,14 +791,18 @@ ring above 1, cfg above 1, or FSDP), a `CALC_COND_BATCH` wrapper takes the
 minimum of the figures of the ranks that share the call, once per call, and
 lets ComfyUI's rule run against it (`actor/cond_batch_agreement.py`), installed
 beside the partial-load guard on every base either slot loads. Each of them
-takes the leanest one's batch, for one 8-byte all-reduce per model call. A pure
-data-parallel call runs no collective, so its ranks need not agree, and there
-the exchange would only leave a rank's peer waiting until the stall budget when
-it stops early; it is not installed there. The same holds between
-data-parallel groups when a layout also shards the call without FSDP (every
-such layout with dp above 1: `uly2`, `ring2` or `cfg2` with dp2 at four
-Sparks, `uly4+dp2`, `ring4+dp2` and `uly2+cfg2+dp2` at eight, and the dp3 and
-dp4 forms at six and eight): each group samples its own slice, and
+takes the leanest one's batch, for one 8-byte all-reduce per model call. Where
+that splits a cond and uncond pair under cfg-parallel, no batched call is left
+to slice, so the cfg ranks put the same question to ComfyUI's rule with the
+same figure and each runs one conditioning (`adapters/cfg_dispatch.py`): the
+calls one GPU makes there. With FSDP on top they do so only where each makes
+the same number of calls. A pure data-parallel call runs no collective, so its
+ranks need not agree, and there the exchange would only leave a rank's peer
+waiting until the stall budget when it stops early; it is not installed there.
+The same holds between data-parallel groups when a layout also shards the call
+without FSDP (every such layout with dp above 1: `uly2`, `ring2` or `cfg2` with
+dp2 at four Sparks, `uly4+dp2`, `ring4+dp2` and `uly2+cfg2+dp2` at eight, and
+the dp3 and dp4 forms at six and eight): each group samples its own slice, and
 `dpm_adaptive` sizes its steps from that slice, so the groups can make
 different numbers of calls. There the exchange runs over the ranks of one
 data-parallel group only, on the sequence-parallel group when cfg is 1 and the
@@ -776,13 +811,12 @@ runs, and on xFuser's model replica group where both are above 1. With one
 data-parallel group, and under FSDP, it stays on the default process group:
 FSDP gathers every call's weights from all ranks, so there every rank shares
 every call, and the driver refuses `dpm_adaptive` under data parallelism with
-FSDP, which only the explicit `+fsdp` presets resolve (`auto` never adds
-FSDP): at the preset's UNET loader, before the loader's own setup step and
-before its model loads, where the graph names the sampler, and at the sampler
-node otherwise
-(`nodes/adaptive_steps.py`, TROUBLESHOOTING #156). The pinned figure lasts
-through the whole call, so code in the forward that reads the patcher's free
-memory, such as Qwen Image 2.1's prefix-cache placement, reads the leanest
+FSDP, which only the explicit `+fsdp` presets resolve (`auto` never adds FSDP):
+at the preset's UNET loader, before the loader's own setup step and before its
+model loads, where the graph names the sampler, and at the sampler node
+otherwise (`nodes/adaptive_steps.py`, TROUBLESHOOTING #156). The pinned figure
+lasts through the whole call, so code in the forward that reads the patcher's
+free memory, such as Qwen Image 2.1's prefix-cache placement, reads the leanest
 rank's figure from the start of the call.
 
 The estimate behind ComfyUI's load decision must count the rows the forward
@@ -1313,7 +1347,12 @@ publication the transaction also records the exact `ModelStore`, slot attribute,
 and `StoredModel` candidate. It disarms only after identity confirms that exact
 object in that exact slot. If an interruption lands after publication, recovery
 adopts the already-published slot instead of closing resources beneath the
-resident model; otherwise the same transaction owns cleanup.
+resident model; otherwise the same transaction owns cleanup. A load through the
+checked file reader (`actor/stock_open.py`) that is stopped there is adopted
+first and then dropped through the store's ordinary drop
+(`resident_ledger.discard_stopped`), because its last checks never confirmed
+the reader, so the next request loads fresh. Any other load keeps its model in
+the slot.
 
 Failed-load teardown then publishes the complete slab/non-slab batch at module
 scope before process-wide model unload, cache cleanup, collection, or any
@@ -2333,12 +2372,18 @@ Category **"DGX Monarch"**. The node surface is small by design:
   release drops each registered state's hold on its own cache model and loads,
   unloads or moves no other model, which the comfy canary's ephemeral model
   release seam pins; on 0.47 and earlier nothing is registered and the call
-  does nothing. A failed release fails the render, even after a good sample,
-  as it fails the node in stock: the state it could not release may still
-  hold memory on that Worker, so the error says the sample's result was
-  dropped and that `dgxm restart` clears the state, with the release's own
-  error as its cause. A sample's own error, a refusal or a cancel stays what
-  it was.
+  does nothing. Under comfy-managed residency the Worker first takes the
+  executor's other steps after a node, in its order: `cleanup_prefetch_queues`,
+  which also closes the allocation graph, `reset_cast_buffers`, every loaded
+  model's pins marked inactive, and `vbars_reset_watermark_limits`. The graph
+  is kept by thread and a Worker samples on one thread, so without this a graph
+  lived as long as the process. The canary's managed node clean-up seam
+  compares the two sequences. The states are released even when one of these
+  steps fails. A failed release fails the render, even after a good sample, as
+  it fails the node in stock: the state it could not release may still hold
+  memory on that Worker, so the error says the sample's result was dropped and
+  that `dgxm restart` clears the state, with the release's own error as its
+  cause. A sample's own error, a refusal or a cancel stays what it was.
 - `DGXMonarchKSampler` + `DGXMonarchKSamplerAdvanced`: stock sampler semantics,
   with the same widget names in the same order as the stock nodes.
 - `DGXMonarchKSamplerPipeline`: a seed sweep that takes a seeds string (one
@@ -2381,28 +2426,31 @@ Category **"DGX Monarch"**. The node surface is small by design:
   submitted future, and the coordinator reads a stdlib completion queue, so a
   slow older job cannot hide a younger failure. The first failure broadcasts
   fire-and-forget cancellation to unfinished peers before their mandatory
-  lease, audit and progress settlement. Driver-side latent materialization and
-  result validation happen at that completion boundary; output publication and
-  ownership settlement stay in prompt order. Each dispatched job opens a row in
-  the `fleet` sub-block of the telemetry render block, and its answer closes it
+  lease, audit and progress settlement. A wave waits for the longest sample
+  deadline among its jobs, each counted by the rule every render uses
+  (`nodes/render_rows.sample_deadline_s`, one rank). Once a cancelled wave is
+  settled, the node raises ComfyUI's own interrupt for any ordinary error the
+  wave ended with, so ComfyUI reports a cancel and Studio records one.
+  Driver-side latent materialization and result validation happen at that
+  completion boundary; output publication and ownership settlement stay in
+  prompt order. Each dispatched job opens a row in the `fleet` sub-block of the
+  telemetry render block, and its answer closes it
   (`src/dgx_monarch/telemetry_fleet.py`). The row carries the job index, the
   prompt digest, the answering host, the rank the driver submitted to, that
   rank's box in the words a refusal uses ("the head", "the sibling", "this
   box", worked out once per wave by `box_names.py`), the worker's measured
-  duration, and `started_s` and
-  `ended_s`, both counted from the moment the wave opened. The block carries
-  that moment and is retained the way `render.last` is. The sidebar timeline
-  draws one row per job in dispatch order, tagged with its box and
-  answering host, beside the per-box memory cards, so a row and a refusal
-  name one box the same way. A job that never came back
-  keeps the row its dispatch opened and reads as no result, so a stopped wave
-  still names the box the lost job went to. A row carries
+  duration, and `started_s` and `ended_s`, both counted from the moment the
+  wave opened. The block carries that moment and is retained the way
+  `render.last` is. The sidebar timeline draws one row per job in dispatch
+  order, tagged with its box and answering host, beside the per-box memory
+  cards, so a row and a refusal name one box the same way. A job that never
+  came back keeps the row its dispatch opened and reads as no result, so a
+  stopped wave still names the box the lost job went to. A row carries
   `host_reported`, and the sidebar says it answered from another box, when the
   answering host is one this driver's config gives to a different box. The
-  telemetry uses the physical position to label the box. Every Fleet
-  Worker is rank zero of its own world-one group. Residency checks that
-  rank against zero and the reported hostname against the setup report
-  for that position.
+  telemetry uses the physical position to label the box. Every Fleet Worker is
+  rank zero of its own world-one group. Residency checks that rank against zero
+  and the reported hostname against the setup report for that position.
 - `DGXMonarchDualModelGuider` + `DGXMonarchUncondUNETLoader`: the Ideogram4
   asymmetric-CFG feature implemented for distributed execution.
   An unwired negative requests a pass without text. MiniMax H3 and
@@ -2430,6 +2478,19 @@ Category **"DGX Monarch"**. The node surface is small by design:
 - `DGXMonarchBasicScheduler`: sigma computation on the worker's resident model,
   so a schedule never forces a driver-side load. It needs an explicit Init
   topology: `auto` resolves at the first render, after the sigmas are needed.
+  Its load is authorized as a render's is (`nodes/sigma_load.py`), and every
+  rank prices the load first. Under `auto_gate=first_use` a gate PASS or a
+  capacity-rescue consent keeps slab residency. The request then carries a
+  grant bound to its checkpoint, stack, topology and setup, and every Worker
+  checks that grant again; the consent covers no LoRA stack in this mode. With
+  `auto_gate=off` the consent covers a LoRA stack too, and the request carries
+  no grant. The driver alone matches the consent to the checkpoint file and the
+  stack. The consent is for a load. With `auto_gate=off` a slab the Workers
+  already hold stays, so a LoRA change made in place on it, or a revoked
+  consent, raises no card while that slab is held. The Workers still check
+  their files and their setup against the driver's, but no consent. The node
+  runs no ceremony, so under `auto_gate=first_use` a `*+fsdp` preset needs a
+  standing PASS before it can load.
 - `DGXMonarchBasicGuider` / `DGXMonarchCFGGuider`: the stock guider shapes, as
   specs the workers build against their resident models.
 - `DGXMonarchIdentityGate`: runs one ceremony on demand and writes its verdict
@@ -2471,7 +2532,13 @@ nothing reads it.
 
 - The leader actor streams per-step progress to the driver over a Monarch
   channel port, so a cluster render's ComfyUI progress bar tracks the whole
-  world rather than one rank.
+  world rather than one rank. ComfyUI keeps one interrupt flag, and its
+  progress bar hook clears the flag as it raises. The thread that moves the bar
+  sets the flag again and leaves the bar alone from there, so the cancel
+  monitor and the render's own check still see the Cancel. Silence does not end
+  the stream: a pipelined render sends nothing until its turn, and the thread
+  waits on the same receive, because a receive that timed out is still running
+  and a second one could lose its message.
 - One-time first-render costs announce themselves in the UI, not only in the
   console: NCCL bring-up, cold load and the identity ceremony each publish one
   notice through `first_render.notice()`, which writes the driver log, the
@@ -2619,7 +2686,7 @@ whether a bypass is allowed.
 | **P** physics | the model, ComfyUI, or the machine cannot do it: batch caps a family's DiT at 1, no kernel carries the mask, the checkpoint bytes on disk do not match themselves. | **None.** No consent, no waiver, no env var. The message must name the working alternative, because that is all the user can act on. |
 | **C** capacity-protective | a preflight: this will not fit here. | **Never a bare refusal.** Offer the fitting strategy first (slab residency through one click), refuse outright only once the ladder is spent, and then say what would fit. Consent-clearable where a rescue exists and the identity-gate ledger reads clear for those bytes. |
 | **U** unproven correctness | family validation, first-load-stock, Gate results, and untested fold degrees. Correctness is unproven; no error has been measured. | **Always consent-bypassable.** Log the bypass, write a permanent waiver row, then proceed. Neither U guard has a card this release (`waivable_now` is False for both) and no site raises class U: a rescue grant covers first-load-stock for its load, and an explicit slab request loads a family without slab validation. |
-| **K** known-wrong math | measured or by-construction wrongness: attended pad rows on ring, an approximate attention kernel the operator selected, an approximate kernel a checkpoint or LoRA pins on an attention module where nothing drops the pin (except a checkpoint's own header pins in a world of one GPU, which run as stock ComfyUI runs them and ask nothing; a `single` preset on a two-rank mesh resolves to dp2 on the Worker and keeps the guard), and a sharded nvfp4 render of a family measured past the fidelity floor. | **Refuse by default.** The ring divisibility-pad guard carries an expert waiver: one card in the accuracy style carrying the measured wrongness in its own text, `DGXM_WAIVE_KNOWN_WRONG=ring_pad` headless, never auto-eligible, and every render under it stamped. The Sol-Attn kernel carries the same shape under `DGXM_WAIVE_KNOWN_WRONG=sol_attn`, and a sharded nvfp4 render of a measured family carries it under `DGXM_WAIVE_KNOWN_WRONG=shard_quant_scale`. The card and the headless value use the unscoped name. Sol-Attn raises family-scoped at the kernel and under `sol_attn:checkpoint_pin` where a pinned approximate kernel would run outside a world of one GPU, or in one where a LoRA sets the pin or a live attention module differs from the checkpoint's (docs/ADAPTERS.md). A pinned `comfy_kitchen_spark` refuses at the same place with no guard and no card: a waiver is keyed by checkpoint, topology and world, so a grant for another kernel would cover it, and none is offered until the key carries the kernel and its parameter. Shard-quant raises family-scoped at every site; ring pad raises scoped for MiniMax H3 and unscoped at the adapter-base backstop. Historical PixelDiT waiver rows remain readable, but that guard was retired after the exact-gather fix passed hardware parity. |
+| **K** known-wrong math | measured or by-construction wrongness: attended pad rows on ring, an approximate attention kernel the operator selected, an approximate kernel a checkpoint or LoRA pins on an attention module where nothing drops the pin (except a checkpoint's own header pins in a world of one GPU, which run as stock ComfyUI runs them and ask nothing; a `single` preset on a two-rank mesh resolves to dp2 on the Worker and keeps the guard), and a sharded nvfp4 render of a family measured past the fidelity floor. | **Refuse by default.** The ring divisibility-pad guard carries an expert waiver: one card in the accuracy style carrying the measured wrongness in its own text, `DGXM_WAIVE_KNOWN_WRONG=ring_pad` headless, never auto-eligible, and every render under it stamped. The Sol-Attn kernel carries the same shape under `DGXM_WAIVE_KNOWN_WRONG=sol_attn`, and a sharded nvfp4 render of a measured family carries it under `DGXM_WAIVE_KNOWN_WRONG=shard_quant_scale`. The card and the headless value use the unscoped name. Sol-Attn raises family-scoped at the kernel and under `sol_attn:checkpoint_pin` where a pinned approximate kernel would run outside a world of one GPU, or in one where a LoRA sets the pin or a live attention module differs from the checkpoint's (docs/ADAPTERS.md). A Sol-Attn waiver is keyed by the checkpoint with its LoRA stack, the topology, the world and the exact kernels with their parameters, so a changed tau or kernel asks again, and so does the other checkpoint of a dual-model cfg2 render. A pinned `comfy_kitchen_spark` refuses at the same place with no guard and no card: its card, risk text, rank agreement, stamp and audit evidence are not built yet. Shard-quant raises family-scoped at every site; ring pad raises scoped for MiniMax H3 and unscoped at the adapter-base backstop. Historical PixelDiT waiver rows remain readable, but that guard was retired after the exact-gather fix passed hardware parity. |
 
 Two related boundaries:
 
@@ -2930,41 +2997,56 @@ optimizations before dispatching the requested render.
   and fails when the sync fails. When an append creates missing ancestor
   directories, each created directory entry is synced in its parent before
   opening the ledger file under a bounded parent lock
-  (`gate_ledger_io.DIR_LOCK_DEADLINE_S`), and symlinked directories or ledger
-  targets are refused on both reads and appends. The process remembers nothing about a ledger
-  between appends and holds no descriptor of one, so no case needs telling
-  apart: a ledger deleted and made again, or moved or hard-linked away and
-  back, by this process or another, has its name synced like any other, and a
-  failed sync leaves nothing for the retry to trust. The cost is one directory
-  sync a row, measured under 1 ms on the development machine's ext4 and one
-  more journal commit on a slower disk; rows are written per ceremony, per
-  consent and per waived render, never per plain render. A sync that fails
-  after the row is written leaves the row in the file
-  (`gate_ledger_io.NameNotDurable`), and later readers read it. A PASS or
-  FAIL so read is a real verdict, a RETESTING row denies, an audit row grants
+  (`gate_ledger_io.DIR_LOCK_DEADLINE_S`). ComfyUI saves through any link in its
+  output directory, so the ledger follows those links too, once, when a
+  `GateLedger` is made (`gate_ledger_path.real_directory`). The walk that then
+  opens the directory follows none, so a folder that a link replaces afterwards
+  is refused, and so is a link at the ledger's own name, on both reads and
+  appends. A link that cannot be followed is refused as well, by its own name
+  and with the reason, never by the name of a good link above it: its target
+  may be on a disk that is not mounted, and an append that followed it would
+  make the missing folders on the disk below. So is a path that steps up (`..`)
+  from a folder that is not there, which the system does not follow either. A
+  refused read leaves the quarantine state unknown, so no consent is granted,
+  and the guarded residency settings go off for every checkpoint on that Init
+  node. They stay off after the ledger can be read again, until that node runs
+  again ("What a FAIL takes, and from whom", below). A parent directory this
+  account may enter but not list (another owner's, mode 0711) is passed through
+  with no lock and no sync, and nothing is created in it; only the ledger's own
+  directory has to be readable, because every append syncs it. The process
+  remembers nothing about a ledger between appends and holds no descriptor of
+  one, so no case needs telling apart: a ledger deleted and made again, or
+  moved or hard-linked away and back, by this process or another, has its name
+  synced like any other, and a failed sync leaves nothing for the retry to
+  trust. The cost is one directory sync a row, measured under 1 ms on the
+  development machine's ext4 and one more journal commit on a slower disk; rows
+  are written per ceremony, per consent and per waived render, never per plain
+  render. A sync that fails after the row is written leaves the row in the file
+  (`gate_ledger_io.NameNotDurable`), and later readers read it. A PASS or FAIL
+  so read is a real verdict, a RETESTING row denies, an audit row grants
   nothing, and a WITHDRAWN row is honoured, so `record()` and the withdrawal
   answer `NAME_NOT_DURABLE`, neither True nor False, and every message about
-  such a row (the ledger's log lines, the capacity stop's sentence, `dgxm
-  gate --repair`, the panel's or Studio's answer to a refused consent, the
+  such a row (the ledger's log lines, the capacity stop's sentence, `dgxm gate
+  --repair`, the panel's or Studio's answer to a refused consent, the
   auto-rescue toggle's answer either way, a standing or environment bypass's
-  audit, a waived render's use row, a rescue load's certificate) says it is
-  in the ledger and may not survive a power cut, never that it was not
-  written or that the denial stands. A consent whose grant row answered so
-  is refused all the same, since no consent may outlive its audit row; a
-  standing or environment bypass still applies, as it does when its row is
-  not written, and the next bypass writes its row again. A revoke whose row
-  answered so, or was not written at all, revokes all the same ("Revokes go
-  first", above), with a 200 whose `notice` says which. The
-  two capacity certificates answer False as before, and the repair stops
-  there with exit 2. A failed fsync of the row itself is a plain write
-  failure (False, and the words of a row not written), though a new reader
-  may still read the row. A writer that holds the lock reads the path again:
-  if it names another file than the one locked (the ledger deleted, moved
-  aside or replaced while the writer waited) the writer opens the path again,
-  and after 3 such tries (`gate_ledger_io._OPEN_TRIES`) fails with no row
-  written. A tool that takes no lock can still replace the ledger between that
-  check and the write; a ledger path that is a symlink, and a parent directory
-  the append itself just made, have their own names left unsynced.
+  audit, a waived render's use row, a rescue load's certificate) says it is in
+  the ledger and may not survive a power cut, never that it was not written or
+  that the denial stands. A consent whose grant row answered so is refused all
+  the same, since no consent may outlive its audit row; a standing or
+  environment bypass still applies, as it does when its row is not written, and
+  the next bypass writes its row again. A revoke whose row answered so, or was
+  not written at all, revokes all the same ("Revokes go first", above), with a
+  200 whose `notice` says which. The two capacity certificates answer False as
+  before, and the repair stops there with exit 2. A failed fsync of the row
+  itself is a plain write failure (False, and the words of a row not written),
+  though a new reader may still read the row. A writer that holds the lock
+  reads the path again: if it names another file than the one locked (the
+  ledger deleted, moved aside or replaced while the writer waited) the writer
+  opens the path again, and after 3 such tries (`gate_ledger_io._OPEN_TRIES`)
+  fails with no row written. A tool that takes no lock can still replace the
+  ledger between that check and the write, and a link in the output path has
+  its own name left unsynced, because the append syncs only the folder it leads
+  to.
 - An ordinary abort on an undeliverable Worker actor (`WorkerDeliveryError`,
   issue #47) sends no worker-policy update: the actors that would take it are
   gone, and the stale mesh refuses every price until it is replaced.
@@ -3346,16 +3428,20 @@ Identity Gate node always defers it. Any doubt keeps the eager load: a Fleet
 consumer, a node the walk does not know, a linked LoRA widget, a projected
 capacity-rescue consent, or an error. A BasicScheduler (DGX Monarch) also keeps
 it: the scheduler loads the model on the Workers to compute its sigmas before
-any ceremony, and the model sampling object it reads comes from a loaded
-model, so a graph with one still loads the file twice. No trust claim changes: the ceremony
-still unloads every rank and loads its first leg from the file, now once, and a
-loader-time placement never stands in for that leg. The loader's own price is
-unchanged; the deferred load comes where the ceremony's
-reload came before, after the driver stack, and the Worker's load-time
-capacity check prices it. A deferred load writes nothing to the residency
-record (`nodes/residency_record.py`), which records loads and dispatches
-only when they run, so the render site counts that load as still to come ("A
-model load still to come", below).
+any ceremony, and the model sampling object it reads comes from a loaded model,
+so a graph with one still loads the file at least twice. A file of a family
+that `slab_weights=auto` vouches for (Krea 2, FLUX.2) loads a third time when
+the loader placed it on slab residency: with neither a PASS nor a
+capacity-rescue consent the scheduler is authorized for stock residency only,
+and a slab resident does not survive that policy. No trust claim changes: the
+ceremony still unloads every rank and loads its first leg from the file, now
+once, and a loader-time placement never stands in for that leg. The loader's
+own price is unchanged; the deferred load comes where the ceremony's reload
+came before, after the driver stack, and the Worker's load-time capacity check
+prices it. A deferred load writes nothing to the residency record
+(`nodes/residency_record.py`), which records loads and dispatches only when
+they run, so the render site counts that load as still to come ("A model load
+still to come", below).
 
 **Two windows, not one sum.** The loader checks two peaks separately. The
 transient window covers loading against MemAvailable minus the reserve: a
@@ -3443,32 +3529,31 @@ run beside this one since, the record matches nothing, so the sampler prices
 again), under `auto` only, and only for what is not yet held. The DiT is
 charged while its deferred load is pending, as the loader memo reads it: Reset
 attached mesh, Clear and retry and a Clear VRAM node set to `recycle` drain
-that memo, a Worker restart drains it only when a Worker call fails, after this
-price, and a Clear VRAM node at `soft` or `hard` does not, so after those two
-the DiT reads as held here. After a hard clear the render-site checks that
-charge a DiT price it under `auto`: the driver footprint for LTX and
-MOSS-Image, the MiniMax H3 check and the Wan SCAIL and Animate 2 check; no
-other family has a render-site check that charges it. The driver models
-are charged beyond what ComfyUI holds, held encoders at their resident size as
-above. None of them is in the load window: the encodes have run, and the DiT
-loads inside this node's own render, before any other node runs. So a model
-still charged is one ComfyUI no longer holds although its encode ran (the
-driver unloaded it since, or an earlier queue's output stands in for it), or
-one that loads after the DiT places, as the VAE does for the decode. The
-settled window keeps them all, since the next queue's encode can load them
-again beside the DiT; where that window binds, a small DiT beside large
-encoders, the price still refuses for encoders this queue will not load. The
-reference and guide encodes have run by then
-too, and the render activations belong to the render-site checks that run next,
-which credit what the Workers retain and free what ComfyUI can reload, so this
-price leaves all three out; charged here, they would refuse a re-queue of a
-reference-to-video graph the box had just rendered. Its refusal is the
-loader's, cards included, and says which node priced the graph and that the
-Workers loaded nothing (`nodes/requeue_price.py`). The cross-rank agreement is
-not that place: it does nothing at world 1, where that re-queue ran, and it
-prices Worker rows, not a graph. This price comes after the re-queue's own
-upstream nodes have run, so what they spend is priced where they spend it,
-below.
+that memo for the fleet they stop, a Worker restart drains it only when a
+Worker call fails, after this price, and a Clear VRAM node at `soft` or `hard`
+does not, so after those two the DiT reads as held here. After a hard clear the
+render-site checks that charge a DiT price it under `auto`: the driver
+footprint for LTX and MOSS-Image, the MiniMax H3 check and the Wan SCAIL and
+Animate 2 check; no other family has a render-site check that charges it. The
+driver models are charged beyond what ComfyUI holds, held encoders at their
+resident size as above. None of them is in the load window: the encodes have
+run, and the DiT loads inside this node's own render, before any other node
+runs. So a model still charged is one ComfyUI no longer holds although its
+encode ran (the driver unloaded it since, or an earlier queue's output stands
+in for it), or one that loads after the DiT places, as the VAE does for the
+decode. The settled window keeps them all, since the next queue's encode can
+load them again beside the DiT; where that window binds, a small DiT beside
+large encoders, the price still refuses for encoders this queue will not load.
+The reference and guide encodes have run by then too, and the render
+activations belong to the render-site checks that run next, which credit what
+the Workers retain and free what ComfyUI can reload, so this price leaves all
+three out; charged here, they would refuse a re-queue of a reference-to-video
+graph the box had just rendered. Its refusal is the loader's, cards included,
+and says which node priced the graph and that the Workers loaded nothing
+(`nodes/requeue_price.py`). The cross-rank agreement is not that place: it does
+nothing at world 1, where that re-queue ran, and it prices Worker rows, not a
+graph. This price comes after the re-queue's own upstream nodes have run, so
+what they spend is priced where they spend it, below.
 
 **What a node spends on the driver before the sampler is priced where it
 spends, where the loader did not price it.** A re-queue's upstream nodes run
@@ -3516,7 +3601,7 @@ driver prices the spend at the node that makes it (`driver_spend_price.py`):
   is then priced live and, under `auto`, the sampler prices the graph again. A
   price taken once the other prompt has ended counts, so a second pass is not
   priced again. That price credits the DiT from the record of what the Workers
-  hold, not from the memo the loader wrote when it admitted a load still to
+  of its own fleet hold, not from the memo the loader wrote when it admitted a load still to
   come. Where that record cannot say, the refusal does. Nor does the memo of
   what the loader charged for the driver models credit a VAE that has yet to
   load. A prompt that started second, whose loader ComfyUI did not run and
@@ -3816,10 +3901,10 @@ bound or its floor.
 | rung | what it charges | file and function |
 |---|---|---|
 | `comfy_managed` | one resident copy, or 2.3 times the file where ComfyUI stages through a pinned host buffer (measured on the tested Spark pair), plus the floor | `actor/capacity_quote._managed`, then `capacity_fit.managed_required_bytes` at `actor/store_residency.preload_capacity_check` |
-| `explicit`, `vouched_auto` | the file plus a capped floor, plus the LoRA bake's stray transient where `lora_low_rss` and a stack are both set; a target the header estimate cannot map, or a key in a form it does not know, prices the whole file; `explicit` refuses a loader dtype cast, which this price cannot measure | `actor/capacity_quote._slab_rung` over `capacity_fit.slab_load_fit`, itself over `capacity_lora_bake.lora_bake_bytes`, taken again by `actor/store_slab_admit.admit`, then by the exact backstop `actor/store_slab_admit.admit_bake` once the real patch set is built |
+| `explicit`, `vouched_auto` | the file plus a capped floor, plus the LoRA bake's stray transient where `lora_low_rss` and a stack are both set; a target the header estimate cannot map, or a key in a form it does not know, prices the whole file; `explicit` refuses a loader dtype cast, which this price cannot measure. A LoRA change on the slab the slot already holds is charged the new stack's files, the working room of one key and the same floor at the fleet agreement, whichever slab rung loaded it, because the store swaps it in place and loads no file; a quantized kind that pads its weights is charged at least the stray transient | `actor/capacity_quote._slab_rung` over `capacity_fit.slab_load_fit`, itself over `capacity_lora_bake.lora_bake_bytes`, taken again by `actor/store_slab_admit.admit`, then by the exact backstop `actor/store_slab_admit.admit_bake` once the real patch set is built |
 | `consented_rescue` | the same, after both probes ran | the consent branch of `actor/capacity_quote.price`, over the same `capacity_fit.slab_load_fit`, taken again by `actor/store_slab_admit.admit` |
 | `explicit_stock`, `stock_fits` | the file plus the host copy it is placed from (2.1 times the file in all), plus the floor; the store places every weight at load time, so this is the whole peak. Under a loader dtype cast the copy the cast builds replaces the file, and the host copy stays the file's. A swap over the slot's own stock resident is charged that price less the resident's GPU copy at the fleet agreement, because the store drops it before the load; a LoRA change on a stock copy of the same file is the same credit, 1.1 times the file plus the floor, whether the store re-applies the stack in place or, when that would first copy the model off the GPU, drops the copy and loads fresh, and a change to a stack of the held stack's own files is also credited ComfyUI's backup of its weights, up to that host copy and net of the new stack's own LoRA files, while that backup is held (a backup given up for the sampler credits nothing, and the change loads base and stack fresh); the Worker's own ladder prices after its drop, with no store snapshot, and never applies a credit | `capacity_fit.stock_load_fit` over `stock_required_bytes` and, for a cast, `capacity_fit.cast_resident_bytes`, re-taken by `actor/store_residency.preload_capacity_check`; the credits are `capacity_lora_bake.credit_stock_swap` over `actor/worker_capacity._resident_bytes` and `capacity_lora_bake.credit_hot_swap` over `actor/store_bake.swaps_in_place`, whose in-place or fresh choice is `actor/store_bake.copies_off_the_gpu`, and `capacity_lora_bake.held_backup_credit` over `actor/worker_capacity._backup_bytes`, net of `capacity_lora_bake.stack_file_bytes` |
-| an FSDP launch | bf16/fp16: this rank's shards plus one block; fp8/int8 or an unreadable kind: the conservative full-file bound; every case includes the floor | `actor/capacity_quote_fsdp.fsdp_rung`, `adapters/fsdp.fsdp_load_capacity_check`, and `actor/store_residency.preload_capacity_check`, all over `capacity_fit.fsdp_required_bytes` |
+| an FSDP launch | bf16/fp16: this rank's shards plus one block; fp8/int8 or an unreadable kind: the conservative full-file bound; every case includes the floor. A LoRA change on the shard this rank already holds is charged the new stack's files, the working room of one key (at least the one block's share) and the floor at the fleet agreement, because the store swaps it in place and builds no shard | `actor/capacity_quote_fsdp.fsdp_rung`, `adapters/fsdp.fsdp_load_capacity_check`, and `actor/store_residency.preload_capacity_check`, all over `capacity_fit.fsdp_required_bytes` |
 | the gate ceremony's clean reload | the same kind-aware FSDP figure, against each rank's MemAvailable plus its resident shard pool (torch reserved, capped at one share) | `fsdp_reload_price.price_fsdp_clean_reload`, crediting `fsdp_reload_price._rank_credit_bytes` |
 | the driver host's own stack | the transient and settled windows above, one rank's share where a shard build is declared; under `auto` the transient window carries the driver models the graph loads | `nodes/loader_preflight.preflight_loader_footprint` and `nodes/render_preflight`, both over `driver_footprint.estimate_driver_footprint`, which prices a declared shard build through `driver_footprint.fsdp_shard_build_bytes` |
 | every rank at once | the leanest rank's row, before any rank allocates | `capacity_agreement.collect` and `capacity_agreement.decide` |
@@ -3872,16 +3957,26 @@ step only, after the swap credit (below): before a loader refuses it unloads
 ComfyUI's models, which ComfyUI reloads on demand for the text encoder and
 VAEs the graph still needs, or, where ComfyUI holds no model, releases the
 allocator cache it kept, and prices the load again. They do not ask the
-actors to trim. The
-agreement below credits a Worker resident that a load would replace only where
-the drop was measured: the GPU copy of the slot's own stock resident, never
-the arena a stock load retains, which an in-process unload returns only at
-the allocator's purge (below), and never a slab resident. A slab resident
-does hold MemAvailable: on 2026-11-05 the drop of a 33.02 GiB Flux 2 slab
-freed its shared memory within 2 s, and MemAvailable rose from 49 to 88 GiB.
-Two stock loads over that slab were admitted with no refusal that day, so no
-credit for it has been needed yet
-([VALIDATION](VALIDATION.md#capacity-checks-2026-11-05)).
+actors to trim. The agreement below credits a Worker resident that a load would
+replace only where the drop was measured: the GPU copy of the slot's own stock
+resident, never the arena a stock load retains, which an in-process unload
+returns only at the allocator's purge (below), and never a slab resident that
+another load replaces. A slab resident does hold MemAvailable: on 2026-11-05
+the drop of a 33.02 GiB Flux 2 slab freed its shared memory within 2 s, and
+MemAvailable rose from 49 to 88 GiB. Two stock loads over that slab were
+admitted with no refusal that day, so no credit for replacing one has been
+needed yet ([VALIDATION](VALIDATION.md#capacity-checks-2026-11-05)). A LoRA
+change on a slab or a shard of the same file replaces nothing: the store swaps
+the stack in place, one key at a time, so the agreement prices the change
+itself (`capacity_lora_change.py`). It does so only where the store's snapshot
+says it swaps in place. Another file, another dtype, a base baked with no
+un-bake record, a stack whose files cannot be sized and `slab_weights=off` keep
+the whole price. The row carries both figures, `in_place_bytes` and
+`fresh_required_bytes`; the driver reads no file for this: it recomputes the
+second from the same row, on a slab from the file size, the floor and the stray
+figure, on a shard from the file size and the number of ranks, and refuses a
+row whose figures do not agree. If the change then has to fall back to a fresh
+load, the store drops the slab first and its own ladder prices that load whole.
 
 **A pending stock load can need more than the driver estimates.** On
 2026-11-13 on dev `40af2d7`, the first-use check deferred placement under
@@ -3949,25 +4044,34 @@ still to come again whatever this process placed before (ComfyUI's cached
 loader node does not place it again), whatever the capacity check says, and it
 stays so until a load completes: a render that returns, the loader's eager
 load, a BasicScheduler's sigmas or the no-render path's load. The drop also
-empties the residency record (`nodes/residency_record.py`, the one record
-every check reads), so the checks that refuse charge it too, under `auto` and
-an explicit preset alike, after a recycle or a Worker restart as after a hard
-Clear VRAM. A check that
+empties the residency record (`nodes/residency_record.py`, the one record every
+check reads), so the checks that refuse charge it too, under `auto` and an
+explicit preset alike, after a recycle or a Worker restart as after a hard
+Clear VRAM. The record is kept per fleet, by the configuration a fleet was
+built from (`mesh_runtime.fleet_key`), because two cluster files keep two
+fleets attached in one session: a model that one fleet loaded is never credited
+to the other, and a drop empties the record of its own fleet only. Every load,
+price and unload names its fleet, and so does every door of the mesh layer
+(`residency_doors.announce`); the drain after a stopped fleet means the one its
+door named just before. When a render comes back to a fleet, what that fleet
+was last known to hold reads as "may hold", so its own Workers are asked once
+before it is credited, and it is charged in full when they do not answer. The
+loader's own memo of the files it priced ends each entry with its fleet for the
+same reason, and the same drain empties it for that fleet only. A check that
 reads it does not clear it, since the load it lets through may still fail. The
 no-render path, which loads with no render, runs the same step between its
 unload and its load agreement. So a render whose model a load or an earlier
-dispatch put in its slot asks nothing. Where the record does not
-know what the Workers hold (a retry after a failed or interrupted render, a
-swap), a render that reads short pays
-one quote with a 10 s deadline, or before setup one status read, and frees
-nothing unless the Workers would stop the load. The step comes after the
-checks that refuse, so a render they refuse is refused in the same words and
-never reaches it. It covers a local mesh and a one-box fleet as it covers a
-pair, since it frees only the driver's box and asks only the Workers there.
-A busy driver asks nothing. It leaves a dual-model request, comfy-managed residency, an FSDP
-preset and a driver on a box with no Worker to the checks that price them
-today. A rank on the other box cannot be helped from here: its load waits on
-what its own Worker frees.
+dispatch put in its slot asks nothing. Where the record does not know what the
+Workers hold (a retry after a failed or interrupted render, a swap), a render
+that reads short pays one quote with a 10 s deadline, or before setup one
+status read, and frees nothing unless the Workers would stop the load. The step
+comes after the checks that refuse, so a render they refuse is refused in the
+same words and never reaches it. It covers a local mesh and a one-box fleet as
+it covers a pair, since it frees only the driver's box and asks only the
+Workers there. A busy driver asks nothing. It leaves a dual-model request,
+comfy-managed residency, an FSDP preset and a driver on a box with no Worker to
+the checks that price them today. A rank on the other box cannot be helped from
+here: its load waits on what its own Worker frees.
 
 **ComfyUI in the driver reads the box as it is.** The checks above are the
 pack's own and read MemAvailable. ComfyUI has readers of its own in the driver
@@ -4648,7 +4752,12 @@ covers the whole load by itself. Three rules follow.
   un-bake record, so the next stack change reloads the base. One line says
   the fallback was taken, and the quote's measured block says which bake was
   priced. A refusal at the Worker's own wall comes after the slot is
-  dropped, as with any refused fresh load.
+  dropped, as with any refused fresh load. A bake that is stopped once it has
+  begun drops the slot as well, so no later render meets half baked weights,
+  and the load that follows is a fresh one: in the same request after an
+  ordinary error of a single model, in the next request after a cancel, a
+  refusal, a changed file, or any error in a dual-model render, all of which
+  are raised.
 - **The permission** (`nodes/in_place_bake_permission.py`). The in-place bake
   is another bake path, and a memory rule must not move a combination onto a
   path the identity gate has not passed. The partial-load route
@@ -4927,16 +5036,27 @@ determines whether the fleet may load.
 
 Each request has a deadline. This avoids leaving ranks waiting inside an
 all-reduce, allows the refusal to identify the affected rank, and handles a
-future that never returns. Silence beyond the 30 s fleet budget, missing or
-duplicate rank responses, and inconsistent checkpoint byte counts all refuse.
-So does a reply set that leaves a requested slot unpriced on a rank that will
-hold it (`capacity_reply.fleet_slot_problem`): outside the split two-machine
-CFG preset every rank holds both slots, so every rank's reply must price both;
-under it each slot must come from its own rank (`capacity_reply.slot_owners`,
-the Worker's `dm_cfg2_residency.priced_specs` read from the driver's
-published topology). That check comes before any rank's verdict is read, since
-a verdict covers only the rows a rank sent.
-These are protocol or liveness failures, not capacity verdicts.
+future that never returns. A render with an unconditional model asks its LoRA
+bake check, its price and its model file check under one shared deadline, and a
+rank silent in any of the three gets the same refusal, which names its box
+(`capacity_quote_errors.refuse_silent_round`). The refusal gives the time that
+question had, not the whole of the shared deadline. Under 10 s, the loader's
+own limit for the same question, it says a rank that ran out of time may be
+slow and not gone, and asks for another try before a reset; a rank that failed
+or reports a stuck read is not excused that way. A deadline spent with every
+answer in is a plain timeout, since no box is at fault. A refusal longer than
+4,000 characters, which a sentence for each rank and slot can reach from four
+ranks on, is cut in the middle and logged whole (`refusal.bounded`): the
+leanest rank leads it and the remedy closes it. Silence beyond the 30 s fleet
+budget, missing or duplicate rank responses, and inconsistent checkpoint byte
+counts all refuse. So does a reply set that leaves a requested slot unpriced on
+a rank that will hold it (`capacity_reply.fleet_slot_problem`): outside the
+split two-machine CFG preset every rank holds both slots, so every rank's reply
+must price both; under it each slot must come from its own rank
+(`capacity_reply.slot_owners`, the Worker's `dm_cfg2_residency.priced_specs`
+read from the driver's published topology). That check comes before any rank's
+verdict is read, since a verdict covers only the rows a rank sent. These are
+protocol or liveness failures, not capacity verdicts.
 
 If at least one rank needs rescue and none refuses, the driver offers the
 stock-load rescue before any allocation. Ranks must agree on the descriptor's
@@ -4966,9 +5086,7 @@ not change what the drop is credited. The price's own cast figure is an upper bo
 never a credit, and the sentences say the drop "frees at least" the credit. The
 quote endpoint runs outside the GPU lock, so its figures are bound to the
 request key the snapshot publishes for each slot: a slot whose resident changed
-between the two reads gets no credit and no old-model figures. The arena a stock load retains is not credited, nor is a
-slab, comfy-managed or FSDP resident, a slab rung's own price, or a slot whose
-load or cleanup is in flight: those still price as held. Until 2026-11-05 every
+between the two reads gets no credit and no old-model figures. The arena a stock load retains is not credited, nor is a slab, comfy-managed or FSDP resident, a slab rung's own price, or a slot whose load or cleanup is in flight: those still price as held, except a LoRA change the store makes in place on that slab or shard, which is priced as the change (`capacity_lora_change.py`). Until 2026-11-05 every
 swap priced as held, charging a same-slot swap its old resident twice; once a
 cast was priced, `dgx-monarch-wan22-t2v`, whose two stages swap in the cond
 slot, refused its stage 2 at 58.7 GiB available against 60.9 GiB, where the
@@ -5008,100 +5126,105 @@ it only once dispatch sets it, after these checks. It counts only what the
 Worker's own price credited, the row that names the drop and its bytes, so the
 driver never admits on a drop the agreement would not count: a stock resident
 only, never a slab-priced row, a reuse or a LoRA change that keeps its base.
-A loader refusal can still offer a clear when the Workers report enough
-memory held beyond the swap. The loader checks the same setup and both
-slots through card construction. A changed report or a newer placement
-retires the old answer, including its gain and the words describing the
-drop. The pending card and its fleet binding refresh together. The
-loader checks its answer again after waiting for the pending card list.
-Until that check succeeds, readers see the previous card, if any. A
-dismissal or a newer refresh during the check retires the older attempt.
-Every panel read either sees an approved update or closes that check.
-If the loader still owns the question, it can check twice more. If all
-three attempts overlap reads, the refusal stands without a new card.
-A published card can be dismissed even before the loader returns. If the
-loader took no swap allowance, it can still weigh a clear against its full
-price when the resident evidence stands.
-The rule under the credit is one sentence: no credit where the drop copies
-anything to the host before it frees the old model. A drop through ComfyUI's
-global unload did that in two cases. The store pins only a whole load to its
-device, so ComfyUI's detach copied the device weights of a model it held only
-partly (`model_lowvram`) to the host. And only the dropped slot was pinned, so
-a model the other slot held was unloaded to the host with it. Both copies are
-waste on unified memory, where an offload frees nothing, and both are gone
-there for a stock resident (`actor/resident_ledger.unload_dropped`; a discrete
-GPU keeps the global unload, since an offload frees device memory). The drop
-runs under the actor's GPU lock as before and touches fewer models than the
-global unload did, so nothing a running render needs is moved. It takes only
-the dropped model's records out of ComfyUI's loaded list: a whole load pinned
-and unloaded by ComfyUI's own `model_unload`, a partly loaded one by the step
-ComfyUI takes when it replaces a clone (`detach(unpatch_all=False)`), which
-moves no weight. The slot that stays is left loaded, and it is pinned to its
-device as slab and shard bases already are, so the unload ComfyUI runs at the
-next load that does not use it moves nothing either (with smart memory off, as
-on a Worker, `load_models_gpu` unloads every other model). Its next render
-therefore moves no weight. This holds within one setup. A request whose
-topology, attention kernel or `sync_ulysses` differs from the live setup's
-rebuilds the process groups first, and that teardown unloads every model in
-both slots on every rank
-([TROUBLESHOOTING #33](TROUBLESHOOTING.md#33-a-live-topology-or-residency-policy-change-times-out-while-retiring-a-large-resident)), so
-the drop then meets an empty store. After a single-model render in between, ComfyUI
-loads the pinned model again in place; a LoRA stack in hot-swap mode is
-applied again then, and its backup sits on the device from there on. ComfyUI prices the next load of an unloaded model at its whole size
-whether its weights went to the host or stayed pinned, and reads free memory
-live, so the pin changes no whole-or-partial load decision. The Worker reports
-where its drop copies nothing (`drop_copy_free` in the slot's snapshot entry,
-from the same predicate the drop runs on), and only there does the credit
-stand beside a partly loaded resident or a held other slot. It does not where
-the other slot is partly loaded or comfy-managed (the drop is the targeted one
-there too, so that slot's host copy moves from the drop to the next load that
-does not use it, unpriced there as it was at the drop), on a discrete GPU, for a
-slab or shard build, which keep the global unload their owners close after,
-or under `DGXM_DISABLE_COPY_FREE_DROP=1`, which restores the earlier drop. The
+The render memory price (`render_memory_price.py`), ComfyUI's own sample-time
+estimate, reads the same MemAvailable and takes the same credit. It charges no
+weights, so it counts the drop less the new DiT's own bytes. That estimate and
+the reference and pose price are one rank's: a data-parallel rank is priced at
+its slice of the batch, and a sequence-parallel or cfg-parallel rank at the
+whole of it. A loader refusal can still offer a clear when the Workers report
+enough memory held beyond the swap. The loader checks the same setup and both
+slots through card construction. A changed report or a newer placement retires
+the old answer, including its gain and the words describing the drop. The
+pending card and its fleet binding refresh together. The loader checks its
+answer again after waiting for the pending card list. Until that check
+succeeds, readers see the previous card, if any. A dismissal or a newer refresh
+during the check retires the older attempt. Every panel read either sees an
+approved update or closes that check. If the loader still owns the question, it
+can check twice more. If all three attempts overlap reads, the refusal stands
+without a new card. A published card can be dismissed even before the loader
+returns. If the loader took no swap allowance, it can still weigh a clear
+against its full price when the resident evidence stands. The rule under the
+credit is one sentence: no credit where the drop copies anything to the host
+before it frees the old model. A drop through ComfyUI's global unload did that
+in two cases. The store pins only a whole load to its device, so ComfyUI's
+detach copied the device weights of a model it held only partly
+(`model_lowvram`) to the host. And only the dropped slot was pinned, so a model
+the other slot held was unloaded to the host with it. Both copies are waste on
+unified memory, where an offload frees nothing, and both are gone there for a
+stock resident (`actor/resident_ledger.unload_dropped`; a discrete GPU keeps
+the global unload, since an offload frees device memory). The drop runs under
+the actor's GPU lock as before and touches fewer models than the global unload
+did, so nothing a running render needs is moved. It takes only the dropped
+model's records out of ComfyUI's loaded list: a whole load pinned and unloaded
+by ComfyUI's own `model_unload`, a partly loaded one by the step ComfyUI takes
+when it replaces a clone (`detach(unpatch_all=False)`), which moves no weight.
+The slot that stays is left loaded, and it is pinned to its device as slab and
+shard bases already are, so the unload ComfyUI runs at the next load that does
+not use it moves nothing either (with smart memory off, as on a Worker,
+`load_models_gpu` unloads every other model). Its next render therefore moves
+no weight. This holds within one setup. A request whose topology, attention
+kernel or `sync_ulysses` differs from the live setup's rebuilds the process
+groups first, and that teardown unloads every model in both slots on every rank
+([TROUBLESHOOTING #33](TROUBLESHOOTING.md#33-a-live-topology-or-residency-policy-change-times-out-while-retiring-a-large-resident)),
+so the drop then meets an empty store. After a single-model render in between,
+ComfyUI loads the pinned model again in place; a LoRA stack in hot-swap mode is
+applied again then, and its backup sits on the device from there on. ComfyUI
+prices the next load of an unloaded model at its whole size whether its weights
+went to the host or stayed pinned, and reads free memory live, so the pin
+changes no whole-or-partial load decision. The Worker reports where its drop
+copies nothing (`drop_copy_free` in the slot's snapshot entry, from the same
+predicate the drop runs on), and only there does the credit stand beside a
+partly loaded resident or a held other slot. It does not where the other slot
+is partly loaded or comfy-managed (the drop is the targeted one there too, so
+that slot's host copy moves from the drop to the next load that does not use
+it, unpriced there as it was at the drop), on a discrete GPU, for a slab or
+shard build, which keep the global unload their owners close after, or under
+`DGXM_DISABLE_COPY_FREE_DROP=1`, which restores the earlier drop. The
 store-wide unload (`unload_all`, the clear) keeps the global unload too, since
-ComfyUI must hold no model after it. A
-resident with no credit is priced as held, at the agreement and here, and the
-card's clear replaces it. The tests run the drop on ComfyUI's real classes on
-CPU (the copy-free drop seam of the canary); the dip itself, the memory that
-returns and the kept slot's next render are hardware legs.
-It counts only the slot the load goes into, and only onto a price that charges
-the DiT's own load: one that reads the weights as resident (the loader's memo;
-an explicit preset at the render-site footprint and H3 prices) has no drop to
-count. In a dual-model graph each of these prices charges one DiT alone, and
-the old models, priced as held, used to hide that. So the credit for one slot
-is taken less what the other slot's load adds to the host: that load's file
-less what its own Worker's price credits for the model it drops, read from one
-more quote that carries both loads as the sample-time agreement asks them
-(`swap_credit.growth`). Where that leaves nothing, or the other load cannot be
-read from the graph or priced, nothing is credited. A rank answers from the
-topology it last held, so under an explicit preset other than cfg2, where
-every rank loads both models, a rank that sends no row for the other slot
-counts as no answer. A load that fits
-asks no Worker. The credit is spent only against memory that is back before
-it is needed, and that depends on when the Worker drops. An eager load drops
-at the loader node, before the driver builds what it has not yet built. A
-deferred load drops at the first render, after the driver has built the
-graph's text encoder and VAEs beside the old model, so those models must fit
-on the reading as it is, with no credit. Under `auto` the load is deferred.
-Under an explicit preset it is eager unless an identity ceremony or the
-dm-cfg2 split defers it (`nodes/loaders.py`), which is decided after the
-price, on the live fleet; so there a credited price must hold both ways: the
-load is priced as one that waits, and the driver models still to build must
-fit beside the old model with no credit. The other slot's load is read from
-the nodes ComfyUI will run (`graph_live.live_nodes`, the walk the graph price
-uses), so a loader behind a lazy switch's unselected branch takes no room and
-cancels no credit. The loader's H3 and LTX activation prices, the checkpoints
-a consent covers and the Old-Model card spares (`loader_graph.unet_names`,
-which names DGX Monarch loaders only, since a stock loader's file loads on
-the driver), and the explicit dp batch check read the same live set: a canvas,
-a loader or a sampler that never runs counts for nothing there. The render
-site still checks every tensor it is handed. The credit is tried before any
-card and before the driver unloads ComfyUI's models, a refusal that still
-stands says what was counted, and the card is weighed against the uncredited
-price as at the agreement. A credited load forgets the dropped model's loader memo, so that
-model is priced when it comes back. Nothing here clears a Worker: the store
-drops the slot as it did before, and the agreement then prices the load on
-every rank with its own credit.
+ComfyUI must hold no model after it. A resident with no credit is priced as
+held, at the agreement and here, and the card's clear replaces it. The
+agreement's one exception is a LoRA change made in place on a slab or a shard,
+which replaces nothing and is priced as the change (above). The tests run the
+drop on ComfyUI's real classes on CPU (the copy-free drop seam of the canary);
+the dip itself, the memory that returns and the kept slot's next render are
+hardware legs. It counts only the slot the load goes into, and only onto a
+price for a load still to come: one that reads the weights as resident (the
+loader's memo; an explicit preset at the render-site footprint and H3 prices)
+has no drop to count. In a dual-model graph each of these prices charges one
+DiT alone, and the old models, priced as held, used to hide that. So the credit
+for one slot is taken less what the other slot's load adds to the host: that
+load's file less what its own Worker's price credits for the model it drops,
+read from one more quote that carries both loads as the sample-time agreement
+asks them (`swap_credit.growth`). Where that leaves nothing, or the other load
+cannot be read from the graph or priced, nothing is credited. A rank answers
+from the topology it last held, so under an explicit preset other than cfg2,
+where every rank loads both models, a rank that sends no row for the other slot
+counts as no answer. A load that fits asks no Worker. The credit is spent only
+against memory that is back before it is needed, and that depends on when the
+Worker drops. An eager load drops at the loader node, before the driver builds
+what it has not yet built. A deferred load drops at the first render, after the
+driver has built the graph's text encoder and VAEs beside the old model, so
+those models must fit on the reading as it is, with no credit. Under `auto` the
+load is deferred. Under an explicit preset it is eager unless an identity
+ceremony or the dm-cfg2 split defers it (`nodes/loaders.py`), which is decided
+after the price, on the live fleet; so there a credited price must hold both
+ways: the load is priced as one that waits, and the driver models still to
+build must fit beside the old model with no credit. The other slot's load is
+read from the nodes ComfyUI will run (`graph_live.live_nodes`, the walk the
+graph price uses), so a loader behind a lazy switch's unselected branch takes
+no room and cancels no credit. The loader's H3 and LTX activation prices, the
+checkpoints a consent covers and the Old-Model card spares
+(`loader_graph.unet_names`, which names DGX Monarch loaders only, since a stock
+loader's file loads on the driver), and the explicit dp batch check read the
+same live set: a canvas, a loader or a sampler that never runs counts for
+nothing there. The render site still checks every tensor it is handed. The
+credit is tried before any card and before the driver unloads ComfyUI's models,
+a refusal that still stands says what was counted, and the card is weighed
+against the uncredited price as at the agreement. A credited load forgets the
+dropped model's loader memo for its own fleet, so that model is priced when it
+comes back there. Nothing here clears a Worker: the store drops the slot as it
+did before, and the agreement then prices the load on every rank with its own
+credit.
 
 When the credit does not make room, the loader also unloads the models ComfyUI
 holds on the driver host, as the render-site checks do before they refuse, and
@@ -5457,9 +5580,12 @@ Skills call `dgxm` rather than reimplementing operations.
   follows, and the value every template holds, its default. The row leaves
   when the support floor passes the release that added the widget. A reader
   that maps `widgets_values` by a running ComfyUI's order re-reads with the
-  row only when the values outrun that order, and drops the widget only at
-  that value; the frontend extension restores the node by name. The canary
-  requires that value on every ComfyUI it runs against.
+  row only when the values outrun that order, and drops the widget only at that
+  value; the frontend extension restores the node by name. On every node it
+  restores by name, a saved choice this ComfyUI does not list stays as saved,
+  so ComfyUI reports it and refuses the prompt; the extension never puts
+  another file, sampler or option in its place. The canary requires that value
+  on every ComfyUI it runs against.
 - A model-family forward that ComfyUI rebuilt between releases this project
   supports keeps one stock form per construction
   (`comfy_forward_contracts.STOCK_FORMS`). A module constant that only that
@@ -5499,7 +5625,7 @@ dgx-monarch/
 │   │   ├── execution_event_routes.py # GET /dgxm/execution-events: every read
 │   │   │                      #   renews the observer lease
 │   │   ├── fleet_cleanup.py   # cancellation-safe Fleet resource retirement
-│   │   ├── fleet_jobs.py      # Fleet job-list assembly and its per-prompt limit
+│   │   ├── fleet_jobs.py      # Fleet job-list assembly, its per-prompt limit, one progress bar
 │   │   ├── gate_capacity_stop.py # a ceremony's stop when its request cannot fit
 │   │   ├── gate_ceremony.py   # one ceremony's render legs, frozen as evidence
 │   │   ├── gate_nothing_to_gate.py # a no-material verdict from the Workers'
@@ -5527,12 +5653,15 @@ dgx-monarch/
 │   │   ├── residency_record.py # what this box's Workers hold in each model slot,
 │   │   │                      #   tracked at load and dispatch; every
 │   │   │                      #   check that credits a loaded DiT reads it
-│   │   ├── resolved_topology.py # what auto read and chose, for telemetry
+│   │   ├── resolved_topology.py # what auto read and chose, for telemetry, and
+│   │   │                      #   the ranks that split a batch, for the memory checks
 │   │   ├── sampler_wire.py    # sampler output merge and stock noise rebuild
 │   │   ├── strict_json.py     # non-finite-safe public JSON normalization
 │   │   └── setup_binding.py   # follow-up RPC topology/token reassertion
 │   ├── actor/                 # GPUWorker, model store, failure decorators
 │   │   ├── comfy_custom_nodes.py # headless custom-node discovery/cleanup
+│   │   ├── comfy_start.py     # ComfyUI's own start steps a Worker repeats:
+│   │   │                      #   model folders and the packs' import path
 │   │   ├── context_room.py    # free memory for the Worker's CUDA context
 │   │   │                      #   before its first CUDA call, and the refusal
 │   │   ├── pread_backend.py   # lazy safetensors backend shim
@@ -5545,8 +5674,8 @@ dgx-monarch/
 │   │   ├── rank_readiness.py  # the post-load readiness flag every whole-model
 │   │   │                      #   topology crosses before the first collective
 │   │   ├── sample_protocol.py # the GPUWorker sample body `_sample_impl` runs
-│   │   ├── comfy_ephemeral.py # releases the model states ComfyUI loads for
-│   │   │                      #   one sampling run, after each sample
+│   │   ├── comfy_ephemeral.py # ComfyUI's end-of-node clean-up, after each
+│   │   │                      #   sample
 │   │   ├── slab_wrap.py       # minimal DLPack view of slab-owned byte ranges
 │   │   ├── resident_ledger.py # tells comfy what a slab or a shard already
 │   │   │                      #   holds, so its sample-time load stops asking;
@@ -5590,6 +5719,7 @@ dgx-monarch/
 │   │   │                      #   pad rows
 │   │   ├── moss_image_seams.py # MOSS-Image window cut, block-patch vetting,
 │   │   │                      #   fused-norm route and attention ledger
+│   │   ├── ltx_timestep.py    # LTXAV's per-frame timestep rows on one rank
 │   │   └── minimax_h3_packing.py # MiniMax H3 per-token packing, masked-row
 │   │                          #   times and checkpoint timestep embeddings
 │   ├── kernels/               # proven-exact kernel replacements (§4)
@@ -5650,6 +5780,8 @@ dgx-monarch/
 │   ├── mesh_setup_state.py    # typed same-handle process-group transition state
 │   ├── mesh_setup_transition.py # worker-policy broadcast and process-group
 │   │                          #   setup behind MeshHandle's methods
+│   ├── rendezvous_port.py     # which port a setup's rendezvous store gets,
+│   │                          #   across every fleet of the driver process
 │   ├── mesh_safety.py         # lifecycle classification + pure safety policy
 │   ├── mesh_teardown.py       # stop authority and supervision reconciliation
 │   ├── monarch_semantics.py   # stdlib-only torchmonarch behavior probes
@@ -5682,6 +5814,9 @@ dgx-monarch/
 │   ├── consent_observe.py     # worker refusal descriptors as consent-panel cards
 │   ├── driver_footprint.py    # driver-side footprint policy (no torch or
 │   │                          #   monarch import; render-path pending-load refusal)
+│   ├── host_locality.py       # whether a configured host is this box: one
+│   │                          #   lookup a name, a failed one repeated
+│   │                          #   after 60 s on its own thread
 │   ├── driver_unload.py       # free ComfyUI's driver models, then the actors'
 │   │                          #   allocator caches, before a render-site
 │   │                          #   capacity refusal, checking again after each
@@ -5695,6 +5830,8 @@ dgx-monarch/
 │   ├── capacity_classic_bake.py # what a LoRA stack's classic bake adds to the
 │   │                          #   stock price, and the in-place bake's own
 │   │                          #   price (§5.9)
+│   ├── capacity_lora_change.py # what a LoRA change made in place on a held
+│   │                          #   slab or shard asks for (§5.9)
 │   ├── vae_decode_relief.py   # on unified memory, before a VAE decode ComfyUI
 │   │                          #   prices above its free memory the driver has it
 │   │                          #   free that much from its text encoders (§5.9)
@@ -5736,6 +5873,8 @@ dgx-monarch/
 │   │                          #   against its own last one (stdlib leaf)
 │   ├── telemetry_ceremony.py  # Gate ceremony windows and the first-render
 │   │                          #   claim for the progress tracker (stdlib leaf)
+│   ├── telemetry_pool.py      # the bounded /proc scan behind the retained-pool
+│   │                          #   figure (stdlib leaf; telemetry keeps its cache)
 │   ├── runtime_diagnostics.py # bounded advisory phase timings shared by the
 │   │                          #   driver and actors (stdlib leaf)
 │   ├── runtime_timing.py      # advisory queue-wait and GPU-phase timers; the
@@ -5792,6 +5931,8 @@ dgx-monarch/
 │       ├── gate_last.py        # pure `gate --last` rewrite of one chosen
 │       │                       #   history entry, shared with Studio
 │       ├── launcher.py         # managed local command ownership and publication
+│       ├── loopback_http.py    # the opener for reads of a server on this box,
+│       │                       #   which ignores the environment's proxy
 │       ├── comfy_top.py        # foreground driver and owned dashboard supervisor
 │       ├── comfy_top_process.py # bounded owned-process signal and settlement helpers
 │       ├── comfy_top_signal.py # owned foreground signal observation and startup gate
@@ -5835,7 +5976,7 @@ dgx-monarch/
 │       ├── setup_config_fd.py  # cancellation-safe bounded fd primitives
 │       ├── setup_config_io.py  # strict rendering/snapshot/atomic config I/O
 │       ├── setup_config_lock.py # shared per-destination config-mutation lock
-│       ├── setup_config_parent.py # durable no-follow parent creation
+│       ├── setup_config_parent.py # durable no-follow parent creation and the plan's read-only check of it
 │       ├── setup_config_transaction.py # prepublished config recovery authority
 │       ├── setup_config_types.py # config snapshot/mutation records
 │       ├── setup_models.py     # immutable setup requests, plans, and outcomes
@@ -5850,7 +5991,7 @@ dgx-monarch/
 │       ├── setup_services_generation.py # embedded generation marker/fence helpers
 │       ├── setup_services_platform.py # concrete SSH/systemd transaction adapter
 │       ├── setup_services_evidence.py # what setup must see on a host before any change
-│       ├── private_group.py    # one rule for folders only this account can write
+│       ├── private_group.py    # one rule for folders only this account can write, and a helper that creates them 0700
 │       ├── setup_services_activation_scripts.py # exact systemd effect scripts
 │       ├── setup_services_manifest_script.py # trusted remote manifest/JSON reader
 │       ├── setup_services_scripts.py # bounded remote ownership/effect scripts
@@ -5974,7 +6115,7 @@ exceptions are:
 | `adoption_evidence.py` | 726 | opt-in, request-bound resident-adoption authority, full-file identity/cache, and strict worker/result validation; the render path retains only narrow integration hooks; the stat record and the load's stat keys live in `gate_artifacts.py` |
 | `actor/unbake.py` | 692 | byte-verified checkpoint capture/restore engine |
 | `config.py` | 638 | typed cluster schema, fabric profiles, validation, and TOML rendering; strict table-key vocabulary lives in `config_schema.py` |
-| `actor/sampling.py` | 620 | worker sampler protocol and distributed execution paths; per-adapter data-parallel exemptions keep raw token/weight sequences intact across ranks |
+| `actor/sampling.py` | 620 | worker sampler protocol and distributed execution paths; per-adapter data-parallel exemptions keep raw token/weight sequences intact across ranks; what a data-parallel rank takes from the full batch (step noise, masks, joined images) lives in `actor/dp_rows.py` |
 | `actor/comfy_bridge.py` | 531 | Comfy worker bootstrap and narrowly-scoped runtime patching; DynamicVRAM state, latches, and policy live in `actor/comfy_dynamic.py`, the pread shim lives in `pread_backend.py`, and the INT8 GEMM option lives in `kernels/int8_gemm.py`, which bootstrap configures before ComfyUI imports comfy-kitchen |
 | `actor/capacity_quote.py` | 539 | residency memory estimates and the response fields parsed by the driver, including slab LoRA bake memory and default LoRA-path selection |
 | `capacity_agreement.py` | 567 | the driver's collection, its one pure decision function and the fleet card it composes |

@@ -6,7 +6,7 @@ id and leaves the rest of the queue alone; other work still queued at the
 bound is named, so the session ends without anything being wiped. A consent
 card is granted or dismissed only when it names a checkpoint of this cell and
 the prompt of the leg whose refusal raised it.
-Every test fakes ComfyUI's queue and consent routes and makes urlopen raise.
+Every test fakes ComfyUI's queue and consent routes and makes the driver's opener raise.
 """
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ from dgx_monarch.refusal import GUARDS  # noqa: E402
 def _no_network(monkeypatch):
     def refuse(*_args, **_kwargs):
         raise AssertionError("a test reached the network")
-    monkeypatch.setattr(driver.urllib.request, "urlopen", refuse)
+    monkeypatch.setattr(driver, "_open", refuse)
 
 
 class FakeComfy:

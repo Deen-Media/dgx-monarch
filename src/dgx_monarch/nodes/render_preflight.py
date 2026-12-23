@@ -30,6 +30,7 @@ from .reference_preflight import (  # noqa: F401  (reached through this module t
 )
 from .render_rows import ref_pose_shapes
 from .render_validation import validate_render_topology
+from .resolved_topology import data_parallel_degree
 
 log = get_logger(__name__)
 LATENT_DOWNSCALE_METADATA_KEY = "_dgxm_latent_downscale"
@@ -352,15 +353,17 @@ def activation_footprint_preflight_for_request(
 
     cast = 0 if credit else render_cast_bytes(model, family, path)
     fsdp_world = shard_world(model, quant_kind)
-    from ..render_memory_price import preflight_render_memory
+    from ..render_memory_price import pending_load_bytes, preflight_render_memory, rank_latent_shape
 
+    pending = None if credit else pending_load_bytes(path, fsdp_world=fsdp_world, cast_bytes=cast)
     # The grid the workers will sample, size tags applied, computed once for
     # every estimate below (the latent's own shape when comfy names no config).
     video_shape = latent_scale.rendered_latent_shape(
         path, samples, *latent_size_tags(latent))
+    dp = data_parallel_degree(model, request, latent)
     # In order: after an unload the run restarts at the check that refused.
     steps = [
-        lambda: preflight_render_memory(path, unet_name, video_shape),
+        lambda: preflight_render_memory(path, unet_name, video_shape, dp, pending),
         lambda: _driver_footprint_preflight_for_request(
             model, request, family, path, credit, doubt, fsdp_world, cast),
         lambda: h3_activation.preflight_h3_activation_for_request(
@@ -371,7 +374,7 @@ def activation_footprint_preflight_for_request(
     ]
     if family in mesh_safety.REF_POSE_TOKEN_FAMILIES:
         steps.append(lambda: _ref_pose_activation_preflight(
-            family, path, unet_name, request, video_shape, credit, cast))
+            family, path, unet_name, request, rank_latent_shape(video_shape, dp), credit, cast))
     swapped = driver_unload.check_with_unload(
         steps, subject=unet_name, swap=(model, request), handle=getattr(getattr(model, "mesh", None), "handle", None))
     pending_load_relief.relieve(model, request, family=family, path=path, weights_loaded=weights_loaded)
@@ -396,8 +399,8 @@ def _ref_pose_activation_preflight(family: str, path: str, unet_name: str,
                                    request: dict, video_shape: Any, credit: bool,
                                    cast_bytes: int | None = 0) -> None:
     """The reference/pose check (#47) over every positive entry's extras, as
-    ``render_rows.ref_pose_shapes`` reads them; the sample deadline counts the
-    same rows. ``credit``: the residency record's word, as every check reads it."""
+    ``render_rows.ref_pose_shapes`` reads them. ``video_shape`` is one
+    data-parallel rank's. ``credit``: the residency record's word, as every check reads it."""
     ref_shapes, pose_shape = ref_pose_shapes(request)
     mesh_safety.activation_footprint_preflight(
         family, path, unet_name,

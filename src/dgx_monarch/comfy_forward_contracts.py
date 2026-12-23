@@ -67,6 +67,9 @@ HELPER_LEAF_TOUCHPOINTS: tuple[Touchpoint, ...] = (
     _call("comfy.ops", "scaled_dot_product_attention", positional=("q", "k", "v")),
     _call("comfy.ldm.lightricks.av_model", "CompressedTimestep", positional=("tensor", "patches_per_frame")),
     _call("comfy.ldm.lightricks.av_model", "CompressedTimestep.expand", positional=("self",)),
+    # A rank subclasses it and runs stock's arithmetic on the frame rows (adapters/ltx_timestep.py).
+    _call("comfy.ldm.lightricks.av_model", "CompressedTimestep.expand_for_computation",
+          positional=("self", "scale_shift_table", "batch_size", "indices")),
     _call("comfy.ldm.lumina.model", "NextDiT", "pad_tokens_multiple"),
     _call("comfy.ldm.lens.model", "_lens_position_ids", "device", positional=("frame", "height", "width", "text_seq_len")),
     _call("comfy.ldm.pixeldit.modules", "apply_adaln_", positional=("x", "shift", "scale")),
@@ -205,18 +208,21 @@ def positional_call_matches(touchpoint: Touchpoint, signature: inspect.Signature
 # Stock blocks and helpers invoked by adapter-owned forwards.
 REWRITTEN_FORWARD_CALLEE_TOUCHPOINTS: tuple[Touchpoint, ...] = (
     KANDINSKY_QK,
+    # One piece of stock's cut feed-forward (kandinsky5.py, scale_rows.stock_pieces).
+    _call("comfy.ldm.kandinsky5.model", "FeedForward._forward", positional=("self", "x")),
     _call(
         "comfy.ldm.krea2.model",
         "SingleStreamBlock.forward",
         "transformer_options",
         positional=("self", "x", "vec", "freqs", "mask"),
     ),
-    _call(
-        "comfy.ldm.minimax.model",
-        "DiTBlock.forward",
-        "transformer_options",
-        positional=("self", "x", "t_emb", "mod_segments", "rope_freqs"),
-    ),
+    # What the bound H3 block runs itself where stock cuts the MLP; any other
+    # call is stock's DiTBlock.forward (its rebound contract).
+    _call("comfy.ldm.minimax.model", "AdalnProj.forward", positional=("self", "t_emb")),
+    _call("comfy.ldm.minimax.model", "MLP.forward", positional=("self", "x")),
+    _call("comfy.ldm.minimax.model", "_mod_scale_shift",
+          positional=("h", "shift", "scale", "segments")),
+    _call("comfy.ldm.minimax.model", "_mod_gate", positional=("x", "gate", "other", "segments")),
     # comfy 2504e68d made the step's sigma and the sampler's table required: a
     # PDD LoRA stacks head row blocks, and the head blends the blocks the current
     # step spans. ComfyUI ede4e5f (v0.45.0, this build's floor) replaced the two

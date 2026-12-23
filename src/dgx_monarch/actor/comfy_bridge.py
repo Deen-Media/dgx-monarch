@@ -20,7 +20,7 @@ from ..transfer_utils import (
     reconcile_error,
     safe_call,
 )
-from . import comfy_dynamic, slab_lifetime, slab_posture
+from . import comfy_dynamic, comfy_start, slab_lifetime, slab_posture
 from .comfy_custom_nodes import (
     load_custom_node_modules as _load_custom_node_modules,
 )
@@ -365,11 +365,7 @@ def ensure_comfy(
                 "or restart the Worker service (`dgxm restart`), so a fresh process bootstraps")
         return
 
-    if not os.path.isdir(comfy_dir) or not os.path.isfile(os.path.join(comfy_dir, "comfy", "sd.py")):
-        raise FileNotFoundError(
-            f"ComfyUI not found at {comfy_dir!r} on this host. Every worker host needs a ComfyUI "
-            "checkout at the same path (or set hosts[].comfy_dir in cluster.toml)."
-        )
+    comfy_start.require_checkout(comfy_dir)
 
     # comfy.cli_args must not see monarch/bootstrap argv.
     sys.argv = ["dgx-monarch-worker"]
@@ -399,6 +395,8 @@ def ensure_comfy(
     # before custom nodes load, mirroring stock ComfyUI main.py's order.
     _BOOTSTRAP_UNFINISHED = "stage B"
     comfy_dynamic.stage_b(dynamic, reserve_vram_gb=effective.get("reserve_vram_gb"))
+    _BOOTSTRAP_UNFINISHED = "model folders"
+    comfy_start.add_model_folders(comfy_dir)  # before the packs: the yaml can name a custom_nodes folder
     _BOOTSTRAP_UNFINISHED = "custom node packs"
     if not custom_nodes_disabled:
         _load_custom_node_modules()

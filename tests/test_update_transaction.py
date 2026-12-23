@@ -519,6 +519,24 @@ def test_failed_smoke_quarantines_without_readback():
     assert "readback" not in ops.events
 
 
+@pytest.mark.parametrize("check", ["doctor_result", "smoke_result"])
+def test_a_failed_check_stops_once_more_only_when_the_prior_start_definitely_fails(check: str):
+    """SECURITY.md, "Operator-workflow boundary", states this rule."""
+    def stops(prior_start: OperationResult) -> tuple[list[str], int]:
+        ops = FakeOps()
+        setattr(ops, check, FAIL)
+        ops.start_results = [OK, prior_start]
+        result = execute_verified_update(UpdateRequest(assume_yes=True), ops)
+        first = ops.events.index("start_no_sync")
+        return ([event for event in ops.events[first + 1:] if event in ("stop", "compensate", "start_no_sync")],
+                _step_names(result).count("fail_closed_stop"))
+
+    restored = ["stop", "compensate", "start_no_sync"]
+    assert stops(OK) == (restored, 1)
+    assert stops(UNKNOWN) == (restored, 1)
+    assert stops(FAIL) == ([*restored, "stop"], 2)
+
+
 def test_an_unknown_activation_records_each_hosts_count_and_names_the_repair():
     ops = FakeOps()
     ops.activation = OperationResult(

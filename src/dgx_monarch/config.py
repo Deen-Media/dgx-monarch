@@ -10,7 +10,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
-import tomllib
+import stat
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,6 +21,7 @@ from .constants import DEFAULT_NCCL_MASTER_PORT, DEFAULT_RDMA_MIN_BYTES, DEFAULT
 from .fabric_rails import detect_roce_rails as detect_roce_rails  # the rails a profile names
 from .fabric_rails import fixup_fabric_ifaces as fixup_fabric_ifaces
 from .monarch_policy import MonarchPolicy, parse_policy
+from .monarch_policy_io import read_tables, unreadable_config
 
 ClusterConfigError = _schema.ClusterConfigError
 
@@ -240,16 +241,26 @@ def one_box_per_host(hosts: Iterable[tuple[str, str]], where: str = "") -> None:
             seen[(kind, value)] = name
 
 
+def config_file_exists(path: Path) -> bool:
+    """Whether a searched path is a file; one that cannot be examined is never skipped."""
+    try:
+        return stat.S_ISREG(path.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        return False
+    except OSError as exc:  # it lies under a folder this account cannot enter
+        raise unreadable_config(path, exc) from exc
+
+
 def find_config_path(explicit: str | None = None) -> Path | None:
     if explicit:
         p = Path(explicit).expanduser()
-        if not p.is_file():
+        if not config_file_exists(p):
             # An explicit typo must not select local mode and skip checks.
             raise ClusterConfigError(
                 f"cluster config {explicit!r} does not exist (or is not a file)")
         return p
     for p in default_config_paths():
-        if p.is_file():
+        if config_file_exists(p):
             return p
     return None
 
@@ -301,11 +312,7 @@ def _host_from_table(h, path: Path, index: int) -> HostConfig:
 
 def load_cluster_config(path: str | Path, data: bytes | None = None) -> ClusterConfig:
     path = Path(path).expanduser()
-    try:
-        # data: the file's bytes, when a caller that checked the file already read them; one version, one read.
-        raw = tomllib.loads((path.read_bytes() if data is None else data).decode())
-    except tomllib.TOMLDecodeError as exc:
-        raise ClusterConfigError(f"{path}: invalid TOML: {exc}") from exc
+    raw = read_tables(path, data)
 
     _schema.validate_root_keys(raw, path)
     cluster = raw.get("cluster", {})

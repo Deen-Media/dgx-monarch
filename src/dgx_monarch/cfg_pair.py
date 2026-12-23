@@ -30,11 +30,10 @@ it can take the scope.
 """
 from __future__ import annotations
 
-from .adapters.cfg_dispatch import _UNMODELLED_COND_KEYS
-
-# Present on either side, these change how comfy groups the pair, and the
-# per-cond dispatch keeps such a pair on the slice path; read by value, as
-# cfg_dispatch reads them, because the key can hold None.
+# Present on either side, these change what comfy runs or how it groups the
+# pair, and no cfg record was measured on such a pair.
+_CHANGING_KEYS = ("default", "area", "mask", "gligen", "timestep_start", "timestep_end")
+# The same for these, read by value because the key can hold None.
 _GROUPING_VALUES = ("hooks", "control")
 
 
@@ -48,7 +47,7 @@ def _text_rows(conditioning: object) -> int | None:
     tensor, options = entry
     if not isinstance(options, dict):
         return None
-    if any(key in options for key in _UNMODELLED_COND_KEYS) \
+    if any(key in options for key in _CHANGING_KEYS) \
             or any(options.get(key) is not None for key in _GROUPING_VALUES):
         return None
     shape = getattr(tensor, "shape", None)

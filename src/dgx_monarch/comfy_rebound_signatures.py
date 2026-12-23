@@ -203,6 +203,10 @@ REBOUND_METHOD_CONTRACTS: tuple[ReboundMethodContract, ...] = (
         ("usp-self-attention",), "self x freqs transformer_options", 3,
     ),
     _rebound(
+        "comfy.ldm.kandinsky5.model", "FeedForward.forward", ("kandinsky5",),
+        ("usp-feed-forward",), "self x", 2,
+    ),
+    _rebound(
         "comfy.ldm.krea2.model", "SingleStreamDiT._forward", ("krea2",),
         ("usp", "cfg-pad"),
         "self x timesteps context attention_mask ref_latents transformer_options", 4,
@@ -246,6 +250,12 @@ REBOUND_METHOD_CONTRACTS: tuple[ReboundMethodContract, ...] = (
         "comfy.ldm.minimax.model", "MiniMaxH3ImageModel._forward", ("minimax_h3_image",),
         ("usp",), "self x timestep context transformer_options minimax_payload", 4,
         variadic_keyword="kwargs",
+    ),
+    # Both MiniMax H3 models run this block. The bound forward cuts an NVFP4
+    # MLP where stock cuts the whole stream and calls this one otherwise.
+    _rebound(
+        "comfy.ldm.minimax.model", "DiTBlock.forward", ("minimax_h3", "minimax_h3_image"),
+        ("usp-block",), "self x t_emb mod_segments rope_freqs transformer_options attention", 5,
     ),
     _rebound(
         "comfy.ldm.omnigen.omnigen2", "OmniGen2Transformer2DModel.forward", ("omnigen2",),

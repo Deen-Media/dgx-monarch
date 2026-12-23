@@ -59,9 +59,17 @@ class OtherClientWork(SessionWedged):
 
 
 OTHER_WORK = "another client's work is still queued"
+# How long a runner that is being stopped waits for its own prompt to leave the queue.
+INTERRUPT_DRAIN_S = 120.0
 _CONSENT_ERR_BODY_LIMIT = 4096
 _CONSENT_ERR_DETAIL_LIMIT = 300
 _CONTROL_RE = re.compile(r"(?:\x1b\[[0-9;?]*[ -/]*[@-~]|[\x00-\x1f\x7f-\x9f\u2028\u2029])+")
+
+
+# The driver is one of the sweep's own machines, so no proxy stands before it. urlopen would
+# send even a loopback address to the proxy http_proxy names, and the proxy's answer, or its
+# refusal, would then read as the driver's.
+_open = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
 
 
 def _answer(request: urllib.request.Request | str, timeout: float) -> dict:
@@ -70,7 +78,7 @@ def _answer(request: urllib.request.Request | str, timeout: float) -> dict:
     raises http.client's IncompleteRead and BadStatusLine as they are, and neither is an
     OSError, which is what every caller here catches."""
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as resp:
+        with _open(request, timeout=timeout) as resp:
             return json.loads(resp.read().decode() or "{}")
     except http.client.HTTPException as exc:
         raise ConnectionError(f"{type(exc).__name__}: {exc}") from exc
@@ -439,6 +447,11 @@ def queue_and_wait(driver: str, graph: dict, client_id: str,
     the time still available, so the leg timeout (--timeout-s, or the config's
     image_timeout_s or video_timeout_s) also sets the HTTP deadline, not the
     120 s and 60 s defaults of post and get.
+
+    A runner stopped during the wait (KeyboardInterrupt) cancels its prompt
+    first, since nothing else will: left alone it holds the driver, and the
+    next session waits behind it. The error raised again names the prompt and
+    what the drain answered.
     """
     started = time.perf_counter()
     deadline = started + timeout_s
@@ -465,21 +478,25 @@ def queue_and_wait(driver: str, graph: dict, client_id: str,
         raise SessionWedged(
             "the prompt submission outcome is unknown "
             f"({type(exc).__name__}: {exc}); refusing to queue another cell") from exc
-    while True:
-        poll_timeout = remaining()
-        if poll_timeout <= 0:
-            return time.perf_counter() - started, None, "timeout", prompt_id
-        try:
-            entry = get(f"{driver}/history/{prompt_id}", timeout=poll_timeout).get(prompt_id)
-        except (OSError, ValueError) as exc:
-            return (time.perf_counter() - started, None,
-                    f"poll transport {type(exc).__name__}: {exc}", prompt_id)
-        status = (entry or {}).get("status") or {}
-        if status.get("status_str") == "error" or status.get("completed") is True:
-            return time.perf_counter() - started, entry, "", prompt_id
-        if remaining() <= 0:
-            return time.perf_counter() - started, entry, "timeout", prompt_id
-        time.sleep(max(0.0, min(2.0, remaining())))
+    try:
+        while True:
+            poll_timeout = remaining()
+            if poll_timeout <= 0:
+                return time.perf_counter() - started, None, "timeout", prompt_id
+            try:
+                entry = get(f"{driver}/history/{prompt_id}", timeout=poll_timeout).get(prompt_id)
+            except (OSError, ValueError) as exc:
+                return (time.perf_counter() - started, None,
+                        f"poll transport {type(exc).__name__}: {exc}", prompt_id)
+            status = (entry or {}).get("status") or {}
+            if status.get("status_str") == "error" or status.get("completed") is True:
+                return time.perf_counter() - started, entry, "", prompt_id
+            if remaining() <= 0:
+                return time.perf_counter() - started, entry, "timeout", prompt_id
+            time.sleep(max(0.0, min(2.0, remaining())))
+    except KeyboardInterrupt as stop:
+        answer = drain(driver, prompt_id, INTERRUPT_DRAIN_S)
+        raise KeyboardInterrupt(f"stopped by a signal; prompt {prompt_id}: {answer}") from stop
 
 
 def _still_queued(driver: str, bounded_s: float) -> list[str]:
@@ -524,6 +541,26 @@ def other_work(count: int) -> str:
     """drain's answer when work the sweep did not queue is still on the driver."""
     return (f"{OTHER_WORK} ({count} prompt(s)); the sweep needs "
             "the driver to itself, so let that work finish, then resume")
+
+
+def others_queued(driver: str, client_id: str) -> str:
+    """``other_work``'s line when the queue holds a prompt this client did not queue, else "".
+
+    For a session a signal stopped, whose own prompt may still be there. ComfyUI
+    keeps the client id a prompt came with in the row's extra data, its fourth
+    field, and that tells the sweep's own from the rest; a row that names no
+    client is not the sweep's. A queue that cannot be read answers "", as the
+    caller's next request to the same driver says what is wrong with it.
+    """
+    try:
+        queue = get(f"{driver}/queue")
+    except (OSError, ValueError):
+        return ""
+    rows = [row for key in ("queue_running", "queue_pending") for row in queue.get(key) or []]
+    others = [row for row in rows if not (
+        isinstance(row, list | tuple) and len(row) > 3 and isinstance(row[3], dict)
+        and row[3].get("client_id") == client_id)]
+    return other_work(len(others)) if others else ""
 
 
 def drain(driver: str, prompt_id: str, bounded_s: float = 600.0) -> str:

@@ -122,7 +122,8 @@ class Rig:
         self.status = unit_state.UnitStatus(
             load_state="loaded", active_state=active, sub_state="running" if running else "dead",
             main_pid=4242 if running else 0, control_group="/user.slice/dgxm-studio.service",
-            fragment_path=str(path), start_monotonic_us=int((MONO - started_ago) * 1_000_000))
+            fragment_path=str(path), start_monotonic_us=int((MONO - started_ago) * 1_000_000),
+            start_epoch=NOW - started_ago)
 
     def config(self, text: str, path: Path | None = None) -> Path:
         path = path or self.home / ".config" / "dgx-monarch" / "cluster.toml"

@@ -48,6 +48,7 @@ from typing import Any
 
 from .. import driver_unload, mesh_safety, old_model, swap_credit
 from ..log import get_logger
+from ..mesh_runtime import fleet_key
 from . import graph_load_price, loader_graph, old_model_clear
 from .graph_live import live_nodes
 
@@ -370,19 +371,39 @@ def relieve(shape: Any, windows: Callable[[Any], tuple[Any, ...]], *, mesh: Any,
         return Relief(asked=None)
 
 
+def memo_fleet(fleet: Any) -> str:
+    """The end of a loader memo's key: the fleet that took the load, by its handle or
+    its cache key; empty for one that names no configuration."""
+    key = fleet_key(fleet)
+    return "" if key is None else f"\x00{key!r}"
+
+
+def forget(cleared: dict[str, None], fleet: Any, unet_name: str | None = None) -> None:
+    """Drop what the loader memo credits to this fleet, of one file or of all.
+
+    Another attached fleet keeps its own. An entry with no fleet goes with any of them,
+    and a fleet that names no configuration takes every entry: a lost one only charges again.
+    """
+    mine = memo_fleet(fleet)
+    with loader_graph._MEMO_LOCK:
+        for key in list(cleared):
+            if ((unet_name is None or key.split("\x00", 1)[0] == unet_name)
+                    and (key.endswith(mine) or "\x00(" not in key)):
+                cleared.pop(key, None)
+
+
 def admitted(relief: Relief, cleared: dict[str, None], unet_name: str, mem_available: int,
-             unloaded: driver_unload.Unloaded | None = None) -> None:
+             unloaded: driver_unload.Unloaded | None = None, fleet: Any = None) -> None:
     """Record a load the relief let through: a journal line for an unload that
     made the room, and for a credit one more, with the dropped model's "already
-    loaded" memo forgotten, since its Worker no longer holds it."""
+    loaded" memo forgotten for this fleet, since its Worker no longer holds it."""
     if unloaded is not None:
         log.info(unloaded.log_line(unet_name))
     if not relief.fits:
         return
     dropped = relief.credit.dropped
-    with loader_graph._MEMO_LOCK:
-        for key in [key for key in cleared if dropped and key.split("\x00", 1)[0] == dropped]:
-            cleared.pop(key, None)
+    if dropped:
+        forget(cleared, fleet, dropped)
     log.info(
         "loader footprint preflight: %s fits on %s once the Worker there drops %s, which "
         "frees at least %s GiB%s; MemAvailable read %s GiB",
@@ -393,7 +414,7 @@ def admitted(relief: Relief, cleared: dict[str, None], unet_name: str, mem_avail
 def render_credit(model: Any, request: Any) -> swap_credit.SwapCredit:
     """The swap credit for a render whose DiT load is still pending; never raises.
 
-    The render-site checks that charge a pending load read it through
+    The render-site prices for a pending load read it through
     ``driver_unload.check_with_unload``. The question carries the model's own
     spec, LoRA stack included (``pending_load_relief.model_spec``: no request
     carries it while these checks run), so the Worker's answer is the one its

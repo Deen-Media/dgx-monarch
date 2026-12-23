@@ -12,6 +12,27 @@ from .config_schema import ClusterConfigError, actor_worker_args, validate_worke
 from .monarch_policy import MonarchPolicy, parse_policy
 
 
+def unreadable_config(path: Path, exc: OSError) -> ClusterConfigError:
+    """The error for a config that was selected but cannot be opened; it names the file."""
+    return ClusterConfigError(
+        f"{path}: cannot be read ({exc.strerror or type(exc).__name__}); check that it is a file "
+        "this account can read, or name another config")
+
+
+def read_tables(path: Path, data: bytes | None = None) -> dict[str, Any]:
+    """The tables of one cluster.toml. Every fault is a ClusterConfigError that names the file.
+
+    ``data``: the file's bytes, when a caller that checked the file already
+    read them; one version, one read.
+    """
+    try:
+        return tomllib.loads((path.read_bytes() if data is None else data).decode())
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise ClusterConfigError(f"{path}: invalid TOML: {exc}") from exc
+    except OSError as exc:
+        raise unreadable_config(path, exc) from exc
+
+
 def local_settings(path: Path | None) -> tuple[dict[str, object], MonarchPolicy]:
     """Read local actor knobs once; malformed supplied tables fail visibly.
 
@@ -21,15 +42,7 @@ def local_settings(path: Path | None) -> tuple[dict[str, object], MonarchPolicy]
     """
     if path is None:
         return {}, MonarchPolicy()
-    try:
-        with path.open("rb") as stream:
-            raw = tomllib.load(stream)
-    except tomllib.TOMLDecodeError as exc:
-        raise ClusterConfigError(f"{path}: invalid TOML: {exc}") from exc
-    except OSError as exc:
-        raise ClusterConfigError(
-            f"{path}: cannot be read ({exc.strerror or type(exc).__name__}); fix its permissions "
-            "so the ComfyUI account can read it, or name another config") from exc
+    raw = read_tables(path)
     args = validate_worker_args(raw.get("worker_args", {}), context=f"{path}: worker_args")
     return dict(args), parse_policy(raw.get("monarch", {}))
 

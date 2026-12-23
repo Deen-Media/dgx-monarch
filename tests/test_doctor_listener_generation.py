@@ -246,7 +246,6 @@ def cluster_rig(monkeypatch):
     monkeypatch.setattr(doctor.socket, "gethostname", lambda: "driver")
     monkeypatch.setattr(doctor.socket, "gethostbyname", lambda _name: "192.0.2.1")
     monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/rsync")
-    monkeypatch.setattr(doctor, "_tcp_probe", lambda *_a, **_kw: False)
     monkeypatch.setattr(
         doctor, "passive_worker_health",
         lambda *_a, **_kw: {"running": True, "listening": True, "healthy": True})

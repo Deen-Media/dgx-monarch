@@ -8,6 +8,10 @@ Worker runs ComfyUI's own loader for the extras before its packs. Each case
 runs the Worker's real loader against a real ComfyUI in a child process, so
 the 140-odd extras modules and the headless server stub never reach this
 pytest process. The ordinary CI job has no ComfyUI, so these cases skip there.
+
+ComfyUI also puts its ``comfy`` folder on ``sys.path`` before its packs load,
+so a pack may import an inner module by its bare name. It runs each pack's
+``prestartup_script.py`` too; a Worker does not, and says so.
 """
 from __future__ import annotations
 
@@ -47,26 +51,29 @@ from dgx_monarch.actor import comfy_custom_nodes
 if not preload:
     comfy_custom_nodes.preload_builtin_extras = lambda: None  # the Worker as it was
 comfy_custom_nodes.load_custom_node_modules()
+import utils.extra_config  # ComfyUI's own package, which comfy/utils.py must not hide
 print("PACK_LOADED" if any(name.endswith("extras_user") for name in sys.modules) else "PACK_FAILED")
 """
 
 
-def _pack(tmp_path: Path) -> Path:
+# What a published pack does: take a node class from ComfyUI's extras at import.
+_EXTRAS_USER = "from comfy_extras.nodes_latent import LatentBatch  # noqa: F401\n"
+
+
+def _pack(tmp_path: Path, source: str) -> Path:
     custom = tmp_path / "custom_nodes"
     pack = custom / "extras_user"
     pack.mkdir(parents=True)
-    # What a published pack does: take a node class from ComfyUI's extras at import.
-    (pack / "__init__.py").write_text(
-        "from comfy_extras.nodes_latent import LatentBatch  # noqa: F401\nNODE_CLASS_MAPPINGS = {}\n")
+    (pack / "__init__.py").write_text(source + "NODE_CLASS_MAPPINGS = {}\n")
     return custom
 
 
-def _run(tmp_path: Path, comfy: Path, preload: bool) -> subprocess.CompletedProcess:
+def _run(tmp_path: Path, comfy: Path, preload: bool, source: str = _EXTRAS_USER) -> subprocess.CompletedProcess:
     env = {**os.environ, "PYTHONPATH": str(REPO / "src"), "CUDA_VISIBLE_DEVICES": "",
            "TMPDIR": str(tmp_path)}
     env.pop("DGXM_NO_CUSTOM_NODES", None)
     return subprocess.run(
-        [sys.executable, "-c", _CHILD, str(comfy), str(_pack(tmp_path)), "1" if preload else "0"],
+        [sys.executable, "-c", _CHILD, str(comfy), str(_pack(tmp_path, source)), "1" if preload else "0"],
         capture_output=True, text=True, timeout=240, env=env, cwd=tmp_path)
 
 
@@ -92,3 +99,12 @@ def test_without_comfys_order_the_same_pack_fails_where_comfys_extras_import_eac
     result = _run(tmp_path / "without", comfy, preload=False)
     assert "PACK_FAILED" in result.stdout, result.stdout + result.stderr
     assert "partially initialized module 'comfy_extras.nodes_latent'" in result.stderr
+
+
+def test_a_pack_that_imports_an_inner_module_by_its_bare_name_loads_in_the_worker(tmp_path):
+    # utils.extra_config: a pack still gets ComfyUI's own utils package, not comfy/utils.py. ComfyUI's
+    # server module has imported it here; test_comfy_custom_nodes.py has the case where nothing has.
+    result = _run(tmp_path, _comfy(), preload=True,
+                  source="import model_management\nimport utils.extra_config\nmodel_management.get_torch_device\n")
+    assert "PACK_LOADED" in result.stdout, result.stdout + result.stderr
+    assert "failed to import in the worker" not in result.stderr

@@ -36,8 +36,8 @@ def named_peers(facts: list[dict]) -> list[str]:
 
     The tightest come first (least room above the need), then by rank number,
     so every rank names the same ranks. A large fleet would otherwise pass the
-    refusal's 4,000-character bound and raise a formatting error in place of
-    the refusal; each Worker's journal keeps its own figures.
+    refusal's 4,000-character bound, which cuts the middle of the text; each
+    Worker's journal keeps its own figures.
     """
     def order(fact: dict) -> tuple[float, int]:
         need, rank = int(fact.get("need", -1)), fact.get("rank")

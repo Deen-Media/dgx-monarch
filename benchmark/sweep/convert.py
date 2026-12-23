@@ -227,7 +227,10 @@ def widget_source(driver: str | None, repo: Path = REPO) -> tuple[WidgetNames, s
             names = driver_widget_names(driver)
             names("DGXMonarchInit")
             return names, "driver"
-        except (OSError, ValueError):  # no answer, or one that is not JSON
+        except (OSError, KeyError, ValueError):
+            # No answer, one that is not JSON, or one without the class: ComfyUI
+            # answers {} for a node it did not load, so a driver whose pack
+            # failed to import knows no widget order either.
             pass
     return repo_widget_names(repo), "repo"
 
@@ -570,7 +573,7 @@ def main(argv: list[str] | None = None) -> int:
     config = load_config(Path(args.config))
     names, source = widget_source(None if args.source == "repo" else config["driver"])
     if args.source == "driver" and source != "driver":
-        parser.error(f"driver {config['driver']} did not answer /object_info")
+        parser.error(f"driver {config['driver']} did not answer /object_info for DGXMonarchInit")
     graphs, failed = convert_dir(config["template_dirs"], config["out_dir"] / "graphs", names)
     print(f"widget order from the {source}; wrote {len(graphs)} graphs to "
           f"{config['out_dir'] / 'graphs'}")

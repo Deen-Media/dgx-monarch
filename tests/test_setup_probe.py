@@ -207,6 +207,36 @@ def test_artifact_comparison_requires_every_host_and_exact_size_hash():
     assert same.sha256 == "a" * 64
 
 
+def _with_artifact(ordinal: int = 1, **row) -> setup_probe.HostProbe:
+    raw = _payload()
+    raw["artifacts"] = [{**raw["artifacts"][0], **row}]
+    return setup_probe.parse_probe_output(setup_probe._MARKER + json.dumps(raw), ordinal, 1)
+
+
+def test_an_unreadable_artifact_keeps_every_other_fact_of_its_host():
+    unread = _with_artifact(2, size=None, sha256=None)
+
+    assert unread.failure is None and unread.reachable is True
+    assert unread.torch_version == "2.8.0+cu128" and unread.link_layers == ("Ethernet",)
+    row = setup_probe.compare_artifacts((_with_artifact(), unread), 1)[0]
+    assert (row.state, row.present_hosts, row.distinct_hashes, row.sha256) == ("unreadable", 2, 1, None)
+    blockers, _warnings = setup_config_io.setup_readiness(
+        probes=(_with_artifact(), unread), expected_gpus=(1, 1), artifacts=(row,), fabric_profile="generic-roce",
+        install_service=False, start_workers=False, verify=False, transport_security="trusted_fabric",
+    )
+    assert blockers == ["artifact_1_unreadable"]
+
+    absent = _with_artifact(3, exists=False, regular=False, size=None, sha256=None)
+    assert setup_probe.compare_artifacts((unread, absent), 1)[0].state == "missing"
+
+
+@pytest.mark.parametrize("row", [
+    {"size": None}, {"sha256": None}, {"size": None, "sha256": "not a hash"}, {"exists": False}, {"regular": False},
+])
+def test_an_incoherent_artifact_row_still_refuses_the_reply(row: dict[str, object]):
+    assert _with_artifact(**row).failure == "invalid_response"
+
+
 def test_fabric_recommendation_recognizes_the_validated_dual_spark_cohort():
     probes = tuple(
         setup_probe.parse_probe_output(setup_probe._MARKER + json.dumps(_payload()), ordinal, 1) for ordinal in (1, 2)
@@ -247,6 +277,27 @@ def test_generated_probe_script_executes_and_hashes_only_named_artifact(tmp_path
     assert parsed.comfy_runtime_marker is False
     assert parsed.artifacts[0].size == len(b"selected bytes")
     assert parsed.artifacts[0].sha256 == hashlib.sha256(b"selected bytes").hexdigest()
+
+
+@pytest.mark.parametrize("fault", [
+    ('with candidate.open("rb") as handle:', 'with open(str(candidate) + "/none", "rb") as handle:'),
+    ("if identity(before) != identity(after) or identity(after) != identity(final):", "if True:"),
+], ids=["cannot-open", "changed-while-read"])
+def test_generated_probe_reports_an_artifact_it_could_not_read(tmp_path: Path, fault: tuple[str, str]):
+    comfy = tmp_path / "ComfyUI"
+    comfy.mkdir()
+    (comfy / "selected.bin").write_bytes(b"selected bytes")
+    script = setup_probe.build_probe_script(sys.executable, str(comfy), ("selected.bin",))
+    assert script.count(fault[0]) == 1
+
+    completed = subprocess.run(
+        ["bash", "-s"], input=script.replace(*fault), capture_output=True, text=True, timeout=30,
+    )
+    parsed = setup_probe.parse_probe_output(completed.stdout, 1, 1)
+
+    assert completed.returncode == 0, completed.stderr
+    assert parsed.failure is None and parsed.comfy_exists is True
+    assert setup_probe.compare_artifacts((parsed,), 1)[0].state == "unreadable"
 
 
 def test_generated_probe_ignores_inherited_git_repository_overrides(tmp_path: Path):

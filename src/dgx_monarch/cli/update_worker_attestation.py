@@ -153,8 +153,12 @@ def release_attestation_script(
         raise ValueError("remote worker attestation path is invalid")
     if link_target is not None and _SITE.fullmatch(link_target) is None:
         raise ValueError("remote live-link target is invalid")
+    # A folder above the home may be a link, such as /home on another disk, so
+    # the home is resolved too. Below it the live link must lead to the release
+    # with no other link on the way.
     link_check = (
-        f'test -L "$SITE"\ntest "$(readlink -f -- "$SITE")" = "{link_target}"'
+        'test -L "$SITE"\ntest "$(readlink -f -- "$SITE")" = '
+        f'"$(readlink -f -- "$HOME")/{link_target.removeprefix("$HOME/")}"'
         if link_target is not None else ":"
     )
     return f"""

@@ -39,6 +39,7 @@ on:
       - "tests/test_chroma_cfg_pad_forward.py"
       - "tests/test_cfg_pad_rows.py"
       - "tests/test_cfg2_zeroed_negative.py"
+      - "tests/test_cfg2_unequal_pairs_comfy.py"
       - "tests/real_comfy_helpers.py"
       - "tests/test_cfg_pad_stamp_delivery.py"
       - "tests/test_sequence_tag_forwards.py"
@@ -107,6 +108,8 @@ on:
       - "tests/test_render_memory_price.py"
       - "tests/test_wan_variants.py"
       - "tests/test_worker_latent_size_tags.py"
+      - "tests/dp_noise_helpers.py"
+      - "tests/test_dp_rows_comfy.py"
       - "tests/test_compile_surface.py"
       - "tests/test_int8_gemm_kitchen_version.py"
       - "tests/test_vae_decode_split_comfy.py"
@@ -326,6 +329,14 @@ jobs:
         run: >-
           pytest -q tests/test_cfg_pad_rows.py tests/test_cfg2_zeroed_negative.py
           tests/test_cfg_pad_stamp_delivery.py
+      # Real comfy Hunyuan, Flux, Flux 2 and LongCat-Image: a prompt pair of
+      # unequal length and one that ComfyUI's memory rule splits, each cfg rank
+      # held to stock's call. They skip in the regular CI job.
+      - name: cfg2 unequal and memory-split pairs vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          COMFYUI_DIR: ../ComfyUI
+        run: pytest -q tests/test_cfg2_unequal_pairs_comfy.py
       # The sequence tag that keeps an equal pair on cfg2 reads each mask as
       # ComfyUI's extra_conds hands it on; each branch against the real
       # sharded forward. It skips in the regular CI job.
@@ -428,6 +439,13 @@ jobs:
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_worker_latent_size_tags.py
+      # Data-parallel ranks against one GPU's batch: every stock sampler's step
+      # noise, masks, CLIP vision outputs and images joined to the latent.
+      - name: Data-parallel rows vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          COMFYUI_DIR: ../ComfyUI
+        run: pytest -q tests/test_dp_rows_comfy.py
       - name: Mage forward vs comfy master (CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
@@ -771,6 +789,7 @@ jobs:
           tests/test_ideogram4_stock_equivalence.py
           tests/test_qwen_text_projections.py
           tests/test_worker_latent_size_tags.py
+          tests/test_dp_rows_comfy.py
           tests/test_mage_flow_comfy_differential.py
           tests/test_hunyuan_stock_equivalence.py
           tests/test_ernie_stock_equivalence.py
@@ -822,6 +841,7 @@ jobs:
           tests/test_fp8_paths_tool.py
           tests/test_cfg_pad_rows.py
           tests/test_cfg2_zeroed_negative.py
+          tests/test_cfg2_unequal_pairs_comfy.py
           tests/test_cfg_pad_stamp_delivery.py
           tests/test_sequence_tag_forwards.py
           tests/test_cogvideo_pad_exclusion.py

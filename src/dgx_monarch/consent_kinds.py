@@ -29,7 +29,8 @@ class KindSpec:
 
     Class-K waivers travel with each request, not cached worker policy. Their
     memos remain valid until revoked or their identity changes, covering later
-    renders of the same combination, topology, and world.
+    renders of the same combination, topology, and world, and for Sol-Attn of
+    the same exact kernels.
     """
 
     kind: str

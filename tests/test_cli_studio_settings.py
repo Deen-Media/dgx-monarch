@@ -87,6 +87,17 @@ def test_an_explicit_missing_config_is_refused_as_every_dgxm_command_does(places
         find_config_path("missing.toml")
 
 
+@pytest.mark.parametrize("explicit", ["cluster.toml", None])
+def test_a_config_under_a_folder_it_cannot_enter_is_named(places, monkeypatch, explicit):
+    def denied(self, *_args, **_kwargs):
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "stat", denied)
+    for find in (launch.find_studio_config, find_config_path):
+        with pytest.raises(ClusterConfigError, match=r"cluster\.toml: cannot be read \(Permission denied\)"):
+            find(explicit)
+
+
 def test_read_studio_config_defaults_without_a_file_or_a_table(places):
     defaults = {"driver": None, "port": 8220, "driver_service": None, "driver_command": None}
     assert launch.read_studio_config(None) == defaults

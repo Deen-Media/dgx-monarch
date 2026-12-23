@@ -10,6 +10,7 @@ import pytest
 import test_dual_bake_dispatch as rig
 from dgx_monarch import capacity_agreement, mesh_session, mesh_setup, quote_wait
 from dgx_monarch.capacity_classic_bake import IN_PLACE_BAKE_PROVEN
+from dgx_monarch.capacity_quote_errors import FleetQuoteUnavailableError
 from dgx_monarch.delivery_faults import WorkerDeliveryError
 from dgx_monarch.dual_bake_binding import BINDING
 from dgx_monarch.mesh_safety import ArtifactBindingError
@@ -234,7 +235,8 @@ def test_closed_parity_callback_cannot_enter_the_next_round(monkeypatch, fault):
         state.fail_at = "parity-read-1"
     else:
         state.expire_at = "parity-read-1"
-    with pytest.raises(CancelledError if fault == "cancel" else TimeoutError) as caught:
+    # The spent deadline leaves rank 0 unheard, and the refusal names it.
+    with pytest.raises(CancelledError if fault == "cancel" else FleetQuoteUnavailableError) as caught:
         state.dispatch()
     if fault == "cancel":
         assert caught.value is state.error

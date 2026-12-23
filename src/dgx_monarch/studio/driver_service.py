@@ -36,11 +36,14 @@ _COUPLINGS = ("Conflicts", "PartOf", "BindsTo", "PropagatesStopTo", "Requires", 
 # Units of any type that would start the driver again after a stop: a socket, timer or path unit that
 # triggers it, and a unit whose OnFailure= or OnSuccess= names it.
 _STARTERS = ("TriggeredBy", "OnFailureOf", "OnSuccessOf")
+_HELPERS = ("ExecStartPre", "ExecStartPost", "ExecStop", "ExecStopPost", "ExecReload", "ExecCondition")
+# systemctl prints one line per entry for these: none at all when the unit has no entry, and
+# several when it has several. Every other property has exactly one line, also when it is empty.
+_ENTRY_LISTS = ("ExecStart", *_HELPERS, "EnvironmentFiles")
 _PROPERTIES = (
     "Id", "LoadState", "ActiveState", "SubState", "FragmentPath", "DropInPaths", "NeedDaemonReload",
-    "ExecStart", "ExecStartPre", "ExecStartPost", "ExecStop", "ExecStopPost", "ExecReload", "ExecCondition",
     "MainPID", "ControlGroup", "User", "Transient", "InvocationID", "UnitFileState", "Restart",
-    *_COUPLINGS, *_STARTERS, "EnvironmentFiles", "KillMode",
+    *_COUPLINGS, *_STARTERS, *_ENTRY_LISTS, "KillMode",
 )
 # Drop-ins under these directories come with the distribution, such as the
 # service.d/10-timeout-abort.conf some ship for every user service.
@@ -54,6 +57,16 @@ _ACTIONS = {"start", "stop", "restart"}
 
 def _refuse(message: str) -> StudioError:
     return StudioError("driver_service_identity", message, 409)
+
+
+def _unsettled(unit: str, active: str, sub: str, pid: int) -> str:
+    """Why a unit that is neither running nor stopped is refused, and the way out."""
+    if active == "failed":
+        return (f"systemd shows the driver unit {unit} as failed. Read the cause with journalctl --user -u {unit} "
+                f"-n 50, run systemctl --user reset-failed {unit}, then review again or start it with "
+                f"systemctl --user start {unit}.")
+    return (f"The driver unit {unit} is {active} ({sub}) with main process {pid}, so Studio cannot take it as "
+            f"running or stopped. Check systemctl --user status {unit} and review again once it is one of the two.")
 
 
 def validate_unit_name(unit: str) -> None:
@@ -252,15 +265,19 @@ class DriverService:
             raise _refuse("The owner user service manager is unavailable.") from exc
         if result.returncode or len(result.stdout) > 131072:
             raise _refuse("The selected driver service cannot be inspected.")
+        values: dict[str, list[str]] = {name: [] for name in _ENTRY_LISTS}
         try:
-            lines = result.stdout.decode("utf-8").splitlines()
             # systemd prints the properties in its own order, so they are read by name only.
-            fields = dict(line.split("=", 1) for line in lines)
+            for line in result.stdout.decode("utf-8").splitlines():
+                name, value = line.split("=", 1)
+                values.setdefault(name, []).append(value)
         except (UnicodeError, ValueError) as exc:
             raise _refuse("The user service manager returned an unsupported identity record.") from exc
-        if set(fields) != set(_PROPERTIES) or len(fields) != len(lines):
+        if set(values) != set(_PROPERTIES) or any(
+                len(lines) != 1 for name, lines in values.items() if name not in _ENTRY_LISTS):
             raise _refuse("The user service manager omitted required identity properties.")
-        return fields
+        # A line break never matches in _direct_command, so two ExecStart entries cannot read as one command.
+        return {name: "\n".join(lines) for name, lines in values.items()}
 
     def _unit_file(self, value: str, *, dropin: bool = False) -> dict[str, Any]:
         """The record of the unit file or one drop-in; a vendor drop-in may belong to root."""
@@ -299,7 +316,7 @@ class DriverService:
             raise _refuse("Driver service must retain control over its complete process group.")
         if fields["User"] not in {"", str(self.uid), pwd.getpwuid(self.uid).pw_name}:
             raise _refuse("Driver unit specifies another process owner.")
-        if any(fields[name] for name in ("ExecStartPre", "ExecStartPost", "ExecStop", "ExecStopPost", "ExecReload", "ExecCondition")):
+        if any(fields[name] for name in _HELPERS):
             raise _refuse("Driver lifecycle helper commands require a separately reviewed adapter.")
         for name in _COUPLINGS:
             if any(item.endswith(".service") for item in fields[name].split()):
@@ -343,7 +360,7 @@ class DriverService:
         elif state == ("inactive", "dead") and pid == 0:
             process = None
         else:
-            raise _refuse("Driver is not in a known stable running or stopped state.")
+            raise _refuse(_unsettled(self.unit, *state, pid))
         config = {"unit": self.unit, "owner_uid": self.uid, "unit_files": unit_files,
                   "source_files": source, "exec_digest": digest(argv), "listen": endpoint,
                   "executable": str(executable), "interpreter": str(interpreter),
@@ -379,8 +396,14 @@ class DriverService:
             return None
 
     async def perform(self, action: str, reviewed: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-        before = await asyncio.to_thread(self._check_action, action, reviewed)
         unit = self.unit
+        try:
+            before = await asyncio.to_thread(self._check_action, action, reviewed)
+        except StudioError as exc:
+            # Nothing was sent, so this outcome is known.
+            return "failed", {"source": "owner_service", "unit": unit, "action": action, "reviewed_identity": reviewed,
+                              "refusal": {"code": exc.code, "message": str(exc)},
+                              "recovery": "The driver command was refused before it was sent; review again."}
         code = await asyncio.to_thread(self._issue, action, unit)
         return await self._verify(action, unit, reviewed, before, code)
 
@@ -432,8 +455,8 @@ class DriverService:
                                    "reviewed_identity": reviewed, "exit_code": code}
         try:
             after = await asyncio.to_thread(self.inspect)
-        except StudioError:
-            receipt["verification"] = "unknown"
+        except StudioError as exc:
+            receipt.update(verification="unknown", verification_error=str(exc))
             return "unknown", receipt
         receipt["observed_identity"] = after
         expected = "inactive" if action == "stop" else "active"

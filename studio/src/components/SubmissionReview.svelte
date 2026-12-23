@@ -119,8 +119,9 @@
       </dd>
       <dt>Seeds</dt>
       <dd>
-        <p class="mono">{summary.seeds}</p>
+        {#if summary.seeds}<p class="mono">{summary.seeds}</p>{/if}
         {#if summary.seedSource}<p class="muted">{summary.seedSource}</p>{/if}
+        {#if summary.linkedSeeds}<p class="muted">{summary.linkedSeeds}</p>{/if}
       </dd>
       <dt>Prompt text</dt>
       <dd>
@@ -130,6 +131,7 @@
             <p class="review-text">{entry.draft || '(empty)'}</p>{/if}
         {:else}<p class="muted">No text input.</p>{/each}
         {#if summary.styles}<p class="muted">{summary.styles}</p>{/if}
+        {#if summary.asTyped}<p class="muted">{summary.asTyped}</p>{/if}
       </dd>
       <dt>Topology</dt>
       <dd>

@@ -45,6 +45,7 @@ from typing import Any
 from ..log import get_logger
 from . import proc_identity
 from .actor_ledger_lock import writer_lock
+from .private_group import make_private_directories
 
 log = get_logger(__name__)
 
@@ -57,7 +58,6 @@ TRACKER_TICK_S = 5.0
 # useful liveness signal without a disk write every tick.
 HEARTBEAT_S = 60.0
 MAX_ROWS = 512
-_DIR_MODE = 0o700
 _FILE_MODE = 0o600
 # A temporary file name of either shape the sweep judges: ``<pid>.<starttime>``
 # or, from earlier releases, ``<pid>`` alone, then the thread ident.
@@ -178,7 +178,7 @@ def write_ledger(
     identity = f"{pid}.nostat" if own is None else f"{pid}.{own[1]}"
     temp = f"{target}.{identity}.{threading.get_ident()}.tmp"
     try:
-        os.makedirs(directory, mode=_DIR_MODE, exist_ok=True)
+        make_private_directories(directory)
         fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, _FILE_MODE)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:

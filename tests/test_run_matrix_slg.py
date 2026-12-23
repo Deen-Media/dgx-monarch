@@ -92,4 +92,4 @@ def test_run_case_applies_the_skip_right_after_the_shift_and_before_topology():
     calls = [ast.unparse(call.func) for call in ast.walk(run_case) if isinstance(call, ast.Call)]
     shift = calls.index("_apply_model_sampling_sd3")
     assert calls[shift + 1] == "_apply_skip_layer_guidance"
-    assert calls.index("_apply_skip_layer_guidance") < calls.index("resolve_topology")
+    assert calls.index("_apply_skip_layer_guidance") < calls.index("_resolve_topology_for_latent")

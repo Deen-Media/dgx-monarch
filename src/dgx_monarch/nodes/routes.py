@@ -37,7 +37,7 @@ import threading
 import time
 from collections.abc import Mapping
 
-from .. import reconcile_running
+from .. import mesh_health, mesh_runtime, reconcile_running
 from ..constants import RECYCLE_HTTP_DEADLINE_S
 from ..log import get_logger
 from . import recycle_guard
@@ -51,8 +51,8 @@ log = get_logger(__name__)
 
 # Both caches: process lifetime, unkeyed, one slot each, refreshed in place
 # past _CACHE_TTL_S and holding last-observed facts meanwhile. A failed
-# telemetry refresh marks readiness unknown. A failed worker poll serves the
-# last good rows, or a status_error row (read as unknown) when there are none.
+# telemetry refresh marks readiness unknown. A failed worker poll serves this
+# fleet's last good rows, or a status_error row (read as unknown) with none.
 # Each slot's "t" is a time.monotonic() stamp, so a wall-clock step cannot
 # stretch or cut the TTL. The 0.0 start and reset value reads as expired,
 # because the Linux monotonic clock counts from boot. The "t" inside a
@@ -178,12 +178,10 @@ def _log_refresh_failure(exc: BaseException) -> None:
 def _workers() -> list:
     """Worker status with a single-flight, last-good-wins cache.
 
-    The telemetry and metrics routes run on the thread pool, so polls overlap
-    (panel, dgxm top, scrapers). At most one refresh is in flight; the others
-    serve the cached snapshot. A failed refresh never overwrites a good
-    snapshot: it only bumps the timestamp, so retries back off for one TTL."""
+    Polls overlap on the thread pool (panel, dgxm top, scrapers). At most one refresh
+    is in flight; the others serve the cached snapshot. A failed refresh never overwrites
+    a good snapshot: it only bumps the timestamp, so retries back off for one TTL."""
     mesh_mod = sys.modules.get("dgx_monarch.mesh") or importlib.import_module("dgx_monarch.mesh")
-
     with _CACHE_LOCK:
         if time.monotonic() - _CACHE["t"] < _CACHE_TTL_S or _CACHE["inflight"]:
             return _CACHE["workers"]
@@ -193,9 +191,12 @@ def _workers() -> list:
     results: list = []
     ok = True
     try:
-        mesh_lock = getattr(mesh_mod, "_MESH_LOCK", None)
-        with (mesh_lock if mesh_lock is not None else contextlib.nullcontext()):
-            handle = next(iter(mesh_mod._MESHES.values()), None)
+        with getattr(mesh_mod, "_MESH_LOCK", None) or contextlib.nullcontext():
+            attached = list(mesh_mod._MESHES.values())
+        handle = mesh_health.reported_handle(attached)  # the fleet the mesh row describes
+        fleet = mesh_runtime.fleet_key(handle)
+        with _CACHE_LOCK:  # one fleet's rows never stand for another's
+            _CACHE.update(fleet=fleet, workers=_CACHE["workers"] if _CACHE.get("fleet", fleet) == fleet else [])
         if handle is not None and getattr(handle, "setup_key", None) is not None:
             # A poll that meets a dead fleet sets off its cleanup and returns at once.
             with reconcile_running.caller_does_not_wait():

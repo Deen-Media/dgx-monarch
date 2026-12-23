@@ -12,6 +12,7 @@ import {
   beginsRun,
   confirmOwn,
   followSnapshot,
+  isJobOutput,
   jobWorkflow,
   sameFollow,
   type Follow,
@@ -32,6 +33,10 @@ export interface FollowedJob extends JobLine {
   consent?: ConsentAction | null;
   /** The job's workflow: a packaged workflow's title, the draft's name for it, or ''. */
   workflow?: string;
+  /** The companion's sentence about saved files Studio does not list, or ''. */
+  skipped?: string;
+  /** The snapshot lists an image or video of this job, a preview included. */
+  listed?: boolean;
 }
 
 /**
@@ -107,11 +112,15 @@ export class JobTracker {
     const job = this.job;
     if (!job) return null;
     const { presentation, operations } = this.connection.capabilities;
+    const { artifacts } = this.connection.snapshot;
     const line = jobLine(job, this.#clock);
     const consent = consentAction(line.failure, operations);
     const color = jobColor(presentation, job.state);
     const workflow = jobWorkflow(job, this.connection.workflows ?? []);
-    return { ...line, id: job.id, own: this.follow.own, color, consent, workflow };
+    const skipped = job.skipped_outputs?.message ?? '';
+    const listed = artifacts.some((item) => item.job_id === job.id && isJobOutput(item));
+    const own = this.follow.own;
+    return { ...line, id: job.id, own, color, consent, workflow, skipped, listed };
   });
   /** Whether any job is still in flight; activity animations follow this, not unresolved jobs. */
   working = $derived.by(() => this.connection.snapshot.jobs.some(isInFlightJob));

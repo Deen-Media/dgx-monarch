@@ -123,6 +123,26 @@ def test_an_accepted_row_hides_only_the_card_it_accepted():
     assert new_id["rows"][0]["card"]["id"] == "p-new"
 
 
+def test_a_reason_stands_alone_only_while_no_card_or_grant_holds_its_key():
+    """A refused accept's reason takes the place of the card the driver withdrew.
+
+    A card or an active row under the key shows the text itself, and a standing
+    toggle ("#...") shows it under its own box, so none is listed twice.
+    """
+    busy = {CARD["key"]: {"error": "Could not allow: the checkpoint changed"},
+            "#auto_rescue": {"error": "Could not save the setting: disk full"}}
+    withdrawn, standing, granted = _run_model([
+        {"state": {"payload": payload}, "ui": {"now": 1000, "busy": busy}} for payload in (
+            {"pending": [], "active": []}, {"pending": [CARD], "active": []},
+            {"pending": [], "active": [{"key": CARD["key"], "id": "c-1"}]})
+    ])
+    assert withdrawn["rows"] == [{"type": "refused", "key": CARD["key"],
+                                  "detail": "Could not allow: the checkpoint changed"}]
+    assert withdrawn["badge"] == 0
+    assert [row["type"] for row in standing["rows"]] == ["card"]
+    assert [row["type"] for row in granted["rows"]] == ["empty"]
+
+
 def test_a_malformed_card_or_active_row_is_dropped_not_rendered():
     (only_good,) = _run_model([
         {"state": {"payload": {"pending": [

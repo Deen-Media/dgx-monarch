@@ -376,7 +376,7 @@ def _retire(handle: Any, moves: Moves, refused: BaseException, *, loaded_nothing
     token, deliberate, completed, deferred = (
         mesh_helpers.publish_supervision_failure_state(handle, refused, report))
     if not was_defunct:  # its replacement holds no model; the next prompt's checks run first
-        residency_doors.announce(residency_doors.UNLOADED)
+        residency_doors.announce(residency_doors.UNLOADED, handle)
     if not completed:
         if deliberate or deferred:
             _refuse_retire(handle, moves, refused, loaded_nothing=loaded_nothing)

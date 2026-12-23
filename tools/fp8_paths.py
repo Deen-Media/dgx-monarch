@@ -8,10 +8,12 @@
 It reads safetensors headers, plus the few bytes of each per-layer
 ``comfy_quant`` record a header points at, and imports no ComfyUI, torch or
 CUDA, so it runs on a CPU box and beside a live render. Directories are walked
-for ``.safetensors`` and ``.sft`` files; rows name files, never paths. A file
-it cannot read keeps its row, with the error and no prediction, and the exit
-code is then 1, as it is when ``--comfy-dir`` finds the rule changed. For
-each file it reports:
+for ``.safetensors`` and ``.sft`` files, and a file named on the command line is
+read whatever its suffix; rows name files, never paths. A file or directory it
+cannot read or find gets a row with the error and no prediction, and the exit
+code is then 1, as it is when ``--comfy-dir`` finds the rule changed. The walk
+passes over hidden directories and ``lost+found`` and gives them no row; name
+one on the command line to read it. For each file it reports:
 
 - comfy-kitchen quantization metadata: where ComfyUI finds it (the header's
   ``_quantization_metadata``, per-layer ``comfy_quant`` tensors, or the legacy
@@ -228,7 +230,7 @@ def _loaded_layers(confs: dict[str, dict], keys: dict[str, str]) -> dict[str, di
 def read_facts(path: Path, comfy_dir: Path | None = None) -> Facts:
     """The file's facts, under the prefix rule ``comfy_dir`` reads as
     (``keeps_sensenova_whole``); with no checkout, or a rule it cannot read, master's."""
-    facts = Facts(name=path.name)
+    facts = Facts(name=path.name or str(path))
     try:
         facts.size_bytes = path.stat().st_size
         header = read_safetensors_header(path)
@@ -248,7 +250,8 @@ def read_facts(path: Path, comfy_dir: Path | None = None) -> Facts:
         facts.dtype_bytes = dict(by_dtype.most_common())
         facts.weight_dtype = _weight_dtype(header, keys)
     except Exception as exc:  # one unreadable file never stops the table
-        facts.error = f"{type(exc).__name__}: {exc}"[:200]
+        # The system's own message quotes the path as repr does, escapes and all; a row holds the name only.
+        facts.error = f"{type(exc).__name__}: {exc}".replace(repr(str(path))[1:-1], facts.name)[:200]
     return facts
 
 
@@ -319,16 +322,27 @@ def cell(pick: Pick) -> str:
 
 
 def iter_files(targets: list[Path]) -> list[Path]:
-    """Every safetensors file under the targets, sorted by name; symlinks followed."""
+    """Every safetensors file under the targets, sorted by name; symlinks followed.
+
+    A target that is no directory, and a directory that cannot be listed, are in
+    the list as well: ``read_facts`` then says why, where leaving them out would
+    look like a directory with no checkpoints. Below a target, hidden directories
+    and ``lost+found`` are not looked at.
+    """
     found: dict[str, Path] = {}
+
+    def unlisted(exc: OSError) -> None:
+        found.setdefault(exc.filename, Path(exc.filename))
+
     for target in targets:
-        if target.is_dir():
-            for root, dirs, files in os.walk(target, followlinks=True):
-                dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        if os.path.isdir(target):
+            for root, dirs, files in os.walk(target, followlinks=True, onerror=unlisted):
+                # lost+found is the file system's own, at the root of a drive, and only root can list it.
+                dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "lost+found")
                 for name in files:
                     if name.lower().endswith(SUFFIXES):
                         found.setdefault(os.path.join(root, name), Path(root, name))
-        elif target.name.lower().endswith(SUFFIXES):
+        else:
             found.setdefault(str(target), target)
     return sorted(found.values(), key=lambda p: p.name.lower())
 
@@ -437,8 +451,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"\nComfyUI {version}: " + ("the reproduced rule holds." if not drift else
                   "these clauses are gone, so the table may be wrong: " + "; ".join(drift)))
     if unread:
-        print(f"could not read {len(unread)} file(s), so they have no prediction: " + ", ".join(unread),
-              file=sys.stderr)
+        print(f"could not read {len(unread)} file(s) or folder(s), so they have no prediction: "
+              + ", ".join(unread), file=sys.stderr)
     return 1 if drift or unread else 0
 
 

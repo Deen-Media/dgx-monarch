@@ -78,6 +78,16 @@ def test_each_slab_gets_its_own_stack_and_the_pair_shares_the_floor():
     assert resident == SIZE
 
 
+def test_a_lora_change_in_a_held_slab_adds_no_second_copy_to_the_wave():
+    """The Worker swaps in the slab it holds, so the wave is charged the change and not the file again."""
+    fresh = capacity_fit.SlabFit(True, True, SIZE, 8 * SIZE, FLOOR).measured()
+    changed = dict(fresh, required_bytes=1000 + FLOOR, in_place_bytes=1000, fresh_required_bytes=SIZE + FLOOR)
+    row = replace(_price("fits", size_bytes=SIZE), measured=None, slab_measured=changed, use_slab=True,
+                  would_load="swap")
+    load, resident = fleet_price._placement(row, SIZE, 0, {}, "wan")
+    assert load == Phase(1000 + FLOOR, FLOOR) and resident == 0
+
+
 def test_unmeasured_cast_leaves_known_peer_load_in_place():
     unknown, weights = fleet_price._placement(None, SIZE, None, {}, "wan")
     assert weights == 0

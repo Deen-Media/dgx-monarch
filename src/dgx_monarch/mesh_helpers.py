@@ -339,7 +339,7 @@ def mark_defunct_deliberate(handle, exc: BaseException, *,
 def _publish_defunct(handle, exc: BaseException, text: str, *,
                      holding_lock: bool, deliberate_route: bool = False) -> None:
     if not getattr(handle, "defunct", False):  # its replacement holds no model; the next render's checks run first
-        residency_doors.announce(residency_doors.UNLOADED)
+        residency_doors.announce(residency_doors.UNLOADED, handle)
     if (mesh_safety.is_reason_marked_teardown(text)
             or getattr(handle, "teardown_complete", False)
             or (mesh_safety.token_within_authority(id(handle))

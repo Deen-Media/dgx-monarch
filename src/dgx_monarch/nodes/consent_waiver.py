@@ -477,8 +477,8 @@ def _record_use_row(entry: Mapping[str, Any]) -> None:
     if recorded == NAME_NOT_DURABLE:
         log.error("a render under waiver %s: %s", entry.get("consent_id"), unsynced_words("its use row"))
     elif recorded is None:
-        log.error("a render under waiver %s was not written to the identity-gate ledger; check that "
-                  "the ComfyUI output directory is writable", entry.get("consent_id"))
+        log.error("a render under waiver %s was not written to the identity-gate ledger, for the reason logged "
+                  "above; check that the ComfyUI output directory is there and writable", entry.get("consent_id"))
 
 
 def retire_audit(render_id: object) -> None:

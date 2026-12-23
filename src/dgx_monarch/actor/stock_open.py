@@ -144,6 +144,15 @@ def requires_fresh(store: Any, held: Any, name: str, options: Any, stack: Any, i
     return facts is None or facts[0] != pin.backend or facts[2][0] != pin.source
 
 
+def why_fresh(store: Any) -> str:
+    """Why ``requires_fresh`` set the held copy aside, for the log line above its reload."""
+    if getattr(store, "slab_weights", None) is not False or getattr(store, "lora_low_rss", None) is not False:
+        return ("the copy it holds was opened with slab_weights and lora_low_rss off, and that checked "
+                "file reader serves no other residency setting")
+    return ("the checked file reader of the copy it holds no longer matches this request: a file, the "
+            "reader or the LoRA stack changed")
+
+
 def fresh_pin(store: Any, slot: str, name: str, options: Any, stack: Any, identity: dict,
               path: str, eligible: bool, handoff: list[Any]) -> tuple[opens.Pin, str, tuple] | None:
     scope = opens.current()

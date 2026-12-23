@@ -1,9 +1,10 @@
 """CPU contracts for Kandinsky5 padding, RoPE sharding, binding, and detection.
 
 CFG padding cuts the rows the Worker's pad stamped and refuses ragged batches
-because this adapter has no text mask. USP binds forward_orig and visual
-self-attention directly: decoder cross-attention shares transformer_options
-and must stay stock, as must the text blocks. CFG padding binds _forward.
+because this adapter has no text mask. USP binds forward_orig, visual
+self-attention and the visual feed-forward directly: decoder cross-attention
+shares transformer_options and must stay stock, as must the text blocks. CFG
+padding binds _forward.
 """
 import copy
 from types import SimpleNamespace
@@ -109,11 +110,13 @@ class _DecoderBlock:
     def __init__(self):
         self.self_attention = _Mod()
         self.cross_attention = _Mod()
+        self.feed_forward = _Mod()
 
 
 class _EncoderBlock:
     def __init__(self):
         self.self_attention = _Mod()
+        self.feed_forward = _Mod()
 
 
 class _FakeK5:
@@ -124,14 +127,16 @@ class _FakeK5:
         self._forward = _STOCK
 
 
-def test_inject_usp_binds_visual_self_attention_only():
+def test_inject_usp_binds_the_visual_self_attention_and_feed_forward_only():
     model = _FakeK5()
     Kandinsky5Adapter().inject_usp(model, InjectionContext(topology_sp=2, usp_attention=object()))
     for block in model.visual_transformer_blocks:
         assert block.self_attention.forward is not _STOCK  # USP-routed
+        assert block.feed_forward.forward is not _STOCK    # cut where stock cuts the whole stream
         assert block.cross_attention.forward is _STOCK     # stock: local q, full text k/v
     for block in model.text_transformer_blocks:
         assert block.self_attention.forward is _STOCK      # replicated text path stays stock
+        assert block.feed_forward.forward is _STOCK
     assert model.forward_orig is not _STOCK
     assert model._forward is _STOCK  # pro rope rescale sees the full pre-shard grid
 
@@ -174,8 +179,8 @@ def test_visual_attention_uses_both_stock_projection_results():
     model = _FakeK5(visual=1)
     attention = model.visual_transformer_blocks[0].self_attention
     attention.num_heads, attention.head_dim = 2, 3
-    attention.to_query, attention.query_norm = object(), object()
-    attention.to_key, attention.key_norm = object(), object()
+    attention.to_query, attention.query_norm = torch.nn.Identity(), object()
+    attention.to_key, attention.key_norm = torch.nn.Identity(), object()
     attention.to_value = attention.out_layer = lambda x: x
     x = torch.zeros(1, 4, 6)
     freqs = object()

@@ -55,7 +55,7 @@ const sourceHarness = new Function(
   `'use strict';
   let recoveryBlocked = false, uncertain = false, busy = false, reading = false,
     sourceGeneration = 0, document = { name: 'old source' }, name = 'old.json',
-    plan = { id: 'old-plan' }, choices = {}, confirmed = false, error = '',
+    plan = { id: 'old-plan' }, choices = {}, confirmed = false, error = '', notice = '',
     key = 'old-key', mode = 'copy';
   const checkLibraryFile = () => {},
     parseLibrary = JSON.parse, readExactJSON = JSON.parse;

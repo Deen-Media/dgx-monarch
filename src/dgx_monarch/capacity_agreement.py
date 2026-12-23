@@ -20,7 +20,15 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Any, NoReturn
 
-from . import box_names, capacity_measurements, capacity_question, capacity_reply, clear_replay, old_model
+from . import (
+    box_names,
+    capacity_lora_change,
+    capacity_measurements,
+    capacity_question,
+    capacity_reply,
+    clear_replay,
+    old_model,
+)
 from .actor import stack_read, store_slab_admit
 from .actor.capacity_quote import (
     RUNG_COMFY_MANAGED,
@@ -30,7 +38,16 @@ from .actor.capacity_quote import (
     RankPrice,
 )
 from .capacity_fit import PROBE_PREFLIGHT_WALL, SlabFit, stock_second_term
-from .capacity_quote_errors import FleetQuoteStalledError, FleetQuoteUnavailableError, fleet_faults, stuck_reads
+from .capacity_quote_errors import (
+    _NEEDS_EVERY_RANK,
+    _NOTHING_LOADED,
+    NO_ANSWER,
+    FleetQuoteStalledError,
+    FleetQuoteUnavailableError,
+    _unavailable_text,
+    fleet_faults,
+    stuck_reads,
+)
 from .capacity_reply import quote_request as quote_request
 from .consent_descriptor import SlabResidencyRescueOffer
 from .delivery_faults import WorkerDeliveryError as WorkerDeliveryError
@@ -54,14 +71,6 @@ TROUBLESHOOTING = 93
 CAPACITY_QUOTE_DEADLINE_S = 30.0
 
 _MAX_REASON_CHARS = 320
-_NEEDS_EVERY_RANK = (
-    "this render needs every rank to price the load before any rank allocates"
-)
-_NOTHING_LOADED = (
-    "Nothing was loaded on any rank. If the driver found a Worker lost, it stops the fleet and the "
-    "next render attaches a fresh one. Otherwise, if a rank did not answer, click Reset attached mesh "
-    "in the DGX Monarch panel. Then queue again. This refusal is capacity-protective (class C)."
-)
 
 
 class FleetCapacityError(StockLoadCapacityError):
@@ -139,8 +148,8 @@ def _slab_fit(quote: RankPrice) -> SlabFit | None:
     values already measured by the worker.
     """
     block = quote.slab_measured
-    if not quote.use_slab or not isinstance(block, dict):
-        return None
+    if not quote.use_slab or not isinstance(block, dict) or block.get(capacity_lora_change.IN_PLACE):
+        return None  # an in-place change has its own remedy (capacity_lora_change)
     try:
         avail = block["mem_available_bytes"]
         return SlabFit(
@@ -178,6 +187,8 @@ def _priced_sentence(answer: RankAnswer, quote: RankPrice, unet_name: str) -> st
     if measured.get("stack_read_bytes"):
         slot = "unconditional" if quote.slot == "uncond" else "conditional"
         return f"{where} refused the {slot} swap. {box_names.opening(stack_read.words(measured))}."
+    if measured.get(capacity_lora_change.IN_PLACE):
+        return capacity_lora_change.sentence(where, unet_name, measured)
     if measured.get("probe") == PROBE_PREFLIGHT_WALL:
         # Managed and FSDP estimates come from their own capacity checks; neither
         # charges the stock arena, so the sentence names no second term.
@@ -270,34 +281,6 @@ def decide(answers: list[RankAnswer], world: int, *,
     _log_fleet(answers, "admitted")
 
 
-def _unavailable_text(answers: list[RankAnswer], silent: list[RankAnswer], world: int,
-                      disagree: dict[str, list[int]], deadline_s: float) -> str:
-    if silent:
-        named = "; ".join(f"{answer.where} {answer.silent}" for answer in silent)
-        heard = box_names.opening("; ".join(
-            f"{answer.where} answered in {answer.elapsed_s:.2f} s"
-            for answer in answers if not answer.silent))
-        return (
-            f"{_NEEDS_EVERY_RANK}, and {named} (deadline {deadline_s:.0f} s). "
-            f"{heard or 'No other rank answered either'}. A rank that cannot "
-            "answer a memory question in that time is starved or gone, and "
-            "placing a checkpoint beside it is how a box stops answering at "
-            f"all. {_NOTHING_LOADED}")
-    if disagree:
-        return (
-            "this render needs every rank to price the same bytes, and the "
-            f"ranks report different checkpoint file sizes ({disagree!r}, in "
-            "bytes per slot), so the worker hosts hold different files under "
-            f"the same checkpoint name. {_NOTHING_LOADED} Stage the same "
-            "artifact on every host first.")
-    named = ", ".join(answer.where for answer in sorted(answers, key=lambda a: a.rank))
-    return (
-        f"{_NEEDS_EVERY_RANK}, and the fleet of {world} returned "
-        f"{len(answers)} answers, from {named}. A rank inventory "
-        "that is short or duplicated cannot say what the leanest box holds. "
-        f"{_NOTHING_LOADED}")
-
-
 def _refuse_shortfall(refusing: list[tuple[RankAnswer, RankPrice]],
                       answers: list[RankAnswer], world: int, unet_name: str,
                       offer: old_model.ClearOffer | None = None) -> NoReturn:
@@ -312,6 +295,7 @@ def _refuse_shortfall(refusing: list[tuple[RankAnswer, RankPrice]],
         blocker = next((store_slab_admit.rescue_blocker(fit)[1]
                         for fit in (_slab_fit(quote) for _answer, quote in refusing)
                         if fit is not None and fit.applies and not fit.fits), "")
+    blocker = blocker or next(filter(None, (capacity_lora_change.remedy(_block(quote)) for _a, quote in refusing)), "")
     held = old_model.held_clause(refusing, offer)
     fitting = [f"{answer.where} took the {quote.rung} rung" if quote.rung
                else f"{answer.where} made no claim"
@@ -464,7 +448,7 @@ def collect(handle: Any, request: dict, world: int, *,
         if not current():
             answers.append(RankAnswer(index, silent="changed setup during pricing"))
         elif result is None or isinstance(result.failure, TimeoutError):
-            answers.append(RankAnswer(index, silent="did not answer in time"))
+            answers.append(RankAnswer(index, silent=NO_ANSWER))
         elif result.failure is not None:
             # Preserve the exception for the classifier. Never echo a remote traceback.
             exc = result.failure
@@ -536,12 +520,16 @@ def agree_or_refuse(handle: Any, request: dict, *,
     world = int(getattr(handle, "world", 0) or 0)
     if world < 2 or getattr(handle, "workers", None) is None:
         return
+    if deadline is not None:
+        deadline_s = max(deadline - time.monotonic(), 0.0)  # what the checks that share it left for the price
     answers = (collect(handle, request, world, deadline_s=deadline_s)
                if deadline is None else collect(handle, request, world, deadline=deadline))
-    if recheck is not None:
-        recheck()
-    if deadline is not None and time.monotonic() >= deadline:
-        raise TimeoutError("capacity agreement exceeded the shared deadline")
+    if deadline is None or time.monotonic() < deadline or not any(answer.silent for answer in answers):
+        # At a spent deadline a silent rank is what spent it: ``decide`` names it. No recheck can pass then.
+        if recheck is not None:
+            recheck()
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError("capacity agreement exceeded the shared deadline")
     with _observe_refusal(handle, residency_mode):
         decide(answers, world, unet_name=unet_name, deadline_s=deadline_s,
                allow_clear=clear_replay.supports_request(answers, request, handle),

@@ -527,7 +527,6 @@ def test_a_fabric_probe_that_could_not_read_sysfs_is_unobserved(monkeypatch, cap
 
     _stub_driver(monkeypatch, "192.0.2.1")
     monkeypatch.setattr(doctor.shutil, "which", lambda _name: "/usr/bin/rsync")
-    monkeypatch.setattr(doctor, "_tcp_probe", lambda *_a, **_kw: False)
     monkeypatch.setattr(doctor, "passive_worker_health",
                         lambda *_a, **_kw: {"running": True, "listening": True, "healthy": True})
     scripts: list[str] = []

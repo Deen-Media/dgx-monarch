@@ -12,33 +12,37 @@ from ..log import get_logger
 log = get_logger(__name__)
 
 
-def _ranks_unloaded() -> None:
+def _ranks_unloaded(fleet: Any = None) -> None:
     from . import pending_load_relief
 
-    pending_load_relief.note_unloaded()
+    pending_load_relief.note_unloaded(fleet)
 
 
-def _config_replaced() -> None:
+def _fleet_gone(fleet: Any = None) -> None:
+    """Name the fleet whose processes went, then forget what they held."""
+    _ranks_unloaded(fleet)
     drop_residency_memos()
 
 
 residency_doors.register(residency_doors.UNLOADED, _ranks_unloaded)
-residency_doors.register(residency_doors.REPLACED, _config_replaced)
+residency_doors.register(residency_doors.REPLACED, _fleet_gone)
 
 
 def drop_residency_memos() -> None:
-    """Forget every checkpoint the driver still credits to the fleet.
+    """Forget every checkpoint the driver still credits to the fleet that stopped.
 
     Every door that stops the procs runs this, so it also answers every open
-    Old model in the way card: the model it names went with the procs.
+    Old model in the way card: the model it names went with the procs. The
+    fleet is the one its door named just before (``residency_doors``), and
+    another attached fleet keeps its credits.
     """
     from . import loader_preflight, old_model_clear, pending_load_relief, routes
 
     old_model_clear.drop_cards()
-    loader_preflight.reset_memos()
     # What the record names went with the procs: the next render's load is
-    # still to come, under any preset (nodes/residency_record).
-    pending_load_relief.note_unloaded()
+    # still to come, under any preset (nodes/residency_record), and so is the
+    # loader's, whose memo empties for the same fleet.
+    loader_preflight.reset_memos(pending_load_relief.note_unloaded())
     routes.invalidate_telemetry_caches()
 
 
@@ -141,6 +145,8 @@ def _poisoned_reset(mesh_mod: Any) -> tuple[dict[str, Any], int]:
 def recycle_attached_mesh(only: Any = None) -> tuple[dict[str, Any], int]:
     """Reset the attached mesh, as POST /dgxm/recycle does; (payload, HTTP status).
 
+    With two fleets attached that is the one the status describes
+    (``mesh_health.reported_handle``), and the answer names what stays attached.
     ``only`` is the fleet a card was raised against, found among every attached
     mesh: when it is not attached any more, nothing is reset and the status
     says the fleet changed.
@@ -148,7 +154,7 @@ def recycle_attached_mesh(only: Any = None) -> tuple[dict[str, Any], int]:
     import time
 
     from .. import mesh as mesh_mod
-    from .. import mesh_recycle
+    from .. import mesh_health, mesh_recycle
     from ..mesh import _MESH_LOCK, _MESHES
 
     deadline = mesh_recycle.current_recycle_deadline()
@@ -173,7 +179,7 @@ def recycle_attached_mesh(only: Any = None) -> tuple[dict[str, Any], int]:
             "retryable": False,
             "detail": "no attached mesh to reset; worker services are unchanged",
         }, 200)
-    handle = attached[0]
+    handle = mesh_health.reported_handle(attached)
     if only is not None:
         if not any(each is only for each in attached) or _retired(only):
             return ({
@@ -186,9 +192,24 @@ def recycle_attached_mesh(only: Any = None) -> tuple[dict[str, Any], int]:
         handle = only
     outcome = recycle_and_drain(handle)
     status = 200 if outcome.ok else (409 if outcome.retryable else 503)
+    answer = outcome.as_dict()
     if only is None and mesh_mod._TRANSPORT_POISON is not None:
-        return _reset_beside_poison(mesh_mod, outcome, status)
-    return outcome.as_dict(), status
+        answer, status = _reset_beside_poison(mesh_mod, outcome, status)
+    staying = [each for each in attached
+               if each is not handle and not getattr(each, "teardown_complete", False)]
+    if only is None and outcome.ok and staying:
+        answer.update(detail=f"{answer['detail']}. {_staying_text(staying)}", others_attached=len(staying))
+    return answer, status
+
+
+def _staying_text(staying: list[Any]) -> str:
+    """What one Reset left attached, by the file each fleet was built from, and how to reset it too."""
+    files = " and ".join(str(getattr(getattr(each, "config", None), "source", "") or "the local settings")
+                         for each in staying)
+    fleets, keep, them = (("Another Worker fleet is", "keeps", "it") if len(staying) == 1 else
+                          (f"{len(staying)} other Worker fleets are", "keep", "the next one"))
+    return (f"{fleets} still attached (from {files}) and {keep} the models loaded there: "
+            f"press Reset attached mesh again to reset {them} too")
 
 
 def _reset_beside_poison(mesh_mod: Any, outcome: Any, status: int) -> tuple[dict[str, Any], int]:
@@ -239,8 +260,9 @@ def evict_render_fleet(handle: Any, exc: Exception, *,
         return
     # The mark compensates its own failures; a broken drain must not reshape
     # the render failure this runs inside. A second drain is harmless.
+    # Named again: a fleet another node named since may be the last one.
     try:
-        drop_residency_memos()
+        _fleet_gone(handle)
     except Exception as drain_exc:
         log.warning("residency memo drain after a fleet eviction failed: %r",
                     drain_exc)

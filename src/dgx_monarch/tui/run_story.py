@@ -7,9 +7,19 @@ module has no clock, HTTP, Rich or mesh dependencies.
 
 Only ``first_render`` phases and render-tracker state create phases; ignore
 unrelated notices. ``gate_done`` separates validation renders from the
-requested render. Retain a completed run until a new phase arrives. An
-unfinished run ends after STALE_S of inactivity with no gate or render active,
-on a second gate notice, or on a render outside the current identity check.
+requested render. Retain a completed run until a new phase or render arrives.
+An unfinished run ends after STALE_S of inactivity with no gate or render
+active, on a second gate notice, or on a render outside the current identity
+check.
+
+The driver resends old notices and keeps its last finished render, so a
+dashboard may first hear of a run after it is over. A finished render that no
+poll saw running then completes the run it belongs to. Without a gate, only the
+first render after the notices belongs to them. Each notice says when the last
+render before it ended, so a load or gate notice that follows a render no poll
+saw starts a run of its own. An unfinished run is ``idle``, never running,
+while no render runs and its last stage has ended, as after a refused or
+cancelled gate, or while nothing has moved for STALE_S.
 """
 from __future__ import annotations
 
@@ -23,6 +33,8 @@ MAX_LEGS = 24
 # Idle-run expiry matches ``telemetry._CEREMONY_CLAIM_S`` (pinned by
 # test_tui_run_story.py), so a later run cannot inherit an expired gate claim.
 STALE_S = 300.0
+# The driver rounds a render's wall seconds to one decimal.
+_WALL_ROUNDING_S = 0.1
 _PHASES = frozenset({"deferred", "gate", "gate_proof", "gate_cross", "gate_done"})
 _DEFERRED_TAIL = " on first render"
 _DIGITS = re.compile(r"\d+")
@@ -59,6 +71,8 @@ class Story:
     unobserved: bool = False
     # How much of the total no poll observed (the legs' unobserved seconds).
     unobserved_s: float = 0.0
+    # Unfinished, but no render runs and no stage shows signs of work.
+    idle: bool = False
 
 
 def _number(value: object) -> float | None:
@@ -99,6 +113,7 @@ def story_spans(story: Story | None) -> tuple[tuple[str, str], ...]:
     gap = f", {story.unobserved_s:.0f}s of it unobserved" if story.unobserved_s > 0 else ""
     spans.append((f"   total {total:.0f}s{gap}", "good") if total is not None
                  else ("   driver unobserved", "warn") if story.unobserved
+                 else ("   no render running", "dim") if story.idle
                  else ("   running", "warn"))
     if story.gate_note:
         spans.append((f"\n {story.gate_note}", "dim"))
@@ -121,6 +136,8 @@ class RunStory:
         self._rendering = False
         self._started: float | None = None
         self._unobserved = False
+        self._idle = False
+        self._active_at: float | None = None  # stamp of the last tick that saw a render run
         self._gap_from: float | None = None  # stamp of the first tick of a run of missed polls
 
     def story(self) -> Story | None:
@@ -132,7 +149,8 @@ class RunStory:
         return Story(legs=tuple(self._legs), total_s=total, complete=self._complete,
                      ceremony=self._saw_gate, truncated=self._truncated,
                      gate_note=self._gate_note, unobserved=self._unobserved,
-                     unobserved_s=sum(leg.unobserved_s for leg in self._legs))
+                     unobserved_s=sum(leg.unobserved_s for leg in self._legs),
+                     idle=self._idle and not self._complete)
 
     def live_label(self, render: object) -> str:
         """Return the display label for the active render."""
@@ -165,7 +183,10 @@ class RunStory:
                 self._gap_from = self._stamp(None, tick)
             return
         render = tick.get("render")
-        self._render_edge(render if isinstance(render, dict) else {}, tick)
+        render = render if isinstance(render, dict) else {}
+        self._render_edge(render, tick)
+        self._missed_render(render)
+        self._idle = self._is_idle(self._stamp(None, tick))
         if self._gap_from is not None:
             # Charged only now, after this tick's notices and render edge have set
             # every stage's span: a notice stamped inside the gap splits it.
@@ -194,6 +215,9 @@ class RunStory:
             return
         at = self._stamp(event.get("t"), tick)
         note = str(event.get("note") or "")
+        if (phase in ("deferred", "gate") and not self._gate_open
+                and self._ended_after_notices(event.get("render_ended_at"))):
+            self._begin()  # the stages so far were for that earlier render
         if phase == "deferred":
             self._begin_if_needed(at)
             label = (note[: -len(_DEFERRED_TAIL)] if note.endswith(_DEFERRED_TAIL)
@@ -251,25 +275,90 @@ class RunStory:
             if self._open_leg() is None:  # the proof notice never arrived
                 self._add("proof", "gate render", at)
             return
-        # A render outside the previous gate's membership starts a new run.
-        # Retries remain members within the tracker's STALE_S interval.
-        if self._gate_open or (self._saw_gate and member is False):
+        if self._saw_gate:
+            # A render outside the previous gate's membership starts a new run.
+            # Retries remain members within the tracker's STALE_S interval.
+            later = self._gate_open or member is False
+        else:  # the notices were for an earlier render that no poll saw
+            later = self._ended_after_notices(self._last_render(render).get("ended_at"))
+        if later:
             self._begin()
         else:
             self._begin_if_needed(at)
         self._add("render", "render", at)
 
     def _render_end(self, render: dict, tick: dict) -> None:
-        last = render.get("last")
-        last = last if isinstance(last, dict) else {}
-        at = self._stamp(last.get("ended_at"), tick)
+        last = self._last_render(render)
+        ended, wall = _number(last.get("ended_at")), _number(last.get("wall_s"))
         leg = self._open_leg()
         if leg is None:
             return
         if leg.kind != "render":
             return  # Gate duration includes gaps until the next phase notice.
-        self._close(at, seconds=_number(last.get("wall_s")))
+        if ended is not None and wall is not None and ended - wall > leg.start + _WALL_ROUNDING_S:
+            # The driver's last render began after this one, which ended while
+            # polls missed the driver. Its time is not this render's.
+            self._begin()
+            self._add("render", "render", ended - wall)
+        self._close(self._stamp(ended, tick), seconds=wall)
         self._complete = True
+
+    def _missed_render(self, render: dict) -> None:
+        """Show the driver's last finished render when no poll saw it running.
+
+        The driver's record of its last render says when it ended and how long
+        it took. One that began after this run's last notice belongs to it as a
+        member of its gate or, without a gate, as the first render since. Any
+        other was a later request of its own, so the run is over and this render
+        replaces it. An older driver does not say when the render before it
+        ended, so there it may be a later one and replaces the run.
+        """
+        if self._rendering or self._gate_open or not self._legs:
+            return
+        last = self._last_render(render)
+        ended, wall = _number(last.get("ended_at")), _number(last.get("wall_s"))
+        # A proof that fails at once is shorter than the rounding allowance, but
+        # it ends before its gate does, and the run's own render ends after it.
+        if (ended is None or wall is None or not self._ended_after_notices(ended)
+                or ended - wall < self._last_notice() - _WALL_ROUNDING_S):
+            return
+        if self._saw_gate:
+            belongs = last.get("ceremony") is True
+        else:
+            belongs = ("previous_ended_at" in last
+                       and not self._ended_after_notices(last["previous_ended_at"]))
+        if belongs:
+            self._begin_if_needed(ended - wall)
+        else:
+            self._begin()
+        self._add("render", "render", ended - wall)
+        if self._open_leg() is not None:  # None when the stage list is full
+            self._close(ended, seconds=wall)
+            self._complete = True
+
+    def _is_idle(self, at: float) -> bool:
+        """Whether no render runs at ``at`` and no stage shows signs of work."""
+        if self._rendering:
+            self._active_at = at
+            return False
+        if not self._legs or self._open_leg() is None:
+            return True
+        return at - max(self._last_notice(), self._active_at or 0.0) > STALE_S
+
+    @staticmethod
+    def _last_render(render: dict) -> dict:
+        """The driver's record of its last finished render, or an empty one."""
+        last = render.get("last")
+        return last if isinstance(last, dict) else {}
+
+    def _ended_after_notices(self, ended: object) -> bool:
+        """Whether a render that ended at ``ended`` outlasted this run's last notice."""
+        at = _number(ended)
+        return at is not None and bool(self._legs) and at > self._last_notice()
+
+    def _last_notice(self) -> float:
+        """The start or end of the newest stage, whichever is later."""
+        return max(self._legs[-1].start, self._last_end or 0.0)
 
     def _open_leg(self) -> Leg | None:
         return self._legs[-1] if self._legs and self._legs[-1].seconds is None else None
@@ -307,8 +396,7 @@ class RunStory:
         """Return whether inactivity has exceeded the run-expiry interval."""
         if self._gate_open or self._rendering:
             return False  # Active validation or rendering prevents expiry.
-        quiet = max(self._legs[-1].start, self._last_end or 0.0)
-        return at - quiet > STALE_S
+        return at - self._last_notice() > STALE_S
 
     @staticmethod
     def _stamp(value: object, tick: dict) -> float:

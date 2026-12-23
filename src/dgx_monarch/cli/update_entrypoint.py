@@ -31,8 +31,8 @@ def run_serialized_update(
     try:
         lock = UpdateLock(repo)
         lock.__enter__()
-    except (OSError, UpdateLockUnavailable):
-        print("another dgxm update is already active, or the update lock could not be taken safely", file=sys.stderr)
+    except (OSError, UpdateLockUnavailable) as exc:
+        print(exc, file=sys.stderr)
         return 2
     try:
         try:

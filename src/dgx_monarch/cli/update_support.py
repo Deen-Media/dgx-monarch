@@ -11,6 +11,7 @@ from pathlib import Path
 
 from ..config import ClusterConfig
 from . import comfy_ports, lifecycle
+from .private_group import make_private_directories
 from .update_dependency_contract import probe_source
 from .update_dependency_diagnostics import report_result
 from .update_release import CommandRunner
@@ -134,7 +135,7 @@ case "$PYBIN" in "~/"*) PYBIN="$HOME/${{PYBIN#\\~/}}";; "~") PYBIN="$HOME";; esa
 def private_root(path: Path) -> None:
     if not path.is_absolute():
         raise RuntimeError("update staging root must be absolute")
-    path.mkdir(parents=True, mode=0o700, exist_ok=True)
+    make_private_directories(path)
     metadata = path.lstat()
     if (
         path.is_symlink()

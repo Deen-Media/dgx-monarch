@@ -17,7 +17,7 @@ from .setup_probe_script import MARKER as _MARKER
 from .setup_probe_script import build_probe_script as _build_probe_script
 
 ProbeFailure: TypeAlias = Literal["transport_unavailable", "probe_failed", "invalid_response", "python_unavailable"]
-ArtifactState: TypeAlias = Literal["match", "missing", "mismatch", "unknown"]
+ArtifactState: TypeAlias = Literal["match", "missing", "mismatch", "unreadable", "unknown"]
 RunHost = Callable[..., subprocess.CompletedProcess[str]]
 
 _HASH = re.compile(r"[0-9a-f]{64}")
@@ -29,6 +29,8 @@ _MAX_RESPONSE_BYTES = 1_000_000
 
 @dataclass(frozen=True)
 class ArtifactProbe:
+    """One artifact on one host; a regular file with no size and hash could not be read, or changed while it was."""
+
     ordinal: int
     exists: bool
     regular: bool
@@ -191,13 +193,16 @@ def compare_artifacts(probes: Sequence[HostProbe], artifact_count: int) -> tuple
     expected = len(probes)
     for ordinal in range(1, artifact_count + 1):
         rows = [probe.artifacts[ordinal - 1] for probe in probes if len(probe.artifacts) >= ordinal]
-        present = [row for row in rows if row.exists and row.regular and row.sha256 is not None]
-        hashes = {cast(str, row.sha256) for row in present}
-        sizes = {row.size for row in present}
+        present = [row for row in rows if row.exists and row.regular]
+        hashed = [row for row in present if row.sha256 is not None]
+        hashes = {cast(str, row.sha256) for row in hashed}
+        sizes = {row.size for row in hashed}
         if len(rows) != expected or any(probe.failure is not None for probe in probes):
             state: ArtifactState = "unknown"
         elif len(present) != expected:
             state = "missing"
+        elif len(hashed) != expected:
+            state = "unreadable"
         elif len(hashes) != 1 or len(sizes) != 1:
             state = "mismatch"
         else:
@@ -313,10 +318,11 @@ def _parse_artifacts(raw: object, count: int) -> tuple[ArtifactProbe, ...]:
             raise ValueError("missing artifact booleans")
         size = _integer(row.get("size"), 0, 2**63 - 1)
         digest = row.get("sha256")
-        digest = digest if isinstance(digest, str) and _HASH.fullmatch(digest) else None
+        if digest is not None and not (isinstance(digest, str) and _HASH.fullmatch(digest)):
+            raise ValueError("invalid artifact hash")
         if (not exists or not regular) and (size is not None or digest is not None):
             raise ValueError("incoherent artifact result")
-        if regular and (size is None or digest is None):
+        if (size is None) != (digest is None):
             raise ValueError("incomplete artifact result")
         parsed.append(ArtifactProbe(ordinal, exists, regular, size, digest))
     return tuple(parsed)

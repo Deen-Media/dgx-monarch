@@ -69,7 +69,11 @@
         max="520"
         step="10"
         bind:value={width}
-      /><label class="check-line"
+      />
+      <p class="muted">
+        Used in windows wider than 1250 px. A narrower window sets the panel's width itself.
+      </p>
+      <label class="check-line"
         ><input type="checkbox" bind:checked={showTelemetry} /> Spark telemetry panel</label
       ><label class="check-line"
         ><input type="checkbox" bind:checked={showConsole} /> Event console</label

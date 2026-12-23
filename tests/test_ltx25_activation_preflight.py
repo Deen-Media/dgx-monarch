@@ -817,15 +817,39 @@ def test_the_h3_charge_still_routes_through_the_shared_dispatcher():
 @pytest.mark.parametrize("preset,world,want", [
     ("uly2", 2, 2), ("ring2", 2, 2), ("uly2+fsdp", 2, 2), ("auto", 2, 2),
     ("cfg2", 2, 1), ("dp2", 2, 1), ("single", 2, 1), ("uly2", 1, 1),
+    ("auto", 1, 1), ("uly4", 4, 4), ("ring4", 4, 4), ("uly2", 4, 2),
 ])
 def test_only_a_sequence_degree_divides_the_row_axis(preset, world, want):
-    """cfg and dp give every rank the whole sequence, so they price at one.
-    auto prices at 2, capped at world, because the ltx auto rule is ulysses 2 at
-    every canvas size and the packed path refuses cfg and dp outright."""
+    """cfg and dp give every rank the whole sequence, so they price at one, and a named
+    uly or ring degree prices as named, capped at world."""
     mesh = _Mesh(preset=preset, world=world)
     got = loader_graph.activation_sp_degree(mesh, "ltx")
     if got != want:
         pytest.fail(f"{preset} at world {world} priced at {got}, expected {want}")
+
+
+@pytest.mark.parametrize("world", [1, 2, 3, 4, 5, 6, 8])
+def test_auto_prices_at_the_degree_auto_runs(world):
+    """The auto table names ulysses 2 for ltx, and at batch 1 auto turns every rank that
+    leaves over into sequence degree, so the price reads the topology auto resolves."""
+    from dgx_monarch.topology import choose_auto_topology
+
+    topology = choose_auto_topology("ltx", "bf16", 8.3, world, batch_size=1).topology
+    assert (topology.cfg, topology.dp) == (1, 1)
+    priced = loader_graph.activation_sp_degree(_Mesh(preset="auto", world=world), "ltx")
+    assert priced == topology.sequence_parallel
+
+
+@pytest.mark.parametrize("world,batch", [(4, 2), (6, 3), (8, 4), (8, 8)])
+def test_auto_prices_a_batch_dp_splits_at_the_share_a_rank_samples(world, batch):
+    """A batch that splits keeps dp. The rows this price counts hold the whole batch, so
+    sequence degree times dp is still the share of them a rank samples."""
+    from dgx_monarch.topology import choose_auto_topology
+
+    topology = choose_auto_topology("ltx", "bf16", 8.3, world, batch_size=batch).topology
+    assert topology.cfg == 1 and topology.dp > 1
+    share = topology.sequence_parallel * topology.dp
+    assert loader_graph.activation_sp_degree(_Mesh(preset="auto", world=world), "ltx") == share
 
 
 def test_an_unreadable_mesh_prices_at_one():
@@ -889,6 +913,25 @@ def test_native_4k_at_121_frames_is_not_oversized(monkeypatch, loader_rig):
     if loader_preflight.preflight_loader_footprint(
             _Mesh(), DIT_BF16_NAME, {}, _graph(CONFIG_4K)) is not None:
         pytest.fail("4K at 121 frames must clear the loader unaided")
+
+
+@pytest.mark.parametrize("preset", ["auto", "uly4", "ring4"])
+def test_four_sparks_admit_on_auto_what_they_admit_at_the_degree_auto_runs(
+        monkeypatch, loader_rig, preset):
+    """4K at 361 frames fits at degree 4 and not at degree 2, and auto runs it at 4."""
+    _set_mem(monkeypatch, 112.0)
+    graph = _graph(CONFIG_4K_LONG, te=TE_INT8_NAME)
+    if loader_preflight.preflight_loader_footprint(
+            _Mesh(preset=preset, world=4), DIT_BF16_NAME, {}, graph) is not None:
+        pytest.fail(f"{preset} at world 4 must clear the loader unaided")
+
+
+def test_four_sparks_still_refuse_that_shape_at_ulysses_two(monkeypatch, loader_rig):
+    _set_mem(monkeypatch, 112.0)
+    message = _refuse(_Mesh(preset="uly2", world=4), DIT_BF16_NAME,
+                      _graph(CONFIG_4K_LONG, te=TE_INT8_NAME))
+    if f"{ROWS_4K_LONG_VIDEO // 2} video rows/rank" not in message:
+        pytest.fail(f"uly2 prices two ranks a sequence: {message}")
 
 
 def test_the_warm_re_render_is_not_charged_for_resident_weights(
@@ -972,7 +1015,7 @@ def test_a_linked_audio_frame_rate_omits_only_the_audio_term():
     assert ltx25_activation.audio_rows(121, 25.0) > 0
 
 
-def test_sequence_degree_prices_ulysses_ring_not_world():
+def test_a_named_degree_prices_as_named_and_auto_at_world():
     class Mesh:
         topology_preset = "uly2+fsdp"
         world = 4
@@ -983,7 +1026,7 @@ def test_sequence_degree_prices_ulysses_ring_not_world():
         topology_preset = "auto"
         world = 4
 
-    assert ltx25_activation.sp_degree_for_mesh(Auto()) == 2
+    assert ltx25_activation.sp_degree_for_mesh(Auto()) == 4
 
     class Ring:
         topology_preset = "ring2"

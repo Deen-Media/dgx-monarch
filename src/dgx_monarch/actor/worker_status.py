@@ -393,11 +393,7 @@ def memory_detail(worker) -> dict:
         d["quant"] = stored.quant_kind
         d["lora_count"] = len(stored.lora_sig)  # count only, never names
         # Report actual backing, not requested policy.
-        d["lora_mode"] = (
-            "low_rss" if stored.unbake is not None
-            else "hot_swap" if stored.lora_sig
-            else "n/a"
-        )
+        d["lora_mode"] = _lora_mode(stored)
         # Auto discovery and unsupported-dtype fallback may remain stock while
         # slab policy stays enabled.
         d["weight_residency"] = (
@@ -421,17 +417,26 @@ def memory_detail(worker) -> dict:
     uncond = getattr(worker.store, "uncond", None)
     if uncond is not None:
         uncond_patcher = uncond.active_patcher
+        uncond_slab = uncond.slab
         d["uncond_model"] = uncond.base_key[0] if uncond.base_key else None
         d["uncond_weight_residency"] = (
             residency_mode.MODE_COMFY_MANAGED
             if getattr(uncond, "residency_rung", "") == store_residency.RUNG_COMFY_MANAGED
-            else "slab" if uncond.slab is not None else "cudaMalloc"
+            else "slab" if uncond_slab is not None else "cudaMalloc"
         )
+        if uncond_slab is not None:
+            # One size for the memory bar: the slabs of both slots together.
+            d["slab_gib"] = round(d.get("slab_gib", 0.0) + uncond_slab.total_gib, 2)
+        d.setdefault("lora_mode", _lora_mode(uncond))  # a rank can hold the second model alone
         if uncond_patcher is not None:
             figures = _patcher_figures(uncond_patcher)
             d["uncond_full_load"] = figures["full_load"]
             d["uncond_model_loaded_weight_gib"] = figures["model_loaded_weight_gib"]
     return d
+
+
+def _lora_mode(stored) -> str:
+    return "low_rss" if stored.unbake is not None else "hot_swap" if stored.lora_sig else "n/a"
 
 
 def _patcher_figures(patcher) -> dict[str, Any]:

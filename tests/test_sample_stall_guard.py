@@ -4,6 +4,7 @@ CUDA context died on a sticky fault refuses its GPU endpoints until a recycle.
 """
 from __future__ import annotations
 
+import math
 import sys
 import time
 import types
@@ -82,6 +83,21 @@ def test_disabled_budget_is_a_plain_off_loop_get(monkeypatch):
         None, _FakeFuture(), 900.0, lambda: time.monotonic())
     assert out == "value-mesh"
     assert calls == [900.0]
+
+
+def test_a_deadline_without_end_and_no_guard_still_asks_for_a_finite_wait(monkeypatch):
+    """With the guard off the whole deadline goes to Monarch in one wait, and
+    Monarch refuses inf, a value DGXM_SAMPLE_TIMEOUT accepts."""
+    monkeypatch.setenv(mesh_lease.SAMPLE_STALL_ENV, "0")
+    waits = []
+
+    def get(timeout=None):
+        waits.append(timeout)
+        return "value-mesh"
+
+    assert mesh_lease.collect_with_liveness(
+        None, types.SimpleNamespace(get=get), math.inf, time.monotonic) == "value-mesh"
+    assert len(waits) == 1 and math.isfinite(waits[0])
 
 
 def test_live_fleet_keeps_polling_until_the_result_lands(monkeypatch):

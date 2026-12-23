@@ -310,16 +310,16 @@ def swap_credit_bytes(held: object, request_key: str, size_bytes: int, context: 
     """
     if (context or {}).get("would_load") != "swap" or slab_weights != "auto":  # WOULD_LOAD_SWAP
         return 0
-    if not _same_base_stock_resident(held, request_key):
+    if not same_base_resident(held, request_key):
         return 0
     return max(int(size_bytes), 0)
 
 
-def _keys(held: object, request_key: str) -> tuple[tuple, tuple] | None:
-    """This request's key and the slot's, parsed, for a stock resident; else None."""
+def _keys(held: object, request_key: str, residency: str = "stock") -> tuple[tuple, tuple] | None:
+    """This request's key and the slot's, parsed, for a resident of that residency; else None."""
     import ast
 
-    if not isinstance(held, dict) or held.get("residency") != "stock":
+    if not isinstance(held, dict) or held.get("residency") != residency:
         return None
     try:
         mine, theirs = ast.literal_eval(request_key), ast.literal_eval(held.get("request_key") or "")
@@ -329,9 +329,9 @@ def _keys(held: object, request_key: str) -> tuple[tuple, tuple] | None:
     return (mine, theirs) if ok else None
 
 
-def _same_base_stock_resident(held: object, request_key: str) -> bool:
-    """Whether the slot holds a stock copy of this request's base, whatever its stack."""
-    keys = _keys(held, request_key)
+def same_base_resident(held: object, request_key: str, residency: str = "stock") -> bool:
+    """Whether the slot holds this request's base under that residency, whatever its stack."""
+    keys = _keys(held, request_key, residency)
     # (*base_key, lora_signature, quant): the same base checkpoint, any stack.
     return keys is not None and keys[0][:-2] == keys[1][:-2] and keys[0][-1] == keys[1][-1]
 
@@ -415,7 +415,7 @@ def credit_hot_swap(fit: Any, held: object, request_key: str, context: dict | No
     if ((context or {}).get("would_load") != "swap" or slab_weights is True  # WOULD_LOAD_SWAP
             or not getattr(fit, "applies", False) or getattr(fit, "avail_bytes", None) is None
             or not isinstance(held, dict) or held.get("swaps_in_place") is not True
-            or not _same_base_stock_resident(held, request_key)):
+            or not same_base_resident(held, request_key)):
         return fit
     # The copy the slot holds: the file's size, or a cast's own. The store may drop
     # it and load fresh (store_bake.copies_off_the_gpu), so a cast is credited no
@@ -497,4 +497,4 @@ def credit_stock_swap(fit: Any, held: object, context: dict | None) -> Any:
 
 
 __all__ = ["credit_hot_swap", "credit_stock_swap", "drop_copies_to_host", "held_backup_credit",
-           "lora_bake_bytes", "patched_base_keys", "stack_file_bytes", "swap_credit_bytes"]
+           "lora_bake_bytes", "patched_base_keys", "same_base_resident", "stack_file_bytes", "swap_credit_bytes"]

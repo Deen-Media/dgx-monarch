@@ -26,6 +26,7 @@ import socket
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 from pathlib import Path
@@ -937,6 +938,30 @@ def _fidelity_gate(samples, merged: dict, results: dict) -> dict:
     return {"pass": ok, "detail": detail, "reference": ref_name}
 
 
+def _sampler_node_latent(model, latent: dict, merged: dict, positive, negative,
+                         sampling_cfg: float) -> dict:
+    """The latent as this route's sampler node tags it before it resolves the topology.
+
+    ``auto`` reads the tags: the sampler that keeps the unconditional pass, the
+    prompt pair, and the rows of every call (nodes/render_preflight.sampler_latent).
+    The row's label has to be read off the same ones, or at four Sparks it can
+    name a layout the render did not run.
+    """
+    from dgx_monarch.adapters.flux_views import conditioning_carries_views
+    from dgx_monarch.cfg_pair import text_rows_differ
+    from dgx_monarch.nodes.reference_preflight import sequence_split_refused
+    from dgx_monarch.nodes.render_preflight import sampler_latent
+
+    if _sampling_path(merged) == "flux2":  # Basic Guider into Sampler Custom: one prompt, no pair
+        return sampler_latent(latent, None, views=conditioning_carries_views(positive),
+                              calls={"kind": "basic", "positive": positive}, cfg_value=sampling_cfg)
+    return sampler_latent(
+        latent, merged["sampler"], text_rows_differ(positive, negative),
+        conditioning_carries_views(positive, negative),
+        sequence_split_refused(model, positive, negative),
+        calls={"positive": positive, "negative": negative}, cfg_value=sampling_cfg)
+
+
 def run_case(
     case: dict,
     defaults: dict,
@@ -951,14 +976,12 @@ def run_case(
     import torch
     from gates import scored_latent
 
-    from dgx_monarch.cfg_pair import text_rows_differ
     from dgx_monarch.nodes.common import (
         LATENT_DOWNSCALE_METADATA_KEY,
-        resolve_topology,
+        _resolve_topology_for_latent,
     )
     from dgx_monarch.nodes.loaders import DGXMonarchLoraLoader, DGXMonarchUNETLoader
     from dgx_monarch.nodes.samplers import DGXMonarchKSampler
-    from dgx_monarch.topology import sampler_keeps_uncond_at_cfg1
 
     name = merged["name"]
     print(f"\n=== {name} ===", flush=True)
@@ -978,25 +1001,19 @@ def run_case(
         encode_negative=sampling_path == "ksampler",
     )
     batch = int(merged.get("batch", 1))  # dp reference cells need batch == dp degree
-    latent, latent_downscale = _benchmark_latent(
+    latent, _downscale = _benchmark_latent(
         merged,
         batch,
         zeros=torch.zeros,
         metadata_key=LATENT_DOWNSCALE_METADATA_KEY,
     )
     sampling_cfg = float(merged["cfg"]) if sampling_path == "ksampler" else 1.0
-    # The KSampler node tags its latent the same way (the cfg++ flag and the
-    # prompt pair), so the provenance label names the topology the render resolves.
-    effective_topology, sage, topology_reason = resolve_topology(
-        model,
-        latent["samples"],
-        sampling_cfg,
-        latent_downscale=latent_downscale,
-        keeps_uncond=(sampling_path == "ksampler"
-                      and sampler_keeps_uncond_at_cfg1(merged["sampler"])),
-        pair_differs=(sampling_path == "ksampler"
-                      and text_rows_differ(positive, negative)),
-    )
+    # Asked as the render asks it: the function the submit calls, on the latent
+    # the sampler node hands it. The sampler still gets the untagged latent, and
+    # tags its own copy.
+    effective_topology, sage, topology_reason = _resolve_topology_for_latent(
+        model, _sampler_node_latent(model, latent, merged, positive, negative, sampling_cfg),
+        sampling_cfg)
 
     waiver_runs: set[str] = set()
 
@@ -1102,6 +1119,35 @@ def run_case(
         print(f"  fidelity vs {ref_name}: {'PASS' if gate['pass'] else 'FAIL'} ({gate['detail']})")
     row["latent"] = samples  # kept in-memory for reference cells; stripped before JSON
     return row
+
+
+def _destination_problems(out: str, keep_dir: str) -> list[str]:
+    """Why the report or the latents could not be written, found by trying both now.
+
+    The results live in memory until the last render ends, so a path that
+    cannot be written would lose them all. The latents come first, as main
+    writes them first: their folder is made here, and the report may go into
+    it. An existing report keeps its bytes: the trial opens it to append and
+    writes nothing, and one it had to create goes again.
+    """
+    problems = []
+    if keep_dir:
+        try:
+            Path(keep_dir).mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryFile(dir=keep_dir):
+                pass
+        except OSError as exc:
+            problems.append(f"--keep-latent-npy {keep_dir} cannot hold the latents: "
+                            f"{type(exc).__name__}: {exc.strerror}")
+    created = not os.path.lexists(out)
+    try:
+        with open(out, "a"):
+            pass
+        if created:
+            os.unlink(out)
+    except OSError as exc:
+        problems.append(f"--out {out} cannot be written: {type(exc).__name__}: {exc.strerror}")
+    return problems
 
 
 def _save_latent_npy(results: dict[str, dict], keep_dir: str) -> None:
@@ -1221,8 +1267,10 @@ def main() -> int:
         return 2
     # Every case is checked before the first renders: a name that is not one
     # file name, or a key run_case would record without applying, stops the
-    # matrix here rather than after hours of renders.
-    if problems := _matrix_problems(cases, defaults):
+    # matrix here rather than after hours of renders. So does a destination
+    # that cannot be written.
+    if problems := (_matrix_problems(cases, defaults)
+                    or _destination_problems(args.out, args.keep_latent_npy)):
         for problem in problems:
             print(problem, file=sys.stderr)
         return 2
@@ -1242,7 +1290,14 @@ def main() -> int:
     finally:
         mesh_cleanup = _recycle_mesh_handles(mesh_handles)
 
-    _save_latent_npy(results, args.keep_latent_npy)
+    latents_lost = False
+    try:
+        _save_latent_npy(results, args.keep_latent_npy)
+    except OSError as exc:
+        # A disk that filled during the renders costs the sidecars, not the report.
+        latents_lost = True
+        print(f"--keep-latent-npy: not every latent was saved: {type(exc).__name__}: "
+              f"{exc.strerror}", file=sys.stderr)
     for row in results.values():
         row.pop("latent", None)
     def version(name: str) -> str:
@@ -1321,7 +1376,7 @@ def main() -> int:
               if r.get("fidelity_gate", {}).get("pass") is False or r["status"] == "N/A"]
     if any(not outcome.get("recycled") for outcome in mesh_cleanup):
         failed.append({"status": "mesh cleanup failed"})
-    return 1 if failed else 0
+    return 1 if failed or latents_lost else 0
 
 
 if __name__ == "__main__":

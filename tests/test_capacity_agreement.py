@@ -1419,3 +1419,33 @@ def test_missing_world_against_known_setup_refuses_while_unset_no_claim_and_inde
         1, {"host": "box1", "rank": 1, "world": 1, "setup": True, "quotes": [fit_row]}, 0.05,
         slots={"cond": 1}, world=1, independent=True)
     assert wrong_fleet.silent == "answered as another rank" and wrong_fleet.quotes == ()
+
+
+def test_eight_ranks_with_two_short_checkpoints_still_read_as_a_capacity_refusal():
+    """One sentence for each rank and slot passes the refusal's 4,000 characters. The text is cut
+    in its middle: the leanest rank leads the list and the class C lines close it."""
+    def row(rank: int, slot: str) -> RankPrice:
+        avail = int((10 + rank) * _GIB)
+        fit = StockFit(False, True, CHECKPOINT_BYTES, avail, credit_bytes=20 * _GIB, dropped="earlier.safetensors")
+        return replace(_price("refuse", slot=slot), measured=dict(fit.measured()), would_load="swap",
+                       holds_resident={"cond": "stock", "uncond": "stock"})
+
+    answers = [replace(_answer(rank, row(rank, "cond"), row(rank, "uncond")), box=f"{box_names.SIBLING} at box-{rank}")
+               for rank in reversed(range(8))]
+    with pytest.raises(FleetCapacityError) as raised:
+        decide(answers, 8, unet_name="a_checkpoint_with_a_name_of_usual_length.safetensors")
+    text = str(raised.value)
+    tag = parse_leading_refusal_tag(text)
+    assert tag is not None and tag.guard == "cross_rank_capacity"
+    lead, rest = text.split("cut here; the whole refusal is in the log")
+    assert "8 of 8" in lead and lead.index("at box-0 priced") < lead.index("at box-1 priced")
+    assert "capacity-protective (class C)" in rest
+
+
+def test_a_fleet_of_silent_ranks_keeps_the_refusal_that_says_nothing_was_loaded():
+    answers = [RankAnswer(rank, silent="did not answer in time", box=f"{box_names.SIBLING} at a-box-with-a-long-name-{rank}")
+               for rank in range(64)]
+    with pytest.raises(FleetQuoteUnavailableError) as raised:
+        decide(answers, 64)
+    text = str(raised.value)
+    assert "a-box-with-a-long-name-0 did not answer in time" in text and "Nothing was loaded on any rank" in text

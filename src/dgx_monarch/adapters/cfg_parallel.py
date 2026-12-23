@@ -88,6 +88,14 @@ def _take_slice(value, batch: int, world: int, rank: int):
     return value
 
 
+def _condition_count(transformer_options) -> int:
+    """How many conditionings comfy joined in this call: it labels each once.
+    Zero for a call without labels."""
+    labels = (transformer_options.get("cond_or_uncond")
+              if isinstance(transformer_options, dict) else None)
+    return len(labels) if isinstance(labels, (list, tuple)) else 0
+
+
 def _condition_chunk_slice(batch: int, world: int, rank: int, chunks: int) -> slice:
     """Map this rank's tensor-row interval to whole condition chunks."""
     if batch % chunks != 0:
@@ -365,40 +373,47 @@ def make_cfg_parallel_wrapper(adapter: Adapter):
         variadic = next((p.name for p in signature.parameters.values()
                          if p.kind is inspect.Parameter.VAR_KEYWORD), None)
 
-        batch = _leading_batch(bound.arguments.get("x"))
-        if batch is None or batch < world or batch % world != 0:
-            # Class P, so the driver retires the sample lease CONSUMED: the
-            # check reads x's leading batch and cfg_world() ahead of this
-            # call's slice and all-gather, every earlier call's all-gather has
-            # returned, and no rank packs a latent until the sampler returns.
-            # x's batch matches across ranks unless comfy's free-memory check
-            # splits a concatenable pair on one rank only (docs/VALIDATION.md).
-            #
-            # A batch of one comes from a CFG 1.0 sampler that drops the
-            # unconditional pass, from that memory split, or
-            # from a pair that cfg_dispatch.conds_fold leaves on this path
-            # unread (a default cond, an area, mask, gligen patch, timestep
-            # window, hook group, different control objects, or conds it
-            # cannot read) when comfy runs it as separate calls.
-            raise UnsupportedModelError(refusal(
-                RefusalClass.PHYSICS,
-                f"cfg-parallel got a model call of batch={batch}, which does not split into "
-                f"{world} equal slices. ComfyUI batches cond+uncond into one call only when it "
-                "runs both passes and the two conditionings share a cross-attention shape. "
-                "At CFG 1.0 plain Euler skips the unconditional pass. A stock cfg_pp sampler "
-                "or alternative Euler can keep it. Different prompt lengths can still "
-                "lead to separate calls that cfg-parallel cannot split. "
-                "On a pure cfg topology dgx-monarch equalizes the two prompt lengths "
-                "on every family that declares a padding rule. The adapter's "
-                "cfg_cond_padding says which. Otherwise raise CFG above 1.0 or "
-                "pick a cfg_pp sampler, keep the prompts comparable in length, or use a "
-                "ulysses or ring topology instead.",
-            ))
-
         transformer_options = bound.arguments.get("transformer_options")
         variadic_kwargs = bound.arguments.get(variadic) if variadic else None
         if transformer_options is None and isinstance(variadic_kwargs, dict):
             transformer_options = variadic_kwargs.get("transformer_options")
+
+        batch = _leading_batch(bound.arguments.get("x"))
+        # A rank runs whole conditionings, so their number must divide as well:
+        # one conditioning of two latents is two rows and still one rank's work.
+        count = _condition_count(transformer_options)
+        if batch is None or batch < world or batch % world != 0 or count % world != 0:
+            # Class P, so the driver retires the sample lease CONSUMED: the
+            # check reads x's leading batch, comfy's labels and cfg_world() ahead
+            # of this call's slice and all-gather, every earlier call's all-gather
+            # has returned, and no rank packs a latent until the sampler returns.
+            # Batch and labels match across ranks: comfy's free-memory check reads the
+            # leanest rank's figure on all of them (actor/cond_batch_agreement.py).
+            #
+            # A call that does not split comes from a CFG 1.0 sampler that drops
+            # the unconditional pass, or from a step cfg_dispatch leaves on this
+            # path: three conditionings in one call, a cond it does not read (a
+            # default cond, a gligen patch), sides that differ in their hook groups
+            # or control objects, or under fsdp a list that would give the ranks
+            # different numbers of calls. A plain pair comfy runs as two calls,
+            # for low memory among other reasons, never gets here.
+            whole = f" of whole conditionings: it holds {count}" if batch and batch % world == 0 else ""
+            raise UnsupportedModelError(refusal(
+                RefusalClass.PHYSICS,
+                f"cfg-parallel got a model call of batch={batch}, which does not split into "
+                f"{world} equal slices{whole}. ComfyUI batches cond+uncond into one call only when it "
+                "runs both passes, the two conditionings share a cross-attention shape and "
+                "free memory holds the pair. "
+                "At CFG 1.0 plain Euler skips the unconditional pass. A stock cfg_pp sampler "
+                "or alternative Euler can keep it. Prompts that ComfyUI runs as separate calls "
+                "render with each rank running its own. That path does not take a default "
+                "conditioning, a gligen patch, or two sides that differ in their hooks or "
+                "ControlNets, nor under fsdp a list that would give the ranks different numbers "
+                "of model calls. "
+                "Raise CFG above 1.0 or pick a cfg_pp sampler. For a list like these, or three "
+                "conditionings in one call, use a ulysses or ring topology.",
+            ))
+
         if isinstance(transformer_options, dict):
             assert_cfg_attention_output_patches_safe(transformer_options, family)
 

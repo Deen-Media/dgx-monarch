@@ -240,8 +240,8 @@ def _save(entry: consent_pending.PendingConsent, source: str,
     if ledger_key is None:
         return 503, {"ok": False,
                      "detail": ("the waiver could not be recorded in the identity-gate ledger, "
-                                "so the consent was not saved; check that the ComfyUI output "
-                                "directory is writable, then click again")}
+                                "so the consent was not saved. The ComfyUI log says why; check that the "
+                                "ComfyUI output directory is there and writable, then click again")}
     if deadline is not None and time.monotonic() >= deadline:
         log.warning("consent %s for %s was not saved from the %s: its request ran out of time "
                     "by the time its grant row was written", desc.kind, desc.artifact, source)

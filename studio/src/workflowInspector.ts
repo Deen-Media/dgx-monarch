@@ -198,11 +198,12 @@ export async function inspectDraft(
 }
 
 /**
- * Inspect again after a dynamic choice changed, so the bindings list that choice's inputs, and
- * return them with the draft whose values follow them. Returns null when a newer inspection or
- * another workflow superseded it; an ordinary field edited meanwhile keeps its value. The errors
- * carry this inspection's ticket, so after such an edit Create sees them as stale and checks the
- * draft again. A changed connection refuses with the usual reason.
+ * Inspect again after a dynamic choice changed or the page connected, so the bindings list the
+ * inputs there are now, and return them with the draft whose values follow them. Undo and the
+ * workflow choice are not touched, since the draft's workflow stays. Returns null when a newer
+ * inspection or another workflow superseded it; an ordinary field edited meanwhile keeps its value.
+ * The errors carry this inspection's ticket, so after such an edit Create sees them as stale and
+ * checks the draft again. A changed connection refuses with the usual reason.
  */
 export async function rebuildBindings(
   connection: { client: StudioClient },

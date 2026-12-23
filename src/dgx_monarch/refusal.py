@@ -15,8 +15,9 @@ The class rides in the message, not on the exception object: a worker raise
 reaches the driver as Monarch-wrapped text and only the text survives. One
 helper builds every tagged message, so no site can drift.
 
-Leaf module: standard library only. It must stay importable from the adapters,
-the actor, the nodes and the driver endpoints without dragging a runtime in.
+Leaf module: standard library only, and this package's logger where a text is
+cut (``bounded``). It must stay importable from the adapters, the actor, the
+nodes and the driver endpoints without dragging a runtime in.
 """
 
 from __future__ import annotations
@@ -243,6 +244,23 @@ _TAG_RE: Final = re.compile(
 _MAX_TEXT_CHARS: Final = 4000
 
 
+def bounded(text: str, limit: int = 3500) -> str:
+    """``text`` cut in the middle to ``limit`` characters, the whole of it logged.
+
+    A sentence for each rank or box grows with the fleet. A refusal puts its
+    lead and its worst rank first and the remedy last, so the middle goes. The
+    default leaves room for what a raise site or the panel adds after the text.
+    """
+    if len(text) <= limit:
+        return text
+    from .log import get_logger
+
+    get_logger(__name__).warning("a refusal was shortened for the prompt; the whole of it: %s", text)
+    marker = " ... (cut here; the whole refusal is in the log) ... "
+    keep = max(limit - len(marker), 0)
+    return text[:keep // 2] + marker + text[len(text) - (keep - keep // 2):]
+
+
 def _parsed_tag(match: re.Match[str]) -> RefusalTag | None:
     """Build a tag from one regex match without trusting inconsistent fields."""
     guard = match.group("guard")
@@ -335,15 +353,15 @@ def refusal(
 ) -> str:
     """Return ``text`` carrying its class tag, and its panel sentence when waivable.
 
-    Raises ``ValueError`` on empty or blank text and on text over 4,000
-    characters. It also raises on an inconsistent declaration, rather than
-    emit a message that misstates what the user can do.
+    Text over 4,000 characters is cut in the middle (``bounded``): an error
+    raised here instead would replace the typed refusal, and lose its class,
+    its remedy and any retry that reads its type. Raises ``ValueError`` on
+    empty or blank text and on an inconsistent declaration, rather than emit a
+    message that misstates what the user can do.
     """
     if not text or not text.strip():
         raise ValueError("a refusal must say what happened")
-    if len(text) > _MAX_TEXT_CHARS:
-        raise ValueError(f"refusal text exceeds {_MAX_TEXT_CHARS} characters")
-    body = escape_body_tags(text.strip())
+    body = escape_body_tags(bounded(text.strip(), _MAX_TEXT_CHARS))
     _validate(refusal_class, guard, waivable, panel_action)
     parts = [f"[dgxm:{refusal_class.value}"]
     if guard is not None:

@@ -7,11 +7,12 @@ import binascii
 import hashlib
 import io
 import json
+import struct
 from collections import OrderedDict
 from typing import Any
 
 import aiohttp
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import ExifTags, Image, UnidentifiedImageError
 
 from .comfy import ComfyClient, safe_descriptor, transport_failure
 from .contracts import StudioError, identifier, timestamp
@@ -37,6 +38,41 @@ IMAGE_PIXELS = 16 * 1024 * 1024
 SOURCE_BYTES = IMAGE_PIXELS * 4 + 1024 * 1024
 CACHE_BYTES = 32 * 1024 * 1024
 _DOWNSCALE = "Downscale the image to at most 16 megapixels (4096 x 4096 pixels) and try again."
+# How each EXIF orientation other than 1 turns the stored pixels upright.
+_UPRIGHT = {2: Image.Transpose.FLIP_LEFT_RIGHT, 3: Image.Transpose.ROTATE_180, 4: Image.Transpose.FLIP_TOP_BOTTOM,
+            5: Image.Transpose.TRANSPOSE, 6: Image.Transpose.ROTATE_270, 7: Image.Transpose.TRANSVERSE,
+            8: Image.Transpose.ROTATE_90}
+
+
+def _upright(image: Image.Image) -> Image.Image:
+    """The image turned as its EXIF orientation says, without its EXIF block.
+
+    A block that cannot be read names no orientation, and the pixels are as good without it.
+    ImageOps.exif_transpose would also write the other tags back, which fails on some that read
+    well; Studio stores no EXIF, so it reads the one tag.
+    """
+    try:
+        orientation = image.getexif().get(ExifTags.Base.Orientation)
+    except (SyntaxError, ValueError, TypeError, struct.error):
+        # Pillow also reads EXIF from a PNG's text: broken hex is a ValueError, plain text a TypeError.
+        orientation = None
+    image.info.pop("exif", None)
+    method = _UPRIGHT.get(orientation) if isinstance(orientation, int) else None
+    return image if method is None else image.transpose(method)
+
+
+def _eight_bit(image: Image.Image) -> Image.Image:
+    """A 16-bit grey image at 8 bits a sample, each rounded to the nearest; any other image as it is.
+
+    Pillow's own conversion clips, so every sample above 255 of 65535 would turn white. Pillow opens
+    such a PNG as I;16, and older versions as I.
+    """
+    if image.mode not in {"I", "I;16"}:
+        return image
+    grey = image.point(lambda sample: sample * (1 / 257) + 0.5).convert("L")
+    if isinstance(key := image.info.get("transparency"), int):
+        grey.info["transparency"] = (key + 128) // 257
+    return grey
 
 
 def _image(data: bytes) -> Image.Image:
@@ -51,11 +87,12 @@ def _image(data: bytes) -> Image.Image:
         if isinstance(pillow_limit, int) and pixels > pillow_limit:
             raise StudioError("invalid_image", "The input is not a complete supported image.")
         source.load()
-        return ImageOps.exif_transpose(source).convert("RGBA")
+        return _eight_bit(_upright(source)).convert("RGBA")
     except StudioError:
         raise
-    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError,
+    except (UnidentifiedImageError, OSError, ValueError, SyntaxError, Image.DecompressionBombError,
             Image.DecompressionBombWarning) as exc:
+        # Pillow raises SyntaxError for a PNG whose chunks break off between its pixel data.
         raise StudioError("invalid_image", "The input is not a complete supported image.") from exc
 
 

@@ -26,7 +26,13 @@ import torch
 
 import test_minimax_h3_image_comfy as hi
 import test_p_h3_image_comfy_exactness as ph
-from pad_rows_comfy_helpers import ScaleRecorder, assert_scales_match, nan_pads, real_comfy
+from pad_rows_comfy_helpers import (
+    ScaleRecorder,
+    assert_scales_match,
+    nan_pads,
+    real_comfy,
+    same,
+)
 
 WORLD = 2
 
@@ -272,13 +278,14 @@ def test_qwen_image21(monkeypatch, lat, refs):
 # MiniMax H3 on the image graph: one packed (rows, features) stream sharded on
 # dim 0, video and audio heads after the gather; an odd latent pads.
 @pytest.mark.parametrize("lat,ref_count", [((5, 7), 0), ((6, 4), 1), ((4, 6), 2)])
-def test_minimax_h3(monkeypatch, lat, ref_count):
+def test_minimax_h3(monkeypatch, lat, ref_count, limit=None):
     from dgx_monarch.adapters import minimax_h3
     from dgx_monarch.adapters.minimax_h3 import MiniMaxH3Adapter
 
     with real_comfy("scale-h3", "comfy.ldm.minimax.model", "comfy.model_base") as (
             ops, h3, model_base):
         comfy = SimpleNamespace(h3=h3, model_base=model_base, ops=ops)
+        _halve_the_mlp_above(monkeypatch, h3, limit)
         generator = torch.Generator().manual_seed(3)
         video = torch.randn(1, 24, 1, *lat, generator=generator)
         audio = torch.randn(1, 32, 2, 2, generator=generator)
@@ -296,17 +303,22 @@ def test_minimax_h3(monkeypatch, lat, ref_count):
                                        context.clone(), options, minimax_payload=payload)
 
         recorder, expected = _whole(monkeypatch, ph._tiny(comfy), call)
+        stock = call(ph._tiny(comfy))
         nan_pads(monkeypatch)
         recorder.on_inject(monkeypatch, MiniMaxH3Adapter)
-        _generic_ranks(monkeypatch, MiniMaxH3Adapter(), ph._tiny(comfy), h3.optimized_attention,
-                       call, patch=((minimax_h3, "sp_world", lambda: WORLD),))
+        outputs = _generic_ranks(monkeypatch, MiniMaxH3Adapter(), ph._tiny(comfy),
+                                 h3.optimized_attention, call,
+                                 patch=((minimax_h3, "sp_world", lambda: WORLD),))
+        _assert_one_mlp_scale_a_half(expected, limit)
         assert_scales_match(expected, recorder.take(), WORLD)
+        for output in outputs:
+            assert same(output[0], stock[0]) and same(output[1], stock[1])
 
 
 # MiniMax-H3-Image: the same packed stream with no audio, one latent frame.
 @pytest.mark.parametrize("case", ["odd-one-pad", "three-references",
                                   "text-across-the-shard-line-with-tags"])
-def test_minimax_h3_image(monkeypatch, case):
+def test_minimax_h3_image(monkeypatch, case, limit=None):
     from dgx_monarch.adapters import minimax_h3_image
     from dgx_monarch.adapters.minimax_h3_image import MiniMaxH3ImageAdapter
 
@@ -315,6 +327,7 @@ def test_minimax_h3_image(monkeypatch, case):
         if not hasattr(h3, "MiniMaxH3ImageModel"):
             pytest.skip("this ComfyUI predates MiniMax-H3-Image")
         comfy = SimpleNamespace(h3=h3, model_base=model_base, ops=ops, vae=vae)
+        _halve_the_mlp_above(monkeypatch, h3, limit)
         lat, text, run = hi._case(case, 0.5)
         x, context = hi._inputs(lat, text=text)
 
@@ -322,12 +335,52 @@ def test_minimax_h3_image(monkeypatch, case):
             return hi._run(comfy, network, x, context, **run)[0]
 
         recorder, expected = _whole(monkeypatch, hi._tiny(comfy), call)
+        stock = call(hi._tiny(comfy))
         nan_pads(monkeypatch)
         recorder.on_inject(monkeypatch, MiniMaxH3ImageAdapter)
-        _generic_ranks(monkeypatch, MiniMaxH3ImageAdapter(), hi._tiny(comfy),
-                       h3.optimized_attention, call,
-                       patch=((minimax_h3_image, "sp_world", lambda: WORLD),))
+        outputs = _generic_ranks(monkeypatch, MiniMaxH3ImageAdapter(), hi._tiny(comfy),
+                                 h3.optimized_attention, call,
+                                 patch=((minimax_h3_image, "sp_world", lambda: WORLD),))
+        _assert_one_mlp_scale_a_half(expected, limit)
         assert_scales_match(expected, recorder.take(), WORLD)
+        for output in outputs:
+            assert same(output, stock)
+
+
+# Above MLP_CHUNK_TOKENS rows (8,192) ComfyUI 0.48.0 and later run a block's MLP in
+# two halves of the packed stream, each with its own activation scale. The limit is
+# set low here, so that the toy stream passes it on every rank (4) and in total
+# only (16): halving a rank's own rows refuses in the first case, and not
+# halving takes one scale where stock takes two in the second.
+@pytest.mark.parametrize("limit", [4, 16])
+@pytest.mark.parametrize("lat,ref_count", [((5, 7), 0), ((6, 4), 1)])
+def test_minimax_h3_halves_the_mlp_where_stock_does(monkeypatch, lat, ref_count, limit):
+    test_minimax_h3(monkeypatch, lat, ref_count, limit)
+
+
+@pytest.mark.parametrize("case,limit", [("odd-one-pad", 4), ("odd-one-pad", 16),
+                                        ("three-references", 4)])
+def test_minimax_h3_image_halves_the_mlp_where_stock_does(monkeypatch, case, limit):
+    test_minimax_h3_image(monkeypatch, case, limit)
+
+
+def _halve_the_mlp_above(monkeypatch, h3, limit) -> None:
+    if limit is None:
+        return
+    if not hasattr(h3, "MLP_CHUNK_TOKENS"):
+        pytest.skip("this ComfyUI runs the MLP of a MiniMax H3 block in one call")
+    monkeypatch.setattr(h3, "MLP_CHUNK_TOKENS", limit)
+
+
+def _assert_one_mlp_scale_a_half(calls, limit) -> None:
+    """The one-GPU run cut the MLP and nothing else: two scales a block where one is usual."""
+    counts: dict[str, int] = {}
+    for path, _value in calls:
+        if path.startswith("blocks."):
+            counts[path] = counts.get(path, 0) + 1
+    assert counts
+    for path, count in counts.items():
+        assert count == (2 if limit is not None and ".mlp." in path else 1), (path, count)
 
 
 def _flux_patches():

@@ -25,18 +25,27 @@ export interface Box extends Size {
 export const clampZoom = (zoom: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
 
 /**
+ * The zoom a step from `zoom` towards `wanted` reaches: within the limits, and never the other
+ * way. A step at a limit, or down from a Fit view already below MIN_ZOOM, returns `zoom` unchanged.
+ */
+const stepZoom = (zoom: number, wanted: number) =>
+  wanted < zoom ? Math.min(zoom, clampZoom(wanted)) : Math.max(zoom, clampZoom(wanted));
+
+/** The zoom after a press of Zoom in (1) or Zoom out (-1): a quarter of the actual size away. */
+export const buttonZoom = (zoom: number, direction: 1 | -1) =>
+  stepZoom(zoom, zoom + direction * 0.25);
+
+/**
  * The zoom after one wheel event, or null when the event is no zoom: a sideways scroll, such as
  * Shift and the wheel or a trackpad swipe, keeps scrolling the viewer. Up zooms in and down zooms
  * out, by a factor that follows the distance scrolled, at most a doubling or a halving per event.
- * The result stays between MIN_ZOOM and MAX_ZOOM and never moves against the wheel, so a step
- * at a limit, or down from a Fit view already below MIN_ZOOM, returns `zoom` unchanged.
+ * The result keeps the limits as stepZoom does.
  */
 export function wheelZoom(zoom: number, deltaX: number, deltaY: number, deltaMode = 0) {
   if (!deltaY || Math.abs(deltaX) > Math.abs(deltaY)) return null;
   const unit = deltaMode === 1 ? LINE_PIXELS : deltaMode === 2 ? PAGE_PIXELS : 1;
   const pixels = Math.max(-PIXELS_PER_DOUBLING, Math.min(PIXELS_PER_DOUBLING, deltaY * unit));
-  const next = clampZoom(zoom * 2 ** (-pixels / PIXELS_PER_DOUBLING));
-  return pixels > 0 ? Math.min(zoom, next) : Math.max(zoom, next);
+  return stepZoom(zoom, zoom * 2 ** (-pixels / PIXELS_PER_DOUBLING));
 }
 
 /**

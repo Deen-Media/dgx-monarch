@@ -26,7 +26,7 @@ from benchmark.sweep import convert, driver, matrix  # noqa: E402
 def _no_network(monkeypatch):
     def refuse(*_args, **_kwargs):
         raise AssertionError("a test reached the network")
-    monkeypatch.setattr(driver.urllib.request, "urlopen", refuse)
+    monkeypatch.setattr(driver, "_open", refuse)
 
 
 def _names(_node_class: str) -> list[str]:
@@ -332,3 +332,19 @@ def test_standalone_matrix_rebuild_drops_cells_for_failed_and_deleted_templates(
     assert matrix.main(["--config", str(config_path)]) == 0
     rebuilt_templates = {json.loads(line)["template"] for line in (out / "cells.jsonl").read_text().splitlines()}
     assert rebuilt_templates == {"good"}
+
+
+def test_a_driver_without_the_pack_falls_back_to_the_repo_order(tmp_path, monkeypatch, capsys):
+    # ComfyUI answers {} for a class it did not load, so a driver whose pack
+    # failed to import answers, and still knows no widget order.
+    monkeypatch.setattr(driver, "get", lambda *_args, **_kwargs: {})
+    names, source = convert.widget_source("http://127.0.0.1:9")
+    assert source == "repo" and names("DGXMonarchInit")
+
+    config = tmp_path / "sweep.toml"
+    config.write_text(f'out_dir = "{tmp_path / "out"}"\ncomfy_dir = "{tmp_path}"\n'
+                      'template_dirs = []\n')
+    with pytest.raises(SystemExit) as caught:
+        convert.main(["--config", str(config), "--source", "driver"])
+    assert caught.value.code == 2
+    assert "did not answer /object_info for DGXMonarchInit" in capsys.readouterr().err

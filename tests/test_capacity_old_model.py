@@ -190,6 +190,42 @@ def test_a_credited_swap_with_no_arena_to_return_says_a_clear_would_not_make_roo
             "cleared box would have about 30.2 GiB.") in str(raised.value)
 
 
+@pytest.mark.parametrize("ranks", [4, 8])
+def test_a_large_fleets_clear_offer_survives_the_text_limit(ranks, monkeypatch):
+    """A sentence for each rank and slot passes 4,000 characters from four ranks on. The refusal
+    keeps its type, which "Always clear and retry" reads, its offer, its lead and its remedy."""
+    from dgx_monarch import log
+    from dgx_monarch.capacity_classic_bake import GATE_HAS_NOT_PASSED
+
+    logged: list[str] = []
+    real = log.get_logger
+    monkeypatch.setattr(log, "get_logger", lambda name="dgx_monarch": (
+        types.SimpleNamespace(warning=lambda words, *args: logged.append(words % args))
+        if name == "dgx_monarch.refusal" else real(name)))
+
+    def row(rank: int, slot: str) -> RankPrice:
+        fit = StockFit(False, True, 19 * _GIB, int((40 + rank) * _GIB), bake_bytes=int(3.4 * _GIB),
+                       in_place_note="; " + GATE_HAS_NOT_PASSED)
+        assert not fit.fits and fit.required_bytes <= fit.avail_bytes + 22 * _GIB
+        return replace(_stock("refuse", size_gib=19.0, avail_gib=40.0 + rank, slot=slot),
+                       measured=dict(fit.measured()))
+
+    answers = [_answer(rank, row(rank, "cond"), row(rank, "uncond"),
+                       box=box_names.HEAD if rank == 0 else f"{box_names.SIBLING} at worker-{rank}")
+               for rank in range(ranks)]
+    with pytest.raises(old_model.OldModelRefusal) as raised:
+        decide(answers, ranks, unet_name=NEW)
+    text = str(raised.value)
+    assert parse_leading_refusal_tag(text).guard == "cross_rank_capacity"
+    assert f"{ranks} of {ranks} cannot hold it" in text and "The head priced a stock load" in text
+    assert '"Clear and retry"' in text and "nothing was quarantined" in text
+    assert "cut here; the whole refusal is in the log" in text
+    whole, = logged
+    assert all(f"worker-{rank} priced a stock load" in whole for rank in range(1, ranks))
+    offer = old_model.offer_of(raised.value)
+    assert offer is not None and offer.hosts == ranks
+
+
 def test_a_clear_that_would_not_make_room_keeps_the_ordinary_refusal_in_plain_words():
     """wan-animate2 BF16: 69.1 GiB against 25.8 is short more than flux1-dev holds."""
     short = _stock("refuse", size_gib=30.5, avail_gib=25.8)

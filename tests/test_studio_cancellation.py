@@ -6,8 +6,11 @@ from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 
 from dgx_monarch.studio.cancellation import cancel_job, reserve
+from dgx_monarch.studio.comfy import ComfyClient
 from dgx_monarch.studio.contracts import StudioError
 from dgx_monarch.studio.store import Store
 
@@ -235,13 +238,60 @@ class _nothing:
         return False
 
 
-def route_missing():
-    exc = StudioError("driver_rejected", "Driver returned HTTP 404; inspect its local diagnostics.", 502)
-    exc.upstream_status = 404  # Contract C1: the transport carries the upstream status.
+def route_missing(status=404):
+    exc = StudioError("driver_rejected", f"Driver returned HTTP {status}; inspect its local diagnostics.", 502)
+    exc.upstream_status = status  # Contract C1: the transport carries the upstream status.
     return exc
 
 
-def test_missing_scoped_route_falls_back_to_queue_delete_for_a_queued_job(tmp_path):
+@pytest.mark.parametrize("page_files", [True, False], ids=["comfyui", "no_page_files"])
+def test_a_driver_without_the_cancel_route_gets_a_queue_deletion_over_http(tmp_path, page_files):
+    """ComfyUI's route for its page files covers every path and takes no POST, so the missing route reads 405."""
+    async def scenario():
+        deleted, answers = [], []
+
+        async def queue(request):
+            deleted.append(await request.json())
+            return web.json_response({})
+
+        async def one_job(request):
+            return web.json_response({"id": request.match_info["job_id"]})
+
+        @web.middleware
+        async def record(request, handler):
+            try:
+                return await handler(request)
+            except web.HTTPException as exc:
+                answers.append((request.method, exc.status))
+                raise
+
+        app = web.Application(middlewares=[record])
+        app.router.add_post("/queue", queue)
+        app.router.add_get("/api/jobs/{job_id}", one_job)
+        if page_files:
+            (tmp_path / "web").mkdir()
+            app.router.add_static("/", tmp_path / "web")
+        store = Store(tmp_path / "state")
+        job(store)
+        async with TestServer(app) as server:
+            client = ComfyClient(str(server.make_url("/")))
+            await client.start()
+            try:
+                result = await cancel_job(owner(store, client), "job", {"confirmed": True, "idempotency_key": "first"})
+            finally:
+                await client.close()
+        store.close()
+        return deleted, answers, result
+
+    deleted, answers, result = asyncio.run(scenario())
+    assert answers == [("POST", 405 if page_files else 404)]
+    assert deleted == [{"delete": ["prompt-job"]}]
+    assert result["cancellation_scope"] == "queued_only"
+    assert result["cancellation"]["receipt"] == {"deletion_requested": True, "scoped_route": "unavailable"}
+
+
+@pytest.mark.parametrize("status", [404, 405])
+def test_missing_scoped_route_falls_back_to_queue_delete_for_a_queued_job(tmp_path, status):
     async def scenario():
         store = Store(tmp_path / "state")
         job(store)
@@ -249,7 +299,7 @@ def test_missing_scoped_route_falls_back_to_queue_delete_for_a_queued_job(tmp_pa
 
         async def scoped(prompt):
             calls.append(("CANCEL", prompt))
-            raise route_missing()
+            raise route_missing(status)
 
         async def request(method, path, data=None):
             calls.append((method, path, data))
@@ -305,7 +355,8 @@ def test_a_missing_scoped_route_is_asked_again_after_a_pause(tmp_path, monkeypat
     asyncio.run(scenario())
 
 
-def test_missing_scoped_route_for_a_running_job_spends_neither_key_nor_intent(tmp_path):
+@pytest.mark.parametrize("status", [404, 405])
+def test_missing_scoped_route_for_a_running_job_spends_neither_key_nor_intent(tmp_path, status):
     async def scenario():
         store = Store(tmp_path / "state")
         job(store, state="running")
@@ -313,7 +364,7 @@ def test_missing_scoped_route_for_a_running_job_spends_neither_key_nor_intent(tm
 
         async def scoped(prompt):
             calls.append(("CANCEL", prompt))
-            raise route_missing()
+            raise route_missing(status)
 
         async def request(method, path, data=None):
             calls.append((method, path, data))

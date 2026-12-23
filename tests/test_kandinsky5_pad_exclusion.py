@@ -324,6 +324,63 @@ def test_the_shared_nvfp4_scale_counts_only_real_rows(monkeypatch, comfy_kandins
     assert_scales_match(expected, recorder.take(), WORLD)
 
 
+def _mean_attention(q, k, v, heads, skip_reshape=False, **_options):
+    """Every query against the mean key and value: linear in the rows, for streams too
+    long for a CPU softmax. Rows, their order and the pads still decide the output."""
+    q, k, v = (plain(t) for t in (q, k, v))
+    if skip_reshape:
+        q, k, v = (t.transpose(1, 2).flatten(2) for t in (q, k, v))
+    return q + k.mean(1, keepdim=True) * v.mean(1, keepdim=True)
+
+
+@pytest.mark.parametrize("latent", [
+    (1, 260, 260),  # 16,900 tokens: over 8,192 on each rank too
+    (1, 256, 256),  # 16,384 tokens: 8,192 a rank, over in total only
+    (1, 182, 182),  # 8,281 tokens: over in total only, with a pad row
+    (1, 128, 256),  # 8,192 tokens: stock cuts nothing
+])
+def test_each_piece_stock_cuts_takes_its_own_nvfp4_scale(monkeypatch, comfy_kandinsky5, latent):
+    """Above 8,192 tokens stock runs the feed-forward in four pieces and, in every
+    release through 0.49.3, the query and key in two, so an NVFP4 layer takes a
+    scale a piece. Each rank must reduce to one GPU's scale for every piece of the
+    whole stream, call for call, and return one GPU's output."""
+    _ops, k5 = comfy_kandinsky5
+    monkeypatch.setattr(k5, "optimized_attention", _mean_attention)
+    model = _toy(comfy_kandinsky5)
+    inputs = _inputs(latent, 1)
+    recorder = ScaleRecorder(monkeypatch)
+    stock = replicas(model, 1)[0]
+    ScaleRecorder.install(stock)
+    with torch.no_grad():
+        output = type(stock)._forward(stock, *inputs, transformer_options={})
+    expected = recorder.take()[0]
+    calls = [path for path, _value in expected]
+    cut = _tokens(latent) > 8192
+    block = model.visual_transformer_blocks[0]
+    for name, count in {
+        "feed_forward.in_layer": 4, "feed_forward.out_layer": 4,
+        # After 0.49.3 ComfyUI runs both projections on the whole stream.
+        "self_attention.to_query": getattr(block.self_attention, "num_chunks", 1),
+        "self_attention.to_key": getattr(block.self_attention, "num_chunks", 1),
+        "self_attention.to_value": 1, "self_attention.out_layer": 1,
+        "cross_attention.to_query": 1, "cross_attention.out_layer": 1,
+    }.items():
+        assert calls.count(f"visual_transformer_blocks.0.{name}") == (count if cut else 1), name
+
+    nan_pads(monkeypatch)
+    harness = install(monkeypatch, _mean_attention)
+    models = replicas(model)
+    dispatch = base.make_usp_attention("TORCH_FLASH")
+    for rank_model in models:
+        Kandinsky5Adapter().inject_usp(rank_model, InjectionContext(
+            topology_sp=WORLD, usp_attention=dispatch, pure_ulysses=True))
+        ScaleRecorder.install(rank_model, fabric_max(harness))
+    outputs = run_ranks(harness, models, lambda m: m._forward(*inputs, transformer_options={}))
+    assert_scales_match(expected, recorder.take(), WORLD)
+    assert torch.equal(outputs[0], outputs[1])
+    assert same(outputs[0], output)
+
+
 @pytest.mark.parametrize("latent", [(3, 6, 10), (1, 6, 6)])
 def test_a_padded_ring_render_refuses_class_k_by_default(monkeypatch, comfy_kandinsky5, latent):
     model = _toy(comfy_kandinsky5)

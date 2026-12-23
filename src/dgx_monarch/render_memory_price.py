@@ -17,6 +17,13 @@ The check uses driver-host MemAvailable at every world size. It catches
 sample-time overcommit that a successful weight load cannot exclude,
 including single-rank renders with no cross-rank divergence guard. See
 docs/VALIDATION.md, 2026-08-27, for the measured partial-load failure.
+
+The estimate is one rank's. A sequence-parallel or cfg-parallel rank hands
+ComfyUI the whole latent, and a data-parallel rank only its own slice of the
+batch (``actor/sampling.split_batch_for_dp``), so the batch divides by the
+data-parallel degree and by nothing else. The weights are not in the estimate.
+Where the render's load first drops an old model, the reading counts what that
+drop frees beyond the new model's own bytes (``swap_credit.credited``).
 """
 from __future__ import annotations
 
@@ -26,6 +33,7 @@ import struct
 from functools import lru_cache
 from typing import Any
 
+from . import driver_footprint, swap_credit
 from .log import get_logger
 from .mesh_safety import (
     ACTIVATION_PREFLIGHT_DISABLE_ENV,
@@ -236,18 +244,45 @@ def _floors_bytes() -> int:
         return 9 * 2**30
 
 
+def rank_latent_shape(latent_shape: Any, dp: int) -> tuple[int, ...]:
+    """The latent one rank samples where ``dp`` data-parallel ranks split the batch.
+
+    A batch the degree does not divide rounds up: the submit refuses that render
+    (``nodes/render_validation``), so the price only has to not go under it."""
+    batch, *rest = (int(size) for size in latent_shape)
+    return (-(-batch // max(int(dp), 1)), *rest)
+
+
+def pending_load_bytes(path: str, *, fsdp_world: int = 0, cast_bytes: int | None = 0) -> int | None:
+    """The bytes a load still to come puts on this host, or None where nothing can size it.
+
+    The figure ``h3_activation`` charges for the same load: a stock cast's own
+    copy, one rank's shard where the loader's rule proves an FSDP shard build,
+    else the file."""
+    if cast_bytes is None or cast_bytes > 0:
+        return cast_bytes
+    size = driver_footprint.file_size_bytes(path)
+    if fsdp_world >= 2 and size:
+        return driver_footprint.fsdp_shard_build_bytes(size, fsdp_world)
+    return size or None
+
+
 def refuse_render_memory(
     *, unet_name: str, bound: int, detail: dict, floors: int, avail: int,
+    sampled: str = "this latent size", after_swap: str = "",
 ) -> None:
-    """Raise the typed capacity refusal for an over-box render estimate."""
+    """Raise the typed capacity refusal for an over-box render estimate.
+
+    ``sampled`` names what the estimate covers, and ``after_swap`` the new
+    model's bytes where ``avail`` counts an old model's drop."""
     raise RenderMemoryPriceError(refusal(
         RefusalClass.CAPACITY,
         f"render memory preflight refuses {unet_name}: ComfyUI's own sample-"
-        f"time estimate needs at least {bound / 2**30:.1f} GiB for this "
-        f"latent size (model config {detail.get('config')}, "
+        f"time estimate needs at least {bound / 2**30:.1f} GiB for "
+        f"{sampled} (model config {detail.get('config')}, "
         f"memory_usage_factor {detail.get('memory_usage_factor')}, smallest "
         f"inference dtype) plus {floors / 2**30:.1f} GiB of inference floor "
-        f"and reserve, against {avail / 2**30:.1f} GiB available. At sample "
+        f"and reserve, against {avail / 2**30:.1f} GiB available{after_swap}. At sample "
         "time ComfyUI would offload every weight, then stream and cast every "
         "block on every step. On 2026-09-02 a single-box render whose estimate did "
         "not fit filled the host's memory with no OOM kill. Across ranks the partial loads "
@@ -260,29 +295,41 @@ def refuse_render_memory(
 
 
 def preflight_render_memory(
-    path: str, unet_name: str, latent_shape: Any,
+    path: str, unet_name: str, latent_shape: Any, dp: int = 1,
+    pending_bytes: int | None = None,
 ) -> None:
-    """Refuse before dispatch when comfy's estimate cannot fit the host.
+    """Refuse before dispatch when comfy's estimate for one rank cannot fit the host.
 
-    Ignores the world size on purpose: the estimate is per box, the price reads
-    the driver host's own MemAvailable at every world size, and a single-box
-    render has no cross-rank guard behind it.
+    Reads no world size on purpose: the price reads the driver host's own
+    MemAvailable at every world size, and a single-box render has no cross-rank
+    guard behind it. ``latent_shape`` is the whole batch and ``dp`` the
+    data-parallel ranks that split it. ``pending_bytes`` is the size of a load
+    still to come, or None where the weights are resident or cannot be sized;
+    then no swap credit is taken.
     """
     try:
         if not gpu_is_integrated() or env_enabled(ACTIVATION_PREFLIGHT_DISABLE_ENV):
             return
-        found = comfy_render_memory_bound(path, latent_shape)
+        shape = rank_latent_shape(latent_shape, dp)
+        found = comfy_render_memory_bound(path, shape)
         if found is None:
             return
         bound, detail = found
-        avail = mem_available_bytes()
-        if avail is None:
+        read = mem_available_bytes()
+        if read is None:
             return
+        avail = read if pending_bytes is None else swap_credit.credited(read, pending_bytes)
         floors = _floors_bytes()
         if bound + floors <= avail:
             return
-        refuse_render_memory(unet_name=unet_name, bound=bound, detail=detail,
-                             floors=floors, avail=avail)
+        whole = int(latent_shape[0])
+        refuse_render_memory(
+            unet_name=unet_name, bound=bound, detail=detail, floors=floors, avail=avail,
+            sampled="this latent size" if shape[0] == whole else (
+                f"one data-parallel rank's {shape[0]} of the {whole} latents in this batch"),
+            after_swap="" if avail == read else (
+                " once the old model is dropped and this one's "
+                f"{(pending_bytes or 0) / 2**30:.1f} GiB is loaded"))
     except RenderMemoryPriceError:
         raise
     except Exception as exc:

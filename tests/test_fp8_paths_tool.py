@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import math
+import os
 import struct
 import sys
 from pathlib import Path
@@ -216,6 +217,94 @@ def test_a_file_nobody_could_read_gets_no_prediction(tmp_path, capsys):
     table = capsys.readouterr()
     assert "| a_fp8.safetensors |" in table.out and "FP8 scaled_mm" in table.out
     assert str(tmp_path) not in table.out and not table.err
+
+
+def _unread(capsys, target: Path, private: Path) -> dict:
+    """The one row of a target nobody could read, once both outputs named it and failed."""
+    name = target.name or str(target)
+    assert fp8_paths.main([str(target)]) == 1
+    table = capsys.readouterr()
+    assert f"| {name} | | unreadable: " in table.out and name in table.err
+    assert fp8_paths.main(["--json", str(target)]) == 1
+    document = capsys.readouterr()
+    for text in (*table, *document):
+        assert str(private) not in text
+    row, = json.loads(document.out)["files"]
+    assert row["name"] == name and row["error"] and row["picks"] is None
+    return row
+
+
+@pytest.mark.parametrize("name", [
+    "missing", "missing.safetensors", pytest.param("it's \"a\\b\"/missing", id="escaped in the message")])
+def test_a_target_that_does_not_exist_is_named_and_fails(tmp_path, capsys, name):
+    """An empty table and exit 0 is what a directory with no checkpoints gives."""
+    assert "No such file or directory" in _unread(capsys, tmp_path / name, tmp_path)["error"]
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert fp8_paths.main([str(empty)]) == 0
+    captured = capsys.readouterr()
+    assert len(captured.out.splitlines()) == 2 and not captured.err
+
+
+def test_a_named_file_is_read_whatever_its_suffix(tmp_path, capsys):
+    pickled = tmp_path / "model.ckpt"
+    pickled.write_bytes(b"PK")
+    _unread(capsys, pickled, tmp_path)
+    renamed = _write(tmp_path / "model.bin", {"w.weight": ("F8_E4M3", [8, 8])})
+    assert fp8_paths.main([str(renamed)]) == 0
+    assert "| model.bin |" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads whatever the mode says")
+def test_a_directory_that_cannot_be_listed_is_named_and_fails(tmp_path, capsys, monkeypatch):
+    models = tmp_path / "models"
+    locked = models / "locked"
+    locked.mkdir(parents=True)
+    _write(models / "a_fp8.safetensors", {"w.weight": ("F8_E4M3", [8, 8])})
+    monkeypatch.chdir(locked)
+    os.chmod(locked, 0)
+    try:
+        assert "Permission denied" in _unread(capsys, Path("."), tmp_path)["error"]
+        assert "Permission denied" in _unread(capsys, locked, tmp_path)["error"]
+        assert "Permission denied" in _unread(capsys, locked / "inner", tmp_path)["error"]
+        assert fp8_paths.main(["--json", str(models)]) == 1
+        captured = capsys.readouterr()
+    finally:
+        os.chmod(locked, 0o700)
+    picks = {row["name"]: row["picks"] for row in json.loads(captured.out)["files"]}
+    assert set(picks) == {"a_fp8.safetensors", "locked"}
+    assert picks["a_fp8.safetensors"] and picks["locked"] is None
+    assert "locked" in captured.err and "a_fp8" not in captured.err
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads whatever the mode says")
+def test_the_root_of_a_drive_passes_beside_its_lost_and_found(tmp_path, capsys):
+    """An ext4 drive has one at its root, and only root can list it."""
+    system = tmp_path / "lost+found"
+    system.mkdir()
+    _write(tmp_path / "a_fp8.safetensors", {"w.weight": ("F8_E4M3", [8, 8])})
+    os.chmod(system, 0)
+    try:
+        assert fp8_paths.main([str(tmp_path)]) == 0
+        captured = capsys.readouterr()
+        assert "| a_fp8.safetensors |" in captured.out
+        assert "lost+found" not in captured.out and not captured.err
+        _unread(capsys, system, tmp_path)
+    finally:
+        os.chmod(system, 0o700)
+
+
+@pytest.mark.parametrize("name", [".hidden", "lost+found"])
+def test_a_directory_the_walk_passes_over_is_read_when_named(tmp_path, capsys, name):
+    passed = tmp_path / "models" / name
+    passed.mkdir(parents=True)
+    _write(passed / "inner_fp8.safetensors", {"w.weight": ("F8_E4M3", [8, 8])})
+    assert fp8_paths.main([str(tmp_path)]) == 0
+    captured = capsys.readouterr()
+    assert len(captured.out.splitlines()) == 2 and not captured.err
+    assert fp8_paths.main([str(passed)]) == 0
+    assert "| inner_fp8.safetensors |" in capsys.readouterr().out
 
 
 def _fake_comfy(root: Path, *, drop: str = "") -> Path:

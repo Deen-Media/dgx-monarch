@@ -32,6 +32,7 @@ from dgx_monarch.sampling_contract import (
     latent_size_tags,
     latent_without_size_tags,
 )
+from dp_noise_helpers import add_noise_modules
 from module_location_helpers import from_checkout
 
 SPATIAL, TEMPORAL = LATENT_SIZE_TAG_KEYS
@@ -141,6 +142,7 @@ def stub_comfy(monkeypatch):
                          ("comfy.samplers", samplers_mod),
                          ("comfy.nested_tensor", nested_mod)):
         monkeypatch.setitem(sys.modules, name, module)
+    add_noise_modules(monkeypatch, comfy_mod)
     return rec
 
 

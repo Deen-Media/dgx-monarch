@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from ..config import default_config_paths, find_config_path, load_cluster_config
+from ..config import config_file_exists, default_config_paths, find_config_path, load_cluster_config
 from ..config_schema import (
     DEFAULT_STUDIO_DRIVER,
     DEFAULT_STUDIO_PORT,
@@ -92,7 +92,7 @@ def find_studio_config(explicit: str | None) -> tuple[Path | None, str | None]:
         found = find_config_path(None)
         return (None, None) if found is None else (found.expanduser().absolute(), None)
     for candidate, label in zip(candidates, labels, strict=True):
-        if candidate.is_file():
+        if config_file_exists(candidate):
             return candidate.expanduser().absolute(), label
     return None, None
 
@@ -115,6 +115,21 @@ def _read_private_config(path: Path) -> bytes:
         return b"".join(chunks)
     finally:
         os.close(descriptor)
+
+
+def config_refusal(config: Path | None) -> str | None:
+    """CONFIG_NOT_PRIVATE for a cluster.toml another account could change, else ``None``.
+
+    A file that is missing, cannot be read or is not valid TOML is not refused here: Studio runs
+    without it, and the operations that need it fail. ``dgxm --config FILE doctor`` names the cause.
+    """
+    if config is None:
+        return None
+    try:
+        _read_private_config(config.expanduser())
+    except ClusterConfigError as exc:
+        return str(exc) if str(exc).endswith(CONFIG_NOT_PRIVATE) else None
+    return None
 
 
 def read_studio_config(config: Path | None, notes: list[str] | None = None,

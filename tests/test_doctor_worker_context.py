@@ -159,14 +159,17 @@ def test_unverified_source_never_falls_back_to_base_or_staging(context, damage):
         (dropin / 'override.conf').write_text('[Service]\n')
     result = run(config, host, dict(os.environ, PYTHONPATH=str(staging)))
     assert result.returncode != 0
-    # A drop-in refusal names the file it found, home-relative, before its verdict.
-    found = ['FOUND ~/.config/systemd/user/dgxm-worker.service.d/override.conf'] if damage == 'unit-dropin' else []
+    # A refusal names what to remove, home-relative, before its verdict: the
+    # drop-in, or the link whose unit is gone.
+    named = {'unit-dropin': '~/.config/systemd/user/dgxm-worker.service.d/override.conf',
+             'missing-unit': '~/.local/share/dgx-monarch/src'}.get(damage)
+    found = [f'FOUND {named}'] if named else []
     assert result.stdout.splitlines() == [*found, 'FAILED_SOURCE_LAYOUT', 'dgxm_worker_probe_exit=1']
     status, name, detail = env_failure_row('worker', result)
     assert (status, name) == ('FAIL', 'worker env')
     assert detail.startswith('FAILED_SOURCE_LAYOUT: its managed source link or Worker unit is not one')
     assert '(exit' not in detail
-    assert ('found: ~/.config/systemd/user/dgxm-worker.service.d/override.conf' in detail) is bool(found)
+    assert (f'found: {named}' in detail) if named else ('found: ' not in detail)
 
 
 # Doctor runs the probe without the lifecycle lock, so an exit with no verdict

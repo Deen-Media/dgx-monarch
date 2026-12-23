@@ -251,11 +251,21 @@ def reload() -> None:
 
 
 def switch_link(live: Path, target: str) -> None:
-    temporary = live.with_name(".src-update-next")
-    if temporary.exists() or temporary.is_symlink():
-        raise ValueError("pending source link exists")
+    """Point ``live`` at ``target`` through a temporary link of its own; a failed switch removes it.
+
+    Each switch takes a fresh name, as ``durable`` does, so a link that a
+    stopped switch left behind can never refuse a later one.
+    """
+    temporary = live.with_name(".src-update-" + os.urandom(8).hex())
     temporary.symlink_to(target)
-    os.replace(temporary, live)
+    try:
+        os.replace(temporary, live)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
     sync(live.parent)
 
 
@@ -318,7 +328,8 @@ def main(request: dict) -> None:
     if operation == "cleanup":
         root = base / "releases" / token
         journal = base / "transactions" / token
-        if live.is_symlink() and live.resolve() == root / "site":
+        # Both sides resolved: a folder above the home may be a link.
+        if live.is_symlink() and live.resolve() == (root / "site").resolve():
             raise ValueError("release is still active")
         if journal.exists():
             if read(journal / "compensated") != b"COMPENSATED\n":

@@ -23,6 +23,7 @@ from .contracts import (
     object_value,
     timestamp,
 )
+from .embedded_workflow import ran_workflow
 from .job_observations import model_identities, observation, prompt_ended, requested_topology
 from .library_values import optional_project_id
 from .preview_drafts import prepare_preview
@@ -38,6 +39,7 @@ from .submission_guard import (
     upload_view,
 )
 from .threads import blocking
+from .widget_values import is_link
 from .workflows import node_inputs
 
 LOG = logging.getLogger(__name__)
@@ -50,16 +52,44 @@ SNAPSHOT_OMITTED = frozenset({"id", "created_at", "expires_at", "errors", "warni
 PREVIEW_SECONDS = 600
 
 
-def _random_seed(schema: dict[str, Any]) -> int:
-    """Sample the installed range that browser JSON can round-trip exactly."""
-    bounds = [schema.get("min", 0), schema.get("max", 2**64 - 1)]
+def _random_seed(*schemas: dict[str, Any]) -> int:
+    """Sample the installed range, shared by every input the seed reaches, that browser JSON can round-trip exactly."""
+    bounds = [schema.get(name, default) for name, default in (("min", 0), ("max", 2**64 - 1)) for schema in schemas]
     if any(type(bound) not in (int, float) or (type(bound) is float and not math.isfinite(bound)) for bound in bounds):
         raise StudioError("seed_bounds", "Random seeds require finite numeric bounds in the installed input schema.")
     safe_integer = 2**53 - 1
-    low, high = max(math.ceil(bounds[0]), -safe_integer), min(math.floor(bounds[1]), safe_integer)
+    low = max(-safe_integer, *(math.ceil(bound) for bound in bounds[:len(schemas)]))
+    high = min(safe_integer, *(math.floor(bound) for bound in bounds[len(schemas):]))
     if low > high:
         raise StudioError("seed_bounds", "The installed seed input has no integer range that browser JSON can represent exactly.")
     return low + secrets.randbelow(high - low + 1)
+
+
+def _seed_inputs(prompt: dict[str, Any], schema: dict[str, Any]) -> dict[tuple[str, str], list[dict[str, Any]]]:
+    """Each integer input that holds a seed of this prompt, with the schemas its value must fit.
+
+    A `seed` or `noise_seed` input that another node feeds takes its seed from there. When that node
+    has one integer of its own that ComfyUI's page can change after each run, as ComfyUI's Int node
+    has, and feeds nothing but seed inputs, that integer is the seed, one for every input it feeds.
+    """
+    integers = {node_id: {name: field for name, field, _ in node_inputs(schema[node["class_type"]])
+                          if field["type"] == "INT"} for node_id, node in prompt.items()}
+    found: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    fed: dict[str, list[dict[str, Any] | None]] = {}
+    for node_id, node in prompt.items():
+        for name, value in node["inputs"].items():
+            field = integers[node_id].get(name) if name in {"seed", "noise_seed"} else None
+            if is_link(value):
+                fed.setdefault(value[0], []).append(field)
+            elif field is not None and type(value) is int:
+                found[node_id, name] = [field]
+    for source, readers in fed.items():
+        own = [(name, field) for name, field in integers[source].items() if field.get("control_after_generate")]
+        if len(own) == 1 and all(field is not None for field in readers):
+            name, field = own[0]
+            if type(prompt[source]["inputs"].get(name)) is int:
+                found[source, name] = [field, *(reader for reader in readers if reader is not None)]
+    return found
 
 
 def fault_code(exc: BaseException) -> str:
@@ -87,7 +117,7 @@ class Jobs:
         self.runtime_events = RuntimeObservations(store, client)
         # Jobs whose cancellation request is on its way to the driver.
         self.cancel_dispatches: set[str] = set()
-        # The monotonic time of the last 404 from the prompt cancel route; cancellation asks again after a pause.
+        # The monotonic time of the last answer that the prompt cancel route is missing; cancellation asks again after a pause.
         self.scoped_cancel_missing_since: float | None = None
         self.events_fault: dict[str, Any] | None = None
         # The watcher sets this when the driver reports that a prompt ended, so
@@ -174,13 +204,11 @@ class Jobs:
         if policy not in {"fixed", "random"}:
             raise StudioError("seed_policy", "Seed policy must be fixed or random.")
         seeds: dict[str, int] = {}
-        for node_id, node in prompt.items():
-            fields = {name: field for name, field, _ in node_inputs(schema[node["class_type"]])}
-            for name in ("seed", "noise_seed"):
-                if type(node["inputs"].get(name)) is int and fields.get(name, {}).get("type") == "INT":
-                    if policy == "random":
-                        node["inputs"][name] = _random_seed(fields[name])
-                    seeds[f"{node_id}.{name}"] = node["inputs"][name]
+        for (node_id, name), fields in _seed_inputs(prompt, schema).items():
+            inputs = prompt[node_id]["inputs"]
+            if policy == "random":
+                inputs[name] = _random_seed(*fields)
+            seeds[f"{node_id}.{name}"] = inputs[name]
         effective["seeds"] = seeds
         operation = request.get("operation", "workflow")
         if operation not in {"image", "video", "edit", "upscale", "workflow", "fleet"}:
@@ -267,12 +295,18 @@ class Jobs:
             self.store.update("jobs", job["id"], {"client_prompt_id": client_prompt_id})
         if job.get("retry_of"):
             self.store.update("jobs", job["id"], {"retry_runtime": await self.retry_runtime(snapshot.get("prompt"), runtime)})
+        extra: dict[str, Any] = {"studio": {"job_id": job["id"], "digest": snapshot["digest"]}}
+        workflow = await blocking(ran_workflow, snapshot, self.upload_view(snapshot["prompt"], self.schema))
+        if workflow is not None:
+            extra["extra_pnginfo"] = {"workflow": workflow}
+        else:
+            # Without the key, a node that can do without a workflow sees that there is none. The
+            # driver's record still holds the source graph, for a companion that lost its own.
+            extra["studio"]["workflow"] = snapshot["workflow"]
         try:
             result = await self.client.request("POST", "/prompt", {
                 "prompt": snapshot["prompt"], "prompt_id": client_prompt_id, "client_id": self.store.client_id,
-                "extra_data": {"studio": {"job_id": job["id"], "digest": snapshot["digest"]},
-                               "extra_pnginfo": {"workflow": snapshot["workflow"]}},
-            })
+                "extra_data": extra})
         except StudioError as exc:
             self._refused(job, exc)
             return

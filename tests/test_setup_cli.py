@@ -351,6 +351,41 @@ def test_blocked_plan_includes_bounded_actions_in_terminal_and_json(monkeypatch,
     assert all(set(item) == {"blocker", "action"} for item in actions)
 
 
+def test_each_plan_blocker_of_the_host_and_folder_checks_has_its_own_action(monkeypatch, capsys):
+    expected = {
+        "artifact_2_unreadable": "could not read all of it",
+        "config_folder_linked": "symbolic link",
+        "config_folder_unusable": "must own the folder",
+        "config_folder_writable_by_others": "chmod g-w,o-w",
+        "fabric_profile_not_inferred": "each has an active RDMA port",
+        "host_1_rdma_port_not_active": "RDMA port",
+        "host_2_probe_failed": "SSH session",
+        "host_3_transport_unavailable": "SSH session",
+        "profile_hardware_not_observed": "--profile balanced",
+    }
+    plan = FakePlan(blockers=[*expected, "artifact_1_mismatch"])
+    _wire(monkeypatch, plan=plan, outcome=FakeOutcome(plan))
+
+    assert setup_cli.run(_args(json=True)) == 0
+
+    actions = {item["blocker"]: item["action"] for item in json.loads(capsys.readouterr().out)["plan"]["remediations"]}
+    assert set(actions) == set(expected)
+    for blocker, words in expected.items():
+        assert words in actions[blocker]
+
+
+@pytest.mark.parametrize("fabric", ["dgx-spark-pare", "single-node"])
+def test_a_fabric_profile_setup_cannot_use_is_named_before_planning(monkeypatch, capsys, fabric):
+    _plan, _outcome, calls = _wire(monkeypatch)
+    assert setup_cli.run(_args(fabric_profile=fabric)) == 2
+    message = capsys.readouterr().err
+    assert "--fabric-profile must be one of dgx-spark-pair, generic-ib, generic-roce, single-node" in message
+    assert "single-node takes one host only" in message and "dgx-spark-pare" not in message
+    assert calls == []
+    one = setup_cli.request_from_args(_args(host=["spark-a,192.0.2.2"], fabric_profile="single-node"))
+    assert one.fabric_profile == "single-node"
+
+
 def test_json_apply_without_yes_refuses_before_planning(monkeypatch, capsys):
     _plan, _outcome, calls = _wire(monkeypatch)
     assert setup_cli.run(_args(apply=True, yes=False, json=True)) == 2

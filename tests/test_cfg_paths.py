@@ -197,10 +197,8 @@ def test_equalize_pad_without_a_shipped_mask_is_unchanged():
     """Families that ship no mask keep the plain zero-row behaviour.
 
     krea2 declares the "pad" rule and ships no mask: its text encoder drops an
-    all-ones mask, and its cfg-pad forward reads the pad off the zero rows.
-    flux2's encoder does ship one, which this rule extends and Flux.extra_conds
-    ignores; flux2 needs no key mask, since ComfyUI front-pads its text to 512
-    tokens. Nothing may be invented where no mask was shipped.
+    all-ones mask, and its cfg-pad forward cuts the pad by the stamped count.
+    Nothing may be invented where no mask was shipped.
     """
     pos, neg = _cond(9), _cond(4)
     out_pos, out_neg = equalize_cond_lengths(
@@ -370,9 +368,11 @@ def test_equalize_records_the_fold_fact_from_the_original_lengths():
 @pytest.mark.parametrize("rule", ["none", "pad", "pad+mask"])
 def test_a_family_that_keeps_the_pad_keeps_the_shared_scale(rule):
     """Only a family whose cfg-pad forward trims back to stock's own call
-    reads the original pair's fold. One that keeps the pad (Flux, LongCat,
-    Lens) runs every cfg rank on the padded batch, which no single-GPU call
-    makes either, so its fold fact stays true and it keeps the cfg reducer."""
+    reads the original pair's fold. One that kept the pad would run every cfg
+    rank on the padded batch, which no single-GPU call makes either, so its
+    fold fact stays true and it keeps the cfg reducer. A family that pads
+    nothing (Flux, LongCat) leaves an unequal pair to the per-cond dispatch,
+    which drops the reducer itself."""
     latent = None if rule == "none" else torch.zeros(1, 4, 8, 8)
     equalize_cond_lengths(_FakeAdapter(rule), _cond(100), _cond(28), latent)
     assert cfg_dispatch.cfg_pair_folds() is True
@@ -793,6 +793,10 @@ def test_batch_one_reads_the_same_card_on_every_family(monkeypatch):
     assert boogu == _batch_one_refusal(monkeypatch, "ernie")
     assert "[dgxm:P" in boogu and "cfg_pp" in boogu
     assert "CONDConstant" not in boogu
+    # Low memory can split a list the dispatch does not take, so the card names
+    # it; prompts of different length alone never end here.
+    assert "free memory holds the pair" in boogu
+    assert "render with each rank running its own" in boogu
 
 
 def test_only_the_constant_families_are_certain_to_dispatch():
@@ -1147,13 +1151,14 @@ def test_the_fold_rule_processes_each_cond_to_the_latent_batch(monkeypatch):
 
 
 def test_a_cond_this_rule_does_not_model_keeps_the_slice():
-    """An area, a mask or a hook group changes what comfy compares or what a
-    rank alone would patch, so such a cond takes the proved path rather than a
-    guess. The declared constant is read first and is not held back by it."""
+    """A default cond, a gligen patch or a hook group on one side only changes
+    what comfy runs or what a rank alone would patch, so such a cond takes the
+    proved path rather than a guess. The declared constant is read first and is
+    not held back by it."""
     from dgx_monarch.adapters.cfg_dispatch import conds_fold
 
     x_in = torch.zeros(1, 3)
-    for key, value in (("area", [8, 8, 0, 0]), ("mask", torch.ones(1, 8, 8)),
+    for key, value in (("gligen", ("position", object(), None)),
                        ("hooks", object()), ("default", True)):
         conds = [_shape_slot(7, 2.0), _shape_slot(11, 5.0)]
         conds[1][0][key] = value

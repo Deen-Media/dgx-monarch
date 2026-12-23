@@ -79,9 +79,11 @@ class HunyuanAdapter(Adapter):
     # Broad base classes enter dispatch; matches() then enforces the exact list.
     model_base_classes = ("HunyuanImage21", "HunyuanVideo")
     exact_model_base_classes = _HUNYUAN_SUPPORTED_EXACT
-    # TokenRefiner consumes a text-only mask. A joint additive mask has the wrong
-    # shape, so CFG padding uses the dedicated text-mask rule.
-    cfg_cond_padding = "pad+text-mask"
+    # ComfyUI's TokenRefiner divides the text's sum by its row count, mask or no
+    # mask, so a pad row changes the numbers. An unequal prompt pair is not
+    # padded: each cfg rank runs its own conditioning (cfg_dispatch), as one GPU
+    # does.
+    cfg_cond_padding = "none"
 
     def matches(self, base_model) -> bool:
         import comfy.model_base as model_base

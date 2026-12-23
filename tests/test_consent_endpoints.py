@@ -1570,8 +1570,8 @@ def test_the_toggle_holds_when_its_grant_is_not_durable_or_not_written(tmp_path,
 
 
 NOT_RECORDED = ("The toggle is off. Its revoke could not be recorded in the identity-gate ledger, so the "
-                "ledger may still show the standing authorization as granted; check that the ComfyUI output "
-                "directory is writable.")
+                "ledger may still show the standing authorization as granted. The ComfyUI log says why; check that "
+                "the ComfyUI output directory is there and writable.")
 
 
 def _ledger_fsync_fails(tmp_path, monkeypatch):
@@ -1990,7 +1990,7 @@ def test_a_revoke_whose_row_is_not_durable_or_not_written_is_revoked_and_says_so
         gate_ledger_io, "_open_locked", no_space))
     assert (status, body) == (200, {"ok": True, "already": False, "notice": (
         "The consent is revoked. Its revoke could not be recorded in the identity-gate ledger, so the "
-        "ledger may still show it as granted; check that the ComfyUI output directory is writable.")})
+        "ledger may still show it as granted. The ComfyUI log says why; check that the ComfyUI output directory is there and writable.")})
     assert _standing_rows(tmp_path)[2:] == [("rescue-slab", "grant")]
 
 

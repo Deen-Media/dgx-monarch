@@ -16,14 +16,8 @@ from typing import Any
 from ..constants import TRANSITION_HOT_SWAP
 from ..log import get_logger
 from ..mesh_safety import ArtifactBindingError
-from ..transfer_utils import (
-    failure_summary,
-    raise_with_distinct_cause,
-    reconcile_error,
-    safe_call,
-    safe_note,
-)
-from . import dual_open, slab_lifetime, stock_open, store_identity
+from ..transfer_utils import failure_summary, safe_call
+from . import dual_open, resident_ledger, slab_lifetime, stock_open, store_identity
 from .store_hot_swap import (
     _placed_bytes,
     copies_off_the_gpu,
@@ -361,6 +355,7 @@ def lazy_swap_transition(
     t0 = time.perf_counter()
     opened_keys = store_identity.swapped_stat_keys(stored, unet_name, lora_stack)  # before the build reads them
     lazy_failed: BaseException | None = None
+    typed = (UnsupportedModelError, UnbakeRefused, PeerLoadFailureError, RenderCancelledError)
     # Publish refusal before restore/bake can mutate the resident. Any
     # interruption in recovery then leaves this exact slot blocked.
     store._drop_failed.add(slot)
@@ -402,17 +397,6 @@ def lazy_swap_transition(
             request_artifact_identity(unet_name, lora_stack), requested_identity,
             "applying a lazy hot-swap")
         stock_open.guard()
-    except (UnsupportedModelError, UnbakeRefused, PeerLoadFailureError, RenderCancelledError):
-        # A typed launch refusal, peer refusal, cancel, or stack refused before
-        # any weight was written: the resident still holds its old stack intact.
-        if not getattr(getattr(stored, "stock_pin", None), "revoked", False):
-            store._drop_failed.discard(slot)
-        raise
-    except BaseException as exc:
-        stored = None
-        active = None
-        lazy_failed = exc
-    else:
         stored.active_patcher = active
         stored.unbake = record
         _adopt_patch_uuid(stored, active)
@@ -425,6 +409,18 @@ def lazy_swap_transition(
         stored.artifact_stat_keys = opened_keys
         stock_open.publish(stored, build)
         stock_open.adopted(slot, stored)
+    except BaseException as exc:
+        if isinstance(exc, typed) and not getattr(getattr(stored, "stock_pin", None), "revoked", False):
+            # A typed launch refusal, peer refusal, cancel, or stack refused before
+            # any weight was written: the resident still holds its old stack intact.
+            store._drop_failed.discard(slot)
+            raise
+        # Once the reader is revoked the bake may have written, so a cancel or a
+        # refusal costs the resident as any other failure does.
+        stored = None
+        active = None
+        lazy_failed = exc
+    else:
         store._drop_failed.discard(slot)
         _best_effort(
             logger.info, "model store [%s]: %s (lazy un-bake) -- %s loras=%s "
@@ -433,38 +429,13 @@ def lazy_swap_transition(
             time.perf_counter() - t0, t_build, t_swap)
         return active, TRANSITION_HOT_SWAP
     if lazy_failed is not None:
-        _best_effort(
-            logger.warning, "model store [%s]: lazy swap failed (%r); dropping "
-            "the slot for a clean reload", slot, lazy_failed)
+        # Before the drop, and the frames first: a linked error keeps the callers of its
+        # frames alive, and their locals are only reached through this traceback. It goes
+        # too, since clearing leaves the closure the bake's own frame holds the model through.
         _best_effort(slab_lifetime._clear_exception_frames, lazy_failed)
         _best_effort(setattr, lazy_failed, "__traceback__", None)
-        try:
-            store._drop(slot)
-        except BaseException as discard_exc:
-            store._drop_failed.add(slot)
-            evidence = failure_summary(discard_exc)
-            _best_effort(
-                logger.warning, "model store [%s]: lazy-swap discard also failed "
-                "(%s); slot poisoned", slot, evidence)
-            safe_note(
-                lazy_failed,
-                "lazy-swap resident discard also failed; slot poisoned",
-                evidence,
-            )
-            strongest, cause = reconcile_error(
-                lazy_failed,
-                discard_exc,
-                "lazy-swap resident discard also failed",
-            )
-            if strongest is lazy_failed:
-                _best_effort(
-                    slab_lifetime._clear_exception_frames,
-                    discard_exc,
-                )
-                _best_effort(setattr, discard_exc, "__traceback__", None)
-            raise_with_distinct_cause(strongest, cause)
-        store._drop_failed.discard(slot)
-        if (dual_open.current() is not None or isinstance(lazy_failed, ArtifactBindingError)
+        resident_ledger.discard_stopped(store, slot, lazy_failed, "lazy swap", logger)
+        if (dual_open.current() is not None or isinstance(lazy_failed, (ArtifactBindingError, *typed))
                 or not isinstance(lazy_failed, Exception)
                 or (fsdp_plan is not None and fsdp_plan.must_propagate())):
             raise lazy_failed from None

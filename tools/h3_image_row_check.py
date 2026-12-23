@@ -18,9 +18,11 @@ The canary seam "minimax h3 image row calls" holds that these are the calls a
 block makes. ``--checkpoint`` loads a real file through ComfyUI's own loader
 (run it on the hardware it is to vouch for); ``--tiny`` builds a small random
 model and always runs on CPU. ``--self-check`` adds a negative control, a call
-whose rows depend on every row it sees, which the comparison must report
-unequal; the tool exits 2 if it does not. The record is JSON: one row per call and rank with
-``equal`` and ``max_abs_diff``, plus the shape and device it ran on.
+whose rows depend on how many rows it sees, which the comparison must report
+unequal; the tool exits 2 if it does not. The control needs a ``--world`` of 2
+or more, because one rank's rows are the whole stream. The record is JSON: one
+row per call and rank with ``equal`` and ``max_abs_diff``, plus the shape and
+device it ran on.
 
 Usage:
   python tools/h3_image_row_check.py --comfy <ComfyUI dir> --checkpoint <dit.safetensors> \
@@ -150,9 +152,10 @@ def run(h3, model, dtype, latent: tuple[int, int], text_rows: int, world: int,
         "mlp": (x, lambda t, _a: block.mlp(t)),
     }
     if self_check:
-        # A negative control: a call whose rows depend on every row it sees, so the
-        # comparison must report it unequal on some rank.
-        calls["self_check_row_dependent"] = (x, lambda t, _a: t / t.abs().amax())
+        # A negative control: a call whose rows depend on the row count, so the
+        # comparison must report it unequal. A value taken from the rows, such as the
+        # largest, will not do: in BF16 every rank can hold the same one.
+        calls["self_check_row_dependent"] = (x, lambda t, _a: t / t.shape[0])
     record = {"rows": rows, "world": world, "local_rows": local, "latent": list(latent),
               "text_rows": text_rows, "device": str(device), "dtype": str(dtype), "calls": []}
     with torch.inference_mode():
@@ -184,9 +187,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--text-rows", type=int, default=300)
     parser.add_argument("--world", type=_world, default=2, help="the rank count, 1 or more")
     parser.add_argument("--self-check", action="store_true",
-                        help="add a row-dependent call the comparison must report unequal")
+                        help="add a row-dependent call the comparison must report unequal "
+                             "(needs --world 2 or more)")
     parser.add_argument("--out", required=True, help="the JSON record to write")
     args = parser.parse_args(argv)
+    if args.self_check and args.world < 2:
+        parser.error("--self-check needs --world 2 or more: one rank runs the whole stream, "
+                     "so the control has nothing to differ from")
     if args.tiny:
         # The smoke runs on CPU even on a GPU host.
         os.environ["CUDA_VISIBLE_DEVICES"] = ""

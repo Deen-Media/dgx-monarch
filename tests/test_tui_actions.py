@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import types
 
 import pytest
 
@@ -285,8 +286,6 @@ def test_a_recording_row_without_a_numeric_time_is_refused_by_line(tmp_path, row
 
 
 def test_the_ledger_key_names_each_rows_context_in_the_words_of_gate_list(tmp_path, monkeypatch, capsys):
-    from rich.text import Text
-
     from dgx_monarch.cli import main as cli_main
     from dgx_monarch.gate_contexts import ledger_summary
     from dgx_monarch.gate_ledger import GateLedger
@@ -298,7 +297,152 @@ def test_the_ledger_key_names_each_rows_context_in_the_words_of_gate_list(tmp_pa
     assert cli_main.main(["gate", "--list", "--report-dir", str(tmp_path / "ledger")]) == 0
     listed = [line[line.rindex(" ["):] for line in capsys.readouterr().out.splitlines()]
     notices = _press(monkeypatch, _recording(tmp_path, ledger=ledger_summary(ledger.entries())), "l")
-    # Rich markup is how older Textual reads a notice: an unescaped "[topology ...]" vanishes in it.
-    shown = Text.from_markup(notices[0][0]).plain.splitlines()
+    # Read as markup, "[topology ...]" would vanish: the notice goes out as plain text.
+    assert notices[0][1]["markup"] is False
+    shown = notices[0][0].splitlines()
     assert [line[line.rindex(" ["):] for line in shown] == listed == [
         " [topology uly2, slab on, low-RSS auto]", " [topology cfg2, slab on, low-RSS auto]"]
+
+
+def _run_replay(monkeypatch, path, size, look):
+    """Open a replay in the real dashboard and hand the laid-out app to ``look``."""
+    monkeypatch.setenv("TERM", "xterm-256color")
+    app_module = importlib.reload(importlib.import_module("dgx_monarch.tui.app"))
+
+    async def run():
+        app = app_module.DgxmTopApp(replay=path)
+        async with app.run_test(size=size, notifications=True) as pilot:
+            await pilot.pause()
+            for _ in range(2):  # the second drawing knows whether a scroll bar took columns
+                app.redraw()
+                await pilot.pause()
+            return await look(app, pilot)
+
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize("size", [(100, 42), (80, 24), (60, 30)])
+def test_the_newest_event_is_on_the_ticker_however_long_the_others_are(tmp_path, monkeypatch, size):
+    from textual.geometry import Region
+
+    gate = {"kind": "gate", "verdict": "PASS", "origin": "auto_first_use", "run_id": "r" * 32,
+            "model": "sample model.safetensors", "loras": "none", "max_diff": 0.0}
+    events = [{"t": 100 + index, **gate} for index in range(3)]
+    events.append({"t": 104, "kind": "audit_fail", "key": "one\ntwo", "actual": "a" * 64, "expected": "e" * 64})
+    path = _recording(tmp_path)
+    store = RingStore()
+    store.push({"t": 105, "events": events, "hosts": {}, "loops": [], "driver_up": True})
+    store.save(path)
+
+    async def look(app, _pilot):
+        ticker = app.query_one("#ticker")
+        return [strip.text for strip in ticker.render_lines(Region(0, 0, ticker.region.width, ticker.region.height))]
+
+    rows = _run_replay(monkeypatch, path, size, look)[1:-1]
+    assert [row.split()[2] for row in rows] == ["gate", "gate", "gate", "audit_fail"]
+    assert "key=one two" in rows[-1]
+    assert all("..." in row for row in rows)  # each cut says so
+
+
+def test_an_event_row_leaves_out_the_time_only_the_run_summary_reads():
+    from dgx_monarch.tui.view_helpers import event_row
+
+    row = event_row({"kind": "notice", "t": 1100.0, "seq": 3, "phase": "gate", "note": "sample note",
+                     "render_ended_at": 1062.5}, 200, "cyan")
+    assert row.plain.split()[1:] == ["notice", "seq=3", "phase=gate", "note=sample", "note"]
+
+
+def test_a_row_is_cut_by_the_cells_its_characters_take():
+    from rich.cells import cell_len
+
+    from dgx_monarch.tui.view_helpers import summary_row
+
+    row = summary_row("\u5bfa" * 40, 60)  # 40 characters, 80 cells
+    assert row.endswith("...") and 53 <= cell_len(row) <= 55
+    assert summary_row("\u5bfa" * 27, 60) == "\u5bfa" * 27
+
+
+def _toast(key):
+    async def look(app, pilot):
+        from textual.widgets._toast import Toast
+
+        await pilot.press(key)
+        for _ in range(100):
+            await pilot.pause(0.02)
+            if toasts := list(app.query(Toast)):
+                return str(toasts[-1].render())
+        raise AssertionError("no notice was shown")
+
+    return look
+
+
+def test_a_notice_keeps_the_brackets_in_a_file_name(tmp_path, monkeypatch):
+    path = _recording(tmp_path, ledger={"latest": [
+        {"verdict": "PASS", "model": "[v2] sample [fp8].safetensors", "loras": 0}]})
+    shown = _run_replay(monkeypatch, path, (120, 42), _toast("l"))
+    assert "[v2] sample [fp8].safetensors" in shown
+
+
+def test_textuals_own_notice_keeps_its_markup(tmp_path, monkeypatch):
+    # Textual answers Ctrl+C with a notice that sets the key in bold.
+    shown = _run_replay(monkeypatch, _recording(tmp_path), (120, 42), _toast("ctrl+c"))
+    assert shown.splitlines()[-1] == "Press ctrl+q to quit the app"
+
+
+def test_every_notice_the_dashboard_sends_is_plain_text(tmp_path, monkeypatch):
+    path = _recording(tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    def refuse(app_module):
+        monkeypatch.setattr(app_module, "save_new_recording",
+                            lambda *_a: (_ for _ in ()).throw(PermissionError(13, "denied", "[v2].jsonl")))
+
+    sent = [_press(monkeypatch, path, key) for key in "slw"] + [_press(monkeypatch, path, "s", refuse)]
+
+    app_module = importlib.reload(importlib.import_module("dgx_monarch.tui.app"))
+    app = app_module.DgxmTopApp(record=str(tmp_path / "missing" / "[v2].jsonl"))
+    notices: list[tuple[str, dict]] = []
+    app.notify = lambda message, **kwargs: notices.append((message, kwargs))
+    app.poller = types.SimpleNamespace(tick=lambda: 1 / 0, unknown_tick=lambda _error: {"t": 1.0, "events": []})
+    asyncio.run(app.refresh_data())
+    app._saving = True
+    app.action_snapshot()
+    sent.append(notices)
+
+    starts = ["saved 1 ticks", "no gate verdicts", "no worker detail", "recording not saved", "poll failed",
+              "recording stopped", "a save is still running"]
+    flat = [notice for batch in sent for notice in batch]
+    assert [message.startswith(start) for (message, _options), start in zip(flat, starts, strict=True)] == [True] * 7
+    assert [options["markup"] for _message, options in flat] == [False] * 7
+
+
+def test_worker_detail_says_when_it_is_cut(tmp_path, monkeypatch):
+    path = _recording(tmp_path, workers={"node-0001": {"models": {f"entry-{index}": "v" * 20 for index in range(90)}}})
+    shown = _run_replay(monkeypatch, path, (120, 42), _toast("w"))
+    assert shown.rstrip().splitlines()[-1] == "... cut here; press s to save the full detail"
+    from dgx_monarch.tui.view_helpers import worker_detail
+
+    assert worker_detail({"node-0001": {}}) == '{\n "node-0001": {}\n}'
+    assert worker_detail({}) == worker_detail(None) == "no worker detail"
+
+
+def test_an_older_textual_gets_the_brackets_escaped():
+    from rich.text import Text
+
+    from dgx_monarch.tui.view_helpers import plain_notice
+
+    sent = []
+
+    def older(message, *, title="", severity="information", timeout=None):
+        """notify before it had a markup option."""
+        sent.append((message, title))
+
+    def newer(message, *, title="", severity="information", timeout=None, markup=True):
+        """notify as it is now."""
+        sent.append((message, title, markup))
+
+    name = "[v2] sample.safetensors"
+    plain_notice(older, name, title="save")
+    plain_notice(newer, name, title="save")
+    assert Text.from_markup(sent[0][0]).plain == name and sent[0][1] == "save"
+    assert sent[1] == (name, "save", False)

@@ -37,7 +37,7 @@ def bind_factories(pin: Any, held: Any) -> None:
 
 
 class _NativeFiles:
-    """Place a suffix-preserving alias inside the descriptor owner's private directory."""
+    """Place an alias with the file's own name inside the descriptor owner's private directory."""
 
     stat = staticmethod(os.stat)
     fstat = staticmethod(os.fstat)
@@ -55,14 +55,18 @@ class _NativeFiles:
     def __init__(self) -> None:
         self.directory: tempfile.TemporaryDirectory[str] | None = None
         self.owner: Any = None
+        self.stem = "weights"
 
     def open(self, path: str, flags: int) -> int:
+        # ComfyUI puts the path it was given in its load errors, and looks for "lora"
+        # in the file name, so the alias keeps the name the user chose.
+        self.stem = os.path.splitext(os.path.basename(path))[0] or self.stem
         self.owner = open(path, "rb", buffering=0, opener=lambda name, mode: open_regular_file(name))
         return self.owner.fileno()
 
     def alias(self, fd: int, suffix: str) -> str:
         self.directory = tempfile.TemporaryDirectory(prefix="dgxm-stock-")
-        path = os.path.join(self.directory.name, "weights" + suffix)
+        path = os.path.join(self.directory.name, self.stem + suffix)
         os.symlink(f"/proc/{os.getpid()}/fd/{fd}", path)
         return path
 

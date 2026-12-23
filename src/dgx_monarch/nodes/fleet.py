@@ -31,7 +31,7 @@ from ..transfer_utils import (
     reconcile_error,
     safe_note,
 )
-from . import consent_waiver, fleet_price, model_patch_preflight
+from . import consent_waiver, fleet_price, model_patch_preflight, render_rows
 from .abandoned_heal import HealOutcome, heal_abandoned_wedge_once
 from .common import ModelSpec, conditioning_for_wire
 from .fleet_cleanup import (
@@ -40,11 +40,12 @@ from .fleet_cleanup import (
     _close_session_preserving_primary,
     _drain_fleet_collections,
     _FleetPending,
+    _raise_if_cancelled,
     _retire_fleet_audit,
     _retire_fleet_future,
 )
 from .fleet_jobs import MAX_FLEET_JOBS as MAX_FLEET_JOBS
-from .fleet_jobs import WaveResidency, build_jobs
+from .fleet_jobs import WaveResidency, build_jobs, step_bar
 from .fleet_policy import _fleet_worker_policy as _fleet_worker_policy
 from .fleet_policy import _FleetAuthorization as _FleetAuthorization
 from .gate_quarantine_scope import restore_requested_levers
@@ -332,30 +333,18 @@ class DGXMonarchFleetKSampler:
         log.info("fleet: %d jobs across %d GPUs (world-1 each, stock single-GPU math)",
                  len(jobs), world)
 
-        try:
-            from comfy.utils import ProgressBar
-
-            bar = ProgressBar(steps_n * len(jobs))
-        except Exception:
-            bar = None
-        done_steps = {}
-
-        def on_step(job_idx):
-            def _cb(msg):
-                done_steps[job_idx] = msg.get("step", 0)
-                if bar is not None:
-                    bar.update_absolute(sum(done_steps.values()), steps_n * len(jobs))
-            return _cb
-
+        on_step = step_bar(steps_n, len(jobs))
         results: list = [None] * len(jobs)
         job_outputs: list = [None] * len(jobs)
         pending: list = []
         local = box_names.local_actor_indices(handle) if authorization.model_request else ()
         residency: WaveResidency
         wave_abort = threading.Event()
+        wave_timeout_s = 0.0
         for i, job in enumerate(jobs):
             if i % world == 0:
                 wave_abort = threading.Event()
+                wave_timeout_s = 0.0
                 width = min(world, len(jobs) - i)
                 before_lease = fleet_price.preflight(
                     spec, handle, authorization, jobs[i:i + width], local, latent, cfg_v, sampler)
@@ -388,6 +377,9 @@ class DGXMonarchFleetKSampler:
                     "_dgxm_fleet_job": True,
                     "_dgxm_render_id": uuid.uuid4().hex,
                 }
+                # The wave waits for every job, so its longest deadline covers all.
+                wave_timeout_s = max(wave_timeout_s, render_rows.sample_deadline_s(
+                    spec, request, latent, Topology(world=1), steps_n, cfg_v))
                 if authorization.residency_grant is not None:
                     request["_dgxm_fleet_residency_grant"] = copy.deepcopy(
                         authorization.residency_grant)
@@ -427,7 +419,7 @@ class DGXMonarchFleetKSampler:
                 telemetry_fleet.fleet_jobs.start_job(i, entry.rank)
                 if len(pending) == world or i == len(jobs) - 1:
                     _collect_fleet_wave(
-                        handle, pending, results, max(900.0, steps_n * 120.0), len(jobs),
+                        handle, pending, results, wave_timeout_s, len(jobs),
                         job_outputs=job_outputs,
                         latent_template=sampling_contract.latent_without_size_tags(latent),
                         source_latent=source_latent, abort_event=wave_abort,
@@ -456,9 +448,9 @@ class DGXMonarchFleetKSampler:
                      _close_fleet_progress(progress)
                      if not published and progress is not None else None,
                      "fleet progress cleanup after submission failed"),
-                    (lambda _abort=wave_abort: _collect_fleet_wave(
+                    (lambda _abort=wave_abort, _timeout_s=wave_timeout_s: _collect_fleet_wave(
                             handle, pending, results,
-                            max(900.0, steps_n * 120.0), len(jobs), job_outputs=job_outputs,
+                            _timeout_s, len(jobs), job_outputs=job_outputs,
                             latent_template=sampling_contract.latent_without_size_tags(latent),
                             source_latent=source_latent, abort_event=_abort, aborted=True)
                      if pending else None,
@@ -493,6 +485,7 @@ class DGXMonarchFleetKSampler:
                     winner, cause = reconcile_error(exc, cleanup_error, "fleet submission cleanup failed")
                     if winner is not exc:
                         raise_with_distinct_cause(winner, cause)
+                _raise_if_cancelled(wave_abort, exc)
                 raise
 
         return (_aggregate_render_outputs(job_outputs, "Fleet results"),)

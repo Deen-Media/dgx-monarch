@@ -12,6 +12,7 @@ import hashlib
 import math
 import os
 import re
+from typing import Any
 
 from .config_schema import MAX_GPUS_PER_HOST, MAX_WORLD_SIZE
 
@@ -110,6 +111,17 @@ def mesh_cache_key(source: str, comfy_dir: str, cluster: bool) -> tuple:
     if cluster:
         return ("cluster", os.path.realpath(source))
     return ("local", "local")
+
+
+def fleet_key(fleet: Any) -> tuple | None:
+    """The key this fleet is cached under, from its handle or as given; None
+    where there is no handle or it names no configuration. A fresh fleet on
+    the same configuration has the key of the one it replaces."""
+    if isinstance(fleet, tuple):
+        return fleet
+    config = getattr(fleet, "config", None)
+    source = getattr(config, "source", None)
+    return mesh_cache_key(source, "", bool(getattr(config, "hosts", ()))) if isinstance(source, str) else None
 
 
 def detect_comfy_dir(explicit: str = "") -> str:
@@ -300,7 +312,14 @@ def get_off_loop(future, timeout_s: float, thread_name: str = "dgxm-await"):
     Preserve the future's timeout and add ``FUTURE_GET_JOIN_MARGIN_S`` to the
     thread join, so the join cannot replace the future's typed timeout. RPC
     callers treat that timeout as an ambiguous mutation.
+
+    An operator may set a deadline to inf (``DGXM_SAMPLE_TIMEOUT``), and both
+    Monarch and ``Thread.join`` refuse that value. Such a wait is as long as
+    the join can be, about 292 years.
     """
+    import threading
+
+    timeout_s = min(timeout_s, threading.TIMEOUT_MAX - FUTURE_GET_JOIN_MARGIN_S)
     return run_blocking_off_loop(
         lambda: future.get(timeout=timeout_s), timeout_s + FUTURE_GET_JOIN_MARGIN_S,
         thread_name)

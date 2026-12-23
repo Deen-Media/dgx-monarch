@@ -446,9 +446,9 @@ class GPUWorker(RDMAHandoffMixin, FsdpGateCycleMixin, CancellableSampleMixin, Va
 
     @endpoint
     async def renew_client_lease(self, lease_s: float) -> None:
-        # Plain @endpoint for the same reason as status(): instant, lock-free,
-        # and touching no worker state, so a client heartbeat can never queue
-        # behind a render. The reaper it holds off runs on its own thread.
+        # Plain @endpoint because it is instant, lock-free, and touches no
+        # worker state, so a client heartbeat can never queue behind a render.
+        # The reaper it holds off runs on its own thread.
         actor_lifetime.renew(lease_s)
 
     @concurrent_endpoint

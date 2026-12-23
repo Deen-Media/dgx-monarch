@@ -13,6 +13,7 @@ import tomllib
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -211,6 +212,60 @@ def test_config_parent_refuses_an_unsafe_intermediate_directory(tmp_path: Path):
         setup_config_parent.prepare_config_parent(unsafe / "private")
 
     assert not (unsafe / "private").exists()
+
+
+def _group_of(monkeypatch, *members: str) -> None:
+    """Every group holds this account, and ``members`` too, whatever accounts the test machine has."""
+    owner = SimpleNamespace(pw_name="operator", pw_gid=os.getegid())
+    monkeypatch.setattr("pwd.getpwuid", lambda _uid: owner)
+    monkeypatch.setattr("pwd.getpwall", lambda: [owner])
+    monkeypatch.setattr("grp.getgrgid", lambda _gid: SimpleNamespace(gr_mem=["operator", *members]))
+
+
+def test_only_the_config_folder_admits_its_owners_private_group(tmp_path: Path, monkeypatch):
+    folder = tmp_path / "config"
+    folder.mkdir(mode=0o700)
+    folder.chmod(0o775)
+    _group_of(monkeypatch)
+
+    setup_config_parent.prepare_config_parent(folder, private_group_ok=True)
+    assert setup_config_parent.config_parent_blocker(folder) is None
+    with pytest.raises(OSError, match="unsafe"):
+        setup_config_parent.prepare_config_parent(folder)
+    with pytest.raises(setup_config_lock.SetupConfigLockUnavailable):
+        with setup_config_lock.SetupConfigLock(tmp_path / "cluster.toml", state_root=folder):
+            pass
+
+    _group_of(monkeypatch, "another-user")
+    with pytest.raises(OSError, match="unsafe"):
+        setup_config_parent.prepare_config_parent(folder, private_group_ok=True)
+    assert setup_config_parent.config_parent_blocker(folder) == "config_folder_writable_by_others"
+
+
+def test_the_config_folder_check_creates_nothing_and_accepts_a_folder_setup_would_make(tmp_path: Path):
+    missing = tmp_path / "new" / "deeper"
+    assert setup_config_parent.config_parent_blocker(missing) is None
+    assert not (tmp_path / "new").exists()
+
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o1777)
+    # The sticky bit keeps other accounts from replacing a folder made here, but not from adding files beside it.
+    assert setup_config_parent.config_parent_blocker(shared / "mine") is None
+    assert setup_config_parent.config_parent_blocker(shared) == "config_folder_writable_by_others"
+
+
+def test_the_config_folder_check_names_a_folder_this_account_cannot_use(tmp_path: Path, monkeypatch):
+    (tmp_path / "file").write_text("not a folder", encoding="utf-8")
+    assert setup_config_parent.config_parent_blocker(tmp_path / "file" / "config") == "config_folder_unusable"
+
+    monkeypatch.setattr(setup_config_parent.os, "access", lambda *_args, **_kwargs: False)
+    assert setup_config_parent.config_parent_blocker(tmp_path) == "config_folder_unusable"
+    assert setup_config_parent.config_parent_blocker(tmp_path / "new") == "config_folder_unusable"
+    monkeypatch.undo()
+    assert setup_config_parent.config_parent_blocker(tmp_path) is None
+    monkeypatch.setattr(setup_config_parent.os, "geteuid", lambda: tmp_path.stat().st_uid + 1)
+    assert setup_config_parent.config_parent_blocker(tmp_path) == "config_folder_unusable"
 
 
 def test_config_parent_fd_handoff_preserves_primary_and_closes_children(tmp_path: Path, monkeypatch):
@@ -2492,3 +2547,252 @@ def test_a_repeated_artifact_survives_the_cli_build_then_supplied_plan_path(
     assert (tmp_path / "cluster.toml").exists() is apply
     request = setup_cli.request_from_args(args)
     assert request.artifacts == ("models/a.safetensors",)
+
+
+def _host_replies(monkeypatch, tmp_path: Path, second: object, **changes):
+    """Run the CLI's own path over two hosts: the first answers, the second replies with ``second``."""
+    from dgx_monarch.cli import setup_cli
+    from test_setup_cli import _args
+
+    def run(_config, host, _script, *, timeout):
+        reply = _payload() if host.name == "spark-a" else second
+        if isinstance(reply, BaseException):
+            raise reply
+        if isinstance(reply, int):
+            return subprocess.CompletedProcess([], reply, "", "no route to host")
+        return subprocess.CompletedProcess([], 0, setup_probe._MARKER + json.dumps(reply) + "\n", "")
+
+    changed: list[str] = []
+
+    def execute(request):
+        changed.append("services")
+        return _successful_services(request)
+
+    monkeypatch.setattr(setup_command, "SetupOps", lambda _ops=_ops(run, execute_services=execute): _ops)
+    values = {
+        "setup_config_path": str(tmp_path / "cluster.toml"), "profile": "balanced", "fabric_profile": None,
+        "comfy_dir": "", **changes,
+    }
+    return setup_cli.run(_args(**values)), changed
+
+
+_NO_INTERPRETER = {"schema": 1, "python_available": False, "artifacts": []}
+
+
+@pytest.mark.parametrize(
+    ("second", "expected"),
+    [
+        (255, ["fabric_profile_not_inferred", "host_2_probe_failed"]),
+        (subprocess.TimeoutExpired("ssh", 300), ["fabric_profile_not_inferred", "host_2_transport_unavailable"]),
+        (_NO_INTERPRETER, ["fabric_profile_not_inferred", "host_2_python_unavailable"]),
+        ({**_payload(), "link_layers": []}, ["fabric_profile_not_inferred", "host_2_rdma_port_not_active"]),
+        ({**_payload(), "link_layers": ["InfiniBand"]}, ["fabric_profile_not_inferred"]),
+    ],
+    ids=["unreachable", "timeout", "no-interpreter", "no-active-port", "other-link-layer"],
+)
+def test_a_host_that_leaves_the_fabric_open_is_named_in_the_plan(
+    tmp_path: Path, monkeypatch, capsys, second: object, expected: list[str],
+):
+    code, _changed = _host_replies(monkeypatch, tmp_path, second, json=True)
+
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 0 and payload["status"] == "planned"
+    assert payload["plan"]["blockers"] == expected
+    assert payload["plan"]["ready"] is False
+    assert [item["blocker"] for item in payload["plan"]["remediations"]] == expected
+
+    code, changed = _host_replies(monkeypatch, tmp_path, second, apply=True, yes=True, install_service=True)
+
+    output = capsys.readouterr().out
+    assert code == 2 and "result: readiness_blocked" in output
+    assert all(blocker in output for blocker in expected)
+    assert changed == [] and not (tmp_path / "cluster.toml").exists()
+
+
+def test_a_named_fabric_profile_still_plans_without_an_active_port(tmp_path: Path, monkeypatch, capsys):
+    idle = {**_payload(), "link_layers": []}
+    code, _changed = _host_replies(monkeypatch, tmp_path, idle, fabric_profile="generic-roce", json=True)
+
+    plan = json.loads(capsys.readouterr().out)["plan"]
+    assert code == 0 and plan["blockers"] == [] and plan["fabric_profile"] == "generic-roce"
+
+
+def test_an_unanswered_host_does_not_read_as_hardware_that_rules_the_profile_out(
+    tmp_path: Path, monkeypatch, capsys,
+):
+    receipt = tmp_path / "receipt.json"
+    code, changed = _host_replies(
+        monkeypatch, tmp_path, 255, profile="advanced", fabric_profile="generic-roce", json=True,
+        apply=True, yes=True, receipt=str(receipt),
+    )
+
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 2 and changed == []
+    assert payload["plan"]["blockers"] == ["host_2_probe_failed", "profile_hardware_not_observed"]
+    assert payload["receipt"]["selection"]["profile"] == "advanced"
+    assert {step["name"]: step["status"] for step in payload["receipt"]["steps"]}["profile_compile"] == "failed"
+
+    no_torch = {
+        **_payload(), "torch_version": None, "cuda_available": None, "gpu_count": None, "integrated": None,
+        "gpu_models": [],
+    }
+    for second in (255, no_torch):  # a dry run shows the plan, like any other blocked dry run
+        code, _changed = _host_replies(
+            monkeypatch, tmp_path, second, profile="advanced", fabric_profile="generic-roce", json=True,
+        )
+        plan = json.loads(capsys.readouterr().out)["plan"]
+        assert code == 0 and plan["ready"] is False and plan["profile"]["name"] == "balanced"
+        assert "profile_hardware_not_observed" in plan["blockers"]
+
+    discrete = {**_payload(), "integrated": False}
+    code, _changed = _host_replies(
+        monkeypatch, tmp_path, discrete, profile="advanced", fabric_profile="generic-roce", json=True,
+    )
+    assert code == 2 and json.loads(capsys.readouterr().out)["error"]["code"] == "profile_refused"
+
+
+def _install(tmp_path: Path, folder: Path):
+    """Apply with a service install through the real config writer; return the outcome and the service calls."""
+    runner, _calls = _runner()
+    services: list[str] = []
+
+    def execute(request):
+        services.append("services")
+        return _successful_services(request)
+
+    outcome = setup_command.run_setup(
+        _request(tmp_path, config_path=folder / "cluster.toml", apply=True, assume_yes=True, install_service=True),
+        ops=_ops(runner, execute_services=execute),
+    )
+    return outcome, services
+
+
+def test_setup_writes_into_a_config_folder_of_the_accounts_private_group(tmp_path: Path, monkeypatch):
+    """A 0002 umask makes ~/.config/dgx-monarch 0775 by a group of its owner only: nobody else can write it."""
+    parent = tmp_path / "config"
+    folder = parent / "dgx-monarch"
+    folder.mkdir(parents=True)
+    parent.chmod(0o775)
+    folder.chmod(0o775)
+    _group_of(monkeypatch)
+
+    outcome, services = _install(tmp_path, folder)
+
+    assert outcome.status == "succeeded", outcome.failure
+    assert outcome.plan.blockers == () and services == ["services"]
+    assert stat.S_IMODE((folder / "cluster.toml").stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize(
+    ("case", "blocker"),
+    [
+        ("open-folder", "config_folder_writable_by_others"),
+        ("open-parent", "config_folder_writable_by_others"),
+        ("shared-group", "config_folder_writable_by_others"),
+        ("linked", "config_folder_linked"),
+        ("file", "config_folder_unusable"),
+    ],
+)
+def test_an_unsafe_config_folder_blocks_the_plan_before_any_service_change(
+    tmp_path: Path, monkeypatch, case: str, blocker: str,
+):
+    parent = tmp_path / "config"
+    folder = parent / "dgx-monarch"
+    folder.mkdir(parents=True)
+    _group_of(monkeypatch, "another-user")
+    if case == "open-folder":
+        folder.chmod(0o777)
+    elif case == "open-parent":
+        folder.rmdir()
+        parent.chmod(0o777)
+    elif case == "shared-group":
+        folder.chmod(0o775)
+    elif case == "file":
+        folder.rmdir()
+        folder.write_text("not a folder", encoding="utf-8")
+    else:
+        (tmp_path / "linked").symlink_to(parent)
+        folder = tmp_path / "linked" / "dgx-monarch"
+
+    outcome, services = _install(tmp_path, folder)
+
+    assert services == []
+    assert outcome.failure == "readiness_blocked"
+    assert outcome.plan.blockers == (blocker,)
+    assert not (folder / "cluster.toml").exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads and enters a folder whatever its mode")
+@pytest.mark.parametrize(
+    ("closed", "mode"),
+    [("above", 0o311), ("above", 0o444), ("above", 0o600), ("above/config", 0o444), ("above/config", 0o600)],
+)
+def test_a_folder_this_account_cannot_read_or_enter_blocks_the_plan_with_its_own_reason(
+    tmp_path: Path, monkeypatch, capsys, closed: str, mode: int,
+):
+    """Setup cannot even look for the file below a folder it cannot enter; the action has to say what is missing."""
+    folder = tmp_path / "above" / "config"
+    folder.mkdir(parents=True)
+    folder.chmod(0o700)
+    (tmp_path / closed).chmod(mode)
+    try:
+        with pytest.raises(PermissionError):
+            setup_config_parent.prepare_config_parent(folder, private_group_ok=True)
+            (folder / "cluster.toml").write_text("", encoding="utf-8")
+        code, _changed = _host_replies(
+            monkeypatch, tmp_path, _payload(), setup_config_path=str(folder / "cluster.toml"), json=True,
+        )
+    finally:
+        (tmp_path / closed).chmod(0o700)
+
+    plan = json.loads(capsys.readouterr().out)["plan"]
+    assert code == 0 and plan["ready"] is False and plan["blockers"] == ["config_folder_unusable"]
+    action = plan["remediations"][0]["action"]
+    assert "be able to read, write and enter it" in action
+    assert "every part of the path above it must be a folder this account can read and enter" in action
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root enters a folder whatever its mode")
+def test_a_linked_folder_that_hides_the_config_blocks_the_plan_as_linked(tmp_path: Path, monkeypatch, capsys):
+    folder = tmp_path / "real"
+    folder.mkdir()
+    folder.chmod(0o600)
+    (tmp_path / "linked").symlink_to(folder)
+    try:
+        code, _changed = _host_replies(
+            monkeypatch, tmp_path, _payload(), setup_config_path=str(tmp_path / "linked" / "cluster.toml"), json=True,
+        )
+    finally:
+        folder.chmod(0o700)
+
+    plan = json.loads(capsys.readouterr().out)["plan"]
+    assert code == 0 and plan["ready"] is False and plan["blockers"] == ["config_folder_linked"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file whatever its mode")
+@pytest.mark.parametrize("second", [_payload(), 255], ids=["every-host-answers", "a-host-is-silent"])
+def test_a_config_that_cannot_be_read_in_a_sound_folder_is_not_shown_as_new(
+    tmp_path: Path, monkeypatch, capsys, second: object,
+):
+    """A blocker that says nothing about the folder does not excuse the unread file."""
+    (tmp_path / "cluster.toml").write_text("", encoding="utf-8")
+    (tmp_path / "cluster.toml").chmod(0)
+
+    code, _changed = _host_replies(monkeypatch, tmp_path, second, json=True)
+
+    assert code == 1 and json.loads(capsys.readouterr().out)["error"]["code"] == "setup_failed"
+
+
+def test_a_supplied_plan_is_refused_when_its_config_folder_became_unsafe(tmp_path: Path):
+    runner, _calls = _runner()
+    folder = tmp_path / "config"
+    folder.mkdir(mode=0o700)
+    preview = _request(tmp_path, config_path=folder / "cluster.toml")
+    ops = _ops(runner)
+    plan = setup_command.build_setup_plan(preview, ops=ops)
+    folder.chmod(0o777)
+
+    with pytest.raises(ValueError, match="does not match"):
+        setup_command.run_setup(replace(preview, apply=True, assume_yes=True), ops=ops, plan=plan)
+
+    assert not (folder / "cluster.toml").exists()

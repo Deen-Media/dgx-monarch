@@ -11,6 +11,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from ..cli.private_group import make_private_directories
 from ..config_schema import canonical_driver_origin
 from . import preview_storage
 from .contracts import (
@@ -45,9 +46,9 @@ def private_directory(path: Path) -> Path:
     for parent in [*reversed(path.parents), path]:
         if parent.is_symlink():
             raise StudioError("unsafe_state", "State directories cannot be symlinks.")
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    make_private_directories(path)
     info = path.stat()
-    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
         raise StudioError("unsafe_state", "State directory must belong to this user with mode 0700.")
     return path
 

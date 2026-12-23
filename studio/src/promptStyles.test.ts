@@ -106,7 +106,7 @@ const workspace = new Function(
   'initial',
   'moveStyle',
   `'use strict';
-  let draft = initial, undoDraft = null, workflowId = '', dirty = false, error = '', notice = '';
+  let draft = initial, undoDraft = null, undoWorkflowId = '', workflowId = '', dirty = false, error = '', notice = '';
   let bindings = [], connections = [], bindingErrors = [], rawWorkflow = '';
   const changes = [], guard = { edit: (change) => changes.push(change) };
   const submission = { preview: { id: 'reviewed' } };

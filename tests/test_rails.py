@@ -205,8 +205,9 @@ def test_dgxm_top_reads_the_counters_and_ignores_the_link_state(monkeypatch):
         "rail_state": {"rail0": {"state": "ACTIVE", "phys_state": "5: LinkUp"},
                        "rail1": {"state": "1: DOWN", "phys_state": "3: Disabled"}},
     }})
+    # One reading has no interval, so its rate is unknown, never an idle 0.
     assert poller.tick()["hosts"]["driver"]["rails"] == {
-        "rail0": {"rx_gbs": 0.0, "tx_gbs": 0.0}}
+        "rail0": {"rx_gbs": None, "tx_gbs": None}}
 
 
 def test_dgxm_top_times_a_rate_by_the_reading_stamps():
@@ -228,7 +229,72 @@ def test_dgxm_top_times_a_rate_by_the_reading_stamps():
                                     at, read_mono=read_mono)
         rates.append(sample["mlx5_0/1"]["rx_gbs"])
 
-    assert rates == [0.0, 2.0, 1.0, 1.0, 0.0, 2.0]
+    assert rates == [None, 2.0, 1.0, 1.0, 1.0, 2.0]
+
+
+def test_a_busy_rail_keeps_its_rate_while_the_route_serves_its_cached_reading(monkeypatch):
+    # The route's cache is a second old counted from the end of a refresh, so a
+    # poll one second after the last one gets the same reading again.
+    from types import SimpleNamespace
+
+    from dgx_monarch.nodes import routes
+    from dgx_monarch.tui import data
+
+    now = [100.0]
+    clock = SimpleNamespace(time=lambda: now[0], monotonic=lambda: now[0])
+    monkeypatch.setattr(routes, "time", clock)
+    monkeypatch.setattr(data, "time", clock)
+    monkeypatch.setattr(routes, "_TELEMETRY_CACHE", {
+        "t": 0.0, "data": None, "inflight": False, "generation": 0})
+    refreshes = []
+
+    def refresh():
+        refreshes.append(now[0])
+        reading = {"host": "box", "rails_m": now[0],
+                   "rails": {"r0": {"rx_bytes": 10e9 * now[0], "tx_bytes": 0}}}
+        now[0] += 0.15
+        return {"driver_host": reading}
+
+    monkeypatch.setattr(routes, "_telemetry_uncached", refresh)
+    poller = data.Poller(loops=())
+    monkeypatch.setattr(poller, "_driver_telemetry", routes._telemetry)
+    rates = []
+    for second in range(8):
+        now[0] = 100.0 + second
+        rates.append(poller.tick()["hosts"]["box"]["rails"]["r0"]["rx_gbs"])
+
+    assert len(refreshes) == 4  # every second poll met the cache
+    assert rates[2:] == [pytest.approx(10.0)] * 6
+    assert rates[:2] == [None, None]
+
+
+def test_a_repeated_reading_goes_unknown_once_nobody_reads_the_box():
+    # The driver keeps serving a Worker's last row after that Worker stops
+    # answering. Its last rate must not stay on screen as if it were live.
+    from dgx_monarch.tui.data import Poller
+
+    def rate(poller, at, read_mono, rx):
+        return poller._rail_rates("box", {"r0": {"rx_bytes": rx, "tx_bytes": 0}}, at, read_mono)["r0"]["rx_gbs"]
+
+    poller = Poller(loops=())
+    rate(poller, 100.0, 50.0, 0)
+    assert rate(poller, 101.0, 51.0, 2e9) == 2.0
+    assert [rate(poller, at, 51.0, 2e9) for at in (102.0, 104.0, 104.5, 160.0)] == [2.0, 2.0, None, None]
+    assert rate(poller, 161.0, 111.0, 62e9) == 1.0  # over the box's own 60 s
+
+    slow = Poller(loops=(), interval=10.0)  # three polls, as the shared freshness rule counts
+    rate(slow, 100.0, 50.0, 0)
+    assert rate(slow, 110.0, 60.0, 20e9) == 2.0
+    assert [rate(slow, at, 60.0, 20e9) for at in (120.0, 140.0, 150.0)] == [2.0, 2.0, None]
+
+
+def test_a_counter_that_went_back_has_no_rate():
+    from dgx_monarch.tui.data import Poller
+
+    poller = Poller(loops=())
+    rates = [poller._rail_rates("box", {"r0": {"rx_bytes": rx, "tx_bytes": rx}}, at, read)["r0"]
+             for at, read, rx in ((1.0, 900.0, 5e9), (2.0, 3.0, 1e9), (3.0, 4.0, 1e9))]
+    assert rates[1:] == [{"rx_gbs": None, "tx_gbs": None}, {"rx_gbs": 0.0, "tx_gbs": 0.0}]
 
 
 def test_dgxm_top_reads_the_stamp_from_the_payload(monkeypatch):

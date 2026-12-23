@@ -415,7 +415,8 @@ async function refreshOnce(root, zones) {
         const box = el("div", "font-size:11px;opacity:.8;margin:6px 0;");
         for (const ev of events) {
             const when = new Date(ev.t * 1000).toLocaleTimeString();
-            const body = Object.entries(ev).filter(([k]) => !["t", "kind"].includes(k))
+            // render_ended_at is a clock time for the run summary of dgxm top, not a row to read.
+            const body = Object.entries(ev).filter(([k]) => !["t", "kind", "render_ended_at"].includes(k))
                 .map(([k, v]) => `${k}=${v}`).join(" ");
             box.appendChild(el("div", ev.kind === "quarantine" || ev.kind === "audit_fail" ||
                 ev.kind === "uma_reserve_breach"
@@ -488,7 +489,8 @@ async function refreshOnce(root, zones) {
             });
             const body = await r.json().catch(() => ({}));
             if (r.ok && body.ok) {
-                actionState.recycle.label = "mesh reset ✓";
+                actionState.recycle.label = body.others_attached
+                    ? "mesh reset ✓; another stays attached" : "mesh reset ✓";
             } else if (r.status === 409 && body.retryable &&
                        body.status === "active_work") {
                 actionState.recycle.label = "render session active; wait";

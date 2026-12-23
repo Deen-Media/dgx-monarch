@@ -60,7 +60,6 @@ def _walk_trusted_path(
         untrusted_error=untrusted_error, unavailable_error=unavailable_error)
     pending = list(target.parts[1:])
     hops = 0
-    seen_links: set[tuple[int, int]] = set()
     while pending:
         part = pending.pop(0)
         if part in ("", "."):
@@ -77,11 +76,11 @@ def _walk_trusted_path(
         except OSError as exc:
             raise unavailable_error("Driver Python interpreter is unavailable.") from exc
         if stat.S_ISLNK(st.st_mode):
+            # The hop limit alone ends a loop. A link met twice need not be one: a linked folder
+            # can hold an interpreter link whose own text goes through the same folder link.
             hops += 1
-            link_id = (st.st_dev, st.st_ino)
-            if hops > _MAX_SYMLINK_HOPS or link_id in seen_links or st.st_uid not in allowed_uids:
+            if hops > _MAX_SYMLINK_HOPS or st.st_uid not in allowed_uids:
                 raise untrusted_error("Driver Python interpreter is not owner-controlled.")
-            seen_links.add(link_id)
             _check_trusted_directory(
                 current, allowed_uids, strict=True, others_can_write=others_can_write,
                 untrusted_error=untrusted_error, unavailable_error=unavailable_error)

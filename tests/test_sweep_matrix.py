@@ -161,6 +161,18 @@ def test_every_example_config_key_reaches_the_loader():
     assert {"sol_kernels", "mem_floor_gib", "video_timeout_s", "toggles"} <= set(data)
 
 
+def test_the_example_config_says_what_an_absent_template_folder_does(tmp_path):
+    # Its comment promised a skip, while a missing folder fails the conversion
+    # and leaves the matrix without cells.
+    from benchmark.sweep import convert
+
+    text = (REPO / "benchmark" / "sweep" / "sweep.example.toml").read_text()
+    comment = " ".join(line.lstrip("# ") for line in
+                       text.split("template_dirs =")[0].splitlines()[-4:])
+    _graphs, failed = convert.convert_dir([tmp_path / "gone"], tmp_path / "graphs", lambda _node: [])
+    assert failed and "A missing one is a failure" in comment and "skipped" not in comment
+
+
 def test_the_example_config_reaches_every_committed_template():
     # A template dir the config leaves out is never read, and a LoRA template
     # with no entry runs its lora-off cell only: both cut the sweep down in

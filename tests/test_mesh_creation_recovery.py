@@ -261,7 +261,7 @@ def test_a_cluster_file_edit_still_replaces_the_fleet(isolated_mesh_runtime, mon
     key = mesh._mesh_cache_key(str(path), "/fake/comfy", True)
     stopped = []
     handle = types.SimpleNamespace(
-        defunct=False, config_mtime=0.0, config_fingerprint=mesh.config_fingerprint(path),
+        defunct=False, config_fingerprint=mesh.config_fingerprint(path),
         n_hosts=1, gpus_per_host=1, comfy_dir="/fake/comfy",
         shutdown=lambda timeout_s, stop_timeout_s=None, _refuse_at_exit=False: stopped.append(
             (timeout_s, stop_timeout_s)))
@@ -279,6 +279,73 @@ def test_a_cluster_file_edit_still_replaces_the_fleet(isolated_mesh_runtime, mon
     with pytest.raises(RuntimeError, match="replacement attach reached"):
         mesh.get_mesh(config_path=str(path), mode="cluster")
     assert stopped == [(30, PROC_STOP_DEFAULT_S)]  # the config-change stop keeps the bound
+
+
+@pytest.fixture
+def local_mesh_with_real_configs(isolated_mesh_runtime, monkeypatch, tmp_path):
+    """Local fleets as stand-ins, with the real search, reader and Init node; no file in the search order."""
+    from dgx_monarch import config as config_module
+    from dgx_monarch.nodes import init as init_module
+
+    monkeypatch.setattr(mesh, "spawn_worker_fleet", lambda *args: _spawn_returning(_ProcMesh())(*args))
+    monkeypatch.setattr(mesh.mesh_helpers, "start_client_lease", lambda: True)
+    monkeypatch.setattr(mesh, "find_config_path", config_module.find_config_path)
+    monkeypatch.setattr(mesh, "local_config", config_module.local_config)
+    monkeypatch.setattr(config_module, "default_config_paths", lambda: [tmp_path / "searched.toml"])
+
+    def init(path):
+        (spec,) = init_module.DGXMonarchInit().init(
+            topology="auto", mode="local", config_path=str(path), gpus_per_host=1)
+        return spec.handle
+
+    return init
+
+
+_NAMED = "[worker_args]\nreserve_vram_gb = 20.0\numa_reserve_gb = 30.0\n[monarch]\nstartup_timeout_s = 90\n"
+
+
+@pytest.mark.parametrize("searched", ["", "[worker_args]\nreserve_vram_gb = 1.0\n"],
+                         ids=["none-found", "another-found"])
+def test_a_retired_local_mesh_respawns_on_the_file_the_init_node_named(
+    local_mesh_with_real_configs, tmp_path, searched,
+):
+    """ComfyUI serves the Init node's cached mesh after a Reset, so only the handle can say
+    which file that node named; the default search finds another file or none."""
+    named = tmp_path / "named.toml"
+    named.write_text(_NAMED, encoding="utf-8")
+    if searched:
+        (tmp_path / "searched.toml").write_text(searched, encoding="utf-8")
+
+    first = local_mesh_with_real_configs(named)
+    assert first.config.worker_args == {"reserve_vram_gb": 20.0, "uma_reserve_gb": 30.0}
+    for _reset in range(2):  # the second respawn starts from the same cached handle
+        mesh.ensure_live(first).recycle_detailed()
+        fresh = mesh.ensure_live(first)
+        assert fresh is not first and not fresh.defunct
+        assert fresh.config == first.config
+        assert fresh.config.monarch.startup_timeout_s == 90
+        assert fresh.config_fingerprint == first.config_fingerprint
+    assert mesh.ensure_live(first) is fresh
+
+
+def test_a_reused_local_mesh_respawns_on_the_file_named_last(local_mesh_with_real_configs, tmp_path):
+    """Two files with the same settings share one fleet; the one a later Init named is the one in use."""
+    before, after = tmp_path / "before.toml", tmp_path / "after.toml"
+    for path in (before, after):
+        path.write_text(_NAMED, encoding="utf-8")
+    handle = local_mesh_with_real_configs(before)
+    assert local_mesh_with_real_configs(after) is handle
+    before.unlink()
+    handle.recycle_detailed()
+    assert mesh.ensure_live(handle).config == handle.config
+
+
+def test_a_local_mesh_that_named_no_file_still_respawns_on_the_searched_one(local_mesh_with_real_configs, tmp_path):
+    (tmp_path / "searched.toml").write_text(_NAMED, encoding="utf-8")
+    handle = local_mesh_with_real_configs("")
+    handle.recycle_detailed()
+    assert mesh.ensure_live(handle).config == handle.config
+    assert handle.config.worker_args["reserve_vram_gb"] == 20.0
 
 
 def test_local_worker_args_fingerprint_tracks_values_not_order():

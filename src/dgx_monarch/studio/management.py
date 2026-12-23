@@ -126,8 +126,9 @@ class Management:
         prior = recording_bytes(path) if external and path.exists() else b""
         if external and (not plan or hashlib.sha256(prior).hexdigest() != plan["prior_sha256"]):
             raise StudioError("recording_changed", "Append destination changed after review.", 409)
-        poller = RecordedPoller(loops=[])
+        poller = RecordedPoller(loops=[], interval=parameters["interval_s"])
         retained, size = 0, len(prior)
+        stopped: dict[str, str] = {}
         sha = hashlib.sha256(prior)
         receipt = {"source": "telemetry_recording", "recording_id": recording_id, "samples": 0, "complete": False}
         self.store.update("operations", operation_id, {"receipt": receipt})
@@ -154,6 +155,9 @@ class Management:
                     separator = "\n" if index == 0 and prior and not prior.endswith(b"\n") else ""
                     line = (separator + canonical(tick) + "\n").encode()
                     if size + len(line) > RECORD_BYTES:
+                        stopped = {"stop_reason": "byte_limit", "message":
+                                   f"The recording reached its {RECORD_BYTES // (1024 * 1024)} MiB limit after "
+                                   f"{retained} of {parameters['samples']} samples; it keeps those."}
                         break
                     if os.fstat(stream.fileno()).st_size != size:
                         raise StudioError("recording_changed", "Another writer changed the recording.", 409)
@@ -168,7 +172,7 @@ class Management:
         finally:
             record = self.store.update("recordings", recording_id,
                                        {"sha256": sha.hexdigest(), "samples": retained + len(prior.splitlines()), "bytes": size,
-                                        "complete": retained == parameters["samples"]})
+                                        "complete": retained == parameters["samples"], **stopped})
             receipt = {"source": "telemetry_recording", "recording_id": recording_id, **record}
             self.store.update("operations", operation_id, {"receipt": receipt})
         return "succeeded" if record["complete"] else "unknown", receipt

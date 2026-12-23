@@ -659,11 +659,9 @@ def test_the_panel_rates_equal_dgxm_tops_for_the_same_two_readings():
         "out = samples.map(([at, rails]) => tracker.update('box', rails, at, at * 1000)).at(-1);")
     aliases = {"rocep1s0f0": "f0", "roceP2p1s0f0": "P2p"}
     assert set(tui) == {aliases[dev] for dev in panel}
-    # Non-reset counters match dgxm top; a counter reset (1_000 -> 500) reads
-    # unknown (None) in the panel per the presentation contract, while top clamps to 0.
+    # A counter reset (1_000 -> 500) reads unknown (None) in both, per the presentation contract.
     assert panel["rocep1s0f0"]["rx_gbs"] == pytest.approx(tui["f0"]["rx_gbs"])
-    assert panel["rocep1s0f0"]["tx_gbs"] is None
-    assert tui["f0"]["tx_gbs"] == 0.0
+    assert panel["rocep1s0f0"]["tx_gbs"] is None and tui["f0"]["tx_gbs"] is None
     assert panel["roceP2p1s0f0"] == pytest.approx(tui["P2p"])
 
 

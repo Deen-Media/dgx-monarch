@@ -117,7 +117,7 @@ class MeshHandle:
     attention: str = "TORCH_FLASH"
     setup_generation: int = 0
     setup_cleanup_state: mesh_setup.SetupCleanupState | None = None
-    config_mtime: float = 0.0         # cluster.toml mtime at attach; nothing reads it
+    asked_config_path: str = ""       # config_path as asked; a local config records no source
     config_fingerprint: str = "local"
     defunct: bool = False             # the fleet died or was retired; evicted from cache
     replacement_blocked: str | None = None
@@ -434,13 +434,8 @@ def get_mesh(
             raise MeshAttachError(str(exc)) from exc
     proposed_world = n_hosts * gph
     mesh_helpers.run_mesh_preflight(mesh_preflight, config, proposed_world)
-    config_mtime = 0.0
     config_digest = "local"
     if resolved is not None:
-        try:
-            config_mtime = os.path.getmtime(resolved)
-        except OSError:
-            pass
         # A local mesh consumes the [worker_args] its actors read, so it needs a digest of its own.
         config_digest = cluster_digest or mesh_helpers.local_worker_args_fingerprint(actor_worker_args(config.worker_args), config.monarch)
     key = _mesh_cache_key(config.source, comfy, use_cluster)
@@ -487,6 +482,7 @@ def get_mesh(
                     or getattr(old, "gpus_per_host", gph) != gph
                     or getattr(old, "comfy_dir", comfy) != comfy)
                 if old is not None and not changed:
+                    old.asked_config_path = config_path  # the file the last Init names, same settings
                     return old
                 new_transport = _TRANSPORT_MODE is None
                 generation = (
@@ -532,7 +528,7 @@ def get_mesh(
                 with _MESH_LOCK:
                     if _MESHES.get(key) is old:
                         _MESHES.pop(key, None)
-            residency_doors.announce(residency_doors.REPLACED if old is not None else residency_doors.UNLOADED)
+            residency_doors.announce(residency_doors.REPLACED if old is not None else residency_doors.UNLOADED, key)
             src = _src_pythonpath()
             os.environ["DGXM_PYTHONPATH"] = src
             client_lease.plant_driver_marker()  # so the CLI sweep can see the owner
@@ -566,7 +562,7 @@ def get_mesh(
             handle = MeshHandle(
                 config=config, hosts=hosts, procs=procs, workers=workers,
                 world=proposed_world, gpus_per_host=gph, n_hosts=n_hosts,
-                comfy_dir=comfy, owns_hosts=owns_hosts, config_mtime=config_mtime,
+                comfy_dir=comfy, owns_hosts=owns_hosts, asked_config_path=config_path,
                 config_fingerprint=config_digest, _selection_claim=_selection_claim)
             if creation_attempt is None:  # defensive: admission publishes it first
                 raise MeshAttachError("mesh creation lost its owner-tagged attempt")
@@ -657,8 +653,8 @@ def ensure_live(
         return handle
     log.info("mesh handle is retired (defunct or torn down); respawning on the same config")
     return get_mesh(
-        config_path=handle.config.source,
-        mode="cluster" if handle.config.hosts else "local",
+        config_path=handle.asked_config_path,  # not config.source, which a local config leaves empty
+        mode="local",
         gpus_per_host=handle.gpus_per_host,
         comfy_dir=handle.comfy_dir,
         mesh_preflight=mesh_preflight,

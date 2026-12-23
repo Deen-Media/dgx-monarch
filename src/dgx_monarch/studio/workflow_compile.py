@@ -8,8 +8,10 @@ from typing import Any
 
 from .drafts import DraftError, validate_value
 from .widget_values import (
+    ANY_TYPE,
     DYNAMIC_COMBO,
     LINKED,
+    MATCH_TYPE,
     MISSING,
     field_schema,
     finalize_inputs,
@@ -17,6 +19,7 @@ from .widget_values import (
     layout_values,
     link_accepts,
     resolve_inputs,
+    saved_primitive,
 )
 from .workflows import SCALAR_TYPES, WorkflowError, api_prompt_nodes, binding_id, graph_index, is_api_prompt
 
@@ -110,7 +113,8 @@ def _validate_prompt(prompt: dict[str, Any], info: Mapping[str, Any]) -> dict[st
                 # selects no option, so the input is not declared there.
                 if spec[0] != DYNAMIC_COMBO and not link_accepts(output_types[value[1]], spec[0]):
                     raise WorkflowError(f"Incompatible input link: {nid}.{name}")
-            else:
+            elif spec[0] not in (ANY_TYPE, MATCH_TYPE) or not isinstance(value, (str, int, float, bool)):
+                # ComfyUI hands an untyped input the plain value it receives, unchecked.
                 try:
                     validate_value(value, field_schema(name, spec))
                 except DraftError as exc:
@@ -168,13 +172,9 @@ def compile_graph(workflow: Mapping[str, Any], info: Mapping[str, Any],
         if source.get("mode", 0) != 0:
             raise WorkflowError("Muted or bypassed connected nodes require explicit graph conversion")
         if kind == "PrimitiveNode":
-            serialized = source.get("widgets_values", [])
-            if slot != 0 or not isinstance(serialized, list) or not serialized:
+            if slot != 0:
                 raise WorkflowError("Unsupported primitive serialization")
-            if len(serialized) > 2 or (len(serialized) == 2 and serialized[1] not in
-                                      {"fixed", "increment", "decrement", "randomize"}):
-                raise WorkflowError("Custom primitive widgets require an explicit adapter")
-            return primitive_value(values.get(binding_id(gid, source_id, "value"), serialized[0]))
+            return primitive_value(values.get(binding_id(gid, source_id, "value"), saved_primitive(source)))
         if kind == "Reroute":
             sockets = source.get("inputs", [])
             if slot != 0 or len(sockets) != 1 or sockets[0].get("link") is None:

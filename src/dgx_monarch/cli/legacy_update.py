@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tomllib
 from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Protocol
 
@@ -42,17 +43,24 @@ def run(
             file=sys.stderr,
         )
         return 1
-    try:
-        with (lock_factory or UpdateLock)(checkout):
+    with ExitStack() as held:
+        try:
+            held.enter_context((lock_factory or UpdateLock)(checkout))
+        except (OSError, UpdateLockUnavailable) as exc:
+            print(exc, file=sys.stderr)
+            return 2
+        try:
             return _run_locked(
                 args,
                 repo=checkout,
                 load_config=load_config,
                 driver_probe=driver_probe,
             )
-    except (OSError, UpdateLockUnavailable):
-        print("another dgxm update is already active", file=sys.stderr)
-        return 2
+        except OSError as exc:
+            # Such as no git on PATH. The checkout may have moved by then; a rerun goes on from there.
+            print(f"dgxm update stopped before it finished: {exc}; fix that, then rerun `dgxm update`",
+                  file=sys.stderr)
+            return 1
 
 
 def _linked_worktree(repo: Path) -> bool:

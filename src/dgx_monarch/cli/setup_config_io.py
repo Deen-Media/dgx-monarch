@@ -282,7 +282,7 @@ def apply_config(
     target = Path(path).expanduser().absolute()
     if target != expected.path:
         raise ValueError("setup plan and apply target differ")
-    prepare_config_parent(target.parent)
+    prepare_config_parent(target.parent, private_group_ok=True)
     current = read_snapshot(target)
     if (current.existed, current.digest, current.mode, current.identity) != (
         expected.existed,

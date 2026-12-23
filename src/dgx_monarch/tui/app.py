@@ -18,9 +18,9 @@ from typing import Any, cast
 from rich.text import Text
 
 from ..studio.presentation import format_metric
-from .braille import EVENT_STYLES, bar, braille_rows
+from .braille import bar, braille_rows
 from .brand import header_layout, measured_activity, supports_unicode
-from .data import Poller, RingStore, event_time, save_new_recording
+from .data import Poller, RingStore, save_new_recording
 from .hosts_panel import hosts_text
 from .presentation import (
     THEMES,
@@ -39,12 +39,13 @@ from .view_helpers import (
     _marker_lane,
     _redraw_panels,
     _series,
+    event_row,
     gate_chip_style,
+    panel_width,
+    plain_notice,
+    summary_row,
+    worker_detail,
 )
-
-# A panel's round border and `padding: 0 1` take four columns, and the summary
-# line starts with one space.
-_SUMMARY_INSET = 5
 
 
 def _ledger_line(row: dict) -> str:
@@ -56,12 +57,6 @@ def _ledger_line(row: dict) -> str:
 
     return (f"{field('verdict'):12s} {field('model')} loras={field('loras')} "
             f"comfy={field('comfy')} {field('time', '')} [{field('context')}]")
-
-
-def summary_row(text: str, width: int, *, cap: int = 320) -> str:
-    """Fit a dim summary on one panel row; an ASCII "..." marks a cut, never a wrap."""
-    room = max(3, min(cap, width - _SUMMARY_INSET))
-    return text if len(text) <= room else text[:room - 3] + "..."
 
 
 class DgxmTopApp:
@@ -106,7 +101,7 @@ class DgxmTopApp:
                              else RingStore(interval=self.interval))
                 self.poller = None if self.replay else Poller(
                     driver=poller_args.get("driver", "127.0.0.1:8191"),
-                    config_path=poller_args.get("config_path"))
+                    config_path=poller_args.get("config_path"), interval=self.interval)
                 self.paused = bool(self.replay)
                 # Update run phases live or reconstruct them through the paused
                 # cursor. Replay starts paused.
@@ -176,8 +171,8 @@ class DgxmTopApp:
                         repr_exc = repr(exc)
                         if repr_exc != self._last_poll_error:
                             self._last_poll_error = repr_exc
-                            self.notify(f"poll failed: {exc}", title="poll error",
-                                        severity="error", timeout=10)
+                            plain_notice(self.notify, f"poll failed: {exc}", title="poll error",
+                                         severity="error", timeout=10)
                         tick = self.poller.unknown_tick(type(exc).__name__)
 
                     self.ring.push(tick)
@@ -185,8 +180,8 @@ class DgxmTopApp:
                         try:
                             await asyncio.to_thread(_append_record, self.record, tick)
                         except OSError as exc:
-                            self.notify(
-                                f"recording stopped: {exc}", title="recording error",
+                            plain_notice(
+                                self.notify, f"recording stopped: {exc}", title="recording error",
                                 severity="error", timeout=10,
                             )
                             self.record = None
@@ -325,7 +320,7 @@ class DgxmTopApp:
                         out.append(f" {verdict}:{count}", style=gate_chip_style(pal, verdict))
                 diagnostics = tick.get("diagnostics")
                 if isinstance(diagnostics, dict) and isinstance(diagnostics.get("summary"), str):
-                    out.append("\n " + summary_row(diagnostics["summary"], self.size.width), style="dim")
+                    out.append("\n " + summary_row(diagnostics["summary"], panel_width(self, "render")), style="dim")
                 return out
 
             def draw_story(self, tick):
@@ -354,16 +349,9 @@ class DgxmTopApp:
                     found = t.get("events") if isinstance(t, dict) else None
                     events.extend(ev for ev in (found if isinstance(found, list) else ())
                                   if isinstance(ev, dict))
-                out = Text()
-                for ev in events[-4:]:
-                    ts = time.strftime("%H:%M:%S", time.localtime(event_time(ev)))
-                    kind = ev.get("kind", "?")
-                    body = "  ".join(f"{k}={v}" for k, v in ev.items()
-                                     if k not in ("t", "kind"))
-                    out.append(f"{ts} ", style="dim")
-                    out.append(f"{kind:<10s}", style=EVENT_STYLES.get(kind, pal["accent"]))
-                    out.append(f" {body}\n", style="")
-                return out or Text("no events yet; render something", style="dim")
+                width = panel_width(self, "ticker")
+                rows = [event_row(event, width, pal["accent"]) for event in events[-4:]]
+                return Text("\n").join(rows) or Text("no events yet; render something", style="dim")
 
             def action_pause(self):
                 if self.replay:
@@ -403,8 +391,8 @@ class DgxmTopApp:
                 # drawing and taking keys; a failed write is a notice. One save
                 # runs at a time, and each writes a file it creates itself.
                 if self._saving:
-                    self.notify("a save is still running; this press saved nothing",
-                                title="save", timeout=5)
+                    plain_notice(self.notify, "a save is still running; this press saved nothing",
+                                 title="save", timeout=5)
                     return
                 self._saving = True
                 stem = time.strftime("dgxm-top-%Y%m%d-%H%M%S")
@@ -415,30 +403,24 @@ class DgxmTopApp:
                 try:
                     path, n = await asyncio.to_thread(save_new_recording, stem, ticks)
                 except (OSError, TypeError, ValueError) as exc:
-                    self.notify(f"recording not saved: {exc}", title="save error",
-                                severity="error", timeout=10)
+                    plain_notice(self.notify, f"recording not saved: {exc}", title="save error",
+                                 severity="error", timeout=10)
                     return
                 finally:
                     self._saving = False
-                self.notify(f"saved {n} ticks to {path}")
+                plain_notice(self.notify, f"saved {n} ticks to {path}")
 
             def action_ledger(self):
-                from rich.markup import escape
-
                 tick = self.current() or {}
                 ledger = tick.get("ledger") if isinstance(tick, dict) else None
                 rows = ledger.get("latest") if isinstance(ledger, dict) else None
                 body = "\n".join(_ledger_line(row) for row in (rows if isinstance(rows, list) else [])
                                  if isinstance(row, dict)) or "no gate verdicts recorded"
-                # Older Textual reads "[topology ...]" as a style tag and drops it.
-                self.notify(escape(body), title="gate ledger", timeout=10)
+                plain_notice(self.notify, body, title="gate ledger", timeout=10)
 
             def action_workers(self):
-                import json as _json
-
                 tick = self.current() or {}
-                body = _json.dumps(tick.get("workers") or {}, indent=1, default=str)[:1500]
-                self.notify(body or "no worker detail", title="workers", timeout=10)
+                plain_notice(self.notify, worker_detail(tick.get("workers")), title="workers", timeout=10)
 
         return _App()
 

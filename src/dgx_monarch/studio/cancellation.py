@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from .jobs import Jobs
 
 _RESERVED_FIELDS = ("cancellation_intent_id", "cancellation_scope", "cancellation")
-# After a 404 from the prompt cancel route, cancels skip it for this long, then ask again:
+# After the driver answers that it has no prompt cancel route, cancels skip it for this long, then ask again:
 # a ComfyUI updated under a running Studio gains the route.
 SCOPED_ROUTE_RECHECK_S = 60.0
 _clock = time.monotonic
@@ -75,7 +75,9 @@ async def _scoped_or_queue_delete(owner: Jobs, scoped_cancel: Any, job_id: str,
         receipt: dict[str, Any] = await scoped_cancel(intent["prompt_id"])
         return receipt
     except StudioError as exc:
-        if getattr(exc, "upstream_status", None) != 404:
+        # ComfyUI's last route serves the page's files under / and takes no POST, so a POST to a
+        # route it lacks reads 405 there, and 404 only where no route covers the path.
+        if getattr(exc, "upstream_status", None) not in (404, 405):
             raise
     # An older driver has no prompt-specific route. Queue deletion is safe only
     # for a queued prompt; a running one keeps its intent and every key unspent.

@@ -1163,8 +1163,14 @@ def test_issue_223_documentation_corrections_remain_in_sync() -> None:
     assert "## 78." in troubleshooting
     assert "definite non-timeout ordinary failure" in troubleshooting
     assert "chooses from measured rows" not in readme
+    # The one-stop rule holds only for an unknown, thrown or interrupted step: a prior
+    # start that definitely fails gets one more stop (cli/update_transaction.py).
     assert "may stop that confirmed Worker-service generation once" in " ".join(security.split())
-    assert "It never issues a second stop" in security
+    assert "It never issues a second stop" not in security
+    assert "when a later step ends unknown, throws or is interrupted" in " ".join(security.split())
+    assert "stops the services once more only if that prior start definitely fails" in " ".join(
+        security.split())
+    assert "a prior start that definitely fails gets one more stop" in " ".join(install.split())
     assert "missing, changed, or replaced-and-restored marker (an ABA mismatch)" in " ".join(
         security.split()
     )
@@ -1427,6 +1433,49 @@ def test_documented_dev_loop_matches_ci() -> None:
     assert '-e "$REPO_DIR[dev]"' in contributing
     assert "[docs/INSTALL.md](docs/INSTALL.md)" in contributing
     assert "concurrent_endpoint" in contributing
+
+
+def test_the_developer_skill_names_the_plain_and_the_concurrent_endpoints() -> None:
+    """`status` runs nvidia-smi, so as a plain endpoint it would hold up a cancel.
+    tests/test_worker_concurrency.py checks the decorators themselves."""
+    skill = " ".join(_file_text(DEV_SKILL).split())
+    rule = skill.split("**Concurrent endpoints, serial compute", 1)[1].split("**Cross-render pipeline", 1)[0]
+    assert "the instant endpoints, `status` among them" not in rule
+    concurrent, plain = rule.split("stay plain:", 1)
+    assert "(`artifact_identity`, `capacity_quote`, `status`)" in concurrent
+    assert plain.startswith(" `renew_client_lease`, `cancel_sample` and `ack_latent_handoff`.")
+    worker = _file_text(os.path.join(HERE, "..", "src", "dgx_monarch", "actor", "worker.py"))
+    assert "for the same reason as status()" not in worker
+
+
+def test_the_1_4_0_upgrade_text_names_what_the_first_update_meets() -> None:
+    """1.4.0's updater cannot name a failed `sageattention` row, its plain update cannot
+    restart a Worker unit with a drop-in, and two kinds of its consents no longer count."""
+    install = " ".join(_file_text(INSTALL).split())
+    steps = install.split("### Upgrading from 1.4.0", 1)[1].split("### Upgrading from 1.3.0", 1)[0]
+    for words in ("its `sageattention` row must not fail", "\"$COMFY_PYTHON\" -c 'import sageattention'",
+                  "doctor diagnostics: other fail (1)", "systemctl --user cat dgxm-worker.service",
+                  "the folders `dgxm-worker.service.d`, `dgxm-.service.d` and `service.d` under each of",
+                  "move every file out of them", "names and run `dgxm restart`",
+                  "a render that needs one asks once more", "a Sol-Attn waiver, whose key now names",
+                  "any consent given for a render with a LoRA"):
+        assert words in steps, words
+    release = " ".join(_file_text(CHANGELOG).split("\n## [1.5.0]", 1)[1].split("\n## [1.4.0]", 1)[0].split())
+    assert "any consent granted there for a render with a LoRA, are asked for once more" in release
+    assert "refuse a Worker unit that has a drop-in, or another file, such as a renamed copy," in release
+    assert "keyed by checkpoint, topology and world, not by kernel and share" not in release
+    assert "The driver still recycles after an interrupt for now" not in release
+    assert "the fleet and its loaded models stay for the next render" in release
+
+
+def test_the_cluster_guide_says_which_commands_refuse_a_worker_drop_in() -> None:
+    cluster = " ".join(_file_text(CLUSTER).split())
+    reach = cluster.split("Where a drop-in does reach the Worker,", 1)[1].split("**Precedence.**", 1)[0]
+    refuses, rest = reach.split("refuse while it exists", 1)
+    for command in ("`dgxm up`", "`dgxm restart`", "`dgxm install-service`", "the verified update"):
+        assert command in refuses, command
+    assert "uninstall" not in refuses
+    assert "`dgxm uninstall` does not refuse" in rest
 
 
 def test_ltx_guides_preserve_the_supported_floor_and_adapter_pointer() -> None:

@@ -7,6 +7,7 @@ graph handed the driver (DESIGN.md §5.7).
 """
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 import torch
@@ -15,7 +16,7 @@ import torch.nn.functional as F
 from ..log import get_logger
 from ..sampling_contract import custom_schedule_steps
 from ..transfer_utils import failure_summary, safe_call
-from . import cancel_agreement, latent_outputs
+from . import cancel_agreement, dp_rows, latent_outputs
 from .model_sampling_render import (  # the per-render clone, beside the patch it carries
     model_sampling_render_clone as model_sampling_render_clone,
 )
@@ -64,14 +65,12 @@ def equalize_cond_lengths(adapter, positive, negative, latent_samples):
                     pre-pad row count stamped beside it, and its forward cuts
                     the pad back off by that count (adapters/cfg_pad_rows.py).
       "pad+mask": append zero rows and attach an additive attention bias to
-                    the conditioning dict; the stock forward applies it over
-                    the joint [text, image] keys. Chroma instead trims both
-                    back off in its own cfg-pad forward before stock sees
-                    them (inject_cfg_pad_forward); Flux 1.x and LongCat hand
-                    the bias straight to stock.
+                    the conditioning dict, over the joint [text, image] keys.
+                    Chroma, the one family that declares it, trims both back
+                    off in its own cfg-pad forward before stock sees them
+                    (inject_cfg_pad_forward).
       "pad+text-mask": append zero rows and attach a text-only additive
-                    attention bias shaped (B, text). Hunyuan expands that bias
-                    over its joint stream inside the stock forward.
+                    attention bias shaped (B, text). No family declares it.
       "none": return the inputs untouched.
 
     Only pure-cfg topologies pad: under sp > 1 the USP kernels cannot apply
@@ -249,8 +248,9 @@ def is_result_leader() -> bool:
 def split_batch_for_dp(latent_samples: torch.Tensor) -> torch.Tensor:
     """data-parallel: each dp group renders its slice of the latent batch.
 
-    Noise is generated for the full batch from the request seed and sliced
-    identically, so the math matches a single-GPU batch render exactly.
+    Start noise is generated for the full batch from the request seed and
+    sliced identically, and dp_rows.whole_batch_noise does the same for the
+    noise a sampler draws at each step, so each row gets its single-GPU noise.
     """
     dp_rank, dp_world = _dp_info()
     if dp_world <= 1:
@@ -271,53 +271,26 @@ def split_batch_for_dp(latent_samples: torch.Tensor) -> torch.Tensor:
     return torch.chunk(latent_samples, dp_world, dim=0)[dp_rank]
 
 
-def split_mask_for_dp(noise_mask: torch.Tensor | None, latent_batch: int) -> torch.Tensor | None:
+def split_mask_for_dp(
+    noise_mask: torch.Tensor | None, latent_batch: int, latent_ndim: int = 4
+) -> torch.Tensor | None:
     """dp slice for a noise mask, honoring stock broadcast semantics.
 
     Stock comfy broadcasts the mask to the latent batch inside prepare_mask
     (comfy.utils.repeat_to_batch_size), so a single mask over a batch-N latent
-    is a normal workflow. Broadcast the same way before slicing.
+    is a normal workflow. Broadcast the same way before slicing. A mask with no
+    batch axis, such as one mask per frame of a video, goes whole to every rank.
     """
     if noise_mask is None:
         return None
     _, dp_world = _dp_info()
-    if dp_world <= 1:
+    if dp_world <= 1 or dp_rows.noise_mask_has_no_batch(noise_mask, latent_ndim):
         return noise_mask
     if noise_mask.shape[0] != latent_batch:
         import comfy.utils
 
         noise_mask = comfy.utils.repeat_to_batch_size(noise_mask, latent_batch)
     return split_batch_for_dp(noise_mask)
-
-
-def _slice_tensor_for_dp(value: torch.Tensor, latent_batch: int, path: str) -> torch.Tensor:
-    """Slice one batch-leading conditioning tensor for this DP rank.
-
-    Stock ``CONDRegular.process_cond`` cycles or truncates any leading batch
-    with ``repeat_to_batch_size``. Materialize that global batch before taking
-    this rank's slice; repeating only after the split would restart the cycle at
-    row zero on every DP rank and misalign prompts with latents.
-    """
-    dp_rank, dp_world = _dp_info()
-    if dp_world <= 1 or value.ndim == 0:
-        return value
-    if latent_batch % dp_world:
-        raise RuntimeError(
-            f"dp{dp_world} needs latent batch size divisible by {dp_world} (got {latent_batch})"
-        )
-    leading = int(value.shape[0])
-    if leading == 1:
-        return value
-    if leading == 0:
-        raise RuntimeError(
-            f"dp{dp_world} cannot align empty conditioning tensor {path}"
-        )
-    if leading != latent_batch:
-        import comfy.utils
-
-        value = comfy.utils.repeat_to_batch_size(value, latent_batch)
-    local_batch = latent_batch // dp_world
-    return value.narrow(0, dp_rank * local_batch, local_batch)
 
 
 def _slice_control_for_dp(
@@ -366,7 +339,11 @@ def _slice_control_for_dp(
 
 def _slice_dp_value(value, latent_batch: int, path: str, exempt_keys: frozenset[str] = frozenset()):
     if torch.is_tensor(value):
-        return _slice_tensor_for_dp(value, latent_batch, path)
+        return dp_rows.tensor_rows(value, latent_batch, path, *_dp_info())
+    if dp_rows.is_clip_vision_output(value):
+        local = copy.copy(value)
+        vars(local).update(_slice_dp_value(vars(value), latent_batch, path, exempt_keys))
+        return local
     if isinstance(value, dict):
         out = {}
         for key, item in value.items():
@@ -394,17 +371,28 @@ def _slice_dp_value(value, latent_batch: int, path: str, exempt_keys: frozenset[
 
 
 def split_conditioning_for_dp(
-    conds, latent_batch: int, name: str = "conditioning", exempt_keys: frozenset[str] = frozenset()
+    conds, latent_batch: int, name: str = "conditioning", exempt_keys: frozenset[str] = frozenset(),
+    latent_shape: torch.Size | None = None,
 ):
-    """Return conditioning aligned with this rank's latent slice."""
+    """Return conditioning aligned with this rank's latent slice.
+
+    ``latent_shape`` is the full latent's; with it an entry's masks and joined
+    images are read as stock reads them on that latent (dp_rows.settle_entry)."""
     _, dp_world = _dp_info()
     if dp_world <= 1 or conds is None:
         return conds
-    return _slice_dp_value(conds, latent_batch, name, exempt_keys)
+    if latent_shape is None:
+        return _slice_dp_value(conds, latent_batch, name, exempt_keys)
+    out = []
+    for i, entry in enumerate(conds):
+        entry, whole = dp_rows.settle_entry(entry, latent_shape)
+        out.append(_slice_dp_value(entry, latent_batch, f"{name}[{i}]", exempt_keys | whole))
+    return out
 
 
 def split_guider_for_dp(
-    spec: dict, latent_batch: int, exempt_keys: frozenset[str] = frozenset()
+    spec: dict, latent_batch: int, exempt_keys: frozenset[str] = frozenset(),
+    latent_shape: torch.Size | None = None,
 ) -> dict:
     """DP-slice the conditioning carried by a custom guider spec."""
     _, dp_world = _dp_info()
@@ -413,7 +401,8 @@ def split_guider_for_dp(
     out = dict(spec)
     for key in ("positive", "negative"):
         if out.get(key) is not None:
-            out[key] = split_conditioning_for_dp(out[key], latent_batch, f"guider.{key}", exempt_keys)
+            out[key] = split_conditioning_for_dp(
+                out[key], latent_batch, f"guider.{key}", exempt_keys, latent_shape)
     return out
 
 
@@ -459,9 +448,9 @@ def run_ksampler(
     full_latent = latent_outputs.fixed_empty_latent(model_patcher, latent)
     latent_batch = int(full_latent.shape[0])
     positive = split_conditioning_for_dp(
-        request["positive"], latent_batch, "positive", dp_cond_exempt_keys)
+        request["positive"], latent_batch, "positive", dp_cond_exempt_keys, full_latent.shape)
     negative = split_conditioning_for_dp(
-        request["negative"], latent_batch, "negative", dp_cond_exempt_keys)
+        request["negative"], latent_batch, "negative", dp_cond_exempt_keys, full_latent.shape)
     latent_image = split_batch_for_dp(full_latent)
 
     advanced = request.get("advanced") or {}
@@ -474,7 +463,7 @@ def run_ksampler(
         noise = comfy_sample.prepare_noise(full_latent, seed, latent.get("batch_index"))
         noise = split_batch_for_dp(noise)
 
-    noise_mask = split_mask_for_dp(latent.get("noise_mask"), int(latent["samples"].shape[0]))
+    noise_mask = split_mask_for_dp(latent.get("noise_mask"), latent_batch, len(full_latent.shape))
 
     leader = is_result_leader()
     callback, finish = make_progress_callback(
@@ -485,26 +474,27 @@ def run_ksampler(
     force_full_denoise = bool(advanced) and not advanced.get("return_with_leftover_noise", False)
 
     try:
-        samples = comfy_sample.sample(
-            model_patcher,
-            noise,
-            int(request["steps"]),
-            float(request["cfg"]),
-            request["sampler_name"],
-            request["scheduler"],
-            positive,
-            negative,
-            latent_image,
-            denoise=float(request.get("denoise", 1.0)),
-            disable_noise=disable_noise,
-            start_step=start_step,
-            last_step=last_step,
-            force_full_denoise=force_full_denoise,
-            noise_mask=noise_mask,
-            callback=callback,
-            disable_pbar=True,
-            seed=seed,
-        )
+        with dp_rows.whole_batch_noise(*_dp_info()):
+            samples = comfy_sample.sample(
+                model_patcher,
+                noise,
+                int(request["steps"]),
+                float(request["cfg"]),
+                request["sampler_name"],
+                request["scheduler"],
+                positive,
+                negative,
+                latent_image,
+                denoise=float(request.get("denoise", 1.0)),
+                disable_noise=disable_noise,
+                start_step=start_step,
+                last_step=last_step,
+                force_full_denoise=force_full_denoise,
+                noise_mask=noise_mask,
+                callback=callback,
+                disable_pbar=True,
+                seed=seed,
+            )
     finally:
         finish()
 
@@ -557,9 +547,10 @@ def run_custom(model_patcher, request: dict, uncond_patcher=None, progress_port=
     else:
         noise = latent_outputs.zeros_like_latent(latent_image, "custom sampler latent")
 
-    noise_mask = split_mask_for_dp(latent.get("noise_mask"), int(latent["samples"].shape[0]))
+    noise_mask = split_mask_for_dp(latent.get("noise_mask"), latent_batch, len(full_latent.shape))
 
-    guider_spec = split_guider_for_dp(request["guider"], latent_batch, dp_cond_exempt_keys)
+    guider_spec = split_guider_for_dp(
+        request["guider"], latent_batch, dp_cond_exempt_keys, full_latent.shape)
     guider = build_guider(model_patcher, guider_spec, uncond_patcher)
     sampler = request["sampler_object"]
 
@@ -576,11 +567,12 @@ def run_custom(model_patcher, request: dict, uncond_patcher=None, progress_port=
             callback(step, x0, x, total)
 
     try:
-        samples = guider.sample(
-            noise, latent_image, sampler, sigmas,
-            denoise_mask=noise_mask, callback=wrapped_callback,
-            disable_pbar=True, seed=seed,
-        )
+        with dp_rows.whole_batch_noise(*_dp_info()):
+            samples = guider.sample(
+                noise, latent_image, sampler, sigmas,
+                denoise_mask=noise_mask, callback=wrapped_callback,
+                disable_pbar=True, seed=seed,
+            )
     finally:
         finish()
 

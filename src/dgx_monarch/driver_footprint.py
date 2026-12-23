@@ -1,13 +1,12 @@
 """Driver-side UMA footprint estimation and capacity refusal.
 
 The render price charges a pending DiT load. The driver stack is reflected in
-``MemAvailable`` by then (docs/TROUBLESHOOTING.md #52).
+``MemAvailable`` by then (docs/TROUBLESHOOTING.md #52). Which configured host is
+this box, and so whose weights the driver charges, is host_locality's answer.
 """
 from __future__ import annotations
 
-import functools
 import os
-import socket
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -16,6 +15,7 @@ from . import box_names, capacity_fit, mesh_safety, residency_mode
 from .box_names import driver_has_worker as driver_has_worker
 from .capacity_floor import ABSOLUTE_HOST_FLOOR_BYTES
 from .h3_rows import positive_entries
+from .host_locality import host_is_local as host_is_local  # callers ask through this name
 from .loader_options import weight_dtype_from_options
 from .log import get_logger
 from .memory_amounts import ceiling_gib, max_fitting_bytes
@@ -384,42 +384,6 @@ def weights_owned_by_activation_preflight(family: str) -> bool:
     a family in both registries is charged once, not twice
     (tests/test_driver_footprint_preflight.py guards the double charge)."""
     return family in mesh_safety.REF_POSE_TOKEN_FAMILIES
-
-
-def _address_is_local(address: str) -> bool:
-    """Whether routing to a literal address selects that same local address.
-
-    The connectionless UDP probe sends no packet. DNS and hostname comparison
-    cannot reliably identify a separately named fabric interface.
-    """
-    try:
-        family = socket.AF_INET6 if ":" in address else socket.AF_INET
-        with socket.socket(family, socket.SOCK_DGRAM) as probe:
-            probe.connect((address, 9))
-            return str(probe.getsockname()[0]) == address
-    except (OSError, ValueError, IndexError):
-        return False
-
-
-@functools.lru_cache(maxsize=32)
-def host_is_local(name: str | None) -> bool:
-    """Whether a configured host resolves to this box.
-
-    Resolution is cached once per name. An unresolved name returns false so an
-    uncertain locality result cannot invent a capacity charge.
-    """
-    if not isinstance(name, str) or not name.strip():
-        return False
-    host = name.strip()
-    if host in ("localhost", "127.0.0.1", "::1"):
-        return True
-    try:
-        if host in {socket.gethostname(), socket.getfqdn()}:
-            return True
-        addresses = {str(info[4][0]) for info in socket.getaddrinfo(host, None)}
-    except (OSError, UnicodeError, IndexError):
-        return False
-    return any(_address_is_local(address) for address in addresses)
 
 
 def rank0_co_resident(mesh: Any) -> bool:

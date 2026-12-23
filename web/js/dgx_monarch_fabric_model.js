@@ -66,12 +66,13 @@ export function activeTopology(workers) {
 // that waited in the driver's cache is timed by when it was read. Otherwise the
 // elapsed time is the caller's monotonic clock (the panel passes
 // performance.now(), in milliseconds), as for an older driver. readAt never
-// times a rate, because NTP can step the wall clock between two readings. Two
-// departures, both for the panel: a rail's first sample reads null, which the
-// panel prints as a dash, because 0 would read as an idle rail. And a host
-// whose reading repeats any of the last reading's three stamps (a cached
-// worker row while a render keeps the worker busy) keeps its last rates and
-// its baseline, so the gap never reads as 0 followed by a burst.
+// times a rate, because NTP can step the wall clock between two readings. A
+// rail's first sample reads null, which the panel prints as a dash, because 0
+// would read as an idle rail. A host whose reading repeats any of the last
+// reading's three stamps (a cached worker row while a render keeps the worker
+// busy) keeps its last rates and its baseline, so the gap never reads as 0
+// followed by a burst. dgxm top does both too, and drops a rate it has kept
+// for longer than the freshness limit in presentation.py.
 export function createRailRateTracker() {
     const hosts = new Map();  // host name -> last reading; replaced per poll
     return {

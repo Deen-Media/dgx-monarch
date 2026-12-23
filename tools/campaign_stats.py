@@ -130,6 +130,15 @@ def public_lora_names(repo: Path = REPO) -> set[str]:
     return names
 
 
+def sampled_hosts(leg: dict[str, Any]) -> list[str]:
+    """The machines a leg's memory block holds readings of.
+
+    A leg whose sampler failed holds ``memory_error`` and its reason in place
+    of the machines (benchmark/sweep/run.py, Sampler.close); that key names none.
+    """
+    return [host for host in leg.get("memory") or {} if host != "memory_error"]
+
+
 def learn_hosts(campaigns: dict[str, list[tuple[str, dict[str, Any]]]]) -> dict[str, str]:
     """Map machine names to ``head`` and ``sibling`` from the records themselves.
 
@@ -148,7 +157,7 @@ def learn_hosts(campaigns: dict[str, list[tuple[str, dict[str, Any]]]]) -> dict[
                 if host != "head":
                     others.add(host)
             for leg in (record.get("legs") or {}).values():
-                others.update(h for h in (leg.get("memory") or {}) if h != "head")
+                others.update(h for h in sampled_hosts(leg) if h != "head")
             others.update(h for h in (record.get("memory_floor") or {}).get("readings", {}) if h != "head")
     if len(head) > 1 or len(others) > 1:
         raise CampaignStatsError("the records name more than one head or more than one sibling; extend learn_hosts")
@@ -320,8 +329,7 @@ def _derive(row: dict[str, str], record: dict[str, Any], ledger: list[dict[str, 
     row["derived.topology"] = f"auto:{resolved or '?'}" if preset == "auto" else preset
     hosts: set[str] = set()
     for leg_name, leg in (record.get("legs") or {}).items():
-        for host in leg.get("memory") or {}:
-            hosts.add(host)
+        hosts.update(sampled_hosts(leg))
         tag = REFUSAL_TAG.search(str(leg.get("message") or ""))
         if tag:
             row[f"derived.{leg_name}.refusal_class"] = tag.group("cls")

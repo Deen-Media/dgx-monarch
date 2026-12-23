@@ -715,6 +715,7 @@ def test_ensure_comfy_sets_the_mode_before_comfy_imports_comfy_kitchen(tmp_path,
     monkeypatch.setattr(comfy_bridge, "_uma_memory_defaults", lambda args: dict(args))
     monkeypatch.setattr(comfy_bridge, "_apply_worker_args", lambda _args: None)
     monkeypatch.setattr(comfy_bridge, "_load_custom_node_modules", lambda: None)
+    monkeypatch.setattr(comfy_bridge.comfy_start, "add_model_folders", lambda _comfy_dir: None)
     monkeypatch.setattr(sys, "path", list(sys.path))
     monkeypatch.setattr(sys, "argv", list(sys.argv))
     monkeypatch.setattr(int8_gemm, "configure_from_worker_args",

@@ -375,3 +375,29 @@ def test_setup_hands_the_store_the_reserve_the_operator_configured(monkeypatch):
     assert worker.uma_reserve_gb == 10.0
     assert store.uma_reserve_gb == 10.0
 
+
+
+def test_a_new_setup_takes_the_defaults_its_policy_leaves_out(monkeypatch):
+    """A second mesh on a live Worker process does not inherit the first one's settings."""
+    from dgx_monarch.actor import comfy_bridge
+    from dgx_monarch.adapters import quant_activation_scale
+
+    class Settled(Exception):
+        pass
+
+    def stop(_args):  # the first step after the plain assignments
+        raise Settled
+
+    monkeypatch.setattr(worker_env, "ensure_comfy", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(comfy_bridge, "_uma_memory_defaults", lambda args: dict(args))
+    monkeypatch.setattr(worker_env.fp8_compute, "configure_from_worker_args", lambda _args: False)
+    monkeypatch.setattr(quant_activation_scale, "env_from_worker_args", stop)
+    store = SimpleNamespace(family_override=None, swap_verify=7, uma_reserve_gb=30.0,
+                            set_lora_mode=lambda *_args: None, set_slab_mode=lambda *_args: None)
+    worker = SimpleNamespace(_setup_key=None, _setup_cleanup_failed=False, topology={}, store=store,
+                             uma_reserve_gb=30.0, fsdp_prefetch_depth=3,
+                             _slab_mode_effective=lambda *_args: False)
+    with pytest.raises(Settled):
+        worker_env.setup_impl(worker, _replacement_env())
+    assert (store.swap_verify, store.uma_reserve_gb, worker.uma_reserve_gb, worker.fsdp_prefetch_depth) == (
+        2, 0.0, 0.0, 1)

@@ -568,7 +568,8 @@ def _drive_ltxav(monkeypatch, sp, rank, v_ts, a_ts, cross_ts, *,
 
 
 def _values(ts):
-    return ts.data if isinstance(ts, _FakeCompressedTimestep) else ts
+    """The rows a block reads from a timestep, however the rank holds them."""
+    return ts.expand() if isinstance(ts, _FakeCompressedTimestep) else ts
 
 
 @pytest.mark.parametrize("rank", [0, 1])
@@ -597,7 +598,7 @@ def test_ltxav_broadcast_video_timestep_survives_the_shard(monkeypatch, sp, rank
 @pytest.mark.parametrize("rank", [0, 1])
 def test_ltxav_per_token_video_timestep_still_shards(monkeypatch, sp, rank):
     # The i2v/denoise-mask form: one row per token, compressed per frame. Every
-    # rank must keep its own contiguous half.
+    # rank must read its own contiguous half.
     # Frame-constant per-token rows: what comfy compresses losslessly (it keeps
     # the first patch of each frame), so token i carries the value of frame i//2.
     per_token = (torch.arange(_V_TOKENS, dtype=torch.float32) // 2).reshape(1, _V_TOKENS, 1).repeat(1, 1, _FEAT)
@@ -611,6 +612,83 @@ def test_ltxav_per_token_video_timestep_still_shards(monkeypatch, sp, rank):
     assert torch.equal(_values(out[0]), per_token[:, rank * half:(rank + 1) * half, :])
     a_half = _A_TOKENS // 2
     assert torch.equal(out[1], a_per_token[:, rank * a_half:(rank + 1) * a_half, :])
+
+
+@pytest.mark.parametrize("rank", [0, 1])
+def test_a_rank_reads_a_padded_per_frame_timestep_by_its_own_rows(monkeypatch, sp, rank):
+    """Three frames of three rows over two ranks: the split falls inside frame 1 and
+    rank 1's last row is a pad. Each real row still reads its own frame's value, and
+    the rank holds stock's three frame rows, not nine token rows."""
+    _stub_ring(monkeypatch, 1)
+    frames = torch.tensor([10.0, 20.0, 30.0]).reshape(1, 3, 1).repeat(1, 1, _FEAT)
+    v_ts = _FakeCompressedTimestep(frames, 3, per_frame=True)
+
+    out = _drive_ltxav(monkeypatch, sp, rank, v_ts, torch.zeros(1, _A_TOKENS, _FEAT), [],
+                       video_tokens=9)
+
+    rows = _values(out[0])
+    assert rows.shape == (1, 5, _FEAT)
+    want = [[10.0, 10.0, 10.0, 20.0, 20.0], [20.0, 30.0, 30.0, 30.0]][rank]
+    assert rows[0, :len(want), 0].tolist() == want
+    assert out[0].data.untyped_storage().nbytes() == frames.untyped_storage().nbytes()
+
+
+def _tensors(value):
+    """Every tensor reachable from the block loop's arguments."""
+    if torch.is_tensor(value):
+        return [value]
+    if isinstance(value, _FakeCompressedTimestep):
+        return [value.data]
+    if isinstance(value, (list, tuple)):
+        return [tensor for item in value for tensor in _tensors(item)]
+    return []
+
+
+@pytest.mark.parametrize("rank", [0, 1])
+def test_a_padded_stream_leaves_no_second_copy_of_itself_alive(monkeypatch, sp, rank):
+    """9 video and 5 audio rows over two ranks pad to 10 and 6. The padded copy is this
+    adapter's own, so what the block loop holds through its run is one rank's rows of
+    it: the streams, their ropes and a per-token timestep."""
+    _stub_ring(monkeypatch, 1)
+    v_ts = _FakeCompressedTimestep(torch.ones(1, 9, _FEAT), None)  # a spatial noise mask
+
+    _drive_ltxav(monkeypatch, sp, rank, v_ts, torch.ones(1, 5, _FEAT), [],
+                 video_tokens=9, audio_tokens=5)
+
+    seen = _RecordingLTXAV.seen
+    held = _tensors([seen["x"], seen["pe"], seen["timestep"][:3]])
+    assert len(held) == 8
+    for tensor in held:
+        assert tensor.shape[1] in (5, 3)
+        assert tensor.untyped_storage().nbytes() == tensor.numel() * tensor.element_size()
+
+
+@pytest.mark.parametrize("rank", [0, 1])
+def test_a_padded_video_only_stream_leaves_no_second_copy_alive(monkeypatch, sp, rank):
+    """The same for LTXV, whose one timestep tensor carries a row a token under any mask."""
+    _stub_av_model(monkeypatch)
+    _stub_ring(monkeypatch, 1)
+    monkeypatch.setattr(ltx, "sp_gather", lambda t, orig_len, dim=1: t)
+    sp(2, rank)
+    held = []
+
+    class _RecordingLTXV(_FakeLTXV):
+        def _process_transformer_blocks(self, x, context, attention_mask, timestep, pe,
+                                        transformer_options=None, self_attention_mask=None,
+                                        **kwargs):
+            held.extend(_tensors([x, timestep, pe]))
+            return x
+
+    model = _RecordingLTXV()
+    LTXAdapter().inject_usp(model, InjectionContext(topology_sp=2, usp_attention=object()))
+    model._process_transformer_blocks(
+        torch.ones(1, 9, _FEAT), None, None, torch.ones(1, 9, _FEAT),
+        (torch.zeros(1, 9, 1, 1, 2, 2), True), transformer_options={})
+
+    assert len(held) == 3
+    for tensor in held:
+        assert tensor.shape[1] == 5
+        assert tensor.untyped_storage().nbytes() == tensor.numel() * tensor.element_size()
 
 
 @pytest.mark.parametrize("fake", [_FakeLTXV, _FakeLTXAV])

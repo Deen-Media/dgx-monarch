@@ -203,7 +203,7 @@ def cards(tmp_path, monkeypatch):
     for name in (FIRST, OTHER):
         (tmp_path / name).write_bytes(b"synthetic")
     monkeypatch.setattr(old_model_clear, "_local_path", lambda name: str(tmp_path / name))
-    monkeypatch.setattr(loader_preflight, "reset_memos", lambda: None)
+    monkeypatch.setattr(loader_preflight, "reset_memos", lambda _fleet=None: None)
     monkeypatch.setattr(pending_load_relief, "note_unloaded", lambda: None)
     monkeypatch.setattr(routes, "invalidate_telemetry_caches", lambda: None)
     monkeypatch.setattr(routes, "_begin_recycle_request", lambda: True)
@@ -281,7 +281,7 @@ def test_a_global_drain_cannot_spare_a_new_question_but_erase_a_later_one(cards,
     listed = pending.pending_cards
     replacement = []
 
-    def publish():
+    def publish(_fleet=None):
         if replacement:
             return
         monkeypatch.setattr(pending, "pending_cards", listed)

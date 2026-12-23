@@ -441,8 +441,8 @@ def audit_non_memo_grant(grant: Any, *, combo_key: str, artifacts: Any, unet_nam
         log.error("a capacity bypass from %s for %s still applies; %s", source, unet_name,
                   unsynced_words("its grant row", ", so the next bypass writes its row again"))
     elif recorded is None:
-        log.error("a capacity bypass from %s for %s was not written to the identity-gate ledger; "
-                  "check that the ComfyUI output directory is writable", source, unet_name)
+        log.error("a capacity bypass from %s for %s was not written to the identity-gate ledger, for the reason "
+                  "logged above; check that the ComfyUI output directory is there and writable", source, unet_name)
 
 
 def reset_grant_audit() -> None:

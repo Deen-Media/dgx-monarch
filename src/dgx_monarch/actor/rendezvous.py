@@ -9,9 +9,10 @@ def generation_store(env: dict, rank: int, world: int, generation: int):
 
     torch's ``tcp://`` rendezvous runs rank 0's store with ``multi_tenant=True``,
     which shares one server per port inside a process, and that server outlives
-    ``destroy_process_group``; process-group names restart after a destroy. The
-    driver's master port repeats every 16 setup generations per driver process,
-    so a later generation on a reused port could read an earlier generation's
+    ``destroy_process_group`` while anything there still refers to one of the
+    groups; process-group names restart after a destroy. The driver has 16 master
+    ports and gives this fleet one of its own again later
+    (``rendezvous_port.py``), so a generation on it could read an earlier one's
     Gloo addresses for a group of the same name, connect to a closed port and be
     refused at once while rank 0 waited out its timeout. Prefixing every key with
     the generation keeps those stale keys out of sight whatever the port.

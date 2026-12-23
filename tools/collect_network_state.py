@@ -6,13 +6,12 @@ import json
 import os
 import selectors
 import signal
-import stat
 import subprocess
 import sys
 import tempfile
 import termios
 import time
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 LIMIT = 256 * 1024
@@ -180,7 +179,8 @@ def local_identity():
 
 
 def utc_now():
-    return datetime.now(UTC).isoformat()
+    # The host's python3 may be 3.9, and datetime.UTC is new in 3.11.
+    return datetime.now(timezone.utc).isoformat()  # noqa: UP017
 
 
 def collect(use_sudo=False):
@@ -248,7 +248,8 @@ def private_directory(requested):
         os.mkdir(directory, 0o700)
     fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     metadata = os.fstat(fd)
-    if metadata.st_uid != os.getuid() or stat.S_IMODE(metadata.st_mode) != 0o700:
+    # Only the access bits decide: below a set-group-ID parent the new folder has that bit too.
+    if metadata.st_uid != os.getuid() or metadata.st_mode & 0o777 != 0o700:
         os.close(fd)
         raise ValueError('Output directory must be private and owned by the current user')
     return directory, fd

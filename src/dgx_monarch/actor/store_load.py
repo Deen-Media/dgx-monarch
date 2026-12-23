@@ -23,6 +23,7 @@ from . import (
     dual_open,
     in_place_fallback,
     load_fault,
+    resident_ledger,
     stock_open,
     store_detect,
     store_family,
@@ -358,8 +359,6 @@ def fresh_load(
             # just taken for, frees the host copy before any sampler sizes the
             # model. A stack still pending (baked hot-swap residency) keeps
             # comfy's sample-time load: declare skips it.
-            from . import resident_ledger
-
             stock_open.guard()
             resident_ledger.declare(
                 active, "slab" if slab is not None else "fsdp shard" if fsdp else "stock")
@@ -404,8 +403,11 @@ def fresh_load(
                     "published fresh-load adoption confirmation also failed",
                 )
                 raise_with_distinct_cause(strongest, cause)
-            if getattr(stored, "stock_pin", None) is None:
-                store._drop_failed.discard(slot)
+            if getattr(stored, "stock_pin", None) is not None:
+                # The reader's adoption is not confirmed, so nothing may reuse this copy.
+                base = active = unbake_record = None
+                resident_ledger.discard_stopped(store, slot, load_exc, "load", logger)
+            store._drop_failed.discard(slot)
             raise
         cleaned = False
         fresh_cleanup_error: BaseException | None = None

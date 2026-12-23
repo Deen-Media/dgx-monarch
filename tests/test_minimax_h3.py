@@ -519,18 +519,20 @@ _HEAD = _Head()
 
 class _FakeH3:
     def __init__(self, blocks=3):
-        self.blocks = [object() for _ in range(blocks)]
+        self.blocks = [types.SimpleNamespace() for _ in range(blocks)]
         self.forward = _STOCK
         self._forward = _STOCK
         self.token_refiner = _STOCK
         self.final_layer = _HEAD
 
 
-def test_inject_usp_binds_only_the_inner_forward():
+def test_inject_usp_binds_the_inner_forward_and_the_blocks():
     model = _FakeH3()
     MiniMaxH3Adapter().inject_usp(model, InjectionContext(topology_sp=2, usp_attention=object()))
     assert model._forward is not _STOCK      # the sharded forward
     assert model.forward is _STOCK           # stock wrapper-executor shell
+    # The block is stock's unless an nvfp4 MLP must be cut where stock cuts the whole stream.
+    assert all(block.forward.__func__ is h3.h3_block_forward for block in model.blocks)
     # No DiT attention module is patched: H3 threads transformer_options into
     # comfy's dispatcher, so the usp_options override reaches every block. Only
     # the token refiner's own attention modules get a bound forward, which

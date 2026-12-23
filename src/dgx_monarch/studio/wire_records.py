@@ -40,7 +40,7 @@ def projection(kind: str) -> str:
         base = _object(("id", "state", "created_at", "updated_at", "accepted_at", "prompt_id", "idempotency_key",
                         "progress", "error", "cancellation", "cancellation_scope", "external", "retry_of",
                         "experiment_id", "cell_index", "preview_artifact_id", "started_at", "ended_at",
-                        "running_observed_at"))
+                        "running_observed_at", "skipped_outputs"))
         submission = _object(("project_id", "versions", "model_identities", "digest"), "$.submission")
         # The draft's workflow name, which the viewer shows while the job runs; a long name is cut.
         workflow_name = ("CASE WHEN json_type(document,'$.submission.requested.workflowName')='text' "

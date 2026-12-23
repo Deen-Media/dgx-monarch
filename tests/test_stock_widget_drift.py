@@ -199,21 +199,100 @@ def test_the_frontend_heal_lists_the_table_and_restores_create_video_by_name(tmp
     listed = re.search(r"const NAMED_STOCK = \[([^\]]*)\];", source)
     assert listed, "NAMED_STOCK literal not found in dgx_monarch_widgets.js"
     assert sorted(json.loads(f"[{listed.group(1)}]")) == sorted(stock_widget_drift.NEWER)
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node is required for the frontend heal check")
-    (tmp_path / "package.json").write_text('{"type":"module"}')
-    (tmp_path / "widgets.js").write_text(source.replace('"../../scripts/app.js"', '"./mocks.js"'))
-    (tmp_path / "mocks.js").write_text(
-        "export const app = { registerExtension(e) { globalThis.extension = e; }, extensionManager: {} };\n")
     saved = _create_video(json.loads(TEMPLATE.read_text()))
     (tmp_path / "saved.json").write_text(json.dumps(saved))
     (tmp_path / "older.json").write_text(json.dumps({"name": "CreateVideo", "category": "video", **OLDER_INFO}))
     (tmp_path / "master.json").write_text(json.dumps({"name": "CreateVideo", "category": "video", **_master_info()}))
-    (tmp_path / "driver.js").write_text(_DRIVER)
+    assert _run_extension(tmp_path, _DRIVER) == "heal green"
+
+
+def _run_extension(tmp_path: Path, driver: str) -> str:
+    """Run ``driver`` under node beside the shipped extension, its app import replaced by a mock."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is required for the frontend heal check")
+    source = (REPO / "web/js/dgx_monarch_widgets.js").read_text()
+    (tmp_path / "package.json").write_text('{"type":"module"}')
+    (tmp_path / "widgets.js").write_text(source.replace('"../../scripts/app.js"', '"./mocks.js"'))
+    (tmp_path / "mocks.js").write_text(
+        "globalThis.toasts = [];\n"
+        "export const app = { registerExtension(e) { globalThis.extension = e; },\n"
+        "    extensionManager: { toast: { add: (t) => globalThis.toasts.push(t) } } };\n")
+    (tmp_path / "driver.js").write_text(driver)
     result = subprocess.run([node, "driver.js"], cwd=tmp_path, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.strip() == "heal green"
+    return result.stdout.strip().splitlines()[-1]
+
+
+def _choices(*names: str, **config) -> list:
+    return [list(names), config]
+
+
+@pytest.mark.parametrize(("node_class", "inputs", "saved"), [
+    # A LoRA renamed since the save, or a template's placeholder name.
+    ("DGXMonarchLoraLoader", {"lora_name": _choices("a.safetensors", "b.safetensors")},
+     {"lora_name": "gone.safetensors"}),
+    # The same with an empty folder.
+    ("DGXMonarchLoraLoader", {"lora_name": _choices()}, {"lora_name": "gone.safetensors"}),
+    ("DGXMonarchUNETLoader", {"unet_name": _choices("first.safetensors"),
+                              "weight_dtype": _choices("default", "bf16", default="default")},
+     {"unet_name": "sub/gone.safetensors", "weight_dtype": "bf16"}),
+    # A sampler and a scheduler of a node pack that is not installed.
+    ("DGXMonarchKSampler", {"sampler_name": _choices("euler", "heun"), "scheduler": _choices("simple", "normal")},
+     {"sampler_name": "pack_sampler", "scheduler": "pack_scheduler"}),
+    # A choice another version offers, on a list that declares a default: the
+    # default is a different setting, so it is no stand-in either.
+    ("DGXMonarchUNETLoader", {"unet_name": _choices("first.safetensors"),
+                              "weight_dtype": _choices("default", "bf16", default="default")},
+     {"unet_name": "first.safetensors", "weight_dtype": "a_newer_dtype"}),
+], ids=["lora", "empty-folder", "checkpoint", "sampler", "declared-default"])
+def test_a_saved_choice_this_comfyui_does_not_list_stays_as_saved(tmp_path, node_class, inputs, saved):
+    """Loading a workflow keeps the name it holds, and so does the next save.
+
+    ComfyUI then reports the missing name and refuses the prompt. Another file or
+    sampler in its place would render a different image with no message.
+    """
+    (tmp_path / "case.json").write_text(json.dumps({
+        "nodeData": {"name": node_class, "category": "DGX Monarch", "input": {"required": inputs}},
+        "saved": saved}))
+    held = json.loads(_run_extension(tmp_path, _SAVED_DRIVER))
+    assert held == {"widgets": saved, "resaved": saved, "toasts": 0}
+
+
+def test_a_value_placed_by_position_still_falls_back_to_the_default(tmp_path):
+    """An older Init save holds no names, so a value its widget does not offer may
+    belong to another widget: the default replaces it, and a toast says so."""
+    inputs = {"topology": _choices("auto", "uly2", default="auto"), "mode": _choices("auto", "local", default="auto"),
+              "attention": _choices("TORCH_FLASH", default="TORCH_FLASH")}
+    (tmp_path / "case.json").write_text(json.dumps({
+        "nodeData": {"name": "DGXMonarchInit", "category": "DGX Monarch", "input": {"required": inputs}},
+        "positional": ["uly2", "local", "not_a_kernel", "", 1, 0, False]}))
+    held = json.loads(_run_extension(tmp_path, _SAVED_DRIVER))
+    assert held["widgets"] == {"topology": "uly2", "mode": "local", "attention": "TORCH_FLASH"}
+    assert held["toasts"] == 1
+
+
+# Loads one saved node as the frontend does: every widget first takes its saved
+# value, listed or not, and then onConfigure runs.
+_SAVED_DRIVER = r"""
+import { readFileSync } from 'node:fs';
+await import('./widgets.js');
+const { nodeData, saved, positional } = JSON.parse(readFileSync('case.json', 'utf8'));
+function NodeType() {}
+globalThis.extension.beforeRegisterNodeDef(NodeType, nodeData);
+const node = Object.assign(new NodeType(), { type: nodeData.name, id: 1 });
+const values = positional ?? Object.values(saved);
+node.widgets = Object.entries(nodeData.input.required).map(([name, [choices]], index) => (
+    { name, value: values[index], options: { values: choices } }));
+node.onConfigure({ widgets_values: values, ...(saved ? { dgxm_widgets: saved } : {}) });
+const out = {};
+node.onSerialize(out);
+console.log(JSON.stringify({
+    widgets: Object.fromEntries(node.widgets.map((w) => [w.name, w.value])),
+    resaved: out.dgxm_widgets,
+    toasts: globalThis.toasts.length,
+}));
+"""
 
 
 # Mirrors the frontend: build the widgets a schema declares, restore the saved

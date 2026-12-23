@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import socketserver
 import threading
+import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -82,3 +83,22 @@ def test_the_converter_falls_back_to_the_repository_widgets_when_the_driver_cann
         names, source = convert.widget_source(url)
     assert source == "repo"
     assert "mode" in names("DGXMonarchInit")
+
+
+def test_the_driver_is_asked_directly_whatever_proxy_the_shell_names(monkeypatch):
+    # A shell set up for a proxy names it in http_proxy, and urlopen sends even
+    # a loopback address there. The proxy's answer then read as the driver's.
+    def reply(who: bytes) -> bytes:
+        body = b'{"who": "' + who + b'"}'
+        return (b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body)
+
+    with answering(reply(b"proxy")) as proxy, answering(reply(b"driver")) as url:
+        for name in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"):
+            monkeypatch.setenv(name, proxy)
+        for name in ("no_proxy", "NO_PROXY"):
+            monkeypatch.delenv(name, raising=False)
+        # urlopen keeps the first opener it built, proxies and all; a runner starts without one.
+        monkeypatch.setattr(urllib.request, "_opener", None)
+        assert driver.get(f"{url}/queue", timeout=30) == {"who": "driver"}
+        assert driver.post(f"{url}/queue", {}, timeout=30) == {"who": "driver"}

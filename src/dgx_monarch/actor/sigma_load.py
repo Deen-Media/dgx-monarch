@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import socket
+from typing import Any
 
 from ..loader_options import validate_model_spec_weight_dtype
+from ..mesh_capacity_consent import RESIDENCY_MODE_CAPACITY_CONSENT
 from . import worker_env
 
 _MAX_EXPANDED_STEPS = 1_000_000
@@ -29,6 +31,19 @@ def validate_inputs(scheduler: str, steps: int, denoise: float) -> None:
             "the schedule. Reduce steps or increase denoise.")
 
 
+def single_model_authority(mode: object, grant: Any) -> bool:
+    """Whether a single-model load carries a grant exactly when its mode needs one.
+
+    ``required`` needs an identity gate PASS and ``capacity_consent`` a capacity
+    rescue; the other two modes must not carry a grant. The driver and every
+    Worker then check what the grant is bound to, as they do for a render
+    (mesh_residency.assert_normal_render_residency_grant).
+    """
+    if mode in ("required", RESIDENCY_MODE_CAPACITY_CONSENT):
+        return isinstance(grant, dict)
+    return mode in ("stock", "operator_off") and grant is None
+
+
 def validate(model_spec: dict, request: dict | None, scheduler: str, steps: int, denoise: float) -> None:
     """Reject a missing or misdirected envelope before submitting GPU work."""
     validate_inputs(scheduler, steps, denoise)
@@ -41,11 +56,8 @@ def validate(model_spec: dict, request: dict | None, scheduler: str, steps: int,
             or not isinstance(request.get("_dgxm_artifact_sets"), list)
             or len(request["_dgxm_artifact_sets"]) != 1):
         raise RuntimeError("Scheduler load requires a matching single-model request and price")
-    mode = request.get("_dgxm_normal_residency_mode")
-    grant = request.get("_dgxm_normal_residency_grant")
-    if (mode not in ("stock", "required", "operator_off")
-            or (mode == "required" and not isinstance(grant, dict))
-            or (mode != "required" and grant is not None)):
+    if not single_model_authority(request.get("_dgxm_normal_residency_mode"),
+                                  request.get("_dgxm_normal_residency_grant")):
         raise RuntimeError("Scheduler load lacks a single-model residency authorization")
 
 

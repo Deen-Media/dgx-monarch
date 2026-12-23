@@ -233,6 +233,20 @@ if (scenario === 'reopen_during_fetch') {
     freeDuring, freeQueued, freeReset, resetAfterComplete, resetAfterPoll,
     telePolled: teleAfterPoll > teleBeforePoll,
   }));
+} else if (scenario === 'reset_beside_another_fleet') {
+  const labels = [];
+  for (const others of [1, undefined]) {
+    recycleHandler = () => Promise.resolve(okResp({ ok: true, status: 'recycled', others_attached: others }));
+    const root = new Node('div');
+    sidebar.render(root);
+    await settle();
+    const button = () => walk(root).find((n) => n.tag === 'button' && /mesh/.test(n.textContent));
+    button().onclick();
+    await settle();
+    labels.push(button().textContent);
+    sidebar.destroy();
+  }
+  process.stdout.write(JSON.stringify({ labels }));
 } else if (scenario === 'hidden_polls_and_closed_sidebar') {
   const c1 = new Node('div');
   sidebar.render(c1);
@@ -293,6 +307,14 @@ if (scenario === 'reopen_during_fetch') {
     toastCount: toasts.length,
     toastSummary: toasts[0]?.summary || '',
   }));
+} else if (scenario === 'event_row') {
+  const event = { kind: 'notice', t: 1100, seq: 3, phase: 'gate', note: 'sample note', render_ended_at: 1062.5 };
+  telemetryHandler = () => Promise.resolve(okResp({ ...TELEMETRY('0.49.1'), events: [event] }));
+  const root = new Node('div');
+  sidebar.render(root);
+  await settle();
+  const row = walk(root).find((n) => n.textContent.includes('sample note')).textContent;
+  process.stdout.write(JSON.stringify({ row }));
 }
 """
 
@@ -334,6 +356,11 @@ def test_reopening_sidebar_during_free_timer_and_reset_preserves_pinned_result()
     assert out["resetAfterPoll"] == "render session active; wait"
 
 
+def test_the_reset_button_says_when_another_fleet_stays_attached():
+    out = _run_panel_dom("reset_beside_another_fleet")
+    assert out["labels"] == ["mesh reset \u2713; another stays attached", "mesh reset \u2713"]
+
+
 def test_hidden_tab_pauses_panel_polls_and_closed_sidebar_keeps_badge_and_toast():
     out = _run_panel_dom("hidden_polls_and_closed_sidebar")
     assert out["duringHiddenTele"] == out["beforeHiddenTele"]
@@ -342,3 +369,8 @@ def test_hidden_tab_pauses_panel_polls_and_closed_sidebar_keeps_badge_and_toast(
     assert out["badge"] == "1"
     assert out["toastCount"] == 1
     assert "needs one click" in out["toastSummary"]
+
+
+def test_an_event_row_leaves_out_the_time_only_the_run_summary_reads():
+    row = _run_panel_dom("event_row")["row"]
+    assert row.endswith("notice  seq=3 phase=gate note=sample note")

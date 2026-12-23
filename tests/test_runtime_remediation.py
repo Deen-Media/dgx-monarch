@@ -1878,3 +1878,42 @@ def test_fleet_grant_rejects_a_worker_on_another_build_or_a_grant_without_one(
 
     with pytest.raises(RuntimeError, match=r"this Worker runs torch 0\.0\.1"):
         worker_mod.GPUWorker._sample_impl.__wrapped__(worker, request)
+
+
+@pytest.mark.parametrize("first,second,expected", [
+    (6.0, 6.5, 12.5),    # both slots hold a slab
+    (None, 6.0, 6.0),    # the first slot holds a stock copy
+    ("empty", 6.0, 6.0),  # this rank holds the second model alone
+    (6.0, None, 6.0),
+    (None, None, None),  # no slab in either slot
+])
+def test_the_slab_size_covers_both_model_slots(monkeypatch, first, second, expected):
+    """The memory bar draws one slab segment, so a slab it is not told of shows as other memory."""
+    import dgx_monarch.actor.worker_status as status
+    from dgx_monarch.studio.presentation import slab_reading
+
+    comfy = types.ModuleType("comfy")
+    comfy.memory_management = types.ModuleType("comfy.memory_management")
+    comfy.utils = types.ModuleType("comfy.utils")
+    monkeypatch.setitem(sys.modules, "comfy", comfy)
+    monkeypatch.setitem(sys.modules, "comfy.memory_management", comfy.memory_management)
+    monkeypatch.setitem(sys.modules, "comfy.utils", comfy.utils)
+
+    def stored(gib):
+        if gib == "empty":
+            return None
+        slab = None if gib is None else types.SimpleNamespace(
+            total_gib=gib, telemetry=lambda: {"slab_gib": gib})
+        patcher = types.SimpleNamespace(
+            backup={}, model=types.SimpleNamespace(model_loaded_weight_memory=None, model_lowvram=False))
+        return types.SimpleNamespace(
+            active_patcher=patcher, base_key=("m.safetensors", ()), quant_kind="bf16", lora_sig=("one",),
+            slab=slab, unbake=None, residency_rung="")
+
+    worker = types.SimpleNamespace(uma_reserve_gb=0.0, store=types.SimpleNamespace(
+        current=stored(first), uncond=stored(second), slab_weights=True, lora_low_rss=True,
+        swap_verify=0, verify_failures=0))
+    detail = status.memory_detail(worker)
+    assert detail.get("slab_gib") == expected
+    assert slab_reading({"memory": detail}) == (expected or 0.0)
+    assert detail["lora_mode"] == "hot_swap"

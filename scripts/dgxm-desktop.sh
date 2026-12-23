@@ -187,6 +187,8 @@ EXEC_PARTS+=(--listen "$(desktop_quote "$LISTEN")" --port "$PORT")
 printf -v EXEC_LINE '%s ' "${EXEC_PARTS[@]}"
 EXEC_LINE=${EXEC_LINE% }
 
+# mkdir -p gives the folders it makes the umask's mode, and Worker commands refuse a ~/.local its group can write.
+umask 077
 mkdir -p -- "$XDG_ROOT/applications"
 APPLICATIONS_DIR=$(realpath -e -- "$XDG_ROOT/applications")
 DESKTOP_FILE="$APPLICATIONS_DIR/dgx-monarch.desktop"
@@ -200,7 +202,6 @@ fi
 # Icon is a string-typed key, so only the string layer applies: double each backslash.
 ICON_VALUE=${ICON//\\/\\\\}
 
-umask 077
 TEMP_FILE=$(mktemp "$APPLICATIONS_DIR/.dgx-monarch.desktop.XXXXXX")
 cleanup() {
     rm -f -- "$TEMP_FILE"

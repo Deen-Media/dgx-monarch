@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TextIO
 
 from .. import TORCHMONARCH_PIN
-from ..config import unmapped_bind_ip
+from ..config import FABRIC_PROFILES, unmapped_bind_ip
 from ..config_schema import MAX_CLUSTER_HOSTS, MAX_GPUS_PER_HOST, MAX_WORLD_SIZE
 from ..operator_profiles import PROFILE_NAMES, ProfileRefusal
 from . import setup_command
@@ -25,7 +25,50 @@ _IO_MESSAGE = "setup stopped before it finished: a local read or write failed, o
 _PROFILE_MESSAGE = "the requested profile is unavailable for the observed hardware; use --profile balanced"
 _CANCEL_MESSAGE = "setup was cancelled before completion"
 _JSON_APPLY_MESSAGE = "JSON apply requires --yes so stdout remains a single machine-readable object"
+_FABRIC_MESSAGE = (
+    f"--fabric-profile must be one of {', '.join(sorted(FABRIC_PROFILES))}; single-node takes one host only"
+)
+_INPUT_MESSAGES = frozenset({_INPUT_MESSAGE, _JSON_APPLY_MESSAGE, _FABRIC_MESSAGE})
+_NO_ANSWER_ACTION = (
+    "The setup probe did not finish on this host. Check first that this account can open an SSH session to it "
+    "with no prompt (name, user, key and accepted host key), then rerun setup."
+)
 _BLOCKER_ACTIONS = {
+    "probe_failed": _NO_ANSWER_ACTION,
+    "transport_unavailable": _NO_ANSWER_ACTION,
+    "rdma_port_not_active": (
+        "No RDMA port is active on this host. Check its fabric cable and link, then rerun setup."
+    ),
+    "fabric_profile_not_inferred": (
+        "Setup picks the fabric profile only when every host answers, each has an active RDMA port and all those "
+        "ports share one link layer, Ethernet or InfiniBand. Fix the host that another blocker names, or compare "
+        "link_layers in the probes, then rerun setup; or pass --fabric-profile. This plan shows generic-roce in "
+        "its place."
+    ),
+    "profile_hardware_not_observed": (
+        "The advanced profile needs the GPU facts of every host, and at least one host gave none. Fix the "
+        "blockers that name a host, then rerun setup, or use --profile balanced. This plan shows balanced "
+        "in its place."
+    ),
+    "config_folder_writable_by_others": (
+        "Another account can write a folder on the path to the cluster config. Run `namei -l` on that path, "
+        "take the write access away (chmod g-w,o-w, or setfacl -b for an access list), then rerun setup; "
+        "or choose another place with --output."
+    ),
+    "config_folder_linked": (
+        "A folder on the path to the cluster config is a symbolic link, which setup does not follow. "
+        "Pass the real path with --output, then rerun setup."
+    ),
+    "config_folder_unusable": (
+        "This account must own the folder that holds the cluster config and be able to read, write and enter it, "
+        "or be able to make it, and every part of the path above it must be a folder this account can read and "
+        "enter. Run `namei -l` on that path and correct it, or choose another place with --output, then rerun "
+        "setup."
+    ),
+    "artifact_unreadable": (
+        "At least one host has this file but could not read all of it, or it changed during the read. Let a "
+        "running copy finish and make the file readable to the account setup uses there, then rerun setup."
+    ),
     "python_unavailable": (
         "Make the configured interpreter executable on this host, or rerun setup with "
         "--python-bin pointing to Python 3.11 or newer."
@@ -74,10 +117,10 @@ _BLOCKER_ACTIONS = {
 
 
 class SetupCliInputError(ValueError):
-    """Invalid setup input, reported with one of two fixed messages and never the input itself."""
+    """Invalid setup input, reported with one of a few fixed messages and never the input itself."""
 
     def __init__(self, message: str = _INPUT_MESSAGE) -> None:
-        self.public_message = message if message in {_INPUT_MESSAGE, _JSON_APPLY_MESSAGE} else _INPUT_MESSAGE
+        self.public_message = message if message in _INPUT_MESSAGES else _INPUT_MESSAGE
         super().__init__(self.public_message)
 
 
@@ -226,6 +269,8 @@ def request_from_args(args: Namespace, *, ask: Callable[[str], str] | None = Non
     if profile not in PROFILE_NAMES:
         raise SetupCliInputError(_INPUT_MESSAGE)
     fabric = _optional_text(args, "fabric_profile") or None
+    if fabric is not None and (fabric not in FABRIC_PROFILES or (fabric == "single-node" and len(hosts) > 1)):
+        raise SetupCliInputError(_FABRIC_MESSAGE)
     configured = _value(args, "setup_config_path")
     if configured is None or (isinstance(configured, str) and not configured):
         configured = _value(args, "config")
@@ -257,8 +302,8 @@ def request_from_args(args: Namespace, *, ask: Callable[[str], str] | None = Non
 
 def _blocker_kind(blocker: str) -> str:
     fields = blocker.split("_", 2)
-    if len(fields) == 3 and fields[0] == "host" and fields[1].isascii() and fields[1].isdigit():
-        return fields[2]
+    if len(fields) == 3 and fields[0] in {"host", "artifact"} and fields[1].isascii() and fields[1].isdigit():
+        return fields[2] if fields[0] == "host" else f"artifact_{fields[2]}"
     return blocker
 
 

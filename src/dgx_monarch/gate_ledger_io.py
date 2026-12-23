@@ -2,27 +2,28 @@
 
 Every append takes an advisory exclusive lock, syncs the row and directory fd under lock,
 and holds no state or descriptor between calls; every read takes a bounded shared lock.
+The path comes with its links already followed (``gate_ledger_path``), so a link met here,
+in the directory or at the ledger's own name, is refused.
 """
 from __future__ import annotations
 
 import contextvars
 import ctypes
+import errno
 import hashlib
 import json
 import os
 import stat
 import time
-from collections.abc import Callable
 from typing import IO, Any
 
 from .finite_json import replace_nonfinite
+from .gate_ledger_path import UNSYNCED_MARKER_PREFIX, Opened, open_part, pass_through, walk
 
 READ_LOCK_DEADLINE_S = 1.5
 DIR_LOCK_DEADLINE_S = READ_LOCK_DEADLINE_S
 READ_LOCK_POLL_S = 0.01
 _OPEN_TRIES = 3
-# Empty 0o700 marker dirs persisted before ``os.mkdir`` and cleared after synced parent ``fsync``.
-_UNSYNCED_MARKER_PREFIX = ".dgxm_unsynced_"
 _IN_NONBLOCK, _IN_CLOEXEC, _IN_DIR_MUTATED = 0x800, 0x80000, 0x0FC0
 _ACTIVE_SYNC_DIR: contextvars.ContextVar[tuple[str, int] | None] = contextvars.ContextVar(
     "_dgxm_ledger_sync_dir", default=None)
@@ -151,23 +152,11 @@ def _dir_lock(fd: int, *, exclusive: bool, strict: bool) -> bool:
 
 def _marker_name(part: str) -> str:
     digest = hashlib.sha256(os.fsencode(part)).hexdigest()[:16]
-    return f"{_UNSYNCED_MARKER_PREFIX}{digest}"
-
-
-def _split_directory(directory: str) -> tuple[str, list[str]]:
-    raw = (directory or ".").replace(os.altsep, os.sep) if os.altsep else (directory or ".")
-    if os.path.isabs(raw):
-        drive, rest = os.path.splitdrive(raw)
-        anchor, parts = ((drive + os.sep) if drive else os.sep), [p for p in rest.split(os.sep) if p and p != "."]
-    else:
-        anchor, parts = ".", [p for p in raw.split(os.sep) if p and p != "."]
-    if any(p == ".." or p.startswith(_UNSYNCED_MARKER_PREFIX) for p in parts):
-        raise OSError(f"gate ledger directory {directory!r} contains a disallowed component")
-    return anchor, parts
+    return f"{UNSYNCED_MARKER_PREFIX}{digest}"
 
 
 def _validate_basename(basename: str) -> None:
-    if (basename in ("", ".", "..") or basename.startswith(_UNSYNCED_MARKER_PREFIX)
+    if (basename in ("", ".", "..") or basename.startswith(UNSYNCED_MARKER_PREFIX)
             or os.sep in basename or (os.altsep and os.altsep in basename)):
         raise OSError(f"gate ledger filename {basename!r} is invalid")
 
@@ -261,27 +250,47 @@ def _sync_child_entry(cur_fd: int, part: str, child_fd: int) -> None:
     raise OSError(f"gate ledger parent directory changed repeatedly while syncing {part!r}")
 
 
-def _create_child_dir(cur_fd: int, part: str, marker: str, nofollow_flags: int, *, clear_marker: bool) -> int:
+def _create_child_dir(cur_fd: int, part: str, marker: str, *, clear_marker: bool) -> Opened:
     """Create ``part`` in ``cur_fd`` atomically with durable parent tracking."""
     _mark_parent_unsynced(cur_fd, marker)
     try:
         os.mkdir(part, dir_fd=cur_fd)
     except FileExistsError:
         pass
-    child_fd = os.open(part, nofollow_flags, dir_fd=cur_fd)
+    child_fd, listable = open_part(cur_fd, part, last=True)
     try:
         _sync_child_entry(cur_fd, part, child_fd)
         if clear_marker:
             _clear_unsynced_marker(cur_fd, marker)
-        return child_fd
+        return child_fd, listable
     except BaseException:
         os.close(child_fd)
         raise
 
 
-def _step_dir_nofollow(cur_fd: int, part: str, directory: str, nofollow_flags: int,
-                       *, create: bool, strict: bool) -> int:
-    """Advance one ``O_NOFOLLOW`` component from ``cur_fd``, syncing unsynced parents."""
+def _step_below_unlistable(cur_fd: int, part: str, last: bool) -> Opened:
+    """Open ``part`` of a parent that can be entered but not listed, so not locked or synced.
+
+    Nothing is made there, and a child whose maker has not synced it yet is refused. Its
+    marker is older than the child and goes after the sync, so the child is opened first."""
+    opened = open_part(cur_fd, part, last=last)
+    try:
+        if _has_unsynced_marker(cur_fd, _marker_name(part)):
+            raise OSError(f"gate ledger directory component {part!r} is not synced yet")
+        return opened
+    except BaseException:
+        os.close(opened[0])
+        raise
+
+
+def _step_dir_nofollow(cur_fd: int, listable: bool, part: str, last: bool, directory: str,
+                       *, create: bool, strict: bool) -> Opened:
+    """Advance one ``O_NOFOLLOW`` component from ``cur_fd``, syncing unsynced parents.
+
+    ``listable`` says whether ``cur_fd`` can be locked and synced; the answer says the same
+    of the descriptor it returns."""
+    if not listable:
+        return _step_below_unlistable(cur_fd, part, last)
     marker, needs_sync, next_fd = _marker_name(part), False, -1
     try:
         shared = _dir_lock(cur_fd, exclusive=False, strict=strict)
@@ -290,7 +299,7 @@ def _step_dir_nofollow(cur_fd: int, part: str, directory: str, nofollow_flags: i
                 needs_sync = True
             else:
                 try:
-                    next_fd = os.open(part, nofollow_flags, dir_fd=cur_fd)
+                    next_fd, listable = open_part(cur_fd, part, last=last)
                 except FileNotFoundError:
                     next_fd = -1
         finally:
@@ -300,18 +309,18 @@ def _step_dir_nofollow(cur_fd: int, part: str, directory: str, nofollow_flags: i
             if not shared and create:
                 _sync_child_entry(cur_fd, part, next_fd)
             result_fd, next_fd = next_fd, -1
-            return result_fd
+            return result_fd, listable
         if not needs_sync and not create:
             raise FileNotFoundError(directory)
         excl = _dir_lock(cur_fd, exclusive=True, strict=strict)
         try:
             has_marker = _has_unsynced_marker(cur_fd, marker)
             try:
-                next_fd = os.open(part, nofollow_flags, dir_fd=cur_fd)
+                next_fd, listable = open_part(cur_fd, part, last=last)
             except FileNotFoundError as exc:
                 if not create:
                     raise FileNotFoundError(directory) from exc
-                next_fd = _create_child_dir(cur_fd, part, marker, nofollow_flags, clear_marker=excl)
+                next_fd, listable = _create_child_dir(cur_fd, part, marker, clear_marker=excl)
             else:
                 if has_marker or (not excl and create):
                     _sync_child_entry(cur_fd, part, next_fd)
@@ -321,38 +330,24 @@ def _step_dir_nofollow(cur_fd: int, part: str, directory: str, nofollow_flags: i
             if excl:
                 _unlock_fd(cur_fd)
         result_fd, next_fd = next_fd, -1
-        return result_fd
+        return result_fd, listable
     except BaseException:
         if next_fd >= 0:
             os.close(next_fd)
         raise
 
 
-def _walk_dir_nofollow(directory: str, step: Callable[[int, str, int], int]) -> int:
-    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
-    nofollow_flags = dir_flags | getattr(os, "O_NOFOLLOW", 0)
-    anchor, parts = _split_directory(directory)
-    cur_fd = os.open(anchor, dir_flags)
-    try:
-        for part in parts:
-            next_fd = step(cur_fd, part, nofollow_flags)
-            prev_fd, cur_fd = cur_fd, next_fd
-            os.close(prev_fd)
-        return cur_fd
-    except BaseException:
-        os.close(cur_fd)
-        raise
-
-
 def _open_dir_nofollow(directory: str, *, create: bool, strict: bool = False) -> int:
     """Open ``directory`` component-by-component with ``O_NOFOLLOW`` and durable creation."""
-    return _walk_dir_nofollow(
-        directory, lambda fd, part, flags: _step_dir_nofollow(fd, part, directory, flags, create=create, strict=strict))
+    return walk(directory, lambda fd, listable, part, last: _step_dir_nofollow(
+        fd, listable, part, last, directory, create=create, strict=strict))
 
 
 def _open_dir_readonly_nofollow(directory: str) -> int:
-    """Open existing ``directory`` component-by-component with ``O_NOFOLLOW`` and no locks."""
-    return _walk_dir_nofollow(directory, lambda fd, part, flags: os.open(part, flags, dir_fd=fd))
+    """Open existing ``directory`` component-by-component with ``O_NOFOLLOW`` and no locks.
+
+    A reader syncs nothing, so it has to be allowed into each folder, never to list one."""
+    return walk(directory, lambda fd, _listable, part, _last: pass_through(fd, part))
 
 
 def fsync_directory(directory: str) -> None:
@@ -391,7 +386,12 @@ def _still_named(path: str, handle: IO[bytes], expected_dir_stat: os.stat_result
 def _open_nofollow_reg(dir_fd: int, basename: str, path: str,
                        flags: int, fd_mode: str, perm: int = 0) -> IO[bytes]:
     _validate_basename(basename)
-    fd = os.open(basename, flags, perm, dir_fd=dir_fd) if perm else os.open(basename, flags, dir_fd=dir_fd)
+    try:
+        fd = os.open(basename, flags, perm, dir_fd=dir_fd) if perm else os.open(basename, flags, dir_fd=dir_fd)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise OSError(errno.ELOOP, f"the gate ledger {basename!r} is a link, not a file") from exc
+        raise
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError(f"gate ledger at {path!r} is not a regular file")

@@ -1392,7 +1392,7 @@ def test_retiring_a_stale_fleet_records_that_its_models_are_gone(driver, monkeyp
 
     announced: list[str] = []
     monkeypatch.setitem(residency_doors._HANDLERS, residency_doors.UNLOADED,
-                        lambda: announced.append("unloaded"))
+                        lambda _fleet: announced.append("unloaded"))
     handle = mesh_mod.get_mesh(mode="cluster", config_path=SOURCE)
     announced.clear()
     refused = _restarted(driver)

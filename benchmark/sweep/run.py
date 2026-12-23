@@ -15,12 +15,14 @@ import http.client
 import json
 import os
 import shlex
+import signal
 import subprocess
 import threading
 import time
 import urllib.error
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import NamedTuple
@@ -48,6 +50,7 @@ from .driver import (
     free_cache,
     get,
     grant_pending_consent,
+    others_queued,
     queue_and_wait,
     recycle,
     waiver_run_ids,
@@ -200,6 +203,16 @@ def sampling_hosts(config: dict) -> list[str]:
     return ["", config["sibling"]] if config["sibling"] else [""]
 
 
+def ends_mid_line(path: Path) -> bool:
+    """Whether the file's last row was cut short, as a power cut leaves it."""
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(-1, os.SEEK_END)
+            return handle.read(1) != b"\n"
+    except OSError:  # no such file, or an empty one
+        return False
+
+
 class Sampler(threading.Thread):
     """Every MEMINFO_FIELDS reading at 1 Hz on every box.
 
@@ -246,7 +259,10 @@ class Sampler(threading.Thread):
 
     def run(self) -> None:
         try:
+            cut = ends_mid_line(self.path)
             with open(self.path, "a") as handle:
+                if cut:
+                    handle.write("\n")  # or the first new row would join the cut one
                 while not self.stop.is_set():
                     self.sample_once(handle)
                     self.stop.wait(1.0)
@@ -271,11 +287,36 @@ class Sampler(threading.Thread):
             self.summary = {"memory_error": self.error}
 
 
+def ledger_length(ledger: Path) -> int:
+    """Where the gate ledger ends now, so a later read takes only the rows after it."""
+    return ledger.stat().st_size if ledger.exists() else 0
+
+
 def ledger_rows_since(ledger: Path, offset: int) -> tuple[list[dict], int]:
+    """The gate ledger's rows past ``offset``, and its length.
+
+    A row that does not read is passed over and counted out loud, as the
+    ledger's own reader does (dgx_monarch/gate_ledger.py): a power cut can
+    leave one, the next append only ends its line, and it stays for good. It
+    must cost its own row, not the cell's record or the session.
+    """
     if not ledger.exists():
         return [], 0
     data = ledger.read_bytes()
-    rows = [json.loads(line) for line in data[offset:].splitlines() if line.strip()]
+    rows, damaged = [], 0
+    for line in data[offset:].splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line.decode("utf-8"))
+        except (ValueError, RecursionError):  # UnicodeDecodeError is a ValueError
+            row = None
+        if isinstance(row, dict):
+            rows.append(row)
+        else:
+            damaged += 1
+    if damaged:
+        print(f"gate ledger: {damaged} damaged row(s) passed over in {ledger.name}", flush=True)
     return rows, len(data)
 
 
@@ -672,6 +713,34 @@ def waived_leg_bar(record: dict, cell: dict, bar: str) -> bool:
             and (runner_granted_render(record, cell) or carried_grant_render(record, cell)))
 
 
+# How a compare's error opens when the reference could not be read (stale_reference,
+# reference_files_moved, _fidelity, compare._checked). Any other is the compare's own answer.
+REFERENCE_UNREAD = ("reference cell ", "the files of reference cell ", "reference file ")
+
+
+def compared_leg(cell: dict) -> str:
+    """The leg this cell and its reference cell are compared on."""
+    return "probe" if cell["reference"].get("probe_steps") and cell.get("probe") else "warm"
+
+
+def reference_reads_now(done: dict, cell: dict, out: Path, output_dir: Path) -> bool:
+    """Whether a settled record lacks its compare only for a reference that can be read now.
+
+    The cell rendered, so its record settles, and its line asks for the
+    reference to be rendered. Once it is, a resume that kept the record would
+    leave the cell unproven for good. An error of the compare itself, such as
+    unequal frame counts, would come back on every resume, so it never counts.
+    """
+    reference = cell.get("reference") or {}
+    fidelity = done.get("fidelity") or {}
+    # Frames that compared leave the audio its own error (compare_outputs).
+    error = str(fidelity.get("error") or (fidelity.get("audio") or {}).get("error") or "")
+    if reference.get("kind") != "cell" or not error.startswith(REFERENCE_UNREAD):
+        return False
+    return not (stale_reference(done, reference, out)
+                or reference_files_moved(reference, compared_leg(cell), output_dir, out))
+
+
 def stale_reference(record: dict, reference: dict, out: Path | None) -> str:
     """Why the reference cell's last render cannot be read against this one, or "".
 
@@ -783,7 +852,7 @@ def references_to_rerender(runnable: list[dict], cells: list[dict], out: Path,
         if (target is None or target["session"] != cell["session"]
                 or target["sampled_out"] or target["label"].startswith("skip:")):
             continue
-        leg = "probe" if reference.get("probe_steps") and cell.get("probe") else "warm"
+        leg = compared_leg(cell)
         done = read_record(out / "cells" / f"{target['id']}.json") or {}
         leg_record = (done.get("legs") or {}).get(leg) or {}
         if leg_record.get("outcome") == "render" and (
@@ -807,7 +876,7 @@ def _fidelity(record: dict, cell: dict, output_dir: Path, floor: float,
     if reference["kind"] == "resident-leg":
         against = f"sweep_{cell['id']}_resident"
     else:
-        leg = "probe" if reference.get("probe_steps") and cell["probe"] else "warm"
+        leg = compared_leg(cell)
         against = f"sweep_{reference['cell']}_{leg}"
     validated: list[list[dict]] = []
     if stale := (stale_reference(record, reference, out)
@@ -1287,7 +1356,7 @@ def run_cell(cell: dict, config: dict, pin: dict, client_id: str, args,
     graph = json.loads((out / "graphs" / f"{cell['template']}.json").read_text())
     ledger = output_dir / "dgxm_gate_ledger.jsonl"
     timeout = args.timeout_s or cell["timeout_s"]
-    _rows, offset = ledger_rows_since(ledger, 0)
+    offset = ledger_length(ledger)
     started = time.strftime("%Y-%m-%d %H:%M:%S")
     # comfy counts a save prefix up from what is on disk, so a re-run would
     # append to the last one and compare frames across two pins.
@@ -1314,6 +1383,7 @@ def run_cell(cell: dict, config: dict, pin: dict, client_id: str, args,
                     "findings": [], "notes": [],
                     "cleared_stale_files": len(stale), "memory_floor": floor}
     (out / "mem").mkdir(parents=True, exist_ok=True)
+    keep_samples(out, cell["id"])
     if watch is not None:
         watch.wait_to_attach()
     observed, rendered, wedged = "not-run", False, ""
@@ -1594,6 +1664,19 @@ def keep_attempt(out: Path, cell_id: str) -> Path:
     return kept
 
 
+def keep_samples(out: Path, cell_id: str) -> None:
+    """Move the memory samples of an earlier attempt aside, one file per leg.
+
+    A leg appends to its own file under the same name and label on every
+    attempt, so a summary of that file would give the low point of the attempt
+    that crashed as the figure of the one that rendered.
+    """
+    folder = out / "mem"
+    for path in sorted(folder.iterdir()):
+        if path.name.startswith(f"{cell_id}_") and path.name.endswith(".jsonl"):
+            path.rename(_next_archive_path(folder, f"{path.name}.earlier"))
+
+
 RECOVERABLE_CRASHES = ("SampleResultBusyError", "MeshAttachError", "FsdpGateProofError")
 
 
@@ -1626,6 +1709,8 @@ REJECT_RUN = 3
 # The runner's exit code when the session ended on another client's work and
 # on nothing a restart has to clear: 1 asks for a driver restart, this does not.
 OTHER_WORK_EXIT = 3
+# The exit code of a session a signal stopped, as a shell reports a Ctrl-C.
+INTERRUPTED_EXIT = 130
 # The summary's close_recycle when that session left the fleet to the other work.
 CLOSE_LEFT_TO_OTHER_WORK = "skipped: another client's work holds the driver"
 
@@ -2027,66 +2112,39 @@ def close_recycle(driver: str) -> str:
         return f"{type(exc).__name__}: {exc}"
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        prog="python -m benchmark.sweep.run",
-        description="Run one session of sweep cells against a live driver.")
-    parser.add_argument("--config", required=True, help="sweep TOML (see sweep.example.toml)")
-    parser.add_argument("--session", required=True, choices=("local", "cluster"),
-                        help="one transport per driver process; run the two sessions apart")
-    parser.add_argument("--cells", default="all",
-                        help="comma-separated cell ids, labels or template names; a label "
-                             "token skips that label's waivable cells (see --include-waivers)")
-    parser.add_argument("--include-waivers", action="store_true",
-                        help="keep the waivable cells a label token would otherwise leave out")
-    parser.add_argument("--limit", type=int, default=0,
-                        help="run only the first N selected cells; without it, every selected image "
-                             "cell runs and only the first video cell")
-    parser.add_argument("--cooldown-s", type=float, default=None,
-                        help="seconds to pause between cells (default: cooldown_s in the config)")
-    parser.add_argument("--timeout-s", type=float, default=0.0,
-                        help="seconds each leg may run (default: image_timeout_s or video_timeout_s in the config)")
-    parser.add_argument("--skip-crashed-references", action="store_true",
-                        help="do not pull in a reference cell whose current record on this pin is "
-                             "a deterministic crash; record each dependent that would compare "
-                             "against it, directly or down a reference chain, as blocked instead "
-                             "(for a caller that isolates OOM-prone cells one per session)")
-    args = parser.parse_args(argv)
-    config = load_config(Path(args.config))
+@contextmanager
+def sigterm_as_interrupt() -> Iterator[None]:
+    """Let a plain ``kill`` end the session the way Ctrl-C does.
+
+    SIGTERM's own action ends the process at once, with the leg's prompt on the
+    driver and the fleet up. The caller's handler comes back at the end, so a
+    signal sent during the session's close stops it there.
+    """
+    def interrupt(*_: object) -> None:
+        raise KeyboardInterrupt
+
+    if threading.current_thread() is not threading.main_thread():
+        yield  # Python takes a handler on the main thread only
+        return
+    before = signal.signal(signal.SIGTERM, interrupt)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL if before is None else before)
+
+
+def run_cells(args, config: dict, runnable: list[dict], rerender: Mapping[str, str], pin: dict,
+              client_id: str, summary: dict, rejected: dict[str, list[str]]) -> int | None:
+    """Open the session's mesh, then run each cell in turn.
+
+    Fills ``summary`` and ``rejected`` as it goes, so what they hold stands
+    however the session ends. Returns the exit code of a session that could
+    not open, or None when the cells ran, all of them or up to the one that
+    ended the session.
+    """
     out = config["out_dir"]
-    cells = [json.loads(line) for line in (out / "cells.jsonl").read_text().splitlines() if line]
-    runnable, pruned = select(cells, args)
-    pin, client_id = session_pin(config), str(uuid.uuid4())
-    rerender = references_to_rerender(runnable, cells, out, config["comfy_dir"] / "output")
-    runnable, pruned["references_pulled"], blocked = with_stale_references(
-        runnable, cells, out, pin, skip_crashed=args.skip_crashed_references, rerender=rerender)
-    if blocked:
-        pruned["blocked_on_crashed_reference"] = block_crashed_dependents(out, cells, pin, blocked)
-    write_json(out / f"run_pruned_{args.session}.json", pruned)
     cooldown = config["cooldown_s"] if args.cooldown_s is None else args.cooldown_s
     watch = SessionWatch(config["driver"], config["attach_pace_s"])
-    summary: dict = {"session": args.session, "pin": pin, "runnable": len(runnable),
-                     "ran": 0, "wedged": "", "rejected_templates": [],
-                     "open_recycle": "", "close_recycle": "", "other_work": "",
-                     "blocked": len(pruned.get("blocked_on_crashed_reference") or [])}
-    print(f"{len(runnable)} runnable cells in the {args.session} session; pin {pin}")
-    if any(cell.get("audio") for cell in runnable) and not audio_compare_available():
-        print("WARNING: soundfile is not installed, so no audio leg can be compared and an audio cell "
-              "that reaches a reference compare scores CHECK at best; install the dev extra first", flush=True)
-    print("pruned: " + ", ".join(f"{len(ids)} {reason}" for reason, ids in pruned.items())
-          + f"; names in {out / f'run_pruned_{args.session}.json'}")
-    # A conversion removes the graph of a template that failed or left its
-    # folder, while cells.jsonl still names its cells until the matrix is
-    # derived again. Stop before the fleet is touched, rather than meet the
-    # missing file mid-session.
-    if missing := sorted({cell["template"] for cell in runnable
-                          if not (out / "graphs" / f"{cell['template']}.json").is_file()}):
-        summary["missing_graphs"] = missing
-        print(f"no converted graph for {', '.join(missing)}; convert the templates and "
-              "derive the matrix again (python -m benchmark.sweep.matrix --config <cfg> "
-              f"--convert) before running; summary in {write_summary(out, args.session, summary)}",
-              flush=True)
-        return 1
     # An earlier session may have left the fleet latched on a comfy_managed
     # value, and that latch outlives every graph.
     if runnable:
@@ -2112,7 +2170,6 @@ def main(argv: list[str] | None = None) -> int:
             return 1
     last: LastCell | None = None
     reset: dict | None = None
-    rejected: dict[str, list[str]] = {}
     unscoped: list[float] = []
     for cell in runnable:
         if cell["template"] in rejected:
@@ -2133,6 +2190,11 @@ def main(argv: list[str] | None = None) -> int:
                 # Its reference renders again this session, so its compare does too.
                 print(f"[{cell['id']}] running again: its reference {reads} renders again",
                       flush=True)
+            elif reference_reads_now(done, cell, out, config["comfy_dir"] / "output"):
+                # Asked here, not in the plan: the reference may have rendered a
+                # moment ago, in this session.
+                print(f"[{cell['id']}] running again: its reference {reads} could not be "
+                      "read before and can be now", flush=True)
             else:
                 print(f"[{cell['id']}] resume: already {done['verdict']}", flush=True)
                 continue
@@ -2212,6 +2274,86 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[{cell['id']}] {cell['template']} rejected; its remaining cells are "
                   "skipped and the session continues", flush=True)
         time.sleep(cooldown)
+    return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m benchmark.sweep.run",
+        description="Run one session of sweep cells against a live driver.")
+    parser.add_argument("--config", required=True, help="sweep TOML (see sweep.example.toml)")
+    parser.add_argument("--session", required=True, choices=("local", "cluster"),
+                        help="one transport per driver process; run the two sessions apart")
+    parser.add_argument("--cells", default="all",
+                        help="comma-separated cell ids, labels or template names; a label "
+                             "token skips that label's waivable cells (see --include-waivers)")
+    parser.add_argument("--include-waivers", action="store_true",
+                        help="keep the waivable cells a label token would otherwise leave out")
+    parser.add_argument("--limit", type=int, default=0,
+                        help="run only the first N selected cells; without it, every selected image "
+                             "cell runs and only the first video cell")
+    parser.add_argument("--cooldown-s", type=float, default=None,
+                        help="seconds to pause between cells (default: cooldown_s in the config)")
+    parser.add_argument("--timeout-s", type=float, default=0.0,
+                        help="seconds each leg may run (default: image_timeout_s or video_timeout_s in the config)")
+    parser.add_argument("--skip-crashed-references", action="store_true",
+                        help="do not pull in a reference cell whose current record on this pin is "
+                             "a deterministic crash; record each dependent that would compare "
+                             "against it, directly or down a reference chain, as blocked instead "
+                             "(for a caller that isolates OOM-prone cells one per session)")
+    args = parser.parse_args(argv)
+    config = load_config(Path(args.config))
+    out = config["out_dir"]
+    cells = [json.loads(line) for line in (out / "cells.jsonl").read_text().splitlines() if line]
+    runnable, pruned = select(cells, args)
+    pin, client_id = session_pin(config), str(uuid.uuid4())
+    rerender = references_to_rerender(runnable, cells, out, config["comfy_dir"] / "output")
+    runnable, pruned["references_pulled"], blocked = with_stale_references(
+        runnable, cells, out, pin, skip_crashed=args.skip_crashed_references, rerender=rerender)
+    if blocked:
+        pruned["blocked_on_crashed_reference"] = block_crashed_dependents(out, cells, pin, blocked)
+    write_json(out / f"run_pruned_{args.session}.json", pruned)
+    summary: dict = {"session": args.session, "pin": pin, "runnable": len(runnable),
+                     "ran": 0, "wedged": "", "rejected_templates": [],
+                     "open_recycle": "", "close_recycle": "", "other_work": "",
+                     "interrupted": "",
+                     "blocked": len(pruned.get("blocked_on_crashed_reference") or [])}
+    print(f"{len(runnable)} runnable cells in the {args.session} session; pin {pin}")
+    if any(cell.get("audio") for cell in runnable) and not audio_compare_available():
+        print("WARNING: soundfile is not installed, so no audio leg can be compared and an audio cell "
+              "that reaches a reference compare scores CHECK at best; install the dev extra first", flush=True)
+    print("pruned: " + ", ".join(f"{len(ids)} {reason}" for reason, ids in pruned.items())
+          + f"; names in {out / f'run_pruned_{args.session}.json'}")
+    # A conversion removes the graph of a template that failed or left its
+    # folder, while cells.jsonl still names its cells until the matrix is
+    # derived again. Stop before the fleet is touched, rather than meet the
+    # missing file mid-session.
+    if missing := sorted({cell["template"] for cell in runnable
+                          if not (out / "graphs" / f"{cell['template']}.json").is_file()}):
+        summary["missing_graphs"] = missing
+        print(f"no converted graph for {', '.join(missing)}; convert the templates and "
+              "derive the matrix again (python -m benchmark.sweep.matrix --config <cfg> "
+              f"--convert) before running; summary in {write_summary(out, args.session, summary)}",
+              flush=True)
+        return 1
+    rejected: dict[str, list[str]] = {}
+    try:
+        with sigterm_as_interrupt():
+            ended = run_cells(args, config, runnable, rerender, pin, client_id, summary, rejected)
+        if ended is not None:
+            return ended
+    except KeyboardInterrupt as exc:
+        # Ctrl-C or a kill. The leg cancelled its own prompt on the way out
+        # (queue_and_wait); the fleet is still up, so close as any session does.
+        summary["interrupted"] = str(exc) or "stopped by a signal"
+        print(f"interrupted: {summary['interrupted']}", flush=True)
+        if OTHER_WORK in summary["interrupted"]:
+            summary["other_work"] = summary["interrupted"]
+        elif left := others_queued(config["driver"], client_id):
+            # Only that leg's drain asks whose work is queued. A signal that cut
+            # it short, or landed where no leg ran, leaves the question open.
+            summary["other_work"] = left
+            print(f"OtherClientWork: {left}", flush=True)
     # Release the mesh before the operator stops the driver: a driver killed
     # with a live mesh strands its actors and the next session's first render
     # spins in a collective until the stall guard evicts it. Not under another
@@ -2237,6 +2379,8 @@ def main(argv: list[str] | None = None) -> int:
     # other work or on a wedge, never both.
     if summary["other_work"]:
         return OTHER_WORK_EXIT
+    if summary["interrupted"]:
+        return INTERRUPTED_EXIT
     closed = summary["close_recycle"] in ("", "ok")
     if summary["wedged"] or rejected or not closed:
         return 1

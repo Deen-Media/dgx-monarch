@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Binding, Draft } from '../model';
-  import { bindingError, isSeedBinding, NOT_RUNNING } from '../model';
+  import { bindingError, NOT_RUNNING, seedFields } from '../model';
   import type {
     Catalog,
     WorkflowEntry,
@@ -185,11 +185,12 @@
     [...visibleBindings].reverse().find((b) => ['width', 'height'].includes(b.input_name ?? ''))
       ?.id ?? '',
   );
-  // Under Random the companion replaces every seed input for each job and records the seeds.
+  // Under Random the companion replaces every seed field for each job and records the seeds.
   let randomSeeds = $derived(draft.seed_policy === 'random');
+  let seedIds = $derived(new Set(seedFields(draft.workflow, bindings).map((b) => b.id)));
   // A valid seed field then reads Random each run; one Studio cannot submit stays open to repair.
   const seedLocked = (binding: Binding) =>
-    randomSeeds && isSeedBinding(binding) && !bindingError(binding, draft.values[binding.id]);
+    randomSeeds && seedIds.has(binding.id) && !bindingError(binding, draft.values[binding.id]);
   // Nothing accepts a connection at the driver origin, so a job could not be queued.
   let stopped = $derived(driverState === NOT_RUNNING);
   // Under Edit, the image input that Send to edit fills must hold an image the driver offers.
@@ -345,7 +346,7 @@
       >{operationNeed}</small
     >{/if}<small class="seed-policy-note" id="seed-policy-note"
     >{randomSeeds
-      ? 'Random: each job gets new seeds. Review settings shows them before it starts.'
+      ? 'Random: each job gets new seeds. Review settings shows them, and any seed another node keeps the same.'
       : 'Fixed: jobs use the seed fields as they are.'}</small
   >
   <div class="tabs" aria-label="Generation sections">
@@ -382,7 +383,7 @@
           locked={seedLocked(binding) ? 'Random each run' : ''}
           note={seedLocked(binding)
             ? 'Choose the Fixed seed policy to set this seed.'
-            : randomSeeds && isSeedBinding(binding)
+            : randomSeeds && seedIds.has(binding.id)
               ? 'Chosen for each job: the Random policy replaces this value.'
               : ''}
           onchange={(value) => fieldChange(binding, value)}

@@ -91,8 +91,8 @@ def test_observe_only_calls_passive_health_with_bounded_timeout(monkeypatch):
     monkeypatch.setattr(worker_health, "passive_worker_health", passive)
     for name in ("up", "down", "restart"):
         monkeypatch.setattr(lifecycle, name, lambda *a, **k: (_ for _ in ()).throw(AssertionError("mutation")))
-    assert module.observe(config()) == [{"ordinal": 0, "running": True, "listening": True,
-                                         "healthy": True, "health_error": False}]
+    assert module.observe(config()) == [{"ordinal": 0, "address": "tcp://127.0.0.1:26600", "running": True,
+                                         "listening": True, "healthy": True, "health_error": False}]
     assert seen == [2.0]
 
 

@@ -3,6 +3,7 @@ import type { Artifact, Job, Workflow } from './contracts';
 import type { Draft } from './model';
 import { effectivePrompt } from './recordedSettings.ts';
 import { lostDigits } from './exactJson.ts';
+import type { TicketState } from './inspectionGuard.ts';
 
 /** Reuse the actual submitted graph; its seeds, styles and LoRAs are already resolved. */
 export function artifactDraft(artifact: Artifact, job: Job, operation?: string): Draft {
@@ -69,6 +70,13 @@ function largeNumbers(value: unknown, path: string[] = []): { input: boolean; te
   }
   if (value === null || typeof value !== 'object') return [];
   return Object.entries(value).flatMap(([key, item]) => largeNumbers(item, [...path, key]));
+}
+
+/** Why an output's recorded settings were not loaded, when no newer request took their place. */
+export function droppedReuse(state: TicketState): string {
+  const cause =
+    state === 'reconnected' ? 'the companion connection' : "the draft's workflow or its values";
+  return `The recorded settings were not loaded, because ${cause} changed while Studio read them. Press the button again to load them.`;
 }
 
 /**

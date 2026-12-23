@@ -101,6 +101,17 @@ def test_undeclared_inputs_pass_through_unvalidated(info):
         compile_workflow(prompt, info)
 
 
+@pytest.mark.parametrize("value", ["text", 3, 0.5, False])
+def test_an_untyped_input_takes_a_plain_value_as_comfyui_allows(info, value):
+    # A subgraph input can feed a widget and such a socket with one value.
+    prompt = {"1": node("ComfySwitchNode", switch=True, on_true=value), "2": node("PreviewAny", source=value),
+              "3": node("PreviewAny", source=["1", 0])}
+    assert compile_workflow(copy.deepcopy(prompt), info) == prompt
+    prompt["2"]["inputs"]["source"] = {"not": "plain"}
+    with pytest.raises(WorkflowError, match="No typed adapter"):
+        compile_workflow(prompt, info)
+
+
 def test_list_typed_outputs_feed_combos_as_comfyui_allows(info):
     config = node("KSampler Config (rgthree)", steps_total=30, refiner_step=24, cfg=8.0,
                   sampler_name="euler", scheduler="normal")

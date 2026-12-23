@@ -302,9 +302,24 @@ def _interrupts(events: dict[int | None, Observation]) -> None:
         raise winner
 
 
+def _unchanged(current: Callable[[], bool], cutoff: float) -> bool:
+    """``current``, with a deadline it met at the cutoff read as no change."""
+    try:
+        return current()
+    except TimeoutError:
+        if time.monotonic() < cutoff:
+            raise
+        return True
+
+
 def observe(handle: Any, futures: dict[int, Any], watched: list[str], *,
             started: float, cutoff: float, current: Callable[[], bool]) -> dict[int, Observation]:
-    """Collect locally dated outcomes. Missing or unobserved means unavailable."""
+    """Collect locally dated outcomes. Missing or unobserved means unavailable.
+
+    A ``current`` that shares the cutoff raises TimeoutError once it is spent.
+    The wait ends there itself, so its caller can name the ranks it still misses.
+    """
+    current = partial(_unchanged, current, cutoff)
     batch = _Batch(futures.partial if isinstance(futures, ReceiptFutures) else None)
     answers: dict[int, Observation] = {}
     pending: set[int] = set()

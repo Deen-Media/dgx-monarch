@@ -109,12 +109,12 @@
       reading = false;
     }
   }
-  let loras = $derived(
+  let matches = $derived(
     (catalog.loras ?? [])
       .filter((l) => !draft.lora_insertion || l.source_node === draft.lora_insertion.loader)
-      .filter((l) => JSON.stringify(l).toLowerCase().includes(loraQuery.toLowerCase()))
-      .slice(0, 100),
+      .filter((l) => JSON.stringify(l).toLowerCase().includes(loraQuery.toLowerCase())),
   );
+  let loras = $derived(matches.slice(0, 100));
   function loraSchema(item: { source_node?: string }, name: string) {
     return catalog.object_info?.[item.source_node ?? '']?.input?.required?.[name]?.[1] ?? {};
   }
@@ -252,6 +252,9 @@
   </p>{/if}
 {#each loras as lora}<button class="catalog-item" onclick={() => addLora(lora)}
     ><span>{lora.name ?? lora.id}<small>{lora.source_node}</small></span><span>+</span></button
-  >{/each}{#if !loras.length && !catalogError}<p class="muted">
+  >{/each}{#if matches.length > loras.length}<p class="muted">
+    Showing {loras.length} of {matches.length} entries, one for each file and loader. Type in the box
+    above to narrow the list.
+  </p>{/if}{#if !loras.length && !catalogError}<p class="muted">
     No matching LoRAs reported by the driver.
   </p>{/if}

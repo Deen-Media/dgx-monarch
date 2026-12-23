@@ -27,7 +27,7 @@ from dgx_monarch.studio.store import Store
 STATUS = unit_state.UnitStatus(load_state="loaded", active_state="active", sub_state="running", main_pid=4242,
                                control_group="/user.slice/app.slice/dgxm-studio.service",
                                fragment_path="/home/user/.config/systemd/user/dgxm-studio.service",
-                               start_monotonic_us=1_000_000)
+                               start_monotonic_us=1_000_000, start_epoch=1_700_000_001.0)
 
 
 @pytest.fixture

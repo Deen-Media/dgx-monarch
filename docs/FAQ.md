@@ -105,10 +105,12 @@ Spark may not make those images faster. Fleet does nothing useful on one GPU.
 **Do I have to rebuild my workflows?**
 No. Drop in **DGX Monarch Init**. Only a few nodes have a cluster version: the
 diffusion-model loader, the LoRA loader, the samplers and guiders, Model
-Sampling SD3, Skip Layer Guidance, and Basic Scheduler. CLIP, text encode,
-empty latent, VAE decode, and save stay in normal ComfyUI
+Sampling SD3, ModelSamplingMiniMaxH3, MiniMax H3 Context Windows, Qwen Image
+2.1 Cache, Skip Layer Guidance, and Basic Scheduler. CLIP, text encode, empty
+latent, VAE decode, and save stay in normal ComfyUI
 ([QUICKSTART.md](QUICKSTART.md)). When you hit Queue it tells you which stock
-nodes to swap. It does not edit the graph for you. The list is [TROUBLESHOOTING.md #63](TROUBLESHOOTING.md#63-a-toast-at-queue-time-says-the-workflow-is-missing-dgx-monarch-nodes).
+nodes to swap. It does not edit the graph for you. The list is
+[TROUBLESHOOTING.md #63](TROUBLESHOOTING.md#63-a-toast-at-queue-time-says-the-workflow-is-missing-dgx-monarch-nodes).
 
 **Can I keep my other custom node packs?** Yes, as long as they are not also
 wrapping the DiT forward. If two packs patch the same attention, they can
@@ -283,13 +285,17 @@ measured loader numbers are in [VALIDATION.md](VALIDATION.md).
 It retires the actor processes and the models they were holding, and the next
 render spawns fresh ones. Worker services stay up. Use it when you want that
 memory back for an LLM. It refuses while a render or a sample-result lease is
-still active, and the panel asks you to retry after the work finishes.
-If the driver recently sent a cancellation for every active sample,
-Reset can wait up to 15 seconds for their leases to retire. It can
-mention the cancellation for up to two minutes. A new render without
-its own cancellation gets the ordinary active-work refusal. A message
-about cancellation describes what the driver sent. It cannot tell you
-whether a Worker has finished stopping.
+still active, and the panel asks you to retry after the work finishes. When
+graphs in one session name two cluster files, two fleets are attached and each
+holds its models. One Reset stops the fleet that the panel's mesh state and
+Worker rows describe: the one with the problem, or the one attached last when
+both read alike. The button then reads "another stays attached", and a second
+Reset stops that one. If the driver recently sent a cancellation for every
+active sample, Reset can wait up to 15 seconds for their leases to retire. It
+can mention the cancellation for up to two minutes. A new render without its
+own cancellation gets the ordinary active-work refusal. A message about
+cancellation describes what the driver sent. It cannot tell you whether a
+Worker has finished stopping.
 
 ## Install and first hour
 

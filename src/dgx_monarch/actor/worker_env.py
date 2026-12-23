@@ -18,6 +18,7 @@ from ..transfer_utils import (
 from . import fabric_env, fsdp_checkpoint_pin, load_fault, rendezvous, vae_decode, xfuser_setup
 from .attention_dispatch import _AttentionDispatch as _AttentionDispatch
 from .context_room import ensure_comfy  # comfy_bridge's, with room for the CUDA context
+from .model_store import SWAP_VERIFY_DEFAULT
 from .worker_authorization import (
     accuracy_waiver_stamps as accuracy_waiver_stamps,
 )
@@ -88,9 +89,11 @@ def apply_worker_args_impl(worker, worker_args: dict) -> dict:
     _topology = getattr(worker, "topology", None) or {}
     worker.store.set_slab_mode(worker._slab_mode_effective(wa, _topology),
                                slab_mode_reason(wa, _topology))
-    worker.store.swap_verify = int(wa.get("swap_verify", worker.store.swap_verify))
+    # The driver sends the whole policy and leaves a setting out at its default,
+    # so a key that is not here goes back to the default, never to the last value.
+    worker.store.swap_verify = int(wa.get("swap_verify", SWAP_VERIFY_DEFAULT))
     worker.fsdp_prefetch_depth = int(wa.get("fsdp_prefetch_depth", 1))
-    worker.uma_reserve_gb = float(wa.get("uma_reserve_gb", getattr(worker, "uma_reserve_gb", 0.0)))
+    worker.uma_reserve_gb = float(wa.get("uma_reserve_gb", 0.0))
     worker.store.uma_reserve_gb = worker.uma_reserve_gb
     if compile_changed or family_changed or scale_changed or fp8_changed:
         # Each binds at model load, so prior residents cannot serve this policy.
@@ -264,7 +267,7 @@ def setup_impl(worker, env: dict) -> dict:
     worker.store.set_lora_mode(bool(_wa_eff.get("lora_low_rss")))
     worker.store.set_slab_mode(worker._slab_mode_effective(_wa_eff, env["topology"]),
                                slab_mode_reason(_wa_eff, env["topology"]))
-    worker.store.swap_verify = int(_wa_eff.get("swap_verify", worker.store.swap_verify))
+    worker.store.swap_verify = int(_wa_eff.get("swap_verify", SWAP_VERIFY_DEFAULT))
     worker.fsdp_prefetch_depth = int(_wa_eff.get("fsdp_prefetch_depth", 1))
     worker.uma_reserve_gb = worker.store.uma_reserve_gb = float(_wa_eff.get("uma_reserve_gb", 0.0))
     if _wa_eff.get("load_profile"):

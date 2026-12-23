@@ -253,7 +253,7 @@ def _worker_evidence(runtime: Mapping[str, Any], ceremony_model: Any, model_requ
     _free_driver_for_load(ceremony_model, frozen_request)
     capacity_agreement.agree_load(handle, unet_name, options, [], "cond")
     placed["load"] = True
-    with residency_record.loading({"cond": {"unet_name": unet_name, "options": options}}):
+    with residency_record.loading({"cond": {"unet_name": unet_name, "options": options}}, fleet=handle):
         handle.call_all("load_model", unet_name, options, [], timeout_s=1800, **token_kwargs(token))
     raw_cycle = handle.call_all("gate_swap_cycle", unet_name, options, [], identity,
                                 timeout_s=1800, **token_kwargs(token))

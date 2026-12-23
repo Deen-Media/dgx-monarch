@@ -455,7 +455,8 @@
     </div>
   </div>
   <h3>Durable operation receipts</h3>
-  {#if operations.length}{#each [...operations].reverse() as operation (operation.id)}<details
+  <!-- The snapshot lists the operations newest first, so the result just asked for is on top. -->
+  {#if operations.length}{#each operations as operation (operation.id)}<details
         class="record"
         open={openReceipt === operation.id}
         ontoggle={(event) => {

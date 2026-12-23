@@ -9,7 +9,7 @@
   import { displayUnknown, formatTime } from '../model';
   import { frameTarget } from '../mediaPlayback';
   import { pendingView } from '../jobFollow';
-  import { anchorAt, scrollToAnchor, shownScale, wheelZoom } from '../viewerZoom';
+  import { anchorAt, buttonZoom, scrollToAnchor, shownScale, wheelZoom } from '../viewerZoom';
   import {
     NO_MEDIA,
     currentMedia,
@@ -57,7 +57,8 @@
   let metadata = $state(false),
     viewport: HTMLDivElement;
   let mediaDuration = $state(NaN);
-  let video = $state<HTMLVideoElement>(),
+  let image = $state<HTMLImageElement>(),
+    video = $state<HTMLVideoElement>(),
     secondVideo = $state<HTMLVideoElement>();
   let muted = $state(true),
     loop = $state(true),
@@ -152,6 +153,22 @@
     if (sync) syncPlayback();
   });
   /**
+   * Zoom in (1) or out (-1) from the scale the output shows at. Fit has a scale of its own, often
+   * well below the actual size, so a step from 100% there would make a large output larger.
+   */
+  function zoomBy(direction: 1 | -1) {
+    const natural = image
+      ? { width: image.naturalWidth, height: image.naturalHeight }
+      : { width: video?.videoWidth ?? 0, height: video?.videoHeight ?? 0 };
+    const box = (image ?? video)?.getBoundingClientRect();
+    if (!box || !natural.width || !natural.height) return;
+    const from = mode === 'actual' ? zoom : shownScale(box, natural);
+    const next = buttonZoom(from, direction);
+    if (next === from) return;
+    mode = 'actual';
+    zoom = next;
+  }
+  /**
    * The wheel over an image zooms around the point under the pointer and never scrolls the
    * viewer or the page. Anywhere else, over a video, or for a sideways scroll, it scrolls.
    */
@@ -214,23 +231,9 @@
         zoom = 1;
       }}>1:1</button
     >
-    <button
-      disabled={!shown.url}
-      onclick={() => {
-        mode = 'actual';
-        zoom = Math.max(0.1, zoom - 0.25);
-      }}
-      aria-label="Zoom out">−</button
-    >
-    <span class="mono">{Math.round(zoom * 100)}%</span>
-    <button
-      disabled={!shown.url}
-      onclick={() => {
-        mode = 'actual';
-        zoom = Math.min(8, zoom + 0.25);
-      }}
-      aria-label="Zoom in">+</button
-    >
+    <button disabled={!shown.url} onclick={() => zoomBy(-1)} aria-label="Zoom out">−</button>
+    <span class="mono">{mode === 'fit' ? 'Fit' : `${Math.round(zoom * 100)}%`}</span>
+    <button disabled={!shown.url} onclick={() => zoomBy(1)} aria-label="Zoom in">+</button>
     <button disabled={!shown.url} onclick={fullscreen}>Fullscreen</button>
     <button
       disabled={!artifact}
@@ -316,6 +319,7 @@
               onratechange={syncPlayback}><track kind="captions" /></video
             >
           {:else}<img
+              bind:this={image}
               src={shown.url}
               alt={artifact.filename ?? 'Selected generated output'}
               draggable="false"

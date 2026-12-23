@@ -83,8 +83,8 @@ def test_one_call_reaches_log_ring_and_browser(logged, ring, sent):
     assert len(rows) == 1
     assert rows[0]["phase"] == "gate"
     assert rows[0]["note"] == "short form"
-    # The sidebar and the TUI ticker print every field but t and kind inline,
-    # so a paragraph in the ring would push the row off screen.
+    # The sidebar and the TUI ticker print every field but t, kind and
+    # render_ended_at inline, so a paragraph in the ring would push the row off screen.
     assert "message" not in rows[0]
     assert message not in " ".join(str(v) for v in rows[0].values())
 
@@ -95,6 +95,19 @@ def test_one_call_reaches_log_ring_and_browser(logged, ring, sent):
                        "note": "short form", "toast": True,
                        "severity": "info", "sticky": False,
                        "summary": "DGX Monarch: first render"}
+
+
+def test_a_notice_says_when_the_last_render_before_it_ended(monkeypatch, ring):
+    tracker = telemetry.RenderProgress()
+    monkeypatch.setattr(telemetry, "render_progress", tracker)
+    first_render.load_deferred("load_model")
+    token = tracker.start(8, {"model": "m"}, token=object())
+    first_render.load_deferred("load_uncond_model")  # a render that still runs has not ended
+    tracker.finish(token)
+    first_render.gate_started("unknown")
+
+    ended = tracker.snapshot()["last"]["ended_at"]
+    assert [row["render_ended_at"] for row in ring.notices()] == [None, None, ended]
 
 
 def test_a_caller_with_another_story_titles_its_own_toast(sent):

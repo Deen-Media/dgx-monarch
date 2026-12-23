@@ -147,7 +147,8 @@ def revoke_row_words(granted: str, *, in_ledger: bool) -> str:
     if in_ledger:
         return unsynced_words("Its revoke row") + "."
     return (f"Its revoke could not be recorded in the identity-gate ledger, so the ledger may still show "
-            f"{granted} as granted; check that the ComfyUI output directory is writable.")
+            f"{granted} as granted. The ComfyUI log says why; check that the ComfyUI output directory is "
+            "there and writable.")
 
 
 def new_consent_id() -> str:

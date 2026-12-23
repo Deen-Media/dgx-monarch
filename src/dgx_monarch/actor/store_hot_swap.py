@@ -15,7 +15,7 @@ import time
 from typing import Any
 
 from ..constants import TRANSITION_HOT_SWAP
-from . import stack_read, stock_open, store_identity
+from . import resident_ledger, stack_read, stock_open, store_identity
 
 
 def invalidate_gpu_weights(old_active) -> None:
@@ -85,7 +85,7 @@ def _unpatch_quantized_in_place(store, stored, slot: str) -> bool:
     """
     import comfy.model_management as mm
 
-    from . import resident_ledger, store_residency
+    from . import store_residency
 
     base = stored.base_patcher
     model = getattr(base, "model", None)
@@ -218,30 +218,38 @@ def hot_swap_transition(
         store._drop_failed.add(slot)
         stock_open.revoke(stored)
     note = ""
-    if _is_quantized_kind(effective_quant) and not weights_change:
-        note = " (quant: no weight changes, GPU weights kept)"
-    elif _is_quantized_kind(effective_quant):
-        # The patched quantized weights rebuild from ComfyUI's host backup at
-        # the next load. Where the resident detaches alone, only those keys
-        # move; elsewhere every model is unloaded, the other slot included.
-        t1 = time.perf_counter()
-        if _unpatch_quantized_in_place(store, stored, slot):
-            note = (f" (quant: patched weights restored in place, no host copy; build {t_build:.1f}s, "
-                    f"unpatch {time.perf_counter() - t1:.1f}s)")
-        else:
-            stock_open.guard()
-            store._invalidate_gpu_weights(stored.active_patcher)
-            store._mark_other_slot_evicted(slot)  # the global unload hit the other slot
-            note = (f" (quant: GPU weights invalidated; build {t_build:.1f}s, "
-                    f"unload {time.perf_counter() - t1:.1f}s)")
-    stock_open.guard()
-    stored.active_patcher = active
-    stored.lora_sig = lora_signature(lora_stack)
-    stored.request_key = (*base_key, stored.lora_sig, effective_quant)
-    stored.artifact_identity = requested_identity
-    stored.artifact_stat_keys = opened_keys
-    stock_open.publish(stored, build)
-    stock_open.adopted(slot, stored)
+    try:
+        if _is_quantized_kind(effective_quant) and not weights_change:
+            note = " (quant: no weight changes, GPU weights kept)"
+        elif _is_quantized_kind(effective_quant):
+            # The patched quantized weights rebuild from ComfyUI's host backup at
+            # the next load. Where the resident detaches alone, only those keys
+            # move; elsewhere every model is unloaded, the other slot included.
+            t1 = time.perf_counter()
+            if _unpatch_quantized_in_place(store, stored, slot):
+                note = (f" (quant: patched weights restored in place, no host copy; build {t_build:.1f}s, "
+                        f"unpatch {time.perf_counter() - t1:.1f}s)")
+            else:
+                stock_open.guard()
+                store._mark_other_slot_evicted(slot)  # the global unload hits the other slot
+                store._invalidate_gpu_weights(stored.active_patcher)
+                note = (f" (quant: GPU weights invalidated; build {t_build:.1f}s, "
+                        f"unload {time.perf_counter() - t1:.1f}s)")
+        stock_open.guard()
+        stored.active_patcher = active
+        stored.lora_sig = lora_signature(lora_stack)
+        stored.request_key = (*base_key, stored.lora_sig, effective_quant)
+        stored.artifact_identity = requested_identity
+        stored.artifact_stat_keys = opened_keys
+        stock_open.publish(stored, build)
+        stock_open.adopted(slot, stored)
+    except BaseException as exc:
+        if pinned:
+            # The revoked reader can prove neither the old stack nor the new one,
+            # so a cancel or a refusal here costs the resident too.
+            active = None
+            resident_ledger.discard_stopped(store, slot, exc, "hot swap", logger)
+        raise
     if pinned:
         store._drop_failed.discard(slot)
     logger.info(

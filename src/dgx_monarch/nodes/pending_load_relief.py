@@ -83,10 +83,10 @@ class PendingLoadShort(Exception):
     """The pending load does not fit this box now. A rescue trigger, never a refusal."""
 
 
-def note_unloaded() -> None:
-    """Every rank unloaded its models or stopped: the record empties and the load
-    waits for one that completes (``residency_record.note_unloaded``)."""
-    residency_record.note_unloaded()
+def note_unloaded(fleet: Any = None) -> tuple | None:
+    """Every rank of this fleet unloaded its models or stopped: its record empties and
+    the load waits for one that completes (``residency_record.note_unloaded``)."""
+    return residency_record.note_unloaded(fleet)
 
 
 def all_ranks_unload(handle: Any, *args: Any, endpoint: str = "unload",
@@ -105,9 +105,9 @@ def all_ranks_unload(handle: Any, *args: Any, endpoint: str = "unload",
         if validate is not None:
             validate(replies)
     except BaseException:
-        residency_record.unload_unanswered()
+        residency_record.unload_unanswered(handle)
         raise
-    note_unloaded()
+    note_unloaded(handle)
     return replies
 
 
@@ -129,11 +129,11 @@ def model_spec(model: Any) -> dict:
 
 
 def credit(model: Any) -> tuple[bool, str]:
-    """Ask the local ranks only if a failed load or unload left the slot in doubt."""
+    """Ask the local ranks only if a failed load or unload, or another fleet's use, left the slot in doubt."""
+    mesh = getattr(model, "mesh", None)
     return residency_record.credit(
-        getattr(model, "unet_name", None),
-        lambda: status_rows_here(getattr(model, "mesh", None)),
-        options=getattr(model, "options", None))
+        getattr(model, "unet_name", None), lambda: status_rows_here(mesh),
+        options=getattr(model, "options", None), fleet=getattr(mesh, "handle", None))
 
 
 def load_pending(model: Any, weights_loaded: bool | None) -> bool:
@@ -147,7 +147,8 @@ def load_pending(model: Any, weights_loaded: bool | None) -> bool:
     if weights_loaded is not None:
         return not weights_loaded
     return not residency_record.held(getattr(model, "unet_name", None),
-                                     options=getattr(model, "options", None))
+                                     options=getattr(model, "options", None),
+                                     fleet=getattr(getattr(model, "mesh", None), "handle", None))
 
 
 def workers_stop(mesh: Any, spec: dict, unet_name: str, options: Any, *,

@@ -74,7 +74,7 @@ def test_the_summary_keeps_where_the_render_ran_and_its_last_step_rate():
     last = progress.snapshot()["last"]
     assert {key: last[key] for key in meta} == meta
     assert last["sec_per_step"] == final_rate
-    assert set(last) == {"model", "steps", "wall_s", "ended_at", "ceremony", *_FACTS}
+    assert set(last) == {"model", "steps", "wall_s", "ended_at", "previous_ended_at", "ceremony", *_FACTS}
 
 
 def test_the_summary_keeps_the_slowest_rank_sampler_wall_and_its_mean_step():
@@ -222,6 +222,19 @@ def test_a_second_dp_leader_repeating_a_step_does_not_shrink_the_rate(monkeypatc
     assert progress.snapshot()["last"]["sec_per_step"] == 2.0
 
 
+def test_a_dp_leader_that_is_behind_does_not_move_the_step_back():
+    # The dp groups run without a barrier, so one leader can fall a step or more behind.
+    progress = RenderProgress()
+    token = progress.start(20, {"model": "m", "topology": "dp2"}, token=object())
+    shown = []
+    for step in (9, 10, 8, 11, 9, 12):
+        progress.step(step, 20, token=token)
+        shown.append(progress.snapshot()["step"])
+
+    assert shown == [9, 10, 10, 11, 11, 12]
+    assert progress.snapshot()["steps"] == 20
+
+
 def test_interleaved_fleet_renders_each_time_their_own_steps(monkeypatch):
     # A Fleet wave runs several renders at once, one token each, and their
     # steps interleave on the one tracker. Job a steps every 2 s from t=0 and
@@ -291,6 +304,7 @@ def test_the_next_render_replaces_the_retained_summary_and_survives_its_start():
     assert last["model"] == "second.safetensors"
     assert last["steps"] == 6
     assert last["ended_at"] >= first["ended_at"]
+    assert first["previous_ended_at"] is None and last["previous_ended_at"] == first["ended_at"]
 
 
 def test_the_ceremony_flag_covers_the_proof_legs_and_the_render_they_cleared():
