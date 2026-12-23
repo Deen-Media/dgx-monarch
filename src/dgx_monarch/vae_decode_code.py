@@ -208,10 +208,9 @@ class _Reader:
         self.following = False
         self.pending: list[types.FunctionType] = []
         self.entry: types.FunctionType | None = None
-        self.references: list[types.FunctionType] = []
-        self.followed_fns: list[types.FunctionType] = []
+        self.references, self.followed_fns = list[types.FunctionType](), list[types.FunctionType]()
         self.table_reads: list[tuple[types.FunctionType, tuple[Any, ...], Any]] = []
-        self.external_fns: list[types.FunctionType] = []
+        self.external_fns, self.library_fns = list[types.FunctionType](), list[types.FunctionType]()
         self.external_reads: list[tuple[types.FunctionType, tuple[Any, ...], str, Any, dict[str, Any]]] = []
         # Diagnostic code is hashed without following globals; retain capture edges for later consumers.
         self._parents: list[int] = []

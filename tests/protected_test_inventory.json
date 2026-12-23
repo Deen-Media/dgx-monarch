@@ -4309,7 +4309,7 @@
       "test_the_pool_level_empties_the_device_pool_and_keeps_the_decode_vae": "1b8d15a9b3a95f36",
       "test_the_resident_is_reused_for_the_same_file_and_dtype": "b387f5eaf24337d6",
       "test_the_resident_shows_in_status_and_clear_vram_and_unload_release_it": "27afca00127b33b5",
-      "test_the_worker_decodes_under_the_drivers_attention_and_flags_then_restores": "38596f1dc3f07bc6",
+      "test_the_worker_decodes_under_the_drivers_attention_and_flags_then_restores": "1047ce8b06226536",
       "test_the_worker_refuses_a_matching_synthetic_unit_before_compute": "d202fbaf691f04ea"
     },
     "tests/test_wan_pad_exclusion.py": {

@@ -15,16 +15,20 @@ import sys
 import threading
 import types
 import weakref
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from .vae_decode_capacity import check_capacity, consumer
 from .vae_decode_classes import _class_binding, _record_class, _record_order
-from .vae_decode_code import _BUILTIN, _PLAIN, NoCensus, _outside, _outside_module, _Reader, qualified, unwrapped
+from .vae_decode_code import _BUILTIN, _PLAIN, NoCensus, _outside, _Reader, qualified, unwrapped
+from .vae_decode_compare import PYTHON, digest
+from .vae_decode_compare import differences as differences
+from .vae_decode_compare import interpreters as interpreters
 from .vae_decode_declarations import enum_descriptor_digest, safe_enum_class, safe_enum_state
 from .vae_decode_graph import STORES, Graph, Settings, attributes, empty_store, memo_owner, record_external
 from .vae_decode_graph import held as held
 from .vae_decode_history import check_declarations, check_history
+from .vae_decode_outside import check_library, check_overrides, home, refuse
 from .vae_decode_placement import is_asynccontextmanager
 from .vae_decode_reads import bound, global_reads, is_type, stock_consumer, top
 from .vae_decode_state import _EXTERNAL_PACKAGES as _EXTERNAL
@@ -33,8 +37,6 @@ from .vae_decode_state import check_decoder_state, global_writes, is_real_extern
 # vae_decode_env compares this name and rebinds it on the Worker.
 LEFT_TO_ENVIRONMENT = ("optimized_attention",)
 _HELD = (types.FunctionType, types.MethodType, functools.partial)
-PYTHON = "python"
-LABELS = (PYTHON,)
 _HERE = ("a Worker's copy of this VAE would not run the same code, so every unit is decoded here "
          "with this driver's code")
 
@@ -81,23 +83,37 @@ def _code_text(
     return None
 
 
-def attention_digest(fn: Any) -> str | None:
-    """Read the resolved callable in this process, including its own global helpers."""
+def attention_code(fn: Any, own: frozenset[str] = frozenset()) -> str:
+    """A digest of an attention function of ComfyUI, this package or the packages ``own``, or ``NoCensus``.
+
+    A function of any other package is refused, as it is in the decoder: it
+    can read a setting this check does not see.
+    """
     if type(fn) is not types.FunctionType:
-        return None
+        raise NoCensus(f"the decoder's attention is a {qualified(type(fn))}, whose code cannot be read")
+    reader, scope = _Reader(), own | {"comfy", top(__name__)}
+    reader.following, reader.entry = True, fn
     try:
-        reader = _Reader()
-        reader.following, reader.entry = True, fn
         entries = {"attention": reader.function(fn)}
-        sources = frozenset(str(f.__globals__.get("__name__", "")) for f in reader.pending)
-        attn_scope = frozenset(top(name) for name in sources)
-        _follow(reader, entries, attn_scope, frozenset())
+        refuse([f for f in reader.pending if is_real_external_module(f.__globals__)[0] not in scope])
+        _follow(reader, entries, scope, frozenset())
         inactive = check_declarations(reader)
         check_decoder_state(reader.followed_fns, reader.table_reads, inactive, _bookkeeping,
                             reader.external_fns, reader.external_reads, reader._classes,
-                            scope=attn_scope, attention_only=True)
+                            scope=scope, attention_only=True)
+        check_library(reader.orders.values(), reader.followed_fns, reader.library_fns)
         return digest(entries)
-    except Exception:
+    except NoCensus:
+        raise
+    except Exception as exc:
+        raise NoCensus(f"the decoder's attention code could not be read ({type(exc).__name__}: {exc})") from exc
+
+
+def attention_digest(fn: Any, own: frozenset[str] = frozenset()) -> str | None:
+    """``attention_code``, or None for a function no two processes can be held to."""
+    try:
+        return attention_code(fn, own)
+    except NoCensus:
         return None
 
 
@@ -214,12 +230,10 @@ def _follow(reader: _Reader, out: dict[str, str], scope: frozenset[str], owners:
             if is_asynccontextmanager(fn):
                 raise NoCensus("the decoder uses an async context manager")
             if skip_external:
+                reader.library_fns.append(fn)
                 continue
-            if reader.entry is None:
-                reader.external_fns.append(fn)
-                continue
-            if package:
-                scope = scope | {package}
+            reader.external_fns.append(fn)
+            continue
         _tensor_methods(fn, reader, out)
         if reader.entry is not None:
             for key in global_writes(fn):
@@ -329,6 +343,7 @@ def _census(vae: Any, *, ignore_h3_shadow: Any = None) -> dict[str, str]:
     reader, out, omitted = _Reader(), dict[str, str](), set[str]()
     root = attributes(vae)
     graph, settings = Graph(root.get("first_stage_model")), Settings(reader)
+    check_overrides(attributes(module).get("_parameters", {}) for _, module in graph.nodes)
     tree = graph.digest
     patches = inspect.getattr_static(root.get("patcher"), "object_patches", None)
     if patches is not None and (type(patches) is not dict or any(type(k) is not str for k in patches)):
@@ -347,8 +362,7 @@ def _census(vae: Any, *, ignore_h3_shadow: Any = None) -> dict[str, str]:
         # Follow the decoder's reads. The outer VAE contributes code and base order only.
         reader.following = obj is not vae
         order = _record_order(reader, out, cls)
-        own = attributes(obj)
-        fields = held(obj)
+        own, fields = attributes(obj), held(obj)
         if reader.following:
             _check_transforms(obj, where, fields)
             owners.add(vars(type)["__module__"].__get__(cls))
@@ -399,13 +413,14 @@ def _census(vae: Any, *, ignore_h3_shadow: Any = None) -> dict[str, str]:
                     raise NoCensus(f"{where}.{name}: {exc}") from exc
                 tree.update(ascii((where, name, text)).encode() + b"\0")
     reader.following = True
-    scope = frozenset(top(owner) for owner in owners if not _outside_module(owner))
+    scope = home(module for _, module in graph.nodes)
     _follow(reader, out, scope, frozenset(owners))
     reader.check_placement(omitted, vae, graph)
     inactive = check_history(graph, settings)
     check_decoder_state(reader.followed_fns, reader.table_reads, inactive, _bookkeeping,
                         reader.external_fns, reader.external_reads, reader._classes,
                         scope=scope, held_vals=held_vals, settings=settings)
+    check_library(reader.orders.values(), reader.followed_fns, reader.library_fns)
     out["tree"] = tree.hexdigest()
     if graph.transient:
         from .vae_decode_buffers import proof
@@ -414,34 +429,6 @@ def _census(vae: Any, *, ignore_h3_shadow: Any = None) -> dict[str, str]:
     # Interpreter versions explain code differences but do not cause a refusal by themselves.
     out[PYTHON] = ".".join(str(part) for part in sys.version_info[:3])
     return out
-
-
-def digest(entries: Mapping[str, str]) -> str:
-    """One short text for a whole census, as a reply echoes it; the label entries are left out."""
-    payload = "\0".join(f"{name}={value}" for name, value in sorted(entries.items()) if name not in LABELS)
-    return hashlib.sha256(payload.encode()).hexdigest()[:32]
-
-
-def differences(driver: Any, here: Mapping[str, str]) -> list[str]:
-    """The code entries on which this host's census is not the driver's, by name, classes last.
-
-    An entry both sides hold comes before one only a side holds: a helper
-    replaced by a function of another package names itself first, and the
-    names only the stock helper read follow it.
-    """
-    if not isinstance(driver, Mapping):
-        return ["the driver sent no readable census"]
-    differing = (name for name in (set(driver) | set(here)) - set(LABELS) if driver.get(name) != here.get(name))
-    return sorted(differing, key=lambda name: (name.startswith(("class ", "bases ")),
-                                               name not in driver or name not in here, name))
-
-
-def interpreters(driver: Any, here: Mapping[str, str]) -> str:
-    """Words for a reason when the two hosts run different Pythons, else none."""
-    theirs = driver.get(PYTHON) if isinstance(driver, Mapping) else None
-    if theirs == here.get(PYTHON):
-        return ""
-    return f" (this host runs Python {here.get(PYTHON)}, the driver {theirs})"
 
 
 # A driver VAE's decoder model, weakly: the reason its split is off (a Worker answered with other
@@ -468,8 +455,11 @@ def for_driver(vae: Any, say: Callable[[str], None]) -> tuple[dict[str, str] | N
     stays here for its code is told once and not at every decode.
     """
     fsm = memo_owner(vae)
+    from .vae_decode_attention import check_attention
+
     try:
         entries: dict[str, str] | None = census(vae)
+        check_attention(attributes(vae).get("first_stage_model"))
         reason = ""
     except NoCensus as exc:
         entries, reason = None, f"{exc}; {_HERE}"

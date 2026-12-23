@@ -2677,10 +2677,14 @@ Each decode logs whether it split and gives the reason when it stayed local
   Load VAE lists, so a file or folder under `models/vae` that is a symlink to
   other storage splits under that name. A Worker adopts the
   driver's VAE dtype, attention functions and torch backend flags for the
-  decode, so a driver started with `--use-sage-attention` needs the sage
-  package on every Worker host. Each attention function must also match
-  the driver's code at that location. If the check fails, that rank declines and
-  the driver decodes its units. The Worker also checks that the weights it
+  decode. Each attention function must also match the driver's code at that
+  location. If the check fails, that rank declines and the driver decodes its
+  units. Only ComfyUI's own attention can be shared. A function that a custom
+  node put in its place, or one that calls an installed attention package,
+  keeps the whole decode on the driver: with `--use-sage-attention` or
+  `--use-flash-attention` that is MiniMax H3, and with xformers installed
+  also Wan and HunyuanVideo. The other families do not use those packages in
+  the VAE. The Worker also checks that the weights it
   loaded match a digest of the driver's, mapped onto the file's own entries
   at the VAE's compute dtype, which costs the driver one read of the whole
   VAE per split decode, from about 0.1 s for Wan 2.1's VAE to about 4.5 s for

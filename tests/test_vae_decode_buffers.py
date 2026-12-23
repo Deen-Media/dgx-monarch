@@ -195,7 +195,7 @@ def test_the_aggregate_and_each_chunk_are_bounded_before_copy(monkeypatch):
     def fail(*args, **kwargs):
         pytest.fail("started a copy before the aggregate size check")
 
-    monkeypatch.setattr(torch.Tensor, "cpu", fail)
+    monkeypatch.setattr("dgx_monarch.vae_decode_buffers._read", fail)
     root.right.scale = torch.zeros(1, dtype=torch.uint8)
     with pytest.raises(code.NoCensus, match="buffer"):
         code.census(vae)
@@ -212,7 +212,7 @@ def test_copy_errors_decline_and_cancellation_propagates(monkeypatch, error):
     def fail(*args, **kwargs):
         raise error
 
-    monkeypatch.setattr(torch.Tensor, "cpu", fail)
+    monkeypatch.setattr("dgx_monarch.vae_decode_buffers._read", fail)
     with pytest.raises(code.NoCensus if error is RuntimeError else KeyboardInterrupt):
         code.census(vae)
 
@@ -236,7 +236,7 @@ def test_the_census_does_not_sample_persistent_tensors(monkeypatch):
     def fail(*args, **kwargs):
         pytest.fail("sampled a persistent weight")
 
-    monkeypatch.setattr(torch.Tensor, "cpu", fail)
+    monkeypatch.setattr("dgx_monarch.vae_decode_buffers._read", fail)
     assert code.census(vae)
     root.left.scale = root.permanent
     with pytest.raises(code.NoCensus):

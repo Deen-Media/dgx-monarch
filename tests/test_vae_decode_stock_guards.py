@@ -21,6 +21,7 @@ from test_vae_decode_driver_side import vae_file as vae_file
 from test_vae_decode_driver_side import vae_folder as vae_folder
 from test_vae_decode_split_comfy import _Ranks, same_bytes
 from test_vae_decode_split_comfy import comfy as comfy
+from vae_attention_helpers import own_digest
 
 
 def _handle():
@@ -171,12 +172,21 @@ def test_omitted_device_and_model_dtype_reads_are_rejected_by_census():
         vae_decode_census.census(SimpleNamespace(first_stage_model=_Plain("weight_comfy_model_dtype", "fp16")))
 
 
-class _TinyH3Decoder(torch.nn.Module):
+_TINY_H3_DECODER = """
+class TinyDecoder(torch.nn.Module):
     out_channels = 3
 
     def forward(self, z):
         mixed = torch.stack([torch.tanh(z[:, c] * 0.8 + z[:, c + 3] * 0.2) for c in range(3)], dim=1)
         return mixed.repeat_interleave(2, dim=2).repeat_interleave(4, dim=3).repeat_interleave(4, dim=4)
+"""
+
+
+def _tiny_h3_decoder(minimax):
+    """A small decoder defined in ComfyUI's own module: a class of another package would end the split."""
+    made: dict = {}
+    exec(_TINY_H3_DECODER, vars(minimax), made)  # noqa: S102 - fixed test text
+    return made["TinyDecoder"]()
 
 
 def _real_h3_vae(stock_env):
@@ -188,7 +198,7 @@ def _real_h3_vae(stock_env):
         clip_length=5, token_drop=1,
     )
     fsm.post_quant_conv = torch.nn.Identity()
-    fsm.decoder = _TinyH3Decoder()
+    fsm.decoder = _tiny_h3_decoder(stock_env.minimax)
     patcher = comfy.model_patcher.ModelPatcher(fsm, load_device=torch.device("cpu"), offload_device=torch.device("cpu"))
     fsm.current_patcher = patcher
     vae = object.__new__(stock_env.sd.VAE)
@@ -1472,9 +1482,9 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         "    return q\n",
         attn_ns,
     )
-    assert vae_decode_census.attention_digest(attn_ns["attn_pure"]) is not None
-    assert vae_decode_census.attention_digest(attn_ns["attn_cls_write"]) is None
-    assert vae_decode_census.attention_digest(attn_ns["attn_mod_write"]) is None
+    assert own_digest(attn_ns["attn_pure"]) is not None
+    assert own_digest(attn_ns["attn_cls_write"]) is None
+    assert own_digest(attn_ns["attn_mod_write"]) is None
 
     # 3. Captured bound method delegating to a stateful sibling vs pure delegation positive control.
     sib_mod = types.ModuleType("ext_sibling_probe")
@@ -1509,8 +1519,10 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
         child_cls.forward = sib_mod.fwd_bad_sib
         with pytest.raises(NoCensus, match="may rebind a global"):
             vae_decode_census.census(wan_driver)
+        # The pure one changes no state, and is still a function from outside ComfyUI and torch.
         child_cls.forward = sib_mod.fwd_good_sib
-        assert vae_decode_census.census(wan_driver)
+        with pytest.raises(NoCensus, match="a function from outside ComfyUI and torch"):
+            vae_decode_census.census(wan_driver)
     finally:
         child_cls.forward = orig_forward
 
@@ -2957,15 +2969,10 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
     assert vae_decode_census.census(op_probe.ReadOnlyVAE())
     assert vae_decode_census.census(op_probe.OuterShadowEvilVAE())
     assert op_probe.EVIL_NS_EFFECTS == []
-    # Changing defaults or globals on an external helper must change the census digest.
-    d_ext_def_1 = vae_decode_census.digest(vae_decode_census.census(op_probe.ExtScaleDefaultsVAE()))
-    ext_inst_mod.scale.__defaults__ = (2,)
-    d_ext_def_2 = vae_decode_census.digest(vae_decode_census.census(op_probe.ExtScaleDefaultsVAE()))
-    assert d_ext_def_1 != d_ext_def_2
-    d_ext_glob_1 = vae_decode_census.digest(vae_decode_census.census(op_probe.ExtScaleGlobalVAE()))
-    ext_inst_mod.FACTOR = 2
-    d_ext_glob_2 = vae_decode_census.digest(vae_decode_census.census(op_probe.ExtScaleGlobalVAE()))
-    assert d_ext_glob_1 != d_ext_glob_2
+    # An external helper is refused whatever its defaults or globals hold.
+    for vae_cls in (op_probe.ExtScaleDefaultsVAE, op_probe.ExtScaleGlobalVAE):
+        with pytest.raises(NoCensus, match="a function from outside ComfyUI and torch"):
+            vae_decode_census.census(vae_cls())
     # All mutating spellings (operator.iadd variants, class-held loader, engine/loader ctor relays, and super() history) must be refused.
     for vae_cls in (
         op_probe.OpDirectVAE,
@@ -5104,44 +5111,12 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
     hv2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectHashValsMod())))
     hve2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtHashValsMod())))
     assert hv1 != hv2 and hve1 != hve2
-    # Custom _missing_ lookup hooks returning different members must change both digests.
-    ms1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectMissingMod())))
-    mse1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtMissingMod())))
-    dec_mod.MISSING_MODE = enum_ext.MissingEnumB.ONE
-    enum_ext.MISSING_EXPORT = enum_ext.MissingEnumB.ONE
-    ms2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectMissingMod())))
-    mse2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtMissingMod())))
-    assert ms1 != ms2 and mse1 != mse2
-    # Flipping a global read by an externally defined Enum's _missing_ hook must change both direct and external digests.
-    mg1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectMissingGlobalMod())))
-    mge1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtMissingGlobalMod())))
-    enum_ext.SELECT_ONE = False
-    mg2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectMissingGlobalMod())))
-    mge2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtMissingGlobalMod())))
-    assert mg1 != mg2 and mge1 != mge2
-    # Enum hook descriptor kind (classmethod vs staticmethod) and property accessor slots must differ across all digest paths.
-    bd1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectBindDescMod())))
-    bde1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtBindDescMod())))
-    dec_mod.BIND_DESC_MODE = enum_ext.BindDescEnumB.ONE
-    enum_ext.BIND_DESC_EXPORT = enum_ext.BindDescEnumB.ONE
-    bd2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectBindDescMod())))
-    bde2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtBindDescMod())))
-    assert bd1 != bd2 and bde1 != bde2
-    ps1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectPropSlotMod())))
-    pse1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtPropSlotMod())))
-    dec_mod.PROP_SLOT_MODE = enum_ext.PropSlotEnumB.ONE
-    enum_ext.PROP_SLOT_EXPORT = enum_ext.PropSlotEnumB.ONE
-    ps2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectPropSlotMod())))
-    pse2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtPropSlotMod())))
-    assert ps1 != ps2 and pse1 != pse2
-    # Custom __new__ hooks returning different member attributes must change both digests.
-    cn1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectCustomNewMod())))
-    cne1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtCustomNewMod())))
-    dec_mod.CUSTOM_NEW_MODE = enum_ext.CustomNewEnumB.ONE
-    enum_ext.CUSTOM_NEW_EXPORT = enum_ext.CustomNewEnumB.ONE
-    cn2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.DirectCustomNewMod())))
-    cne2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.ExtCustomNewMod())))
-    assert cn1 != cn2 and cne1 != cne2
+    # An Enum of another package whose hook (_missing_, __new__, a property or a bound descriptor) is a
+    # function of that package is refused in both paths; the digest itself still tells them apart below.
+    for hooked in ("Missing", "MissingGlobal", "BindDesc", "PropSlot", "CustomNew"):
+        for path in ("Direct", "Ext"):
+            with pytest.raises(NoCensus, match="a function from outside ComfyUI and torch"):
+                vae_decode_census.census(dec_mod._Wrap(getattr(dec_mod, f"{path}{hooked}Mod")()))
     # Malformed _member_names_ / popped canonical member must fail, while zero-only Flag retains empty _member_names_.
     assert vae_decode_declarations.safe_enum_class(enum_ext.PopCanonEnum) is None
     assert vae_decode_declarations.safe_enum_class(enum_ext.ZeroOnlyFlag) is not None
@@ -5180,12 +5155,18 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
     # Direct external class-only digest must distinguish alias order and reject MetaEqTrapEnum without invoking __eq__.
     assert (vae_decode_graph._ext_digest(flag_reader, enum_ext.AliasOrderEnumA, set(), [4096])
             != vae_decode_graph._ext_digest(flag_reader, enum_ext.AliasOrderEnumB, set(), [4096]))
+    assert (vae_decode_graph._ext_digest(flag_reader, enum_ext.MissingEnumA, set(), [4096])
+            != vae_decode_graph._ext_digest(flag_reader, enum_ext.MissingEnumB, set(), [4096]))
     assert (vae_decode_graph._ext_digest(flag_reader, enum_ext.BindDescEnumA, set(), [4096])
             != vae_decode_graph._ext_digest(flag_reader, enum_ext.BindDescEnumB, set(), [4096]))
     assert (vae_decode_graph._ext_digest(flag_reader, enum_ext.PropSlotEnumA, set(), [4096])
             != vae_decode_graph._ext_digest(flag_reader, enum_ext.PropSlotEnumB, set(), [4096]))
     assert (vae_decode_graph._ext_digest(flag_reader, enum_ext.CustomNewEnumA, set(), [4096])
             != vae_decode_graph._ext_digest(flag_reader, enum_ext.CustomNewEnumB, set(), [4096]))
+    mg_before = vae_decode_graph._ext_digest(flag_reader, enum_ext.MissingGlobalEnum, set(), [4096])
+    enum_ext.SELECT_ONE = not enum_ext.SELECT_ONE
+    assert vae_decode_graph._ext_digest(flag_reader, enum_ext.MissingGlobalEnum, set(), [4096]) != mg_before
+    enum_ext.SELECT_ONE = not enum_ext.SELECT_ONE
     with pytest.raises(NoCensus):
         vae_decode_graph._ext_digest(flag_reader, enum_ext.MetaEqTrapEnum, set(), [4096])
     with pytest.raises(NoCensus):
@@ -5223,8 +5204,6 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.BufRmsNormLikeControlMod,
         dec_mod.BufTorchAddControlMod,
         dec_mod.BufInactiveCmControlMod,
-        dec_mod.BufExtClassCmReadOnlyControlMod,
-        dec_mod.BufExtDirectCmReadOnlyControlMod,
         dec_mod.BufEmbedReadOnlyControlMod,
         dec_mod.BufBatchNormReadOnlyControlMod,
         dec_mod.BufMapSafeLenControlMod,
@@ -5232,6 +5211,10 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         dec_mod.FrozensetContainsOkMod,
     ):
         assert vae_decode_census.census(dec_mod._Wrap(ok_cls()))
+    # A context manager of another package that only reads is refused for where it comes from.
+    for outside_cls in (dec_mod.BufExtClassCmReadOnlyControlMod, dec_mod.BufExtDirectCmReadOnlyControlMod):
+        with pytest.raises(NoCensus, match="a function from outside ComfyUI and torch"):
+            vae_decode_census.census(dec_mod._Wrap(outside_cls()))
     assert vae_decode_census.census(dec_mod._Wrap(dec_mod._DocProbeMod()))
     assert enum_ext.SIDE_EFFECTS == []
 
@@ -5426,16 +5409,8 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
             != vae_decode_graph._ext_digest(flag_reader, ext_alias._ExtCmReadOnlyB, set(), [4096]))
     assert (vae_decode_graph._ext_digest(flag_reader, ext_alias._ExtCmReadOnlyA.run, set(), [4096])
             != vae_decode_graph._ext_digest(flag_reader, ext_alias._ExtCmReadOnlyB.run, set(), [4096]))
-    cm_d1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.BufExtClassCmReadOnlyControlMod())))
-    ext_alias._EXT_CM_RO = ext_alias._ExtCmReadOnlyB
-    cm_d2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.BufExtClassCmReadOnlyControlMod())))
-    ext_alias._EXT_CM_RO = ext_alias._ExtCmReadOnlyA
-    assert cm_d1 != cm_d2
-    dcm_d1 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.BufExtDirectCmReadOnlyControlMod())))
-    ext_alias._EXT_DIRECT_CM_RO = ext_alias.ext_cm_ro_b
-    dcm_d2 = vae_decode_census.digest(vae_decode_census.census(dec_mod._Wrap(dec_mod.BufExtDirectCmReadOnlyControlMod())))
-    ext_alias._EXT_DIRECT_CM_RO = ext_alias.ext_cm_ro_a
-    assert dcm_d1 != dcm_d2
+    assert (vae_decode_graph._ext_digest(flag_reader, ext_alias.ext_cm_ro_a, set(), [4096])
+            != vae_decode_graph._ext_digest(flag_reader, ext_alias.ext_cm_ro_b, set(), [4096]))
     # Verify unwrapped external contextmanager method preserves method classification (self at 0, t at 1).
     from dgx_monarch import vae_decode_capacity, vae_decode_placement
 

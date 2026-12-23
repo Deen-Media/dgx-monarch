@@ -332,9 +332,9 @@ def test_the_worker_imports_no_driver_mesh_module_for_its_decode():
     sources = {node.module for node in ast.walk(leaf) if isinstance(node, ast.ImportFrom) and node.level}
     # Leaves: log imports only the stdlib, safetensors_header adds log, gate_ledger_io adds finite_json.
     leaf_modules = {
-        "vae_decode_buffers", "vae_decode_capacity", "vae_decode_census", "vae_decode_classes",
-        "vae_decode_code", "vae_decode_declarations", "vae_decode_env", "vae_decode_graph",
-        "vae_decode_history", "vae_decode_placement", "vae_decode_protocol", "vae_decode_reads",
+        "vae_decode_attention", "vae_decode_buffers", "vae_decode_capacity", "vae_decode_census", "vae_decode_classes",
+        "vae_decode_code", "vae_decode_compare", "vae_decode_declarations", "vae_decode_env", "vae_decode_graph",
+        "vae_decode_history", "vae_decode_outside", "vae_decode_placement", "vae_decode_protocol", "vae_decode_reads",
         "vae_decode_state", "vae_decode_stock", "vae_decode_taint", "vae_decode_wrappers",
     }
     assert sources <= {"gate_ledger_io", "log", "safetensors_header", *leaf_modules}, sources

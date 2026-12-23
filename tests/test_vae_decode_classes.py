@@ -9,6 +9,7 @@ import torch
 from dgx_monarch import vae_decode_census as code
 from dgx_monarch import vae_decode_env as env
 from test_vae_decode_split_comfy import comfy as comfy
+from vae_attention_helpers import own_digest
 
 
 def _namespace(name, source, **bindings):
@@ -18,9 +19,8 @@ def _namespace(name, source, **bindings):
     return module
 
 
-def _choice(gain, *, external=False, opaque=False, changed=False):
-    name = "other.scale" if external else "video.scale"
-    module = _namespace(name, f"""
+def _choice(gain, *, owner="video", opaque=False, changed=False):
+    module = _namespace(owner + ".scale", f"""
 class Choice:
     @classmethod
     def apply(cls, x):
@@ -53,15 +53,16 @@ def _receiver(gain):
     return wrapped
 
 
-def _operation(path, gain):
-    second = _choice(gain, external=path == "external", opaque=path == "opaque")
+def _operation(path, gain, module="video.math"):
+    owner = "other" if path == "external" else module.partition(".")[0]
+    second = _choice(gain, owner=owner, opaque=path == "opaque")
     if path == "capture":
         return _capture(second)
     if path == "receiver":
         return _receiver(gain)
     if path == "implementation":
-        second = _choice(2, changed=gain != 2)
-    first = _choice(2)
+        second = _choice(2, owner=owner, changed=gain != 2)
+    first = _choice(2, owner=owner)
     expressions = {
         "default": "def apply(x, cls=second): return cls.gain * x",
         "global": "def apply(x): return second.apply(x)",
@@ -70,7 +71,7 @@ def _operation(path, gain):
         "pair_table": "def apply(x): return table[0].apply(x) - table[1].apply(x)",
     }
     source = expressions.get(path, expressions["pair"] if path == "implementation" else expressions["global"])
-    return _namespace("video.math", source, first=first, second=second,
+    return _namespace(module, source, first=first, second=second,
                       table=[first if path == "pair_table" else None, second]).apply
 
 
@@ -107,13 +108,14 @@ class Decoder(Module):
         assert proof(other) != before
 
 
+@pytest.mark.parametrize("module", ["comfy.ldm.modules.scaled", "video.math"])
 @pytest.mark.parametrize("path", _PATHS)
-def test_registered_attention_uses_the_class_behind_the_key(comfy, monkeypatch, path):
+def test_registered_attention_uses_the_class_behind_the_key(comfy, monkeypatch, path, module):
     from comfy.ldm.modules import attention
 
     def install(gain):
         monkeypatch.setattr(attention, "REGISTERED_ATTENTION_FUNCTIONS", {})
-        attention.register_attention_function("scale", _operation(path, gain))
+        attention.register_attention_function("scale", _operation(path, gain, module))
         model = torch.nn.Module()
         model.optimized_attention = attention.get_attention_function("scale")
         return model
@@ -124,7 +126,11 @@ def test_registered_attention_uses_the_class_behind_the_key(comfy, monkeypatch, 
     assert binding["registry"] == "scale"
     same = install(2)
     assert same.optimized_attention(3) == driver.optimized_attention(3)
-    if path in ("global", "table"):
+    # Only ComfyUI's and this package's attention is compared. Another package's function can read a
+    # setting no comparison sees, so equal code there proves nothing and the driver sends no digest.
+    if module.startswith("video."):
+        assert binding["code"] is None
+    elif path in ("global", "table"):
         with env.adopted(same, {"attention": sent}):
             assert same.optimized_attention(3) == driver.optimized_attention(3)
     other = install(3)
@@ -154,7 +160,7 @@ def test_class_inspection_cannot_call_a_metaclass_or_descriptor(path):
     else:
         target = "classes[0]" if path == "table" else "choice"
         fn = _namespace("video.math", f"def apply(x): return {target}.gain * x", choice=Choice, classes=[Choice]).apply
-    assert code.attention_digest(fn) is None
+    assert own_digest(fn) is None
 
 
 @pytest.mark.parametrize("path", ["capture", "global"])
@@ -171,7 +177,7 @@ def test_unreadable_class_metadata_never_gets_formatted(path):
     Choice.__module__ = Tag()
     fn = _capture(Choice) if path == "capture" else _namespace(
         "video.math", "def apply(x): return choice.gain * x", choice=Choice).apply
-    assert code.attention_digest(fn) is None
+    assert own_digest(fn) is None
 
 
 @pytest.mark.parametrize("kind", ["descriptor", "oversize", "recursive"])
@@ -189,7 +195,7 @@ def test_ordinary_classes_cannot_hide_an_unreadable_setting(kind):
         choice.gain = []
         choice.gain.append(choice.gain)
     fn = _namespace("video.math", "def apply(x): return choice.gain * x", choice=choice).apply
-    assert code.attention_digest(fn) is None
+    assert own_digest(fn) is None
 
 
 @pytest.mark.parametrize("owner", ["vae", "model"])
@@ -241,9 +247,9 @@ def test_an_impostor_cannot_borrow_a_supported_class_name(real):
             return cls
         return choose
 
-    assert code.attention_digest(select(real))
+    assert own_digest(select(real))
     impostor = type(real.__name__, (), {"__module__": real.__module__, "__qualname__": real.__qualname__})
-    assert code.attention_digest(select(impostor)) is None
+    assert own_digest(select(impostor)) is None
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -258,7 +264,7 @@ def test_conflicts_decline_in_either_order(reverse, path, change):
 
     a, b = _choice(2), _choice(2)
     operation = build(a, b)
-    assert operation(3) == 0 and code.attention_digest(operation)
+    assert operation(3) == 0 and own_digest(operation)
     if change == "gain":
         b.gain = 3
     elif change == "method":
@@ -267,7 +273,7 @@ def test_conflicts_decline_in_either_order(reverse, path, change):
         b = _choice(3, opaque=True)
     conflict = build(a, b)
     assert conflict(3) != 0
-    assert code.attention_digest(conflict) is None
+    assert own_digest(conflict) is None
 
 
 @pytest.mark.parametrize("owner", ["other.scale", "torch.nn.modules.module"])
@@ -276,7 +282,7 @@ def test_an_impostor_base_cannot_hide_an_inherited_setting(owner):
     child = type("Choice", (parent,), {"__module__": "video.scale"})
     fn = _namespace("video.math", "def apply(x): return child.gain * x", child=child).apply
     assert fn(3) == 9
-    assert code.attention_digest(fn) is None
+    assert own_digest(fn) is None
 
 
 @pytest.mark.parametrize("nested", [True, False])
@@ -285,10 +291,10 @@ def test_private_class_settings_are_not_interpreter_metadata(nested):
     source = "def apply(x): return x * choice.__gain__" + ("[0]" if nested else "")
     fn = _namespace("video.math", source, choice=cls).apply
     cls.__gain__ = (2,) if nested else 2
-    before = code.attention_digest(fn)
+    before = own_digest(fn)
     assert before and fn(3) == 6
     cls.__gain__ = (3,) if nested else 3
-    assert fn(3) == 9 and code.attention_digest(fn) != before
+    assert fn(3) == 9 and own_digest(fn) != before
 
 
 def test_the_order_of_inherited_settings_matters():
@@ -301,7 +307,7 @@ def test_the_order_of_inherited_settings_matters():
 
     first, second = operation((left, right)), operation((right, left))
     assert first(3) != second(3)
-    before, after = code.attention_digest(first), code.attention_digest(second)
+    before, after = own_digest(first), own_digest(second)
     assert before and after and before != after
 
 

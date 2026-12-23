@@ -10740,8 +10740,9 @@ The WARNING names the rank and its first cause:
   copied without its Git metadata can decode locally. After correcting
   the checkout, restart the processes so each captures the new revision.
 - `attention '<name>' is not available on this host`: the Worker adopts the
-  driver's attention for the decode, so install that package on the Worker,
-  or start ComfyUI without the flag that selects it.
+  driver's attention for the decode, and ComfyUI on that host does not offer
+  this one. Bring the host to the driver's ComfyUI and comfy-kitchen, or
+  start ComfyUI without the flag that selects it.
 - `not enough memory to`: that Worker could not hold the VAE or one unit.
   Clear VRAM (DGX Monarch) with `level=soft` drops a resident decode VAE.
 - `no answer for unit`, `TimeoutError` or a supervision error: the Worker was
@@ -10762,17 +10763,19 @@ The WARNING names the rank and its first cause:
   on one host only can cause these differences. That VAE's
   later decodes stay on the driver without asking a Worker: the driver keeps
   the decline with the VAE that Load VAE built, and ComfyUI keeps that VAE in
-  its node cache. Install or remove the custom node on both hosts, finish or
-  stop every other render on these Workers, then run `dgxm restart`. Then
-  restart ComfyUI, or free ComfyUI's model
-  and node cache, so that Load VAE builds the VAE again; a change on the
-  driver's side needs the ComfyUI restart in any case.
+  its node cache. Remove the custom node, or install it on both hosts if it
+  only changes values that ComfyUI's own code reads. Finish or stop every
+  other render on these Workers, then run `dgxm restart`. Then restart ComfyUI, or free ComfyUI's model and node
+  cache, so that Load VAE builds the VAE again; a change on the driver's side
+  needs the ComfyUI restart in any case.
 - If a Worker answered without the current decode proof or code census,
   update the driver and Workers together and restart them. A reply for
   another rank, world size, decode or unit also leaves the work on the driver.
-- If attention code or binding sites differ, check the attention packages
-  and custom nodes on both hosts. A function can keep the same name after a
-  custom node changes its code.
+- If attention code or binding sites differ, the two hosts run different
+  ComfyUI or DGX Monarch code. Update them together and restart both. An
+  attention function from a custom node or an installed attention package is
+  never shared, so installing it on both hosts does not help (see the table
+  below).
 
 A WARNING `Worker-assisted VAE decode is off for this VAE while this holds:
 <reason>` is logged once for a VAE whose code no Worker can be held to; each
@@ -10783,6 +10786,9 @@ The image is the driver's own decode, with the change in it.
 |---|---|---|
 | `holds a <name> of its own in front of <class>.<name>` | a custom node put its own function over a method on the VAE object or one of its modules; a Worker builds its VAE from the file without it | none while that custom node patches the VAE; without it the decode splits |
 | `a forward hook is set on <module>` or `for every torch module in this process` | a custom node hooked the VAE's modules; a Worker's decode would run without the hook | as above |
+| `the decoder can run <function>, a function from outside ComfyUI and torch`, `<reason>, in <function>, a function from outside ComfyUI and torch`, `<class>.<name> is not torch's own method` or `<module>.<name> is not the library's own function` | a custom node replaced code the VAE's decoder uses. Its function may read settings that differ between the hosts, so installing it on both does not help | as above |
+| `a torch function or dispatch mode is active` or `the decoder's <name> is a <class>, which may change what torch computes` | a custom node made torch hand its calls to other code, with `torch.set_default_device`, a torch mode or a weight class of its own | as above |
+| the same line naming a function of `sageattention`, `sageattn3` or `xformers`, or, with FlashAttention, `a decoder value of type torch._library.custom_ops.CustomOpDef cannot be compared` | ComfyUI's attention calls that installed package, whose code is not compared | none if you want that attention; otherwise start ComfyUI without `--use-sage-attention` or `--use-flash-attention`, or with `--disable-xformers` |
 | `a node patched <names> on this VAE's patcher` | a node set an object patch on the VAE | as above |
 | `its code cannot be read` or `the VAE's code could not be read` | the VAE calls an object whose code the census cannot digest, so no Worker can be held to it | none; the decode stays on the driver |
 

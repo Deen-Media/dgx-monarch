@@ -297,21 +297,23 @@ def test_the_worker_decodes_under_the_drivers_attention_and_flags_then_restores(
     def own_choice(q, k, v, heads, **kwargs):
         return v
 
-    module = types.ModuleType("fake_vae_module")
+    module = types.ModuleType("fake_vae.decoder")
     module.optimized_attention = own_choice
-    driver_module = types.ModuleType("fake_attention_module")
+    driver_module = types.ModuleType("fake_vae.attention")
+    # The function lives in the decoder's own package: one of another package is never adopted.
+    driver_choice = types.FunctionType(driver_choice.__code__, vars(driver_module))
     driver_module.driver_choice = driver_choice
-    driver_choice.__module__, driver_choice.__qualname__ = "fake_attention_module", "driver_choice"
-    monkeypatch.setitem(sys.modules, "fake_vae_module", module)
-    monkeypatch.setitem(sys.modules, "fake_attention_module", driver_module)
+    driver_choice.__module__, driver_choice.__qualname__ = "fake_vae.attention", "driver_choice"
+    monkeypatch.setitem(sys.modules, "fake_vae.decoder", module)
+    monkeypatch.setitem(sys.modules, "fake_vae.attention", driver_module)
     block = type("Block", (torch.nn.Module,), {"__module__": module.__name__})()
     block.optimized_attention = own_choice
     fsm = torch.nn.Sequential(block)
     before = torch.backends.cudnn.benchmark
-    binding = {"name": "fake_attention_module.driver_choice", "registry": None,
-               "code": vae_decode_census.attention_digest(driver_choice)}
+    binding = {"name": "fake_vae.attention.driver_choice", "registry": None,
+               "code": vae_decode_census.attention_digest(driver_choice, frozenset({"fake_vae"}))}
     assert binding["code"]
-    driver_env = {"attention": {"global:fake_vae_module": binding, "attr:optimized_attention:0": binding},
+    driver_env = {"attention": {"global:fake_vae.decoder": binding, "attr:optimized_attention:0": binding},
                   "flags": {"cudnn.benchmark": not before}}
     with vae_decode_env.adopted(fsm, driver_env):
         assert module.optimized_attention is driver_choice and block.optimized_attention is driver_choice

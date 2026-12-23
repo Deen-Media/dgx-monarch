@@ -1038,6 +1038,5 @@ def test_conv3d_causal_conv2d_fast_path_is_tracked_in_wan_census(comfy, monkeypa
     assert "global torch.nn.functional.conv2d" in base
     orig = F.conv2d
     monkeypatch.setattr(F, "conv2d", lambda *args, **kwargs: orig(*args, **kwargs))
-    changed = census.census(vae)
-    assert census.digest(changed) != census.digest(base)
-    assert changed["global torch.nn.functional.conv2d"] != base["global torch.nn.functional.conv2d"]
+    with pytest.raises(census.NoCensus, match="a function from outside ComfyUI and torch"):
+        census.census(vae)

@@ -16,13 +16,13 @@ default actor. Three rules follow, applied by the Worker before each unit:
   The Worker sets them under its GPU lock and puts its own back after.
 * Each global or instance binding needs a matching digest of the resolved
   attention function and its helpers. Missing kernels and unreadable or
-  changed code keep the unit on the driver.
+  changed code keep the unit on the driver. A function that is neither
+  ComfyUI's nor this package's gets no digest (``vae_decode_attention``).
 """
 from __future__ import annotations
 
 import importlib
 import os
-import sys
 import threading
 import types
 from collections.abc import Iterator
@@ -31,15 +31,15 @@ from dataclasses import dataclass
 from typing import Any
 
 from .log import get_logger
+from .vae_decode_attention import NAME as _ATTENTION_NAME
+from .vae_decode_attention import sites
+from .vae_decode_code import NoCensus
 
 log = get_logger("dgx_monarch.vae_decode")
 COMPARED = ("comfy", "torch", "cuda", "kitchen", "einops", "vae_class")
 # (scope, error kind) pairs already logged by warn_once; a scope's pairs go when forget(scope) runs.
 _WARNED: set[tuple[str, str]] = set()
 _WARNED_LOCK = threading.Lock()
-_ATTENTION_NAME = "optimized_attention"
-_GLOBAL = "global:"
-_ATTRIBUTE = "attr:" + _ATTENTION_NAME
 
 
 class Decline(RuntimeError):
@@ -69,21 +69,11 @@ def _registry() -> dict[str, Any]:
     return dict(getattr(attention, "REGISTERED_ATTENTION_FUNCTIONS", {}) or {})
 
 
-def _sites(fsm: Any) -> dict[str, Any]:
-    """The actual module and instance locations at which this model binds attention."""
-    from .vae_decode_graph import Graph, attributes
-
-    sites: dict[str, Any] = {}
-    for path, module in Graph(fsm, precision_only=True).nodes:
-        owner = vars(type)["__module__"].__get__(type(module))
-        if type(owner) is not str:
-            raise Decline("the decoder has an unreadable attention owner")
-        namespace = sys.modules.get(owner)
-        if type(namespace) is types.ModuleType and callable(vars(namespace).get(_ATTENTION_NAME)):
-            sites[_GLOBAL + owner] = namespace
-        if _ATTENTION_NAME in attributes(module):
-            sites[_ATTRIBUTE + ":" + path] = module
-    return sites
+def _sites(fsm: Any) -> tuple[dict[str, Any], frozenset[str]]:
+    try:
+        return sites(fsm)
+    except NoCensus as exc:
+        raise Decline(str(exc)) from exc
 
 
 def attention_bindings(fsm: Any) -> dict[str, dict[str, Any]]:
@@ -92,11 +82,12 @@ def attention_bindings(fsm: Any) -> dict[str, dict[str, Any]]:
 
     registry = _registry()
     out: dict[str, dict[str, Any]] = {}
-    for site, target in _sites(fsm).items():
+    sites, own = _sites(fsm)
+    for site, target in sites.items():
         fn = vars(target)[_ATTENTION_NAME]
         key = next((name for name, value in registry.items() if value is fn), None)
         name = qualified(fn) if type(fn) is types.FunctionType and type(fn.__module__) is str else "unreadable"
-        out[site] = {"name": name, "registry": key, "code": attention_digest(fn)}
+        out[site] = {"name": name, "registry": key, "code": attention_digest(fn, own)}
     return out
 
 
@@ -456,7 +447,7 @@ def adopted(fsm: Any, driver: dict[str, Any]) -> Iterator[None]:
     plans: list[tuple[Any, str, Any]] = []
     from .vae_decode_census import attention_digest
 
-    sites = _sites(fsm)
+    sites, own = _sites(fsm)
     sent = driver.get("attention", {})
     if not isinstance(sent, dict) or sites.keys() != sent.keys():
         raise Decline("the attention binding sites differ between this host and the driver")
@@ -465,7 +456,7 @@ def adopted(fsm: Any, driver: dict[str, Any]) -> Iterator[None]:
         if not isinstance(binding, dict) or not binding.get("code"):
             raise Decline(f"no readable attention code from the driver at {key}")
         fn = _resolve(binding, registry)
-        if attention_digest(fn) != binding["code"]:
+        if attention_digest(fn, own) != binding["code"]:
             raise Decline(f"attention code differs from the driver's at {key}")
         plans.append((target, _ATTENTION_NAME, fn))
     here = backend_flags()

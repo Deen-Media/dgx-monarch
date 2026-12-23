@@ -469,9 +469,9 @@ def check_class_state(
             if "getattr" in code.co_names and not is_reviewed and (lookup_strings(fn, code).intersection(DYNAMIC_MUTATOR_NAMES) or has_dynamic_getattr(code, ops)):
                 raise NoCensus("the decoder may mutate attributes dynamically")
             if not is_reviewed and ({"setattr", "__setattr__", "__delattr__", "__getattribute__", "__globals__", "__builtins__",
-                  "globals", "locals", "exec", "__import__", "vars", "__dict__", "__annotations__", "__doc__",
+                  "globals", "locals", "exec", "__import__", "vars", "__dict__", "__annotations__", "__doc__", "__slots__",
                   "__defaults__", "__kwdefaults__", "__code__", "__closure__", "__type_params__", "__self__", "__func__",
-                  "keywords", "__reduce__", "__reduce_ex__", "__getstate__", "__setstate__", "fget", "__get__"}.intersection(code.co_names)
+                  "__firstlineno__", "__static_attributes__", "keywords", "__reduce__", "__reduce_ex__", "__getstate__", "__setstate__", "fget", "__get__"}.intersection(code.co_names)
                  or any((op.opname in ("LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS") and op.argval in ("eval", "compile")) or op.opname.startswith("MATCH_") for op in ops)
                  or ((is_ctor or attention_only) and "delattr" in code.co_names)):
                 raise NoCensus("the decoder may mutate attributes dynamically")

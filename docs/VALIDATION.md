@@ -3929,7 +3929,8 @@ byte-identical to the stock tiled decode. On the pair,
 the byte compare passed for Wan 2.1 and LTX 2.5 on 2026-10-31, for MiniMax
 H3 on 2026-11-01, for HunyuanVideo 1.5 and for HunyuanVideo 1.0 through
 Kandinsky5 Video Lite on 2026-11-03, and for Wan 2.2 TI2V 5B on 2026-11-04.
-LTX 2.3 is unchecked, and the option stays off by default. (Correction,
+LTX 2.3 and LTX 2.5's convolutional VAE are unchecked, and the option stays off
+by default. (Correction,
 2026-12-22: the CPU tests compare the decoder's float output byte for byte. The
 checks on the pair compared the saved PNG frames pixel for pixel, which are
 8-bit RGB, so they do not compare the float output.)

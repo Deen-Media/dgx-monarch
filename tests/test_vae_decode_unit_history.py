@@ -6,7 +6,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from dgx_monarch.vae_decode_census import NoCensus, attention_digest, census
+from dgx_monarch.vae_decode_census import NoCensus, census
+from vae_attention_helpers import own_digest
 
 
 class _FirstWrite(torch.nn.Module):
@@ -101,5 +102,5 @@ def _attention(x):
 
 
 def test_a_nested_class_callback_cannot_advance_attention_state():
-    assert attention_digest(_attention) is None
+    assert own_digest(_attention) is None
     assert _Operation.count == 0

@@ -125,6 +125,7 @@ on:
       - "tests/test_vae_decode_callback_state.py"
       - "tests/test_vae_decode_history.py"
       - "tests/vae_decode_wire_helpers.py"
+      - "tests/vae_attention_helpers.py"
       - "tests/vae_decode_witness.py"
       - "tests/test_vae_decode_driver_side.py"
       - "tests/test_vae_decode_stock_guards.py"

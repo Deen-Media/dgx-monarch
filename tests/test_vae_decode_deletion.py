@@ -11,7 +11,8 @@ from test_vae_decode_history import _proof
 
 
 def _operation(body, **values):
-    module = ModuleType("example.operation")
+    # In the package of the class _proof puts it on: a function of another package ends the comparison.
+    module = ModuleType(f"{_proof.__module__}.operation")
     vars(module).update(values)
     source = "def decode(self, x):\n    " + body.replace("\n", "\n    ") + "\n    return x"
     exec(compile(source, "operation.py", "exec"), vars(module))  # noqa: S102 - fixed expressions only

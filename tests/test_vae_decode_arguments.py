@@ -9,16 +9,16 @@ import pytest
 import torch
 
 from dgx_monarch import vae_decode_env as env
-from dgx_monarch.vae_decode_census import attention_digest
 from dgx_monarch.vae_decode_code import _Reader
 from test_vae_decode_split_comfy import comfy as comfy
+from vae_attention_helpers import own_digest
 
 
 def _proof(*values):
     def operation():
         return values
 
-    return attention_digest(operation)
+    return own_digest(operation)
 
 
 @pytest.mark.parametrize(("left", "right"), [
@@ -146,7 +146,7 @@ def test_non_captured_float_and_complex_bits_change_the_digest(left, right, site
             consts = tuple(val if c == 1.0 and type(c) is float else c for c in operation.__code__.co_consts)
             return types.FunctionType(operation.__code__.replace(co_consts=consts), operation.__globals__, "operation")
         fn_l, fn_r = _with_const(left), _with_const(right)
-    dl, dr = attention_digest(fn_l), attention_digest(fn_r)
+    dl, dr = own_digest(fn_l), own_digest(fn_r)
     assert dl and dr and dl != dr
 
 
@@ -165,9 +165,9 @@ def test_enum_float_nan_bits_and_subclasses_keep_bit_exact_evidence():
         Mode.__module__ = "video.enum_bits"
         return _module_fn(_tmpl, MODE=Mode.A)
 
-    d_ab = attention_digest(_enum_fn(nan_a, nan_b))
-    d_ba = attention_digest(_enum_fn(nan_b, nan_a))
-    d_ac = attention_digest(_enum_fn(nan_a, nan_c))
+    d_ab = own_digest(_enum_fn(nan_a, nan_b))
+    d_ba = own_digest(_enum_fn(nan_b, nan_a))
+    d_ac = own_digest(_enum_fn(nan_a, nan_c))
     assert d_ab and d_ba and d_ac and d_ab != d_ba and d_ab != d_ac
 
     class TrapFloat(float):

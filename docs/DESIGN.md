@@ -2192,6 +2192,48 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   and values within depth and size limits. A directly referenced torch
   function can change the census even when its name stays the same.
 
+  A function from outside ComfyUI, torch and the few libraries the census
+  trusts is never compared: it keeps the decode on the driver
+  (`vae_decode_outside.refuse`). A custom node can put one over a layer's
+  `forward`, a helper or a child module on both hosts alike, and its code
+  then matches while a setting of its own module differs. Comparing such
+  settings cannot be complete, because the function can also read the
+  environment, a file or a clock. The rule covers every function the census
+  can reach from the decoder, whether or not this decode would run it.
+
+  The census trusts the installed torch, einops and comfy-kitchen and
+  records no entry for what their own code calls, so it checks that this
+  code is still theirs (`vae_decode_outside.check_library`). That covers
+  the methods of `torch.Tensor` and of the torch classes the decoder's
+  layers inherit from, and every library name that the decoder, those
+  methods or a function of `torch.nn` or einops reads. A Python function
+  passes only when its code is in its module's own file and every function
+  it holds passes too, because one of torch's decorators around a custom
+  function looks like torch's own. A compiled function must belong to one
+  of the libraries or to Python. Any other callable object or descriptor
+  ends the split. Two things are excused: a helper a library adds to a
+  torch class under a name that torch does not define and no decoder or
+  torch code uses, and `reset_parameters`, which torch runs only while it
+  builds a layer.
+  Two more things can answer torch's calls without replacing any code, so
+  they also end the split (`vae_decode_outside.check_overrides`): an active
+  torch function or dispatch mode, which includes
+  `torch.set_default_device`, and a weight whose class is neither
+  `torch.nn.Parameter` nor `torch.Tensor`.
+
+  DGX Monarch's own replacements are looked through to the function they
+  stand in front of.
+  A custom node that leaves the decoder, its helpers and those library
+  functions alone changes nothing here. The same rule holds for the attention function a decoder
+  calls (`vae_decode_attention.check_attention`): ComfyUI's and this
+  package's are compared as described below, and any other keeps the decode
+  on the driver. That includes a ComfyUI function that calls an installed
+  attention package, as its SageAttention, FlashAttention and xformers paths
+  do. Code that reads
+  `__slots__`, `__firstlineno__` or `__static_attributes__` also keeps the
+  decode local, since those follow the layout of a source file and are not
+  compared.
+
   The census and the attention check walk the same registered module
   graph. Each module has one position in the walk. Every registered
   child name contributes its target in registration order, including
@@ -2217,8 +2259,7 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   wrappers, unverified class descriptors, and uncertain or in-place uses
   of mutable inputs, global tables, or class containers across attention
   callbacks, decoder helpers, constructors (including rebound `self`),
-  captured bound-method siblings, cross-package helper reads, and
-  transitively reached outside-package functions and their captures.
+  captured bound-method siblings, and cross-package helper reads.
   Unverified external objects (including callable enum members or
   objects whose `__call__` touches `self`) and non-canonical external
   classes also stay local. The checks allow direct reads of values
@@ -2267,6 +2308,10 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   Each attention binding has its own location and digest. The Worker resolves
   the driver's choice, checks the locations and code, then installs the
   functions for the unit. A shared name alone cannot establish agreement.
+  The driver reads each function before it asks any Worker. If one comes
+  from a custom node or cannot be read, the whole decode stays there and
+  the log line gives the reason. A Worker makes the same check, so a digest
+  from an older driver does not get past it.
   A decoder can retain a method, helper or module after another import
   replaces the published module. The census leaves an attention choice to
   the Worker only if the code reads the exact namespace the Worker updates.
@@ -6058,6 +6103,11 @@ dgx-monarch/
 │   ├── vae_decode_census.py   # the census of a VAE's code both sides take,
 │   │                          #   so a split runs only on the same code
 │   │                          #   (stdlib leaf)
+│   ├── vae_decode_attention.py # where a decoder binds its attention, and
+│   │                          #   which functions may be shared (stdlib leaf)
+│   ├── vae_decode_compare.py  # where two censuses differ (stdlib leaf)
+│   ├── vae_decode_outside.py  # refuses functions from outside ComfyUI and
+│   │                          #   torch (stdlib leaf)
 │   ├── vae_decode_code.py     # digests of Python code without its file
 │   │                          #   name or line numbers (stdlib leaf)
 │   ├── vae_decode_reads.py    # the names a function's code reads, followed
