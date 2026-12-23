@@ -2651,6 +2651,46 @@ def test_a_lora_that_pins_drops_its_lora_arm(tmp_path):
     assert not [line for line in pruned if line.startswith("styled: ")]
 
 
+# A key set convert_lora prefixes whole, one of capacity_lora_bake's triggers.
+_CONTROL_LORA = {name: torch.zeros(1, 1) for name in (
+    "img_in.lora_A.weight", "single_blocks.0.norm.key_norm.scale")}
+_PIN_KEY = "blocks.0.attn.comfy_attention.config"
+
+
+@pytest.mark.parametrize(("key", "config", "extra", "keeps"), [
+    # ComfyUI resolves a LoRA's config key as the file spells it and skips one
+    # that names no module of the loaded model.
+    (_PIN_KEY, PIN_INT8, {}, True),
+    ("model.diffusion_model." + _PIN_KEY, PIN_INT8, {}, True),
+    ("diffusion_model.diffusion_model." + _PIN_KEY, PIN_INT8, {}, True),
+    # A control format whose every key ComfyUI prefixes: here the bare key counts.
+    (_PIN_KEY, PIN_INT8, _CONTROL_LORA, False),
+    ("diffusion_model." + _PIN_KEY, PIN_INT8, _CONTROL_LORA, True),
+    # Read by ComfyUI, so the arm goes: a pin, and a config that names no kernel,
+    # which takes the checkpoint's own pin away.
+    ("diffusion_model." + _PIN_KEY, PIN_INT8, {}, False),
+    ("diffusion_model." + _PIN_KEY, {}, {}, False),
+], ids=["bare", "model prefix", "prefix twice", "control format, bare",
+        "control format, prefixed", "pin", "no kernel"])
+def test_a_lora_pin_key_comfyui_never_reads_keeps_the_lora_arm(tmp_path, key, config, extra, keeps):
+    """Every key with the config ending used to drop the arm; the runtime counts
+    only those ComfyUI stages, so the matrix asks the same function."""
+    rig = _pinned_int8(tmp_path)
+    loras = rig["comfy_dir"] / "models" / "loras"
+    loras.mkdir(parents=True)
+    save_file({key: _config_tensor(config), **extra}, str(loras / "style.safetensors"))
+    assert matrix.pinning_loras(rig, ["style.safetensors"]) == ([] if keeps else ["style.safetensors"])
+    graph = _graph("plain_int8.safetensors")
+    graph["6"] = {"class_type": "DGXMonarchLoraLoader",
+                  "inputs": {"model": ["2", 0], "lora_name": "placeholder.safetensors",
+                             "strength_model": 0.8}}
+    (rig["out_dir"] / "graphs" / "styled.json").write_text(json.dumps(graph))
+    rig["loras"] = {"styled": ["style.safetensors"]}
+    cells, pruned, _unmatched = matrix.build_cells(rig)
+    assert bool([cell for cell in cells if cell["template"] == "styled" and cell["loras"]]) is keeps
+    assert bool([line for line in pruned if line.startswith("styled: style.safetensors pins")]) is not keeps
+
+
 @pytest.mark.parametrize("method", [["comfy_kitchen_int8"], {"attention": "comfy_kitchen_int8"}, 5],
                          ids=["list", "dict", "number"])
 def test_an_attention_value_that_is_not_a_string_names_no_kernel(tmp_path, method):

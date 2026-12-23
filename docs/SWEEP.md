@@ -110,7 +110,7 @@ runtime's own pin guard (`attention_pins.py`), so these labels read basis
   under the guard `sol_attn:checkpoint_pin`. The one-GPU single cell renders:
   in a world of one GPU the checkpoint's own pins run as stock runs them and
   ask nothing. The matrix reads checkpoint pins only and drops a LoRA arm that
-  pins, so no single cell meets a LoRA's pin.
+  ComfyUI reads a pin from, so no single cell meets a LoRA's pin.
 - **The label is waivable only where a grant lets the cell render.** A grant
   clears this guard and no other, so the cell carries the waiver only where
   the same cell without the pins renders. Three cases carry none. On an FSDP
@@ -162,7 +162,10 @@ runtime's own pin guard (`attention_pins.py`), so these labels read basis
 - **What the rule does not read.** It reads checkpoint headers only. A LoRA
   can pin or unpin a module through the same config keys, which the runtime
   guard reads, so the matrix drops the lora-on arm of a template whose
-  configured LoRA carries one, with a pruned note. A checkpoint config whose
+  configured LoRA carries one, with a pruned note. It asks the runtime which
+  keys count: a config key that names no module path ComfyUI resolves pins
+  nothing, as one without the `diffusion_model.` prefix does in most files, and
+  that LoRA keeps its arm. A checkpoint config whose
   load the matrix cannot predict drops its artifact set with a note naming
   the file and key: one that is not the uint8 JSON ComfyUI writes, one past
   the read bound, one ComfyUI's own load fails on (not JSON, an entry that is

@@ -3890,6 +3890,7 @@
       "test_a_lora_cell_on_an_unadmitted_fsdp_checkpoint_labels_class_p": "be31da0b93e11223",
       "test_a_lora_name_count_mismatch_is_printed_and_the_arm_dropped": "69aae6d6f8577e92",
       "test_a_lora_patching_an_fp32_stored_weight_labels_class_p_under_fsdp": "013469f6ec71031f",
+      "test_a_lora_pin_key_comfyui_never_reads_keeps_the_lora_arm": "5eabbbe665bf706f",
       "test_a_lora_that_pins_drops_its_lora_arm": "51f0db6dfe434462",
       "test_a_measured_family_takes_the_nvfp4_card_on_every_sharded_topology": "c20739b0e022ba26",
       "test_a_media_folder_that_is_not_there_prunes_nothing": "749c64d41f43afea",

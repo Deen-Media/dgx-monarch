@@ -41,7 +41,7 @@ REPO = Path(__file__).resolve().parents[2]
 if str(REPO / "src") not in sys.path:
     sys.path.insert(0, str(REPO / "src"))
 
-from dgx_monarch import attention_pins, upstream_gate  # noqa: E402
+from dgx_monarch import attention_pins, attention_pins_source, upstream_gate  # noqa: E402
 from dgx_monarch.adapters import (  # noqa: E402
     ADAPTERS,
     DUAL_MODEL_CFG_FAMILIES,
@@ -883,13 +883,16 @@ def checkpoint_pins(paths: Iterable[Path], *, comfy_dir: Path | str | None = Non
 
 
 def pinning_loras(config: dict, lora_names: list[str]) -> list[str]:
-    """The named LoRA files that carry a ``comfy_attention`` config, from headers only.
+    """The named LoRA files whose ``comfy_attention`` configs ComfyUI stages, from headers only.
 
-    ComfyUI turns each such key into an object patch that re-pins or unpins the
+    ComfyUI turns such a key into an object patch that re-pins or unpins the
     module at a nonzero strength (comfy/lora.py, comfy/model_patcher.py), and
     the runtime guard reads those patches (``attention_pins.effective_pins``).
     The matrix reads checkpoint pins only, so build_cells drops a LoRA arm that
-    carries one rather than label it.
+    carries one rather than label it. Which keys count is the runtime's own
+    question (``attention_pins_source.lora_pin_paths``): one that names no module
+    path ComfyUI resolves pins nothing, so its LoRA keeps the arm. A config that
+    names no kernel still counts, because it takes a checkpoint's pin away.
     """
     loras = config["comfy_dir"] / "models" / "loras"
     found = []
@@ -898,7 +901,7 @@ def pinning_loras(config: dict, lora_names: list[str]) -> list[str]:
             tensors = read_safetensors_header(str(loras / name)).tensors
         except (OSError, ValueError):
             continue
-        if any(key.endswith(PIN_CONFIG_SUFFIX) for key in tensors):
+        if attention_pins_source.lora_pin_paths(tensors):
             found.append(name)
     return found
 
