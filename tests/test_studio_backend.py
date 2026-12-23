@@ -253,6 +253,8 @@ def test_repeated_operation_apply_executes_exactly_once(store, monkeypatch):
     {"filename": "../escape.png"}, {"filename": "a.png", "subfolder": "../private"},
     {"filename": "a.png", "subfolder": "/etc"}, {"filename": "a\\b.png"},
     {"filename": "a.png", "subfolder": "a/./b"}, {"filename": "a.png", "type": "arbitrary"},
+    # ComfyUI's /view reads this prefix as an asset hash and serves another file, or none.
+    {"filename": "blake3:a.png"},
 ])
 def test_artifact_paths_cannot_escape_fixed_stores(descriptor):
     with pytest.raises(StudioError):

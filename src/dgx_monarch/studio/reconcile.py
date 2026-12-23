@@ -359,7 +359,7 @@ def discover(store: Store, entry: Any, known: dict[str, Any]) -> dict[str, Any] 
     png_info = png_info if isinstance(png_info, dict) else {}
     job = {"id": identifier(), "state": "unknown", "prompt_id": entry[1], "created_at": timestamp(),
            "updated_at": timestamp(), "external": True,
-           "submission": {"prompt": entry[2], "workflow": png_info.get("workflow"),
+           "submission": {"prompt": entry[2], "workflow": png_info.get("workflow", studio.get("workflow")),
                           "requested": None, "effective": {"prompt": entry[2]},
                           "provenance_status": "imported_driver_snapshot", "versions": {}, "parent_artifact_ids": []}}
     store.create("jobs", job)

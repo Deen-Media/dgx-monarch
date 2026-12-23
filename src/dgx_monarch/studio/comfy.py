@@ -68,9 +68,12 @@ def request_timeout(method: str, path: str) -> float:
 def safe_descriptor(value: dict[str, Any]) -> dict[str, str]:
     filename, subfolder = value.get("filename"), value.get("subfolder", "")
     if (not isinstance(filename, str) or not filename or filename in {".", ".."}
-            or PurePosixPath(filename).name != filename or "\\" in filename or ":" in filename):
+            or PurePosixPath(filename).name != filename or "\\" in filename):
         raise StudioError("artifact_path", "Artifact filename is not a safe basename.")
-    if not isinstance(subfolder, str) or "\\" in subfolder or ":" in subfolder or PurePosixPath(subfolder).is_absolute():
+    if filename.startswith("blake3:"):
+        # ComfyUI's /view reads such a name as an asset hash and ignores its folder and its store.
+        raise StudioError("artifact_path", "Artifact filename reads as an asset hash.")
+    if not isinstance(subfolder, str) or "\\" in subfolder or PurePosixPath(subfolder).is_absolute():
         raise StudioError("artifact_path", "Artifact subfolder must be relative.")
     if any(part in {"..", "."} for part in subfolder.split("/")) and subfolder:
         raise StudioError("artifact_path", "Artifact traversal is forbidden.")

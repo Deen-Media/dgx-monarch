@@ -51,6 +51,8 @@ _NON_MUTATION_READERS = frozenset({
     "is_api_prompt",   # studio.workflows: the shape of a JSON document
     "is_link",         # studio.widget_values: the [node_id, slot] shape of a prompt value
     "_is_widget",      # studio.widget_values: whether a schema row draws a widget
+    "_is_combo",       # studio.widget_values: whether a schema row is a list of choices
+    "is_widget",       # studio.subgraph_compile: whether a saved inner socket is marked as a widget
 })
 
 _TRI_STATE_READERS = ("driver_probe", "passive_unhealthy_workers")

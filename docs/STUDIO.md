@@ -798,18 +798,21 @@ the frame without an output, and Recent Outputs keeps the earlier outputs.
 
 When the followed job succeeds, the viewer shows its last final image or video,
 unless you chose another result or a comparison after the job began, or a
-comparison is open. When the snapshot leaves that output out, Studio asks for
-the job's outputs, at most three times. The answer lists them most recently
-stored first, as the snapshot does, so the viewer shows the same output either
-way. This changes only the viewer, never the draft. A job this page submitted
-counts as new even when its submit reply was lost. After a reload Studio shows
-no result of a job that had already ended, so an earlier result never shows as
-new. The recent outputs strip shows previews of job outputs only: uploads, masks
-and live previews stay out of it, and an intermediate output carries a Preview
-label. The telemetry panel names this tab's job, or the newest active job, with
-its state and time, and while it runs the step count and node the status line
-shows; it never ties the driver's last render to a job. The raw host sample
-stays closed until you open it.
+comparison is open. An EXR file, which no browser draws, counts as stored
+before the job's other outputs, and so does a file that a node reports under a
+key of its own before what it reports as its images or videos. When the
+snapshot leaves that output out, Studio asks for the job's outputs, at most
+three times. The answer lists them most recently stored first, as the snapshot
+does, so the viewer shows the same output either way. This changes only the
+viewer, never the draft. A job this page submitted counts as new even when its
+submit reply was lost. After a reload Studio shows no result of a job that had
+already ended, so an earlier result never shows as new. The recent outputs
+strip shows previews of job outputs only: uploads, masks and live previews stay
+out of it, and an intermediate output carries a Preview label. The telemetry
+panel names this tab's job, or the newest active job, with its state and time,
+and while it runs the step count and node the status line shows; it never ties
+the driver's last render to a job. The raw host sample stays closed until you
+open it.
 
 A video's preview in the strip, the Gallery and Queue is its first frame, drawn
 in the browser, with its length from the video's own metadata in the corner. To
@@ -853,6 +856,24 @@ applied. Width and height filters apply to uploaded inputs and masks, because
 ComfyUI does not report the size of generated outputs; the gallery shows those
 filters only when a loaded output carries its size. Intermediate previews have
 their own status option, and uploads have their own media kinds.
+
+Studio lists each saved image and video that a job's nodes report to ComfyUI
+as PNG, JPEG, WebP, GIF, AVIF, EXR, MP4, WebM, MOV or MKV, whatever key the
+node reports it under. When the browser cannot show one, such as an EXR image,
+the viewer says so and you can download the file. Any other saved file they
+report, such as FLAC audio, a latent or a 3D model, stays where ComfyUI saved
+it and is not listed. The job's record then holds `skipped_outputs`: how many
+files were left out, and the name, folder and reason of the first 32. A file
+whose name starts with `blake3:` is left out too, because ComfyUI reads such a
+name as an asset hash. Some nodes, such as ComfyUI's Save Checkpoint, save a
+file and report nothing. Studio does not learn of such a file, so neither the
+list nor the job's record names it.
+
+Studio sends a file name prefix as it is typed. ComfyUI's server fills in
+`%year%`, `%month%`, `%day%`, `%hour%`, `%minute%`, `%second%`, `%width%` and
+`%height%`. A token that only ComfyUI's page fills in, such as
+`%date:yyyy-MM-dd%` or `%Empty Latent Image.width%`, stays in the name of the
+file or folder as it is.
 
 ## Working with workflows
 
@@ -1007,9 +1028,40 @@ with a repair reason. Repeated nested subgraphs have separate execution and
 input-binding identities, so changing one instance leaves the others intact.
 Bindings identify the root graph, host-instance path, node and typed input;
 legacy definition bindings remain aliases only when they identify one instance.
-Nested promoted scalar widgets follow explicit serialized mappings. Ambiguous,
-missing or unsupported mappings require repair. Studio does not execute
-imported widget JavaScript.
+Studio does not execute imported widget JavaScript.
+
+A subgraph instance saves its own values for the widgets it shows, and Studio
+reads them as ComfyUI does: one value for each interface input that reaches a
+widget inside, in the order of the interface. An input that feeds only a plain
+socket holds no value. An instance with the older `proxyWidgets` list saves its
+values in the order of that list. A widget with no saved value keeps the value
+of the first widget inside that it feeds, and everything else the input feeds
+receives the same value. When the saved values do not fit the widgets, or the
+mapping of a saved value is ambiguous, names something missing or is not
+supported, Studio refuses the workflow and names the instance: open and save
+the workflow again in a current ComfyUI, or import its Export (API). Inside a
+subgraph, an input that the interface feeds shows as connected, so change that
+value on the subgraph node in ComfyUI and import the workflow again.
+
+Some choices add inputs of their own, such as the resize type of Resize
+Image/Mask. The node inside keeps the inputs of the choice saved on it. When
+the subgraph node holds another choice, a value for an input that only the
+saved choice has is left out, and a required input that only the other choice
+has is missing. ComfyUI refuses a workflow with such a missing input and so
+does Studio, except when the input is a further choice: then both go on without
+it, and the node may fail. When the subgraph node shows inputs of the choice
+but not the choice itself, giving it another value in Studio, or in an older
+`proxyWidgets` list, is refused, and the message names the input that only the
+saved choice has: change the choice inside the subgraph in ComfyUI. Save the
+same choice on both nodes. When a primitive node feeds the choice on the
+subgraph node, Studio uses the primitive's value. Inside the subgraph a connected choice is greyed
+out: disconnect it there, pick the choice, and connect it again.
+
+Studio sends prompt text as typed. When the ComfyUI page queues a prompt typed
+on the text node itself, it picks one choice from braces such as `{day|night}`
+and removes `//` and `/* */` comments. Studio does neither, so choose the words
+and take the comments out before you generate. A prompt held by a subgraph node
+goes out as typed in both.
 
 Preview resolves values and seed policy and freezes the submission. Styles
 require explicit positive/negative prompt bindings. LoRA stacks fill and extend
@@ -1185,23 +1237,48 @@ are labelled unavailable. Reproduction reconstructs configuration; it does not
 promise deterministic pixels across hardware and software versions.
 Reuse loads the recorded executable prompt with its resolved seeds as a fixed
 draft. Already expanded styles and inserted LoRAs remain in that prompt and are
-not applied twice; original workflow metadata is retained separately. A
+not applied twice; the job's record retains the original workflow separately. A
 recorded prompt or workflow with integers outside the safe range of
--9007199254740991 to 9007199254740991 does not load. Reuse settings,
-Upscale and Load workflow name each such input with its digits and leave the
-draft unchanged. Import JSON on Create, Import draft in Settings and the
-workflow text editor on Layout check whether writing an integer back would
-change its value. If so, the file does not load and the message names
-up to five such numbers by place and digits, with a count of any others.
-A number written with a fraction or
-an exponent is a float by its own text and loads as before, unless it is too
-large for the browser to hold at all, such as 1e400: that file is refused too,
-and so is a library file that holds one. Reuse settings accepts a recorded
-float of magnitude 1e21 or greater, such as 1e22, because the draft holds
-it as the record does and sends it in exponent form. Studio checks nested
-numbers without relying on the browser's call stack. An integer literal
-longer than 4,300 digits is refused. A tiny fraction can still become zero
-when a draft loads it.
+-9007199254740991 to 9007199254740991 does not load. Reuse settings, Upscale
+and Load workflow name each such input with its digits and leave the draft
+unchanged. Import JSON on Create, Import draft in Settings and the workflow
+text editor on Layout check whether writing an integer back would change its
+value. If so, the file does not load and the message names up to five such
+numbers by place and digits, with a count of any others. A number written with
+a fraction or an exponent is a float by its own text and loads as before,
+unless it is too large for the browser to hold at all, such as 1e400: that file
+is refused too, and so is a library file that holds one. Reuse settings accepts
+a recorded float of magnitude 1e21 or greater, such as 1e22, because the draft
+holds it as the record does and sends it in exponent form. Studio checks nested
+numbers without relying on the browser's call stack. An integer literal longer
+than 4,300 digits is refused. A tiny fraction can still become zero when a
+draft loads it.
+
+When a save node writes ComfyUI's metadata into a file, the file carries your
+workflow with its widgets set to the values the job ran: your edits, the text
+the styles wrote, the LoRAs in its loaders and the seeds. A value that a
+subgraph shows on its outside or that a primitive node holds is set there.
+Opened in ComfyUI, the file shows those settings in the layout you loaded, with
+its groups and notes. The job's record keeps the workflow as you loaded it.
+
+Studio cannot set every value that way. Examples are a LoRA loader that Studio
+added, a value inside a subgraph changed for one of its two instances, one seed
+on a subgraph's outside or in a primitive node that feeds several inputs when
+the Random seed policy gives them different values, a changed choice that
+brings more or fewer inputs with it, and a new value for a widget that the
+workflow file has no saved value for, as when the node gained that widget later.
+A job made after Reuse settings starts from a recorded prompt and has no
+workflow. Such a job sends no workflow, and its files carry only the prompt,
+which holds every setting that ran but no layout, groups or notes; ComfyUI's
+page then opens that prompt. A custom node that needs the workflow while it
+runs, such as one that looks up another node's widget by its title, fails in
+such a job, as it does for any prompt sent to ComfyUI's API without a workflow;
+run that graph from ComfyUI's page.
+
+ComfyUI's page reads neither from an MKV or EXR file. A file saved by an earlier
+Studio carries the workflow as it was loaded, without the job's edits, and one
+made after Reuse settings carries a workflow that ComfyUI's page cannot open.
+The `prompt` metadata of both holds what ran.
 
 Send to edit, in the viewer footer and on a gallery card, puts an image output
 into the image input of a workflow that edits images. When the workflow in
@@ -1695,38 +1772,42 @@ Snapshots return compact windows of up to 200 rows per kind under a shared byte
 budget, prioritizing unresolved jobs and reporting omitted counts. Job history
 returns summaries; full job provenance and operation receipts load by identity
 when opened or exported. Artifact lists omit only the derived search index.
-Record and history pages are limited to 8 MiB, counted for records as the browser
-counts its window: compact JSON in UTF-8. Cursors advance by actual returned rows. Artifact pages list outputs with equal creation times most
-recently stored first, as snapshots do. Record storage permits 2,000 editable
-records per kind. The browser bounds loaded record windows and catalogs to
-8 MiB and 2,000 rows, and the companion refuses a save or a library import
-that would take a kind's catalog past that 8 MiB window before it commits. A
-new record keeps one identity per form until its save is confirmed, so a
-retried save that already committed reads as saved.
+Queue's search and the Gallery's search and Model filter match text in any
+script. They ignore case for the letters a to z only. Record and history pages
+are limited to 8 MiB, counted for records as the browser counts its window:
+compact JSON in UTF-8. Cursors advance by actual returned rows. Artifact pages
+list outputs with equal creation times most recently stored first, as snapshots
+do. Record storage permits 2,000 editable records per kind. The browser bounds
+loaded record windows and catalogs to 8 MiB and 2,000 rows, and the companion
+refuses a save or a library import that would take a kind's catalog past that 8
+MiB window before it commits. A new record keeps one identity per form until
+its save is confirmed, so a retried save that already committed reads as saved.
 
 Studio decodes at most 16 megapixels (4096 x 4096 pixels) per image, for input
 uploads and thumbnails alike, and checks that from the file header before it
 decodes. Input uploads accept PNG, JPEG or WebP files of at most 2 MiB, keep
-mask alpha, and store an orientation-normalized RGBA PNG; a larger image is
-refused with a request to downscale it. Send to edit stores its copy of an
-output the same way, read from the driver's file, so the 2 MiB limit on what a
-browser sends does not apply to it. The copy waits for one of the two decode
-slots that thumbnails also use. Studio keeps one copy per output: Send to edit
-again on the same output, while its copy runs or after, binds that copy and
-makes no other. The browser stops waiting for a companion request after 20
-seconds, and the companion finishes a copy the browser stopped waiting for, so
-on a busy driver the first press can end with the browser's abort message and
-the next press binds the copy it made. Before it binds a stored copy, Studio
-asks the driver whether it still serves that file. When the driver answers that
-the file is gone, as after a cleanup of ComfyUI's input folder, Studio copies
-the output again into the same record. When the driver cannot be asked, or
-answers anything but the file or that it is gone, Send to edit fails and binds
-nothing. Thumbnails return at most 320 pixels per
-edge and run at most two decodes at once. A 65 MiB ceiling on the normalized
-upload and on a thumbnail's source file is only a backstop that no 8-bit image
-within the pixel limit reaches. Live previews retain at most 16 identity-bound
-frames. Expanded style text and complete submission previews each have a 4 MiB
-JSON budget.
+mask alpha, and store an orientation-normalized RGBA PNG with 8 bits a sample;
+a larger image is refused with a request to downscale it. A 16-bit grey image,
+such as a depth map, is scaled to 8 bits, so it keeps its shades but not its
+finer steps. An EXIF block that cannot be read is ignored, and the image keeps
+its pixels as they are stored. Send to edit stores its copy of an output the
+same way, read from the driver's file, so the 2 MiB limit on what a browser
+sends does not apply to it. The copy waits for one of the two decode slots that
+thumbnails also use. Studio keeps one copy per output: Send to edit again on
+the same output, while its copy runs or after, binds that copy and makes no
+other. The browser stops waiting for a companion request after 20 seconds, and
+the companion finishes a copy the browser stopped waiting for, so on a busy
+driver the first press can end with the browser's abort message and the next
+press binds the copy it made. Before it binds a stored copy, Studio asks the
+driver whether it still serves that file. When the driver answers that the file
+is gone, as after a cleanup of ComfyUI's input folder, Studio copies the output
+again into the same record. When the driver cannot be asked, or answers
+anything but the file or that it is gone, Send to edit fails and binds nothing.
+Thumbnails return at most 320 pixels per edge and run at most two decodes at
+once. A 65 MiB ceiling on the normalized upload and on a thumbnail's source
+file is only a backstop that no 8-bit image within the pixel limit reaches.
+Live previews retain at most 16 identity-bound frames. Expanded style text and
+complete submission previews each have a 4 MiB JSON budget.
 
 Grid expansion is bounded before copying parameters. All cell previews and the
 grid review commit together under a combined 32 MiB budget; failure leaves no

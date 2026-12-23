@@ -177,6 +177,52 @@ def test_primitive_and_reroute_are_resolved(workflow, info):
         compile_workflow(workflow, info)
 
 
+@pytest.mark.parametrize("saved", [["heun", "fixed", ""], ["heun", "increment-wrap", "/h/"], ["heun", "increment-wrap"],
+                                   ["heun", "randomize"], ["heun"]])
+def test_a_primitive_on_a_combo_may_save_its_control_and_filter(workflow, info, saved):
+    """ComfyUI saves a combo primitive as value, control and filter text, and sends the value."""
+    workflow["nodes"].append({"id": 4, "type": "PrimitiveNode", "widgets_values": saved})
+    sockets = workflow["nodes"][1]["inputs"]
+    sockets.append({"name": "sampler", "link": 9, "widget": {"name": "sampler"}})
+    workflow["links"].append([9, 4, 0, 2, len(sockets) - 1, "COMBO"])
+    result = inspect_workflow(workflow, info)
+    assert result["errors"] == []
+    assert next(item for item in result["bindings"] if item["id"] == "main:4:value")["value"] == "heun"
+    assert compile_workflow(workflow, info)["2"]["inputs"]["sampler"] == "heun"
+
+
+@pytest.mark.parametrize(("name", "saved"), [
+    ("sampler", ["heun", "fixed", "", "more"]), ("sampler", ["heun", "sometimes", ""]), ("sampler", ["heun", "fixed", 3]),
+    ("steps", [20, "fixed", ""]), ("steps", [20, "increment-wrap"])])
+def test_other_extra_primitive_values_still_refuse(workflow, info, name, saved):
+    workflow["nodes"].append({"id": 4, "type": "PrimitiveNode", "widgets_values": saved})
+    sockets = workflow["nodes"][1]["inputs"]
+    sockets.append({"name": name, "link": 9, "widget": {"name": name}})
+    workflow["links"].append([9, 4, 0, 2, len(sockets) - 1, "COMBO"])
+    with pytest.raises(WorkflowError, match="explicit widget adapter required"):
+        compile_workflow(workflow, info)
+
+
+def test_a_controlled_combo_ahead_of_another_widget_shifts_nothing(workflow, info):
+    """The control and the filter text of a combo that declares a control belong to the page."""
+    info["Sampler"]["input"]["required"] = {
+        "text": ["STRING", {"forceInput": True}], "sampler": [["euler", "heun"], {"control_after_generate": True}],
+        "label": ["STRING", {}]}
+    workflow["nodes"][1]["widgets_values"] = ["heun", "increment-wrap", "/h/", "kept"]
+    assert compile_workflow(workflow, info)["2"]["inputs"] == {"text": ["1", 0], "sampler": "heun", "label": "kept"}
+
+
+def test_a_controlled_multiple_choice_saves_no_filter_text():
+    """The page adds the filter only to a combo; a list of several choices has the control alone."""
+    from dgx_monarch.studio.widget_values import layout_values
+
+    definition = {"input": {"required": {
+        "tags": ["COMBO", {"options": ["a", "b"], "multiselect": True, "control_after_generate": True}],
+        "label": ["STRING", {}]}}}
+    saved = {"widgets_values": [["a", "b"], "fixed", "kept"]}
+    assert layout_values(saved, definition) == {"tags": ["a", "b"], "label": "kept"}
+
+
 def test_link_endpoint_and_slot_validation(workflow, info):
     workflow["links"][0][3] = 3
     with pytest.raises(WorkflowError, match="endpoint mismatch"):

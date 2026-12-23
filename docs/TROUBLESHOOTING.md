@@ -3723,8 +3723,8 @@ not revoke a math waiver, but its residency quarantine still wins.
 `rendered-under-waiver: <kind> (<measured wrongness>)` in its mandatory class-K
 ledger `stamp`, a permanent `WAIVER` row with `"action":"use"`, its returned
 latent, and the driver log. The PNG is not stamped: the stock save node owns
-that path. Retain the workflow embedded in the PNG and the matching ledger
-for provenance.
+that path. Retain the PNG, whose embedded prompt holds the settings that ran,
+and the matching ledger for provenance.
 
 Chaining that latent preserves prior entries under `"inherited": true`.
 A later leg that triggers no guard writes no new use row and does not claim a

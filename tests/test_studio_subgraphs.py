@@ -1,5 +1,7 @@
 """Serialized virtual interfaces, separate instances and typed bypass behavior."""
 import copy
+import json
+from pathlib import Path
 
 import pytest
 
@@ -40,6 +42,8 @@ def test_subgraph_virtual_links_compile_without_mutating_serialization():
 def test_nested_and_shared_instances_keep_separate_execution_identities():
     source = workflow()
     child = source["definitions"]["subgraphs"][0]
+    # ComfyUI marks an inner socket that is a widget; only such an input saves a value on its instance.
+    child["nodes"][0]["inputs"][0]["widget"] = {"name": "value"}
     nested = copy.deepcopy(child)
     nested["id"] = "nested"
     child["nodes"][0]["type"] = "nested"
@@ -241,9 +245,6 @@ def _recorded_media_workflow():
 
 
 def test_subgraph_upload_slots_and_dynamic_combos_follow_the_recorded_schema():
-    import json
-    from pathlib import Path
-
     info = json.loads((Path(__file__).parent / "fixtures/studio/object_info_bundled.json").read_text())
     source = _recorded_media_workflow()
     prompt = compile_workflow(source, info)
@@ -261,3 +262,344 @@ def test_subgraph_upload_slots_and_dynamic_combos_follow_the_recorded_schema():
         {"id": 3, "origin_id": 1, "origin_slot": 0, "target_id": 1, "target_slot": 1})
     with pytest.raises(WorkflowError, match="unsupported subgraph input sockets"):
         compile_workflow(source, info)
+
+
+OPTIONS = [{"key": "plain", "inputs": {}}, {"key": "spaced", "inputs": {"required": {"gap": ["INT", {"default": 1}]}}},
+           {"key": "masked", "inputs": {"optional": {"mask": ["MASK", {}]}}},
+           {"key": "wide", "inputs": {"required": {"gap": ["INT", {"default": 9}]}}}]
+WIDE = {
+    "Encode": {"input": {"required": {"prompt": ["STRING", {}], "negative": ["STRING", {}]},
+                         "optional": {"system_prompt": ["STRING", {"forceInput": True}]}}, "output": ["STRING"]},
+    "Size": {"input": {"required": {"width": ["INT", {"default": 64}], "height": ["INT", {"default": 64}]},
+                       "optional": {"count": ["INT", {"forceInput": True}]}}, "output": ["STRING"]},
+    "Boxed": {"input": {"required": {"width": ["INT", {}]},
+                        "optional": {"box": ["BOUNDING_BOX", {"forceInput": True, "default": {"x": 0}}]}},
+              "output": ["STRING"]},
+    "Choice": {"input": {"required": {"mode": ["COMFY_DYNAMICCOMBO_V3", {"options": OPTIONS}], "text": ["STRING", {}]}},
+               "output": ["STRING"]},
+    "Seeded": {"input": {"required": {"text": ["STRING", {}], "seed": ["INT", {}], "model": [["a", "b"]]}},
+               "output": ["STRING"]},
+    "Number": {"input": {"required": {"value": ["INT", {}]}}, "output": ["INT"]},
+    "Shape": {"input": {"required": {"ratio": [["16:9", "1:1"]]}}, "output": ["STRING"]},
+    **INFO,
+}
+WIDGETS = {"Encode": ("prompt", "negative"), "Size": ("width", "height"), "Choice": ("mode", "text"),
+           "Seeded": ("text", "seed", "model"), "Text": ("text",), "Shape": ("ratio",), "Boxed": ("width",),
+           "ResizeImageMaskNode": ("resize_type", "resize_type.width", "resize_type.height")}
+INSIDE = "__studio_subgraph__2/1"
+
+
+def instance(kind, interface, saved, **host):
+    """A workflow with one instance, node 2, whose interface inputs feed the same inputs of inner node 1.
+
+    The sockets are marked as ComfyUI saves them: ``widget`` on a widget, nothing on a plain socket.
+    """
+    sockets = [{"name": name, "link": 10 + slot, **({"widget": {"name": name}} if name in WIDGETS[kind] else {})}
+               for slot, name in enumerate(interface)]
+    child = {"id": "child", "inputNode": {"id": -10}, "outputNode": {"id": -20},
+             "inputs": [{"name": name, "type": "STRING"} for name in interface],
+             "outputs": [{"name": "out", "type": "STRING"}],
+             "nodes": [{"id": 1, "type": kind, "inputs": sockets, "widgets_values": saved}],
+             "links": [*([10 + slot, -10, slot, 1, slot, "STRING"] for slot in range(len(interface))),
+                       [50, 1, 0, -20, 0, "STRING"]]}
+    return {"id": "main", "nodes": [{"id": 2, "type": "child", "inputs": [], **host},
+                                    {"id": 3, "type": "Save", "inputs": [{"name": "value", "link": 2}]}],
+            "links": [[2, 2, 0, 3, 0, "STRING"]], "definitions": {"subgraphs": [child]}}
+
+
+def test_a_socket_only_input_ahead_of_the_widgets_shifts_no_saved_value():
+    source = instance("Encode", ["system_prompt", "prompt", "negative"], ["old prompt", "old negative"],
+                      widgets_values=["my prompt", "my negative"])
+    assert inspect_workflow(source, WIDE)["errors"] == []
+    assert compile_workflow(source, WIDE)[INSIDE]["inputs"] == {"prompt": "my prompt", "negative": "my negative"}
+
+
+def test_a_wired_socket_only_input_shifts_no_saved_value():
+    source = instance("Size", ["count", "width", "height"], [512, 512], widgets_values=[1280, 720])
+    source["nodes"].append({"id": 4, "type": "Number", "widgets_values": [9]})
+    source["nodes"][0]["inputs"] = [{"name": "count", "link": 3}]
+    source["links"].append([3, 4, 0, 2, 0, "INT"])
+    assert compile_workflow(source, WIDE)[INSIDE]["inputs"] == {"width": 1280, "height": 720, "count": ["4", 0]}
+
+
+@pytest.mark.parametrize(("saved", "mode", "inputs"), [
+    (["plain", "inner"], "plain", {"mode": "plain", "text": "host"}),
+    (["spaced", 7, "inner"], "spaced", {"mode": "spaced", "mode.gap": 7, "text": "host"}),
+    (["spaced", 7, "inner"], "plain", {"mode": "plain", "text": "host"}),
+    (["spaced", 7, "inner"], "wide", {"mode": "wide", "mode.gap": 7, "text": "host"}),
+    (["spaced"], "wide", {"mode": "wide", "mode.gap": 1, "text": "host"})])
+def test_a_dynamic_choice_on_the_interface_holds_a_value_and_selects_its_inputs(saved, mode, inputs):
+    source = instance("Choice", ["mode", "text"], saved, widgets_values=[mode, "host"])
+    source["definitions"]["subgraphs"][0]["inputs"][0]["type"] = "COMFY_DYNAMICCOMBO_V3"
+    assert compile_workflow(source, WIDE)[INSIDE]["inputs"] == inputs
+
+
+@pytest.mark.parametrize("saved", [["plain", "inner"], []])
+def test_a_choice_held_by_an_instance_adds_no_default_to_the_inner_node(saved):
+    """The inner node keeps the inputs of its own choice, so ComfyUI refuses the prompt for the missing one."""
+    source = instance("Choice", ["mode", "text"], saved, widgets_values=["spaced", "host"])
+    missing = f"Required input is missing: {INSIDE}.mode.gap"
+    with pytest.raises(WorkflowError, match=missing):
+        compile_workflow(source, WIDE)
+    assert inspect_workflow(source, WIDE)["errors"] == [missing]
+
+
+def test_an_inner_node_without_saved_values_has_the_defaults_of_its_first_choice():
+    info = {**WIDE, "Choice": copy.deepcopy(WIDE["Choice"])}
+    info["Choice"]["input"]["required"]["mode"][1]["options"].reverse()
+    source = instance("Choice", ["mode", "text"], [], widgets_values=["wide", "host"])
+    assert compile_workflow(source, info)[INSIDE]["inputs"] == {"mode": "wide", "mode.gap": 9, "text": "host"}
+
+
+def test_an_edited_choice_on_the_inner_node_gets_the_default_of_its_new_input():
+    source = instance("Choice", ["text"], ["plain", "inner"], widgets_values=["host"])
+    prompt = compile_workflow(source, WIDE, {"child:1:mode": "spaced"})
+    assert prompt[INSIDE]["inputs"] == {"mode": "spaced", "mode.gap": 1, "text": "host"}
+
+
+def resize_instance(choice):
+    """Resize Image/Mask saved as "scale dimensions" inside, with that choice's width and height on the interface."""
+    info = json.loads((Path(__file__).parent / "fixtures/studio/object_info_bundled.json").read_text())
+    source = instance("ResizeImageMaskNode", ["input", "resize_type", "resize_type.width", "resize_type.height"],
+                      ["scale dimensions", 512, 512, "center", "area"], widgets_values=[choice, 800, 600],
+                      inputs=[{"name": "input", "link": 3}])
+    source["nodes"].append({"id": 4, "type": "LoadImage", "widgets_values": ["example.png", "image"]})
+    source["links"].append([3, 4, 0, 2, 0, "IMAGE"])
+    return source, {**info, "Save": INFO["Save"], "Number": WIDE["Number"], "Text": INFO["Text"]}
+
+
+@pytest.mark.parametrize(("choice", "sizes"), [
+    ("scale width", {"resize_type.width": 800}), ("scale height", {"resize_type.height": 600}),
+    ("scale dimensions", {"resize_type.width": 800, "resize_type.height": 600, "resize_type.crop": "center"})])
+def test_a_shown_input_the_new_choice_does_not_have_is_left_out(choice, sizes):
+    """The page sends the value anyway, and ComfyUI drops a plain value that the chosen option does not declare."""
+    source, info = resize_instance(choice)
+    assert inspect_workflow(source, info)["errors"] == []
+    assert compile_workflow(source, info)[INSIDE]["inputs"] == {
+        "input": ["4", 0], "resize_type": choice, **sizes, "scale_method": "area"}
+
+
+def test_a_new_choice_names_its_missing_input_when_inputs_of_the_old_one_are_shown():
+    source, info = resize_instance("scale by multiplier")
+    with pytest.raises(WorkflowError, match=f"Required input is missing: {INSIDE}.resize_type.multiplier"):
+        compile_workflow(source, info)
+
+
+def test_a_shown_socket_the_new_choice_does_not_have_may_stay_empty():
+    source = instance("Choice", ["mode", "text", "mode.mask"], ["masked", "inner"], widgets_values=["plain", "host"])
+    assert compile_workflow(source, WIDE)[INSIDE]["inputs"] == {"mode": "plain", "text": "host"}
+
+
+@pytest.mark.parametrize(("wired", "kind"), [("resize_type.height", "Number"), ("resize_type", "Text")])
+def test_a_wire_on_an_input_the_choice_does_not_have_refuses_and_names_it(wired, kind):
+    """ComfyUI hands a wire to the node even when its choice has no such input, and Resize Image/Mask fails on it."""
+    source, info = resize_instance("scale width")
+    source["nodes"].append({"id": 5, "type": kind, "widgets_values": [640 if kind == "Number" else "scale width"]})
+    source["nodes"][0]["inputs"].append({"name": wired, "link": 4})
+    source["links"].append([4, 5, 0, 2, 1, "INT"])
+    with pytest.raises(WorkflowError, match=f"unsupported subgraph input sockets: {INSIDE}.resize_type"):
+        compile_workflow(source, info)
+
+
+def test_a_wired_choice_inside_another_choice_keeps_its_inputs_from_being_dropped():
+    """Only the wire decides which inputs the inner choice has, so a value for one of them is never left out."""
+    inner = [{"key": "p", "inputs": {"required": {"x": ["INT", {"default": 1}]}}}, {"key": "q", "inputs": {}}]
+    options = [{"key": "a", "inputs": {"required": {"sub": ["COMFY_DYNAMICCOMBO_V3", {"options": inner}]}}},
+               {"key": "b", "inputs": {}}]
+    info = {**WIDE, "Choice": {"input": {"required": {
+        "mode": ["COMFY_DYNAMICCOMBO_V3", {"options": options}], "text": ["STRING", {}]}}, "output": ["STRING"]}}
+    source = instance("Choice", ["mode.sub", "mode.sub.x"], ["a", "p", 5, "inner"], widgets_values=["q", 7],
+                      inputs=[{"name": "mode.sub", "link": 4}])
+    for socket in source["definitions"]["subgraphs"][0]["nodes"][0]["inputs"]:
+        socket["widget"] = {"name": socket["name"]}
+    source["nodes"].append({"id": 5, "type": "Text", "widgets_values": ["q"]})
+    source["links"].append([4, 5, 0, 2, 0, "STRING"])
+    with pytest.raises(WorkflowError, match=f"unsupported subgraph input sockets: .*{INSIDE}.mode.sub.x"):
+        compile_workflow(source, info)
+
+
+def nested_instance(**host):
+    """Instance 2 of an outer graph passes its three inputs to instance 1 of ``child``, which feeds an Encode."""
+    source = instance("Encode", ["system_prompt", "prompt", "negative"], ["old prompt", "old negative"], **host)
+    child = source["definitions"]["subgraphs"][0]
+    outer = copy.deepcopy(child)
+    outer["id"] = source["nodes"][0]["type"] = "outer"
+    outer["nodes"][0].update(type="child", widgets_values=["middle prompt", "middle negative"])
+    for socket in outer["nodes"][0]["inputs"]:
+        socket.pop("widget", None)  # Many saved instances leave the mark out on their own sockets.
+    source["definitions"]["subgraphs"].append(outer)
+    return source
+
+
+def test_the_widget_count_follows_nested_instances():
+    leaf = INSIDE + "/1"
+    prompt = compile_workflow(nested_instance(widgets_values=["my prompt", "my negative"]), WIDE)
+    assert prompt[leaf]["inputs"] == {"prompt": "my prompt", "negative": "my negative"}
+    prompt = compile_workflow(nested_instance(), WIDE)
+    assert prompt[leaf]["inputs"] == {"prompt": "middle prompt", "negative": "middle negative"}
+
+
+@pytest.mark.parametrize("values", [["one"], ["one", "two", "three"]])
+def test_saved_values_that_do_not_fit_the_widgets_refuse_and_name_the_instance(values):
+    source = instance("Encode", ["system_prompt", "prompt", "negative"], ["a", "b"], widgets_values=values)
+    message = f"Subgraph node 2: {len(values)} saved widget values do not match its 2 widgets"
+    with pytest.raises(WorkflowError, match=message):
+        compile_workflow(source, WIDE)
+    assert inspect_workflow(source, WIDE)["errors"][0].startswith(message)
+
+
+def test_values_saved_by_name_reach_the_widget_they_name():
+    source = instance("Encode", ["system_prompt", "prompt", "negative"], ["a", "b"], widgets_values={"negative": "named"})
+    assert compile_workflow(source, WIDE)[INSIDE]["inputs"] == {"prompt": "a", "negative": "named"}
+    source["nodes"][0]["widgets_values"] = {"system_prompt": "no widget holds this"}
+    with pytest.raises(WorkflowError, match=r"Subgraph node 2: Unknown named widgets: \['system_prompt'\]"):
+        compile_workflow(source, WIDE)
+
+
+def test_a_saved_list_cannot_forge_a_wire_through_an_instance():
+    source = instance("Text", ["text"], ["inner"], widgets_values=[["4", 0]])
+    source["nodes"].append({"id": 4, "type": "Text", "widgets_values": ["elsewhere"]})
+    with pytest.raises(WorkflowError, match="cannot supply a link"):
+        compile_workflow(source, WIDE)
+
+
+@pytest.mark.parametrize("values", [[], None, [None]])
+def test_an_instance_without_a_saved_value_keeps_the_inner_one(values):
+    source = promoted_workflow()
+    source["nodes"][1]["widgets_values"] = values
+    inspected = inspect_workflow(source, INFO)
+    assert inspected["errors"] == []
+    rows = {tuple(row["instance_path"]): row for row in inspected["bindings"] if row["graph_id"] == "child"}
+    assert (rows[("2",)]["value"], rows[("4/a:b",)]["value"]) == ("default", "second")
+    assert compile_workflow(source, INFO)[INSIDE]["inputs"]["text"] == "default"
+
+
+# The order and the gaps of a stock blueprint: its values follow this list, and null marks a widget whose value is inside.
+PROXIES = [["-1", "text"], ["1", "seed"], ["1", "control_after_generate"], ["7", "$$canvas-image-preview"], ["-1", "model"]]
+
+
+@pytest.mark.parametrize(("values", "expected"), [
+    (["host", None, None, None, "b"], {"text": "host", "seed": 5, "model": "b"}),
+    (["host", 8, "fixed"], {"text": "host", "seed": 8, "model": "a"}),
+    (["host", 8, "fixed", "preview", "b"], {"text": "host", "seed": 8, "model": "b"}),
+    ([], {"text": "inner", "seed": 5, "model": "a"}),
+])
+def test_values_of_the_older_widget_list_follow_its_order(values, expected):
+    source = instance("Seeded", ["model", "text"], ["inner", 5, "randomize", "a"],
+                      properties={"proxyWidgets": PROXIES}, widgets_values=values)
+    assert inspect_workflow(source, WIDE)["errors"] == []
+    assert compile_workflow(source, WIDE)[INSIDE]["inputs"] == expected
+
+
+def test_the_older_list_may_name_the_inner_widget_an_interface_input_feeds():
+    host = {"properties": {"proxyWidgets": [["1", "negative"], ["1", "prompt"]]}, "widgets_values": ["no", "yes"]}
+    source = instance("Encode", ["prompt", "negative"], ["old prompt", "old negative"], **host)
+    assert compile_workflow(source, WIDE)[INSIDE]["inputs"] == {"prompt": "yes", "negative": "no"}
+    source["nodes"][0]["properties"]["proxyWidgets"][0] = ["-1", "prompt"]
+    with pytest.raises(WorkflowError, match="Subgraph node 2: Promoted widgets map more than one value"):
+        compile_workflow(source, WIDE)
+    nested = nested_instance(properties={"proxyWidgets": [["1", "prompt"]]}, widgets_values=["outer"])
+    assert compile_workflow(nested, WIDE)[INSIDE + "/1"]["inputs"] == {"prompt": "outer", "negative": "middle negative"}
+
+
+def test_the_older_list_may_name_a_widget_of_a_nested_instance():
+    source = nested_instance(properties={"proxyWidgets": [["1", "prompt"]]}, widgets_values=["outer"])
+    outer = source["definitions"]["subgraphs"][1]
+    outer["nodes"][0]["inputs"][1]["link"] = None
+    outer["links"] = [link for link in outer["links"] if link[0] != 11]
+    assert compile_workflow(source, WIDE)[INSIDE + "/1"]["inputs"] == {"prompt": "outer", "negative": "middle negative"}
+    source["nodes"][0]["properties"]["proxyWidgets"] = [["1", "prompt", "1"]]
+    with pytest.raises(WorkflowError, match="Subgraph node 2: Nested promoted widget requires one explicit"):
+        compile_workflow(source, WIDE)
+
+
+def test_a_value_the_older_list_gives_a_muted_node_is_not_read():
+    source = instance("Encode", ["negative"], ["old prompt", "old negative"],
+                      properties={"proxyWidgets": [["4", "anything"], ["1", "prompt"]]}, widgets_values=["unread", "mine"])
+    source["definitions"]["subgraphs"][0]["nodes"].append({"id": 4, "type": "NotInstalled", "mode": 2})
+    assert compile_workflow(source, WIDE)[INSIDE]["inputs"] == {"prompt": "mine", "negative": "old negative"}
+
+
+@pytest.mark.parametrize(("proxies", "values", "reason"), [
+    ([["1", "prompt"]], ["one", "two"], "explicit, ordered typed mapping; open and save the workflow again"),
+    ([["-1", "gone"]], ["one"], "missing subgraph input"),
+    ([["9", "prompt"]], ["one"], "missing node"),
+    ([["1"]], [], "Malformed promoted widget identity"),
+])
+def test_an_older_list_that_cannot_be_read_names_the_instance(proxies, values, reason):
+    source = instance("Encode", ["prompt", "negative"], ["a", "b"], properties={"proxyWidgets": proxies},
+                      widgets_values=values)
+    with pytest.raises(WorkflowError, match="Subgraph node 2: .*" + reason):
+        compile_workflow(source, WIDE)
+
+
+def test_one_shown_value_reaches_everything_its_input_feeds():
+    """ComfyUI draws one widget for the input, from the first inner widget, and sends its value to every target."""
+    source = instance("Text", ["text"], ["first"])
+    child = source["definitions"]["subgraphs"][0]
+    child["nodes"].extend([
+        {"id": 5, "type": "Text", "widgets_values": ["stale"],
+         "inputs": [{"name": "text", "link": 20, "widget": {"name": "text"}}]},
+        {"id": 6, "type": "Save", "inputs": [{"name": "value", "link": 21}]}])
+    child["links"][:0] = [[20, -10, 0, 5, 0, "STRING"], [21, -10, 0, 6, 0, "STRING"]]
+    child["inputs"][0]["linkIds"] = [21, 10, 20]
+    prompt = compile_workflow(source, WIDE)
+    assert [prompt[f"__studio_subgraph__2/{nid}"]["inputs"] for nid in (1, 5, 6)] == [
+        {"text": "first"}, {"text": "first"}, {"value": "first"}]
+    source["nodes"][0]["widgets_values"] = ["host"]
+    prompt = compile_workflow(source, WIDE)
+    assert {value for nid in (1, 5, 6) for value in prompt[f"__studio_subgraph__2/{nid}"]["inputs"].values()} == {"host"}
+
+
+def test_the_shown_value_of_a_nested_instance_reaches_everything_its_input_feeds():
+    source = nested_instance()
+    outer = source["definitions"]["subgraphs"][1]
+    outer["nodes"].append({"id": 5, "type": "Text", "widgets_values": ["stale"],
+                           "inputs": [{"name": "text", "link": 20, "widget": {"name": "text"}}]})
+    outer["links"].append([20, -10, 1, 5, 0, "STRING"])
+    prompt = compile_workflow(source, WIDE)
+    assert prompt[INSIDE + "/1"]["inputs"] == {"prompt": "middle prompt", "negative": "middle negative"}
+    assert prompt["__studio_subgraph__2/5"]["inputs"] == {"text": "middle prompt"}
+
+
+def test_the_shown_default_of_the_first_widget_reaches_everything_its_input_feeds():
+    source = instance("Size", ["width", "height"], [])
+    child = source["definitions"]["subgraphs"][0]
+    child["nodes"].append({"id": 5, "type": "Size", "widgets_values": [512, 512],
+                           "inputs": [{"name": "width", "link": 20, "widget": {"name": "width"}}]})
+    child["links"].append([20, -10, 0, 5, 0, "INT"])
+    prompt = compile_workflow(source, WIDE)
+    assert prompt[INSIDE]["inputs"] == {"width": 64, "height": 64}
+    assert prompt["__studio_subgraph__2/5"]["inputs"] == {"width": 64, "height": 512}
+
+
+def test_a_bare_socket_inside_a_subgraph_receives_no_schema_default():
+    source = instance("Boxed", ["width"], [512])
+    assert compile_workflow(source, WIDE)[INSIDE]["inputs"] == {"width": 512}
+
+
+@pytest.mark.parametrize("saved", [["16:9", "fixed", ""], ["16:9", "increment-wrap", "/9/"], ["16:9", "randomize"], ["16:9"]])
+def test_a_primitive_on_a_combo_inside_a_subgraph_sends_its_value(saved):
+    source = instance("Shape", ["ratio"], ["1:1"])
+    child = source["definitions"]["subgraphs"][0]
+    child["inputs"] = []
+    child["nodes"].append({"id": 4, "type": "PrimitiveNode", "widgets_values": saved})
+    child["links"][0] = [10, 4, 0, 1, 0, "COMBO"]
+    assert inspect_workflow(source, WIDE)["errors"] == []
+    assert compile_workflow(source, WIDE)[INSIDE]["inputs"] == {"ratio": "16:9"}
+    source["nodes"][0].update(properties={"proxyWidgets": [["4", "value"]]}, widgets_values=["1:1"])
+    assert compile_workflow(source, WIDE)[INSIDE]["inputs"] == {"ratio": "1:1"}
+    child["nodes"][1]["widgets_values"] = [*saved, "", "", ""]
+    with pytest.raises(WorkflowError, match="explicit widget adapter required"):
+        compile_workflow(source, WIDE)
+
+
+def test_a_primitive_on_an_instance_input_sends_its_value():
+    source = instance("Shape", ["ratio"], ["1:1"], widgets_values=["1:1"])
+    source["nodes"][0]["inputs"] = [{"name": "ratio", "link": 3}]
+    source["nodes"].append({"id": 4, "type": "PrimitiveNode", "widgets_values": ["16:9", "fixed", ""]})
+    source["links"].append([3, 4, 0, 2, 0, "COMBO"])
+    assert compile_workflow(source, WIDE)[INSIDE]["inputs"] == {"ratio": "16:9"}
+    source["nodes"][-1]["widgets_values"] = ["16:9", "fixed", "", "more"]
+    with pytest.raises(WorkflowError, match="Custom primitive widgets require an explicit adapter"):
+        compile_workflow(source, WIDE)
