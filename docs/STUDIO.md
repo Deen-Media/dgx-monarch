@@ -1695,10 +1695,12 @@ the record. Export it first to keep a copy. Studio removes the revision on
 screen: a record that another tab or client saved since is listed again, and
 you press Remove again. A record made again under the same ID, as by an import,
 goes on from the removed one's revision, so a tab that still shows the old
-record cannot save over the new one or remove it. Jobs, outputs, grid runs and
-receipts are not records, so Remove never touches them. A script removes a
-record with `DELETE /api/v1/records/<kind>/<id>`, the owner token and the body
-`{"revision": <n>}`.
+record cannot save over the new one or remove it. A record that another tab
+removed while its form was open here is refused once; the next Save makes it
+again, with the text, the projects and the content that the form holds. Jobs,
+outputs, grid runs and receipts are not records, so Remove never touches them.
+A script removes a record with `DELETE /api/v1/records/<kind>/<id>`, the owner
+token and the body `{"revision": <n>}`.
 
 Studio keeps a project while a saved record or an output names it, and says how
 many do. Take them out of the project first, with Edit in Library for a record

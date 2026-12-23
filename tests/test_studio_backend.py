@@ -192,6 +192,31 @@ def test_a_job_with_a_long_workflow_keeps_its_place_ahead_of_a_later_one(store, 
     assert [data["prompt"]["name"] for _, path, data in driver.calls if path == "/prompt"] == ["long", "short"]
 
 
+def test_a_small_job_does_not_pass_a_large_one_whose_prompt_the_driver_still_reads(store, monkeypatch):
+    """ComfyUI gives a prompt its number only once it has read all of it."""
+    documents = [job_document("large"), job_document("small")]
+    for document in documents:
+        document["submission"]["prompt"] = {"name": document["id"]}
+    numbered = []
+
+    class ReadingDriver(FakeDriver):
+        async def request(self, method, path, data=None):
+            if path != "/prompt":
+                return await super().request(method, path, data)
+            await asyncio.sleep(0.3 if data["prompt"]["name"] == "large" else 0)
+            numbered.append(data["prompt"]["name"])
+            return {"prompt_id": data["prompt_id"]}
+
+    monkeypatch.setattr("dgx_monarch.studio.jobs.ran_workflow", lambda submission, schema: None)
+
+    async def scenario():
+        jobs = Jobs(store, ReadingDriver())
+        await asyncio.gather(*[jobs.dispatch(store.create("jobs", document)) for document in documents])
+    asyncio.run(scenario())
+    assert numbered == ["large", "small"]
+    assert [store.get("jobs", document["id"])["state"] for document in documents] == ["queued", "queued"]
+
+
 def test_lost_acceptance_is_reconciled_by_job_identity_without_duplicate_dispatch(store):
     job = store.create("jobs", job_document())
 

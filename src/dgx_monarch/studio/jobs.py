@@ -115,7 +115,9 @@ class Jobs:
         self.observation_lock = asyncio.Lock()
         self.history_cursor = 0
         self.runtime_events = RuntimeObservations(store, client)
-        # One dispatch at a time writes its workflow, so jobs reach the driver in the order they were submitted.
+        # One dispatch at a time writes its workflow and sends its prompt: ComfyUI numbers a prompt once it has read
+        # all of it, so a small one sent beside a large one would pass it. A retry reads the runtime before it waits
+        # here, so a new job may still go ahead of a retry.
         self.workflow_lock = asyncio.Lock()
         # Jobs whose cancellation request is on its way to the driver.
         self.cancel_dispatches: set[str] = set()
@@ -304,19 +306,19 @@ class Jobs:
         # Setting what ran in a graph with many copies of a subgraph takes seconds, so it runs on a thread.
         async with self.workflow_lock:
             workflow = await blocking(ran_workflow, snapshot, self.upload_view(snapshot["prompt"], self.schema))
-        if workflow is not None:
-            extra["extra_pnginfo"] = {"workflow": workflow}
-        else:
-            # Without the key, a node that can do without a workflow sees that there is none. The
-            # driver's record still holds the source graph, for a companion that lost its own.
-            extra["studio"]["workflow"] = snapshot["workflow"]
-        try:
-            result = await self.client.request("POST", "/prompt", {
-                "prompt": snapshot["prompt"], "prompt_id": client_prompt_id, "client_id": self.store.client_id,
-                "extra_data": extra})
-        except StudioError as exc:
-            self._refused(job, exc)
-            return
+            if workflow is not None:
+                extra["extra_pnginfo"] = {"workflow": workflow}
+            else:
+                # Without the key, a node that can do without a workflow sees that there is none. The
+                # driver's record still holds the source graph, for a companion that lost its own.
+                extra["studio"]["workflow"] = snapshot["workflow"]
+            try:
+                result = await self.client.request("POST", "/prompt", {
+                    "prompt": snapshot["prompt"], "prompt_id": client_prompt_id, "client_id": self.store.client_id,
+                    "extra_data": extra})
+            except StudioError as exc:
+                self._refused(job, exc)
+                return
         try:
             self._accepted(job, result)
         except StudioError as exc:

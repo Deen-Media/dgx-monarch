@@ -1659,6 +1659,20 @@ sections after them list every change.
   counts them. Generate and a grid review now refuse a project that is not in
   the library, such as one named by an old preset
   ([Studio](docs/STUDIO.md#state-reconciliation-and-limits), [TROUBLESHOOTING #124](docs/TROUBLESHOOTING.md#124-studio-refuses-a-submission-retry-upload-cancellation-operation-or-update)).
+- A record that another tab removed while its form was open in Studio's Library
+  can be saved again from that form. The refusal said to save it as a new
+  record, but Save sent the old revision each time and was refused, and Cancel
+  edit cleared the text. The first Save is still refused; the next one makes the
+  record again, with the text, the projects and the content the form holds
+  ([Studio](docs/STUDIO.md#state-reconciliation-and-limits)).
+- Studio keeps a download ready for a minute after the click. It let the file go
+  after one second, so a browser that reads it later, as when it first asks for
+  a folder or a phone hands a video to an app, could save nothing. This covers
+  the Gallery's download and every exported JSON file.
+- Fix: a small Studio job no longer reaches ComfyUI's queue before a job with a
+  very large prompt that was submitted first. Studio sent both at once, and
+  ComfyUI numbers a prompt only when it has read all of it. Studio now sends
+  one prompt at a time. A retry can still be passed by a new job.
 
 ### Compatibility and verification
 

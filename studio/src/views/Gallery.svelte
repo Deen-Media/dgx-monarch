@@ -4,7 +4,7 @@
   import { exactJob, jobSummary } from '../jobProvenance';
   import { recordedSeeds, recordedSettings } from '../recordedSettings';
   import { formatTime } from '../model';
-  import { exportText } from '../files';
+  import { exportText, saveBlob } from '../files';
   import { writeExactJSON } from '../exactJson';
   import {
     GALLERY_KINDS,
@@ -114,13 +114,7 @@
   });
   async function download(artifact: Artifact) {
     try {
-      const blob = await client.media(artifact.id),
-        url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = artifact.filename;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      saveBlob(await client.media(artifact.id), artifact.filename);
     } catch (cause) {
       setNotice(cause instanceof Error ? cause.message : String(cause));
     }

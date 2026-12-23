@@ -1,12 +1,12 @@
 <script lang="ts">
-  import type { StudioClient } from '../api';
   import LibraryTransfer from '../components/LibraryTransfer.svelte';
   import ProjectMembership from '../components/ProjectMembership.svelte';
   import ProjectSelect from '../components/ProjectSelect.svelte';
   import { retainRecordPage } from '../recordRetention';
   import { persistRecord, RecordSession, recordProjects, removeRecord } from '../recordPersistence';
   import { recordContent } from '../recordContent';
-  import { catalogRevision, loadRecordCatalog } from '../recordCatalog';
+  import { ApiError, type StudioClient } from '../api';
+  import { catalogRevision, findRecord, loadRecordCatalog } from '../recordCatalog';
   import type { Draft } from '../model';
   import type {
     Artifact,
@@ -183,7 +183,20 @@
     }
     await load();
   }
+  /**
+   * A record that was removed elsewhere has no revision any more. The next Save then makes it
+   * again, as the refusal says, with the text, the membership and the content the form holds.
+   */
+  async function saveAsNew(editing: StoredRecord) {
+    try {
+      if (!(await findRecord(client, recordKind, editing.id)))
+        selectedRecord = { ...editing, revision: 0 };
+    } catch {
+      // Not read: the form stays as it is, and the next refused Save looks again.
+    }
+  }
   async function createRecord() {
+    const editing = selectedRecord;
     busy = true;
     try {
       let data: RecordData = {
@@ -201,7 +214,6 @@
         data = { ...data, prompt: recordText, negative_prompt: negativeText };
       else if (recordKind === 'experiments') data = { ...data, notes: recordText, grid_id: gridId };
       else if (recordKind === 'projects') data.notes = recordText;
-      const editing = selectedRecord;
       await saveRecord(
         recordKind,
         data,
@@ -214,6 +226,8 @@
     } catch (e) {
       session.failed(e);
       fail(e);
+      if (editing?.revision && e instanceof ApiError && e.code === 'revision_conflict')
+        await saveAsNew(editing);
     } finally {
       busy = false;
     }
@@ -318,7 +332,7 @@
         >{/if}
     </div>
     <div class="surface">
-      <h2>{selectedRecord ? 'Update record' : 'Save a record'}</h2>
+      <h2>{selectedRecord?.revision ? 'Update record' : 'Save a record'}</h2>
       <label for="record-name">Name</label><input
         id="record-name"
         disabled={busy}

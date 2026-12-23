@@ -180,7 +180,10 @@ test('a chosen project that is gone stays on screen, so it can be taken out', as
   ]);
   // Both places that change a membership use it.
   for (const view of ['./components/ArtifactProjects.svelte', './views/WorkspaceRecords.svelte'])
-    assert.match(await readFile(new URL(view, import.meta.url), 'utf8'), /<ProjectMembership\s[^>]*\bheld\b/);
+    assert.match(
+      await readFile(new URL(view, import.meta.url), 'utf8'),
+      /<ProjectMembership\s[^>]*\bheld\b/,
+    );
 });
 
 test('only a project list that was read says that a chosen project is gone', async () => {
@@ -239,3 +242,89 @@ test('an import review says how many older entries it pushes out', async () => {
     /This import takes the place of the \{leaving\(plan\)\} oldest\. Saved records and outputs stay\./,
   );
 });
+
+for (const [kind, saved] of [
+  ['styles', { prompt: 'old text' }],
+  ['presets', { draft: { kept: 'saved content' } }],
+] as const)
+  test(`a record of ${kind} that another tab removed is saved again from its open form`, async () => {
+    const stored = new Map([
+      ['ink', { id: 'ink', revision: 1, data: { name: 'ink', project_ids: ['p1'], ...saved } }],
+    ]);
+    const sent: number[] = [],
+      failures: string[] = [];
+    let reachable = true;
+    const press = (mark: string) => markupExpression(LIBRARY, 'button', mark, 'onclick');
+    const view = await componentLogic(
+      LIBRARY,
+      {
+        snapshot: snapshotOf([]),
+        draft: { ...emptyDraft(), name: 'the current workspace' },
+        selected: null,
+        activeJobs: [],
+        layout: {},
+        client: {
+          // The companion's rule: a write names the stored revision, 0 for a record that is not there.
+          request: async (path: string, body?: { revision: number; data: any }, method = 'GET') => {
+            if (method === 'GET') {
+              if (!reachable) throw new ApiError(503, 'No answer.');
+              return {
+                records: path.includes(kind) ? [...stored.values()] : [],
+                next_offset: null,
+              };
+            }
+            sent.push(body!.revision);
+            if ((stored.get('ink')?.revision ?? 0) !== body!.revision)
+              throw new ApiError(409, 'save it as a new record', 'revision_conflict');
+            const value = { id: 'ink', revision: 2, data: body!.data };
+            stored.set('ink', value);
+            return value;
+          },
+        },
+        onrefresh: async () => {},
+        setNotice: () => {},
+        changeDraft: () => {},
+        fail: (cause: Error) => failures.push(cause.message),
+      },
+      {
+        kind: 'recordKind = args[0]',
+        edit: `((record) => (${await press('selectedRecord = record')})())(args[0])`,
+        type: '(recordName = args[0], recordText = args[1])',
+        save: `(${await press('onclick={createRecord}')})()`,
+        form: '[selectedRecord?.revision, recordName, recordText, $state.snapshot(membership)]',
+      },
+    );
+    const save = async () => {
+      view.save();
+      for (let turn = 0; turn < 3; turn++) await settle();
+    };
+    await settle();
+    view.kind(kind);
+    flushSync();
+    await settle();
+    view.edit(stored.get('ink'));
+    view.type('new ink', 'a long new text');
+    // A record that only changed keeps its refusal: another tab's version is still there.
+    stored.set('ink', { ...stored.get('ink')!, revision: 3 });
+    await save();
+    assert.deepEqual(view.form(), [1, 'new ink', 'a long new text', ['p1']]);
+    stored.delete('ink');
+    // The look at the library fails: nothing is taken for gone.
+    reachable = false;
+    await save();
+    assert.equal(view.form()[0], 1);
+    reachable = true;
+    await save();
+    assert.deepEqual(
+      view.form(),
+      [0, 'new ink', 'a long new text', ['p1']],
+      'nothing typed is lost',
+    );
+    await save();
+    assert.deepEqual([sent, failures.length], [[1, 1, 1, 0], 3]);
+    const data = stored.get('ink')!.data as Record<string, unknown>;
+    assert.deepEqual([data.name, data.project_ids], ['new ink', ['p1']]);
+    if (kind === 'styles') assert.equal(data.prompt, 'a long new text');
+    else assert.deepEqual(data.draft, { kept: 'saved content' }, 'not the current workspace');
+    assert.deepEqual(view.form().slice(1, 3), ['', '']);
+  });

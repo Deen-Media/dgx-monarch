@@ -13,13 +13,13 @@ overhead.
 
 | Asset | Bytes | Gzip bytes |
 |---|---:|---:|
-| `index.html` | 450 | 307 |
-| `index-DAIUiUiz.js` | 392,703 | 138,446 |
+| `index.html` | 450 | 308 |
+| `index-CWotIMQZ.js` | 392,849 | 138,461 |
 | `index-DppuYmrH.css` | 42,761 | 9,870 |
 
-The preceding bundle used `index-SyEgsu53.js` (392,336 bytes, 138,358
-gzip bytes) and `index-DZRUgSeS.css` (42,709 bytes, 9,864 gzip bytes). Its
-`index.html` measured 450 bytes and 308 gzip bytes.
+The preceding bundle used `index-DAIUiUiz.js` (392,703 bytes, 138,446
+gzip bytes) and the same stylesheet. Its `index.html` measured 450 bytes
+and 307 gzip bytes.
 
 ## CPU observer microbenchmark
 
