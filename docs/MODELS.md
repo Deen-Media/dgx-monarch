@@ -1747,6 +1747,11 @@ GB more on each. It does so where Set Latent Noise Mask sits between an empty LT
 latent and the sampler. For a clip that comes from VAE Encode the graph states no
 size, so the loader counts neither the clip nor its mask.
 
+Without audio, a CFG other than 1.0 doubles what the clip takes on every Spark
+that runs a part of it, because ComfyUI runs the prompt and the negative in one
+call. The loader counts both clips where the graph shows the pair. A `cfg2`
+layout gives each Spark one of them.
+
 <a id="model-ltx-2-5-t2v-av-packed"></a>
 
 ### LTX 2.5 (t2v/AV packed)

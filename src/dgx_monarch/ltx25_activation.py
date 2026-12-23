@@ -19,7 +19,7 @@ runtime-heavy dependencies.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Final
 
 from . import driver_footprint, mesh_safety
@@ -33,6 +33,7 @@ from .ltx25_calibration import (
     LTX_SHARDED_AUDIO_ROW_BYTES,
     LTX_SHARDED_VIDEO_ROW_BYTES,
 )
+from .ltx25_cfg_pair import cfg_pairs
 from .ltx25_degree import (
     LTX_FAMILY,
     rank_split,
@@ -60,6 +61,9 @@ LTX_AUDIO_CANVAS_CLASSES: Final[tuple[str, ...]] = ("LTXVEmptyLatentAudio",)
 # so a guide costs whole grids of the canvas it attaches to: 510 rows per latent
 # frame at 960x544, 880 at 1280x704.
 LTX_GUIDE_CLASSES: Final[tuple[str, ...]] = ("LTXVAddGuide",)
+# These append frames too, as many as an interval, a list or another latent says. Named, not priced.
+LTX_UNPRICED_FRAME_CLASSES: Final[tuple[str, ...]] = (
+    "LTXVAddGeneratedKeyframes", "LTXVAddLatentGuide", "LTXVGeneratedKeyframesToGuides")
 # Pixel frames a guide's image source declares in a widget, by class. A still
 # image is one frame; a clip's length reaches the guide over an image link, and
 # nothing in comfy core states it statically except a batch repeat. An
@@ -75,7 +79,8 @@ class LTXRows:
 
     ``degree`` divides them, and ``dp`` is how many ranks split the batch first.
     ``masked`` is one clip's video rows where the noise mask gives each its own
-    timestep row, else zero (``ltx25_noise_mask``).
+    timestep row, else zero (``ltx25_noise_mask``). ``pair`` says that ``video`` counts a
+    clip of the prompt and one of the negative (``ltx25_cfg_pair``).
     """
 
     video: int = 0
@@ -87,6 +92,9 @@ class LTXRows:
     unattributed_guides: int = 0
     masked: int = 0
     unplaced_masks: int = 0
+    pair: bool = False
+    unread_cfg: int = 0
+    unpriced_frames: int = 0
     resolved: bool = False
     degree: int = 1
     dp: int = 1
@@ -267,22 +275,27 @@ def rows_from_prompt_graph(prompt: Any, sp_degree: int = 1, *,
     is their maximum rather than their sum, exactly as ``h3_rows`` treats an H3
     graph. Guides are charged to the canvas they attach to, the largest chain
     one render carries (``guide_chain``), and the maximum is taken over those
-    totals, so a guide never inflates a canvas or a branch it never touches. Comfy crops a guide clip to 8n + 1 pixel frames before encoding
+    totals, so a guide never inflates a canvas or a branch it never touches. A sampler that
+    runs the prompt and the negative in one call holds its latent twice (``ltx25_cfg_pair``).
+    Comfy crops a guide clip to 8n + 1 pixel frames before encoding
     (nodes_lt.py LTXVAddGuide.encode), which is exactly the rounding
     ``latent_frames`` already applies, so the crop moves no rows.
 
-    Four permissive undercounts remain, all deliberate: a clip whose source
-    states no length charges one frame, a guide whose canvas is ambiguous
-    charges nothing, a noise mask on a latent whose size the graph does not
-    state charges nothing, and a two-stage graph hides its second canvas behind
+    Six permissive undercounts remain, all deliberate: a clip whose source
+    states no length charges one frame; a guide whose canvas is ambiguous
+    charges nothing; a noise mask on a latent whose size the graph does not
+    state charges nothing; a two-stage graph hides its second canvas behind
     ``LTXVLatentUpsampler``, whose output geometry lives on a link rather than
-    in a widget. An undercount omits a charge; an invented one would refuse a
-    render that fits.
+    in a widget; the frames that ``LTX_UNPRICED_FRAME_CLASSES`` append charge
+    nothing; and a sampler charges one clip where the graph does not show that
+    it runs the negative beside the prompt, as with a linked CFG, a guider this
+    pack does not know or a prompt of more than 1,000 bytes. An undercount
+    omits a charge; an invented one would refuse a render that fits.
 
     A latent noise mask is charged to the canvas whose latent carries it to a
     sampler (``ltx25_noise_mask``); ``video_only`` says the model is LTXV.
 
-    A video canvas whose own geometry cannot be read is not one of those four.
+    A video canvas whose own geometry cannot be read is not one of those six.
     It leaves nothing to undercount from, so the whole graph reads unresolved
     and the caller charges nothing and says so.
     """
@@ -353,25 +366,30 @@ def rows_from_prompt_graph(prompt: Any, sp_degree: int = 1, *,
         held = charged.get(lone_canvas, (0, 0))
         charged[lone_canvas] = (held[0] + loose[0], held[1] + loose[1])
 
-    masked, unplaced = per_token_canvases(
-        prompt, {key: grid for key, (_batch, _clip, _latent_t, grid) in canvases.items()},
-        video_only=video_only)
+    grids = {key: grid for key, (_batch, _clip, _latent_t, grid) in canvases.items()}
+    masked, unplaced = per_token_canvases(prompt, grids, video_only=video_only)
+    pairs, unread_cfg = cfg_pairs(prompt, grids, sp_degree)
+    unpriced = sum(_is_class(node, LTX_UNPRICED_FRAME_CLASSES) for node in prompt.values())
     if unreadable_canvas or (not canvases and not best_audio):
         return LTXRows(unplaced_masks=unplaced)
-    best = LTXRows(audio=best_audio, unattributed_guides=unattributed,
-                   unplaced_masks=unplaced, resolved=True, degree=int(sp_degree))
-    for canvas_id, (batch, clip, latent_t, grid) in canvases.items():
+    base = best = LTXRows(audio=best_audio, unattributed_guides=unattributed,
+                          unplaced_masks=unplaced, unread_cfg=unread_cfg, unpriced_frames=unpriced,
+                          resolved=True, degree=int(sp_degree))
+    # Each canvas at one clip, then each sampler that holds two, whose latent has no audio.
+    renders = [(key, *charged.get(key, (0, 0)), key in masked, best_audio, 1) for key in canvases]
+    renders += [(pair.canvas, len(pair.guides), sum(map(guide_frames, pair.guides)), pair.masked, 0, 2)
+                for pair in pairs]
+    for canvas_id, count, frames, per_token, audio, clips in renders:
+        batch, clip, latent_t, grid = canvases[canvas_id]
         # Batch stays out of the guide charge: a guide appends a batch-1 latent
         # and comfy's concatenate rejects any wider canvas.
-        count, frames = charged.get(canvas_id, (0, 0))
         guide_video = frames * grid
-        dp, degree = rank_split(batch, sp_degree, best_audio)
-        canvas = LTXRows(
-            video=batch // dp * clip + guide_video, audio=best_audio,
+        dp, degree = rank_split(batch, sp_degree, audio)
+        canvas = replace(
+            base, video=clips * (batch // dp * clip + guide_video), audio=audio,
             latent_t=latent_t, frame_rows=grid, guides=count, guide_video=guide_video,
-            unattributed_guides=unattributed, unplaced_masks=unplaced,
-            masked=clip + guide_video if canvas_id in masked else 0,
-            resolved=True, degree=degree, dp=dp)
+            masked=clip + guide_video if per_token else 0,
+            pair=clips > 1, degree=degree, dp=dp)
         # By price, not by rows: two batches of one graph can split differently.
         if activation_bytes(canvas, degree) > activation_bytes(best, best.degree):
             best = canvas
@@ -412,14 +430,21 @@ def _extras_clause(rows: LTXRows) -> str:
         parts.append(f"the noise mask adds {mask_bytes(rows, rows.degree) / 2 ** 30:.1f} GiB, "
                      "one timestep row for each video token of the clip on every rank")
     parts += _unplaced_mask_clauses(rows)
+    if rows.pair:
+        parts.append("the prompt and the negative run in one call, so every rank holds the clip twice")
+    if rows.unread_cfg:
+        parts.append(f"{rows.unread_cfg} sampler(s) are priced at one clip, but this graph does not "
+                     "show whether a rank holds a negative beside the prompt, which takes two")
     if rows.guides:
         frames = rows.guide_video // rows.frame_rows if rows.frame_rows else 0
-        parts.append(f"{rows.guides} guide(s) add {rows.guide_video} of those "
+        parts.append(f"{rows.guides} guide(s) add {rows.guide_video * (2 if rows.pair else 1)} of those "
                      f"video rows over {frames} latent frame(s), counting a "
                      "clip whose source states no length as one frame")
     if rows.unattributed_guides:
         parts.append(f"{rows.unattributed_guides} further guide(s) reach no "
                      "canvas this preflight can identify and are not charged")
+    if rows.unpriced_frames:
+        parts.append(f"{rows.unpriced_frames} node(s) append keyframes or a guide latent whose frames are not charged")
     parts.append("latent-upsampler geometry is not visible in the graph")
     return "; ".join(parts)
 

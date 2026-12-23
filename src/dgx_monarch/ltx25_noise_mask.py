@@ -184,25 +184,26 @@ def _guide_is_smaller(prompt: Mapping[str | int, Any], node: object,
 
 
 @functools.lru_cache(maxsize=16)
-def _header_facts(path: str, _mtime_ns: int, _size: int) -> tuple[bool, int]:
+def _header_facts(path: str, _mtime_ns: int, _size: int) -> tuple[bool, int, bool]:
     """Whether the file is a video-only LTXV, by ComfyUI's own test (comfy/model_detection.py),
-    and the guide reduction its metadata asks for, as ``GetICLoRAParameters`` reads it."""
+    the guide reduction its metadata asks for, as ``GetICLoRAParameters`` reads it, and
+    whether the file is LTX 2.3 or 2.5, by the same test."""
     from .adapters.detect import detect_family_from_keys
     from .ltx25_degree import LTX_FAMILY
     from .safetensors_header import read_safetensors_header
 
     header = read_safetensors_header(path)
-    video_only = (detect_family_from_keys(list(header.tensors)) == LTX_FAMILY
-                  and not any(name.endswith("audio_adaln_single.linear.weight") for name in header.tensors))
+    ltx = detect_family_from_keys(list(header.tensors)) == LTX_FAMILY
+    audio = any(name.endswith("audio_adaln_single.linear.weight") for name in header.tensors)
     factor = next((value for key, value in header.metadata.items()
                    if key.endswith("reference_downscale_factor")), "1")
     try:
-        return video_only, max(1, round(float(factor)))
+        return ltx and not audio, max(1, round(float(factor))), ltx and audio
     except (TypeError, ValueError):
-        return video_only, 1
+        return ltx and not audio, 1, ltx and audio
 
 
-def _file_facts(folder: str, name: object) -> tuple[bool, int]:
+def _file_facts(folder: str, name: object) -> tuple[bool, int, bool]:
     """``_header_facts`` of a model file by its widget name; a file that cannot be read shows nothing."""
     try:
         import folder_paths
@@ -211,7 +212,7 @@ def _file_facts(folder: str, name: object) -> tuple[bool, int]:
         stat = os.stat(path)
         return _header_facts(path, stat.st_mtime_ns, stat.st_size)
     except Exception:
-        return False, 1
+        return False, 1, False
 
 
 def video_only_checkpoint(prompt: Mapping[str | int, Any]) -> bool:

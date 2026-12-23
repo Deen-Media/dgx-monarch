@@ -2616,6 +2616,22 @@ sections after them list every change.
   activations. The amounts are set at or above what ComfyUI's own LTX 2.3 and
   2.5 code holds on the CPU, scaled to the checkpoint's width; they are not a
   hardware reading.
+- The loader now prices two clips for an LTX 2.3 or 2.5 render without audio
+  whose sampler runs a negative beside the prompt. ComfyUI joins the two in one
+  call at any CFG but 1.0, and at 1.0 under a CFG++ sampler, so every Spark
+  holds both clips, and the price counted one: a large render could be admitted
+  and then run out of memory. On two Sparks that share a clip of 121 frames the
+  price goes from 9.0 to 11.2 GiB on each at 1280x704 and from 27.2 to 47.6 GiB
+  at 3840x2176, and with a painted mask from 10.8 to 14.8 and from 44.1 to 81.5
+  GiB. The shipped LTX templates run at CFG 1.0 and keep their price, as do a
+  `cfg2` layout, video packed with audio, a dual-model guider and the
+  video-only LTXV, where a rank holds one clip or ComfyUI makes two calls when
+  memory is short. Where the graph does not show the pair, as with a linked
+  CFG, a prompt of more than 1,000 bytes or two Init nodes, the price stays at
+  one clip and a refusal names it. A refusal also names LTXV Add Generated
+  Keyframes, LTXV Add Latent Guide and LTXV Generated Keyframes To Guides,
+  whose added frames are not in the price. The figures are arithmetic from the
+  loader's own rates; no hardware reading backs them.
 - Wan 2.2 TI2V 5B image to video under sequence parallelism no longer holds one
   row of timestep modulation for every token of the clip on every rank. ComfyUI
   keeps that modulation one row a latent frame; each rank expanded it to 36,864

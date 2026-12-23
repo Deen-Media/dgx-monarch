@@ -467,6 +467,133 @@ def test_the_mask_price_is_what_stock_holds(comfy_ltx, name, uneven):
         assert held == widths <= priced
 
 
+_PAIR_TOY = {
+    "image_model": "ltxav", "in_channels": 128, "audio_in_channels": 128, "cross_attention_dim": 64,
+    "audio_cross_attention_dim": 32, "attention_head_dim": 16, "audio_attention_head_dim": 16,
+    "num_attention_heads": 4, "audio_num_attention_heads": 2, "caption_channels": 16, "num_layers": 1,
+    "caption_proj_before_connector": True, "caption_projection_first_linear": False,
+    "apply_gated_attention": True, "cross_attention_adaln": True, "connector_attention_head_dim": 16,
+    "connector_num_attention_heads": 4, "audio_connector_num_attention_heads": 2, "connector_num_layers": 1}
+
+
+def _clips_a_call(sides, latent, *, cfg, sampler="euler", mask=None, free=1 << 40):
+    """The clips in each model call of one step of ComfyUI's own CFG guider on its LTX 2.3 class."""
+    import comfy.model_base
+    import comfy.model_patcher
+    import comfy.samplers
+    import comfy.supported_models
+
+    from pad_rows_comfy_helpers import fill_parameters
+
+    config = comfy.supported_models.LTXAV(dict(_PAIR_TOY))
+    config.set_inference_dtype(torch.float32, None)
+    model = comfy.model_base.LTXAV(config, device="cpu")
+    fill_parameters(model.diffusion_model, 5, std=0.05)
+    patcher = comfy.model_patcher.ModelPatcher(model, torch.device("cpu"), torch.device("cpu"))
+    patcher.get_free_memory = lambda *_args, **_kwargs: free
+    seen: list[int] = []
+    model.diffusion_model.transformer_blocks[0].register_forward_pre_hook(
+        lambda _module, args, kwargs: seen.append(int((args[0] if args else kwargs["x"])[0].shape[0])),
+        with_kwargs=True)
+    guider = comfy.samplers.CFGGuider(patcher)
+    guider.set_conds(*sides)
+    guider.set_cfg(cfg)
+    with torch.no_grad():
+        guider.sample(torch.randn_like(latent), latent, comfy.samplers.sampler_object(sampler),
+                      torch.tensor([1.0, 0.0]), denoise_mask=mask, seed=1)
+    return seen
+
+
+def _text(rows, seed):
+    generator = torch.Generator().manual_seed(seed)
+    return [[torch.randn(1, rows, 96, generator=generator), {"unprocessed_ltxav_embeds": True}]]
+
+
+class _VideoVAE:
+    """What the guide nodes ask of the LTX video VAE."""
+
+    downscale_index_formula = (8, 32, 32)
+
+    def encode(self, pixels):
+        return torch.zeros(1, 128, 1, pixels.shape[1] // 32, pixels.shape[2] // 32)
+
+
+@pytest.mark.parametrize("negative", ["short", "zeroed"])
+@pytest.mark.parametrize("nodes", ["none", "frame rate", "guide", "cropped guide", "painted mask"])
+def test_the_pair_the_loader_prices_is_one_call_of_two_clips(comfy_ltx, nodes, negative):
+    """``ltx25_cfg_pair`` counts two clips for a video-only latent after these nodes. ComfyUI's
+    own nodes write the conditionings, and texts of 700 and 12 rows both reach the model as 1024."""
+    import nodes as core
+    from comfy_extras import nodes_lt
+
+    prompt = _text(700, 1)
+    other = _text(12, 2) if negative == "short" else core.ConditioningZeroOut().zero_out(prompt)[0]
+    latent = {"samples": torch.zeros(1, 128, 3, 4, 6)}
+    mask = None
+    if nodes != "none":
+        prompt, other = nodes_lt.LTXVConditioning.execute(prompt, other, 24.0).result
+    if "guide" in nodes:
+        prompt, other, latent = nodes_lt.LTXVAddGuide.execute(
+            prompt, other, _VideoVAE(), latent, torch.zeros(1, 128, 192, 3), 0, 1.0,
+            attention_mask=torch.ones(1, 128, 192)).result
+        assert latent["samples"].shape[2] == 4
+        mask = latent["noise_mask"]
+    if nodes == "cropped guide":
+        prompt, other, latent = nodes_lt.LTXVCropGuides.execute(prompt, other, latent).result
+        assert latent["samples"].shape[2] == 3
+        mask = None
+    if nodes == "painted mask":
+        mask = torch.ones(1, 1, 3, 4, 6)
+        mask[..., :2, :] = 0
+
+    def call(**options):
+        return _clips_a_call((prompt, other), latent["samples"], mask=mask, **options)
+
+    assert call(cfg=3.0) == [2]
+    assert call(cfg=1.0) == [1]
+    assert call(cfg=1.0, sampler="euler_cfg_pp") == [2]
+
+
+def test_a_text_past_1024_rows_does_not_join_the_negative(comfy_ltx):
+    """Why the price asks for a text that surely stays within 1024 rows."""
+    latent = torch.zeros(1, 128, 3, 4, 6)
+    assert _clips_a_call((_text(1024, 1), _text(12, 2)), latent, cfg=3.0) == [2]
+    assert _clips_a_call((_text(1025, 1), _text(12, 2)), latent, cfg=3.0) == [1, 1]
+
+
+@pytest.mark.parametrize("flash", [True, False])
+@pytest.mark.parametrize("degree", [1, 2, 4, 8])
+def test_where_one_clip_fits_comfyui_joins_the_pair(comfy_ltx, monkeypatch, degree, flash):
+    """ComfyUI joins the pair where 1.5 times its estimate is free. On LTX 2.3 that is less than
+    one clip alone costs a rank, so no pair that ComfyUI would split is priced as two clips.
+    LTXV's own estimate is far more, and its price stays at one clip."""
+    import comfy.model_base
+    import comfy.model_management
+    import comfy.supported_models
+
+    from dgx_monarch import ltx25_activation
+
+    monkeypatch.setattr(comfy.model_management, "xformers_enabled", lambda: False)
+    monkeypatch.setattr(comfy.model_management, "pytorch_attention_flash_attention", lambda: flash)
+
+    def asked(config, name, frames, height, width):
+        config.set_inference_dtype(torch.bfloat16, None)
+        model = getattr(comfy.model_base, name).__new__(getattr(comfy.model_base, name))
+        torch.nn.Module.__init__(model)
+        model.model_config, model.manual_cast_dtype = config, None
+        model.memory_usage_factor, model.memory_usage_factor_conds = config.memory_usage_factor, ()
+        model.memory_usage_shape_process = {}
+        model.get_dtype_inference = lambda: torch.bfloat16
+        return 1.5 * model.memory_required([2, 128, frames, height, width], cond_shapes={})
+
+    for frames, height, width in ((16, 17, 30), (16, 22, 40), (46, 68, 120)):
+        rows = frames * height * width
+        clip = ltx25_activation.activation_bytes(ltx25_activation.LTXRows(video=rows, resolved=True), degree)
+        clip -= ltx25_activation.LTX_RANK_FLOOR_BYTES
+        assert asked(comfy.supported_models.LTXAV({"image_model": "ltxav"}), "LTXAV", frames, height, width) < clip
+        assert asked(comfy.supported_models.LTXV({"image_model": "ltxv"}), "LTXV", frames, height, width) > clip
+
+
 @pytest.mark.parametrize("rank", range(WORLD))
 def test_a_rank_of_a_padded_clip_copies_what_the_mask_price_says(monkeypatch, comfy_ltx, rank):
     """An even clip's rows are a view of stock's tensor and cost nothing more; a padded one's

@@ -6089,7 +6089,13 @@ At sequence degree 1, 2 and 4 it read 15.0, 16.0 and 17.0, and on a padded clip
 22.0 at degree 2 and 18.5 at degree 4, the same on ComfyUI 0.45.0, 0.49.1 and
 master on 2026-12-23. The loader charges 15 at degree 1 and 17 above it, and on
 a padded clip 24 at degree 2 and 20.5 at degree 4. No memory reading on
-hardware backs these figures. LTX 2.5 needs ComfyUI `bd34f338` or newer and
+hardware backs these figures. The price also counts two clips where a sampler
+runs a negative beside the prompt without audio: on the same three versions and
+date, one step of ComfyUI's own CFG guider on a toy model of its LTXAV class
+made one call of two clips at CFG 3 and at CFG 1.0 under `euler_cfg_pp`, and
+one of one clip at CFG 1.0 under `euler`, with a frame rate, a guide, a cropped
+guide and a painted mask, for texts of 700 and 12 rows and for a zeroed
+negative. LTX 2.5 needs ComfyUI `bd34f338` or newer and
 checkpoint geometry metadata preserved through loading.
 
 ## H3 capacity

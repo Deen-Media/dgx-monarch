@@ -1745,7 +1745,8 @@ function replaces rather than stacks on a repeat call.
    batch, the loader prices the clips one rank samples, at that topology's
    sequence degree (`ltx25_degree.py`). Any other batch is priced whole: under
    `auto` at the whole world, the sequence degree `auto` runs for a batch it
-   does not split.
+   does not split. A video-only sampler whose negative shares the prompt's call
+   is priced at two clips (`ltx25_cfg_pair.py`).
 
    **Wan per-frame timesteps.** Wan 2.2 TI2V with a start image, and any Wan or
    WanDancer call with one timestep a frame, gives stock a block modulation of
@@ -1759,7 +1760,11 @@ function replaces rather than stacks on a repeat call.
    compile. A block that does not repeat through `repeat_e` in its forward, or
    that also repeats in another method or in a module of its own, gets one row
    for each token of the rank's share instead: the same values, and more memory.
-   SCAIL and SCAIL-2 still refuse more than one timestep row.
+   SCAIL and SCAIL-2 still refuse more than one timestep row. ComfyUI's Wan
+   blocks call comfy-kitchen's fused AdaLN for a stream of 16,777,216 values
+   (batch x tokens x width) or more and plain torch below that, so where one
+   GPU's stream is above the limit and a rank's share is below it, the two run
+   different kernels and can round differently.
 
    **MiniMax H3 output head and block loop.** The H3 adapter rebinds only
    `_forward`, so stock's `forward` still runs it inside ComfyUI's malloc

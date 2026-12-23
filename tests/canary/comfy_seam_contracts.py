@@ -9502,6 +9502,8 @@ def _assert_ltx_noise_mask_nodes_seam() -> None:
     ``ltx25_noise_mask`` walks from a sampler's latent back to its canvas. A renamed node
     or input, or a new LTX node that takes a latent and returns one, would end that walk
     early, and the timestep rows a painted mask makes every rank hold would go uncounted.
+    ``ltx25_cfg_pair`` walks from the CFG guider back to the two texts in the same way, and
+    past a renamed node it would count one clip where a rank holds two.
     """
     import nodes
     import torch
@@ -9511,13 +9513,14 @@ def _assert_ltx_noise_mask_nodes_seam() -> None:
         nodes_images,
         nodes_logic,
         nodes_lt,
+        nodes_lt_audio,
         nodes_lt_keyframes,
         nodes_lt_upsampler,
         nodes_mask,
         nodes_post_processing,
     )
 
-    from dgx_monarch import ltx25_activation, ltx25_noise_mask
+    from dgx_monarch import ltx25_activation, ltx25_cfg_pair, ltx25_noise_mask
 
     def inputs_of(cls) -> dict:
         found: dict = {}
@@ -9528,8 +9531,8 @@ def _assert_ltx_noise_mask_nodes_seam() -> None:
 
     known = dict(nodes.NODE_CLASS_MAPPINGS)
     ltx_nodes = {}
-    for module in (nodes_custom_sampler, nodes_images, nodes_logic, nodes_lt, nodes_lt_keyframes,
-                   nodes_lt_upsampler, nodes_mask, nodes_post_processing):
+    for module in (nodes_custom_sampler, nodes_images, nodes_logic, nodes_lt, nodes_lt_audio,
+                   nodes_lt_keyframes, nodes_lt_upsampler, nodes_mask, nodes_post_processing):
         for cls in vars(module).values():
             if inspect.isclass(cls) and cls.__module__ == module.__name__ and "define_schema" in vars(cls):
                 name = cls.define_schema().node_id
@@ -9563,9 +9566,17 @@ def _assert_ltx_noise_mask_nodes_seam() -> None:
     for name, wanted in {"SetLatentNoiseMask": {"mask"}, "VAEEncodeForInpaint": {"mask"},
                          "LTXVImgToVideoInplace": {"bypass"},
                          "LTXVAddGuide": {"iclora_parameters"}, "LTXVAddLatentGuide": {"guiding_latent"},
-                         "GetICLoRAParameters": {"iclora_model"}, "LoraLoaderModelOnly": {"lora_name"}}.items():
+                         "GetICLoRAParameters": {"iclora_model"}, "LoraLoaderModelOnly": {"lora_name"},
+                         "CLIPTextEncode": {"text", "clip"}, "ConditioningZeroOut": {"conditioning"},
+                         "KSamplerSelect": {"sampler_name"}}.items():
         assert wanted <= set(inputs_of(known[name])), (
             f"ltx noise mask nodes seam: {name} lacks {wanted}, it has {inputs_of(known[name])}")
+    for name in ltx25_cfg_pair.LTX_PAIR_NODES:
+        taken, returned = inputs_of(known[name]), known[name].RETURN_TYPES
+        assert taken.get("positive") == taken.get("negative") == "CONDITIONING" == returned[0] == returned[1], (
+            f"ltx noise mask nodes seam: {name} no longer takes and returns the prompt and the negative")
+    for name in (*ltx25_cfg_pair.LTX_TEXT_LOADERS, *ltx25_cfg_pair.LTX_CLIP_KEEPERS):
+        assert name in known, f"ltx noise mask nodes seam: ComfyUI has no {name}"
     # What ends the walk: a set mask and a freeze replace the mask before them, and the upsampler drops it.
     painted = torch.ones(1, 1, 8, 8)
     painted[..., :4] = 0

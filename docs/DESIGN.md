@@ -822,6 +822,24 @@ not state, such as a clip from VAE Encode, is not charged. A refusal at the
 loader node names it beside the render activations; a load that is admitted
 does not mention it. A node the walk does not know hides a mask set before it.
 
+The same price counts two clips where a sampler runs the prompt and the
+negative in one call (`ltx25_cfg_pair.py`). ComfyUI joins the pair where 1.5
+times its estimate is free. On LTX 2.3 and 2.5 without audio that is about 5 KB
+a video row, 36 KB on its older estimate, and one clip alone costs a rank
+57 KB a row or more at any degree, so ComfyUI joins the pair wherever one clip
+fits.
+The second clip is charged only where the graph shows all of it: a CFG written
+as a number other than 1.0, or a CFG++ sampler at 1.0; a checkpoint whose
+header says LTX 2.3 or 2.5; no audio on the latent; no cfg layout; and two
+texts that reach the model at one count of rows, which ComfyUI fills to 1,024.
+A prompt of more than 1,000 bytes could pass that count, so it is not taken as
+certain, and neither is any pair in a graph with two Init nodes, whose sampler
+can run on the other one's layout. Anything else keeps one clip, because a
+charge for a pair that ComfyUI does not make would refuse a render that fits,
+and a refusal says how many samplers were priced that way. ComfyUI's estimate
+for packed audio and for the video-only LTXV is larger than a clip and splits
+the pair where memory is short, so those keep one clip too.
+
 Wan and WanDancer keep a per-frame timestep modulation the same way
 (`adapters/wan_timestep.py`): each block gets stock's own frame rows, and its
 `repeat_e` reads the frames of the rank's rows. One row a token of the whole
