@@ -38,19 +38,18 @@ from collections.abc import Mapping
 _CHANGING_KEYS = ("default", "area", "mask", "gligen", "timestep_start", "timestep_end")
 # The same for these, read by value because the key can hold None.
 _GROUPING_VALUES = ("hooks", "control")
-# Where and at which steps comfy runs an entry (samplers.py ``get_area_and_mult``,
-# ``calculate_start_end_timesteps``; a CLIP hook schedule sets the ``clip_`` pair).
-_SCHEDULING_KEYS = ("area", "default", "start_percent", "end_percent", "clip_start_percent",
-                    "clip_end_percent", "timestep_start", "timestep_end")
 # Values every entry has a model input for, given or not, or that no model input is made of.
 _NEVER_JOINED_BY = frozenset({"pooled_output", "guidance", "strength", "mask", "mask_strength",
                               "set_area_to_bounds", "control_apply_to_uncond"})
 
 
-def _shapes(value: object) -> str:
-    """The shape of a tensor, or of each item of a list; empty for anything else."""
+def _compared(value: object) -> str:
+    """What ComfyUI compares of an input: a plain value itself, the shape of a tensor, or
+    each item of a list; empty for anything else."""
+    if isinstance(value, str | int | float):
+        return repr(value)
     if isinstance(value, list | tuple):
-        return f"[{', '.join(map(_shapes, value))}]"
+        return f"[{', '.join(map(_compared, value))}]"
     shape = getattr(value, "shape", None)
     return "" if shape is None else str(tuple(shape))
 
@@ -58,17 +57,19 @@ def _shapes(value: object) -> str:
 def _joined_by(extras: object) -> tuple:
     """What ComfyUI joins and schedules a conditioning by, beside its text: entries
     with one answer run at the same steps and may share a call. Objects count by
-    identity, as ComfyUI compares them, and any other input, such as reference
-    latents, by its name and shape. An entry with gligen boxes has no equal: ComfyUI
-    makes a patch of its own of them."""
+    identity, as ComfyUI compares them, and anything else by its name and its shape or
+    plain value: where and at which steps the entry runs (samplers.py
+    ``get_area_and_mult``, ``calculate_start_end_timesteps``; a CLIP hook schedule sets
+    ``clip_start_percent`` and ``clip_end_percent``), and inputs such as reference latents
+    and their method. An entry with gligen boxes has no equal: ComfyUI makes a patch of
+    its own of them."""
     extras = extras if isinstance(extras, Mapping) else {}
     objects = [*_GROUPING_VALUES]
     if extras.get("set_area_to_bounds"):  # ComfyUI makes an area of this mask
         objects.append("mask")
-    apart = {*_NEVER_JOINED_BY, *_GROUPING_VALUES, *_SCHEDULING_KEYS, "gligen"}
+    apart = {*_NEVER_JOINED_BY, *_GROUPING_VALUES, "gligen"}
     return (*((key, id(extras[key])) for key in objects if extras.get(key) is not None),
-            *((key, repr(extras[key])) for key in _SCHEDULING_KEYS if extras.get(key) is not None),
-            *sorted((str(key), _shapes(value)) for key, value in extras.items()
+            *sorted((str(key), _compared(value)) for key, value in extras.items()
                     if value is not None and key not in apart),
             *((object(),) if extras.get("gligen") is not None else ()))
 

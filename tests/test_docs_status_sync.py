@@ -1456,7 +1456,8 @@ def test_the_1_4_0_upgrade_text_names_what_the_first_update_meets() -> None:
     for words in ("its `sageattention` row must not fail", "\"$COMFY_PYTHON\" -c 'import sageattention'",
                   "doctor diagnostics: other fail (1)", "systemctl --user cat dgxm-worker.service",
                   "the folders `dgxm-worker.service.d`, `dgxm-.service.d` and `service.d` under each of",
-                  "move every file out of them", "names and run `dgxm restart`",
+                  "move every file out of them", "remove the files the refusal names, finish or stop every "
+                  "other render on these Workers, then run `dgxm restart`",
                   "a render that needs one asks once more", "a Sol-Attn waiver, whose key now names",
                   "any consent given for a render with a LoRA"):
         assert words in steps, words

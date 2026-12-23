@@ -384,6 +384,20 @@ def test_the_driver_folds_a_flux_render_whose_text_pads_into_uly4(monkeypatch, t
     assert _resolve(monkeypatch, tmp_path, {"samples": latent}, "flux")[0].describe() == "uly2+ring2"
 
 
+def test_combined_prompts_and_their_copy_fold_as_other_lists_do(monkeypatch, tmp_path):
+    """The tag of a pair whose two sides hold the same lengths says so on its first entry. That
+    note is no input of the model, so at four Sparks the entry's rows count as they do without it."""
+    latent = torch.randn(1, 16, 128, 128)  # 4096 image tokens
+    for negative in ((77, 512), (77, 77)):  # which CFG 1.0 does not run
+        tagged = render_preflight.sampler_latent(
+            {"samples": latent}, "euler", cfg_value=1.0,
+            calls={"positive": [_entry(77), _entry(512)], "negative": [_entry(rows) for rows in negative]})
+        first = tagged[called_rows.CALLED_ROWS_METADATA_KEY][0]
+        assert (called_rows.SIDES_ALIKE in auto_streams.extras_of(first)) is (negative == (77, 512))
+        topo, _sage, reason = _resolve(monkeypatch, tmp_path, tagged, "flux")
+        assert topo.describe() == "uly4" and "a sharded stream of 77 rows" in reason, negative
+
+
 def test_a_negative_that_never_runs_cannot_move_a_render(monkeypatch, tmp_path):
     latent = torch.randn(1, 16, 128, 128)
     # CFG 1.0: only the positive runs, and its 512 rows divide.

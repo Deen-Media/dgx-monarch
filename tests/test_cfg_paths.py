@@ -334,10 +334,14 @@ def test_equalize_leaves_two_sides_of_the_same_lengths_as_they_came(rule):
     gligen = {"gligen": ("position", object(), [])}   # ComfyUI never joins two entries with one
     reference = {"reference_latents": [torch.zeros(1, 16, 8, 8)]}   # nor one with a reference and one without
     wider = {"reference_latents": [torch.zeros(1, 16, 8, 16)]}
+    index, offset = ({**reference, "reference_latents_method": method} for method in ("index", "offset"))
     early, late = {"start_percent": 0.0, "end_percent": 0.5}, {"start_percent": 0.5, "end_percent": 1.0}
+    # A CLIP hook schedule gives every entry both ends, and only their values differ.
+    first, second = ({"clip_start_percent": start, "clip_end_percent": end} for start, end in ((0.0, 0.5), (0.5, 1.0)))
     for on_pos, on_neg in (*((({key: value},) * 2, ({}, {})) for key, value in _JOINED_BY.items()),
                            ((bounded_mask,) * 2, ({}, {})), ((gligen,) * 2, (gligen,) * 2),
                            ((reference, {}), ({}, reference)), ((reference,) * 2, (wider,) * 2),
+                           ((index, offset), (offset, index)), ((first, second), (second, first)),
                            # at every step one side runs nine rows and the other four
                            ((early, late), (late, early))):
         pos, neg = [*_cond(9), *_cond(4)], [*_cond(9), *_cond(4)]
