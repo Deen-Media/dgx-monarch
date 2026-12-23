@@ -407,11 +407,12 @@ no attach ran: the id each Worker loop serves on this start is unknown for <host
 | nothing holds its listener | start the Worker services (`dgxm up`), then render again |
 | its loop runs an older release that serves the bare address | run the Worker services on this driver's release (`dgxm update`, or `dgxm restart` on a plain install; for Workers in release slots see [#118](#118-workers-in-release-slots-still-run-the-previous-version-after-a-plain-update)), then render again |
 | no loop record publishes the id of the process holding its listener (`unpublished` or `malformed`) | render again, which reads the id again; if it repeats, `dgxm restart` |
+| the loop record in its home folder is from another machine, or from before this one last started (`other_boot`) | render again, which reads the record again. If it repeats, look whether two hosts share one home folder (`df ~` on each shows what it is mounted from): each then overwrites the other's loop record and Worker unit, and no restart helps. Give each host a home folder of its own and run `dgxm up`. With separate home folders, the Worker there cannot write its record, and its log says so: check that `~/.local/state/dgx-monarch` on that host is writable and its disk has room |
 | its actor ledger file would not read (`unreadable`) | check that `~/.local/state/dgx-monarch/actor-procs.json` on that host is a readable JSON file, then render again; if it repeats, `dgxm restart` |
 | the probe did not read it (`unknown`, or the probe's own error) | fix the host or ssh fault, then render again |
 
-`dgxm doctor` fails the `<host> listener generation` row for the second and
-third reasons and warns for the last two
+`dgxm doctor` fails the `<host> listener generation` row for the second, third
+and fourth reasons and warns for the last two
 ([#101](#101-reading-the-attach-trace-after-a-cluster-attach-times-out)).
 
 The same reading names the torchmonarch each loop imported. When every id is
@@ -427,14 +428,15 @@ A loop that cannot write its record says so in its log:
 worker service could not publish its id in the actor ledger; driver attaches refuse until it can (docs/TROUBLESHOOTING.md #2)
 ```
 
-It has two causes. The first: `~/.local/state/dgx-monarch/` on that host is
-not writable by the user the Worker service runs as; make it writable. The
-second: another live loop of this account on that machine holds the record.
-One account keeps one loop record per machine, the first live loop keeps it
-until it exits, and a second loop writes nothing over it (two Worker loops of
-one account on one machine are outside the supported layout). Loops that
-start together take turns at the record through the lock file beside it,
-`actor-procs.json.lock`, which stays in that folder and is never removed; a
+It has two causes. The first: `~/.local/state/dgx-monarch/` on that host is not
+writable by the user the Worker service runs as, or its disk is full; make it
+writable, or free some room. The second: another live loop of this account on
+that machine holds the record. One account keeps one loop record per machine,
+the first live loop keeps it until it exits, and a second loop writes nothing
+over it (two Worker loops of one account on one machine are outside the
+supported layout). Loops that start together take turns at the record through
+the lock file beside it, `actor-procs.json.lock`, which stays in that folder
+and is never removed; a
 loop that waited three seconds for the lock without getting it writes
 nothing and logs `the writer lock ... could not be taken` once. Find the
 holder by the pid in the record, then stop that loop:
@@ -445,9 +447,8 @@ ps -o pid,lstart,args -p <pid>
 ```
 
 Either way, the loop's tracker writes the record again every 5 s, so the next
-render after the fix attaches. The same wait follows a restart of a loop run
-without a unit (`dgxm up` on a nohup Worker) whose old loop is slow to exit:
-attaches refuse until the old loop exits, plus one 5 s tick.
+render after the fix attaches. A start first waits for the old loop to end, so
+the new loop finds the record free and writes it before it listens.
 
 A loop that restarts between the read and the dial costs one attempt: the
 host bounces the old id at once, but the attempt still waits out the config
@@ -3006,18 +3007,18 @@ restarted by replacing its process without running its exit steps (as some
 extensions' restart buttons do) runs no exit step, and its actor processes stay
 until the lease above ends them.
 
-A loop started without a unit gets up to 10 s to end when a stop tells it to, and
-is never killed, because a killed loop leaves its actors with nothing to end
-them. A loop that is still there fails the stop with its host and pid. `ps -o
-pid,stat,wchan:32,args -p PID` on that host shows what it waits for; state `T`
-is a suspended process, which `kill -CONT PID` lets end. `dgxm restart` does not
-start that host again, also when a unit is installed beside that loop, because
-the old loop still holds the port. `dgxm up` and `dgxm install-service` tell an
-old loop to end and wait for it the same way, and start nothing beside one that
-is still there. Once it is gone, run `dgxm restart`, or `dgxm down` if the
-Worker is to stay stopped. A unit's own loop is systemd's to end: it ends the
-loop with its actors, and kills what is left after the unit's stop time (90 s
-for a unit that `dgxm install-service` wrote).
+A loop started without a unit gets up to 10 s to end when a stop tells it to,
+and is never killed, because a killed loop leaves its actors with nothing to
+end them. A loop that is still there fails the stop with its host and pid. `ps
+-o pid,stat,wchan:32,args -p PID` on that host shows what it waits for; state
+`T` is a suspended process, which `kill -CONT PID` lets end. `dgxm restart` does not start that host again, also
+when a unit is installed beside that loop, because the old loop still holds the
+port. `dgxm up` and `dgxm install-service` tell an old loop to end and wait for
+it the same way, and start nothing beside one that is still there. Once it is
+gone, run `dgxm restart`, or `dgxm down` if the Worker is to stay stopped. A
+unit's own loop is systemd's to end: it ends the loop with its actors, and
+kills what is left after the unit's stop time (90 s for a unit that `dgxm
+install-service` wrote).
 
 `dgxm down` sweeps after stopping the service, including its children;
 `dgxm up` sweeps only orphans. `dgxm restart` uses both. A host is not reported
@@ -5594,6 +5595,17 @@ Check that host's user manager and the unit (`systemctl --user status
 dgxm-worker.service` in a login shell there; a shell without
 `XDG_RUNTIME_DIR` reaches no user manager), then rerun the command.
 
+`dgxm up --no-sync` and `dgxm down` also read `UNKNOWN` when their script never
+ran on the host, and say that nothing was started or stopped there. A `dgxm up`
+that copies the package, as it does by default, names the same cause from its
+check before the copy, and fails. `FAILED_WORKER_INTERPRETER` means that no
+Python could be run at `cluster.python`, and `FAILED_LIFECYCLE_LOCK` that the
+lifecycle lock could not be taken; the end of the line is the last error the
+host printed, and
+[#113](#113-lifecycle-commands-refuse-with-policy_stale-after-a-policy-edit)
+names both. `the start did not answer within 185 s` is no failed start: it may
+still finish on that host, so read `dgxm status` before you start it again.
+
 **Guided setup:** fix the named host or prerequisite and rerun the dry run; do
 not add `--apply` to make a blocker go away. The plan's `remediations` list
 gives the step for many blockers: `probe_failed` and `transport_unavailable`
@@ -6831,16 +6843,19 @@ refused whether or not the manager could load it. For a masked unit it says so
 and names `systemctl --user unmask dgxm-worker.service`. When the file is there
 and the manager knows no such unit, it says that the manager does not read
 `~/.config/systemd/user`: correct `XDG_CONFIG_HOME` for the user manager, or
-remove the file to run the Worker without a unit. None of them starts or stops a
-Worker on the host that refuses. A host that is off or does not answer reads
-`UNKNOWN (the unit check did not answer: ...)` instead, and so does one whose
-configured Python is missing or whose lifecycle lock cannot be taken: the line
-gives the exit code and the end of the error, and nothing was changed there.
+remove the file to run the Worker without a unit. None of them starts or stops
+a Worker on the host that refuses. A host that is off or does not answer reads
+`UNKNOWN (the unit check did not answer: ...)` instead, and so does one that
+has no Python at `cluster.python` or whose lifecycle lock cannot be taken: the
+line gives the exit code and the last error line, it says nothing about the
+unit, and nothing was changed there. A line that a login shell prints on that
+host no longer changes this answer, but the package copy needs a shell that
+prints nothing and fails there with rsync's own hint (`is your shell clean?`).
 
 Uninstall runs that ownership proof, widened to accept the setup token, on
-every host before it stops a Worker or clears a generation record, and asks each
-user manager which file it runs the unit from. So a refusal there leaves every
-host as it was. `dgxm restart` checks every host first too. `dgxm up`,
+every host before it stops a Worker or clears a generation record, and asks
+each user manager which file it runs the unit from. So a refusal there leaves
+every host as it was. `dgxm restart` checks every host first too. `dgxm up`,
 `dgxm down` and `dgxm install-service` take one host after the other: when a
 later host refuses, the hosts before it are already done.
 
@@ -6867,15 +6882,22 @@ systemd user manager did not answer
 ([#76](#76-an-operator-workflow-refuses-reports-unknown-or-leaves-worker-services-stopped)).
 Install runs the same checks again after it copied the package, and checks the
 user manager after its reload and after it enabled the unit, all before it
-stops or starts any loop on that host. It starts the unit with `restart`, so a
-unit already running under an earlier address is replaced. When a check refuses after the
-copy, the line under it says how far the host got (the package updated and no
-unit changed, the new unit file in place, or in place and enabled) and that no
-loop was stopped: remove what it names or fix the manager, then rerun
-`dgxm install-service`. When the connection drops or the answer does not come in
-time after the copy, the host reads `UNKNOWN (the install did not confirm its
-end: ...)`, because its Worker may run or be stopped: read `dgxm status`, then
-rerun the install.
+stops or starts any loop on that host. It then stops the unit, waits up to 10 s
+for an old loop to end and starts the unit with `restart`, so a unit already
+running under an earlier address is replaced. A loop that is still there is
+named with its pid and the unit is left stopped. `systemd unit active` means
+that the unit's loop owns the listener. A port held by another process, or an
+address that is not this host's, ends the loop at once, and systemd tries it
+again every 3 s: the line is then `systemd unit FAILED` with
+`STATE=activating`, or, when the last look met a new try, `FAILED (the unit
+runs, but no loop of it was seen listening on ...)`. Both come with the unit's
+last log lines. When a check refuses after the copy, the line under it says how
+far the host got (the package updated and no unit changed, the new unit file in
+place, or in place and enabled) and that no loop was stopped: remove what it
+names or fix the manager, then rerun `dgxm install-service`. When the
+connection drops or the answer does not come in time after the copy, the host
+reads `UNKNOWN (the install did not confirm its end: ...)`, because its Worker
+may run or be stopped: read `dgxm status`, then rerun the install.
 
 **The drop-in refusal.** systemd reads `dgxm-worker.service.d/*.conf` after
 the unit. An override can replace `ExecStart=` while the unit body remains
@@ -6925,8 +6947,9 @@ The `~/.local/share/dgx-monarch/src` link guided setup published into its
 release slot survives that removal. Source sync refuses a link without its
 matching managed unit. With no unit there, the refusal reads
 `FAILED_SOURCE_LAYOUT` and ends with `found: ~/.local/share/dgx-monarch/src
-(remove or move it, then rerun)`. Remove the link by hand on every host that
-carried the setup unit, in the same pass.
+(remove or move it, then rerun)`. Uninstall names the link as `left behind:`.
+Remove it by hand on every host that carried the setup unit, in the same pass:
+`rm ~/.local/share/dgx-monarch/src`.
 
 **Fix:** inspect the unit privately with `systemctl --user cat
 dgxm-worker.service` and compare it with the intended configuration. Back up
@@ -7698,7 +7721,7 @@ the missing setting, or the two addresses when `client_bind` changed.
 | `heal_restart` | the loops read as down (`dead`), or, with `cause=queued_spawn`, the hosts whose running loop may still hold a failed bring-up's spawn (`held`), and the loops the restart is for (every configured loop); a `heal_refused` line after it means that the restart did not go ahead |
 | `heal_refused` | a restart the driver was about to make by itself did not go ahead: each host that kept it from that, as `address=in-use` or `address=unread` ([#1](#self-heal-default-on)) |
 | `heal_settled` | whether worker health settled after that restart, and how long it took |
-| `loop_generation` | one line per loop before every attach attempt: the generation `gen`, the process that holds the loop's LISTEN socket and how long that process has been up, the unit restart count, `proc_id`, the id that process serves and the attempt dials (or why there is none: `bare`, `unpublished`, `malformed`, `unreadable`, `none`, `unknown`), `monarch`, the torchmonarch that process imported (`absent` from a release that does not record it), and `changed=true` when that process is not the one this driver read last time. A failed first attempt is followed by one more reading, `phase=before_attach_2`, even when no second attempt runs |
+| `loop_generation` | one line per loop before every attach attempt: the generation `gen`, the process that holds the loop's LISTEN socket and how long that process has been up, the unit restart count, `proc_id`, the id that process serves and the attempt dials (or why there is none: `bare`, `unpublished`, `other_boot`, `malformed`, `unreadable`, `none`, `unknown`), `monarch`, the torchmonarch that process imported (`absent` from a release that does not record it), and `changed=true` when that process is not the one this driver read last time. A failed first attempt is followed by one more reading, `phase=before_attach_2`, even when no second attempt runs |
 | `proc_id_moved` | the loops whose id changed between the dial of the first attempt and the reading after it failed: they restarted during that attempt, so the second attempt dials their new ids |
 | `proc_id_prime` | the loops whose id changed since this driver last dialed them, sent one throwaway message before this `attempt` dials ([#2](#2-every-attach-times-out-after-one-failed-attach)), and any of them the message could not reach (`unprimed`) |
 | `phase` | one timed step. `phase=transport_enable`, `phase=auto_heal`, or `phase=attach attempt=1..2`, each with `wall_s` and an `outcome` of `ok` or the exception class |
@@ -7783,15 +7806,16 @@ writes the marker, and the unit clears it before every start. The next
 verified update writes it again.
 `proc_id` is the id that process serves on this start, which the driver dials;
 it normally starts with the 12 digits of `gen`. The row fails when a listening
-loop definitely publishes no id (`bare`, `unpublished` or `malformed`),
-because the driver refuses to attach to it, and names the remedy from
-[#2](#2-every-attach-times-out-after-one-failed-attach). A loop up for less
-than 65 s whose record does not name it yet (`unpublished`) warns instead:
-its record names it within about a minute of its start (doctor once read it
-25 s after `dgxm restart`), so run doctor again then. An id the probe could
-not read (`unreadable`, `unknown`) warns as unobserved. `running torchmonarch`
-is the version that process imported, which the env row cannot show because
-it reads the disk; the row fails when it is not this checkout's pin, or when a
+loop definitely publishes no id (`bare`, `unpublished`, `other_boot` or
+`malformed`), because the driver refuses to attach to it, and names the remedy
+from [#2](#2-every-attach-times-out-after-one-failed-attach). A loop up for
+less than 65 s whose record does not name it yet (`unpublished`, or
+`other_boot` after a reboot) warns instead: its record names it within about a
+minute of its start (doctor once read it 25 s after `dgxm restart`), so run
+doctor again then. An id the probe could not read (`unreadable`, `unknown`)
+warns as unobserved. `running torchmonarch` is the version that process
+imported, which the env row cannot show because it reads the disk; the row
+fails when it is not this checkout's pin, or when a
 record with an id carries none (`absent`), because the driver refuses to
 attach ([#8](#8-version-skew-between-hosts)). Nothing else in the row moves doctor's exit code.
 
@@ -8320,20 +8344,25 @@ print them with the host, the exit code and, when there is one, the last
 stderr line:
 `FAILED_WORKER_INTERPRETER` (exit 126 or 127: the shell could not run
 `cluster.python` on that host), `FAILED_LIFECYCLE_LOCK` (the lifecycle lock
-wrapper failed before the check gave a verdict, for example because the group
-or others can write a folder above its lock) and `FAILED_SOURCE_PROBE` (the
-check exited without a verdict). Doctor runs the check without the lock, so it
-never reports `FAILED_LIFECYCLE_LOCK`; an exit without a verdict reads
-`FAILED_SOURCE_PROBE` there. Fix the cause the line names on that host, then
-run the command again; the remedy below is for `POLICY_STALE` only.
+wrapper failed before the check gave a verdict, for example because the home
+folder is a symbolic link, or because the group or others can write a folder
+above its lock) and `FAILED_SOURCE_PROBE` (the check exited without a verdict).
+Doctor runs the check without the lock, so it never reports
+`FAILED_LIFECYCLE_LOCK`; an exit without a verdict reads `FAILED_SOURCE_PROBE`
+there. Fix the cause the line names on that host, then run the command again;
+the remedy below is for `POLICY_STALE` only. `dgxm up` without a copy and `dgxm
+down` name the first two after `UNKNOWN`. A line that says the home folder of
+the account is a symbolic link means the last part of the path itself: set that
+account's home to the real path. A link further up, such as a linked `/home`,
+is fine.
 
 A stderr line that ends in `unsafe lock parent` means that `~/.local`,
 `~/.local/state` or `~/.local/state/dgx-monarch` on that host belongs to
-another account or can be written by its group or by others. Earlier
-releases created these folders that way under Ubuntu's `0002` umask when a
-command such as an update, Studio or the desktop entry's installer was the
-first to need them. Run this on that host, then repeat the command (`chmod`
-only reports a folder that does not exist yet):
+another account or can be written by its group or by others. Earlier releases
+created these folders that way under Ubuntu's `0002` umask when a command such
+as an update, Studio or the desktop entry's installer was the first to need
+them. Run this on that host, then repeat the command (`chmod` only reports a
+folder that does not exist yet):
 
 ```bash
 chmod go-w ~/.local ~/.local/state ~/.local/state/dgx-monarch

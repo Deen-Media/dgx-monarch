@@ -424,14 +424,22 @@ stops those services. Run `dgxm status` after a lifecycle action and use
 
 `dgxm up` succeeds only once the exact Worker process owns its configured
 listener and its orphan-actor sweep has settled; `down` also settles the
-stopped service's actor sweep. Transport loss, a timeout or a missing terminal
-marker produces an unknown result. `up`, `down`, `restart` and
-`install-service` then exit 75, where a definite failure exits 1; an actor sweep
-that could not run also exits 1.
-Read `dgxm status` before you decide what to do next. `restart` copies the
-package to every host first and stops nothing when a copy fails. When a stop
-does not finish on every host, it starts again the Workers it began to stop,
-except on a host where an old Worker loop did not end.
+stopped service's actor sweep. Every start first tells the old Worker loop to
+end and waits up to 10 s for it. One that is still there is named with its pid,
+and nothing is started beside it. The new loop then has up to 10 s to listen.
+Each host says before its start how long that can take, 185 s at most, because
+the old unit's own stop may take 90 s of it. Transport loss, a timeout or a
+missing terminal marker produces an unknown result. A start that did not answer
+in time may still finish on that host. `up`, `down`, `restart` and
+`install-service` then exit 75, where a definite failure exits 1; an actor
+sweep that could not run also exits 1. Read `dgxm status` before you decide
+what to do next. `restart` copies the package to every host first and stops
+nothing when a copy fails. It then names the hosts whose package may already be
+new under a Worker that still runs the old one: do not render on an attached
+mesh there, fix the copy and run `dgxm restart` again, then press Reset
+attached mesh. When a stop does not finish on every host, it starts again the
+Workers it began to stop, except on a host where an old Worker loop did not
+end.
 `status` exits nonzero for a dirty or replacement-blocked Attached mesh even
 when every per-host process and listener row is healthy.
 
@@ -566,7 +574,12 @@ On every host (driver and workers):
    recipe. Compare existing bytes before transferring anything, copy only
    missing approved files, and never replace a different file silently. Pass
    each required file to setup with `--artifact`, relative to ComfyUI.
-4. Passwordless ssh from the driver to each worker host.
+4. Passwordless ssh from the driver to each worker host, to an account whose
+   home folder is that host's own and is no symbolic link. The Worker's loop
+   record and its systemd unit are kept in that folder, so two hosts that mount
+   one home overwrite each other's ([TROUBLESHOOTING
+   #2](TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach)). A
+   folder above the home may be a link, such as `/home` on another disk.
 5. A dedicated, trusted network for all Monarch transport traffic, declared
    with `transport_security = "trusted_fabric"` under `[cluster]`; `dgxm doctor`
    fails without it. The attach API dgx-monarch calls has no peer
@@ -1164,8 +1177,7 @@ for prerequisites and recycling.
 
 Guided setup or `dgxm install-service` installs the systemd user units. If
 lingering is absent, ask the user before enabling it with
-`sudo loginctl enable-linger "$USER"`; it lets Worker services survive logout. With the unit in place, lifecycle commands go through systemd and
-verify its state; without it they fall back to `nohup`. Plain remote package
+`sudo loginctl enable-linger "$USER"`; it lets Worker services survive logout. With the unit in place, lifecycle commands go through systemd and verify its state; without it they fall back to `nohup`. `dgxm install-service` stops the old Worker as a start does and reports the unit active only once its loop owns the configured listener. A unit that runs and is not seen listening within 10 s is a failure; it stays enabled and running, and its last log lines are printed. Plain remote package
 syncs write to `~/.local/share/dgx-monarch/src`, which guided setup instead
 publishes as an owned link to its release slot.
 
@@ -1191,9 +1203,10 @@ install refuses a unit setup wrote.
 
 The one exception is a unit `dgxm setup` wrote: `dgxm uninstall`, guided
 setup's only teardown, removes it, while `dgxm install-service` refuses it.
-Uninstall leaves setup's `~/.local/share/dgx-monarch/src` link into the
-release slot in place. Remove that link on every host that carried the setup
-unit before you rerun either installer: `dgxm setup` refuses an existing
+Uninstall leaves setup's `~/.local/share/dgx-monarch/src` link into the release
+slot in place, and names it as `left behind:` with the command that removes it,
+`rm ~/.local/share/dgx-monarch/src`. Run that on every host that named it
+before you rerun either installer: `dgxm setup` refuses an existing
 managed source path, and plain sync refuses a release link without its
 matching unit. Both source layouts
 belong to the SSH target user and never assume the driver's checkout path
@@ -2217,9 +2230,10 @@ Worker is started beside it, an installed unit included. Run `dgxm restart` once
 the loop is gone. A stop waits long enough for the longest unit
 stop (systemd's default of 90 s for a unit `dgxm install-service` wrote) and
 the actor sweep after it; the hosts stop one after the other, and each says
-before its stop how long it can take. A syncing `dgxm up` runs the same checks on each
-host before it copies the package there, so a host whose start will refuse
-gets no new package under its running Worker.
+before its stop how long it can take. A start has the same room for the old
+unit's stop, and says so in the same way. A syncing `dgxm up` runs the same
+checks on each host before it copies the package there, so a host whose start
+will refuse gets no new package under its running Worker.
 
 A clean successful update removes its temporary controller snapshot. Failed
 or interrupted runs retain it and print its recovery location. Preserve it
@@ -2407,7 +2421,10 @@ host's unit is not one it owns, or not the file that host's user manager runs
 (another file, a masked unit, or a folder the manager does not read), uninstall
 refuses before a Worker stops on any host. It removes no unit or config unless
 `dgxm down` definitely succeeds on every host; a failed or unknown stop leaves
-the installation in place for inspection. Models and venvs are left alone.
+the installation in place for inspection. Models and venvs are left alone. So
+is a `~/.local/share/dgx-monarch/src` link that guided setup or a verified
+update made: uninstall names it for each host with the command that removes it,
+and until then the next start or install there refuses it.
 
 ---
 See [VALIDATION.md](VALIDATION.md) for setup, repair and cluster test results

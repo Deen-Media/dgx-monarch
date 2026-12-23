@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from dgx_monarch import __version__
-from dgx_monarch.cli import lifecycle, update_command, update_entrypoint
+from dgx_monarch.cli import lifecycle, lifecycle_scripts, update_command, update_entrypoint
 from dgx_monarch.cli.update_lock import UpdateLock
 from dgx_monarch.cli.update_release import ReleaseMetadata, ReleaseSlot
 from dgx_monarch.cli.update_transaction import (
@@ -327,6 +327,35 @@ def test_target_start_subprocess_preserves_lifecycle_certainty(
     )
 
     assert ops.start_target_workers(_stage(metadata)).certainty == certainty
+
+
+@pytest.mark.parametrize("hosts", [1, 2, 4])
+def test_target_start_outlasts_a_silent_start_on_every_host(tmp_path: Path, hosts: int):
+    """The child starts the hosts in turn, so a limit short of their sum leaves the last ones stopped."""
+    repo, _sha = _checkout(tmp_path)
+    config_path = tmp_path / "cluster.toml"
+    config_path.write_text("[cluster]\n", encoding="utf-8")
+    target_site = tmp_path / "target-site"
+    target_site.mkdir()
+    metadata = ReleaseMetadata("2" * 40, "0.5.0", "0.6.0", SOURCE, DEPS)
+    release = SimpleNamespace(
+        ensure_supported=lambda: None,
+        slot=ReleaseSlot(RELEASE_ID, tmp_path / "slot", target_site, metadata, remote_activated=True),
+    )
+    limits: list[float] = []
+
+    def runner(argv, **kwargs):
+        limits.append(kwargs["timeout"])
+        return subprocess.CompletedProcess(list(argv), 0, "", "")
+
+    config = ClusterConfig(
+        source=str(config_path),
+        hosts=tuple(HostConfig(f"worker-{n}", f"tcp://192.0.2.{n + 1}:26600") for n in range(hosts)),
+    )
+    ops = update_command.SystemUpdateOps(repo, config, command_runner=runner, release_manager=release)
+    assert ops.start_target_workers(_stage(metadata)).certainty == Certainty.SUCCEEDED
+    one = lifecycle_scripts.start_run_timeout_s("u-0123456789ab-0123456789abcdef")
+    assert limits == [max(180, (hosts + 1) * 60)] and limits[0] >= hosts * one + 30
 
 
 def test_target_start_without_exact_active_generation_makes_no_mutation(tmp_path: Path):

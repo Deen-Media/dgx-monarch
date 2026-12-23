@@ -1,7 +1,8 @@
-"""Lock-held Worker start/stop payload builders."""
+"""Lock-held Worker start/stop payload builders, and the reading of what a start printed."""
 from __future__ import annotations
 
 import shlex
+import subprocess
 
 from ..config import ClusterConfig, HostConfig
 from ..runtime_provenance import SOURCE_ONLY_PYCACHE_PREFIX
@@ -13,26 +14,33 @@ from .lifecycle_generation import (
     start_generation_shell,
     systemd_generation_invalidator,
 )
-from .lifecycle_host import owned_listener_probe_shell
-from .lifecycle_managed import managed_start_guard
+from .lifecycle_host import LifecycleResult, owned_listener_probe_shell, terminal_marker_result
+from .lifecycle_managed import managed_start_guard, probe_failure, start_failure_detail, stderr_tail
 from .lifecycle_systemd import (
     MANAGER_VIEW_UNKNOWN,
+    MANAGER_VIEW_UNKNOWN_DETAIL,
+    UNIT_REFUSALS,
     manager_unit_check_shell,
     read_unit_state_shell,
     systemd_worker_unit,
     unit_ownership_probe,
+    unit_refusal,
 )
 from .loop_lookup import (
     CLEARED_FAILED_UNIT,
     FOREIGN_ACCOUNT_LOOP,
     LOOKUP_UNKNOWN,
+    LOOKUP_UNKNOWN_DETAIL,
+    LOOP_STILL_THERE,
     LOOP_STOP_WAIT_S,
     loop_gone_shell,
     loop_lookup_shell,
+    loop_notes,
 )
 
-# Printed by a stop script just before its first change.
+# Printed by a stop script and by a start script just before its first change.
 STOP_BEGAN = "STOP_BEGAN"
+START_BEGAN = "START_BEGAN"
 # A start script that prints one of these ends there, before its actor sweep.
 START_ENDED_EARLY = (FOREIGN_ACCOUNT_LOOP, "FAILED_SOURCE_LAYOUT", "POLICY_STALE", "FAILED_GENERATION_INVALIDATION",
                      "FAILED_STRAY_ACTIVE", "FAILED_NOHUP_ACTIVE")
@@ -45,9 +53,13 @@ START_ENDED_EARLY = (FOREIGN_ACCOUNT_LOOP, "FAILED_SOURCE_LAYOUT", "POLICY_STALE
 UNIT_STOP_TIMEOUT_S = 90
 STOP_RUN_TIMEOUT_S = (UNIT_STOP_TIMEOUT_S + 2 * (actor_sweep.BEFORE_STOP_TIMEOUT_S + 1) + LOOP_STOP_WAIT_S
                       + actor_sweep.SWEEP_TIMEOUT_S + 15)
-# A start stops the old Worker the same way first. The rest is the new one's
-# start and readiness look, or the cleanup of a start that failed.
-START_RUN_TIMEOUT_S = UNIT_STOP_TIMEOUT_S + LOOP_STOP_WAIT_S + actor_sweep.SWEEP_TIMEOUT_S + 35
+# How long a start looks for its new loop on the listener, after a first 1.5 s:
+# on a cold or busy host the loop's imports alone can take longer than that.
+LISTENER_WAIT_S = 10
+# A start stops the old Worker first, so its run (and an install's) must outlast
+# the same unit stop and wait for the old loop, then the wait for the new one,
+# the cleanup of a failed start and the sweep.
+START_RUN_TIMEOUT_S = (UNIT_STOP_TIMEOUT_S + LOOP_STOP_WAIT_S + LISTENER_WAIT_S + actor_sweep.SWEEP_TIMEOUT_S + 30)
 # A start inside a verified update stops nothing: the update confirmed the stop
 # before. The updater also limits the starts of all hosts together, and one from
 # an earlier release allows 180 s, so a host that never answers must leave time
@@ -102,6 +114,29 @@ fi
 """
 
 
+def unit_listens_shell(unit_name: str) -> str:
+    """Wait until the unit just started is active and its loop owns the listener.
+
+    Leaves ``DGXM_UNIT_LISTENS`` (yes or no) and the unit's last read state. An
+    active unit alone proves nothing: systemd calls it active as soon as the
+    process starts, so one that dies on every start reads active in between. A
+    stopped unit, or a state the manager does not give, ends the wait. Needs
+    ``owned_listener_probe_shell``.
+    """
+    return f"""DGXM_UNIT_LISTENS=no
+DGXM_LISTEN_UNTIL=$((SECONDS + {LISTENER_WAIT_S}))
+sleep 1.5
+while :; do
+  {read_unit_state_shell(unit_name)}
+  case "$DGXM_UNIT_STATE" in
+    active) if dgxm_owned_listener_ready; then DGXM_UNIT_LISTENS=yes; break; fi;;
+    stopped|unknown) break;;
+  esac
+  [ "$SECONDS" -le "$DGXM_LISTEN_UNTIL" ] || break  # whole seconds: never cut the wait short
+  sleep 0.5
+done"""
+
+
 def build_start_script(
     config: ClusterConfig,
     host: HostConfig,
@@ -140,7 +175,8 @@ if [ -f "$UNIT" ]; then
 {manager_unit_check_shell(refuse_dropins=True)}
 fi
 """
-    script = guard + start_checks_shell(pattern, unit_name) + fenced_unit + reloaded + start_generation_shell(
+    script = guard + start_checks_shell(pattern, unit_name) + fenced_unit + reloaded + (
+        f"echo {START_BEGAN}\n") + start_generation_shell(
         generation, pattern, host.address, unit_name
     ) + owned_listener_probe_shell(host, pattern) + loop_gone_shell(pattern) + f"""
 set -u
@@ -151,12 +187,11 @@ if [ -f "$UNIT" ]; then
   systemctl --user stop {unit_name} 2>/dev/null || true
   dgxm_loop_gone FAILED_STRAY_ACTIVE
   systemctl --user start {unit_name}
-  sleep 1.5
-  {read_unit_state_shell(unit_name)}
+  {unit_listens_shell(unit_name)}
   if [ "$DGXM_UNIT_STATE" = unknown ]; then
     echo {MANAGER_VIEW_UNKNOWN}
     exit 75
-  elif [ "$DGXM_UNIT_STATE" = active ] && dgxm_owned_listener_ready; then
+  elif [ "$DGXM_UNIT_LISTENS" = yes ]; then
     DGXM_START_MODE=systemd
     if dgxm_record_generation; then echo STARTED_SYSTEMD
     else DGXM_RECORD_STATUS=$?; [ "$DGXM_RECORD_STATUS" -eq 10 ] || exit "$DGXM_RECORD_STATUS"; fi
@@ -181,8 +216,13 @@ else
   if [ "$DGXM_SOURCE_KIND" = MANAGED ]; then export PYTHONPATH="$DGXM_START_SOURCE"; fi
   {pybin_shell}
   nohup "$PYBIN" {loop_args} >> "{log_path}" 2>&1 < /dev/null &
+  DGXM_NEW_LOOP=$!
   disown
+  DGXM_LISTEN_UNTIL=$((SECONDS + {LISTENER_WAIT_S}))
   sleep 1.5
+  while ! dgxm_owned_listener_ready && [ "$SECONDS" -le "$DGXM_LISTEN_UNTIL" ] && kill -0 "$DGXM_NEW_LOOP" 2>/dev/null; do
+    sleep 0.5
+  done
   if dgxm_owned_listener_ready; then
     DGXM_START_MODE=nohup
     if dgxm_record_generation; then echo STARTED_NOHUP
@@ -237,8 +277,7 @@ fi
 dgxm_loop_pids {quoted} >/dev/null || [ $? -eq 1 ] || {{ echo {LOOKUP_UNKNOWN}; exit 75; }}
 {actor_sweep.idle_check_script(config, host) if idle_only else ""}echo {STOP_BEGAN}
 """
-    script = loop_lookup_shell() + owned + looked + guard + f"""
-{loop_gone_shell(pattern)}
+    script = loop_lookup_shell() + loop_gone_shell(pattern) + owned + looked + guard + f"""
 {actor_sweep.actors_before_stop_script(config, host)}
 UNIT="$HOME/.config/systemd/user/{unit_name}"
 if [ -f "$UNIT" ]; then
@@ -273,3 +312,81 @@ def worker_loop_args(host: HostConfig, config: ClusterConfig | None = None) -> s
     if config is not None:
         args.extend(worker_policy_args(config, host))
     return shlex.join(args)
+
+
+def unit_refused(stdout: str) -> bool:
+    """A host script refused a Worker unit it could not show dgx-monarch wrote, or its overrides."""
+    return any(line.startswith(UNIT_REFUSALS) for line in stdout.splitlines())
+
+
+# Why a script under the lifecycle lock never ran at all, in a command's own words.
+_NEVER_RAN = {
+    "FAILED_WORKER_INTERPRETER": "the shell could not run cluster.python there (missing or not executable)",
+    "FAILED_LIFECYCLE_LOCK": "the lifecycle lock could not be taken there",
+}
+
+
+def no_verdict_detail(result: subprocess.CompletedProcess[str], *, nothing_done: str = "") -> str:
+    """Why a locked script printed no verdict: what kept it from running, or its exit, with the last error line.
+
+    A stop or start that printed that it began did run, whatever its exit.
+    ``nothing_done`` is what the caller may add for one that never ran.
+    """
+    began = not {STOP_BEGAN, START_BEGAN}.isdisjoint(result.stdout.splitlines())
+    kind = "" if began else probe_failure(result)
+    if kind in _NEVER_RAN:
+        said = f"{kind}: {_NEVER_RAN[kind]}, exit {result.returncode}{nothing_done}"
+    else:
+        said = "no terminal lifecycle marker" + (f", exit {result.returncode}" if result.returncode else "")
+    tail = stderr_tail(result.stderr)
+    return said + (f"; stderr: {tail}" if tail else "")
+
+
+def report_start(
+    host: HostConfig, result: subprocess.CompletedProcess[str], *, generation: str | None,
+) -> LifecycleResult:
+    """Print one host's start result; None when what the script printed leaves the outcome open."""
+    lines = result.stdout.splitlines()
+    unknown = (
+        "lifecycle transport exited 255" if result.returncode == 255
+        else LOOKUP_UNKNOWN_DETAIL if LOOKUP_UNKNOWN in lines
+        else MANAGER_VIEW_UNKNOWN_DETAIL if MANAGER_VIEW_UNKNOWN in lines
+        else None
+    )
+    if unknown is not None:
+        print(f"  {host.name}: UNKNOWN ({unknown})")
+        return None
+    if unit_refused(result.stdout):
+        # The start's checks run before it changes anything, so this is what it did.
+        print(f"  {host.name}: FAILED {unit_refusal(result.stdout)}; this start stopped and started nothing there")
+        return False
+    if any(line.startswith(f"{LOOP_STILL_THERE} ") for line in lines):
+        # The start tells systemd to stop the unit and does not read whether it did.
+        unit = "; systemd was told to stop its unit" if "FAILED_STRAY_ACTIVE" in lines else ""
+        print(f"  {host.name}: FAILED (an old Worker loop is still there, so no new one was started{unit})")
+        for note in loop_notes(result.stdout):
+            print(f"    {host.name}: {note}")
+        # A verified update has no generation record of this start, so it can
+        # neither stop nor restore this host: for it the start is not settled.
+        return False if generation is None else None
+    started = terminal_marker_result(
+        result.stdout,
+        ("STARTED_SYSTEMD", "STARTED_NOHUP"),
+        (*START_ENDED_EARLY, "FAILED_SYSTEMD", "FAILED_NOHUP", "FAILED_GENERATION_RECORD"),
+    )
+    if started is None:
+        print(f"  {host.name}: UNKNOWN ({no_verdict_detail(result, nothing_done=', so nothing was started there')})")
+        return None
+    mode = "nohup" if {"STARTED_SYSTEMD", "FAILED_SYSTEMD"}.isdisjoint(lines) else "systemd"
+    # A start that ended before its sweep has no sweep to report as failed.
+    sweep_ok = set(START_ENDED_EARLY).isdisjoint(lines) and actor_sweep.report_result(host, result)
+    host_ok = started and sweep_ok
+    verdict = "up" if host_ok else (
+        "FAILED (actor sweep unsettled)" if started else "FAILED"
+    )
+    print(f"  {host.name}: {verdict} ({host.address}, {mode})")
+    if not started:
+        print(start_failure_detail(host.name, result))
+    for note in loop_notes(result.stdout):
+        print(f"    {host.name}: {note}")
+    return host_ok

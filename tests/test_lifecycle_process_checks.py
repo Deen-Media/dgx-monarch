@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from dgx_monarch.cli import actor_sweep, lifecycle
+from dgx_monarch.cli import actor_sweep, lifecycle, lifecycle_units
 from dgx_monarch.cli.lifecycle_generation import (
     _GENERATION_LIBRARY,
     _OPERATIONS_LIBRARY,
@@ -25,7 +25,7 @@ from dgx_monarch.cli.lifecycle_systemd import (
     MANAGER_VIEW_UNKNOWN_DETAIL,
     unit_remove_script,
 )
-from dgx_monarch.cli.loop_lookup import FOREIGN_ACCOUNT_LOOP, LOOKUP_UNKNOWN
+from dgx_monarch.cli.loop_lookup import FOREIGN_ACCOUNT_LOOP, LOOKUP_UNKNOWN, loop_lookup_shell
 from dgx_monarch.cli.worker_health import _proc_listener_target, passive_worker_health
 from dgx_monarch.config import ClusterConfig, HostConfig
 
@@ -1017,7 +1017,7 @@ def test_restart_copies_the_package_before_any_stop(monkeypatch, capsys, synced)
     """A copy that fails or goes unobserved stops nothing; the start that follows a stop copies nothing."""
     events: list[str] = []
     monkeypatch.setattr(lifecycle, "restart_preflight", lambda *_a: True)
-    monkeypatch.setattr(lifecycle, "sync_package", lambda *_a: events.append("sync") or synced)
+    monkeypatch.setattr(lifecycle, "sync_package", lambda *_a, **_k: events.append("sync") or synced)
     monkeypatch.setattr(lifecycle, "down", lambda _config, **_kwargs: events.append("down") or True)
     monkeypatch.setattr(lifecycle, "up", lambda _config, *, sync, **_kwargs: events.append(f"up:{sync}") or True)
     config, _host = _fleet()
@@ -1193,6 +1193,8 @@ def test_install_repairs_its_own_unit_that_the_manager_could_not_load(monkeypatc
           '  *" is-active "*) echo active;; esac\nexit 0\n')
     _tool(tools, "loginctl", "echo yes\n")
     _install_here(monkeypatch, home, tools)
+    monkeypatch.setattr(lifecycle_units, "owned_listener_probe_shell",
+                        lambda *_a: loop_lookup_shell() + "dgxm_owned_listener_ready() { return 0; }\n", raising=False)
     config, _host = _fleet()
 
     assert lifecycle.install_systemd(config) is True
@@ -1240,8 +1242,8 @@ def test_an_install_refused_after_the_copy_never_says_nothing_changed(monkeypatc
 
 @pytest.mark.parametrize(("status", "line"), [
     (1, "The package there is up to date; no unit was changed and no Worker was stopped or started; after the fix, "),
-    (255, "The package there is up to date. How far the unit got is not known, so its Worker may run or be stopped; "),
-    (None, "The package there is up to date. How far the unit got is not known, so its Worker may run or be stopped; "),
+    (255, "The package there is up to date. It may still finish there, so its Worker may run or be stopped; "),
+    (None, "The package there is up to date. It may still finish there, so its Worker may run or be stopped; "),
 ])
 def test_an_install_on_the_commands_own_host_never_says_a_package_was_copied(monkeypatch, capsys, status, line):
     """Through the real sync step, which copies nothing there: that Worker runs the package the command runs from."""

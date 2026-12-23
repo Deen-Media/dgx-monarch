@@ -105,9 +105,11 @@ def _gen_proc_id(pid, born, boot):
     except (OSError, ValueError):
         return "unreadable", "unreadable"
     _loop = _raw.get("loop") if isinstance(_raw, dict) else None
-    if (not isinstance(_loop, dict) or _raw.get("version") != _gen_ledger_version
-            or str(_raw.get("boot_id", "")) != boot or str(_loop.get("pid")) != pid
-            or str(_loop.get("starttime")) != born):
+    if not isinstance(_loop, dict) or _raw.get("version") != _gen_ledger_version:
+        return "unpublished", "unpublished"
+    if str(_raw.get("boot_id", "")) != boot:
+        return "other_boot", "other_boot"
+    if str(_loop.get("pid")) != pid or str(_loop.get("starttime")) != born:
         return "unpublished", "unpublished"
     _value, _monarch = _loop.get("proc_id"), _loop.get("monarch")
     if _monarch is None:
@@ -276,7 +278,8 @@ def doctor_row(host_name: str,
             return FAIL, name, detail, "", False
         return WARN, name, detail, UNOBSERVED, False
     age = _age_s(fields)
-    if proc_id == worker_proc_id.UNPUBLISHED and age is not None and age < FRESH_LOOP_S:
+    if (proc_id in (worker_proc_id.UNPUBLISHED, worker_proc_id.OTHER_BOOT)
+            and age is not None and age < FRESH_LOOP_S):
         return WARN, name, (
             f"{detail}; this loop started {age:.0f} s ago and its record does not name it "
             f"yet, which it does within about {FRESH_LOOP_S:.0f} s of its start; a render "

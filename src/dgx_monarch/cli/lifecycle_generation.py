@@ -17,8 +17,12 @@ GENERATION_FORMAT = "DGXM_WORKER_GENERATION_V1"
 # The generation and installation helpers run on the host's system interpreter,
 # not on config.python_bin. The generation helper becomes the Worker unit's
 # ExecStartPre= line, and systemd needs an absolute path with no "~", while
-# python_bin may start with one. The quarantine and invalidate helpers must
-# still run while the Worker venv is broken or being replaced. The payloads
+# python_bin may start with one. The helpers do not need the Worker venv, so
+# one that is replaced under a running command does not end it. That command
+# does need the venv to start: the lifecycle lock around it (lifecycle_lock)
+# runs on config.python_bin, and with one that cannot start no helper under it
+# runs. The unit's ExecStartPre= line and the verified update's snapshot,
+# reservation and cleanup of a release slot take no such lock. The payloads
 # use only the standard library and parse under the Python 3.8 grammar; they
 # call str.removeprefix, so they need Python 3.9 or newer to run. The rendered
 # commands are part of the Worker unit bytes that update compares exactly

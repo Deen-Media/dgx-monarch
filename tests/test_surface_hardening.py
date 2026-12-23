@@ -248,7 +248,7 @@ def test_remote_systemd_unit_uses_managed_pythonpath(monkeypatch):
 
     responses = iter((
         subprocess.CompletedProcess([], 0, "UNIT_ABSENT\n", ""),
-        subprocess.CompletedProcess([], 0, "STATE=active\nLINGER=yes\n", ""),
+        subprocess.CompletedProcess([], 0, "STATE=active\nLISTENER=yes\nLINGER=yes\n", ""),
     ))
 
     def run_host(_config, _host, script, timeout=60):

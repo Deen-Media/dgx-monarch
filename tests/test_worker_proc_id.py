@@ -340,7 +340,39 @@ def test_a_record_from_another_boot_is_not_this_loops_id(held):
     _write_loop(held.home, {"pid": pid, "starttime": starttime,
                             "address": held.address, "proc_id": "0" * 16},
                 boot=BOOT)
-    assert _probe(held.address)["proc_id"] == worker_proc_id.UNPUBLISHED
+    assert _probe(held.address)["proc_id"] == "other_boot"
+
+
+def test_two_hosts_on_one_home_folder_are_told_so_and_not_told_to_restart(held, tmp_path):
+    """Each loop writes its record over the other's, so no restart can publish both ids."""
+    other = tmp_path / "other-host-proc"
+    (other / "4242").mkdir(parents=True)
+    (other / "sys/kernel/random").mkdir(parents=True)
+    (other / "sys/kernel/random/boot_id").write_text(BOOT + "\n", encoding="ascii")
+    (other / "4242/stat").write_text("4242 (python) S 1 " + "0 " * 17 + "777 " + "0 " * 30, encoding="ascii")
+    (other / "4242/cmdline").write_text("python", encoding="ascii")
+
+    def here() -> bool:
+        return actor_ledger.publish_loop(held.address, proc_id="1" * 16, monarch=DRIVER, home=str(held.home))
+
+    assert here() is True
+    assert _probe(held.address)["proc_id"] == "1" * 16
+    assert actor_ledger.publish_loop("tcp://192.0.2.9:26600", proc_id="2" * 16, monarch=DRIVER, loop_pid=4242,
+                                     proc_root=str(other), home=str(held.home)) is True
+    fields = _probe(held.address)
+    assert fields["proc_id"] == "other_boot"
+
+    # The refusal and Doctor's row name the shared home folder and offer no restart of the services.
+    problem, remedy = worker_proc_id.problem(fields)
+    status, _name, detail, _reason, _critical = _row(proc_id=fields["proc_id"], age_s="3600")
+    assert status == "FAIL"
+    for text in (problem + " " + remedy, detail):
+        assert "from another machine" in text and "share one home folder" in text
+        assert "dgxm restart" not in text and "restart the Worker" not in text
+
+    # The first loop's next write turns it round, so neither host's reading lasts.
+    assert here() is True
+    assert _probe(held.address)["proc_id"] == "1" * 16
 
 
 def test_no_ledger_at_all_reads_unpublished(held):
@@ -539,6 +571,8 @@ def test_every_host_dials_the_id_its_own_reading_carries():
     ({"gen": "abc", "proc_id": "bare"}, "`dgxm update`"),
     ({"gen": "abc", "proc_id": "unpublished"}, "render again"),
     ({"gen": "abc", "proc_id": "malformed"}, "render again"),
+    ({"gen": "abc", "proc_id": "other_boot"}, "give each host a home folder of its own"),
+    ({"gen": "abc", "proc_id": "other_boot"}, "`~/.local/state/dgx-monarch` on that host is writable and its disk has room"),
     ({"gen": "abc", "proc_id": "unreadable"}, "actor ledger file would not read (unreadable)"),
     ({"gen": "unknown", "error": "TimeoutExpired"}, "did not read it (TimeoutExpired)"),
     ({}, "did not read it (no reading)"),
@@ -589,7 +623,7 @@ def test_a_loop_serving_an_id_reads_ok_and_shows_it():
     assert detail.endswith(f"proc_id=5c4ab03463a91f07 running torchmonarch={TORCHMONARCH_PIN}")
 
 
-@pytest.mark.parametrize("value", ["bare", "unpublished", "malformed"])
+@pytest.mark.parametrize("value", ["bare", "unpublished", "other_boot", "malformed"])
 def test_a_listening_loop_that_publishes_no_id_fails_and_names_the_entry(value):
     status, _name, detail, reason, _critical = _row(proc_id=value)
     assert (status, reason) == (FAIL, "")
@@ -597,17 +631,19 @@ def test_a_listening_loop_that_publishes_no_id_fails_and_names_the_entry(value):
     assert worker_proc_id.ENTRY in detail
 
 
+@pytest.mark.parametrize("value", ["unpublished", "other_boot"])
 @pytest.mark.parametrize("age", ["25", "64"])
-def test_a_fresh_loop_whose_record_does_not_name_it_yet_is_a_warning_not_a_failure(age):
+def test_a_fresh_loop_whose_record_does_not_name_it_yet_is_a_warning_not_a_failure(age, value):
     """Doctor read FAIL for a loop that restarted 25 s ago and had not published yet,
-    and 0 failures 21 s later with nothing in between, on the pair."""
-    status, _name, detail, reason, critical = _row(proc_id="unpublished", age_s=age)
+    and 0 failures 21 s later with nothing in between, on the pair. After a reboot the
+    record in its place is one from the boot before."""
+    status, _name, detail, reason, critical = _row(proc_id=value, age_s=age)
     assert (status, reason, critical) == (WARN, "", False)
     assert f"started {age} s ago" in detail and "Re-run doctor in a minute" in detail
     assert listener_generation.FRESH_LOOP_S == 65.0
 
 
-@pytest.mark.parametrize(("value", "age"), [("unpublished", "65"), ("unpublished", "unknown"),
+@pytest.mark.parametrize(("value", "age"), [("unpublished", "65"), ("unpublished", "unknown"), ("other_boot", "65"),
                                             ("bare", "5"), ("malformed", "5")])
 def test_an_old_loop_or_a_record_that_names_it_wrongly_still_fails(value, age):
     status, _name, _detail, _reason, _critical = _row(proc_id=value, age_s=age)

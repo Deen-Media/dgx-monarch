@@ -3837,23 +3837,40 @@ sections after them list every change.
   answer in time too, except on a host where an old loop did not end; the
   driver's restart after a failed attach takes the same path. A stop now waits
   up to 182 s, past the 90 s a unit's stop can take, the actor reads before it,
-  the loop's own end and the actor sweep, and `dgxm down` and `dgxm restart` say
-  before each host's stop how long it can take.
+  the loop's own end and the actor sweep, and `dgxm down` and `dgxm restart`
+  say before each host's stop how long it can take.
 - `dgxm up`, `dgxm down`, `dgxm restart` and `dgxm install-service` give a
   Worker loop that was started without a unit up to 10 s to end after they tell
   it to stop, and go on as soon as it is gone; a loop that needed longer than
   0.5 s was reported as a failed stop, and `dgxm up` could take it for the new
   one. One that is still there is not killed and nothing is started beside it,
   an installed unit included: the message names the host and the process and
-  says what to do, and `dgxm restart` no longer reports that old loop as started
-  again. systemd still ends a unit's own loop, and kills it after the unit's stop
-  time. `dgxm up` says before each host's start how long it can take, 180 s at
-  most, and `dgxm install-service` 160 s, where both gave up after 60 s. A start
-  inside `dgxm update --verify`, which stopped the Workers before, keeps the 60 s
-  for each host, so a host that does not answer leaves time for the next one, and
-  with more than two hosts the update waits longer than 180 s for all of them.
-  The first update from 1.4.0 still runs under that release's own limit, 180 s
-  for the starts of all hosts together.
+  says what to do, and `dgxm restart` no longer reports that old loop as
+  started again. systemd still ends a unit's own loop, and kills it after the
+  unit's stop time. The new loop has 10 s to listen, where a start looked once
+  after 1.5 s, and `install-service` reports a unit active only when its loop
+  owns the listener. `dgxm up` and `dgxm install-service` say before each
+  host's start how long it can take, 185 s at most, where both gave up after 60
+  s, and neither reports a slow host as an unavailable transport or a failed
+  install. A start inside `dgxm update --verify`, which stopped the Workers
+  before, keeps the 60 s for each host, so a host that does not answer leaves
+  time for the next one, and with more than two hosts the update waits longer
+  than 180 s for all of them. The first update from 1.4.0 still runs under that
+  release's own limit, 180 s for the starts of all hosts together.
+- A line that a login shell prints, a missing Python at `cluster.python` and a
+  lifecycle lock that cannot be taken no longer read as a foreign unit: `up`,
+  `down`, `install-service` and `uninstall` name the cause, a home folder that
+  is itself a symbolic link included. A failed copy in `dgxm restart` names the
+  hosts whose package may already be new, and `dgxm uninstall` names the source
+  link it leaves behind. Two Worker hosts that share one home folder are told
+  so when an attach is refused (`other_boot`), where the advice was a restart
+  that could not help. An installation that guided setup made against an
+  existing checkout is no longer refused after a mount gave its disk another
+  device number ([TROUBLESHOOTING
+  #2](docs/TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach),
+  [#76](docs/TROUBLESHOOTING.md#76-an-operator-workflow-refuses-reports-unknown-or-leaves-worker-services-stopped),
+  [#90](docs/TROUBLESHOOTING.md#90-install-service-or-uninstall-refuses-an-existing-worker-unit),
+  [#113](docs/TROUBLESHOOTING.md#113-lifecycle-commands-refuse-with-policy_stale-after-a-policy-edit)).
 - `dgxm up`, `down` and `restart` read a user manager that fails a
   `daemon-reload`, or answers `systemctl --user show` without a load state,
   as no answer: the host reads UNKNOWN, nothing is stopped or started there,

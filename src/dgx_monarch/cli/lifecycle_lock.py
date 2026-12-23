@@ -34,20 +34,32 @@ def acquire_generation_lock(home,nonblocking=False): return acquire_dgxm_lock(ho
 """
 
 
+# The lock opens the home folder without following a link, so a home that is
+# itself a link ends every locked command: say that before the lock says only
+# "Not a directory". Not in the lock's own source, which is part of the bytes
+# of every installed unit.
+_HOME = r"""
+import pathlib
+home=pathlib.Path.home()
+if home.is_symlink() or not home.is_dir(): raise SystemExit('the home folder of this account is a symbolic link or not a folder, which Worker commands refuse; set the home of the account to the real path')
+"""
+
 _LOCK_CODE = (
     lifecycle_lock_source()
+    + _HOME
     + r"""
-import pathlib,subprocess,sys
-home=pathlib.Path.home(); fd=acquire_lifecycle_lock(home)
+import subprocess,sys
+fd=acquire_lifecycle_lock(home)
 raise SystemExit(subprocess.run(['/bin/bash','-s'],input=sys.stdin.buffer.read()).returncode)
 """
 )
 
 _GENERATION_LOCK_CODE = (
     lifecycle_lock_source()
+    + _HOME
     + r"""
-import pathlib,subprocess,sys
-home=pathlib.Path.home(); fd=acquire_lifecycle_lock(home)
+import subprocess,sys
+fd=acquire_lifecycle_lock(home)
 try: generation_fd=acquire_generation_lock(home,True)
 except (BlockingIOError,OSError,RuntimeError): print('UNKNOWN_GENERATION_FENCE'); raise SystemExit(75)
 raise SystemExit(subprocess.run(['/bin/bash','-s'],input=sys.stdin.buffer.read()).returncode)
@@ -56,9 +68,10 @@ raise SystemExit(subprocess.run(['/bin/bash','-s'],input=sys.stdin.buffer.read()
 
 _EXEC_CODE = (
     lifecycle_lock_source()
+    + _HOME
     + r"""
-import os,pathlib,sys
-home=pathlib.Path.home(); fd=acquire_lifecycle_lock(home); guard=home/sys.argv[1]
+import os,sys
+fd=acquire_lifecycle_lock(home); guard=home/sys.argv[1]
 if os.path.lexists(guard) and guard.is_symlink(): raise SystemExit(73)
 os.set_inheritable(fd,True); os.execvp(sys.argv[2],sys.argv[2:])
 """

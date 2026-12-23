@@ -26,7 +26,6 @@ from dgx_monarch.cli import (
     actor_sweep,
     lifecycle,
     lifecycle_scripts,
-    lifecycle_units,
     loop_lookup,
     update_worker_lifecycle,
 )
@@ -108,14 +107,17 @@ def loops(tmp_path, monkeypatch):
     def with_unit(on_stop: str = ":") -> Path:
         """Give the host a Worker unit and a user manager that answers; returns the record of its calls.
 
-        ``on_stop`` is what the manager does to the unit's own processes when it is told to stop the unit.
+        ``on_stop`` is what the manager does to the unit's own processes when it is told to stop the unit;
+        a restart starts a new loop.
         """
         unit = _unit(home, OWN_UNIT)
+        new = f"worker-python -m dgx_monarch.cli.worker_loop --address {host.address} >/dev/null 2>&1 </dev/null &"
         tools, calls = _manager(tmp_path, f"LoadState=loaded\\nFragmentPath={unit}\\nDropInPaths=\\n")
         manager = tools / "systemctl"
         manager.write_text(manager.read_text().replace(
-            'case " $* " in\n', f'case " $* " in *" stop "*) {on_stop};; esac\ncase " $* " in\n', 1))
+            'case " $* " in\n', f'case " $* " in *" stop "*) {on_stop};; *" restart "*) {new} :;; esac\ncase " $* " in\n', 1))
         _tool(tools, "loginctl", "echo yes\n")
+        _tool(tools, "journalctl", "exit 0\n")
         for name in ("pgrep", "pkill"):
             (tools / name).unlink()
         return calls
@@ -198,9 +200,9 @@ def test_a_start_starts_nothing_beside_an_old_loop_that_does_not_end(loops, monk
     assert lifecycle.up(loops.config, sync=False) is False
     assert time.monotonic() - began >= 1
     output = capsys.readouterr().out
-    assert f"worker: FAILED ({loops.config.hosts[0].address}, {by})" in output and "worker: up" not in output
+    assert "worker: up" not in output
     unit = "; systemd was told to stop its unit" if by == "systemd" else ""
-    assert f"    worker: an old Worker loop did not end, so no new one was started there{unit}\n" in output
+    assert f"  worker: FAILED (an old Worker loop is still there, so no new one was started{unit})\n" in output
     assert "actor sweep" not in output  # the start ended before it, so no sweep failed
     _still_there(output, old)
     assert loops.pids() == [old.pid]
@@ -222,9 +224,9 @@ def test_an_install_starts_its_unit_once_the_old_loop_is_gone(loops, capsys):
     assert lifecycle.install_systemd(loops.config) is True, capsys.readouterr().out
     assert 2 <= time.monotonic() - began < loop_lookup.LOOP_STOP_WAIT_S - 1
     assert old.wait(timeout=5) == 0 and "restart" in calls.read_text().split()
-    bound = lifecycle_units.INSTALL_RUN_TIMEOUT_S
+    bound = lifecycle_scripts.START_RUN_TIMEOUT_S
     assert loops.timeouts[-1] == bound
-    assert f"  worker: starting the Worker service (can take up to {bound} s)\n" in capsys.readouterr().out
+    assert f"  worker: installing the unit and starting it (can take up to {bound} s)\n" in capsys.readouterr().out
 
 
 def test_an_install_leaves_the_units_own_stuck_loop_to_systemd(loops, monkeypatch, capsys):
@@ -244,14 +246,15 @@ def test_an_install_starts_no_unit_beside_an_old_loop_that_does_not_end(loops, m
     old = loops.start("deaf")
     assert lifecycle.install_systemd(loops.config) is False
     output = capsys.readouterr().out
-    assert "worker: FAILED (the old Worker loop did not end)" in output
-    assert "in place and enabled and the old Worker loop was told to stop, but the unit was not started." in output
+    assert "worker: FAILED (an old Worker loop is still there, so the unit was not started)" in output
+    assert "in place and enabled; the unit was told to stop and was not started again." in output
     _still_there(output, old)
     assert "enable" in calls.read_text().split() and "restart" not in calls.read_text().split()
 
 
 @pytest.mark.parametrize(("lost", "line"), [
-    (subprocess.TimeoutExpired("ssh", 180), "the start did not answer within 180 s; it may have started the Worker"),
+    (subprocess.TimeoutExpired("ssh", 185), "the start did not answer within 185 s; it may "
+     "still finish there, so read dgxm status before you start it again"),
     (OSError("no ssh here"), "lifecycle transport unavailable"),
 ], ids=["no-answer-in-time", "no-transport"])
 def test_a_start_without_an_answer_says_what_it_may_have_done(loops, monkeypatch, capsys, lost, line):
@@ -279,7 +282,7 @@ def test_a_start_inside_an_update_that_gets_no_answer_leaves_time_for_the_next_h
     assert asked == [("worker", 60), ("worker-b", 60)]
     output = capsys.readouterr().out
     assert "  worker: starting the Worker (can take up to 60 s)\n" in output
-    assert "  worker: UNKNOWN (the start did not answer within 60 s; it may have started the Worker)\n" in output
+    assert "  worker: UNKNOWN (the start did not answer within 60 s; it may still finish there, " in output
 
 
 def test_the_starts_of_all_hosts_fit_into_the_limit_an_update_gives_them():
@@ -293,12 +296,11 @@ def test_the_starts_of_all_hosts_fit_into_the_limit_an_update_gives_them():
 
 
 def test_a_stop_run_and_a_start_run_leave_time_for_every_wait_in_them():
+    # An install takes the same run time as a start.
     waits = (lifecycle_scripts.UNIT_STOP_TIMEOUT_S, loop_lookup.LOOP_STOP_WAIT_S, actor_sweep.SWEEP_TIMEOUT_S)
     looks = 2 * (actor_sweep.BEFORE_STOP_TIMEOUT_S + 1)
     assert lifecycle_scripts.STOP_RUN_TIMEOUT_S >= sum(waits) + looks + 10
-    assert lifecycle_scripts.START_RUN_TIMEOUT_S >= sum(waits) + 30
-    # An install sweeps no actors.
-    assert lifecycle_units.INSTALL_RUN_TIMEOUT_S >= sum(waits[:2]) + 30
+    assert lifecycle_scripts.START_RUN_TIMEOUT_S >= sum(waits) + lifecycle_scripts.LISTENER_WAIT_S + 30
 
 
 @pytest.mark.parametrize("line", ["LOOP_STILL_THERE", "LOOP_STILL_THERE 12;reboot", "LOOP_STILL_THEREX 12", ""])

@@ -616,9 +616,15 @@ with bytecode reads and writes in that tree turned off. Strict acceptance
 checks each worker's live source set and loaded module origins on its own.
 
 Each Worker host also needs `/usr/bin/python3` (Python 3.9 or newer, standard
-library only): the Worker lifecycle helpers run on it, not on `python`, so they
-still work while that venv is broken or being replaced, and `dgxm doctor` checks
-that it starts and is new enough.
+library only): the Worker lifecycle helpers run on it, not on `python`, and
+`dgxm doctor` checks that it starts and is new enough. The commands themselves
+need `python` too, because their lock on the host runs on it. With a `python`
+that is missing or cannot be executed, `dgxm up`, `down`, `restart`,
+`install-service` and `uninstall` change nothing there and name
+`FAILED_WORKER_INTERPRETER`. One that starts and ends with an error changes
+nothing either: the first three name `FAILED_LIFECYCLE_LOCK`, the other two its
+exit code, each with its last error line. Repair the venv, or stop the Worker
+by hand with `systemctl --user stop dgxm-worker.service`.
 
 ## `[studio]` (optional)
 

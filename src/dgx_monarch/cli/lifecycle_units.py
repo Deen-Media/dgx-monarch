@@ -14,19 +14,26 @@ from .lifecycle_generation import invalidate_generation_command_shell
 from .lifecycle_host import (
     LifecycleResult,
     combine_result,
+    owned_listener_probe_shell,
     refuse_local_other_account,
     sync_verdict,
     transport_acknowledged,
 )
 from .lifecycle_managed import stderr_tail
-from .lifecycle_scripts import UNIT_STOP_TIMEOUT_S, start_checks_shell
+from .lifecycle_scripts import (
+    LISTENER_WAIT_S,
+    START_RUN_TIMEOUT_S,
+    no_verdict_detail,
+    start_checks_shell,
+    unit_listens_shell,
+)
 from .lifecycle_systemd import (
+    MANAGED_SRC_REL,
     MANAGER_VIEW_UNKNOWN,
     MANAGER_VIEW_UNKNOWN_DETAIL,
     UNIT_NAME,
     UNIT_REFUSALS,
     manager_unit_check_shell,
-    read_unit_state_shell,
 )
 from .lifecycle_systemd import systemd_worker_unit as _systemd_worker_unit
 from .lifecycle_systemd import unit_ownership_probe as _unit_ownership_probe
@@ -40,20 +47,38 @@ from .loop_lookup import (
     FOREIGN_ACCOUNT_LOOP,
     LOOKUP_UNKNOWN,
     LOOKUP_UNKNOWN_DETAIL,
-    LOOP_STOP_WAIT_S,
+    LOOP_STILL_THERE,
     loop_gone_shell,
     loop_notes,
 )
 from .worker_health import loop_regex
 
-# An install stops the unit it replaces and waits for a loop outside it, then starts the new one.
-INSTALL_RUN_TIMEOUT_S = 60 + UNIT_STOP_TIMEOUT_S + LOOP_STOP_WAIT_S
+_NOTE_VENDOR_DROPIN = "NOTE_VENDOR_DROPIN "
+# Printed by a removal that leaves the link guided setup or a verified update
+# published where a plain install has a folder.
+_LEFT_SOURCE_LINK = "LEFT_SOURCE_LINK"
+_LEFT_SOURCE_LINK_CHECK = f'if [ -L "$HOME/{MANAGED_SRC_REL}" ]; then echo {_LEFT_SOURCE_LINK}; fi\n'
+# An install whose run was lost: the script on the host does not end with it.
 _INSTALL_UNSEEN = (
-    "How far the unit got is not known, so its Worker may run or be stopped; read dgxm status, then rerun "
+    "It may still finish there, so its Worker may run or be stopped; read dgxm status, then rerun "
     "dgxm install-service."
 )
 
 _Answer = subprocess.CompletedProcess[str] | OSError | subprocess.TimeoutExpired
+
+
+def _refused(stdout: str) -> bool:
+    """Whether a unit script itself printed a refusal of the unit it found."""
+    return any(line.startswith((*UNIT_REFUSALS, "REFUSED_SETUP_UNIT")) for line in stdout.splitlines())
+
+
+def _exit_detail(result: subprocess.CompletedProcess[str]) -> str:
+    """How a script that printed no verdict ended: its exit and its last error line."""
+    if result.returncode in (126, 127):
+        return no_verdict_detail(result)
+    said = stderr_tail(result.stderr)
+    ended = "lifecycle transport exited 255" if result.returncode == 255 else f"exit {result.returncode}"
+    return ended + (f": {said}" if said else "")
 
 
 def _why_no_answer(probe: _Answer) -> str | None:
@@ -62,25 +87,22 @@ def _why_no_answer(probe: _Answer) -> str | None:
         return f"nothing within {probe.timeout:g} s"
     if isinstance(probe, OSError):
         return str(probe)
-    if probe.returncode in (probe_certainty.UNKNOWN_EXIT, 255):
-        said = stderr_tail(probe.stderr)
-        return f"exit {probe.returncode}" + (f": {said}" if said else "")
-    return None
+    return _exit_detail(probe) if probe.returncode in (probe_certainty.UNKNOWN_EXIT, 255) else None
 
 
-def _no_answer(probe: _Answer) -> str | None:
-    """The line for a host whose unit check gave no answer; None when it gave one.
+def _no_answer(probe: _Answer) -> str:
+    """The line for a host whose unit check gave no answer.
 
-    Only a line that starts with REFUSED_ refuses the unit. A host that is off,
-    whose Python is missing or whose lifecycle lock could not be taken says
-    nothing about its unit, so it must not read as one with a foreign unit.
+    A host that is off, that has no Python where the config says, or whose
+    lifecycle lock could not be taken says nothing about its unit, so it must
+    not read as one with a foreign unit.
     """
     why = _why_no_answer(probe)
-    if why is None and isinstance(probe, subprocess.CompletedProcess) and not any(
-            line.startswith("REFUSED_") for line in probe.stdout.splitlines()):
-        said = stderr_tail(probe.stderr) or "it printed no clear verdict"
-        why = f"exit {probe.returncode}: {said}"
-    return why and f"UNKNOWN (the unit check did not answer: {why}); nothing was changed there"
+    if why is None and isinstance(probe, subprocess.CompletedProcess):
+        why = _exit_detail(probe) if probe.returncode else "its output holds no verdict"
+        if probe.returncode and not (probe.stderr or "").strip():
+            why += ": it printed no clear verdict"
+    return f"UNKNOWN (the unit check did not answer: {why}); nothing was changed there"
 
 
 def _check_ended(lines: list[str]) -> tuple[LifecycleResult, str] | None:
@@ -94,8 +116,24 @@ def _check_ended(lines: list[str]) -> tuple[LifecycleResult, str] | None:
     return None
 
 
+def _unit_checked(probe: subprocess.CompletedProcess[str]) -> bool:
+    """Whether the ownership check found no unit, or one this lifecycle owns.
+
+    The check prints that word last, but for the notes of the distribution's
+    drop-ins. A line that a shell start-up file printed comes before it and
+    changes nothing, as in ``lifecycle_managed.probe_kind``.
+    """
+    said = [line.strip() for line in probe.stdout.splitlines()
+            if line.strip() and not line.startswith(_NOTE_VENDOR_DROPIN)]
+    return probe.returncode == 0 and said[-1:] in (["UNIT_ABSENT"], ["UNIT_OWNED"])
+
+
 def install_systemd(config: ClusterConfig) -> LifecycleResult:
-    """Install + enable a user systemd unit for the worker loop on each host; None when one did not confirm it."""
+    """Install, enable and start a user systemd unit for the worker loop on each host.
+
+    True only when every host's unit is active, its loop owns the listener and
+    lingering is on; None when a host did not confirm it.
+    """
     from . import lifecycle as lc
 
     if not transport_acknowledged(config, "install/start worker services"):
@@ -131,15 +169,13 @@ def install_systemd(config: ClusterConfig) -> LifecycleResult:
             ok = combine_result(ok, ended[0])
             print(f"  {host.name}: {ended[1]}; nothing was changed there")
             continue
-        # A vendor drop-in the manager lists is a note line beside the verdict, not a refusal.
-        notes = [line for line in probe_lines if line.startswith("NOTE_VENDOR_DROPIN ")]
-        verdict = "\n".join(line for line in probe_lines if line not in notes).strip()
-        if probe.returncode != 0 or verdict not in {"UNIT_ABSENT", "UNIT_OWNED"}:
-            unanswered = _no_answer(probe)
-            ok = combine_result(ok, None if unanswered else False)
-            print(f"  {host.name}: {unanswered or _unit_refusal(probe.stdout)}")
+        if not _unit_checked(probe):
+            refused = _refused(probe.stdout)
+            ok = combine_result(ok, False if refused else None)
+            print(f"  {host.name}: {_unit_refusal(probe.stdout) if refused else _no_answer(probe)}")
             continue
-        for note in dict.fromkeys(notes):
+        # A vendor drop-in the manager lists is a note line beside the verdict, not a refusal.
+        for note in dict.fromkeys(line for line in probe_lines if line.startswith(_NOTE_VENDOR_DROPIN)):
             print(f"  {host.name}: note: the distribution's drop-in {note.split(' ', 1)[1]} also shapes the unit")
         # A unit install is a mutation: fail-closed on an unobserved sync.
         synced = lc.sync_package(config, host)
@@ -169,37 +205,43 @@ systemctl --user daemon-reload >/dev/null 2>&1 || {{ echo {MANAGER_VIEW_UNKNOWN}
 systemctl --user enable {UNIT_NAME}
 echo UNIT_ENABLED
 {manager_unit_check_shell(refuse_dropins=True)}
-# The unit's own loop is systemd's to end, as in a start. A nohup loop from
-# `dgxm up` would hold the bind address and crash-loop the unit. Clear it
-# first to avoid EADDRINUSE (idempotent install).
+# A nohup loop from `dgxm up` would hold the bind address and crash-loop the
+# unit. Stop the unit's own loop first, as a start does: systemd gives it its
+# whole stop timeout, and what is left then is a loop of no unit.
+{owned_listener_probe_shell(host, pattern)}
 {loop_gone_shell(pattern)}
-echo LOOP_TOLD_TO_STOP
-systemctl --user stop {UNIT_NAME} 2>/dev/null || true
-dgxm_loop_gone FAILED_NOHUP_ACTIVE
+echo UNIT_STOP_SENT
+systemctl --user stop {UNIT_NAME} || true
+dgxm_loop_gone FAILED_STRAY_ACTIVE
 systemctl --user restart {UNIT_NAME}
 echo UNIT_RESTARTED
-sleep 1
-{read_unit_state_shell(UNIT_NAME)}
+{unit_listens_shell(UNIT_NAME)}
 if [ "$DGXM_UNIT_STATE" = unknown ]; then echo {MANAGER_VIEW_UNKNOWN}; exit 75; fi
 echo "STATE=$DGXM_UNIT_SAID"
+echo "LISTENER=$DGXM_UNIT_LISTENS"
 echo "LINGER=$(loginctl show-user "$USER" --property=Linger --value 2>/dev/null || echo unknown)"
+if [ "$DGXM_UNIT_LISTENS" != yes ]; then
+  journalctl --user -u {UNIT_NAME} -n 5 --no-pager 2>/dev/null || true
+fi
 """
-        print(f"  {host.name}: starting the Worker service (can take up to {INSTALL_RUN_TIMEOUT_S} s)", flush=True)
+        print(f"  {host.name}: installing the unit and starting it (can take up to {START_RUN_TIMEOUT_S} s)", flush=True)
         try:
             result = lc.run_on_host(
-                config, host, lc.locked_script(config.python_bin, script), timeout=INSTALL_RUN_TIMEOUT_S)
+                config, host, lc.locked_script(config.python_bin, script), timeout=START_RUN_TIMEOUT_S)
         except (OSError, subprocess.TimeoutExpired) as exc:
             ok = combine_result(ok, None)
             print(f"  {host.name}: UNKNOWN (the install did not confirm its end: {_why_no_answer(exc)})")
             print(f"    {package}. {_INSTALL_UNSEEN}")
             continue
-        state = linger = ""
+        state = listener = linger = ""
         for line in result.stdout.splitlines():
             if line.startswith("STATE="):
                 state = line.removeprefix("STATE=").strip()
+            if line.startswith("LISTENER="):
+                listener = line.removeprefix("LISTENER=").strip()
             if line.startswith("LINGER="):
                 linger = line.removeprefix("LINGER=").strip()
-        active = result.returncode == 0 and state == "active"
+        active = result.returncode == 0 and state == "active" and listener == "yes"
         if active and linger != "yes":
             ok = combine_result(ok, False)
             print(
@@ -213,9 +255,8 @@ echo "LINGER=$(loginctl show-user "$USER" --property=Linger --value 2>/dev/null 
         reached = (
             "The new unit file is in place and the unit was restarted, so its Worker may run"
             if "UNIT_RESTARTED" in lines
-            else "The new unit file is in place and enabled and the old Worker loop was told to stop, but the unit "
-            "was not started"
-            if "LOOP_TOLD_TO_STOP" in lines
+            else "The new unit file is in place and enabled; the unit was told to stop and was not started again"
+            if "UNIT_STOP_SENT" in lines
             else "The new unit file is in place and enabled, but the unit was not started and no loop was stopped"
             if "UNIT_ENABLED" in lines
             else "The new unit file is in place, but the unit was not enabled or started and no loop was stopped"
@@ -227,17 +268,17 @@ echo "LINGER=$(loginctl show-user "$USER" --property=Linger --value 2>/dev/null 
             print(f"  {host.name}: {ended[1]}")
             print(f"    {reached}; fix the host fault, then rerun dgxm install-service.")
             continue
-        if any(line.startswith(UNIT_REFUSALS) for line in lines):
+        if any(line.startswith(f"{LOOP_STILL_THERE} ") for line in lines):
+            ok = combine_result(ok, False)
+            print(f"  {host.name}: FAILED (an old Worker loop is still there, so the unit was not started)")
+            for note in loop_notes(result.stdout):
+                print(f"    {host.name}: {note}")
+            print(f"    {reached}.")
+            continue
+        if _refused(result.stdout):
             ok = combine_result(ok, False)
             print(f"  {host.name}: {_unit_refusal(result.stdout, after_sync=True)}")
             print(f"    {reached}; after the fix, rerun dgxm install-service.")
-            continue
-        if notes := loop_notes(result.stdout):
-            ok = combine_result(ok, False)
-            print(f"  {host.name}: FAILED (the old Worker loop did not end)")
-            print(f"    {reached}.")
-            for note in notes:
-                print(f"    {host.name}: {note}")
             continue
         if why := _why_no_answer(result):
             ok = combine_result(ok, None)
@@ -248,6 +289,11 @@ echo "LINGER=$(loginctl show-user "$USER" --property=Linger --value 2>/dev/null 
                   if ended_itself else f"    {package}. {_INSTALL_UNSEEN}")
             continue
         ok = combine_result(ok, active)
+        if result.returncode == 0 and state == "active" and not active:
+            print(f"  {host.name}: FAILED (the unit runs, but no loop of it was seen listening on {host.address} "
+                  f"within {LISTENER_WAIT_S} s; it stays enabled and running)")
+            print(f"    {result.stdout.strip()} {result.stderr.strip()}")
+            continue
         print(f"  {host.name}: systemd unit {'active' if active else 'FAILED'}")
         if not active:
             print(f"    {result.stdout.strip()} {result.stderr.strip()}")
@@ -281,11 +327,12 @@ def units_are_removable(config: ClusterConfig) -> LifecycleResult:
             ok = None
             print(f"  {host.name}: {_no_answer(exc)}")
             continue
-        if probe.returncode != 0 or probe.stdout.strip() not in {"UNIT_ABSENT", "UNIT_OWNED"}:
+        if not _unit_checked(probe):
             ended = _check_ended(probe.stdout.splitlines())
+            refused = ended is None and _refused(probe.stdout)
+            ok = combine_result(ok, False if refused else None)
             unanswered = f"{ended[1]}; nothing was changed there" if ended else _no_answer(probe)
-            ok = combine_result(ok, None if unanswered else False)
-            print(f"  {host.name}: {unanswered or _unit_refusal(probe.stdout)}")
+            print(f"  {host.name}: {_unit_refusal(probe.stdout) if refused else unanswered}")
     return ok
 
 
@@ -302,7 +349,8 @@ def uninstall_systemd(config: ClusterConfig) -> LifecycleResult:
                 config,
                 host,
                 lc.locked_script(
-                    config.python_bin, _unit_remove_script(legacy_unit), generation_fence=True),
+                    config.python_bin, _unit_remove_script(legacy_unit) + _LEFT_SOURCE_LINK_CHECK,
+                    generation_fence=True),
                 timeout=30,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
@@ -315,15 +363,18 @@ def uninstall_systemd(config: ClusterConfig) -> LifecycleResult:
                      else f"the unit removal ended with exit {result.returncode}")
             print(f"  {host.name}: UNKNOWN ({cause})")
             continue
-        removed = result.returncode == 0 and "DONE" in result.stdout
+        removed = result.returncode == 0 and "DONE" in result.stdout.splitlines()
         ok = combine_result(ok, removed)
         if removed:
             print(f"  {host.name}: unit removed")
             leftovers = _unit_removal_leftovers(result.stdout)
             if leftovers:
                 print(f"    left behind: {leftovers}")
-        elif "REFUSED" in result.stdout:
+            if _LEFT_SOURCE_LINK in result.stdout.splitlines():
+                print(f"    left behind: the source link ~/{MANAGED_SRC_REL}. With no unit beside it, the next "
+                      f"start or install refuses it; on that host, remove the link alone with: rm ~/{MANAGED_SRC_REL}")
+        elif _refused(result.stdout):
             print(f"  {host.name}: {_unit_refusal(result.stdout)}")
         else:
-            print(f"  {host.name}: FAILED removing unit")
+            print(f"  {host.name}: FAILED removing unit ({_exit_detail(result)})")
     return ok

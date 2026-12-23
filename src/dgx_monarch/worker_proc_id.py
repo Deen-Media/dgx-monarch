@@ -66,12 +66,13 @@ _VERSION = re.compile(r"[0-9][0-9A-Za-z.+!_-]{0,63}")
 # meaning they have for the listener generation.
 BARE = "bare"                # the holder's loop record has no id: an older release serves the bare URL
 UNPUBLISHED = "unpublished"  # no loop record names the process holding the listener
+OTHER_BOOT = "other_boot"    # the loop record is another machine's, or from before this one last started
 MALFORMED = "malformed"      # the holder's record carries something that is not an id
 UNREADABLE = "unreadable"    # the ledger file would not read
 NONE = "none"                # nothing holds the listener
 UNKNOWN = "unknown"          # the probe could not tell who holds it, or did not answer
 # Readings that are facts about the loop, as against a probe that saw nothing.
-DEFINITE = frozenset({BARE, UNPUBLISHED, MALFORMED})
+DEFINITE = frozenset({BARE, UNPUBLISHED, OTHER_BOOT, MALFORMED})
 # The wait after the throwaway message: enough for the link to reconnect, be
 # refused and be replaced. Monarch retried its reconnects about once a second
 # in the 2026-10-15 CPU logs.
@@ -150,6 +151,14 @@ def problem(fields: Mapping[str, Any]) -> tuple[str, str]:
                 "run the Worker services on this driver's release (`dgxm update`, or "
                 "`dgxm restart` on a plain install; for Workers in release slots see "
                 "docs/TROUBLESHOOTING.md #118), then render again")
+    if value == OTHER_BOOT:
+        return ("the loop record in its home folder is from another machine, or from before this one last "
+                "started (other_boot)",
+                "render again, which reads the record again. If it repeats, look whether two hosts share one "
+                "home folder: each then overwrites the other's loop record and Worker unit, and no restart "
+                "helps, so give each host a home folder of its own and run `dgxm up`. With separate home "
+                "folders, the Worker there cannot write its record, and its log says so: check that "
+                "`~/.local/state/dgx-monarch` on that host is writable and its disk has room")
     if value in (UNPUBLISHED, MALFORMED):
         return (f"no loop record publishes the id of the process holding its listener ({value})",
                 "render again, which reads the id again; if it repeats, restart the "

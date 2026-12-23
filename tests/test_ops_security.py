@@ -336,7 +336,7 @@ def test_systemd_unit_quotes_python_without_sed_interpolation(monkeypatch):
     monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
     results = iter((
         subprocess.CompletedProcess([], 0, "UNIT_ABSENT\n", ""),
-        subprocess.CompletedProcess([], 0, "STATE=active\nLINGER=yes\n", ""),
+        subprocess.CompletedProcess([], 0, "STATE=active\nLISTENER=yes\nLINGER=yes\n", ""),
     ))
     monkeypatch.setattr(
         lifecycle, "run_on_host",
@@ -611,7 +611,7 @@ def test_a_host_that_is_off_is_unknown_and_never_one_with_a_foreign_unit(
     assert "REFUSED_FOREIGN_UNIT" not in said.out + said.err and (named or "") in said.out
     assert asked == ["worker", "worker-b"]
     if command != "restart":
-        cause = {127: "exit 127: bash: line 1: python3: No such file or directory",
+        cause = {127: "FAILED_WORKER_INTERPRETER: the shell could not run cluster.python there",
                  1: "exit 1: it printed no clear verdict",
                  "a greeting": "exit 1: it printed no clear verdict"}.get(answer, "")
         assert f"worker: UNKNOWN (the unit check did not answer: {cause}" in said.out
@@ -623,7 +623,7 @@ def test_a_host_that_is_off_is_unknown_and_never_one_with_a_foreign_unit(
 def _install_ends(answer):
     """The end of an install's second script, which runs after the package went out."""
     if answer == "timeout":
-        raise subprocess.TimeoutExpired(["ssh", "worker"], 60, output=b"UNIT_PUBLISHED\n")
+        raise subprocess.TimeoutExpired(["ssh", "worker"], 185, output=b"UNIT_PUBLISHED\n")
     if answer == "no transport":
         raise OSError("no ssh here")
     if answer == 255:
@@ -645,7 +645,7 @@ def test_an_install_that_did_not_confirm_its_end_is_unknown_and_not_failed(monke
             return subprocess.CompletedProcess([], 0, "UNIT_ABSENT\n", "")
         if host.name == "worker":
             return _install_ends(answer)
-        return subprocess.CompletedProcess([], 0, "UNIT_RESTARTED\nSTATE=active\nLINGER=yes\n", "")
+        return subprocess.CompletedProcess([], 0, "UNIT_RESTARTED\nSTATE=active\nLISTENER=yes\nLINGER=yes\n", "")
 
     monkeypatch.setattr(lifecycle_systemd, "is_local", lambda _host: False)
     monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
@@ -661,6 +661,63 @@ def test_an_install_that_did_not_confirm_its_end_is_unknown_and_not_failed(monke
     assert ("no unit was changed" in said) is (answer == 75)
     assert ("its Worker may run or be stopped; read dgxm status" in said) is (answer != 75)
     assert "worker-b: systemd unit active" in said
+
+
+@pytest.mark.parametrize("found", ["UNIT_ABSENT", "UNIT_OWNED"])
+def test_a_line_a_login_shell_prints_does_not_make_a_unit_foreign(monkeypatch, capsys, found):
+    """The check's word comes last, whatever a start-up file printed before it or a note says after it."""
+    config = ClusterConfig(hosts=(HostConfig("worker", "tcp://192.0.2.2:26600"),), transport_security="trusted_fabric")
+    said = f"welcome to this host\n\n{found}\nNOTE_VENDOR_DROPIN /usr/lib/systemd/user/service.d/10-vendor.conf\n"
+    monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
+    monkeypatch.setattr(lifecycle, "run_on_host", lambda *_a, **_k: subprocess.CompletedProcess([], 0, said, ""))
+    copies: list[object] = []
+    monkeypatch.setattr(lifecycle, "sync_package", lambda *_a, **_k: copies.append(1) or False)
+
+    assert lifecycle.units_are_removable(config) is True
+    assert lifecycle.install_systemd(config) is False
+    assert copies == [1]
+    output = capsys.readouterr().out
+    assert "REFUSED" not in output and "worker: UNKNOWN" not in output
+    assert "note: the distribution's drop-in /usr/lib/systemd/user/service.d/10-vendor.conf" in output
+
+
+@pytest.mark.parametrize(("status", "said", "stderr", "named"), [
+    (0, "", "", "its output holds no verdict"),
+    (0, "UNIT_ABSENT\nsomething after it\n", "", "its output holds no verdict"),
+    (1, "", "RuntimeError: unsafe lock parent", "exit 1: RuntimeError: unsafe lock parent"),
+    (127, "welcome\n", "bash: line 2: /venv/bin/python: No such file or directory",
+     "FAILED_WORKER_INTERPRETER: the shell could not run cluster.python there"),
+])
+def test_an_answer_that_is_no_verdict_is_unknown_and_no_foreign_unit(monkeypatch, capsys, status, said, stderr, named):
+    config = ClusterConfig(hosts=(HostConfig("worker", "tcp://192.0.2.2:26600"),), transport_security="trusted_fabric")
+    monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
+    monkeypatch.setattr(lifecycle, "run_on_host",
+                        lambda *_a, **_k: subprocess.CompletedProcess([], status, said, stderr))
+    monkeypatch.setattr(lifecycle, "sync_package", lambda *_a, **_k: pytest.fail("the package was copied"))
+
+    assert lifecycle.units_are_removable(config) is None
+    assert lifecycle.install_systemd(config) is None
+    output = capsys.readouterr().out
+    assert output.count("worker: UNKNOWN (the unit check did not answer: ") == 2
+    assert output.count(named) == 2 and output.count("nothing was changed there") == 2
+    assert "REFUSED_FOREIGN_UNIT" not in output
+
+
+@pytest.mark.parametrize(("status", "said", "outcome", "line"), [
+    (0, "welcome\nDONE\n", True, "worker: unit removed"),
+    (0, "NOT DONE YET\n", False, "worker: FAILED removing unit (exit 0)"),
+    (1, "welcome to REFUSED_ACCESS\n", False, "worker: FAILED removing unit (exit 1: Failed to disable unit)"),
+    (1, "welcome\nREFUSED_FOREIGN_UNIT\n", False, "worker: REFUSED_FOREIGN_UNIT (the existing unit"),
+])
+def test_a_unit_removal_reads_the_scripts_own_lines_and_names_its_fault(
+    monkeypatch, capsys, status, said, outcome, line,
+):
+    config = ClusterConfig(hosts=(HostConfig("worker", "tcp://192.0.2.2:26600"),))
+    stderr = "Failed to disable unit" if status else ""
+    monkeypatch.setattr(lifecycle, "run_on_host",
+                        lambda *_a, **_k: subprocess.CompletedProcess([], status, said, stderr))
+    assert lifecycle.uninstall_systemd(config) is outcome
+    assert line in capsys.readouterr().out
 
 
 def test_uninstall_refuses_a_foreign_unit_before_stopping_or_clearing_anything(
@@ -772,7 +829,7 @@ def test_install_systemd_allows_exact_canonical_reinstall(monkeypatch):
     scripts: list[str] = []
     responses = iter((
         subprocess.CompletedProcess([], 0, "UNIT_OWNED\n", ""),
-        subprocess.CompletedProcess([], 0, "STATE=active\nLINGER=yes\n", ""),
+        subprocess.CompletedProcess([], 0, "STATE=active\nLISTENER=yes\nLINGER=yes\n", ""),
     ))
     monkeypatch.setattr(lifecycle, "sync_package", lambda *_args: True)
     monkeypatch.setattr(

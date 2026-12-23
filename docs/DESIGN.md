@@ -205,8 +205,11 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   (`worker_proc_id.py`) and records the id in its actor ledger loop record
   before it listens, with the torchmonarch version it imported. One account
   keeps one loop record per machine: the first live loop keeps it until it
-  exits, and a second loop writes nothing over it and says it could not
-  publish its id. Every writer of the ledger (the loop's publish, its
+  exits, and a second loop writes nothing over it and says it could not publish
+  its id. The record is a file in the account's home folder, as the Worker unit
+  is, so each host needs a home of its own. A record with another boot id reads
+  `other_boot`, and the attach refusal names a shared home folder as the case
+  that repeats. Every writer of the ledger (the loop's publish, its
   tracker, a sweep's prune) holds an exclusive `flock` on
   `actor-procs.json.lock` beside the ledger from its read to its write
   (`cli/actor_ledger_lock.py`), so two loops that start together cannot both
@@ -5544,9 +5547,13 @@ Seven seams are held outside the behavioral suite:
      systemd-backed when its user unit is installed, with a nohup fallback).
      `up` and `down` also sweep worker actor processes that outlived their
      client, by exact procfs identity, never by pattern. An outcome a host
-     did not confirm exits 75 (install-service and uninstall too), a definite failure 1. Mutating lifecycle
-     legs cooperate on the target user's per-host lock; its exact scope and
-     limitations are canonical in [INSTALL.md](INSTALL.md#guided-multi-node-setup).
+     did not confirm exits 75 (install-service and uninstall too), a definite
+     failure 1. A stop, a start and an install wait up to 10 s for the old loop
+     to end, never kill it, and start nothing beside one that is still there. A
+     start or an install counts only once the new loop owns the listener,
+     within 10 s. Mutating lifecycle legs cooperate on the target user's
+     per-host lock; its exact scope and limitations are canonical in
+     [INSTALL.md](INSTALL.md#guided-multi-node-setup).
    - `dgxm reap`: the same sweep on demand, including on a local-mode box
      with no `cluster.toml`; `--dry-run` prints the plan and signals nothing.
    - `dgxm update`: plain update refuses while ComfyUI runs or when any Worker
@@ -5564,9 +5571,10 @@ Seven seams are held outside the behavioral suite:
      checks (the loop lookup, another account's loop, the user manager's view
      after a checked daemon-reload) before it syncs the package, then installs
      and starts each host's Worker service as a systemd user unit, and fails a
-     host whose user lingering is off. It checks the manager's view again after
-     the reload and after the enable, before it stops or starts any loop on that
-     host, and a refusal there says how far the host got.
+     host whose unit's loop does not own its listener or whose user lingering
+     is off. It checks the manager's view again after the reload and after the
+     enable, before it stops or starts any loop on that host, and a refusal
+     there says how far the host got.
    - `dgxm diagnostics`: read-only capture of the driver's existing
      `/dgxm/telemetry` endpoint into a new private JSON file named by
      `--output`, bounded by duration, event count and bytes. It never attaches,

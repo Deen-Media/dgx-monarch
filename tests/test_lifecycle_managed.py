@@ -288,7 +288,24 @@ def test_local_setup_external_checkout_remains_usable(tmp_path, monkeypatch):
     assert (package / '__init__.py').read_text() == '# fixture\n'
 
 
-@pytest.mark.parametrize('damage', ['record', 'inode', 'unit', 'link', 'missing', 'symlink_record'])
+def test_local_setup_external_checkout_survives_a_disk_that_got_another_device_number(tmp_path, monkeypatch):
+    """NFS and btrfs number a mount when it is made, so the numbers setup recorded can differ after a reboot."""
+    import json
+
+    config, host, _package, _unit, txn = external_setup_layout(tmp_path, monkeypatch)
+    renumbered = 0
+    for name in ('transaction.json', 'verified.json'):
+        record = json.loads((txn / name).read_text())
+        for key in [key for key in record if key.endswith('_dev')]:
+            record[key] += 1
+            renumbered += 1
+        (txn / name).write_text(json.dumps(record))
+    assert renumbered == 4
+    result = run(managed_source_probe(config, host))
+    assert (result.returncode, result.stdout.strip()) == (0, 'MANAGED')
+
+
+@pytest.mark.parametrize('damage', ['record', 'inode', 'transaction', 'unit', 'link', 'missing', 'symlink_record'])
 def test_local_setup_external_checkout_needs_exact_proof(tmp_path, monkeypatch, damage):
     import json
 
@@ -300,6 +317,11 @@ def test_local_setup_external_checkout_needs_exact_proof(tmp_path, monkeypatch, 
     elif damage == 'inode':
         package.rename(package.with_name('old_package'))
         package.mkdir(mode=0o700)
+    elif damage == 'transaction':
+        old = txn.rename(txn.with_name('old_transaction'))
+        txn.mkdir(mode=0o700)
+        for name in ('transaction.json', 'verified.json'):
+            (old / name).rename(txn / name)
     elif damage == 'unit':
         unit.write_text(unit.read_text().replace('RestartSec=3', 'RestartSec=4'))
     elif damage == 'link':
