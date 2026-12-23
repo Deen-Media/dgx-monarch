@@ -296,7 +296,7 @@ def _driver_probe(host: str | None = None) -> tuple[str | None, bool]:
     addresses = doctor_mod._find_comfy_ports()
     if not host and (gap := comfy_ports.scan_gap(addresses)):
         print(f"note: {gap}, so this check can miss a ComfyUI that uses another port than 8188 or 8191. "
-              "If ComfyUI is stopped, run this again with --host and the address it uses", file=sys.stderr)
+              "Run this again with --host and the address it uses, whether it runs or is stopped", file=sys.stderr)
     return comfy_ports.driver_probe(host, addresses)
 
 

@@ -133,15 +133,14 @@ class SystemSetupServiceOps:
             candidates = comfy_ports.comfy_candidate_count()
         except Exception:
             return ActivitySnapshot(None, None, None)
-        if running is not None:
+        # A ComfyUI-shaped process counts as busy, whether or not its port answers yet.
+        if running is not None or (candidates is not None and candidates > 0):
             return ActivitySnapshot(True, None, None)
         # Confirming idle requires a complete process scan and answers from
         # every driver port. Otherwise render, lease and activity state remain
         # unobserved.
         if candidates is None or not observed:
             return ActivitySnapshot(None, None, None)
-        if candidates > 0:
-            return ActivitySnapshot(True, None, None)
         return ActivitySnapshot(False, False, 0)
 
     def ownership_snapshot(self) -> tuple[HostOwnership, ...]:

@@ -322,14 +322,14 @@ def test_top_uses_discovered_custom_port(monkeypatch):
 _PROBED = "http://127.0.0.1:8188/object_info/DGXMonarchInit"  # the address _confirm_raising probes
 
 
-def _confirm_raising(monkeypatch, error):
+def _confirm_raising(monkeypatch, error, **refused):
     from dgx_monarch.cli import comfy_ports, loopback_http
 
     def fake_urlopen(_url, timeout=1):
         raise error
 
     monkeypatch.setattr(loopback_http, "urlopen", fake_urlopen)
-    return comfy_ports._confirmed_driver("127.0.0.1:8188")
+    return comfy_ports._confirmed_driver("127.0.0.1:8188", **refused)
 
 
 def test_a_refused_port_is_a_definite_answer_and_a_timeout_is_not(monkeypatch):
@@ -337,14 +337,17 @@ def test_a_refused_port_is_a_definite_answer_and_a_timeout_is_not(monkeypatch):
 
     Setup and verified update turn "no confirmed driver" into
     `render_active=False, active_leases=0`. A timed-out probe is not evidence
-    for that; a refused connection is.
+    for that; a refused connection is, except at the address of a ComfyUI that
+    runs. A missing route is evidence there too.
     """
     import urllib.error
 
     refused = urllib.error.URLError(ConnectionRefusedError(111, "refused"))
+    missing = urllib.error.HTTPError(_PROBED, 404, "Not Found", {}, None)
     assert _confirm_raising(monkeypatch, refused) is False
-    assert _confirm_raising(monkeypatch, urllib.error.HTTPError(
-        _PROBED, 404, "Not Found", {}, None)) is False
+    assert _confirm_raising(monkeypatch, refused, refused=None) is None
+    assert _confirm_raising(monkeypatch, missing) is False
+    assert _confirm_raising(monkeypatch, missing, refused=None) is False
 
     # A body that cannot be read (a login page served as success, a cut answer) proves nothing.
     assert _confirm_raising(monkeypatch, ValueError("not json")) is None
@@ -485,7 +488,7 @@ def test_driver_probe_reports_whether_every_candidate_answered(monkeypatch):
 
     verdicts = {"127.0.0.1:8188": False, "127.0.0.1:8191": None}
     monkeypatch.setattr(
-        comfy_ports, "_confirmed_driver", lambda candidate: verdicts[candidate])
+        comfy_ports, "_confirmed_driver", lambda candidate, refused: verdicts[candidate])
     assert comfy_ports.driver_probe(None, tuple(verdicts)) == (None, False)
 
     verdicts["127.0.0.1:8191"] = False
@@ -559,3 +562,6 @@ def test_the_argparse_equals_form_of_the_port_flag_is_a_comfy_candidate():
     assert not looks_like_comfy(["python", "main.py", "--port="])
     assert not looks_like_comfy(["python", "main.py", "--port=0"])
     assert not looks_like_comfy(["python", "main.py", "--portable"])
+    # A shortened flag that ComfyUI takes, and one that it refuses because --preview-method fits as well.
+    assert looks_like_comfy(["python", "main.py", "--po", "8199"])
+    assert not looks_like_comfy(["python", "main.py", "--p", "4"])

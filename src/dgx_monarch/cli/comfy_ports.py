@@ -5,13 +5,24 @@ Diagnostics share this discovery path so each row probes the same candidates.
 """
 from __future__ import annotations
 
-import os
 import re
 import urllib.error
-from collections.abc import Iterable, Iterator
-from typing import Any
+from collections.abc import Iterable
 
 from . import loopback_http
+from .comfy_processes import (
+    argv_flag,
+    argv_port,
+    command_lines,
+    listening_ports,
+    looks_like_comfy,
+    pids_above,
+    process_listens_on,
+    runs_comfy,
+    same_user,
+    takes_any_port,
+)
+from .comfy_processes import comfy_candidate_count as comfy_candidate_count
 
 HOST_SHAPE = ("--host must be HOST:PORT with the port, such as 127.0.0.1:8188, or an IPv6 "
               "address in brackets such as [::1]:8188, with no user, path or query")
@@ -19,253 +30,13 @@ HOST_SHAPE = ("--host must be HOST:PORT with the port, such as 127.0.0.1:8188, o
 _HOST = re.compile(r"(?:\[([^\]]+)\]|[A-Za-z0-9][A-Za-z0-9._-]*):([0-9]{1,5})")
 
 _ALWAYS_ASKED = ("127.0.0.1:8188", "127.0.0.1:8191")  # whatever the process scan finds
+# A server that listens on one of these is reached at 127.0.0.1.
+_REACHED_AT_LOOPBACK = frozenset({"127.0.0.1", "localhost", "0.0.0.0", ""})  # noqa: S104 (read here, never bound)
 _INIT_NODE = "DGXMonarchInit"
 _INIT_CATEGORY = "DGX Monarch"
 _INIT_OUTPUT = "DGXM_MESH"
 _CONFIRM_TIMEOUT_S = 2.0
 _TELEMETRY_TIMEOUT_S = 5.0
-
-
-def _has_valid_port_flag(args: list[str]) -> bool:
-    """Accept a valid Comfy ``--port N`` or ``--port=N`` argument."""
-    return argv_flag(args, "--port") is not None and _argv_port(args) is not None
-
-
-def looks_like_comfy(cmdline: list) -> bool:
-    """Return whether a process is worth a Comfy-specific endpoint probe.
-
-    Most launchers expose ``ComfyUI`` in the checkout path.  The shipped
-    ``scripts/comfy-driver.sh`` first changes into that checkout, however, so
-    psutil sees only ``python main.py ... --port N``.  Admit that exact bare
-    script plus a valid port flag as a *candidate*, not a confirmation: callers
-    still require the pack's exact Init-node schema from Comfy's
-    ``/object_info/DGXMonarchInit`` endpoint.
-    """
-    args = [str(a) for a in cmdline or []]
-    main_args = [arg for arg in args if arg.endswith("main.py")]
-    return bool(main_args) and (
-        any("comfy" in arg.lower() for arg in args)
-        or ("main.py" in main_args and _has_valid_port_flag(args))
-    )
-
-
-def _holds_comfy_checkout(folder: str) -> bool:
-    return os.path.isdir(os.path.join(folder, "comfy")) and os.path.isfile(os.path.join(folder, "nodes.py"))
-
-
-def comfy_tree(pid: int) -> bool | None:
-    """Whether process ``pid`` runs ComfyUI from a ComfyUI checkout, or None when unreadable.
-
-    The script's folder, or the working folder a bare ``main.py`` runs from,
-    must hold ``comfy/`` and ``nodes.py`` beside it. ``looks_like_comfy`` admits
-    any ``python main.py --port N``, so this tells ComfyUI from another program.
-    """
-    try:
-        import psutil
-
-        process = psutil.Process(pid)
-        args = [str(arg) for arg in process.cmdline()]
-        cwd = str(process.cwd())
-    except Exception:
-        return None
-    scripts = [arg for arg in args if os.path.basename(arg) == "main.py"]
-    folders = {os.path.dirname(os.path.join(cwd, script)) for script in scripts} | {cwd}
-    return any(_holds_comfy_checkout(folder) for folder in folders)
-
-
-class _NeverRaised(Exception):
-    """Stands in for a psutil error class that a stub psutil lacks."""
-
-
-def comfy_candidate_count() -> int | None:
-    """Count Comfy-shaped processes, or return unknown on an incomplete scan.
-
-    A zombie, or a process that exits during the scan, cannot be ComfyUI, so
-    the scan skips it. A denied read, or a row the scan cannot classify, still
-    leaves the count unknown.
-    """
-    try:
-        import psutil
-
-        count = 0
-        for _process, args in _command_lines(psutil):
-            if args is None:
-                return None
-            count += looks_like_comfy(args)
-    except Exception:
-        return None
-    return count
-
-
-def _command_lines(psutil: Any) -> Iterator[tuple[Any, list[str] | None]]:
-    """Every live process with its command line, or with None where the read was denied."""
-    withheld = object()
-    zombie = getattr(psutil, "ZombieProcess", _NeverRaised)
-    gone = getattr(psutil, "NoSuchProcess", _NeverRaised)
-    denied = getattr(psutil, "AccessDenied", _NeverRaised)
-    for process in psutil.process_iter(["cmdline", "pid"], ad_value=withheld):
-        command = process.info.get("cmdline", withheld)
-        if command is withheld:
-            # psutil hands back ad_value for a zombie as well as for a denied
-            # read. A zombie exists for an instant whenever any subprocess on
-            # the box exits. Read the command line again to tell the two apart.
-            try:
-                command = process.cmdline()
-            except (zombie, gone):
-                continue
-            except denied:
-                yield process, None
-                continue
-        yield process, [str(arg) for arg in command] if isinstance(command, (list, tuple)) else []
-
-
-def _tcp_connections(process: Any) -> Iterable[Any]:
-    """A process's TCP sockets; psutil before 6.0 names the method ``connections``."""
-    read = getattr(process, "net_connections", None) or process.connections
-    return read(kind="tcp")
-
-
-def argv_flag(args: list[str], name: str) -> str | None:
-    """The value ComfyUI's argparse takes for a flag: ``name X`` or ``name=X``, the last one given.
-
-    None when the flag is absent, "" when it stands without a value.
-    """
-    value = None
-    for index, arg in enumerate(args):
-        if arg == name:
-            following = args[index + 1] if index + 1 < len(args) else ""
-            value = "" if following.startswith("-") else following
-        elif arg.startswith(f"{name}="):
-            value = arg[len(name) + 1:]
-    return value
-
-
-def _argv_port(args: list[str]) -> int | None:
-    """Return ComfyUI's configured port from argv, default 8188, or None if invalid."""
-    value = argv_flag(args, "--port")
-    try:
-        port = 8188 if value is None else int(value)
-    except ValueError:
-        return None
-    return port if 1 <= port <= 65535 else None
-
-
-def _same_user(proc: object) -> bool:
-    """True only when a process's effective UID matches this account."""
-    try:
-        uids_fn = getattr(proc, "uids", None)
-        uids = uids_fn() if callable(uids_fn) else getattr(proc, "info", {}).get("uids")
-    except Exception:
-        return False
-    if uids is None:
-        return False
-    effective = getattr(uids, "effective", uids[1] if isinstance(uids, (tuple, list)) and len(uids) > 1 else None)
-    return isinstance(effective, int) and effective == os.geteuid()
-
-
-def process_listens_on(pid: int, port: int) -> bool:
-    """True when ``pid``, or a process above or below it, owns a TCP LISTEN socket on ``port``.
-
-    A launcher that waits for ComfyUI and a helper that ComfyUI forked never
-    listen themselves; the ComfyUI they belong to does.
-    """
-    try:
-        import psutil
-
-        def listens(process) -> bool:
-            try:
-                return any(
-                    conn.status == psutil.CONN_LISTEN and conn.laddr and conn.laddr.port == port
-                    for conn in _tcp_connections(process)
-                )
-            except Exception:
-                return False
-
-        process = psutil.Process(pid)
-        return listens(process) or any(map(listens, (*process.parents(), *process.children(recursive=True))))
-    except Exception:
-        return False
-
-
-# Python options whose value is the next argument.
-_PYTHON_VALUE_OPTIONS = frozenset({"-W", "-X", "--check-hash-based-pycs"})
-
-
-def _starting_comfy_candidate(cmdline: object) -> bool:
-    """Admit a Python process whose own script is ``main.py``, before the checkout and the port are checked.
-
-    A launcher such as ``uv run`` or ``timeout``, a module that starts ComfyUI
-    after ``--``, and an editor or pager on the file all name ``main.py`` too,
-    and none of them ever opens the port.
-    """
-    args = [str(a) for a in cmdline or []] if isinstance(cmdline, (list, tuple)) else []
-    if not args or not os.path.basename(args[0]).lower().startswith("python"):
-        return False
-    rest = iter(args[1:])
-    for arg in rest:
-        if not arg.startswith("-"):
-            return os.path.basename(arg) == "main.py"
-        if arg in _PYTHON_VALUE_OPTIONS:
-            next(rest, None)
-        elif arg == "-" or (not arg.startswith(("--", "-W", "-X")) and set(arg) & {"c", "m"}):
-            return False  # a program from stdin, or code or a module, not a script
-    return False
-
-
-def starting_comfy_processes() -> tuple[tuple[int, int], ...]:
-    """Return ``(port, pid)`` pairs for same-user ComfyUI processes whose port nothing of theirs listens on yet."""
-    found: list[tuple[int, int]] = []
-    try:
-        import psutil
-
-        for proc in psutil.process_iter(["cmdline", "pid"]):
-            try:
-                cmdline = proc.info.get("cmdline")
-                pid = proc.info.get("pid")
-                if not isinstance(pid, int) or not _starting_comfy_candidate(cmdline):
-                    continue
-                if not _same_user(proc):
-                    continue
-                if any(
-                    conn.status == psutil.CONN_LISTEN and conn.laddr
-                    for conn in _tcp_connections(proc)
-                ):
-                    continue
-                port = _argv_port([str(arg) for arg in cmdline or []])
-                if port is not None and not process_listens_on(pid, port):
-                    found.append((port, pid))
-            except (psutil.Error, OSError):
-                continue
-    except Exception:
-        pass
-    return tuple(sorted(found))
-
-
-def starting_frontend_verdicts(
-    starting: Iterable[tuple[int, int]],
-    answered: set[int],
-    existing_labels: set[str],
-    warn_status: str,
-    *,
-    listens_on=process_listens_on,
-) -> list[tuple[str, str, str]]:
-    """Build unobserved frontend-skew verdicts for starting ComfyUI processes."""
-    verdicts: list[tuple[str, str, str]] = []
-    seen = set(existing_labels)
-    for port, pid in starting:
-        if port in answered and listens_on(pid, port):
-            continue
-        label = f"127.0.0.1:{port}"
-        if label in seen:
-            label = f"{label} (pid {pid})"
-        seen.add(label)
-        verdicts.append((
-            warn_status,
-            label,
-            f"unobserved: ComfyUI (pid {pid}) is starting and port {port} is not open yet, "
-            "so its served frontend is unknown; wait for it to finish starting and re-run doctor",
-        ))
-    return verdicts
 
 
 class ComfyAddresses(dict[str, int | None]):
@@ -274,15 +45,19 @@ class ComfyAddresses(dict[str, int | None]):
     ``gap`` says why the list may miss a ComfyUI, and is empty after a full
     process scan. A caller that acts on "no driver" must read it (``scan_gap``).
     ``others`` holds the addresses where only another account's process is known.
+    ``claimed`` holds the addresses that belong to a ComfyUI process that runs,
+    seen to listen there or not. A connection refused there means that it is
+    still starting or that it is elsewhere, never that no driver runs.
     """
 
     gap: str = ""
     others: frozenset[str] = frozenset()
+    claimed: frozenset[str] = frozenset()
 
 
 def _own_address(ips: set[str], port: int) -> str:
     """One address that reaches a server listening on ``ips``: 127.0.0.1 wherever that does."""
-    if ips & {"127.0.0.1", "0.0.0.0", ""}:  # noqa: S104 (read here, never bound)
+    if ips & _REACHED_AT_LOOPBACK:
         return f"127.0.0.1:{port}"
     ip = min(ips)
     if ip == "::":
@@ -290,28 +65,40 @@ def _own_address(ips: set[str], port: int) -> str:
     return f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
 
 
-def _listen_addresses(psutil: Any, process: Any, args: list[str]) -> tuple[set[str], bool]:
-    """Where to ask one ComfyUI-shaped process, and whether it is another account's.
+def _flag_ips(args: list[str]) -> set[str]:
+    """What the flags of a ComfyUI tell it to listen on; "" stands for every address."""
+    listen = argv_flag(args, "--listen")
+    return set(("127.0.0.1" if listen is None else listen).split(","))
 
-    ComfyUI serves on the port its flags name and on no other. A process that
-    listens there is asked nowhere else: a driver with an attached mesh also
-    listens for Monarch on the fabric address, and HTTP must not be sent there.
+
+def _flag_address(args: list[str]) -> str | None:
+    """Where the flags of a ComfyUI say it serves, once it is up; None for a port it refuses."""
+    port = argv_port(args)
+    return None if port is None else _own_address(_flag_ips(args), port)
+
+
+def _unplaced(unheard: dict[int, str | None], found: ComfyAddresses, served: set[str]) -> str:
+    """Why one of the ``unheard`` ComfyUI may be at an address that is not known here, or "".
+
+    ``unheard`` holds the address in the flags of each ComfyUI that was not seen to listen there, by pid, or
+    None for one that took any free port and was not seen to have one at 127.0.0.1. One address has one server,
+    so of two ComfyUI set to it only one answers. A helper that a ComfyUI forked has the same command line and
+    is none of its own.
     """
-    own = _argv_port(args)
-    listening: dict[int, set[str]] = {}
-    theirs = False
-    try:
-        for conn in _tcp_connections(process):
-            if conn.status == psutil.CONN_LISTEN and conn.laddr:
-                listening.setdefault(conn.laddr.port, set()).add(conn.laddr.ip)
-    except (psutil.Error, OSError):
-        # Another account's process hides its sockets; its flags still name the address.
-        theirs = not _same_user(process)
-        if own is not None:
-            listen = argv_flag(args, "--listen")
-            listening = {own: set(("127.0.0.1" if listen is None else listen).split(","))}
-    asked = {_own_address(listening[own], own)} if own in listening else {f"127.0.0.1:{port}" for port in listening}
-    return asked, theirs
+    alone: dict[str, int] = {}
+    for pid, address in unheard.items():
+        if address is None:
+            if not pids_above(pid) & set(found.values()):
+                return f"ComfyUI (pid {pid}) takes any free port, and the one it serves on is not known"
+        elif address in served:
+            if not process_listens_on(pid, port_of(address)):
+                return f"ComfyUI (pid {pid}) is set to {address}, where another ComfyUI listens"
+        elif all(unheard.get(above) != address for above in pids_above(pid)):
+            if address in alone:
+                return (f"ComfyUI (pid {alone[address]}) and ComfyUI (pid {pid}) are both set to {address}, "
+                        "where only one can answer")
+            alone[address] = pid
+    return ""
 
 
 def find_comfy_ports() -> ComfyAddresses:
@@ -320,24 +107,60 @@ def find_comfy_ports() -> ComfyAddresses:
     HTTP consumers confirm a Comfy-specific endpoint before acting; this
     process pass only makes custom ports and addresses available to those probes.
 
+    ComfyUI serves on the port its flags name and on no other. A process that
+    listens there is asked nowhere else: a driver with an attached mesh also
+    listens for Monarch on the fabric address, and HTTP must not be sent there.
+    One that does not is asked at the address of its flags as well: it may be
+    starting, in a container, or of an account that hides its sockets.
+
     The pid lets the @latest resolver use the process's cwd (a relative argv[0]
     must never resolve against doctor's cwd). ``_ALWAYS_ASKED`` is always listed
     (pid None unless found), even without psutil."""
     mine, theirs = ComfyAddresses(), ComfyAddresses()
+    served: set[str] = set()
+    unheard: dict[int, str | None] = {}  # ComfyUI processes not seen to listen where their flags say
     try:
         import psutil
 
-        for process, args in _command_lines(psutil):
+        for process, args in command_lines(psutil):
             if args is None:
                 mine.gap = "this account may not read the command line of every process"
-            elif looks_like_comfy(args):
-                addresses, foreign = _listen_addresses(psutil, process, args)
-                (theirs if foreign else mine).update(dict.fromkeys(addresses, process.info.get("pid")))
+                continue
+            pid = process.info.get("pid")
+            itself = runs_comfy(args, pid)
+            if not itself and not looks_like_comfy(args):
+                continue
+            try:
+                port, listening = argv_port(args), listening_ports(psutil, process)
+            except ProcessLookupError:
+                continue
+            if listening and port in listening:
+                address = _own_address(listening[port], port)
+                mine[address] = pid
+                served.add(address)
+                continue
+            mine.update(dict.fromkeys((f"127.0.0.1:{other}" for other in listening or ()), pid))
+            flagged = _flag_address(args)
+            if flagged is None:
+                # Its open ports are asked at 127.0.0.1 alone: elsewhere one can be Monarch's, which gets no HTTP.
+                asked = _flag_ips(args) & _REACHED_AT_LOOPBACK and any(
+                    ips & _REACHED_AT_LOOPBACK for ips in (listening or {}).values())
+                if itself and takes_any_port(args) and not asked:
+                    unheard[pid] = None
+                continue
+            if listening is None:
+                (mine if same_user(process) else theirs)[flagged] = pid
+            elif itself:
+                mine.setdefault(flagged, None)
+            if itself:
+                unheard[pid] = flagged
+        mine.gap = mine.gap or _unplaced(unheard, mine, served)
     except Exception as exc:  # the fixed pair still covers the defaults
         mine.gap = f"the process list could not be read ({type(exc).__name__})"
     found = {**dict.fromkeys(_ALWAYS_ASKED), **theirs, **mine}
     ordered = ComfyAddresses(sorted(found.items(), key=lambda item: (port_of(item[0]), item[0])))
     ordered.gap, ordered.others = mine.gap, frozenset(theirs.keys() - mine.keys())
+    ordered.claimed = frozenset(served.union(filter(None, unheard.values())))
     return ordered
 
 
@@ -386,17 +209,19 @@ def route_is_absent(error: BaseException, url: str) -> bool:
     return isinstance(error, urllib.error.HTTPError) and error.code in _ABSENT_ROUTE and error.geturl() == url
 
 
-def _confirmed_driver(candidate: str) -> bool | None:
+def _confirmed_driver(candidate: str, *, refused: bool | None = False) -> bool | None:
     """Confirm the pack's Init-node schema through Comfy's object-info endpoint.
 
     Return ``None`` when the answer proves nothing about the pack: a timeout or
     transport error, an HTTP error other than a missing route (a 401 or 403
     from a login layer, a 429, a 5xx from a busy server), an answer from
     another address after a redirect, an error page included, or a 200 whose
-    body is not JSON (a login page served as success, a cut body). Connection
-    refusal, a missing route (404, 410) answered by the probed address itself,
-    and a schema mismatch return ``False``. Callers publishing activity or
-    lease state must preserve this distinction.
+    body is not JSON (a login page served as success, a cut body). A missing
+    route (404, 410) answered by the probed address itself and a schema
+    mismatch return ``False``. A refused connection returns ``refused``: it
+    proves that nothing listens there, which is no driver unless a ComfyUI that
+    runs names the address. Callers publishing activity or lease state must
+    preserve this distinction.
     """
     import http.client
     import json
@@ -410,7 +235,7 @@ def _confirmed_driver(candidate: str) -> bool | None:
     except urllib.error.HTTPError as exc:
         return False if route_is_absent(exc, url) else None
     except urllib.error.URLError as exc:
-        return False if isinstance(exc.reason, ConnectionRefusedError) else None
+        return refused if isinstance(exc.reason, ConnectionRefusedError) else None
     except (TimeoutError, OSError, http.client.HTTPException):
         return None
     except Exception:
@@ -485,14 +310,17 @@ def driver_probe(host: str | None, addresses: Iterable[str]) -> tuple[str | None
 
     The second value is True if a driver confirmed or every candidate answered.
     A timeout leaves absence unproven; mutation callers must not treat that as an
-    idle host. So does a process scan with a ``gap``, unless the operator named
-    the ``host`` to ask in its place.
+    idle host. So does a connection refused at an address that a ComfyUI which
+    runs names: it is still starting, or in a container that publishes another
+    port. So does a process scan with a ``gap``, unless the operator named the
+    ``host`` to ask in its place.
     """
     candidates = [host] if host else []
     candidates.extend(addresses)
     observed = bool(host) or not scan_gap(addresses)
+    claimed: frozenset[str] = getattr(addresses, "claimed", frozenset())
     for candidate in dict.fromkeys(candidates):
-        confirmed = _confirmed_driver(candidate)
+        confirmed = _confirmed_driver(candidate, refused=None if candidate in claimed else False)
         if confirmed:
             return candidate, True
         observed = observed and confirmed is False

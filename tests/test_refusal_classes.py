@@ -163,7 +163,7 @@ NOT_REFUSAL_CLASSES = frozenset({
     # replaced. A lifecycle fault the identity gate reads as the fleet's, like
     # MeshAttachError, never a model or capacity refusal.
     "DefunctFleetError",
-    # cli/comfy_ports.py stands this in for a psutil error class a stub psutil
+    # cli/comfy_processes.py stands this in for a psutil error class a stub psutil
     # lacks (2026-10-27). Nothing raises it.
     "_NeverRaised",
     # The native-return latch error (2026-10-12) is raised by the driver after

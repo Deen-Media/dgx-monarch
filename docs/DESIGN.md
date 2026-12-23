@@ -6079,6 +6079,10 @@ dgx-monarch/
 │       ├── launcher.py         # managed local command ownership and publication
 │       ├── loopback_http.py    # the opener for reads of a server on this box,
 │       │                       #   which ignores the environment's proxy
+│       ├── comfy_ports.py      # the addresses where a local ComfyUI may answer,
+│       │                       #   and whether a driver with this pack is there
+│       ├── comfy_processes.py  # which processes are ComfyUI, what their flags
+│       │                       #   say and where they listen; sends no request
 │       ├── comfy_top.py        # foreground driver and owned dashboard supervisor
 │       ├── comfy_top_process.py # bounded owned-process signal and settlement helpers
 │       ├── comfy_top_signal.py # owned foreground signal observation and startup gate

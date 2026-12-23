@@ -28,12 +28,13 @@ from . import (
     xfuser_row,
 )
 from .advertised_address import hostname_row, unresolved_row
-from .comfy_ports import argv_flag, driver_candidates, port_of, scan_gap
-from .comfy_ports import comfy_tree as _comfy_tree
+from .comfy_ports import driver_candidates, port_of, scan_gap
 from .comfy_ports import find_comfy_ports as _find_comfy_ports
-from .comfy_ports import process_listens_on as _process_listens_on
-from .comfy_ports import starting_comfy_processes as _starting_comfy_processes
-from .comfy_ports import starting_frontend_verdicts as _starting_frontend_verdicts
+from .comfy_processes import argv_flag
+from .comfy_processes import comfy_tree as _comfy_tree
+from .comfy_processes import process_listens_on as _process_listens_on
+from .comfy_processes import starting_comfy_processes as _starting_comfy_processes
+from .comfy_processes import starting_frontend_verdicts as _starting_frontend_verdicts
 from .doctor_nccl import normalize_proto as _normalize_nccl_proto
 from .doctor_nccl import uses_ll as _uses_nccl_ll
 from .doctor_worker_context import env_failure_row, worker_context, worker_source_rows
@@ -110,7 +111,7 @@ def classify_frontend_skew(system: dict, resolve_latest=None) -> tuple[str, str]
         if tag == "latest":
             moving_target = True
             served = resolve_latest(owner_repo or spec) if resolve_latest else None
-        elif tag:
+        elif tag and tag != "prerelease":  # which prerelease ComfyUI took is not in its reply
             served = tag
     else:
         packages = system.get("comfy_package_versions")
@@ -234,9 +235,12 @@ def _frontend_skew_row() -> dict:
         status, detail = classify_frontend_skew(
             system, resolve_latest=_resolve_latest_frontend(comfy_dir))
         verdicts.append((status, candidate, detail))
-    # A ComfyUI that has not opened its port yet is unobserved, never "none running".
+    # A ComfyUI that has not opened its port yet is unobserved, never "none running". An answer on a port
+    # where no process was seen to listen is its own: it is in a container, or it came up just now.
+    seen = {port for port, pid in listening if pid is not None}
     verdicts.extend(_starting_frontend_verdicts(
-        starting, answered, {c for _, c, _ in verdicts}, _WARN, listens_on=_process_listens_on))
+        starting, answered, {c for _, c, _ in verdicts}, _WARN,
+        listens_on=lambda pid, port: port not in seen or _process_listens_on(pid, port)))
     if not verdicts and (gap := scan_gap(discovered)):
         return _row(_WARN, "frontend/backend skew",
                     f"unobserved: {gap}, and no ComfyUI answered on port 8188 or 8191, so whether one "

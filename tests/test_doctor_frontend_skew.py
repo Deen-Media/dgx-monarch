@@ -9,10 +9,12 @@ import socket
 import subprocess
 import sys
 import time
+from argparse import ArgumentParser
 from types import SimpleNamespace
 
 import pytest
 
+from dgx_monarch.cli.comfy_processes import argv_flag
 from dgx_monarch.cli.doctor import _FAIL, _OK, _WARN, classify_frontend_skew
 
 
@@ -115,9 +117,10 @@ def test_incomparable_versions_warn_not_fail(monkeypatch):
     ["main.py", "--front-end-version=Comfy-Org/ComfyUI_frontend@1.48.0"],
     ["main.py", "--front-end-version", "o/r@1.45.20", "--front-end-version=o/r@1.48.0"],
     ["main.py", "--front-end-version=o/r@1.45.20", "--front-end-version", "o/r@1.48.0"],
-], ids=["equals form", "equals form last", "two words last"])
+    ["main.py", "--front-end-v", "o/r@1.48.0"], ["main.py", "--front-end-version", "o/r@1.45.20", "--front-end-v=o/r@1.48.0"],
+], ids=["equals form", "equals form last", "two words last", "short", "short equals form last"])
 def test_the_flag_is_read_as_comfyui_reads_it(argv):
-    """argparse takes both spellings, and the last one given; the package beside it is not served."""
+    """argparse takes both spellings and a shortened name, and the last one given; the package beside it is not served."""
     status, detail = classify_frontend_skew(_system(argv=argv, installed="1.45.20"))
     assert status == _FAIL and detail.startswith("serving frontend 1.48.0")
 
@@ -131,13 +134,59 @@ def test_the_equals_form_of_latest_is_a_moving_target_too():
 
 @pytest.mark.parametrize("flags", [
     ["--front-end-root", "/srv/frontend"], ["--front-end-root=/srv/frontend"],
-    ["--front-end-root", "/srv/frontend", "--front-end-version", "o/r@1.45.20"],
+    ["--front-end-root", "/srv/frontend", "--front-end-version", "o/r@1.45.20"], ["--front-end-r", "/srv/frontend"],
 ])
 def test_a_frontend_folder_is_never_read_as_the_installed_package(flags):
     """ComfyUI serves the folder whatever the version flag says, and the folder names no version."""
     status, detail = classify_frontend_skew(_system(argv=["main.py", *flags], installed="1.45.20"))
     assert status == _WARN
     assert detail.startswith("could not determine served frontend version (served source: --front-end-root)")
+
+
+def _as_argparse_reads(args):
+    """What ComfyUI's flags mean to argparse, by name. SystemExit where it refuses them."""
+    parser = ArgumentParser()
+    parser.add_argument("--listen", nargs="?", const="")
+    for name in ("--port", "--preview-method", "--front-end-version", "--front-end-root"):
+        parser.add_argument(name)
+    for name in ("--list-feature-flags", "--cpu", "--lowvram"):
+        parser.add_argument(name, action="store_true")
+    return {"--" + name.replace("_", "-"): value for name, value in vars(parser.parse_args(args)).items()}
+
+
+@pytest.mark.parametrize("line", [
+    "", "--port 8195", "--po 8195", "--po=8195 --port 8196", "--port 8196 --po 8195", "--liste", "--liste 192.0.2.10 --cpu",
+    "--listen=192.0.2.10,::1", "--list-feature-flags --port 8195", "--preview-method auto --front-end-v o/r@1.2.3",
+    "--front-end-r /srv/frontend --front-end-version=o/r@latest", "--listen --front-end-ro=/srv/frontend",
+])
+def test_every_flag_is_read_as_argparse_reads_it(line):
+    """Beside the other flags of ComfyUI that begin with the same letters."""
+    read = _as_argparse_reads(line.split())
+    for name in ("--listen", "--port", "--front-end-version", "--front-end-root"):
+        assert argv_flag(["python", "main.py", *line.split()], name) == read[name], name
+
+
+@pytest.mark.parametrize("name", ["--listen", "--port", "--front-end-version", "--front-end-root"])
+def test_a_start_of_a_flag_that_comfyui_refuses_is_not_read(name):
+    """It fits two flags, so ComfyUI does not start with it and the command line is another program's."""
+    refused = []
+    for end in range(3, len(name) + 1):
+        try:
+            value = _as_argparse_reads([name[:end], "4"])[name]
+        except SystemExit:
+            value = None
+            refused.append(name[:end])
+        assert argv_flag(["python", "main.py", name[:end], "4"], name) == value, name[:end]
+    assert refused and value == "4"
+
+
+def test_the_newest_prerelease_is_not_read_as_a_version():
+    """The reply does not say which one ComfyUI took, and the installed package is not it."""
+    status, detail = classify_frontend_skew(
+        _system(argv=["main.py", "--front-end-version", "o/r@prerelease"], installed="1.45.20"),
+        resolve_latest=lambda repo: "1.45.20")
+    assert status == _WARN
+    assert detail.startswith("could not determine served frontend version (served source: o/r@prerelease)")
 
 
 def test_comfyuis_own_default_spelled_out_is_the_installed_package():
@@ -148,7 +197,7 @@ def test_comfyuis_own_default_spelled_out_is_the_installed_package():
 
 
 def test_looks_like_comfy_filter():
-    from dgx_monarch.cli.comfy_ports import looks_like_comfy as _looks_like_comfy
+    from dgx_monarch.cli.comfy_processes import looks_like_comfy as _looks_like_comfy
 
     assert _looks_like_comfy(["python", "/home/u/ComfyUI/main.py", "--port", "8195"])
     assert _looks_like_comfy(["python", "main.py", "--front-end-version",
@@ -319,7 +368,7 @@ def test_a_comfyui_that_answers_is_classified_whatever_the_folder_rule_says(monk
 
 
 def test_a_comfyui_tree_is_read_from_the_process(monkeypatch, tmp_path):
-    from dgx_monarch.cli import comfy_ports
+    from dgx_monarch.cli import comfy_processes
 
     tree, other = tmp_path / "ComfyUI", tmp_path / "app"
     for folder in (tree, other):
@@ -338,14 +387,14 @@ def test_a_comfyui_tree_is_read_from_the_process(monkeypatch, tmp_path):
 
     processes[4] = SimpleNamespace(cmdline=unreadable, cwd=unreadable)
     monkeypatch.setitem(sys.modules, "psutil", SimpleNamespace(Process=lambda pid: processes[pid]))
-    assert [comfy_ports.comfy_tree(pid) for pid in (1, 2, 3, 4)] == [True, True, False, None]
+    assert [comfy_processes.comfy_tree(pid) for pid in (1, 2, 3, 4)] == [True, True, False, None]
 
 
 def test_a_comfyui_that_has_not_opened_its_port_is_unobserved_not_absent(monkeypatch, tmp_path):
     """This account's ComfyUI still loading warns with its pid and port, never "no running ComfyUI"."""
     import os
 
-    from dgx_monarch.cli import comfy_ports, doctor
+    from dgx_monarch.cli import comfy_processes, doctor
 
     comfy_dir, other_dir = tmp_path / "ComfyUI", tmp_path / "other"
     for folder in (comfy_dir, other_dir):
@@ -392,7 +441,7 @@ def test_a_comfyui_that_has_not_opened_its_port_is_unobserved_not_absent(monkeyp
                  process(104, ["main.py", "--port", "8196"], other_dir)]
     row = row_for(outsiders)
     assert row["status"] == _OK and row["detail"].startswith("no running ComfyUI found")
-    assert comfy_ports.starting_comfy_processes() == ((8196, 104),)
+    assert comfy_processes.starting_comfy_processes() == ((8196, 104),)
 
     # A healthy instance hides neither a starting one on another port nor one on its own port.
     healthy = process(200, [script], comfy_dir, ports=(8188,))
@@ -448,7 +497,7 @@ def test_a_launcher_or_an_editor_that_names_main_py_is_not_a_starting_comfyui(
 
 
 def test_a_python_whose_own_script_is_main_py_is_the_only_starting_comfyui():
-    from dgx_monarch.cli.comfy_ports import _starting_comfy_candidate
+    from dgx_monarch.cli.comfy_processes import _starting_comfy_candidate
 
     for argv in (["python", "main.py"], ["/venv/bin/python3.12", "-u", "-X", "dev", "-Wignore", "/x/ComfyUI/main.py"],
                  ["python3", "-s", "-W", "error", "main.py", "--port", "8195", "-m", "-c"],
@@ -463,7 +512,7 @@ def test_a_process_above_or_below_a_listening_comfyui_is_not_starting(tmp_path, 
     """Real processes: only the one that nothing of its family listens for is starting."""
     import psutil
 
-    from dgx_monarch.cli import comfy_ports
+    from dgx_monarch.cli import comfy_processes
 
     go = tmp_path / "go"
     (comfy_folder / "main.py").write_text(
@@ -489,7 +538,7 @@ def test_a_process_above_or_below_a_listening_comfyui_is_not_starting(tmp_path, 
             assert time.monotonic() < deadline
             time.sleep(0.02)
         assert all(psutil.Process(pid).cmdline()[1] == "main.py" for pid in own)
-        starting = {pid for _port, pid in comfy_ports.starting_comfy_processes()} & own
+        starting = {pid for _port, pid in comfy_processes.starting_comfy_processes()} & own
         assert starting == (own if shape == "alone" else set())
     finally:
         os.killpg(main.pid, signal.SIGKILL)

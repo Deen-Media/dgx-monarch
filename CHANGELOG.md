@@ -4585,6 +4585,18 @@ sections after them list every change.
   ComfyUI stopped. When the process list cannot be read in full, a plain update
   now refuses with `activity_unknown`, and `--host` names the address
   ([TROUBLESHOOTING #70](docs/TROUBLESHOOTING.md#70-dgxm-update-gate-or-top-misses-a-comfyui-driver-on-a-custom-port)).
+- Fix: `dgxm update` no longer goes on while a ComfyUI is still starting, or
+  while one runs in a container that publishes another port than the one
+  inside. It took the refused connection for "ComfyUI is not running" and could
+  restart the Workers under that driver. It now refuses with `activity_unknown`
+  until the ComfyUI answers or is stopped, also when two ComfyUI are set to one
+  address, where only one can answer, and when one took any free port with
+  `--port 0` and that port is not known. So do `dgxm update --verify` and
+  guided setup where they counted no ComfyUI process ([TROUBLESHOOTING #70](docs/TROUBLESHOOTING.md#70-dgxm-update-gate-or-top-misses-a-comfyui-driver-on-a-custom-port)).
+- Fix: the `frontend/backend skew` row of `dgxm doctor` reads a shortened flag
+  such as `--front-end-v`, where it judged the installed package and could say
+  ok while another frontend was served, and no longer reads `@prerelease` as a
+  version ([TROUBLESHOOTING #19](docs/TROUBLESHOOTING.md#19-blank-comfyui-canvas-grid-renders-no-menusidebar-after-an-update)).
 - Fix: a second ComfyUI without this pack, or another program on port 8188 or
   8191, no longer hides the healthy driver's `mesh` row or makes `dgxm status`
   exit 75 ([TROUBLESHOOTING #65](docs/TROUBLESHOOTING.md#65-dgxm-status-and-dgxm-doctor-are-green-and-every-attach-still-fails)).

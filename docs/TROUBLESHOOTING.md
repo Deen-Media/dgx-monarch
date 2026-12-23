@@ -1769,20 +1769,22 @@ Pin the frontend version in persistent launchers; doctor warns on `@latest`
 even while the versions match. The row reads `unobserved` (a WARN) when a
 ComfyUI it found, named by pid and port, did not answer `/system_stats` within
 2 s, or answered with a reply it could not read: the served frontend is then
-unknown, so run doctor again once ComfyUI answers. For a process that gives
-no reading, only one that runs from a ComfyUI checkout (`comfy/` and
+unknown, so run doctor again once ComfyUI answers. For a process
+that gives no reading, only one that runs from a ComfyUI checkout (`comfy/` and
 `nodes.py` beside its `main.py`) counts as found; another program started as
 `python main.py --port N` stays out of the row. A reply that carries ComfyUI's
 `system` field is always read, wherever the process runs from. Since 1.5.0 the
 row reads the launch flags as ComfyUI does: `--front-end-version X` and
-`--front-end-version=X`, the last one given, and `--front-end-root`, which
-serves a folder whatever the version flag says. A folder names no version, so
-the row then warns that it could not determine the served one; compare that
-build with `required_frontend_version` yourself. Before, the spelling with `=`
-and the folder were read as the installed package, and the row could say that
-the versions match. A ComfyUI of this account that is still starting and has
-not opened its port reads `unobserved` too, with its pid and port: wait until
-it serves, then run doctor again.
+`--front-end-version=X`, a shortened name such as `--front-end-v`, the last one
+given, and `--front-end-root`, which serves a folder whatever the version flag
+says. A folder names no version, and neither does `@prerelease`, so the row
+then warns that it could not determine the served one; compare that build with
+`required_frontend_version` yourself. Before, the spelling with `=`, the
+shortened name and the folder were read as the installed package, and the row
+could say that the versions match. A ComfyUI of this account that runs while
+its port is not open reads `unobserved` too, with its pid and port: it is still
+starting, or it is in a container that publishes another port. Wait until it
+serves, then run doctor again.
 
 ## 20. "value... is not available" on a DGX Monarch node after an update
 
@@ -5441,35 +5443,39 @@ live driver; they are owned separately.
 than 8188 or 8191, or with `--listen` and one address of the box, but an old
 CLI falls back to 8188, or `dgxm update` does not refuse while that driver is
 live. Or no ComfyUI runs, the shell has an `http_proxy`, and the update refuses
-with `activity_unknown` all the same.
+with `activity_unknown` all the same. Or the update goes on while a ComfyUI is
+still starting, or while one runs in a container that publishes another port
+than the one inside.
 
 **Cause:** the shipped launcher changes into the ComfyUI checkout before it
 runs `python main.py --port N`, so process inspection sees the bare relative
 script name, not a path containing `ComfyUI`. Older discovery discarded that
 process before probing its listening port.
 
-Three more causes were there until 1.5.0. The CLI asked every port at
-127.0.0.1, where a ComfyUI that listens on one other address does not answer.
-With psutil older than 6.0 it found no custom port at all. And it sent its
-requests through the proxy of the environment.
+Four more causes were there until 1.5.0. The CLI asked every port at 127.0.0.1,
+where a ComfyUI that listens on one other address does not answer. With psutil
+older than 6.0 it found no custom port at all. It sent its requests through the
+proxy of the environment. And it took a refused connection for "no driver"
+although a ComfyUI process was there.
 
 **Fix:** update dgx-monarch. Discovery admits the bare `main.py ... --port N`
 shape as a candidate only. It confirms the pack through ComfyUI's stock
 `/object_info/DGXMonarchInit` endpoint and requires the exact Init node name,
 category and output type, so an unrelated `main.py` listener or any HTTP 200
 or 503 is not enough. Only a missing route (404 or 410) answered by the probed
-address itself, a refused connection or another schema shows the pack absent:
-any other HTTP error, such as a 401 or 403 from a login layer or a server
-error, and an answer from another address after a redirect, a 404 there
-included, show nothing, so `dgxm update`, with or without
-`--verify`, and guided setup refuse with `activity_unknown` until every
-probed port answers plainly or ComfyUI is stopped. `gate` and `top` then use `/dgxm/telemetry` only to rank
-confirmed instances by live workers; a cold telemetry timeout or a valid 503
-does not hide a confirmed driver, and `update` does not wait on that slower
-endpoint. Since 1.5.0 each driver is asked at an address it listens on:
-127.0.0.1 where that reaches it, else the address `--listen` names, and always
-directly, whatever proxy the environment names. A ComfyUI of another account on
-the box, whose sockets yours may not read, is asked at the `--listen` and
+address itself, another schema, or a refused connection at an address that no
+running ComfyUI names shows the pack absent: any other HTTP error, such as a
+401 or 403 from a login layer or a server error, and an answer from another
+address after a redirect, a 404 there included, show nothing, so `dgxm update`,
+with or without `--verify`, and guided setup refuse with `activity_unknown`
+until every probed port answers plainly or ComfyUI is stopped. `gate` and `top`
+then use `/dgxm/telemetry` only to rank confirmed instances by live workers; a
+cold telemetry timeout or a valid 503 does not hide a confirmed driver, and
+`update` does not wait on that slower endpoint. Since 1.5.0 each driver is
+asked at an address it listens on: 127.0.0.1 where that reaches it, else the
+address `--listen` names, and always directly, whatever proxy the environment
+names. A ComfyUI of another account on the box, whose sockets yours may not
+read, is asked at the `--listen` and
 `--port` of its command line, and an update or guided setup refuses while it
 runs. The other commands ask another account's only on port 8188 or 8191 of
 127.0.0.1, so on any other port its state does not show in your `dgxm status`
@@ -5485,6 +5491,36 @@ with `activity_unknown` as well, but prints no such note, and `--host` does not
 help it: it needs a process list it can read in full. `dgxm gate --host
 127.0.0.1:N` and `dgxm top --host 127.0.0.1:N` take an address too. Stop
 ComfyUI before rerunning an update that refuses the live driver.
+
+A ComfyUI process that is refused at the address its flags name is unknown,
+not absent: it is still starting, or it is in a container whose published
+port differs from the one inside. So is one that shares that address with
+another ComfyUI, as two containers with the same port inside do, since only
+one of them can answer there. So is one started with `--port 0` when the port
+it took is not known: it is not open yet, your account may not see it, or
+`--listen` names only addresses that 127.0.0.1 does not reach. `dgxm update`,
+with or without `--verify`, and guided setup then refuse. `pgrep -af main.py`
+lists the process. Wait until it is up, or stop it, then run the command
+again.
+
+`--host` with the published port asks the ComfyUI in the container. For
+`--port 0`, give the address and the port it took, which `ss -ltnp` shows for
+your own processes; ComfyUI itself prints port 0. The update refuses when the
+ComfyUI there has this pack. When it has not, a plain update goes on for a
+shared address and for `--port 0`, where the note before the refusal names
+the process. It does not go on while a connection to the address in the flags
+is refused.
+
+The folder of another account's process cannot be read. Its `main.py` is
+taken for ComfyUI when the command line names ComfyUI, or when it is plain
+`python main.py` with `--listen` or `--port`. Some are still missed, so stop
+every ComfyUI you know of before an update: one in a container while a server
+that is not ComfyUI answers at the address in its flags; one of another
+account that runs as plain `python main.py` without those flags, or from a
+path that does not name ComfyUI, such as `/app/main.py`, unless it answers on
+port 8188 or 8191 of 127.0.0.1; one that `python -m` starts, as a debugger
+does, until it has opened its port; and one started with `--port 0` that is
+still starting while a custom node already serves at 127.0.0.1.
 
 ## 71. Pipeline/Fleet refuses `batch_index`, or a chained sampler refuses inherited waiver provenance
 
@@ -5688,8 +5724,13 @@ source deployment, then use verified update where it applies, or retire or move
 the legacy managed source by hand, before retrying. `config_lock_unavailable`
 means another cooperating config operation is active or the private lock state
 is unsafe; let the operation finish or inspect that state, and do not run
-competing config writers. `service_activity_unknown` means process enumeration
-was incomplete, and `service_ownership_unknown` means setup could not prove the
+competing config writers. `service_activity_busy` means that a ComfyUI with
+this pack answers, or that a process that looks like ComfyUI runs, whether it
+answers yet or not; stop it first. `service_activity_unknown` means process
+enumeration was incomplete, or a ComfyUI that setup does not count, such as one
+started as plain `python main.py`, gave no definite answer
+([#70](#70-dgxm-update-gate-or-top-misses-a-comfyui-driver-on-a-custom-port)),
+and `service_ownership_unknown` means setup could not prove the
 exact source or unit it would change; neither authorizes config publication.
 `verification_unknown` means doctor or smoke transport, evidence or cleanup was
 incomplete after apply. In that state setup leaves the config and Worker
