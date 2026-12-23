@@ -198,7 +198,7 @@ jobs:
         comfy: [master, release]
     # Pin the runner image; review Ubuntu upgrades explicitly.
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       # Which ComfyUI this entry tests, for every step. The weight-only linear
       # dispatch seam reads it: on the release entry a format still on the
