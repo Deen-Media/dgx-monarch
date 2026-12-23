@@ -5523,6 +5523,14 @@ sections after them list every change.
 - Studio's parity baseline counts (18 nodes, 66 graphs) are the release's
   own pinned numbers, where the inventory recounted them from the working
   tree and so could never differ from it.
+- Studio's build tool Vite moves from 7.3.7 to 7.3.8, which fixes a critical
+  fault in Vite's development server: exposed to the network, it lets others
+  run code on that machine
+  ([GHSA-p4f5-76q4-ffq7](https://github.com/advisories/GHSA-p4f5-76q4-ffq7)).
+  Users were not exposed: the package ships the built files and not that
+  server, and `npm run dev` binds 127.0.0.1. The built files are the same, byte
+  for byte. In a checkout with `studio/node_modules`, run `npm ci` in
+  `studio/`.
 - The repository tools say what they could not do: `tools/fp8_paths.py` exits 1
   with no prediction for a file or folder it cannot read or find,
   `tools/h3_image_row_check.py` refuses a rank count below 1 in `--world`, and
