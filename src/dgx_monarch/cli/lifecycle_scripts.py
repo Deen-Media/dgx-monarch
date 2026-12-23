@@ -18,19 +18,46 @@ from .lifecycle_managed import managed_start_guard
 from .lifecycle_systemd import (
     MANAGER_VIEW_UNKNOWN,
     manager_unit_check_shell,
+    read_unit_state_shell,
     systemd_worker_unit,
     unit_ownership_probe,
 )
-from .loop_lookup import CLEARED_FAILED_UNIT, FOREIGN_ACCOUNT_LOOP, LOOKUP_UNKNOWN, loop_lookup_shell
+from .loop_lookup import (
+    CLEARED_FAILED_UNIT,
+    FOREIGN_ACCOUNT_LOOP,
+    LOOKUP_UNKNOWN,
+    LOOP_STOP_WAIT_S,
+    loop_gone_shell,
+    loop_lookup_shell,
+)
 
 # Printed by a stop script just before its first change.
 STOP_BEGAN = "STOP_BEGAN"
+# A start script that prints one of these ends there, before its actor sweep.
+START_ENDED_EARLY = (FOREIGN_ACCOUNT_LOOP, "FAILED_SOURCE_LAYOUT", "POLICY_STALE", "FAILED_GENERATION_INVALIDATION",
+                     "FAILED_STRAY_ACTIVE", "FAILED_NOHUP_ACTIVE")
 # The longest a Worker unit's stop can wait: the legacy unit sets no
 # TimeoutStopSec, so systemd's default of 90 s applies (setup and update units
-# set 20 s, the hardened unit 30 s). A stop script's run must outlast it and the
-# actor sweep that follows, or a hung Worker always ends as a run timeout.
+# set 20 s, the hardened unit 30 s). A stop script's run must outlast it, the
+# two actor reads before it (idle, and what the stop will end), the wait for the
+# loop and the actor sweep that follows, or a hung Worker always ends as a run
+# timeout.
 UNIT_STOP_TIMEOUT_S = 90
-STOP_RUN_TIMEOUT_S = UNIT_STOP_TIMEOUT_S + actor_sweep.SWEEP_TIMEOUT_S + 15
+STOP_RUN_TIMEOUT_S = (UNIT_STOP_TIMEOUT_S + 2 * (actor_sweep.BEFORE_STOP_TIMEOUT_S + 1) + LOOP_STOP_WAIT_S
+                      + actor_sweep.SWEEP_TIMEOUT_S + 15)
+# A start stops the old Worker the same way first. The rest is the new one's
+# start and readiness look, or the cleanup of a start that failed.
+START_RUN_TIMEOUT_S = UNIT_STOP_TIMEOUT_S + LOOP_STOP_WAIT_S + actor_sweep.SWEEP_TIMEOUT_S + 35
+# A start inside a verified update stops nothing: the update confirmed the stop
+# before. The updater also limits the starts of all hosts together, and one from
+# an earlier release allows 180 s, so a host that never answers must leave time
+# for the next.
+UPDATE_START_RUN_TIMEOUT_S = 60
+
+
+def start_run_timeout_s(generation: str | None) -> int:
+    """How long one host's start may run; only a verified update passes a generation."""
+    return START_RUN_TIMEOUT_S if generation is None else UPDATE_START_RUN_TIMEOUT_S
 
 
 def clear_failed_unit_shell(unit_name: str) -> str:
@@ -41,7 +68,7 @@ def clear_failed_unit_shell(unit_name: str) -> str:
   fi"""
 
 
-def start_checks_shell(pattern: str, unit_name: str) -> str:
+def start_checks_shell(pattern: str, unit_name: str, *, replaces_unit: bool = False) -> str:
     """Everything a start refuses on, checked before it changes anything.
 
     The same text runs in a start, before its generation marker or any loop
@@ -50,6 +77,8 @@ def start_checks_shell(pattern: str, unit_name: str) -> str:
     process lookup that fails, another account's loop on the address, and,
     for a unit, the manager running it from another file or with a drop-in it
     lists. The manager is reloaded first, so it reads what the start will.
+    ``replaces_unit``, for an install, admits this lifecycle's own unit when
+    the manager could not load it: the install writes a new one.
     """
     quoted = shlex.quote(pattern)
     return loop_lookup_shell() + f"""
@@ -68,7 +97,7 @@ if [ -f "$UNIT" ] || [ -L "$UNIT" ]; then
     echo {MANAGER_VIEW_UNKNOWN}
     exit 75
   fi
-{manager_unit_check_shell(refuse_dropins=True)}
+{manager_unit_check_shell(refuse_dropins=True, broken_ok=replaces_unit)}
 fi
 """
 
@@ -98,13 +127,9 @@ if [ -f "$UNIT" ] && ! grep -Fqx -- {directive} "$UNIT"; then
 fi
 '''
     guard = managed_start_guard(config, host, pythonpath, allow_stale=generation is not None)
-    quoted = shlex.quote(pattern)
-    script = guard + start_checks_shell(pattern, unit_name) + fenced_unit + start_generation_shell(
-        generation, pattern, host.address, unit_name
-    ) + owned_listener_probe_shell(host, pattern) + f"""
-set -u
-export PYTHONDONTWRITEBYTECODE=1
-export PYTHONPYCACHEPREFIX={shlex.quote(SOURCE_ONLY_PYCACHE_PREFIX)}
+    # The reload a start makes can change the unit the manager runs, so the
+    # check follows it, before the generation marker or any loop changes.
+    reloaded = f"""
 UNIT="{unit_path}"
 if [ -f "$UNIT" ]; then
   systemctl --user set-environment PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX={shlex.quote(SOURCE_ONLY_PYCACHE_PREFIX)}
@@ -112,13 +137,26 @@ if [ -f "$UNIT" ]; then
     echo {MANAGER_VIEW_UNKNOWN}
     exit 75
   fi
+{manager_unit_check_shell(refuse_dropins=True)}
+fi
+"""
+    script = guard + start_checks_shell(pattern, unit_name) + fenced_unit + reloaded + start_generation_shell(
+        generation, pattern, host.address, unit_name
+    ) + owned_listener_probe_shell(host, pattern) + loop_gone_shell(pattern) + f"""
+set -u
+export PYTHONDONTWRITEBYTECODE=1
+export PYTHONPYCACHEPREFIX={shlex.quote(SOURCE_ONLY_PYCACHE_PREFIX)}
+UNIT="{unit_path}"
+if [ -f "$UNIT" ]; then
   systemctl --user stop {unit_name} 2>/dev/null || true
-  dgxm_loop_signal {quoted} || {{ echo {LOOKUP_UNKNOWN}; exit 75; }}
-  sleep 0.5
+  dgxm_loop_gone FAILED_STRAY_ACTIVE
   systemctl --user start {unit_name}
   sleep 1.5
-  if [ "$(systemctl --user is-active {unit_name} 2>/dev/null)" = active ] && \
-      dgxm_owned_listener_ready; then
+  {read_unit_state_shell(unit_name)}
+  if [ "$DGXM_UNIT_STATE" = unknown ]; then
+    echo {MANAGER_VIEW_UNKNOWN}
+    exit 75
+  elif [ "$DGXM_UNIT_STATE" = active ] && dgxm_owned_listener_ready; then
     DGXM_START_MODE=systemd
     if dgxm_record_generation; then echo STARTED_SYSTEMD
     else DGXM_RECORD_STATUS=$?; [ "$DGXM_RECORD_STATUS" -eq 10 ] || exit "$DGXM_RECORD_STATUS"; fi
@@ -138,8 +176,7 @@ else
   fi
   : >> "{log_path}"
   chmod 600 "{log_path}"
-  dgxm_loop_signal {quoted} || {{ echo {LOOKUP_UNKNOWN}; exit 75; }}
-  sleep 0.5
+  dgxm_loop_gone FAILED_NOHUP_ACTIVE
   export PYTHONPATH={pythonpath}
   if [ "$DGXM_SOURCE_KIND" = MANAGED ]; then export PYTHONPATH="$DGXM_START_SOURCE"; fi
   {pybin_shell}
@@ -168,8 +205,13 @@ def build_stop_script(
     pattern: str,
     required_generation: str | None,
     unit_name: str,
+    idle_only: bool = False,
 ) -> str:
-    """Build a generic invalidating or generation-bound stop plus sweep."""
+    """Build a generic invalidating or generation-bound stop plus sweep.
+
+    ``idle_only`` (the driver's own restart) looks for live actors right before
+    the first change, and refuses while there is one or it cannot tell.
+    """
     guard = (
         invalidate_generation_shell()
         if required_generation is None
@@ -185,7 +227,7 @@ def build_stop_script(
     owned = f"""
 if [ -f "$HOME/.config/systemd/user/{unit_name}" ] || [ -L "$HOME/.config/systemd/user/{unit_name}" ]; then
 {unit_ownership_probe(legacy, allow_setup_token=True)}
-{manager_unit_check_shell(refuse_dropins=False)}
+{manager_unit_check_shell(refuse_dropins=False, broken_ok=True)}
 fi
 """
     # A lookup that fails before any change refuses while all is as it was.
@@ -193,32 +235,23 @@ fi
     # must start again whatever their stop's end.
     looked = f"""
 dgxm_loop_pids {quoted} >/dev/null || [ $? -eq 1 ] || {{ echo {LOOKUP_UNKNOWN}; exit 75; }}
-echo {STOP_BEGAN}
+{actor_sweep.idle_check_script(config, host) if idle_only else ""}echo {STOP_BEGAN}
 """
-    # Only exit 1 from the lookup means no loop is left; a failed lookup says
-    # nothing about the process, so the stop reports UNKNOWN, never done.
     script = loop_lookup_shell() + owned + looked + guard + f"""
-dgxm_loop_gone() {{
-  dgxm_loop_signal {quoted} || {{ echo {LOOKUP_UNKNOWN}; exit 75; }}
-  sleep 0.5
-  if dgxm_loop_pids {quoted} >/dev/null; then
-    echo "$1"
-    exit 1
-  elif [ $? -ne 1 ]; then
-    echo {LOOKUP_UNKNOWN}
-    exit 75
-  fi
-}}
+{loop_gone_shell(pattern)}
+{actor_sweep.actors_before_stop_script(config, host)}
 UNIT="$HOME/.config/systemd/user/{unit_name}"
 if [ -f "$UNIT" ]; then
   if ! systemctl --user stop {unit_name}; then
     echo FAILED_SYSTEMD_STOP
     exit 1
   fi
-  if [ "$(systemctl --user is-active {unit_name} 2>/dev/null)" = active ]; then
-    echo FAILED_SYSTEMD_ACTIVE
-    exit 1
-  fi
+  {read_unit_state_shell(unit_name)}
+  case "$DGXM_UNIT_STATE" in
+    stopped) ;;
+    unknown) echo {MANAGER_VIEW_UNKNOWN}; exit 75;;
+    *) echo FAILED_SYSTEMD_ACTIVE; exit 1;;
+  esac
   {clear_failed_unit_shell(unit_name)}
   dgxm_loop_gone FAILED_STRAY_ACTIVE
   {settled}
@@ -229,7 +262,7 @@ else
   echo DONE_NOHUP
 fi
 """
-    return script + actor_sweep.sweep_script(config, host, all_loop_children=True)
+    return script + actor_sweep.sweep_script(config, host, all_loop_children=True, before_stop=True)
 
 
 def worker_loop_args(host: HostConfig, config: ClusterConfig | None = None) -> str:

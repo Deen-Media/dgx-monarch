@@ -14,7 +14,7 @@ def _stub(monkeypatch, probe_results, attach_results, restart_calls):
     from dgx_monarch.cli import listener_generation, worker_health
 
     fake_lifecycle = types.SimpleNamespace(
-        restart=lambda config, sync=True: restart_calls.append(sync) or True,
+        restart=lambda config, sync=True, not_idle=None: restart_calls.append(sync) or True,
         run_on_host=lambda *_args, **_kwargs: None,
     )
     import dgx_monarch.cli as cli_pkg

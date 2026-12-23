@@ -3080,7 +3080,7 @@
     "tests/test_refusal_classes.py": {
       "test_class_rules_hold_at_every_classified_site": "3a8497ddde3de1e6",
       "test_classified_refusal_sites_match_the_ledger": "33fdeff547505803",
-      "test_every_declared_exception_is_classified_as_refusal_or_not": "3c27938b1e07e662",
+      "test_every_declared_exception_is_classified_as_refusal_or_not": "74593667a6d32161",
       "test_every_waivable_guard_message_names_the_panel_and_the_env_fallback": "571691a1916f47e5",
       "test_guard_vocabulary_agrees_with_the_frozen_ledger_vocabulary": "991bc61dd0eaaf85",
       "test_guard_vocabulary_is_claimed_or_explicitly_reserved": "1b0d6d9440556369",
@@ -3228,7 +3228,7 @@
     "tests/test_restart_reattach.py": {
       "test_a_config_change_stop_that_waits_for_the_lock_as_the_exit_begins_stops_nothing": "0f0b6e77c38d44ef",
       "test_a_config_change_the_exit_reaches_starts_no_stop": "9b9f746a238e8f8e",
-      "test_a_death_another_path_owns_refuses_without_a_stop": "f4937c5adfe57607",
+      "test_a_death_another_path_owns_refuses_without_a_stop": "6d50aed349379921",
       "test_a_detour_stop_that_waits_for_the_lock_as_the_exit_begins_stops_nothing": "052d937726052b5b",
       "test_a_detour_that_cannot_heal_raises_its_refusal_without_a_retry": "f2a55df6ca350b47",
       "test_a_failed_replacement_attach_propagates_its_own_error": "6f96a05d8b176700",

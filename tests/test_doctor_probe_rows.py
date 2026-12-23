@@ -287,7 +287,8 @@ def test_orphaned_actor_row_warns_and_names_the_pid_and_size(monkeypatch):
     assert "117707" in row["detail"]
     assert "49.1 GiB" in row["detail"]
     assert "age 6h12m" in row["detail"]
-    assert "dgxm restart" in row["detail"] and "dgxm reap" in row["detail"]
+    # The sweep spares a live actor; a restart would end another client's render.
+    assert "dgxm reap" in row["detail"] and "dgxm restart" not in row["detail"]
 
 
 def test_orphaned_actor_row_is_ok_when_every_actor_has_a_client(monkeypatch):

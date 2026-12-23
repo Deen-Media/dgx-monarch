@@ -31,29 +31,29 @@ def require_idle(proc_root: str = "/proc") -> None:
             state = read(entry / "stat", 4096).rsplit(b")", 1)[1].split()[0]
             if state in {b"X", b"x"}:
                 continue
+            where = entry
             if state == b"Z":
                 # A leader that exited while its other threads run is still a
-                # running process: read it through one of those threads. A lone
-                # zombie holds nothing and is skipped.
-                try:
-                    others = sorted(name for name in os.listdir(entry / "task")
-                                    if name.isdigit() and name != entry.name)
-                except OSError:
-                    others = []
+                # running process: read it through one of those threads, which
+                # share its command and environment. A lone zombie holds
+                # nothing and is skipped. A thread list or a thread that cannot
+                # be read says nothing, so the process counts as unknown below.
+                others = sorted(name for name in os.listdir(entry / "task")
+                                if name.isdigit() and name != entry.name)
                 if not others:
                     continue
-                entry = entry / "task" / others[0]
-            comm = read(entry / "comm", 256).strip().lower()
+                where = entry / "task" / others[0]
+            comm = read(where / "comm", 256).strip().lower()
             if not comm:
                 raise OSError("missing process name")
             argv = None
             try:
-                executable = os.path.basename(os.readlink(entry / "exe")).lower().encode()
+                executable = os.path.basename(os.readlink(where / "exe")).lower().encode()
                 names: tuple[bytes, ...] = (comm, executable)
             except PermissionError:
                 # Ordinary non-dumpable user daemons may hide exe. Use bounded
                 # argv signatures, never a daemon allowlist or a skipped error.
-                raw = read(entry / "cmdline", 65536)
+                raw = read(where / "cmdline", 65536)
                 if not raw or not raw.endswith(b"\0") or not raw.split(b"\0", 1)[0]:
                     raise OSError("malformed process arguments") from None
                 argv = raw.split(b"\0")
@@ -64,7 +64,7 @@ def require_idle(proc_root: str = "/proc") -> None:
                        for name in names):
                 continue
             if argv is None:
-                raw = read(entry / "cmdline", 65536)
+                raw = read(where / "cmdline", 65536)
                 if not raw or not raw.endswith(b"\0") or not raw.split(b"\0", 1)[0]:
                     raise OSError("malformed process arguments") from None
                 argv = raw.split(b"\0")
@@ -76,7 +76,7 @@ def require_idle(proc_root: str = "/proc") -> None:
             is_comfy |= b"comfyui" in argv or b"comfy" in argv
             if is_actor or is_comfy:
                 raise IdleMaintenanceError("active_comfy_or_actor")
-            env = read(entry / "environ", 131072).split(b"\0")
+            env = read(where / "environ", 131072).split(b"\0")
             if any(item.startswith(b"HYPERACTOR_MESH_BOOTSTRAP_MODE=") for item in env):
                 raise IdleMaintenanceError("active_comfy_or_actor")
         except FileNotFoundError:

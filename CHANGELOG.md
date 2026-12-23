@@ -3287,6 +3287,97 @@ sections after them list every change.
 
 ### Operations
 
+- `dgxm up`, `dgxm down`, `dgxm restart`, `dgxm install-service` and
+  `dgxm uninstall` exit 75 when a host did not confirm the outcome, as
+  `dgxm status` and `dgxm doctor` do, where they exited 1 as for a definite
+  failure. `dgxm uninstall` then says the outcome is unknown, names the host and
+  keeps the config file. A host that is off, whose configured Python is missing
+  or whose lifecycle lock cannot be taken used to read as one with a foreign
+  unit, and a unit removal that timed out as a failed one
+  ([INSTALL](docs/INSTALL.md#uninstalling)). An install whose connection drops
+  or whose answer does not come in time reads UNKNOWN, not FAILED, and says that
+  the package there was updated (on the command's own host, that it is up to
+  date) and its Worker may run or be stopped.
+- Ctrl-C ends a `dgxm` command with one line, where it printed a Python stack. It
+  says that the last step of a command that changes something may be half done,
+  and points to `dgxm status` for the Workers that run. A shell
+  still shows 130 and a script that runs the command still stops. An
+  interrupted restart can leave a Worker stopped.
+- `dgxm gate` starts no poll and no pause after its `--timeout` and gives each
+  only the time that is left. A success that arrives late does not count.
+- `dgxm diagnostics` holds its deadline while it resolves a name. A stalled
+  resolver no longer keeps the capture open, and repeated polls share the one
+  lookup.
+- `dgxm status` no longer calls a Worker loop stray, with the advice to run
+  `dgxm down`, when it could not ask the systemd user manager. It asks again
+  through the account's runtime folder when the shell names none, as over plain
+  ssh, and otherwise prints `systemd, unit state unknown`.
+- `dgxm doctor`'s `frontend/backend skew` row reports a ComfyUI that is still
+  starting as unobserved, with its pid and port, where it said no ComfyUI was
+  running.
+- `dgxm doctor`'s `RDMA rails` row counts the rails the fabric profile names, so
+  one ACTIVE rail is healthy on a generic profile. For a missing rail it names
+  the cable and the port at the other end first, then a reboot of that box. A
+  port that has a link but is not ACTIVE reads as not configured, where it was
+  taken for failed link training.
+- An actor sweep that cannot get a handle on a process, as when the host is out
+  of file descriptors, signals nothing for that process, says so and counts it
+  as left. It fell back to the bare process number, which another process may
+  have taken by then.
+- `dgxm sol-install` discards a staged plan under the same folder rule that
+  created it. A staging folder that only this account's own group can write no
+  longer refuses the plan or keeps it.
+- An update whose receipt folder is missing no longer risks closing another
+  open file when the close of its parent folder fails.
+- Worker commands take only a clear answer from the systemd user manager. An
+  answer that misses, repeats or contradicts a property is UNKNOWN and stops
+  nothing on that host. After a stop, a start or a unit removal, a manager that
+  does not answer is UNKNOWN too, where it read as a stopped unit, and a unit
+  that is still stopping is not reported down.
+- `dgxm up`, `dgxm down` and `dgxm install-service` refuse a unit the manager
+  would run from another file whether or not it could load that file, and say
+  when the unit is masked. They also refuse when the unit file is in place but
+  the manager does not read that folder. Each refusal comes before that host's
+  Worker stops; these commands take one host after the other, so the Workers of
+  the hosts before it are already stopped or restarted. `dgxm restart` and
+  `dgxm uninstall` check the unit on every host first, and stop no Worker on any
+  host when one refuses. `dgxm up` no longer stops a running Worker for a unit
+  of its own that the manager could not load; `dgxm down` still stops it and
+  `dgxm install-service` repairs it.
+- On each host `dgxm up` checks the unit again after its own reload and
+  `dgxm install-service` after the enable, before either stops a loop there.
+  When an install is refused after the package was copied, it says how far that
+  host got instead of "nothing was changed".
+- `dgxm down` and `dgxm restart` say how many actor processes ended with the
+  Worker service. The sweep after the stop could not see those and printed
+  `reaped=0`; its own figures are unchanged.
+- `dgxm sol-install` refuses as not provably idle when a process whose first
+  thread exited has threads it cannot read, where it skipped that process.
+- The cleanup of a failed start checks the unit again first, and stops,
+  signals and records nothing when the manager then runs another unit file
+  under that name.
+- An update that puts a prior Worker back ends when a read contradicts the
+  restored installation, such as another unit file or a drop-in, where it
+  waited and could then report the Worker started.
+- The check that a Worker owns its port compares whole socket names, so a file
+  whose name holds such text is never taken for it, and a file it could not
+  read reads as unknown.
+- The driver restarts the Worker services by itself only when every host answers
+  and shows no live actor, whoever started it. A second ComfyUI on the same
+  Sparks, or a second config file in one ComfyUI, whose attach failed could end
+  a render of the first. A host that does not answer, or whose processes or
+  actor record cannot be read, holds the restart too, and so does an actor that
+  outlived its own Worker loop. Every host is asked first and again right before
+  its own stop; when one refuses then, the Workers already stopped start again.
+  The look reads processes, so it does not see a fleet that another ComfyUI is
+  just building. The error names the host and the reason and gives `dgxm restart`,
+  which works as before. A wedged Worker service that no actor uses still repairs
+  itself ([TROUBLESHOOTING #1](docs/TROUBLESHOOTING.md#self-heal-default-on)). The
+  attach errors, and Doctor's `nccl master port` and `orphaned actor procs`
+  rows, no longer advise a restart that would end another client's render.
+- Guided setup counts a process it cannot read as unknown, where a process
+  with an empty command line and no readable status read as neither a Worker
+  nor an actor.
 - Fleet shutdown no longer stalls when its helper thread collects a read
   token that has already retired. Collecting an old token or registering
   another callback during cleanup no longer repeats a delivery in progress.
@@ -3310,8 +3401,8 @@ sections after them list every change.
   process lookup that fails (pgrep or pkill exiting with a fault) reads as
   UNKNOWN, never as a stopped loop: `dgxm down` no longer reports a host down
   on a lookup that failed. `dgxm up` refuses a Worker loop of another account
-  on the same address before it stops anything, and says that one account per
-  Worker host is supported.
+  on the same address before it stops anything on that host, and says that one
+  account per Worker host is supported.
 - `dgxm status` and Doctor call a Worker healthy only when its own loop owns
   the listening socket; a port held by another process reads `foreign` and
   fails the row.
@@ -3332,7 +3423,8 @@ sections after them list every change.
 - `dgxm install-service` runs a start's checks on each host (the Worker loop
   lookups, another account's loop, the user manager's view after a checked
   reload) before it syncs the package, and a host where one fails reads
-  `FAILED (...); nothing was changed there`. It checks the user manager again
+  `FAILED (...)`, or `UNKNOWN (...)` when the check got no answer, and
+  `nothing was changed there`. It checks the user manager again
   after its reload and restarts the unit, so a unit running under an earlier
   address is replaced; when that check or the reload fails after the new unit
   is written, the host says the unit is in place but was not enabled or
@@ -3340,15 +3432,35 @@ sections after them list every change.
 - A Worker unit that a stop left `failed` is cleared and reported, in
   `dgxm down`, a failed start's settlement, guided setup's compensation and
   the verified update's stop, instead of being read as still running.
+- When systemd refuses to stop the Worker unit, `dgxm down` prints its reason and
+  the next steps, where it said only that the stop failed. For a masked unit it
+  gives the unmask step alone, and for a unit file the user manager does not
+  read it says when the stop command helps.
 - `dgxm restart` refuses before any stop when a host's check gets no answer
   or when its start would refuse (the same checks the start runs, the user
   manager's view of the unit included), and copies the package before any
   stop. When a stop does not finish on every host it starts again every
   Worker whose stop began, after a lost connection or a stop that did not
-  answer in time too; the driver's restart after a failed attach takes the
-  same path. A stop now waits up to 150 s, past the 90 s a unit's stop can
-  take and the actor sweep, and `dgxm down` and `dgxm restart` say before
-  each host's stop how long it can take.
+  answer in time too, except on a host where an old loop did not end; the
+  driver's restart after a failed attach takes the same path. A stop now waits
+  up to 182 s, past the 90 s a unit's stop can take, the actor reads before it,
+  the loop's own end and the actor sweep, and `dgxm down` and `dgxm restart` say
+  before each host's stop how long it can take.
+- `dgxm up`, `dgxm down`, `dgxm restart` and `dgxm install-service` give a
+  Worker loop that was started without a unit up to 10 s to end after they tell
+  it to stop, and go on as soon as it is gone; a loop that needed longer than
+  0.5 s was reported as a failed stop, and `dgxm up` could take it for the new
+  one. One that is still there is not killed and nothing is started beside it,
+  an installed unit included: the message names the host and the process and
+  says what to do, and `dgxm restart` no longer reports that old loop as started
+  again. systemd still ends a unit's own loop, and kills it after the unit's stop
+  time. `dgxm up` says before each host's start how long it can take, 180 s at
+  most, and `dgxm install-service` 160 s, where both gave up after 60 s. A start
+  inside `dgxm update --verify`, which stopped the Workers before, keeps the 60 s
+  for each host, so a host that does not answer leaves time for the next one, and
+  with more than two hosts the update waits longer than 180 s for all of them.
+  The first update from 1.4.0 still runs under that release's own limit, 180 s
+  for the starts of all hosts together.
 - `dgxm up`, `down` and `restart` read a user manager that fails a
   `daemon-reload`, or answers `systemctl --user show` without a load state,
   as no answer: the host reads UNKNOWN, nothing is stopped or started there,
@@ -3769,8 +3881,11 @@ sections after them list every change.
   for a bring-up, or else by `dgxm restart`
   (an actor whose Worker runs an older package keeps
   that package's own lease, so a driver updated first loses no fleet); the refusal, the Reset answer, `dgxm status` and
-  `dgxm doctor` name the hosts that still hold it and `dgxm restart`, which
-  ends it at once, where they said to restart ComfyUI; and `dgxm doctor`,
+  `dgxm doctor` name the hosts that still hold it, where they said to restart
+  ComfyUI. What a host shows may be another ComfyUI's render, which
+  `dgxm status` does not show, so they send you to every ComfyUI that uses
+  these Workers, on any machine, and give `dgxm restart`, which ends it at once
+  with every other actor, only for when no other render runs; and `dgxm doctor`,
   run on the driver's box, lists such a process on every host once its
   driver is gone. Each actor now carries the boot id of its driver's box
   (`DGXM_DRIVER_BOOT`), so a doctor on another box says nothing of it.
@@ -3813,16 +3928,18 @@ sections after them list every change.
   that no process of yours still uses; a slot another update is staging, a
   slot guided setup installed, and anything unreadable stay. A process whose
   own reads fail is read again through its threads, so a live thread of a
-  process whose first thread has exited still holds its slot. A process of
-  yours that allows no inspection, such as your `systemd --user` manager or
-  an `ssh-agent`, holds each slot its argument list names, and every slot
-  when that list cannot be read either; so does a process whose threads fail
-  any other way. A slot is
-  renamed before removal, a host starts no new removal after 120 seconds,
-  and the receipt counts the slots removed, their bytes and the slots kept
-  back. Every update used to leave its slot behind and nothing
-  removed them, so a host that updates often filled its disk with old slots
-  over time ([INSTALL](docs/INSTALL.md#verified-activation-and-recovery)).
+  process whose first thread has exited still holds its slot, and so does a
+  process whose arguments alone name it. A process of yours that does not show
+  its open files, such as the `sftp-server` of an open file transfer, holds
+  every old slot of its host; your user manager, the helper it starts, an ssh
+  login and the system's `ssh-agent` are left out once the system proves what
+  they are. A host whose `/proc` hides such processes keeps every slot. All of it
+  is read again right before each rename and each removal, and the update names
+  the process or the reason that held slots. A slot is renamed before removal,
+  a host starts no new removal after 120 seconds, and the receipt counts the
+  slots removed, their bytes and the slots kept back. Every update used to
+  leave its slot behind and nothing removed them, so a host that updates often
+  filled its disk with old slots over time ([INSTALL](docs/INSTALL.md#verified-activation-and-recovery)).
 - Fix: a Worker unit write that fails during a verified update, on a full or
   failing disk, no longer leaves a fixed `dgxm-worker.service.next` file that
   made the rollback's own write fail and every later verified update refuse

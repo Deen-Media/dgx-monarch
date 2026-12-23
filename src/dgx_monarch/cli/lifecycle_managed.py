@@ -12,7 +12,7 @@ from collections.abc import Callable
 from ..config import ClusterConfig, HostConfig
 from ..log import get_logger
 from . import private_group
-from .lifecycle_host import LifecycleResult
+from .lifecycle_host import LifecycleResult, combine_result
 from .lifecycle_lock import locked_script
 from .lifecycle_systemd import (
     MANAGED_SRC_REL,
@@ -23,7 +23,13 @@ from .lifecycle_systemd import (
     systemd_worker_unit,
     unit_refusal,
 )
-from .loop_lookup import FOREIGN_ACCOUNT_DETAIL, FOREIGN_ACCOUNT_LOOP, LOOKUP_UNKNOWN, LOOKUP_UNKNOWN_DETAIL
+from .loop_lookup import (
+    FOREIGN_ACCOUNT_DETAIL,
+    FOREIGN_ACCOUNT_LOOP,
+    LOOKUP_UNKNOWN,
+    LOOKUP_UNKNOWN_DETAIL,
+    LOOP_STILL_THERE,
+)
 
 log = get_logger(__name__)
 _SENTINEL = "u-000000000000-0000000000000000"
@@ -384,8 +390,8 @@ def probe_refusal(host_name: str, kind: str | None, result: subprocess.Completed
             + (f"; stderr: {tail}" if tail else ""))
 
 
-def restart_preflight(config: ClusterConfig, runner: Runner) -> bool:
-    """Probe every host's source before a restart stops any Worker service.
+def restart_preflight(config: ClusterConfig, runner: Runner) -> LifecycleResult:
+    """Probe every host's source before a restart stops any Worker service; None when one did not answer.
 
     ``up`` would refuse a stale or foreign source only after the stop and leave
     that Worker down, so refuse here instead. A host whose probe got no answer
@@ -393,13 +399,15 @@ def restart_preflight(config: ClusterConfig, runner: Runner) -> bool:
     while that one stays unknown: an unanswered probe refuses too, as the
     check before an attach refuses a host it could not observe.
     """
-    refusals = [refusal[1] for host in config.hosts
+    refusals = [refusal for host in config.hosts
                 if (refusal := start_check_refusal(config, host, runner)) is not None]
-    for line in refusals:
+    ready: LifecycleResult = True
+    for verdict, line in refusals:
+        ready = combine_result(ready, verdict)
         print(f"  {line}")
     if refusals:
         print("restart refused before stopping any Worker service")
-    return not refusals
+    return ready
 
 
 def start_check_refusal(
@@ -448,7 +456,20 @@ def start_failure_detail(host_name: str, result: subprocess.CompletedProcess[str
         return f"    {host_name}: {FOREIGN_ACCOUNT_LOOP}: {FOREIGN_ACCOUNT_DETAIL}{named}"
     if "FAILED_SOURCE_LAYOUT" in result.stdout.split():
         return f"    {probe_refusal(host_name, 'FAILED_SOURCE_LAYOUT', result)}"
+    if LOOP_STILL_THERE in result.stdout.split():
+        # The start tells systemd to stop the unit and does not read whether it did.
+        unit = "; systemd was told to stop its unit" if "FAILED_STRAY_ACTIVE" in result.stdout.split() else ""
+        return f"    {host_name}: an old Worker loop did not end, so no new one was started there{unit}"
     return f"    stdout: {result.stdout.strip()}\n    stderr: {result.stderr.strip()}"
+
+
+def stop_failure_notes(result: subprocess.CompletedProcess[str]) -> list[str]:
+    """Why systemd did not stop the unit, in its own words, and the two next steps; nothing for another end."""
+    if "FAILED_SYSTEMD_STOP" not in result.stdout.splitlines():
+        return []
+    said = " ".join(stderr_tail(line) for line in (result.stderr or "").strip().splitlines()[-2:])
+    return [f"systemctl --user stop {UNIT_NAME} failed: {said or 'it gave no reason'}",
+            f"systemctl --user status {UNIT_NAME} on that host says why; dgxm install-service writes the unit anew"]
 
 
 def prepare_source_sync(

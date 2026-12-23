@@ -119,17 +119,22 @@ def _privileged_process_facts(source_sha, address="", pid=0):
 
 
 def _proc_identity_bytes(entry, name):
-    raw = (entry / name).read_bytes()
-    if raw and raw.strip(b"\0"):
-        return raw
+    # The callers skip a FileNotFoundError as a process that is gone and count
+    # any other OSError as unknown, so only a process that is gone may raise the first.
     try:
-        tail = (entry / "stat").read_text(errors="replace").rsplit(")", 1)[1].split()
-    except (IndexError, OSError):
-        return raw
-    if not tail or tail[0] != "Z":
-        return raw
-    tasks = [task for task in sorted((entry / "task").iterdir(), key=lambda p: p.name)
-             if task.name.isdigit() and task.name != entry.name]
+        raw = (entry / name).read_bytes()
+        if raw.strip(b"\0"):
+            return raw
+        tail = (entry / "stat").read_text(errors="replace").rpartition(")")[2].split()
+        if not tail:
+            raise OSError("incomplete process status")
+        if tail[0] != "Z":
+            return raw
+        tasks = sorted((entry / "task").iterdir(), key=lambda p: p.name)
+    except (FileNotFoundError, ProcessLookupError) as exc:
+        entry.stat()
+        raise OSError("incomplete process identity") from exc
+    tasks = [task for task in tasks if task.name.isdigit() and task.name != entry.name]
     for task in tasks:
         try:
             value = (task / name).read_bytes()

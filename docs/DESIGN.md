@@ -333,8 +333,8 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   runs. With `auto_heal` on, the driver restarts every Worker service itself
   for that hold and asks every host again: once for that bring-up, and only
   when every host answered gone and every host it holds on still runs the
-  dialed loop. Anything less, or a restart that does not finish, keeps the
-  refusal and its remedy as they were. While that restart runs, no door asks
+  dialed loop. Anything less, or a restart that does not go ahead or does not
+  finish, keeps the refusal and its remedy. While that restart runs, no door asks
   the hosts or lifts the poison, and the refusal names the restart, so no
   fleet is built between its stop and its start. One whose rollback stop completed without error, or that started no
   process, poisons nothing (`mesh_factory.left_nothing_running`). A mutation RPC that times out
@@ -346,7 +346,29 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   purpose: loops that look alive while every attach times out (TROUBLESHOOTING
   entry 2) end only through that restart. Like every restart, it refuses a
   host it cannot reach, and anything its start would refuse, before stopping
-  any Worker, and it starts again every Worker whose stop began.
+  any Worker, and it starts again every Worker whose stop began, except on a
+  host where an old loop did not end.
+  A restart ends every actor on every host, and another ComfyUI, or a fleet of
+  another `cluster.toml` in the same one, may be rendering there. So each
+  restart the driver makes by itself (before an attach, after the last failed
+  one, and for a queued spawn) goes ahead only while every host answers and
+  shows no live actor, whoever started it (`automatic_restart`,
+  `actor_reaper --idle`). An actor, a process or actor record that cannot be
+  read, an older package or no answer all mean no restart. Every host is asked
+  first, and each again right before its own stop; when one refuses, the
+  Workers already stopped start again. The error names the host and the
+  reason and gives `dgxm restart`, which a person may always run and which asks
+  nothing. The driver's session stays as the failure left it: usable when
+  nothing dialed yet, otherwise refusing until ComfyUI restarts.
+  One gap is left, and it is short. The look reads processes, so it cannot see
+  a fleet that another driver is still building: one that has read the Worker
+  ids but not dialed, or has attached but whose first process has not started.
+  In two recorded starts on the pair an attach took at most 0.016 s and a spawn
+  call at most 0.002 s ([VALIDATION](VALIDATION.md)), and the look took about
+  0.1 s on one host; a stalled Worker loop stretches the wait for its first
+  process for as long as it stalls. A restart in that gap costs the other
+  driver the fleet it was building, as the loss of a Worker does. It never
+  costs a render that runs, since that one has an actor on every host it uses.
 - torchmonarch's in-process reaping (keepalive orphan timeout, parent death
   signal) stays the fast path. Under it, the driver renews a client lease
   against every live fleet, so an actor whose client is gone exits itself
@@ -5212,7 +5234,8 @@ Seven seams are held outside the behavioral suite:
    - `dgxm up / down / status / restart`: Worker service lifecycle (idempotent;
      systemd-backed when its user unit is installed, with a nohup fallback).
      `up` and `down` also sweep worker actor processes that outlived their
-     client, by exact procfs identity, never by pattern. Mutating lifecycle
+     client, by exact procfs identity, never by pattern. An outcome a host
+     did not confirm exits 75 (install-service and uninstall too), a definite failure 1. Mutating lifecycle
      legs cooperate on the target user's per-host lock; its exact scope and
      limitations are canonical in [INSTALL.md](INSTALL.md#guided-multi-node-setup).
    - `dgxm reap`: the same sweep on demand, including on a local-mode box
@@ -5232,8 +5255,9 @@ Seven seams are held outside the behavioral suite:
      checks (the loop lookup, another account's loop, the user manager's view
      after a checked daemon-reload) before it syncs the package, then installs
      and starts each host's Worker service as a systemd user unit, and fails a
-     host whose user lingering is off. When the manager refuses after the new
-     unit is written, it says the unit is in place but not started.
+     host whose user lingering is off. It checks the manager's view again after
+     the reload and after the enable, before it stops or starts any loop on that
+     host, and a refusal there says how far the host got.
    - `dgxm diagnostics`: read-only capture of the driver's existing
      `/dgxm/telemetry` endpoint into a new private JSON file named by
      `--output`, bounded by duration, event count and bytes. It never attaches,
@@ -5515,6 +5539,8 @@ dgx-monarch/
 │   ├── mesh.py                # attach/spawn/shutdown, registry lock + callback
 │   ├── mesh_attach.py         # transport enable, the pre-dial id gate, heal
 │   │                          #   and the in-process retry
+│   ├── automatic_restart.py   # the driver's own Worker restart, only while no
+│   │                          #   actor runs, and the final attach errors
 │   ├── worker_proc_id.py      # per-start Worker proc id: derive, dial, refuse
 │   ├── worker_runtime.py      # each rank's torch/CUDA build against the
 │   │                          #   driver's, the rule Gate authority holds
@@ -5770,6 +5796,7 @@ dgx-monarch/
 │       │                       #   switch, readback, compensation, finalize
 │       ├── update_release_report.py # per-host stderr lines when a release change stops short
 │       ├── update_release_types.py # slot value types, runner seams, metadata checks
+│       ├── update_retire_proof.py # host side: the few uninspectable processes the system vouches for
 │       ├── update_retire_remote.py # host side: remove only release slots proven dead
 │       ├── update_retirement.py # release_retirement step: per-host runs and counts
 │       ├── update_stage_cleanup.py # total pre-activation cleanup settlement

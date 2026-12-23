@@ -23,7 +23,7 @@ from dgx_monarch.cli.update_transaction import (
     StagedRelease,
     UpdatePreconditionError,
 )
-from dgx_monarch.config import ClusterConfig
+from dgx_monarch.config import ClusterConfig, HostConfig
 from update_command_helpers import (  # noqa: F401  # autouse fixture import.
     DEPS,
     RELEASE_ID,
@@ -245,8 +245,9 @@ def test_marked_actor_report_is_read_only_and_counts_every_candidate(
     assert "--sweep" not in scripts[0]
 
 
+@pytest.mark.parametrize(("hosts", "limit_s"), [(1, 180), (2, 180), (5, 360)])
 def test_start_uses_target_subprocess_without_resyncing(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hosts: int, limit_s: int
 ):
     repo, _sha = _checkout(tmp_path)
     config_path = tmp_path / "cluster.toml"
@@ -263,10 +264,12 @@ def test_start_uses_target_subprocess_without_resyncing(
     )
     calls: list[list[str]] = []
     environments: list[dict[str, str]] = []
+    limits: list[float] = []
 
     def runner(argv, **kwargs):
         calls.append(list(argv))
         environments.append(kwargs["env"])
+        limits.append(kwargs["timeout"])
         return subprocess.CompletedProcess(list(argv), 0, "", "")
 
     monkeypatch.setattr(
@@ -274,8 +277,9 @@ def test_start_uses_target_subprocess_without_resyncing(
         "up",
         lambda *_args, **_kwargs: pytest.fail("loaded lifecycle.up must not start target code"),
     )
+    fleet = tuple(HostConfig(f"worker-{n}", f"tcp://192.0.2.{n}:26600") for n in range(1, hosts + 1))
     ops = update_command.SystemUpdateOps(
-        repo, ClusterConfig(source=str(config_path)), command_runner=runner,
+        repo, ClusterConfig(source=str(config_path), hosts=fleet), command_runner=runner,
         release_manager=release,
     )
 
@@ -286,6 +290,8 @@ def test_start_uses_target_subprocess_without_resyncing(
     assert str(config_path) == calls[0][3]
     assert calls[0][4] == RELEASE_ID
     assert environments[0]["PYTHONPATH"] == str(target_site)
+    # The child starts one host after the other, so more hosts need more time.
+    assert limits == [limit_s]
 
 
 @pytest.mark.parametrize(

@@ -99,6 +99,28 @@ replacement and no loop moved: see
 dialed nothing and leaves the session usable ([#2](#2-every-attach-times-out-after-one-failed-attach)).
 Set `auto_heal = false` in cluster.toml to opt out.
 
+**`the automatic restart did not go ahead` or `the automatic Worker restart did
+not go ahead`.** A restart ends every actor on every host, so the driver makes
+none by itself while an actor runs on any of them: another ComfyUI may be
+rendering there. It asks every host first, and each one again right before that
+host's own stop; when one refuses only then, the Workers already stopped start
+again. The error names each host with its reason. `in use, with
+actors running` is another render, or a fleet that another ComfyUI keeps
+between renders. `whether actors run on ... could not be read` is a host that
+did not answer, one whose processes or actor record could not be read, or one
+whose dgx-monarch is older than the driver's. Finish or stop the other renders,
+close a ComfyUI that keeps its fleet, then run `dgxm restart` from the driver's
+machine. Restart this ComfyUI too, unless the error says that its session stays
+usable. `dgxm restart` asks nothing and ends every actor, whoever started it.
+The actors of a ComfyUI that was killed count as in use until they exit, by
+default 300 seconds after its last sign of life. With
+`DGXM_DISABLE_ACTOR_REAPER=1` they never exit by themselves: they stay until
+the Worker service on their host is stopped or restarted, as `dgxm restart`
+does. A host that stays unread needs its own fix first: `dgxm doctor` shows
+whether it answers. If its package is older, `dgxm up` syncs the current one,
+but it also restarts every Worker service and ends every actor, so run it only
+once the other renders are finished or stopped.
+
 ## 2. Every attach times out after one failed attach
 
 **Symptom:** Worker services look alive (`dgxm status`: process running, listener open)
@@ -115,7 +137,8 @@ restarts ([VALIDATION.md](VALIDATION.md)).
 **Fix:** auto-heal (`auto_heal` in cluster.toml, [#1](#1-attach-fails-with-mesh_attach_config_timeout)) heals dead Worker service
 listeners before the first attach. A failed attach retries once in-process; a
 second failure restarts the Worker services so the next attempt starts clean.
-`dgxm restart` remains the manual fallback. One residual case needs more: [#15](#15-attaches-still-time-out-after-dgxm-restart-driver-side-wedge).
+Neither restart goes ahead while an actor runs on any host
+([#1](#self-heal-default-on)). `dgxm restart` remains the manual fallback. One residual case needs more: [#15](#15-attaches-still-time-out-after-dgxm-restart-driver-side-wedge).
 
 **A Worker service restarted under a live driver.** Each Worker loop start
 serves a new Monarch proc id: it listens on `<proc-id>@tcp://<ip>:<port>`,
@@ -577,8 +600,9 @@ or against the completed render's distributed math. Headless runners must
 recycle their client-owned mesh before exit and confirm that no actor remains;
 they must never shut down the persistent Worker services.
 
-**Fix:** `dgxm restart`. The `nccl master port` row of `dgxm doctor` warns when
-the port accepts connections outside a render.
+**Fix:** once no other render runs on these Workers, `dgxm restart`. The `nccl
+master port` row of `dgxm doctor` warns when the port accepts connections, which
+a running render of any client does too.
 
 The same port can still be held by the session before yours. On 2026-11-04 a
 driver session started two minutes after the previous one stopped failed
@@ -1612,7 +1636,10 @@ unknown, so run doctor again once ComfyUI answers. For a process that gives
 no reading, only one that runs from a ComfyUI checkout (`comfy/` and
 `nodes.py` beside its `main.py`) counts as found; another program started as
 `python main.py --port N` stays out of the row. A reply that carries ComfyUI's
-`system` field is always read, wherever the process runs from.
+`system` field is always read, wherever the process runs from. A ComfyUI of
+this account that is still starting and has not opened its port reads
+`unobserved` too, with its pid and port: wait until it serves, then run doctor
+again.
 
 ## 20. "value... is not available" on a DGX Monarch node after an update
 
@@ -2838,9 +2865,26 @@ restarted by replacing its process without running its exit steps (as some
 extensions' restart buttons do) runs no exit step, and its actor processes stay
 until the lease above ends them.
 
+A loop started without a unit gets up to 10 s to end when a stop tells it to, and
+is never killed, because a killed loop leaves its actors with nothing to end
+them. A loop that is still there fails the stop with its host and pid. `ps -o
+pid,stat,wchan:32,args -p PID` on that host shows what it waits for; state `T`
+is a suspended process, which `kill -CONT PID` lets end. `dgxm restart` does not
+start that host again, also when a unit is installed beside that loop, because
+the old loop still holds the port. `dgxm up` and `dgxm install-service` tell an
+old loop to end and wait for it the same way, and start nothing beside one that
+is still there. Once it is gone, run `dgxm restart`, or `dgxm down` if the
+Worker is to stay stopped. A unit's own loop is systemd's to end: it ends the
+loop with its actors, and kills what is left after the unit's stop time (90 s
+for a unit that `dgxm install-service` wrote).
+
 `dgxm down` sweeps after stopping the service, including its children;
 `dgxm up` sweeps only orphans. `dgxm restart` uses both. A host is not reported
-successful before its sweep finishes. The Worker service records its actors in
+successful before its sweep finishes. Stopping the service already ends the
+actors it started, so the sweep's own figures leave those out and a line above
+it says how many `ended with the Worker service`, or that the number is unknown
+because a process there could not be read; a stop that ended none, or an older
+package on the host, prints no such line. The Worker service records its actors in
 `~/.local/state/dgx-monarch/actor-procs.json`. A writer killed mid-write leaves
 an `actor-procs.json.<pid>.<starttime>.<thread id>.tmp` file beside it, and the
 next ledger write removes each such file once no process holds that pid with
@@ -4645,12 +4689,16 @@ mesh**, ask every host whether they are gone, and when every host says so the
 poison lifts and the render attaches a fresh fleet; while a host still shows
 them, the refusal names it, and a ComfyUI restart clears it (since 1.5.0;
 before, every such session needed a restart, and the Reset answered
-`no_live_mesh`). While another fleet is attached (one built from another
+`no_live_mesh`). What a host still shows may be another ComfyUI's render, which
+the check cannot tell apart, nor can `dgxm status`: look at every ComfyUI that
+uses these Workers, on any machine, and finish or stop its render before
+`dgxm restart`, which ends them all. While another fleet is attached (one built from another
 `cluster.toml` path, say), its own processes keep every host busy, so a
 render cannot lift the poison: press **Reset attached mesh**, which resets
 that fleet first and then asks every host afresh, and says what it did for
 each. When the row instead says a spawn may still be queued in a
-host's Worker loop, restart the Worker service on that host and render again
+host's Worker loop, wait until no other ComfyUI renders on these Workers,
+restart the Worker service on that host and render again
 ([#69](#69-worker-bring-up-is-interrupted-during-spawn-rollback-or-client-lease-startup)).
 With `auto_heal` on, the render or Reset that found it restarts every Worker
 service itself, once for that bring-up, and only when every host answered gone
@@ -4659,7 +4707,9 @@ restart runs, the row says the driver is restarting every Worker service. No
 restart is made while a held host cannot list its loops or has no loop
 recorded: the row then names each host with its own remedy. A row that still
 names a running loop after an `attach_trace event=heal_restart` line in the
-driver log means that restart did not clear it.
+driver log means that restart did not clear it. When an `event=heal_refused`
+line follows, no restart went ahead, because an actor runs or a host could not
+be read ([#1](#self-heal-default-on)).
 A `DIRTY` row
 naming a fleet that was created and never published is the other one. The reset
 route reads the published cache only, so it answers `no_live_mesh` there and
@@ -5028,9 +5078,10 @@ one thing more: Monarch queues a spawn without waiting for it, so a Worker
 loop that stalled rather than died may still hold the spawn, and no actor
 shows until it resumes. Every host must then also show that the loop the
 bring-up attached to no longer runs. Where it still runs, the refusal and the
-mesh row name the host: restart the Worker service there (`dgxm restart`),
-which ends the queued spawn with its loop, and the next render or **Reset
-attached mesh** builds a fresh fleet. With `auto_heal` on (the default) that
+mesh row name the host: once no other ComfyUI, on any machine, renders on these
+Workers, restart the Worker service there (`dgxm restart`, which ends
+every actor on every host), which ends the queued spawn with its loop, and the
+next render or **Reset attached mesh** builds a fresh fleet. With `auto_heal` on (the default) that
 render or Reset makes the restart itself, of every Worker service as the
 attach heal does, then asks every host again and builds the fleet: an
 `attach_trace event=heal_restart cause=queued_spawn` line names the hosts it
@@ -5038,8 +5089,9 @@ held on. It does so once for a failed bring-up, and only when every host
 answered gone and every host it holds on still runs the loop the bring-up
 dialed. A host that cannot list its loops or one the attach kept no loop for
 restarts nothing, and the refusal names that host's remedy, below; with
-`auto_heal = false`, or after a restart that does not finish, the refusal
-names `dgxm restart`. While that restart runs, a render or Reset sent
+`auto_heal = false`, or after a restart that does not go ahead because an
+actor runs or a host could not be read ([#1](#self-heal-default-on)), or that
+does not finish, the refusal names `dgxm restart`. While that restart runs, a render or Reset sent
 meanwhile asks no host and refuses with "the driver is restarting every
 Worker service": wait for it to finish rather than run `dgxm restart`
 beside it, and render again. A loop that resumes runs the spawn it
@@ -5058,10 +5110,14 @@ condition the next check makes it; once it has, whatever the outcome, and
 with `auto_heal = false`, the refusal names `dgxm restart`. `dgxm restart`
 also ends the process at once with its loop
 (9.6 s on the pair), where a ComfyUI restart does not. The refusal, the Reset answer and the mesh row name
-the hosts the last check read alive, and `dgxm doctor`, run on the driver's
+the hosts the last check read alive. What runs there may as well be another
+ComfyUI's render, so they send you to every ComfyUI that uses these Workers
+first, on any machine (`dgxm status` does not show their renders), and to
+`dgxm restart` only once every other render is finished or stopped. `dgxm doctor`, run on the driver's
 box, lists such a process on any host as a stray actor once its driver is
 gone (a `<host> stray actor procs` row for each other host). A host that cannot list its loops is
-named too: run `dgxm up`, which syncs the current package (one too old to
+named too: once no other ComfyUI renders on these Workers, run `dgxm up`,
+which syncs the current package (one too old to
 list loops is the usual cause) and restarts the Worker service on every host;
 a Worker restart on that host alone (`dgxm restart`) clears only a live loop
 the check could not name. A bring-up that failed before it called Monarch at all, on a
@@ -5275,13 +5331,24 @@ session layer, and rerun the read after telemetry is back. Do not treat
 by design; the meanings and aggregation rules are in
 [CONCEPTS.md](CONCEPTS.md#operator-words).
 
-**Worker lifecycle:** `dgxm up`, `down` and `restart` print `<host>: UNKNOWN
-(the systemd user manager did not answer (daemon-reload or show failed), ...)`
-for a host with a Worker unit whose user manager failed a `daemon-reload` or
-answered `systemctl --user show` without a load state; `install-service`
-prints the same words after `FAILED`. Nothing was stopped or started there,
-and `restart` stops no Worker on any host. Check that host's user manager
-(`systemctl --user status` in a login shell there; a shell without
+**Worker lifecycle:** `dgxm up`, `down`, `restart` and `install-service` print
+`<host>: UNKNOWN (the systemd user manager did not answer (daemon-reload or show
+failed) or gave no clear state for the unit, ...)`. The host has a Worker unit
+and one of these happened:
+
+- A `daemon-reload` or `systemctl --user show` failed, or the answer missed a
+  property, repeated one or contradicted itself. Nothing was stopped or
+  started there, and `restart` stops no Worker on any host.
+- The manager could not load the unit file. `dgxm up` then leaves the running
+  Worker alone; `dgxm down` still stops a Worker that this unit runs, and
+  `dgxm install-service` writes a new unit. When the Worker runs outside that
+  unit, systemd refuses the stop, and `down` prints its reason and these steps.
+- The stop or the start ran, and the manager did not say afterwards what the
+  unit does. The command reports neither `down` nor a started Worker, and a
+  start is not undone, as the Worker may run.
+
+Check that host's user manager and the unit (`systemctl --user status
+dgxm-worker.service` in a login shell there; a shell without
 `XDG_RUNTIME_DIR` reaches no user manager), then rerun the command.
 
 **Guided setup:** fix the named host or prerequisite and rerun the dry run; do
@@ -5333,15 +5400,21 @@ unknown doctor, cluster smoke, exact readback or driver commit after target
 start runs one `fail_closed_stop` and nothing more. Inspect each host before
 you start anything. Preconditions and settlement are canonical in
 [INSTALL.md](INSTALL.md#updating). After an update that succeeded, `<n> old
-release slots on <host> were not removed this time; the next update tries
-again` means retirement kept those slots back: a process of yours still uses
-one (a thread of it, where its first thread has exited), a process of yours
-allowed no inspection and named it in its arguments, a process of yours could
-be placed neither by its threads nor by its arguments (which keeps every
-slot), or
-the step ran out of its 120 seconds. The update itself is fine. The slots go
-at the first later verified update that finds no process holding them; the
-rule is in [INSTALL.md](INSTALL.md#verified-activation-and-recovery).
+release slots on <host> were not removed this time (<why>); the next update
+tries again` means retirement kept those slots back. The brackets say why:
+
+- a process of yours uses one;
+- a process of yours does not show which files it has open, such as the
+  `sftp-server` of an open file transfer, which keeps every slot;
+- the host hides the processes you may not inspect, which keeps every slot;
+- the installation or its Worker could not be confirmed again before a removal;
+- what an earlier removal left of the same slot is still there;
+- a rename or a removal failed, for example on a file that is not yours;
+- the 120 seconds for removals ran out.
+
+The update itself is fine. Once the named process has ended, the next verified
+update removes the slots; the rule is in
+[INSTALL.md](INSTALL.md#verified-activation-and-recovery).
 
 **Receipts:** a disclosure-reduced receipt is not automatically safe to
 publish. Review it before sharing, and keep full private logs for omitted
@@ -5883,8 +5956,14 @@ percent of render time when measured
 
 ### ConnectX-7 / cross-Spark fabric
 
-* Dead rail after boot (link trains DOWN, phys LinkUp): reboot the affected
-  box. There is no software fix; do not spend time on driver restarts.
+* Dead rail after boot: the port reads DOWN and Disabled, both when its cable
+  is out and when it failed link training, so the reading cannot tell the two
+  apart. Check the QSFP cable and the port at the other end first. If both are
+  good, reboot the box whose rail stayed down. There is no software fix for a
+  failed training; do not spend time on driver restarts. `dgxm doctor`'s
+  `RDMA rails` row gives the same two steps. An InfiniBand port that reads
+  LinkUp but not ACTIVE has a link and is not configured, usually because no
+  subnet manager runs; a reboot does not help there.
 * NIC vanished entirely (lspci shows the bridge but no Mellanox device;
   dmesg: "retraining non-functional downstream link"): full power cycle,
   not a reboot.
@@ -6409,11 +6488,23 @@ files it found in a drop-in directory systemd reads for
 full for one systemd read from the runtime directory or one the user manager
 listed. `REFUSED_FOREIGN_FRAGMENT` names the file the user manager runs the
 unit from when that is not `~/.config/systemd/user/dgxm-worker.service`, as
-with a redirected `XDG_CONFIG_HOME` or a copy in another unit folder. None
-of them starts or stops a Worker. Uninstall
-runs that ownership proof, widened to accept the setup token, before it stops
-a worker or clears a generation record, so a refused uninstall leaves the host
-as it found it.
+with a redirected `XDG_CONFIG_HOME` or a copy in another unit folder; it is
+refused whether or not the manager could load it. For a masked unit it says so
+and names `systemctl --user unmask dgxm-worker.service`. When the file is there
+and the manager knows no such unit, it says that the manager does not read
+`~/.config/systemd/user`: correct `XDG_CONFIG_HOME` for the user manager, or
+remove the file to run the Worker without a unit. None of them starts or stops a
+Worker on the host that refuses. A host that is off or does not answer reads
+`UNKNOWN (the unit check did not answer: ...)` instead, and so does one whose
+configured Python is missing or whose lifecycle lock cannot be taken: the line
+gives the exit code and the end of the error, and nothing was changed there.
+
+Uninstall runs that ownership proof, widened to accept the setup token, on
+every host before it stops a Worker or clears a generation record, and asks each
+user manager which file it runs the unit from. So a refusal there leaves every
+host as it was. `dgxm restart` checks every host first too. `dgxm up`,
+`dgxm down` and `dgxm install-service` take one host after the other: when a
+later host refuses, the hosts before it are already done.
 
 `dgxm down` and `dgxm up` hold a unit to the same proof before they stop or
 start it by name: a marker or a setup or update token from any release, or
@@ -6421,24 +6512,32 @@ the pre-marker bytes, and the user manager running it from that file. A
 start with a unit also refuses any drop-in and names the file; a Worker run
 without a unit (the nohup form) reads no drop-in, so none refuses its start,
 as after an uninstall that left one behind. A refused `down` leaves that host's Worker
-running and says so; stop the unit with `systemctl --user stop
-dgxm-worker.service` if it is yours, or remove the file and reinstall.
+running and says so. A unit no release wrote, or one the manager runs from
+another file, you stop with `systemctl --user stop dgxm-worker.service` if it is
+yours; the first you can also remove and then run `dgxm install-service`. For a
+file the manager does not read, that command ends the Worker only when systemd
+started it. For a masked unit, unmask it first: the refusal gives the command.
 
 Before it syncs the package or writes anything on a host, install runs the
 checks a start runs: the Worker loop lookup, another account's loop on the
 Worker's address, and the user manager's view after a checked
-`daemon-reload`. A failed one reads `FAILED (<reason>); nothing was changed
-there`, the reason being that the loop lookup failed (check procps), that
+`daemon-reload`. It reads `FAILED (<reason>); nothing was changed there` when
 another account runs a Worker loop on this address (stop it under that
-account, or give this host's Worker another address), or that the systemd
-user manager did not answer
+account, or give this host's Worker another address), and `UNKNOWN (<reason>);
+nothing was changed there` when the loop lookup failed (check procps) or the
+systemd user manager did not answer
 ([#76](#76-an-operator-workflow-refuses-reports-unknown-or-leaves-worker-services-stopped)).
-Install checks the user manager again after its reload, before it stops or
-starts any loop, and starts the unit with `restart`, so a unit already running
-under an earlier address is replaced. When that second check refuses, or the
-manager fails that reload, the new unit file is in place but not enabled or
-started and no loop was stopped, and the host says so: remove what it names or
-fix the manager, then rerun `dgxm install-service`.
+Install runs the same checks again after it copied the package, and checks the
+user manager after its reload and after it enabled the unit, all before it
+stops or starts any loop on that host. It starts the unit with `restart`, so a
+unit already running under an earlier address is replaced. When a check refuses after the
+copy, the line under it says how far the host got (the package updated and no
+unit changed, the new unit file in place, or in place and enabled) and that no
+loop was stopped: remove what it names or fix the manager, then rerun
+`dgxm install-service`. When the connection drops or the answer does not come in
+time after the copy, the host reads `UNKNOWN (the install did not confirm its
+end: ...)`, because its Worker may run or be stopped: read `dgxm status`, then
+rerun the install.
 
 **The drop-in refusal.** systemd reads `dgxm-worker.service.d/*.conf` after
 the unit. An override can replace `ExecStart=` while the unit body remains
@@ -7195,7 +7294,8 @@ after a Worker restart writes `restart_reattach` after it. A sequence with no
 |---|---|
 | `open` | the loop addresses and their count, `client_bind`, the `attach_config_timeout` in force, whether this process had already bound the transport, whether a liveness proof released the fleet just before (`released_predecessor`), whether auto-heal is on, and `init_wait_s`, the bound on the mesh wait |
 | `heal_probe` | which loops the pre-attach probe read as down, and which ones it never observed |
-| `heal_restart` | the loops read as down (`dead`), or, with `cause=queued_spawn`, the hosts whose running loop may still hold a failed bring-up's spawn (`held`), and the loops the restart touched (every configured loop) |
+| `heal_restart` | the loops read as down (`dead`), or, with `cause=queued_spawn`, the hosts whose running loop may still hold a failed bring-up's spawn (`held`), and the loops the restart is for (every configured loop); a `heal_refused` line after it means that the restart did not go ahead |
+| `heal_refused` | a restart the driver was about to make by itself did not go ahead: each host that kept it from that, as `address=in-use` or `address=unread` ([#1](#self-heal-default-on)) |
 | `heal_settled` | whether worker health settled after that restart, and how long it took |
 | `loop_generation` | one line per loop before every attach attempt: the generation `gen`, the process that holds the loop's LISTEN socket and how long that process has been up, the unit restart count, `proc_id`, the id that process serves and the attempt dials (or why there is none: `bare`, `unpublished`, `malformed`, `unreadable`, `none`, `unknown`), `monarch`, the torchmonarch that process imported (`absent` from a release that does not record it), and `changed=true` when that process is not the one this driver read last time. A failed first attempt is followed by one more reading, `phase=before_attach_2`, even when no second attempt runs |
 | `proc_id_moved` | the loops whose id changed between the dial of the first attempt and the reading after it failed: they restarted during that attempt, so the second attempt dials their new ids |
@@ -7203,7 +7303,7 @@ after a Worker restart writes `restart_reattach` after it. A sequence with no
 | `phase` | one timed step. `phase=transport_enable`, `phase=auto_heal`, or `phase=attach attempt=1..2`, each with `wall_s` and an `outcome` of `ok` or the exception class |
 | `attach_call` | the two halves of one monarch attach: `half=attach_to_workers` is the worker config push, `half=initialized_get` is the wait on the mesh, bounded by its `bound_s` (70 s under the shipped 60 s config-push budget) |
 | `close` | the terminal line, one per attach, with the total duration. `outcome=attached` is the good end. `outcome=poisoned` names the stage that poisoned this session: `transport_enable`; `attach_1_released`, a released fleet's one attempt failing; `attach_1_reread_refused`, an ordinary attach whose first attempt failed and whose reading after it found no id, so no second attempt ran (a released fleet in that case closes as `attach_1_released`); `attach_2_failed`, any other attach failing both attempts (older builds named it `listener_wait`); or `attach_1` or `attach_2`, the first or second attempt cut short by an exception that does not subclass `Exception`, such as `KeyboardInterrupt`, after which no retry runs. `outcome=refused` means no attach ran: `stage=transport_poisoned reason=earlier_attempt` for a session an earlier attach already poisoned, `stage=transport_bind reason=client_bind_mismatch` for a `client_bind` this process cannot switch to, and `stage=proc_id` for a loop whose id the first reading did not carry, or whose torchmonarch is not the driver's, which leaves the session usable. One refusal follows an attach that ran: `stage=proc_id_reread`, a first attempt that failed and a reading after it that found a loop on another torchmonarch, so no second attempt and no restart ran, and the session stays usable ([#8](#8-version-skew-between-hosts)). `stage=exiting` is an attach the driver's own exit reached: no dial after it, or none after the attempt it cut short, and no id reading, second attempt, poison or restart ([#51](#51-a-worker-actor-outlives-its-client-and-holds-tens-of-gib)). `outcome=failed stage=auto_heal` is a pre-attach heal that raised, so no attach ran; `stage=unexpected` is any other escape, carrying the exception class as `evidence` |
-| `post_fail_restart` | the loops the post-failure Worker restart touched and the failure class that prompted it. It lands after the `close`, as `restart_reattach` does |
+| `post_fail_restart` | the loops the post-failure Worker restart is for and the failure class that prompted it; a `heal_refused` line after it means that it did not go ahead. It lands after the `close`, as `restart_reattach` does |
 | `restart_reattach` | a render, or an explicit loader's eager load, that met Worker loops restarted under its mesh ([#2](#2-every-attach-times-out-after-one-failed-attach)). `outcome=attached` carries the replacement attach's `seq` and lands after its `close`, with `verdict=all`, the loops that `moved`, the `teardown` that retired the stale mesh (`stop_confirmed` or `liveness_release`) and the detour's `wall_s`. `outcome=refused` carries `seq=0`, since no attach ran, and a `reason`: `partial`, `none` or `unknown` for what the id reading found, or `not_retired` for a stale mesh the liveness proof did not release. `outcome=failed` carries the exception class as its `reason`: a replacement attach that raised, whose own `close` names the stage, or an explicit loader's capacity price that refused before that attach ran, which writes no new `close`. `outcome=retired` is a KSampler Pipeline or Identity Gate render that retired the stale mesh and refused, with `seq=0`, `verdict=all`, its `teardown` and `reason=pinned_session`; such a render's `outcome=refused` reasons start with `pinned_`: `pinned_partial`, `pinned_none` or `pinned_unknown` for the reading, `pinned_leases_held`, `pinned_teardown_in_progress` or `pinned_prior_stop_unknown` for what kept the fleet as before, and `pinned_not_retired` |
 
 **Read the attach timings first.** Each `phase=attach` line follows the `attach_call`

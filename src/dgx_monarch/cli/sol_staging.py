@@ -16,7 +16,7 @@ import subprocess
 from collections.abc import Collection
 
 from ..config import ClusterConfig, HostConfig
-from . import lifecycle
+from . import lifecycle, private_group
 from .lifecycle_lock import lifecycle_lock_source
 
 MARKER = "DGXM_SOL_STAGING="
@@ -38,7 +38,9 @@ def discard(tokens):
             info = root.lstat()
         except FileNotFoundError:
             return {token: "absent" for token in tokens}
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        # The same rule as sol_install_payload.private_plan, which made the folder.
+        writable = others_can_write(info, str(root)) if part == "sol-install" else bool(info.st_mode & 0o022)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or writable:
             return {token: "unsafe" for token in tokens}
     if not shutil.rmtree.avoids_symlink_attacks:
         return {token: "unsafe" for token in tokens}
@@ -65,7 +67,7 @@ def discard_script(config: ClusterConfig, tokens: Collection[str]) -> str:
     names = sorted(set(tokens))
     if not names or len(names) > DISCARD_LIMIT or any(not _TOKEN.fullmatch(token) for token in names):
         raise ValueError("Sol staging tokens must be 1 to 16 plan tokens of 32 lowercase hex characters")
-    source = lifecycle_lock_source() + _HOST_SOURCE + f'''
+    source = "import os\n" + lifecycle_lock_source() + "\n" + private_group.SOURCE + "\n" + _HOST_SOURCE + f'''
 request = {names!r}
 try:
     lock_fd = acquire_lifecycle_lock(Path.home(), True)

@@ -181,6 +181,9 @@ NOT_REFUSAL_CLASSES = frozenset({
     "SafetensorsPinReadError",
     "ClusterConfigError",
     "ClusterSmokeError",
+    # A restore's read of a Worker that is not up yet (cli/update_installation_remote.py):
+    # cli/update_installation_start.py catches it and reads again, and it answers no request.
+    "NotReady",
     # The pre-dial attach refusal (worker_proc_id.py): a lifecycle fault the
     # driver raises before anything dials, like MeshAttachError.
     "WorkerProcIdError",

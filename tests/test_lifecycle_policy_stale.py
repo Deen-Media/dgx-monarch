@@ -108,14 +108,17 @@ def _quiet_user_manager(monkeypatch, tmp_path_factory):
 
     Restart's preflight runs the start's own checks, which reload the user
     manager and ask it about the unit. The fake answers the reload with exit 0
-    and the question as a manager with no such unit loaded does: the load
-    state ``not-found`` and no file. The scripts run in a shell the lifecycle
-    lock starts, which inherits PATH but no shell function, so the fake is a
-    file first on PATH.
+    and the question as a real manager does: ``loaded`` from the unit file
+    while there is one, else ``not-found`` and no file. The scripts run in a
+    shell the lifecycle lock starts, which inherits PATH but no shell function,
+    so the fake is a file first on PATH.
     """
     bindir = tmp_path_factory.mktemp('fake-systemctl')
     (bindir / 'systemctl').write_text('#!/bin/sh\ncase " $* " in *" show "*)\n'
-                                      '  printf "LoadState=not-found\\nFragmentPath=\\nDropInPaths=\\n";; esac\nexit 0\n')
+                                      '  unit="$HOME/.config/systemd/user/dgxm-worker.service"; load=loaded\n'
+                                      '  [ -f "$unit" ] || { load=not-found; unit=; }\n'
+                                      '  printf "LoadState=%s\\nFragmentPath=%s\\nDropInPaths=\\n" "$load" "$unit";;\n'
+                                      'esac\nexit 0\n')
     (bindir / 'systemctl').chmod(0o700)
     monkeypatch.setenv('PATH', f"{bindir}:{os.environ['PATH']}")
 
@@ -469,7 +472,7 @@ def test_an_unanswered_source_probe_refuses_the_restart_before_any_stop(monkeypa
         return subprocess.CompletedProcess([], answer, '', '')
 
     events = _record_lifecycle(monkeypatch, runner)
-    assert lifecycle.restart(BASE, sync=False) is False
+    assert lifecycle.restart(BASE, sync=False) is None
     assert events == []
     out = capsys.readouterr().out
     assert 'could not be stopped either' in out

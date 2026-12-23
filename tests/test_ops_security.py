@@ -378,7 +378,7 @@ def test_nohup_start_sets_private_umask_before_log_redirect(monkeypatch):
     assert "${PYTHONPATH:-}" not in scripts[0]
     assert "dgxm_owned_listener_ready" in scripts[0]
     # One readlink over every descriptor of the loop.
-    assert 'readlink -- "$DGXM_PROC_ROOT/$DGXM_LOOP_PID/fd/"*' in scripts[0]
+    assert 'readlink -z -- "$DGXM_PROC_ROOT/$DGXM_LOOP_PID/fd/"*' in scripts[0]
     assert scripts[0].index("worker-generation") < scripts[0].index("nohup")
 
 
@@ -521,6 +521,148 @@ def test_uninstall_failure_reports_incomplete(monkeypatch, capsys):
     assert "uninstall incomplete" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("unconfirmed", ["stop", "timeout", "lost connection", "manager unread"])
+def test_uninstall_exits_75_and_keeps_the_config_when_a_host_does_not_confirm(
+    monkeypatch, tmp_path, capsys, unconfirmed,
+):
+    """A stop or removal that was sent and never confirmed is unknown, not a failure that changed nothing."""
+    source = tmp_path / "cluster.toml"
+    source.write_text(
+        '[cluster]\ntransport_security = "trusted_fabric"\n\n'
+        '[[hosts]]\nname = "worker"\naddress = "tcp://192.0.2.2:26600"\n'
+    )
+    config = load_cluster_config(source)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(cli, "_load_config", lambda _args: config)
+    monkeypatch.setattr(cli.lifecycle, "units_are_removable", lambda _config: True)
+    monkeypatch.setattr(cli.lifecycle, "down", lambda _config: None if unconfirmed == "stop" else True)
+    monkeypatch.setattr("builtins.input", lambda _prompt="": pytest.fail("the config is not offered for removal"))
+    removals: list[str] = []
+
+    def run_on_host(_config, _host, script, timeout=30):
+        removals.append(script)
+        if unconfirmed == "timeout":
+            raise subprocess.TimeoutExpired("ssh", timeout)
+        if unconfirmed == "lost connection":
+            return subprocess.CompletedProcess([], 255, "", "connection closed")
+        return subprocess.CompletedProcess([], 75, "UNKNOWN_MANAGER_VIEW\n", "")
+
+    monkeypatch.setattr(cli.lifecycle, "run_on_host", run_on_host)
+    assert cli.cmd_uninstall(SimpleNamespace()) == 75
+    said = capsys.readouterr()
+    assert "uninstall outcome unknown" in said.err and "uninstall incomplete" not in said.err
+    assert source.exists()
+    assert len(removals) == (0 if unconfirmed == "stop" else 1)
+    if unconfirmed != "stop":
+        assert "worker: UNKNOWN (" in said.out
+
+
+def _silent(answer, said=""):
+    """A host that is off, whose script could not tell (75, with what it ``said``) or never got to its verdict."""
+    fault = {127: "bash: line 1: python3: No such file or directory", 1: ""}.get(answer, "ssh: No route to host")
+
+    def run_on_host(_config, _host, _script, timeout=30):
+        if answer == "timeout":
+            raise subprocess.TimeoutExpired(["ssh", "worker"], timeout)
+        if answer == "no transport":
+            raise OSError("no ssh here")
+        if answer == "a greeting":
+            return subprocess.CompletedProcess([], 1, "Last message: REFUSED_FOREIGN_UNIT\n", "")
+        return subprocess.CompletedProcess([], answer, said if answer == 75 else "", fault)
+
+    return run_on_host
+
+
+# 127 is a host whose configured Python is missing, 1 one whose lock could not be opened. A
+# greeting is such a host too, with a line from its shell that only mentions a refusal.
+@pytest.mark.parametrize("answer", [255, 75, 127, 1, "a greeting", "timeout", "no transport"])
+@pytest.mark.parametrize("command", ["uninstall", "restart", "install-service"])
+def test_a_host_that_is_off_is_unknown_and_never_one_with_a_foreign_unit(
+    monkeypatch, tmp_path, capsys, command, answer,
+):
+    """Through the real command and its real first check, on two hosts of which only the second answers."""
+    config = ClusterConfig(
+        hosts=(HostConfig("worker", "tcp://192.0.2.2:26600"), HostConfig("worker-b", "tcp://192.0.2.3:26600")),
+        transport_security="trusted_fabric")
+    monkeypatch.setattr(lifecycle_systemd, "is_local", lambda _host: False)
+    monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
+    monkeypatch.setattr(cli, "_load_config", lambda _args: config)
+    monkeypatch.setattr(cli.pincheck, "warn_on_pin_mismatch", lambda *_a: None)
+    # The checks a restart runs on a host always name what they could not read.
+    silent, asked = _silent(answer, "UNKNOWN_LOOP_LOOKUP\n" if command == "restart" else ""), []
+
+    def run_on_host(config, host, script, timeout=30):
+        asked.append(host.name)
+        if host.name == "worker":
+            return silent(config, host, script, timeout=timeout)
+        return subprocess.CompletedProcess([], 0, "UNIT_ABSENT\nPLAIN\n" if command == "restart" else "UNIT_ABSENT\n", "")
+
+    monkeypatch.setattr(lifecycle, "run_on_host", run_on_host)
+    monkeypatch.setattr(lifecycle, "down", lambda *_a, **_k: pytest.fail("a Worker was stopped"))
+    monkeypatch.setattr(lifecycle, "sync_package", lambda _config, host: (
+        pytest.fail("the silent host was written") if host.name == "worker" else False))
+    run = {"uninstall": cli.cmd_uninstall, "restart": cli.cmd_restart, "install-service": cli.cmd_install_service}
+    # On the host that answers, install-service fails; the host that did not decides.
+    # A restart's own check names the missing Python or the lock, which are definite faults.
+    named = {127: "FAILED_WORKER_INTERPRETER", 1: "FAILED_LIFECYCLE_LOCK", "a greeting": "FAILED_LIFECYCLE_LOCK"}.get(
+        answer) if command == "restart" else None
+    assert run[command](SimpleNamespace(no_sync=True)) == (1 if named else 75)
+    said = capsys.readouterr()
+    assert "REFUSED_FOREIGN_UNIT" not in said.out + said.err and (named or "") in said.out
+    assert asked == ["worker", "worker-b"]
+    if command != "restart":
+        cause = {127: "exit 127: bash: line 1: python3: No such file or directory",
+                 1: "exit 1: it printed no clear verdict",
+                 "a greeting": "exit 1: it printed no clear verdict"}.get(answer, "")
+        assert f"worker: UNKNOWN (the unit check did not answer: {cause}" in said.out
+        assert "); nothing was changed there\n" in said.out
+    if command == "uninstall":
+        assert "uninstall outcome unknown" in said.err
+
+
+def _install_ends(answer):
+    """The end of an install's second script, which runs after the package went out."""
+    if answer == "timeout":
+        raise subprocess.TimeoutExpired(["ssh", "worker"], 60, output=b"UNIT_PUBLISHED\n")
+    if answer == "no transport":
+        raise OSError("no ssh here")
+    if answer == 255:
+        return subprocess.CompletedProcess([], 255, "UNIT_PUBLISHED\nUNIT_ENABLED\n", "ssh: connection reset")
+    return subprocess.CompletedProcess([], answer, "UNKNOWN_GENERATION_FENCE\n", "")
+
+
+@pytest.mark.parametrize("answer", [255, 75, "timeout", "no transport"])
+def test_an_install_that_did_not_confirm_its_end_is_unknown_and_not_failed(monkeypatch, capsys, answer):
+    """The lost end of a script that may have restarted the unit says nothing about that unit."""
+    config = ClusterConfig(
+        hosts=(HostConfig("worker", "tcp://192.0.2.2:26600"), HostConfig("worker-b", "tcp://192.0.2.3:26600")),
+        transport_security="trusted_fabric")
+    asked = []
+
+    def run_on_host(_config, host, _script, timeout=30):
+        asked.append(host.name)
+        if asked.count(host.name) == 1:
+            return subprocess.CompletedProcess([], 0, "UNIT_ABSENT\n", "")
+        if host.name == "worker":
+            return _install_ends(answer)
+        return subprocess.CompletedProcess([], 0, "UNIT_RESTARTED\nSTATE=active\nLINGER=yes\n", "")
+
+    monkeypatch.setattr(lifecycle_systemd, "is_local", lambda _host: False)
+    monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
+    monkeypatch.setattr(cli, "_load_config", lambda _args: config)
+    monkeypatch.setattr(lifecycle, "sync_package", lambda *_a: True)
+    monkeypatch.setattr(lifecycle, "run_on_host", run_on_host)
+
+    assert cli.cmd_install_service(SimpleNamespace()) == 75
+    said = capsys.readouterr().out
+    assert "worker: UNKNOWN (the install did not confirm its end: " in said and "FAILED" not in said
+    assert "The package there was updated" in said and "rerun dgxm install-service" in said
+    # Only a script that ended by itself says how far it got; a lost one may have gone on.
+    assert ("no unit was changed" in said) is (answer == 75)
+    assert ("its Worker may run or be stopped; read dgxm status" in said) is (answer != 75)
+    assert "worker-b: systemd unit active" in said
+
+
 def test_uninstall_refuses_a_foreign_unit_before_stopping_or_clearing_anything(
     monkeypatch, capsys
 ):
@@ -604,7 +746,7 @@ def test_uninstall_systemd_requires_removal_readback(monkeypatch):
     )
     assert not lifecycle.uninstall_systemd(ClusterConfig(hosts=(host,)))
     assert '[ -e "$UNIT" ]' in scripts[0]
-    assert "systemctl --user is-active --quiet" in scripts[0]
+    assert scripts[0].index('rm -f -- "$UNIT"') < scripts[0].index("systemctl --user is-active dgxm-worker.service")
     assert scripts[0].index("worker-generation") < scripts[0].index("disable --now")
 
 
@@ -1945,6 +2087,8 @@ def test_failed_start_quarantine_records_only_stable_inactive_settlement(tmp_pat
     systemctl.write_text(
         "#!/bin/sh\n"
         "if [ \"$2\" = stop ]; then exit 0; fi\n"
+        "case \"$*\" in *--property=FragmentPath*)\n"
+        "  echo \"FragmentPath=$HOME/.config/systemd/user/dgxm-worker.service\"; exit 0;; esac\n"
         "printf 'ActiveState=inactive\\nSubState=dead\\nMainPID=0\\nJob=0\\n'\n",
         encoding="utf-8",
     )

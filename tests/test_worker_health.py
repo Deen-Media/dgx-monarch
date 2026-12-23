@@ -441,3 +441,72 @@ def test_a_listener_table_without_the_endpoint_is_still_an_observed_closed_port(
     assert row[0] == "FAIL" and row[3:] == ("", False)
     fleet = passive_unhealthy_workers(config, runner=runner, deadline=float("inf"))
     assert fleet.dead == (host.address,) and fleet.unobserved == ()
+
+
+_BY_RUNTIME_DIR = 'if [ -n "${XDG_RUNTIME_DIR:-}" ]; then echo %s; exit %d; fi\nexit 1\n'
+_STRAY = "systemd, STRAY nohup loop; run dgxm down then up"
+_ACTIVATING = 'case " $* " in *" --property=SubState "*) echo %s; exit 0;; esac\necho activating\nexit 3\n'
+
+
+@pytest.mark.parametrize(
+    ("runtime_dir", "given_xdg", "systemctl", "pgrep_exit", "unit_state", "mode"),
+    [
+        # No bus and no runtime folder: unknown, never the advice to stop and start.
+        (False, None, "exit 1\n", 0, "unknown", "systemd, unit state unknown"),
+        # A plain ssh shell sets no XDG_RUNTIME_DIR; the account's own folder answers.
+        (True, None, _BY_RUNTIME_DIR % ("active", 0), 0, "active", "systemd"),
+        (True, None, _BY_RUNTIME_DIR % ("inactive", 3), 0, "inactive", _STRAY),
+        (True, None, _BY_RUNTIME_DIR % ("inactive", 3), 1, "inactive", "systemd"),
+        # A folder the shell was given is not replaced by another one, even by one whose manager would answer.
+        (True, "/nonexistent/runtime", 'case "$XDG_RUNTIME_DIR" in */run-user/*) echo inactive; exit 3;; esac\nexit 1\n',
+         0, "unknown", "systemd, unit state unknown"),
+        (False, "/custom/runtime", "echo failed\nexit 3\n", 0, "failed", _STRAY),
+        # A unit that is starting has a loop on the way: not stray.
+        (False, "/custom/runtime", "echo activating\nexit 3\n", 0, "activating", "systemd"),
+        (False, "/custom/runtime", _ACTIVATING % "start", 0, "activating", "systemd"),
+        # One that waits for its next try does not run: a loop that holds its port is what it fails on.
+        (False, "/custom/runtime", _ACTIVATING % "auto-restart", 0, "auto-restart", _STRAY),
+        (False, "/custom/runtime", _ACTIVATING % "auto-restart-queued", 0, "auto-restart", _STRAY),
+        (False, "/custom/runtime", _ACTIVATING % "auto-restart", 1, "auto-restart", "systemd"),
+        (True, None, _BY_RUNTIME_DIR % ("$(case \"$*\" in *SubState*) echo auto-restart;; *) echo activating;; esac)", 3),
+         0, "auto-restart", _STRAY),
+    ],
+)
+def test_a_loop_is_stray_only_when_the_manager_says_the_unit_does_not_run(
+    tmp_path, monkeypatch, runtime_dir, given_xdg, systemctl, pgrep_exit, unit_state, mode,
+):
+    import os
+
+    from dgx_monarch.cli import worker_health
+
+    runtime_root = tmp_path / "run-user"
+    if runtime_dir:
+        (runtime_root / str(os.getuid())).mkdir(parents=True)
+    monkeypatch.setattr(worker_health, "_RUNTIME_USER_ROOT", str(runtime_root), raising=False)
+    home = tmp_path / "home"
+    unit = home / ".config/systemd/user/dgxm-worker.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Service]\nExecStart=/bin/true\n", encoding="utf-8")
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for name, body in (("pgrep", f"exit {pgrep_exit}\n"), ("awk", "echo listening\n"), ("systemctl", systemctl)):
+        (bindir / name).write_text(f"#!/bin/sh\n{body}", encoding="utf-8")
+        (bindir / name).chmod(0o755)
+    env = {"PATH": f"{bindir}:/usr/bin:/bin", "HOME": str(home)}
+    if given_xdg is not None:
+        env["XDG_RUNTIME_DIR"] = given_xdg
+    config, host = _config()
+    printed: list[str] = []
+
+    def runner(_config, _host, script, timeout=30):
+        # The listener's owner is not under test; the unit-state shell runs as generated.
+        marker = 'UNIT="$HOME/.config/systemd/user/'
+        script = script.replace(marker, "dgxm_owned_listener_ready() { return 0; }\n" + marker)
+        done = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=timeout, env=env)
+        printed.append(done.stdout)
+        return done
+
+    health = passive_worker_health(config, host, runner=runner)
+    assert health["mode"] == mode
+    assert f"UNIT_STATE={unit_state}" in printed[0].splitlines()
+    assert health["running"] is (pgrep_exit == 0) and health["healthy"] is (pgrep_exit == 0)

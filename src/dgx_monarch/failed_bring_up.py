@@ -80,6 +80,9 @@ _HEALED_FOR: frozenset[object] = frozenset()
 # poison meanwhile, so no fleet is built between that restart's stop and its start.
 # Set under _MESH_LOCK and _PROOF_LOCK; emptied when the restart returns or raises.
 _HEALING: frozenset[object] = frozenset()
+# The claims whose restart did not go ahead because a host has actors or could not
+# be read (automatic_restart), and that reason for the user. Replaced under _PROOF_LOCK.
+_NOT_RESTARTED: tuple[frozenset[object], str] = (frozenset(), "")
 
 
 # A spawn that failed before it called Monarch, outside the factory's own
@@ -186,6 +189,9 @@ def _loops_holding(claims: list[tuple[object, mesh_factory.FleetHandoff]],
     return tuple(sorted(held.items()))
 
 
+# A Worker restart ends every actor on every host, whoever started it, and nothing
+# read here tells another ComfyUI's actors from the failed bring-up's.
+_OTHERS_FIRST = "once no other ComfyUI renders on these Workers"
 # Per hold reason: what holds, and the remedy a test shows lifts it.
 _HOLD_WORDS = {
     "running": ("the Worker loop it attached to still runs on {hosts}",
@@ -221,10 +227,11 @@ def _heal(runtime: dict[str, Any], poison: object, claims: list[tuple[object, me
     runs when another door asks is never made twice. While it runs they are
     also marked as healing, under the lock the lift takes, so no door lifts
     the poison between its stop and its start (``restarting``). It restarts
-    every configured loop, as the attach heal does (mesh_attach.heal_dead_loops).
+    every configured loop, as the attach heal does (mesh_attach.heal_dead_loops),
+    and like it only while no host has a live actor (automatic_restart).
     """
-    global _HEALED_FOR, _HEALING
-    from .cli import lifecycle
+    global _HEALED_FOR, _HEALING, _NOT_RESTARTED
+    from . import automatic_restart
 
     config: Any = claims[0][1].config
     if any(reason != "running" for _address, reason in held) or getattr(config, "auto_heal", False) is not True:
@@ -238,7 +245,10 @@ def _heal(runtime: dict[str, Any], poison: object, claims: list[tuple[object, me
     try:
         attach_trace.note(log, "heal_restart", held=[address for address, _reason in held],
                           restarted=list(_addresses(config)), cause="queued_spawn")
-        done: object = lifecycle.restart(config, sync=False)
+        done: object = automatic_restart.run(config, log)
+        if isinstance(done, str):
+            with _PROOF_LOCK:
+                _NOT_RESTARTED = (keys, done)
     except Exception as exc:
         done = f"raised {type(exc).__name__}"
     finally:
@@ -344,6 +354,12 @@ def held_hosts() -> tuple[tuple[str, str], ...]:
     return last[2]
 
 
+def _not_restarted(claims: list[tuple[object, mesh_factory.FleetHandoff]] | None) -> str:
+    """Why the driver's own restart for these claims did not go ahead; empty when it ran or none was tried."""
+    keys, reason = _NOT_RESTARTED
+    return "" if keys.isdisjoint(claim for claim, _handoff in claims or []) else reason
+
+
 def _spawn_tail(claims: list[tuple[object, mesh_factory.FleetHandoff]]) -> str:
     """What still replaces an unsettled spawn's Worker loop once the unleased actors are gone.
 
@@ -356,21 +372,26 @@ def _spawn_tail(claims: list[tuple[object, mesh_factory.FleetHandoff]]) -> str:
     """
     config = claims[0][1].config if claims else None
     if getattr(config, "auto_heal", False) is not True:
-        return ("though an unsettled spawn still needs dgxm restart to replace its Worker loop before "
-                "the next check can lift this")
+        return (f"though {_OTHERS_FIRST}, an unsettled spawn still needs dgxm restart to replace its Worker "
+                "loop before the next check can lift this")
+    if refused := _not_restarted(claims):
+        return (f"but the driver's one Worker restart for this bring-up (auto_heal) did not go ahead, because "
+                f"{refused}, and it makes no other, so an unsettled spawn whose Worker loop still runs needs "
+                "dgxm restart once the other renders are finished or stopped")
     if not frozenset(claim for claim, _handoff in claims).isdisjoint(_HEALED_FOR):
         return ("but the driver has already made its one Worker restart for this bring-up (auto_heal) "
-                "and makes no other, so an unsettled spawn whose Worker loop still runs needs dgxm "
-                "restart to replace that loop before the next check can lift this")
+                f"and makes no other, so {_OTHERS_FIRST}, an unsettled spawn whose Worker loop still runs "
+                "needs dgxm restart to replace that loop before the next check can lift this")
     return ("and once they are gone, if all that still holds this is a Worker loop the bring-up "
             "attached to that still runs, the next check restarts every Worker service itself, once "
-            "for this bring-up (auto_heal), so dgxm restart is not needed for it, though it ends them "
-            "sooner")
+            "for this bring-up (auto_heal), so dgxm restart is not needed for it")
 
 
 def keeps_them_remedy() -> str:
     """What ends the failed bring-up's processes on the hosts the last check read alive.
 
+    A host reads alive for any actor, so what it shows can be another ComfyUI's
+    render. No command that would end it comes before a look at who works there.
     On the pair a spawn that landed after its loop resumed ran on under that
     live loop; `dgxm restart` ended both in 9.6 s, and a ComfyUI restart ended
     neither. Such a process gets no client lease, so it also exits by
@@ -388,9 +409,10 @@ def keeps_them_remedy() -> str:
     bound = client_lease.first_lease_s(getattr(policy, "startup_timeout_s", MonarchPolicy().startup_timeout_s))
     tail = (f"; already-started unleased actors also exit by themselves within about {bound:.0f} s "
             f"of their start, {_spawn_tail(claims)}") if bound else ""
-    return (f"if a host keeps them{where}, run dgxm restart, which ends them with that host's "
-            "Worker service; a ComfyUI restart does not, since they are children of the Worker "
-            f"loop{tail}")
+    return (f"if a host keeps them{where}, they may belong to another ComfyUI, which this check cannot tell "
+            "apart, nor can dgxm status: look at every ComfyUI that uses these Workers, on any machine, and "
+            "finish or stop its render. Only then run dgxm restart, which ends what is left with its Worker "
+            f"service; a ComfyUI restart does not, since they are children of the Worker loop{tail}")
 
 
 def restarting() -> bool:
@@ -412,7 +434,13 @@ def hold_parts() -> list[tuple[str, str]]:
     for reason, (what, remedy) in _HOLD_WORDS.items():
         hosts = ", ".join(address for address, why in held if why == reason)
         if hosts:
-            parts.append((what.format(hosts=hosts), remedy.format(hosts=hosts)))
+            what, remedy = what.format(hosts=hosts), remedy.format(hosts=hosts)
+            if reason == "running" and (refused := _not_restarted(_claims_to_prove())):
+                what += f", and the driver's own restart did not go ahead, because {refused}"
+                remedy = f"finish or stop the other renders, then {remedy}"
+            elif reason != "unrecorded":  # both of these end every actor on every host
+                remedy = f"{_OTHERS_FIRST}, {remedy}"
+            parts.append((what, remedy))
     return parts
 
 

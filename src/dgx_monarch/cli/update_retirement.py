@@ -31,6 +31,7 @@ if TYPE_CHECKING:  # the transaction imports this module; the host side loads on
 RETIRE_CALL_S = int(2 * RETIRE_BUDGET_S)
 _REMOVED = re.compile(r"REMOVED \S+ ([0-9]{1,18})")
 _RETIRED = re.compile(r"RETIRED ([0-9]{1,9}) ([0-9]{1,9}) ([0-9]{1,9})")
+_HOLDER = re.compile(r"HELD (hidden|used) ([0-9]{1,10} \([A-Za-z0-9_.:+@?()/ -]{1,32}\))")
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,26 @@ class HostRetirement:
     removed: int = 0
     bytes: int = 0
     not_removed: int = 0
+    held_for: tuple[str, ...] = ()
+
+
+def _held_for(lines: list[str]) -> tuple[str, ...]:
+    """Say in words what each slot that stayed was held for; a line this version does not know says nothing."""
+    words = {
+        "HELD time": "the time for removals ran out",
+        "HELD changed": "the installation or its Worker could not be confirmed again before a removal",
+        "HELD leftover": "what an earlier removal left of the same slot is still there",
+        "HELD unseen": "this host hides the processes you may not inspect, so one may use any of them",
+        "HELD failed": "a rename or a removal failed, for example on a file that is not yours",
+    }
+    said = []
+    for line in lines:
+        if line in words:
+            said.append(words[line])
+        elif match := _HOLDER.fullmatch(line):
+            said.append(f"process {match[2]} does not show which files it has open, so it may use any of them"
+                        if match[1] == "hidden" else f"process {match[2]} uses one")
+    return tuple(said)
 
 
 def _read(stdout: object, returncode: int | None) -> HostRetirement:
@@ -48,7 +69,7 @@ def _read(stdout: object, returncode: int | None) -> HostRetirement:
     final = next((match for match in map(_RETIRED.fullmatch, text.splitlines()) if match), None)
     confirmed = returncode == 0 and final is not None and int(final[1]) == len(sizes)
     not_removed = int(final[2]) + int(final[3]) if final is not None else 0
-    return HostRetirement(confirmed, len(sizes), sum(sizes), not_removed)
+    return HostRetirement(confirmed, len(sizes), sum(sizes), not_removed, _held_for(text.splitlines()))
 
 
 def retire_host(config: ClusterConfig, host: HostConfig, token: str, snapshot: dict[str, Any], run: HostRunner) -> HostRetirement:
@@ -85,7 +106,8 @@ def retire_slots(config: ClusterConfig, token: str, installations: Mapping[str, 
             print(f"the retirement of old release slots on {host.name} was not confirmed after {outcome.removed} "
                   "were removed; some may remain, and the next update tries again", file=sys.stderr)
         elif outcome.not_removed:
-            print(f"{outcome.not_removed} old release slots on {host.name} were not removed this time; "
+            why = f" ({'; '.join(outcome.held_for)})" if outcome.held_for else ""
+            print(f"{outcome.not_removed} old release slots on {host.name} were not removed this time{why}; "
                   "the next update tries again", file=sys.stderr)
     unconfirmed = counts["hosts_retire_unconfirmed"] > 0
     return OperationResult(Certainty.UNKNOWN if unconfirmed else Certainty.SUCCEEDED, counts=counts)

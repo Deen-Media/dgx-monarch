@@ -39,7 +39,9 @@ def private_parent(path: Path, *, create: bool = True) -> int:
                 if not create:
                     if not os.access(".", os.W_OK | os.X_OK, dir_fd=directory_fd):
                         raise OSError("operator receipt directory is not writable") from None
-                    os.close(directory_fd)
+                    # As below: a failed close must not leave the number for the handler.
+                    previous, directory_fd = directory_fd, -1
+                    os.close(previous)
                     return -1
                 parent_mode = os.fstat(directory_fd).st_mode
                 os.mkdir(name, 0o700, dir_fd=directory_fd)

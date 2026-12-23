@@ -122,3 +122,74 @@ def test_doctors_remote_probe_says_unread_when_sysfs_cannot_be_listed(tmp_path):
 def test_fixup_noop_without_socket_ifname(tmp_path):
     healed, note = fixup_fabric_ifaces({"NCCL_DEBUG": "WARN"}, str(tmp_path))
     assert healed == {"NCCL_DEBUG": "WARN"} and note == ""
+
+
+# An Ethernet port reads DOWN and Disabled with its cable out and after a failed link training alike.
+# INIT with LinkUp is InfiniBand with no subnet manager.
+_UP, _DEAD, _NO_LINK = ("4: ACTIVE", "5: LinkUp"), ("1: DOWN", "3: Disabled"), ("1: DOWN", "2: Polling")
+_INIT = ("2: INIT", "5: LinkUp")
+_BOTH_CAUSES = ("check the QSFP cable and the port at the other end first; if both are good, the rail failed link "
+                "training at boot, and only a reboot of the box it is down on")
+
+
+@pytest.mark.parametrize(
+    ("profile", "ports", "status", "said", "not_said"),
+    [
+        # One rail is all a generic profile names, so one ACTIVE rail is healthy.
+        ("generic-roce", {"mlx5_0": _UP}, "OK", "1 ACTIVE (mlx5_0)", "reboot"),
+        ("generic-ib", {"mlx5_0": _UP}, "OK", "1 ACTIVE (mlx5_0)", "reboot"),
+        ("dgx-spark-pair", {"rail0": _UP, "rail1": _UP}, "OK", "2 ACTIVE", "reboot"),
+        # The reading cannot tell a missing cable from a failed training, so the row names both, in that order.
+        ("dgx-spark-pair", {"rail0": _UP, "rail1": _DEAD}, "WARN", _BOTH_CAUSES, "subnet manager"),
+        ("dgx-spark-pair", {"rail0": _UP, "rail1": _NO_LINK}, "WARN", _BOTH_CAUSES, "subnet manager"),
+        ("dgx-spark-pair", {"rail0": _DEAD, "rail1": _DEAD}, "FAIL", _BOTH_CAUSES, "subnet manager"),
+        # A link that is up needs no cable and no reboot.
+        ("dgx-spark-pair", {"rail0": _UP, "rail1": _INIT}, "WARN", "no subnet manager runs", "eboot"),
+        # Also beside as many ACTIVE rails as the profile needs.
+        ("generic-ib", {"mlx5_0": _UP, "mlx5_1": _INIT}, "WARN", "(mlx5_1) have a link but are not ACTIVE", "eboot"),
+        ("generic-ib", {"mlx5_0": _INIT}, "FAIL", "no subnet manager runs", "eboot"),
+        ("generic-ib", {"mlx5_0": _INIT}, "FAIL", "have a link but are not ACTIVE", "cable"),
+        ("dgx-spark-pair", {}, "FAIL", "no RDMA devices visible", "cables"),
+    ],
+)
+def test_the_rail_row_follows_the_profile_and_the_physical_link(
+    tmp_path, monkeypatch, profile, ports, status, said, not_said,
+):
+    """Read through doctor's own row, with this host's sysfs replaced by the test's."""
+    import builtins
+    import glob
+    from types import SimpleNamespace
+
+    from dgx_monarch.cli import doctor, doctor_probes
+    from dgx_monarch.config import ClusterConfig, HostConfig
+
+    for device, (state, phys) in ports.items():
+        port = tmp_path / "class" / "infiniband" / device / "ports" / "1"
+        port.mkdir(parents=True)
+        (port / "state").write_text(f"{state}\n")
+        (port / "phys_state").write_text(f"{phys}\n")
+    real_glob, real_open = glob.glob, builtins.open
+
+    def inside(path):
+        return str(path).replace("/sys/", f"{tmp_path}/", 1) if str(path).startswith("/sys/") else path
+
+    monkeypatch.setattr(glob, "glob", lambda pattern, **kw: [
+        found.replace(f"{tmp_path}/", "/sys/", 1) for found in real_glob(inside(pattern), **kw)])
+    monkeypatch.setattr(builtins, "open", lambda path, *args, **kw: real_open(inside(path), *args, **kw))
+    quiet = lambda *_args: ("ok", "other", "")  # noqa: E731
+    monkeypatch.setattr(doctor, "doctor_probes", SimpleNamespace(
+        **{name: quiet for name in dir(doctor_probes) if name.endswith("_row")}))
+    config = ClusterConfig(
+        hosts=(HostConfig("w1", "tcp://192.0.2.1:26600"), HostConfig("w2", "tcp://192.0.2.2:26600")),
+        fabric_profile=profile)
+    row = next(row for row in doctor._spark_health_rows(config) if row["name"] == "RDMA rails")
+    assert row["status"] == {"OK": doctor._OK, "WARN": doctor._WARN, "FAIL": doctor._FAIL}[status]
+    assert said in row["detail"] and not_said not in row["detail"]
+
+
+def test_a_named_rail_never_lowers_what_a_spark_pair_needs():
+    from dgx_monarch.fabric_rails import expected_rdma_rails
+
+    assert expected_rdma_rails("dgx-spark-pair", {"NCCL_IB_HCA": "rail0"}) == 2
+    assert expected_rdma_rails("generic-roce", {"NCCL_IB_HCA": "=rail0,rail1,rail2"}) == 3
+    assert expected_rdma_rails("generic-roce", {"NCCL_IB_HCA": "^rail0"}) == 1

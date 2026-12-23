@@ -1561,7 +1561,7 @@ def test_pre_attach_heal_exception_is_retryable_after_transport_enable(monkeypat
         transport_security="trusted_fabric",
     )
 
-    with pytest.raises(mesh_mod.MeshAttachError, match="fix the lifecycle/SSH error and retry"):
+    with pytest.raises(mesh_mod.MeshAttachError, match="resolve what it names and retry"):
         mesh_mod._attach_cluster(config)
     assert mesh_mod._TRANSPORT_MODE is None
     assert mesh_mod._TRANSPORT_BIND == config.client_bind

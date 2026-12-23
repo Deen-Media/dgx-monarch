@@ -126,12 +126,13 @@ _DROPIN_DIRS = DROPIN_DIRS
 UNIT_REFUSALS = ("REFUSED_FOREIGN_UNIT", "REFUSED_FOREIGN_FRAGMENT", "REFUSED_FOREIGN_DROPIN")
 MANAGER_VIEW_UNKNOWN = "UNKNOWN_MANAGER_VIEW"
 MANAGER_VIEW_UNKNOWN_DETAIL = (
-    "the systemd user manager did not answer (daemon-reload or show failed), so nothing "
-    "is reported stopped or started; check the user manager on that host, then rerun"
+    "the systemd user manager did not answer (daemon-reload or show failed) or gave no clear "
+    "state for the unit, so nothing is reported stopped or started; check "
+    f"systemctl --user status {UNIT_NAME} on that host, then rerun"
 )
 
 
-def manager_unit_check_shell(*, refuse_dropins: bool) -> str:
+def manager_unit_check_shell(*, refuse_dropins: bool, broken_ok: bool = False) -> str:
     """Refuse when the user manager runs the Worker unit from another file, or with drop-ins.
 
     A redirected config folder can make systemd load a unit other than the
@@ -140,41 +141,72 @@ def manager_unit_check_shell(*, refuse_dropins: bool) -> str:
     ``/usr/lib`` or ``/usr/local/lib`` (``VENDOR_DROPIN_DIRS``, which the
     verified update and guided setup share) is no leftover of an install and
     cannot be removed by this account: it is noted, never refused. Expects
-    ``UNIT`` set. A manager that does not answer, or whose answer names no
-    load state (a working one always prints it, ``not-found`` included),
-    fails closed as unknown.
+    ``UNIT`` set. A working manager prints each of the three properties once,
+    for a unit it does not know too, so an answer that misses one, repeats one
+    or contradicts itself fails closed as unknown, like no answer. The manager
+    separates drop-in paths with spaces and prints a word that is no path for
+    one that holds a space itself; that is unknown as well. ``broken_ok``
+    admits this lifecycle's own unit when the manager could not load it: a stop
+    or a removal may still act on it and an install replaces it, but a start
+    would stop the running loop and then fail. A manager that knows no such
+    unit is fine only while there is no file at ``UNIT``: with one there, it
+    does not read that folder and could never run the unit.
     """
     vendor = "|".join(f"{folder}*" for folder in VENDOR_DROPIN_DIRS)
-    dropins = """
+    unknown = f"echo {MANAGER_VIEW_UNKNOWN}; exit 75"
+    dropins = f"""
 DGXM_VIEW_FOREIGN=""
+set -f
 for DGXM_VIEW_PATH in $DGXM_VIEW_DROPINS; do
   case "$DGXM_VIEW_PATH" in
-    """ + vendor + """) echo "NOTE_VENDOR_DROPIN $DGXM_VIEW_PATH";;
-    *) DGXM_VIEW_FOREIGN="$DGXM_VIEW_FOREIGN $DGXM_VIEW_PATH";;
+    {vendor}) echo "NOTE_VENDOR_DROPIN $DGXM_VIEW_PATH";;
+    /*) DGXM_VIEW_FOREIGN="$DGXM_VIEW_FOREIGN $DGXM_VIEW_PATH";;
+    *) {unknown};;
   esac
 done
 if [ -n "$DGXM_VIEW_FOREIGN" ]; then
   echo "REFUSED_FOREIGN_DROPIN$DGXM_VIEW_FOREIGN"
-""" + dropin_owner_lines("DGXM_VIEW_FOREIGN") + """
+{dropin_owner_lines("DGXM_VIEW_FOREIGN")}
   exit 1
-fi""" if refuse_dropins else ""
+fi
+set +f""" if refuse_dropins else ""
     return f"""
 if ! DGXM_VIEW=$(systemctl --user show {UNIT_NAME} --property=LoadState --property=FragmentPath --property=DropInPaths --no-pager 2>/dev/null); then
-  echo {MANAGER_VIEW_UNKNOWN}
-  exit 75
+  {unknown}
+fi
+if [ "$(printf '%s\\n' "$DGXM_VIEW" | sed 's/=.*//' | LC_ALL=C sort | tr '\\n' ' ')" != "DropInPaths FragmentPath LoadState " ]; then
+  {unknown}
 fi
 DGXM_VIEW_LOAD=$(printf '%s\\n' "$DGXM_VIEW" | sed -n 's/^LoadState=//p')
-if [ -z "$DGXM_VIEW_LOAD" ]; then
-  echo {MANAGER_VIEW_UNKNOWN}
-  exit 75
-fi
 DGXM_VIEW_FRAGMENT=$(printf '%s\\n' "$DGXM_VIEW" | sed -n 's/^FragmentPath=//p')
 DGXM_VIEW_DROPINS=$(printf '%s\\n' "$DGXM_VIEW" | sed -n 's/^DropInPaths=//p')
-if [ "$DGXM_VIEW_LOAD" = loaded ] && [ "$DGXM_VIEW_FRAGMENT" != "$UNIT" ]; then
-  echo "REFUSED_FOREIGN_FRAGMENT $DGXM_VIEW_FRAGMENT"
-  exit 1
-fi{dropins}
+case "$DGXM_VIEW_LOAD:$DGXM_VIEW_FRAGMENT" in
+  loaded:"$UNIT") ;;
+  not-found:) if [ -e "$UNIT" ] || [ -L "$UNIT" ]; then echo "REFUSED_FOREIGN_FRAGMENT not-read"; exit 1; fi;;
+  masked:*) echo "REFUSED_FOREIGN_FRAGMENT masked"; exit 1;;
+  bad-setting:"$UNIT"|error:"$UNIT"|stub:"$UNIT"|merged:"$UNIT") {":" if broken_ok else unknown};;
+  loaded:?*|bad-setting:?*|error:?*|stub:?*|merged:?*)
+    echo "REFUSED_FOREIGN_FRAGMENT $DGXM_VIEW_FRAGMENT"
+    exit 1;;
+  *) {unknown};;
+esac{dropins}
 """
+
+
+def read_unit_state_shell(unit_name: str) -> str:
+    """Set ``DGXM_UNIT_STATE`` to ``active``, ``running`` (any other live state), ``stopped`` or ``unknown``.
+
+    ``is-active`` prints a state word and exits 0, 3 or 4 when the manager
+    answered. With no answer it prints nothing and exits 1, which a plain
+    test for ``active`` reads as a stopped unit.
+    """
+    return f"""DGXM_UNIT_SAID=$(systemctl --user is-active {unit_name} 2>/dev/null) && DGXM_UNIT_RC=0 || DGXM_UNIT_RC=$?
+case "$DGXM_UNIT_RC:$DGXM_UNIT_SAID" in
+  0:active) DGXM_UNIT_STATE=active;;
+  0:reloading|0:refreshing|3:activating|3:deactivating|3:maintenance) DGXM_UNIT_STATE=running;;
+  3:inactive|3:failed|4:inactive) DGXM_UNIT_STATE=stopped;;
+  *) DGXM_UNIT_STATE=unknown;;
+esac"""
 
 
 def dropin_owner_lines(variable: str) -> str:
@@ -266,7 +298,9 @@ if [ -f "$UNIT" ] && [ ! -L "$UNIT" ]; then
   case "$DGXM_UNIT_HEAD" in {SETUP_UNIT_MARKER!r}*|'# dgxm-update-token=u-'*) DGXM_SETUP_UNIT=yes;; esac
 fi
 if [ -L "$UNIT" ]; then
-  echo REFUSED_FOREIGN_UNIT
+  # systemctl mask writes a link to /dev/null at this path.
+  if [ "$(readlink -- "$UNIT")" = /dev/null ]; then echo "REFUSED_FOREIGN_FRAGMENT masked"
+  else echo REFUSED_FOREIGN_UNIT; fi
   exit 1
 elif [ ! -e "$UNIT" ]; then
   echo UNIT_ABSENT
@@ -292,9 +326,25 @@ fi
 """
 
 
-def unit_refusal(stdout: str) -> str:
-    """Name the cause the probe printed, so an operator reads more than FAILED."""
+def unit_refusal(stdout: str, *, after_sync: bool = False) -> str:
+    """Name the cause the probe printed, so an operator reads more than FAILED.
+
+    ``after_sync`` says the package on the host was already replaced when the
+    script refused.
+    """
     for line in stdout.splitlines():
+        if line == "REFUSED_FOREIGN_FRAGMENT masked":
+            return (
+                f"REFUSED_FOREIGN_FRAGMENT ({UNIT_NAME} is masked, so systemd does not run the file "
+                f"this lifecycle manages. Run systemctl --user unmask {UNIT_NAME}, with --runtime for a "
+                "mask that ends with the session, then rerun)"
+            )
+        if line == "REFUSED_FOREIGN_FRAGMENT not-read":
+            return (
+                f"REFUSED_FOREIGN_FRAGMENT (the user manager does not read ~/.config/systemd/user/{UNIT_NAME}, "
+                "as with a redirected XDG_CONFIG_HOME, so systemd cannot run it. Correct that variable for the "
+                "user manager, or remove that file to run the Worker without a unit, then rerun)"
+            )
         if line.startswith("REFUSED_FOREIGN_FRAGMENT"):
             return (
                 f"REFUSED_FOREIGN_FRAGMENT (systemd runs {UNIT_NAME} from "
@@ -321,11 +371,29 @@ def unit_refusal(stdout: str) -> str:
             "`dgxm uninstall`, then remove the managed source link it leaves "
             "behind, before you rerun either installer)"
         )
+    unchanged = "generation, service, or unit" if after_sync else "source, generation, service, or unit"
     return (
         f"REFUSED_FOREIGN_UNIT (the existing unit ~/.config/systemd/user/{UNIT_NAME}, or a link "
-        "at that path, is not this lifecycle's canonical unit; no source, generation, service, or "
-        "unit change)"
+        f"at that path, is not this lifecycle's canonical unit; no {unchanged} change)"
     )
+
+
+def refused_stop_detail(stdout: str) -> str:
+    """What a stop that refused the unit adds: the Worker still runs, and how to stop it by hand.
+
+    A mask names its whole way out in the refusal, and the loop may run outside
+    systemd, where stopping the unit does nothing.
+    """
+    lines, stop = stdout.splitlines(), f"systemctl --user stop {UNIT_NAME}"
+    if "REFUSED_FOREIGN_FRAGMENT masked" in lines:
+        way = ""
+    elif "REFUSED_FOREIGN_FRAGMENT not-read" in lines:
+        way = f"; {stop} ends it only when systemd started it"
+    elif "REFUSED_FOREIGN_UNIT" in lines:
+        way = f"; if that unit is yours, stop it with {stop}, or remove the file and run dgxm install-service"
+    else:
+        way = f"; if that unit is yours, stop it with {stop}"
+    return f"its Worker was left as it was{way}"
 
 
 def unit_publish_script(unit: str) -> str:
@@ -344,20 +412,34 @@ mv -T -- "$UNIT_TMP" "$UNIT"
 
 
 def unit_remove_script(legacy_unit: str) -> str:
-    """Prove ownership, then disable and remove the unit and read the removal back."""
+    """Prove ownership, then disable and remove the unit and read the removal back.
+
+    A manager that no longer answers after a removal leaves the outcome
+    unknown. Where there was no unit to remove it changes nothing: such a host
+    may have no user manager at all.
+    """
     return f"""
 set -u
 {unit_ownership_probe(legacy_unit, allow_setup_token=True)}
+DGXM_HAD_UNIT=no
 if [ -f "$UNIT" ]; then
+  DGXM_HAD_UNIT=yes
+{manager_unit_check_shell(refuse_dropins=False, broken_ok=True)}
 {invalidate_generation_shell()}
   systemctl --user disable --now {UNIT_NAME} || exit 1
   rm -f -- "$UNIT" || exit 1
-  systemctl --user daemon-reload || exit 1
+  systemctl --user daemon-reload || {{ echo {MANAGER_VIEW_UNKNOWN}; exit 75; }}
 fi
-if [ -e "$UNIT" ] || systemctl --user is-active --quiet {UNIT_NAME}; then
+if [ -e "$UNIT" ]; then
   echo FAILED_STILL_PRESENT
   exit 1
 fi
+{read_unit_state_shell(UNIT_NAME)}
+case "$DGXM_UNIT_STATE:$DGXM_HAD_UNIT" in
+  stopped:*|unknown:no) ;;
+  active:*|running:*) echo FAILED_STILL_PRESENT; exit 1;;
+  *) echo {MANAGER_VIEW_UNKNOWN}; exit 75;;
+esac
 if [ -n "$DGXM_DROPINS" ]; then
   echo "LEFT_DROPIN$DGXM_DROPINS"
 fi

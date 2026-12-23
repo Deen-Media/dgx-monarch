@@ -72,6 +72,24 @@ def test_the_real_row_prints_and_never_gates_the_run():
     assert "critical" not in row
 
 
+@pytest.mark.parametrize(("body", "state"), [
+    # No bus to ask, as in a plain ssh shell of an account without lingering.
+    ("echo 'Failed to connect to bus' >&2; exit 1", "unknown"),
+    ("printf 'NRestarts=0\\nExecMainStartTimestamp=\\nActiveState=inactive\\n'", "inactive"),
+])
+def test_a_manager_that_does_not_answer_is_not_a_host_without_the_unit(monkeypatch, tmp_path, body, state):
+    import os
+
+    stand_in = tmp_path / "bin" / "systemctl"
+    stand_in.parent.mkdir()
+    stand_in.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    stand_in.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{stand_in.parent}:{os.environ['PATH']}")
+    with socket.create_server(("127.0.0.1", 0)) as free:
+        port = free.getsockname()[1]
+    assert f" unit_state={state} " in _run(f"tcp://127.0.0.1:{port}")
+
+
 def test_a_probe_that_printed_nothing_reads_unobserved_not_failed():
     status, _name, detail, reason, critical = listener_generation.doctor_row(
         HOST, {})

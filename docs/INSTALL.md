@@ -423,10 +423,16 @@ stops those services. Run `dgxm status` after a lifecycle action and use
 
 `dgxm up` succeeds only once the exact Worker process owns its configured
 listener and its orphan-actor sweep has settled; `down` also settles the
-stopped service's actor sweep. Transport loss, a timeout, a missing terminal
-marker or an unavailable sweep produces an unknown result and a nonzero exit status. `restart` syncs and starts nothing unless `down` definitely
-succeeded. `status` exits nonzero for a dirty or replacement-blocked Attached
-mesh even when every per-host process and listener row is healthy.
+stopped service's actor sweep. Transport loss, a timeout or a missing terminal
+marker produces an unknown result. `up`, `down`, `restart` and
+`install-service` then exit 75, where a definite failure exits 1; an actor sweep
+that could not run also exits 1.
+Read `dgxm status` before you decide what to do next. `restart` copies the
+package to every host first and stops nothing when a copy fails. When a stop
+does not finish on every host, it starts again the Workers it began to stop,
+except on a host where an old Worker loop did not end.
+`status` exits nonzero for a dirty or replacement-blocked Attached mesh even
+when every per-host process and listener row is healthy.
 
 ## Model files required by each template
 
@@ -670,7 +676,8 @@ After it succeeds, check the installed cluster:
 ```
 
 Use `safe` for the first setup. Both `safe` and `balanced` write
-`auto_heal = true`, which can restart Worker services during attachment;
+`auto_heal = true`, which can restart Worker services during attachment while no
+actor runs on any host;
 starting a render therefore needs the agreed service authority too. If a test
 requires all restarts to remain manual, review an explicit config edit to
 `auto_heal = false` after setup, before rendering. That edit is a separate
@@ -743,8 +750,8 @@ systemctl --user show dgxm-worker.service \
 If this fails with `Failed to connect to bus: No medium found`, the shell may
 lack the login session's `XDG_RUNTIME_DIR` or `DBUS_SESSION_BUS_ADDRESS`.
 An agent shell can have this problem while the Worker service is healthy.
-In that case, a `dgxm status` warning such as `STRAY nohup loop` is not enough
-evidence to restart, remove, or replace the service.
+In that case `dgxm status` prints `systemd, unit state unknown`, which is no
+reason to restart, remove, or replace the service.
 
 Repeat the read-only query through an existing approved SSH or login session
 on that host, as the same user who owns the service. Keep normal SSH host-key
@@ -1130,10 +1137,11 @@ publishes as an owned link to its release slot.
 a regular, non-symlink unit whose first line is the dgx-monarch managed-unit
 marker or whose bytes match the pre-marker canonical unit for this
 configuration. A symlink or any other `dgxm-worker.service` is kept and
-refused before any source sync or lifecycle change. Install also refuses
-while a drop-in for the unit exists in one of the user's own systemd unit
-directories, the shared `service.d` included, or in any directory the user
-manager lists other than the distribution's own under `/usr/lib`, because a
+refused before any source sync or lifecycle change on that host; uninstall
+checks every host first. Install also refuses while a drop-in for the unit
+exists in one of the user's own systemd unit directories, the shared
+`service.d` included, or in any directory the user manager lists other than
+the distribution's own under `/usr/lib`, because a
 drop-in can replace `ExecStart`, and while the manager runs the unit from
 another file; each refusal names the files it found. `dgxm down` and `dgxm up`
 hold a unit to the same ownership proof before they stop or start it; a Worker
@@ -1947,23 +1955,46 @@ starts from the kept slot. It then removes only a slot it can prove dead:
   `compensated`, or a failed guided setup's `closed.json`. A slot that guided
   setup installed has no such mark and stays;
 - no process of yours works in it, runs or maps a file from it, holds a file
-  open in it, or names it in `PYTHONPATH`. Where a process's own reads fail,
-  retirement reads those four facts again through each of its threads: a
+  open in it, or names it in `PYTHONPATH` or in its arguments. A path that a
+  running interpreter added by itself cannot be seen. Where a process's own
+  reads fail, retirement reads those facts again through each of its threads: a
   process whose first thread has exited while others run (a Monarch actor
   shutting down) shows nothing itself, and its live threads still show where
-  they work. The kernel shows those facts only for a process that allows
-  inspection, and some of yours do not: your own `systemd --user` manager,
-  its `(sd-pam)` helper, an `ssh-agent`. A process whose threads refuse for
-  that reason is placed by its argument list, which the kernel always shows
-  you, and holds each slot whose path appears anywhere in an argument and no
-  other. If its threads fail any other way, its thread list cannot be read,
-  or its argument list cannot be read either, every slot stays until the
-  next update.
+  they work. The kernel shows all but the arguments only for a process that
+  allows inspection, and some of yours do not, such as the `sftp-server` of an open
+  file transfer. Such a process can have a file of any slot open, so every old
+  slot stays while it runs, whatever its name or its arguments say. The same
+  holds when its threads fail any other way or its thread list cannot be read.
+  On a host whose `/proc` hides such processes (the `hidepid` mount option),
+  every old slot stays. A slot that a container or sandbox shows under another
+  path is not recognised, so stop such a process before a verified update.
+
+Four processes refuse inspection on an ordinary host and hold only a slot that
+their arguments name, each once the system proves what it is, before and after
+the check:
+
+- your user manager, as the main process of the service the system runs it in;
+- the helper it starts for your login session, by its parent, its control group
+  and its start time;
+- the process of an ssh login, whose parent runs as root and was started by the
+  system's ssh service. If that service restarted since you logged in, your
+  login no longer proves itself and holds the slots until you log out;
+- an `ssh-agent`, whoever started it, by the group that only the system's own
+  `/usr/bin/ssh-agent` gives a process. That program needs no file of a slot.
+  Where the program has no such group, or you are a member of it, the agent
+  holds the slots like any other process.
+
+All of this, and finalize's check with it, is read again right before each
+rename and each removal. A Worker without a process counts as stopped only when
+the user manager says it is stopped, and any doubt ends the removals.
 
 Every other folder stays, including a slot another update is still staging.
 Each slot is renamed to `.retiring-<name>` before removal, so a stop halfway
 leaves nothing that looks like a slot, and the next update removes that
-leftover first. A host starts no new removal after 120 seconds, or once the
+leftover first, unless it is what is left of a slot that must stay. A slot is
+never renamed over such a leftover. When slots stay, the update names the
+process or the reason that held them.
+A host starts no new removal after 120 seconds, or once the
 updater stops reading its output, and the updater waits up to 240 seconds for
 it, the wait for the lifecycle lock included. The receipt step counts the slots
 removed, their bytes, the slots kept back for now and the hosts that did not
@@ -2051,15 +2082,18 @@ retain the normal sync path. A unit whose only difference is a well-formed
 the current policy
 ([TROUBLESHOOTING #113](TROUBLESHOOTING.md#113-lifecycle-commands-refuse-with-policy_stale-after-a-policy-edit)).
 When a host's check goes unanswered, as after an SSH transport error, restart
-refuses before it stops any Worker: that host could not be stopped either,
+exits 75 before it stops any Worker: that host could not be stopped either,
 and the others would be left down. Restart also runs the start's own checks
 before any stop (a failed process lookup, another account's loop on the
 address, and for a unit the user manager running it from another file or
 with a drop-in), and copies the package before any stop, so it never stops a
 Worker its start would then refuse. When a stop still does not finish on
 every host, restart starts again every Worker whose stop began, even when the
-connection then dropped or the stop did not answer in time, so none is left
-down, and reports the others. A stop waits long enough for the longest unit
+connection then dropped or the stop did not answer in time, and reports the
+others. The one exception is a host where a loop started without a unit is still
+there 10 s after it was told to end: that loop is named, not killed, and no
+Worker is started beside it, an installed unit included. Run `dgxm restart` once
+the loop is gone. A stop waits long enough for the longest unit
 stop (systemd's default of 90 s for a unit `dgxm install-service` wrote) and
 the actor sweep after it; the hosts stop one after the other, and each says
 before its stop how long it can take. A syncing `dgxm up` runs the same checks on each
@@ -2217,12 +2251,15 @@ Uninstall in two steps, and start the second only after the first exits 0.
    it finished. On success it prints `worker services and units removed`
    and then asks you to remove the checkout, or, with nothing to remove, it
    prints `no cluster config was found`. Any other status is a refusal or an
-   incomplete removal, and the lines above it name the cause; one that names
-   `dgxm-studio.service` asks you to run `dgxm studio down` first. Keep the
-   checkout until it succeeds, since the `dgxm` command runs from it: clear
-   the cause and run `dgxm uninstall` again. Step 2 checks again on its own
-   and removes nothing while a dgx-monarch service unit is still installed on
-   this machine.
+   incomplete removal, and the lines above it name the cause. Status 75
+   means a host did not answer, or did not confirm its Worker stop or its
+   unit removal: the config is kept, so run it again once that host answers.
+   When a host refuses or does not answer the first check, no Worker is stopped
+   on any host. A cause that names `dgxm-studio.service` asks you to run
+   `dgxm studio down` first. Keep the checkout until it succeeds, since the
+   `dgxm` command runs from it: clear the cause and run `dgxm uninstall` again.
+   Step 2 checks again on its own and removes nothing while a dgx-monarch
+   service unit is still installed on this machine.
 
 2. Remove the node pack. It deletes any local work in the checkout, so look
    first with `git -C "$COMFY_DIR/custom_nodes/dgx-monarch" status --short`.
@@ -2245,10 +2282,11 @@ Uninstall holds the shared config lock across service/unit removal, rereads the
 config, and asks separately before its checked unlink. Lock contention or
 observed config drift refuses; the trusted-account limit on the final
 check-to-unlink window, described under guided setup, still applies. If any
-host's unit is not one it owns, uninstall refuses before any worker stops. It
-removes no unit or config unless `dgxm down` definitely succeeds on every host;
-a failed or unknown stop leaves the installation in place for inspection.
-Models and venvs are left alone.
+host's unit is not one it owns, or not the file that host's user manager runs
+(another file, a masked unit, or a folder the manager does not read), uninstall
+refuses before a Worker stops on any host. It removes no unit or config unless
+`dgxm down` definitely succeeds on every host; a failed or unknown stop leaves
+the installation in place for inspection. Models and venvs are left alone.
 
 ---
 See [VALIDATION.md](VALIDATION.md) for setup, repair and cluster test results

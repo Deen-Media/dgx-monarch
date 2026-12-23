@@ -51,6 +51,7 @@ from .update_worker_lifecycle import (
     active_generation,
     operation_from_exit,
     prior_generation,
+    start_child_timeout_s,
     start_script,
     stop_active_generation,
 )
@@ -272,7 +273,8 @@ class SystemUpdateOps(UpdateOps):
             self._releases.ensure_supported()
             site = self._runtime_site()
             result = self._run([sys.executable, "-c", script, str(self._config_path), generation or ""], cwd=self.repo,
-                               capture_output=True, text=True, timeout=180, env=_runtime_env(site))
+                               capture_output=True, text=True, timeout=start_child_timeout_s(len(self.config.hosts)),
+                               env=_runtime_env(site))
         except (OSError, ReleaseLayoutError, subprocess.TimeoutExpired):
             return _UNKNOWN
         return operation_from_exit(result.returncode)

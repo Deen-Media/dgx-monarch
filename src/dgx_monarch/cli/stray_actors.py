@@ -107,7 +107,8 @@ def _row(name: str, where: str, pids: Iterable[int | str]) -> tuple[str, str, st
         "them, and so does a bring-up that failed while a Worker loop was frozen. One its driver "
         "leased exits when that lease runs out; one it never leased exits at its first-lease "
         "deadline, unless an older Worker package set it up or an older driver started it: those "
-        "have none. `dgxm restart` ends them all now"))
+        "have none. `dgxm restart` ends them all now, and every other render on these Workers "
+        "with them, so finish those first"))
 
 
 def host_rows(host_name: str, lines: list[str], *,

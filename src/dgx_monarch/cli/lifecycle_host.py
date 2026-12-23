@@ -277,41 +277,56 @@ dgxm_owned_listener_ready() {{
     DGXM_LOOP_START=${{20}}
     # One readlink for every descriptor of the loop, not one per descriptor: a
     # loop holds many, and this runs inside the short budget before an attach.
-    DGXM_READLINK_OK=1
-    DGXM_SOCKETS=$(readlink -- "$DGXM_PROC_ROOT/$DGXM_LOOP_PID/fd/"* 2>/dev/null) || DGXM_READLINK_OK=0
+    # A newline inside a file's name becomes "?", so each line is one whole
+    # target: only a socket's own target reads "socket:[...]", as a path starts
+    # with "/". A descriptor that failed in the one read is read again alone.
+    DGXM_SOCKETS=$({{ readlink -z -- "$DGXM_PROC_ROOT/$DGXM_LOOP_PID/fd/"* 2>/dev/null || printf 'partial\\000'; }} | \
+      tr '\\n\\000' '?\\n')
+    DGXM_LOOP_HOLDS=
     for DGXM_LISTENER_INODE in $DGXM_LISTENER_INODES; do
       case "
 $DGXM_SOCKETS
 " in
         *"
 socket:[$DGXM_LISTENER_INODE]
-"*)
-          if ! DGXM_LOOP_STAT=$(cat "$DGXM_PROC_ROOT/$DGXM_LOOP_PID/stat" 2>/dev/null); then
-            [ -d "$DGXM_PROC_ROOT/$DGXM_LOOP_PID" ] && DGXM_READY_UNKNOWN=1
-            continue
-          fi
-          DGXM_LOOP_TAIL=${{DGXM_LOOP_STAT##*) }}
-          set -- $DGXM_LOOP_TAIL
-          if [ "$#" -lt 20 ]; then
-            [ -d "$DGXM_PROC_ROOT/$DGXM_LOOP_PID" ] && DGXM_READY_UNKNOWN=1
-            continue
-          fi
-          [ "${{20}}" = "$DGXM_LOOP_START" ] || continue
-          DGXM_OWNED_LISTENER_PID=$DGXM_LOOP_PID
-          DGXM_OWNED_LISTENER_START=$DGXM_LOOP_START
-          return 0
-          ;;
+"*) DGXM_LOOP_HOLDS=1 ;;
       esac
     done
-    if [ "$DGXM_READLINK_OK" -eq 0 ] && [ -d "$DGXM_PROC_ROOT/$DGXM_LOOP_PID" ]; then
-      for DGXM_FD_LINK in "$DGXM_PROC_ROOT/$DGXM_LOOP_PID/fd/"*; do
-        [ -L "$DGXM_FD_LINK" ] || continue
-        if ! readlink -- "$DGXM_FD_LINK" >/dev/null 2>&1 && [ -L "$DGXM_FD_LINK" ]; then
-          DGXM_READY_UNKNOWN=1
-          break
-        fi
-      done
+    if [ -z "$DGXM_LOOP_HOLDS" ]; then
+      case "
+$DGXM_SOCKETS
+" in
+        *"
+partial
+"*)
+          for DGXM_FD_LINK in "$DGXM_PROC_ROOT/$DGXM_LOOP_PID/fd/"*; do
+            [ -L "$DGXM_FD_LINK" ] || continue
+            if DGXM_FD_TARGET=$(readlink -- "$DGXM_FD_LINK" 2>/dev/null); then
+              for DGXM_LISTENER_INODE in $DGXM_LISTENER_INODES; do
+                if [ "$DGXM_FD_TARGET" = "socket:[$DGXM_LISTENER_INODE]" ]; then DGXM_LOOP_HOLDS=1; fi
+              done
+            elif [ -L "$DGXM_FD_LINK" ]; then
+              DGXM_READY_UNKNOWN=1
+            fi
+          done
+          ;;
+      esac
     fi
+    [ -n "$DGXM_LOOP_HOLDS" ] || continue
+    if ! DGXM_LOOP_STAT=$(cat "$DGXM_PROC_ROOT/$DGXM_LOOP_PID/stat" 2>/dev/null); then
+      [ -d "$DGXM_PROC_ROOT/$DGXM_LOOP_PID" ] && DGXM_READY_UNKNOWN=1
+      continue
+    fi
+    DGXM_LOOP_TAIL=${{DGXM_LOOP_STAT##*) }}
+    set -- $DGXM_LOOP_TAIL
+    if [ "$#" -lt 20 ]; then
+      [ -d "$DGXM_PROC_ROOT/$DGXM_LOOP_PID" ] && DGXM_READY_UNKNOWN=1
+      continue
+    fi
+    [ "${{20}}" = "$DGXM_LOOP_START" ] || continue
+    DGXM_OWNED_LISTENER_PID=$DGXM_LOOP_PID
+    DGXM_OWNED_LISTENER_START=$DGXM_LOOP_START
+    return 0
   done
   [ -z "$DGXM_READY_UNKNOWN" ] || return 2
   return 1

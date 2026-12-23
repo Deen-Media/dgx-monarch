@@ -27,7 +27,15 @@ from .lifecycle_host import validate_stop_arguments as _validate_stop_arguments
 from .lifecycle_host import validated_ssh_identity as _validated_ssh_identity
 from .lifecycle_lock import locked_rsync_path, locked_script
 from .lifecycle_managed import prepare_source_sync, restart_preflight, start_check_refusal, start_failure_detail
-from .lifecycle_scripts import STOP_BEGAN, STOP_RUN_TIMEOUT_S, build_start_script, build_stop_script
+from .lifecycle_managed import stop_failure_notes as _stop_failure_notes
+from .lifecycle_scripts import (
+    START_ENDED_EARLY,
+    STOP_BEGAN,
+    STOP_RUN_TIMEOUT_S,
+    build_start_script,
+    build_stop_script,
+    start_run_timeout_s,
+)
 from .lifecycle_scripts import worker_loop_args as _loop_args
 from .lifecycle_systemd import MANAGED_SRC_REL as _MANAGED_SRC_REL
 from .lifecycle_systemd import (
@@ -38,6 +46,7 @@ from .lifecycle_systemd import (
 )
 from .lifecycle_systemd import UNIT_NAME as _UNIT_NAME
 from .lifecycle_systemd import package_src_dir as _pkg_src_dir
+from .lifecycle_systemd import refused_stop_detail as _refused_stop_detail
 from .lifecycle_systemd import systemd_worker_unit as _systemd_worker_unit  # noqa: F401 (kept name)
 from .lifecycle_systemd import unit_ownership_probe as _unit_ownership_probe  # noqa: F401 (kept name)
 from .lifecycle_systemd import unit_publish_script as _unit_publish_script  # noqa: F401 (kept name)
@@ -45,13 +54,7 @@ from .lifecycle_systemd import unit_refusal as _unit_refusal
 from .lifecycle_units import install_systemd as install_systemd
 from .lifecycle_units import uninstall_systemd as uninstall_systemd
 from .lifecycle_units import units_are_removable as units_are_removable
-from .loop_lookup import (
-    CLEARED_FAILED_DETAIL,
-    CLEARED_FAILED_UNIT,
-    FOREIGN_ACCOUNT_LOOP,
-    LOOKUP_UNKNOWN,
-    LOOKUP_UNKNOWN_DETAIL,
-)
+from .loop_lookup import LOOKUP_UNKNOWN, LOOKUP_UNKNOWN_DETAIL, loop_notes
 from .worker_health import loop_regex as _loop_regex
 from .worker_health import passive_worker_health
 
@@ -174,6 +177,7 @@ def up(
     if not start_preflight(config, generation):
         return False
     ok: LifecycleResult = True
+    limit_s = start_run_timeout_s(generation)
     for host in config.hosts:
         if only is not None and host.address not in only:
             continue
@@ -203,11 +207,13 @@ def up(
             pybin_shell=_pybin_shell(config.python_bin),
             loop_args=_loop_args(host, config),
         )
+        print(f"  {host.name}: starting the Worker (can take up to {limit_s} s)", flush=True)
         try:
-            result = run_on_host(config, host, locked_script(config.python_bin, script), timeout=60)
-        except (OSError, subprocess.TimeoutExpired):
+            result = run_on_host(config, host, locked_script(config.python_bin, script), timeout=limit_s)
+        except (OSError, subprocess.TimeoutExpired) as exc:
             ok = _combine_result(ok, None)
-            print(f"  {host.name}: UNKNOWN (lifecycle transport unavailable)")
+            print(f"  {host.name}: UNKNOWN (" + ("lifecycle transport unavailable)" if isinstance(exc, OSError) else
+                  f"the start did not answer within {limit_s} s; it may have started the Worker)"))
             continue
         if result.returncode == 255:
             ok = _combine_result(ok, None)
@@ -226,25 +232,20 @@ def up(
             # The start's checks run before it changes anything, so this is what it did.
             print(f"  {host.name}: FAILED {_unit_refusal(result.stdout)}; this start stopped and started nothing there")
             continue
-        terminal = _terminal_marker_result(
+        started = _terminal_marker_result(
             result.stdout,
             ("STARTED_SYSTEMD", "STARTED_NOHUP"),
-            (
-                FOREIGN_ACCOUNT_LOOP, "FAILED_SOURCE_LAYOUT", "POLICY_STALE",
-                "FAILED_SYSTEMD",
-                "FAILED_NOHUP",
-                "FAILED_GENERATION_INVALIDATION",
-                "FAILED_GENERATION_RECORD",
-            ),
+            (*START_ENDED_EARLY, "FAILED_SYSTEMD", "FAILED_NOHUP", "FAILED_GENERATION_RECORD"),
         )
-        if terminal is None:
+        if started is None:
             ok = _combine_result(ok, None)
             print(f"  {host.name}: UNKNOWN (no terminal lifecycle marker)")
             continue
-        service = "STARTED_SYSTEMD" in result.stdout.splitlines()
-        started = terminal
-        mode = "systemd" if service else "nohup"
-        sweep_ok = actor_sweep.report_result(host, result)
+        lines = result.stdout.splitlines()
+        by_unit = {"STARTED_SYSTEMD", "FAILED_SYSTEMD", "FAILED_STRAY_ACTIVE"}
+        mode = "nohup" if by_unit.isdisjoint(lines) else "systemd"
+        # A start that ended before its sweep has no sweep to report as failed.
+        sweep_ok = set(START_ENDED_EARLY).isdisjoint(lines) and actor_sweep.report_result(host, result)
         host_ok = started and sweep_ok
         ok = _combine_result(ok, host_ok)
         verdict = "up" if host_ok else (
@@ -253,8 +254,8 @@ def up(
         print(f"  {host.name}: {verdict} ({host.address}, {mode})")
         if not started:
             print(start_failure_detail(host.name, result))
-        if CLEARED_FAILED_UNIT in result.stdout.splitlines():
-            print(f"    {host.name}: {CLEARED_FAILED_DETAIL}")
+        for note in loop_notes(result.stdout):
+            print(f"    {host.name}: {note}")
     return ok
 
 
@@ -263,8 +264,9 @@ def _unit_refused(stdout: str) -> bool:
     return any(line.startswith(UNIT_REFUSALS) for line in stdout.splitlines())
 
 
-def down(config: ClusterConfig, *, stopped: list[HostConfig] | None = None) -> LifecycleResult:
-    return _down(config, required_generation=None, stopped=stopped)
+def down(config: ClusterConfig, *, stopped: list[HostConfig] | None = None,
+         not_idle: dict[str, str] | None = None) -> LifecycleResult:
+    return _down(config, required_generation=None, stopped=stopped, not_idle=not_idle)
 
 
 def down_if_generation(config: ClusterConfig, generation: str) -> LifecycleResult:
@@ -274,21 +276,28 @@ def down_if_generation(config: ClusterConfig, generation: str) -> LifecycleResul
 
 def _down(
     config: ClusterConfig, *, required_generation: str | None,
-    stopped: list[HostConfig] | None = None,
+    stopped: list[HostConfig] | None = None, not_idle: dict[str, str] | None = None,
 ) -> LifecycleResult:
-    """Stop every host's Worker; ``stopped`` collects the hosts whose stop began changing them."""
+    """Stop every host's Worker; ``stopped`` collects the hosts whose stop began changing them.
+
+    With ``not_idle`` (the driver's own restart) a host with a live actor
+    refuses and is named there, and no later host is stopped. A stop that ends
+    in any other way goes on: a later host may be the one whose Worker is dead.
+    """
     _validate_stop_arguments(config.hosts, required_generation)
     if refuse_local_other_account(config):
         return False
     ok: LifecycleResult = True
     for host in config.hosts:
-        ok = _combine_result(ok, _stop_host(config, host, required_generation, stopped))
+        ok = _combine_result(ok, _stop_host(config, host, required_generation, stopped, not_idle))
+        if not_idle:
+            break
     return ok
 
 
 def _stop_host(
     config: ClusterConfig, host: HostConfig, required_generation: str | None,
-    stopped: list[HostConfig] | None,
+    stopped: list[HostConfig] | None, not_idle: dict[str, str] | None = None,
 ) -> LifecycleResult:
     """Stop one host's Worker and print its line; True only when its stop and sweep finished."""
     # A hung Worker holds this host for the whole bound, and the hosts stop
@@ -301,6 +310,7 @@ def _stop_host(
             pattern=_loop_regex(host),
             required_generation=required_generation,
             unit_name=_UNIT_NAME,
+            idle_only=not_idle is not None,
         )
         result = run_on_host(
             config,
@@ -323,9 +333,11 @@ def _stop_host(
         print(f"  {host.name}: UNKNOWN (lifecycle transport unavailable)")
         return None
     lines = result.stdout.splitlines()
-    if stopped is not None and STOP_BEGAN in lines:
+    old_loop_left = not {"FAILED_NOHUP_ACTIVE", "FAILED_STRAY_ACTIVE"}.isdisjoint(lines)
+    if stopped is not None and STOP_BEGAN in lines and not old_loop_left:
         # The stop changed this host, whatever its end, a lost transport
-        # (exit 255) included: a restart starts it again.
+        # (exit 255) included: a restart starts it again. An old loop that did
+        # not end still holds its port, so a start would only wait once more.
         stopped.append(host)
     unknown = (
         "lifecycle transport exited 255" if result.returncode == 255
@@ -340,17 +352,17 @@ def _stop_host(
         return None
     if _unit_refused(result.stdout):
         print(f"  {host.name}: FAILED {_unit_refusal(result.stdout)}")
-        print(f"    {host.name}: its Worker was left as it was; if that unit is yours, stop it with "
-              f"systemctl --user stop {_UNIT_NAME}, or remove the file and reinstall")
+        print(f"    {host.name}: {_refused_stop_detail(result.stdout)}")
+        return False
+    if not_idle is not None and (reason := actor_sweep.not_idle(result.stdout)) is not None:
+        not_idle[host.address] = reason
+        print(f"  {host.name}: {actor_sweep.NOT_IDLE_WORDS[reason]}; its Worker was left as it was")
         return False
     done = _terminal_marker_result(
         result.stdout,
         ("DONE_SYSTEMD", "DONE_NOHUP"),
         (
-            "FAILED_SYSTEMD_STOP",
-            "FAILED_SYSTEMD_ACTIVE",
-            "FAILED_STRAY_ACTIVE",
-            "FAILED_NOHUP_ACTIVE",
+            "FAILED_SYSTEMD_STOP", "FAILED_SYSTEMD_ACTIVE", "FAILED_STRAY_ACTIVE", "FAILED_NOHUP_ACTIVE",
             "FAILED_GENERATION_INVALIDATION",
         )
     )
@@ -363,8 +375,8 @@ def _stop_host(
         "FAILED (actor sweep unsettled)" if done else "FAILED (host reported a stop failure)"
     )
     print(f"  {host.name}: {verdict}")
-    if CLEARED_FAILED_UNIT in lines:
-        print(f"    {host.name}: {CLEARED_FAILED_DETAIL}")
+    for note in [*_stop_failure_notes(result), *loop_notes(result.stdout)]:
+        print(f"    {host.name}: {note}")
     return host_ok
 
 
@@ -387,11 +399,27 @@ def status(config: ClusterConfig) -> list[dict[str, str]]:
     return rows
 
 
-def restart(config: ClusterConfig, sync: bool = True) -> LifecycleResult:
+def restart(config: ClusterConfig, sync: bool = True, *, not_idle: dict[str, str] | None = None) -> LifecycleResult:
+    """Stop and start every Worker.
+
+    A restart the driver makes by itself passes ``not_idle``. It goes ahead only
+    while no host has a live actor, whoever started it: every host is asked
+    first, and each is asked again right before its own stop. A host that
+    refuses is named there by address, with the reason.
+    """
     # Start refusals, the config-only ones and then each host's source verdict,
     # come before the stop, so a refused restart leaves the workers running.
-    if not start_preflight(config) or not restart_preflight(config, run_on_host):
+    if not start_preflight(config):
         return False
+    if not_idle is not None:  # before the source verdicts, which refuse for a silent host without naming it here
+        not_idle.update(actor_sweep.hosts_not_idle(config, run_on_host))
+        if not_idle:
+            for address, reason in not_idle.items():
+                print(f"  {address}: {actor_sweep.NOT_IDLE_WORDS[reason]}")
+            print("the automatic restart stopped no Worker service")
+            return False
+    if (ready := restart_preflight(config, run_on_host)) is not True:
+        return ready
     if sync:
         # The package goes out before any stop, so a copy that fails stops nothing.
         for host in config.hosts:
@@ -401,14 +429,14 @@ def restart(config: ClusterConfig, sync: bool = True) -> LifecycleResult:
                 print("restart refused before stopping any Worker service")
                 return synced
     stopped: list[HostConfig] = []
-    result = down(config, stopped=stopped)
+    result = down(config, stopped=stopped) if not_idle is None else down(config, stopped=stopped, not_idle=not_idle)
     if result is not True:
-        # Never leave a Worker this restart stopped down: start those again,
-        # and report the stop's own result for the rest.
+        # Start again every Worker this restart stopped, except beside an old
+        # loop that did not end, and report the stop's own result for the rest.
         if stopped:
             names = ", ".join(host.name for host in stopped)
             print(f"restart: the stop did not finish on every host; starting again the Worker services "
-                  f"it stopped or began to stop ({names}), so none is left down")
+                  f"it stopped or began to stop ({names})")
             time.sleep(1)
             up(config, sync=False, only=frozenset(host.address for host in stopped))
         return result

@@ -28,6 +28,9 @@ from . import (
 from .advertised_address import hostname_row, unresolved_row
 from .comfy_ports import comfy_tree as _comfy_tree
 from .comfy_ports import find_comfy_ports as _find_comfy_ports
+from .comfy_ports import process_listens_on as _process_listens_on
+from .comfy_ports import starting_comfy_processes as _starting_comfy_processes
+from .comfy_ports import starting_frontend_verdicts as _starting_frontend_verdicts
 from .doctor_nccl import normalize_proto as _normalize_nccl_proto
 from .doctor_nccl import uses_ll as _uses_nccl_ll
 from .doctor_worker_context import env_failure_row, worker_context, worker_source_rows
@@ -175,7 +178,11 @@ def _frontend_skew_row() -> dict:
     import urllib.request
 
     verdicts: list[tuple[str, str, str]] = []   # (status, host:port, detail)
-    for port, pid in _find_comfy_ports().items():
+    discovered = _find_comfy_ports()
+    starting = [(p, i) for p, i in _starting_comfy_processes() if discovered.get(p) != i and _comfy_tree(i)]
+    probed: dict[int, int | None] = {**{p: None for p, _ in starting}, **discovered}
+    answered: set[int] = set()
+    for port, pid in sorted(probed.items()):
         candidate = f"127.0.0.1:{port}"
         try:
             with urllib.request.urlopen(
@@ -196,6 +203,7 @@ def _frontend_skew_row() -> dict:
                                  f"no readable /system_stats reply within 2 s ({error}), so its served "
                                  "frontend is unknown; re-run doctor once it answers (docs/TROUBLESHOOTING.md #19)"))
             continue
+        answered.add(port)
         if not isinstance(system, dict):
             verdicts.append((_WARN, candidate, "unobserved: /system_stats answered with a `system` "
                              "field doctor cannot read, so the served frontend is unknown; if the "
@@ -220,6 +228,9 @@ def _frontend_skew_row() -> dict:
         status, detail = classify_frontend_skew(
             system, resolve_latest=_resolve_latest_frontend(comfy_dir))
         verdicts.append((status, candidate, detail))
+    # A ComfyUI that has not opened its port yet is unobserved, never "none running".
+    verdicts.extend(_starting_frontend_verdicts(
+        starting, answered, {c for _, c, _ in verdicts}, _WARN, listens_on=_process_listens_on))
     if not verdicts:
         return _row(_OK, "frontend/backend skew",
                     "no running ComfyUI found; start the driver and re-run "
@@ -405,8 +416,8 @@ def _doctor_rows(config: ClusterConfig | None) -> list[dict]:
     occupancy = _tcp_probe(format_tcp_address(master_addr, config.nccl_master_port), timeout=1.0)
     if occupancy:
         rows.append(_row(_WARN, "nccl master port",
-                         f"{master_addr}:{config.nccl_master_port} is accepting connections outside a "
-                         "render, likely a stale TCPStore; `dgxm restart` clears it"))
+                         f"{master_addr}:{config.nccl_master_port} is accepting connections. A render that runs now, "
+                         "from any client, holds it; with none it is a stale TCPStore that `dgxm restart` clears"))
     elif occupancy is None:
         # The connect timed out. Free and unreachable look the same from here,
         # so the row says it read nothing rather than claim the port is free.
@@ -589,8 +600,9 @@ EOF
 def _spark_health_rows(config: ClusterConfig | None) -> list[dict]:
     """Rows this box can check on itself. docs/TROUBLESHOOTING.md, "The Spark failure catalog",
     describes the GB10 failure modes among them."""
-    import glob
     import sys
+
+    from .. import fabric_rails
 
     rows: list[dict] = []
     multi_host = bool(config and len(config.hosts) > 1)
@@ -631,39 +643,12 @@ def _spark_health_rows(config: ClusterConfig | None) -> list[dict]:
     # (docs/INSTALL.md). The row warns and never fails (`swap_row`).
     rows.append(_row(*doctor_probes.swap_row()))
 
-    # RDMA rail link state, multi-host only. A rail that negotiated down stays
-    # down until a reboot (a CX7 firmware link-training bug); no software fix
-    # exists, so do not spend time on driver restarts.
-    if rdma_expected:
-        try:
-            active = []
-            down_phys_up = []
-            for state_path in glob.glob("/sys/class/infiniband/*/ports/*/state"):
-                dev = state_path.split("/")[4]
-                state = open(state_path).read().strip()
-                phys = open(state_path.replace("/state", "/phys_state")).read().strip()
-                if "ACTIVE" in state:
-                    active.append(dev)
-                elif "LinkUp" in phys:
-                    down_phys_up.append(dev)
-            if len(active) >= 2:
-                rows.append(_row(_OK, "RDMA rails", f"{len(active)} ACTIVE ({', '.join(sorted(active))})"))
-            elif active:
-                rows.append(_row(_WARN, "RDMA rails",
-                                 f"only {active} ACTIVE; a cabled rail is down. A CX7 rail that "
-                                 "failed link training stays down until the affected box reboots; "
-                                 "no software fix exists"))
-            elif glob.glob("/sys/class/infiniband/*"):
-                rows.append(_row(_FAIL, "RDMA rails",
-                                 "no ACTIVE rails; check the QSFP cables. If they are seated and "
-                                 "phys_state reads LinkUp, reboot the box (CX7 link-training bug)"))
-            else:
-                rows.append(_row(_FAIL, "RDMA rails",
-                                 "no RDMA devices visible; if lspci shows the PCI bridge but no "
-                                 "Mellanox NIC, the CX7 failed PCIe retraining after an update, and "
-                                 "only a full power cycle (not a reboot) recovers it"))
-        except Exception as exc:
-            rows.append(_row(_WARN, "RDMA rails", f"probe failed: {exc!r}"))
+    # RDMA rail link state, multi-host only, graded against the rails the profile
+    # names. A rail that negotiated down stays down until a reboot (a CX7 firmware
+    # link-training bug), so do not spend time on driver restarts.
+    if rdma_expected and config is not None:
+        rows.append(_row(*fabric_rails.grade_rdma_rails(
+            config.fabric_profile, config.resolved_fabric_env())))
 
     # NCCL_P2P_DISABLE breaks cross-Spark NCCL over ConnectX; require it unset
     # for multi-host operation.
@@ -734,7 +719,7 @@ def _spark_health_rows(config: ClusterConfig | None) -> list[dict]:
                 f"{sum(p.rss_gib for p in report.orphans):.1f} GiB with no live owner ({named}). "
                 "That memory returns to the OS only when the process exits. This row sees only "
                 "the box doctor runs on. Fix: `dgxm reap` sweeps every host in cluster.toml and "
-                "this box; `dgxm restart` sweeps every configured host. A process that survives "
+                "this box, and leaves an actor with a live owner alone. A process that survives "
                 "a sweep is stuck in the kernel: capture its pid and the worker journal "
                 "(TROUBLESHOOTING #51)"))
         else:

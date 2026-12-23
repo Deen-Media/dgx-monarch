@@ -8,6 +8,7 @@ history and submit the graph themselves.
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Callable, Mapping
 from copy import deepcopy
 from pathlib import Path
@@ -71,6 +72,31 @@ def identity_gate(source: Mapping[str, Any], run_id: str) -> tuple[str, dict[str
         "run_id": run_id,
     }}
     return target, prompt
+
+
+def wait_for_run(poll: Callable[[float], Any], timeout_s: float) -> Any:
+    """Ask ``poll`` until the run is in ComfyUI's history; None when ``timeout_s`` passes first.
+
+    No poll and no sleep starts after that, and each is given only what is left.
+    An answer that arrives late does not count. A poll that fails at the end of
+    the wait is the timeout, not a fault of the connection. The clock is the
+    monotonic one, so a wall clock stepped by NTP neither ends nor stretches the wait.
+    """
+    deadline = time.monotonic() + timeout_s
+    while True:
+        remaining = deadline - time.monotonic()
+        try:
+            found = poll(min(15.0, remaining)) if remaining > 0 else None
+        except OSError:
+            if time.monotonic() < deadline:
+                raise
+            found = None
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        if found:
+            return found
+        time.sleep(min(3.0, remaining))
 
 
 def find_gate_report(report_dir: str, run_id: str) -> dict | None:
