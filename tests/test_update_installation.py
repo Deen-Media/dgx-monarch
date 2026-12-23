@@ -15,6 +15,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -730,6 +731,32 @@ def test_retire_starts_no_removal_after_its_time_budget(layout, monkeypatch, cap
     monkeypatch.setattr(retire_remote, "RETIRE_BUDGET_S", -1.0)
     assert _retire(request, capsys) == ["RETIRED 0 0 3"]
     assert all(slot.is_dir() for slot in slots)
+
+
+@pytest.mark.parametrize("late_scan, renames", [(1, 0), (2, 2)], ids=["before the rename", "after the rename"])
+def test_no_removal_starts_when_the_time_budget_ends_during_a_scan(layout, monkeypatch, capsys, late_scan, renames):
+    """The clock is read again after the scan: a slot not yet renamed stays, a renamed one gets its name back."""
+    _, request, slots = _two_dead_slots(layout, capsys)
+    clock, scans, renamed = [1000.0], [], []
+    real_scan, real_rename = retire_remote._scan_slots_in_use, os.rename
+
+    def scan(releases):
+        scans.append(releases)
+        if len(scans) == late_scan:
+            clock[0] += retire_remote.RETIRE_BUDGET_S + 1
+        return real_scan(releases)
+
+    def rename(source, target):
+        renamed.append((Path(source).name, Path(target).name))
+        return real_rename(source, target)
+
+    monkeypatch.setattr(retire_remote, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=time.sleep))
+    monkeypatch.setattr(retire_remote, "_scan_slots_in_use", scan)
+    monkeypatch.setattr(retire_remote.os, "rename", rename)
+    assert _retire_with_reasons(request, capsys) == ["HELD time", "RETIRED 0 0 2"]
+    assert len(scans) == late_scan and len(renamed) == renames
+    assert renamed[1:] == [(new, old) for old, new in renamed[:1]]
+    assert all((slot / "site" / "payload.bin").is_file() for slot in slots)
 
 
 def test_retire_holds_back_a_slot_a_process_still_uses(layout, capsys):

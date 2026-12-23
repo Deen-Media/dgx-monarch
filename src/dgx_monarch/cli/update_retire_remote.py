@@ -330,7 +330,10 @@ def retire(base: Path, token: str, prior: dict, still_finalized: Callable[[], No
         if not ended:
             used, unplaced = _scan_slots_in_use(releases)
             ended = f"hidden {unplaced}" if unplaced else ""
-        return ended or (f"used {used[name]}" if name in used else "")
+        reason = ended or (f"used {used[name]}" if name in used else "")
+        if not reason and time.monotonic() > deadline:  # the reads above can take seconds
+            reason = ended = "time"
+        return reason
 
     for entry in sorted(releases.iterdir(), key=lambda entry: (not entry.name.startswith(RETIRING), entry.name)):
         name = entry.name[len(RETIRING):] if entry.name.startswith(RETIRING) else entry.name
