@@ -958,6 +958,20 @@ def test_await_chokepoint_join_budget_outlasts_the_future_deadline(monkeypatch):
     assert captured[0][1] == "dgxm-await"
 
 
+def test_a_wait_without_end_is_one_the_platform_can_make():
+    """DGXM_SAMPLE_TIMEOUT may be inf. Monarch refuses that as a duration, and
+    Thread.join refuses anything past threading.TIMEOUT_MAX, its margin included."""
+    future = _LoopRefusingFuture("value")
+
+    async def on_loop():
+        return mesh_runtime.get_off_loop(future, float("inf"))
+
+    assert mesh_runtime.get_off_loop(future, float("inf")) == "value"
+    assert asyncio.run(on_loop()) == "value"
+    longest = threading.TIMEOUT_MAX - mesh_runtime.FUTURE_GET_JOIN_MARGIN_S
+    assert future.timeouts == [longest, longest]
+
+
 def test_the_on_loop_scratch_thread_is_a_daemon_whatever_the_caller(monkeypatch):
     """Without a daemon argument, Python copies the flag of the thread that
     creates the new one. In ComfyUI that is the daemon prompt worker, so the

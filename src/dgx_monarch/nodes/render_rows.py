@@ -5,9 +5,11 @@ The driver counts rows for two kinds of family: MiniMax H3 through
 ``mesh_safety.REF_POSE_TOKEN_FAMILIES`` through the token counts their
 activation preflight prices (``render_preflight``, docs/TROUBLESHOOTING.md
 #47), which reads its reference and pose shapes through ``ref_pose_shapes``
-here. ``sample_deadline_s`` turns the count into the seconds
-``render_submit`` hands to ``PendingRender`` (``sample_deadline``,
-docs/TROUBLESHOOTING.md #139).
+here. The deadline counts the video rows of the whole batch, and the preflight
+those of one data-parallel rank's share, so where such ranks split a batch the
+deadline is only longer. ``sample_deadline_s`` turns the count into the seconds
+``render_submit`` hands to ``PendingRender`` and ``fleet`` to its waves
+(``sample_deadline``, docs/TROUBLESHOOTING.md #139).
 """
 from __future__ import annotations
 

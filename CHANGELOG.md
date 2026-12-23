@@ -71,7 +71,8 @@ sections after them list every change.
   ([TROUBLESHOOTING #93](docs/TROUBLESHOOTING.md#93-a-multi-rank-render-refuses-before-any-rank-loads-and-names-a-box)).
 - The deadline for a render's sample call grows with the work for MiniMax H3
   and Wan SCAIL, SCAIL-2 and Animate 2, up to six hours, and
-  `DGXM_SAMPLE_TIMEOUT` stays the floor
+  `DGXM_SAMPLE_TIMEOUT` stays the floor. Fleet KSampler jobs follow the same
+  rule; on 1.4.0 they had 900 s or 120 s a step, whatever the setting
   ([TROUBLESHOOTING #139](docs/TROUBLESHOOTING.md#139-a-long-render-fails-with-timeouterror-when-the-sample-deadline-passes)).
 - A capacity-rescue consent now keeps slab residency when stock residency
   cannot load the checkpoint, and `DGXM_ALLOW_SLAB_RESCUE=1`,
@@ -3157,6 +3158,16 @@ sections after them list every change.
   the driver stopped reading at the first one, so a slower group's steps were
   dropped and a gap longer than `DGXM_SAMPLE_STALL_TIMEOUT_S` marked a healthy
   mesh stalled ([TROUBLESHOOTING #86](docs/TROUBLESHOOTING.md#86-a-render-error-says-the-fleet-stalled-or-a-worker-refuses-with-a-poisoned-cuda-context)).
+- A Cancel is no longer lost when a step arrives in the tenth of a second
+  before the driver looks for it. ComfyUI's progress bar hook clears the
+  interrupt flag as it raises, and the driver's progress thread died there, so
+  no Worker heard of the Cancel and the render ran to its end. A KSampler
+  Pipeline render that waits more than an hour for its turn also keeps its
+  progress; before, the driver declared its healthy Workers stalled 600 s into
+  sampling and the finished seeds were lost. Fleet KSampler now gives each job
+  the deadline of a render on one GPU, `DGXM_SAMPLE_TIMEOUT` included, in place
+  of its own 900 s or 120 s a step, and a cancelled Fleet queue ends as a
+  cancel in ComfyUI and in Studio, not as a failed node ([TROUBLESHOOTING #139](docs/TROUBLESHOOTING.md#139-a-long-render-fails-with-timeouterror-when-the-sample-deadline-passes)).
 - The loader's early batch check reads only the samplers that take its model.
   A dp2 mesh feeding the Fleet KSampler with a batch of one, or a batch-one
   branch on another loader, no longer refuses a valid load; a sampler the

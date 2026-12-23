@@ -3,6 +3,7 @@ progress bar of a cluster render (DESIGN.md §5.8).
 """
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from typing import Any, cast
@@ -24,6 +25,22 @@ def _thread_started(thread: threading.Thread) -> bool:
     typeshed does not declare _started, so the read goes through a cast.
     """
     return thread.ident is not None or cast(Any, thread)._started.is_set()
+
+
+def _give_back_interrupt(exc: BaseException) -> bool:
+    """Set ComfyUI's interrupt flag again if ``exc`` is the interrupt it became.
+
+    ComfyUI keeps one flag for a Cancel, and its progress bar hook clears the
+    flag as it raises. On the pump thread that exception stops nothing, so
+    without the flag the cancel monitor and the render's own check never learn
+    of the Cancel.
+    """
+    mm: Any = sys.modules.get("comfy.model_management")
+    interrupt = getattr(mm, "InterruptProcessingException", None)
+    if interrupt is None or not isinstance(exc, interrupt):
+        return False
+    mm.interrupt_current_processing(True)
+    return True
 
 
 class ProgressReceiver:
@@ -103,13 +120,26 @@ class ProgressReceiver:
 
         def pump():
             done = 0
-            step_error_logged = False
+            step_error_logged = interrupted = False
+            future = None
             while True:
                 try:
-                    msg = self._receiver.recv().get(timeout=3600)
+                    if future is None:
+                        future = self._receiver.recv()
+                    msg = future.get(timeout=3600)
+                except TimeoutError:
+                    # Silence does not end the stream: a pipelined render sends
+                    # nothing until the renders before it are done. The receive
+                    # still runs, so wait on it again: a second recv() could
+                    # lose the message this one takes. The pause bounds a
+                    # receive that itself fails with a timeout.
+                    if self._closed.wait(1.0):
+                        return
+                    continue
                 except Exception as exc:
                     log.warning("progress stream ended abnormally: %r", exc)
                     return
+                future = None
                 if isinstance(msg, dict) and msg.get(_CLOSE):
                     return
                 self._last_activity = time.monotonic()
@@ -128,13 +158,19 @@ class ProgressReceiver:
                         token=self._step_token)
                 except Exception:
                     pass
+                if interrupted:  # another bar update would take the flag again
+                    continue
                 try:
                     if self._on_step is not None:
                         self._on_step(msg)
                     elif pbar is not None:
                         pbar.update_absolute(msg.get("step", 0), msg.get("total", self._total))
-                except Exception as exc:
-                    if not step_error_logged:
+                except BaseException as exc:
+                    if _give_back_interrupt(exc):
+                        interrupted = True
+                    elif not isinstance(exc, Exception):
+                        raise
+                    elif not step_error_logged:
                         step_error_logged = True
                         log.warning("progress step callback failed; continuing stream: %r", exc)
 
@@ -209,7 +245,7 @@ class ProgressReceiver:
         # Only the owner's close ends a pump that counts no leaders, and a
         # leader that dies, hangs, fails or returns before sampling (a zero-step
         # custom schedule) never sends its done. The driver holds the port too,
-        # so send the close here, or each render leaks a thread blocked up to
-        # the 3600 s recv timeout. Never block teardown.
+        # so send the close here. Without it a closed receiver's thread stays
+        # until its 3600 s receive times out. Never block teardown.
         self.close(primary=exc)
         return False

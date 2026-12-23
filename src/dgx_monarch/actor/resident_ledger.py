@@ -29,7 +29,14 @@ from typing import Any
 
 from .. import mesh_safety
 from ..log import get_logger
-from ..transfer_utils import failure_summary
+from ..transfer_utils import (
+    failure_summary,
+    raise_with_distinct_cause,
+    reconcile_error,
+    safe_call,
+    safe_note,
+)
+from . import slab_lifetime
 
 log = get_logger(__name__)
 
@@ -294,3 +301,32 @@ def flush_dropped(mm: Any, slot: str, everything: bool = False) -> None:
                  "(MemAvailable %.1f to %.1f GiB, %.2f s)", slot,
                  "the store-wide drop" if everything else "the drop of this slot",
                  (after - before) / 2**30, before / 2**30, after / 2**30, seconds)
+
+
+def discard_stopped(store: Any, slot: str, error: BaseException, what: str, logger: Any) -> None:
+    """Drop the resident a stopped swap or load left unusable, so the next request loads fresh.
+
+    The caller has blocked the slot and let go of its own references to the
+    model; the finished frames behind ``error`` can hold others, so their
+    locals go first. Returns with the slot empty, and the caller raises
+    ``error``. A drop that fails too keeps the slot blocked, and the stronger
+    of the two errors is raised here.
+    """
+    safe_call(logger.warning, "model store [%s]: %s stopped (%r); dropping "
+              "the slot for a clean reload", slot, what, error)
+    safe_call(slab_lifetime._clear_exception_frames, error)
+    try:
+        store._drop(slot)
+    except BaseException as discard_exc:
+        store._drop_failed.add(slot)
+        evidence = failure_summary(discard_exc)
+        safe_call(logger.warning, "model store [%s]: the drop after a stopped %s also failed "
+                  "(%s); slot blocked", slot, what, evidence)
+        label = f"the drop after a stopped {what} also failed"
+        safe_note(error, f"{label}; slot blocked", evidence)
+        strongest, cause = reconcile_error(error, discard_exc, label)
+        if strongest is error:
+            safe_call(slab_lifetime._clear_exception_frames, discard_exc)
+            safe_call(setattr, discard_exc, "__traceback__", None)
+        raise_with_distinct_cause(strongest, cause)
+    store._drop_failed.discard(slot)

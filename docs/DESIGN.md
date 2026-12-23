@@ -458,7 +458,9 @@ endpoints:
   `sample_drain.py`), the driver retires the sample lease as consumed once and
   leaves the mesh clean; any single wrapped error, failed cleanup, poisoned
   CUDA context, silence, crash, or mixed, duplicate, or stale reply still
-  abandons the lease.
+  abandons the lease. Cleanup counts as failed, too, while the model store
+  refuses the next load because a slot's drop or a failed load's cleanup did
+  not finish (`actor/failure.py`).
 - `status()`: VRAM/UMA snapshot, resident model key, topology, NCCL initialized.
   It never waits on the GPU thread: it reads torch's device figures on the
   actor's event loop, only while the GPU lock is free, and while a load or a
@@ -1330,7 +1332,12 @@ publication the transaction also records the exact `ModelStore`, slot attribute,
 and `StoredModel` candidate. It disarms only after identity confirms that exact
 object in that exact slot. If an interruption lands after publication, recovery
 adopts the already-published slot instead of closing resources beneath the
-resident model; otherwise the same transaction owns cleanup.
+resident model; otherwise the same transaction owns cleanup. A load through the
+checked file reader (`actor/stock_open.py`) that is stopped there is adopted
+first and then dropped through the store's ordinary drop
+(`resident_ledger.discard_stopped`), because its last checks never confirmed
+the reader, so the next request loads fresh. Any other load keeps its model in
+the slot.
 
 Failed-load teardown then publishes the complete slab/non-slab batch at module
 scope before process-wide model unload, cache cleanup, collection, or any
@@ -2398,28 +2405,31 @@ Category **"DGX Monarch"**. The node surface is small by design:
   submitted future, and the coordinator reads a stdlib completion queue, so a
   slow older job cannot hide a younger failure. The first failure broadcasts
   fire-and-forget cancellation to unfinished peers before their mandatory
-  lease, audit and progress settlement. Driver-side latent materialization and
-  result validation happen at that completion boundary; output publication and
-  ownership settlement stay in prompt order. Each dispatched job opens a row in
-  the `fleet` sub-block of the telemetry render block, and its answer closes it
+  lease, audit and progress settlement. A wave waits for the longest sample
+  deadline among its jobs, each counted by the rule every render uses
+  (`nodes/render_rows.sample_deadline_s`, one rank). Once a cancelled wave is
+  settled, the node raises ComfyUI's own interrupt for any ordinary error the
+  wave ended with, so ComfyUI reports a cancel and Studio records one.
+  Driver-side latent materialization and result validation happen at that
+  completion boundary; output publication and ownership settlement stay in
+  prompt order. Each dispatched job opens a row in the `fleet` sub-block of the
+  telemetry render block, and its answer closes it
   (`src/dgx_monarch/telemetry_fleet.py`). The row carries the job index, the
   prompt digest, the answering host, the rank the driver submitted to, that
   rank's box in the words a refusal uses ("the head", "the sibling", "this
   box", worked out once per wave by `box_names.py`), the worker's measured
-  duration, and `started_s` and
-  `ended_s`, both counted from the moment the wave opened. The block carries
-  that moment and is retained the way `render.last` is. The sidebar timeline
-  draws one row per job in dispatch order, tagged with its box and
-  answering host, beside the per-box memory cards, so a row and a refusal
-  name one box the same way. A job that never came back
-  keeps the row its dispatch opened and reads as no result, so a stopped wave
-  still names the box the lost job went to. A row carries
+  duration, and `started_s` and `ended_s`, both counted from the moment the
+  wave opened. The block carries that moment and is retained the way
+  `render.last` is. The sidebar timeline draws one row per job in dispatch
+  order, tagged with its box and answering host, beside the per-box memory
+  cards, so a row and a refusal name one box the same way. A job that never
+  came back keeps the row its dispatch opened and reads as no result, so a
+  stopped wave still names the box the lost job went to. A row carries
   `host_reported`, and the sidebar says it answered from another box, when the
   answering host is one this driver's config gives to a different box. The
-  telemetry uses the physical position to label the box. Every Fleet
-  Worker is rank zero of its own world-one group. Residency checks that
-  rank against zero and the reported hostname against the setup report
-  for that position.
+  telemetry uses the physical position to label the box. Every Fleet Worker is
+  rank zero of its own world-one group. Residency checks that rank against zero
+  and the reported hostname against the setup report for that position.
 - `DGXMonarchDualModelGuider` + `DGXMonarchUncondUNETLoader`: the Ideogram4
   asymmetric-CFG feature implemented for distributed execution.
   An unwired negative requests a pass without text. MiniMax H3 and
@@ -2488,7 +2498,13 @@ nothing reads it.
 
 - The leader actor streams per-step progress to the driver over a Monarch
   channel port, so a cluster render's ComfyUI progress bar tracks the whole
-  world rather than one rank.
+  world rather than one rank. ComfyUI keeps one interrupt flag, and its
+  progress bar hook clears the flag as it raises. The thread that moves the bar
+  sets the flag again and leaves the bar alone from there, so the cancel
+  monitor and the render's own check still see the Cancel. Silence does not end
+  the stream: a pipelined render sends nothing until its turn, and the thread
+  waits on the same receive, because a receive that timed out is still running
+  and a second one could lose its message.
 - One-time first-render costs announce themselves in the UI, not only in the
   console: NCCL bring-up, cold load and the identity ceremony each publish one
   notice through `first_render.notice()`, which writes the driver log, the
@@ -4675,7 +4691,12 @@ covers the whole load by itself. Three rules follow.
   un-bake record, so the next stack change reloads the base. One line says
   the fallback was taken, and the quote's measured block says which bake was
   priced. A refusal at the Worker's own wall comes after the slot is
-  dropped, as with any refused fresh load.
+  dropped, as with any refused fresh load. A bake that is stopped once it has
+  begun drops the slot as well, so no later render meets half baked weights,
+  and the load that follows is a fresh one: in the same request after an
+  ordinary error of a single model, in the next request after a cancel, a
+  refusal, a changed file, or any error in a dual-model render, all of which
+  are raised.
 - **The permission** (`nodes/in_place_bake_permission.py`). The in-place bake
   is another bake path, and a memory rule must not move a combination onto a
   path the identity gate has not passed. The partial-load route
@@ -5540,7 +5561,7 @@ dgx-monarch/
 │   │   ├── execution_event_routes.py # GET /dgxm/execution-events: every read
 │   │   │                      #   renews the observer lease
 │   │   ├── fleet_cleanup.py   # cancellation-safe Fleet resource retirement
-│   │   ├── fleet_jobs.py      # Fleet job-list assembly and its per-prompt limit
+│   │   ├── fleet_jobs.py      # Fleet job-list assembly, its per-prompt limit, one progress bar
 │   │   ├── gate_capacity_stop.py # a ceremony's stop when its request cannot fit
 │   │   ├── gate_ceremony.py   # one ceremony's render legs, frozen as evidence
 │   │   ├── gate_nothing_to_gate.py # a no-material verdict from the Workers'

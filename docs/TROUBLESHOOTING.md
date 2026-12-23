@@ -1834,13 +1834,29 @@ temporary process-global Comfy hooks. If either hook cannot be restored to its
 exact original object, the hook guard and slab remain rooted and arena close is
 blocked until a later cleanup confirms both restorations.
 
-A low-RSS LoRA lazy swap is one form of the same ownership problem. It restores
-and re-bakes checkpoint weights in place, so a cancellation, native panic, or
-other non-`Exception` interruption can leave a resident only partly changed.
-The worker discards that slot before it propagates the interruption, and the
-next request does a canonical load. If the discard is also interrupted, the
-slot reports `a previous unload failed` and remains blocked; old request
-metadata never makes that resident reusable.
+A LoRA change on a loaded model is one form of the same ownership problem. A
+bake in place rewrites the weights key by key, with `lora_low_rss` on or off,
+so anything that stops it partway leaves a resident only partly changed. The
+worker drops that slot first. A cancel, a refusal, the error `model/LoRA
+identity changed`, a native panic or another non-`Exception` interruption is
+then raised, as is any error in a dual-model render with `lora_low_rss` off or
+after FSDP ranks agreed on the swap, and the next request does a canonical
+load. Any other error is not raised: the same request does the canonical load.
+A cancel or a refusal that comes before the bake begins does not drop the
+model, except the refusal `stock model load no longer matches the checked
+pair`.
+
+A model that was loaded through the checked file reader, which the worker uses
+only with `slab_weights` and `lora_low_rss` both off, loses its slot in two
+more cases: when anything stops a hot swap that has begun to change the
+resident, and when anything stops its load in the checks that follow the
+model's arrival in the slot. The cancel or error is raised, and the next
+request does a canonical load.
+
+If the drop also fails, the slot reports `a previous unload failed` and remains
+blocked; old request metadata never makes that resident reusable. A cancel that
+leaves a slot blocked, or a failed load's cleanup pending, is not answered as a
+clean cancel, so the driver recycles the fleet before the next render.
 
 There are two retry classes. Failure during process-wide unload/cache cleanup,
 FSDP alias unlink, or `mmap.close()` with a live exported view occurs before
@@ -6340,15 +6356,18 @@ silent until the hard timeout while the prompt queue holds.
 stall budget (default 600 s; `DGXM_SAMPLE_STALL_TIMEOUT_S` overrides it, and 0
 disables the guard). A fleet silent past the budget is declared stalled with a
 typed error, the mesh is marked defunct, and the next render respawns workers.
-The eviction completes its own teardown, so the session heals in place and no
-ComfyUI restart is needed. The respawned workers hold nothing, so the next
-render loads the checkpoint again, and the driver stops crediting them with
-weights they no longer hold. Where a capacity estimate reads that credit, that
-render is charged for the load it now has to pay for and can refuse where the
-one before it did not. Raise the budget for graphs whose single step or cold
-load takes longer than the budget without stalling. Each worker journal
-(`journalctl --user -u dgxm-worker.service`, per box) names what its rank was
-doing when the stream stopped.
+A KSampler Pipeline render that waits for its turn is silent too; its budget
+starts when the driver starts to wait for it, however long the queue ahead of
+it took. Fleet KSampler jobs have no stall guard. The eviction completes its
+own teardown, so the session heals in place and no ComfyUI restart is needed.
+The respawned workers hold nothing, so the next render loads the checkpoint
+again, and the driver stops crediting them with weights they no longer hold.
+Where a capacity estimate reads that credit, that render is charged for the
+load it now has to pay for and can refuse where the one before it did not.
+Raise the budget for graphs whose single step or cold load takes longer than
+the budget without stalling. Each worker journal (`journalctl --user -u
+dgxm-worker.service`, per box) names what its rank was doing when the stream
+stopped.
 
 **The poisoned-context refusal.** A sticky fault outlives its exception: every
 later kernel in that worker process fails or corrupts. After any endpoint
@@ -9944,34 +9963,43 @@ minutes, so the driver gave up at the hour while the actor held 37 GiB with
 83:31, 79:33 of it sampling. The pair's 15 second render, 45 minutes of
 sampling, also passed the hour once while the head's CPU was busy.
 
-The deadline now grows with the work. The driver counts packed rows for
-MiniMax H3 with `h3_rows`, and for Wan SCAIL, SCAIL-2 and Animate 2 with the
-token count their activation preflight prices
+The deadline now grows with the work. The driver counts packed rows for MiniMax
+H3 with `h3_rows`, and for Wan SCAIL, SCAIL-2 and Animate 2 with the token
+counts their activation preflight prices
 ([#47](#47-wan-scailscail-2-render-refused-activation-footprint-preflight)).
-For those families the deadline is the step count times an allowance per
-step. The allowance is 600 s per step at 109,466 packed rows per rank, the
-15 second clip's rows on one Spark, and scales linearly with rows per rank,
-but is never less than 120 s per step. That clip made one model call a step
-(CFG 1, one prompt), so the allowance is one call's. A MiniMax H3 step makes
-one call for each positive conditioning entry, and one more for each negative
-entry where the sampler runs the negative (CFG other than 1, or a sampler that
-keeps it at 1), since H3 runs each as its own batch of one. A two-checkpoint
-guider (Dual Model Guider (DGX Monarch) with its second model) runs its
-negative on the second model, and that call counts too, one where no negative
-is wired. The driver reads that count from the request and gives the step one
-allowance per call. An entry that ComfyUI may skip at
-some steps or call on part of the latent (a step window short of the whole
-schedule, an area) is not counted. Wan SCAIL, SCAIL-2 and Animate 2 run the
-positive and the negative as one batch and keep one allowance per step.
-Rows per rank are the packed total
-divided by the sequence-parallel degree, ulysses times ring; cfg and dp give
-each rank whole sequences. The product is capped at 21600 s (six hours), so a
-hung actor that keeps reporting progress is still caught. Above 180 steps the
-cap binds before the step floor does, so such a render gets less time than the
-old rule gave it. `DGXM_SAMPLE_TIMEOUT` sets the floor, 3600 s by default, and
-the floor wins over the cap. Every other family, and any render whose rows the
-driver cannot read, keeps the old rule, the larger of the floor and 120 s per
-step, with no cap.
+The deadline counts the video rows of the whole batch, and the preflight those
+of one data-parallel rank's share, so where such ranks split a batch the
+deadline is only longer. For those families the deadline is the step count
+times an allowance per step. The allowance is 600 s per step at 109,466 packed
+rows per rank, the 15 second clip's rows on one Spark, and scales linearly with
+rows per rank, but is never less than 120 s per step. That clip made one model
+call a step (CFG 1, one prompt), so the allowance is one call's. A MiniMax H3
+step makes one call for each positive conditioning entry, and one more for each
+negative entry where the sampler runs the negative (CFG other than 1, or a
+sampler that keeps it at 1), since H3 runs each as its own batch of one. A
+two-checkpoint guider (Dual Model Guider (DGX Monarch) with its second model)
+runs its negative on the second model, and that call counts too, one where no
+negative is wired. The driver reads that count from the request and gives the
+step one allowance per call. An entry that ComfyUI may skip at some steps or
+call on part of the latent (a step window short of the whole schedule, an area)
+is not counted. Wan SCAIL, SCAIL-2 and Animate 2 run the positive and the
+negative as one batch and keep one allowance per step. Rows per rank are the
+packed total divided by the sequence-parallel degree, ulysses times ring; cfg
+and dp give each rank whole sequences. The product is capped at 21600 s (six
+hours), so a hung actor that keeps reporting progress is still caught. Above
+180 steps the cap binds before the step floor does, so such a render gets less
+time than the old rule gave it. `DGXM_SAMPLE_TIMEOUT` sets the floor, 3600 s by
+default, and the floor wins over the cap. Every other family, and any render
+whose rows the driver cannot read, keeps the old rule, the larger of the floor
+and 120 s per step, with no cap.
+
+Fleet KSampler (DGX Monarch) gives each job the deadline a render on one GPU
+gets and logs a `sample deadline:` line for each. The driver collects a wave as
+one, so it waits for the longest deadline in the wave. Through 1.4.0 a Fleet
+job had 900 s or 120 s per step, whichever was larger, and
+`DGXM_SAMPLE_TIMEOUT` did not reach it. The stall guard does not watch Fleet
+jobs: one that hangs holds the queue until this deadline or until you press
+Cancel, which ends the wave within about 15 s.
 
 Under MiniMax H3 Context Windows (DGX Monarch) each step runs every window,
 and each window carries the text, keyframe and reference rows again, so the
@@ -10004,16 +10032,21 @@ suite ([BENCHMARKS](BENCHMARKS.md)).
 - To give a render longer, start ComfyUI with a higher floor, in seconds,
   for example `DGXM_SAMPLE_TIMEOUT=14400`. The floor applies to every render
   and wins over the cap, so a hung render then holds the queue that long;
-  drop the setting once the long render is done.
+  drop the setting once the long render is done. `DGXM_SAMPLE_TIMEOUT=inf` sets
+  no deadline: the driver waits until the Workers answer or the stall guard
+  stops the render. Keep the guard on with it. Cancel only asks the Workers to
+  stop, so with `DGXM_SAMPLE_STALL_TIMEOUT_S=0` too, nothing ends the wait for
+  a Worker that hangs. Fleet KSampler has no stall guard, but there Cancel ends
+  the wave within about 15 s.
 - Past the table the margin shrinks. A step's time grows faster than its rows,
   because attention grows with the square of the sequence: on one Spark, 1.48
   times the rows took 2.06 times as long per step, while the allowance grew
   1.48 times. At 20 steps the cap binds from about 197,000 rows per rank,
   at one model call a step; at two calls a step it binds from about 98,500.
   Raise the floor for a clip longer than the table's longest.
-- A render whose single step outlasts the stall budget ends as a stall, not
-  at this deadline: the stall guard stops the wait when the fleet sends no
-  progress for that long
+- A render whose single step outlasts the stall budget ends as a stall, not at
+  this deadline, except in Fleet KSampler: the stall guard stops the wait when
+  the fleet sends no progress for that long
   ([#86](#86-a-render-error-says-the-fleet-stalled-or-a-worker-refuses-with-a-poisoned-cuda-context)).
   Raise `DGXM_SAMPLE_STALL_TIMEOUT_S` too for such a render.
 

@@ -1,6 +1,7 @@
-"""Fleet job assembly: one job dict per conditioning entry or prompt line."""
+"""Fleet job assembly, one job dict per conditioning entry or prompt line, and the jobs' one progress bar."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from .. import capacity_reply
@@ -47,6 +48,30 @@ class WaveResidency:
             residency_record.settled(self.token)
         else:
             residency_record.failed(self.token)
+
+
+def step_bar(steps: int, jobs: int) -> Callable[[int], Callable[[dict], None]]:
+    """One ComfyUI progress bar over every job's steps.
+
+    Returns a function that takes a job's index and gives that job's step
+    callback. Several jobs step at once, each on its own thread.
+    """
+    try:
+        from comfy.utils import ProgressBar
+
+        bar = ProgressBar(steps * jobs)
+    except Exception:
+        bar = None
+    done = [0] * jobs
+
+    def on_step(job: int) -> Callable[[dict], None]:
+        def step(msg: dict) -> None:
+            done[job] = msg.get("step", 0)
+            if bar is not None:
+                bar.update_absolute(sum(done), steps * jobs)
+        return step
+
+    return on_step
 
 
 def build_jobs(prompts_text: str, positive_list, negative_list, base_seed: int):

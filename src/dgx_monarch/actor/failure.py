@@ -20,6 +20,7 @@ from ..transfer_utils import (
     raise_with_distinct_cause,
     reconcile_error,
 )
+from . import slab_lifetime
 
 log = get_logger(__name__)
 
@@ -76,6 +77,12 @@ def _note_poison_if_context_dead(worker) -> None:
                 "(docs/TROUBLESHOOTING.md #86)")
     except BaseException:
         pass
+
+
+def _store_is_blocked(worker) -> bool:
+    """Whether the model store refuses the next load until an unload is retried or the mesh is recycled."""
+    store = getattr(worker, "store", None)
+    return bool(getattr(store, "_drop_failed", None)) or slab_lifetime.cleanup_pending()
 
 
 def mark_rank(worker, exc: BaseException) -> None:
@@ -165,7 +172,10 @@ def cleanup_on_failure(func):
             # context once per failure so the next endpoint refuses typed
             # instead of computing on a dead context or blocking its peer.
             _note_poison_if_context_dead(self)
-            if cleanup_failed or getattr(self, "_cuda_context_poisoned", False):
+            # A cancel that leaves the store blocked is not a clean one either: the
+            # next render on this fleet would fail, so the driver must retire it.
+            if (cleanup_failed or getattr(self, "_cuda_context_poisoned", False)
+                    or _store_is_blocked(self)):
                 try:
                     failure._dgxm_unsafe_cancel_cleanup = True  # type: ignore[attr-defined]
                 except Exception:

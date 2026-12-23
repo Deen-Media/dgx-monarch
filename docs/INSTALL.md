@@ -1359,11 +1359,12 @@ Read this before the first update from 1.4.0, in this order. An install on
 11. The driver's deadline for a render's sample call grows with the work for
     MiniMax H3 and Wan SCAIL, SCAIL-2 and Animate 2, up to six hours.
     `DGXM_SAMPLE_TIMEOUT` stays the floor, 3600 s unless set, and wins over
-    that cap. A floor you raised on 1.4.0 for long clips still applies to
-    every render, so a hung render holds the queue that long; drop it once
-    the new deadline covers your clips. Above 180 steps the cap gives those
-    families less time than 1.4.0 did, so raise the floor for such a render
-    ([TROUBLESHOOTING #139](TROUBLESHOOTING.md#139-a-long-render-fails-with-timeouterror-when-the-sample-deadline-passes)).
+    that cap. Fleet KSampler jobs now follow the same rule; 1.4.0 gave them 900
+    s or 120 s a step, whatever the setting. A floor you raised on 1.4.0 for
+    long clips still applies to every render, so a hung render holds the queue
+    that long; drop it once the new deadline covers your clips. Above 180 steps
+    the cap gives those families less time than 1.4.0 did, so raise the floor
+    for such a render ([TROUBLESHOOTING #139](TROUBLESHOOTING.md#139-a-long-render-fails-with-timeouterror-when-the-sample-deadline-passes)).
 12. `compile_dit` no longer forces stock residency on the families it leaves
     eager, such as Qwen-Image, Qwen Image 2.1, LTX and Ideogram4, so their
     slab residency stays available. Worker services keep torch inductor's

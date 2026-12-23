@@ -40,6 +40,25 @@ def _close_session_preserving_primary(
         raise_with_distinct_cause(winner, cause)
 
 
+def _raise_if_cancelled(seen: threading.Event, error: BaseException) -> None:
+    """Raise ComfyUI's own interrupt for an ordinary error of a cancelled wave.
+
+    ComfyUI reports any other exception as a failed node. ``seen`` is the
+    wave's cancel event. It counts beside ComfyUI's flag because the progress
+    bar hook clears the flag as it raises.
+    """
+    if not isinstance(error, Exception):
+        return
+    try:
+        import comfy.model_management as mm
+    except ImportError:
+        return
+    if not seen.is_set() and not mm.processing_interrupted():
+        return
+    mm.interrupt_current_processing(False)
+    raise mm.InterruptProcessingException() from error
+
+
 @dataclass
 class _FleetPending:
     job_index: int

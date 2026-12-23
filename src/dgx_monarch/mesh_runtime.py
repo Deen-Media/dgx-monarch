@@ -300,7 +300,14 @@ def get_off_loop(future, timeout_s: float, thread_name: str = "dgxm-await"):
     Preserve the future's timeout and add ``FUTURE_GET_JOIN_MARGIN_S`` to the
     thread join, so the join cannot replace the future's typed timeout. RPC
     callers treat that timeout as an ambiguous mutation.
+
+    An operator may set a deadline to inf (``DGXM_SAMPLE_TIMEOUT``), and both
+    Monarch and ``Thread.join`` refuse that value. Such a wait is as long as
+    the join can be, about 292 years.
     """
+    import threading
+
+    timeout_s = min(timeout_s, threading.TIMEOUT_MAX - FUTURE_GET_JOIN_MARGIN_S)
     return run_blocking_off_loop(
         lambda: future.get(timeout=timeout_s), timeout_s + FUTURE_GET_JOIN_MARGIN_S,
         thread_name)
