@@ -244,7 +244,8 @@ class QwenImage21Adapter(Adapter):
                     refusal(
                         RefusalClass.PHYSICS,
                         "qwen_image21 Ulysses calls native Comfy attention and requires "
-                        "TORCH_FLASH. Use TORCH_FLASH or topology 'single'.",
+                        "TORCH_FLASH. Use TORCH_FLASH or topology 'single' "
+                        "(for a batch of one, single needs mode=local with gpus_per_host=1).",
                     )
                 )
             assert_no_foreign_attention_override(transformer_options, "qwen_image21")

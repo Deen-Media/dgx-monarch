@@ -48,8 +48,8 @@ SMALLER_CANVAS = (
     "shrink the canvas or the clip length: packed rows grow linearly in latent "
     "frames and in canvas area, and at 1344x768 every latent frame is 1008 rows")
 SPLIT_SEQUENCE = (
-    "split the rows over every Spark you have, with a uly* preset whose degree is the "
-    "whole world (uly2 on two, uly4 on four): sequence parallel is the only degree that "
+    "split the rows over more Sparks than this render uses, with a uly* preset whose degree is "
+    "the whole world (uly2 on two, uly4 on four): sequence parallel is the only degree that "
     "shards the packed row axis for this family, and cfg and dp are refused for it")
 FEWER_REF_ROWS = (
     "cut the number, resolution or length of reference blocks and keyframes: "

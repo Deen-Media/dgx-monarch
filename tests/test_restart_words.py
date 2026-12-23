@@ -128,6 +128,13 @@ def test_every_message_that_advises_a_restart_names_the_other_renders_first():
     assert used == set(NO_WORDS), f"rows without a message: {set(NO_WORDS) - used}"
 
 
+def test_every_message_that_sends_a_render_to_single_says_how_one_gpu_runs_it():
+    """On two GPUs or more `single` is data parallel, which refuses the batch of one most renders are."""
+    lacking = [f"{relative}: {text[:200]}" for relative, text in _package_messages()
+               if re.search(r"topology '?single\b", text) and "gpus_per_host=1" not in text and "one GPU" not in text]
+    assert not lacking, "; ".join(lacking)
+
+
 def test_the_exempt_files_still_name_a_command():
     named = {relative for relative, text in _package_messages() if COMMAND.search(text)}
     assert set(OWN_COMMAND) <= named

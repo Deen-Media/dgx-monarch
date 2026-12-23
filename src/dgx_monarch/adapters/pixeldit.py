@@ -134,7 +134,8 @@ def ideogram4_form(module) -> str:
         "ideogram4: this Worker's ComfyUI builds Ideogram 4's packed stream in a "
         "form this build does not know, so the sharded forward cannot follow it. "
         "Update ComfyUI and dgx-monarch on every host to releases that support "
-        "each other, then reset the Attached mesh. Use topology 'single' "
+        "each other, then restart ComfyUI (its next load or render starts new "
+        "Workers). Use topology 'single' "
         "(mode=local with gpus_per_host=1) until then.",
     ))
 

@@ -201,6 +201,7 @@ def test_a_stacked_head_on_the_v044_form_refuses_at_inject(comfy):
     with pytest.raises(UnsupportedModelError) as caught:
         MiniMaxH3Adapter().inject_usp(clone, InjectionContext(topology_sp=2, usp_attention=object()))
     assert "ComfyUI 0.45.0 or newer" in str(caught.value)
+    assert "then restart ComfyUI (its next load or render starts new Workers)" in str(caught.value)
     assert parse_refusal_tag(str(caught.value)).refusal_class is RefusalClass.PHYSICS
     assert "_forward" not in vars(clone)
 

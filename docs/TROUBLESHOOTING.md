@@ -3900,8 +3900,9 @@ artifact or free memory.
 
 1. Shrink the canvas or the clip length. Rows grow linearly in latent frames
    and in canvas area, and at 1344x768 every latent frame is 1008 rows.
-2. Split the rows over every Spark you have, with a `uly*` preset whose degree
-   is the whole world (`uly2` on two, `uly4` on four). Sequence parallel is the
+2. Split the rows over more Sparks than this render uses, with a `uly*` preset
+   whose degree is the whole world (`uly2` on two, `uly4` on four). A render
+   that already runs on every Spark needs another option. Sequence parallel is the
    only degree that shards the packed row axis for this family, and `cfg` and
    `dp` are refused for it outright
    ([#48](#48-minimax-h3-refuses-cfg2-dp2-and-single-at-world-2)). The
@@ -4574,8 +4575,8 @@ keeps" below.
 These fire while the worker is starting, before anything is loaded, so you
 meet them on a first bring-up rather than on a render. They are class P too.
 The first four share this remedy: *turn the Init node's `comfy_managed` widget
-off (or remove `comfy_managed` from `cluster.toml`) and reset the Attached
-mesh, which gives this box its ordinary stock or slab residency back.*
+off, remove `comfy_managed` from `cluster.toml` if it is there, and reset the
+attached mesh, which gives this box its ordinary stock or slab residency back.*
 
 1. **`comfy-managed residency was requested but comfy-aimdo is not installed`**
    The worker's Python environment has no `comfy_aimdo` package. Install it
@@ -9271,9 +9272,9 @@ adapter binds that exact class. The driver needs it for the `flux3`
 CLIPLoader type too.
 
 **Fix:** update ComfyUI to 0.41.0 or newer on the driver and on every Worker,
-through the procedure you use for ComfyUI, then restart the driver and the
-Workers. `dgxm update` moves dgx-monarch and torchmonarch only, never
-ComfyUI. Every other family keeps working on the older ComfyUI meanwhile.
+through the procedure you use for ComfyUI, then restart ComfyUI: its next load
+or render starts new Workers. `dgxm update` moves dgx-monarch and torchmonarch
+only, never ComfyUI. Every other family keeps working on the older ComfyUI meanwhile.
 Every Gate PASS goes stale with the ComfyUI change, so each combination runs
 its first-use Gate again
 ([#114](#114-every-combination-runs-its-first-use-gate-again-after-an-update)).
@@ -9650,8 +9651,8 @@ binds that exact class. The driver needs it for the `moss_image` CLIPLoader
 type too.
 
 **Fix:** update ComfyUI to 0.42.0 or newer on the driver and on every Worker,
-through the procedure you use for ComfyUI, then restart the driver and the
-Workers. That ComfyUI also needs the comfy-kitchen version its requirements
+through the procedure you use for ComfyUI, then restart ComfyUI: its next load
+or render starts new Workers. That ComfyUI also needs the comfy-kitchen version its requirements
 name, which the INT8 ConvRot files need as well. `dgxm update` moves
 dgx-monarch and torchmonarch only, never ComfyUI. Every other family keeps
 working on the older ComfyUI meanwhile. Every Gate PASS goes stale with the
@@ -10682,9 +10683,9 @@ The WARNING names the rank and its first cause:
 - `differs from the driver's` (ComfyUI commit, torch, CUDA, comfy-kitchen or
   VAE class): bring that Worker host to the driver's versions; `dgxm doctor`
   compares torch across hosts. The ComfyUI commit on each side is the one that
-  process loaded, so after a pull restart ComfyUI, finish or stop every other
-  render on these Workers, then run `dgxm restart`; only then can the commits
-  match.
+  process loaded, so after a pull on every host restart ComfyUI: its next load
+  or render starts new Workers, and the commits match then
+  ([#8](#8-version-skew-between-hosts)).
 - If the ComfyUI revision is unknown or unreadable, check that ComfyUI
   runs from a single Git checkout with readable metadata. An installation
   copied without its Git metadata can decode locally. After correcting
@@ -11017,10 +11018,12 @@ stop a render:
   ([#63](#63-a-toast-at-queue-time-says-the-workflow-is-missing-dgx-monarch-nodes)).
 - Use the node with a MiniMax H3 or p-h3-image checkpoint only; for another
   family, remove it.
-- Run every host on a ComfyUI that has the node, finish or stop every other
-  render on these Workers, then restart the Worker services so the actors load it. If a newer ComfyUI moved or renamed it, this
-  release cannot carry the shift on that ComfyUI yet. p-h3-image itself, its
-  conditioning node, text encoder and VAE, needs ComfyUI 0.44.0 or newer.
+- Run every host on a ComfyUI that has the node, then restart ComfyUI: its next
+  load or render starts new Workers, which load it
+  ([#8](#8-version-skew-between-hosts)). If a newer ComfyUI moved or renamed
+  it, this release cannot carry the shift on that ComfyUI yet. p-h3-image
+  itself, its conditioning node, text encoder and VAE, needs ComfyUI 0.44.0 or
+  newer.
 
 On 2026-11-05 the first refusal above stopped the BF16 template with the
 shift node removed on one rank, and the same model through Fleet KSampler

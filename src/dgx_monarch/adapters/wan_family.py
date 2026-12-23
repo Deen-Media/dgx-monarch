@@ -97,7 +97,8 @@ def refuse_padded_ring(family: str, rows: int, world: int, pad_rows: int, heads:
         options.append("render " + " or ".join(f"{count} frames" for count in counts)
                        + ", where the patched count divides")
     if not heads:
-        options.append("render on topology 'single'")
+        options.append("render on topology 'single' (for a batch of one, single needs mode=local "
+                       "with gpus_per_host=1)")
     assert_ulysses_only_padding(ring, pad_rows, remedy=(
         f"{family}: {rows} patched tokens do not divide the {world} ranks. "
         + "; or ".join(options)))

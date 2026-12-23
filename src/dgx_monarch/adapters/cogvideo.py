@@ -82,7 +82,8 @@ class CogVideoXAdapter(Adapter):
             if kwargs.get("attention_mask") is not None:
                 raise UnsupportedModelError(
                     "cogvideo: this render carries an attention mask, which the USP "
-                    "kernels cannot honor. Use topology 'single'."
+                    "kernels cannot honor. Use topology 'single' "
+                    "(for a batch of one, single needs mode=local with gpus_per_host=1)."
                 )
             if transformer_options is None:
                 transformer_options = {}

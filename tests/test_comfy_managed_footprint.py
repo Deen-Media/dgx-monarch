@@ -302,7 +302,7 @@ def test_slab_is_offered_only_where_one_copy_would_fit(_integrated, monkeypatch,
     from dgx_monarch import capacity_fit
 
     path, text = _refused(monkeypatch, tmp_path, 60 * GIB, (80 if pinned else 64) * GIB, pinned)
-    assert ("comfy_managed widget off (or remove comfy_managed from cluster.toml)" in text) is pinned
+    assert ("comfy_managed widget off, remove comfy_managed from cluster.toml if it is there" in text) is pinned
     assert ("slab residency" in text) is pinned
     assert capacity_fit.slab_load_fit(str(path), {}).fits is pinned
     assert "What would fit: " in text and "drop caches" not in text

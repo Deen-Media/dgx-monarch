@@ -1325,6 +1325,8 @@ def test_the_split_option_never_sends_a_wider_fleet_to_two_ranks(sp):
     message = h3_activation.h3_refusal(_estimate(ROWS_B, sp=sp, mem=mem), UNET_NAME)
     if "world 2" in message or "uly4 on four" not in message:
         pytest.fail(f"the split must be true at any world: {message}")
+    if f"over {sp} rank(s)" not in message or "over more Sparks than this render uses" not in message:
+        pytest.fail(f"a render on every Spark it has must not be sent to the layout it runs: {message}")
     narrow, wide = (_estimate(ROWS_B, sp=degree, mem=mem).projected for degree in (2, 4))
     if not narrow > wide:
         pytest.fail("two ranks must price above four for the same rows")

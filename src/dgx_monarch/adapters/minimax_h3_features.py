@@ -107,8 +107,9 @@ def _reject_unsupported_h3_features(
                 "MiniMaxH3Model.forward does not carry ComfyUI's matching audio unscale "
                 "and velocity-conversion contract. This is a partial or mixed ComfyUI "
                 "update; distributed execution would silently integrate the wrong audio "
-                "ODE. Update ComfyUI consistently on every host, then reset the Attached "
-                "mesh; or take a true single-GPU reference (mode=local, gpus_per_host=1) "
+                "ODE. Update ComfyUI consistently on every host, then restart ComfyUI (its "
+                "next load or render starts new Workers); or take a true single-GPU "
+                "reference (mode=local, gpus_per_host=1) "
                 "(docs/MODELS.md, docs/TROUBLESHOOTING.md #68)."
             )
     if payload_error is not None:

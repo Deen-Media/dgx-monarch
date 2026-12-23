@@ -185,7 +185,7 @@ def counts_remedy(counts: tuple[int, ...], degree: int, words: str | None = None
         f"a resolution and prompt lengths whose token counts divide {degree}"
     )
     if not why:
-        return f"{routes[0]}, or topology 'single', or {size_text}"
+        return f"{routes[0]}, or topology 'single' on one GPU, or {size_text}"
     machines = "".join(f"{route}, or " for route in routes)
     return f"{why}: {machines}render on one GPU (topology 'single'), or pick {size_text}"
 

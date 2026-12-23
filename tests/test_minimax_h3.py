@@ -732,6 +732,8 @@ def test_forward_refuses_new_payload_marker_around_a_legacy_outer_method():
     # ABANDONED, one Recycle before the next dispatch
     # (docs/TROUBLESHOOTING.md #68; hardware-measured 2026-08-07).
     assert parse_refusal_tag(str(caught.value)) is None
+    # A reset of the mesh alone would leave ComfyUI on the code it loaded, and the next load refuses.
+    assert "then restart ComfyUI (its next load or render starts new Workers)" in str(caught.value)
 
 
 @pytest.mark.parametrize(

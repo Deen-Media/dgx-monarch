@@ -144,8 +144,8 @@ def _fleet_worker_policy(spec: ModelSpec, handle) -> _FleetAuthorization:
             "back to. Nothing was loaded and nothing was quarantined. What works instead: render this "
             "combination once through a normal single-model DGX Monarch KSampler on a topology resolving "
             "without FSDP so the first-use ceremony can prove it, then Fleet takes that exact PASS; or turn "
-            "the Init node's comfy_managed widget off (or remove "
-            "comfy_managed from cluster.toml) and reset the attached mesh (the panel's Reset attached mesh button). "
+            "the Init node's comfy_managed widget off, remove comfy_managed from "
+            "cluster.toml if it is there, and reset the attached mesh (the panel's Reset attached mesh button). "
             f"Only if the reset cannot confirm actor teardown, {RESTART}.",
             troubleshooting=residency_mode.TROUBLESHOOTING))
 

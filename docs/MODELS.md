@@ -2671,7 +2671,8 @@ Each decode logs whether it split and gives the reason when it stayed local
   commit, torch and CUDA build, and comfy-kitchen and einops releases.
   Update the driver and Workers together. A Worker missing the current
   decode checks cannot supply a unit. The commit is the
-  one each process loaded, so restart ComfyUI and the Workers after a pull.
+  one each process loaded, so restart ComfyUI after a pull on every host: its
+  next load or render starts new Workers.
   The name is the one
   Load VAE lists, so a file or folder under `models/vae` that is a symlink to
   other storage splits under that name. A Worker adopts the

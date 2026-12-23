@@ -32,10 +32,10 @@ TROUBLESHOOTING = 62
 
 # How this residency is left. The Init widget and cluster.toml [worker_args] can
 # each turn it on, and an omitted widget leaves the file's value, so a text that
-# names one alone may change nothing. The running actors keep it until a reset.
+# names one alone, or offers either, may change nothing. The running actors keep it until a reset.
 TURN_OFF = (
-    "turn the Init node's comfy_managed widget off (or remove comfy_managed from "
-    "cluster.toml) and reset the attached mesh"
+    "turn the Init node's comfy_managed widget off, remove comfy_managed from "
+    "cluster.toml if it is there, and reset the attached mesh"
 )
 
 # Default slab reserve when ``uma_reserve_gb`` is absent. The shared
@@ -76,9 +76,9 @@ COMFY_MANAGED_FSDP_REFUSAL = (
     "DynamicVRAM pages the same weights independently on every rank, and the "
     "two have never run together on this hardware. Nothing was loaded and "
     "nothing was quarantined. What works instead: for FSDP topologies, turn "
-    "the Init node's comfy_managed widget off (or remove comfy_managed from "
-    "cluster.toml) and reset the attached mesh, so FSDP's own sharding provides "
-    "the capacity; or pick a topology without FSDP."
+    "the Init node's comfy_managed widget off, remove comfy_managed from "
+    "cluster.toml if it is there, and reset the attached mesh, so FSDP's own "
+    "sharding provides the capacity; or pick a topology without FSDP."
 )
 
 
@@ -104,8 +104,8 @@ COMFY_MANAGED_KNOWN_WRONG_REFUSAL = (
     "to off for this graph. That skips the proof and dispatches on the policy "
     "the graph asked for, and every render is stamped rendered-under-waiver "
     "(docs/TROUBLESHOOTING.md #67 says what auto_gate=off costs). Or turn the "
-    "Init node's comfy_managed widget off (or remove comfy_managed from "
-    "cluster.toml) and reset the attached mesh."
+    "Init node's comfy_managed widget off, remove comfy_managed from "
+    "cluster.toml if it is there, and reset the attached mesh."
 )
 
 

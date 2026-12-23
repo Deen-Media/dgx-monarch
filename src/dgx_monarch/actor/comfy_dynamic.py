@@ -35,8 +35,8 @@ _SUBMODULES = ("host_buffer", "vram_buffer", "model_vbar", "model_mmap")
 
 _BRINGUP_TAIL = (
     " Nothing was loaded and nothing was quarantined. What works instead: turn "
-    "the Init node's comfy_managed widget off (or remove comfy_managed from "
-    "cluster.toml) and reset the attached mesh, which gives this box its "
+    "the Init node's comfy_managed widget off, remove comfy_managed from "
+    "cluster.toml if it is there, and reset the attached mesh, which gives this box its "
     "ordinary stock or slab residency back."
 )
 

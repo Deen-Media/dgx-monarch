@@ -103,7 +103,8 @@ def _trim_context_or_raise(context, rows=None):
             "zimage: one model call batches captions of different real lengths, but Z-Image "
             "is maskless (cap_mask is hard-None), so the residual pad, bias-valued via "
             "cap_embedder, cannot be masked off. Equalize the prompt lengths or run on "
-            "topology 'single'."
+            "topology 'single' "
+            "(for a batch of one, single needs mode=local with gpus_per_host=1)."
         )
     return context
 
@@ -129,7 +130,8 @@ def _reject_ming_image(x, direct_context, ref_frames) -> None:
             "the latent, a direct-context caption extension, or reference frames "
             "appended to the token axis), which this build does not re-express, on "
             "either the sharded or the cfg-pad forward. Run this workflow on topology "
-            "'single' (docs/MODELS.md).",
+            "'single' (for a batch of one, single needs mode=local with gpus_per_host=1; "
+            "docs/MODELS.md).",
         ))
 
 

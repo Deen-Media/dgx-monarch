@@ -476,8 +476,9 @@ def test_every_text_that_turns_the_widget_off_names_the_file_and_the_reset():
                 for tail in node.value.split("comfy_managed widget off")[1:]:
                     spelled.append((path.name, tail))
     for name, tail in spelled:
-        assert tail.startswith(" (or remove comfy_managed from cluster.toml)"), f"{name}: {tail[:80]}"
-        assert "reset the attached mesh" in tail, name
+        # Both places: with the widget and the file on, either one alone leaves the residency on.
+        assert tail.startswith(", remove comfy_managed from cluster.toml if it is there, and reset the attached mesh"), (
+            f"{name}: {tail[:120]}")
     # The definition and three texts that spell it out; every other one takes it from there.
     assert {"residency_mode.py", "comfy_dynamic.py"} <= {name for name, _ in spelled}
     assert {"comfy_dynamic.py", "gate_retest.py", "mesh_residency.py", "store_fsdp.py", "wall_remedy.py"} <= set(shared)

@@ -840,7 +840,7 @@
       "test_pinned_staging_doubles_the_charge": "027763d2ef2a7125",
       "test_pinned_staging_is_read_off_comfys_own_budget": "07accb7c2d06e511",
       "test_pinned_staging_reads_false_without_a_comfy": "f84791147bc9ef06",
-      "test_slab_is_offered_only_where_one_copy_would_fit": "58bb3f99a404a970",
+      "test_slab_is_offered_only_where_one_copy_would_fit": "845b655f341ba694",
       "test_the_capacity_refusal_is_recognized_as_capacity": "80f5eeb253e87223",
       "test_the_file_size_the_managed_wall_names_is_one_it_admits": "6d1137837190ba26",
       "test_the_floor_is_the_one_the_stock_and_slab_prices_charge": "c92cdf29dd19e17d",
@@ -927,7 +927,7 @@
       "test_describe_reports_the_third_residency_from_the_rung": "bea55193d590e9e2",
       "test_describe_still_reports_stock_and_slab": "be224b868228d8f0",
       "test_every_classic_rung_resolves_exactly_as_before_when_the_rung_is_off": "844e8e36c18f4e6a",
-      "test_every_text_that_turns_the_widget_off_names_the_file_and_the_reset": "466c27a60831db70",
+      "test_every_text_that_turns_the_widget_off_names_the_file_and_the_reset": "ee22cacb95c02217",
       "test_fsdp_refuses_at_the_funnel": "bbe417a5226981b5",
       "test_no_new_guard_was_added_to_the_frozen_registry": "b6890c3715c70cc9",
       "test_pricing_value_is_the_one_answer_both_footprint_sites_read": "e505335097caf28e",
@@ -2275,7 +2275,7 @@
     },
     "tests/test_h3_head_form_comfy.py": {
       "test_a_one_block_head_on_the_v044_form_gives_stocks_bits": "7d29ab7abbc68838",
-      "test_a_stacked_head_on_the_v044_form_refuses_at_inject": "9d4a3006be985617",
+      "test_a_stacked_head_on_the_v044_form_refuses_at_inject": "7801968a2f860519",
       "test_a_stacked_head_on_the_v045_form_gives_stocks_bits": "21473eea88b341e2",
       "test_every_h3_block_sees_stocks_block_index": "4514ef3c705f802b",
       "test_the_adapters_grid_is_stocks_pdd_grid": "e08dc9c29fa8c03b",
@@ -2421,7 +2421,7 @@
       "test_the_layer_loop_pops_stocks_prefetch_queue_and_names_each_block": "14e7de9be80d0512"
     },
     "tests/test_ideogram4_stock_forms.py": {
-      "test_an_unknown_form_refuses_class_p": "1c93cb3551df3e0a",
+      "test_an_unknown_form_refuses_class_p": "4a8aa307685777ac",
       "test_the_bound_forward_refuses_before_it_reads_the_model": "9267465d0ca18f2b",
       "test_the_marker_names_the_form": "a3225c12971d16c1"
     },
@@ -2819,7 +2819,7 @@
       "test_forward_refuses_an_empty_payload_too": "c450e65de4f951c3",
       "test_forward_refuses_batch_greater_than_one": "d866a1257d44cde6",
       "test_forward_refuses_invalid_audio_carry_marker": "49323c36e430a32c",
-      "test_forward_refuses_new_payload_marker_around_a_legacy_outer_method": "151091e21c2d5a7e",
+      "test_forward_refuses_new_payload_marker_around_a_legacy_outer_method": "79ec6263d6878fd4",
       "test_forward_refuses_payload_without_current_audio_carry_marker": "36616a0fed10c7d3",
       "test_forward_takes_a_set_latent_noise_mask": "2b8e0b4faa2d8c39",
       "test_frame_count_is_passed_only_where_the_installed_class_accepts_it": "5a370d06e73a70fd",

@@ -9,6 +9,7 @@ and a Worker's bootstrap keep the first reading for as long as they run.
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
 import types
 from pathlib import Path
@@ -20,6 +21,7 @@ from dgx_monarch.actor import store_identity
 from dgx_monarch.gate_ledger import GateLedger
 from dgx_monarch.mesh_safety import assert_artifact_parity
 from test_comfy_bootstrap_latch import _rig
+from test_restart_words import _package_messages
 
 REPO = Path(__file__).resolve().parents[1]
 OLD, NEW = "a" * 40, "b" * 40
@@ -194,3 +196,25 @@ def test_a_process_that_loaded_no_comfyui_keeps_no_commit_and_imports_nothing(tm
     for commit in (OLD, NEW):
         _at(checkout, commit)
         assert gate_ledger.comfy_commit() == commit[:12]
+
+
+# A text about a newer ComfyUI, and a step that renews the Workers alone.
+UPDATES = re.compile(r"\b[Uu]pdate ComfyUI\b|the one (?:that|each) process loaded|on a ComfyUI that has")
+WORKERS_ALONE = re.compile(r"`?dgxm restart\b|reset the attached mesh|restart the (?:driver and the )?Worker"
+                           r"|restart ComfyUI and the Workers", re.IGNORECASE)
+
+
+def _paragraphs():
+    for path in [REPO / "README.md", *sorted((REPO / "docs").glob("*.md"))]:
+        for block in re.split(r"\n(?=\s*(?:\n|[-*|] ?|\d+\. ))", path.read_text(encoding="utf-8")):
+            yield path.name, " ".join(block.split())
+
+
+def test_no_text_sends_a_reader_from_a_newer_comfyui_to_the_workers_alone():
+    """ComfyUI runs the commit it loaded until it restarts, and its next load starts new Workers.
+
+    A reset of the mesh leaves the two apart, and `dgxm restart` ends other renders for nothing.
+    """
+    wrong = [f"{name}: {text[:300]}" for name, text in [*_package_messages(), *_paragraphs()]
+             if UPDATES.search(text) and WORKERS_ALONE.search(text)]
+    assert not wrong, "; ".join(wrong)

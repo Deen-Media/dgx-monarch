@@ -405,6 +405,14 @@ sections after them list every change.
   check that ran between a pull and the restart no longer counts for the new
   ComfyUI, and renders after a pull keep the checks they had until the restart
   ([TROUBLESHOOTING #8](docs/TROUBLESHOOTING.md#8-version-skew-between-hosts)).
+- Three refusals about a ComfyUI that is too old or half updated, for MiniMax
+  H3's output head and its audio, and for Ideogram 4, now say to restart
+  ComfyUI after the update. They said to reset the attached mesh, which leaves
+  ComfyUI on the code it loaded, so the next load refused over the two commits.
+  The entries for a VAE decode that did not split, the MiniMax H3 shift node,
+  FLUX.3 and MOSS-Image on an older ComfyUI ask for that one restart too, where
+  they also asked for the Workers' restart, which ends every other render
+  ([TROUBLESHOOTING #8](docs/TROUBLESHOOTING.md#8-version-skew-between-hosts)).
 - The driver now prices what a node spends on its box before the sampler
   where the loader did not price it: Add Guide (MiniMax H3), Reference to
   Video (MiniMax H3) with a reference video, and the stock loader nodes of a
@@ -3102,9 +3110,13 @@ sections after them list every change.
   help. A Krea2 render with reference latents was sent to topology `single`,
   which on two GPUs is dp2 and refuses a batch of one; that refusal, the one
   for audio and video latents, and the Krea2 and LTX texts now name the one-GPU
-  run, Init `mode=local` with `gpus_per_host=1`. On four Sparks the MiniMax H3
-  and LTX refusals offered a two-rank layout; they now name a preset whose
-  degree is the whole world, `uly4` there. The driver, slab and LoRA bake
+  run, Init `mode=local` with `gpus_per_host=1`. So do the refusals of
+  Wan-Animate-2, Boogu, Qwen-Image 2.1, Z-Image, CogVideoX, Ernie, Kandinsky 5
+  and the Wan family that name `single`, and the one for ring pads. On four
+  Sparks the MiniMax H3 and LTX refusals offered a two-rank layout; they now
+  name a preset whose degree is the whole world, `uly4` there, and MiniMax H3's
+  offers it only for more Sparks than the render uses, because that family
+  already runs on all it has. The driver, slab and LoRA bake
   capacity refusals no longer offer to drop the page cache, which their
   MemAvailable reading already counts, and the bake refusal no longer offers
   `slab_weights=off`, which needs more memory. The FSDP price past world 2 now
@@ -5416,9 +5428,10 @@ sections after them list every change.
   while ComfyUI kept the loader's output
   ([TROUBLESHOOTING #2](docs/TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach)).
 - Refusals about comfy-managed residency now say how to leave it wherever it
-  was turned on: turn the Init node's `comfy_managed` widget off, or remove
-  `comfy_managed` from `cluster.toml`, and reset the attached mesh. Several
-  named the widget alone, which changes nothing when the file sets the key, and
+  was turned on: turn the Init node's `comfy_managed` widget off, remove
+  `comfy_managed` from `cluster.toml` if it is there, and reset the attached
+  mesh. Several named the widget alone, which changes nothing when the file
+  sets the key, and
   asked for `dgxm restart` where the reset is enough. Worker status no longer
   calls a comfy-managed model fully loaded: `full_load`,
   `model_loaded_weight_gib` and the LoRA backup figures are null there, since
