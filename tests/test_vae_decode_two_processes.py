@@ -22,6 +22,7 @@ import re
 import sys
 import threading
 from contextlib import contextmanager
+from pathlib import Path
 from types import CellType, FunctionType
 
 import pytest
@@ -32,7 +33,8 @@ from dgx_monarch.vae_decode_census import census
 from dgx_monarch.vae_decode_code import NoCensus
 from dgx_monarch.vae_decode_compare import differences
 from dgx_monarch.vae_decode_env import mismatches
-from dgx_monarch.vae_decode_process import _own_release, process_state
+from dgx_monarch.vae_decode_process import _as_in_file, _own_release, process_state
+from dgx_monarch.vae_decode_reads import loaded_root
 from dgx_monarch.vae_decode_schedule import UnitBoard
 from test_vae_decode_coverage import _model
 from test_vae_decode_driver_side import TILED, load_vae
@@ -682,6 +684,15 @@ def test_a_release_that_is_not_comfyuis_own_is_never_left_out(served, monkeypatc
         assert differences(census(vae), before)
     except NoCensus:
         pass
+
+
+def test_a_function_that_holds_a_variable_of_its_class_is_not_followed(comfy):
+    """``super()`` reads the class from a closure, and what it reaches there is by no name that the check follows."""
+    from comfy_execution import caching
+
+    fn = vars(caching.RAMPressureCache)["set_local"]
+    assert fn.__code__.co_freevars == ("__class__",)
+    assert not _as_in_file(fn, "RAMPressureCache.set_local", Path(loaded_root()))
 
 
 def test_a_cast_in_flight_is_compared(served):

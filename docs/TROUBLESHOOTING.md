@@ -10756,8 +10756,9 @@ The WARNING names the rank and its first cause:
   node to split. `replaced_kernels` lists the GPU kernels that torch
   builds with a Python package instead of its own, with the package's release:
   install the same releases of `triton` and `nvidia-cutlass-dsl` on both hosts.
-  `variables` lists the environment variables that torch or its libraries
-  read, such as `NVIDIA_TF32_OVERRIDE`. A Worker starts
+  `variables` lists the environment variables that change how torch or its
+  libraries compute, such as `NVIDIA_TF32_OVERRIDE`
+  (`TORCH_BLAS_PREFER_CUBLASLT` aside, whose choice a Worker takes over). A Worker starts
   without them, `CUBLAS_WORKSPACE_CONFIG` aside, so start ComfyUI without them
   to split. comfy-kitchen counts with its enabled backends, in order, as in `'0.2.41 cuda,eager'`; a driver started with
   `--enable-triton-backend` lists one that no Worker enables, so start it
@@ -10819,8 +10820,8 @@ The WARNING names the rank and its first cause:
   decode. The picture is the driver's own decode after the change.
 - `its test piece differs from this driver's`: before its first unit a Worker
   decodes a small piece of fixed noise that the driver decodes too, and here
-  the two results were not equal bit for bit. That Worker gets no unit, so the
-  picture is the driver's own. Something on the two machines differs that no
+  the two results were not equal bit for bit. That Worker gets no unit; the
+  driver and the other Workers decode the picture. Something on the two machines differs that no
   other check reads. The text in brackets is the start of each result's
   SHA-256; the same two values another time mean the same difference. Compare
   the ComfyUI and torch versions, the NVIDIA driver, the start flags, the
@@ -10851,7 +10852,7 @@ The image is the driver's own decode, with the change in it.
 | `a forward hook is set on <module>` or `for every torch module in this process` | a custom node hooked the VAE's modules; a Worker's decode would run without the hook | as above |
 | `the decoder can run <function>, a function from outside ComfyUI and torch`, `<reason>, in <function>, a function from outside ComfyUI and torch`, `<class>.<name> is not torch's own method` (or `the library's`) or `<module>.<name> is not the library's own function` | a custom node replaced code the VAE's decoder uses. Its function may read settings that differ between the hosts, so installing it on both does not help | as above |
 | the same line naming a function of `sageattention`, `sageattn3` or `xformers`, or, with FlashAttention, `a decoder value of type torch._library.custom_ops.CustomOpDef cannot be compared` | ComfyUI's attention calls that installed package, whose code is not compared | none if you want that attention; otherwise start ComfyUI without `--use-sage-attention` or `--use-flash-attention`, or with `--disable-xformers` |
-| `the decoder can run <function>, which is not in ComfyUI's own file of that module` | the function carries the name of one of ComfyUI's modules and is not in that module's file: a custom node made it, or ComfyUI's files changed after ComfyUI started | restart ComfyUI and the Workers (`dgxm restart`); if the line comes back, a custom node makes the function, and the decode splits without that custom node |
+| `the decoder can run <function>, which is not in ComfyUI's own file of that module` | the function carries the name of one of ComfyUI's modules and is not in that module's file: a custom node made it, or ComfyUI's files changed after ComfyUI started | finish or stop every other render on these Workers, then restart ComfyUI and the Workers (`dgxm restart`); if the line comes back, a custom node makes the function, and the decode splits without that custom node |
 | `a cached decoder function calls another function than the one it names` | a custom node put a cached function of its own over one of ComfyUI's | none while that custom node does so; without it the decode splits |
 | `a torch function or dispatch mode is active`, `torch.autocast is active`, `the decoder's <name> is a <class>, which may change what torch computes` or `einops handles torch tensors with an object that is not its own` | a custom node changed what torch's calls do around this decode, with `torch.set_default_device`, a torch mode, `torch.autocast` or a class of its own | none while that custom node does so; without it the decode splits |
 | `torch.backends.cudnn.benchmark is on` | ComfyUI's `--fast autotune`, which plain `--fast` includes, or a custom node turned on cuDNN's own choice of kernels by timing. Each process times for itself, so two hosts can choose differently | start ComfyUI without `--fast autotune` to split; name the other `--fast` options you want one by one |

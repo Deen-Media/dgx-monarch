@@ -49,12 +49,13 @@ class MappedFile:
 VAE_FLAGS = {"default": None, "--bf16-vae": "bf16_vae", "--fp16-vae": "fp16_vae", "--fp32-vae": "fp32_vae"}
 
 
-def as_served(monkeypatch, dynamic=True, flag="default"):
+def as_served(monkeypatch, dynamic=True, flag="default", streams=2):
     """Leave this process as ComfyUI's start on a CUDA GPU and an earlier node leave a driver.
 
     ``flag`` is one of ``VAE_FLAGS``. Without it a GPU takes the first dtype
     of the family's list. Without ``dynamic``, ComfyUI was started with
-    ``--disable-dynamic-vram``.
+    ``--disable-dynamic-vram``, and without ``streams`` with
+    ``--disable-async-offload``.
     """
     import comfy.cli_args
     import comfy.memory_management
@@ -70,9 +71,10 @@ def as_served(monkeypatch, dynamic=True, flag="default"):
     monkeypatch.setattr(comfy.cli_args.args, "cuda_malloc", True)
     if VAE_FLAGS[flag] is not None:
         monkeypatch.setattr(comfy.cli_args.args, VAE_FLAGS[flag], True)
-    monkeypatch.setattr(management, "NUM_STREAMS", 2)
-    monkeypatch.setitem(management.STREAMS, torch.device("cuda", 0), [object(), object()])
-    monkeypatch.setitem(management.stream_counters, torch.device("cuda", 0), 1)
+    monkeypatch.setattr(management, "NUM_STREAMS", streams)
+    if streams:
+        monkeypatch.setitem(management.STREAMS, torch.device("cuda", 0), [object()] * streams)
+        monkeypatch.setitem(management.stream_counters, torch.device("cuda", 0), 1)
 
 
 _HOST = pytest.MonkeyPatch()
@@ -82,7 +84,7 @@ def gpu_host():
     """Leave ComfyUI and comfy-kitchen in this process as their imports do on a CUDA GPU, until ``cpu_host``.
 
     ComfyUI then takes torch's attention, inside a function of its own that
-    hands torch a list of kernels. comfy-kitchen has three backends, and
+    hands torch a list of kernels, and offers comfy-kitchen's INT8 attention. comfy-kitchen has three backends, and
     ComfyUI itself has switched the one that needs triton off. A call on the
     CPU still ends in the eager backend, since the others take only a GPU's.
     """
@@ -110,15 +112,22 @@ def gpu_host():
     _HOST.setattr(management, "ENABLE_PYTORCH_ATTENTION", True)
     _HOST.setattr(attention, "SDP_BATCH_LIMIT", 2**15)
     for module in [held for name, held in sys.modules.items() if name.startswith("comfy.")]:
-        if "optimized_attention" in vars(module):
-            _HOST.setattr(module, "optimized_attention", attention.attention_pytorch)
+        for name, value in (("optimized_attention", attention.attention_pytorch),
+                            ("optimized_attention_masked", attention.attention_pytorch),
+                            ("COMFY_KITCHEN_INT8_ATTENTION_IS_AVAILABLE", True)):
+            if name in vars(module):
+                _HOST.setattr(module, name, value)
+    if hasattr(attention, "attention_comfy_kitchen_int8"):
+        _HOST.setitem(attention.REGISTERED_ATTENTION_FUNCTIONS, "comfy_kitchen_int8",
+                      attention.attention_comfy_kitchen_int8)
 
     assert "triton" in registry._disabled
     _HOST.setattr(registry, "_disabled", {"triton"})
     if "na3d" not in vars(triton):  # triton is not installed here; it comes with torch's CUDA build
         _HOST.setattr(triton, "na3d", lambda *_args, **_kwargs: None, raising=False)
     for name, module in (("cuda", cuda), ("triton", triton)):
-        limits = module._build_constraints()
+        # comfy-kitchen can build triton's limits only where triton is installed. Nothing reads them while it is off.
+        limits = module._build_constraints() if name == "cuda" else {}
         _HOST.setitem(registry._backends, name, module)
         _HOST.setitem(registry._capabilities, name, set(limits))
         for function, limit in limits.items():

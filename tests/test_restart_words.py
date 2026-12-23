@@ -62,7 +62,20 @@ NO_WORDS_IN_DOCUMENTS = {
     ("TROUBLESHOOTING.md", "once no other ComfyUI renders on these Workers, run `dgxm up`"): "its own words",
     ("INSTALL.md", "so finish or stop the others first."): "its own words",
     ("TROUBLESHOOTING.md", "Finish or stop the other renders"): "its own words",
+    ("TROUBLESHOOTING.md", "once no other ComfyUI, on any machine, renders on these Workers"): "its own words",
+    ("TROUBLESHOOTING.md", "**restart worker loops together (`dgxm restart`)"): "a rule for whoever restarts, no advice to do it",
 }
+# Also "restart the Workers (`dgxm restart`)", but not "a Worker restart on that host (`dgxm restart`) clears", which advises nothing.
+ADVICE = re.compile(
+    r"(?:\b(?:re)?run `|(?<!Worker )\brestart (?:[^\s`|]+ ){1,6}\(`)dgxm (?:restart|up|install-service|update(?! --verify))\b",
+    re.IGNORECASE)
+
+
+def _advice_without_the_words(text: str) -> re.Match[str] | None:
+    """The first place in one block of a document that advises a start before the words on other renders."""
+    advice = ADVICE.search(text)
+    said = advice and restart_words.OTHERS_FIRST in text[:advice.start()].replace("Finish", "finish")
+    return None if said else advice
 
 
 def _text(node: ast.AST, rest: list[ast.AST]) -> str | None:
@@ -183,9 +196,8 @@ def test_the_documents_name_the_other_renders_before_they_advise_a_start():
         # Each paragraph, list item and table row is read by itself.
         for block in re.split(r"\n(?=\s*(?:\n|[-*|] ?|\d+\. ))", path.read_text()):
             text = " ".join(block.split())
-            advice = re.search(
-                r"\b(?:re)?run `dgxm (?:restart|up|install-service|update(?! --verify))\b", text, re.IGNORECASE)
-            if advice is None or restart_words.OTHERS_FIRST in text[:advice.start()].replace("Finish", "finish"):
+            advice = _advice_without_the_words(text)
+            if advice is None:
                 continue
             reasons = {key for key in NO_WORDS_IN_DOCUMENTS if key[0] == path.name and key[1] in text}
             used |= reasons
@@ -193,3 +205,17 @@ def test_the_documents_name_the_other_renders_before_they_advise_a_start():
                 unexplained.append(f"{path.name}: {text[max(0, advice.start() - 80):advice.end() + 40]}")
     assert not unexplained, "; ".join(unexplained)
     assert used == set(NO_WORDS_IN_DOCUMENTS)
+
+
+@pytest.mark.parametrize(("text", "lacks"), [
+    ("| `a cause` | a custom node made it | restart ComfyUI and the Workers (`dgxm restart`); if it comes back |", True),
+    ("| `a cause` | a custom node made it | finish or stop every other render on these Workers, then restart "
+     "ComfyUI and the Workers (`dgxm restart`) |", False),
+    ("Restart the Worker service there (`dgxm restart`).", True),
+    ("Rerun `dgxm install-service`.", True),
+    ("| `a cause` | restart ComfyUI | the Workers (`dgxm restart`) end every render |", False),
+    ("A Worker restart on that host alone (`dgxm restart`) clears a live loop.", False),
+    ("Restart ComfyUI.", False),
+])
+def test_the_document_scan_sees_a_restart_named_in_brackets(text, lacks):
+    assert (_advice_without_the_words(text) is not None) is lacks

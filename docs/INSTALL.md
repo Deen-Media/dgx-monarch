@@ -1500,10 +1500,10 @@ Read this before the first update from 1.4.0, in this order. An install on
    `worker_vae_decode = "auto"` the stock VAE Decode and VAE Decode (Tiled)
    nodes split a video decode over the Workers, byte-identical to the
    one-host tiled decode. Wan 2.1, Wan 2.2 TI2V 5B, HunyuanVideo 1.0,
-   HunyuanVideo 1.5 and LTX 2.5 have passed the hardware byte compare, and
-   MiniMax H3 passed it on a development build with SageAttention.
-   The MiniMax H3 split of this release, with torch's attention, has had no
-   hardware compare or timing yet.
+   HunyuanVideo 1.5, LTX 2.5 and MiniMax H3 (which this release does not split
+   under `--use-sage-attention`) passed the hardware compare. Those
+   compares ran on development builds from 2026-10-31 to 2026-12-08; the split
+   of this release has been compared on the CPU only.
    LTX 2.3 and LTX 2.5's convolutional VAE are unchecked. For the decode a
    Worker takes over the driver's float32 matmul precision; how torch keeps that
    setting was measured on 2.12.0 and 2.15.0, not on 2.13 and 2.14

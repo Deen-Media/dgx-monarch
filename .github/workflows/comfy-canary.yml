@@ -140,8 +140,10 @@ on:
       - "tests/test_vae_decode_two_processes.py"
       - "tests/test_vae_decode_piece.py"
       - "tests/test_vae_decode_gpu_host.py"
+      - "tests/test_vae_decode_as_installed.py"
       - "tests/test_vae_decode_worker_variable.py"
       - "tests/vae_host_changes.py"
+      - "tests/vae_installed_host.py"
       - "tests/vae_dynamic_loader_helpers.py"
       - "tests/vae_two_process_helpers.py"
       - "tests/vae_piece_helpers.py"
@@ -930,12 +932,13 @@ jobs:
       # The fourth builds ComfyUI's own VAEs, under DynamicVRAM on the driver and
       # stock on a Worker, and checks the weight digest maps each file's entries
       # onto the model, an entry ComfyUI builds that the file lacks included.
-      # The next seven hold what lets a stock ComfyUI split at all: the attention
+      # The next eight hold what lets a stock ComfyUI split at all: the attention
       # both sides share, the DynamicVRAM loader's records, code from outside
       # ComfyUI and torch, a lost Worker, and whole decodes of every family with
       # the Worker in a second process, first as ComfyUI is on a CPU and then with
       # what it sets up on a CUDA host, its attention function and comfy-kitchen's
-      # backends. Two more hold the test piece, one small decode on both sides
+      # backends, alone and beside node packs, this pack's own start and the
+      # launcher's options. Two more hold the test piece, one small decode on both sides
       # before a Worker gets a unit, and a Worker with a variable that its maths
       # library reads and the driver lacks. The whole decodes run here for every
       # family with DynamicVRAM, at the default VAE dtype and with --bf16-vae, and
@@ -967,4 +970,5 @@ jobs:
           tests/test_vae_decode_two_processes.py
           tests/test_vae_decode_piece.py
           tests/test_vae_decode_gpu_host.py
+          tests/test_vae_decode_as_installed.py
           tests/test_vae_decode_worker_variable.py

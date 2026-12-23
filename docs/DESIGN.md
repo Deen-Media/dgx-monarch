@@ -2215,8 +2215,9 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   preparation, immediately before starting Worker pumps; MiniMax H3 also runs
   that review before installing its temporal shadow. The driver takes the same
   review once more before it returns an image that holds a Worker's unit. After
-  a change it decodes every unit again itself. The loaded ComfyUI
-  checkout revision is captured separately once per process at startup
+  a change it decodes every unit again itself. The weight digest is not taken
+  again, so a weight whose values change during a decode, or in a Worker after
+  its load, is not seen. The loaded ComfyUI checkout revision is captured separately once per process at startup
   (`vae_decode_env.py`). The driver sends the verified census with every unit
   and counts a reply only when it echoes the same census; the weight digest
   below comes later. A Worker takes its own at every unit and declines when an
@@ -2457,8 +2458,10 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   releases it looks for another order for some GPUs under Windows. The census
   compares the content of both and does not ask how they are used, since torch
   only goes through them. CPU tests run every family with that function on
-  both sides (`tests/test_vae_decode_gpu_host.py`); the kernels themselves only
-  a GPU can run.
+  both sides (`tests/test_vae_decode_gpu_host.py`), and once more with two node
+  packs, this pack's own start and the launcher's options
+  (`tests/test_vae_decode_as_installed.py`); the kernels themselves only a GPU
+  can run.
 
   Each attention binding has its own location and digest. The Worker resolves
   the driver's choice, checks the locations and code, then installs the
@@ -2508,7 +2511,7 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   variable of its own machine or hold a switch that Python does not show.
   So the driver and each Worker also decode the same test piece
   (`vae_decode_piece.py`), at every split decode. It is fixed noise of about
-  128 by 128 pixels and three latent frames, or one chunk's length for
+  128 by 128 pixels (256 by 256 for LTX) and three latent frames, or one chunk's length for
   MiniMax H3, and never larger than a unit. Each side decodes it the way it
   decodes a unit, up to the cast to the output dtype. The driver decodes its
   own before any rank starts. A rank decodes it before its first unit, and the

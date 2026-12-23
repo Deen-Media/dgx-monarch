@@ -43,9 +43,9 @@ from vae_two_process_helpers import (
 @pytest.fixture
 def gpu_hosts(comfy, vae_folder, wrappers, worker, ranks, monkeypatch):
     """Both processes as on a CUDA host, and what loads a small VAE of a family and hands it to a decode in a prompt."""
-    def decode(family, work, flag="default"):
+    def decode(family, work, flag="default", streams=2, dynamic=True):
         channels = save_for_load_vae(family, vae_folder / "small.safetensors")
-        as_served(monkeypatch, flag=flag)
+        as_served(monkeypatch, dynamic, flag, streams)
 
         def node():
             with small_sizes(), gpu_defaults():
@@ -71,10 +71,18 @@ def test_every_family_splits_between_two_gpu_hosts(comfy, gpu_hosts, family):
     gpu_hosts(family, lambda vae, *decode: _splits(comfy, vae, *decode, decodes=1))
 
 
+def test_a_family_splits_between_two_gpu_hosts_under_the_classic_loader(comfy, gpu_hosts):
+    gpu_hosts("minimax_h3", lambda vae, *decode: _splits(comfy, vae, *decode, decodes=1), dynamic=False)
+
+
 def test_the_families_here_are_those_of_the_table_in_the_docs():
+    names = {"MiniMax H3 video": "minimax_h3", "Wan 2.1": "wan21", "Wan 2.2 TI2V 5B": "wan22",
+             "HunyuanVideo 1.0": "hunyuan_video", "HunyuanVideo 1.5": "hunyuan_video15",
+             "LTX 2.5, diffusion decoder": "ltx_na", "LTX 2.3, and LTX 2.5's convolutional VAE": "ltx"}
     text = (Path(__file__).parents[1] / "docs" / "MODELS.md").read_text(encoding="utf-8")
     table = re.search(r"^\| family \| VAE files the templates load \|.*\n\|[-|]+\|\n((?:\|.*\n)+)", text, re.MULTILINE)
-    assert len(table[1].splitlines()) == len(FAMILIES)
+    rows = [line.split("|")[1].partition(" (")[0].strip() for line in table[1].splitlines()]
+    assert sorted(names.get(row, row) for row in rows) == sorted(FAMILIES)
 
 
 def test_a_decode_that_hands_torch_the_list_splits(comfy, gpu_hosts, monkeypatch):

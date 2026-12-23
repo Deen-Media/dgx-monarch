@@ -25,7 +25,7 @@ DGX Monarch provides model loaders, samplers, memory controls, and 75 example wo
 - **Avoid unnecessary model copies.** Slab residency and low-RSS LoRA handling reduce duplicate weights in shared memory. Built-in checks compare these paths with stock residency before reuse.
 - **Start with a model workflow.** Choose a template, select your files, and queue it. Automatic selection chooses a supported GPU layout for the model; the model guide explains the manual options.
 - **See what the pair is doing.** The ComfyUI sidebar and `dgxm top` show memory use, render progress, connection state, and errors.
-- **Decode video on both GPUs (opt-in).** With `worker_vae_decode = "auto"` the stock VAE decode nodes split a video decode over the Workers, byte-identical to ComfyUI's tiled decode. It stays off by default. Wan 2.1 and LTX 2.5 have passed its hardware byte compare, and MiniMax H3 passed it on a development build with SageAttention. The MiniMax H3 split of this release, with torch's attention, has had no hardware compare or timing yet. ([Model support](docs/MODELS.md#worker-assisted-vae-decode)).
+- **Decode video on both GPUs (opt-in).** With `worker_vae_decode = "auto"` the stock VAE decode nodes split a video decode over the Workers, byte-identical to ComfyUI's tiled decode. It stays off by default. The compares on the pair, which Wan 2.1, LTX 2.5 and MiniMax H3 among others passed, ran on development builds from 2026-10-31 to 2026-12-08; the split of this release has been compared on the CPU only. ([Model support](docs/MODELS.md#worker-assisted-vae-decode)).
 
 ## Studio
 

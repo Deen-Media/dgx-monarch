@@ -138,16 +138,17 @@ class _Ranks:
 
     def sender(self, handle, token, base, inputs):
         def send(rank, unit):
-            if not base.get("piece"):
+            fail = None if base.get("piece") else self.fail  # the test piece passes, so a unit meets the failure
+            if fail is not None:
                 self.seen.append((rank, unit))
-            return self.pool.submit(self._reply, rank, unit, inputs[unit],
+            return self.pool.submit(self._reply, fail, rank, unit, inputs[unit],
                                     {**vae_decode_remote.address(handle, rank, base["context"]),
                                      "census": digest(base["census"])})
         return send
 
-    def _reply(self, rank, unit, latent, base):
+    def _reply(self, fail, rank, unit, latent, base):
         time.sleep(self.delay_s)
-        failure = self.fail(rank, unit)
+        failure = fail(rank, unit) if fail is not None else None
         if isinstance(failure, BaseException):
             raise failure
         if failure == "decline":

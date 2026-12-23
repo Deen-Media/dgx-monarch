@@ -3928,9 +3928,13 @@ files are on disk, the same file splits a real decode of
 `wan21_flow_rvs_mask_vae_bf16.safetensors` and `qwen_image_vae.safetensors`
 through a Worker's own decode body, byte-identical to the stock tiled decode.
 On the pair, the byte compare passed for Wan 2.1 and LTX 2.5 on 2026-10-31,
-for MiniMax H3 on 2026-11-01 (on a development build with SageAttention), for
+for MiniMax H3 on 2026-11-01 (with SageAttention, under which this release does
+not split it), for
 HunyuanVideo 1.5 and for HunyuanVideo 1.0 through Kandinsky5 Video Lite on
-2026-11-03, and for Wan 2.2 TI2V 5B on 2026-11-04.
+2026-11-03, and for Wan 2.2 TI2V 5B on 2026-11-04. On 2026-12-08 it passed
+again for MiniMax H3, Wan 2.2 TI2V 5B and HunyuanVideo 1.5 with torch's
+attention. These compares ran on development builds; the split of this release
+has been compared on the CPU only.
 LTX 2.3 and LTX 2.5's convolutional VAE are unchecked, and the option stays off
 by default. (Correction,
 2026-12-22: the CPU tests compare the decoder's float output byte for byte. The
@@ -3962,7 +3966,8 @@ its session, so the sibling built its decode VAE inside it.
 2026-11-03 and 04 below, come from development builds that shared the driver's
 SageAttention function with the Worker. The release does not: a driver started
 with `--use-sage-attention` decodes MiniMax H3 video alone. The other rows ran
-with that flag too, but their VAEs do not use the package.)
+with that flag too, but their VAEs do not use the package. The three rows of
+2026-12-08 ran without the flag.)
 
 | family, graph and node | build and time | frames compared | split line in the driver log | prompt wall, absent / auto |
 |---|---|---|---|---|
@@ -3973,6 +3978,9 @@ with that flag too, but their VAEs do not use the package.)
 | Wan 2.2 TI2V 5B FP16, 1280x704x121, 20 steps; `dgx-monarch-wan22-ti2v.json`, VAE Decode (Tiled) swapped in for VAE Decode, and a SaveImage node on its output | dev `15b48c2`, 2026-11-04 | 121 of 121 pixel-identical | `18 units, 6 here, 12 on rank 1, 34.3 s` | 270.1 s / 240.1 s |
 | HunyuanVideo 1.0 VAE, through Kandinsky5 Video Lite at 33 frames; `dgx-monarch-kandinsky5-video-lite.json`, VAE Decode (Tiled) swapped in | dev `4b71822`, 2026-11-03 | 33 of 33 pixel-identical | `2 units, 1 here, 1 on rank 1, 5.1 s` | 130.1 s / 115.2 s |
 | HunyuanVideo 1.5 at 33 frames; `dgx-monarch-hunyuan-video.json`, VAE Decode (Tiled) swapped in | dev `4b71822`, 2026-11-03 | 33 of 33 pixel-identical | `6 units, 2 here, 4 on rank 1, 14.8 s` | 370.1 s / 335.1 s |
+| MiniMax H3 video, 1344x768x124, 20 steps, pruned INT8 ConvRot; VAE Decode, and a SaveImage node on its output | `30937bf`, 2026-12-08 11:47 to 12:08 | 124 of 124 PNG frames pixel-identical | `7 units, 3 here, 4 on rank 1, 33.7 s` | 607.8 s / 579.9 s |
+| Wan 2.2 TI2V 5B FP16, 1280x704x121, 20 steps; VAE Decode (Tiled), and a SaveImage node on its output | `30937bf`, 2026-12-08 11:25 to 11:35 | 121 of 121 pixel-identical | `18 units, 6 here, 12 on rank 1, 31.7 s` | 306.0 s / 249.7 s |
+| HunyuanVideo 1.5 FP16, 1280x720x33, 20 steps; VAE Decode (Tiled), and a SaveImage node on its output | `30937bf`, 2026-12-08 11:35 to 11:47 | 33 of 33 pixel-identical | `6 units, 2 here, 4 on rank 1, 16.2 s` | 350.3 s / 312.7 s |
 | LTX 2.3; `dgx-monarch-ltx-t2v.json` at 49 frames with VAE Decode (Tiled) swapped in, and `dgx-monarch-ltx-i2v-av.json` with VAE Decode (Tiled) as shipped | tried on dev `4b71822`, 2026-11-03 | NOT RUN: no split render completed. The text-to-video split render refused at the loader, 45.9 GiB to place against 45.6 GiB usable, and the image-to-video one failed Worker setup with EADDRINUSE on the rendezvous port ([TROUBLESHOOTING #3](TROUBLESHOOTING.md#3-next-render-hangs-at-nccl-rendezvous-after-a-crash)) | none | 65.0 s and 125.1 s for the references; no split render |
 
 What the rows show:
@@ -4005,6 +4013,10 @@ clock not sampled under load; the Wan 2.2 TI2V row ran on `15b48c2`, SM 2080
 MHz median and 2093 MHz at most. Every row's two renders sampled the same
 latent, so each compares the decode alone.
 
+The three rows of 2026-12-08 ran on `30937bf` with ComfyUI 0.45.0, torch
+2.15.0, comfy-kitchen 0.2.41 and NVIDIA driver 580.196.07 on both hosts, the
+driver with torch's attention and DynamicVRAM, and the head capped at 2100 MHz.
+
 **Checks of 2026-11-03 and 04, dev `4b71822`.** MiniMax H3 at 1344x768x124 on
 uly2, the 2026-11-01 graph with its SaveImage node, against a reference with
 the key absent (590.1 s):
@@ -4035,8 +4047,7 @@ Not run: the LTX 2.3 row above; a MiniMax H3 decode with less than 512 MiB
 free on one side, where the model batches fewer tiles per call and the bytes
 may differ; and whether the 2 GiB reply budget binds, read from the decode
 line's pauses and `render.vae_decode.peak_reply_gib`.
-The MiniMax H3 split of this release, with torch's attention, has had no
-hardware compare or timing yet.
+The split of this release has been compared on the CPU only, for every family.
 Neither the CPU tests nor the hardware checks show whether cuDNN and cuBLAS choose the same kernels
 on both boxes at other shapes, how fast a 173 MB reply crosses Monarch
 messaging, or how much the pre-touched return buffers save.

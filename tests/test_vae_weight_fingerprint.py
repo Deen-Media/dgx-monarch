@@ -398,8 +398,10 @@ def test_the_worker_imports_no_driver_mesh_module_for_its_decode():
         assert not {name for name in own if name in ("vae_decode_remote", "vae_decode_route") or name.startswith("mesh")}
         external = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and not n.level}
         external.update(a.name for n in ast.walk(tree) for a in (n.names if isinstance(n, ast.Import) else ()))
-        allowed_ext = sys.stdlib_module_names | ({"torch"} if module in ("vae_decode_buffers", "vae_decode_flags") else set())
-        assert {name.partition(".")[0] for name in external} <= allowed_ext, (module, external)
+        inside = module in ("vae_decode_buffers", "vae_decode_flags")  # these two import torch in their functions only
+        assert {name.partition(".")[0] for name in external} <= sys.stdlib_module_names | ({"torch"} if inside else set()), (
+            module, external)
+        assert not [node for node in tree.body if isinstance(node, (ast.Import, ast.ImportFrom)) and "torch" in ast.unparse(node)]
 
 
 def _loader_vae(tmp_path, monkeypatch, model=None, file_state=None, **fsm_attributes):

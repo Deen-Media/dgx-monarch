@@ -3385,13 +3385,11 @@ sections after them list every change.
   ranks, and `dgxm doctor` shows the last one. The key stays out of the
   Gate's contexts and the trust fingerprint. CPU tests compare bytes against
   real ComfyUI. On the pair the saved PNG frames were pixel-identical for
-  Wan 2.1 and LTX 2.5 on 2026-10-31, MiniMax H3 on 2026-11-01 (on a development
-  build with SageAttention), HunyuanVideo 1.5 and 1.0 (through Kandinsky5 Video
-  Lite) on 2026-11-03 and Wan 2.2 TI2V 5B on 2026-11-04.
-  The MiniMax H3 split of this release, with torch's attention, has had no
-  hardware compare or timing yet.
-  LTX 2.3 is unchecked
-  ([Models](docs/MODELS.md#worker-assisted-vae-decode),
+  Wan 2.1, LTX 2.5, MiniMax H3, HunyuanVideo 1.5 and 1.0 (through Kandinsky5
+  Video Lite) and Wan 2.2 TI2V 5B. These hardware compares ran on development
+  builds from 2026-10-31 to 2026-12-08; the split of this release has been
+  compared on the CPU only. LTX 2.3 and LTX 2.5's convolutional VAE are
+  unchecked ([Models](docs/MODELS.md#worker-assisted-vae-decode),
   [VALIDATION](docs/VALIDATION.md#worker-assisted-vae-decode),
   [TROUBLESHOOTING #140](docs/TROUBLESHOOTING.md#140-a-vae-decode-did-not-split-over-the-workers)).
 - A Wan 2.2 TI2V 5B template, `dgx-monarch-wan22-ti2v.json`, runs the one
@@ -3518,7 +3516,7 @@ sections after them list every change.
   the driver and each Worker first decode the same small piece of fixed noise,
   and a Worker whose result differs in one bit gets no unit. The log line names
   the Worker and what to compare, and it gives the time the piece took. The
-  picture is the driver's own in that case
+  driver and the other Workers decode the picture in that case
   ([TROUBLESHOOTING #140](docs/TROUBLESHOOTING.md#140-a-vae-decode-did-not-split-over-the-workers)).
 - The driver of a split VAE decode checks its own code and settings once more
   before it returns the picture. Where something in the ComfyUI process changed
