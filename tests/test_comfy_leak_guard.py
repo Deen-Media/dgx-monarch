@@ -463,6 +463,16 @@ def test_the_guard_reads_a_lazy_modules_own_namespace_without_importing(pytestco
     assert lazy.__name__ not in plugin.snapshot()
 
 
+def test_the_suites_own_comfy_helpers_are_no_leak(pytestconfig):
+    """A test may be the first to import one, as in a file run alone. A copy elsewhere is watched."""
+    plugin = pytestconfig.pluginmanager.get_plugin(PLUGIN)
+    helper = types.ModuleType("comfy_managed_helpers")
+    helper.__file__ = str(CONFTEST.with_name("comfy_managed_helpers.py"))
+    assert plugin.watches(helper.__name__, helper) is False
+    helper.__file__ = str(CONFTEST.parent / "elsewhere" / "comfy_managed_helpers.py")
+    assert plugin.watches(helper.__name__, helper) is True
+
+
 def test_parent_attribute_restoration_and_xfail_verdict_rescue(tmp_path):
     """Restoring dotted stub leaks puts parent attributes back and keeps xfail leaks failed."""
     parent_leak = '''
