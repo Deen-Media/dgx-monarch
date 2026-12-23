@@ -216,9 +216,17 @@ sections after them list every change.
   lists. On cfg2, HunyuanImage 2.1, HunyuanVideo 1.5, Flux 1, Flux 2 and
   LongCat-Image give another picture once where the prompt and the negative
   encode to different text rows, because the Worker no longer pads the shorter
-  one. So does an NVFP4 Kandinsky 5 file, and on ComfyUI 0.48.0 and later an
-  NVFP4 MiniMax H3 or MiniMax-H3-Image file, on a sequence-parallel topology
-  with more than 8,192 rows in total and at most 8,192 on each rank.
+  one, and so do Chroma, Qwen-Image, Mage-Flow and Lens where such a pair
+  carries a ControlNet. So does an NVFP4 Kandinsky 5 file, and on ComfyUI
+  0.48.0 and later an NVFP4 MiniMax H3 or MiniMax-H3-Image file, on a
+  sequence-parallel topology with more than 8,192 rows in total and at most
+  8,192 on each rank. On ComfyUI 0.47.0 and later, so does an NVFP4 FLUX file
+  with no static input scale and UltraTex token masks on `uly2`, with more than
+  16,384 kept image and text rows together and at most 16,384 on each rank. Any
+  other FLUX file with those masks can too, on `uly2` or `uly2+fsdp`, once
+  those rows pass 16,384 in total, whatever each rank holds, because ComfyUI
+  normalizes and rotates q and k in one kernel there, and the fused norm picks
+  its kernel by the rows of a piece.
 - Sampler Custom renders and dual-model renders now run the first-use identity
   gate, so the first render of a new combination on the six LTX graphs, on
   p-h3-image and on Ideogram 4 runs its check first
@@ -3622,6 +3630,26 @@ sections after them list every change.
   FP8 files, and any render below the limit, take the same path as before.
   Proved on CPU with ComfyUI's own classes at toy width on 0.45.0, 0.49.1 and
   master; no NVFP4 file of either family has been compared on the pair yet.
+- Two renders that differed from one GPU now match it. With UltraTex token
+  masks, ComfyUI 0.47.0 and later run the projections and the image MLP of the
+  FLUX blocks over 16,384 rows at a time once the stream is longer, and an
+  NVFP4 layer with no static input scale takes one activation scale a piece. On
+  `uly2` each rank cut its own rows instead of the whole stream: with more than
+  16,384 rows on a rank such a file refused, class P, as a dgx-monarch fault,
+  and with more only in total it took one scale where one GPU takes two. The
+  ranks now take the pieces of the whole stream, and with every weight format,
+  on `uly2+fsdp` too, the fused norm runs there at the row counts one GPU uses,
+  and q and k are normalized and rotated in one call, as on one GPU. And on
+  cfg2, a prompt and a negative of different length under a ControlNet are no
+  longer padded to one length on Chroma, Qwen-Image, Mage-Flow and Lens: the
+  model cut the pad off again, but the ControlNet read it as text, with no
+  message. Each rank now makes ComfyUI's own call for its prompt. **Where such
+  a render completed before, it can give different pixels once.** A list with a
+  ControlNet whose lengths differ and that cfg2 cannot run call by call, such
+  as one with a default conditioning, now refuses instead of rendering off one
+  GPU ([TROUBLESHOOTING #97](docs/TROUBLESHOOTING.md#97-a-cfg2-render-refuses-saying-the-model-call-does-not-split)).
+  Proved on CPU with ComfyUI's own classes at toy size on 0.45.0, 0.49.1 and
+  master; neither has been compared on the pair yet.
 - An FSDP quantized weight with rows, split at a size of zero or less, now
   refuses and names the size and the least one it takes. Before, that split
   never returned and grew without bound. A weight with no rows now refuses a

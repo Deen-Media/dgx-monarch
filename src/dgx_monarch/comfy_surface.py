@@ -230,6 +230,7 @@ OPTIONAL_TOUCHPOINTS: tuple[str, ...] = (
     "comfy_extras.nodes_minimax_h3.MiniMaxH3SigmaShift.execute",
     "comfy.model_management.cleanup_ephemeral_models",  # absent (0.47), a sample registers nothing to release
     "comfy.ldm.minimax.model.MLP_CHUNK_TOKENS",  # absent (before 0.48.0), a block runs its MLP in one call
+    "comfy.ldm.flux.layers.CHUNK_TOKENS", "comfy.ldm.flux.layers.chunk_tokens",  # absent (before 0.47.0), no cut
 )
 
 

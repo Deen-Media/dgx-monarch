@@ -304,42 +304,73 @@ def spans(path: str, value: torch.Tensor) -> Sequence[torch.Tensor]:
 
 
 @dataclass(frozen=True)
+class Piece:
+    """One of stock's pieces as this rank holds it: the first of its rows here, how
+    many there are (0 when another rank holds it all), how many of them are real,
+    and its rows in the whole stream."""
+
+    first: int
+    rows: int
+    real: int
+    size: int
+
+
+@dataclass(frozen=True)
 class StockPieces:
     """The pieces stock runs a layer over, as this rank holds them.
 
-    ``spans`` lists ``(first row, rows, real rows)`` on this rank, one entry a
-    piece of the whole stream, in order. A piece this rank holds no row of has
-    0 rows. The pad tail goes with the last piece and is not counted.
+    ``pieces`` lists every piece of the whole stream, in order. The pad tail goes
+    with the last piece and is not counted as real. ``shared`` is whether the
+    layer holds a Linear with the shared scale, which reduces once a piece.
     """
 
     scope: _Scope
     name: str
     axis: int
-    spans: tuple[tuple[int, int, int], ...]
+    pieces: tuple[Piece, ...]
+    shared: bool
+
+    @torch.compiler.disable
+    def visit(self, step: Callable[[Piece], object]) -> None:
+        """``step`` once a piece, under that piece's own row scope.
+
+        Under the shared scale every rank visits every piece, so all issue the
+        same reductions: on a piece it holds no row of, a rank runs the layer on
+        any one row, which counts for nothing, and drops the result. A layer
+        without the shared scale reduces nothing, so there the rank skips it.
+        """
+        for piece in self.pieces:
+            if not (piece.rows or self.shared):
+                continue
+            held = Stream(((piece.rows or 1, piece.real),), self.scope.streams[self.name].axis)
+            with real_rows(self.scope.role, {**self.scope.streams, self.name: held}):
+                step(piece)
 
     @torch.compiler.disable
     def run(self, call: Callable[..., torch.Tensor],
             *inputs: torch.Tensor) -> list[torch.Tensor]:
         """``call`` on this rank's rows of each piece; one result a piece it holds.
 
-        The results in order cover this rank's rows. Every rank runs every
-        piece, so all issue the same reductions: a rank with no row of a piece
-        runs a copy of one row, counts none of it and drops the result.
+        The results in order cover this rank's rows. The one row a rank runs for
+        a piece it holds none of (``visit``) is a copy, so a ``call`` that writes
+        in place leaves its rows alone.
         """
         results = []
-        for first, rows, real in self.spans:
-            piece = Stream(((rows or 1, real),), self.scope.streams[self.name].axis)
-            with real_rows(self.scope.role, {**self.scope.streams, self.name: piece}):
-                if rows:
-                    results.append(call(*(value.narrow(self.axis, first, rows)
-                                          for value in inputs)))
-                else:
-                    call(*(value.narrow(self.axis, 0, 1).clone() for value in inputs))
+
+        def step(piece: Piece) -> None:
+            if piece.rows:
+                results.append(call(*(value.narrow(self.axis, piece.first, piece.rows)
+                                      for value in inputs)))
+            else:
+                call(*(value.narrow(self.axis, 0, 1).clone() for value in inputs))
+
+        self.visit(step)
         return results
 
 
 def stock_pieces(layer: torch.nn.Module, name: str, value: torch.Tensor,
-                 cut: Callable[[torch.Tensor], Sequence[torch.Tensor]]) -> StockPieces | None:
+                 cut: Callable[[torch.Tensor], Sequence[torch.Tensor]], *,
+                 any_layer: bool = False) -> StockPieces | None:
     """Where stock cuts ``layer``'s input from stream ``name``, or None.
 
     ``cut`` is stock's own rule. It gets a tensor with one element a row of the
@@ -347,11 +378,14 @@ def stock_pieces(layer: torch.nn.Module, name: str, value: torch.Tensor,
     this rank's rows. None means the layer runs as it would have: it holds no
     Linear with the shared scale, no scope names the stream, stock runs the
     whole stream in one call, or ``value`` does not have the stream's rows,
-    which the layer's own scale then refuses (``spans``).
+    which the layer's own scale then refuses (``spans``). ``any_layer`` places
+    the pieces for a layer without the shared scale too, for a block that runs
+    more than the layer once a piece (adapters/flux_pieces.py).
     """
     from .quant_activation_scale import WRAPPED_ATTR
 
-    if not any(getattr(module, WRAPPED_ATTR, None) for module in layer.modules()):
+    shared = any(getattr(module, WRAPPED_ATTR, None) for module in layer.modules())
+    if not (shared or any_layer):
         return None
     scope = _SCOPE.get()
     found = None if scope is None else scope.streams.get(name)
@@ -366,15 +400,15 @@ def stock_pieces(layer: torch.nn.Module, name: str, value: torch.Tensor,
         return None
     (local, real), = found.segments
     start = (base.sp_rank() if found.rank is None else found.rank) * local
-    spans = []
+    pieces = []
     edge = 0
     for index, size in enumerate(sizes):
         first = max(0, min(real, edge - start))
         edge += size
         stop = max(0, min(real, edge - start))
         rows = (local if index == len(sizes) - 1 else stop) - first
-        spans.append((first, rows, stop - first))
-    return StockPieces(scope, name, found.axis % value.ndim, tuple(spans))
+        pieces.append(Piece(first, rows, stop - first, size))
+    return StockPieces(scope, name, found.axis % value.ndim, tuple(pieces), shared)
 
 
 def by_pattern(rules: Sequence[tuple[str, str | None]]) -> Callable[[str], str | None]:

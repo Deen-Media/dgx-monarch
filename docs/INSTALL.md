@@ -1614,9 +1614,17 @@ Read this before the first update from 1.4.0, in this order. An install on
     lists. On cfg2, HunyuanImage 2.1, HunyuanVideo 1.5, Flux 1, Flux 2 and
     LongCat-Image give another picture once where the prompt and the negative
     encode to different text rows, because the Worker no longer pads the
-    shorter one. So does an NVFP4 Kandinsky 5 file, and on ComfyUI 0.48.0 and
-    later an NVFP4 MiniMax H3 or MiniMax-H3-Image file, on a sequence-parallel
-    topology with more than 8,192 rows in total and at most 8,192 on each rank.
+    shorter one, and so do Chroma, Qwen-Image, Mage-Flow and Lens where such a
+    pair carries a ControlNet. So does an NVFP4 Kandinsky 5 file, and on
+    ComfyUI 0.48.0 and later an NVFP4 MiniMax H3 or MiniMax-H3-Image file, on a
+    sequence-parallel topology with more than 8,192 rows in total and at most
+    8,192 on each rank. On ComfyUI 0.47.0 and later, so does an NVFP4 FLUX file
+    with no static input scale and UltraTex token masks on `uly2`, with more
+    than 16,384 kept image and text rows together and at most 16,384 on each
+    rank. Any other FLUX file with those masks can too, on `uly2` or
+    `uly2+fsdp`, once those rows pass 16,384 in total, whatever each rank
+    holds, because ComfyUI normalizes and rotates q and k in one kernel there,
+    and the fused norm picks its kernel by the rows of a piece.
     A forced `family_adapter` binds a model only where its adapter would take
     it under `auto`
     ([TROUBLESHOOTING #154](TROUBLESHOOTING.md#154-a-forced-family_adapter-refuses-a-model-its-adapter-does-not-take-under-auto)).

@@ -253,6 +253,22 @@ def _record_launches(monkeypatch, comfy) -> dict:
     return launches
 
 
+def _record_ropes(monkeypatch, comfy) -> dict:
+    """Which kernel rotated q and k, call by call, keyed like the launches.
+
+    ``rms_rope_`` normalizes and rotates in one call; ``apply_rope`` follows an
+    RMSNorm of its own. They agree on CPU, so no output shows a swap. On CUDA the
+    fused kernel has its own reduction."""
+    ropes: dict = {}
+    for name in ("rms_rope_", "apply_rope"):
+        def record(*args, _name=name, _kernel=getattr(comfy.kitchen, name), **kwargs):
+            ropes.setdefault(_rank(), []).append(_name)
+            return _kernel(*args, **kwargs)
+
+        monkeypatch.setattr(comfy.kitchen, name, record)
+    return ropes
+
+
 def _stock(monkeypatch, comfy, model, inputs, kwargs, options=None):
     launches = _record_launches(monkeypatch, comfy)
     with torch.no_grad():
@@ -401,6 +417,95 @@ def test_flux1_and_longcat_return_stock_bits_with_view_inputs(monkeypatch, comfy
         f"{float((outputs[0] - expected).abs().max()):.3g}")
     if name in MOVED_REFS:
         _assert_reference_views_matter(monkeypatch, comfy_flux, model, inputs, kwargs, expected, options)
+
+
+def _cut(rows, limit):
+    """The bounds of the calls stock makes over ``rows`` rows."""
+    return ([(start, min(start + limit, rows)) for start in range(0, rows, limit)]
+            if rows > limit else [(0, rows)])
+
+
+def _launches_of(image, text, joint, limit, rank=None):
+    """The rows of every fused-norm launch, for one GPU or for one rank of two: a
+    rank launches the pieces it holds a row of, each at the whole piece's size."""
+    def held(rows):
+        if rank is None:
+            return [stop - start for start, stop in _cut(rows, limit)]
+        local = -(-rows // WORLD)
+        return [stop - start for start, stop in _cut(rows, limit)
+                if start < min(rows, (rank + 1) * local) and stop > rank * local]
+
+    images = ([text, *held(image)] if image > limit else [image, text])
+    return [*images, image, text, *held(joint), *held(joint), image]
+
+
+def _linear_row_by_row(monkeypatch) -> None:
+    """Every Linear one row a call, so no bit depends on how many rows a call holds.
+
+    A rank's piece has fewer rows than stock's, and a CPU BLAS rounds a row by
+    its place in the call. What is left to compare is what the blocks compute."""
+    linear = torch.nn.functional.linear
+
+    def rows(value, weight, bias=None):
+        out = [linear(row, weight, bias) for row in value.reshape(-1, 1, value.shape[-1])]
+        return torch.cat(out).view(*value.shape[:-1], -1)
+
+    monkeypatch.setattr(torch.nn.functional, "linear", rows)
+
+
+# With token masks, ComfyUI 0.47.0 and later run a stream above CHUNK_TOKENS rows
+# (16,384) in pieces and rotate q and k in the call that normalizes them. The
+# limit is set low here: every stream above it on every rank ("rank"), or only the
+# whole joint stream, two rows over it, and no rank's part ("total"). Not one row:
+# torch's CPU GELU rounds a lone row, a contiguous view, in another kernel.
+@pytest.mark.parametrize("where", ["rank", "total"])
+@pytest.mark.parametrize("family,name,size,cut,batch", [
+    ("flux2", "all", 3, 1, 1), ("flux2", "token_keep", 5, 1, 1), ("flux2", "view_refs", 4, 1, 2),
+    ("flux", "all", 3, 1, 1), ("flux", "all", 4, 2, 1), ("flux", "all", 3, 1, 2),
+    ("longcat", "all", 4, 2, 1), ("longcat", "all", 3, 1, 2)])
+def test_a_stream_stock_runs_in_pieces_returns_stock_bits(monkeypatch, comfy_flux, family, name,
+                                                          size, cut, batch, where):
+    from comfy.ldm.flux import layers
+
+    if not hasattr(layers, "CHUNK_TOKENS"):
+        pytest.skip("this ComfyUI runs every layer of a FLUX block in one call")
+    more: dict = {}
+    if family == "flux2":
+        base_model, adapter = _base(comfy_flux), Flux2Adapter
+        channels = CHANNELS
+    else:
+        base_model, more["text_dim"] = _base_flux1(comfy_flux, family)
+        adapter = LongCatAdapter if family == "longcat" else FluxAdapter
+        channels = 16
+        more.update(channels=channels, patch=2, pooled=family == "flux")
+    grid, extras = _case_kwargs(name, size, cut, channels, more.get("patch", 1))
+    inputs, kwargs, _conds = _forward_inputs(base_model, grid, extras, size, batch, **more)
+    text = inputs[2].shape[1]
+    keep = kwargs["token_keep"]
+    image = int(keep["target"].numel()) + sum(
+        int(kept.numel()) if kept is not None else size * size for kept in keep["refs"])
+    joint = image + text
+    limit = image // 3 if where == "rank" else joint - 2
+    assert limit < image // 2 if where == "rank" else image <= limit and -(-joint // 2) <= limit
+    monkeypatch.setattr(layers, "CHUNK_TOKENS", limit)
+    options = ({"rope_options": {"shift_t": 1.0, "shift_y": float(text), "shift_x": float(text)}}
+               if family == "longcat" else {})
+    model = base_model.diffusion_model
+    _linear_row_by_row(monkeypatch)
+    ropes = _record_ropes(monkeypatch, comfy_flux)
+    expected, kernel, stock_launches = _stock(monkeypatch, comfy_flux, model, inputs, kwargs, options)
+    stock_ropes = ropes.pop(0)
+    outputs, _harness, launches = _sharded(monkeypatch, comfy_flux, model, inputs, kwargs, kernel,
+                                           adapter=adapter, options=options)
+    for output in outputs:
+        assert torch.equal(output, expected), (
+            f"differs from stock: max abs difference {float((output - expected).abs().max()):.3g}")
+    assert stock_launches == _launches_of(image, text, joint, limit)
+    assert launches == {rank: _launches_of(image, text, joint, limit, rank) for rank in range(WORLD)}
+    # Stock's kernels for q and k: fused once a stream in a block it cuts.
+    assert stock_ropes == (["rms_rope_"] * 4 if image > limit
+                           else ["apply_rope", "rms_rope_", "rms_rope_"])
+    assert ropes == dict.fromkeys(range(WORLD), stock_ropes)
 
 
 def test_the_fsdp_wrapped_model_runs_preprocess_token_masks_and_the_forward_as_stock(

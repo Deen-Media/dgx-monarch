@@ -300,13 +300,17 @@ than stacks on a repeat call.
    `split` of a fixed size). One scale a piece is then what one GPU takes, and
    a rank's own rows cut the same way are not stock's pieces: bind that layer's
    forward and run it through `scale_rows.stock_pieces` with stock's own cut,
-   as `kandinsky5.py` and `minimax_h3.py` do. The canary's stock row pieces
-   seam reads the stock source of every sharded family, and the `comfy.ldm`
-   modules it imports, and fails on a place its table does not name: a value
-   compared with a number of 1,024 or more or with an upper-case constant, or a
-   `split`, `chunk`, `tensor_split` or `range` step of such a size. A cut whose
-   size is in a lower-case name, with no such compare around it, is not seen,
-   nor is a new cut inside a function the table already names, so read the
+   as `kandinsky5.py` and `minimax_h3.py` do. Where stock's block does more
+   than the layer once a piece (FLUX normalizes the rows and splits the
+   projection there too), take the pieces with `any_layer=True` and walk them
+   with `StockPieces.visit`, as `flux_pieces.py` does. The canary's stock row
+   pieces seam reads the stock source of every sharded family, and the
+   `comfy.ldm` modules it imports, and fails on a place its table does not
+   name: a value compared with a number of 1,024 or more or with an upper-case
+   constant, or a `split`, `chunk`, `tensor_split` or `range` step of such a
+   size. A cut whose size is in a lower-case name, with no such compare around
+   it, is not seen, nor is a new cut inside a function the table already names,
+   so read the
    forwards too. Mage Flow keeps its own row scope (`mage_nvfp4_scale.py`). A
    scope belongs to the block call it was opened around: a forward of the whole
    model that a patch or a wrapper starts inside a block begins with no scope,
@@ -443,21 +447,36 @@ than stacks on a repeat call.
    adapters rebind `forward_orig` alone, so stock's own code tiles, drops and
    places on every topology, and the sharded forward shards the stream stock's
    `forward_orig` takes. The kept count is usually odd, which the vouched pad
-   exclusion covers, and the fused-norm counts above are that stream's, so
-   they stay stock's. `tests/test_flux_views_comfy_exactness.py` holds uly2
+   exclusion covers, and the fused-norm counts above are that stream's, so they
+   stay stock's. With token masks, ComfyUI 0.47.0 and later also run the image
+   projection and MLP of a double block, and both projections of a single one,
+   over 16,384 rows at a time once the stream is longer, and normalize and
+   rotate q and k in one call. A rank that handed stock's block its own rows
+   would decide and cut by those, so `bind_flux_norm_parity` asks stock's
+   `chunk_tokens` for the whole stream and sends such a call to
+   `adapters/flux_pieces.py`: stock's two forwards with each piece of the whole
+   stream placed on the rank's rows. The `flux row pieces` seam holds both to
+   stock's blocks. `tests/test_flux_views_comfy_exactness.py` holds uly2
    to stock's bits on a real ComfyUI on CPU: in FLUX.2's layout with the view
    grid alone, the token masks alone, a view reference on a tile away from the
    front (where `reference_views` moves stock's positions; on the front tile it
    changes nothing) and all three together, batch 1 and 2, odd and even
    streams, every fused-norm launch at stock's rows, and the FSDP2 wrap running
    `preprocess_token_masks` and the forward; and in Flux 1's and LongCat's
-   layouts with all three together and with the moved view reference.
-   `preprocess_token_masks` touches no module and no parameter, so FSDP
-   replicates nothing for it; the `outside forward modules` seam holds that
-   with the module-free table below. cfg-parallel and data parallelism split
-   the batch, whose rows are the views, ring is not stock's math, and no
-   Ulysses degree above 2 is proven, so `adapters/flux_views.py` refuses a
-   render whose prompts carry any of the three on those topologies, on the
+   layouts with all three together and with the moved view reference. The same
+   file repeats part of that with the piece size lowered, once below a rank's
+   rows and once between those and the whole stream's: FLUX.2's layout with the
+   token masks alone, with the moved view reference and with all three, and
+   Flux 1's and LongCat's with all three. It also holds each rank to stock's
+   kernel for q and k, which no CPU output shows.
+   `tests/test_scale_rows_families.py` holds each rank's NVFP4 scales to
+   stock's pieces at 2, 3, 4 and 8 ranks. `preprocess_token_masks` touches no
+   module and no parameter, so FSDP replicates nothing for it; the `outside
+   forward modules` seam holds that with the module-free table below.
+   cfg-parallel and data parallelism split the batch, whose rows are the views,
+   ring is not stock's math, and no Ulysses degree above 2 is proven, so
+   `adapters/flux_views.py` refuses a render whose prompts carry any of the
+   three on those topologies, on the
    driver and on every Worker rank, and auto skips the cfg rows for it
    (TROUBLESHOOTING #148). ComfyUI's sample-time memory estimate counts every
    token of every view and reference, not the kept ones, so

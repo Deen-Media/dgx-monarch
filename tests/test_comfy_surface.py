@@ -890,6 +890,8 @@ def test_manifest_paths_are_unique_and_non_vacuous():
         "comfy_extras.nodes_minimax_h3.MiniMaxH3SigmaShift.execute",
         "comfy.model_management.cleanup_ephemeral_models",
         "comfy.ldm.minimax.model.MLP_CHUNK_TOKENS",
+        "comfy.ldm.flux.layers.CHUNK_TOKENS",
+        "comfy.ldm.flux.layers.chunk_tokens",
     }
     assert set(QUANT_ALGORITHM_FORMATS) == RESTORABLE_QUANT_FORMATS
     modules, patcher, detection, quantized = _fake_surface()

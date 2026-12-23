@@ -2324,7 +2324,12 @@ layouts, with the view grid alone, the token masks alone, a view reference on
 a tile away from the front and all three together, at batch 1 and 2 and on odd
 and even token counts, and under FSDP the token-mask
 step runs on the wrapped model with nothing to gather
-([Adapters](ADAPTERS.md#flux-family-view-conditioning-ultratex)). cfg2 and dp2
+([Adapters](ADAPTERS.md#flux-family-view-conditioning-ultratex)). Once the kept
+image rows and the text rows together pass 16,384, ComfyUI 0.47.0 and later run
+layers of the FLUX blocks in pieces, and the ranks take the pieces of the whole
+stream, so an NVFP4 file with no static input scale quantizes each against the
+scale one GPU takes. That is proved on CPU at toy width; no NVFP4 file has been
+compared on the pair with token masks. cfg2 and dp2
 split the batch, which is a sample's views, ring is not stock's math, and no
 Ulysses degree above 2 has been checked, so a Flux, Flux 2 or LongCat render whose
 conditioning carries UltraTex inputs refuses there before dispatch
@@ -3072,8 +3077,10 @@ class P, naming its path, instead of taking its padded input into the scale;
 `log_act_scale` only logs. Where ComfyUI runs a layer in pieces above 8,192
 rows (Kandinsky 5's feed-forward and, in every release through 0.49.3, its
 query and key; the MLP of a MiniMax H3 or MiniMax-H3-Image block on ComfyUI
-0.48.0 and later), the ranks take one scale for each of ComfyUI's pieces, as
-one GPU does. What is proven, and where: on CPU, with ComfyUI's own model
+0.48.0 and later) or above 16,384 (the projections and image MLP of the Flux 1,
+Flux 2 and LongCat-Image blocks with UltraTex token masks, on ComfyUI 0.47.0
+and later), the ranks take one scale for each of ComfyUI's pieces, as one GPU
+does. What is proven, and where: on CPU, with ComfyUI's own model
 classes, each family's test shows every rank's scale equals the amax a one-GPU
 forward takes for the same layer; on the pair, on 2026-12-01, Krea2 RAW NVFP4
 at 1536 square (CFG 1, euler_cfg_pp, one step) had the same reduced amax and

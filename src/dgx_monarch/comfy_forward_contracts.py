@@ -47,6 +47,12 @@ HELPER_LEAF_TOUCHPOINTS: tuple[Touchpoint, ...] = (
     _call("comfy.ldm.common_dit", "pad_to_patch_size", positional=("img", "patch_size")),
     _call("comfy.ldm.flux.math", "apply_rope1", positional=("x", "freqs_cis")),
     _call("comfy.ldm.flux.layers", "timestep_embedding", "time_factor", positional=("t", "dim")),
+    # What a FLUX block calls where it runs a stream in pieces (adapters/flux_pieces.py).
+    _call("comfy.ldm.flux.layers", "modulated_norm", positional=("x", "norm", "scale", "shift")),
+    _call("comfy.ldm.flux.layers", "apply_mod", positional=("tensor", "m_mult")),
+    _call("comfy.ldm.flux.layers", "attention", "pe", "mask", "transformer_options", "preferred_attention",
+          positional=("q", "k", "v")),
+    _call("comfy.ldm.flux.layers", "AttentionTensorContainer"),
     _call("comfy.ldm.wan.model", "sinusoidal_embedding_1d", positional=("dim", "position")),
     # The block repeats a per-frame modulation row over the tokens it is handed; a rank
     # answers that call from its own rows' frames (adapters/wan_timestep.py).

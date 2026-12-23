@@ -747,8 +747,12 @@ The pieces are cut from the whole stream, so a rank's shard cut the same way
 gives other pieces and other scales. Under the shared scale a sharded forward
 therefore places stock's pieces on its own rows and runs the layer once a piece
 on every rank (`scale_rows.stock_pieces`): the Kandinsky 5 feed-forward (and
-its query and key where stock cuts them) and the MLP of a MiniMax H3 block. A
-model with no layer under the shared scale keeps stock's own forward.
+its query and key where stock cuts them), the MLP of a MiniMax H3 block, and,
+with UltraTex token masks on ComfyUI 0.47.0 and later, the projections and the
+image MLP of a FLUX block (`adapters/flux_pieces.py`). A model with no layer
+under the shared scale keeps stock's own forward, except those FLUX blocks:
+stock also makes one fused-norm call a piece there, so the sharded blocks cut
+with every weight format.
 
 A row-local op is not always row-count-invariant. Measured on 2026-10-16,
 comfy-kitchen 0.2.37's fused AdaLN took one CUDA kernel for calls of 1024
