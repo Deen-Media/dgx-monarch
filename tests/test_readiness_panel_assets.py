@@ -94,7 +94,7 @@ def test_fabric_model_is_pure_and_the_panel_feeds_it_one_monotonic_clock():
     # reads every box once on the monotonic clock, never the wall clock, and
     # hands each card its box's rates: two cards for one box must not time
     # one reading against the other.
-    assert panel.count("createRailRateTracker()") == 1
+    assert panel.count("createRailRateTracker(") == 1
     refresh = panel[panel.index("async function refreshOnce"):panel.index("let decorateTimer")]
     card = panel[panel.index("function hostCard("):panel.index("function timelineRow(")]
     assert "createRailRateTracker" not in refresh + card

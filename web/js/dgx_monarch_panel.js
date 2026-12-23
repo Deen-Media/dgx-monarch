@@ -31,9 +31,12 @@ import {
 import { button, el } from "./dgx_monarch_ui.js";
 import { brandHeader, brandMark, updateBrand } from "./dgx_monarch_brand.js";
 
-import { MEMORY, STATUS, formatMetric, availableMemoryStatus, slabReading } from "./dgx_monarch_presentation.js";
+import { MEMORY, PRESENTATION, STATUS, formatMetric, availableMemoryStatus, slabReading } from "./dgx_monarch_presentation.js";
 
 const POLL_MS = 2500;
+// The age at which a reading served again is stale: the rule dgxm top uses, for this panel's polls.
+const STALE_MS = Math.max(PRESENTATION.freshness.stale_after_intervals * POLL_MS,
+    PRESENTATION.freshness.minimum_stale_s * 1000);
 let refreshInFlight = false;
 let refreshPending = false;
 let refreshPendingForce = false;
@@ -41,7 +44,7 @@ let activeRoot = null;
 let sidebarManaged = false;
 let visibilityBound = false;
 // Page lifetime: the last rail byte counters per host, for the GB/s between polls.
-const railRates = createRailRateTracker();
+const railRates = createRailRateTracker(STALE_MS);
 const actionState = {
     free: { busy: false, label: "Free driver memory" },
     recycle: { busy: false, label: "Reset attached mesh" },
@@ -124,14 +127,17 @@ function hostCard(name, stats, meta, rates) {
         }
         card.appendChild(line);
     }
-    if (mm) {
-        const fails = mm.swap_verify_failures || 0;
+    // A Worker that holds no model sends neither field, and counted no failure.
+    const fails = mm?.swap_verify_failures ?? null;
+    if (fails !== null || (mm?.lora_mode ?? null) !== null) {
+        const counted = Number.isFinite(fails);
         const line = el("div", "font-size:11px;margin-top:2px;");
         line.appendChild(document.createTextNode(`${mm.lora_mode || ""}` +
             (mm.unbake_file_backed_gib != null
                 ? ` · unbake ${mm.unbake_file_backed_gib} GiB file-backed` : "") +
             " · verify fails "));
-        line.appendChild(el("span", `color:${fails ? STATUS.blocked : STATUS.ready};`, String(fails)));
+        line.appendChild(el("span", counted ? `color:${fails ? STATUS.blocked : STATUS.ready};` : "opacity:.7;",
+            counted ? String(fails) : "unknown"));
         card.appendChild(line);
     }
     return card;

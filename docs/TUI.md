@@ -155,8 +155,10 @@ default values or hides valid driver telemetry. A driver on its own host keeps
 its card beside the workers; on a worker's host, that worker's card replaces
 the driver's. Each card's title gives used, total and available memory in GiB,
 green above 20 GiB available and yellow at or below. The card's bar and legend
-follow the same rules as `dgxm top`, including when they read
-`memory breakdown unknown`. A Fleet row's wall time reads `unknown` when the
+follow the same rules as `dgxm top`, including when they read `memory breakdown
+unknown`. So does the line with the LoRA mode and the verify failure count: it
+shows only while the Worker holds a model, and a count the Worker did not send
+reads `unknown`. A Fleet row's wall time reads `unknown` when the
 driver recorded none; `0.00 s` is a measured zero.
 
 Above the cards, one sidebar line names the topology the workers set up, such
@@ -164,13 +166,16 @@ as `uly2` or `uly2+fsdp`, and names each one when workers disagree. Each card
 adds one line for its box's RDMA rails: RX and TX GB/s per rail between two
 readings of its counters, and in red the port state of a rail that is not
 ACTIVE. The panel reads each box's rails once per poll, so a box that runs two
-ranks shows the same rates on both of its cards. A rail appears when it
-carries traffic, or when its link is physically up but its port is down. An
-unused or uncabled port stays off the line, and so does a rail that never
-trained at boot, because sysfs reads it the same as an uncabled port;
-`dgxm doctor` reports that rail. When the panel is idle, the line of the last
-render that finished also names the topology it ran, its auto table row, its
-last seconds per step, and any attention kernel the model pinned per attention
+ranks shows the same rates on both of its cards. A reading served again keeps
+its rate until it is stale by the rule of `dgxm top`, which is 7.5 seconds at
+the panel's poll every 2.5 seconds. After that, as for a first reading, the
+rate shows as a dash. A rail appears when it carries traffic, or when its link
+is physically up but its port is down. An unused or uncabled port stays off the
+line, and so does a rail that never trained at boot, because sysfs reads it the
+same as an uncabled port; `dgxm doctor` reports that rail. When the panel is
+idle, the line of the last render that finished also names the topology it ran,
+its auto table row, its last seconds per step, and any attention kernel the
+model pinned per attention
 module, with whether it was kept
 ([TROUBLESHOOTING #117](TROUBLESHOOTING.md#117-a-render-refuses-because-the-checkpoint-or-a-lora-pins-an-attention-kernel)).
 When both models of a dual-model cfg2 render pin, that part gives one clause

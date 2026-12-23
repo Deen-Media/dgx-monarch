@@ -1627,8 +1627,11 @@ sections after them list every change.
 - Studio lets you change a choice inside a subgraph, such as the resize type of
   Resize Image/Mask, when its width or height comes from the subgraph node or
   from another node, as in the stock Depth to Video and Motion Transfer
-  blueprints. It refused every such change that drops one of those inputs.
-  ([Studio](docs/STUDIO.md#working-with-workflows)).
+  blueprints. It refused every such change that drops one of those inputs
+  ([Studio](docs/STUDIO.md#working-with-workflows)). The ComfyUI sidebar no
+  longer shows `verify fails 0` for a Worker that holds no model, and a rail's
+  rate goes once its box has stopped answering, as in `dgxm top`
+  ([TUI](docs/TUI.md#what-it-shows)).
 - Studio's Library has a Remove button on each record, which asks once more
   before it deletes. A kind that held 2,000 records or filled the 8 MiB window
   took no new record and told you to remove some, which nothing could do. A
