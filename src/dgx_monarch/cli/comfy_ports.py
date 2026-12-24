@@ -171,6 +171,7 @@ def find_comfy_ports() -> ComfyAddresses:
     found = {**dict.fromkeys(_ALWAYS_ASKED), **theirs, **mine}
     ordered = ComfyAddresses(sorted(found.items(), key=lambda item: (port_of(item[0]), item[0])))
     ordered.gap, ordered.others = mine.gap, frozenset(theirs.keys() - mine.keys())
+    # An address with no process in sight is not in it: that is more likely this account's own container.
     ordered.foreign = frozenset(address for address, own in {**hinted, **server}.items() if not own)
     ordered.claimed = frozenset(served.union(filter(None, unheard.values())))
     return ordered

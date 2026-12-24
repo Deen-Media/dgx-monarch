@@ -5164,16 +5164,17 @@ sections after them list every change.
   its scan fails or none has completed, not 0 GiB. Scans that run out of time
   keep the last pool figure for at most 60 s, an unknown pool no longer hides
   the rest of the memory bar, and another account's CUDA process no longer
-  stops the pool scan. The header's Worker dots show the driver's own service
-  checks; they read `?` on every install. A first-use run that ended before the
-  dashboard opened shows its render and total, and a refused or abandoned one
-  reads `no render running`, not `running`. Opened during or after a later
-  request, the dashboard no longer adds the first render's time to the model
-  load, and a later render that no poll saw replaces the run on screen. The
-  time of a request that was cancelled before its render no longer counts as
-  the next request's. The ticker gives each event one row, so long ones no
-  longer hide the newest. Two boxes whose names end alike get different labels,
-  notices keep a bracketed file name, `w` says when it cuts the detail, and the
+  stops the pool scan or, for a driver that runs as root, adds to its figure.
+  The header's Worker dots show the driver's own service checks; they read
+  `?` on every install. A first-use run that ended before the dashboard
+  opened shows its render and total, and a refused or abandoned one reads `no
+  render running`, not `running`. Opened during or after a later request, the
+  dashboard no longer adds the first render's time to the model load, and a
+  later render that no poll saw replaces the run on screen. The time of a
+  request that was cancelled before its render no longer counts as the next
+  request's. The ticker gives each event one row, so long ones no longer hide
+  the newest. Two boxes whose names end alike get different labels, notices
+  keep a bracketed file name, `w` says when it cuts the detail, and the
   driver is read past a proxy named in the environment. The step count of a
   dp>1 render no longer goes back, in `dgxm top` and in the sidebar
   ([TUI](docs/TUI.md#what-it-shows)).

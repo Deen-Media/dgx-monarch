@@ -415,8 +415,11 @@ def test_pool_scans_out_of_time_keep_the_last_figure_for_a_minute(pool_scans):
 
 
 def test_a_smaps_read_past_its_time_is_told_from_a_failed_one(monkeypatch):
+    import os
+
     from dgx_monarch import telemetry_pool
 
+    monkeypatch.setattr(telemetry_pool, "process_owner", lambda _pid: os.geteuid())
     clock = iter([0.0, 0.0, 1.0])  # in time at the process and at its first line, late at the second
     monkeypatch.setattr(telemetry_pool, "time", types.SimpleNamespace(monotonic=lambda: next(clock)))
     monkeypatch.setattr(telemetry_pool.subprocess, "run",
@@ -438,6 +441,51 @@ def test_another_accounts_cuda_process_does_not_hide_this_accounts_pool(monkeypa
                         lambda *_a, **_k: types.SimpleNamespace(stdout="101\n102\n", returncode=0))
     _readable_smaps(monkeypatch, "101")
     assert telemetry._retained_pool_gib() == 5.0
+
+
+@pytest.mark.parametrize(("owners", "figure"), [
+    ((0, 0), 10.0), ((0, 1), 5.0), ((1, 0), 5.0), ((1, 1), 0.0),
+])
+def test_the_pool_counts_this_accounts_processes_alone_where_all_can_be_read(monkeypatch, owners, figure):
+    import contextlib
+    import os
+
+    telemetry = _new_process_telemetry()
+    from dgx_monarch import telemetry_pool
+
+    opened: list[str] = []
+
+    def readable(path, *_a, **_k):
+        opened.append(path)
+        return contextlib.nullcontext(iter(_FIVE_GIB))
+
+    owner = {pid: os.geteuid() + other for pid, other in zip(("101", "102"), owners, strict=True)}
+    monkeypatch.setattr(telemetry_pool, "process_owner", owner.__getitem__)
+    monkeypatch.setattr(telemetry.subprocess, "run",
+                        lambda *_a, **_k: types.SimpleNamespace(stdout="101\n102\n", returncode=0))
+    monkeypatch.setattr("builtins.open", readable)
+    assert telemetry._retained_pool_gib() == figure
+    assert opened == [f"/proc/{pid}/smaps" for pid, uid in owner.items() if uid == os.geteuid()]
+
+
+@pytest.mark.parametrize("ends", ["before its owner is read", "before its map is opened"])
+def test_a_process_that_ends_during_the_scan_leaves_no_figure(monkeypatch, ends):
+    import os
+
+    telemetry = _new_process_telemetry()
+    from dgx_monarch import telemetry_pool
+
+    def gone(*_a, **_k):
+        raise FileNotFoundError("ended")
+
+    monkeypatch.setattr(telemetry_pool, "process_owner",
+                        gone if ends == "before its owner is read" else lambda _pid: os.geteuid())
+    monkeypatch.setattr(telemetry.subprocess, "run",
+                        lambda *_a, **_k: types.SimpleNamespace(stdout="101\n", returncode=0))
+    monkeypatch.setattr("builtins.open", gone)
+    with pytest.raises(FileNotFoundError):
+        telemetry_pool.scan_retained_pool_kb(float("inf"))
+    assert telemetry._retained_pool_gib() is None
 
 
 def test_an_unreadable_process_of_this_account_leaves_a_first_scan_unknown(monkeypatch):

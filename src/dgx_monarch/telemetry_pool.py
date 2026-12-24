@@ -18,7 +18,7 @@ def recent_figure(cache: dict, now: float) -> float | None:
 
 
 def process_owner(pid: str) -> int:
-    """The user id that owns ``/proc/<pid>``."""
+    """The user id that owns ``/proc/<pid>``: the one the process runs under, also where its files are root's."""
     return os.stat(f"/proc/{pid}").st_uid
 
 
@@ -28,10 +28,11 @@ def scan_retained_pool_kb(deadline: float) -> int | None:
     None when nvidia-smi fails. TimeoutError when the ``time.monotonic()``
     deadline passes: for this file the kernel walks every page the process maps,
     so the time grows with its memory. An unreadable process of this account
-    raises. Another account's process whose memory map the kernel refuses is left
-    out: its pool is not one that this account can return, and one such process,
-    a server in a root container for example, would otherwise fail every scan for
-    as long as it runs.
+    raises. Another account's process is left out before its memory map is
+    opened, also where the caller may read it, as root may: its pool is not one
+    that this account can return. Where the kernel refuses the map, one such
+    process, a server in a root container for example, would otherwise fail every
+    scan for as long as it runs.
     """
     proc = subprocess.run(
         ["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader"],
@@ -44,19 +45,17 @@ def scan_retained_pool_kb(deadline: float) -> int | None:
             raise TimeoutError("the pool scan ran out of time")
         if not pid.isdigit():
             continue
+        if process_owner(pid) != os.geteuid():
+            continue
         anon = False
-        try:
-            with open(f"/proc/{pid}/smaps") as fh:
-                for line in fh:
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError("the pool scan ran out of time")
-                    if line[0].isdigit() or line[0] in "abcdef":
-                        anon = line.rstrip("\n").endswith(" 0") or line.split()[-1] == "0"
-                    elif line.startswith("Rss:") and anon:
-                        kb = int(line.split()[1])
-                        if kb >= 4 * 1024 * 1024:
-                            total_kb += kb
-        except PermissionError:
-            if process_owner(pid) == os.geteuid():
-                raise
+        with open(f"/proc/{pid}/smaps") as fh:
+            for line in fh:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("the pool scan ran out of time")
+                if line[0].isdigit() or line[0] in "abcdef":
+                    anon = line.rstrip("\n").endswith(" 0") or line.split()[-1] == "0"
+                elif line.startswith("Rss:") and anon:
+                    kb = int(line.split()[1])
+                    if kb >= 4 * 1024 * 1024:
+                        total_kb += kb
     return total_kb

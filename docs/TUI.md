@@ -303,8 +303,8 @@ polling stays responsive with the driver down, and never publishes a partial
 total. A scan that runs out of time, as it can when the CUDA processes map much
 memory, keeps the last figure until that is 60 seconds old. After any other
 failure the pool is unknown at once, until a scan completes. The next scan runs
-10 seconds later at the earliest. The scan leaves out another account's process
-whose memory map it may not read, so that process's pool counts as anon.
+10 seconds later at the earliest. The scan leaves out the processes of other
+accounts, also when it runs as root, so their pools count as anon.
 Telemetry event tails have a fixed schema and hold at most 256 entries; text
 and list fields are bounded too, and non-finite JSON numbers become `null`.
 Worker telemetry reports setup cleanup only as the boolean
