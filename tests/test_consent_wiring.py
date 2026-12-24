@@ -1250,7 +1250,7 @@ def test_a_worker_loop_on_another_contract_refuses_and_names_the_skew(
             rank_world=1)
     message = str(raised.value)
     assert "disagree about what a consent authorizes" in message
-    assert "dgxm restart" in message
+    assert "finish or stop every other render on these Workers, then run `dgxm restart`, restart ComfyUI" in message
 
 
 def test_an_older_worker_loop_cannot_silently_stock_load_a_consented_dispatch(
@@ -1642,7 +1642,8 @@ def test_the_uncertified_slab_load_refusal_is_a_protocol_skew_not_known_wrong(
     tag = refusal.parse_refusal_tag(text)
     assert tag.refusal_class is refusal.RefusalClass.PHYSICS
     assert tag.guard is None and tag.waivable is False
-    assert "What works instead: restart the Worker service" in text
+    assert ("What works instead: finish or stop every other render on these Workers, then run "
+            "`dgxm restart`, so both sides run one build") in text
     assert "there is no waiver for this refusal" not in text
     assert "protocol skew rather than measured wrongness" in text
 

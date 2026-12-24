@@ -283,6 +283,25 @@ def test_a_host_whose_remote_check_exited_nonzero_still_gets_its_row(
     assert _same_exit_without_it(rows, row)
 
 
+def test_a_lost_ssh_connection_is_unknown_and_no_failure_of_the_host(cluster_rig, capsys):
+    """A verified update restores the old release on exit 1, and stays unknown on 75."""
+    cluster_rig.setattr(doctor.driver_memory_row, "doctor_row", lambda: (OK, "driver memory reading", "stub"))
+    lost = SimpleNamespace(returncode=255, stdout="", stderr="ssh: connect to host 192.0.2.1 port 22: timed out\n")
+    cluster_rig.setattr(doctor, "run_on_host", lambda *_a, **_kw: lost)
+    rows = doctor._doctor_rows(_config(ADDRESS))
+    row = next(row for row in rows if row["name"] == "h1 env")
+    assert (row["status"], row["reason"], row["critical"]) == (WARN, UNOBSERVED, True)
+    assert row["detail"] == ("unobserved: remote check exited 255: "
+                             "ssh: connect to host 192.0.2.1 port 22: timed out")
+    assert doctor._failures(rows) == []
+    assert doctor.doctor_exit(_config(ADDRESS)) == 75
+
+    # Any other exit is the host's own answer.
+    lost.returncode = 1
+    assert doctor.doctor_exit(_config(ADDRESS)) == 1
+    capsys.readouterr()
+
+
 def test_a_host_whose_ssh_raised_still_gets_its_row(cluster_rig, capsys):
     def refuse(*_args, **_kwargs):
         raise OSError("no route")
@@ -305,3 +324,12 @@ def test_the_row_a_failed_host_owes_reads_like_any_other_unobserved_one():
     assert detail.startswith("unobserved: ssh failed: OSError")
     assert listener_generation.ENTRY in detail
     assert (reason, critical) == (UNOBSERVED, False)
+
+
+def test_a_listener_whose_owner_cannot_be_read_is_not_called_silence():
+    status, _name, detail, reason, critical = listener_generation.doctor_row("h1", {
+        "gen": "unknown", "loop_pid": "unknown", "age_s": "unknown", "listening": "true", "marker": "unknown",
+        "proc_id": "unknown", "monarch": "unknown"})
+    assert (status, reason, critical) == (WARN, UNOBSERVED, False)
+    assert "a process holds the worker port" in detail and "printed no reading" not in detail
+    assert "printed no reading" in listener_generation.doctor_row("h1", {})[2]

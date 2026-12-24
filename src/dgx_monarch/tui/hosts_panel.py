@@ -78,8 +78,11 @@ def hosts_text(tick: dict | None, pal: dict, width: int) -> Text:
                    mem.get("Shmem") or 0,
                    max(0.0, used - gpu_mem))
         # The retained allocator pool is part of AnonPages and
-        # outlives a model unload.
-        pool = min(stats.get("pool_gib") or 0, anon,
+        # outlives a model unload. While it is unknown, the anonymous
+        # segment holds it.
+        pool_gib = stats.get("pool_gib")
+        pool_known = known_number(pool_gib)
+        pool = min(pool_gib if pool_known else 0, anon,
                    used - gpu_mem - slab)
         anon_seg = min(anon - pool, used - gpu_mem - slab - pool)
         other = used - gpu_mem - slab - pool - anon_seg
@@ -119,9 +122,9 @@ def hosts_text(tick: dict | None, pal: dict, width: int) -> Text:
             out.append("█", style=pal["slab"])
             out.append(f" slab {slab:.1f} GiB (model, zero-copy)  ", style="dim")
         out.append("█", style=pal["pool"])
-        out.append(f" pool {pool:.1f} GiB (retained)  ", style="dim")
+        out.append(f" pool {pool:.1f} GiB (retained)  " if pool_known else " pool unknown  ", style="dim")
         out.append("█", style=pal["anon"])
-        out.append(f" anon {anon_seg:.1f} GiB  ", style="dim")
+        out.append(f" anon {anon_seg:.1f} GiB{'' if pool_known else ' (with any pool)'}  ", style="dim")
         out.append("█", style=pal["other"])
         out.append(f" other {other:.1f} GiB  ", style="dim")
         out.append("█", style=pal["cache"])

@@ -107,7 +107,13 @@ class GridExperiments:
                         records = []
                         for identity in selection:
                             if identity not in style_cache:
-                                record = self.store.get("styles", identity)
+                                try:
+                                    record = self.store.get("styles", identity)
+                                except StudioError as exc:
+                                    if exc.code != "not_found":
+                                        raise
+                                    raise StudioError("grid_styles", f"Style {identity} is not in this library. "
+                                                      "Choose listed styles for this axis.") from exc
                                 style_cache[identity] = {"id": identity, "revision": record["revision"],
                                                          "data": deepcopy(record["data"]), "digest": digest(record["data"])}
                             records.append(deepcopy(style_cache[identity]))

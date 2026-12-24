@@ -24,6 +24,7 @@ from types import SimpleNamespace
 import pytest
 
 from comfy_managed_helpers import (  # noqa: F401  # autouse fixture import.
+    SRC,
     STACK,
     _isolated_process_state,
     _RecordingStore,
@@ -425,3 +426,59 @@ def test_build_active_is_unreachable_under_the_rung_with_a_stack(rung_on):
     with pytest.raises(residency_mode.ComfyManagedResidencyError):
         store_fsdp.ensure(_worker(store=_Store()), "m.safetensors", {}, STACK)
     assert calls == []
+
+
+def _policy_from_the_file(tmp_path, line: str):
+    """What the Workers are given by this cluster.toml beside an Init node whose widget is off."""
+    from dgx_monarch.config import load_cluster_config
+    from dgx_monarch.mesh import MeshHandle
+
+    path = tmp_path / "cluster.toml"
+    path.write_text(
+        f"[worker_args]\n{line}\n"
+        '[[hosts]]\nname = "n1"\naddress = "tcp://192.0.2.1:26600"\n')
+    handle = SimpleNamespace(config=load_cluster_config(path))
+    return MeshHandle.effective_worker_args(handle, {})
+
+
+def test_a_refusal_names_the_file_that_turned_the_residency_on(tmp_path, monkeypatch, rung_on):
+    """The Init node writes the key only when its widget is on, so an off widget leaves the file's
+    value: turning the widget off, all these texts said, changed nothing."""
+    from dgx_monarch.nodes import loader_preflight
+
+    policy = _policy_from_the_file(tmp_path, "comfy_managed = true")
+    assert residency_mode.requested(policy)
+    mesh = SimpleNamespace(topology_preset="uly2+fsdp", handle=None, worker_args={})
+    monkeypatch.setattr(loader_preflight, "effective_worker_args", lambda _mesh: policy)
+    with pytest.raises(residency_mode.ComfyManagedResidencyError) as driver:
+        loader_preflight.preflight_comfy_managed_topology(mesh)
+    with pytest.raises(residency_mode.ComfyManagedResidencyError) as lora:
+        store_fsdp.ensure(_worker(), "model.safetensors", {}, STACK)
+    for raised in (driver, lora):
+        assert "remove comfy_managed from cluster.toml" in str(raised.value)
+        assert "reset the attached mesh" in str(raised.value)
+
+    # The advice, taken: the key is gone and the refusal with it.
+    taken = _policy_from_the_file(tmp_path, "")
+    assert not residency_mode.requested(taken)
+    monkeypatch.setattr(loader_preflight, "effective_worker_args", lambda _mesh: taken)
+    loader_preflight.preflight_comfy_managed_topology(mesh)
+
+
+def test_every_text_that_turns_the_widget_off_names_the_file_and_the_reset():
+    """Read from the source, so a text added later is held to it too."""
+    spelled, shared = [], []
+    for path in sorted(SRC.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Attribute) and node.attr == "TURN_OFF":
+                shared.append(path.name)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                for tail in node.value.split("comfy_managed widget off")[1:]:
+                    spelled.append((path.name, tail))
+    for name, tail in spelled:
+        # Both places: with the widget and the file on, either one alone leaves the residency on.
+        assert tail.startswith(", remove comfy_managed from cluster.toml if it is there, and reset the attached mesh"), (
+            f"{name}: {tail[:120]}")
+    # The definition and three texts that spell it out; every other one takes it from there.
+    assert {"residency_mode.py", "comfy_dynamic.py"} <= {name for name, _ in spelled}
+    assert {"comfy_dynamic.py", "gate_retest.py", "mesh_residency.py", "store_fsdp.py", "wall_remedy.py"} <= set(shared)

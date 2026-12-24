@@ -32,7 +32,14 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from dgx_monarch import vae_decode_env, vae_decode_plan, vae_decode_remote, vae_decode_route, vae_decode_telemetry
+from dgx_monarch import (
+    vae_decode_env,
+    vae_decode_plan,
+    vae_decode_pumps,
+    vae_decode_remote,
+    vae_decode_route,
+    vae_decode_telemetry,
+)
 from dgx_monarch.actor import vae_decode
 from dgx_monarch.vae_decode_families import DECODE_TILED
 from test_vae_decode_route import _handle, _vae
@@ -296,6 +303,51 @@ def test_an_entry_comfy_builds_that_the_file_lacks_matches_on_the_load_and_reuse
         vae_decode._resident(worker, vae_decode._validated(_unit_request(moved, describe(driver))))
 
 
+@pytest.mark.parametrize("fault", ["changes a weight", "cannot be read"])
+def test_a_worker_whose_loader_changes_weights_while_placing_them_declines(
+        comfy, tmp_path, monkeypatch, fault):  # noqa: F811
+    """A custom node on the Worker alone wraps ComfyUI's placement step. The first digest is taken before it."""
+    import comfy.model_patcher as patchers
+    import folder_paths
+
+    from dgx_monarch.actor import failure
+    from dgx_monarch.vae_decode_env import describe
+
+    folder = tmp_path / "vae"
+    folder.mkdir()
+    _paths, extensions = folder_paths.folder_names_and_paths["vae"]
+    monkeypatch.setitem(folder_paths.folder_names_and_paths, "vae", ([str(folder)], extensions))
+    driver = _dynamic_driver(comfy, _wan_file(comfy, folder))
+    source, worker = vae_decode_remote.vae_source(driver), _worker_paths(monkeypatch, folder)
+    request = vae_decode._validated(_unit_request(source, describe(driver)))
+    probed: list = []
+    monkeypatch.setattr(failure, "_note_poison_if_context_dead", probed.append)
+    stock = patchers.ModelPatcher.patch_model
+    digest, on_gpu = vae_decode_env.weight_fingerprint, []
+
+    def placing(self, *args, **kwargs):
+        placed = stock(self, *args, **kwargs)
+        on_gpu.append(self)
+        if fault == "changes a weight":
+            comfy.utils.get_attr(self.model, "decoder.head.2.weight").data.view(-1)[3] += 1.0
+        return placed
+
+    def read(*args, **kwargs):
+        if on_gpu and fault == "cannot be read":
+            raise vae_decode.Decline("the weights could not be read")
+        return digest(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(patchers.ModelPatcher, "patch_model", placing)
+        patch.setattr(vae_decode_env, "weight_fingerprint", read)
+        reason = "placing vae/wan_small.safetensors on this host's GPU changed its weights"
+        with pytest.raises(vae_decode.Decline, match=reason if fault == "changes a weight" else "could not be read"):
+            vae_decode._resident(worker, request)
+    assert worker._vae_resident is None
+    assert probed == ([] if fault == "changes a weight" else [worker])
+    assert vae_decode._resident(worker, request)[1] is True
+
+
 def test_the_digest_reads_in_chunks_and_every_chunk_counts(tmp_path, monkeypatch):
     model = torch.nn.Linear(64, 64)
     path = _file(tmp_path, model)
@@ -332,9 +384,10 @@ def test_the_worker_imports_no_driver_mesh_module_for_its_decode():
     sources = {node.module for node in ast.walk(leaf) if isinstance(node, ast.ImportFrom) and node.level}
     # Leaves: log imports only the stdlib, safetensors_header adds log, gate_ledger_io adds finite_json.
     leaf_modules = {
-        "vae_decode_buffers", "vae_decode_capacity", "vae_decode_census", "vae_decode_classes",
-        "vae_decode_code", "vae_decode_declarations", "vae_decode_env", "vae_decode_graph",
-        "vae_decode_history", "vae_decode_placement", "vae_decode_protocol", "vae_decode_reads",
+        "vae_decode_attention", "vae_decode_buffers", "vae_decode_capacity", "vae_decode_census", "vae_decode_classes",
+        "vae_decode_code", "vae_decode_compare", "vae_decode_declarations", "vae_decode_env", "vae_decode_flags", "vae_decode_graph",
+        "vae_decode_history", "vae_decode_instance", "vae_decode_loader", "vae_decode_outside", "vae_decode_placement",
+        "vae_decode_process", "vae_decode_protocol", "vae_decode_reads",
         "vae_decode_state", "vae_decode_stock", "vae_decode_taint", "vae_decode_wrappers",
     }
     assert sources <= {"gate_ledger_io", "log", "safetensors_header", *leaf_modules}, sources
@@ -345,8 +398,10 @@ def test_the_worker_imports_no_driver_mesh_module_for_its_decode():
         assert not {name for name in own if name in ("vae_decode_remote", "vae_decode_route") or name.startswith("mesh")}
         external = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and not n.level}
         external.update(a.name for n in ast.walk(tree) for a in (n.names if isinstance(n, ast.Import) else ()))
-        allowed_ext = sys.stdlib_module_names | ({"torch"} if module == "vae_decode_buffers" else set())
-        assert {name.partition(".")[0] for name in external} <= allowed_ext, (module, external)
+        inside = module in ("vae_decode_buffers", "vae_decode_flags")  # these two import torch in their functions only
+        assert {name.partition(".")[0] for name in external} <= sys.stdlib_module_names | ({"torch"} if inside else set()), (
+            module, external)
+        assert not [node for node in tree.body if isinstance(node, (ast.Import, ast.ImportFrom)) and "torch" in ast.unparse(node)]
 
 
 def _loader_vae(tmp_path, monkeypatch, model=None, file_state=None, **fsm_attributes):
@@ -625,7 +680,8 @@ def test_the_unit_requests_carry_the_weighed_source(monkeypatch):
     bases: list[dict] = []
     monkeypatch.setattr(vae_decode_remote, "sender", lambda _h, _t, base, _inputs: bases.append(base) or None)
     monkeypatch.setattr(vae_decode_remote, "waiter", lambda _handle: None)
-    monkeypatch.setattr(vae_decode_route, "pump", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(vae_decode_pumps, "pump", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(vae_decode_route, "_interrupt", lambda: None)  # asks ComfyUI, which the regular CI job lacks
     cheap = {"folder": "vae", "name": "wan.safetensors", "signature": "s", "metadata": None,
              "dtype": "torch.bfloat16"}
     route = vae_decode_route._Route(_handle(), Family("wan21", "multidim", frozenset({DECODE_TILED})),

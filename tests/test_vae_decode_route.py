@@ -37,7 +37,7 @@ from dgx_monarch.vae_decode_families import (
     classify,
     small_still,
 )
-from dgx_monarch.vae_decode_schedule import UnitBoard, pump
+from dgx_monarch.vae_decode_schedule import BoardStats, RankFailure, UnitBoard, pump
 from dgx_monarch.vae_decode_telemetry import DecodeRecord
 from vae_decode_wire_helpers import destination, environment, evidence
 
@@ -418,6 +418,57 @@ def test_the_decode_record_and_its_lines(caplog):
     assert any(event.get("kind") == "vae_decode" for event in telemetry.events_tail(16))
 
 
+def test_a_decode_that_the_driver_takes_back_gives_that_reason_and_counts_the_workers_units(caplog):
+    """The warning has room for one reason, and one Worker had failed before."""
+    board = BoardStats(units=7, local=3, remote={1: 3, 2: 1}, fallback=1, failures=[RankFailure(2, "TimeoutError: no reply")])
+    record = DecodeRecord(family="wan21", entry=DECODE_TILED)
+    record.absorb(board)
+    record.disown(board, "this driver's decoder changed while the decode ran")
+    vae_decode_telemetry.publish(record)
+    warning, = [entry.getMessage() for entry in caplog.records if entry.levelname == "WARNING"]
+    assert warning == ("Worker-assisted VAE decode fell back to this driver for 5 of 7 units, so the image is the "
+                       "one-host decode: this driver's decoder changed while the decode ran")
+    row = vae_decode_telemetry.last()
+    assert (row["local"], row["fallback"], row["remote"]) == (7, 5, {"1": 0, "2": 0})
+    assert row["failures"][1] == "rank 2: TimeoutError: no reply"
+
+
+@pytest.mark.parametrize("remote", [0, 1])
+def test_a_cancelled_decode_is_not_reported_as_finished(monkeypatch, caplog, remote):
+    """ComfyUI's interrupt leaves the unit loop, after a few of the 40 units."""
+    class Interrupted(BaseException):
+        pass
+
+    finished = DecodeRecord(family="wan22", entry=DECODE_TILED, reason="one tile")
+    vae_decode_telemetry.publish(finished)
+    before = vae_decode_telemetry.last()
+    route = _route_for(monkeypatch, SimpleNamespace(), MULTIDIM, _Sends(_tile_decode))
+    board = UnitBoard(40)
+    if remote:
+        assert board.claim(1) == 39
+        board.deliver(39, 1, "tile")
+        assert board.take(39, max_wait_s=1) == (True, "tile")
+
+    def decode():
+        try:
+            for unit in range(3):
+                board.take(unit, max_wait_s=1)
+            raise Interrupted
+        finally:
+            route.record.absorb(board.stats)
+
+    caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
+    caplog.clear()
+    with pytest.raises(Interrupted):
+        route.run(decode)
+    line, = [record.getMessage() for record in caplog.records if "VAE decode" in record.getMessage()]
+    assert line == ("VAE decode stopped before it finished (test, VAE Decode (Tiled)): Interrupted, "
+                    f"with {3 + remote} of 40 units taken")
+    assert vae_decode_telemetry.last() == before
+    route.record.failures.append("rank 1: lost")
+    assert "one-host decode" not in vae_decode_telemetry.warning_line(route.record)
+
+
 def test_each_tile_has_its_full_expected_shape_and_its_bytes_on_the_board():
     from dgx_monarch.vae_decode_plan import Geometry, multidim_output_shapes
 
@@ -536,14 +587,16 @@ class _Sends:
         self.built: list[tuple[int, str]] = []
 
     def sender(self, handle, token, base, inputs):
-        self.inputs = inputs
-        self.at_start = isinstance(inputs, (list, tuple))  # every input already built and held
+        if not base.get("piece"):
+            self.inputs = inputs
+            self.at_start = isinstance(inputs, (list, tuple))  # every input already built and held
 
         def send(rank, unit):
             if unit in self.fail_build:
                 raise MemoryError(f"no room for the input of unit {unit}")
             latent = inputs[unit]
-            self.built.append((unit, threading.current_thread().name))
+            if not base.get("piece"):
+                self.built.append((unit, threading.current_thread().name))
             return {"schema": 2, "ok": True, "unit": unit, "host": "sibling", "census": digest(base["census"]),
                     **vae_decode_remote.address(handle, rank, base["context"]),
                     "output": self.compute(latent)}

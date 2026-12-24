@@ -49,11 +49,8 @@ cannot read the header still refuses on every topology. It does not refuse
 the bias: stock's method only wraps it in a CONDRegular and runs no block, and
 cfg2 and dp2 apply it in stock's forward as one GPU does. No pad is exact on
 cfg2 (image rows sit at RoPE f = T and the joint attention has no padding
-mask), so an unequal prompt pair dispatches one cond per rank. ``cfg_dispatch.
-cross_attn_pair_folds`` models CONDCrossAttn's repeat rule and overstates
-MOSS-Image folding (CONDRegular folds only at equal shapes); it decides only
-NVFP4's cfg scale, which this family refuses under sharding, so a later NVFP4
-admission must revisit it. docs/ADAPTERS.md has the family paragraph.
+mask), so an unequal prompt pair dispatches one cond per rank.
+docs/ADAPTERS.md has the family paragraph.
 """
 from __future__ import annotations
 

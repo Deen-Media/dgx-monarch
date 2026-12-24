@@ -317,7 +317,8 @@ def reviewed_use(fn: types.FunctionType, module: str) -> bool:
             return False
     if fn.__closure__ is not None:
         if (role not in (
-                "comfy.ops.disable_weight_init.Linear._load_from_state_dict",
+                "comfy.ops.disable_weight_init.Linear.__init__", "comfy.ops.disable_weight_init.Linear._load_from_state_dict",
+                "comfy.ops.disable_weight_init.Embedding.__init__",
                 "comfy.ops.disable_weight_init.Embedding._load_from_state_dict",
                 "comfy.ops.disable_weight_init.Conv2d.forward", "comfy.ops.disable_weight_init.Conv3d.forward",
                 "comfy.ops.disable_weight_init.Conv3d._conv_forward",

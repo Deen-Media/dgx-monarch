@@ -110,7 +110,7 @@ _GUIDE_ATTENUATION_RING_REFUSAL = refusal(
     "keys one block at a time, and their kernel takes no bias. Use a "
     "pure-ulysses topology (uly2 on a two-rank fleet), or strength 1.0 on "
     "every LTXV Add Guide with its attention_mask input unconnected, or "
-    "topology 'single'.",
+    "topology 'single' (mode=local with gpus_per_host=1).",
     troubleshooting=80,
 )
 
@@ -119,7 +119,7 @@ _GUIDE_ATTENUATION_RING_REFUSAL = refusal(
 _ATTENTION_BIAS_REFUSAL = refusal(
     RefusalClass.PHYSICS,
     "ltx: an unrecognized attention mask reached a USP-routed attention; USP "
-    "kernels support no arbitrary attention bias. Use topology 'single'.",
+    "kernels support no arbitrary attention bias. Use topology 'single' (mode=local with gpus_per_host=1).",
     troubleshooting=80,
 )
 
@@ -191,8 +191,8 @@ def _shard_pe(pe):
         f"ltx rope payload has {len(pe)} elements; this build shards only the "
         "2-element rotation-matrix form (comfy #15056, 2026-07-24) and the "
         "older 3-element cos/sin/split form. Upstream comfy changed the payload "
-        "again, and this build cannot shard the new form correctly. Use topology "
-        "'single' until dgx-monarch supports the new form.",
+        "again, and this build cannot shard the new form correctly. Use topology 'single' "
+        "(mode=local with gpus_per_host=1) until dgx-monarch supports the new form.",
     ))
 
 

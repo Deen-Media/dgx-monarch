@@ -12,6 +12,7 @@ from dgx_monarch import vae_decode_env as env
 from dgx_monarch import vae_decode_remote as remote
 from dgx_monarch.actor import vae_decode as actor
 from test_vae_decode_split_comfy import comfy as comfy
+from vae_attention_helpers import own_digest
 from vae_decode_wire_helpers import destination, environment, evidence
 
 
@@ -63,8 +64,8 @@ def test_ordinary_arguments_and_closures_compare_by_value(path):
     same = _operation(path, (2,))
     other = _operation(path, (3,))
     assert first(0, 0, 3) == same(0, 0, 3) == 6 and other(0, 0, 3) == 9
-    proof = code.attention_digest(first)
-    assert proof and proof == code.attention_digest(same) != code.attention_digest(other)
+    proof = own_digest(first)
+    assert proof and proof == own_digest(same) != own_digest(other)
 
 
 @pytest.mark.parametrize("path", _PATHS)
@@ -72,8 +73,8 @@ def test_opaque_state_cannot_compare_equal_by_type(path):
     first = _operation(path, SimpleNamespace(gain=2))
     other = _operation(path, SimpleNamespace(gain=3))
     assert first(0, 0, 3) == 6 and other(0, 0, 3) == 9
-    assert code.attention_digest(first) is None
-    assert code.attention_digest(other) is None
+    assert own_digest(first) is None
+    assert own_digest(other) is None
 
 
 def test_proving_a_bound_method_cannot_invoke_its_owners_descriptor():
@@ -90,7 +91,7 @@ def test_proving_a_bound_method_cannot_invoke_its_owners_descriptor():
     def attention(q, k, v):
         return scale(v)
 
-    assert code.attention_digest(attention) is None
+    assert own_digest(attention) is None
 
 
 def test_opaque_closures_cannot_run_protocol_methods():
@@ -101,7 +102,7 @@ def test_opaque_closures_cannot_run_protocol_methods():
         def __repr__(self):
             pytest.fail("proof formatted the object")
 
-    assert code.attention_digest(_operation("closure", Dynamic())) is None
+    assert own_digest(_operation("closure", Dynamic())) is None
 
 
 def test_an_h3_frame_slice_is_part_of_the_proof():
@@ -111,9 +112,9 @@ def test_an_h3_frame_slice_is_part_of_the_proof():
 
         return clipped
 
-    full = code.attention_digest(select(slice(None)))
-    assert full and full == code.attention_digest(select(slice(None)))
-    assert full != code.attention_digest(select(slice(1, None)))
+    full = own_digest(select(slice(None)))
+    assert full and full == own_digest(select(slice(None)))
+    assert full != own_digest(select(slice(1, None)))
 
 
 @pytest.mark.parametrize("path", _PATHS)

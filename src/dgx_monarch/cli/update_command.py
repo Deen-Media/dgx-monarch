@@ -13,6 +13,7 @@ from typing import cast
 
 from ..config import ClusterConfig
 from . import comfy_ports
+from .ask import confirmed
 from .cluster_smoke import exact_pass_evidence
 from .update_activity import activity_snapshot, privileged_actor_count
 from .update_cancellation import run_finalizer_pair
@@ -206,7 +207,7 @@ class SystemUpdateOps(UpdateOps):
             f"{staged.worker_releases_staged} worker services?"
         )
         print(GATE_NOTE)
-        return input("continue? [y/N] ").strip().lower() == "y"
+        return confirmed("continue? [y/N] ")
 
     def recheck_dependencies(self) -> None:
         """Refuse before service mutation if any target prerequisite drifted."""

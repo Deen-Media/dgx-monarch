@@ -1,7 +1,8 @@
 """Wan, SCAIL, SCAIL-2 and WanDancer pad rows: excluded under Ulysses, refused on ring.
 
 These forwards shard one token stream (video tokens, then SCAIL's pose tokens)
-and its RoPE and per-token modulation rows identically. An odd token count
+and its RoPE rows identically; a per-frame modulation is read by the frame of
+each of the rank's rows (tests/test_wan_frame_modulation.py). An odd token count
 leaves a pad row at the stream's tail on the last rank. Its RoPE row is zero,
 so its key is a zero vector, which still takes softmax weight (logit 0) and
 carries its value into every real row: stock one-GPU attention has no such
@@ -151,7 +152,7 @@ def _sharded(monkeypatch, kind, model, args, kwargs, kernel, *, world=WORLD,
 CASES = [
     ("wan", (2, 6, 6), False, 2),       # 18 tokens: nothing pads
     ("wan", (3, 6, 10), False, 2),      # 45 tokens
-    ("wan", (3, 6, 10), True, 2),       # per-frame modulation rows shard too
+    ("wan", (3, 6, 10), True, 2),       # and one timestep a frame
     ("wan", (1, 6, 6), False, 2),       # 9 tokens
     ("scail", (1, 8, 12), False, 2),    # 24 video + 6 pose: nothing pads
     ("scail", (1, 8, 8), False, 2),     # 16 video + 4 pose: nothing pads

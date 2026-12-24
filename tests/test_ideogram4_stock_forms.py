@@ -37,6 +37,7 @@ def test_an_unknown_form_refuses_class_p(module):
     tag = parse_refusal_tag(str(caught.value))
     assert tag is not None and tag.refusal_class is RefusalClass.PHYSICS
     assert "form this build does not know" in str(caught.value)
+    assert "then restart ComfyUI (its next load or render starts new Workers)" in str(caught.value)
 
 
 class _Untouched:

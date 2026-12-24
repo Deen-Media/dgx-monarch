@@ -723,9 +723,10 @@ def test_the_exchange_is_the_first_collective_of_the_render():
     # which runs inside the sampler after the exchange; the cond batch
     # agreement, which runs inside the sampler's model calls, after
     # ``rank_readiness.exchange_ready`` in ``run_sample`` and after the guard;
-    # and every FSDP file, since an FSDP fleet takes no exchange.
+    # and every FSDP file, since an FSDP fleet takes no exchange. The Qwen Image
+    # 2.1 cache agreement reduces only over sharded weights, inside a model call.
     exempt = {"actor/partial_load_guard.py", "adapters/wan_ring_attention.py",
-              "actor/cond_batch_agreement.py"}
+              "actor/cond_batch_agreement.py", "adapters/qwen_image21_cache_agreement.py"}
 
     def _is_distributed(func: ast.Attribute) -> bool:
         target = func.value

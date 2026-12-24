@@ -68,17 +68,19 @@ def _shared_refusal_strings() -> dict[str, dict[str, str]]:
 
     A message two modules raise is bound once. Without this the AST check below
     would see a bare attribute at one of the sites and read the rung as having
-    lost a refusal it still ships.
+    lost a refusal it still ships. A constant may be an f-string or a sum that
+    takes in a shared phrase; its own literals are what counts here.
     """
     table: dict[str, dict[str, str]] = {}
     for relative in REFUSAL_SOURCE_FILES:
         stem = relative.rsplit("/", 1)[-1].removesuffix(".py")
         for node in _tree(relative).body:
-            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) \
-                    and isinstance(node.value.value, str):
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant | ast.JoinedStr | ast.BinOp):
+                text = " ".join(sub.value for sub in ast.walk(node.value)
+                                if isinstance(sub, ast.Constant) and isinstance(sub.value, str))
                 for target in node.targets:
                     if isinstance(target, ast.Name):
-                        table.setdefault(stem, {})[target.id] = node.value.value
+                        table.setdefault(stem, {})[target.id] = text
     return table
 
 
@@ -242,3 +244,15 @@ def test_the_falsified_dynamic_vram_claim_is_withdrawn():
     # The paragraph's advice stays.
     assert "Never disable DynamicVRAM in stock ComfyUI on a Spark" in text
     assert "accidental lowvram mode" in text
+
+
+def test_the_runbook_says_where_the_policy_is_turned_off_and_what_the_loader_prints():
+    """The widget off does not undo cluster.toml, and ComfyUI's dynamic loader prints no lowvram
+    or partial-load line, which entry 62 told the operator to watch for."""
+    entry = " ".join(_entry_62().split())
+    assert "The widget off does not undo the file" in entry
+    assert "Watch for lowvram, partial-load" not in entry
+    assert "prepared for dynamic VRAM loading." in entry
+    assert "`full_load`, `model_loaded_weight_gib`, `lora_backup_keys` and `lora_backup_gib`" in entry
+    cluster = " ".join((REPO / "docs" / "CLUSTER.md").read_text().split())
+    assert "the Init node's widget cannot turn it off: remove the key" in cluster

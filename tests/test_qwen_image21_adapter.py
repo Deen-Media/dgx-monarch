@@ -20,6 +20,7 @@ from dgx_monarch.adapters.qwen_image21 import (
     prefix_cache_is_exact,
     validate_reference_count,
 )
+from dgx_monarch.refusal import RefusalClass, parse_leading_refusal_tag
 from rank_exit_helpers import leave
 
 
@@ -599,6 +600,24 @@ def test_usp_rejects_foreign_attention_override_before_sequence_building():
             transformer_options=usp_options({}, object()),
         )
     assert calls == ["build"]
+
+
+def test_usp_refuses_a_latent_with_several_targets_before_sequence_building():
+    # TextEncodeQwenImage21 with targets above 1 makes a latent of (batch, 64, targets, h, w).
+    calls = []
+    fake = types.SimpleNamespace(
+        transformer_blocks=[],
+        reset_prefix_cache=lambda enabled: None,
+        build_sequence=lambda *_args: calls.append("build") or (_ for _ in ()).throw(AssertionError()),
+    )
+    QwenImage21Adapter().inject_usp(
+        fake, InjectionContext(topology_sp=2, usp_attention=types.SimpleNamespace(
+            effective_kernel="TORCH_FLASH")))
+    with pytest.raises(UnsupportedModelError, match=r"this latent holds 3\. Use targets 1 ") as error:
+        fake._forward(torch.empty(1, 64, 3, 2, 2), torch.zeros(1), torch.empty(1, 1, 1),
+                      transformer_options=usp_options({}, object()))
+    assert parse_leading_refusal_tag(str(error.value)).refusal_class is RefusalClass.PHYSICS
+    assert calls == []
 
 
 def test_qwen21_signature_does_not_fall_into_legacy_qwen():

@@ -1453,6 +1453,20 @@ def test_wandancer_appends_the_frame_rate_phrase_to_its_global_prompt(path: Path
     assert not any(item["name"] == "text" for item in local["inputs"])
 
 
+def test_every_wan_graph_gives_clip_vision_the_whole_picture():
+    """Wan's image embedding is trained on the whole frame, stretched to a square.
+
+    The node's other setting, center, cuts a 480x832 picture to its middle
+    square, so an upright figure loses its head and feet. ComfyUI's own Wan
+    graphs store none. Every graph here that places the node is a Wan graph.
+    """
+    crops = {(path.stem, node["id"]): node["widgets_values"]
+             for path in EVERY_TEMPLATE for node in _load(path)["nodes"]
+             if node["type"] == "CLIPVisionEncode"}
+    assert len({stem for stem, _ in crops if "wandancer" in stem}) == 2
+    assert {key: value for key, value in crops.items() if value != ["none"]} == {}
+
+
 def test_flowrvs_asks_for_the_object_its_stand_in_clip_draws():
     # The referring expression has to name something in the clip, or the mask
     # it returns is of nothing. The clip the pack places is a red box crossing

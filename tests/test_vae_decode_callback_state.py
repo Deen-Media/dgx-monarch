@@ -9,6 +9,7 @@ import torch
 from dgx_monarch import vae_decode_census as code
 from dgx_monarch import vae_decode_env as env
 from test_vae_decode_split_comfy import comfy as comfy
+from vae_attention_helpers import own_digest
 
 
 def _counter(kind):
@@ -45,6 +46,10 @@ def _counter(kind):
             "recursive": recursive, "immutable": frozen}[kind]
 
 
+class _Model(torch.nn.Module):
+    """A decoder of this file's own package, whose attention functions are compared."""
+
+
 def _operation(kind, shared, route="closure"):
     left = _counter(kind)
     right = left if shared else _counter(kind)
@@ -77,7 +82,7 @@ def test_function_sharing_is_checked_before_computing(comfy, monkeypatch, kind, 
     def install(common):
         monkeypatch.setattr(attention, "REGISTERED_ATTENTION_FUNCTIONS", {})
         attention.register_attention_function("offset", _operation(kind, common, route))
-        model = torch.nn.Module()
+        model = _Model()
         model.optimized_attention = attention.get_attention_function("offset")
         return model
 
@@ -104,8 +109,8 @@ def test_matching_initial_state_does_not_prove_independent_progress(kind):
     local = _operation(kind, True, "advance")
     driver = _operation(kind, True, "advance")
     worker = _operation(kind, True, "advance")
-    proof = code.attention_digest(driver)
-    assert proof == code.attention_digest(worker)
+    proof = own_digest(driver)
+    assert proof == own_digest(worker)
     assert [local(1, 0, 0), local(1, 0, 0)] == [2, 3]
     assert [driver(1, 0, 0), worker(1, 0, 0)] == [2, 2]
     assert proof is None
@@ -136,7 +141,7 @@ def test_distinct_helpers_sharing_one_cell_are_not_an_inert_configuration():
         return invoke
 
     single, independent = operation(True), operation(False)
-    first, second = code.attention_digest(single), code.attention_digest(independent)
+    first, second = own_digest(single), own_digest(independent)
     assert single(3) == 4 and independent(3) == 3
     assert first is None and second is None
 
@@ -186,7 +191,7 @@ def test_a_directory_count_is_not_a_capacity_check(comfy, monkeypatch, route):
         monkeypatch.setattr(attention, "REGISTERED_ATTENTION_FUNCTIONS", {})
         attention.register_attention_function("offset", _arithmetic(system_memory, route))
         operation = attention.get_attention_function("offset")
-        return operation(2, 0, 0), code.attention_digest(operation)
+        return operation(2, 0, 0), own_digest(operation)
 
     a, first = side(["a"])
     b, second = side(["a", "b"])
@@ -257,7 +262,7 @@ def _state_route(route):
 @pytest.mark.parametrize("route", ["nested", "method", "escape", "chained", "bind", "alias"])
 def test_an_unverified_mutable_reference_stays_local(route):
     local, worker = _state_route(route), _state_route(route)
-    proof = code.attention_digest(local)
+    proof = own_digest(local)
     assert [local(2), local(2)] == [3, 4] and worker(2) == 3
     assert proof is None
 
@@ -278,8 +283,8 @@ def test_read_only_nested_options_and_repeated_pure_helpers_stay_eligible():
 
     a, b, c = make(2), make(2), make(3)
     assert a(3) == b(3) == 12 and c(3) == 18
-    first = code.attention_digest(a)
-    assert first and first == code.attention_digest(b) != code.attention_digest(c)
+    first = own_digest(a)
+    assert first and first == own_digest(b) != own_digest(c)
 
 
 @pytest.mark.parametrize("field", ["virtual_memory_total", "virtual_memory_available", "get_total_memory", "get_free_memory"])
@@ -295,7 +300,7 @@ def test_a_scalar_capacity_used_for_arithmetic_is_not_bookkeeping(comfy, monkeyp
 
     def side(size):
         monkeypatch.setattr(system_memory.psutil, "virtual_memory", lambda: SimpleNamespace(total=size, available=size))
-        return operation(3), code.attention_digest(operation)
+        return operation(3), own_digest(operation)
 
     a, before = side(2)
     b, after = side(4)
@@ -326,7 +331,7 @@ def test_a_reached_helper_cannot_reuse_a_stock_approval(comfy, monkeypatch, rout
     assert fn(3) == 4
     monkeypatch.setattr(system_memory, "_cgroup_dirs", ["a", "b"])
     assert fn(3) == 5
-    assert code.attention_digest(fn) is None
+    assert own_digest(fn) is None
 
 
 @pytest.mark.parametrize("expression", [
@@ -338,7 +343,7 @@ def test_a_mutable_global_must_not_advance_per_call(expression):
     vars(layer).update(log=[0], update=_mutate_and_read, table=[_mutate_and_read])
     source = f"def advance(x):\n    {expression}\n    return x + log[-1]"
     exec(compile(source, "kernel.py", "exec"), vars(layer))  # noqa: S102 - fixed expressions
-    proof = code.attention_digest(layer.advance)
+    proof = own_digest(layer.advance)
     assert [layer.advance(3), layer.advance(3)] == [4, 5]
     assert proof is None
 
@@ -369,7 +374,7 @@ class Receiver:
 """
     exec(compile(source, "kernel.py", "exec"), vars(module))  # noqa: S102 - fixed test sources
     op = _delegate(module.Receiver())
-    proof = code.attention_digest(op)
+    proof = own_digest(op)
     assert [op(3), op(3)] == [4, 5]
     assert proof is None
 
@@ -387,8 +392,8 @@ def test_a_pure_delegated_method_can_select_an_inert_setting():
 
     first, same, other = (_delegate(Receiver(x)) for x in (1, 1, 2))
     assert first(3) == same(3) == 4 and other(3) == 5
-    proof = code.attention_digest(first)
-    assert proof and proof == code.attention_digest(same) != code.attention_digest(other)
+    proof = own_digest(first)
+    assert proof and proof == own_digest(same) != own_digest(other)
 
 
 @pytest.mark.parametrize("expression", [
@@ -400,6 +405,6 @@ def test_global_rebinding_and_set_updates_are_not_pure(expression):
     vars(layer).update(total=0, seen=set())
     source = f"def advance(x):\n    {expression}"
     exec(compile(source, "kernel.py", "exec"), vars(layer))  # noqa: S102 - fixed test sources
-    proof = code.attention_digest(layer.advance)
+    proof = own_digest(layer.advance)
     assert [layer.advance(3), layer.advance(3)] == [4, 5]
     assert proof is None

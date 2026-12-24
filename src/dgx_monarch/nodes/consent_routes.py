@@ -174,7 +174,7 @@ def _accept(key: str, pending_id: str, source: str = "panel",
         except consent_store.GrantChanged:
             consent_pending.take_pending(key, pending_id, expected=entry)
             return 409, {"ok": False,
-                         "detail": "the checkpoint changed (or a LoRA in its stack changed) since this question was asked; queue the render again"}
+                         "detail": "the checkpoint or a LoRA file is missing, changed or on a disk mounted again since this question was asked; queue the render again"}
         except OSError as exc:
             return 503, {"ok": False, "detail": f"consent could not be saved: {exc}"}
 

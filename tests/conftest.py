@@ -369,6 +369,16 @@ def _loaded_monarch_identity_starts_unread(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _loaded_comfy_commit_starts_unread(monkeypatch):
+    """The ComfyUI commit a process loaded is read once and kept for its life
+    (``gate_ledger.pin_comfy_commit``), as a Worker's bootstrap does in a test too;
+    each test starts unread, as a fresh process."""
+    from dgx_monarch import gate_ledger
+
+    monkeypatch.setattr(gate_ledger, "_LOADED_COMFY", [])
+
+
+@pytest.fixture(autouse=True)
 def _attach_dial_history_starts_empty(monkeypatch):
     """The ids a driver last dialed live as long as its process; each test starts fresh.
 
@@ -1428,7 +1438,8 @@ def live_state_guard_writes(request):
 #
 # Watch comfy/comfy.*, all modules loaded from a ComfyUI checkout, and local
 # copies or stubs using its top-level names (including folder_paths and comfy_*).
-# Installed comfy_* distributions are ordinary lazy imports and are exempt.
+# Installed comfy_* distributions are ordinary lazy imports and are exempt, and
+# so are the suite's own comfy_* helpers beside this conftest.
 # Session/package fixtures temporarily extend the baseline; their finalizers
 # must restore their own changes or the final test reports the fixture's leak.
 #
@@ -1554,6 +1565,8 @@ class _ComfyGuard:
         directory = os.path.dirname(os.path.abspath(location))
         if self.under_checkout(directory):
             return True
+        if directory == os.path.dirname(os.path.abspath(__file__)):
+            return False
         parts = directory.split(os.sep)
         return named and "site-packages" not in parts and "dist-packages" not in parts
 

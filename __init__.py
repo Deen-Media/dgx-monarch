@@ -15,6 +15,7 @@ from dgx_monarch import (  # noqa: E402
     driver_spend_price,
     driver_uma_memory,
     fp8_compute,
+    gate_ledger,
     mesh_builds,
     vae_decode_env,
     vae_decode_relief,
@@ -32,9 +33,11 @@ from dgx_monarch.nodes import NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS  #
 int8_gemm.install_driver()
 
 # The ComfyUI commit this process loaded, read once now that ComfyUI's own
-# modules are imported: a Worker-assisted VAE decode compares it with each
-# Worker's, and a checkout pulled under the running process must not read as
-# the code it runs (src/dgx_monarch/vae_decode_env.py). It never raises.
+# modules are imported: a checkout pulled under the running process must not
+# read as the code it runs. The check between hosts and every Gate row name the
+# first reading (src/dgx_monarch/gate_ledger.py), and a Worker-assisted VAE
+# decode the second (src/dgx_monarch/vae_decode_env.py). Neither raises.
+gate_ledger.pin_comfy_commit()
 vae_decode_env.loaded_comfy_commit()
 
 # This pack's own source digest, read now for the same reason: each attach

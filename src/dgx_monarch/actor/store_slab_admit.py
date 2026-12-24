@@ -24,10 +24,8 @@ log = get_logger(__name__)
 GUARD = "slab_load_preflight"
 _TROUBLESHOOTING = 53
 
-_FREE_MEMORY = (
-    "free unified memory on this host (drop caches, stop co-resident LLM "
-    "servers, dgxm reap)"
-)
+# No page-cache step: MemAvailable, which both checks here read, already counts it.
+_FREE_MEMORY = "free unified memory on this host (stop co-resident LLM servers, dgxm reap)"
 _PRUNE = "use a pruned or quantized artifact"
 # Suggest FSDP only when the caller can prove the family supports it. Some
 # families refuse FSDP structurally, so a capacity remedy must not assume it.
@@ -229,10 +227,9 @@ def admit_bake(active, unet_name: str, floor_bytes: int | None = None) -> None:
         f"{capacity_fit.gib(required)} GiB (a {capacity_fit.gib(patched)} GiB "
         f"duplicate plus the {capacity_fit.gib(floor)} "
         f"GiB floor the slab price charged) against {capacity_fit.gib(avail)} GiB of unified memory, "
-        f"{capacity_fit.gib(required - avail)} GiB short. What would fit: free "
-        "unified memory on this host (drop caches, stop co-resident LLM servers, "
-        "dgxm reap), a smaller LoRA stack, or slab_weights=off, which bakes through "
-        "the stock arena instead. This refusal is capacity-protective (class C, "
+        f"{capacity_fit.gib(required - avail)} GiB short. What would fit: {_FREE_MEMORY}, "
+        "or a smaller LoRA stack (one that patches fewer of this model's weights helps most). "
+        "This refusal is capacity-protective (class C, "
         "StockLoadCapacityError family); the base weights were loaded, the bake "
         "did not run, and nothing was quarantined.",
         guard=BAKE_GUARD, waivable=False, troubleshooting=_BAKE_TROUBLESHOOTING))

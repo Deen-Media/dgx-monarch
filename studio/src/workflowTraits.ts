@@ -10,7 +10,7 @@ import {
 } from './workflowGraph.ts';
 
 export type OperationId = 'image' | 'video' | 'edit' | 'upscale' | 'workflow' | 'fleet';
-/** The Operation select's choices, in the order it lists them. */
+/** The Job category select's choices, in the order it lists them. */
 export const OPERATIONS: ReadonlyArray<{ id: OperationId; label: string }> = [
   { id: 'image', label: 'Image' },
   { id: 'video', label: 'Video' },
@@ -260,7 +260,7 @@ export function operationNeed(id: string, traits: WorkflowTraits): string | null
 }
 
 /**
- * The Operation select's choices: those the workflow supports, and the draft's own choice even when
+ * The Job category select's choices: those the workflow supports, and the draft's own choice even when
  * the workflow does not support it, so the select still shows it. Every choice without a workflow.
  */
 export function operationChoices(traits: WorkflowTraits | null, current: string) {

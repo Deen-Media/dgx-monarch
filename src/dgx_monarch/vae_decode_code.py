@@ -18,6 +18,7 @@ import hashlib
 import struct
 import sys
 import types
+from contextlib import suppress
 from typing import Any
 
 # functools.wraps copies a shim's markers to an extension's own function.
@@ -195,7 +196,8 @@ class _Reader:
         return b is vars(builtins) or (
             type(b) is dict and all(k in vars(builtins) and v is vars(builtins)[k] for k, v in b.items()))
 
-    def __init__(self) -> None:
+    def __init__(self, vae: Any = None) -> None:
+        self.vae = vae
         # Each function read is held beside its digest: an id is reused once its object is freed.
         self._functions: dict[int, tuple[Any, str]] = {}
         self._classes: dict[int, tuple[type, str]] = {}
@@ -208,10 +210,9 @@ class _Reader:
         self.following = False
         self.pending: list[types.FunctionType] = []
         self.entry: types.FunctionType | None = None
-        self.references: list[types.FunctionType] = []
-        self.followed_fns: list[types.FunctionType] = []
+        self.references, self.followed_fns = list[types.FunctionType](), list[types.FunctionType]()
         self.table_reads: list[tuple[types.FunctionType, tuple[Any, ...], Any]] = []
-        self.external_fns: list[types.FunctionType] = []
+        self.external_fns, self.library_fns = list[types.FunctionType](), list[types.FunctionType]()
         self.external_reads: list[tuple[types.FunctionType, tuple[Any, ...], str, Any, dict[str, Any]]] = []
         # Diagnostic code is hashed without following globals; retain capture edges for later consumers.
         self._parents: list[int] = []
@@ -250,14 +251,16 @@ class _Reader:
         """Only unused loader fields may be left out of an extension's proof."""
         if not omitted:
             return
-        from .vae_decode_placement import check_links, check_patcher, reviewed_placement_consumer
+        from .vae_decode_loader import check_links, check_patcher, dynamic_loader
+        from .vae_decode_placement import reviewed_placement_consumer
         from .vae_decode_reads import check_placement
 
         if self.pending or self.defaults:
             raise NoCensus("the decoder placement traversal is incomplete")
         stock_ok = False
         if vae is not None or graph is not None:
-            from .vae_decode_graph import Graph, attributes
+            from .vae_decode_graph import Graph
+            from .vae_decode_instance import attributes
 
             if (type(graph) is not Graph or not graph.nodes
                     or attributes(vae).get("first_stage_model") is not graph.nodes[0][1]):
@@ -266,7 +269,7 @@ class _Reader:
             owner = vars(sd).get("VAE") if type(sd) is types.ModuleType else None
             if type(owner) is type and type(vae) is owner:
                 patcher = check_links(vae, graph.nodes[0][1])
-                check_patcher(patcher)
+                check_patcher(patcher, dynamic_loader(patcher))
                 stock_ok = True
         reached = dict.fromkeys(self.references)
         for fn in reached:
@@ -345,12 +348,11 @@ class _Reader:
                         and vars(type)["__dict__"].__get__(base).get(value.__name__) is value):
                     return "torch.Tensor." + value.__name__
             if kind is types.BuiltinFunctionType:
-                try:
+                with suppress(NoCensus):
                     check_bound_builtin(value)
-                except NoCensus:
-                    pass
-                else:
                     return self.value(value)
+            if value is self.vae and not self.following:  # ComfyUI prices a MiniMax H3 decode from the VAE's own fields
+                return "the VAE object"
             raise NoCensus("a function captures an input that cannot be compared")
         # Only built-in lists, pairs and strings reach repr. Preserve argument
         # boundaries and insertion order even when values contain punctuation.

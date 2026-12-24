@@ -7,11 +7,13 @@ loop breaks that: the spawn lands when the loop resumes, no client ever leases
 the process, and it ran on after ComfyUI exited, which no row reported (on the
 pair, two processes ten minutes later). Such a process still carries the
 driver marker it was started with (``DGXM_DRIVER``, the driver's pid and start
-time) and the boot id of the box that ran that driver (``DGXM_DRIVER_BOOT``).
-A pid and start time name a process only on that box in that boot, so only a
-doctor there judges the marker: on this box from its own process table, on
-every other host from the loop children doctor's per-host probe lists. A
-marker of another boot, or none, says nothing. Nothing here signals anything;
+time) and the scope it was planted in (``DGXM_DRIVER_BOOT``, the boot id and
+process namespace that ran that driver; ``driver_marker``). A pid and start
+time name a process only in that scope, so only a doctor there judges the
+marker: on this box from its own process table, on every other host from the
+loop children doctor's per-host probe lists. For a driver in a container that
+is a doctor in that container, which reads its own host as another. A marker
+of another scope, or none, says nothing. Nothing here signals anything;
 ``dgxm restart`` ends them with their loop. A killed ComfyUI leaves strays too:
 its leased actors, which exit when their lease runs out. One never leased exits
 at its first-lease deadline (``actor_lifetime.NO_FIRST_LEASE``) unless an older
@@ -23,18 +25,19 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
+from . import driver_marker
 from . import proc_identity as pi
+from .driver_marker import DRIVER_BOOT_ENV as DRIVER_BOOT_ENV
 from .probe_certainty import WARN
 
-# Planted beside DGXM_DRIVER by client_lease.plant_driver_marker.
-DRIVER_BOOT_ENV = "DGXM_DRIVER_BOOT"
 ROW_NAME = "stray actor procs"
 PROBE_PREFIX = "dgxm_loop_child_owners="
 
-# Prints one line: the host's boot id, then every actor process of this user
-# whose parent is a Worker loop, as "<pid>/<DGXM_DRIVER>/<DGXM_DRIVER_BOOT>"
-# ("none" for a variable the process lacks, "unread" for an environ that would
-# not read). Standard library only: it runs under each host's Worker Python.
+# Prints one line: the host's scope (driver_marker.scope, said again here), then
+# every actor process of this user whose parent is a Worker loop, as
+# "<pid>/<DGXM_DRIVER>/<DGXM_DRIVER_BOOT>" ("none" for a variable the process
+# lacks, "unread" for an environ that would not read). Standard library only: it
+# runs under each host's Worker Python.
 _PROBE_BODY = '''
 def _stray_children():
     import os as _os
@@ -53,6 +56,10 @@ def _stray_children():
         boot = _read(_stray_proc + "/sys/kernel/random/boot_id", "r").strip() or "unread"
     except OSError:
         boot = "unread"
+    try:
+        boot += "@" + _os.readlink(_stray_proc + "/self/ns/pid")
+    except OSError:
+        pass
     found = []
     for name in _os.listdir(_stray_proc):
         if not name.isdigit():
@@ -115,11 +122,11 @@ def host_rows(host_name: str, lines: list[str], *,
               proc_root: str = pi.PROC_ROOT) -> list[tuple[str, str, str]]:
     """Doctor's stray row for one host, from the line its probe printed.
 
-    A host whose boot id is this box's is this box, and local_rows reports it.
-    A missing or unread line says nothing: that host's env row already names a
-    check that failed.
+    A host whose scope is this process's own is this box, and local_rows
+    reports it. A missing or unread line says nothing: that host's env row
+    already names a check that failed.
     """
-    here = pi.boot_id(proc_root)
+    here = driver_marker.scope(proc_root)
     line = next((entry for entry in lines if entry.startswith(PROBE_PREFIX)), "")
     head, _sep, items = line[len(PROBE_PREFIX):].partition(" ")
     if not here or not head.startswith("boot=") or head == f"boot={here}":
@@ -141,30 +148,19 @@ def local_rows() -> list[tuple[str, str, str]]:
     return [_row(ROW_NAME, "this box", (proc.pid for proc in found))] if found else []
 
 
-def _marker_boot(pid: int, proc_root: str) -> str:
-    try:
-        with open(f"{proc_root}/{pid}/environ", "rb") as handle:
-            raw = handle.read()
-    except OSError:
-        return ""
-    prefix = f"{DRIVER_BOOT_ENV}=".encode()
-    return next((entry[len(prefix):].decode("utf-8", "replace")
-                 for entry in raw.split(b"\0") if entry.startswith(prefix)), "")
-
-
 def strays(*, proc_root: str = pi.PROC_ROOT, ledger_file: str | None = None,
            uid: int | None = None, self_pid: int | None = None) -> tuple[Any, ...]:
-    """This box's loop children whose driver, run on this box in this boot, is gone."""
+    """This box's loop children whose driver, run in this very scope, is gone."""
     from . import actor_reaper
 
-    here = pi.boot_id(proc_root)
+    here = driver_marker.scope(proc_root)
     found = []
     for proc in actor_reaper.scan(proc_root=proc_root, ledger_file=ledger_file, uid=uid,
                                   self_pid=self_pid, sizes=False):
         if proc.provenance != actor_reaper.LOOP_CHILD:
             continue
         _bootstrap, _owned, owner = pi.read_env_markers(proc.pid, proc_root)
-        if owner is None or not here or _marker_boot(proc.pid, proc_root) != here:
+        if owner is None or not here or driver_marker.planted_scope(proc.pid, proc_root) != here:
             continue
         if not pi.alive(owner[0], owner[1], proc_root):
             found.append(proc)

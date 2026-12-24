@@ -20,13 +20,16 @@ from . import box_names, gate_runtime
 from .adapters.base import UnsupportedModelError
 from .gate_runtime import RUNTIME_FIELD
 from .refusal import RefusalClass, refusal
+from .restart_words import OTHERS_FIRST
 
 # The fix every refusal here names; cohort_runtime spells it out at its raise site.
-FIX_TEXT = ("Use one torch and CUDA build on every box, and one xFuser build: update the box "
-            "that differs, or restart its Worker if that box already holds the build on disk "
-            "(in local mode, reset the attached mesh or restart ComfyUI). `dgxm doctor`'s "
-            "`torch version match` and `xfuser build match` rows read what each disk holds "
-            "(docs/TROUBLESHOOTING.md #8).")
+FIX_TEXT = (f"Use one torch and CUDA build on every box, and one xFuser build: {OTHERS_FIRST}, "
+            "then update the box that differs and restart its Worker, or only restart the Worker if that box already "
+            "holds the build on disk (in local mode, reset the attached mesh or restart ComfyUI). "
+            "If the driver is the one that differs, restart ComfyUI once its Python holds the "
+            "build: a running ComfyUI keeps the torch it loaded. `dgxm doctor`'s `torch version "
+            "match` and `xfuser build match` rows read what each disk holds, not what a running "
+            "process loaded (docs/TROUBLESHOOTING.md #8).")
 
 
 class WorkerRuntimeMismatch(UnsupportedModelError):
@@ -109,10 +112,13 @@ def cohort_runtime(handle: Any) -> dict[str, str]:
         if text is not None:
             raise WorkerRuntimeMismatch(refusal(RefusalClass.PHYSICS, (
                 f"{text} Use one torch and CUDA build on every box, and one xFuser build: "
-                "update the box that differs, or restart its Worker if that box already holds the "
-                "build on disk (in local mode, reset the attached mesh or restart ComfyUI). "
-                "`dgxm doctor`'s `torch version match` and `xfuser build match` rows read what each "
-                "disk holds (docs/TROUBLESHOOTING.md #8).")))
+                f"{OTHERS_FIRST}, then "
+                "update the box that differs and restart its Worker, or only restart the Worker if "
+                "that box already holds the build on disk (in local mode, reset the attached mesh or "
+                "restart ComfyUI). If the driver is the one that differs, restart ComfyUI once its "
+                "Python holds the build: a running ComfyUI keeps the torch it loaded. `dgxm doctor`'s "
+                "`torch version match` and `xfuser build match` rows read what each disk holds, not "
+                "what a running process loaded (docs/TROUBLESHOOTING.md #8).")))
     return driver
 
 

@@ -20,7 +20,8 @@ import contextlib
 import inspect
 import math
 from collections.abc import Iterator
-from typing import NamedTuple
+from functools import partial
+from typing import NamedTuple, NoReturn
 
 import torch
 
@@ -28,6 +29,7 @@ from ..log import get_logger
 from ..refusal import RefusalClass, refusal
 from .attention_patches import assert_cfg_attention_output_patches_safe
 from .base import Adapter, UnsupportedModelError, cfg_rank, cfg_world
+from .qwen_image21_cache_agreement import run_own_calls
 
 log = get_logger(__name__)
 
@@ -60,36 +62,37 @@ def _record_path(path: str) -> None:
     log.info("cfg-parallel cond batch takes the %s path", path)
 
 
-_dispatching = False
+class _CallState:
+    """What this rank's model call in progress is to the calls ComfyUI makes on one
+    GPU. Compute is serialized on one thread, so one object a process suffices."""
+
+    dispatching = False  # inside this rank's own per-cond call
+    pair_folds = True    # the split call's conditionings share one call on one GPU
+
+
+_state = _CallState()
 
 
 def dispatch_in_progress() -> bool:
     """Whether this rank is inside its own per-cond call. The slice wrapper
-    reads it and passes such a call through: the rank owns every row already.
-    Compute is serialized on one thread, so a flag suffices."""
-    return _dispatching
+    reads it and passes such a call through: the rank owns every row already."""
+    return _state.dispatching
 
 
 @contextlib.contextmanager
 def _dispatch_scope() -> Iterator[None]:
-    global _dispatching
-    previous, _dispatching = _dispatching, True
+    previous, _state.dispatching = _state.dispatching, True
     try:
         yield
     finally:
-        _dispatching = previous
-
-
-# Whether this render's original (pre-pad) text lengths fold, which decides
-# nvfp4's cfg scale (docs/VALIDATION.md). Like `_dispatching`, a
-# module global set from a rank-replicated input and read with no collective.
-_cfg_pair_folds = True
+        _state.dispatching = previous
 
 
 def cross_attn_pair_folds(a: int, b: int) -> bool:
     """Comfy's `CONDCrossAttn.can_concat` length rule (comfy/conds.py): equal
     folds; unequal folds only at an LCM repeat of 4 or less. Models the length
-    axis alone, not that method's shape/device checks."""
+    axis alone, not that method's shape/device checks. The rule a cfg record or a
+    cfg pad needs before a family with such a text can take either (docs/DESIGN.md)."""
     if a == b:
         return True
     lo, hi = (a, b) if a < b else (b, a)
@@ -99,22 +102,17 @@ def cross_attn_pair_folds(a: int, b: int) -> bool:
 
 
 def record_cfg_pair_lengths(lengths: list[int]) -> None:
-    """Set `cfg_pair_folds` from this render's original text lengths, every
-    length against the first as `conds_fold` does. Called once per render
-    (`sample_protocol.run_sample`, as the default) and, where
-    `equalize_cond_lengths` runs (pure cfg, and only when
-    `cfg_dispatches_per_cond` is false), again by it: with the real lengths for
-    a family whose cfg-pad forward restores the stock call, with an empty list
-    (fold) otherwise."""
-    global _cfg_pair_folds
-    _cfg_pair_folds = (
-        all(cross_attn_pair_folds(lengths[0], length) for length in lengths[1:])
-        if lengths else True)
+    """Set `cfg_pair_folds` for the model call the cfg ranks are about to split,
+    from each of its rows' text length before the Worker's pad. Every family whose
+    cfg-pad forward restores ComfyUI's own call holds its text as `CONDRegular`,
+    which joins equal lengths only. An empty list, a call the Worker did not pad,
+    folds. adapters/cfg_scale_calls.py records it around each split call."""
+    _state.pair_folds = len(set(lengths)) < 2
 
 
 def cfg_pair_folds() -> bool:
     """The last `record_cfg_pair_lengths` answer; true (fold) by default."""
-    return _cfg_pair_folds
+    return _state.pair_folds
 
 
 def cond_group_bounds(count: int, world: int, rank: int) -> tuple[int, int]:
@@ -169,6 +167,34 @@ def _running_conds(conds: list, timestep: torch.Tensor) -> list[list[dict]]:
     """The conditionings each slot runs at this step."""
     return [[item for item in entry or [] if isinstance(item, dict)
              and _in_its_window(item, timestep)] for entry in conds]
+
+
+def _leaves_some(side: list[dict], x_in: torch.Tensor) -> bool:
+    """Whether the other conditionings of a side leave its default ones a part of the latent.
+    ComfyUI runs those only there (samplers.py ``finalize_default_conds``)."""
+    if not any("default" in item for item in side):
+        return False
+    from comfy import samplers
+
+    left = torch.ones_like(x_in)
+    for item in side:
+        if "default" not in item:  # it runs at this step, so its timestep range is not asked
+            read = samplers.get_area_and_mult(
+                {key: value for key, value in item.items() if key not in ("timestep_start", "timestep_end")},
+                x_in, None)
+            part, dims = left, len(read.area or ()) // 2
+            for dim in range(dims):
+                part = part.narrow(dim + 2, read.area[dims + dim], read.area[dim])
+            part -= read.mult
+    return bool(left.max() > 0)
+
+
+def in_running_order(running: list[list[dict]], x_in: torch.Tensor) -> list[dict]:
+    """The conditionings of a step as ComfyUI batches them: the default ones after all others,
+    and none that has nothing left to it."""
+    return [item for side in running for item in side if "default" not in item] + [
+        {key: value for key, value in item.items() if key != "default"}
+        for side in running if _leaves_some(side, x_in) for item in side if "default" in item]
 
 
 def _area_of(item: dict, x_in: torch.Tensor) -> list[int] | None:
@@ -280,8 +306,14 @@ def conds_fold(conds: list, x_in: torch.Tensor, key: str | None = None) -> bool:
     return calls is None or len(calls) < 2
 
 
-def _takes_dispatch(model, running: list[list[dict]], x_in: torch.Tensor, key: str | None,
-                    world: int, sharded_weights: bool) -> bool:
+def rank_groups(running: list[list[dict]], world: int) -> list[list[dict]]:
+    """The conditionings of each rank's slots, in order."""
+    return [[item for entry in running[slice(*cond_group_bounds(len(running), world, rank))]
+             for item in entry] for rank in range(world)]
+
+
+def takes_dispatch(model, running: list[list[dict]], x_in: torch.Tensor, key: str | None,
+                   world: int, sharded_weights: bool) -> bool:
     """Whether each rank runs its own group of conditionings at this step.
 
     Read off the calls comfy would make on one GPU and the calls each rank would
@@ -299,9 +331,10 @@ def _takes_dispatch(model, running: list[list[dict]], x_in: torch.Tensor, key: s
     Under fsdp every model call gathers weights over all ranks, so the dispatch
     also needs the same number of calls on each. Without that the slice path
     keeps the step, and every rank refuses alike a call that does not split.
+
+    adapters/cfg_step.py asks here, for the Worker and for the driver.
     """
-    groups = [[item for entry in running[slice(*cond_group_bounds(len(running), world, rank))]
-               for item in entry] for rank in range(world)]
+    groups = rank_groups(running, world)
     per_rank = [comfy_calls(model, group, x_in) for group in groups]
     equally_many = None not in per_rank and len({len(calls or []) for calls in per_rank}) == 1
     entries = [item for group in groups for item in group]
@@ -342,8 +375,8 @@ def _gather_cond_outputs(local: list, count: int, world: int,
     return [gathered[index] for index in range(count)]
 
 
-def _refuse_split_hook_groups(running: list[list[dict]], family: str) -> None:
-    """Refuse, class P, a dispatch that runs different hook groups on ranks sharing shards.
+def hook_groups_differ(running: list[list[dict]]) -> bool:
+    """Whether a dispatch would run different hook groups, which ranks sharing shards cannot.
 
     Stock patches each conditioning's hook group (a hook LoRA, say) into the
     weights before that call (comfy/samplers.py, ``apply_hooks``). Under fsdp
@@ -354,8 +387,11 @@ def _refuse_split_hook_groups(running: list[list[dict]], family: str) -> None:
     hook groups by identity.
     """
     groups = [item.get("hooks") for item in _present_conds(running)]
-    if all(group is None for group in groups) or all(group is groups[0] for group in groups):
-        return
+    return not (all(group is None for group in groups) or all(group is groups[0] for group in groups))
+
+
+def refuse_split_hook_groups(family: str) -> NoReturn:
+    """Refuse, class P, the dispatch ``hook_groups_differ`` names."""
     raise UnsupportedModelError(refusal(
         RefusalClass.PHYSICS,
         f"{family}: cfg-parallel with fsdp would run conditionings that carry different "
@@ -371,28 +407,36 @@ def make_cond_dispatch_wrapper(adapter: Adapter, *, sharded_weights: bool = Fals
     """Build the keyed CALC_COND_BATCH wrapper for `adapter`'s family.
 
     ``sharded_weights`` is true under fsdp, where the cfg ranks share one set
-    of weight shards (``_refuse_split_hook_groups``).
+    of weight shards (``hook_groups_differ``).
     """
-    key = getattr(adapter, "cfg_batch_constant", None)
+    from . import cfg_scale_calls, cfg_step
+
+    family = getattr(adapter, "family", "model")
+    length_of = partial(cfg_scale_calls.text_length, adapter)
 
     def cond_dispatch_wrapper(executor, *args, **kwargs):
         bound = inspect.signature(executor.original).bind_partial(*args, **kwargs)
         conds = bound.arguments["conds"]
         x_in = bound.arguments["x_in"]
         world = cfg_world()
-        running = _running_conds(conds, bound.arguments["timestep"])
+        if world <= 1 or len(_present_cond_indices(conds)) < 2:
+            _record_path("slice")
+            return executor(*bound.args, **bound.kwargs)
+        model, timestep = bound.arguments["model"], bound.arguments["timestep"]
+        rules = cfg_step.rules_of(adapter, model, world, sharded_weights)
         # Decided before any collective of the call, from facts every rank
         # holds: the cond list the sampler built, the step, cfg_world() and the
         # agreed free memory. Both ranks reach the same branch, so neither
         # enters a gather the other skipped.
-        if world <= 1 or len(_present_cond_indices(conds)) < 2 or not _takes_dispatch(
-                bound.arguments["model"], running, x_in, key, world, sharded_weights):
+        answer = cfg_step.step(model, _running_conds(conds, timestep), x_in, rules, length_of)
+        # On the slice path the call itself refuses what it can see. It cannot see the others.
+        if answer.refused and (answer.dispatch or answer.refused == cfg_step.SCALE):
+            cfg_step.refuse(answer, family)
+        if not answer.dispatch:
             _record_path("slice")
             return executor(*bound.args, **bound.kwargs)
 
         _record_path("dispatch")
-        if sharded_weights:
-            _refuse_split_hook_groups(running, getattr(adapter, "family", "model"))
         if any(len(entry) > 1 for entry in conds if entry):
             # One entry per slot is stock's own split: each rank runs one of
             # the calls stock runs, so an output hook sees what it sees on one
@@ -402,16 +446,19 @@ def make_cond_dispatch_wrapper(adapter: Adapter, *, sharded_weights: bool = Fals
             # compares conditions refuses, as on the slice path.
             transformer_options = (bound.arguments.get("model_options") or {}).get(
                 "transformer_options") or {}
-            assert_cfg_attention_output_patches_safe(
-                transformer_options, getattr(adapter, "family", "model"))
+            assert_cfg_attention_output_patches_safe(transformer_options, family)
         count = len(conds)
         start, stop = cond_group_bounds(count, world, cfg_rank())
         bound.arguments["conds"] = [
             entry if start <= index < stop else None
             for index, entry in enumerate(conds)
         ]
-        with _dispatch_scope():
-            local = executor(*bound.args, **bound.kwargs)
+
+        def own_calls():
+            with _dispatch_scope():
+                return executor(*bound.args, **bound.kwargs)
+
+        local = run_own_calls(own_calls, bound.arguments, sharded_weights)
         return _gather_cond_outputs(local, count, world, start, stop, x_in)
 
     return cond_dispatch_wrapper

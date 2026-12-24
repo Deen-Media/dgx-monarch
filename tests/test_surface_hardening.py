@@ -13,7 +13,7 @@ import pytest
 
 from dgx_monarch import TORCHMONARCH_PIN
 from dgx_monarch.cli import doctor, lifecycle
-from dgx_monarch.config import ClusterConfig, HostConfig
+from dgx_monarch.config import ClusterConfig, ClusterConfigError, HostConfig
 from dgx_monarch.tui.data import Poller
 
 
@@ -248,7 +248,7 @@ def test_remote_systemd_unit_uses_managed_pythonpath(monkeypatch):
 
     responses = iter((
         subprocess.CompletedProcess([], 0, "UNIT_ABSENT\n", ""),
-        subprocess.CompletedProcess([], 0, "STATE=active\nLINGER=yes\n", ""),
+        subprocess.CompletedProcess([], 0, "STATE=active\nLISTENER=yes\nLINGER=yes\n", ""),
     ))
 
     def run_host(_config, _host, script, timeout=60):
@@ -326,6 +326,24 @@ def test_poller_has_no_lab_specific_loop_fallback(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("HOME", str(tmp_path))
     assert Poller().loops == ()
+
+
+@pytest.mark.parametrize(("text", "said"), [("[cluster\n", "cluster.toml"), ("[cluster]\n", "no [[hosts]] entries")])
+def test_poller_keeps_why_the_config_it_found_could_not_be_read(monkeypatch, tmp_path, text, said):
+    config = tmp_path / "cluster.toml"
+    config.write_text(text)
+    monkeypatch.setenv("DGXM_CLUSTER_TOML", str(config))
+    poller = Poller()
+    assert poller.loops == ()
+    assert said in poller.config_error and "\n" not in poller.config_error
+    # A config the command line names still refuses to start, and one that is not there is no fault.
+    with pytest.raises(ClusterConfigError):
+        Poller(config_path=str(config))
+    monkeypatch.delenv("DGXM_CLUSTER_TOML")
+    monkeypatch.setenv("HOME", str(tmp_path / "empty"))
+    monkeypatch.chdir(tmp_path)
+    config.unlink()
+    assert Poller().config_error is None and Poller(loops=()).config_error is None
 
 
 def test_textual_polling_offloads_blocking_tick(forget_modules_imported_here, monkeypatch):

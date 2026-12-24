@@ -120,7 +120,7 @@ export function consentPanelModel(state = {}, ui = {}) {
     if (state.error) rows.push({ type: "error", detail: String(state.error) });
     if (!rows.length) rows.push({ type: "empty" });
 
-    // Stale rows (checkpoint replaced since the grant) sort last: they are
+    // Stale rows (a file they name no longer matches the grant) sort last: they are
     // history, and the fresh authorizations are what a user revokes.
     const active = (Array.isArray(payload.active) ? payload.active : [])
         .filter((row) => row && typeof row === "object"

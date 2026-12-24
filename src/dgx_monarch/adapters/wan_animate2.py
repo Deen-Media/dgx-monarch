@@ -66,7 +66,8 @@ class WanAnimate2Adapter(Adapter):
         raise UnsupportedModelError(refusal(
             RefusalClass.PHYSICS,
             f"wan-animate2 variant {type(base_model).__name__} is not in the launch set. "
-            "Use an exact WAN_Animate2 checkpoint or topology 'single'.",
+            "Use an exact WAN_Animate2 checkpoint or topology 'single' "
+            "(for a batch of one, single needs mode=local with gpus_per_host=1).",
         ))
 
     @staticmethod
@@ -77,14 +78,16 @@ class WanAnimate2Adapter(Adapter):
                 RefusalClass.PHYSICS,
                 f"Wan-Animate-2 {name} spatial token count {pixels} is not divisible by "
                 f"the sequence-parallel degree {world}; masked spatial padding is unproven. "
-                "Use a topology whose degree divides the spatial grid, or topology 'single'.",
+                "Use a topology whose degree divides the spatial grid, or topology 'single' "
+                "(for a batch of one, single needs mode=local with gpus_per_host=1).",
             ))
         if t.shape[1] != frames * pixels:
             raise UnsupportedModelError(refusal(
                 RefusalClass.PHYSICS,
                 f"Wan-Animate-2 {name} has {t.shape[1]} tokens, expected {frames * pixels}; "
                 "this Comfy forward surface is not reviewed for spatial parallelism. "
-                "Use topology 'single'.",
+                "Use topology 'single' "
+                "(for a batch of one, single needs mode=local with gpus_per_host=1).",
             ))
         shape = t.shape
         local_pixels = pixels // world
@@ -127,7 +130,8 @@ class WanAnimate2Adapter(Adapter):
             if not isinstance(frames, int) or not isinstance(pixels, int):
                 raise UnsupportedModelError(refusal(RefusalClass.PHYSICS,
                     "Wan-Animate-2 pose attention lacks reviewed spatial ownership metadata. "
-                    "Use topology 'single'."))
+                    "Use topology 'single' "
+                    "(for a batch of one, single needs mode=local with gpus_per_host=1)."))
             kg = self._dgxm_adapter._gather_spatial(k, frames, pixels)
             vg = self._dgxm_adapter._gather_spatial(v, frames, pixels)
             out = stock_attention(q.reshape(b, s, n * d), kg.reshape(b, -1, n * d),
@@ -147,7 +151,8 @@ class WanAnimate2Adapter(Adapter):
             if not isinstance(pixels, int):
                 raise UnsupportedModelError(refusal(RefusalClass.PHYSICS,
                     "Wan-Animate-2 generation attention lacks reviewed spatial ownership metadata. "
-                    "Use topology 'single'."))
+                    "Use topology 'single' "
+                    "(for a batch of one, single needs mode=local with gpus_per_host=1)."))
             adapter = self._dgxm_adapter
             kg = adapter._gather_spatial(k, f_gen, pixels)
             vg = adapter._gather_spatial(v, f_gen, pixels)
@@ -182,7 +187,8 @@ class WanAnimate2Adapter(Adapter):
                 raise UnsupportedModelError(refusal(
                     RefusalClass.PHYSICS,
                     "Wan-Animate-2 sequence parallelism calls native Comfy attention and "
-                    "requires TORCH_FLASH. Use TORCH_FLASH or topology 'single'.",
+                    "requires TORCH_FLASH. Use TORCH_FLASH or topology 'single' "
+                    "(for a batch of one, single needs mode=local with gpus_per_host=1).",
                 ))
             assert_no_foreign_attention_override(transformer_options, "wan_animate2")
             assert_usp_attention_patches_safe(
@@ -195,7 +201,8 @@ class WanAnimate2Adapter(Adapter):
                     or transformer_options.get("patches", {}).get("double_block")):
                 raise UnsupportedModelError(refusal(RefusalClass.PHYSICS,
                     "Wan-Animate-2 sequence parallelism cannot apply dit block-replacement or double_block patches. "
-                    "Remove the patch, or run on topology 'single'."))
+                    "Remove the patch, or run on topology 'single' "
+                    "(for a batch of one, single needs mode=local with gpus_per_host=1)."))
             # Each block keeps stock cross-attention, which must ignore a
             # pinned kernel too (adapters/stock_attention.py).
             transformer_options = stock_attention_options(transformer_options)
@@ -212,7 +219,8 @@ class WanAnimate2Adapter(Adapter):
             if apply_pose and pose_latents.shape[2] != f_gen - 1:
                 raise UnsupportedModelError(refusal(RefusalClass.PHYSICS,
                     f"Wan-Animate-2 pose branch has {pose_latents.shape[2]} latent frames, expected {f_gen - 1}. "
-                    "Use the native conditioner shape or topology 'single'."))
+                    "Use the native conditioner shape or topology 'single' "
+                    "(for a batch of one, single needs mode=local with gpus_per_host=1)."))
             cache: Any = transformer_options.get("animate2_cache") if apply_pose else None
             if cache is not None:
                 cache.select(pose_latents[:1])

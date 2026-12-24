@@ -309,6 +309,12 @@ REBOUND_METHOD_CONTRACTS: tuple[ReboundMethodContract, ...] = (
         "self x timesteps context ref_latents image_slots transformer_options",
         4, variadic_keyword="kwargs", optional_trailing=("prefix_cache",),
     ),
+    # Every topology: the ranks of a call take one answer (adapters/qwen_image21_cache_agreement.py).
+    _rebound(
+        "comfy.ldm.qwen_image21.model", "QwenImage21Transformer2DModel.select_prefix_cache",
+        ("qwen_image21",), ("prefix-cache",),
+        "self key cache_bytes device options", 5,
+    ),
     _rebound(
         "comfy.ldm.wan.model", "WanModel.forward_orig", ("wan",), ("usp",),
         "self x t context clip_fea freqs transformer_options", 4,

@@ -25,7 +25,7 @@ from dgx_monarch.safetensors_header import (
     UnsupportedSafetensorsDtypeError,
     read_safetensors_header,
 )
-from slab_lifetime_helpers import reset_slab_lifetime
+from slab_lifetime_helpers import record_memfds, reset_slab_lifetime
 
 _TAG = {torch.bfloat16: "BF16", torch.float32: "F32",
         torch.float8_e4m3fn: "F8_E4M3", torch.uint8: "U8", torch.int8: "I8"}
@@ -210,15 +210,7 @@ def test_unknown_dtype_with_legal_padding_is_the_narrow_fallback_error(tmp_path)
 
 def test_constructor_short_read_is_failure_atomic(ckpt, monkeypatch):
     path, _ = ckpt
-    created: list[int] = []
-    real_memfd_create = os.memfd_create
-
-    def tracking_memfd(name, flags):
-        fd = real_memfd_create(name, flags)
-        created.append(fd)
-        return fd
-
-    monkeypatch.setattr(slab_module.os, "memfd_create", tracking_memfd)
+    created = record_memfds(monkeypatch)
     monkeypatch.setattr(slab_module.os, "preadv", lambda *_args, **_kwargs: 0)
 
     with pytest.raises(RuntimeError, match="short read"):
@@ -232,15 +224,7 @@ def test_constructor_short_read_is_failure_atomic(ckpt, monkeypatch):
 
 def test_arena_setup_failure_closes_memfd(ckpt, monkeypatch):
     path, _ = ckpt
-    created: list[int] = []
-    real_memfd_create = os.memfd_create
-
-    def tracking_memfd(name, flags):
-        fd = real_memfd_create(name, flags)
-        created.append(fd)
-        return fd
-
-    monkeypatch.setattr(slab_module.os, "memfd_create", tracking_memfd)
+    created = record_memfds(monkeypatch)
     monkeypatch.setattr(
         slab_module.os, "ftruncate",
         lambda *_args: (_ for _ in ()).throw(OSError("ftruncate failed")),
@@ -1769,6 +1753,76 @@ def test_the_bake_backstop_refuses_typed_before_the_bake_runs(monkeypatch):
 
     with pytest.raises(StockLoadCapacityError, match="LoRA bake"):
         store_slab_admit.admit_bake(active, "m.safetensors")
+
+
+def test_the_bake_backstop_offers_only_what_can_make_room(monkeypatch):
+    """A stock load of the same file needs more than the slab load and its bake,
+    MemAvailable already counts the page cache, and the duplicate is the patched
+    weights' own size, so a LoRA's rank and strength do not move it."""
+    from dgx_monarch import capacity_fit
+    from dgx_monarch import mesh_safety as _ms
+    from dgx_monarch.actor import store_slab_admit
+    from dgx_monarch.mesh_safety import StockLoadCapacityError
+
+    class _FakeModel:
+        def __getattr__(self, name):
+            return torch.zeros(1 << 20, dtype=torch.bfloat16)  # 2 MiB/key
+
+    def bytes_for(patch):
+        return store_slab_admit._patched_live_bytes(types.SimpleNamespace(
+            model=_FakeModel(), patches={f"w{i}": [patch] for i in range(40)}))
+
+    assert bytes_for((0.1, "rank 4")) == bytes_for((1.0, "rank 128")) == 80 << 20
+    active = types.SimpleNamespace(model=_FakeModel(), patches={f"w{i}": [] for i in range(40)})
+    monkeypatch.setattr(_ms, "mem_available_bytes", lambda: 5 << 30)
+    with pytest.raises(StockLoadCapacityError) as raised:
+        store_slab_admit.admit_bake(active, "m.safetensors")
+    text = str(raised.value)
+    assert "slab_weights=off" not in text and "drop caches" not in text
+    assert "stop co-resident LLM servers, dgxm reap" in text
+    assert ("or a smaller LoRA stack (one that patches fewer of this model's weights "
+            "helps most).") in text
+    # The bake refuses below file + patched + floor of what was free before the load.
+    # A stock load holds the LoRA files too while it runs, so neither side counts them.
+    for file_gib in (1, 12, 40, 120):
+        size = file_gib << 30
+        most_the_bake_asks = 2 * size + capacity_fit.slab_floor_bytes(size, None)
+        assert capacity_fit.stock_required_bytes(size) > most_the_bake_asks
+
+
+def test_a_narrower_lora_passes_the_bake_check_that_a_wide_one_fails(monkeypatch):
+    """The Worker holds the stack's tensors when the check reads MemAvailable, so
+    a smaller file helps although the patched weights are the same."""
+    from dgx_monarch import capacity_fit
+    from dgx_monarch import mesh_safety as _ms
+    from dgx_monarch.actor import model_store, stock_open, store_slab_admit
+    from dgx_monarch.mesh_safety import StockLoadCapacityError
+
+    comfy, sd, utils, mm = (types.ModuleType(name) for name in (
+        "comfy", "comfy.sd", "comfy.utils", "comfy.model_management"))
+    comfy.sd, comfy.utils, comfy.model_management = sd, utils, mm
+    for module in (comfy, sd, utils, mm):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    mm.get_torch_device = lambda: torch.device("cpu")
+    utils.load_torch_file = lambda rank, safe_load: {
+        "w.lora_A.weight": torch.zeros(int(rank), 1024), "w.lora_B.weight": torch.zeros(1024, int(rank))}
+    sd.load_lora_for_models = lambda active, _clip, lora, _strength, _clip_strength: (
+        types.SimpleNamespace(model=active.model, patches={"w": lora}), None)
+    monkeypatch.setattr(model_store, "resolve_model_path", lambda _kind, name: name)
+    base = types.SimpleNamespace(model=types.SimpleNamespace(w=torch.zeros(1024, 1024)))
+    base.clone = lambda: base
+    before_the_read = capacity_fit.ABSOLUTE_HOST_FLOOR_BYTES + (6 << 20)
+
+    def check(rank):
+        active = stock_open.build_active(types.SimpleNamespace(lora_low_rss=True), base,
+                                         [{"name": str(rank), "strength": 1.0}])
+        held = sum(tensor.nbytes for tensor in active.patches["w"].values())
+        monkeypatch.setattr(_ms, "mem_available_bytes", lambda: before_the_read - held)
+        store_slab_admit.admit_bake(active, "m.safetensors")
+
+    check(16)  # 4 MiB patched, 128 KiB of LoRA
+    with pytest.raises(StockLoadCapacityError, match="or a smaller LoRA stack"):
+        check(512)  # the same 4 MiB patched, 4 MiB of LoRA
 
 
 def test_the_bake_backstop_admits_a_patch_set_that_fits(monkeypatch):

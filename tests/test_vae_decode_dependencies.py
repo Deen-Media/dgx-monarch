@@ -10,6 +10,8 @@ import torch
 
 from dgx_monarch import vae_decode_census as code
 from dgx_monarch import vae_decode_env as env
+from vae_attention_helpers import own_digest
+from vae_decode_witness import stand_ins as stand_ins
 
 
 def _module(name, source, **bindings):
@@ -52,7 +54,7 @@ class Decoder(Module):
 
 def _proof(vae, attention):
     if attention:
-        return code.attention_digest(vae.first_stage_model.optimized_attention)
+        return own_digest(vae.first_stage_model.optimized_attention)
     return code.digest(code.census(vae))
 
 
@@ -141,13 +143,13 @@ def test_two_helpers_of_the_same_name_cannot_hide_a_difference(monkeypatch, atte
     ("comfy.system_memory", "_own_cgroup_dirs", "CGROUP_V1_MEMORY_ROOT"),
     ("comfy.system_memory", "_own_cgroup_dirs", "CGROUP_V2_ROOT"),
 ])
-def test_bookkeeping_exceptions_apply_only_to_the_named_reads(module, consumer, attribute):
+def test_bookkeeping_exceptions_apply_only_to_the_named_reads(stand_ins, module, consumer, attribute):
     def digest(owner, function, field, factor):
         helper = types.ModuleType(owner)
         vars(helper)[field] = factor
         exec(f"def {function}(x): return x * {field}", vars(helper))  # noqa: S102 - fixed parameters above
         fn = vars(helper)[function]
-        return code.attention_digest(fn), fn(3)
+        return own_digest(fn), fn(3)
 
     # Even the exact name must be compared when it becomes a numeric setting.
     for owner, name, field in ((module, consumer, attribute), (module, consumer, attribute + "_gain"),
@@ -161,9 +163,9 @@ def test_bookkeeping_exceptions_apply_only_to_the_named_reads(module, consumer, 
 def test_only_options_a_decoder_reads_contribute_to_the_proof():
     options = argparse.Namespace(dont_upcast_attention=False, unrelated="first")
     module = _module("math", "def scale(x): return x if args.dont_upcast_attention else 2 * x", args=options)
-    expected = code.attention_digest(module.scale)
+    expected = own_digest(module.scale)
     assert expected and module.scale(3) == 6
     options.unrelated = "second"
-    assert code.attention_digest(module.scale) == expected
+    assert own_digest(module.scale) == expected
     options.dont_upcast_attention = True
-    assert module.scale(3) == 3 and code.attention_digest(module.scale) != expected
+    assert module.scale(3) == 3 and own_digest(module.scale) != expected

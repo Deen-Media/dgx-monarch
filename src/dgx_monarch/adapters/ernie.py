@@ -163,7 +163,8 @@ class ErnieAdapter(Adapter):
                 raise UnsupportedModelError(
                     "ernie USP: a real attention mask reached ErnieImageAttention. Stock "
                     "comfy hardcodes None through the block loop and the sharded attention "
-                    "kernel cannot honor a mask; run this workflow on topology 'single'."
+                    "kernel cannot honor a mask; run this workflow on topology 'single' "
+                    "(for a batch of one, single needs mode=local with gpus_per_host=1)."
                 )
             b, s, _ = x.shape
             query, key, v_flat = _attention_inputs(self, x, image_rotary_emb,
@@ -185,7 +186,8 @@ class ErnieAdapter(Adapter):
                 raise UnsupportedModelError(
                     "ernie USP: a real attention mask reached the forward. Stock comfy "
                     "never applies one and the sharded attention kernel cannot honor a "
-                    "mask; run this workflow on topology 'single'."
+                    "mask; run this workflow on topology 'single' "
+                    "(for a batch of one, single needs mode=local with gpus_per_host=1)."
                 )
 
             device, dtype = x.device, x.dtype

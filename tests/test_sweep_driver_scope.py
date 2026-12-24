@@ -133,6 +133,31 @@ def test_a_cache_reset_waits_out_other_work_that_finishes(comfy_factory):
     assert driver.free_cache("http://fake", bounded_s=30.0) == "idle"
 
 
+@pytest.mark.parametrize("wait", ["drain", "cache reset", "idle"])
+def test_a_queue_read_that_fails_ends_the_wait_at_once(comfy_factory, monkeypatch, wait):
+    # Only the wait before a fleet replacement keeps what an earlier read found.
+    # A drain or a cache reset that did so would poll a dead driver to its bound
+    # and then blame the work it saw first, not the driver.
+    comfy = comfy_factory(running=["p-other-tab"])
+    reads: list[str] = []
+
+    def get(url, timeout=60.0):
+        reads.append(url)
+        if len(reads) > 1:
+            raise ConnectionError("the driver did not answer")
+        return comfy.get(url, timeout)
+
+    monkeypatch.setattr(driver, "get", get)
+    if wait == "idle":
+        with pytest.raises(ConnectionError, match="the driver did not answer"):
+            driver.idle("http://fake", 30.0)
+    else:
+        answer = driver.drain("http://fake", "p-sweep", bounded_s=30.0) if wait == "drain" \
+            else driver.free_cache("http://fake", bounded_s=30.0)
+        assert answer == "ConnectionError: the driver did not answer"
+    assert len(reads) == 2
+
+
 def _session_meeting_other_work(monkeypatch, tmp_path, raised: Exception,
                                 at_open: bool = False,
                                 rejected_first: bool = False) -> tuple[int, dict]:
@@ -163,6 +188,7 @@ def _session_meeting_other_work(monkeypatch, tmp_path, raised: Exception,
     config = tmp_path / "sweep.toml"
     config.write_text(f'out_dir = "{out}"\ncomfy_dir = "{tmp_path}"\n')
     monkeypatch.setattr(run, "session_pin", lambda config: {})
+    monkeypatch.setattr(driver, "get", lambda url, timeout=60.0: {})  # an empty queue
     monkeypatch.setattr(run, "recycle", lambda driver: "ok")
     monkeypatch.setattr(run.SessionWatch, "mesh_block", lambda self: {})
     monkeypatch.setattr(run, "probe_transport",

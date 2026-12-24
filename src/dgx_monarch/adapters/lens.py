@@ -233,7 +233,7 @@ def _usp_text_trim(attention_mask: torch.Tensor, text_seq_len: int) -> int:
             "(ragged real lengths across the batch, or a masked position inside the "
             "kept text), which the sharded USP attention kernel has no way to apply. "
             "Run masked / asymmetric-length-prompt workflows on a cfg2 or single "
-            "topology (docs/MODELS.md)."
+            "topology (mode=local with gpus_per_host=1; docs/MODELS.md)."
         )
     return trim
 

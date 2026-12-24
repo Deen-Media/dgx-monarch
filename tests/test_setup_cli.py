@@ -440,8 +440,11 @@ def test_planning_failures_have_stable_non_disclosing_json(
     assert "token=secret" not in output
 
 
-def test_cancelled_interactive_input_is_a_refusal(monkeypatch, capsys):
-    monkeypatch.setattr("builtins.input", lambda: (_ for _ in ()).throw(EOFError()))
+@pytest.mark.parametrize("error", [
+    EOFError(), RuntimeError("input(): lost sys.stdin"), OSError(9, "Bad file descriptor"),
+], ids=["at its end", "closed", "write only, as nohup gives it"])
+def test_cancelled_interactive_input_is_a_refusal(monkeypatch, capsys, error):
+    monkeypatch.setattr("builtins.input", lambda: (_ for _ in ()).throw(error))
     assert setup_cli.run(_args(host=None, client_ip=None, json=True)) == 2
     assert json.loads(capsys.readouterr().out)["error"]["code"] == "cancelled"
 

@@ -85,7 +85,8 @@ def _trim_context_or_raise(context, rows=None):
         raise UnsupportedModelError(
             "kandinsky5: one model call batches conditionings with different real text "
             "lengths; the model is maskless, so the residual pad cannot be masked off. "
-            "Equalize the prompt lengths or run this workflow on topology 'single'."
+            "Equalize the prompt lengths or run this workflow on topology 'single' "
+            "(for a batch of one, single needs mode=local with gpus_per_host=1)."
         )
     return context
 

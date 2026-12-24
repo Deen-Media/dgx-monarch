@@ -8,6 +8,7 @@ from collections.abc import Collection, Sequence
 from pathlib import Path
 
 from ..config import ClusterConfig, HostConfig
+from ..restart_words import OTHERS_FIRST
 from ..runtime_provenance import SOURCE_ONLY_PYCACHE_PREFIX
 from .lifecycle_generation import invalidate_generation_shell, systemd_generation_invalidator
 from .lifecycle_hardened import hardened_worker_unit
@@ -390,7 +391,8 @@ def refused_stop_detail(stdout: str) -> str:
     elif "REFUSED_FOREIGN_FRAGMENT not-read" in lines:
         way = f"; {stop} ends it only when systemd started it"
     elif "REFUSED_FOREIGN_UNIT" in lines:
-        way = f"; if that unit is yours, stop it with {stop}, or remove the file and run dgxm install-service"
+        way = (f"; if that unit is yours, stop it with {stop}, or remove the file, {OTHERS_FIRST}, "
+               "then run dgxm install-service")
     else:
         way = f"; if that unit is yours, stop it with {stop}"
     return f"its Worker was left as it was{way}"

@@ -74,6 +74,23 @@ def test_missing_host_counters_still_hide_the_breakdown():
     assert breakdown_slab(stats, None) is None
 
 
+@pytest.mark.parametrize("pool", ["absent", None, float("nan")])
+def test_an_unknown_pool_hides_nothing_else_that_was_read(pool):
+    stats = {key: value for key, value in STATS.items() if key != "pool_gib"}
+    if pool != "absent":
+        stats["pool_gib"] = pool
+    worker = {"memory": {**RESIDENT, "weight_residency": "slab", "slab_gib": 12.0}}
+    text = hosts_text({"hosts": {"node-0001": {"stats": stats}}, "workers": {"node-0001": worker}},
+                      THEMES["spark"], 70).plain
+    assert "[" in text and "breakdown unknown" not in text
+    for shown in ("gpu 25.0 GiB", "slab 12.0 GiB", "pool unknown", "anon 24.6 GiB (with any pool)", "other 0.0 GiB"):
+        assert shown in text
+
+
+def test_unknown_gpu_memory_still_hides_the_breakdown():
+    assert breakdown_slab({**STATS, "gpu_proc_gib": None}, None) is None
+
+
 def _telemetry(workers):
     """A /dgxm/telemetry payload in the route's shape, one Worker host per entry."""
     rows = []
@@ -285,6 +302,21 @@ def test_the_panel_draws_the_bar_per_case_through_its_real_refresh(tmp_path):
         assert ("memory breakdown unknown" in card["text"]) is not drawn, case
         if drawn:
             assert re.search(r"pool 4\.0 GiB", card["text"]), case
+
+
+def test_the_panel_shows_an_unknown_pool_and_keeps_the_rest(tmp_path):
+    payload = _telemetry([{"memory": {**RESIDENT, "weight_residency": "slab", "slab_gib": 12.0}}])
+    payload["workers"][0]["host"]["pool_gib"] = None
+    unknown_gpu = {**payload, "workers": [{**payload["workers"][0], "host": {
+        **payload["workers"][0]["host"], "pool_gib": 4.0, "gpu_proc_gib": None}}]}
+    cards, others = _panel_cards(tmp_path, [payload, unknown_gpu])
+    card = next(card for card in cards if card["name"] == "node-0001")
+    assert card["bar"] and "breakdown unknown" not in card["text"]
+    for shown in ("gpu 25.0 GiB", "slab 12.0 GiB", "pool unknown", "anon 24.6 GiB (with any pool)", "other 0.0 GiB"):
+        assert shown in card["text"]
+    driver = next(card for card in cards if card["name"] == "node-driver (driver)")
+    assert "pool 4.0 GiB" in driver["text"] and "with any pool" not in driver["text"]
+    assert not next(card for card in others if card["name"] == "node-0001")["bar"]
 
 
 def test_the_panel_keeps_a_memory_error_unknown_even_beside_a_memory_report(tmp_path):

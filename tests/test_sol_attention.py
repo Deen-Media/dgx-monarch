@@ -609,6 +609,27 @@ def test_the_driver_refuses_before_dispatch_when_one_rank_lacks_the_package():
     assert "strands its peers" in message
 
 
+def test_the_missing_package_refusal_names_the_python_and_the_reset_that_clears_it():
+    """The answer dates from the Workers' last setup, so an install alone brings the same refusal back."""
+    from dgx_monarch.nodes import render_preflight
+
+    model = types.SimpleNamespace(unet_name="x.safetensors")
+    topo = types.SimpleNamespace(ulysses=2, ring=1)
+    attached = types.SimpleNamespace(worker_capabilities=[
+        {"host": "box-a", "rank": 0, "sol_attn": True}, {"host": "box-b", "rank": 1, "sol_attn": False}])
+    with pytest.raises(UnsupportedModelError) as excinfo:
+        render_preflight.preflight_sol_attention(model, topo, "SOL_ATTN_TAU1.0", attached)
+    message = str(excinfo.value)
+    assert "missing on box-b, as the Workers reported at their last setup" in message
+    install = message.index(guards.SOL_INSTALL_SPEC)
+    assert message.index("the Python that each named box's Worker runs") < install
+    assert install < message.index("then click Reset attached mesh in the DGX Monarch panel or restart ComfyUI")
+    assert "docs/TROUBLESHOOTING.md #84" in message
+    # What either step leaves the driver with: a handle whose Workers have not reported yet.
+    render_preflight.preflight_sol_attention(
+        model, topo, "SOL_ATTN_TAU1.0", types.SimpleNamespace(worker_capabilities=None))
+
+
 def test_the_driver_preflight_ignores_every_other_kernel():
     from dgx_monarch.nodes import render_preflight
 

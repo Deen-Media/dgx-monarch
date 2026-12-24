@@ -353,7 +353,7 @@ def activation_footprint_preflight_for_request(
 
     cast = 0 if credit else render_cast_bytes(model, family, path)
     fsdp_world = shard_world(model, quant_kind)
-    from ..render_memory_price import pending_load_bytes, preflight_render_memory, rank_latent_shape
+    from ..render_memory_price import pending_load_bytes, preflight_render_memory, rank_latent_shape, shared_render
 
     pending = None if credit else pending_load_bytes(path, fsdp_world=fsdp_world, cast_bytes=cast)
     # The grid the workers will sample, size tags applied, computed once for
@@ -361,9 +361,10 @@ def activation_footprint_preflight_for_request(
     video_shape = latent_scale.rendered_latent_shape(
         path, samples, *latent_size_tags(latent))
     dp = data_parallel_degree(model, request, latent)
+    shared = shared_render(model, request, latent, family=family, pending=pending, cast=cast)
     # In order: after an unload the run restarts at the check that refused.
     steps = [
-        lambda: preflight_render_memory(path, unet_name, video_shape, dp, pending),
+        lambda: preflight_render_memory(path, unet_name, video_shape, dp, pending, shared),
         lambda: _driver_footprint_preflight_for_request(
             model, request, family, path, credit, doubt, fsdp_world, cast),
         lambda: h3_activation.preflight_h3_activation_for_request(
@@ -472,12 +473,14 @@ def preflight_sol_attention(model: Any, topo: Any, resolved_attention: str,
     if missing:
         raise UnsupportedModelError(refusal(
             RefusalClass.PHYSICS,
-            "the sol-attn kernel is missing on "
-            f"{', '.join(sorted(set(missing)))}, and every box in the mesh "
-            "needs it: a rank that refuses inside a collective abandons the "
-            f"render and strands its peers. Install it there with "
-            f"`{SOL_INSTALL_SPEC}`, or use a SAGE_* kernel or TORCH_FLASH "
-            "instead.",
+            f"the sol-attn kernel is missing on {', '.join(sorted(set(missing)))}, as the "
+            "Workers reported at their last setup, and every box in the mesh needs it: a rank "
+            "that refuses inside a collective abandons the render and strands its peers. Install "
+            "it into the Python that each named box's Worker runs (`python` in cluster.toml, "
+            f"ComfyUI's own in local mode) with `{SOL_INSTALL_SPEC}`, then click Reset attached "
+            "mesh in the DGX Monarch panel or restart ComfyUI, because only a new setup reports "
+            "it again. Or use a SAGE_* kernel or TORCH_FLASH instead.",
+            troubleshooting=84,
         ))
     try:
         import folder_paths

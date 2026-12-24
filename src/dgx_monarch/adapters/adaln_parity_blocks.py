@@ -30,6 +30,7 @@ import types
 from typing import Any
 
 from ..log import get_logger
+from . import flux_pieces
 from .flux3_adaln_parity import NORM_GLOBAL, at_stock_rows, loads_global, route_global
 
 log = get_logger(__name__)
@@ -86,9 +87,10 @@ def bind_flux_norm_parity(block: Any) -> bool:
     """Bind ``block.forward`` so each ``modulated_norm`` call runs at stock's rows.
 
     The rows come from the call's ``transformer_options`` (``with_norm_rows``);
-    options without them run the class forward. A class forward that reads no
-    ``modulated_norm`` global is left unbound. A repeat bind replaces the last
-    one, because it wraps the class function. Returns whether it bound.
+    options without them run the class forward. Where stock runs the whole stream
+    in pieces, so does the block (adapters/flux_pieces.py). A class forward that
+    reads no ``modulated_norm`` global is left unbound. A repeat bind replaces the
+    last one, because it wraps the class function. Returns whether it bound.
     """
     found = _routable_forward(block, NORM_GLOBAL)
     if found is None:
@@ -110,6 +112,11 @@ def bind_flux_norm_parity(block: Any) -> bool:
         plan = _flux_plan(self, rows)
         routed = route_global(stock_forward, NORM_GLOBAL,
                               lambda stock_norm: _flux_parity_norm(stock_norm, plan))
+        # Stock cuts by the image stream's rows in a double block, the joint's in a single.
+        stream, in_pieces = (("joint", flux_pieces.single_block) if "joint" in rows
+                             else ("img", flux_pieces.double_block))
+        if stream in rows and flux_pieces.stock_runs_pieces(stock_forward, options, rows[stream]):
+            return in_pieces(routed, self, *args, **kwargs)
         return routed(self, *args, **kwargs)
 
     block.forward = types.MethodType(forward, block)

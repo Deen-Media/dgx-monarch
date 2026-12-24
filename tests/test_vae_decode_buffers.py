@@ -115,6 +115,19 @@ def test_registration_and_logical_content_are_unambiguous(kind):
     assert side(False) == side(False) != side(True)
 
 
+@pytest.mark.parametrize("inference", [False, True])
+def test_a_view_that_repeats_one_value_counts_as_its_copy_on_the_gpu(inference):
+    """LTX's decoder holds expanded buffers; a driver reads its census before ComfyUI places the VAE, a Worker after."""
+    with torch.inference_mode(inference):
+        views = [torch.tensor([0.5, 2.0]).unsqueeze(1).expand(2, 32), torch.tensor([3.0]).expand(4)]
+        copies = [torch.empty_like(view).copy_(view) for view in views]
+        assert [view.stride() for view in views] == [(1, 0), (0,)] and [copy.stride() for copy in copies] == [(32, 1), (1,)]
+        before, after = (code.digest(code.census(_model(*pair))) for pair in (views, copies))
+        assert before == after
+        copies[0][1, 5] += 1
+        assert code.digest(code.census(_model(*copies))) != before
+
+
 def test_none_empty_and_absent_are_distinct():
     vae = _model(None, None)
     layer = vae.first_stage_model.left
@@ -195,7 +208,7 @@ def test_the_aggregate_and_each_chunk_are_bounded_before_copy(monkeypatch):
     def fail(*args, **kwargs):
         pytest.fail("started a copy before the aggregate size check")
 
-    monkeypatch.setattr(torch.Tensor, "cpu", fail)
+    monkeypatch.setattr("dgx_monarch.vae_decode_buffers._read", fail)
     root.right.scale = torch.zeros(1, dtype=torch.uint8)
     with pytest.raises(code.NoCensus, match="buffer"):
         code.census(vae)
@@ -212,7 +225,7 @@ def test_copy_errors_decline_and_cancellation_propagates(monkeypatch, error):
     def fail(*args, **kwargs):
         raise error
 
-    monkeypatch.setattr(torch.Tensor, "cpu", fail)
+    monkeypatch.setattr("dgx_monarch.vae_decode_buffers._read", fail)
     with pytest.raises(code.NoCensus if error is RuntimeError else KeyboardInterrupt):
         code.census(vae)
 
@@ -236,8 +249,11 @@ def test_the_census_does_not_sample_persistent_tensors(monkeypatch):
     def fail(*args, **kwargs):
         pytest.fail("sampled a persistent weight")
 
-    monkeypatch.setattr(torch.Tensor, "cpu", fail)
-    assert code.census(vae)
+    monkeypatch.setattr("dgx_monarch.vae_decode_buffers._read", fail)
+    with monkeypatch.context() as patch:
+        patch.setattr(code, "check_library", lambda *found: None)  # it refuses the replaced method below
+        patch.setattr(torch.Tensor, "cpu", fail)
+        assert code.census(vae)
     root.left.scale = root.permanent
     with pytest.raises(code.NoCensus):
         code.census(vae)

@@ -966,7 +966,7 @@ def test_fleet_collectors_are_daemon_threads(monkeypatch):
         fleet, "_retire_fleet_future", lambda _future, *, consumed: None)
     monkeypatch.setattr(fleet, "_close_fleet_progress", lambda _progress: None)
     pending_jobs = [
-        fleet._FleetPending(index, f"job-{index}", object(), f"render-{index}")
+        fleet._FleetPending(index, f"job-{index}", SimpleNamespace(), f"render-{index}")
         for index in range(2)
     ]
     results = [None, None]

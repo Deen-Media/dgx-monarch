@@ -47,7 +47,16 @@ HELPER_LEAF_TOUCHPOINTS: tuple[Touchpoint, ...] = (
     _call("comfy.ldm.common_dit", "pad_to_patch_size", positional=("img", "patch_size")),
     _call("comfy.ldm.flux.math", "apply_rope1", positional=("x", "freqs_cis")),
     _call("comfy.ldm.flux.layers", "timestep_embedding", "time_factor", positional=("t", "dim")),
+    # What a FLUX block calls where it runs a stream in pieces (adapters/flux_pieces.py).
+    _call("comfy.ldm.flux.layers", "modulated_norm", positional=("x", "norm", "scale", "shift")),
+    _call("comfy.ldm.flux.layers", "apply_mod", positional=("tensor", "m_mult")),
+    _call("comfy.ldm.flux.layers", "attention", "pe", "mask", "transformer_options", "preferred_attention",
+          positional=("q", "k", "v")),
+    _call("comfy.ldm.flux.layers", "AttentionTensorContainer", positional=("tensor",)),
     _call("comfy.ldm.wan.model", "sinusoidal_embedding_1d", positional=("dim", "position")),
+    # The block repeats a per-frame modulation row over the tokens it is handed; a rank
+    # answers that call from its own rows' frames (adapters/wan_timestep.py).
+    _call("comfy.ldm.wan.model", "repeat_e", positional=("e", "x")),
     _call("comfy.ldm.cogvideo.model", "get_timestep_embedding", positional=("timesteps", "dim", "flip_sin_to_cos", "downscale_freq_shift")),
     _call("comfy.ldm.lightricks.model", "apply_rotary_emb", positional=("input_tensor", "freqs_cis")),
     # LTX's stock-row parity (adapters/ltx_parity.py): the patched self-attention pairs rope
@@ -289,6 +298,10 @@ REWRITTEN_FORWARD_CALLEE_TOUCHPOINTS: tuple[Touchpoint, ...] = (
                       "attention_mask", "transformer_options")),
     _call("comfy.ldm.lightricks.model", "BasicTransformerBlock.forward",
           "transformer_options", positional=("self", "x")),
+    # Wan's and WanDancer's sharded block loops run stock's block code with its
+    # per-frame repeat routed to the rank's rows.
+    _call("comfy.ldm.wan.model", "WanAttentionBlock.forward",
+          "transformer_options", positional=("self", "x", "e", "freqs", "context")),
     # MOSS-Image's sharded forward checks the stock tree at inject, calls
     # stock's rope in each of its three forms (five names are the prefix all
     # three share; the seam picks the call by the exact names), and runs
@@ -325,8 +338,17 @@ MODEL_PATCH_TOUCHPOINTS: tuple[Touchpoint, ...] = (
 )
 
 
+# What ComfyUI adds to a list of prompts before sampling, asked by the driver
+# for stand-ins of the conditionings (adapters/cfg_list_plan.py).
+LIST_OF_PROMPTS_TOUCHPOINTS: tuple[Touchpoint, ...] = (
+    _call("comfy.samplers", "create_cond_with_same_area_if_none", positional=("conds", "c")),
+    _call("comfy.samplers", "apply_empty_x_to_equal_area",
+          positional=("conds", "uncond", "name", "uncond_fill_func")),
+)
+
 FAMILY_FORWARD_TOUCHPOINTS: tuple[Touchpoint, ...] = (
     HELPER_LEAF_TOUCHPOINTS
+    + LIST_OF_PROMPTS_TOUCHPOINTS
     + REBOUND_FORWARD_TOUCHPOINTS
     + REBOUND_CALLER_TOUCHPOINTS
     + REWRITTEN_FORWARD_CALLEE_TOUCHPOINTS

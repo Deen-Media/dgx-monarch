@@ -21,7 +21,7 @@ from typing import Any, Literal, TypedDict, cast, overload
 
 from .private_group import others_can_write
 from .sol_install_guard import require_idle
-from .sol_install_inventory import distribution_inventory
+from .sol_install_inventory import distribution_inventory, require_source_commit
 from .sol_install_protected_links import protected_leaf_fingerprint
 from .sol_install_requirements import validate_wheel_requirements
 
@@ -29,7 +29,6 @@ SOL_SHA = "71350faed59a6865173ddfd5a7d4471da4bde328"
 ROOT_NAMES = {"sol-attn", "nvidia-cutlass-dsl", "apache-tvm-ffi"}
 REQUESTS = [f"sol-attn @ git+https://github.com/NVlabs/Sana@{SOL_SHA}#subdirectory=techniques/sparse_backends",
             "nvidia-cutlass-dsl==4.7.0", "apache-tvm-ffi==0.1.14.post1"]
-
 
 
 class PackageChange(TypedDict):
@@ -369,6 +368,7 @@ def plan_host(token: str, allowed: Collection[str]) -> InstallPlan:
     run_pip(["install", "--dry-run", "--report", str(report_path), "--constraint", str(constraints), *REQUESTS])
     changes = validate_plan(json.loads(report_path.read_text()), before, allowed)
     changing = {row["name"] for row in changes}
+    require_source_commit("sol-attn", SOL_SHA, before.keys() - changing)
     preserved, _replaced = preserved_paths(changing, include_replaced=True)
     paths |= preserved
     projected = dict(before)
@@ -441,12 +441,14 @@ def apply_host(token: str, expected: str, allowed: Collection[str]) -> InstallPl
         raise SolInstallError("reviewed plan identity changed")
     if installed() != plan["before"] or protected_state()[0] != plan["protected"]:
         raise SolInstallError("environment changed after planning")
+    changing = {row["name"] for row in plan["changes"]}
+    require_source_commit("sol-attn", SOL_SHA, plan["before"].keys() - changing)
     root = private_plan(token)
     wheels: list[str] = []
     staged_destinations: set[str] = set()
     projected = dict(plan["before"])
     projected.update({row["name"]: row["new"] for row in plan["changes"]})
-    preserved, _replaced = preserved_paths({row["name"] for row in plan["changes"]}, include_replaced=True)
+    preserved, _replaced = preserved_paths(changing, include_replaced=True)
     protected_paths = protected_state()[1] | preserved
     for change, artifact in zip(plan["changes"], plan["artifacts"], strict=True):
         name = artifact["file"]
@@ -493,6 +495,5 @@ def apply_host(token: str, expected: str, allowed: Collection[str]) -> InstallPl
         raise SolInstallError("pip failed; post-attempt readback retained; partial maintenance") from None
     if not all(readback.values()):
         raise SolInstallError("package readback or protected content differs; partial maintenance")
-    verify_requirements({"sol-attn", "nvidia-cutlass-dsl", "apache-tvm-ffi"}
-                        | {row["name"] for row in plan["changes"]})
+    verify_requirements(ROOT_NAMES | changing)
     return cast(InstallPlan, plan)

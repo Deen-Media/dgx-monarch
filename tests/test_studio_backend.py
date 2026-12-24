@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from copy import deepcopy
 
 import pytest
@@ -125,6 +126,95 @@ def test_delayed_acceptance_cannot_regress_running_job(store):
 
     asyncio.run(Jobs(store, DelayedDriver()).dispatch(job))
     assert store.get("jobs", job["id"])["state"] == "running"
+
+
+class AcceptingDriver(FakeDriver):
+    """Takes each prompt and says so in ``posted``."""
+
+    def __init__(self):
+        super().__init__()
+        self.posted = threading.Event()
+
+    async def request(self, method, path, data=None):
+        reply = await super().request(method, path, data)
+        if path != "/prompt":
+            return reply
+        self.posted.set()
+        return {"prompt_id": data["prompt_id"]}
+
+
+def test_a_long_workflow_does_not_hold_up_a_cancel(store, monkeypatch):
+    """Setting what ran in a graph with many copies of a subgraph takes seconds; Studio answers meanwhile."""
+    job = store.create("jobs", {**job_document(), "client_prompt_id": "long"})
+    store.create("jobs", {**job_document("job-two"), "state": "queued", "prompt_id": "waiting"})
+    driver = AcceptingDriver()
+    driver.queue["queue_pending"] = [[1, "waiting", {}, {}]]
+
+    async def scenario():
+        started, cancelled, loop_thread = asyncio.Event(), threading.Event(), threading.get_ident()
+        loop = asyncio.get_running_loop()
+
+        def ran_workflow(submission, schema):
+            loop.call_soon_threadsafe(started.set)
+            # On the loop's own thread nothing could cancel, so there it goes on at once.
+            return {"cancelled_meanwhile": threading.get_ident() != loop_thread and cancelled.wait(30)}
+
+        monkeypatch.setattr("dgx_monarch.studio.jobs.ran_workflow", ran_workflow)
+        jobs = Jobs(store, driver)
+        dispatch = asyncio.create_task(jobs.dispatch(job))
+        await started.wait()
+        await jobs.cancel("job-two", {"confirmed": True})
+        cancelled.set()
+        await dispatch
+    asyncio.run(scenario())
+    posts = [(path, data) for method, path, data in driver.calls if method == "POST"]
+    assert [path for path, _ in posts] == ["/queue", "/prompt"]
+    assert posts[1][1]["extra_data"]["extra_pnginfo"] == {"workflow": {"cancelled_meanwhile": True}}
+    assert store.get("jobs", "job-one")["state"] == "queued"
+
+
+def test_a_job_with_a_long_workflow_keeps_its_place_ahead_of_a_later_one(store, monkeypatch):
+    documents = [job_document("long"), job_document("short")]
+    for document in documents:
+        document["submission"]["prompt"] = {"name": document["id"]}
+    driver = AcceptingDriver()
+
+    def ran_workflow(submission, schema):
+        if submission["prompt"]["name"] == "long":
+            driver.posted.wait(0.5)  # Time enough for the later job to pass, if it could.
+
+    monkeypatch.setattr("dgx_monarch.studio.jobs.ran_workflow", ran_workflow)
+
+    async def scenario():
+        jobs = Jobs(store, driver)
+        await asyncio.gather(*[jobs.dispatch(store.create("jobs", document)) for document in documents])
+    asyncio.run(scenario())
+    assert [data["prompt"]["name"] for _, path, data in driver.calls if path == "/prompt"] == ["long", "short"]
+
+
+def test_a_small_job_does_not_pass_a_large_one_whose_prompt_the_driver_still_reads(store, monkeypatch):
+    """ComfyUI gives a prompt its number only once it has read all of it."""
+    documents = [job_document("large"), job_document("small")]
+    for document in documents:
+        document["submission"]["prompt"] = {"name": document["id"]}
+    numbered = []
+
+    class ReadingDriver(FakeDriver):
+        async def request(self, method, path, data=None):
+            if path != "/prompt":
+                return await super().request(method, path, data)
+            await asyncio.sleep(0.3 if data["prompt"]["name"] == "large" else 0)
+            numbered.append(data["prompt"]["name"])
+            return {"prompt_id": data["prompt_id"]}
+
+    monkeypatch.setattr("dgx_monarch.studio.jobs.ran_workflow", lambda submission, schema: None)
+
+    async def scenario():
+        jobs = Jobs(store, ReadingDriver())
+        await asyncio.gather(*[jobs.dispatch(store.create("jobs", document)) for document in documents])
+    asyncio.run(scenario())
+    assert numbered == ["large", "small"]
+    assert [store.get("jobs", document["id"])["state"] for document in documents] == ["queued", "queued"]
 
 
 def test_lost_acceptance_is_reconciled_by_job_identity_without_duplicate_dispatch(store):
@@ -366,7 +456,7 @@ def test_authority_is_rechecked_after_waiting_for_operation_lock(store):
         ops.execution_lock.release()
         await asyncio.gather(*ops.tasks)
         assert not driver.calls
-        assert store.get("operations", result["id"])["state"] == "unknown"
+        assert store.get("operations", result["id"])["state"] == "failed"
     asyncio.run(scenario())
 
 

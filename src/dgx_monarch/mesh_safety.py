@@ -471,11 +471,7 @@ def assert_artifact_parity(results: list[dict], expected: list[dict] | None = No
         raise RuntimeError(
             "distributed artifact parity check received no reference identity"
         )
-    mismatches = [
-        result for result in results
-        if result.get("artifact_sets") != reference
-    ]
-    if not mismatches:
+    if all(result.get("artifact_sets") == reference for result in results):
         return
     identities = ([{"host": "driver", "rank": None, "artifact_sets": expected}]
                   if expected is not None else []) + [
@@ -487,9 +483,12 @@ def assert_artifact_parity(results: list[dict], expected: list[dict] | None = No
         for result in results
     ]
     raise RuntimeError(
-        "distributed artifact parity check failed: model/LoRA bytes or the "
-        "ComfyUI commit differ between hosts; stage the same files and ComfyUI "
-        f"commit on every host (identities: {identities!r})"
+        "distributed artifact parity check failed: ComfyUI and the Workers do not all have the same "
+        "model/LoRA bytes and ComfyUI commit. Stage the same files and ComfyUI commit on every host. "
+        "Each process keeps the ComfyUI commit it loaded, not a later pull: after a ComfyUI update, restart "
+        "ComfyUI (its next load or render then starts new Workers too). Where ComfyUI already runs that commit "
+        "and a Worker does not, click Reset attached mesh in the DGX Monarch panel instead "
+        f"(identities: {identities!r})"
     )
 
 

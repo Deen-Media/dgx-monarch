@@ -43,8 +43,8 @@ def assert_ulysses_only_padding(ring_world: int, n_pad_rows: int,
             "pad exclusion is ulysses-only; ring/hybrid attention would "
             "attend the synthetic pad rows (left-edge corruption, "
             "measured 2026-07-10). "
-            + (remedy or "Use a uly* or single topology, or a resolution and prompt "
-               "lengths whose token counts divide the SP degree")
+            + (remedy or "Use a uly* topology, a single one (mode=local with "
+               "gpus_per_host=1), or a resolution and prompt lengths whose token counts divide the SP degree")
             + " (docs/ADAPTERS.md).",
             guard=RING_PAD_GUARD,
             waivable=True,
@@ -120,7 +120,7 @@ def ulysses_heads_remedy(
         for d, name in sorted(ulysses_presets().items()):
             if d < degree and shared > 0 and shared % d == 0:
                 alternatives.append(f"{name} on {d} machines")
-    alternatives.append("topology 'single' on one GPU")
+    alternatives.append("topology 'single' on one GPU (mode=local with gpus_per_host=1)")
     return "Use " + ", or ".join(alternatives) + "."
 
 
@@ -185,9 +185,11 @@ def counts_remedy(counts: tuple[int, ...], degree: int, words: str | None = None
         f"a resolution and prompt lengths whose token counts divide {degree}"
     )
     if not why:
-        return f"{routes[0]}, or topology 'single', or {size_text}"
+        return (f"{routes[0]}, or topology 'single' on one GPU (mode=local with gpus_per_host=1), "
+                f"or {size_text}")
     machines = "".join(f"{route}, or " for route in routes)
-    return f"{why}: {machines}render on one GPU (topology 'single'), or pick {size_text}"
+    return (f"{why}: {machines}render with topology 'single' on one GPU (mode=local with gpus_per_host=1), "
+            f"or pick {size_text}")
 
 
 def ulysses_routes(counts: tuple[int, ...], degree: int,

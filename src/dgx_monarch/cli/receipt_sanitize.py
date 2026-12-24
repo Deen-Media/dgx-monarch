@@ -32,6 +32,11 @@ _FQDN = re.compile(
     r"\b(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+"
     r"[A-Za-z]{2,63}\b"
 )
+# A whole path from its first character. It goes before the patterns below, which would cut out a part that reads
+# as a host or as a relative path and leave the rest. It ends before an exception's own words, which the cleaner
+# takes as one piece, and a drive letter stays for the Windows pattern.
+_ABSOLUTE_PATH = re.compile(
+    r"(?<![A-Za-z0-9._~/-])[~/](?:(?!\b[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Failure)\s*\()[^\s,;:'\"()])+(?!:\\)")
 _POSIX_PATH = re.compile(r"(?<![A-Za-z0-9])(?:~|/)(?:[^\s,;:'\"()]+/?)+")
 _RELATIVE_PATH = re.compile(
     r"(?<![A-Za-z0-9._~/])(?:\.\.?/)?(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+/?"
@@ -99,6 +104,7 @@ def sanitize_note(value: str) -> str:
     text = _ENV_ASSIGNMENT.sub("[environment redacted]", text)
     text = _KEYED_HOST.sub("[network identity redacted]", text)
     text = _IP_CANDIDATE.sub(_redact_ip, text)
+    text = _ABSOLUTE_PATH.sub("[path redacted]", text)
     text = _RELATIVE_PATH.sub("[path redacted]", text)
     text = _FQDN.sub(_redact_fqdn, text)
     text = _HOSTLIKE.sub(_redact_hostlike, text)

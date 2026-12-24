@@ -181,3 +181,30 @@ def test_a_stream_of_several_segments_refuses():
     with scale_rows.real_rows(_role, streams), \
             pytest.raises(UnsupportedModelError, match=r"^\[dgxm:P\].*several segments"):
         scale_rows.stock_pieces(_Layer(), "rows", x, _chunk_four)
+
+
+@pytest.mark.parametrize("marked", [("sp",), None])
+def test_a_block_that_runs_more_than_the_layer_is_told_each_pieces_rows(marked):
+    """``any_layer`` places the pieces for a plain layer too, whose block still
+    wants stock's calls. Only the shared scale needs a rank at a piece it holds no
+    row of: there every rank must reduce."""
+    def visits(rank):
+        rows, local = _shard(15, 2, rank)
+        x, seen = rows.view(1, -1, 1), []
+
+        def step(piece):
+            counted = sum(part.shape[1] for part in scale_rows.spans("mlp", x[:, :piece.rows or 1]))
+            seen.append((piece.first, piece.rows, piece.real, piece.size, counted))
+
+        with scale_rows.real_rows(_role, {"rows": scale_rows.stream((15, local), rank=rank, world=2)}):
+            pieces = scale_rows.stock_pieces(_Layer(marked), "rows", x, lambda whole: whole.split(6),
+                                             any_layer=True)
+            assert pieces is not None and pieces.shared is (marked is not None)
+            pieces.visit(step)
+        return seen
+
+    # 15 rows are stock's calls of 6, 6 and 3. Rank 1 holds the last seven and one pad row.
+    first = [(0, 6, 6, 6, 6), (6, 2, 2, 6, 2), (8, 0, 0, 3, 0)]
+    last = [(0, 0, 0, 6, 0), (0, 4, 4, 6, 4), (4, 4, 3, 3, 3)]
+    for rank, held in enumerate((first, last)):
+        assert visits(rank) == [piece for piece in held if marked is not None or piece[1]]

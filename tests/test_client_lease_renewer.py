@@ -8,6 +8,7 @@ CPU only: the renewer runs against fake handles and no cast leaves the process.
 from __future__ import annotations
 
 import dis
+import os
 import sys
 from types import SimpleNamespace
 
@@ -333,12 +334,13 @@ def test_the_driver_marker_is_not_planted_when_it_cannot_be_proved(monkeypatch):
     assert client_lease.plant_driver_marker(environ) == ""
     assert client_lease.DRIVER_ENV not in environ
     monkeypatch.setattr(proc_identity, "driver_identity", lambda: "4242:99")
-    monkeypatch.setattr(proc_identity, "boot_id", lambda: "boot-here")
+    monkeypatch.setattr(proc_identity, "boot_id", lambda *_args: "boot-here")
     assert client_lease.plant_driver_marker(environ) == "4242:99"
     assert environ[client_lease.DRIVER_ENV] == "4242:99"
-    # The boot the pair belongs to rides beside it, so only this box judges it.
-    assert environ[client_lease.DRIVER_BOOT_ENV] == "boot-here"
-    monkeypatch.setattr(proc_identity, "boot_id", lambda: "")
+    # The boot and the process namespace the pair belongs to ride beside it, so only this
+    # process table judges it: a container shares its host's boot, not its numbers.
+    assert environ[client_lease.DRIVER_BOOT_ENV] == f"boot-here@{os.readlink('/proc/self/ns/pid')}"
+    monkeypatch.setattr(proc_identity, "boot_id", lambda *_args: "")
     client_lease.plant_driver_marker(environ)
     assert client_lease.DRIVER_BOOT_ENV not in environ
 

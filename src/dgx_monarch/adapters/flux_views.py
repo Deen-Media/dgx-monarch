@@ -20,7 +20,9 @@ own code does all of that and the shard sees the stream stock's
 uly2 forward equal to stock's against a real ComfyUI on CPU, in the Flux 1,
 Flux 2 and LongCat layouts, and the FSDP2 wrapped
 model's ``preprocess_token_masks`` call equal to the plain model's with nothing
-gathered (``fsdp_islands.MODULE_FREE_OUTSIDE_FORWARD_CALLS``). cfg-parallel
+gathered (``fsdp_islands.MODULE_FREE_OUTSIDE_FORWARD_CALLS``). ComfyUI 0.47.0
+and later also ask the blocks to run a stream above 16,384 rows in pieces, and
+the sharded blocks take the pieces of the whole stream (``flux_pieces.py``). cfg-parallel
 and data parallelism split the batch, whose rows are the views: a split inside
 one sample raises stock's ``view_grid`` error mid-render, and a split between
 samples runs batch-1 calls no test has compared with one GPU's call. Ring

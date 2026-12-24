@@ -71,9 +71,10 @@ export function activeTopology(workers) {
 // would read as an idle rail. A host whose reading repeats any of the last
 // reading's three stamps (a cached worker row while a render keeps the worker
 // busy) keeps its last rates and its baseline, so the gap never reads as 0
-// followed by a burst. dgxm top does both too, and drops a rate it has kept
-// for longer than the freshness limit in presentation.py.
-export function createRailRateTracker() {
+// followed by a burst. Once that reading is older than `staleMs`, counted on
+// the caller's clock from the poll that first showed it, nobody has read the
+// box since and its rates read null. dgxm top does all of this too.
+export function createRailRateTracker(staleMs) {
     const hosts = new Map();  // host name -> last reading; replaced per poll
     return {
         update(host, rails, stamp, nowMs, readAt, readMono) {
@@ -83,7 +84,11 @@ export function createRailRateTracker() {
             const mono = finite(readMono);
             if (previous && ((at !== null && at === previous.stamp)
                 || (read !== null && read === previous.read)
-                || (mono !== null && mono === previous.mono))) return previous.rates;
+                || (mono !== null && mono === previous.mono))) {
+                if (nowMs - previous.t <= staleMs) return previous.rates;
+                return Object.fromEntries(Object.keys(previous.rates)
+                    .map((dev) => [dev, { rx_gbs: null, tx_gbs: null }]));
+            }
             const span = previous && mono !== null && previous.mono !== null && mono > previous.mono
                 ? mono - previous.mono : null;
             const counters = new Map();

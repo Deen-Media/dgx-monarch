@@ -28,6 +28,7 @@ from .contracts import (
     identifier,
     timestamp,
 )
+from .job_observations import END_EVENTS
 
 # Event payloads name what changed; a field too large for this share of the
 # per-event cap is listed under omitted_fields and read from the snapshot.
@@ -38,6 +39,18 @@ CREATED_EVENT_FIELDS = {"jobs": ("state", "prompt_id", "external", "experiment_i
 # The job keeps the latest per-node progress in node_progress, so receipts
 # keep only the identity that deduplicates each message.
 RECEIPT_OMITTED_DATA: dict[Any, tuple[str, ...]] = {"progress_state": ("nodes",)}
+# Jobs that have not settled come first in a snapshot. The jobs_by_priority index and the
+# snapshot share this text: SQLite uses an index on an expression only for the same expression.
+JOB_PRIORITY = ("CASE WHEN json_extract(document,'$.state') IN "
+                "('submitting','accepted','queued','running','cancel_requested','unknown') THEN 0 ELSE 1 END")
+
+
+def in_project(fields: str) -> str:
+    """SQL for a row that names one project, read as library_values.project_ids reads it; bind the id twice."""
+    legacy = f"json_extract(document,'{fields}.project_id')"
+    return (f"(EXISTS (SELECT 1 FROM json_each(json_extract(document,'{fields}.project_ids')) WHERE value=?) "  # noqa: S608
+            f"OR (json_extract(document,'{fields}.project_ids') IS NULL AND "
+            f"COALESCE(NULLIF({legacy},''),json_extract(document,'{fields}.draft.project_id'))=?))")
 
 
 def private_directory(path: Path) -> Path:
@@ -105,7 +118,7 @@ class Store:
         self.lock = threading.RLock()
         self.db = sqlite3.connect(db_path, check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
-        self.db.executescript("""
+        self.db.executescript(f"""
             PRAGMA journal_mode=WAL;
             PRAGMA synchronous=FULL;
             CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -120,6 +133,8 @@ class Store:
             CREATE INDEX IF NOT EXISTS jobs_by_prompt ON objects(json_extract(document,'$.prompt_id')) WHERE kind='jobs';
             CREATE INDEX IF NOT EXISTS artifacts_by_source ON objects(json_extract(document,'$.source_artifact_id'))
                 WHERE kind='artifacts';
+            CREATE INDEX IF NOT EXISTS objects_by_updated ON objects(kind,updated DESC,id);
+            CREATE INDEX IF NOT EXISTS jobs_by_priority ON objects(kind,{JOB_PRIORITY},updated DESC,id) WHERE kind='jobs';
         """)
         row = self.db.execute("SELECT value FROM meta WHERE key='schema'").fetchone()
         if row is not None and row[0] != "1":
@@ -209,21 +224,11 @@ class Store:
     def upload_copy(self, source_artifact_id: str) -> dict[str, Any] | None:
         """The input copy Send to edit stored of this output, the first if there are several."""
         with self.lock:
-            row = self.db.execute("SELECT document FROM objects WHERE kind='artifacts' "
+            # Named, because objects_by_updated would serve the order by reading every output.
+            row = self.db.execute("SELECT document FROM objects INDEXED BY artifacts_by_source WHERE kind='artifacts' "
                                   "AND json_extract(document,'$.source_artifact_id')=? ORDER BY updated,id LIMIT 1",
                                   (source_artifact_id,)).fetchone()
         return None if row is None else json.loads(row[0])
-
-    def artifacts_for_jobs(self, identities: builtins.list[str]) -> builtins.list[dict[str, Any]]:
-        result: builtins.list[dict[str, Any]] = []
-        with self.lock:
-            for start in range(0, len(identities), 256):
-                batch = identities[start:start + 256]
-                placeholders = ",".join("?" for _ in batch)
-                rows = self.db.execute("SELECT document FROM objects WHERE kind='artifacts' "  # noqa: S608
-                                       f"AND json_extract(document,'$.job_id') IN ({placeholders})", batch).fetchall()
-                result.extend(json.loads(row[0]) for row in rows)
-        return result
 
     def reserve_group(self, kind: str, key: Any, request: Any, value: dict[str, Any],
                       children: builtins.list[dict[str, Any]], *, replace: dict[str, Any] | None = None) -> tuple[dict[str, Any], bool]:
@@ -246,23 +251,68 @@ class Store:
             self._event(f"{kind}.accepted", value["id"], {"state": value.get("state")})
         return value, True
 
-    def save_record(self, kind: str, object_id: str, data: dict[str, Any], revision: Any) -> dict[str, Any]:
+    def _record_revision(self, kind: str, object_id: str, revision: Any) -> int:
+        """Check a saved record's address and the caller's revision; return the stored one, 0 without a record."""
         if kind not in RECORD_KINDS:
             raise StudioError("record_kind", "Unknown record kind.")
         bounded_key(object_id, "record id")
         if type(revision) is not int or revision < 0:
             raise StudioError("revision", "A nonnegative integer revision is required.")
+        row = self.db.execute("SELECT revision FROM objects WHERE kind=? AND id=?", (kind, object_id)).fetchone()
+        return int(row[0]) if row else 0
+
+    def next_revision(self, kind: str, object_id: str, stored: int) -> int:
+        """The revision a write gives a record whose stored one is ``stored``, 0 without a record.
+
+        A record made again under a removed one's id goes on from its last revision, so a page that
+        still shows the removed record can neither save over the new one nor remove it.
+        """
+        row = None if stored else self.db.execute(
+            "SELECT revision FROM objects WHERE kind='removed_records' AND id=?", (f"{kind}/{object_id}",)).fetchone()
+        return (row[0] if row else stored) + 1
+
+    def save_record(self, kind: str, object_id: str, data: dict[str, Any], revision: Any) -> dict[str, Any]:
         with self.lock, self.transaction():
-            old = self.db.execute("SELECT revision FROM objects WHERE kind=? AND id=?", (kind, object_id)).fetchone()
-            if (old[0] if old else 0) != revision:
-                raise StudioError("revision_conflict", "A newer version exists; reload before saving.", 409)
+            old = self._record_revision(kind, object_id, revision)
+            if old != revision:
+                raise StudioError("revision_conflict", "A newer version exists; reload before saving." if old else
+                                  "This record is no longer in the library; save it as a new record.", 409)
             if not old and self.db.execute("SELECT count(*) FROM objects WHERE kind=?", (kind,)).fetchone()[0] >= RECORD_LIMIT:
-                raise StudioError("record_limit", "Export or remove records before adding more.", 409)
+                raise StudioError("record_limit", f"The library holds {RECORD_LIMIT} {kind} records, the most it keeps. "
+                                  f"Remove {kind} records you no longer need in Library, then save again.", 409)
             extensions = self.get(kind, object_id) if old else {}
-            value = {**extensions, "id": object_id, "revision": revision + 1, "data": data}
-            self._put(kind, value, revision + 1)
-            self._event("record.saved", object_id, {"record_kind": kind, "revision": revision + 1})
+            saved = self.next_revision(kind, object_id, old)
+            value = {**extensions, "id": object_id, "revision": saved, "data": data}
+            self._put(kind, value, saved)
+            self._event("record.saved", object_id, {"record_kind": kind, "revision": saved})
         return value
+
+    def delete_record(self, kind: str, object_id: str, revision: Any) -> dict[str, Any]:
+        """Remove one saved record at the revision its owner saw; jobs, outputs and grid runs are not records."""
+        with self.lock, self.transaction():
+            old = self._record_revision(kind, object_id, revision)
+            if not old:
+                raise StudioError("not_found", "Record not found.", 404)
+            if old != revision:
+                raise StudioError("revision_conflict", "A newer version exists; reload before removing.", 409)
+            if kind == "projects":
+                self._refuse_used_project(object_id)
+            self.db.execute("DELETE FROM objects WHERE kind=? AND id=?", (kind, object_id))
+            self._put("removed_records", {"id": f"{kind}/{object_id}"}, revision)
+            self._event("record.removed", object_id, {"record_kind": kind, "revision": revision})
+        return {"id": object_id, "revision": revision, "removed": True}
+
+    def _refuse_used_project(self, project: str) -> None:
+        """Keep a project its members still name: saving one looks the project up."""
+        def named(kinds: Iterable[str], fields: str) -> int:
+            return sum(self.db.execute(f"SELECT count(*) FROM objects WHERE kind=? AND {in_project(fields)}",  # noqa: S608
+                                       (kind, project, project)).fetchone()[0] for kind in kinds)
+
+        records, outputs = named(RECORD_KINDS - {"projects"}, "$.data"), named(("artifacts",), "$")
+        if records or outputs:
+            raise StudioError("project_in_use", f"This project is still in use (saved records: {records}, outputs: {outputs}). "
+                              "Take them out of it first: Edit in Library changes a record's projects, and Output project "
+                              "membership in Gallery changes an output's.", 409)
 
     def create(self, kind: str, value: dict[str, Any]) -> dict[str, Any]:
         value = {**value, "id": value.get("id", identifier())}
@@ -351,7 +401,10 @@ class Store:
             previous_time = old.get("backend_event_timestamp")
             if isinstance(event_time, (int, float)) and not isinstance(event_time, bool):
                 if isinstance(previous_time, (int, float)) and event_time < previous_time:
-                    updates = {}
+                    # A late message changes nothing. An end event is never late: its time is earlier
+                    # when the driver's clock was set back, and it alone names why the job failed.
+                    if event.get("type") not in END_EVENTS:
+                        updates = {}
                 else:
                     updates["backend_event_timestamp"] = event_time
             if old.get("state") in TERMINAL_STATES:

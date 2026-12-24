@@ -471,10 +471,12 @@ def test_every_proc_stop_the_pack_issues_is_registered():
     """Every .stop() call in src, whatever its receiver is called, is listed here.
 
     The one that stops a ProcMesh is mesh_stop.stop_procs' own, which registers
-    first; the others stop a thread or a watcher and take no reason. A new
-    .stop() anywhere, a ProcMesh stop under any name included, fails this.
+    first; the others stop a thread or a watcher and take no reason, or, in
+    qwen_image21.py, raise the refusal that ends a render. A new .stop()
+    anywhere, a ProcMesh stop under any name included, fails this.
     """
     assert sorted(_stop_calls_in_source()) == sorted([
+        ("adapters/qwen_image21.py", "agree_prefix_cache", "cache_agreement.stop()"),
         ("mesh_stop.py", "stop_procs", "procs.stop(reason)"),
         ("monarch_diagnostics.py", "configure", "_EXPORTER.stop()"),
         ("monarch_diagnostics.py", "configure", "_EXPORTER.stop()"),

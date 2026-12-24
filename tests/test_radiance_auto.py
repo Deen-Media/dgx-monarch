@@ -75,6 +75,7 @@ def test_auto_skips_a_cfg_row_the_pair_would_be_refused_on(quant, megapixels, ro
     decision = choose_auto_topology("chroma", quant, megapixels, 2, cfg_value=4.0,
                                     pair_differs=True, cfg_refused=True)
     assert decision.topology.describe() == route and decision.rule.row == row
+    assert decision.sage is False  # row 21's SAGE does not give one GPU's picture
     assert f"cfg2 table row {plain.rule.row} cannot equalize this pair's prompt lengths" \
         in decision.reason
 

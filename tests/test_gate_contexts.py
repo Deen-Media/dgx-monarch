@@ -45,6 +45,25 @@ def test_a_context_is_named_by_its_preset_or_fleet_and_its_residency():
     assert context_label("{not json") == "an unreadable context"
 
 
+def test_studios_gate_report_keeps_the_newest_rows_and_counts_the_ones_it_leaves_out(tmp_path, monkeypatch):
+    from dgx_monarch.gate_ledger import GateLedger
+    from dgx_monarch.studio import management_reports
+
+    rows = [{"key": f"k{index:05d}", "verdict": "PASS", "capability_context": AUTO} for index in range(4100)]
+    monkeypatch.setattr(GateLedger, "entries", lambda self: rows)
+    monkeypatch.setattr(GateLedger, "entries_with_integrity", lambda self: (list(enumerate(rows, 1)), None))
+    monkeypatch.setattr(management_reports.gate_repair, "find_orphans",
+                        lambda entries: ([(line, row, [AUTO]) for line, row in entries], 0))
+    parameters = {"report_dir": str(tmp_path)}
+    report = management_reports.gate_plan("gate.inspect", parameters)
+    assert (len(report["rows"]), report["omitted_rows"]) == (4096, 4)
+    assert (report["rows"][0]["key"], report["rows"][-1]["key"]) == ("k00004", "k04099")
+    repair = management_reports.gate_plan("gate.repair.preview", parameters)
+    assert (repair["rows"][0]["line"], repair["rows"][-1]["line"], repair["omitted_rows"]) == (5, 4100, 4)
+    del rows[4096:]
+    assert management_reports.gate_plan("gate.inspect", parameters)["omitted_rows"] == 0
+
+
 def test_the_gate_list_command_prints_one_line_per_combination_and_context(tmp_path, capsys):
     from types import SimpleNamespace
 

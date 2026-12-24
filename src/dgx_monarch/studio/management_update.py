@@ -354,10 +354,9 @@ class Updates:
                         return await driver.stop_for_update(driver_identity, origin)
                     except QueueRefusal as busy:
                         return "failed", {**refused(busy)[1], "controller_cleaned": await discard()}
-                    except StudioError:
-                        # The service refused the reviewed binding before dispatch.
-                        await discard()
-                        raise
+                    except StudioError as exc:
+                        # The service refused the reviewed binding before dispatch, so nothing was changed.
+                        return "failed", {**refused(exc)[1], "controller_cleaned": await discard()}
 
                 # Hold the checkout lock through dispatch, readback or definite refusal cleanup.
                 state, stop_receipt = await settle(stop())

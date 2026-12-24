@@ -16,6 +16,7 @@ from .. import TORCHMONARCH_PIN
 from ..config import FABRIC_PROFILES, ClusterConfig, load_cluster_config, render_cluster_toml
 from ..constants import DEFAULT_NCCL_MASTER_PORT, DEFAULT_WORKER_PORT
 from ..operator_profiles import ProfileResolution
+from .ask import confirmed
 from .setup_config_fd import close_preserving, read_bounded, unlink_preserving, write_all
 from .setup_config_parent import prepare_config_parent, validate_real_parent
 from .setup_config_types import ConfigMutation as ConfigMutation
@@ -36,7 +37,7 @@ _MIN_PYTHON = (3, 11)
 
 
 def confirm_setup(prompt: str) -> bool:
-    return input(prompt).strip().lower() == "y"
+    return confirmed(prompt)
 
 
 def request_binding(payload: Mapping[str, object]) -> str:

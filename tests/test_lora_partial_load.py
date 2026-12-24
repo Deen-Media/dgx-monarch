@@ -535,6 +535,37 @@ def test_a_lora_less_dynamic_load_is_left_alone_on_one_gpu_and_on_a_pair(install
     assert "pair backup" not in caplog.text
 
 
+def test_a_dynamic_load_reports_no_residency_figure_where_a_classic_one_does(installed):
+    """No figure ComfyUI keeps for a dynamic patcher says what is on the device: a load that
+    staged every large weight read as whole, with a LoRA backup it did not hold."""
+    from dgx_monarch.actor import worker_status
+    from dgx_monarch.actor.model_store import ModelStore
+
+    pytest.importorskip("comfy_aimdo.host_buffer")
+    figures = ("lora_backup_keys", "lora_backup_gib", "model_loaded_weight_gib", "full_load")
+
+    def reported(patcher):
+        store = ModelStore()
+        store.current = SimpleNamespace(
+            active_patcher=patcher, base_patcher=patcher, request_key=("m",), family="wan", quant_kind="bf16",
+            precision_evidence=SimpleNamespace(public=dict), lora_sig=(), unbake=None, slab=None,
+            residency_rung="", base_baked=False)
+        return worker_status._patcher_figures(patcher), store.snapshot()["cond"]["full_load"]
+
+    managed = _lora_less_dynamic_load()
+    assert managed.model.model_lowvram is False and managed.backup  # what the figures were read from
+    managed.loaded_size = lambda: pytest.fail("a status read asked the native loader")
+    assert reported(managed) == (dict.fromkeys(figures), None)
+
+    build, _outputs, cpu = _rig()
+    _root, classic, _active, _held = _whole(build, cpu)
+    whole, full_load = reported(classic)
+    assert whole["full_load"] is True and full_load is True and whole["lora_backup_keys"] == len(classic.backup)
+    classic.partially_unload(cpu, memory_to_free=1e12)
+    part, full_load = reported(classic)
+    assert part["full_load"] is False and full_load is False
+
+
 def test_the_ask_is_comfyuis_batching_threshold_for_the_latent(installed, monkeypatch):
     """1.5 times the first of estimate_memory's two figures (the doubled batch), the free memory from
     which ComfyUI runs cond and uncond in one call; no figure when ComfyUI gives none."""

@@ -47,6 +47,8 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from .restart_words import OTHERS_FIRST, RESTART, START
+
 # The label torchmonarch's own per-host service-id helper uses.
 LABEL = "service"
 # The probe line field and the actor ledger loop record key.
@@ -66,12 +68,13 @@ _VERSION = re.compile(r"[0-9][0-9A-Za-z.+!_-]{0,63}")
 # meaning they have for the listener generation.
 BARE = "bare"                # the holder's loop record has no id: an older release serves the bare URL
 UNPUBLISHED = "unpublished"  # no loop record names the process holding the listener
+OTHER_BOOT = "other_boot"    # the loop record is another machine's, or from before this one last started
 MALFORMED = "malformed"      # the holder's record carries something that is not an id
 UNREADABLE = "unreadable"    # the ledger file would not read
 NONE = "none"                # nothing holds the listener
 UNKNOWN = "unknown"          # the probe could not tell who holds it, or did not answer
 # Readings that are facts about the loop, as against a probe that saw nothing.
-DEFINITE = frozenset({BARE, UNPUBLISHED, MALFORMED})
+DEFINITE = frozenset({BARE, UNPUBLISHED, OTHER_BOOT, MALFORMED})
 # The wait after the throwaway message: enough for the link to reconnect, be
 # refused and be replaced. Monarch retried its reconnects about once a second
 # in the 2026-10-15 CPU logs.
@@ -144,21 +147,27 @@ def problem(fields: Mapping[str, Any]) -> tuple[str, str]:
     value = str(fields.get(FIELD, ""))
     if value == NONE or fields.get("gen") == NONE:
         return ("nothing holds its listener",
-                "start the Worker services (`dgxm up`), then render again")
+                f"{START} to start the Worker services, then render again")
     if value == BARE:
         return ("its loop runs an older release that serves the bare address",
-                "run the Worker services on this driver's release (`dgxm update`, or "
+                f"{OTHERS_FIRST}, then run the Worker services on this driver's release (`dgxm update`, or "
                 "`dgxm restart` on a plain install; for Workers in release slots see "
                 "docs/TROUBLESHOOTING.md #118), then render again")
+    if value == OTHER_BOOT:
+        return ("the loop record in its home folder is from another machine, or from before this one last "
+                "started (other_boot)",
+                "render again, which reads the record again. If it repeats, look whether two hosts share one "
+                "home folder: each then overwrites the other's loop record and Worker unit, and no restart "
+                f"helps, so give each host a home folder of its own, {START}. With separate home "
+                "folders, the Worker there cannot write its record, and its log says so: check that "
+                "`~/.local/state/dgx-monarch` on that host is writable and its disk has room")
     if value in (UNPUBLISHED, MALFORMED):
         return (f"no loop record publishes the id of the process holding its listener ({value})",
-                "render again, which reads the id again; if it repeats, restart the "
-                "Worker services (`dgxm restart`)")
+                f"render again, which reads the id again; if it repeats, {RESTART}")
     if value == UNREADABLE:
         return ("its actor ledger file would not read (unreadable)",
                 "check that `~/.local/state/dgx-monarch/actor-procs.json` on that host is a "
-                "readable JSON file, then render again; if it repeats, restart the Worker "
-                "services (`dgxm restart`)")
+                f"readable JSON file, then render again; if it repeats, {RESTART}")
     error = fields.get("error") or (value if value else "no reading")
     return (f"the probe did not read it ({error})",
             "fix the host or ssh fault, then render again")
@@ -193,7 +202,7 @@ def version_problem(reading: str, driver: str) -> tuple[str, str] | None:
                         f"is the newer side, {_workers_to_driver(driver)}; if the Workers are, "
                         f"{_DRIVER_TO_WORKERS}; then render again")
     return (f"the probe could not read the torchmonarch version its Worker loop runs ({reading})",
-            "render again; if it repeats, restart the Worker services (`dgxm restart`)")
+            f"render again; if it repeats, {RESTART}")
 
 
 # What brings a driver that runs the older release to its Workers' release.
@@ -207,7 +216,7 @@ def _workers_to_driver(driver: str) -> str:
     A verified update refuses while the Workers differ from the driver's
     checkout, so it is not the way back from a driver that moved alone.
     """
-    return (f"bring the Workers to it: on plain source directories install torchmonarch "
+    return (f"{OTHERS_FIRST}, then bring the Workers to it: on plain source directories install torchmonarch "
             f"{driver} into the Python cluster.toml names (`<python> -m pip install --no-deps "
             f"torchmonarch=={driver}`) and run `dgxm restart`, which syncs this driver's source "
             f"to them; in release slots use the forward repair in {UPDATE_ENTRY}, because "

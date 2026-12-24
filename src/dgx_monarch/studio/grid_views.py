@@ -54,7 +54,8 @@ def live_view(store: Store, value: dict[str, Any]) -> dict[str, Any]:
                                         "json_extract(document,'$.retry_runtime') "
                                         f"FROM objects WHERE kind='jobs' AND id IN ({placeholders})", batch):
                 jobs[row[0]] = {"state": row[1], "prompt_id": row[2], "retry_runtime": row[3]}
-            for row in store.db.execute("SELECT id,json_extract(document,'$.job_id') FROM objects "  # noqa: S608
+            # Named, because for several jobs SQLite would otherwise read every stored output.
+            for row in store.db.execute("SELECT id,json_extract(document,'$.job_id') FROM objects INDEXED BY artifacts_by_job "  # noqa: S608
                                         f"WHERE kind='artifacts' AND json_extract(document,'$.job_id') IN ({placeholders})", batch):
                 artifacts.setdefault(row[1], []).append(row[0])
     full = not value.get("summary")

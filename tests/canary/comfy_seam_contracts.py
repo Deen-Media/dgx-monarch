@@ -284,6 +284,16 @@ before ComfyUI 0.45.0 the MiniMax-H3-Image seams say the model is absent
  75. extra model folders      the yaml and the output folders ComfyUI's main.py
                               adds to the model search, which a Worker, whose
                               start runs no main.py, adds itself
+ 76. flux row pieces          the projections and MLP stock's FLUX blocks run
+                              in pieces with background tokens dropped, and
+                              its one call to normalize and rotate q and k,
+                              which the sharded blocks take from the whole
+                              stream
+ 77. ltx noise mask nodes     the inputs a video latent and a mask pass through
+                              to reach a sampler, the nodes that replace or
+                              drop the mask, and the keys that tell LTX 2.3
+                              from LTXV and name an IC-LoRA's guide reduction,
+                              which the loader's LTX price reads
 
 Runs in the comfy-canary workflow against comfy master and the newest
 release, and as a pytest wherever comfy is importable (COMFYUI_DIR or
@@ -9005,11 +9015,13 @@ _ROW_LIMIT_SITES: dict[tuple[str, str], str] = {
         "kandinsky5.py cuts the query and key there (releases through 0.49.3)",
     ("comfy/ldm/minimax/model.py", "DiTBlock.forward"):
         "minimax_h3.py cuts the whole packed stream there (0.48.0 and later)",
-    # From 0.47.0, and only when background tokens are dropped. The sharded FLUX
-    # forwards leave these cuts to stock's blocks, on the rank's own rows.
-    ("comfy/ldm/flux/layers.py", "chunk_tokens"): "the limit the two blocks below read",
-    ("comfy/ldm/flux/layers.py", "DoubleStreamBlock.forward"): "the image q|k|v and MLP",
-    ("comfy/ldm/flux/layers.py", "SingleStreamBlock.forward"): "both projections",
+    # From 0.47.0, and only when background tokens are dropped.
+    ("comfy/ldm/flux/layers.py", "chunk_tokens"):
+        "the limit the two blocks below read, which flux_pieces.py asks for the whole stream",
+    ("comfy/ldm/flux/layers.py", "DoubleStreamBlock.forward"):
+        "flux_pieces.py cuts the whole image stream there: its q|k|v projection and MLP",
+    ("comfy/ldm/flux/layers.py", "SingleStreamBlock.forward"):
+        "flux_pieces.py cuts the whole joint stream there: both projections",
     # No layer runs in pieces at these.
     ("comfy/ldm/kandinsky5/model.py", "Kandinsky5.rope_encode_3d"):
         "the RoPE scale of a large grid",
@@ -9227,6 +9239,174 @@ def _assert_stock_row_pieces_seam() -> None:
         "same rows (adapters/scale_rows.stock_pieces); then add the place to _ROW_LIMIT_SITES")
 
 
+def _assert_flux_row_pieces_seam() -> None:
+    """Where stock's FLUX blocks run in pieces, which the sharded blocks repeat.
+
+    With background tokens dropped, ComfyUI 0.47.0 and later run the image
+    projection and MLP of a double block, and both projections of a single one,
+    over ``CHUNK_TOKENS`` rows at a time once the stream is longer, and rotate q
+    and k in the call that normalizes them. ``flux_pieces.py`` does the same with
+    the pieces of the whole stream. Pinned here, at 16,384 rows, one more, and a
+    long stream's, on the block layouts of Flux 1 and Flux 2: (a) each Linear of
+    a stock block sees the rows that rule gives, and all of them in one call
+    without the flag; (b) the bound block on one rank sees the same rows,
+    launches the fused norm at the same rows and returns the same bits, with
+    plain weights and under the shared activation scale; (c) the same in float16
+    with weights that overflow it, which stock limits at the end of both blocks,
+    and with an output patch that reads the image rows a double block names. An
+    older ComfyUI cuts nothing, and neither may the bound block.
+    """
+    import copy
+    from contextlib import nullcontext
+
+    import comfy.ops
+    import comfy.quant_ops
+    import torch
+    from comfy.ldm.flux import layers
+
+    from dgx_monarch.adapters import adaln_parity_blocks as parity
+    from dgx_monarch.adapters import quant_activation_scale as shared_scale
+    from dgx_monarch.adapters import scale_rows
+    from dgx_monarch.adapters.flux_family import FLUX_SCALE_ROLES
+
+    kitchen, width, words = comfy.quant_ops.ck, 16, 3
+    limit = getattr(layers, "CHUNK_TOKENS", None)
+
+    def attend(q, k, v, pe=None, mask=None, transformer_options=None, preferred_attention=None):
+        # Stands for the kernel, linear in the rows; it is told whether q and k came rotated.
+        q, k, v = (operand.take() for operand in (q, k, v))
+        out = q * 0.5 + k * 0.25 + v.mean(2, keepdim=True) + (pe is None)
+        return out.transpose(1, 2).flatten(2)
+
+    def model_of(layout):
+        options = {"mlp_ratio": 1.0, "operations": comfy.ops.disable_weight_init,
+                   "dtype": torch.float32, "device": "cpu", **layout}
+        model = torch.nn.Module()
+        model.double_blocks = torch.nn.ModuleList([layers.DoubleStreamBlock(width, 2, **options)])
+        model.single_blocks = torch.nn.ModuleList([layers.SingleStreamBlock(width, 2, **options)])
+        generator = torch.Generator().manual_seed(5)
+        with torch.no_grad():
+            for parameter in model.parameters():
+                parameter.copy_(torch.randn(parameter.shape, generator=generator) * 0.2)
+        return model.requires_grad_(False)
+
+    def overflowing(model):
+        """A float16 copy whose text stream and joint stream pass that type's range."""
+        model = copy.deepcopy(model).half()
+        for last in (model.double_blocks[0].txt_mlp[-1], model.single_blocks[0].linear2):
+            last.weight.mul_(80_000)
+        return model
+
+    def halve_image(attn, extra):
+        # The options of a single block name no image rows here.
+        first, stop = extra.get("img_slice", (0, attn.shape[1]))
+        return torch.cat((attn[:, :first], attn[:, first:stop] * 0.5, attn[:, stop:]), 1)
+
+    def bound_copy(model, shared):
+        model = copy.deepcopy(model)
+        if shared:
+            for part in model.modules():
+                if isinstance(part, torch.nn.Linear):
+                    part.layout_type = "TensorCoreNVFP4Layout"
+            shared_scale.install(model, {"ulysses": 2}, family="canary",
+                                 reducers={"sp": lambda value: value})
+        for block in (*model.double_blocks, *model.single_blocks):
+            assert parity.bind_flux_norm_parity(block), "flux row pieces seam: a block did not bind"
+        return model
+
+    def run(model, rows, given, bound):
+        """The three outputs, the rows each Linear on a stream saw, and the fused norm's."""
+        def scope(**counts):
+            if not bound:
+                return nullcontext()
+            return scale_rows.real_rows(FLUX_SCALE_ROLES, {
+                name: scale_rows.stream((count, count), rank=0, world=1)
+                for name, count in counts.items()})
+
+        def options(**counts):
+            return parity.with_norm_rows(dict(given), **counts) if bound else dict(given)
+
+        generator = torch.Generator().manual_seed(rows)
+        dtype = model.single_blocks[0].linear1.weight.dtype
+        x = torch.randn(1, rows, width, generator=generator).to(dtype)
+        vec = torch.randn(1, width, generator=generator).to(dtype)
+        mods = [layers.ModulationOut(*torch.randn(3, 1, 1, width, generator=generator).to(dtype))
+                for _ in range(5)]
+        turn = layers.EmbedND(width // 2, 10_000, [width // 2])(torch.arange(float(rows)).view(1, rows, 1))
+        (double,), (single,) = model.double_blocks, model.single_blocks
+        seen: dict[str, list[int]] = {}
+        launches: list[int] = []
+
+        def launch(value, *args, **kwargs):
+            launches.append(value.shape[1])
+            return adaln(value, *args, **kwargs)
+
+        hooks = [part.register_forward_pre_hook(
+                     lambda _module, args, name=name: seen.setdefault(name, []).append(args[0].shape[1]))
+                 for name, part in model.named_modules()
+                 if isinstance(part, torch.nn.Linear) and FLUX_SCALE_ROLES(name) is not None]
+        adaln, attention = kitchen.adaln, layers.attention
+        kitchen.adaln, layers.attention = launch, attend
+        try:
+            with torch.no_grad():
+                with scope(image=rows - words, text=words):
+                    img, txt = double(
+                        img=x[:, words:].clone(), txt=x[:, :words].clone(),
+                        vec=vec if double.modulation else (tuple(mods[:2]), tuple(mods[2:4])), pe=turn,
+                        transformer_options=options(img=rows - words, txt=words))
+                with scope(joint=rows):
+                    joint = single(x.clone(), vec=vec if single.modulation else mods[4], pe=turn,
+                                   transformer_options=options(joint=rows))
+        finally:
+            kitchen.adaln, layers.attention = adaln, attention
+            for hook in hooks:
+                hook.remove()
+        return (img, txt, joint), seen, launches
+
+    layouts = {"Flux 1": {}, "Flux 2": {"modulation": False, "mlp_silu_act": True}}
+    switch = os.environ.pop(shared_scale.ENABLE_ENV, None)
+    try:
+        for family, layout in layouts.items():
+            plain, cuts = model_of(layout), {"chunk_tokens": True}
+            for model, rows, given in (
+                    (plain, 16_384, cuts), (plain, 16_385, cuts), (plain, 40_001, cuts), (plain, 40_001, {}),
+                    (overflowing(plain), 40_001,
+                     {**cuts, "patches": {"attn1_output_patch": [halve_image]}})):
+                stock, seen, launches = run(model, rows, given, bound=False)
+                if model is not plain:
+                    assert all((out.abs() == 65_504).any() for out in stock[1:]), (
+                        f"flux row pieces seam: {family}'s blocks no longer end a float16 stream "
+                        "that overflows at 65504, as flux_pieces.py does")
+                streams = {name: {"image": rows - words, "text": words, "joint": rows}[
+                               FLUX_SCALE_ROLES(name)] for name in seen}
+                assert len(set(streams.values())) == 3, (
+                    f"flux row pieces seam: {family}'s blocks ran a stream's Linears nowhere: {streams}")
+                for name, counts in seen.items():
+                    held = streams[name]
+                    cut = ("chunk_tokens" in given and limit is not None and held > limit
+                           and not name.endswith("img_attn.proj"))
+                    want = [part.numel() for part in torch.empty(held, device="meta").split(
+                        limit if cut else held)]
+                    assert counts == want, (
+                        f"flux row pieces seam: {family} runs {name} on {counts} rows of {held}, "
+                        f"where the sharded blocks expect {want}. An NVFP4 layer takes one "
+                        "activation scale a piece, so flux_pieces.py must cut the whole stream "
+                        "where stock does")
+                for shared in (False, True):
+                    ours, ours_seen, ours_launches = run(
+                        bound_copy(model, shared), rows, given, bound=True)
+                    assert (ours_seen, ours_launches) == (seen, launches), (
+                        f"flux row pieces seam: at {rows} rows the bound {family} blocks run "
+                        f"{ours_seen} and the fused norm on {ours_launches} where stock's run "
+                        f"{seen} and {launches}")
+                    assert all(map(torch.equal, ours, stock)), (
+                        f"flux row pieces seam: at {rows} rows the bound {family} blocks no "
+                        "longer return stock's bits")
+    finally:
+        if switch is not None:
+            os.environ[shared_scale.ENABLE_ENV] = switch
+
+
 def _assert_managed_node_cleanup_seam() -> None:
     """A comfy-managed Worker ends a sample as ComfyUI's executor ends a node.
 
@@ -9316,6 +9496,104 @@ def _assert_extra_model_folders_seam() -> None:
         "extra model folders seam: main.py adds the output folders before it reads the yaml")
 
 
+def _assert_ltx_noise_mask_nodes_seam() -> None:
+    """The loader's LTX price finds a noise mask by ComfyUI's own node and input names.
+
+    ``ltx25_noise_mask`` walks from a sampler's latent back to its canvas. A renamed node
+    or input, or a new LTX node that takes a latent and returns one, would end that walk
+    early, and the timestep rows a painted mask makes every rank hold would go uncounted.
+    ``ltx25_cfg_pair`` walks from the CFG guider back to the two texts in the same way, and
+    past a renamed node it would count one clip where a rank holds two.
+    """
+    import nodes
+    import torch
+    from comfy.model_detection import detect_unet_config
+    from comfy_extras import (
+        nodes_custom_sampler,
+        nodes_images,
+        nodes_logic,
+        nodes_lt,
+        nodes_lt_audio,
+        nodes_lt_keyframes,
+        nodes_lt_upsampler,
+        nodes_mask,
+        nodes_post_processing,
+    )
+
+    from dgx_monarch import ltx25_activation, ltx25_cfg_pair, ltx25_noise_mask
+
+    def inputs_of(cls) -> dict:
+        found: dict = {}
+        for section in cls.INPUT_TYPES().values():
+            if isinstance(section, dict):
+                found.update({name: spec[0] if isinstance(spec, tuple) else spec for name, spec in section.items()})
+        return found
+
+    known = dict(nodes.NODE_CLASS_MAPPINGS)
+    ltx_nodes = {}
+    for module in (nodes_custom_sampler, nodes_images, nodes_logic, nodes_lt, nodes_lt_audio,
+                   nodes_lt_keyframes, nodes_lt_upsampler, nodes_mask, nodes_post_processing):
+        for cls in vars(module).values():
+            if inspect.isclass(cls) and cls.__module__ == module.__name__ and "define_schema" in vars(cls):
+                name = cls.define_schema().node_id
+                known[name] = cls
+                if module in (nodes_lt, nodes_lt_keyframes, nodes_lt_upsampler):
+                    ltx_nodes[name] = cls
+
+    for name, latent in ltx25_noise_mask.LTX_LATENT_INPUTS.items():
+        assert name in known, f"ltx noise mask nodes seam: ComfyUI has no {name}"
+        assert inputs_of(known[name]).get(latent) == "LATENT", (
+            f"ltx noise mask nodes seam: {name} takes no latent on {latent!r}, but {inputs_of(known[name])}")
+    for name in ("KSampler", "KSamplerAdvanced", "SamplerCustom", "SamplerCustomAdvanced"):
+        assert inputs_of(known[name]).get("latent_image") == "LATENT", (
+            f"ltx noise mask nodes seam: {name} takes no latent_image")
+    for name, cls in ltx_nodes.items():
+        if "LATENT" in inputs_of(cls).values() and "LATENT" in cls.RETURN_TYPES:
+            assert name in ltx25_noise_mask.LTX_LATENT_INPUTS, (
+                f"ltx noise mask nodes seam: {name} takes a latent and returns one, and the walk does not know it")
+        elif "LATENT" in cls.RETURN_TYPES:
+            assert name in ltx25_activation.LTX_VIDEO_CANVAS_CLASSES, (
+                f"ltx noise mask nodes seam: {name} is a canvas the price misses")
+    for name in ltx25_noise_mask.LTX_EVEN_MASK_SOURCES:
+        assert name in known and not {"MASK", "IMAGE"} & set(inputs_of(known[name]).values()), (
+            f"ltx noise mask nodes seam: {name} no longer makes its plane from numbers alone")
+    for name, prefix in ltx25_noise_mask.LTX_EVEN_MASK_KEEPERS.items():
+        assert name in known and any(key.startswith(prefix) for key in inputs_of(known[name])), (
+            f"ltx noise mask nodes seam: {name} reads no input that starts with {prefix!r}")
+    for name in ltx25_noise_mask._SWITCHES:
+        assert {"switch", "on_true", "on_false"} <= set(inputs_of(known[name])), (
+            f"ltx noise mask nodes seam: {name} has other inputs")
+    for name, wanted in {"SetLatentNoiseMask": {"mask"}, "VAEEncodeForInpaint": {"mask"},
+                         "LTXVImgToVideoInplace": {"bypass"},
+                         "LTXVAddGuide": {"iclora_parameters"}, "LTXVAddLatentGuide": {"guiding_latent"},
+                         "GetICLoRAParameters": {"iclora_model"}, "LoraLoaderModelOnly": {"lora_name"},
+                         "CLIPTextEncode": {"text", "clip"}, "ConditioningZeroOut": {"conditioning"},
+                         "KSamplerSelect": {"sampler_name"}}.items():
+        assert wanted <= set(inputs_of(known[name])), (
+            f"ltx noise mask nodes seam: {name} lacks {wanted}, it has {inputs_of(known[name])}")
+    for name in ltx25_cfg_pair.LTX_PAIR_NODES:
+        taken, returned = inputs_of(known[name]), known[name].RETURN_TYPES
+        assert taken.get("positive") == taken.get("negative") == "CONDITIONING" == returned[0] == returned[1], (
+            f"ltx noise mask nodes seam: {name} no longer takes and returns the prompt and the negative")
+    for name in (*ltx25_cfg_pair.LTX_TEXT_LOADERS, *ltx25_cfg_pair.LTX_CLIP_KEEPERS):
+        assert name in known, f"ltx noise mask nodes seam: ComfyUI has no {name}"
+    # What ends the walk: a set mask and a freeze replace the mask before them, and the upsampler drops it.
+    painted = torch.ones(1, 1, 8, 8)
+    painted[..., :4] = 0
+    latent = {"samples": torch.zeros(1, 128, 2, 4, 4), "noise_mask": painted}
+    frozen = nodes_lt_keyframes.LTXVFreezeLatent.execute(latent).result[0]["noise_mask"]
+    assert bool((frozen == frozen.flatten()[0]).all()), (
+        "ltx noise mask nodes seam: Freeze Latent no longer writes an even mask")
+    replaced = known["SetLatentNoiseMask"]().set_mask(latent, torch.zeros(1, 8, 8))[0]["noise_mask"]
+    assert not replaced.any(), "ltx noise mask nodes seam: SetLatentNoiseMask no longer replaces the mask"
+    assert 'pop("noise_mask"' in inspect.getsource(nodes_lt_upsampler), (
+        "ltx noise mask nodes seam: the latent upsampler no longer drops the mask")
+    assert "audio_adaln_single.linear.weight" in inspect.getsource(detect_unet_config), (
+        "ltx noise mask nodes seam: ComfyUI tells LTX 2.3 from LTXV by another key now")
+    assert "reference_downscale_factor" in inspect.getsource(nodes_lt), (
+        "ltx noise mask nodes seam: an IC-LoRA states its guide's reduction under another key now")
+
+
 SEAMS: tuple[tuple[str, Callable[[], None]], ...] = (
     ("sampler callback", _assert_sampler_callback_seam),
     ("packed latent layout", _assert_packed_latent_layout_seam),
@@ -9392,6 +9670,8 @@ SEAMS: tuple[tuple[str, Callable[[], None]], ...] = (
     ("stock row pieces", _assert_stock_row_pieces_seam),
     ("managed node clean-up", _assert_managed_node_cleanup_seam),
     ("extra model folders", _assert_extra_model_folders_seam),
+    ("flux row pieces", _assert_flux_row_pieces_seam),
+    ("ltx noise mask nodes", _assert_ltx_noise_mask_nodes_seam),
 )
 
 

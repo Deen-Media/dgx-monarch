@@ -1,7 +1,12 @@
 """dgxm CLI surface: help, version, config plumbing (no cluster needed)."""
+import contextlib
+import http.server
+import json
+import select
 import signal
 import subprocess
 import sys
+import threading
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace
@@ -173,11 +178,9 @@ def test_a_day_is_still_accepted(monkeypatch):
 @pytest.mark.parametrize("command", [
     ["gate"], ["top"], ["update"], ["update", "--verify"], ["diagnostics", "--output", "capture.json"]])
 def test_an_explicit_host_must_be_host_and_port(monkeypatch, capsys, command, host):
-    import urllib.request
+    from dgx_monarch.cli import diagnostics_command, legacy_update, loopback_http
 
-    from dgx_monarch.cli import diagnostics_command, legacy_update
-
-    monkeypatch.setattr(urllib.request, "urlopen", lambda *_a, **_kw: pytest.fail("a request was sent"))
+    monkeypatch.setattr(loopback_http, "urlopen", lambda *_a, **_kw: pytest.fail("a request was sent"))
     monkeypatch.setattr(legacy_update, "run", lambda *_a, **_kw: pytest.fail("the update ran"))
     monkeypatch.setattr(cli, "_require_config", lambda _args: pytest.fail("the update read its config"))
     monkeypatch.setattr(diagnostics_command, "run", lambda *_a, **_kw: pytest.fail("the capture ran"))
@@ -198,9 +201,8 @@ def test_the_gate_closes_every_response_and_times_its_wait_on_the_monotonic_cloc
     import io
     import json
     import time
-    import urllib.request
 
-    from dgx_monarch.cli import gate_last
+    from dgx_monarch.cli import gate_last, loopback_http
 
     opened: list[io.BytesIO] = []
     polls = 0
@@ -223,7 +225,7 @@ def test_the_gate_closes_every_response_and_times_its_wait_on_the_monotonic_cloc
         opened.append(stream)
         return stream
 
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(loopback_http, "urlopen", urlopen)
     monkeypatch.setattr(gate_last, "latest_entry", lambda _history: ("p", {}))
     monkeypatch.setattr(gate_last, "source_graph", lambda _entry: {})
     monkeypatch.setattr(gate_last, "identity_gate", lambda _graph, _run: ({}, {"1": {}}))
@@ -274,8 +276,8 @@ def test_verified_update_default_tracks_the_remote_default_branch(monkeypatch):
     assert seen == ["origin/HEAD"]
 
 
-@pytest.mark.parametrize("outcome", [False, None])
-def test_init_propagates_worker_setup_failure(monkeypatch, tmp_path, outcome):
+@pytest.mark.parametrize(("outcome", "code"), [(False, 1), (None, 75)])
+def test_init_propagates_worker_setup_failure(monkeypatch, tmp_path, outcome, code):
     monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
     answers = iter([
         "worker", "192.0.2.2", "1", "",  # one host
@@ -285,9 +287,92 @@ def test_init_propagates_worker_setup_failure(monkeypatch, tmp_path, outcome):
     monkeypatch.setattr("builtins.input", lambda _prompt="": next(answers))
     monkeypatch.setattr(cli.lifecycle, "install_systemd", lambda _config: outcome)
     dest = tmp_path / "cluster.toml"
-    assert cli.cmd_init(SimpleNamespace(config=str(dest))) == 1
+    assert cli.cmd_init(SimpleNamespace(config=str(dest))) == code
     assert dest.is_file()
     assert dest.stat().st_mode & 0o777 == 0o600
+
+
+NO_ANSWER = [
+    pytest.param(EOFError(), id="at its end"),
+    pytest.param(RuntimeError("input(): lost sys.stdin"), id="closed"),
+    pytest.param(OSError(9, "Bad file descriptor"), id="write only, as nohup gives it"),
+]
+
+
+def _answers(monkeypatch, *given, then):
+    """Answer the questions in order; the one after the last gets the error that ``input`` raises."""
+    answers = iter(given)
+
+    def read(_prompt=""):
+        for answer in answers:
+            return answer
+        raise then
+
+    monkeypatch.setattr("builtins.input", read)
+
+
+@pytest.mark.parametrize("error", NO_ANSWER)
+@pytest.mark.parametrize("given", [
+    (), ("worker", "192.0.2.2", "1", "", "", "", "", ""),
+    ("worker", "192.0.2.2", "1", "", "", "", "", "", "trusted_fabric"),
+], ids=["first question", "acknowledgement", "overwrite"])
+def test_init_that_can_read_no_answer_writes_nothing_and_says_so(monkeypatch, tmp_path, capsys, given, error):
+    dest = tmp_path / "cluster.toml"
+    dest.write_text("# the earlier good config\n")
+    _answers(monkeypatch, *given, then=error)
+    assert cli.cmd_init(SimpleNamespace(config=str(dest))) == 2
+    assert dest.read_text() == "# the earlier good config\n"
+    assert "aborted: no answer could be read, so nothing was written" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("error", NO_ANSWER)
+@pytest.mark.parametrize("last", [(), ("n",)], ids=["install", "start"])
+def test_init_that_can_read_no_answer_after_writing_keeps_the_config_and_starts_nothing(
+        monkeypatch, tmp_path, capsys, last, error):
+    for name in ("install_systemd", "up"):
+        monkeypatch.setattr(cli.lifecycle, name, lambda _config: pytest.fail("nobody asked for a Worker"))
+    dest = tmp_path / "cluster.toml"
+    _answers(monkeypatch, "worker", "192.0.2.2", "1", "", "", "", "", "", "trusted_fabric", *last, then=error)
+    assert cli.cmd_init(SimpleNamespace(config=str(dest))) == 2
+    from dgx_monarch.config import load_cluster_config
+
+    assert [host.name for host in load_cluster_config(dest).hosts] == ["worker"]
+    out = capsys.readouterr().out
+    assert f"no answer could be read: {dest} is written, and no worker service was installed or started" in out
+    assert "nothing was written" not in out
+
+
+@pytest.mark.parametrize("error", NO_ANSWER)
+def test_a_question_that_yes_answers_beforehand_reads_no_answer_as_no(monkeypatch, tmp_path, capsys, error):
+    """The verified update, guided setup and the config repair. The update said "an operation failed"."""
+    from dgx_monarch.cli import doctor_repair, setup_config_io, update_command
+
+    _answers(monkeypatch, then=error)
+    staged = SimpleNamespace(target_sha="a" * 40, version=__version__, torchmonarch_pin=TORCHMONARCH_PIN,
+                             worker_releases_staged=2)
+    config = tmp_path / "cluster.toml"
+    config.write_text('[cluster]\ntransport_security = "trusted_fabric"\n\n'
+                      '[[hosts]]\nname = "worker"\naddress = "tcp://192.0.2.2:26600"\n')
+    config.chmod(0o644)
+    for ask in (
+        lambda: update_command.SystemUpdateOps.confirm(None, staged),
+        lambda: setup_config_io.confirm_setup("apply? "),
+        lambda: doctor_repair.run_config_permission_repair(
+            config, receipt_path=tmp_path / "receipt.json", output=sys.stdout)[0],
+    ):
+        assert ask() is False
+        assert "no answer could be read, which counts as no" in capsys.readouterr().err
+    assert config.stat().st_mode & 0o777 == 0o644
+
+
+def test_every_question_is_asked_where_a_missing_answer_is_handled():
+    """A bare ``input`` ends in a traceback, or in a text about something else, when stdin gives no answer."""
+    import ast
+
+    folder = Path(cli.__file__).resolve().parent
+    asking = {path.name for path in folder.glob("*.py") for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+              if isinstance(node, ast.Name) and node.id == "input"}
+    assert asking == {"ask.py"}
 
 
 def test_init_does_not_self_attest_an_unconfirmed_trusted_fabric(monkeypatch, tmp_path):
@@ -315,6 +400,46 @@ def test_legacy_init_asks_again_for_a_host_name_the_loader_refuses(monkeypatch, 
 
     assert "must not contain '@'" in capsys.readouterr().out
     assert [host.name for host in load_cluster_config(dest).hosts] == ["worker"]
+
+
+@pytest.mark.parametrize("way", ["up", "install"])
+@pytest.mark.parametrize("started", [False, None, True, "not asked"])
+@pytest.mark.parametrize("earlier", [False, True])
+def test_legacy_init_ends_with_the_next_step_that_fits(monkeypatch, tmp_path, capsys, earlier, started, way):
+    """A new installation has no Worker to end. Behind an earlier config some may run, and `dgxm up` restarts them.
+
+    When init has just started the Workers itself, it advises no second start. A start that did
+    not confirm its end (None) may still finish, so init calls it neither done nor failed, and
+    exits as `dgxm up` does.
+    """
+    from dgx_monarch.restart_words import OTHERS_FIRST
+
+    dest = tmp_path / "cluster.toml"
+    if earlier:
+        dest.write_text("# the earlier config\n")
+        dest.chmod(0o600)
+    answers = iter([
+        "worker", "192.0.2.2", "1", "", "", "", "", "", "trusted_fabric", *(["y"] if earlier else []),
+        *(["n", "n"] if started == "not asked" else ["y"] if way == "install" else ["n", "y"]),
+    ])
+    asked = []
+    monkeypatch.setattr("builtins.input", lambda prompt="": (asked.append(prompt), next(answers))[1])
+    monkeypatch.setattr(cli.lifecycle, "up" if way == "up" else "install_systemd", lambda _config: started)
+    assert cli.cmd_init(SimpleNamespace(config=str(dest))) == {False: 1, None: 75}.get(started, 0)
+    last = capsys.readouterr().out.splitlines()[-1]
+    first = f"{OTHERS_FIRST}, then " if earlier else ""
+    active = "worker services already run" if way == "up" else "systemd worker units are already active"
+    assert last == {
+        False: f"worker setup failed; fix the error above, then {first}run `dgxm install-service` or `dgxm up`",
+        None: "the worker start is not confirmed and may still finish; read `dgxm status` before you start it again",
+        "not asked": f"next: {first}dgxm up && dgxm doctor && dgxm status",
+        True: f"next: dgxm doctor && dgxm status (the {active})",
+    }[started]
+    # Either yes starts a loop that already runs again, whichever config it came from.
+    questions = [prompt for prompt in asked if "now" in prompt]
+    assert len(questions) == (1 if way == "install" and started != "not asked" else 2)
+    assert all("a Worker that already runs is restarted, which ends every render on it" in prompt
+               for prompt in questions)
 
 
 def test_legacy_init_checks_the_whole_config_before_replacing_a_good_one(monkeypatch, tmp_path, capsys):
@@ -574,27 +699,28 @@ def test_ctrl_c_ends_a_command_with_one_line_and_by_the_signal_itself():
 
 
 @pytest.mark.parametrize(
-    ("timeout_s", "polls", "code", "poll_timeouts", "sleeps"),
+    ("timeout_s", "polls", "code", "poll_timeouts", "poll_ends", "sleeps"),
     [
         # An empty poll leaves 0.2 s of a 1 s budget: one short sleep and no later request.
-        (1, [(0.8, False)], 2, [1.0], [0.2]),
+        (1, [(0.8, False)], 2, [1.0], [1.0], [0.2]),
         # A success that arrives after the budget does not count.
-        (1, [(1.05, True)], 2, [1.0], []),
+        (1, [(1.05, True)], 2, [1.0], [1.0], []),
         # The second poll waits only for what is left.
-        (5, [(0.4, False), (0.5, True)], 0, [5.0, 1.6], [3.0]),
+        (5, [(0.4, False), (0.5, True)], 0, [5.0, 1.6], [5.0, 1.6], [3.0]),
         # The last poll still waits for its answer when the budget ends: that is the timeout, not a lost driver.
-        (4, [(0.6, False), (0.6, True)], 2, [4.0, 0.4], [3.0]),
+        (4, [(0.6, False), (0.6, True)], 2, [4.0, 0.4], [4.0, 0.4], [3.0]),
+        # A silent driver is noticed after 15 s; a whole answer has all the time that is left at its poll, and no more.
+        (60, [(1.0, False), (1.0, True)], 0, [15.0, 15.0], [60.0, 56.0], [3.0]),
     ],
 )
 def test_a_gate_wait_stays_inside_its_timeout(
-    monkeypatch, tmp_path, capsys, timeout_s, polls, code, poll_timeouts, sleeps,
+    monkeypatch, tmp_path, capsys, timeout_s, polls, code, poll_timeouts, poll_ends, sleeps,
 ):
     import io
     import json
     import time
-    import urllib.request
 
-    from dgx_monarch.cli import gate_last
+    from dgx_monarch.cli import gate_last, loopback_http
 
     monkeypatch.setattr(gate_last, "latest_entry", lambda _history: ("p", {}))
     monkeypatch.setattr(gate_last, "source_graph", lambda _entry: {})
@@ -602,6 +728,7 @@ def test_a_gate_wait_stays_inside_its_timeout(
     monkeypatch.setattr(cli, "_find_gate_report", lambda _dir, _run: {"verdict": "PASS"})
     now = [0.0]
     asked: list[float] = []
+    ends: list[float] = []
     slept: list[float] = []
     steps = iter(polls)
 
@@ -610,6 +737,7 @@ def test_a_gate_wait_stays_inside_its_timeout(
         body: dict = {"prompt_id": "gate-run"}
         if "/history/" in url:
             asked.append(timeout)
+            ends.append(target.ends - now[0])
             cost, done = next(steps)
             if cost > timeout + 0.1:  # as a socket does; the 1.05 s answer above arrives just in time to be read
                 now[0] += timeout
@@ -622,16 +750,103 @@ def test_a_gate_wait_stays_inside_its_timeout(
         slept.append(seconds)
         now[0] += seconds
 
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(loopback_http, "urlopen", urlopen)
     monkeypatch.setattr(time, "monotonic", lambda: now[0])
     monkeypatch.setattr(time, "sleep", sleep)
     args = SimpleNamespace(gate_action="last", host="127.0.0.1:8195", report_dir=str(tmp_path),
                            timeout=timeout_s, apply=False)
     assert cli.cmd_gate(args) == code
-    assert asked == pytest.approx(poll_timeouts)
+    assert asked == pytest.approx(poll_timeouts) and ends == pytest.approx(poll_ends)
     assert slept == pytest.approx(sleeps)
     said = capsys.readouterr()
     assert ("gate timed out" in said.out) is (code == 2) and "could not reach ComfyUI" not in said.err
+
+
+@contextlib.contextmanager
+def _slow_driver(where: str, pieces: int):
+    """A ComfyUI on a free loopback port whose answer about the gate's own run comes in ``pieces``, 50 ms apart.
+
+    ``where`` is the part of that answer that is slow, or "cut" for one whose connection ends in the middle.
+    Yields its HOST:PORT and the list of the pieces that went out before the reader left.
+    """
+    sent: list[bytes] = []
+    done = json.dumps({"gate-run": {"status": {"status_str": "success"}}}).encode()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def trickle(self, piece: bytes) -> None:
+            while len(sent) < pieces and not select.select([self.connection], [], [], 0.05)[0]:
+                self.wfile.write(piece)
+                sent.append(piece)
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.wfile.write(b'HTTP/1.0 200 OK\r\n\r\n{"prompt_id": "gate-run"}')
+
+        def do_GET(self):
+            if self.path.startswith("/history?"):
+                self.wfile.write(b'HTTP/1.0 200 OK\r\n\r\n{"p": {}}')
+                return
+            self.wfile.write(b"HTTP/1.0 200 OK\r\nX-Slow: ")
+            if where == "headers":
+                self.trickle(b"a")
+            spaces = pieces if where == "body" else 0
+            self.wfile.write(b"\r\nContent-Length: %d\r\n\r\n" % (spaces + len(done)))
+            if where == "body":
+                self.trickle(b" ")
+            self.wfile.write(done[:10] if where == "cut" else done)
+
+        def log_message(self, *_args):
+            pass
+
+    class Server(http.server.HTTPServer):
+        def handle_error(self, *_args):
+            pass  # the reader left before the end
+
+    server = Server(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"127.0.0.1:{server.server_port}", sent
+    finally:
+        server.shutdown()  # waits for the answer that is still going out
+        thread.join()
+        server.server_close()
+
+
+@pytest.mark.parametrize(("where", "pieces", "timeout_s", "code"), [
+    # The whole answer would take ten seconds: the command leaves at its own limit.
+    ("body", 200, 1, 2), ("headers", 200, 1, 2),
+    # A slow answer that ends in time is read to its end.
+    ("body", 10, 120, 0), ("headers", 10, 120, 0),
+])
+def test_a_reply_in_slow_pieces_does_not_outlast_the_gates_timeout(
+    monkeypatch, tmp_path, capsys, where, pieces, timeout_s, code,
+):
+    from dgx_monarch.cli import gate_last
+
+    monkeypatch.setattr(gate_last, "source_graph", lambda _entry: {})
+    monkeypatch.setattr(gate_last, "identity_gate", lambda _graph, _run: ({}, {"1": {}}))
+    monkeypatch.setattr(cli, "_find_gate_report", lambda _dir, _run: {"verdict": "PASS"})
+    with _slow_driver(where, pieces) as (address, sent):
+        args = SimpleNamespace(gate_action="last", host=address, report_dir=str(tmp_path),
+                               timeout=timeout_s, apply=False)
+        assert cli.cmd_gate(args) == code
+    said = capsys.readouterr()
+    assert ("gate timed out" in said.out) is (code == 2) and said.err == ""
+    assert (len(sent) < pieces) is (code == 2)
+
+
+def test_a_reply_that_is_cut_off_is_one_error_line_and_no_stack(monkeypatch, tmp_path, capsys):
+    from dgx_monarch.cli import gate_last
+
+    monkeypatch.setattr(gate_last, "source_graph", lambda _entry: {})
+    monkeypatch.setattr(gate_last, "identity_gate", lambda _graph, _run: ({}, {"1": {}}))
+    with _slow_driver("cut", 0) as (address, _sent):
+        args = SimpleNamespace(gate_action="last", host=address, report_dir=str(tmp_path),
+                               timeout=120, apply=False)
+        assert cli.cmd_gate(args) == 2
+    said = capsys.readouterr().err
+    assert said.startswith("gate could not reach ComfyUI, or could not read its response") and said.count("\n") == 1
 
 
 def test_a_gate_poll_that_fails_before_the_timeout_is_a_connection_fault():

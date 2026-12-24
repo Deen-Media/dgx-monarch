@@ -349,6 +349,7 @@ def transport_state(isolated_environ):
 def _attach_fakes(monkeypatch):
     from dgx_monarch import monarch_launch
 
+    monkeypatch.setattr(mesh_mod.mesh_attach, "settings_refusal", lambda _config, _bound: None)
     monkeypatch.setattr(monarch_launch, "prepare_driver", lambda _config: None)
     monkeypatch.setattr(mesh_mod, "_detect_comfy_dir", lambda _v: "/fake/comfy")
     monkeypatch.setattr(mesh_mod, "_visible_gpu_count", lambda: 1)
@@ -1183,6 +1184,8 @@ _OFF_LOOP_BY_CONSTRUCTION = {
     ("monarch_diagnostics.py", "_MetricExporter._run"):
         "the dedicated dgxm-metrics daemon body, bounded stdlib queue.Queue.get",
     ("adapters/mage_nvfp4_scale.py", "real_input"):
+        "ContextVar read, not a monarch future",
+    ("adapters/qwen_image21_cache_agreement.py", "select_alike"):
         "ContextVar read, not a monarch future",
     ("adapters/scale_rows.py", "spans"):
         "ContextVar read, not a monarch future",

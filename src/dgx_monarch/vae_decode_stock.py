@@ -17,7 +17,8 @@ from typing import Any
 from .vae_decode_code import NoCensus, qualified
 from .vae_decode_declarations import WAN, is_inplace_attr
 from .vae_decode_graph import Graph
-from .vae_decode_placement import check_links, check_patcher, check_transfers, reviewed_placement_consumer
+from .vae_decode_loader import check_links, check_patcher, check_transfers, dynamic_loader
+from .vae_decode_placement import reviewed_placement_consumer
 from .vae_decode_reads import _same_constant, reviewed_use
 from .vae_decode_taint import MUT_TORCH_KWS, MUT_TORCH_NAMES
 
@@ -246,7 +247,7 @@ def _own_h3_shadow(hook: Any, vae: Any, fsm: Any) -> bool:
 
 def _revalidate_live_evidence(vae: Any, active: Any, kind: str, fsm: Any) -> None:
     from .vae_decode_census import census, digest
-    from .vae_decode_env import describe
+    from .vae_decode_env import require_unchanged
 
     expected_census = vars(active).get("census")
     expected_env = vars(active).get("env")
@@ -256,18 +257,18 @@ def _revalidate_live_evidence(vae: Any, active: Any, kind: str, fsm: Any) -> Non
     if h3_hook is not None and not _own_h3_shadow(h3_hook, vae, fsm):
         raise NoCensus("the driver MiniMax H3 shadow is unreviewed")
     live_census = census(vae, ignore_h3_shadow=h3_hook)
-    live_env = describe(vae)
     if digest(live_census) != digest(expected_census) or live_census != expected_census:
-        raise NoCensus("the driver decoder code or settings changed before dispatch")
-    if live_env != expected_env:
-        raise NoCensus("the driver decode environment changed before dispatch")
+        raise NoCensus("the driver decoder code or settings changed")
+    require_unchanged(vae, expected_env)
 
 
-def _review_transfers(vae: Any, fsm: Any) -> None:
+def _review_transfers(vae: Any, fsm: Any, *, lazy: bool) -> None:
+    """``lazy`` accepts ComfyUI's dynamic loader, whose weights the driver's digest reads as the layers get them."""
     patcher = check_links(vae, fsm)
-    check_patcher(patcher)
+    loader = dynamic_loader(patcher) if lazy else None
+    check_patcher(patcher, loader)
     for _, node in Graph(fsm).nodes:
-        check_transfers(node)
+        check_transfers(node, loader)
 
 
 def _h3_defaults(attr: str, values: tuple[Any, ...] | None) -> bool:
@@ -296,11 +297,12 @@ def _review_decoder(fsm: Any, kind: Any, label: str, vae: Any = None) -> None:
         own = vars(fsm)
         for attr in ("decode_temporal", "_adaptive_decode", "_decode_pixels"):
             fn = _definition("comfy.ldm.minimax.vae", f"MiniMaxH3VideoVAE.{attr}")
-            if "__wrapped__" in vars(fn) or not _h3_defaults(attr, fn.__defaults__):
+            if ("__wrapped__" in vars(fn) or not _h3_defaults(attr, fn.__defaults__) or (attr in own and not (
+                    label == "driver" and attr == "decode_temporal" and _own_h3_shadow(own[attr], vae, fsm)))):
                 raise NoCensus(f"the {label} MiniMax H3 decoder uses an unreviewed {attr}")
-            if attr in own:
-                if not (label == "driver" and attr == "decode_temporal" and _own_h3_shadow(own[attr], vae, fsm)):
-                    raise NoCensus(f"the {label} MiniMax H3 decoder uses an unreviewed {attr}")
+        for attr in ("tiled_decode", "_decode_tile_row", "blend", "_finalize_pixels"):  # the rest that gets the latent or pixels
+            if attr in own or not reviewed_placement_consumer(vars(type(fsm)).get(attr)):
+                raise NoCensus(f"the {label} MiniMax H3 decoder uses an unreviewed {attr}")
         return
     raise NoCensus(f"the {label} decode kind {kind!r} is unreviewed")
 
@@ -322,7 +324,7 @@ def review_driver(vae: Any, kind: str, original: Any, function: Any, *, route: A
     try:
         _, fsm = _stock_vae(vae, "driver")
         _review_decoder(fsm, kind, "driver", vae=vae)
-        _review_transfers(vae, fsm)
+        _review_transfers(vae, fsm, lazy=True)
         if kind == "multidim":
             binding = _tiled_binding()
             if original is not binding.utility:
@@ -352,7 +354,7 @@ def review_worker(worker: Any, vae: Any, spec: Any) -> None:
     try:
         _, fsm = _stock_vae(vae, "worker")
         _review_decoder(fsm, getattr(spec, "kind", None), "worker")
-        _review_transfers(vae, fsm)
+        _review_transfers(vae, fsm, lazy=False)
     except NoCensus as exc:
         if "unreviewed" in str(exc):
             raise

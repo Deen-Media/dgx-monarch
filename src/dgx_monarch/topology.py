@@ -190,7 +190,14 @@ def _stranded_clause(rule: AutoRule, world: int, batch_size: int, spare: int) ->
             "the pair takes the row its scope sends an equal pair to")
 
 
-def _unpadded_clause(rule: AutoRule) -> str:
+# The ``cfg_refused`` of a list cfg2 cannot be shown to run (adapters/cfg_list_plan.py).
+REFUSED_LIST = "list"
+
+
+def _unpadded_clause(rule: AutoRule, cfg_refused: bool | str) -> str:
+    if cfg_refused == REFUSED_LIST:
+        return (f"cfg2 table row {rule.row} cannot be shown to run this list of prompts at every step: "
+                "where the two sides get no even share of ComfyUI's model calls, the Worker refuses")
     return (f"cfg2 table row {rule.row} cannot equalize this pair's prompt lengths on a "
             "pixel-space latent, where the Worker would refuse it")
 
@@ -240,7 +247,7 @@ def choose_auto_topology(
     views: bool = False,
     pair_kind: str | None = None,
     sequence_refused: bool = False,
-    cfg_refused: bool = False,
+    cfg_refused: bool | str = False,
     stream_rows: tuple[int, ...] = (),
     header_heads: tuple[int, ...] = (),
 ) -> AutoDecision:
@@ -264,7 +271,8 @@ def choose_auto_topology(
     to, so it meets that refusal, which names what runs it. ``cfg_refused``
     says the Worker would refuse this pair on any cfg row
     (``cfg_parallel.pixel_space_pad_refused``: a pair of different rows on a
-    pixel-space latent), so auto skips the cfg rows unless the pair is
+    pixel-space latent; ``REFUSED_LIST``: a list of prompts that cfg2 cannot be
+    shown to run at every step), so auto skips the cfg rows unless the pair is
     ``sequence_refused`` too and has no route to fall to. ``fits_resident=False``
     adds FSDP for capacity. Spare ranks use data parallel only when the batch
     divides evenly; otherwise a pure sequence-parallel row folds them in, and
@@ -325,6 +333,9 @@ def choose_auto_topology(
             continue
         chosen = rule
         break
+    # Conditionings that cfg2 may refuse leave a row that gives one GPU's picture. The row
+    # they fall to must not swap in a kernel that does not, or ask for a package.
+    sage = chosen is not None and chosen.sage and unpadded is None
     note = None
     if chosen is None:
         chosen = _FALLBACK_RULE
@@ -342,7 +353,7 @@ def choose_auto_topology(
             note = (f"cfg2 table row {skipped_views.row} would split the batch that holds each "
                     "UltraTex sample's views; uly2 is the proven topology for view conditioning")
         elif unpadded is not None:
-            note = f"{_unpadded_clause(unpadded)}; uly2 is the conservative supported fallback"
+            note = f"{_unpadded_clause(unpadded, cfg_refused)}; uly2 is the conservative supported fallback"
         elif untiled is not None:
             note = f"{untiled}; uly2 is the conservative supported fallback"
         elif skipped_cfg is not None:
@@ -386,7 +397,9 @@ def choose_auto_topology(
         note = (f"{chosen.note}; cfg2 table row {skipped_views.row} would split the batch "
                 "that holds each UltraTex sample's views")
     if note is None:
-        note = chosen.note if unpadded is None else f"{chosen.note}; {_unpadded_clause(unpadded)}"
+        note = chosen.note if unpadded is None else f"{chosen.note}; {_unpadded_clause(unpadded, cfg_refused)}"
+        if chosen.sage and not sage:
+            note = f"{note}; SAGE stays off, because it does not give one GPU's picture"
         excluded = cfg_evidence_for(skipped_cfg) if skipped_cfg is not None else None
         if untiled is not None:
             note = f"{note}; {untiled}"
@@ -465,4 +478,4 @@ def choose_auto_topology(
         if record is not None:
             reason = f"{reason}; {record.clause()}"
     log.info(reason)
-    return AutoDecision(topo, chosen.sage, reason, chosen, skipped_cfg)
+    return AutoDecision(topo, sage, reason, chosen, skipped_cfg)

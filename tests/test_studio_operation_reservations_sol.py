@@ -221,6 +221,43 @@ def test_applied_or_operator_staging_is_never_removed(operations, hosts, monkeyp
     assert hosts.discards == []
 
 
+@pytest.mark.parametrize("action", ["sol-install", "sol-smoke"])
+def test_a_review_without_idle_maintenance_is_refused_before_it_stages_anything(operations, hosts, action):
+    blocked = operations.preview({"action": action})
+    assert blocked["available"] is False
+    assert "idle-maintenance authority is required" in blocked["reason"] and "idle_maintenance on" in blocked["reason"]
+    assert hosts.calls == [] and hosts.discards == []
+
+
+def test_an_apply_refused_before_any_change_releases_its_staging(operations, hosts):
+    import asyncio
+
+    first = review(operations)
+    token = first["adapter_plan"]["token"]
+    hosts.broken.add(token)
+
+    async def consume():
+        accepted = operations.apply(first["id"], {"digest": first["digest"], "confirmed": True, "idempotency_key": "sol"})
+        await asyncio.gather(*operations.tasks)
+        return operations.store.get("operations", accepted["id"])
+    result = asyncio.run(consume())
+    assert result["state"] == "failed" and "apply" not in {action for _, action, _ in hosts.calls}
+    assert result["receipt"]["refusal"] == {"code": "sol_plan", "message": (
+        "The staged Sol plan could not be read back on host 1 in cluster.toml order (plan changed); no package was applied.")}
+    review(operations)
+    assert hosts.discards == [("alpha", [token]), ("beta", [token])]
+
+
+def test_staging_of_an_apply_that_is_no_longer_listed_is_kept(operations, hosts):
+    """Only the newest operations are read, so an apply can be missing from them while its review still names it."""
+    used, unused = review(operations), review(operations, allow_change=["cuda-python"])
+    operations.store.update("operations", used["id"], {"consumed_by": "an apply that is not listed"})
+    expire(operations, used)
+    expire(operations, unused)
+    documents = management_sol.sol_reviews(operations.store)
+    assert management_sol.abandoned_tokens(documents, timestamp()) == [unused["adapter_plan"]["token"]]
+
+
 def test_incomplete_studio_staging_is_removed_at_the_next_review(operations, hosts, monkeypatch):
     monkeypatch.setattr(management_sol.sol_install, "_host", lambda *args: None)
     blocked = operations.preview({"action": "sol-install", "parameters": {"idle_maintenance": True}})

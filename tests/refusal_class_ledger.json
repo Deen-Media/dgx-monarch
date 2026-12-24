@@ -14,7 +14,6 @@
     "actor/fsdp_checkpoint_pin.py": 8,
     "actor/gate_cycle.py": 2,
     "actor/gate_fsdp_cycle.py": 2,
-    "actor/sampling.py": 1,
     "actor/store_detect.py": 1,
     "actor/store_identity.py": 1,
     "actor/unbake_file.py": 2,
@@ -26,12 +25,11 @@
     "adapters/cogvideo.py": 2,
     "adapters/detect.py": 1,
     "adapters/ernie.py": 3,
-    "adapters/flux_family.py": 3,
+    "adapters/flux_family.py": 2,
     "adapters/fsdp.py": 1,
     "adapters/fsdp_quant.py": 4,
     "adapters/hunyuan.py": 4,
     "adapters/kandinsky5.py": 2,
-    "adapters/krea2.py": 2,
     "adapters/lens.py": 2,
     "adapters/ltx.py": 1,
     "adapters/minimax_h3.py": 1,
@@ -431,6 +429,12 @@
       "waivable": false
     },
     {
+      "site": "actor/slab_arena.py::_memfd_from_libc::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "actor/slab_certificate.py::CertificateBuilder._header_digest::SlabCertificateError#0",
       "class": "P",
       "guard": null,
@@ -653,7 +657,7 @@
       "waivable": false
     },
     {
-      "site": "adapters/cfg_dispatch.py::_refuse_split_hook_groups::UnsupportedModelError#0",
+      "site": "adapters/cfg_dispatch.py::refuse_split_hook_groups::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false
@@ -701,7 +705,13 @@
       "waivable": false
     },
     {
-      "site": "adapters/chroma_cfg_pad.py::_chroma_cfg_pad_trim::UnsupportedModelError#0",
+      "site": "adapters/cfg_scale_calls.py::refuse_scale::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/chroma_cfg_pad.py::refuse_two_lengths::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false
@@ -821,7 +831,7 @@
       "waivable": false
     },
     {
-      "site": "adapters/flux_family.py::ChromaAdapter.inject_usp.usp_forward_orig::UnsupportedModelError#0",
+      "site": "adapters/flux_shared.py::refuse_effective_mask::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false
@@ -942,6 +952,18 @@
     },
     {
       "site": "adapters/krea2.py::_krea2_reject_global_span_features::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/krea2.py::_krea2_reject_global_span_features::UnsupportedModelError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/krea2.py::_krea2_reject_global_span_features::UnsupportedModelError#2",
       "class": "P",
       "guard": null,
       "waivable": false
@@ -1181,6 +1203,12 @@
       "waivable": false
     },
     {
+      "site": "adapters/qwen_image21.py::QwenImage21Adapter.inject_usp.usp_forward::UnsupportedModelError#4",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "adapters/qwen_image21.py::QwenImage21Adapter.matches::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
@@ -1188,6 +1216,12 @@
     },
     {
       "site": "adapters/qwen_image21.py::block_causal_target_attention::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/qwen_image21_cache_agreement.py::stop::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false
@@ -2178,6 +2212,12 @@
     },
     {
       "site": "render_memory_price.py::refuse_render_memory::RenderMemoryPriceError#0",
+      "class": "C",
+      "guard": "activation_footprint_preflight",
+      "waivable": false
+    },
+    {
+      "site": "render_memory_price.py::refuse_shared_render::RenderMemoryPriceError#0",
       "class": "C",
       "guard": "activation_footprint_preflight",
       "waivable": false

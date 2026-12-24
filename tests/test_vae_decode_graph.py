@@ -156,7 +156,7 @@ def test_multiple_paths_do_not_expand_a_shared_graph():
 @pytest.mark.parametrize("kind", ["named", "store", "state", "keys", "identity"])
 def test_proof_never_executes_foreign_graph_protocols(kind):
     def fail(*args, **kwargs):
-        pytest.fail("called an extension while reading the graph")
+        raise SystemExit("called an extension while reading the graph")
 
     class Trap(dict):
         items = keys = values = __iter__ = __getitem__ = __len__ = __eq__ = __hash__ = fail
@@ -240,7 +240,7 @@ def test_shared_instance_data_is_compared_by_reference():
 @pytest.mark.parametrize("kind", ["root-hash", "root-dict", "field", "descriptor", "getter"])
 def test_driver_preparation_never_calls_extension_protocols(kind):
     def fail(*args, **kwargs):
-        pytest.fail("an extension ran before eligibility was established")
+        raise SystemExit("an extension ran before eligibility was established")
 
     class Wrapper:
         __getattribute__ = fail

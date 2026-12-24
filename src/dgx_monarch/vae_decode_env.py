@@ -7,16 +7,17 @@ default actor. Three rules follow, applied by the Worker before each unit:
 
 * Compared, never adopted: the ComfyUI commit each process loaded (read once,
   when it imports ComfyUI, not from the checkout at each decode), torch and
-  CUDA versions, the comfy-kitchen and einops releases and the VAE class. A difference
-  means a different decode function, so that rank declines and the driver
-  decodes its units.
+  CUDA versions, the comfy-kitchen release with its enabled backends, the
+  einops release, the VAE class, the GPU, its NVIDIA driver, cuDNN and the
+  variables that NVIDIA's libraries read. A difference means a different decode
+  function, so that rank declines and the driver decodes its units.
 * Adopted for the decode: the VAE dtype (the Worker builds its VAE with the
   driver's), the output dtype, the attention function each VAE module calls
-  and the torch backend flags that change matmul and convolution numerics.
+  and torch's settings that change its numbers (vae_decode_flags.py).
   The Worker sets them under its GPU lock and puts its own back after.
 * Each global or instance binding needs a matching digest of the resolved
-  attention function and its helpers. Missing kernels and unreadable or
-  changed code keep the unit on the driver.
+  attention function and its helpers. A missing kernel, changed code and any
+  function not of ComfyUI or this package keep the unit on the driver.
 """
 from __future__ import annotations
 
@@ -26,20 +27,25 @@ import sys
 import threading
 import types
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any
 
 from .log import get_logger
+from .vae_decode_attention import NAME as _ATTENTION_NAME
+from .vae_decode_attention import sites
+from .vae_decode_code import NoCensus
+from .vae_decode_flags import PRECISION as _PRECISION
+from .vae_decode_flags import backend_flags, machine
+from .vae_decode_flags import set_flag as _set_flag
+from .vae_decode_loader import as_handed, handed, in_file_order
 
 log = get_logger("dgx_monarch.vae_decode")
-COMPARED = ("comfy", "torch", "cuda", "kitchen", "einops", "vae_class")
+COMPARED = ("comfy", "torch", "cuda", "kitchen", "einops", "vae_class", "gpu", "nvidia_driver", "cudnn",
+            "cublas", "cublaslt_workspace_size", "replaced_kernels", "variables")
 # (scope, error kind) pairs already logged by warn_once; a scope's pairs go when forget(scope) runs.
 _WARNED: set[tuple[str, str]] = set()
 _WARNED_LOCK = threading.Lock()
-_ATTENTION_NAME = "optimized_attention"
-_GLOBAL = "global:"
-_ATTRIBUTE = "attr:" + _ATTENTION_NAME
 
 
 class Decline(RuntimeError):
@@ -61,6 +67,22 @@ def _dist_version(*names: str) -> str:
     return "absent"
 
 
+def kitchen() -> str:
+    """The comfy-kitchen release and its enabled backends in the order it tries them, which picks each kernel.
+
+    ``comfy_kitchen.use_backend`` puts one before all of them, in its own thread. Call this in the thread that decodes.
+    """
+    release, module = _dist_version("comfy-kitchen", "comfy_kitchen"), sys.modules.get("comfy_kitchen")
+    try:
+        if module is None:
+            return release
+        order, first = module.registry._priority, getattr(module.registry._thread_local, "backend_override", None)
+        return (f"{release} {','.join(filter(module.registry.is_available, order))}"
+                f"{f', in this thread {first} first' if first else ''}")
+    except Exception as exc:
+        raise Decline(f"comfy-kitchen's enabled backends cannot be read ({type(exc).__name__}: {exc})") from exc
+
+
 def _registry() -> dict[str, Any]:
     try:
         attention = importlib.import_module("comfy.ldm.modules.attention")
@@ -69,21 +91,11 @@ def _registry() -> dict[str, Any]:
     return dict(getattr(attention, "REGISTERED_ATTENTION_FUNCTIONS", {}) or {})
 
 
-def _sites(fsm: Any) -> dict[str, Any]:
-    """The actual module and instance locations at which this model binds attention."""
-    from .vae_decode_graph import Graph, attributes
-
-    sites: dict[str, Any] = {}
-    for path, module in Graph(fsm, precision_only=True).nodes:
-        owner = vars(type)["__module__"].__get__(type(module))
-        if type(owner) is not str:
-            raise Decline("the decoder has an unreadable attention owner")
-        namespace = sys.modules.get(owner)
-        if type(namespace) is types.ModuleType and callable(vars(namespace).get(_ATTENTION_NAME)):
-            sites[_GLOBAL + owner] = namespace
-        if _ATTENTION_NAME in attributes(module):
-            sites[_ATTRIBUTE + ":" + path] = module
-    return sites
+def _sites(fsm: Any) -> tuple[dict[str, Any], frozenset[str]]:
+    try:
+        return sites(fsm)
+    except NoCensus as exc:
+        raise Decline(str(exc)) from exc
 
 
 def attention_bindings(fsm: Any) -> dict[str, dict[str, Any]]:
@@ -92,30 +104,13 @@ def attention_bindings(fsm: Any) -> dict[str, dict[str, Any]]:
 
     registry = _registry()
     out: dict[str, dict[str, Any]] = {}
-    for site, target in _sites(fsm).items():
+    sites, own = _sites(fsm)
+    for site, target in sites.items():
         fn = vars(target)[_ATTENTION_NAME]
         key = next((name for name, value in registry.items() if value is fn), None)
         name = qualified(fn) if type(fn) is types.FunctionType and type(fn.__module__) is str else "unreadable"
-        out[site] = {"name": name, "registry": key, "code": attention_digest(fn)}
+        out[site] = {"name": name, "registry": key, "code": attention_digest(fn, own)}
     return out
-
-
-def backend_flags() -> dict[str, Any]:
-    """Torch settings that change matmul or convolution results, by name."""
-    import torch
-
-    matmul = torch.backends.cuda.matmul
-    flags: dict[str, Any] = {
-        "float32_matmul_precision": torch.get_float32_matmul_precision(),
-        "cudnn.allow_tf32": bool(torch.backends.cudnn.allow_tf32),
-        "cudnn.benchmark": bool(torch.backends.cudnn.benchmark),
-        "cudnn.deterministic": bool(torch.backends.cudnn.deterministic),
-    }
-    for name in ("allow_tf32", "allow_fp16_reduced_precision_reduction",
-                 "allow_bf16_reduced_precision_reduction", "allow_fp16_accumulation"):
-        if hasattr(matmul, name):
-            flags[f"cuda.matmul.{name}"] = getattr(matmul, name)
-    return flags
 
 
 # The ComfyUI commit this process loaded, once read (loaded_comfy_commit).
@@ -153,16 +148,39 @@ def describe(vae: Any) -> dict[str, Any]:
     import torch
 
     fsm = vae.first_stage_model
+    try:
+        flags = backend_flags()
+    except RuntimeError as exc:  # after two of torch's ways to set a precision left different answers
+        raise Decline("torch cannot report one float32 precision, since code in this process set it in ways that "
+                      "do not agree, and a split cannot carry that") from exc
+    try:
+        here = machine(getattr(vae, "device", None))
+    except OSError as exc:  # pip put another release there while this process runs, or only a part of it is loaded
+        raise Decline(f"this process's cuBLAS cannot be named ({exc})") from exc
     return {
         "comfy": loaded_comfy_commit(),
         "torch": str(torch.__version__),
         "cuda": str(torch.version.cuda),
-        "kitchen": _dist_version("comfy-kitchen", "comfy_kitchen"),
+        "kitchen": kitchen(),
         "einops": _dist_version("einops"),
         "vae_class": qualified(type(fsm)),
         "attention": attention_bindings(fsm),
-        "flags": backend_flags(),
+        "flags": flags,
+        **here,
     }
+
+
+def require_unchanged(vae: Any, sent: dict[str, Any]) -> None:
+    """``NoCensus`` unless this driver's environment is still the one it sent. An unreadable one is a reason too,
+    and must not fail the decode."""
+    try:
+        here = describe(vae)
+    except Decline as exc:
+        raise NoCensus(str(exc)) from exc
+    except Exception as exc:
+        raise NoCensus(f"the driver decode environment cannot be read ({type(exc).__name__}: {exc})") from exc
+    if here != sent:
+        raise NoCensus("the driver decode environment changed")
 
 
 # Elements read, cast and copied to host memory at a time by weight_fingerprint.
@@ -197,9 +215,11 @@ def weight_fingerprint(vae: Any, path: str, label: str | None = None) -> WeightD
     shape is hashed by value at the VAE's compute dtype (``vae.vae_dtype``):
     under DynamicVRAM, stock ComfyUI's default on CUDA, the driver's VAE keeps
     an F16 file's dtype and casts at each call, while a Worker builds its VAE
-    in the compute dtype. A model entry the file does not supply (HunyuanVideo
-    1.5's ``temb_proj`` tensors, which ComfyUI builds and leaves holding
-    whatever memory they were given) is framed by name, shape and dtype only. A
+    in the compute dtype. There the driver hashes each weight as ComfyUI's own
+    cast hands it to its layer (``vae_decode_loader.handed``), so an old copy on
+    the device would show. A model entry the file does not supply (HunyuanVideo
+    1.5's ``temb_proj``, which ComfyUI builds with any content, and its dynamic
+    loader with the sizes turned) is framed by name, sizes and dtype only. A
     file entry the model does not hold (LTX 2.5's ``decoder.type_emb``) is
     hashed by its bytes in the file. So every entry the file supplies is
     hashed, and anything that cannot be mapped so raises ``Decline`` naming
@@ -317,18 +337,22 @@ def _weight_fingerprint(vae: Any, path: str, name: str) -> WeightDigest:
         compute = None
     digest = hashlib.sha256()
     try:
+        layers = handed(vae)
         for key in sorted(tensors):
             tensor = tensors[key]
             dtype = compute if compute is not None and tensor.is_floating_point() else tensor.dtype
             if key not in file:
-                digest.update(f"framed\0{key}\0{tuple(tensor.shape)}\0{dtype}\0".encode())
+                digest.update(f"framed\0{key}\0{sorted(tensor.shape)}\0{dtype}\0".encode())
                 continue
-            flat = tensor.detach().reshape(-1)
-            count = int(flat.numel())
+            count = int(tensor.numel())
             digest.update(f"held\0{key}\0{tuple(tensor.shape)}\0{dtype}\0{count}\0".encode())
-            for start in range(0, count, FINGERPRINT_CHUNK_ELEMENTS):
-                chunk = flat[start:start + FINGERPRINT_CHUNK_ELEMENTS].to(device="cpu", dtype=dtype)
-                digest.update(chunk.contiguous().view(torch.uint8).numpy().tobytes())
+            with as_handed(layers[key]) if key in layers else nullcontext(tensor) as used:
+                flat = in_file_order(vae, key, used).detach().reshape(-1)
+                for start in range(0, count, FINGERPRINT_CHUNK_ELEMENTS):
+                    chunk = flat[start:start + FINGERPRINT_CHUNK_ELEMENTS].to(device="cpu", dtype=dtype)
+                    digest.update(chunk.contiguous().view(torch.uint8).numpy().tobytes())
+    except NoCensus as exc:
+        raise Decline(str(exc)) from exc
     except Exception as exc:
         raise _fault(path, name, exc, "the VAE's weights could not be read") from exc
     if unheld:
@@ -405,30 +429,13 @@ def _resolve(binding: dict[str, Any], registry: dict[str, Any]) -> Any:
     raise Decline(f"attention {name!r} cannot be found on this host")
 
 
-_PRECISION = "float32_matmul_precision"
-
-
-def _set_flag(name: str, value: Any) -> None:
-    import torch
-
-    if name == _PRECISION:
-        torch.set_float32_matmul_precision(value)
-    elif name.startswith("cudnn."):
-        setattr(torch.backends.cudnn, name.split(".", 1)[1], value)
-    elif name.startswith("cuda.matmul."):
-        setattr(torch.backends.cuda.matmul, name.rsplit(".", 1)[1], value)
-
-
 def _apply_flags(wanted: dict[str, Any]) -> None:
     """Set ``wanted``, the float32 matmul precision last.
 
-    ``cuda.matmul.allow_tf32`` is a legacy alias of that precision. Writing
-    the alias, after the precision, to a value that precision does not imply
-    ("high", then False) leaves torch's legacy and new state mixed, and the
-    precision getter raises. Writing the value the alias already reads
-    changes nothing. Both were measured on torch 2.12.0 and 2.15.0. Written
-    last, the precision sets every backend at once and the alias reads the
-    value that precision implies.
+    ``cuda.matmul.allow_tf32`` is a legacy alias of that precision. Written
+    after it, with a value the precision does not imply, the alias leaves
+    torch's state mixed, and the precision getter raises (measured on torch
+    2.12.0 and 2.15.0). Written last, the precision sets every backend at once.
     """
     for name, value in wanted.items():
         if name != _PRECISION:
@@ -456,7 +463,7 @@ def adopted(fsm: Any, driver: dict[str, Any]) -> Iterator[None]:
     plans: list[tuple[Any, str, Any]] = []
     from .vae_decode_census import attention_digest
 
-    sites = _sites(fsm)
+    sites, own = _sites(fsm)
     sent = driver.get("attention", {})
     if not isinstance(sent, dict) or sites.keys() != sent.keys():
         raise Decline("the attention binding sites differ between this host and the driver")
@@ -465,7 +472,7 @@ def adopted(fsm: Any, driver: dict[str, Any]) -> Iterator[None]:
         if not isinstance(binding, dict) or not binding.get("code"):
             raise Decline(f"no readable attention code from the driver at {key}")
         fn = _resolve(binding, registry)
-        if attention_digest(fn) != binding["code"]:
+        if attention_digest(fn, own) != binding["code"]:
             raise Decline(f"attention code differs from the driver's at {key}")
         plans.append((target, _ATTENTION_NAME, fn))
     here = backend_flags()

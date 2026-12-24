@@ -23,16 +23,20 @@ import logging
 import os
 import sys
 import threading
+import types
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
 import torch
 
-from dgx_monarch import vae_decode_relief, vae_decode_remote, vae_decode_route
+from dgx_monarch import vae_decode_env, vae_decode_relief, vae_decode_remote, vae_decode_route
 from dgx_monarch.gate_artifacts import artifact_signature
 from dgx_monarch.vae_decode_families import DECODE, DECODE_TILED, classify
 from test_vae_decode_split_comfy import _handle, _Ranks, same_bytes
 from test_vae_decode_split_comfy import comfy as comfy  # the fixture tests ask for by name
+from vae_decode_witness import comfys_own
+from vae_decode_witness import stand_ins as stand_ins
 
 TILED = {"tile_x": 8, "tile_y": 8, "overlap": 2, "tile_t": 2, "overlap_t": 1}
 
@@ -236,7 +240,7 @@ def test_the_latent_is_read_under_another_custom_nodes_plain_wrapper(comfy, vae_
     assert len(tiled) == 2 and all("stills at or under 1.2 MP" in line for line in tiled), tiled
 
 
-def test_a_driver_vae_on_the_cpu_keeps_the_whole_decode(comfy, vae_file, vae_folder, wrappers, armed, caplog):
+def test_a_driver_vae_on_the_cpu_keeps_the_whole_decode(comfy, vae_file, vae_folder, wrappers, armed, monkeypatch, caplog):
     (vae_folder / "wan_small.safetensors").write_bytes(vae_file.read_bytes())
     vae = load_vae("wan_small.safetensors")
     # ComfyUI's own placement under --cpu here; --cpu-vae gives the same on a GPU driver.
@@ -254,12 +258,15 @@ def test_a_driver_vae_on_the_cpu_keeps_the_whole_decode(comfy, vae_file, vae_fol
     assert len(lines) == 1 and "decodes this VAE on the CPU" in lines[0], lines
     # The same VAE on a GPU driver opens a route.
     vae.device = torch.device("cuda", 0)
+    monkeypatch.setattr(vae_decode_env, "machine", lambda _device: {"gpu": "a GPU"})
     assert vae_decode_route._open(vae, latent, DECODE_TILED) is not None
 
 
 def test_a_decode_environment_the_driver_cannot_read_ends_the_split_not_the_decode(comfy, vae_file, vae_folder,
                                                                                     armed, monkeypatch, caplog):
-    """Torch's precision getter raises once code mixed its legacy and new TF32 settings."""
+    """Torch's precision getter raises once code mixed its legacy and new TF32 settings. The record says why."""
+    from dgx_monarch import vae_decode_telemetry
+
     (vae_folder / "wan_small.safetensors").write_bytes(vae_file.read_bytes())
     vae = load_vae("wan_small.safetensors")
     vae.device = torch.device("cuda", 0)
@@ -277,8 +284,16 @@ def test_a_decode_environment_the_driver_cannot_read_ends_the_split_not_the_deco
     assert wrapped(vae, latent, **TILED) == "stock"
     assert len(stock) == 1 and stock[0] is latent
     assert armed.seen == []
-    assert any("runs here" in record.getMessage() and record.levelno == logging.WARNING
-               for record in caplog.records), caplog.text
+    record = vae_decode_telemetry.last()
+    assert record["reason"].startswith("torch cannot report one float32 precision")
+    assert record["family"] == "wan21" and not record["split"]
+    assert not [line for line in caplog.records if line.levelno >= logging.WARNING], caplog.text
+    # A fault that nobody foresaw ends the split too, with a warning.
+    monkeypatch.setattr(vae_decode_env, "describe", lambda *_args: {}["unforeseen"])
+    assert wrapped(vae, latent, **TILED) == "stock"
+    assert len(stock) == 2 and armed.seen == []
+    assert vae_decode_telemetry.last()["reason"] == "planning the split failed (KeyError: 'unforeseen')"
+    assert any("runs here" in line.getMessage() and line.levelno == logging.WARNING for line in caplog.records), caplog.text
 
 
 def test_a_vae_with_quantized_layers_stays_on_the_driver(comfy, vae_file):
@@ -498,7 +513,7 @@ def test_this_packages_shims_on_either_side_leave_the_census_of_a_real_vae_as_it
 
     from dgx_monarch import driver_uma_memory, fp8_compute
     from dgx_monarch.actor import comfy_bridge, comfy_shard_size, lora_cast_time
-    from dgx_monarch.vae_decode_census import census, differences, unwrapped
+    from dgx_monarch.vae_decode_census import NoCensus, census, differences, unwrapped
 
     (vae_folder / "wan_small.safetensors").write_bytes(vae_file.read_bytes())
     vae = load_vae("wan_small.safetensors")
@@ -513,7 +528,8 @@ def test_this_packages_shims_on_either_side_leave_the_census_of_a_real_vae_as_it
     with monkeypatch.context() as install:
         install.setattr(torch.cuda, "get_device_properties", lambda _device: SimpleNamespace(is_integrated=1))
         comfy_bridge._patch_uma_free_memory(2)
-        assert "global torch.cuda.get_device_properties" in differences(bare, census(vae))
+        with pytest.raises(NoCensus, match="a function from outside ComfyUI and torch"):
+            census(vae)  # this test's own reading of the device
     comfy_bridge._instrument_gpu_load()
     assert comfy_shard_size.install() and lora_cast_time.install() and fp8_compute.install("this actor")
     assert getattr(mm.get_free_memory, "_dgxm_uma", False) and getattr(mm.load_models_gpu, "_dgxm_timed", False)
@@ -523,32 +539,28 @@ def test_this_packages_shims_on_either_side_leave_the_census_of_a_real_vae_as_it
     stock_reading = mm.get_free_memory.__wrapped__
     mm.get_free_memory = driver_uma_memory.corrected_reading(stock_reading, lambda _device: 1 << 36, mm.get_torch_device)
     assert differences(bare, census(vae)) == []
-    # The same reading with no original kept is code the census reads as it is, as it should.
+    # The same mark on a function that is not this package's makes it no shim: it is a function from outside.
     stray = lambda dev=None, torch_free_too=False: 0  # noqa: E731
     stray._dgxm_uma = True
     mm.get_free_memory = stray
-    changed = differences(bare, census(vae))
-    assert changed[0] == "global comfy.model_management.get_free_memory"
-    # The replacement no longer reads the torch device statistics that the stock reading uses.
-    assert all(key.startswith(("global torch.cuda.", "global torch.xpu.")) for key in changed[1:])
+    with pytest.raises(NoCensus, match="a function from outside ComfyUI and torch"):
+        census(vae)
 
 
-def _new_layer(comfy_ops, scale: float) -> type:
+def _new_layer(monkeypatch, comfy_ops, scale: float) -> type:
     """A layer class as ComfyUI would define it inside ``comfy.ops.disable_weight_init``."""
-    made: dict = {}
-    exec("class disable_weight_init:\n"  # noqa: S102
-         "    class AddedNorm(torch.nn.RMSNorm, CastWeightBiasOp):\n"
-         "        def forward(self, input):\n"
-         f"            return super().forward(input) * {scale}\n", vars(comfy_ops), made)
-    return made["disable_weight_init"].AddedNorm
+    return comfys_own(monkeypatch, comfy_ops, (
+        "class disable_weight_init:\n"
+        "    class AddedNorm(torch.nn.RMSNorm, CastWeightBiasOp):\n"
+        "        def forward(self, input):\n"
+        f"            return super().forward(input) * {scale}\n"))["disable_weight_init"].AddedNorm
 
 
 def test_a_layer_class_comfyui_adds_is_compared_and_does_not_end_the_split(
         comfy, vae_file, vae_folder, monkeypatch):
     """ComfyUI adds layer classes to its operations between releases. No decoder has to use one for the
-    census to meet it, so a new name alone must not end the split. Its code still counts: two machines
-    whose copies of it differ do not agree. A class with a torch base the census does not know is
-    refused as before."""
+    census to meet it, so a new class must not end the split. Its code still counts: two machines whose
+    copies of it differ do not agree. A class with a torch base the census does not know is refused as before."""
     import comfy.ops as comfy_ops
 
     from dgx_monarch.vae_decode_census import census, differences
@@ -559,7 +571,7 @@ def test_a_layer_class_comfyui_adds_is_compared_and_does_not_end_the_split(
     assert label not in census(vae)
     readings = []
     for scale in (1.0, 1.0, 2.0):  # one ComfyUI on two machines, then a changed one
-        monkeypatch.setattr(comfy_ops.disable_weight_init, "AddedNorm", _new_layer(comfy_ops, scale), raising=False)
+        monkeypatch.setattr(comfy_ops.disable_weight_init, "AddedNorm", _new_layer(monkeypatch, comfy_ops, scale), raising=False)
         readings.append(census(vae))
     assert label in readings[0]
     assert differences(readings[0], readings[1]) == []
@@ -599,6 +611,8 @@ def test_a_real_vae_file_splits_through_the_installed_wrapper_with_the_census_on
 
     worker = SimpleNamespace(rank=1, world=2, _setup_key=("topology",), _active_worker_args={}, uma_reserve_gb=0.0)
     monkeypatch.setattr(vae_decode, "_available_bytes", lambda: 64 << 30)  # no host reading in a test
+    # A Worker changes a function of its ComfyUI while it decodes, in a process of its own. Here the driver would see it.
+    monkeypatch.setattr(vae_decode, "_one_formula", lambda _mm: nullcontext())
     sent, replies = [], []
 
     class _WorkerRanks(_Ranks):
@@ -641,6 +655,11 @@ def test_a_real_vae_file_splits_through_the_installed_wrapper_with_the_census_on
     assert all(reply["ok"] and reply["census"] == digest(code) for reply in replies), replies
 
 
+def _own(module, fn):
+    """``fn`` as ``module`` would define it: a function from outside ComfyUI and torch ends the split."""
+    return types.FunctionType(fn.__code__, vars(module), fn.__name__, fn.__defaults__, fn.__closure__)
+
+
 def _own_copy(module):
     """``module`` run again from its file into a module object of its own, as another process holds it."""
     import importlib.util
@@ -651,12 +670,12 @@ def _own_copy(module):
     return copy
 
 
+@pytest.mark.usefixtures("stand_ins")
 def test_a_helper_of_the_vaes_module_rebound_on_the_driver_alone_keeps_every_unit_on_the_driver(
         comfy, vae_file, vae_folder, wrappers, monkeypatch, caplog):
-    """A custom node on the driver alone rebinds ``comfy.ldm.wan.vae.torch_cat_if_needed``, a helper
-    the Wan VAE's code calls by name; no class changes. The rank builds its VAE from its own copy of
-    that module, as a Worker process without the custom node holds it, and runs the actor's real
-    ``run()``. It declines and names the helper, so every unit is the driver's, with the change in
+    """The driver alone holds a changed ``comfy.ldm.wan.vae.torch_cat_if_needed``, a helper the Wan
+    VAE's code calls by name; no class changes. The rank builds its VAE from its own copy of that
+    module, as a Worker process with the stock file holds it, and runs the actor's real ``run()``. It declines and names the helper, so every unit is the driver's, with the change in
     it, byte for byte; the driver says why once and asks no rank again for that VAE."""
     import comfy.ldm.wan.vae as wan_vae
 
@@ -666,10 +685,11 @@ def test_a_helper_of_the_vaes_module_rebound_on_the_driver_alone_keeps_every_uni
 
     stock = wan_vae.torch_cat_if_needed
 
-    def torch_cat_if_needed(xl, dim):  # what a custom node might put in its place
+    def torch_cat_if_needed(xl, dim):
         out = stock(xl, dim)
         return None if out is None else out * (1.0 + 2.0 ** -8)
 
+    torch_cat_if_needed = _own(wan_vae, torch_cat_if_needed)
     worker_module = _own_copy(wan_vae)
     assert worker_module.torch_cat_if_needed is stock and worker_module.WanVAE is not wan_vae.WanVAE
     (vae_folder / "wan_small.safetensors").write_bytes(vae_file.read_bytes())
@@ -683,6 +703,8 @@ def test_a_helper_of_the_vaes_module_rebound_on_the_driver_alone_keeps_every_uni
 
     worker = SimpleNamespace(rank=1, world=2, _setup_key=("topology",), _active_worker_args={}, uma_reserve_gb=0.0)
     monkeypatch.setattr(vae_decode, "_available_bytes", lambda: 64 << 30)  # no host reading in a test
+    # A Worker changes a function of its ComfyUI while it decodes, in a process of its own. Here the driver would see it.
+    monkeypatch.setattr(vae_decode, "_one_formula", lambda _mm: nullcontext())
     replies = []
     package = sys.modules["comfy.ldm.wan"]
     swap_lock = threading.Lock()
@@ -765,10 +787,9 @@ def _h3_pixels(self, z):
 
 
 def _real_h3(comfy):
-    from test_vae_decode_split_comfy import _Decoder
-
     fsm = comfy.minimax.MiniMaxH3VideoVAE(encoder=False, decoder=False, tile_size=64, tile_overlap_min=16)
-    fsm.decoder = _Decoder()
+    fsm.decoder = torch.nn.Module()
+    fsm.decoder.out_channels = 3  # what decode_output_shape reads off the real ViT decoder
     return fsm
 
 
@@ -779,7 +800,7 @@ def _h3_entry(self, samples_in):
 @pytest.fixture
 def h3_mesh(comfy, monkeypatch):
     """An armed mesh with one remote rank for a MiniMax H3 VAE object held outside ``comfy.sd.VAE``."""
-    monkeypatch.setattr(comfy.minimax.MiniMaxH3VideoVAE, "_decode_pixels", _h3_pixels)
+    monkeypatch.setattr(comfy.minimax.MiniMaxH3VideoVAE, "_decode_pixels", _own(comfy.minimax, _h3_pixels))
     monkeypatch.setattr(vae_decode_route, "_ARMED", (lambda: None, "cluster.toml"))
     monkeypatch.setattr(vae_decode_route, "armed_handle", _handle)
     monkeypatch.setattr(vae_decode_route, "_interrupt", lambda: None)
@@ -808,16 +829,18 @@ def reviewed_h3_chunk(monkeypatch):
     return install
 
 
+@pytest.mark.usefixtures("stand_ins")
 def test_matching_unreviewed_h3_pixels_stay_local(comfy, h3_mesh, monkeypatch):
     from dgx_monarch import vae_decode_telemetry
     from dgx_monarch.vae_decode_census import census
 
     # The spatial loop sizes a group from the memory available to it.
-    monkeypatch.setattr(comfy.minimax.comfy.model_management, "get_free_memory", lambda device: 256 << 20)
+    management = comfy.minimax.comfy.model_management
+    monkeypatch.setattr(management, "get_free_memory", _own(management, lambda device: 256 << 20))
     fsm, rank_fsm = _real_h3(comfy), _real_h3(comfy)
     vae = SimpleNamespace(first_stage_model=fsm, handles_tiling=True, latent_dim=3, not_video=False)
     peer = SimpleNamespace(first_stage_model=rank_fsm, handles_tiling=True, latent_dim=3, not_video=False)
-    assert type(fsm)._decode_pixels is type(rank_fsm)._decode_pixels is _h3_pixels
+    assert type(fsm)._decode_pixels.__code__ is type(rank_fsm)._decode_pixels.__code__ is _h3_pixels.__code__
     assert census(vae) == census(peer)
     monkeypatch.setattr(vae_decode_remote, "sender", lambda *_: pytest.fail("unreviewed H3 decoder dispatched"))
     z = torch.randn(1, 24, 12, 6, 7, generator=torch.Generator().manual_seed(12))
@@ -832,6 +855,7 @@ def test_matching_unreviewed_h3_pixels_stay_local(comfy, h3_mesh, monkeypatch):
     assert not {"decode_temporal", "_adaptive_decode"} & set(vars(fsm))
 
 
+@pytest.mark.usefixtures("stand_ins")
 def test_the_real_h3_class_splits_through_the_entry_wrapper_with_the_census_on_both_sides(
         comfy, h3_mesh, monkeypatch, caplog, reviewed_h3_chunk):
     """The real ``MiniMaxH3VideoVAE`` class through ``_open``: ``classify`` admits it, the census is taken
@@ -843,8 +867,8 @@ def test_the_real_h3_class_splits_through_the_entry_wrapper_with_the_census_on_b
     from dgx_monarch.vae_decode_env import Decline
 
     fsm, rank_fsm = _real_h3(comfy), _real_h3(comfy)
-    vae = SimpleNamespace(first_stage_model=fsm, handles_tiling=True, latent_dim=3, not_video=False)
-    rank_vae = SimpleNamespace(first_stage_model=rank_fsm, handles_tiling=True, latent_dim=3, not_video=False)
+    vae, rank_vae = (SimpleNamespace(first_stage_model=model, handles_tiling=True, latent_dim=3, not_video=False,
+                                     device=None) for model in (fsm, rank_fsm))
     z = torch.randn(1, 24, 12, 6, 7, generator=torch.Generator().manual_seed(12))
     with torch.inference_mode():
         stock = fsm.decode(z)
@@ -869,12 +893,15 @@ def test_the_real_h3_class_splits_through_the_entry_wrapper_with_the_census_on_b
     monkeypatch.setattr(vae_decode_remote, "waiter", lambda handle: lambda reply, _timeout_s: reply)
     # Give the rank time to claim its chunk without changing a closure
     # between the driver's census and the one the rank takes.
+    pixels = type(fsm)._decode_pixels
+
     def held(self, z):
         import time
 
         time.sleep(0.4)
-        return _h3_pixels(self, z)
+        return pixels(self, z)
 
+    held = _own(comfy.minimax, held)
     taken = _census_spy(monkeypatch)
     caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
     assert census(vae) == census(rank_vae)

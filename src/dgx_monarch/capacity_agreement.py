@@ -29,7 +29,7 @@ from . import (
     clear_replay,
     old_model,
 )
-from .actor import stack_read, store_slab_admit
+from .actor import stack_read, store_slab_admit, wall_remedy
 from .actor.capacity_quote import (
     RUNG_COMFY_MANAGED,
     VERDICT_REFUSE,
@@ -295,7 +295,8 @@ def _refuse_shortfall(refusing: list[tuple[RankAnswer, RankPrice]],
         blocker = next((store_slab_admit.rescue_blocker(fit)[1]
                         for fit in (_slab_fit(quote) for _answer, quote in refusing)
                         if fit is not None and fit.applies and not fit.fits), "")
-    blocker = blocker or next(filter(None, (capacity_lora_change.remedy(_block(quote)) for _a, quote in refusing)), "")
+    blocker = blocker or next(filter(None, (capacity_lora_change.remedy(_block(quote)) or wall_remedy.for_row(quote)
+                                            for _a, quote in refusing)), "")
     held = old_model.held_clause(refusing, offer)
     fitting = [f"{answer.where} took the {quote.rung} rung" if quote.rung
                else f"{answer.where} made no claim"

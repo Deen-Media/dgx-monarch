@@ -28,13 +28,12 @@ The classifier takes the parsed answer and needs no driver, CUDA or network.
 from __future__ import annotations
 
 import json
-import urllib.request
 from collections.abc import Mapping
 from typing import Any
 
 from .. import vae_decode_relief, vae_encode_item
 from ..driver_uma_memory import DISABLE_ENV, floor_bytes
-from . import comfy_ports
+from . import comfy_ports, loopback_http
 from .probe_certainty import OK, WARN
 
 NAME = "driver memory reading"
@@ -59,8 +58,8 @@ def _driver_rules(candidate: str) -> object:
     """The driver's own ``driver_rules`` block from ``/dgxm/telemetry``, or None when it did not say."""
     try:
         # The route's first answer after a driver starts polls the Workers; later ones are cached.
-        with urllib.request.urlopen(f"http://{candidate}/dgxm/telemetry",
-                                    timeout=comfy_ports._TELEMETRY_TIMEOUT_S) as response:
+        with loopback_http.urlopen(f"http://{candidate}/dgxm/telemetry",
+                                   timeout=comfy_ports._TELEMETRY_TIMEOUT_S) as response:
             telemetry = json.load(response)
     except Exception:
         return None
@@ -79,7 +78,7 @@ def fetch(candidates: tuple[str, ...] | None = None) -> list[tuple[str, Mapping[
         if comfy_ports._confirmed_driver(candidate) is False:
             continue  # not this pack's driver: ComfyUI's own reading is the user's choice there
         try:
-            with urllib.request.urlopen(f"http://{candidate}/system_stats", timeout=_TIMEOUT_S) as response:
+            with loopback_http.urlopen(f"http://{candidate}/system_stats", timeout=_TIMEOUT_S) as response:
                 payload = json.load(response)
         except Exception:
             continue

@@ -10,7 +10,6 @@ from __future__ import annotations
 import contextvars
 import functools
 import inspect
-import math
 import threading
 import time
 import weakref
@@ -22,7 +21,7 @@ from . import driver_exit
 from .log import get_logger
 from .vae_decode_code import NoCensus
 from .vae_decode_families import DECODE, DECODE_TILED, H3_CHUNK, MULTIDIM, Family, classify, small_still
-from .vae_decode_schedule import UnitBoard, pump
+from .vae_decode_pumps import pumps, unit_board, unit_wait_s
 from .vae_decode_stock import review_driver
 from .vae_decode_telemetry import DecodeRecord, publish
 from .vae_decode_wrappers import DecodeWrapper, remember_tiled
@@ -32,7 +31,6 @@ log = get_logger("dgx_monarch.vae_decode")
 KNOB = "worker_vae_decode"
 _KEY = "_dgxm_vae_decode_route"
 SESSION_CLAIM_S = 5.0
-_JOIN_S = 5.0
 _STOCK_FUNCTIONS = frozenset({"VAE.decode_tiled_3d.<locals>.<lambda>", "VAE.decode_tiled_.<locals>.<lambda>"})
 _SPLIT_ARGUMENTS = ("samples", "function", "tile", "overlap", "upscale_amount", "out_channels",
                     "output_device", "downscale", "index_formulas", "pbar")
@@ -161,6 +159,8 @@ def _entry_wrapper(original: Callable[..., Any], entry: str) -> Callable[..., An
         except Exception as exc:
             log.warning("VAE decode not split: planning the split failed (%s: %s), so the whole decode "
                         "runs here", type(exc).__name__, exc)
+            publish(DecodeRecord(family=_class_name(self), entry=entry,
+                                 reason=f"planning the split failed ({type(exc).__name__}: {exc})"))
             route = None
         if route is None:
             return original(self, *args, **kwargs)
@@ -242,13 +242,19 @@ def _open(vae: Any, samples: Any, entry: str) -> _Route | None:
         publish(record)
         return None
     from .vae_decode_census import for_driver
-    from .vae_decode_env import describe
+    from .vae_decode_env import Decline, describe
     code, record.reason = for_driver(vae, lambda why: log.warning(
         "Worker-assisted VAE decode is off for this VAE while this holds: %s", why))
     if code is None:
         publish(record)
         return None
-    return _Route(handle, family, vae, ranks, source, describe(vae), record, code)
+    try:
+        environment = describe(vae)
+    except Decline as why_not:
+        record.reason = str(why_not)
+        publish(record)
+        return None
+    return _Route(handle, family, vae, ranks, source, environment, record, code)
 
 
 def _decode_device(vae: Any) -> str | None:
@@ -301,6 +307,18 @@ class _Route:
             return False
         return True
 
+    def _kept(self, kind: str, original: Any, function: Any, board: Any) -> bool:
+        """Whether this driver is still as it was when it sent its code, asked before a rank's unit is in the image."""
+        if not any(board.stats.remote.values()):
+            return True
+        try:
+            review_driver(self.vae, kind, original, function, route=self)
+        except NoCensus as exc:
+            self.record.disown(board.stats, "this driver's decoder changed while the decode ran, so it decodes "
+                                            f"every unit again ({exc})")
+            return False
+        return True
+
     def _weighed(self) -> dict[str, Any] | None:
         """The source with the digest of the weights, or None after noting why there is none."""
         if self._weighed_source is None:
@@ -330,61 +348,19 @@ class _Route:
                 if self.family.kind == H3_CHUNK:
                     stack.enter_context(self._h3_shadow())
                 return call()
+        except BaseException as exc:  # a cancel, or ComfyUI's own decode failed
+            self.record.stopped = type(exc).__name__
+            raise
         finally:
             self.record.seconds = time.perf_counter() - started
             self.record.split = any(self.record.remote.values())
-            if not self.record.split and not self.record.reason:
+            if not self.record.reason and (self._notes or not self.record.split):
                 self.record.reason = (self._notes[0] if self._notes else
                                       "every unit was decoded here" if self.record.units else
                                       "the stock decode asked for no unit the split can take")
             publish(self.record)
 
-    @staticmethod
-    def _board(shapes: list[tuple[int, ...]], dtype: Any) -> UnitBoard:
-        """A board whose budget charges each unit the bytes of its expected reply."""
-        import torch
-
-        from .vae_decode_remote import REPLY_BUDGET_BYTES
-        size = torch.empty((), dtype=dtype).element_size()
-        return UnitBoard(len(shapes), unit_bytes=[math.prod(shape) * size for shape in shapes],
-                         budget_bytes=REPLY_BUDGET_BYTES)
-
-    @contextmanager
-    def _pumps(self, board: UnitBoard, kind: str, inputs: Any, output_dtype: Any,
-               expected: Callable[[int], tuple[int | None, ...]], reply_dtype: Any,
-               source: dict[str, Any]) -> Iterator[None]:
-        from . import vae_decode_remote as remote
-        from .vae_decode_census import digest, remember_difference
-        base = remote.request_base(kind, source, self.env, output_dtype)
-        base["census"], sent = dict(self.census), digest(self.census)
-        differs = functools.partial(remember_difference, self.vae, sent)
-        send = remote.sender(self.handle, self.token, base, inputs)
-        wait = remote.waiter(self.handle)
-        threads = []
-        for rank in self.ranks:
-            if rank in self._retired:
-                continue
-            accept = remote.acceptor(reply_dtype, expected, census=sent, differs=differs,
-                                     **remote.address(self.handle, rank, base["context"]))
-            thread = threading.Thread(
-                target=contextvars.copy_context().run,
-                args=(pump, board, rank, send, wait),
-                kwargs={"first_timeout_s": remote.FIRST_UNIT_TIMEOUT_S, "unit_timeout_s": remote.UNIT_TIMEOUT_S,
-                        "accept": accept, "unwrap": lambda reply: reply["output"]},
-                name=f"dgxm-vae-decode-rank{rank}", daemon=True)
-            thread.start()
-            threads.append(thread)
-        try:
-            yield
-        finally:
-            board.close()
-            for thread in threads:
-                thread.join(timeout=_JOIN_S)
-            self._retired |= self.record.absorb(board.stats)
-
-    def _wait_s(self) -> float:
-        from .vae_decode_remote import FIRST_UNIT_TIMEOUT_S
-        return FIRST_UNIT_TIMEOUT_S + 60.0
+    _board, _pumps, _wait_s = staticmethod(unit_board), pumps, staticmethod(unit_wait_s)
 
     def split_multidim(self, original: Callable[..., Any], arguments: dict[str, Any]) -> Any:
         from .vae_decode_plan import MultidimReplay, PlanError, multidim_inputs, multidim_output_shapes, multidim_plan
@@ -410,7 +386,9 @@ class _Route:
         except Exception as exc:
             self.note(f"the latent could not be copied to host memory ({type(exc).__name__}: {exc})")
             return original(**arguments)
-        shapes = multidim_output_shapes(plan, arguments["upscale_amount"], int(arguments["out_channels"]))
+        # A mask VAE's decoder returns fewer channels than the buffer its tiles are spread over.
+        channels = int(getattr(self.vae, "conv_out_channels", arguments["out_channels"]))
+        shapes = multidim_output_shapes(plan, arguments["upscale_amount"], channels)
         output_dtype = self.vae.vae_output_dtype()
         board = self._board(shapes, output_dtype)
         replay = MultidimReplay(board, plan, samples, arguments["function"], arguments["output_device"],
@@ -420,7 +398,10 @@ class _Route:
         with self._pumps(board, MULTIDIM, inputs, output_dtype, shapes.__getitem__, output_dtype, source):
             result = original(**{**arguments, "function": replay})
         self._broken(replay)
-        return result
+        if self._kept(MULTIDIM, original, arguments["function"], board):
+            return result
+        del result  # the next decode fills a buffer of the same size
+        return original(**arguments)
 
     @contextmanager
     def _h3_shadow(self) -> Iterator[None]:
@@ -464,8 +445,7 @@ class _Route:
         source = self._weighed()
         if source is None:
             return original(z, output_buffer)
-        if output_buffer is not None and output_buffer.device.type == "cpu":
-            output_buffer.zero_()
+        self._clear(output_buffer)
         try:
             shapes = [h3_canvas_shape(fsm, window) for window in plan]
             board = self._board(shapes, z.dtype)
@@ -483,9 +463,20 @@ class _Route:
         try:
             with instance_attribute(fsm, "_adaptive_decode", replay), \
                     self._pumps(board, H3_CHUNK, inputs, None, shapes.__getitem__, None, source):
-                return original(z, output_buffer)
+                result = original(z, output_buffer)
         finally:
             self._broken(replay)
+        own = vars(type(fsm))
+        if self._kept(H3_CHUNK, own.get("decode_temporal"), own.get("_adaptive_decode"), board):
+            return result
+        del result
+        self._clear(output_buffer)
+        return type(fsm).decode_temporal(fsm, z, output_buffer)
+
+    @staticmethod
+    def _clear(output_buffer: Any) -> None:
+        if output_buffer is not None and output_buffer.device.type == "cpu":
+            output_buffer.zero_()
 
     def _broken(self, replay: Any) -> None:
         if replay.broken is not None:

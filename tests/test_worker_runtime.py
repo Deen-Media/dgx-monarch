@@ -68,6 +68,22 @@ def test_a_sibling_on_another_build_refuses_gate_authority_naming_each_box():
     assert "sibling-host" not in text and "192.0.2.2" not in text and "rank" not in text
 
 
+def test_a_comfyui_left_running_on_the_old_torch_is_told_to_restart():
+    """Both boxes hold and run the new build: no install and no Worker restart changes the driver's process."""
+    with pytest.raises(worker_runtime.WorkerRuntimeMismatch) as raised:
+        mesh_residency.physical_capability_context(_pair(MOVED, MOVED))
+    text = str(raised.value)
+    assert "the driver runs torch 0.0.1+proven" in text
+    assert "the head runs torch 0.0.2+moved" in text and "the sibling runs torch 0.0.2+moved" in text
+    assert ("If the driver is the one that differs, restart ComfyUI once its Python holds the build: "
+            "a running ComfyUI keeps the torch it loaded.") in text
+    assert "read what each disk holds, not what a running process loaded" in text
+    # A box updated by hand needs its restart named in the same step.
+    assert "update the box that differs and restart its Worker" in text
+    # The ceremony's and the Worker's own refusal say the same.
+    assert worker_runtime.FIX_TEXT in text
+
+
 def test_a_report_that_lacks_the_build_refuses_too():
     """Missing identity never authorizes: an older Worker reports no build."""
     with pytest.raises(worker_runtime.WorkerRuntimeMismatch, match="the sibling reports no torch build"):

@@ -553,6 +553,15 @@ rounds (NOT RUN below).
   - NVFP4 edits on FLUX.3 Klein since the fused-norm parity change
     ([record](#evidence-flux-3-klein)).
   - A whole release test v5 on the release candidate.
+- **NOT RUN for this release, because the machines are not at hand or the test
+  would harm them.** What the CPU tests can show of these, they hold:
+  - A graphics card with its own memory. Every hardware record is from DGX
+    Sparks, whose CPU and GPU share one memory.
+  - The installation on a fresh ARM64 pair, `scripts/setup_env.sh` included.
+  - Four machines: `auto` taking `uly4` for a stream that pads, a cancel that
+    one data-parallel group agrees on, and one refusal on every rank of a
+    combined cfg and sequence split.
+  - Memory exhausted on purpose, on the driver or on a Worker.
 - **NOT RUN in part for three p-h3-image rows of 2026-11-05**
   ([record](#evidence-p-h3-image)): a trace of the W4A8 kernels, an even-total
   `ring2` render, and the INT8 ConvRot DiT beside the BF16 prompt upsampler.
@@ -2636,7 +2645,7 @@ the actors compute attention with PyTorch attention (`USP attention kernel:
 TORCH_FLASH`) whatever the driver's flag says, and a stock render with Sage
 sits at NRMS 0.426 from both. The CPU tests check the template against the
 stock node definitions, the Wan adapter's exact class match and its per-frame
-timestep expansion, and split a real `wan2.2_vae.safetensors` decode
+timesteps, and split a real `wan2.2_vae.safetensors` decode
 byte-identical to the stock tiled decode.
 
 | cell | settings | a pass shows | status |
@@ -2799,6 +2808,13 @@ hardware run.
 **Addition, 2026-12-22.** The graph as shipped ran on two Sparks on dev
 `30937bf` on 2026-12-15: under `auto` both stages rendered to the end on uly2,
 and at one step each stage's uly2 latent was bytes equal to one GPU's.
+
+**Correction, 2026-12-22.** Every CLIP Vision Encode node in the runs above
+held crop `center`, which keeps the middle square of the picture (of a 480x832
+one, rows 176 to 655 of 832), so the image embeddings left out the top and the
+bottom of an upright reference. The template and its testing graph now hold
+`none`, as ComfyUI's own WanDancer graph does. Both stages get other embeddings
+than in these runs, and the graph as it now ships has no hardware run.
 
 <a id="evidence-wan-animate-2"></a>
 
@@ -3907,13 +3923,20 @@ against real ComfyUI with simulated ranks and compares bytes for 1-D, 2-D and
 3-D tiles, odd sizes and overlaps, the Wan and MiniMax H3 index formulas, a
 batch of two, a single tile, more ranks than tiles, more tiles than ranks, and
 ranks that raise, decline, time out or answer in the wrong dtype. Where the
-files are on disk, the same file splits a real `wan_2.1_vae.safetensors` and
-`wan2.2_vae.safetensors` decode through a Worker's own decode body,
-byte-identical to the stock tiled decode. On the pair,
-the byte compare passed for Wan 2.1 and LTX 2.5 on 2026-10-31, for MiniMax
-H3 on 2026-11-01, for HunyuanVideo 1.5 and for HunyuanVideo 1.0 through
-Kandinsky5 Video Lite on 2026-11-03, and for Wan 2.2 TI2V 5B on 2026-11-04.
-LTX 2.3 is unchecked, and the option stays off by default. (Correction,
+files are on disk, the same file splits a real decode of
+`wan_2.1_vae.safetensors`, `wan2.2_vae.safetensors`,
+`wan21_flow_rvs_mask_vae_bf16.safetensors` and `qwen_image_vae.safetensors`
+through a Worker's own decode body, byte-identical to the stock tiled decode.
+On the pair, the byte compare passed for Wan 2.1 and LTX 2.5 on 2026-10-31,
+for MiniMax H3 on 2026-11-01 (with SageAttention, under which this release does
+not split it), for
+HunyuanVideo 1.5 and for HunyuanVideo 1.0 through Kandinsky5 Video Lite on
+2026-11-03, and for Wan 2.2 TI2V 5B on 2026-11-04. On 2026-12-08 it passed
+again for MiniMax H3, Wan 2.2 TI2V 5B and HunyuanVideo 1.5 with torch's
+attention. These compares ran on development builds; the split of this release
+has been compared on the CPU only.
+LTX 2.3 and LTX 2.5's convolutional VAE are unchecked, and the option stays off
+by default. (Correction,
 2026-12-22: the CPU tests compare the decoder's float output byte for byte. The
 checks on the pair compared the saved PNG frames pixel for pixel, which are
 8-bit RGB, so they do not compare the float output.)
@@ -3939,6 +3962,13 @@ That lossless rerun carries the byte claim, and the renders of 2026-10-31 give
 the timing and the saved-output evidence. Each split decode was the first of
 its session, so the sibling built its decode VAE inside it.
 
+(Note, 2026-12-22: both MiniMax H3 rows, and the MiniMax H3 checks of
+2026-11-03 and 04 below, come from development builds that shared the driver's
+SageAttention function with the Worker. The release does not: a driver started
+with `--use-sage-attention` decodes MiniMax H3 video alone. The other rows ran
+with that flag too, but their VAEs do not use the package. The three rows of
+2026-12-08 ran without the flag.)
+
 | family, graph and node | build and time | frames compared | split line in the driver log | prompt wall, absent / auto |
 |---|---|---|---|---|
 | MiniMax H3 video, 1344x768x124, 20 steps, pruned INT8 ConvRot; `dgx-monarch-minimax-h3-mp4.json` with a SaveImage node on the VAE Decode output | dev `4b71822`, 2026-11-01 09:53 to 10:16 | 124 of 124 PNG frames pixel-identical | `7 units, 3 here, 4 on rank 1, 39.9 s` | 670.5 s / 535.2 s |
@@ -3948,6 +3978,9 @@ its session, so the sibling built its decode VAE inside it.
 | Wan 2.2 TI2V 5B FP16, 1280x704x121, 20 steps; `dgx-monarch-wan22-ti2v.json`, VAE Decode (Tiled) swapped in for VAE Decode, and a SaveImage node on its output | dev `15b48c2`, 2026-11-04 | 121 of 121 pixel-identical | `18 units, 6 here, 12 on rank 1, 34.3 s` | 270.1 s / 240.1 s |
 | HunyuanVideo 1.0 VAE, through Kandinsky5 Video Lite at 33 frames; `dgx-monarch-kandinsky5-video-lite.json`, VAE Decode (Tiled) swapped in | dev `4b71822`, 2026-11-03 | 33 of 33 pixel-identical | `2 units, 1 here, 1 on rank 1, 5.1 s` | 130.1 s / 115.2 s |
 | HunyuanVideo 1.5 at 33 frames; `dgx-monarch-hunyuan-video.json`, VAE Decode (Tiled) swapped in | dev `4b71822`, 2026-11-03 | 33 of 33 pixel-identical | `6 units, 2 here, 4 on rank 1, 14.8 s` | 370.1 s / 335.1 s |
+| MiniMax H3 video, 1344x768x124, 20 steps, pruned INT8 ConvRot; VAE Decode, and a SaveImage node on its output | `30937bf`, 2026-12-08 11:47 to 12:08 | 124 of 124 PNG frames pixel-identical | `7 units, 3 here, 4 on rank 1, 33.7 s` | 607.8 s / 579.9 s |
+| Wan 2.2 TI2V 5B FP16, 1280x704x121, 20 steps; VAE Decode (Tiled), and a SaveImage node on its output | `30937bf`, 2026-12-08 11:25 to 11:35 | 121 of 121 pixel-identical | `18 units, 6 here, 12 on rank 1, 31.7 s` | 306.0 s / 249.7 s |
+| HunyuanVideo 1.5 FP16, 1280x720x33, 20 steps; VAE Decode (Tiled), and a SaveImage node on its output | `30937bf`, 2026-12-08 11:35 to 11:47 | 33 of 33 pixel-identical | `6 units, 2 here, 4 on rank 1, 16.2 s` | 350.3 s / 312.7 s |
 | LTX 2.3; `dgx-monarch-ltx-t2v.json` at 49 frames with VAE Decode (Tiled) swapped in, and `dgx-monarch-ltx-i2v-av.json` with VAE Decode (Tiled) as shipped | tried on dev `4b71822`, 2026-11-03 | NOT RUN: no split render completed. The text-to-video split render refused at the loader, 45.9 GiB to place against 45.6 GiB usable, and the image-to-video one failed Worker setup with EADDRINUSE on the rendezvous port ([TROUBLESHOOTING #3](TROUBLESHOOTING.md#3-next-render-hangs-at-nccl-rendezvous-after-a-crash)) | none | 65.0 s and 125.1 s for the references; no split render |
 
 What the rows show:
@@ -3980,6 +4013,10 @@ clock not sampled under load; the Wan 2.2 TI2V row ran on `15b48c2`, SM 2080
 MHz median and 2093 MHz at most. Every row's two renders sampled the same
 latent, so each compares the decode alone.
 
+The three rows of 2026-12-08 ran on `30937bf` with ComfyUI 0.45.0, torch
+2.15.0, comfy-kitchen 0.2.41 and NVIDIA driver 580.196.07 on both hosts, the
+driver with torch's attention and DynamicVRAM, and the head capped at 2100 MHz.
+
 **Checks of 2026-11-03 and 04, dev `4b71822`.** MiniMax H3 at 1344x768x124 on
 uly2, the 2026-11-01 graph with its SaveImage node, against a reference with
 the key absent (590.1 s):
@@ -4009,10 +4046,26 @@ the key absent (590.1 s):
 Not run: the LTX 2.3 row above; a MiniMax H3 decode with less than 512 MiB
 free on one side, where the model batches fewer tiles per call and the bytes
 may differ; and whether the 2 GiB reply budget binds, read from the decode
-line's pauses and `render.vae_decode.peak_reply_gib`. Neither the CPU tests
-nor the hardware checks show whether cuDNN and cuBLAS choose the same kernels
+line's pauses and `render.vae_decode.peak_reply_gib`.
+The split of this release has been compared on the CPU only, for every family.
+Neither the CPU tests nor the hardware checks show whether cuDNN and cuBLAS choose the same kernels
 on both boxes at other shapes, how fast a 173 MB reply crosses Monarch
 messaging, or how much the pre-touched return buffers save.
+
+**NVIDIA's own variables, not measured.** A decode stays on the driver while
+ComfyUI runs with a variable such as `NVIDIA_TF32_OVERRIDE=0`, which a Worker
+does not get. That the driver's tiles would differ from a Worker's follows
+from NVIDIA's documentation and this project's code. No GPU has shown it.
+TF32 concerns float32 only, and the VAEs that split decode in half precision
+unless ComfyUI starts with `--fp32-vae`.
+
+**The test piece, not measured.** The driver and each Worker compare one small
+decode before a Worker's first unit ([DESIGN.md](DESIGN.md), section 5.6). Two
+machines with equal hardware, driver and software are expected to agree in
+every bit of it. No GPU pair has shown that yet, for any family, and the time
+the piece takes, which the decode line prints, is not recorded either. The CPU
+tests show the comparison itself: a Worker that computes other values gets no
+unit, and an equal one splits.
 
 ## ComfyUI 0.44.0 additions
 
@@ -6071,11 +6124,57 @@ runtime floor. BF16 and INT8 use the same BF16 activation loop; the measured
 sum does not independently identify each activation component.
 Native 4K at 121 frames (130,560 video rows) completed; 3840x2176 at 361
 frames (375,360 rows) is refused before load at world 2. These are memory
-observations, not accuracy gates. Both shapes were text to video. LTX 2.3 and
-2.5 image to video and guide renders use the same constants, because a rank
-holds their timestep modulation one row a latent frame; no memory reading of
-such a render backs that yet. LTX 2.5 needs ComfyUI `bd34f338` or newer and
-checkpoint geometry metadata preserved through loading.
+observations, not accuracy gates. Both shapes were text to video.
+
+Where ranks share one render, by sequence or cfg parallelism, the loader adds
+6.75 GiB to each rank's price. The floor above was read from a load, and a
+Worker that shares a render holds more. On two DGX Sparks in November 2026,
+with this release's development builds and without a LoRA, a fresh Worker held
+this much beside its weights at its highest, private, shared and GPU memory
+together:
+
+| Render | Preset | Workers read | Held, GiB | Price before, GiB | Price now, GiB |
+|---|---|---:|---:|---:|---:|
+| LTX 2.3 FP8, text to video, 512x512, 57 frames | `uly2` | 8 | 10.45 to 10.51 | 7.07 | 13.82 |
+| LTX 2.3 FP8, text to video, 1280x704, 121 frames | `auto` | 36 | 14.63 to 15.45 | 8.95 | 15.70 |
+| LTX 2.5 INT8, text to video, 1280x704, 121 frames | `auto` | 6 | 14.51 to 15.03 | 8.95 | 15.70 |
+| LTX 2.3 FP8, image to video, 1280x704, 121 frames | `auto` | 4 | 16.53 to 16.77 | 8.95 | 15.70 |
+| LTX 2.5 INT8, image to video and guides, 1280x704, 121 frames | `auto` | 12 | 15.74 to 16.88 | 8.95 to 9.24 | 15.70 to 15.99 |
+| LTX 2.3 FP8, text to video, 1280x704, 121 frames | `dp2` | 6 | 8.23 to 8.31 | 10.40 | 10.40 |
+
+The term holds two things. One is shared memory that the first forward maps for
+the exchange between the ranks. The other is private memory that a Worker keeps
+after a load with `slab_weights` and `lora_low_rss` at `auto`: 4.5 to 5.3 GiB
+in the text to video renders at 1280x704, against 1.8 in the `uly2` renders,
+where both were off. Its cause is not known. The price is at or above all 50
+readings of a Worker's own memory in text to video on shared renders without a
+LoRA. Image to video and guide renders held up to 1.1 GiB more than their
+price, which the loader's 5 GiB reserve covers. `cfg2`, a prompt and its
+negative in one call, and more than two Sparks pay the term as estimates: no
+record reads them. `dp2`, `single` and one GPU do not pay it, and neither does
+a render whose model the Workers already hold, because free memory has it by
+then. A model that ComfyUI manages does not pay it either.
+
+After changing models, a long 4K LTX render may need more memory than the price
+says; recycle the Workers first. A Worker that loaded a second model in one
+process kept up to 14.5 GiB of private memory where a fresh one kept about 5.
+
+A noise mask that varies inside a frame is priced from a CPU reading: the peak
+bytes alive on one rank in a whole forward of a toy model of ComfyUI's LTXAV
+class (LTX 2.3 and 2.5), less the same clip with no mask, in hidden rows (8,192
+bytes at the checkpoint's width) a video token. At sequence degree 1, 2 and 4
+it read 15.0, 16.0 and 17.0, and on a padded clip 22.0 at degree 2 and 18.5 at
+degree 4, the same on ComfyUI 0.45.0, 0.49.1 and master on 2026-12-23. The
+loader charges 15 at degree 1 and 17 above it, and on a padded clip 24 at
+degree 2 and 20.5 at degree 4. No memory reading on hardware backs these
+figures. The price also counts two clips where a sampler runs a negative beside
+the prompt without audio: on the same three versions and date, one step of
+ComfyUI's own CFG guider on a toy model of its LTXAV class made one call of two
+clips at CFG 3 and at CFG 1.0 under `euler_cfg_pp`, and one of one clip at CFG
+1.0 under `euler`, with a frame rate, a guide, a cropped guide and a painted
+mask, for texts of 700 and 12 rows and for a zeroed negative. LTX 2.5 needs
+ComfyUI `bd34f338` or newer and checkpoint geometry metadata preserved through
+loading.
 
 ## H3 capacity
 

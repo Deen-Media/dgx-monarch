@@ -8,6 +8,7 @@ from typing import Any
 
 from .. import residency_doors
 from ..log import get_logger
+from ..mesh_runtime import fleet_key
 
 log = get_logger(__name__)
 
@@ -90,22 +91,28 @@ def attached_fleet(handle: Any) -> Any:
     return None
 
 
-def nothing_to_stop() -> bool:
-    """Whether every fleet this session holds has a confirmed stop, so a recycle has none to retire.
+def nothing_to_stop(handle: Any) -> bool:
+    """Whether this fleet has a confirmed stop and none on its configuration came after it,
+    so a recycle has none to retire.
 
     ``attached_fleet`` does not answer that: it skips a fleet whose stop timed
-    out. This reads what the doors to a new fleet read (``mesh.get_mesh``,
-    ``mesh_creation.admission_occupant``). A fleet live, blocked or being
-    created, a cleanup that may still hold one and a failed bring-up are each
-    False, and the caller resolves the fleet, which refuses where they do.
+    out. This reads the key's own entries, as the attach does
+    (``mesh_creation.admission_occupant``): a fleet there that is live, blocked
+    or being created, or that a cleanup may still hold, is False, and the
+    caller resolves the fleet, which refuses where it must. A fleet of another
+    configuration is not this caller's to stop, whatever its state. A failed
+    bring-up is always False, since the poison it leaves names no fleet.
     """
     from .. import mesh as mesh_mod
     from .. import reconcile_running
 
+    key = fleet_key(handle)
+    if key is None or not getattr(handle, "teardown_complete", False):
+        return False
     with mesh_mod._MESH_LOCK:
-        fleets = [*mesh_mod._MESHES.values(), *mesh_mod._MESH_PENDING.values()]
-        if mesh_mod._TRANSPORT_POISON is not None or mesh_mod._MESH_CREATING:
+        if mesh_mod._TRANSPORT_POISON is not None or key in mesh_mod._MESH_CREATING:
             return False
+        fleets = [held[key] for held in (mesh_mod._MESHES, mesh_mod._MESH_PENDING) if key in held]
     return all(getattr(fleet, "teardown_complete", False) and not reconcile_running.unfinished_abort(fleet)
                for fleet in fleets)
 

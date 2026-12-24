@@ -39,6 +39,7 @@ from typing import Any
 
 from .log import get_logger
 from .refusal import RefusalClass, refusal
+from .restart_words import OTHERS_FIRST
 
 log = get_logger(__name__)
 
@@ -111,8 +112,8 @@ def refuse_two_builds(handle: Any) -> None:
         "the Workers of this fleet run different builds of dgx-monarch (" + told + ", counted from 0 in "
         "the order the fleet names its boxes). The ranks of a render exchange messages whose count "
         "follows the code, so two builds would leave one rank waiting on the other until the group's "
-        "timeout. Nothing was dispatched. Use one release on every box: update each (dgxm update), "
-        "restart its Worker, and reset the attached mesh.",
+        f"timeout. Nothing was dispatched. Use one release on every box: {OTHERS_FIRST}, then update "
+        "each (dgxm update), restart its Worker, and reset the attached mesh.",
         waivable=False))
 
 
@@ -142,8 +143,7 @@ def tell_driver_differs(handle: Any) -> bool:
             for digest in others)
         # A local mesh starts its Workers from the driver's own checkout, so only the driver can be behind.
         fix = ("Restart ComfyUI: its checkout changed after it started" if getattr(handle, "owns_hosts", True) is False
-               else "If the update came first, restart ComfyUI. Otherwise finish or stop every other render on "
-                    "these Workers, then run `dgxm update`")
+               else f"If the update came first, restart ComfyUI. Otherwise {OTHERS_FIRST}, then run `dgxm update`")
         handle.driver_build_told = True
         first_render.notice(
             "builds",

@@ -625,15 +625,18 @@ def test_a_pair_that_would_not_fold_drops_the_cfg_reducer_at_pure_cfg2():
     assert applied == ["cfg"]
 
 
-def test_an_lcm_repeat_at_the_cap_keeps_the_cfg_reducer():
-    """44/44 (equal) and a pair at an LCM repeat of 4 both fold and keep cfg;
-    only a repeat past 4 drops it."""
+def test_only_equal_lengths_keep_the_cfg_reducer():
+    """The families that pad hold their text as CONDRegular, which ComfyUI joins at
+    equal lengths only. The repeat rule of CONDCrossAttn is not theirs."""
     reducers, applied = _naming_reducers()
     tree = _Tree(proj=_Linear())
     qas.install(tree, {"cfg": 2}, family="chroma", reducers=reducers)
     x = torch.randn(8, 4, dtype=torch.bfloat16)
 
-    cfg_dispatch.record_cfg_pair_lengths([2, 8])  # lcm repeat 4, at the cap
+    cfg_dispatch.record_cfg_pair_lengths([2, 8])
+    tree.proj(x)
+    assert applied == []
+    cfg_dispatch.record_cfg_pair_lengths([8, 8])
     tree.proj(x)
     assert applied == ["cfg"]
 
@@ -884,6 +887,18 @@ def test_the_off_switch_is_named_only_when_the_off_switch_is_the_cause(monkeypat
     assert f"{qas.ENABLE_ARG} = true in worker_args" in message
     assert "or the key removed" in message and qas.ENABLE_ENV not in message
     assert "0.131" in message and "fp8, mxfp8 or int8" in message
+
+
+def test_the_options_that_work_come_before_the_switch_that_does_not(monkeypatch):
+    """With the scale back on the same guard refuses again, so the switch is a remark."""
+    monkeypatch.setenv(qas.ENABLE_ENV, "0")
+    tree = _Tree(nvfp4=_Linear(NVFP4))
+    qas.install(tree, {"ulysses": 2}, family="chroma", reducers={"sp": lambda t: t})
+    text = qas._refusal_text(qas.coverage_of(tree))
+    options = text.split("refused either way. ")[1]
+    assert options.startswith("Use a single or dp topology")
+    assert options.index("fp8, mxfp8 or int8") < options.index(qas.ENABLE_ARG)
+    assert options.endswith("turns it back on and does not clear this refusal.")
 
 
 def test_krea2_is_not_refused_because_its_measurement_is_under_the_floor():

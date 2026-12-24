@@ -516,6 +516,14 @@ def _cached_other(n):
     return n + 2
 
 
+def _own(module, fn):
+    """``fn`` as ``module`` would define it: a function of another package ends the comparison."""
+    return types.FunctionType(fn.__code__, vars(module), fn.__name__)
+
+
+OUTSIDE = "a function from outside ComfyUI and torch"
+
+
 def _again(module, name, body):
     """``name`` in ``module`` made again with another body that reads the same names."""
     exec(compile(f"def {name}(x):\n    {body}\n", f"{module.__name__} again", "exec"), vars(module))  # noqa: S102
@@ -574,18 +582,18 @@ def test_the_census_follows_every_name_the_decoders_code_reads_within_its_packag
 @pytest.mark.parametrize("change,entry", [
     (lambda p: _again(p.decoder, "fold", "return scale(x) * GAIN * 2.0"), "global censusfix.vae.fold"),
     (lambda p: _again(p.helpers, "shift", "return inner(x) + 0.25"), "global censusfix.helpers.shift"),
-    (lambda p: setattr(p.helpers, "inner", _other), "global censusfix.helpers.inner"),
-    (lambda p: setattr(p.helpers, "tail", _other), "global censusfix.helpers.tail"),
-    (lambda p: setattr(p.decoder, "scale", functools.wraps(p.decoder.scale)(lambda x: x * 2.0 + 1.0)),
-     "global censusfix.vae.scale"),
+    (lambda p: setattr(p.helpers, "inner", _own(p.helpers, _other)), "global censusfix.helpers.inner"),
+    (lambda p: setattr(p.helpers, "tail", _own(p.helpers, _other)), "global censusfix.helpers.tail"),
+    (lambda p: setattr(p.decoder, "scale", functools.wraps(p.decoder.scale)(
+        _own(p.decoder, lambda x: x * 2.0 + 1.0))), "global censusfix.vae.scale"),
     (lambda p: setattr(p.decoder, "floor", abs), "global censusfix.vae.floor"),
-    (lambda p: setattr(p.decoder, "cached", functools.lru_cache(maxsize=None)(_cached_other)),
+    (lambda p: setattr(p.decoder, "cached", functools.lru_cache(maxsize=None)(_own(p.decoder, _cached_other))),
      "global censusfix.vae.cached"),
-    (lambda p: setattr(p.decoder.Padder, "apply", staticmethod(_other)), "class censusfix.vae.Padder"),
+    (lambda p: setattr(p.decoder.Padder, "apply", staticmethod(_own(p.decoder, _other))), "class censusfix.vae.Padder"),
     (lambda p: setattr(p.decoder, "GAIN", 0.25), "data censusfix.vae.GAIN"),
     (lambda p: setattr(p.helpers, "SETTING", 2.0), "data censusfix.helpers.SETTING"),
 ], ids=["a helper of the decoder's module", "a helper read through another module", "a helper another helper calls",
-        "a helper imported inside a method", "another extension's wrapper", "a builtin swapped for another",
+        "a helper imported inside a method", "a wrapper that copies the helper's name", "a builtin swapped for another",
         "a cached helper", "a class the code calls by name", "a plain value of the decoder's module",
         "a plain value of a helper module"])
 def test_a_helper_rebound_in_one_process_shows_in_its_own_entry(take, change, entry):
@@ -606,22 +614,21 @@ def _outside_package(step):
     return other
 
 
-def test_the_census_stops_at_the_decoders_own_package(take):
-    """A function of another package that the decoder's code calls is digested by its own code, and
-    what that function reads in its own package is not followed (docs/DESIGN.md: what the census does
-    not see). Torch's own functions are bounded the same way, and its version is compared instead."""
+def test_a_function_of_another_package_ends_the_comparison(take):
+    """Both processes hold one function of another package under the same name, with the same code, and
+    what it reads in its own package differs. Neither side has a census, so neither can agree."""
     driver, worker = _process(), _process()
     driver.decoder.scale, worker.decoder.scale = _outside_package(1.0).entry, _outside_package(2.0).entry
-    first, other = take(driver), take(worker)
-    assert first["global censusfix.vae.scale"] == other["global censusfix.vae.scale"]
-    assert not [name for name in first if "censusother" in name], sorted(first)
-    assert differences(first, other) == []
+    assert driver.vae.first_stage_model.decode(1.0) != worker.vae.first_stage_model.decode(1.0)
+    for side in (driver, worker):
+        with pytest.raises(NoCensus, match=f"the decoder can run censusother.entry, {OUTSIDE}"):
+            take(side)
 
 
-def test_a_helper_replaced_by_another_packages_function_names_itself_first(take):
+def test_a_helper_replaced_by_another_function_names_itself_first(take):
     """The stock helper read names the replacement does not; those entries follow the helper's own."""
     driver, worker = _process(), _process()
-    driver.decoder.fold = _other
+    driver.decoder.fold = _own(driver.decoder, _other)
     assert differences(take(driver), take(worker)) == [
         "global censusfix.vae.fold", "data censusfix.vae.GAIN", "global censusfix.vae.scale"]
 
@@ -650,15 +657,17 @@ def test_what_a_driver_or_a_worker_sets_for_itself_is_no_difference(take, change
     ("_dgxm_uma", "__wrapped__"), ("_dgxm_local_shards", "_dgxm_orig"), ("_dgxm_cast_time", "_dgxm_stock"),
 ])
 def test_copied_marks_do_not_make_a_function_a_package_shim(take, mark, original):
-    driver, worker = _process(), _process()
+    driver = _process()
     driver.helpers.shift = _marked(driver.helpers.shift, mark, original)
-    assert "global censusfix.helpers.shift" in differences(take(driver), take(worker))
+    with pytest.raises(NoCensus, match=OUTSIDE):
+        take(driver)
 
 
-def test_this_packages_wrapper_that_keeps_no_original_reads_as_its_own_code(take):
-    driver, worker = _process(), _process()
+def test_a_marked_wrapper_that_keeps_no_original_is_a_function_from_outside(take):
+    driver = _process()
     driver.helpers.shift = _marked(driver.helpers.shift, "_dgxm_uma", None)
-    assert differences(take(driver), take(worker)) == ["global censusfix.helpers.shift"]
+    with pytest.raises(NoCensus, match=OUTSIDE):
+        take(driver)
 
 
 def test_the_names_a_function_reads_come_from_its_code_alone():
@@ -1049,7 +1058,8 @@ def test_the_same_code_on_both_sides_splits_and_every_unit_carries_the_census(dr
     route = vae_decode_route._open(driver.vae, samples, DECODE_TILED)
     split = route.split_multidim(_row_loop, _tile_arguments(samples, operation))
     assert _same_bytes(split, expected_image)
-    assert sum(route.record.remote.values()) == len(rank.asked) >= 1 and not route.record.failures
+    # The first request is the test piece.
+    assert sum(route.record.remote.values()) == len(rank.asked) - 1 >= 1 and not route.record.failures
 
 
 def test_a_worker_from_before_the_census_takes_no_unit(driver_side, monkeypatch):

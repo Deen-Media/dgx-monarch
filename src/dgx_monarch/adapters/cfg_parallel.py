@@ -24,6 +24,7 @@ import torch
 
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
+from . import qwen_image21_cache_agreement as cache_agreement
 from .attention_patches import assert_cfg_attention_output_patches_safe
 from .base import Adapter, UnsupportedModelError, cfg_rank, cfg_world
 
@@ -163,9 +164,24 @@ def _slice_transformer_options(value, batch: int, world: int, rank: int):
     return localized
 
 
+def _slice_prefix_cache(value: dict, batch: int, world: int, rank: int) -> dict:
+    """This rank's slots of ComfyUI's writable prefix cache (Qwen Image 2.1).
+
+    For each device it lists one slot per condition chunk, in row order. A slot
+    is a module sized for its chunk's whole latent batch, so the slots follow
+    the chunks, as ``cond_or_uncond`` does, and not the tensor rows.
+    """
+    return {
+        device: slots[_condition_chunk_slice(batch, world, rank, len(slots))]
+        for device, slots in value.items()
+    }
+
+
 def _slice_forward_argument(name: str, value, batch: int, world: int, rank: int):
     if name == "transformer_options":
         return _slice_transformer_options(value, batch, world, rank)
+    if name == "prefix_cache" and isinstance(value, dict):
+        return _slice_prefix_cache(value, batch, world, rank)
     return _take_slice(value, batch, world, rank)
 
 
@@ -226,7 +242,7 @@ def refuse_pixel_space_pad_mask(family: str) -> None:
     Stock mask upscaling factorizes the joint [text, image] bias onto a latent
     grid; a pixel-space token layout has none, so the forward dies inside
     einops instead of rendering. Refuse on the Worker, before its first model
-    call, with the remedy. ``auto`` sends no pair it reads as unequal to a cfg
+    call, with the remedy. ``auto`` sends no pair the Worker would pad to a cfg
     row, and the sampler's tag lets it read every entry (two entries, a
     ControlNet, a timestep range or an area included; nodes/called_rows.py).
     Only a conditioning the tag cannot read at all keeps cfg2 where the row
@@ -348,7 +364,7 @@ def make_cfg_parallel_wrapper(adapter: Adapter):
     assert_cfg_parallel_supported(adapter, 2)
 
     def cfg_parallel_wrapper(executor, *args, **kwargs):
-        from . import cfg_pad_rows
+        from . import cfg_pad_rows, cfg_scale_calls
         from .cfg_dispatch import dispatch_in_progress
 
         if cfg_pad_rows.TEXT_ROWS in kwargs:
@@ -417,7 +433,8 @@ def make_cfg_parallel_wrapper(adapter: Adapter):
         if isinstance(transformer_options, dict):
             assert_cfg_attention_output_patches_safe(transformer_options, family)
 
-        for name, value in list(bound.arguments.items()):
+        batched = dict(bound.arguments)
+        for name, value in batched.items():
             if name == variadic and isinstance(value, dict):
                 bound.arguments[name] = {
                     key: _slice_forward_argument(key, item, batch, world, rank)
@@ -427,6 +444,14 @@ def make_cfg_parallel_wrapper(adapter: Adapter):
                 bound.arguments[name] = _slice_forward_argument(
                     name, value, batch, world, rank)
 
-        return _all_gather_cfg(executor(*bound.args, **bound.kwargs))
+        call = {**batched, **(variadic_kwargs or {})}
+        with cfg_scale_calls.split_call(getattr(executor, "class_obj", None), adapter, call, world):
+            # Read from facts every rank shares, so all of them exchange or none does.
+            if "prefix_cache" in signature.parameters and cache_agreement.writable_cache_sets_the_reductions(
+                    executor.class_obj, transformer_options):
+                cache_agreement.agree_on_writable_cache(bound.arguments, world)
+            with cache_agreement.whole_call(executor, batched, transformer_options):
+                local = executor(*bound.args, **bound.kwargs)
+        return _all_gather_cfg(local)
 
     return cfg_parallel_wrapper

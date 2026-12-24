@@ -22,12 +22,11 @@ def _driver(telemetry=None, *, init=_INIT_INFO):
 
 def _probe_with(monkeypatch, answers, ports=(8188, 8191), calls=None):
     """Map hosts to init and telemetry answers; other hosts refuse."""
-    import urllib.request
-
+    from dgx_monarch.cli import loopback_http
     from dgx_monarch.cli import main as cli
 
     monkeypatch.setattr(
-        cli.doctor_mod, "_find_comfy_ports", lambda: dict.fromkeys(ports)
+        cli.doctor_mod, "_find_comfy_ports", lambda: {f"127.0.0.1:{port}": None for port in ports}
     )
 
     def fake_urlopen(url, timeout=1):
@@ -46,7 +45,7 @@ def _probe_with(monkeypatch, answers, ports=(8188, 8191), calls=None):
                 return _Resp(json.dumps(value).encode())
         raise OSError("refused")
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(loopback_http, "urlopen", fake_urlopen)
     return cli._resolve_driver_host
 
 
@@ -262,11 +261,10 @@ def test_plain_update_without_git_names_git(tmp_path, capsys, monkeypatch):
 
 
 def test_gate_uses_discovered_custom_port(monkeypatch):
-    import urllib.request
-
+    from dgx_monarch.cli import loopback_http
     from dgx_monarch.cli import main as cli
 
-    monkeypatch.setattr(cli.doctor_mod, "_find_comfy_ports", lambda: {8195: 123})
+    monkeypatch.setattr(cli.doctor_mod, "_find_comfy_ports", lambda: {"127.0.0.1:8195": 123})
     requested = []
 
     def urlopen(url, timeout=1):
@@ -280,7 +278,7 @@ def test_gate_uses_discovered_custom_port(monkeypatch):
             return io.BytesIO(b"{}")
         raise OSError("refused")
 
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(loopback_http, "urlopen", urlopen)
     args = SimpleNamespace(
         host=None, list=False, report_dir="unused", timeout=10, last=True
     )
@@ -289,13 +287,12 @@ def test_gate_uses_discovered_custom_port(monkeypatch):
 
 
 def test_top_uses_discovered_custom_port(monkeypatch):
-    import urllib.request
-
+    from dgx_monarch.cli import loopback_http
     from dgx_monarch.cli import main as cli
 
-    monkeypatch.setattr(cli.doctor_mod, "_find_comfy_ports", lambda: {8195: 123})
+    monkeypatch.setattr(cli.doctor_mod, "_find_comfy_ports", lambda: {"127.0.0.1:8195": 123})
     monkeypatch.setattr(
-        urllib.request,
+        loopback_http,
         "urlopen",
         lambda url, timeout=1: io.BytesIO(
             json.dumps(_INIT_INFO).encode()
@@ -325,16 +322,14 @@ def test_top_uses_discovered_custom_port(monkeypatch):
 _PROBED = "http://127.0.0.1:8188/object_info/DGXMonarchInit"  # the address _confirm_raising probes
 
 
-def _confirm_raising(monkeypatch, error):
-    import urllib.request
+def _confirm_raising(monkeypatch, error, **refused):
+    from dgx_monarch.cli import comfy_ports, loopback_http
 
     def fake_urlopen(_url, timeout=1):
         raise error
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
-    from dgx_monarch.cli import comfy_ports
-
-    return comfy_ports._confirmed_driver("127.0.0.1:8188")
+    monkeypatch.setattr(loopback_http, "urlopen", fake_urlopen)
+    return comfy_ports._confirmed_driver("127.0.0.1:8188", **refused)
 
 
 def test_a_refused_port_is_a_definite_answer_and_a_timeout_is_not(monkeypatch):
@@ -342,14 +337,17 @@ def test_a_refused_port_is_a_definite_answer_and_a_timeout_is_not(monkeypatch):
 
     Setup and verified update turn "no confirmed driver" into
     `render_active=False, active_leases=0`. A timed-out probe is not evidence
-    for that; a refused connection is.
+    for that; a refused connection is, except at the address of a ComfyUI that
+    runs. A missing route is evidence there too.
     """
     import urllib.error
 
     refused = urllib.error.URLError(ConnectionRefusedError(111, "refused"))
+    missing = urllib.error.HTTPError(_PROBED, 404, "Not Found", {}, None)
     assert _confirm_raising(monkeypatch, refused) is False
-    assert _confirm_raising(monkeypatch, urllib.error.HTTPError(
-        _PROBED, 404, "Not Found", {}, None)) is False
+    assert _confirm_raising(monkeypatch, refused, refused=None) is None
+    assert _confirm_raising(monkeypatch, missing) is False
+    assert _confirm_raising(monkeypatch, missing, refused=None) is False
 
     # A body that cannot be read (a login page served as success, a cut answer) proves nothing.
     assert _confirm_raising(monkeypatch, ValueError("not json")) is None
@@ -379,16 +377,14 @@ def test_a_denied_or_failing_answer_is_unknown_and_only_a_missing_route_is_absen
 
 def test_an_answer_from_another_address_is_unknown(monkeypatch):
     """A redirect, such as to a login page, is not the object-info route answering."""
-    import urllib.request
-
-    from dgx_monarch.cli import comfy_ports
+    from dgx_monarch.cli import comfy_ports, loopback_http
 
     class _Redirected(io.BytesIO):
         def __enter__(self): return self
         def __exit__(self, *a): return False
         def geturl(self): return "http://127.0.0.1:8188/login"
 
-    monkeypatch.setattr(urllib.request, "urlopen", lambda _url, timeout=1: _Redirected(b"<html>sign in</html>"))
+    monkeypatch.setattr(loopback_http, "urlopen", lambda _url, timeout=1: _Redirected(b"<html>sign in</html>"))
     assert comfy_ports._confirmed_driver("127.0.0.1:8188") is None
 
 
@@ -450,15 +446,15 @@ def test_the_pack_check_reads_a_real_loopback_server(monkeypatch):
 def test_the_verified_update_refuses_activity_unknown_when_a_port_answers_401(monkeypatch):
     """The same pack check gates the verified update's activity guard, even with no ComfyUI process seen."""
     import urllib.error
-    import urllib.request
 
-    from dgx_monarch.cli import comfy_ports, update_activity
+    from dgx_monarch.cli import comfy_ports, loopback_http, update_activity
 
     def denied(url, timeout=None):
         raise urllib.error.HTTPError(url, 401, "Unauthorized", {}, None)
 
-    monkeypatch.setattr(urllib.request, "urlopen", denied)
-    monkeypatch.setattr(comfy_ports, "find_comfy_ports", lambda: {8188: None, 8191: None})
+    monkeypatch.setattr(loopback_http, "urlopen", denied)
+    monkeypatch.setattr(
+        comfy_ports, "find_comfy_ports", lambda: {"127.0.0.1:8188": None, "127.0.0.1:8191": None})
     snapshot = update_activity.activity_snapshot(None, 0, comfy_ports, lambda: 0)
     assert snapshot.blockers() == ("activity_unknown",)
 
@@ -468,20 +464,20 @@ def test_legacy_update_refuses_a_server_error_even_when_every_other_port_is_clos
 ):
     import urllib.error
 
+    from dgx_monarch.cli import loopback_http, probe_certainty
     from dgx_monarch.cli import main as cli
-    from dgx_monarch.cli import probe_certainty
 
     busy = urllib.error.HTTPError("http://127.0.0.1:8188/object_info/DGXMonarchInit", 503, "busy", {}, None)
     _probe_with(monkeypatch, {"8188": _driver(init=busy)})
     refused = urllib.error.URLError(ConnectionRefusedError(111, "refused"))
-    real = sys.modules["urllib.request"].urlopen
+    real = loopback_http.urlopen
 
     def closed_elsewhere(url, timeout=1):
         if "8188" not in getattr(url, "full_url", url):
             raise refused
         return real(url, timeout=timeout)
 
-    monkeypatch.setattr(sys.modules["urllib.request"], "urlopen", closed_elsewhere)
+    monkeypatch.setattr(loopback_http, "urlopen", closed_elsewhere)
     assert cli._driver_probe() == (None, False)
     assert _legacy_update_with(monkeypatch, tmp_path, cli._driver_probe) == probe_certainty.UNKNOWN_EXIT
     assert "activity_unknown" in capsys.readouterr().err
@@ -492,14 +488,14 @@ def test_driver_probe_reports_whether_every_candidate_answered(monkeypatch):
 
     verdicts = {"127.0.0.1:8188": False, "127.0.0.1:8191": None}
     monkeypatch.setattr(
-        comfy_ports, "_confirmed_driver", lambda candidate: verdicts[candidate])
-    assert comfy_ports.driver_probe(None, (8188, 8191)) == (None, False)
+        comfy_ports, "_confirmed_driver", lambda candidate, refused: verdicts[candidate])
+    assert comfy_ports.driver_probe(None, tuple(verdicts)) == (None, False)
 
     verdicts["127.0.0.1:8191"] = False
-    assert comfy_ports.driver_probe(None, (8188, 8191)) == (None, True)
+    assert comfy_ports.driver_probe(None, tuple(verdicts)) == (None, True)
 
     verdicts["127.0.0.1:8191"] = True
-    assert comfy_ports.driver_probe(None, (8188, 8191)) == ("127.0.0.1:8191", True)
+    assert comfy_ports.driver_probe(None, tuple(verdicts)) == ("127.0.0.1:8191", True)
 
 
 def _legacy_update_with(monkeypatch, tmp_path, probe):
@@ -566,3 +562,6 @@ def test_the_argparse_equals_form_of_the_port_flag_is_a_comfy_candidate():
     assert not looks_like_comfy(["python", "main.py", "--port="])
     assert not looks_like_comfy(["python", "main.py", "--port=0"])
     assert not looks_like_comfy(["python", "main.py", "--portable"])
+    # A shortened flag that ComfyUI takes, and one that it refuses because --preview-method fits as well.
+    assert looks_like_comfy(["python", "main.py", "--po", "8199"])
+    assert not looks_like_comfy(["python", "main.py", "--p", "4"])

@@ -8,7 +8,9 @@ so no test ever walks this machine's own /proc.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -192,7 +194,7 @@ def test_a_host_without_the_flag_answers_unknown_and_names_the_remedy(caplog):
     with caplog.at_level("WARNING"):
         answer = mesh_liveness.probe_host(config, config.hosts[0], runner)
     assert answer == mesh_liveness.UNKNOWN
-    assert "run dgxm up" in caplog.text
+    assert "finish or stop every other render on these Workers, then run `dgxm up`" in caplog.text
     assert "restart ComfyUI if that host runs the driver" in caplog.text
     assert "unrecognized arguments" in caplog.text
 
@@ -460,6 +462,124 @@ def test_anything_short_of_gone_keeps_the_latch(monkeypatch, payload):
     assert mesh_liveness.try_release(handle, runner=runner) is False
     assert handle.teardown_complete is False
     assert handle.replacement_blocked
+
+
+@pytest.fixture
+def other_driver():
+    """A process that runs beside this one, as a second ComfyUI does, by the marker it would plant."""
+    from dgx_monarch import client_lease
+    from dgx_monarch.cli import proc_identity
+
+    child = subprocess.Popen([sys.executable, "-I", "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+    try:
+        planted: dict[str, str] = {}
+        client_lease.plant_driver_marker(planted)
+        yield SimpleNamespace(marker=proc_identity.driver_identity(child.pid), scope=planted["DGXM_DRIVER_BOOT"],
+                              own=planted["DGXM_DRIVER"], process=child)
+    finally:
+        child.communicate()
+
+
+def _table(tmp_path, *markers: tuple[str, str], stray_unreadable=False, recorded=False, only_recorded=()):
+    """A Worker host whose loop has one actor for each marker; its real --liveness answer.
+
+    ``only_recorded`` is the marker of one more, which the record names and the scan does not know for an actor.
+    """
+    from test_actor_reaper import (
+        LOOP_ADDRESS,
+        LOOP_ARGV,
+        OWNED_ENV,
+        SELF_PID,
+        SPAWNER_ENV,
+        UID,
+        make_proc,
+        make_proc_root,
+        write_ledger,
+    )
+
+    root = make_proc_root(tmp_path)
+    make_proc(root, 4100, starttime=900, argv=LOOP_ARGV, env=SPAWNER_ENV)
+    for pid, (driver, scope) in enumerate(markers, 4101):
+        make_proc(root, pid, ppid=4100, env=(
+            *OWNED_ENV, *([f"DGXM_DRIVER={driver}"] if driver else []),
+            *([f"DGXM_DRIVER_BOOT={scope}"] if scope else [])))
+    if stray_unreadable:
+        make_proc(root, 5000, argv=(), env=())
+    row_pids = [pid for pid, _marker in enumerate(markers, 4101)] if recorded else []
+    if only_recorded:
+        driver, scope = only_recorded
+        make_proc(root, 4200, ppid=4100, argv=("/venv/bin/python", "-c", "pass"), env=(
+            *SPAWNER_ENV, f"DGXM_DRIVER={driver}", f"DGXM_DRIVER_BOOT={scope}"))
+        row_pids.append(4200)
+    rows = [{"pid": pid, "starttime": 1000, "loop_pid": 4100, "loop_starttime": 900} for pid in row_pids]
+    return actor_reaper.liveness(
+        proc_root=str(root), ledger_file=write_ledger(tmp_path, rows), uid=UID, self_pid=SELF_PID,
+        loop_addresses=(LOOP_ADDRESS,))
+
+
+@pytest.mark.parametrize("where", ["cluster", "local"])
+def test_another_running_comfyuis_actors_do_not_keep_a_lost_fleets_latch(
+        monkeypatch, tmp_path, caplog, other_driver, where):
+    """Two ComfyUIs with fleets on the same Sparks: one loses a Worker, and its own actors are gone.
+
+    Every host still holds the other's two actors, so the release read alive for as long as
+    that fleet stayed attached, and every render and Reset was refused until this ComfyUI
+    was restarted. The host's own counts do not change: a restart still sees them.
+    """
+    answer = _table(tmp_path, *[(other_driver.marker, other_driver.scope)] * 2, recorded=True)
+    assert (answer["actors"], answer["ledger_rows_alive"]) == (2, 2)
+    handle = _latched(monkeypatch, *([ADDRESS_A, ADDRESS_B] if where == "cluster" else []))
+    ways = ({"runner": Runner(default=(json.dumps(answer), "", 0))} if where == "cluster"
+            else {"scanner": lambda: answer})
+    with caplog.at_level("WARNING"):
+        assert mesh_liveness.try_release(handle, **ways) is True
+    assert handle.teardown_complete is True and mesh_teardown.block_cause(handle) is None
+    assert "answer=gone actors=2 " in caplog.text
+    assert "others=2 (another running ComfyUI's actors, not this fleet's)" in caplog.text
+    # The same proof ends this fleet's stop; any other question still counts them.
+    stopping = SimpleNamespace(config=handle.config)
+    assert REAL_FLEET_GONE(stopping, **ways) is True
+    assert mesh_liveness.probe_fleet(stopping, **ways).answer == mesh_liveness.ALIVE
+
+
+@pytest.mark.parametrize("case", ["no-marker", "own", "driver-gone", "driver-zombie", "no-scope", "another-table",
+                                  "one-of-each", "own-scanned-theirs-recorded", "older-package", "short-list",
+                                  "malformed", "unreadable"])
+def test_only_another_running_drivers_named_actors_are_left_out(
+        monkeypatch, tmp_path, other_driver, case):
+    """What this fleet may have started, or nobody running answers for, still keeps the latch."""
+    from dgx_monarch.cli import proc_identity
+
+    theirs = (other_driver.marker, other_driver.scope)
+    pid, started = proc_identity.parse_owner(other_driver.marker)
+    markers = {
+        "no-marker": [("", "")],
+        "own": [(other_driver.own, other_driver.scope)],
+        "driver-gone": [(f"{pid}:{started + 1}", other_driver.scope)],
+        "no-scope": [(other_driver.marker, "")],
+        "another-table": [(other_driver.marker, other_driver.scope + "0")],
+        "one-of-each": [theirs, (other_driver.own, other_driver.scope)],
+        "own-scanned-theirs-recorded": [(other_driver.own, other_driver.scope)],
+    }.get(case, [theirs])
+    split = case == "own-scanned-theirs-recorded"
+    answer = _table(tmp_path, *markers, stray_unreadable=case == "unreadable", only_recorded=theirs if split else ())
+    if split:  # each count holds one of the two, so the other's one taken off the larger count would leave none
+        assert (answer["actors"], answer["ledger_rows_alive"], len(answer["drivers"])) == (1, 1, 2)
+    if case == "driver-zombie":  # killed and not collected yet: its pid is still listed, but it runs no fleet
+        other_driver.process.kill()
+        os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+        assert proc_identity.alive(pid, started) and not proc_identity.alive_and_not_zombie(pid, started)
+    if case == "older-package":
+        answer.pop("drivers", None)
+    elif case == "short-list":
+        answer["actors"] += 1
+    elif case == "malformed":
+        answer["drivers"] = dict.fromkeys(answer.get("drivers", ()), True)
+    handle = _latched(monkeypatch, ADDRESS_A)
+    assert mesh_liveness.try_release(handle, runner=Runner(default=(json.dumps(answer), "", 0))) is False
+    assert handle.teardown_complete is False
+    assert handle._liveness_evidence.answer == (
+        mesh_liveness.UNKNOWN if case == "unreadable" else mesh_liveness.ALIVE)
 
 
 def test_a_reported_stop_failure_is_never_released_by_a_probe(monkeypatch):
@@ -1137,8 +1257,7 @@ def test_a_released_fail_fast_leaves_the_restart_to_the_operator_when_auto_heal_
     with pytest.raises(mesh_mod.MeshAttachError) as raised:
         mesh_mod._attach_cluster(attach_rig.config(ADDRESS_A, auto_heal=False))
     assert attach_rig.restarts == []
-    # No host was asked, so another client's render may be running there.
-    assert "Finish or stop the other renders, then run `dgxm restart` first." in str(raised.value)
+    assert "First finish or stop every other render on these Workers, then run `dgxm restart`." in str(raised.value)
 
 
 def test_a_released_fail_fast_says_so_when_the_restart_did_not_confirm(
@@ -1155,7 +1274,7 @@ def test_a_released_fail_fast_says_so_when_the_restart_did_not_confirm(
     text = str(raised.value)
     assert "worker loops were restarted together" not in text
     assert "did not confirm" in text
-    assert "Finish or stop the other renders, then run `dgxm restart` first." in text
+    assert "so first finish or stop every other render on these Workers, then run `dgxm restart`." in text
 
 
 def test_a_release_of_another_fleet_leaves_this_attach_its_retry(
@@ -1297,6 +1416,14 @@ def test_an_unlisted_proc_root_with_no_ledger_keeps_the_dirty_latch(monkeypatch,
     assert handle.teardown_complete is not True
 
 
+def _join_probe_threads():
+    """A probe thread logs its answer after its runner returned, so wait for the thread itself."""
+    for thread in threading.enumerate():
+        if thread.name.startswith("dgxm-liveness-"):
+            thread.join(timeout=30.0)
+            assert not thread.is_alive()
+
+
 def test_probe_fleet_overlaps_hosts_preserves_order_and_bounds_silent_host(monkeypatch):
     # 1. Simultaneous entry (barrier impossible under sequential loop) and reversed completion order.
     barrier = threading.Barrier(2)
@@ -1306,9 +1433,9 @@ def test_probe_fleet_overlaps_hosts_preserves_order_and_bounds_silent_host(monke
 
     def concurrent_runner(_config, host, _script, *, timeout=None):
         del timeout
-        barrier.wait(timeout=2.0)
+        barrier.wait(timeout=30.0)
         if host.address == ADDRESS_A:
-            assert second_done.wait(timeout=2.0)
+            assert second_done.wait(timeout=30.0)
             return SimpleNamespace(stdout=_line(loop_gens=(gen_a,)), stderr="", returncode=0)
         out = SimpleNamespace(stdout=_line(actors=1, loop_gens=(gen_b,)), stderr="", returncode=0)
         second_done.set()
@@ -1321,23 +1448,31 @@ def test_probe_fleet_overlaps_hosts_preserves_order_and_bounds_silent_host(monke
     assert ev.loops == ((ADDRESS_A, (gen_a,)), (ADDRESS_B, (gen_b,)))
 
     # 2. Silent host hits the single fleet budget without hanging; alive still wins, gone becomes unknown.
+    # The budget runs out once the other host's thread has ended, so a busy machine cannot cut that answer too.
     for other_fields, expected in (({"actors": 1}, mesh_liveness.ALIVE), ({}, mesh_liveness.UNKNOWN)):
         release = threading.Event()
         late_done = threading.Event()
+        answered: list[threading.Thread] = []
 
-        def silent_runner(_config, host, _script, *, timeout=None, _other=other_fields, _rel=release, _done=late_done):
+        def silent_runner(_config, host, _script, *, timeout=None, _other=other_fields, _rel=release, _done=late_done,
+                          _answered=answered):
             del timeout
             if host.address == ADDRESS_A:
-                try:
-                    _rel.wait(timeout=5.0)
-                    return SimpleNamespace(stdout=_line(actors=1), stderr="", returncode=0)
-                finally:
-                    _done.set()
+                _rel.wait(timeout=10.0)
+                _done.set()
+                return SimpleNamespace(stdout=_line(actors=1), stderr="", returncode=0)
+            _answered.append(threading.current_thread())
             return SimpleNamespace(stdout=_line(**_other), stderr="", returncode=0)
 
-        ev_silent = mesh_liveness.probe_fleet(handle, runner=silent_runner, budget_s=0.05)
-        release.set()
-        assert late_done.wait(timeout=2.0)
+        def budget_clock(_answered=answered):
+            return 100.06 if _answered and not _answered[0].is_alive() else 100.0
+
+        with monkeypatch.context() as patched:
+            patched.setattr(mesh_liveness.time, "monotonic", budget_clock)
+            ev_silent = mesh_liveness.probe_fleet(handle, runner=silent_runner, budget_s=0.05)
+            assert not late_done.is_set()  # the probe returned while the silent host was still asked
+            release.set()
+            _join_probe_threads()
         expected_b = mesh_liveness.ALIVE if other_fields else mesh_liveness.GONE
         assert ev_silent.per_host == ((ADDRESS_A, mesh_liveness.UNKNOWN), (ADDRESS_B, expected_b))
         assert ev_silent.answer == expected
@@ -1353,6 +1488,7 @@ def test_probe_fleet_overlaps_hosts_preserves_order_and_bounds_silent_host(monke
         return SimpleNamespace(stdout=_line(), stderr="", returncode=0)
 
     ev_late = mesh_liveness.probe_fleet(handle, now=lambda: 0.0, runner=late_runner, budget_s=0.5)
+    _join_probe_threads()
     assert ev_late.per_host[0] == (ADDRESS_A, mesh_liveness.UNKNOWN)
     assert ev_late.answer == mesh_liveness.UNKNOWN
 

@@ -202,6 +202,10 @@ class DgxmTopApp:
             def draw_header(self, tick):
                 pal = self.pal
                 text = Text(" DGX MONARCH ", style="bold")
+                config_error = getattr(self.poller, "config_error", None)
+                if config_error:
+                    text.append(" The cluster config could not be read, so only Workers that the driver reports are shown. "
+                                f"Fix it and start dgxm top again: {config_error} ", style=pal["warn"])
                 if tick is None:
                     text.append("  waiting for first sample…", style="dim")
                     return self.brand_header(text, tick)

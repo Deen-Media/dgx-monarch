@@ -27,16 +27,22 @@ import hashlib
 import json
 import os
 import socket
+import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any
 
 from monarch.actor import concurrent_endpoint
 
 from ..log import get_logger
+from ..restart_words import RESTART
 from ..transfer_utils import failure_summary
 from ..vae_decode_code import NoCensus
-from ..vae_decode_env import Decline, adopted, describe, mismatches, qualified
+from ..vae_decode_env import Decline, adopted, describe, kitchen, mismatches, qualified
+from ..vae_decode_flags import chosen
+from ..vae_decode_piece import random_state_kept
 from ..vae_decode_plan import pretouched_cpu
 from ..vae_decode_protocol import SCHEMA, require_envelope, require_evidence
 from ..vae_decode_stock import review_worker
@@ -45,6 +51,11 @@ log = get_logger(__name__)
 
 
 KINDS = ("multidim", "h3_chunk")
+# Set where torch met an out-of-memory error in a unit and did not raise it (_same_plans). Process lifetime, like
+# the plan that torch may have kept for that convolution.
+_OTHER_PLANS = threading.Event()
+# torch's count of those errors after the last unit, for status(): None before the first unit. Process lifetime.
+_COUNTED: dict[str, int | str | None] = {"num_ooms": None}
 _FOLDERS = ("vae", "vae_approx")
 _GIB = float(1 << 30)
 
@@ -78,6 +89,7 @@ class UnitRequest:
     output_dtype: Any
     env: dict
     weight_fingerprint: str = ""
+    piece: bool = False  # the driver compares this decode and uses it for nothing else (vae_decode_piece.py)
 
 
 class VaeDecodeMixin:
@@ -127,7 +139,7 @@ def _validated(request: object) -> UnitRequest:
         kind=str(kind), unit=int(request.get("unit", -1)), input=tensor, folder=str(folder), name=name,
         signature=str(vae.get("signature", "")), metadata=metadata if isinstance(metadata, dict) else None,
         dtype=_dtype(vae.get("dtype")), output_dtype=None if output_dtype is None else _dtype(output_dtype),
-        env=env, weight_fingerprint=digest)
+        env=env, weight_fingerprint=digest, piece=request.get("piece") is True)
 
 
 def _available_bytes() -> int:
@@ -150,6 +162,9 @@ def _require_room(worker: Any, need: int, what: str) -> None:
         reserve = 0
     keep = max(ABSOLUTE_HOST_FLOOR_BYTES, reserve)
     available = _available_bytes()
+    if need + keep > available:
+        _empty_cache()  # memory that an earlier unit or a sampler left idle in this process
+        available = _available_bytes()
     if need + keep > available:
         raise Decline(f"not enough memory to {what}: {need / _GIB:.1f} GiB plus a {keep / _GIB:.1f} GiB "
                       f"floor against {available / _GIB:.1f} GiB available")
@@ -214,6 +229,15 @@ def _load(worker: Any, spec: UnitRequest) -> ResidentVae:
     # Placed directly rather than through load_models_gpu: ComfyUI's manager
     # frees memory by unloading other models, and the DiT must stay resident.
     vae.patcher.patch_model(device_to=vae.device, lowvram_model_memory=0, load_weights=True)
+    try:
+        placed = weight_fingerprint(vae, path, f"{spec.folder}/{spec.name}").digest
+    except Decline:
+        from .failure import _note_poison_if_context_dead
+
+        _note_poison_if_context_dead(worker)  # this digest reads placed weights, so its error can be the GPU's
+        raise
+    if placed != loaded_fp:
+        raise Decline(f"placing {spec.folder}/{spec.name} on this host's GPU changed its weights, as a custom node may do")
     return ResidentVae(
         key=(spec.folder, spec.name, spec.signature, str(spec.dtype), _metadata_digest(spec.metadata)),
         vae=vae, label=f"{spec.folder}/{spec.name}", bytes=size, dtype=str(spec.dtype),
@@ -245,18 +269,75 @@ def _decode(worker: Any, held: ResidentVae, spec: UnitRequest) -> Any:
     import comfy.model_management as mm
 
     device_context = getattr(mm, "cuda_device_context", None)
-    with torch.inference_mode(), adopted(fsm, spec.env):
+    with (torch.inference_mode(), adopted(fsm, spec.env),
+          random_state_kept(vae.device) if spec.piece else nullcontext()):
         try:
             review_worker(worker, vae, spec)
         except NoCensus as exc:
             raise Decline(str(exc)) from exc
         latent = spec.input.to(vae.device)
-        if device_context is not None:
-            with device_context(vae.device):
-                out = _run_unit(fsm, spec, latent)
-        else:
+        with (_same_plans(vae.device), _one_formula(mm),
+              device_context(vae.device) if device_context is not None else nullcontext()):
             out = _run_unit(fsm, spec, latent)
     return pretouched_cpu(out)
+
+
+def _out_of_memory_errors(device: Any) -> int | None:
+    """How many of them torch's allocator has met on ``device`` in this process, raised or not. None: it does not count."""
+    import torch
+
+    if torch.device(device).type != "cuda" or torch.cuda.get_allocator_backend() != "native":
+        return None  # backend:cudaMallocAsync reports 0 whatever happened
+    return torch.cuda.memory_stats(device).get("num_ooms")
+
+
+@contextmanager
+def _same_plans(device: Any) -> Iterator[None]:
+    """Decline a unit in which torch met an out-of-memory error and did not raise it, and every unit after that one.
+
+    torch catches that error inside a cuDNN convolution, runs the next plan, which may round differently, and keeps
+    it for this shape (its Conv_v8.cpp). ComfyUI hears of no error, and a later unit takes that plan at once.
+    Nothing is seen here where torch's allocator does not count these errors; status() says so.
+    """
+    import torch
+
+    why = ("torch ran out of GPU memory in a convolution on this Worker and may since compute it by another cuDNN "
+           f"plan, which can round differently; to split again, {RESTART}")
+    if _OTHER_PLANS.is_set():
+        raise Decline(why)
+    before, raised = _out_of_memory_errors(device) or 0, 0
+    try:
+        yield
+    except torch.OutOfMemoryError:
+        raised = 1  # this one ends the unit, and torch kept no plan for it
+        raise
+    finally:
+        after = _out_of_memory_errors(device)
+        _COUNTED["num_ooms"] = "not counted" if after is None else after
+        if (after or 0) - before > raised:
+            _OTHER_PLANS.set()
+    if _OTHER_PLANS.is_set():
+        raise Decline(why)
+
+
+@contextmanager
+def _one_formula(mm: Any) -> Iterator[None]:
+    """Let a unit fail where ComfyUI's attention would go on by another formula, after an out-of-memory error.
+
+    That formula rounds differently, so the driver must not blend in what it computes. ComfyUI asks
+    ``raise_non_oom`` before each such change. Its ordinary attention without torch's calls the same functions.
+    """
+    stock = mm.raise_non_oom
+
+    def always(exc: BaseException) -> None:
+        stock(exc)
+        raise exc
+
+    mm.raise_non_oom = always
+    try:
+        yield
+    finally:
+        mm.raise_non_oom = stock
 
 
 def _run_unit(fsm: Any, spec: UnitRequest, latent: Any) -> Any:
@@ -279,7 +360,7 @@ def _same_code(request: Any, vae: Any, reply: dict[str, Any]) -> None:
     sent = request.get("census")
     if sent is None:
         raise Decline("the request carries no decoder census")
-    from ..vae_decode_census import NoCensus, census, differences, digest, interpreters
+    from ..vae_decode_census import NoCensus, causes, census, differences, digest, interpreters
 
     try:
         here = census(vae)
@@ -291,13 +372,13 @@ def _same_code(request: Any, vae: Any, reply: dict[str, Any]) -> None:
     if differing:
         more = f" and {len(differing) - 3} more" if len(differing) > 3 else ""
         raise Decline(f"this host's VAE code differs from the driver's in {', '.join(differing[:3])}{more}"
-                      f"{interpreters(sent, here)}: a custom node changed it on one host only, or the hosts "
-                      "run different Python or ComfyUI code")
+                      f"{interpreters(sent, here)}: {causes(differing)}")
 
 
 def run(worker: Any, request: object) -> dict:
     """The endpoint body: decode one unit or say why not. Never raises."""
     started = time.perf_counter()
+    spec: UnitRequest | None = None
     reply: dict[str, Any] = {"schema": SCHEMA, "host": _host(), "rank": getattr(worker, "rank", None),
                              "world": getattr(worker, "world", None),
                              "unit": request.get("unit") if type(request) is dict else None}
@@ -317,16 +398,17 @@ def run(worker: Any, request: object) -> dict:
             raise Decline("comfy_managed residency is on in this actor")
         spec = _validated(request)
         held, loaded = _resident(worker, spec)
-        problems = mismatches(spec.env, held.env)
+        # These can change after the load. adopted() reads what else can change at every unit.
+        problems = mismatches(spec.env, {**held.env, "kitchen": kitchen(), **chosen()})
         if problems:
             raise Decline("; ".join(problems))
         _same_code(request, held.vae, reply)
         reply.update(ok=True, output=_decode(worker, held, spec), loaded=loaded,
                      load_s=round(held.load_s, 3) if loaded else None)
     except Decline as decline:
-        # A digest error arrives here as a Decline and skips the poison check below. Safe while the
-        # Worker digests only a VAE _load built a moment earlier, whose weights ComfyUI's VAE() leaves
-        # in host memory, and a reuse compares the stored digest without hashing: no CUDA work runs.
+        # A digest error arrives here as a Decline and skips the poison check below. Safe for the digest
+        # of a VAE just built, whose weights ComfyUI's VAE() leaves in host memory, and for a reuse, which
+        # hashes nothing. The digest of the placed weights reads the GPU, so _load checks for poison there.
         reply.update(ok=False, reason=str(decline))
     except Exception as exc:
         _empty_cache()
@@ -334,6 +416,8 @@ def run(worker: Any, request: object) -> dict:
 
         _note_poison_if_context_dead(worker)  # a sticky fault met here refuses the next GPU endpoint at once
         reply.update(ok=False, reason=f"the decode failed: {failure_summary(exc)}")
+    if spec is not None and not reply["ok"] and getattr(worker, "_vae_resident", None) is None:
+        _empty_cache()  # a VAE that was built and declined: its model and patcher hold each other until a collection
     reply["seconds"] = round(time.perf_counter() - started, 3)
     return reply
 
@@ -371,5 +455,5 @@ def status_block(worker: Any) -> dict:
     """The resident decode VAE as ``status()`` reports it, for capacity readers."""
     held: ResidentVae | None = getattr(worker, "_vae_resident", None)
     if held is None:
-        return {"resident": None, "bytes": 0}
-    return {"resident": held.label, "bytes": held.bytes, "dtype": held.dtype}
+        return {"resident": None, "bytes": 0, **_COUNTED}
+    return {"resident": held.label, "bytes": held.bytes, "dtype": held.dtype, **_COUNTED}

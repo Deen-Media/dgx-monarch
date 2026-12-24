@@ -569,7 +569,7 @@
     "Node name for S&R": "CLIPVisionEncode"
    },
    "widgets_values": [
-    "center"
+    "none"
    ]
   },
   {
@@ -1043,7 +1043,7 @@
     "Node name for S&R": "CLIPVisionEncode"
    },
    "widgets_values": [
-    "center"
+    "none"
    ]
   },
   {

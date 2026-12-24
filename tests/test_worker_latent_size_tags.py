@@ -284,6 +284,23 @@ def test_cfg_pad_equalizer_reads_the_grid_the_sampler_will_run(stub_comfy, monke
     assert request["latent"][SPATIAL] == 8
 
 
+@pytest.mark.parametrize("shares", [True, False])
+@pytest.mark.parametrize("kind", ["ksampler", "custom"])
+def test_a_list_of_prompts_is_not_padded_for_a_file_that_shares_a_scale(stub_comfy, monkeypatch, kind, shares):
+    """Two prompts and one negative stay ComfyUI's own calls where NVFP4 layers share a scale over
+    the ranks (cfg_scale_calls.keeps_own_calls); every other file gets the pad."""
+    from dgx_monarch.adapters import cfg_scale_calls
+
+    monkeypatch.setattr(cfg_scale_calls, "shares_scale", lambda _model: shares)
+    latent = {"samples": torch.zeros(1, 128, 4, 4)}
+    sides = {"positive": _cond() + _cond(), "negative": _cond()}
+    model = {"unet_name": "model.safetensors"}
+    request = (_ksampler_request(latent, kind=kind, model=model, **sides) if kind == "ksampler" else
+               _custom_request(latent, kind=kind, model=model, guider={"kind": "cfg", "cfg": 3.0, **sides}))
+    padded = _run_sample_for_equalize(monkeypatch, request, FORMAT_16X)
+    assert len(padded) == (0 if shares else 1)
+
+
 def test_driver_output_drops_the_tags_and_the_request_keeps_them(monkeypatch):
     latent = {"samples": torch.zeros(1, 4, 8, 8), SPATIAL: 8, TEMPORAL: 4,
               "batch_index": [0], "noise_mask": torch.ones(1, 1, 8, 8),

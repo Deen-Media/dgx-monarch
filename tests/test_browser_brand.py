@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
-WEB = Path(__file__).parents[1] / "web" / "js"
+REPO = Path(__file__).parents[1]
+# ComfyUI serves this folder, and nothing beside it, at /extensions/<the pack's folder>/.
+WEB = REPO / re.search(r'^WEB_DIRECTORY = "(.+)"$', (REPO / "__init__.py").read_text(), re.M).group(1)
 
 
 def test_brand_theme_fallback_and_closed_panel_badge(tmp_path):
@@ -16,11 +19,13 @@ def test_brand_theme_fallback_and_closed_panel_badge(tmp_path):
     if not node:
         pytest.skip("node is required for browser behavior checks")
     (tmp_path / "package.json").write_text('{"type":"module"}')
+    # A page finds a picture only where ComfyUI serves one, so the modules run
+    # in a copy of the served folder and each picture's address must be a file.
+    served = tmp_path / "extensions" / "dgx-monarch"
+    shutil.copytree(WEB, served)
     for name in ("dgx_monarch_ui.js", "dgx_monarch_brand.js", "dgx_monarch_panel.js", "dgx_monarch_presentation.js"):
         source = (WEB / name).read_text()
         if name == "dgx_monarch_panel.js":
-            import re
-
             source = re.sub(
                 r'import \{[\s\S]*?\} from "([^"]+)";',
                 lambda m: m.group() if m.group(1) in (
@@ -28,8 +33,8 @@ def test_brand_theme_fallback_and_closed_panel_badge(tmp_path):
                 ) else m.group().replace(m.group(1), "./mocks.js"),
                 source,
             )
-        (tmp_path / name).write_text(source)
-    (tmp_path / "mocks.js").write_text("""
+        (served / name).write_text(source)
+    (served / "mocks.js").write_text("""
 export const app = {
     registerExtension(extension) { globalThis.extension = extension; },
     extensionManager: { registerSidebarTab(tab) { globalThis.tab = tab; } }
@@ -55,6 +60,12 @@ export const railRows = () => [];
 """)
     driver = r"""
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+const shows = (picture, name) => {
+    assert.equal(picture.src, new URL(`./brand/${name}`, import.meta.url).href);
+    assert.ok(existsSync(fileURLToPath(picture.src)), `${name} is not in the folder ComfyUI serves`);
+};
 class Element {
     constructor(tag) { this.tag = tag; this.children = []; this.dataset = {}; this.style = {}; this.attributes = {}; this.textContent = ''; }
     appendChild(child) { child.parent = this; this.children.push(child); return child; }
@@ -95,13 +106,13 @@ assert.equal(button.onclick, click);
 assert.equal(button.attributes['aria-label'], tab.tooltip);
 const mark = button.querySelector('[data-dgxm-size]');
 const image = mark.querySelector('img');
-assert.ok(image.src.endsWith('/brand/monarch-small-dark.svg'));
+shows(image, 'monarch-small-dark.svg');
 assert.equal(image.alt, '');
 assert.equal(mark.attributes['aria-hidden'], 'true');
 assert.equal(button.querySelector('[data-dgxm-badge]').textContent, '2');
 color = 'rgb(30, 30, 30)';
 redraw();
-assert.ok(image.src.endsWith('/brand/monarch-small.svg'));
+shows(image, 'monarch-small.svg');
 image.onerror();
 assert.equal(image.hidden, true);
 assert.equal(mark.children[1].hidden, false);
@@ -111,7 +122,7 @@ assert.equal(mark.children[1].hidden, true);
 assert.equal(image.hidden, false);
 const header = brand.brandHeader(button);
 assert.equal(header.children[1].children[0].textContent, 'DGX Monarch');
-assert.ok(header.querySelector('img').src.endsWith('/brand/monarch.svg'));
+shows(header.querySelector('img'), 'monarch.svg');
 tab.destroy();
 pending = 3;
 for (const tick of intervals.values()) tick();
@@ -125,7 +136,7 @@ redraw();
 assert.equal(button.querySelector('[data-dgxm-badge]'), null);
 assert.equal(button.onclick, click);
 """
-    script = tmp_path / "driver.js"
+    script = served / "driver.js"
     script.write_text(driver)
     result = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, json.dumps({"stdout": result.stdout, "stderr": result.stderr})

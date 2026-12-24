@@ -19,13 +19,19 @@ the claims are:
 * the output head's Linear receives stock's full unpadded joint rows and strides;
 * each rank's output equals stock's, max abs difference 0.0.
 
-The joint blocks run their Linears on local rows, and the
-joint q, k and v come out of those Linears. So the joint operand checks and the
-output equality both need a CPU GEMM that gives each row the same bits at any
-row count, and no precondition here checks it. The text-path checks hold on any
-CPU, because that path runs on all text rows before the shard. Whether cuBLAS
-keeps those bits at those row counts is a hardware question this file cannot
-answer. Skips where ComfyUI is not importable.
+The joint blocks run their Linears on local rows, and the joint q, k and v come
+out of those Linears. So the joint operand checks and the output equality need
+a Linear that gives a row the same bits at stock's row count and at a rank's. A
+CPU's GEMM may not: MKL rounds a row differently at some row counts on some x86
+processors. It may do so at another thread count too, and each rank here is a
+new thread, whose first Linear, the patch embedding, can run at another count
+than stock's. So stock and ranks both run every Linear with no GEMM at all
+(`linear_in_single_steps` in tests/gemm_layout_helpers.py), which leaves the
+operands, their order, layout and strides to the forwards. No check is loosened
+or skipped for it, and one more case runs this CPU's own GEMM and holds the
+output to float rounding. Whether cuBLAS keeps those bits at those row counts is
+a hardware question this file cannot answer. Skips where ComfyUI is not
+importable.
 """
 from __future__ import annotations
 
@@ -41,6 +47,7 @@ from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, option
 from dgx_monarch.adapters import base
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.krea2 import Krea2Adapter
+from gemm_layout_helpers import run_linears_in_single_steps, within_rounding
 from module_location_helpers import from_checkout
 from test_flux_pad_exclusion import _LOCAL, _Harness, _install_stubs, _rank
 
@@ -246,8 +253,10 @@ def _joint_calls(run, rank):
 
 
 def _scenario(monkeypatch, comfy_krea2, text_rows, latent_hw, batch, kwargs=None,
-              *, pure_ulysses=True):
+              *, pure_ulysses=True, own_gemm=False):
     model = _toy(comfy_krea2)
+    if not own_gemm:
+        run_linears_in_single_steps(monkeypatch)
     run = _run(monkeypatch, comfy_krea2, model, _inputs(text_rows, latent_hw, batch),
                kwargs or {}, pure_ulysses=pure_ulysses)
     assert len(run.stock_text) == 4 and len(run.stock_joint) == BLOCKS
@@ -338,6 +347,27 @@ def test_inputs_stock_ignores_stay_ignored(monkeypatch, comfy_krea2, batch):
     _assert_joint_operands_are_stock(run)
     _assert_text_operands_are_stock(run)
     _assert_output_is_stock(run)
+
+
+def test_no_claim_rests_on_this_cpus_gemm(monkeypatch, comfy_krea2):
+    """A GEMM that refuses every call: no Linear of stock or of a rank asks it."""
+    def refused(*_args, **_kwargs):
+        raise AssertionError("a Linear ran this CPU's GEMM")
+
+    monkeypatch.setattr(torch.nn.functional, "linear", refused)
+    run = _scenario(monkeypatch, comfy_krea2, 5, (5, 6), 1)
+    _assert_joint_operands_are_stock(run)
+    _assert_text_operands_are_stock(run)
+    _assert_output_is_stock(run)
+
+
+@pytest.mark.parametrize("batch", [1, 2])
+@pytest.mark.parametrize("text_rows,latent_hw", SHAPES)
+def test_this_cpus_own_gemm_gives_stocks_output_to_rounding(
+    monkeypatch, comfy_krea2, text_rows, latent_hw, batch,
+):
+    run = _scenario(monkeypatch, comfy_krea2, text_rows, latent_hw, batch, own_gemm=True)
+    assert all(within_rounding(out, run.stock) for out in run.outputs)
 
 
 @pytest.mark.parametrize("text_rows,latent_hw", SHAPES)

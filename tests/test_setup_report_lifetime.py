@@ -6,6 +6,7 @@ import pytest
 from dgx_monarch import capacity_reply, gate_runtime, mesh_helpers, mesh_setup, worker_runtime
 from dgx_monarch.adapters.base import UnsupportedModelError
 from dgx_monarch.nodes import loader_relief, render_preflight
+from dgx_monarch.topology import Topology
 from test_residency_doors import _reply
 from topology_transition_helpers import _acks, _Endpoint, _Future, _handle, _ValueMesh, _Workers
 
@@ -135,6 +136,30 @@ def test_a_rollback_fault_keeps_the_primary_report_error(monkeypatch):
     assert handle.setup_cleanup_state is not None
     assert handle.defunct and handle.setup_key is None
     assert stopped == [handle] and len(handle.workers.teardown_group.calls) == 2
+
+
+def test_a_package_installed_under_a_live_setup_is_read_only_by_a_new_one():
+    """Why the sol-attn refusal names a reset: the same setup key sends the Workers no new setup."""
+    def fleet(sol_attn):
+        results = [_Future(dict(report, sol_attn=sol_attn)) for report in _reports("now")]
+        handle, _, _ = _handle(_Workers([_Future(_acks()), _Future(_acks())], results))
+        handle.setup_key = handle.topology = None
+        return handle
+
+    topology = Topology(ulysses=2, world=2)
+    attached = fleet(False)
+    attached.ensure_setup(topology, "TORCH_FLASH")
+    for endpoint in attached.workers.setup_endpoints:
+        endpoint.future = _Future({"sol_attn": True})  # the package is installed now
+    for _queue in range(2):
+        attached.ensure_setup(topology, "TORCH_FLASH")
+        with pytest.raises(UnsupportedModelError, match="Reset attached mesh"):
+            render_preflight.preflight_sol_attention(None, topology, "SOL_ATTN_TAU1.0", attached)
+    assert [len(endpoint.envs) for endpoint in attached.workers.setup_endpoints] == [1, 1]
+
+    fresh = fleet(True)  # what a reset or a ComfyUI restart attaches
+    fresh.ensure_setup(topology, "TORCH_FLASH")
+    render_preflight.preflight_sol_attention(None, topology, "SOL_ATTN_TAU1.0", fresh)
 
 
 def test_last_known_kernel_and_build_faults_cannot_fund_a_new_group(monkeypatch):

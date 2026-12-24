@@ -318,7 +318,15 @@ def record_verdict_rows(runtime: Mapping[str, Any], ledger: Any, key: str, artif
 
 
 def append_report_row(runtime: Mapping[str, Any], result: Mapping[str, Any]) -> None:
-    """Append one gate report row: the result without its latent or private keys."""
+    """Append one gate report row: the result without its latent or private keys.
+
+    A row a full disk or a power cut left without its newline is ended first: a row
+    joined to it would not parse, and ``dgxm gate --last`` would report a failed run.
+    """
     report_row = {k: v for k, v in result.items() if k != "latent" and not k.startswith("_")}
-    with open(os.path.join(runtime["_ledger_dir"](), "dgxm_gate_reports.jsonl"), "a") as f:
-        f.write(json.dumps(report_row) + "\n")
+    row = json.dumps(report_row).encode() + b"\n"
+    with open(os.path.join(runtime["_ledger_dir"](), "dgxm_gate_reports.jsonl"), "a+b") as f:
+        if f.seek(0, os.SEEK_END):
+            f.seek(-1, os.SEEK_END)
+            row = row if f.read(1) == b"\n" else b"\n" + row
+        f.write(row)

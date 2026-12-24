@@ -1375,3 +1375,82 @@ def test_every_entry_gives_the_levers_back_before_it_prices():
                  samplers.DGXMonarchKSamplerAdvanced, samplers.DGXMonarchSamplerCustom):
         assert "requeue_price.price_cached_loader(model, prompt" in inspect.getsource(node.sample)
     assert before(gate_node, "requeue_price.price_cached_loader(model", "runtime.run_identity_ceremony(")
+
+
+def _texts_after(monkeypatch, enforce):
+    """What the user reads after ``enforce``: a stock refusal, a LoRA one, and ranks that disagree."""
+    from dgx_monarch import mesh_safety
+    from dgx_monarch.nodes import refusal_lead
+    from test_forced_stock_words import _partial_load, _ranks_disagree, _read
+    from test_graph_load_price import _worker_stock_refusal
+
+    def before():
+        clone = enforce()  # and then the submit's own note, which sees the clone
+        refusal_lead.note_if_slab_dropped(clone.mesh.worker_args, dict(clone.mesh.worker_args))
+
+    return (_read(mesh_safety.StockLoadCapacityError(_worker_stock_refusal(monkeypatch)), before),
+            _read(_partial_load(monkeypatch, "failed"), before),
+            _read(_ranks_disagree(), before))
+
+
+@pytest.mark.parametrize("asked", [{"swap_verify": 1}, {"slab_weights": True, "lora_low_rss": True}],
+                         ids=["auto", "on"])
+def test_a_refusal_after_a_fail_names_it_and_not_the_settings_it_took(monkeypatch, tmp_path, asked):
+    """The dispatch clone carries both off, so only this step still knows what the graph asked for."""
+    from dgx_monarch.topology import Topology
+
+    handle, a, _b, artifacts = _two_checkpoints(monkeypatch, tmp_path, asked)
+    topology = Topology(world=1)
+    _persist_fail(tmp_path, a, handle, artifacts, topology)
+    stock, *lora = _texts_after(monkeypatch, lambda: _enforce(a, handle, topology))
+    cause = "this combination has no Identity Gate PASS for its current state (fail)"
+    for text in lora:
+        assert cause in text and "Run Identity Gate (DGX Monarch) on this model and LoRA stack" in text
+    if "slab_weights" in asked:
+        assert cause in stock and "or set slab_weights=on when" not in stock
+    else:  # slab_weights=on is a context of its own, which the render's first use checks
+        assert "or set slab_weights=on when" in stock
+
+
+def test_a_setting_the_config_file_turned_off_is_not_the_fails(monkeypatch, tmp_path):
+    from dgx_monarch.topology import Topology
+
+    handle, a, _b, artifacts = _two_checkpoints(monkeypatch, tmp_path, {"slab_weights": True})
+    handle.config.worker_args = {"lora_low_rss": False}
+    topology = Topology(world=1)
+    _persist_fail(tmp_path, a, handle, artifacts, topology)
+    stock, *lora = _texts_after(monkeypatch, lambda: _enforce(a, handle, topology))
+    assert "What would fit: set lora_low_rss=on on the Init node, then run Identity Gate" in stock
+    for text in lora:
+        assert "Identity Gate" not in text and "whatever the Init node says" not in text
+
+
+@pytest.mark.parametrize("stacked", ["first", "second", "neither"])
+def test_a_refusal_after_a_pairs_fail_names_it_and_offers_no_check(monkeypatch, tmp_path, stacked):
+    """The first use does not check a failed pair again, and the gate node proves one model.
+
+    Ranks disagree about residency with no LoRA too, so that text has it only with a stack, in
+    either slot."""
+    from dataclasses import replace
+
+    from dgx_monarch.nodes import render_quarantine
+    from dgx_monarch.topology import Topology
+
+    handle, a, _b, _artifacts, _pair = _dual_rig(monkeypatch, tmp_path)
+    topology, stack = Topology(world=1), a.loras
+    a = a if stacked == "first" else replace(a, loras=())
+    second = {**_UNCOND, "loras": [dict(entry) for entry in stack] if stacked == "second" else []}
+    files = [f"{name}-sig" for name in (
+        a.unet_name, *(lora["name"] for lora in a.loras), second["unet_name"],
+        *(lora["name"] for lora in second["loras"]))]
+    gate_ledger.GateLedger(str(tmp_path)).record(
+        gate_quarantine_scope.combination(a, second), gate_ledger.artifact_set_signature(files), "commit",
+        "FAIL", {"quarantine_levers": ["slab_weights", "lora_low_rss"]},
+        _dispatch_context(a, handle, topology))
+    stock, lora, disagree = _texts_after(monkeypatch, lambda: render_quarantine._enforce_persisted_quarantine(
+        a, handle, resolved_topology=topology, resolved_attention="TORCH_FLASH", uncond=second))
+    cause = f"an identity gate FAIL stands for {gate_quarantine_scope.combination_label(a, second)}, so the driver"
+    assert (cause in disagree) is (stacked != "neither")
+    for text in (stock, lora):
+        assert cause in text
+        assert "Identity Gate (DGX Monarch)" not in text and "queue this render again" not in text.lower()

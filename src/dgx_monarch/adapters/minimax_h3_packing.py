@@ -82,8 +82,9 @@ def head_form(final_layer: Any, family: str = "minimax_h3", model: str = "MiniMa
         f"{family}: {what}. This build drives {model} "
         f"on ComfyUI {H3_COMFY_FLOOR} or newer, where the head takes one sigma grid "
         "per stream. Update ComfyUI on every host to "
-        f"{H3_COMFY_FLOOR} or newer, then reset the Attached mesh; or take a true "
-        "single-GPU reference (mode=local, gpus_per_host=1) (docs/MODELS.md).",
+        f"{H3_COMFY_FLOOR} or newer, then restart ComfyUI (its next load or render starts "
+        "new Workers); or take a true single-GPU reference (mode=local, gpus_per_host=1) "
+        "(docs/MODELS.md).",
         troubleshooting=HEAD_FORM_TROUBLESHOOTING,
     ))
 

@@ -2711,3 +2711,32 @@ def test_stalled_parent_dir_lock_is_bounded_and_never_blocks_sibling_reads(
     # Once the stalled writer releases the parent lock, sibling writes succeed again.
     assert sibling_gate.record("combo", "sig", "commit", "FAIL") is True
     assert sibling_gate.lookup("combo", "sig", "commit") == "fail"
+
+
+def test_a_damaged_line_is_logged_once_a_process_and_still_counts_at_every_read(tmp_path, caplog):
+    """A damaged line stays in the file and telemetry reads the ledger every poll, so
+    a warning at each read would fill the log for as long as the service runs."""
+    ledger = GateLedger(str(tmp_path))
+    ledger.record("combo", "files", "commit", "PASS")
+    with open(ledger.path, "ab") as handle:
+        handle.write(b'{"key": "combo", "artif')  # the disk filled up here
+
+    def warnings():
+        return [record.getMessage() for record in caplog.records if record.levelname == "WARNING"]
+
+    for _poll in range(3):
+        assert GateLedger(str(tmp_path)).entries_with_integrity()[1] == 2
+    # The next row ends the torn line with a newline; that is the same damage.
+    ledger.record("other", "files", "commit", "PASS")
+    for _poll in range(3):
+        rows, damage = GateLedger(str(tmp_path)).entries_with_integrity()
+        assert ([row["key"] for _line, row in rows], damage) == (["combo", "other"], 2)
+    assert len(warnings()) == 1, warnings()
+    assert "damaged record on line 2" in warnings()[0]
+
+    with open(ledger.path, "ab") as handle:
+        handle.write(b'{"key": "combo", "artif\n{"verdict": "PASS"}\n')
+    for _poll in range(3):
+        assert GateLedger(str(tmp_path)).entries_with_integrity()[1] == 5
+    assert len(warnings()) == 3, "each further damaged line is logged once too"
+    assert "damaged record on line 4" in warnings()[1] and "invalid record schema on line 5" in warnings()[2]

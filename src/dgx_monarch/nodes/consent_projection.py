@@ -479,10 +479,11 @@ def capacity_consent_authorization(
             return None
         log.warning("normal render has no exact Gate PASS for the current %s state in %s; "
                     "forcing stock residency for this dispatch", state, where)
-        if requested.get("slab_weights") is True:
-            from .refusal_lead import note_forced_stock
+        from .refusal_lead import note_if_slab_dropped
 
-            note_forced_stock(state, where)
+        note_if_slab_dropped(requested, residency_mode.quarantine_values(requested), state=state,
+                             context=where, effective=context.get("worker_args"),
+                             attention=context.get("resolved_attention"), models=(model_request,))
         return None
     log.warning("normal render has no exact Gate PASS for the current %s state in %s; a "
                 "capacity-rescue consent keeps slab residency for this dispatch (the "

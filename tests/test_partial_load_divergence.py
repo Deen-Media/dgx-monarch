@@ -88,6 +88,34 @@ def test_every_rank_full_loaded_passes_through(monkeypatch):
     assert fleet.reduced == 2, "both ranks must reach the exchange, not just the deciding one"
 
 
+@pytest.mark.parametrize("managed", [False, True])
+def test_the_journal_line_claims_a_full_load_only_where_comfyui_reports_one(monkeypatch, caplog, managed):
+    """A dynamic patcher never sets ``model_lowvram``, so under comfy-managed residency the line
+    said ``full_load=True`` for a rank that streamed its weights. The exchange itself is unchanged."""
+    from dgx_monarch import residency_mode
+
+    monkeypatch.setattr(residency_mode, "active", lambda: managed)
+    fleet = _FakeFleet([True, True])
+    fleet.install(monkeypatch)
+    with caplog.at_level("INFO"):
+        assert _run_every_rank(fleet) == [None, None]
+    assert fleet.reduced == 2
+    lines = [record.getMessage() for record in caplog.records if "partial-load guard" in record.getMessage()]
+    assert len(lines) == 2
+    for line in lines:
+        assert ("full_load=" in line) is not managed
+        assert ("reports no partial load" in line) is managed
+        assert "world=2" in line
+
+    # A classic patcher that does report a partial load is still named, and still refused.
+    caplog.clear()
+    fleet = _FakeFleet([True, False])
+    fleet.install(monkeypatch)
+    with caplog.at_level("INFO"):
+        assert all(isinstance(raised, guard.PartialLoadDivergenceError) for raised in _run_every_rank(fleet))
+    assert sum("full_load=False" in record.getMessage() for record in caplog.records) == 1
+
+
 def test_one_partial_rank_refuses_on_every_rank(monkeypatch):
     """The full-loaded rank refuses too.
 

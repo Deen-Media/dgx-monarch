@@ -15,16 +15,24 @@ same values); each block makes one text gather per wrapped input, four when
 all six text Linears are wrapped, because the three `add_*` projections share
 one input; and the output equals stock's with a max abs difference of 0.0.
 
-This CPU's float32 GEMM gives the same bits at half the rows, so the output
-check alone cannot see the text-row departure; the Linear operand check is what
-fails without the full-row text projections. The image-stream Linears still
-run on this rank's rows until a GPU probe shows whether that is exact; the test
-pins it, so wrapping them must update the test. The same checks run on a model
-built from comfy's mixed-precision Linear, the class a quantized file loads
-every layer through: a layer it holds unquantized takes the full-row path, and
-one comfy's loader gives a quantized `layout_type` keeps this rank's rows. Skips
-where ComfyUI is not importable; comfy.cli_args parses argv on import, so the
-fixture forces ``--cpu``.
+The image-stream Linears and the quantized text Linears run on a rank's rows,
+so the kernel operands and the output can equal stock's only under a Linear that
+gives a row the same bits at both row counts. A CPU's GEMM may not: on some x86
+processors MKL rounds a row differently in a call of few rows, or in the last
+rows of a call. So stock and ranks both run every Linear, quantized ones
+included, with no GEMM at all (`linear_in_single_steps` in
+tests/gemm_layout_helpers.py). No check is loosened or skipped for it, and one
+more case runs this CPU's own GEMMs and holds the output to float rounding.
+
+The output check alone cannot see the text-row departure; the
+Linear operand check is what fails without the full-row text projections. The
+image-stream Linears still run on this rank's rows until a GPU probe shows
+whether that is exact; the test pins it, so wrapping them must update the test.
+The same checks run on a model built from comfy's mixed-precision Linear, the
+class a quantized file loads every layer through: a layer it holds unquantized
+takes the full-row path, and one comfy's loader gives a quantized `layout_type`
+keeps this rank's rows. Skips where ComfyUI is not importable; comfy.cli_args
+parses argv on import, so the fixture forces ``--cpu``.
 """
 from __future__ import annotations
 
@@ -39,11 +47,13 @@ from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, option
 from dgx_monarch.adapters import base, chroma_text, mage_flow
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.mage_flow import MageFlowAdapter
+from gemm_layout_helpers import run_linears_in_single_steps, within_rounding
 from test_flux_pad_exclusion import _LOCAL, _Harness, _install_stubs, _rank
 
 WORLD = 2
 TEXT_LINEARS = ("attn.add_q_proj", "attn.add_k_proj", "attn.add_v_proj",
                 "attn.to_add_out", "txt_mlp.net.0.proj", "txt_mlp.net.2")
+QUANTIZED_TEXT = ("attn.add_k_proj", "txt_mlp.net.2")
 SHARDED_IMAGE = ("attn.to_q", "attn.to_k", "attn.to_v", "attn.to_out.0",
                  "img_mlp.net.0.proj", "img_mlp.net.2")
 # Reference latent grids: one gives 6 extra image rows, two give 15.
@@ -263,15 +273,20 @@ def _sharded(monkeypatch, comfy, family, inputs, state, func, stock_calls):
     return models, outputs, harness
 
 
+def _image_rows(grid, references):
+    return grid[0] * grid[1] + sum(h * w for h, w in REFERENCE_GRIDS[references])
+
+
 def _check(monkeypatch, comfy, text_rows, grid, batch, references, *, mask=False,
            family="dense", quantized=()):
     inputs = _inputs(text_rows, grid, batch, references, mask)
     state = _state(comfy, quantized)
+    image_rows = _image_rows(grid, references)
+    run_linears_in_single_steps(monkeypatch)
     with torch.no_grad():
         stock, expected, stock_calls, func = _stock(comfy, family, inputs, state)
     models, outputs, harness = _sharded(
         monkeypatch, comfy, family, inputs, state, func, stock_calls)
-    image_rows = grid[0] * grid[1] + sum(h * w for h, w in REFERENCE_GRIDS[references])
 
     # Every kernel call: stock's q, k, v, in stock's order, laid out as stock's.
     blocks = len(stock.transformer_blocks)
@@ -373,4 +388,25 @@ def test_a_quantized_text_linear_keeps_its_shard(
     and `add_v_proj` still share one gather, and the other text Linears of
     the same mixed-precision class run on full rows."""
     _check(monkeypatch, comfy_mage, text_rows, grid, batch, references, family="mixed",
-           quantized=("attn.add_k_proj", "txt_mlp.net.2"))
+           quantized=QUANTIZED_TEXT)
+
+
+def test_no_claim_rests_on_this_cpus_gemm(monkeypatch, comfy_mage):
+    """A GEMM that refuses every call: no Linear of stock or of a rank asks it."""
+    def refused(*_args, **_kwargs):
+        raise AssertionError("a Linear ran this CPU's GEMM")
+
+    monkeypatch.setattr(torch.nn.functional, "linear", refused)
+    _check(monkeypatch, comfy_mage, 5, (3, 5), 1, 1, family="mixed", quantized=QUANTIZED_TEXT)
+
+
+@pytest.mark.parametrize("batch", [1, 2])
+@pytest.mark.parametrize("quantized", [(), QUANTIZED_TEXT], ids=["unquantized", "quantized text"])
+def test_this_cpus_own_gemms_give_stocks_output_to_rounding(monkeypatch, comfy_mage, quantized, batch):
+    inputs = _inputs(5, (3, 5), batch, 1, False)
+    state = _state(comfy_mage, quantized)
+    with torch.no_grad():
+        _reference, expected, stock_calls, func = _stock(comfy_mage, "mixed", inputs, state)
+    _models, outputs, _harness = _sharded(
+        monkeypatch, comfy_mage, "mixed", inputs, state, func, stock_calls)
+    assert all(within_rounding(out, expected) for out in outputs)

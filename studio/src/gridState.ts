@@ -283,14 +283,22 @@ export function excludedCells(text: string): number[] {
 /**
  * Read a grid or a grid preview with every digit of each whole number, so a cell's seed shows as
  * the seed that runs. The companion adds the cell index to the base seed, so even a safe base
- * seed can produce a cell seed outside the safe integer range.
+ * seed can produce a cell seed outside the safe integer range. Without a `limit` the client's own
+ * applies.
  */
 export function readGrid(
   client: Pick<StudioClient, 'request'>,
   path: string,
   body?: unknown,
+  limit?: number,
 ): Promise<Grid> {
-  return client.request<Grid>(path, body, body === undefined ? 'GET' : 'POST', readExactJSON);
+  const method = body === undefined ? 'GET' : 'POST';
+  return client.request<Grid>(path, body, method, readExactJSON, limit);
+}
+
+/** Review a grid. No time limit: one request checks every cell, tens of seconds for 1,024 cells. */
+export function reviewGrid(client: Pick<StudioClient, 'request'>, body: unknown): Promise<Grid> {
+  return readGrid(client, '/grids/preview?summary=true', body, 0);
 }
 
 /** The selected cells, counted from 1, whose jobs are lost. */

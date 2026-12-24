@@ -301,6 +301,115 @@ def test_a_recycled_driver_pid_does_not_hold_an_orphan(tmp_path):
     assert scan(root)[0].provenance == actor_reaper.ORPHAN
 
 
+HOST_SPACE, CONTAINER_SPACE = "pid:[4026531836]", "pid:[4026532999]"
+
+
+def in_space(root: Path, space: str) -> None:
+    """Make the synthetic table that of a reader in this process namespace."""
+    (root / "self/ns").mkdir(parents=True, exist_ok=True)
+    (root / "self/ns/pid").symlink_to(space)
+
+
+def planted(monkeypatch, driver: str, space: str, *, boot: str = "boot-abc") -> tuple[str, ...]:
+    """The environment a driver in this process namespace gives its actors, by its own code."""
+    from dgx_monarch import client_lease
+
+    marker: dict[str, str] = {}
+    with monkeypatch.context() as patch:
+        patch.setattr(pi, "driver_identity", lambda *_args, **_kwargs: driver)
+        patch.setattr(pi, "boot_id", lambda *_args: boot)
+        patch.setattr(os, "readlink", lambda _path: space)
+        client_lease.plant_driver_marker(marker)
+    return (*OWNED_ENV, *(f"{name}={value}" for name, value in marker.items()))
+
+
+def numbered(root: Path, pid: int, inside: int) -> None:
+    """What the kernel lists for a process that has another number in its own namespace."""
+    with (root / str(pid) / "status").open("a") as handle:
+        handle.write(f"NSpid:\t{pid}\t{inside}\n")
+
+
+@pytest.mark.parametrize("case", ["listed", "listed_own_session", "not_listed", "driver_of_1_4_0"])
+def test_a_running_comfyui_in_a_container_keeps_its_actors_from_the_hosts_sweep(monkeypatch, tmp_path, case):
+    """Its marker holds the pid it has inside the container, which the host's table lacks.
+
+    The boot id is the host's own, so nothing but the process namespace tells the
+    two tables apart. The host still sees the live parent, and the kernel lists
+    the number that parent has inside; without that list the marker says nothing
+    here, and the live parent holds its actors.
+    """
+    root = make_proc_root(tmp_path)
+    in_space(root, HOST_SPACE)
+    make_proc(root, 200, argv=("python", "main.py"), env=SPAWNER_ENV, starttime=100, session=200)
+    if case != "not_listed":
+        numbered(root, 200, 7)
+    env = ((*OWNED_ENV, "DGXM_DRIVER=7:100") if case == "driver_of_1_4_0"
+           else planted(monkeypatch, "7:100", CONTAINER_SPACE))
+    for rank, pid in enumerate((601, 602)):
+        make_proc(root, pid, ppid=200, starttime=900 + rank, anon_gib=25.0, env=env,
+                  session=pid if case == "listed_own_session" else 200)
+    assert {proc.provenance for proc in scan(root)} == {actor_reaper.HELD}
+    killer = Killer(root)
+    assert sweep(root, killer=killer)["pids"] == [] and killer.calls == []
+    report = actor_reaper.orphan_report(proc_root=str(root), uid=UID, self_pid=SELF_PID)
+    assert report.orphans == () and report.tracked == 2
+
+
+def test_an_actor_whose_container_driver_is_gone_is_held_until_something_else_shows_it(monkeypatch, tmp_path):
+    """The host cannot look that driver up. A parent in the actor's own session says nothing
+    more; one in another session adopted it, which shows its spawner gone in any namespace."""
+    root = make_proc_root(tmp_path)
+    in_space(root, HOST_SPACE)
+    env = planted(monkeypatch, "7:100", CONTAINER_SPACE)
+    make_proc(root, 150, argv=("/sbin/docker-init",), env=SPAWNER_ENV, starttime=50, session=150)
+    numbered(root, 150, 1)
+    make_proc(root, 100, ppid=150, starttime=900, env=env, session=150)
+    make_proc(root, 101, ppid=150, starttime=901, env=env, session=140)
+    assert {proc.pid: proc.provenance for proc in scan(root)} == {
+        100: actor_reaper.HELD, 101: actor_reaper.ORPHAN}
+
+
+def test_in_a_container_process_one_can_be_the_driver_or_the_worker_loop(monkeypatch, tmp_path):
+    """Its first process takes in orphans as init does, but it may also be what started the
+    actor: a container that runs ComfyUI, or the Worker loop, with nothing in front of it."""
+    root = make_proc_root(tmp_path / "driver")
+    in_space(root, CONTAINER_SPACE)
+    make_proc(root, 1, ppid=0, argv=("python", "main.py"), env=SPAWNER_ENV, starttime=100)
+    make_proc(root, 100, ppid=1, starttime=900, env=planted(monkeypatch, "1:100", CONTAINER_SPACE))
+    # Taken in: its driver is gone.
+    make_proc(root, 101, ppid=1, starttime=901, env=planted(monkeypatch, "50:90", CONTAINER_SPACE))
+    assert {proc.pid: proc.provenance for proc in scan(root)} == {
+        100: actor_reaper.HELD, 101: actor_reaper.ORPHAN}
+    killer = Killer(root, dies_on_term=(101,))
+    assert sweep(root, killer=killer)["pids"] == [101]
+    assert killer.calls == [(101, signal.SIGTERM)]
+
+    root = make_proc_root(tmp_path / "loop")
+    in_space(root, CONTAINER_SPACE)
+    make_proc(root, 1, ppid=0, argv=LOOP_ARGV, env=SPAWNER_ENV, starttime=100)
+    make_proc(root, 100, ppid=1, starttime=900)
+    assert scan(root)[0].provenance == actor_reaper.LOOP_CHILD
+
+
+def test_a_marker_from_another_box_never_makes_a_live_loops_child_an_orphan(monkeypatch, tmp_path):
+    """The driver runs on another host, so its pid names nothing here, dead or alive.
+
+    The child of a live loop on an address this config does not name is another
+    fleet's and stays. Once that loop is gone and the user manager has the
+    actor, the other session shows it, and the sweep takes it as before.
+    """
+    root = make_proc_root(tmp_path)
+    in_space(root, HOST_SPACE)
+    env = planted(monkeypatch, "777:150", HOST_SPACE, boot="boot-other")
+    make_proc(root, 2797, argv=("/lib/systemd/systemd", "--user"), env=(), session=2797, starttime=10)
+    make_proc(root, 300, ppid=2797, argv=(*LOOP_ARGV[:-1], "tcp://192.0.2.9:26600"), env=SPAWNER_ENV,
+              starttime=100, session=300)
+    make_proc(root, 100, ppid=300, starttime=900, env=env, session=300)
+    make_proc(root, 101, ppid=2797, starttime=901, env=env, session=290)
+    assert {proc.pid: proc.provenance for proc in scan(root)} == {
+        100: actor_reaper.HELD, 101: actor_reaper.ORPHAN}
+
+
 def test_driver_identity_is_empty_rather_than_a_zero_start_time(tmp_path):
     """A pair carrying start time 0 matches no live process.
 
@@ -861,6 +970,22 @@ def test_a_loop_child_whose_driver_is_gone_is_reported_as_a_stray(tmp_path):
     assert actor_reaper.orphan_report(proc_root=str(root), uid=UID, self_pid=SELF_PID).orphans == ()
 
 
+def test_a_loop_child_of_a_driver_in_a_container_is_no_stray_on_the_host(monkeypatch, tmp_path):
+    """The Workers run on the host and ComfyUI in a container on it: one boot, two process tables.
+
+    The host's doctor said the live fleet's driver was gone and named a restart that ends it.
+    The doctor of the table the marker came from still tells a driver that is gone."""
+    from dgx_monarch.cli import stray_actors
+
+    root = make_proc_root(tmp_path)
+    in_space(root, HOST_SPACE)
+    make_proc(root, 300, argv=LOOP_ARGV, env=SPAWNER_ENV, starttime=100)
+    make_proc(root, 100, ppid=300, starttime=900, env=planted(monkeypatch, "7:100", CONTAINER_SPACE))
+    make_proc(root, 101, ppid=300, starttime=901, env=planted(monkeypatch, "777:150", HOST_SPACE))
+    found = stray_actors.strays(proc_root=str(root), uid=UID, self_pid=SELF_PID)
+    assert [proc.pid for proc in found] == [101]
+
+
 def test_attached_actor_under_a_live_loop_is_not_reported(tmp_path):
     root = make_proc_root(tmp_path, established=(7001,))
     make_proc(root, 300, argv=LOOP_ARGV, env=SPAWNER_ENV, starttime=100)
@@ -1106,7 +1231,8 @@ def test_the_liveness_line_carries_schema_one_and_every_named_field(tmp_path):
     assert set(answer) == {
         "schema", "actors", "actors_marked", "zombies", "unreadable",
         "ledger_rows_alive", "ledger_boot_ok", "ledger_age_s", "loop_alive", "ledger_unreadable",
-        "loop_gens", "pids", "foreign"}  # foreign: another program's processes, left out
+        "loop_gens", "pids", "foreign",  # foreign: another program's processes, left out
+        "drivers"}  # who started the counted ones
     assert answer["schema"] == 1 and answer["foreign"] == []
     assert answer["loop_gens"] == [worker_proc_id.derive("boot-abc", 4100, 900)[:12]]
     assert (answer["actors"], answer["actors_marked"]) == (1, 1)
@@ -1187,6 +1313,25 @@ def test_the_command_every_host_is_asked_with_prints_that_word_alone(monkeypatch
     monkeypatch.setattr(actor_reaper, "idle", lambda **where: asked.append(where) or answer)
     assert actor_reaper.main(["--idle", "--loop-address", LOOP_ADDRESS]) == 0
     assert capsys.readouterr().out == answer + "\n" and asked == [{"loop_addresses": (LOOP_ADDRESS,)}]
+
+
+def test_the_liveness_line_says_who_started_each_process_it_counts(tmp_path):
+    """Every counted process once, one in the record and in the table too; the counts stay whole."""
+    root = make_proc_root(tmp_path)
+    make_proc(root, 4100, ppid=1, starttime=900, argv=LOOP_ARGV, env=SPAWNER_ENV)
+    here = (*OWNED_ENV, "DGXM_DRIVER_BOOT=boot-abc")
+    make_proc(root, 4101, ppid=4100, env=here, driver="777:150")
+    make_proc(root, 4102, ppid=4100, env=here, driver="777:150")
+    make_proc(root, 4103, ppid=4100, env=here, driver="888:160")
+    make_proc(root, 4104, ppid=4100, env=here)  # no driver named
+    make_proc(root, 4105, ppid=4100, driver="777:150")  # a driver before 1.5.0: no scope
+    make_proc(root, 4106, ppid=4100, env=None)  # an environ that will not open
+    make_proc(root, 4107, ppid=4100, argv=("renamed",), env=(*SPAWNER_ENV, "DGXM_DRIVER_BOOT=boot-abc"),
+              driver="888:160")  # only the record names it
+    ledger = write_ledger(tmp_path, [_row(4101, 1000), _row(4107, 1000), _row(4199, 1000)])
+    answer = liveness(root, ledger_file=ledger)
+    assert (answer["actors"], answer["ledger_rows_alive"]) == (6, 2)
+    assert answer["drivers"] == {"777:150/boot-abc": 2, "888:160/boot-abc": 2, "": 3}
 
 
 PYTEST_ARGV = ("/venv/bin/python", "-m", "pytest", "tests")

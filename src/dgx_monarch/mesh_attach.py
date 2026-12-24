@@ -30,6 +30,32 @@ def last_dialed(address: str) -> str | None:
     return _LAST_DIALED.get(address)
 
 
+def settings_refusal(config: ClusterConfig, bound: str | None) -> str | None:
+    """Why this session cannot attach with ``config``'s own settings, or None.
+
+    ``bound`` is the address this process's one transport runs on, None before
+    the first attach. get_mesh asks before it changes the driver's admission or
+    stops the fleet that an edited cluster.toml would replace.
+    """
+    if config.transport_security != "trusted_fabric":
+        return (
+            "cluster attach refused: cluster.transport_security must be "
+            "'trusted_fabric'. Peer authentication is unavailable at the attach API "
+            "dgx-monarch calls; isolate and source-filter the complete fabric interface "
+            "(SECURITY.md).")
+    if not config.client_bind:
+        return (
+            "cluster.toml is missing cluster.client_bind. The default transport "
+            "advertises whatever the hostname resolves to: loopback is refused, and a "
+            "LAN or Tailscale address leaves the fabric or times out (docs/TROUBLESHOOTING.md "
+            '#1). Set it to a fabric address of this host, for example client_bind = "tcp://<fabric-ip>:0".')
+    if bound is not None and bound != config.client_bind:
+        return (
+            "this ComfyUI session already enabled the cluster transport on "
+            f"{bound}; switching it to {config.client_bind} requires a restart")
+    return None
+
+
 def attach_cluster(runtime: dict[str, Any], config: ClusterConfig, handoff: Any):
     """Enable one process transport, heal loops, and attach the configured hosts."""
     factory = runtime["mesh_factory"]
@@ -59,20 +85,9 @@ def attach_cluster(runtime: dict[str, Any], config: ClusterConfig, handoff: Any)
     except RuntimeError:
         factory.safe_transport_failure(handoff)
         raise
-    if config.transport_security != "trusted_fabric":
+    if refused := settings_refusal(config, None):
         factory.safe_transport_failure(handoff)
-        raise error_type(
-            "cluster attach refused: cluster.transport_security must be "
-            "'trusted_fabric'. Peer authentication is unavailable at the attach API "
-            "dgx-monarch calls; isolate and source-filter the complete fabric interface "
-            "(SECURITY.md).")
-    if not config.client_bind:
-        factory.safe_transport_failure(handoff)
-        raise error_type(
-            "cluster.toml is missing cluster.client_bind. The default transport "
-            "advertises whatever the hostname resolves to: loopback is refused, and a "
-            "LAN or Tailscale address leaves the fabric or times out (docs/TROUBLESHOOTING.md "
-            '#1). Set it to a fabric address of this host, for example client_bind = "tcp://<fabric-ip>:0".')
+        raise error_type(refused)
     addresses = [host.address for host in config.hosts]
     trace = attach_trace.AttachTrace(runtime["log"], addresses)
     trace.opened(
@@ -93,13 +108,11 @@ def attach_cluster(runtime: dict[str, Any], config: ClusterConfig, handoff: Any)
                     "cluster transport initialization is poisoned by an earlier attempt; "
                     "restart ComfyUI before retrying")
             bound = runtime["_TRANSPORT_BIND"]
-            if bound is not None and bound != config.client_bind:
+            if refused := settings_refusal(config, bound):
                 factory.safe_transport_failure(handoff)
                 trace.closed("refused", stage="transport_bind",
                              reason="client_bind_mismatch")
-                raise error_type(
-                    "this ComfyUI session already enabled the cluster transport on "
-                    f"{bound}; switching it to {config.client_bind} requires a restart")
+                raise error_type(refused)
             if bound is None:
                 try:
                     with trace.phase("transport_enable"):

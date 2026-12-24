@@ -25,7 +25,7 @@ import pytest
 from dgx_monarch import runtime_provenance
 from dgx_monarch.cli import arguments, comfy_ports, probe_certainty, studio_command
 from dgx_monarch.cli import main as cli_main
-from dgx_monarch.studio import launch, sign_in, unit, unit_paths, unit_state
+from dgx_monarch.studio import launch, sign_in, state_clock, unit, unit_paths, unit_state
 
 TOKEN = "A" * 21 + "_" + "b" * 21  # 43 characters, the shape of secrets.token_urlsafe(32)
 NEW_TOKEN = "C" * 21 + "-" + "d" * 21
@@ -116,6 +116,7 @@ class Rig:
         monkeypatch.setattr(unit_state, "_monotonic", lambda: self.now)
         monkeypatch.setattr(unit_state, "_realtime", lambda: self.now + EPOCH + self.moved)
         monkeypatch.setattr(unit_state, "_sleep", self.sleep)
+        monkeypatch.setattr(state_clock, "written_ns", lambda directory: int((self.now + EPOCH + self.moved) * 1e9))
         monkeypatch.setattr(unit_state, "busy_processes", lambda status: self.busy)
         monkeypatch.setattr(unit_state, "port_in_use", lambda port: self.port_busy)
         monkeypatch.setattr(unit_state, "user_manager", lambda **_kw: "ok")

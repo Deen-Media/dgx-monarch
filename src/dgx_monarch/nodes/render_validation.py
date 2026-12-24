@@ -31,14 +31,19 @@ PACKED_TOPOLOGY_REFUSALS = (PackedDataParallelError, PackedCfgParallelError)
 
 # Shared class-P message for loader-time graph checks and render-time
 # tensor checks. An indivisible batch has no consent bypass; both sites
-# must name the same remedy (docs/TROUBLESHOOTING.md #16).
+# must name the same remedy (docs/TROUBLESHOOTING.md #16). Refusals elsewhere
+# send a render to topology 'single', which is dp on two or more GPUs and ends
+# here, so both dp texts name the run that works for any batch.
+_ONE_GPU = ("render on one GPU (topology 'single', Init mode=local with gpus_per_host=1; "
+            "leaving cluster mode needs a ComfyUI restart)")
 INDIVISIBLE_BATCH = (
     "{label} on world {world} preserves its literal model-parallel degree and "
     "therefore leaves dp{dp}, but latent batch {batch} is not divisible by "
     "{dp}. Increase batch to a multiple of {dp} (a batch that VAEEncode turns "
     "into video frames, as in the Kroma upscale graph, stays at 1; see "
     "docs/MODELS.md), choose a preset whose "
-    "ulysses*ring*cfg degree consumes the full world, or use a smaller mesh."
+    "ulysses*ring*cfg degree consumes the full world, use a smaller mesh, or "
+    + _ONE_GPU + "."
 )
 
 
@@ -55,7 +60,8 @@ def _topology_label(model) -> str:
 def indivisible_batch_refusal(preset: object, topo: Topology, batch: int) -> ValueError:
     """The refusal both sites raise, built once and tagged once."""
     return ValueError(refusal(RefusalClass.PHYSICS, INDIVISIBLE_BATCH.format(
-        label=_preset_label(preset), world=topo.world, dp=topo.dp, batch=batch)))
+        label=_preset_label(preset), world=topo.world, dp=topo.dp, batch=batch),
+        troubleshooting=16))
 
 
 def validate_render_topology(model, topo: Topology, latent_samples, request: Mapping | None = None) -> None:
@@ -72,8 +78,9 @@ def validate_render_topology(model, topo: Topology, latent_samples, request: Map
             f"{_topology_label(model)} on world {topo.world} resolves "
             f"cfg{topo.cfg}; packed multi-modality latents cannot use "
             "cfg-parallel (the cond/uncond batch cannot split across a nested "
-            "audio+video latent). Run CFG > 1 on a sequence topology instead: "
-            "uly2 or ring2 runs the cond and uncond passes on every rank.",
+            "audio+video latent). Run CFG > 1 on a sequence topology whose degree "
+            "is the whole world instead (uly2 on two Sparks, uly4 on four): it "
+            "runs the cond and uncond passes on every rank.",
         ))
     if topo.dp <= 1:
         return
@@ -83,7 +90,9 @@ def validate_render_topology(model, topo: Topology, latent_samples, request: Map
             RefusalClass.PHYSICS,
             f"{topology_label} on world {topo.world} leaves dp{topo.dp}; "
             "packed multi-modality latents cannot be data-parallel. Choose a preset whose ulysses*ring "
-            "degree uses the full world (packed latents cannot use cfg-parallel either), or use a smaller mesh.",
+            "degree uses the full world (packed latents cannot use cfg-parallel either), use a smaller "
+            f"mesh, or {_ONE_GPU}.",
+            troubleshooting=16,
         ))
     batch = int(latent_samples.shape[0])
     if batch % topo.dp:

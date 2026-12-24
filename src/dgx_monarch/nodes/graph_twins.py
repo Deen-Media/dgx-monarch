@@ -40,9 +40,10 @@ _PIN_SUFFIX = ".comfy_attention.config"
 _SEQUENCE_PRESETS = ("uly", "ring")
 # A precision or quantization token at the end of a file stem: the files that
 # differ only here are one model in another precision, as MODELS lists them.
+# LTX 2.5 names ComfyUI's INT8 format "comfy-int8-convrot", beside a "bf16" file.
 _PRECISION = re.compile(
     r"[-_.](?:bf16|fp16|fp32|f16|f32|fp8(?:[-_](?:e4m3fn|e5m2|scaled|mixed))*|"
-    r"fp8mixed|int8(?:[-_]convrot)?|int4|w4a8|w4a16|w8a8|nvfp4|mxfp8|"
+    r"fp8mixed|(?:comfy[-_])?int8[-_]convrot|int8|int4|w4a8|w4a16|w8a8|nvfp4|mxfp8|"
     r"q\d(?:_k)?(?:_[msl])?)$", re.IGNORECASE)
 _MAX_TWINS = 3
 _MAX_MODELS = 2

@@ -29,11 +29,11 @@ import time
 from collections import deque
 from typing import Any, cast
 
-from . import telemetry_ceremony, telemetry_steps
+from . import telemetry_ceremony, telemetry_request, telemetry_steps
 from .capacity_memory import read_meminfo, shmem_credited
 from .rails import rail_counters, rail_readings, rail_state  # noqa: F401  # re-exported names
 from .telemetry_events import public_event_tail
-from .telemetry_pool import scan_retained_pool_kb
+from .telemetry_pool import recent_figure, scan_retained_pool_kb
 
 # Process lifetime, unkeyed, self-evicting: the ring drops its oldest event at 256 and the monotonic
 # sequence beside it never resets, so a reader can tell a dropped event from a quiet one.
@@ -46,11 +46,12 @@ _LEGACY_PROGRESS_TOKEN = object()
 # claim expires rather than label an unrelated later render a first render.
 _CEREMONY_CLAIM_S = 300.0
 # Keys a finished render's summary copies from the tracker: render_submit's start() meta (a preset
-# leaves the auto facts None; reattach and reattach_s name a re-attach inside the render, else None)
-# and the last step time. The sampler wall and mean step join them from note_sample, keyed by render.
+# leaves the auto facts None; reattach and reattach_s name a re-attach inside the render, else None),
+# the last step time and when its request was first heard from. The sampler wall and mean step join
+# them from note_sample, keyed by render.
 _RENDER_FACTS = ("topology", "auto_row", "megapixels", "quant", "attention", "sec_per_step", "family", "cfg",
                  "keeps_uncond", "evidence_row", "skipped_cfg_row", "batch", "pair_differs", "reattach",
-                 "reattach_s")
+                 "reattach_s", "request_since")
 
 
 def emit(kind: str, **fields) -> None:
@@ -115,6 +116,7 @@ class RenderProgress:
     ) -> object:
         legacy = token is None or token is _LEGACY_PROGRESS_TOKEN
         token = _LEGACY_PROGRESS_TOKEN if legacy else token
+        asked = telemetry_request.since()
         with self._lock:
             previous = self._state
             active_tokens = set(previous.get("_tokens", ()))
@@ -123,11 +125,15 @@ class RenderProgress:
                 legacy_count += 1
             else:
                 active_tokens.add(token)
-            now = time.time()
+            # The wall clock stamps a start or an end; every duration comes from the
+            # monotonic clock, which keeps its pace when the wall clock is set.
+            now, mono = time.time(), time.monotonic()
             # Pipeline submissions can overlap: keep the oldest start for elapsed
             # time and stay active until every paired finish, or the first
             # completion marks a still-running pipeline inactive.
-            started = previous.get("started", now) if previous.get("active") else now
+            started, since, asked = (
+                (previous.get("started", now), previous.get("_since", mono), previous.get("request_since"))
+                if previous.get("active") else (now, mono, asked))
             ident = threading.get_ident()
             windows = previous.get("_ceremony_windows", {})
             claims = dict(previous.get("_ceremony_claim", {}))
@@ -147,7 +153,7 @@ class RenderProgress:
                 # render starts on the same thread after it closes, so exactly
                 # one later start may claim it.
                 claimed_at = claims.pop(ident, None)
-                if claimed_at is not None and now - claimed_at < _CEREMONY_CLAIM_S:
+                if claimed_at is not None and mono - claimed_at < _CEREMONY_CLAIM_S:
                     mine = True
             if mine:
                 bundle_ceremony = True
@@ -161,8 +167,11 @@ class RenderProgress:
                 "step": 0,
                 "steps": int(steps),
                 "started": started,
+                "request_since": asked,  # that oldest start's request (telemetry_request)
+                "_since": since,
                 "last_step_t": now,
-                "_step_marks": telemetry_steps.seeded(previous, token, now),
+                "_last_step_m": mono,
+                "_step_marks": telemetry_steps.seeded(previous, token, mono),
                 # The facts below are this start's; the record publishes a sampler wall only
                 # when note_sample keyed it to this same render.
                 "_facts_key": token,
@@ -179,9 +188,7 @@ class RenderProgress:
                 "_ceremony_legacy": ceremony_legacy,
                 "_bundle_ceremony": bundle_ceremony,
             }
-            last = previous.get("last")
-            if last is not None:
-                state["last"] = last
+            state.update({key: previous[key] for key in ("last", "render_ended_at") if key in previous})
             self._state = state
         return token
 
@@ -198,15 +205,16 @@ class RenderProgress:
             legacy_count = int(state.get("_legacy_count", 0))
             if not tokens and not legacy_count:
                 return
+            now, mono = time.time(), time.monotonic()
             if not state.get("active"):
                 state.update(
                     active=True,
                     active_renders=len(tokens) + legacy_count,
-                    started=time.time(),
+                    started=now,
+                    _since=mono,
                 )
-            now = time.time()
             marks, rate = telemetry_steps.advance(
-                state, _LEGACY_PROGRESS_TOKEN if token is None else token, int(step), now)
+                state, _LEGACY_PROGRESS_TOKEN if token is None else token, int(step), mono)
             state.update({
                 "_tokens": frozenset(tokens),
                 "_legacy_count": legacy_count,
@@ -215,7 +223,7 @@ class RenderProgress:
             # leader that is behind the others: it moves neither count nor rate.
             if rate is not None:
                 state.update(step=int(step), steps=int(total) if total else state.get("steps"),
-                             sec_per_step=rate, last_step_t=now, _step_marks=marks)
+                             sec_per_step=rate, last_step_t=now, _last_step_m=mono, _step_marks=marks)
             self._state = state
 
     def note_sample(self, sample_s: float, *, token: object | None = None) -> None:
@@ -231,6 +239,15 @@ class RenderProgress:
             key = telemetry_steps.sample_owner(self._state, token, _LEGACY_PROGRESS_TOKEN)
             if key is not None:
                 self._state = telemetry_steps.pinned(self._state, key, pins)
+
+    def stopped(self, token: object | None = None) -> None:
+        """Say that a live render was cancelled, failed or refused; its ``finish`` still follows.
+
+        Only the last start's facts reach the summary, so only that render's mark counts.
+        """
+        with self._lock:
+            if self._state.get("_facts_key") is (_LEGACY_PROGRESS_TOKEN if token is None else token):
+                self._state = {**self._state, "_facts_stopped": True}
 
     def finish(self, token: object | None = None) -> None:
         with self._lock:
@@ -265,12 +282,11 @@ class RenderProgress:
                 )
             else:
                 now = time.time()
-                last: dict | None
-                if started:
-                    wall_s = round(now - started, 1)
-                    # The summary of the render that just ended, for an idle
-                    # panel. A start with no stamp cannot describe one, so the
-                    # previous summary stays.
+                last: dict | None = self._state.get("last")
+                if started and not self._state.get("_facts_stopped"):
+                    # The summary of the render that just finished, for an idle
+                    # panel. A start with no stamp cannot describe one, and a
+                    # stopped render has no result, so the previous summary stays.
                     # The sampler wall only when it was noted for the render
                     # whose facts follow; an overlapping render's wall stays out.
                     sample_s, mean_step_s = telemetry_steps.sample_for(
@@ -278,11 +294,13 @@ class RenderProgress:
                     last = {
                         "model": self._state.get("model"),
                         "steps": self._state.get("steps"),
-                        "wall_s": wall_s,
+                        "wall_s": round(time.monotonic() - self._state["_since"], 1),
+                        "started_at": started,
                         "ended_at": now,
-                        # None for this process's first. It tells a reader whether this is
-                        # the render that a first-render notice announced, or a later one.
-                        "previous_ended_at": (self._state.get("last") or {}).get("ended_at"),
+                        # When the render before it ended, finished or not; None for this
+                        # process's first. It tells a reader whether this is the render
+                        # that a first-render notice announced, or a later one.
+                        "previous_ended_at": self._state.get("render_ended_at"),
                         # Overlapping renders drain into one record, which
                         # says whether any of them was a ceremony render, not
                         # only the last to finish.
@@ -297,13 +315,13 @@ class RenderProgress:
                         # pins per block and whether they ran.
                         **telemetry_steps.pins_for(self._state, self._state.get("_facts_key")),
                     }
-                else:
-                    wall_s = self._state.get("last_wall_s")
-                    last = self._state.get("last")
                 state = {
                     "active": False,
                     "active_renders": 0,
-                    "last_wall_s": wall_s,
+                    "last_wall_s": last.get("wall_s") if last else None,
+                    # When the newest render ended, finished or not. Later than the
+                    # summary's own end, it says that this render did not finish.
+                    "render_ended_at": now,
                     "_tokens": frozenset(),
                     "_legacy_count": 0,
                     "_ceremony_windows": self._state.get("_ceremony_windows", {}),
@@ -320,7 +338,7 @@ class RenderProgress:
 
     def close_ceremony(self) -> None:
         """Close one window; the outermost close leaves the claim behind."""
-        ident, now = threading.get_ident(), time.time()
+        ident, now = threading.get_ident(), time.monotonic()
         with self._lock:
             self._state = telemetry_ceremony.window_closed(
                 self._state, ident, now, _CEREMONY_CLAIM_S)
@@ -410,35 +428,35 @@ def _gpu_stats() -> dict:
         return {}
 
 
-# Process lifetime: 10 s pool-scan cache. "gib" stays None until a scan completes.
-_POOL_CACHE: dict = {"t": float("-inf"), "gib": None}
+# Process lifetime: the pool figure, when it was read, and "t", when the last scan ended (10 s between scans).
+_POOL_CACHE: dict = {"t": float("-inf"), "gib": None, "read": float("-inf")}
 _POOL_LOCK = threading.Lock()
 _POOL_INFLIGHT = False  # process lifetime: serializes active /proc smaps pool scans
 _POOL_SCAN_BUDGET_S = 0.5
 
 
 def _retained_pool_gib() -> float | None:
-    """The last complete pool scan in GiB (telemetry_pool, 10 s monotonic cache), or None before one."""
+    """The retained pool in GiB (telemetry_pool), or None when the last scan failed or no figure is recent."""
     global _POOL_INFLIGHT
     now = time.monotonic()
     with _POOL_LOCK:
         if now - _POOL_CACHE["t"] < 10.0 or _POOL_INFLIGHT:
-            return _POOL_CACHE["gib"]
+            return recent_figure(_POOL_CACHE, now)
         _POOL_INFLIGHT = True
-    total_kb: int | None = None
+    found: dict = {"gib": None}
     try:
         total_kb = scan_retained_pool_kb(now + _POOL_SCAN_BUDGET_S)
+        if total_kb is not None:
+            found = {"gib": round(total_kb / 2**20, 2), "read": time.monotonic()}
+    except TimeoutError:
+        found = {}  # much mapped memory takes longer than the budget, so the last figure stays while it is recent
     except Exception:
-        total_kb = None
+        pass
     finally:
-        finished = time.monotonic()
         with _POOL_LOCK:
             _POOL_INFLIGHT = False
-            if total_kb is not None:
-                _POOL_CACHE.update(t=finished, gib=round(total_kb / 2**20, 2))
-            else:
-                _POOL_CACHE["t"] = finished
-            result = _POOL_CACHE["gib"]
+            _POOL_CACHE.update(found, t=time.monotonic())
+            result = recent_figure(_POOL_CACHE, _POOL_CACHE["t"])
     return result
 
 

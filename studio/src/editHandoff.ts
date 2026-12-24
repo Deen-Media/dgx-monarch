@@ -100,7 +100,7 @@ export const NO_EDITOR =
 export const NEXT_STEP =
   'The draft is unchanged, and the output stays selected. Editing workflows come from the Workflow list and Import JSON on Create, and from workflows saved in Library. Load one that takes an image input, then press Send to edit again.';
 export const SEVERAL =
-  'Several workflows can edit this output. Choose one, and Studio loads it, puts the output in its image input and sets the Operation to Edit. Until you choose, the draft stays as it is.';
+  'Several workflows can edit this output. Choose one, and Studio loads it, puts the output in its image input and sets Job category to Edit. Until you choose, the draft stays as it is.';
 
 /** What Send to edit does with an output, decided before anything changes the draft. */
 export type EditPlan =
@@ -137,7 +137,7 @@ export function editPlan(
 }
 
 /**
- * The draft with the output in the image input and the Operation set to Edit. A loaded workflow
+ * The draft with the output in the image input and Job category set to Edit. A loaded workflow
  * starts from its own values and lineage, without the previous graph's style inputs or LoRA
  * insertion targets; a kept one keeps them all and adds to its lineage.
  */
@@ -256,7 +256,7 @@ export async function bindOutput(
   if (shown && !(shown.prominent || shown.display?.prominent)) actions.selectTab?.('advanced');
   actions.navigate('workspace');
   actions.setNotice(
-    `Send to edit put the output in the ${fieldLabel(target)} input on node ${target.node_id} of ${label} and set the Operation to Edit. Describe the change in the prompt, then Generate. Undo restores the previous draft.${loaded ? ` ${loaded}` : ''}`,
+    `Send to edit put the output in the ${fieldLabel(target)} input on node ${target.node_id} of ${label} and set Job category to Edit. Describe the change in the prompt, then Generate. Undo restores the previous draft.${loaded ? ` ${loaded}` : ''}`,
   );
 }
 

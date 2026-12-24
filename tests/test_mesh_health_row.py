@@ -29,6 +29,7 @@ from dgx_monarch import (
 )
 from dgx_monarch.cli import doctor, mesh_health_row
 from dgx_monarch.config import ClusterConfig, HostConfig
+from test_loopback_http import _server
 
 
 def _troubleshooting_entry(number: int) -> str:
@@ -110,7 +111,7 @@ def test_one_abandoned_sample_is_dirty_and_names_the_count():
     # The panel button clears this one, so the row must not send the operator
     # to a ComfyUI restart for it.
     assert "Reset attached mesh" in health.remedy
-    assert "dgxm restart" in health.remedy
+    assert "if setup still fails, finish or stop every other render on these Workers, then run `dgxm restart`" in health.remedy
 
 
 def test_the_abandoned_count_is_summed_across_ranks_and_pluralized():
@@ -784,7 +785,7 @@ def test_the_status_row_names_the_abandoned_count_and_the_remedy(monkeypatch, ca
     line = capsys.readouterr().out
     assert line.startswith("  mesh: DIRTY (1 abandoned sample may still own worker-side latent backing")
     assert "Reset attached mesh" in line
-    assert "dgxm restart" in line
+    assert "finish or stop every other render on these Workers, then run `dgxm restart`" in line
     assert "docs/TROUBLESHOOTING.md #65" in line
 
 
@@ -887,18 +888,18 @@ def _driver_at(monkeypatch, *ports):
     """Pin discovery so a test never depends on what this box is running."""
     monkeypatch.setattr(
         mesh_health_row.comfy_ports, "find_comfy_ports",
-        lambda: dict.fromkeys(ports))
+        lambda: {f"127.0.0.1:{port}": None for port in ports})
 
 
 def test_fetch_returns_none_when_nothing_answers(monkeypatch):
     _driver_at(monkeypatch, 8188, 8191)
-    monkeypatch.setattr(mesh_health_row.urllib.request, "urlopen", _fake_urlopen({}))
+    monkeypatch.setattr(mesh_health_row.loopback_http, "urlopen", _fake_urlopen({}))
     assert mesh_health_row.fetch_mesh_block() is None
 
 
 def test_fetch_prefers_the_driver_that_reports_a_dirty_fleet(monkeypatch):
     _driver_at(monkeypatch, 8188, 8191)
-    monkeypatch.setattr(mesh_health_row.urllib.request, "urlopen", _fake_urlopen({
+    monkeypatch.setattr(mesh_health_row.loopback_http, "urlopen", _fake_urlopen({
         "8191": {"mesh": mesh_health.health_of([]).as_dict()},
         "8188": {"mesh": _block(abandoned_sample_leases={0: 1})},
     }))
@@ -926,7 +927,7 @@ def test_fetch_keeps_blocking_fields_in_either_driver_order(monkeypatch, blocker
     peer_payload = {"mesh": peer} if peer is not None else TimeoutError("unreadable")
     for payloads in permutations(({"mesh": blocked}, peer_payload)):
         monkeypatch.setattr(
-            mesh_health_row.urllib.request, "urlopen",
+            mesh_health_row.loopback_http, "urlopen",
             _fake_urlopen(dict(zip(("8188", "8191"), payloads, strict=True))))
         chosen = mesh_health_row.fetch_mesh_block(("localhost:8188", "localhost:8191"))
         assert chosen == blocked
@@ -937,7 +938,7 @@ def test_fetch_keeps_blocking_fields_in_either_driver_order(monkeypatch, blocker
 
 def test_fetch_prefers_a_busy_driver_over_a_quiet_one(monkeypatch):
     _driver_at(monkeypatch, 8188, 8191)
-    monkeypatch.setattr(mesh_health_row.urllib.request, "urlopen", _fake_urlopen({
+    monkeypatch.setattr(mesh_health_row.loopback_http, "urlopen", _fake_urlopen({
         "8191": {"mesh": _block()},
         "8188": {"mesh": _block(setup_cleanup_state=_in_flight())},
     }))
@@ -950,7 +951,7 @@ def test_fetch_finds_a_driver_on_a_port_no_convention_names(monkeypatch):
     # `PORT=8195 scripts/comfy-driver.sh` is a supported launch, and the fixed
     # pair would report the dirty fleet on it as no driver reachable.
     _driver_at(monkeypatch, 8188, 8191, 8195)
-    monkeypatch.setattr(mesh_health_row.urllib.request, "urlopen", _fake_urlopen({
+    monkeypatch.setattr(mesh_health_row.loopback_http, "urlopen", _fake_urlopen({
         "8195": {"mesh": _block(abandoned_sample_leases={0: 1})},
     }))
     block = mesh_health_row.fetch_mesh_block()
@@ -967,7 +968,7 @@ def test_discovery_is_the_same_one_doctors_frontend_row_uses():
 
 def test_fetch_distinguishes_no_driver_from_a_driver_with_no_view(monkeypatch):
     _driver_at(monkeypatch, 8188, 8191)
-    monkeypatch.setattr(mesh_health_row.urllib.request, "urlopen", _fake_urlopen({
+    monkeypatch.setattr(mesh_health_row.loopback_http, "urlopen", _fake_urlopen({
         "8191": {"workers": []},
     }))
     assert mesh_health_row.fetch_mesh_block() == {}
@@ -1138,7 +1139,7 @@ def test_a_driver_that_could_not_be_read_outranks_a_calm_one(monkeypatch):
     """The loaded driver holding a dirty fleet is the one whose telemetry route
     times out; dropping it would let an idle responder answer for it."""
     _driver_at(monkeypatch, 8188, 8191)
-    monkeypatch.setattr(mesh_health_row.urllib.request, "urlopen", _fake_urlopen({
+    monkeypatch.setattr(mesh_health_row.loopback_http, "urlopen", _fake_urlopen({
         "8188": {"mesh": {"state": "idle", "verdict": "none"}},
         "8191": TimeoutError("telemetry timed out"),
     }))
@@ -1158,18 +1159,44 @@ def test_a_driver_that_could_not_be_read_outranks_a_calm_one(monkeypatch):
 
     # A refused port is still a non-event: discovery offers 8188 and 8191
     # whether or not anything listens there.
-    monkeypatch.setattr(mesh_health_row.urllib.request, "urlopen", _fake_urlopen({
+    monkeypatch.setattr(mesh_health_row.loopback_http, "urlopen", _fake_urlopen({
         "8191": {"mesh": {"state": "idle", "verdict": "none"}},
     }))
     assert mesh_health_row.fetch_mesh_block() == {"state": "idle", "verdict": "none"}
 
     # The route's own 503 is a driver, not an absence.
-    monkeypatch.setattr(mesh_health_row.urllib.request, "urlopen", _fake_urlopen({
+    monkeypatch.setattr(mesh_health_row.loopback_http, "urlopen", _fake_urlopen({
         "8188": {"mesh": {"state": "idle", "verdict": "none"}},
         "8191": urllib.error.HTTPError("http://x", 503, "busy", {}, None),
     }))
     assert mesh_health_row.state_name(mesh_health_row.fetch_mesh_block()) == (
         "driver-unreadable")
+
+
+def test_a_server_without_the_packs_route_is_no_driver():
+    """A ComfyUI without this pack, or another program on 8188 or 8191, answers 404 for the route.
+
+    Read as an unreadable driver it hid the healthy one's row, and `dgxm status` exited 75 every time.
+    """
+    healthy = {"state": "ok", "verdict": "live", "active_leases": 0}
+    with (_server(404, b"") as (plain, asked), _server(410, b"") as (other, _),
+          _server(200, json.dumps({"mesh": healthy}).encode()) as (driver, _),
+          _server(503, b"") as (busy, _)):
+        for order in ((plain, other, driver), (driver, other, plain)):
+            assert mesh_health_row.state_name(mesh_health_row.fetch_mesh_block(order)) == "ok"
+        assert asked == ["/dgxm/telemetry"] * 2
+        assert mesh_health_row.fetch_mesh_block((plain, other)) is None
+        # A driver that is there and cannot be read still shows.
+        assert mesh_health_row.state_name(
+            mesh_health_row.fetch_mesh_block((plain, busy, driver))) == "driver-unreadable"
+
+
+def test_a_missing_page_behind_a_redirect_says_nothing_about_the_route(monkeypatch):
+    """A login layer can send the route to a page of its own that answers 404."""
+    monkeypatch.setattr(mesh_health_row.loopback_http, "urlopen", _fake_urlopen({
+        "8188": urllib.error.HTTPError("http://127.0.0.1:8188/login", 404, "Not Found", {}, None)}))
+    assert mesh_health_row.state_name(
+        mesh_health_row.fetch_mesh_block(("127.0.0.1:8188",))) == "driver-unreadable"
 
 
 def test_a_driver_that_never_answered_outranks_one_that_answered_blank(monkeypatch):
@@ -1180,7 +1207,7 @@ def test_a_driver_that_never_answered_outranks_one_that_answered_blank(monkeypat
     answered.
     """
     _driver_at(monkeypatch, 8188, 8191)
-    monkeypatch.setattr(mesh_health_row.urllib.request, "urlopen", _fake_urlopen({
+    monkeypatch.setattr(mesh_health_row.loopback_http, "urlopen", _fake_urlopen({
         "8188": {"mesh": {}},
         "8191": TimeoutError("telemetry timed out"),
     }))
@@ -1188,7 +1215,7 @@ def test_a_driver_that_never_answered_outranks_one_that_answered_blank(monkeypat
         mesh_health_row.fetch_mesh_block()) == "driver-unreadable"
 
     # Reversed ports: the answer must not depend on which was probed first.
-    monkeypatch.setattr(mesh_health_row.urllib.request, "urlopen", _fake_urlopen({
+    monkeypatch.setattr(mesh_health_row.loopback_http, "urlopen", _fake_urlopen({
         "8188": TimeoutError("telemetry timed out"),
         "8191": {"mesh": {}},
     }))
@@ -1196,14 +1223,14 @@ def test_a_driver_that_never_answered_outranks_one_that_answered_blank(monkeypat
         mesh_health_row.fetch_mesh_block()) == "driver-unreadable"
 
     # A blind view still outranks any healthy answer, and dirty still wins.
-    monkeypatch.setattr(mesh_health_row.urllib.request, "urlopen", _fake_urlopen({
+    monkeypatch.setattr(mesh_health_row.loopback_http, "urlopen", _fake_urlopen({
         "8188": {"mesh": {"state": "busy", "verdict": "unresolved",
                           "busy_phase": "a load"}},
         "8191": {"mesh": {}},
     }))
     assert mesh_health_row.state_name(
         mesh_health_row.fetch_mesh_block()) == "no-mesh-block"
-    monkeypatch.setattr(mesh_health_row.urllib.request, "urlopen", _fake_urlopen({
+    monkeypatch.setattr(mesh_health_row.loopback_http, "urlopen", _fake_urlopen({
         "8188": TimeoutError("telemetry timed out"),
         "8191": {"mesh": _block(abandoned_sample_leases={0: 1})},
     }))

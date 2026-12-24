@@ -79,6 +79,31 @@ def test_wan_unit_declarations_are_verified_again_after_rebinding(comfy, monkeyp
     review_wan_declarations()
 
 
+@torch.inference_mode()
+def test_other_enabled_kernel_backends_are_another_decode_environment(comfy, monkeypatch):
+    """comfy-kitchen gives a call to the first enabled backend that takes it, so the release alone is not enough."""
+    import comfy_kitchen
+
+    registry = comfy_kitchen.registry
+    monkeypatch.setattr(env, "_LOADED_COMFY", ["a" * 12])
+    vae = _generated(comfy, "ltx_na")[0]
+    here = env.describe(vae)
+    assert env.mismatches(here, env.describe(vae)) == []
+    with monkeypatch.context() as change:
+        change.setattr(registry, "_disabled", set())
+        change.setattr(registry, "_backends", {**registry._backends, "triton": object()})
+        problem, = env.mismatches(here, env.describe(vae))
+        assert problem.startswith("kitchen ") and "triton" in problem
+        before = env.describe(vae)
+        assert len([*filter(registry.is_available, registry._priority)]) > 1
+        change.setattr(registry, "_priority", registry._priority[::-1])  # the same backends, another one asked first
+        problem, = env.mismatches(before, env.describe(vae))
+        assert problem.startswith("kitchen ")
+        change.setattr(registry, "_priority", None)
+        with pytest.raises(env.Decline, match="enabled backends cannot be read"):
+            env.describe(vae)
+
+
 def test_the_tiled_caller_and_only_reviewed_primitives_are_recognized(comfy):
     from comfy.ldm.modules.diffusionmodules import model
 
@@ -858,7 +883,9 @@ def _model(case):
     if case == "ltx":
         from comfy.ldm.lightricks.vae.causal_video_autoencoder import VideoVAE
 
-        config = {"dims": 3, "latent_channels": 128, "blocks": [["res_x", 1], ["compress_all", 1], ["res_x", 1]],
+        config = {"dims": 3, "latent_channels": 128,
+                  "encoder_blocks": [["res_x", 1], ["compress_all_res", {"multiplier": 1}], ["res_x", 1]],
+                  "decoder_blocks": [["res_x", 1], ["compress_all", 1], ["res_x", 1]],
                   "norm_layer": "pixel_norm", "patch_size": 4, "encoder_base_channels": 32, "decoder_base_channels": 32}
         return VideoVAE(config=config), 128
     assert case == "ltx_na"
@@ -1038,6 +1065,5 @@ def test_conv3d_causal_conv2d_fast_path_is_tracked_in_wan_census(comfy, monkeypa
     assert "global torch.nn.functional.conv2d" in base
     orig = F.conv2d
     monkeypatch.setattr(F, "conv2d", lambda *args, **kwargs: orig(*args, **kwargs))
-    changed = census.census(vae)
-    assert census.digest(changed) != census.digest(base)
-    assert changed["global torch.nn.functional.conv2d"] != base["global torch.nn.functional.conv2d"]
+    with pytest.raises(census.NoCensus, match="a function from outside ComfyUI and torch"):
+        census.census(vae)

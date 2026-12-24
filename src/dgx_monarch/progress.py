@@ -72,6 +72,9 @@ class ProgressReceiver:
         if track_render and step_token is not None:
             raise ValueError("a progress receiver owns its telemetry token or borrows one, not both")
         self._telemetry_token = object() if track_render else None
+        # Set by such an owner once it has read the render's result. Any other close
+        # is a stopped render, which the tracker must not record as the last finished one.
+        self.rendered = False
         # A borrowed token (the normal render guard's) attributes steps only:
         # its owner starts and retires it, and telemetry ignores a step that
         # arrives after retirement instead of reviving an ownerless render.
@@ -232,6 +235,8 @@ class ProgressReceiver:
             try:
                 from .telemetry import render_progress
 
+                if not self.rendered:
+                    render_progress.stopped(self._telemetry_token)
                 render_progress.finish(self._telemetry_token)
             except BaseException as telemetry_error:
                 cleanup_error = prefer_error(

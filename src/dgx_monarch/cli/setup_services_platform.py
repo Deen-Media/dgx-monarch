@@ -13,6 +13,7 @@ from typing import Protocol
 from ..config import ClusterConfig, HostConfig
 from ..runtime_provenance import SOURCE_ONLY_PYCACHE_PREFIX, dgx_source_manifest_sha256
 from . import comfy_ports, lifecycle
+from . import setup_services_report as report
 from . import setup_services_scripts as scripts
 from .lifecycle_generation import systemd_generation_invalidator
 from .lifecycle_systemd import dropin_removal
@@ -113,6 +114,7 @@ class SystemSetupServiceOps:
         self._activation: dict[int, ServiceCertainty] = {}
         self._compensation: dict[int, ServiceCertainty] = {}
         self._cleanup: dict[int, ServiceCertainty] = {}
+        self._told: set[int] = set()  # hosts that need no commands for a cleanup by hand (any more)
 
     def source_current(self) -> ServiceCertainty:
         try:
@@ -133,15 +135,14 @@ class SystemSetupServiceOps:
             candidates = comfy_ports.comfy_candidate_count()
         except Exception:
             return ActivitySnapshot(None, None, None)
-        if running is not None:
+        # A ComfyUI-shaped process counts as busy, whether or not its port answers yet.
+        if running is not None or (candidates is not None and candidates > 0):
             return ActivitySnapshot(True, None, None)
         # Confirming idle requires a complete process scan and answers from
         # every driver port. Otherwise render, lease and activity state remain
         # unobserved.
         if candidates is None or not observed:
             return ActivitySnapshot(None, None, None)
-        if candidates > 0:
-            return ActivitySnapshot(True, None, None)
         return ActivitySnapshot(False, False, 0)
 
     def ownership_snapshot(self) -> tuple[HostOwnership, ...]:
@@ -300,6 +301,8 @@ class SystemSetupServiceOps:
                     print(f"  {host.name}: the user manager lists drop-ins for dgxm-worker.service, so setup "
                           f"started nothing: {', '.join(paths)}; "
                           + dropin_removal(paths, {path for word, _sep, path in found if word == "FOUND_NOT_OWNED"}))
+                if report.say_why_not_active(host.name, activated):
+                    self._told.add(ordinal)
                 state = self._probe_activation(host, ordinal)
                 certainty = (
                     ServiceCertainty.SUCCEEDED
@@ -411,15 +414,27 @@ class SystemSetupServiceOps:
                         else ServiceCertainty.UNKNOWN
                     )
                 self._cleanup[ordinal] = certainty
+                self._say_left(host, ordinal)
                 rows.append(HostPhaseResult(ordinal, True, certainty, True))
             except BaseException as exc:
                 self._cleanup[ordinal] = ServiceCertainty.UNKNOWN
+                self._say_left(host, ordinal)
                 rows.append(HostPhaseResult(ordinal, True, ServiceCertainty.UNKNOWN, True))
                 if interruption is None or (isinstance(interruption, Exception) and not isinstance(exc, Exception)):
                     interruption = exc
         if interruption is not None:
             raise interruption
         return FleetPhaseResult(tuple(rows))
+
+    def _say_left(self, host: HostConfig, ordinal: int) -> None:
+        """Give the commands for a host that keeps what the activation published there."""
+        settled = ServiceCertainty.SUCCEEDED in (self._cleanup[ordinal], self._compensation.get(ordinal))
+        if settled or ordinal in self._told or ordinal not in self._activation:
+            return
+        self._told.add(ordinal)
+        report.say_left_on_host(
+            host.name, self._token, ordinal, self.request.source_root.parent if self._local[ordinal - 1] else None
+        )
 
     def _unit(self, host: HostConfig, ordinal: int) -> str:
         from ..monarch_launch import worker_policy_args

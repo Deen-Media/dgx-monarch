@@ -499,23 +499,35 @@ def queue_and_wait(driver: str, graph: dict, client_id: str,
         raise KeyboardInterrupt(f"stopped by a signal; prompt {prompt_id}: {answer}") from stop
 
 
-def _still_queued(driver: str, bounded_s: float) -> list[str]:
+def _still_queued(driver: str, bounded_s: float, own_client: str = "") -> list[str]:
     """Poll the queue until it is empty or the bound passes; what it still holds.
 
-    The deadline is on the monotonic clock: a wall clock stepped by NTP
-    mid-wait would end it early or stretch it. Both the HTTP request timeout
-    and the retry pause clamp to the remaining budget, and no request is sent
-    once the bound has expired.
+    With ``own_client`` the prompts that client queued do not count, and work
+    one read found stands until a later read says otherwise, so a read that
+    fails after it only costs that poll. Where no read has found work yet, a
+    failed one is asked once more, two seconds later and whatever the bound,
+    before the failure is raised. The deadline is on the monotonic clock:
+    a wall clock stepped by NTP mid-wait would end it early or stretch it. Both
+    the HTTP request timeout and the retry pause clamp to the remaining budget,
+    and no other request is sent once the bound has expired.
     """
     deadline = time.monotonic() + bounded_s
     queued: list[str] = []
-    first = True
+    first, retried = True, False
     while True:
         remaining = bounded_s if first else deadline - time.monotonic()
         if not first and remaining <= 0:
             return queued
         timeout = min(60.0, remaining) if bounded_s > 0 else 60.0
-        queued = _queued_ids(get(f"{driver}/queue", timeout=timeout))
+        try:
+            queued = _queued_ids(get(f"{driver}/queue", timeout=timeout), own_client)
+        except (OSError, ValueError):
+            if not own_client or (retried and not queued):
+                raise
+            if not queued:
+                retried = True
+                time.sleep(2)
+                continue
         first = False
         if not queued:
             return queued
@@ -529,12 +541,17 @@ def idle(driver: str, bounded_s: float) -> bool:
     return not _still_queued(driver, bounded_s)
 
 
-def _queued_ids(queue: dict) -> list[str]:
-    """Every prompt id the queue holds, running first. A row is (number, prompt_id, ...).
+def _queued_ids(queue: dict, own_client: str = "") -> list[str]:
+    """Every prompt id the queue holds, running first, without ``own_client``'s prompts.
 
-    A row without an id still counts, as work the queue holds."""
+    A row is (number, prompt_id, graph, extra data, ...). ComfyUI keeps the client
+    id a prompt came with in the extra data; a row that names no client is not
+    ``own_client``'s. A row without an id still counts, as work the queue holds."""
+    rows = [row for key in ("queue_running", "queue_pending") for row in queue.get(key) or []]
     return [str(row[1]) if isinstance(row, list | tuple) and len(row) > 1 else "?"
-            for key in ("queue_running", "queue_pending") for row in queue.get(key) or []]
+            for row in rows if not (
+                own_client and isinstance(row, list | tuple) and len(row) > 3
+                and isinstance(row[3], dict) and row[3].get("client_id") == own_client)]
 
 
 def other_work(count: int) -> str:
@@ -543,23 +560,20 @@ def other_work(count: int) -> str:
             "the driver to itself, so let that work finish, then resume")
 
 
-def others_queued(driver: str, client_id: str) -> str:
+def others_queued(driver: str, client_id: str, bounded_s: float = 0.0) -> str:
     """``other_work``'s line when the queue holds a prompt this client did not queue, else "".
 
-    For a session a signal stopped, whose own prompt may still be there. ComfyUI
-    keeps the client id a prompt came with in the row's extra data, its fourth
-    field, and that tells the sweep's own from the rest; a row that names no
-    client is not the sweep's. A queue that cannot be read answers "", as the
-    caller's next request to the same driver says what is wrong with it.
+    Asked before the runner replaces the fleet, since that work would lose it.
+    ``bounded_s`` gives the work that long to finish. The sweep's own prompt may
+    still be there after a signal, so it is told apart by its client id. One lost
+    read is asked again. A queue that cannot be read twice in a row answers "":
+    the driver is then most likely gone, and the caller goes on to its next
+    request, which says so, instead of waiting here.
     """
     try:
-        queue = get(f"{driver}/queue")
+        others = _still_queued(driver, bounded_s, client_id)
     except (OSError, ValueError):
         return ""
-    rows = [row for key in ("queue_running", "queue_pending") for row in queue.get(key) or []]
-    others = [row for row in rows if not (
-        isinstance(row, list | tuple) and len(row) > 3 and isinstance(row[3], dict)
-        and row[3].get("client_id") == client_id)]
     return other_work(len(others)) if others else ""
 
 

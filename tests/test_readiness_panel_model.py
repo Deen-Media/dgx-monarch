@@ -403,7 +403,7 @@ def test_a_repeated_reading_keeps_its_rates_instead_of_reading_idle():
     # the same stamp and counters on several polls. That gap must not read 0,
     # and the next fresh row is measured from the last fresh one.
     out = _run_fabric("""
-        const tracker = fabric.createRailRateTracker();
+        const tracker = fabric.createRailRateTracker(2500);
         tracker.update("a", {r0: {rx_bytes: 0, tx_bytes: 0}}, 10, 0);
         const fresh = tracker.update("a", {r0: {rx_bytes: 2e9, tx_bytes: 2e9}}, 11, 1000);
         const cached = tracker.update("a", {r0: {rx_bytes: 2e9, tx_bytes: 2e9}}, 11, 3500);
@@ -426,7 +426,7 @@ def test_rail_rates_use_the_boxs_read_stamps_when_both_readings_carry_one():
     # move forward, the panel's clock applies, as for an older driver. The
     # wall-clock stamps (the fifth argument) jump about and never time a rate.
     out = _run_fabric("""
-        const tracker = fabric.createRailRateTracker();
+        const tracker = fabric.createRailRateTracker(2500);
         const r = (rx) => ({r0: {rx_bytes: rx, tx_bytes: 0}});
         tracker.update("a", r(0), 1, 0, 1000, 50);
         const stamped = tracker.update("a", r(5e9), 2, 4000, 4602.5, 52.5);
@@ -687,3 +687,25 @@ def test_the_panel_and_dgxm_top_agree_on_stamped_readings():
         {"rx_gbs": 2.0, "tx_gbs": 1.0}, {"rx_gbs": 2.0, "tx_gbs": 0}]
     for tui_rate, panel_rate in zip(tui, panel, strict=True):
         assert panel_rate["rocep1s0f0"] == pytest.approx(tui_rate["f0"])
+
+
+@pytest.mark.parametrize("stamp", ["t", "rails_t", "rails_m"])
+def test_a_reading_that_stopped_loses_its_rates_and_the_next_one_is_timed_from_it(stamp):
+    # The box answered at 0 s and 2.5 s and then no more, and answers again at
+    # 15 s. A rate from the reading at 2.5 s may stand for 7.5 s, no longer.
+    out = _run_fabric("""
+        const tracker = fabric.createRailRateTracker(7500);
+        const rates = (nowMs, rx, read) => {
+            const stats = {host: "box", rails: {r0: {rx_bytes: rx, tx_bytes: 0}}, t: nowMs / 1000, STAMP: read};
+            return fabric.hostRailRates(tracker, [{name: "box", stats}], nowMs).get("box").r0;
+        };
+        rates(0, 0, 0);
+        const first = rates(2500, 5e9, 2.5);
+        out = {first, held: rates(10000, 5e9, 2.5), late: rates(10001, 5e9, 2.5),
+               later: rates(12500, 5e9, 2.5), next: rates(15000, 30e9, 15)};
+        out.line = fabric.railLineParts(fabric.railRows({r0: out.late}, null)).map((part) => part.text).join("");
+    """.replace("STAMP", stamp))
+    assert out["held"] == out["first"] == {"rx_gbs": 2.0, "tx_gbs": 0}
+    assert out["late"] == out["later"] == {"rx_gbs": None, "tx_gbs": None}
+    assert out["line"] == "rails r0 rx - tx - GB/s"
+    assert out["next"] == {"rx_gbs": 2.0, "tx_gbs": 0}

@@ -7,10 +7,11 @@ from copy import deepcopy
 import pytest
 
 from dgx_monarch.studio.contracts import StudioError, canonical
+from dgx_monarch.studio.grid_views import live_view
 from dgx_monarch.studio.history import page_artifacts, page_jobs
 from dgx_monarch.studio.jobs import Jobs
 from dgx_monarch.studio.store import Store
-from dgx_monarch.studio.wire_records import PAGE_BYTES, WORKFLOW_NAME_CHARS, snapshot_rows
+from dgx_monarch.studio.wire_records import PAGE_BYTES, WORKFLOW_NAME_CHARS, snapshot_rows, snapshot_window
 
 
 @pytest.fixture
@@ -282,3 +283,45 @@ def test_late_dispatch_ack_cannot_overwrite_reconciled_identity(store):
     value = store.get("jobs", "original")
     assert value["prompt_id"] == "accepted" and value["state"] == "running"
     assert value["error"]["code"] == "prompt_identity"
+
+
+def test_a_snapshot_reads_its_rows_in_index_order(tmp_path):
+    """Without an index SQLite reads and sorts every stored job and output for each snapshot."""
+    store = Store(tmp_path / "state")
+    # A store an earlier companion made has the rows and not the indexes; opening it adds them.
+    store.db.executescript("DROP INDEX objects_by_updated; DROP INDEX jobs_by_priority;")
+    store.create("jobs", job())
+    store.close()
+    store = Store(tmp_path / "state")
+    statements = []
+    try:
+        store.db.set_trace_callback(statements.append)
+        rows, _omitted, _cursor = snapshot_window(store)
+        store.db.set_trace_callback(None)
+        assert [row["id"] for row in rows["jobs"]] == ["original"]
+        lists = [sql for sql in statements if "ORDER BY" in sql]
+        assert len(lists) == 9
+        for sql in lists:
+            index = "jobs_by_priority" if "kind='jobs'" in sql else "objects_by_updated"
+            plan = " ".join(row[3] for row in store.db.execute("EXPLAIN QUERY PLAN " + sql))
+            assert f"USING INDEX {index}" in plan and "FOR ORDER BY" not in plan, plan
+    finally:
+        store.close()
+
+
+def test_a_grid_view_reads_only_the_outputs_of_its_own_jobs(store):
+    """Grids polls an open run, and its history lists many: each view must not read every output."""
+    for index in range(3):
+        store.create("jobs", {"id": f"job-{index}", "state": "succeeded", "prompt_id": f"prompt-{index}"})
+        store.create("artifacts", {"id": f"output-{index}", "job_id": f"job-{index}"})
+    statements = []
+    store.db.set_trace_callback(statements.append)
+    try:
+        view = live_view(store, {"id": "grid", "cells": [{"job_id": f"job-{index}", "attempts": [f"job-{index}"]}
+                                                         for index in range(2)]})
+    finally:
+        store.db.set_trace_callback(None)
+    assert [cell["artifact_ids"] for cell in view["cells"]] == [["output-0"], ["output-1"]]
+    (outputs,) = [sql for sql in statements if "kind='artifacts'" in sql]
+    plan = " ".join(row[3] for row in store.db.execute("EXPLAIN QUERY PLAN " + outputs))
+    assert "USING INDEX artifacts_by_job" in plan, plan

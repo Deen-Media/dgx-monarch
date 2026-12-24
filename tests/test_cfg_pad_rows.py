@@ -472,8 +472,7 @@ def test_the_cut_is_a_dense_tensor_as_stocks_own_text_is(counts):
 
 
 def test_every_render_starts_with_no_stamp_noted():
-    """The note is per render: run_sample clears it beside the fold fact, before
-    the pad can set it, so a later render that pads nothing (a basic guider, an
+    """The note is per render: run_sample clears it before the pad can set it, so a later render that pads nothing (a basic guider, an
     equal pair) never meets a note an earlier render left."""
     import inspect
 
@@ -481,7 +480,6 @@ def test_every_render_starts_with_no_stamp_noted():
 
     body = inspect.getsource(sample_protocol)
     cleared = body.index("cfg_pad_rows.record_render(None)")
-    assert body.index("cfg_dispatch.record_cfg_pair_lengths([])") < cleared
     assert cleared < body.index("equalize_cond_lengths(")
 
 

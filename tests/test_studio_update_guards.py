@@ -157,7 +157,7 @@ def stopped_driver_ports(monkeypatch):
     port = closed_port()
     # Local discovery finds only the stopped driver's port and no ComfyUI process,
     # whatever else runs on this machine. The probe itself stays real.
-    monkeypatch.setattr(comfy_ports, "find_comfy_ports", lambda: {port: None})
+    monkeypatch.setattr(comfy_ports, "find_comfy_ports", lambda: {f"127.0.0.1:{port}": None})
     return port
 
 
@@ -863,9 +863,8 @@ def test_update_stop_observes_the_bound_queue_at_dispatch(mocked_execution, monk
         assert not {"stop", "start", "update", "second"}.intersection(names())
         return
     if scenario in ("process_drift", "coupling", "origin_drift", "unit_drift"):
-        with pytest.raises(StudioError) as error:
-            asyncio.run(execute())
-        assert error.value.code == "driver_service_identity"
+        state, receipt = asyncio.run(execute())
+        assert (state, receipt["refusal"]["code"], receipt["controller_cleaned"]) == ("failed", "driver_service_identity", True)
         assert "final_inspect" in names() and names()[-1] == "unlock"
         assert len(sessions) == (2 if scenario in ("origin_drift", "unit_drift") else 1)
         assert names()[-2] == "cleanup" and names().count("cleanup") == 1

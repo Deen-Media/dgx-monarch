@@ -86,7 +86,7 @@ def wait_for_run(poll: Callable[[float], Any], timeout_s: float) -> Any:
     while True:
         remaining = deadline - time.monotonic()
         try:
-            found = poll(min(15.0, remaining)) if remaining > 0 else None
+            found = poll(remaining) if remaining > 0 else None
         except OSError:
             if time.monotonic() < deadline:
                 raise

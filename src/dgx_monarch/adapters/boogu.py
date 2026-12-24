@@ -77,8 +77,8 @@ def _assert_uniform_seq_lengths(seq_lengths) -> None:
             f"boogu USP: this batch has non-uniform per-entry sequence lengths {lengths} "
             "(ragged ref-image or prompt sizes). The maskless sharded loops cannot key-pad "
             "the shorter rows, and one `num_tokens` cannot carry differing caption lengths. "
-            "Render such batches on topology 'single', or split them into uniform-size batches "
-            "(docs/MODELS.md)."
+            "Render such batches on topology 'single' (for a batch of one, single needs mode=local "
+            "with gpus_per_host=1), or split them into uniform-size batches (docs/MODELS.md)."
         )
 
 
@@ -101,8 +101,8 @@ def _keep_mask_caption_lengths(attention_mask, width: int) -> list[int]:
             "caption tokens, or negative entries where ComfyUI writes ones and zeros). "
             "Boogu reads that mask to place every image token's rope, so a mask in "
             "another convention cannot be honored. Run this workflow on topology "
-            "'single' or 'uly2', or drop the node that rewrites the text mask "
-            "(docs/MODELS.md).",
+            "'single' (for a batch of one, single needs mode=local with gpus_per_host=1) or "
+            "'uly2', or drop the node that rewrites the text mask (docs/MODELS.md).",
         ))
     lengths = keep.ne(0).sum(dim=1)
     positions = torch.arange(width, device=keep.device)
@@ -113,8 +113,9 @@ def _keep_mask_caption_lengths(attention_mask, width: int) -> list[int]:
             "prefix of the caption (padding inside or ahead of the real tokens). Boogu "
             "numbers caption positions 0..n-1 in stream order and offsets every image "
             "token by that count, so a gapped caption has no single-GPU render to be "
-            "exact against. Run this workflow on topology 'single' or 'uly2', or use "
-            "a prompt whose padding is trailing (docs/MODELS.md).",
+            "exact against. Run this workflow on topology 'single' (for a batch of one, single "
+            "needs mode=local with gpus_per_host=1) or 'uly2', or use a prompt whose padding is "
+            "trailing (docs/MODELS.md).",
         ))
     return [int(value) for value in lengths]
 
@@ -249,7 +250,8 @@ class BooguAdapter(Adapter):
         # A new subclass may change the forward contract.
         raise UnsupportedModelError(
             f"boogu variant {type(base_model).__name__} is not in the dgx-monarch launch set "
-            "(plain Boogu-Image only). Run it on topology 'single' (docs/MODELS.md)."
+            "(plain Boogu-Image only). Run it on topology 'single' (for a batch of one, single "
+            "needs mode=local with gpus_per_host=1; docs/MODELS.md)."
         )
 
     def inject_usp(self, diffusion_model, ctx: InjectionContext) -> None:
@@ -298,7 +300,7 @@ class BooguAdapter(Adapter):
                     "Boogu places image tokens right after `num_tokens` caption positions in the "
                     "joint rope; a padded or masked caption where these differ mis-slices the image "
                     "rope under sharding. Run this workflow on a cfg2 or single topology "
-                    "(docs/MODELS.md)."
+                    "(mode=local with gpus_per_host=1; docs/MODELS.md)."
                 )
             # Maskless sharded loops require a uniform batch length.
             _assert_uniform_seq_lengths(seq_lengths)
@@ -326,7 +328,7 @@ class BooguAdapter(Adapter):
                     "boogu USP: noise rope length does not match the noise-token count "
                     f"({noise_rotary_emb.shape[1]} vs {noise_hs.shape[1]}); the batch has ragged "
                     "image sizes, which the sharded refiner cannot align. Run on topology 'single' "
-                    "(docs/MODELS.md)."
+                    "(for a batch of one, single needs mode=local with gpus_per_host=1; docs/MODELS.md)."
                 )
             noise_local, noise_orig = shard_seq(noise_hs, dim=1)
             noise_rope_local, _ = shard_seq(noise_rotary_emb, dim=1)
@@ -355,7 +357,8 @@ class BooguAdapter(Adapter):
                     raise UnsupportedModelError(
                         "boogu USP: ref rope length does not match the ref-token count "
                         f"({ref_img_rotary_emb.shape[1]} vs {ref_hs.shape[1]}); the batch has ragged reference-image "
-                        "sizes, which the sharded refiner cannot align. Run on topology 'single' (docs/MODELS.md)."
+                        "sizes, which the sharded refiner cannot align. Run on topology 'single' "
+                        "(for a batch of one, single needs mode=local with gpus_per_host=1; docs/MODELS.md)."
                     )
                 ref_local, ref_orig = shard_seq(ref_hs, dim=1)
                 ref_rope_local, _ = shard_seq(ref_img_rotary_emb, dim=1)

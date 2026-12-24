@@ -47,8 +47,7 @@ _READS_ROWS = "_dgxm_reads_text_rows"
 _F = TypeVar("_F", bound=Callable[..., Any])
 # Worker process state, one render at a time: the family whose pair this
 # render's pad stamped, else None. actor/sample_protocol.run_sample clears it at
-# every render and the pad sets it (``stamps_for``), as
-# cfg_dispatch.record_cfg_pair_lengths does for the fold fact.
+# every render and the pad sets it (``stamps_for``).
 _stamped_render: str | None = None
 
 

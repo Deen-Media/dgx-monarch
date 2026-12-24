@@ -157,18 +157,13 @@ DECLARATIONS = {
     "disable_weight_init._lazy_load_from_state_dict": {
         "e36a36868254d665cdf3e847d9176a202268dcca8495e8ef60019dc17b693dfb",
     },
-    "disable_weight_init.RMSNorm.reset_parameters": {
-        "0f8ef5435d8129c2c6c58255dcb281eb0d7ac7545c9926d9bf477faf43b844b1",
-    },
-    "disable_weight_init.Embedding.reset_parameters": {
-        "0f8ef5435d8129c2c6c58255dcb281eb0d7ac7545c9926d9bf477faf43b844b1",
-    },
-    "disable_weight_init.Linear._load_from_state_dict": {
-        "5be553ef7bf96b686029614029521202d692494a1518c62841a4caeb60d6a234",
-    },
-    "disable_weight_init.Embedding._load_from_state_dict": {
-        "5909a717265c0de14152a17d8fc8c07fd224dbb8a78c5e7656281769af04c90e",
-    },
+    "disable_weight_init.RMSNorm.reset_parameters": {"0f8ef5435d8129c2c6c58255dcb281eb0d7ac7545c9926d9bf477faf43b844b1"},
+    "disable_weight_init.Embedding.reset_parameters": {"0f8ef5435d8129c2c6c58255dcb281eb0d7ac7545c9926d9bf477faf43b844b1"},
+    "disable_weight_init.Linear.__init__": {"5eb3ec0e5aa40595c7dcc2bf9316fa1578d1577cddee0744e2b0cff0d18b4a79"},
+    "disable_weight_init.Linear._load_from_state_dict": {"5be553ef7bf96b686029614029521202d692494a1518c62841a4caeb60d6a234"},
+    "disable_weight_init.Embedding.__init__": {"f4661b8e2382a333c281577fd8b5a41eff9069357a1fdb286e617b50efb991db"},
+    "disable_weight_init.Embedding._load_from_state_dict": {"5909a717265c0de14152a17d8fc8c07fd224dbb8a78c5e7656281769af04c90e"},
+    "comfy.memory_management.extra_ram_release": {"ffecacaf56a8d58d633b27887d93ddb65364d782ae98e4a9699a2afbaeb5ef10"},
     "CausalConv3d.forward": {"bb11daa0e078a1de28a5a2afe596e010148e7abb549b374d3e4e2b01b95cb857"},
     "VideoVAE.decode": {"49df83e31de51b8d00c041d1c7337a5865fb1a691e725697e2b5c8272dddb8e0"},
     "Encoder.forward": {"3a6ed5bdea107f1fb9549c53b2b3daef6763eec86623858037a79d4664071e8c"},
@@ -213,6 +208,8 @@ DECLARATIONS = {
         "8430b89ae74776ede5c330bbe19349dc9d07c0cb6446d78cd565882dec221182",
     },
     "ensure_pin_budget": {"9f6b9bd0639c554eab4f202718642e2e95e09a886671ca2a2f3bab47ab5e3c2a"},
+    "ensure_pin_registerable": {"c57fd3243e1ef2f76544cd6559b9fb1cf2295b20cd798d2a063700e20eac6989"},
+    "free_registrations": {"cd259257fb989462f93a22088d0af1b9c552d147f49c3f0ff12f0342edc8d192"},
     "free_model_pins": {"ca629eb423584babd0d1e6a581262f3ed43482d9781086c12454b83a61c30398"},
     "HostWriter.__init__": {"b113d43c44eed50db5f221ba75ea4d5b26dce37652b0e568513791280c0a5ad0"},
     "attention_sub_quad": {"99070ce0c451460a16f84019a2854e24342b834f28bc21390b6a1e6446dd3edf"},

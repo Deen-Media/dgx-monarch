@@ -203,6 +203,7 @@ def test_a_path_loaded_module_triggers_and_an_unrun_test_import_does_not():
 
 
 _ONE_PROCESS = "Real-comfy test files in one process (cross-file leaks, CPU)"
+_VAE_JOB = "vae-decode-split-against-comfy"
 _PYTEST_FILE = re.compile(r"(?<![\w/])(tests/test_\w+\.py)")
 
 
@@ -211,10 +212,20 @@ def _pytest_steps(workflow: dict) -> list[dict]:
             if "pytest" in (step.get("run") or "")]
 
 
-def test_the_one_process_step_runs_every_test_file_the_other_steps_run():
+def _split_decode_files(workflow: dict) -> set[str]:
+    """What the one test step of the split VAE decode's job runs."""
+    (alone,) = [run for step in workflow["jobs"][_VAE_JOB]["steps"] if _PYTEST_FILE.search(run := step.get("run") or "")]
+    return set(_PYTEST_FILE.findall(alone))
+
+
+def test_the_one_process_step_runs_every_test_file_the_other_steps_of_its_job_run():
     """The one-process step exists to show what a file breaks beside the others,
-    so a file another step runs and this one leaves out is a leak it cannot see."""
-    steps = _pytest_steps(_workflow())
+    so a file another step runs and this one leaves out is a leak it cannot see.
+    The job of the split VAE decode has one step, so its files share a process too."""
+    workflow = _workflow()
+    assert len(_split_decode_files(workflow)) > 10
+    del workflow["jobs"][_VAE_JOB]
+    steps = _pytest_steps(workflow)
     (together,) = [step for step in steps if step.get("name") == _ONE_PROCESS]
     listed = set(_PYTEST_FILE.findall(together["run"]))
     others = {path for step in steps if step is not together
@@ -222,6 +233,25 @@ def test_the_one_process_step_runs_every_test_file_the_other_steps_run():
     assert len(others) > 40, "the step parser found too few pytest files; the check would pass vacuously"
     missing = sorted(others - listed)
     assert not missing, f"other canary steps run these files, but the one-process step does not: {missing}"
+
+
+def test_the_split_decode_job_runs_every_file_about_it_that_needs_comfyui():
+    """These files skip in the ordinary CI job, so one that no step names runs nowhere."""
+    listed = _split_decode_files(_workflow())
+    harness = "tests/test_vae_decode_split_comfy.py"
+    needing = {harness} | {
+        path for path in (file.relative_to(REPO).as_posix() for file in (REPO / "tests").glob("test_vae_*.py"))
+        if "import comfy as comfy" in (REPO / path).read_text() and harness in _imported_files(path, root=True)}
+    assert len(needing) > 10
+    assert not needing - listed, f"these files need a ComfyUI and no canary step runs them: {sorted(needing - listed)}"
+
+
+def test_both_canary_jobs_set_up_comfyui_the_same_way():
+    jobs = _workflow()["jobs"]
+    main, split = jobs["import-against-comfy"], jobs[_VAE_JOB]
+    assert split["strategy"] == main["strategy"] and split["env"] == main["env"]
+    assert split["steps"][:-1] == main["steps"][:len(split["steps"]) - 1]
+    assert split["steps"][-2]["name"] == "Install"
 
 
 def test_the_driver_reading_and_the_load_renames_run_against_comfy():
@@ -234,3 +264,89 @@ def test_the_driver_reading_and_the_load_renames_run_against_comfy():
     for path in ("tests/test_driver_uma_memory.py", "tests/test_load_renames.py",
                  "tests/test_vae_decode_driver_side.py", "tests/test_vae_weight_fingerprint.py"):
         assert path in run, path
+
+
+# What a test does where no ComfyUI checkout is found, as its skip says it.
+_NO_COMFY = re.compile(r"no (?:real[- ])?(?:Comfy(?:UI)?|COMFYUI_DIR)\b|needs a ComfyUI|ComfyUI [\w ]*is unavailable|requires COMFY_DIR|set COMFY(?:UI)?_DIR")
+# Files that skip a case without ComfyUI and stay out of the canary on purpose.
+_FAKE = "it tests the skip and the import helpers themselves, on a checkout it makes up"
+_LARGE = "one check in a file that imports the whole sweep or every template; run it with COMFYUI_DIR before a release"
+_NOT_IN_THE_CANARY = {
+    "tests/test_collection_freeze_isolation.py": _FAKE,
+    "tests/test_comfy_dir_resolution.py": _FAKE,
+    "tests/test_real_comfy_restores_modules.py": _FAKE,
+    "tests/test_example_workflows.py": _LARGE,
+    "tests/test_sweep_matrix.py": _LARGE,
+}
+
+
+def _skips_without_comfy(call: ast.Call, constants: dict[str, str]) -> bool:
+    name = ast.unparse(call.func).rsplit(".", 1)[-1]
+    words = " ".join([node.value for node in ast.walk(call)
+                      if isinstance(node, ast.Constant) and isinstance(node.value, str)]
+                     + [constants.get(node.id, "") for node in ast.walk(call) if isinstance(node, ast.Name)])
+    if name == "importorskip":
+        return bool(re.match(r"(?:comfy|comfy_extras|folder_paths|nodes)(?:\.|$| )", words))
+    return name in ("skip", "skipif", "skipTest") and bool(_NO_COMFY.search(words))
+
+
+def _names_that_skip(relative: str, seen: dict[str, set[str]]) -> set[str]:
+    """The functions of one file that skip without ComfyUI, by a skip of their own or
+    through a helper or fixture they name; "" stands for the module's own level."""
+    if relative in seen:
+        return seen[relative]
+    seen[relative] = found = set()
+    path = REPO / relative
+    tree = ast.parse(path.read_text())
+    constants = {target.id: node.value.value for node in tree.body if isinstance(node, ast.Assign)
+                 and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
+                 for target in node.targets if isinstance(target, ast.Name)}
+    skipping = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom | ast.Import):
+            for alias in node.names:
+                module = alias.name if isinstance(node, ast.Import) else node.module or ""
+                source = _resolve(module.split("."), [path.parent, REPO / "tests"])
+                if source is None:
+                    continue
+                inner = _names_that_skip(source, seen)
+                if isinstance(node, ast.Import):
+                    skipping |= {f"{alias.asname or alias.name}.{name}" for name in inner if name}
+                elif alias.name in inner:
+                    skipping.add(alias.asname or alias.name)
+    found |= skipping  # an importer can take a helper from here that this file imports itself
+    parts: dict[str, list[ast.AST]] = {"": []}
+    for node in tree.body:
+        if isinstance(node, (*_FUNCTIONS, ast.ClassDef)):
+            parts.setdefault(node.name, []).append(node)
+        elif not isinstance(node, ast.Import | ast.ImportFrom):
+            parts[""].append(node)
+    used = {name: {ast.unparse(node) for top in nodes for node in ast.walk(top)
+                   if isinstance(node, ast.Name | ast.Attribute)}
+            | {node.arg for top in nodes for node in ast.walk(top) if isinstance(node, ast.arg)}
+            | {node.value for top in nodes for node in ast.walk(top)
+               if isinstance(node, ast.Constant) and isinstance(node.value, str)}  # usefixtures("comfy")
+            for name, nodes in parts.items()}
+    found |= {name for name, nodes in parts.items() for top in nodes for node in ast.walk(top)
+              if isinstance(node, ast.Call) and _skips_without_comfy(node, constants)}
+    while more := {name for name, names in used.items() if names & (found - {""})} - found:
+        found |= more
+    return found
+
+
+def _tests_that_skip(relative: str, seen: dict[str, set[str]]) -> set[str]:
+    return {name for name in _names_that_skip(relative, seen) if name == "" or name.lower().startswith("test")}
+
+
+def test_every_file_that_skips_without_comfy_runs_in_the_canary():
+    """The ordinary CI jobs have no ComfyUI, so such a case runs on GitHub in the canary or nowhere."""
+    steps = {path for step in _pytest_steps(_workflow()) for path in _PYTEST_FILE.findall(step["run"])}
+    seen: dict[str, set[str]] = {}
+    skipping = {relative: names for path in sorted((REPO / "tests").glob("test_*.py"))
+                if (names := _tests_that_skip(relative := path.relative_to(REPO).as_posix(), seen))}
+    assert len(skipping) > 60, "the scan found too few such files; the check would pass vacuously"
+    missing = {path: sorted(names)[:2] for path, names in skipping.items()
+               if path not in steps and path not in _NOT_IN_THE_CANARY}
+    assert not missing, f"these files have cases that skip without ComfyUI, and no canary step runs them: {missing}"
+    stale = sorted(path for path in _NOT_IN_THE_CANARY if path in steps or path not in skipping)
+    assert not stale, f"these exceptions are not needed: {stale}"

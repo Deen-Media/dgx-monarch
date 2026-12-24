@@ -531,7 +531,8 @@ def test_up_without_sync_prints_the_stale_remedy_from_its_start_guard(installed,
     monkeypatch.setattr(lifecycle, 'run_on_host', guard_only)
     assert lifecycle.up(edited, sync=False) is False
     out = capsys.readouterr().out
-    assert 'worker: FAILED (tcp://192.0.2.2:26600, nohup)' in out
+    # The guard stops the start before it chooses systemd or nohup, so neither is named.
+    assert 'worker: FAILED (tcp://192.0.2.2:26600)' in out
     assert '    worker: POLICY_STALE: ' in out and POLICY_REMEDY in out and 'stdout:' not in out
 
 

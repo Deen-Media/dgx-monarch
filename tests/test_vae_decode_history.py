@@ -8,6 +8,7 @@ import torch
 
 from dgx_monarch import vae_decode_census as code
 from test_vae_decode_split_comfy import comfy as comfy
+from vae_attention_helpers import own_digest
 
 
 class _Envelope:
@@ -84,7 +85,7 @@ def _reference(route, function):
         return default
     if route == "nested":
         return nested
-    module = ModuleType("example.operation")
+    module = ModuleType(__name__ + ".operation")  # the package of _identity
     vars(module).update(step=function, steps=[function])
     source = "def apply(x): return " + ("steps[0](x)" if route == "table" else "step(x)")
     exec(compile(source, "operation.py", "exec"), vars(module))  # noqa: S102 - fixed test expressions
@@ -99,11 +100,11 @@ def _identity(x):
 def test_an_initializer_cannot_travel_as_a_callback(comfy, route):
     from comfy.ops import disable_weight_init as ops
 
-    assert code.attention_digest(_reference(route, _identity))
+    assert own_digest(_reference(route, _identity))
     for ref in (ops.RMSNorm.reset_parameters, ops.Embedding.reset_parameters,
                 ops._lazy_load_from_state_dict, ops.Linear._load_from_state_dict,
                 ops.Embedding._load_from_state_dict):
-        assert code.attention_digest(_reference(route, ref)) is None
+        assert own_digest(_reference(route, ref)) is None
 
 
 @pytest.mark.parametrize("name", ["reset_parameters", "_lazy_load_from_state_dict", "_load_from_state_dict"])

@@ -212,21 +212,21 @@ def _sdpa_kernel(q, k, v, heads):
 
 
 def _generic_ranks(monkeypatch, adapter, model, kernel, call, *, ctx_attention=None,
-                   patch=()):
-    """Two rank threads on the shared stub fabric (pad_rows_comfy_helpers), each
+                   patch=(), world=WORLD):
+    """``world`` rank threads on the shared stub fabric (pad_rows_comfy_helpers), each
     model bound by ``adapter`` and wrapped by the recorder ``on_inject`` set."""
     from dgx_monarch.adapters import base
     from dgx_monarch.adapters.base import InjectionContext
     from pad_rows_comfy_helpers import install, replicas, run_ranks
 
-    harness = install(monkeypatch, kernel)
+    harness = install(monkeypatch, kernel, world=world)
     for module, name, value in patch:
         monkeypatch.setattr(module, name, value)
     attention = ctx_attention or base.make_usp_attention("TORCH_FLASH")
-    models = replicas(model)
+    models = replicas(model, world)
     for rank_model in models:
         adapter.inject_usp(rank_model, InjectionContext(
-            topology_sp=WORLD, usp_attention=attention, pure_ulysses=True))
+            topology_sp=world, usp_attention=attention, pure_ulysses=True))
     return run_ranks(harness, models, call)
 
 
@@ -397,35 +397,146 @@ def _flux_patches():
 @pytest.mark.parametrize("text_rows", [7, 6, 8])
 @pytest.mark.parametrize("family", ["flux2", "flux"])
 def test_flux(monkeypatch, family, text_rows):
+    _flux(monkeypatch, family, text_rows)
+
+
+def _flux(monkeypatch, family, text_rows, limit=None, *, world=WORLD, batch=1, options=None):
+    """One toy render against one GPU's scales and output; returns one GPU's calls."""
     import test_flux_views_comfy_exactness as fv
-    from dgx_monarch.adapters.flux_family import Flux2Adapter, FluxAdapter
+    from dgx_monarch.adapters.flux_family import Flux2Adapter, FluxAdapter, LongCatAdapter
 
     with real_comfy("scale-flux", "comfy.ldm.flux.model", "comfy.ldm.flux.math",
-                    "comfy.sd") as (ops, flux_model, flux_math, sd):
+                    "comfy.ldm.flux.layers", "comfy.sd") as (
+                        ops, flux_model, flux_math, layers, sd):
         comfy = SimpleNamespace(ops=ops, model=flux_model, sd=sd)
+        _cut_flux_rows_above(monkeypatch, layers, limit)
         generator = torch.Generator().manual_seed(4)
         if family == "flux2":
             build, adapter = (lambda: fv._base(comfy).diffusion_model), Flux2Adapter
-            x = torch.randn(1, fv.CHANNELS, 3, 3, generator=generator)
-            context = torch.randn(1, text_rows, fv.TEXT_DIM, generator=generator)
+            x = torch.randn(batch, fv.CHANNELS, 3, 3, generator=generator)
+            context = torch.randn(batch, text_rows, fv.TEXT_DIM, generator=generator)
             kwargs: dict = {}
         else:
-            build, adapter = (lambda: fv._base_flux1(comfy, "flux")[0].diffusion_model), FluxAdapter
-            x = torch.randn(1, 16, 6, 6, generator=generator)
-            context = torch.randn(1, text_rows, 64, generator=generator)
-            kwargs = {"y": torch.randn(1, 32, generator=generator),
-                      "guidance": torch.tensor([3.5])}
-        t = torch.tensor([0.6])
+            adapter = LongCatAdapter if family == "longcat" else FluxAdapter
+            build = lambda: fv._base_flux1(comfy, family)[0].diffusion_model  # noqa: E731
+            x = torch.randn(batch, 16, 6, 6, generator=generator)
+            context = torch.randn(batch, text_rows, 3584 if family == "longcat" else 64,
+                                  generator=generator)
+            kwargs = {} if family == "longcat" else {
+                "y": torch.randn(batch, 32, generator=generator), "guidance": torch.tensor([3.5])}
+        t = torch.tensor([0.6] * batch)
 
         def call(m):
-            return m(x, t, context, transformer_options={}, **kwargs)
+            given = {"chunk_tokens": True} if limit is not None else {}
+            return m(x, t, context, transformer_options={**given, **(options or {})}, **kwargs)
 
         recorder, expected = _whole(monkeypatch, build(), call)
+        with torch.no_grad():
+            stock = call(build())
         nan_pads(monkeypatch)
-        recorder.on_inject(monkeypatch, adapter)
-        _generic_ranks(monkeypatch, adapter(), build(), flux_math.optimized_attention, call,
-                       patch=_flux_patches())
-        assert_scales_match(expected, recorder.take(), WORLD)
+        recorder.on_inject(monkeypatch, adapter, world)
+        outputs = _generic_ranks(monkeypatch, adapter(), build(), flux_math.optimized_attention,
+                                 call, patch=_flux_patches(), world=world)
+        assert_scales_match(expected, recorder.take(), world)
+        for output in outputs:
+            assert same(output, stock)
+        return expected
+
+
+# With UltraTex token masks ComfyUI 0.47.0 and later run the widest layers of a
+# FLUX block over CHUNK_TOKENS rows (16,384) at a time, each piece with its own
+# activation scale. The limit is set low here, for 9 image rows and 16 or 15 joint
+# rows: both streams are cut on every rank (3), the image in total only and the
+# joint on every rank (7), both in total only (8), and the joint in total only (12).
+# Cutting a rank's own rows refuses in the first two cases, and not cutting takes
+# one scale where stock takes two in the others.
+@pytest.mark.parametrize("limit", [3, 7, 8, 12])
+@pytest.mark.parametrize("text_rows", [7, 6])
+@pytest.mark.parametrize("family", ["flux2", "flux", "longcat"])
+def test_flux_cuts_its_rows_where_stock_does(monkeypatch, family, text_rows, limit):
+    calls = _flux(monkeypatch, family, text_rows, limit)
+    _assert_one_scale_a_piece(calls, limit, image=9, joint=9 + text_rows)
+
+
+# More ranks than UltraTex renders take today, and two samples a call: the pieces
+# are placed by the rank's own rows, whatever the degree. A rank of the four holds
+# rows of none of some pieces, and in the last case nothing but pad rows.
+@pytest.mark.parametrize("world,text_rows,limit,batch",
+                         [(3, 7, 5, 1), (4, 7, 3, 1), (4, 8, 8, 2), (2, 6, 4, 2), (8, 1, 6, 1)])
+@pytest.mark.parametrize("family", ["flux2", "flux"])
+def test_flux_cuts_at_every_degree_and_batch(monkeypatch, family, world, text_rows, limit, batch):
+    calls = _flux(monkeypatch, family, text_rows, limit, world=world, batch=batch)
+    _assert_one_scale_a_piece(calls, limit, image=9, joint=9 + text_rows)
+
+
+def test_flux_cuts_beside_a_marked_attention_patch(monkeypatch):
+    """Stock projects the image stream in one call under an attn1 patch and still
+    cuts its MLP and both joint projections. The marked patches scale q, and the output
+    of the image rows, which a double block names by the rows the patch is handed."""
+    from dgx_monarch.adapters.attention_patches import (
+        ATTENTION_PATCH_CAPABILITIES_ATTR,
+        SEQUENCE_SHARD_LOCAL_CAPABILITY,
+    )
+
+    def scale_q(q, k, v, pe=None, attn_mask=None, extra_options=None):
+        return {"q": q * 0.5, "k": k, "v": v}
+
+    def halve_image(attn, extra_options):
+        # A single block is told the whole stream's image rows, not the rank's.
+        first, stop = (extra_options["img_slice"] if extra_options["block_type"] == "double"
+                       else (0, attn.shape[1]))
+        return torch.cat((attn[:, :first], attn[:, first:stop] * 0.5, attn[:, stop:]), 1)
+
+    for patch in (scale_q, halve_image):
+        setattr(patch, ATTENTION_PATCH_CAPABILITIES_ATTR, (SEQUENCE_SHARD_LOCAL_CAPABILITY,))
+    options = {"patches": {"attn1_patch": [scale_q], "attn1_output_patch": [halve_image]}}
+    for family in ("flux2", "flux"):
+        with monkeypatch.context() as patched:
+            calls = _flux(patched, family, 7, 5, options=options)
+        _assert_one_scale_a_piece(calls, 5, image=9, joint=16, whole=(".img_attn.qkv",))
+
+
+def test_flux_hands_a_marked_attention_patch_the_positions_and_rows_stock_does(monkeypatch):
+    """Under an attn1 patch stock normalizes q and k and rotates them after the patch ran,
+    so the patch gets the positions, and what it does to q comes before the rotation."""
+    from dgx_monarch.adapters.attention_patches import (
+        ATTENTION_PATCH_CAPABILITIES_ATTR,
+        SEQUENCE_SHARD_LOCAL_CAPABILITY,
+    )
+
+    seen = []
+
+    def scale_by_position(q, k, v, pe=None, attn_mask=None, extra_options=None):
+        seen.append((extra_options["block_type"], pe is not None))
+        cosines = pe[..., 0, 0].repeat_interleave(2, -1).to(q)
+        return {"q": q * cosines, "k": k, "v": v}
+
+    setattr(scale_by_position, ATTENTION_PATCH_CAPABILITIES_ATTR, (SEQUENCE_SHARD_LOCAL_CAPABILITY,))
+    for family in ("flux2", "flux"):
+        with monkeypatch.context() as patched:
+            _flux(patched, family, 7, 5, options={"patches": {"attn1_patch": [scale_by_position]}})
+    assert {kind for kind, _positions in seen} == {"double", "single"}
+    assert all(positions for _kind, positions in seen)
+
+
+def _cut_flux_rows_above(monkeypatch, layers, limit) -> None:
+    if limit is None:
+        return
+    if not hasattr(layers, "CHUNK_TOKENS"):
+        pytest.skip("this ComfyUI runs every layer of a FLUX block in one call")
+    monkeypatch.setattr(layers, "CHUNK_TOKENS", limit)
+
+
+def _assert_one_scale_a_piece(calls, limit, *, image, joint, whole=()) -> None:
+    """The one-GPU run cut what this file says stock cuts, and nothing else."""
+    counts: dict[str, int] = {}
+    for path, _value in calls:
+        counts[path] = counts.get(path, 0) + 1
+    for path, count in counts.items():
+        rows = (joint if ".linear" in path and path.startswith("single_blocks.") else
+                image if ".img_mlp." in path or path.endswith(".img_attn.qkv") else 0)
+        cut = rows > limit and not path.endswith(whole or ("\0",))
+        assert count == (-(-rows // limit) if cut else 1), (path, count)
 
 
 # Chroma: the Flux block layout with an approximator in place of the time MLP.

@@ -110,6 +110,19 @@ def test_a_notice_says_when_the_last_render_before_it_ended(monkeypatch, ring):
     assert [row["render_ended_at"] for row in ring.notices()] == [None, None, ended]
 
 
+def test_a_notice_counts_a_render_that_stopped_as_ended(monkeypatch, ring):
+    now = [1000.0]
+    monkeypatch.setattr(telemetry, "time", types.SimpleNamespace(time=lambda: now[0], monotonic=lambda: now[0]))
+    tracker = telemetry.RenderProgress()
+    monkeypatch.setattr(telemetry, "render_progress", tracker)
+    token = tracker.start(8, {"model": "m"}, token=object())
+    now[0] = 1010.0
+    tracker.stopped(token)
+    tracker.finish(token)
+    first_render.load_deferred("load_model")
+    assert [row["render_ended_at"] for row in ring.notices()] == [1010.0]
+
+
 def test_a_caller_with_another_story_titles_its_own_toast(sent):
     """Every caller shares notice(); only first-render costs take its default title."""
     assert first_render.notice("graph_advisor", "swap these nodes", "advice",

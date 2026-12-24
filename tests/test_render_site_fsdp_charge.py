@@ -88,6 +88,19 @@ def test_a_world_past_two_is_charged_the_pairs_shard_at_both_sites(monkeypatch, 
     assert render == [("footprint", SHARD), ("h3", SHARD)]
 
 
+@pytest.mark.parametrize(("world", "held"), [(3, "0.33"), (4, "0.25")])
+def test_the_note_past_two_states_the_shard_and_the_larger_charge(monkeypatch, world, held):
+    """A rank holds 1/world of the file. Charging it the pair's half is this
+    price's own caution, so the note gives both shares and the reason."""
+    seen = _charges(monkeypatch, "bf16")
+    _loader_then_render(_Mesh(topology_preset="uly2+fsdp", world=world), seen)
+    notes = {site: getattr(estimate, "weights_note", "") or estimate.notes["weights"]
+             for site, estimate in seen}
+    assert f"it holds {held} of the 61.7 GiB file at world {world}" in notes["footprint"]
+    assert "charged at 1.05x a pair's 0.50 of it (no larger world has been measured)" in notes["footprint"]
+    assert f"at world {world}" in notes["h3"] and "one rank's shard" not in notes["h3"]
+
+
 @pytest.mark.parametrize(("preset", "charge"), [("uly2+fsdp", SHARD), ("uly2", DIT_REF2VA_BF16)])
 def test_a_lora_stack_moves_the_dit_charge_at_neither_site(monkeypatch, preset, charge):
     """A LoRA stack on the model, in the graph the loader reads and on the spec

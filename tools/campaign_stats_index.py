@@ -43,7 +43,7 @@ MEANINGS = (
     (r"^cell\.unets\.", "Diffusion model file on that loader node."),
     (r"^cell\.text_tokens\.", "Prompt length in tokens (the text itself is not recorded)."),
     (r"^cell\.reference\.", "Reference specification: kind, cell, comparison criterion (`bar`), preset and probe steps."),
-    (r"^cell\.label$", "The outcome the matrix predicted: render, or refuse:<class>."),
+    (r"^cell\.label$", "The outcome the matrix predicted: render, or `refuse:<class>`."),
     (r"^cell\.klass$", "image or video."), (r"^cell\.session$", "cluster (both hosts) or local (one GPU)."),
     (r"^cell\.preset$", "The topology preset the cell asked for."),
     (r"^cell\.artifact_quant$", "The checkpoint file's precision."),
@@ -66,8 +66,8 @@ MEANINGS = (
     (r"^started$", "Cell start time, the driver host's local clock."),
     (r"^graph_digest$", "Digest of the converted template graph, before the runner patches it for each leg."),
     (r"^legs\.[^.]+\.wall_s$", "Elapsed time in seconds, at the runner's 2 s polling resolution."),
-    (r"^legs\.[^.]+\.outcome$", "What the leg did: render, refuse:<class> (refuse:untyped for an untagged "
-                                 "refusal), crash, timeout, or cell-error (a harness error)."),
+    (r"^legs\.[^.]+\.outcome$", "What the leg did: render, `refuse:<class>` (`refuse:untyped` for an "
+                                 "untagged refusal), crash, timeout, or cell-error (a harness error)."),
     (r"^legs\.[^.]+\.exception_type$", "Exception class the leg ended on, empty for a render."),
     (r"^legs\.[^.]+\.message$", "The leg's error or refusal text, scrubbed: its last 8000 characters, or its "
                                 "first 2000 in records made before the runner change of 2026-09-03."),

@@ -1308,13 +1308,28 @@ def test_refusal_option_list_differs_from_the_driver_profile_on_purpose():
     driver_options = driver_footprint.DRIVER_STACK_FAMILIES["minimax_h3"].fitting_options
     if h3_activation.SPLIT_SEQUENCE not in h3_activation.H3_FITTING_OPTIONS:
         pytest.fail("the activation refusal must offer the sequence split")
-    if any("world 2" in option for option in driver_options):
+    if any("uly" in option for option in driver_options):
         pytest.fail("the weight-bound profile must not offer a split that "
                     "provably refuses")
     for shared in (driver_footprint.PRUNED_DIT, driver_footprint.FREE_MEMORY):
         if shared not in h3_activation.H3_FITTING_OPTIONS:
             pytest.fail(f"{shared!r} must be reused verbatim so there is one "
                         "spelling of each option")
+
+
+@pytest.mark.parametrize("sp", [1, 2, 4])
+def test_the_split_option_never_sends_a_wider_fleet_to_two_ranks(sp):
+    """Fewer ranks hold more rows each, so on four Sparks a two-rank layout is
+    refused by a wider margin than the render it was offered for."""
+    mem = int(16.0 * _GIB)
+    message = h3_activation.h3_refusal(_estimate(ROWS_B, sp=sp, mem=mem), UNET_NAME)
+    if "world 2" in message or "uly4 on four" not in message:
+        pytest.fail(f"the split must be true at any world: {message}")
+    if f"over {sp} rank(s)" not in message or "over more Sparks than this render uses" not in message:
+        pytest.fail(f"a render on every Spark it has must not be sent to the layout it runs: {message}")
+    narrow, wide = (_estimate(ROWS_B, sp=degree, mem=mem).projected for degree in (2, 4))
+    if not narrow > wide:
+        pytest.fail("two ranks must price above four for the same rows")
 
 
 def test_refusal_names_the_packed_total_and_the_stream_split():
@@ -1990,12 +2005,14 @@ def test_the_reserved_guard_id_is_now_claimed():
     rows = [row for row in ledger.get("tagged", []) if row.get("guard") == guard]
     # The driver-side render-memory price joined this guard on 2026-09-02: it
     # reads comfy's own sample-time estimate, the same boundary under a
-    # different reading, so it claims no new id. Set equality makes a third
-    # site a reviewed edit.
+    # different reading, so it claims no new id. Its second site is the same price
+    # with a load still to come charged, where ranks share the render. Set
+    # equality makes a fourth site a reviewed edit.
     claiming = {row["site"] for row in rows}
     expected = {
         "h3_activation.py::h3_activation_preflight::StockLoadCapacityError#0",
         "render_memory_price.py::refuse_render_memory::RenderMemoryPriceError#0",
+        "render_memory_price.py::refuse_shared_render::RenderMemoryPriceError#0",
     }
     if claiming != expected:
         pytest.fail(f"the sites claiming {guard} moved: {sorted(claiming)}")

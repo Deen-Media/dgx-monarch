@@ -21,6 +21,7 @@ from ..transfer_utils import failure_summary, raise_with_distinct_cause, reconci
 from . import (
     in_place_fallback,
     lora_shape_guard,
+    partial_load_guard,
     resident_ledger,
     slab_lifetime,
     stock_open,
@@ -458,7 +459,8 @@ class ModelStore:
                 **stored.precision_evidence.public(),
                 "loras": list(stored.lora_sig),
                 "swaps_in_place": store_bake.swaps_in_place(stored, self.lora_low_rss),
-                "full_load": None if model is None else not bool(getattr(model, "model_lowvram", False)),
+                "full_load": (partial_load_guard.local_full_load(model) if model is not None
+                              and partial_load_guard.reports_residency(patcher) else None),
                 **store_residency.describe(stored),
             }
 

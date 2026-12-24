@@ -424,5 +424,6 @@ def test_a_latch_that_changed_during_the_reading_is_left_as_it_is(fleet, monkeyp
 
 def test_the_deliberate_words_name_dgxm_restart_and_promise_no_heal():
     sentence = mesh_teardown.sentence_for_cause(mesh_teardown.TAG_STOP_TIMEOUT_DELIBERATE)
-    assert "`dgxm restart`" in sentence and "restart ComfyUI" in sentence
+    assert "To clear this, finish or stop every other render on these Workers, then run `dgxm restart`: once" in sentence
+    assert "restart ComfyUI" in sentence
     assert "the next attach" not in sentence

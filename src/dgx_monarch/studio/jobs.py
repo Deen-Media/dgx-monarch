@@ -25,7 +25,7 @@ from .contracts import (
 )
 from .embedded_workflow import ran_workflow
 from .job_observations import model_identities, observation, prompt_ended, requested_topology
-from .library_values import optional_project_id
+from .library_values import optional_project_id, require_projects
 from .preview_drafts import prepare_preview
 from .reconcile import job_for_prompt, reconcile_cycle
 from .runtime_observations import RuntimeObservations
@@ -115,6 +115,10 @@ class Jobs:
         self.observation_lock = asyncio.Lock()
         self.history_cursor = 0
         self.runtime_events = RuntimeObservations(store, client)
+        # One dispatch at a time writes its workflow and sends its prompt: ComfyUI numbers a prompt once it has read
+        # all of it, so a small one sent beside a large one would pass it. A retry reads the runtime before it waits
+        # here, so a new job may still go ahead of a retry.
+        self.workflow_lock = asyncio.Lock()
         # Jobs whose cancellation request is on its way to the driver.
         self.cancel_dispatches: set[str] = set()
         # The monotonic time of the last answer that the prompt cancel route is missing; cancellation asks again after a pause.
@@ -213,6 +217,9 @@ class Jobs:
         operation = request.get("operation", "workflow")
         if operation not in {"image", "video", "edit", "upscale", "workflow", "fleet"}:
             raise StudioError("operation", "Unknown generation operation.")
+        project = optional_project_id(request.get("project_id"))
+        # A saved preset, an older output or another tab can bring back a project removed since.
+        require_projects(self.store, [project] if project else [])
         # The whole-schema digest stays as provenance; review freshness binds
         # to the identity of the classes this prompt uses.
         snapshot = {"requested": deepcopy(request), "effective": effective, "prompt": prompt, "workflow": deepcopy(workflow),
@@ -222,7 +229,7 @@ class Jobs:
                     "versions": {"dgx_monarch": __version__, "driver": runtime.get("reported", {}).get("comfyui_version", "unknown")},
                     "runtime_observation": deepcopy(runtime), "model_identities": model_identities(prompt),
                     "requested_topology": requested_topology(prompt),
-                    "project_id": optional_project_id(request.get("project_id")),
+                    "project_id": project,
                     "parent_artifact_ids": request.get("parent_artifact_ids", []),
                     "model_fingerprints": "unavailable", "effective_topology": "pending_backend_admission"}
         # A warning asks a person to decide before the job runs. A review raises none yet, so
@@ -296,20 +303,22 @@ class Jobs:
         if job.get("retry_of"):
             self.store.update("jobs", job["id"], {"retry_runtime": await self.retry_runtime(snapshot.get("prompt"), runtime)})
         extra: dict[str, Any] = {"studio": {"job_id": job["id"], "digest": snapshot["digest"]}}
-        workflow = await blocking(ran_workflow, snapshot, self.upload_view(snapshot["prompt"], self.schema))
-        if workflow is not None:
-            extra["extra_pnginfo"] = {"workflow": workflow}
-        else:
-            # Without the key, a node that can do without a workflow sees that there is none. The
-            # driver's record still holds the source graph, for a companion that lost its own.
-            extra["studio"]["workflow"] = snapshot["workflow"]
-        try:
-            result = await self.client.request("POST", "/prompt", {
-                "prompt": snapshot["prompt"], "prompt_id": client_prompt_id, "client_id": self.store.client_id,
-                "extra_data": extra})
-        except StudioError as exc:
-            self._refused(job, exc)
-            return
+        # Setting what ran in a graph with many copies of a subgraph takes seconds, so it runs on a thread.
+        async with self.workflow_lock:
+            workflow = await blocking(ran_workflow, snapshot, self.upload_view(snapshot["prompt"], self.schema))
+            if workflow is not None:
+                extra["extra_pnginfo"] = {"workflow": workflow}
+            else:
+                # Without the key, a node that can do without a workflow sees that there is none. The
+                # driver's record still holds the source graph, for a companion that lost its own.
+                extra["studio"]["workflow"] = snapshot["workflow"]
+            try:
+                result = await self.client.request("POST", "/prompt", {
+                    "prompt": snapshot["prompt"], "prompt_id": client_prompt_id, "client_id": self.store.client_id,
+                    "extra_data": extra})
+            except StudioError as exc:
+                self._refused(job, exc)
+                return
         try:
             self._accepted(job, result)
         except StudioError as exc:

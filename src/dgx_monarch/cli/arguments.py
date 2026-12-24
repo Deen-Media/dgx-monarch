@@ -5,6 +5,7 @@ import argparse
 import os
 from collections.abc import Callable, Mapping
 
+from ..restart_words import OTHERS_FIRST
 from . import json_report
 from .update_types import DEFAULT_TARGET
 
@@ -30,7 +31,12 @@ def build_parser(commands: Mapping[str, Command]) -> argparse.ArgumentParser:
         "version", help="print the dgx-monarch version and its torchmonarch pin"
     ).set_defaults(func=commands["version"])
     diagnostics = sub.add_parser("diagnostics", help="capture bounded sanitized telemetry without changing runtime state")
-    diagnostics.add_argument("--host", default=None, help="existing ComfyUI HOST:PORT, the port required")
+    diagnostics.add_argument(
+        "--host",
+        default=None,
+        help="existing ComfyUI HOST:PORT, the port required (default: a local driver, your account's first, then one "
+        "with a live mesh; else 127.0.0.1:8188)",
+    )
     diagnostics.add_argument("--duration-s", type=float, default=30, help="capture window, 0.1-300 seconds")
     diagnostics.add_argument("--max-events", type=int, default=4096, help="maximum retained phase events, 1-20000")
     diagnostics.add_argument("--max-bytes", type=int, default=1048576, help="artifact byte limit, 65536-8388608")
@@ -142,7 +148,8 @@ def build_parser(commands: Mapping[str, Command]) -> argparse.ArgumentParser:
     p_setup.set_defaults(func=commands["setup"])
 
     p_up = sub.add_parser(
-        "up", help="sync the package, then start or restart the worker service on every host"
+        "up", help="sync the package, then start the worker service on every host, restarting one that already "
+        f"runs; first {OTHERS_FIRST}"
     )
     p_up.add_argument(
         "--no-sync", action="store_true", help="skip rsyncing the package to hosts"
@@ -170,8 +177,8 @@ def build_parser(commands: Mapping[str, Command]) -> argparse.ArgumentParser:
     p_top.add_argument(
         "--host",
         default=None,
-        help="driver ComfyUI HOST:PORT, the port required (default: a local driver, preferring one with a live mesh; "
-        "else 127.0.0.1:8188)",
+        help="driver ComfyUI HOST:PORT, the port required (default: a local driver, your account's first, then one "
+        "with a live mesh; else 127.0.0.1:8188)",
     )
     p_top.add_argument(
         "--interval", type=float, default=1.0, help="seconds between polls, 0.1 to 3600 (default: 1)"
@@ -187,8 +194,8 @@ def build_parser(commands: Mapping[str, Command]) -> argparse.ArgumentParser:
     p_gate.add_argument(
         "--host",
         default=None,
-        help="driver ComfyUI HOST:PORT, the port required (default: a local driver, preferring one with a live mesh; "
-        "else 127.0.0.1:8188)",
+        help="driver ComfyUI HOST:PORT, the port required (default: a local driver, your account's first, then one "
+        "with a live mesh; else 127.0.0.1:8188)",
     )
     p_gate.add_argument(
         "--report-dir",
@@ -227,7 +234,8 @@ def build_parser(commands: Mapping[str, Command]) -> argparse.ArgumentParser:
     p_gate.set_defaults(func=commands["gate"], gate_action="last")
 
     p_restart = sub.add_parser(
-        "restart", help="run down, then up; if a stop fails, the Workers it stopped are started again"
+        "restart",
+        help=f"run down, then up; if a stop fails, the Workers it stopped are started again; first {OTHERS_FIRST}",
     )
     p_restart.add_argument("--no-sync", action="store_true")
     p_restart.set_defaults(func=commands["restart"])
@@ -237,11 +245,12 @@ def build_parser(commands: Mapping[str, Command]) -> argparse.ArgumentParser:
     ).set_defaults(func=commands["status"])
     sub.add_parser(
         "install-service",
-        help="install, enable and start the worker service as a systemd user unit on every host",
+        help="install, enable and start the worker service as a systemd user unit on every host, restarting one "
+        f"that already runs; first {OTHERS_FIRST}",
     ).set_defaults(func=commands["install_service"])
     p_update = sub.add_parser(
         "update",
-        help="pull, reinstall and restart worker services, then run doctor; "
+        help=f"pull, reinstall and restart worker services, then run doctor; first {OTHERS_FIRST}; "
         "--verify stages and proves an exact release",
     )
     p_update.add_argument(

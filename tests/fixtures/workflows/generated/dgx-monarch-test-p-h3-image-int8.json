@@ -256,7 +256,7 @@
    "type": "VAELoader",
    "pos": [
     680,
-    1440
+    1518
    ],
    "size": [
     315,
@@ -326,7 +326,7 @@
    ],
    "size": [
     315,
-    272
+    350
    ],
    "flags": {},
    "order": 8,
@@ -462,7 +462,7 @@
    "type": "PH3ImageConditioning",
    "pos": [
     1371,
-    1440
+    1518
    ],
    "size": [
     315,
@@ -630,7 +630,7 @@
    "type": "ManualSigmas",
    "pos": [
     1739,
-    1440
+    1518
    ],
    "size": [
     315,

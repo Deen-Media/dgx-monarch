@@ -16,6 +16,8 @@ def address(handle: Any, slot: int, context: object) -> dict[str, Any]:
         raise Decline("the decode slot is outside this mesh")
     if not _hex(context, 32):
         raise Decline("the driver has no valid decode context")
+    if handle.setup_key is None:
+        raise Decline("the mesh was stopped while this decode was under way")
     fleet = handle.setup_key[-1:] == ("fleet",)
     return {"rank": 0 if fleet else slot, "world": 1 if fleet else handle.world,
             "context": hashlib.sha256(f"{context}:{slot}".encode()).hexdigest()[:32]}

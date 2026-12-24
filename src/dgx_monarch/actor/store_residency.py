@@ -36,10 +36,10 @@ from ..consent_descriptor import ConsentDescriptor, SlabResidencyRescueOffer
 from ..gate_audit_evidence import measured_tag
 from ..log import get_logger
 from ..mesh_safety import StockLoadCapacityError
-from ..refusal import PanelAction, RefusalClass, refusal, untagged
+from ..refusal import PanelAction, RefusalClass, refusal
 from ..residency_mode import PINNED_STAGING_FACTOR
 from ..transfer_utils import failure_summary, safe_call
-from . import actor_footprint, capacity_quote, store_slab_admit
+from . import actor_footprint, capacity_quote, store_slab_admit, wall_remedy
 
 # One home for the rung words and the shared price helpers; a caller that
 # spells them ``store_residency.X`` resolves the same object.
@@ -159,10 +159,11 @@ def resolve(
                 troubleshooting=_TROUBLESHOOTING) + _wire_tail(fit, None))
         # The FSDP rung, or explicit slab under a cast. Its own check built this
         # sentence and this wrapper re-raises it under the same class and guard, so
-        # the operator meets one refusal with one boundary named, not an echo.
+        # the operator meets one refusal with one boundary named, not an echo. A
+        # shard build's sentence gets the figures the fleet card names.
         raise StockLoadCapacityError(refusal(
-            RefusalClass.CAPACITY, untagged(row.reason) + actor_footprint.block_clause(row.measured),
-            guard=RESCUE_GUARD, waivable=False))
+            RefusalClass.CAPACITY, wall_remedy.reason_for(row) + actor_footprint.block_clause(row.measured),
+            guard=RESCUE_GUARD, waivable=False, troubleshooting=_TROUBLESHOOTING))
     if row.verdict == capacity_quote.VERDICT_RESCUE and fit is not None:
         raise SlabResidencyRescueOffer(refusal(
             RefusalClass.CAPACITY, _rescue_offer_text(row.descriptor, fit, row.reason),
@@ -332,15 +333,15 @@ def preload_capacity_check(
                     load_kind = (
                         "the checkpoint kind is unproven, so the conservative "
                         "price keeps the full checkpoint live")
+                block = capacity_fit.preflight_wall_measured(size, available, required, False)
                 raise StockLoadCapacityError(refusal(
                     RefusalClass.CAPACITY,
                     f"the FSDP launch cannot load {unet_name}: {load_kind}; the load needs "
                     f"{required / 2**30:.1f} GiB including the "
                     f"{capacity_fit.ABSOLUTE_HOST_FLOOR_BYTES / 2**30:.1f} GiB host floor, "
-                    f"but only {available / 2**30:.1f} GiB is available.",
-                    guard=RESCUE_GUARD, waivable=False) + "\n" + measured_tag(
-                        capacity_fit.preflight_wall_measured(
-                            size, available, required, False)))
+                    f"but only {available / 2**30:.1f} GiB is available. "
+                    f"What would fit: {wall_remedy.shard_build(block)}.",
+                    guard=RESCUE_GUARD, waivable=False, troubleshooting=_TROUBLESHOOTING) + "\n" + measured_tag(block))
             return
         fit = (stock_probe or capacity_fit.stock_load_fit)(path, model_options)
         if fit.applies:
@@ -348,8 +349,9 @@ def preload_capacity_check(
                 raise StockLoadCapacityError(refusal(
                     RefusalClass.CAPACITY,
                     f"stock residency cannot load {unet_name}: the load needs "
-                    f"{fit.required_gib} GiB ({fit.terms}), but only {fit.avail_gib} GiB is available.",
-                    guard=RESCUE_GUARD, waivable=False) + _wire_tail(fit, None))
+                    f"{fit.required_gib} GiB ({fit.terms}), but only {fit.avail_gib} GiB is available. "
+                    f"What would fit: {wall_remedy.stock(fit.measured())}.",
+                    guard=RESCUE_GUARD, waivable=False, troubleshooting=_TROUBLESHOOTING) + _wire_tail(fit, None))
             return
         preflight(path, unet_name, model_options)
         return
@@ -391,11 +393,9 @@ def preload_capacity_check(
         f"comfy-managed residency cannot load {unet_name} here: the checkpoint "
         f"is {size / 2 ** 30:.1f} GiB and only {avail / 2 ** 30:.1f} GiB of unified "
         f"memory is available, {(required - avail) / 2 ** 30:.1f} GiB short of what this "
-        f"load needs. {staging}. What would fit: free unified memory on this host (drop "
-        "caches, stop co-resident LLM servers, dgxm reap), use a pruned or quantized "
-        "artifact, or turn the Init node's comfy_managed widget off and reset the "
-        "attached mesh or restart the Worker service (`dgxm restart`), so the slab "
-        "rescue ladder applies again. This refusal is capacity-protective (class C, "
+        f"load needs. {staging}. What would fit: "
+        f"{wall_remedy.managed(capacity_fit.preflight_wall_measured(size, avail, required, False))}. "
+        "This refusal is capacity-protective (class C, "
         "StockLoadCapacityError family); nothing was loaded and nothing was quarantined.",
         guard=RESCUE_GUARD, waivable=False, troubleshooting=_TROUBLESHOOTING))
 

@@ -547,3 +547,39 @@ def test_a_fabric_probe_that_could_not_read_sysfs_is_unobserved(monkeypatch, cap
                     "or RDMA port state in sysfs, so its fabric state is unknown"]
     probe = next(script for script in scripts if "fabric_iface=" in script)
     assert 'iface = "unread"' in probe and 'active = "unread"' in probe
+
+
+_DROP = "sync && echo 3 | sudo tee /proc/sys/vm/drop_caches"
+
+
+@pytest.mark.parametrize(("available", "cached", "shared", "status", "said", "unsaid"), [
+    # Weights a Worker keeps in shared memory: Linux counts them inside Cached.
+    (30, 62, 60, "WARN", "30/119 GiB available; shared memory holds 60 GiB, as the weights", _DROP),
+    (30, 62, 4, "WARN", f"30/119 GiB available; page cache holds 58 GiB. On unified memory the page cache competes "
+                        f"with GPU allocations, so drop the page cache before a large load: `{_DROP}`", "shared"),
+    (30, 100, 44, "WARN", "30/119 GiB available; page cache holds 56 GiB", "shared"),
+    (30, 40, 30, "ok", "30/119 GiB available", "GiB available;"),      # neither part holds much
+    (60, 62, 60, "ok", "60/119 GiB available", "GiB available;"),      # nothing is short
+    (30, 1, 3, "ok", "30/119 GiB available", "-"),                     # a reading that moved between two lines
+], ids=["slab model", "file cache", "file cache first", "neither", "plenty", "never below zero"])
+def test_the_headroom_row_never_calls_shared_memory_page_cache(
+        monkeypatch, capsys, available, cached, shared, status, said, unsaid):
+    """Dropping the page cache frees none of a loaded slab model; unloading the model does."""
+    import io
+
+    from test_doctor_hostname_row import _stub_driver
+
+    _stub_driver(monkeypatch, "192.0.2.1")
+    monkeypatch.setattr(doctor.driver_memory_row, "doctor_row", lambda: (doctor._OK, "driver memory reading", "stub"))
+    figures = {"MemTotal": 119, "MemAvailable": available, "Cached": cached, "Shmem": shared}
+    text = "".join(f"{name}: {gib * 2**20} kB\n" for name, gib in figures.items())
+
+    def stand_in(path):
+        assert path == "/proc/meminfo"
+        return io.StringIO(text)
+
+    monkeypatch.setattr(doctor, "open", stand_in, raising=False)
+    row = _row(doctor._doctor_rows(None), "memory headroom")
+    capsys.readouterr()
+    assert (row["status"], row["detail"].startswith(said)) == (status, True), row["detail"]
+    assert unsaid not in row["detail"]

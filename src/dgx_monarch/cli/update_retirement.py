@@ -3,14 +3,16 @@
 This is housekeeping after the update's outcome is decided: nothing here
 changes the outcome code. The receipt counts only what was removed.
 
-Time: on each host the helper starts no new removal after
-``RETIRE_BUDGET_S`` (120 s), nor after its caller stops reading, and holds the
-lifecycle lock for that long at most, plus the one removal in progress. The
-call allows twice the budget, ``RETIRE_CALL_S``, and that also covers the wait
-for the lifecycle lock; a run whose lock wait and work outlast it is cut. A
-cut run (a timeout, a lost connection, a killed helper) leaves at most one
-slot renamed out of the slot pattern, which no update can take for a slot and
-the next run removes first, and stops at its next output line.
+Time: on each host the helper starts no new removal after ``RETIRE_BUDGET_S``
+(120 s), nor after its caller stops reading. It holds the lifecycle lock for
+that long at most, plus the check of the installation before that time starts,
+and plus the checks or the one removal in progress when it runs out. Those
+checks can take seconds, one systemctl call up to 10 s. The call allows twice
+the budget, ``RETIRE_CALL_S``, and that also covers the wait for the lifecycle
+lock; a run whose lock wait and work outlast it is cut. A cut run (a timeout, a
+lost connection, a killed helper) leaves at most one slot renamed out of the
+slot pattern, which no update can take for a slot and the next run removes
+first, and stops at its next output line.
 """
 from __future__ import annotations
 

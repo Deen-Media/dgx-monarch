@@ -131,6 +131,19 @@ def test_notes_distinguish_dotted_identifiers_from_hosts_and_relative_paths():
     assert "[network identity redacted]" in safe
 
 
+@pytest.mark.parametrize("path", [
+    "/home/user/ticks.jsonl", "~/.config/systemd/user/dgxm-worker.service", "/srv/spark-b/zeus.lab/notes.txt",
+    "/home/user/my-runs/cluster.toml",
+])
+def test_notes_redact_a_path_as_one_piece_when_a_part_of_it_reads_as_a_host(path):
+    assert receipt.sanitize_note(f"No such file: '{path}'") == "No such file: '[path redacted]'"
+
+
+def test_notes_keep_no_word_of_an_exception_glued_to_a_path():
+    cleaned = receipt.sanitize_note("/home/user/runs/ValueError(private words)")
+    assert cleaned == "[path redacted][exception redacted]"
+
+
 def test_notes_redact_arbitrary_two_label_private_hosts():
     private_hosts = (
         "zeus.lab", "apollo.cluster", "controller.corp", "render.private",

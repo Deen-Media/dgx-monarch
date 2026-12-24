@@ -5,7 +5,7 @@
   import type { ChangeDraft } from '../contracts';
   import { navigation } from '../navigation';
   import ProjectSelect from './ProjectSelect.svelte';
-  import monarchMark from '../../../web/brand/monarch-small-dark.svg?url&inline';
+  import monarchMark from '../../../web/js/brand/monarch-small-dark.svg?url&inline';
   let {
     connection,
     draft,
@@ -92,7 +92,7 @@
       {#if !presentation}<div class="context-select">
           <ProjectSelect
             client={connection.client}
-            summaries={connection.snapshot.records.projects ?? []}
+            snapshot={connection.snapshot}
             value={draft.project_id}
             label="Active project"
             compact

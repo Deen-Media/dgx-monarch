@@ -36,10 +36,11 @@ def breakdown_slab(stats: dict[str, Any], meta: object) -> float | None:
     """Slab GiB for the memory bar, or None when the bar cannot be drawn honestly.
 
     ``meta`` is the host's Worker report, None when no Worker reports the host.
+    An unknown pool leaves the bar: the pool is part of the anonymous pages, which are known.
     """
     mem = stats.get("mem_gib") or {}
     if not all(known_number(value) for value in (
-            mem.get("AnonPages"), mem.get("Shmem"), stats.get("gpu_proc_gib"), stats.get("pool_gib"))):
+            mem.get("AnonPages"), mem.get("Shmem"), stats.get("gpu_proc_gib"))):
         return None
     return slab_reading(meta)
 

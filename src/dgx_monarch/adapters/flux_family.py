@@ -22,7 +22,6 @@ from __future__ import annotations
 import torch
 
 from ..log import get_logger
-from ..refusal import RefusalClass, refusal
 from . import scale_rows
 from .adaln_parity_blocks import bind_blocks, bind_flux_norm_parity, with_norm_rows
 from .attention_patches import assert_usp_attention_patches_safe
@@ -43,6 +42,7 @@ from .flux_shared import (  # Other adapters import _control_span_overlap from h
     _control_span_overlap,
     _family_drop_rows,
     _family_shard,
+    refuse_effective_mask,
 )
 from .usp_sequence_order import joint_double_options
 
@@ -85,13 +85,7 @@ class ChromaAdapter(Adapter):
                              control=None, transformer_options={}, attn_mask=None, **kwargs):
             assert_usp_attention_patches_safe(transformer_options, family)
             if attn_mask is not None and not _mask_is_noop(attn_mask):
-                raise UnsupportedModelError(refusal(
-                    RefusalClass.PHYSICS,
-                    "chroma: this render carries an effective attention mask, which "
-                    "the sharded USP attention kernel cannot apply. Use cfg2 when the "
-                    "graph batches cond and uncond, or a one-GPU local run "
-                    "(mode=local, gpus_per_host=1; docs/MODELS.md).",
-                ))
+                refuse_effective_mask(family)  # the request scan's backstop
 
             from comfy.ldm.flux.layers import timestep_embedding
 
@@ -328,16 +322,11 @@ class FluxAdapter(Adapter):
                     f"{family}: reference latents use the 'index_timestep_zero' method, "
                     "which modulates global [start, end) token spans; those spans do not "
                     "survive sequence sharding. Set the reference method (FluxKontext"
-                    "MultiReferenceLatentMethod) to 'offset' or 'index', or run on a cfg2 or single topology."
+                    "MultiReferenceLatentMethod) to 'offset' or 'index', or run on a cfg2 or single "
+                    "topology (mode=local with gpus_per_host=1)."
                 )
             if attn_mask is not None and not _mask_is_noop(attn_mask):
-                # Only this sharded forward refuses: cfg-parallel and single run
-                # the stock forward, which honors the mask.
-                raise UnsupportedModelError(
-                    f"{family}: this render carries an attention mask, which the "
-                    "sharded USP attention kernel cannot apply. Run masked "
-                    "workflows on a cfg2 or single topology (docs/MODELS.md)."
-                )
+                refuse_effective_mask(family)  # the request scan's backstop
             if img.ndim != 3 or txt.ndim != 3:
                 raise ValueError("Input img and txt tensors must have 3 dimensions.")
 

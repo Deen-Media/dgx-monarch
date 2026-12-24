@@ -35,6 +35,12 @@ NEWER: dict[str, tuple[tuple[str, str, Any], ...]] = {
     # 0.45.0 to 0.47 lack it; the slot is the last, so their positional restore
     # reads the other values in place, and the readers skip it.
     "Ideogram4Scheduler": (("alpha", "std", 0.5),),
+    # ComfyUI's main branch of 2026-12-23, in no release yet, appended targets,
+    # the number of pictures made together in one latent, whose default 1 is the
+    # one picture 0.45.0 to 0.50.0 make. Those lack it; the slot is the last, so
+    # their positional restore reads the other values in place, and the readers
+    # skip it.
+    "TextEncodeQwenImage21": (("targets", "resolution", 1),),
 }
 
 

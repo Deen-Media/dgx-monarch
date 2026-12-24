@@ -398,6 +398,15 @@ class Compiler:
         choices = accumulate(name.split(".")[:-1], "{}.{}".format)
         return not isinstance(received[name], list) and not any(isinstance(live.get(choice), list) for choice in choices)
 
+    def dropped(self, context: Context, nid: str, name: str) -> bool:
+        """Whether an edit sets a choice this input belongs to.
+
+        That picks the choice on the inner node itself, and ComfyUI's page then
+        takes the inputs that only the old choice had off the node, wires and all.
+        """
+        choices = accumulate(name.split(".")[:-1], "{}.{}".format)
+        return any(key in self.values for choice in choices for key in context.keys(nid, choice))
+
     def compile(self) -> dict[str, Any]:
         from .workflow_compile import _validate_prompt
         prompt: dict[str, Any] = {}
@@ -436,6 +445,9 @@ class Compiler:
                 # Unlinked helper sockets carry nothing; an undeclared link cannot be typed.
                 known = {name for name, _, _ in fields}
                 known.update(name for name, _, _ in drawn if name in linked and self.ignored(name, received, live))
+                # The file still has the sockets of the choice it saved, also where an edit picks another one.
+                known.update(name for name, _, _ in finalize_inputs(definition, serialized, fill_defaults=True)
+                             if self.dropped(context, nid, name))
                 if unknown := [name for name in by_name if name in linked and name not in known]:
                     raise WorkflowError(
                         f"Duplicate or unsupported subgraph input sockets: {context.execution_id(nid)}.{unknown[0]}")

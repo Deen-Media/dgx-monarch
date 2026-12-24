@@ -1456,7 +1456,8 @@ def test_the_1_4_0_upgrade_text_names_what_the_first_update_meets() -> None:
     for words in ("its `sageattention` row must not fail", "\"$COMFY_PYTHON\" -c 'import sageattention'",
                   "doctor diagnostics: other fail (1)", "systemctl --user cat dgxm-worker.service",
                   "the folders `dgxm-worker.service.d`, `dgxm-.service.d` and `service.d` under each of",
-                  "move every file out of them", "names and run `dgxm restart`",
+                  "move every file out of them", "remove the files the refusal names, finish or stop every "
+                  "other render on these Workers, then run `dgxm restart`",
                   "a render that needs one asks once more", "a Sol-Attn waiver, whose key now names",
                   "any consent given for a render with a LoRA"):
         assert words in steps, words
@@ -1530,3 +1531,29 @@ def test_current_operator_native_posture_preserves_scope_and_safe_defaults():
     assert "separately reviewed" in security
     assert "No CI workflow, Actions runner, or scheduled job" in security
     assert "explicitly authorized" in security
+
+
+def test_the_attach_trace_section_says_what_a_refused_setting_shows() -> None:
+    """These refusals write no attach_trace line, so #101 says what the error names.
+    A changed client_bind is refused by its two addresses, without the setting's name."""
+    from dgx_monarch.config import ClusterConfig
+    from dgx_monarch.mesh_attach import settings_refusal
+
+    old, new = "tcp://192.0.2.9:0", "tcp://192.0.2.10:0"
+    changed = settings_refusal(ClusterConfig(client_bind=new, transport_security="trusted_fabric"), old)
+    assert changed and old in changed and new in changed and "client_bind" not in changed
+    no_bind = settings_refusal(ClusterConfig(transport_security="trusted_fabric"), None)
+    no_security = settings_refusal(ClusterConfig(client_bind=new), None)
+    assert no_bind and "cluster.client_bind" in no_bind
+    assert no_security and "cluster.transport_security" in no_security
+    section = " ".join(_file_text(TROUBLESHOOTING).split("\n## 101. ", 1)[1].split("\n## 102. ", 1)[0].split())
+    assert ("the error in ComfyUI names the missing setting, or the two addresses when "
+            "`client_bind` changed") in section
+
+
+def test_the_split_decode_table_lists_every_file_that_loads_as_a_wan_21_vae():
+    """Qwen Image's VAE has the Wan 2.1 layout, so ComfyUI builds the same class and its larger stills split."""
+    with open(MODELS, encoding="utf-8") as fh:
+        row, = [line for line in fh if line.startswith("| Wan 2.1 (also")]
+    for name in ("wan_2.1_vae", "wan21_flow_rvs_mask_vae_bf16", "qwen_image_vae"):
+        assert f"`{name}.safetensors`" in row

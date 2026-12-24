@@ -16,6 +16,7 @@ from typing import Any
 
 from . import client_lease, failed_bring_up, mesh_liveness, mesh_safety, mesh_teardown, reconcile_running
 from .log import get_logger
+from .restart_words import RESTART
 
 log = get_logger(__name__)
 
@@ -284,7 +285,7 @@ class MeshHealth:
         # Reset accepts abandoned samples, so the panel can clear this state.
         return (
             "reset the attached mesh (sidebar Reset attached mesh); if setup still "
-            "fails, restart the worker service with dgxm restart"
+            f"fails, {RESTART}"
         )
 
     def as_dict(self) -> dict:

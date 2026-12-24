@@ -155,11 +155,14 @@ review. Leave key and id empty to list them; with one pending request the
 review selects it. Studio offers accept only; dismiss, revoke and the automatic
 rescue setting stay in the ComfyUI panel. The driver's waiver ledger records a
 Studio accept with `consent_source` set to `studio`, where a panel click
-records `panel`. A Sol install review with no plan token reuses the staging of
-a live review of the same plan. Each review first removes, on every host,
-staging that only expired or replaced Studio reviews used; staging an apply
-used and staging for a token you supplied stay. Staging sits under the SSH
-user's home on each host, so a review removes it after the interpreter, a
+records `panel`. A Sol install or Sol smoke review without `idle_maintenance`
+on is refused before it reaches a host. A Sol install review with no plan token
+reuses the staging of a live review of the same plan. Each review first
+removes, on every host, staging that only expired or replaced Studio reviews
+used, or a review whose apply was refused before it changed a host; staging any
+other apply used and staging for a token you supplied stay. Staging sits under
+the SSH user's home on each host, so a review removes it after the interpreter,
+a
 Worker address or the host order changed. Staging made on other machines,
 another host's SSH name or user, is left alone and listed as `other_hosts`,
 never as removed: only those machines hold it, and a review that reaches them
@@ -167,6 +170,30 @@ again removes it. A gate operation's `timeout_s` is at most 86400 seconds, so a
 gate run that hangs frees Studio's locks within a day, and a reap's `grace_s`
 is at most 86400 seconds. The status operation's report keeps the
 `fp8_matrix_mult` setting and its source, as `dgxm status --json` prints them.
+Gate inspect and gate repair preview list at most 4,096 rows, the newest ones,
+and `omitted_rows` counts the older ones left out. An uninstall review that
+cannot be applied says which hosts, by their place in cluster.toml, did not
+answer or hold a Worker unit that dgxm does not manage; the companion's own
+output names each cause. A setup with verify on runs the cluster smoke in a
+process of its own for at most 600 seconds and keeps its result under `smoke`,
+so the companion never becomes a client of the Workers and a failed attach does
+not hold back the next setup.
+
+An action refused by a check just before it acts records failed with the reason
+under `refusal`, and nothing was changed: the unit, the configuration, the plan
+or the companion's authority changed after the review, a file the check reads
+is gone or cannot be used, or another `dgxm` command holds the configuration's
+lock. Review it again. Guided setup takes that lock and looks at the hosts once
+more itself; when one of these two refuses, the receipt names the reason under
+`failure`, as `config_lock_unavailable` or `live_readiness_changed`, and
+nothing was changed either. Once an action began, a result Studio cannot
+confirm records unknown, with the cause it knows under `reason`. A command
+without a report of its own, such as a Worker start, a reap or a doctor repair,
+leaves the last 200 lines it printed under `output`, cleaned of addresses and
+paths; `complete` says whether they are all of them. A host whose name the
+cleaning would redact, such as `spark-b`, is named there by its place in
+cluster.toml, counted from 1. Status and doctor leave their error lines there
+when no report came.
 
 The optional `--driver-service` setting names an already installed owner-managed
 ComfyUI systemd user unit. It neither installs a unit nor grants permissions.
@@ -358,7 +385,9 @@ The other actions:
   not reach the service.
 - `dgxm studio open` prints the sign-in link of the running Studio and opens it
   when this session has a display. While the service is starting it waits up to
-  30 seconds for a sign-in page newer than the service's start.
+  30 seconds for a sign-in page newer than the service's start. When the state
+  directory is on a file server whose clock is behind this host's, `up`, `open`
+  and `token --rotate` allow for the difference.
 - `dgxm studio token` prints where the token file is. `--value` also prints the
   token itself, on a terminal only. `--rotate` restarts the service for a new
   token; tabs signed in with the old one need the new link.
@@ -617,6 +646,9 @@ The unit file, its drop-ins and the ComfyUI source files Studio reads
 must be regular files you own (root may own a distribution's drop-in), and the
 interpreter yours or root's; another account may write none of them, and a
 group-writable one that carries a POSIX access list counts as writable.
+No argument of its `ExecStart` may contain a space, such as an output folder
+named `my renders`: systemd reports the command without its quotes, so Studio
+cannot match it with the running process and refuses the unit while it runs.
 This one copies the exports and the arguments of
 `scripts/comfy-driver.sh`. Replace `/home/user` and the interpreter with yours:
 
@@ -754,12 +786,12 @@ layer in yellow. Workers report their hosts only while a Monarch render's mesh
 is attached, so with no mesh attached, for example before the first Monarch
 render after the driver starts, the panel lists the driver's host alone and
 says why. Metric history charts one series at a time. Host picks a host or
-Render progress, the driver's step count, step time and last render duration;
-Metric picks one of that host's metrics, with a rail rate for each rail. A
-choice with a single option shows as text, and the chart opens on GPU
-utilization. A reading whose host or rail clock runs more than 5 seconds ahead
-of the companion's adds no point, as a whole sample from the future adds none,
-so a Worker clock set right again charts at once.
+Render progress, the driver's step count, step time and the duration of the
+last render that finished; Metric picks one of that host's metrics, with a rail
+rate for each rail. A choice with a single option shows as text, and the chart
+opens on GPU utilization. A reading whose host or rail clock runs more than 5
+seconds ahead of the companion's adds no point, as a whole sample from the
+future adds none, so a Worker clock set right again charts at once.
 
 The telemetry panel keeps the job rows, a Readiness line and both hosts in view.
 Readiness, under the driver's state, gives the worst state among the readiness
@@ -830,9 +862,13 @@ viewer, never the draft. A job this page submitted counts as new even when its
 submit reply was lost. After a reload Studio shows no result of a job that had
 already ended, so an earlier result never shows as new. The recent outputs
 strip shows previews of job outputs only: uploads, masks and live previews stay
-out of it, and an intermediate output carries a Preview label. The telemetry
-panel names this tab's job, or the newest active job, with its state and time,
-and while it runs the step count and node the status line shows; it never ties
+out of it, and an intermediate output carries a Preview label. It holds the
+newest eight and, when there are more in the snapshot, says so, as in "Showing
+8 of 23 outputs"; the Gallery has the others; clear Current project there to
+see every project's. Where the companion stores more outputs than the snapshot
+lists, that line says "at least". The telemetry panel names this tab's job, or
+the newest active job, with its state and time, and while it runs the step
+count and node the status line shows; it never ties
 the driver's last render to a job. The raw host sample stays closed until you
 open it.
 
@@ -1076,11 +1112,16 @@ saved choice has is left out, and a required input that only the other choice
 has is missing. ComfyUI refuses a workflow with such a missing input and so
 does Studio, except when the input is a further choice: then both go on without
 it, and the node may fail. When the subgraph node shows inputs of the choice
-but not the choice itself, giving it another value in Studio, or in an older
-`proxyWidgets` list, is refused, and the message names the input that only the
-saved choice has: change the choice inside the subgraph in ComfyUI. Save the
-same choice on both nodes. When a primitive node feeds the choice on the
-subgraph node, Studio uses the primitive's value. Inside the subgraph a connected choice is greyed
+but not the choice itself, you can pick another choice in Studio. As on
+ComfyUI's page, the inputs that only the old choice had then leave the node,
+with any wire into them, and a new input starts at its default. A new input
+that needs a wire, such as the picture of `match size`, is refused as missing:
+connect it in ComfyUI. Another value for such a choice in an older
+`proxyWidgets` list is refused too, and the message names the input that only
+the saved choice has: pick the choice in Studio, or change it inside the
+subgraph in ComfyUI. Save the same choice on both nodes. When a primitive node
+feeds the choice on the subgraph node, Studio uses the primitive's value.
+Inside the subgraph a connected choice is greyed
 out: disconnect it there, pick the choice, and connect it again.
 
 Studio sends prompt text as typed. When the ComfyUI page queues a prompt typed
@@ -1332,8 +1373,8 @@ why and names where editing workflows come from: the Workflow list, Import JSON
 and workflows saved in Library. The draft and the selected output stay as they
 are. The companion copies the output into the driver's input store as an
 upload of its own, and Studio binds the copy to the image input that the
-workflow's App Mode layout lists first, never to a mask input. It sets the
-Operation to Edit, opens the tab that lists the prompt and the image, and
+workflow's App Mode layout lists first, never to a mask input. It sets Job
+category to Edit, opens the tab that lists the prompt and the image, and
 records the output and its copy as lineage, after any lineage a kept workflow
 already has. One Undo restores the earlier draft.
 Send to edit takes no video output or uploaded mask. Under Edit, Generate and
@@ -1493,7 +1534,7 @@ one render across the GPUs instead.
 
 The page says this and gives the first step. Set up Fleet in Create loads the
 packaged workflow "Fleet: many prompts, one per GPU" into Create, unless the
-draft already holds a Fleet sampler, sets the draft's Operation to Fleet and
+draft already holds a Fleet sampler, sets the draft's Job category to Fleet and
 opens Create. A notice there names the next step: put your prompts in the
 prompts input, one per line, then generate as usual. The load and the Fleet
 label are one draft change: when the load replaces a workflow, one Undo in
@@ -1502,11 +1543,11 @@ load fails the page stays on Fleet with the error and leaves the draft, and
 what Undo restores, as they were. If you
 leave Fleet while the workflow loads, the draft still takes it, the notice
 still appears, and Studio stays on the page you chose.
-Operation only labels the job, for the
-Gallery filter and the Fleet page's list of graph tasks: a workflow without a
-Fleet sampler runs as one ordinary job whatever its Operation says. When the
-packaged workflow is missing from the catalog, the button sets the label, opens
-Create and says to load a workflow with a Fleet sampler; a loaded workflow
+Job category only labels the job, for the Gallery filter and the Fleet page's
+list of graph tasks: a workflow without a Fleet sampler runs as one ordinary
+job whatever its Job category says. When the packaged workflow is missing from
+the catalog, the button sets the label, opens Create and says to load a
+workflow with a Fleet sampler; a loaded workflow
 without one shows Fleet as not supported.
 
 A run takes up to 1,024 jobs, and the negative prompt is one value for every
@@ -1647,7 +1688,32 @@ draft cannot be restored, Studio pauses automatic saves and offers the stored
 text for export before anything replaces it. If the browser refuses a write,
 Studio says so and offers an export of the current draft. A second tab raises a
 conflict only when it saves a different draft. Exported records retain unknown
-metadata. Durable jobs and operation receipts are not silently deleted. Expired
+metadata.
+
+Remove in Library deletes one saved record for good, after a second press on
+the record. Export it first to keep a copy. Studio removes the revision on
+screen: a record that another tab or client saved since is listed again, and
+you press Remove again. A record made again under the same ID, as by an import,
+goes on from the removed one's revision, so a tab that still shows the old
+record cannot save over the new one or remove it. A record that another tab
+removed while its form was open here is refused once; the next Save makes it
+again, with the text, the projects and the content that the form holds. Jobs,
+outputs, grid runs and receipts are not records, so Remove never touches them.
+A script removes a record with `DELETE /api/v1/records/<kind>/<id>`, the owner
+token and the body `{"revision": <n>}`.
+
+Studio keeps a project while a saved record or an output names it, and says how
+many do. Take them out of the project first, with Edit in Library for a record
+and Output project membership in Gallery for an output. Edit does not change
+the draft inside a preset or session, so one that was saved in the project
+still loads with it as the Active project, shown as "not in catalog". A job
+review, a grid cell, a saved record or an output membership that names a
+project the library does not have is refused with its ID: choose another Active
+project, or All projects for none. An import lists such a project for repair. A
+job or grid reviewed before the removal, and a retry of it, still puts its
+output in the removed project; take it out in Gallery.
+
+Durable jobs and operation receipts are not silently deleted. Expired
 previews can be recreated; review a new preview after capabilities change. The
 companion deletes expired job and grid previews at startup and on later preview
 writes, at most once every five minutes, and keeps the preview each dispatched
@@ -1669,13 +1735,18 @@ review plan. Preserve-ID mode requires an explicit keep/replace decision for
 conflicts; copy mode creates new record IDs and remaps project/style
 references. Applying the reviewed digest checks revisions again and commits
 atomically with an idempotency key. Missing media or job references remain on a
-repair list. Import does not copy media, dispatch jobs or recreate missing
-source provenance. Library documents are limited to 4 MiB in the companion's
-compact JSON, which escapes non-ASCII text. Studio reads files up to 64 MiB so
-that indentation can be removed. The entire review request must also fit in 4
-MiB of UTF-8. Before saving an export, Studio checks that it fits with the
-initial review details. Each conflict choice takes more space. Studio checks
-the request again before sending it. If it is too large, export smaller
+repair list. Studio keeps 2,000 such references and 2,000 entries of fields it
+does not know, up to 16 MiB of each, and only an export reads them. When an
+import needs the room, the oldest leave; its review says how many, and an
+import that would push out more by then is refused for a new review. Each
+import receipt keeps its own repair list. A library that brings more than the
+limit by itself is refused. Import does not copy media, dispatch jobs or
+recreate missing source provenance. Library documents are limited to 4 MiB in
+the companion's compact JSON, which escapes non-ASCII text. Studio reads files
+up to 64 MiB so that indentation can be removed. The entire review request must
+also fit in 4 MiB of UTF-8. Before saving an export, Studio checks that it fits
+with the initial review details. Each conflict choice takes more space. Studio
+checks the request again before sending it. If it is too large, export smaller
 projects separately. Applying an approved plan sends its identity and
 confirmation without the library. Studio preserves the spelling of
 floating-point values such as `1e+20` in the library so they stay compact and
@@ -1771,7 +1842,13 @@ adapter never falls back to a global interrupt. Each job retains one durable
 cancellation intent, including after a lost acknowledgement or companion
 restart. Repeating that intent cannot dispatch it again. A reviewed management
 operation is single-use; its original request key reconciles the receipt. Fresh
-execution requires a fresh review. Apply sends only the plan reviewed for the
+execution requires a fresh review. A setup review hashes every listed file on
+every host, a first Sol install review builds the wheels there, and an update
+review reads each host, so a review can take minutes. The page waits for it
+without a limit of its own and says so; stay on Operations meanwhile, because
+Studio can apply only a plan the page received. A browser or a proxy can still
+end a request that gets no answer for some minutes. Use `dgxm setup` or `dgxm
+sol-install` on the driver then. Apply sends only the plan reviewed for the
 action and values on screen: choosing another action, or a review that answers
 after it, never leaves an earlier plan to apply. When the companion answers an
 apply with a definite refusal (the plan is gone, was already used, needs a new
@@ -1824,8 +1901,9 @@ list outputs with equal creation times most recently stored first, as snapshots
 do. Record storage permits 2,000 editable records per kind. The browser bounds
 loaded record windows and catalogs to 8 MiB and 2,000 rows, and the companion
 refuses a save or a library import that would take a kind's catalog past that 8
-MiB window before it commits. A new record keeps one identity per form until
-its save is confirmed, so a retried save that already committed reads as saved.
+MiB window before it commits. Remove in Library makes room under either limit.
+A new record keeps one identity per form until its save is confirmed, so a
+retried save that already committed reads as saved.
 
 Studio decodes at most 16 megapixels (4096 x 4096 pixels) per image, for input
 uploads and thumbnails alike, and checks that from the file header before it
@@ -1839,19 +1917,20 @@ same way, read from the driver's file, so the 2 MiB limit on what a browser
 sends does not apply to it. The copy waits for one of the two decode slots that
 thumbnails also use. Studio keeps one copy per output: Send to edit again on
 the same output, while its copy runs or after, binds that copy and makes no
-other. The browser stops waiting for a companion request after 20 seconds, and
-the companion finishes a copy the browser stopped waiting for, so on a busy
-driver the first press can end with the browser's abort message and the next
-press binds the copy it made. Before it binds a stored copy, Studio asks the
-driver whether it still serves that file. When the driver answers that the file
-is gone, as after a cleanup of ComfyUI's input folder, Studio copies the output
-again into the same record. When the driver cannot be asked, or answers
-anything but the file or that it is gone, Send to edit fails and binds nothing.
-Thumbnails return at most 320 pixels per edge and run at most two decodes at
-once. A 65 MiB ceiling on the normalized upload and on a thumbnail's source
-file is only a backstop that no 8-bit image within the pixel limit reaches.
-Live previews retain at most 16 identity-bound frames. Expanded style text and
-complete submission previews each have a 4 MiB JSON budget.
+other. The page stops waiting for a companion request after 20 seconds, except
+for the review of an operation or a grid, and the companion finishes a copy the
+page stopped waiting for. So on a busy driver the first press can end with "The
+companion did not answer within 20 seconds. It may still finish this request."
+and the next press binds the copy it made. Before it binds a stored copy,
+Studio asks the driver whether it still serves that file. When the driver
+answers that the file is gone, as after a cleanup of ComfyUI's input folder,
+Studio copies the output again into the same record. When the driver cannot be
+asked, or answers anything but the file or that it is gone, Send to edit fails
+and binds nothing. Thumbnails return at most 320 pixels per edge and run at
+most two decodes at once. A 65 MiB ceiling on the normalized upload and on a
+thumbnail's source file is only a backstop that no 8-bit image within the pixel
+limit reaches. Live previews retain at most 16 identity-bound frames. Expanded
+style text and complete submission previews each have a 4 MiB JSON budget.
 
 Grid expansion is bounded before copying parameters. All cell previews and the
 grid review commit together under a combined 32 MiB budget; failure leaves no

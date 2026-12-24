@@ -19,10 +19,13 @@ from .contracts import StudioError, canonical, identifier, timestamp
 from .driver_service import DriverService
 from .management_fields import parse
 from .management_update import Updates, blocking
+from .operation_receipts import not_checked, refused
 from .store import Store, private_directory
 from .submission_guard import stored_upload_names
 
 RECORD_BYTES = 4 * 1024 * 1024
+# These keep a receipt before they change anything, or change nothing at all.
+RECEIPT_FIRST = frozenset({"update", "top.record", "top.replay", "gate.last"})
 
 
 class RecordedPoller(Poller):
@@ -72,7 +75,10 @@ class Management:
             path = self.selected_path(action, parameters)
             if path is None:
                 raise StudioError("operation_config", "Select a configuration path before this operation.")
-            if action == "sol-install":
+            if action in {"sol-install", "sol-smoke"} and parameters["idle_maintenance"] is not True:
+                # The apply would refuse, after this review had staged packages on every host for it.
+                plan = {"ready": False, "refusal": management_sol.IDLE_REQUIRED}
+            elif action == "sol-install":
                 plan = management_sol.review_install(self.store, load_cluster_config(path), parameters)
             elif action == "sol-smoke":
                 plan = management_sol.preview(action, load_cluster_config(path), parameters)
@@ -92,6 +98,21 @@ class Management:
         return await management_observe.gate_plan(self.client, parameters, stored_upload_names(self.store))
 
     async def execute(self, operation: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        try:
+            return await self._execute(operation)
+        except (OSError, ValueError, RuntimeError) as exc:
+            # The adapters check before they act, and a check that fails raises a StudioError: nothing was
+            # changed. An update, a recording and a gate run can raise one later too, but they keep a receipt
+            # before they act: past that receipt the outcome is unknown, and before it any error is a refusal.
+            if self.store.get("operations", operation["id"]).get("receipt"):
+                raise
+            if not isinstance(exc, StudioError):
+                if operation["action"] not in RECEIPT_FIRST:
+                    raise
+                exc = not_checked(exc)
+            return refused(operation["action"], exc)
+
+    async def _execute(self, operation: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         action, parameters, plan = operation["action"], operation["parameters"], operation["adapter_plan"]
         if action == "update":
             def checkpoint(receipt: dict[str, Any]) -> None:

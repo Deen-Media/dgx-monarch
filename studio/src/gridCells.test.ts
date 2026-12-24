@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { ApiError } from './api.ts';
+import { ApiError, StudioClient } from './api.ts';
 import { readExactJSON, showExactJSON, writeExactJSON } from './exactJson.ts';
 import { dispatchAbsent, GridPassivePoll } from './gridPassivePoll.ts';
 import { GridReviewGuard } from './gridReview.ts';
@@ -26,12 +26,17 @@ test('a grid summary is read with every digit of each cell seed, and shown that 
     },
   };
   const grid = await gridState.readGrid(client as never, '/grids/grid-1?summary=true');
-  assert.deepEqual(asked, [['/grids/grid-1?summary=true', undefined, 'GET', readExactJSON]]);
+  assert.deepEqual(asked[0].slice(0, 4), [
+    '/grids/grid-1?summary=true',
+    undefined,
+    'GET',
+    readExactJSON,
+  ]);
   const shown = grid.cells.map((cell) => showExactJSON(cell.coordinates));
   assert.match(shown[0], /"8\.seed": 9007199254740992\n/);
   assert.match(shown[1], /"8\.seed": 9007199254740993\n/, 'the second seed is not the first');
-  await gridState.readGrid(client as never, '/grids/preview?summary=true', { axes: [] });
-  assert.deepEqual(asked[1].slice(1, 3), [{ axes: [] }, 'POST']);
+  await gridState.readGrid(client as never, '/grids?summary=true', { preview_id: 'p' });
+  assert.deepEqual(asked[1].slice(1, 4), [{ preview_id: 'p' }, 'POST', readExactJSON]);
   // Every grid the view reads goes through that reader, and every cell text through the exact one.
   assert.doesNotMatch(source, /client\s*\.request<Grid>/);
   assert.doesNotMatch(source, /JSON\.stringify\(cell/);
@@ -127,6 +132,37 @@ test('a preview and a grid whose cells hold exact seeds are still saved for a re
   await submitted.dispatch();
   assert.equal(submitted.state().error, '');
   assert.equal(JSON.parse(stored.get('dgxm.studio.grid.v1')!).grid.id, 'grid-9');
+});
+
+test('only the review of a grid waits without a limit; submit and retry stop after 20 seconds', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  // A tunnel that no longer answers. The browser drops the request when the page aborts it.
+  t.mock.method(
+    globalThis,
+    'fetch',
+    (_input: string, { signal }: RequestInit) =>
+      new Promise((_resolve, reject) =>
+        signal!.addEventListener('abort', () => reject(signal!.reason)),
+      ),
+  );
+  const outcome = async (action: 'prepare' | 'dispatch' | 'retry') => {
+    const view = grids(new StudioClient('token'));
+    void view[action]();
+    t.mock.timers.tick(20_000);
+    await new Promise((resolve) => setImmediate(resolve));
+    return view.state();
+  };
+  const reviewing = await outcome('prepare');
+  assert.deepEqual([reviewing.busy, reviewing.error], [true, '']);
+  const limit = 'The companion did not answer within 20 seconds. It may still finish this request.';
+  // The request id stays, so the next press asks for the same submit or retry again.
+  const submitted = await outcome('dispatch');
+  assert.deepEqual(
+    [submitted.busy, submitted.error, submitted.dispatchPending],
+    [false, limit, true],
+  );
+  const retried = await outcome('retry');
+  assert.deepEqual([retried.busy, retried.error, retried.retryPending], [false, limit, true]);
 });
 
 test('a cell number too large to name a cell is refused before anything is sent', async () => {

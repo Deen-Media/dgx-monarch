@@ -81,7 +81,7 @@ from .render_session import (
 from .render_validation import validate_render_topology
 from .resolved_topology import telemetry_facts
 from .submit_guard import SubmitRenderGuard as _SubmitRenderGuard
-from .submit_guard import run_guarded_submit
+from .submit_guard import raise_if_cancelled, run_guarded_submit
 
 if TYPE_CHECKING:
     from ..topology import Topology
@@ -184,7 +184,11 @@ def submit_render(model: ModelSpec, request: dict, latent: dict, cfg_value: floa
                 with reconcile_running.unless_quote_refused(exc):  # a refused quote never waits
                     mark_defunct_on_supervision_failure(guard.handle, exc)
 
-        return run_guarded_submit(guard, body, on_failure)
+        try:
+            return run_guarded_submit(guard, body, on_failure)
+        except Exception as exc:
+            raise_if_cancelled(guard.handle, exc, inherited=inherited)
+            raise
 
     with getattr(cfg_pair_notice, "submission_scope", nullcontext)():
         try:
@@ -332,8 +336,9 @@ def _submit_render_guarded(
             resolved_topology=topo,
             resolved_attention=sample_attention,
         )
-        refusal_lead.note_if_slab_dropped(model.mesh.worker_args, authorization.worker_args,
-                                          state=forced_stock_state(request, topo))
+        refusal_lead.note_if_slab_dropped(
+            model.mesh.worker_args, authorization.worker_args, state=forced_stock_state(request, topo), handle=handle,
+            attention=sample_attention, models=(authorization.model_request, request.get("uncond_model")))
 
         # Under comfy-managed residency a dual-model request runs no ceremony
         # (nodes/gate_dual.py), so a blocked ceremony is not what refuses it.

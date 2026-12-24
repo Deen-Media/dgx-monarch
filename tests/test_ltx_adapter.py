@@ -96,6 +96,14 @@ def test_shard_pe_unknown_arity_refuses_typed(sp):
         _shard_pe((torch.zeros(2, 4, 5),))
 
 
+def test_an_unknown_rope_payload_refusal_names_the_one_gpu_run(sp):
+    """'single' is dp on two or more GPUs, where a video of one is refused again."""
+    sp(2, 0)
+    with pytest.raises(UnsupportedModelError) as raised:
+        _shard_pe((torch.zeros(2, 4, 5),) * 4)
+    assert "topology 'single' (mode=local with gpus_per_host=1)" in str(raised.value)
+
+
 def test_shard_pe_split_layout_shards_sequence_dim(sp):
     # The (B, H, T, d) split layout shards on dim 2, the sequence axis.
     cos = torch.arange(2 * 3 * 4 * 5).reshape(2, 3, 4, 5).float()
@@ -816,6 +824,19 @@ def test_an_unrecognized_mask_object_refuses_rather_than_being_duck_typed(
                      guide=torch.zeros(1, 1, _V_TOKENS, _V_TOKENS))
 
     assert str(raised.value).startswith("[dgxm:P]")
+
+
+@pytest.mark.parametrize(("ring", "guide"), [
+    pytest.param(2, _guide_mask(_V_TOKENS, 2, 0.7), id="attenuated guide on ring"),
+    pytest.param(1, torch.zeros(1, 1, _V_TOKENS, _V_TOKENS), id="unknown mask"),
+])
+def test_a_mask_refusal_names_the_one_gpu_run(monkeypatch, sp, ring, guide):
+    """An audio and video latent never runs on 'single' above one GPU, where it is dp."""
+    _stub_ring(monkeypatch, ring)
+    with pytest.raises(UnsupportedModelError) as raised:
+        _drive_ltxav(monkeypatch, sp, 0, torch.zeros(1, _V_TOKENS, _FEAT),
+                     torch.zeros(1, _A_TOKENS, _FEAT), None, guide=guide)
+    assert "topology 'single' (mode=local with gpus_per_host=1)" in str(raised.value)
 
 
 def test_the_video_only_model_carries_the_same_guide_bias(monkeypatch, sp):

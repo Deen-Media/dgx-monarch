@@ -153,7 +153,7 @@ const library = async (expose: Record<string, string>) =>
   componentLogic(
     LIBRARY,
     {
-      allRecords: {},
+      snapshot: { records: {} },
       draft: { ...emptyDraft(), project_id: 'mine' },
       selected: null,
       activeJobs: [],

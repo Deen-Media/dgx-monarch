@@ -209,14 +209,17 @@ def _run_locked(
         return 2
     if not observed:
         print(
-            "refusing to update: a driver probe never answered, or answered with an "
+            "refusing to update: a driver probe never answered, was refused at the "
+            "address of a ComfyUI that runs (still starting, or in a container that "
+            "publishes another port), or answered with an "
             "HTTP error that does not show the pack absent (such as 401, 403 or a "
             "server error), from another address, or with a body that is not JSON, "
-            "so driver activity is unknown "
+            "or the process list could not be read in full, so driver activity is unknown "
             "(activity_unknown). A driver this run could not see would keep old "
             "Python modules while restarted workers load new ones. Rerun `dgxm "
             "update` once every probed ComfyUI port answers plainly (the local ports "
-            "and any --host), or stop ComfyUI first.",
+            "and any --host), or stop ComfyUI first; `pgrep -af main.py` lists one "
+            "that is still running.",
             file=sys.stderr,
         )
         return probe_certainty.UNKNOWN_EXIT
@@ -315,14 +318,15 @@ def _run_locked(
             print("worker torchmonarch pin install failed; workers were not restarted", file=sys.stderr)
             return 1
         config_args = ["--config", str(config.source)] if config.source else []
-        if subprocess.run(
-            _installed_command(repo, [*config_args, "restart"], expected_source_manifest), text=True
-        ).returncode:
-            return 1
-        doctor = subprocess.run(
-            _installed_command(repo, [*config_args, "doctor"], expected_source_manifest), text=True
-        )
-        return 0 if doctor.returncode == 0 else 1
+        for verb in ("restart", "doctor"):
+            code = subprocess.run(
+                _installed_command(repo, [*config_args, verb], expected_source_manifest), text=True).returncode
+            if code == probe_certainty.UNKNOWN_EXIT or code < 0:
+                # Exit 1 all the same: from here on 75 would tell Studio that nothing was changed.
+                print(f"the update is installed, but its {verb} is not confirmed; read `dgxm status` before you "
+                      "run the update again", file=sys.stderr)
+            if code:
+                return 1
     return 0
 
 

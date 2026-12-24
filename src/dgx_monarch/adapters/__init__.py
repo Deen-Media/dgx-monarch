@@ -99,6 +99,18 @@ def cfg_cond_padding_for(family: str) -> str:
     return next((a.cfg_cond_padding for a in ADAPTERS if a.family == family), "none")
 
 
+def cfg_list_rule_for(family: str) -> str:
+    """How the adapter that answers ``family`` takes prompts of different length on cfg2:
+    its pad rule, or cfg_list_plan.PER_COND where it never pads them."""
+    from . import cfg_list_plan
+    from .cfg_parallel import cfg_dispatches_per_cond
+
+    adapter = next((a for a in ADAPTERS if a.family == family), None)
+    if adapter is not None and cfg_dispatches_per_cond(adapter):
+        return cfg_list_plan.PER_COND
+    return cfg_cond_padding_for(family)
+
+
 def family_supports_dual_model_cfg(family: str) -> bool:
     """Whether a family runs the dm-cfg2 split guider (grant carried by its adapter)."""
     return family in DUAL_MODEL_CFG_FAMILIES

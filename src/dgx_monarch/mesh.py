@@ -510,7 +510,9 @@ def get_mesh(
                 mesh_factory.begin_creation_cleanup(
                     cleanup_claim, fleet_handoff, reserve_transport=True)
             from .monarch_launch import prepare_driver, restore_driver
-            # Admit before recycling: a config edit the driver refuses keeps the working fleet.
+            # Admit before recycling: a config edit the attach or the driver refuses keeps the working fleet.
+            if use_cluster and (refused := mesh_attach.settings_refusal(config, _TRANSPORT_BIND)):
+                raise MeshAttachError(refused)
             previous_admission = prepare_driver(config)
             if old is not None:
                 driver_exit.refuse_new_call()  # no new stop once the driver is exiting

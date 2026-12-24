@@ -131,11 +131,13 @@ def skip_layer_guidance_refusal_reason(
         return ("Skip Layer Guidance (DGX Monarch) runs the conditional and unconditional "
                 "passes as two separate model calls on every step in its window, and "
                 "cfg-parallel can split only a call that carries both; set the Init "
-                f"topology to {keep} to keep the skip.")
+                f"topology to {keep} to keep the skip (for a batch of one, single "
+                "needs mode=local with gpus_per_host=1).")
     if sp > 1 and not family_honours:
         return ("Skip Layer Guidance (DGX Monarch) reaches a sequence-parallel render only "
                 "through the family's sharded forward, and dgx-monarch has shown that only "
                 f"for moss_image; {family}'s sharded forward could render without the skip "
                 "and report nothing; set the Init topology to single or dp2, where ComfyUI's "
-                "own forward runs, to keep the skip.")
+                "own forward runs, to keep the skip (for a batch of one, single needs "
+                "mode=local with gpus_per_host=1).")
     return None

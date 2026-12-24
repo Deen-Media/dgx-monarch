@@ -172,11 +172,11 @@ DISPATCH_EXCLUDED = frozenset({"cfg"})  # sp stays: a rank holds part of its con
 def plan_for_call(plan: SharedScalePlan) -> SharedScalePlan:
     """Omit CFG reduction when each rank runs an independent stock cond call.
 
-    This applies to per-cond dispatch and to families whose CFG-pad forward
-    restores stock inputs when the original pair would not fold. Only those
-    families record ``cfg_pair_folds``. Reducing across CFG in these cases
-    would combine activation maxima that stock computes separately; retain
-    any SP reduction within each call.
+    This applies to per-cond dispatch and to a split call of a family whose
+    CFG-pad forward restores stock inputs, where the conditionings in that call
+    would not fold on one GPU (``cfg_scale_calls.split_call`` records it for each
+    call). Reducing across CFG in these cases would combine activation maxima
+    that stock computes separately; retain any SP reduction within each call.
     """
     if not plan.reducers:
         return plan
@@ -429,7 +429,8 @@ CHROMA_MEASUREMENT = (
     "1-step NRMS 0.120 on uly2 and 0.129 on cfg2 with the shared scale on, "
     "0.131 and 0.134 without it, against a bf16 baseline of 0.032, floor 0.10, "
     "measured 2026-09-05")
-REMEDY = ("a single or dp topology, where no scale depends on the shard, or "
+REMEDY = ("a single or dp topology, where no scale depends on the shard "
+          "(for a batch of one, single needs mode=local with gpus_per_host=1), or "
           "render this model from an fp8, mxfp8 or int8 artifact, whose "
           "activation scales do not depend on the shard either.")
 
@@ -444,18 +445,18 @@ def _refusal_text(coverage: ScaleCoverage) -> str:
                 f"render: {CHROMA_MEASUREMENT}. The rest of that gap is not "
                 f"explained yet. Use {REMEDY}")
     # The off switch is named only when it is the cause: an operator who never
-    # set it would go hunting for it, and nobody can edit a layer out of a
-    # checkpoint.
-    first = (f"Turn the shared scale back on ({ENABLE_ARG} = true in "
-             "worker_args, or the key removed), or use"
-             if not coverage.enabled else "Use")
+    # set it would go hunting for it. It follows what works, as a remark: this
+    # refusal stands with it on.
+    switch = (f" The shared scale is off here; {ENABLE_ARG} = true in worker_args, or the key "
+              "removed, turns it back on and does not clear this refusal."
+              if not coverage.enabled else "")
     return (f"{coverage.declined} nvfp4 layer(s) of this {family} render would "
             "quantize their activations against a scale each rank computes from "
             "its own shard, which is measured wrong math: the rank that misses "
             "the outlier picks a scale about twenty times too small. The shared "
             f"scale removes that term and {family} still reads past the floor "
             f"with it on ({CHROMA_MEASUREMENT}), so this topology is refused "
-            f"either way. {first} {REMEDY}")
+            f"either way. Use {REMEDY}{switch}")
 
 
 @torch.compiler.disable

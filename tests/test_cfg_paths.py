@@ -2,11 +2,14 @@
 records, the stamped trim of the Worker's pad, the wrapper's batch slicing on
 both split seams, the per-cond dispatch, and the nvfp4 shared scale on the two
 cfg paths."""
+import functools
+import types
+
 import pytest
 import torch
 
 from dgx_monarch.actor.sampling import equalize_cond_lengths
-from dgx_monarch.adapters import cfg_dispatch, cfg_pad_rows
+from dgx_monarch.adapters import cfg_dispatch, cfg_list_plan, cfg_pad_rows, cfg_scale_calls, cfg_step
 from dgx_monarch.adapters.base import UnsupportedModelError
 from dgx_monarch.adapters.cfg_parallel import (
     _leading_batch,
@@ -18,8 +21,8 @@ from dgx_monarch.adapters.pixeldit import Ideogram4Adapter
 
 @pytest.fixture(autouse=True)
 def _cfg_pair_folds_starts_true():
-    """equalize_cond_lengths records a fold fact as a side effect, so every
-    test here starts and ends at the default, whatever an earlier one recorded."""
+    """Every test here starts and ends at the default fold fact, whatever an
+    earlier one recorded."""
     cfg_dispatch.record_cfg_pair_lengths([])
     yield
     cfg_dispatch.record_cfg_pair_lengths([])
@@ -263,37 +266,89 @@ def test_equalize_pad_mask_aligns_joint_extent_on_odd_grids():
     assert list(out_pos[0][1]["attention_mask"].shape) == [1, 1, padded + grid]
 
 
-def test_equalize_hunyuan_mask_is_text_only_and_additive():
-    pos, neg = _cond(9, batch=2), _cond(4, batch=2)
-    out_pos, out_neg = equalize_cond_lengths(
-        _FakeAdapter("pad+text-mask"), pos, neg, torch.zeros(2, 4, 8, 8)
-    )
-    pos_mask = out_pos[0][1]["attention_mask"]
-    neg_mask = out_neg[0][1]["attention_mask"]
-    assert list(pos_mask.shape) == [2, 16]  # aligned to a multiple of 8
-    assert list(neg_mask.shape) == [2, 16]
-    assert float(pos_mask[:, :9].abs().sum()) == 0.0
-    assert bool((pos_mask[:, 9:] < -1e30).all())
-    assert float(neg_mask[:, :4].abs().sum()) == 0.0
-    assert bool((neg_mask[:, 4:] < -1e30).all())
-    assert "attention_mask_img_shape" not in out_neg[0][1]
-
-
-@pytest.mark.parametrize("extra", ["conditioning_byt5small", "clip_vision_output"])
-def test_equalize_hunyuan_rejects_extended_text_with_asymmetric_qwen(extra):
-    pos, neg = _cond(9), _cond(4)
-    neg[0][1][extra] = object()
-    with pytest.raises(UnsupportedModelError, match="wrong width"):
-        equalize_cond_lengths(
-            _FakeAdapter("pad+text-mask"), pos, neg, torch.zeros(1, 4, 8, 8)
-        )
-
-
 def test_equalize_respects_existing_mask():
     pos = [[torch.ones(1, 9, 8), {"attention_mask": torch.zeros(1, 1, 9)}]]
     neg = _cond(4)
     out_pos, out_neg = equalize_cond_lengths(_FakeAdapter("pad+mask"), pos, neg, torch.zeros(1, 4, 8, 8))
     assert out_pos is pos and out_neg is neg
+
+
+@pytest.mark.parametrize("rule", ["pad", "pad+mask"])
+def test_equalize_leaves_a_pair_with_a_controlnet_unpadded(rule):
+    """ComfyUI hands a ControlNet the text of the call it makes, pad rows included,
+    before the family's forward can cut them (tests/test_cfg2_control_pairs_comfy.py
+    runs it). Apply ControlNet sets it on both sides, or on the prompt alone with
+    word that the negative gets it too, or an entry among several has one."""
+    restores = rule == "pad+mask"  # with "pad" it also stamps, which needs comfy
+    adapter, latent, control = _FakeAdapter(rule, restores_stock_call=restores), torch.zeros(1, 4, 8, 8), object()
+    for on_prompt, on_negative, on_second in ((control, control, None), (control, None, None),
+                                              (None, None, control)):
+        pos, neg = _cond(9), [*_cond(4), *_cond(6)]
+        for entry, value in zip([*pos, *neg], (on_prompt, on_negative, on_second), strict=True):
+            entry[1]["control"] = value
+        out_pos, out_neg = equalize_cond_lengths(adapter, pos, neg, latent)
+        assert out_pos is pos and out_neg is neg
+    pos, neg = _cond(9), _cond(4)
+    neg[0][1]["control"] = None  # the key alone is no ControlNet
+    out_pos, out_neg = equalize_cond_lengths(adapter, pos, neg, latent)
+    assert out_pos[0][0].shape == out_neg[0][0].shape
+
+
+def test_a_masked_list_left_as_it_came_shares_the_scale_of_comfyuis_calls():
+    pos, neg = [*_cond(9), *_cond(4)], [*_cond(9), *_cond(9)]
+    pos[0][1]["attention_mask"] = torch.zeros(1, 1, 9)
+    adapter = _FakeAdapter("pad+mask", restores_stock_call=True)
+    out_pos, out_neg = equalize_cond_lengths(adapter, pos, neg, torch.zeros(1, 4, 8, 8))
+    assert out_pos is pos and out_neg is neg
+
+
+# What ComfyUI joins or schedules a conditioning by, beside its text rows and a ControlNet.
+_JOINED_BY = {"hooks": object(), "default": True, "area": (8, 8, 0, 0), "start_percent": 0.2,
+              "end_percent": 0.5, "clip_start_percent": 0.2, "clip_end_percent": 0.5}
+
+
+@pytest.mark.parametrize("rule", ["pad", "pad+mask"])
+def test_equalize_leaves_two_sides_of_the_same_lengths_as_they_came(rule):
+    """Two combined prompts of 9 and 4 rows against a zeroed copy, in either order: ComfyUI
+    makes one call of each length, which the ranks split (tests/test_cfg2_control_pairs_comfy.py
+    runs it). An entry more, or something on one side alone, can leave a call that does not
+    split, so such a list is padded as before."""
+    adapter, latent = _FakeAdapter(rule, restores_stock_call=rule == "pad+mask"), torch.zeros(1, 4, 8, 8)
+    for lengths in ((9, 4), (4, 9)):
+        for on_both in ({}, _JOINED_BY):
+            pos, neg = [*_cond(9), *_cond(4)], [entry for rows in lengths for entry in _cond(rows)]
+            for entry in (*pos, *neg):
+                entry[1].update(on_both)
+            out_pos, out_neg = equalize_cond_lengths(adapter, pos, neg, latent)
+            assert out_pos is pos and out_neg is neg
+    # A distilled guidance or a pooled vector on one side alone changes no call.
+    pos, neg = [*_cond(9), *_cond(4)], [*_cond(9), *_cond(4)]
+    pos[0][1].update(guidance=3.5, pooled_output=torch.zeros(1, 8))
+    out_pos, out_neg = equalize_cond_lengths(adapter, pos, neg, latent)
+    assert out_pos is pos and out_neg is neg
+    for other in ((9, 9, 4), (4, 4, 9), (9,), (9, 5)):
+        out_pos, out_neg = equalize_cond_lengths(
+            adapter, [*_cond(9), *_cond(4)], [entry for rows in other for entry in _cond(rows)], latent)
+        assert len({entry[0].shape[1] for entry in (*out_pos, *out_neg)}) == 1
+    bounded_mask = {"mask": torch.ones(1, 8, 8), "set_area_to_bounds": True}
+    gligen = {"gligen": ("position", object(), [])}   # ComfyUI never joins two entries with one
+    reference = {"reference_latents": [torch.zeros(1, 16, 8, 8)]}   # nor one with a reference and one without
+    wider = {"reference_latents": [torch.zeros(1, 16, 8, 16)]}
+    index, offset = ({**reference, "reference_latents_method": method} for method in ("index", "offset"))
+    early, late = {"start_percent": 0.0, "end_percent": 0.5}, {"start_percent": 0.5, "end_percent": 1.0}
+    # A CLIP hook schedule gives every entry both ends, and only their values differ.
+    first, second = ({"clip_start_percent": start, "clip_end_percent": end} for start, end in ((0.0, 0.5), (0.5, 1.0)))
+    for on_pos, on_neg in (*((({key: value},) * 2, ({}, {})) for key, value in _JOINED_BY.items()),
+                           ((bounded_mask,) * 2, ({}, {})), ((gligen,) * 2, (gligen,) * 2),
+                           ((reference, {}), ({}, reference)), ((reference,) * 2, (wider,) * 2),
+                           ((index, offset), (offset, index)), ((first, second), (second, first)),
+                           # at every step one side runs nine rows and the other four
+                           ((early, late), (late, early))):
+        pos, neg = [*_cond(9), *_cond(4)], [*_cond(9), *_cond(4)]
+        for entry, extras in zip((*pos, *neg), (*on_pos, *on_neg), strict=True):
+            entry[1].update(extras)
+        out_pos, out_neg = equalize_cond_lengths(adapter, pos, neg, latent)
+        assert len({entry[0].shape[1] for entry in (*out_pos, *out_neg)}) == 1, (on_pos, on_neg)
 
 
 def test_equalize_none_rule_is_identity():
@@ -354,28 +409,156 @@ def test_record_cfg_pair_lengths_checks_every_length_against_the_first():
     assert cfg_dispatch.cfg_pair_folds() is True
 
 
-def test_equalize_records_the_fold_fact_from_the_original_lengths():
-    """The decision reads the lengths before any pad, not the padded shapes
-    the family rule produces: a pad that makes 100/28 read as 100/100 must
-    not make this read True."""
-    trimmer = _FakeAdapter("pad+mask", restores_stock_call=True)
-    equalize_cond_lengths(trimmer, _cond(100), _cond(28), torch.zeros(1, 4, 8, 8))
-    assert cfg_dispatch.cfg_pair_folds() is False
-    equalize_cond_lengths(trimmer, _cond(44), _cond(44), torch.zeros(1, 4, 8, 8))
+def _nvfp4_model():
+    """A model with one NVFP4 Linear that shares its activation scale over the cfg ranks."""
+    from dgx_monarch.adapters import quant_activation_scale
+
+    model = torch.nn.Module()
+    coverage = quant_activation_scale.ScaleCoverage(
+        family="fake", reducers=("cfg",), wrapped=1, declined=0, shard_dependent=1, enabled=True)
+    setattr(model, quant_activation_scale.COVERAGE_ATTR, coverage)
+    return model
+
+
+def _stamped(*rows):
+    return {"context": torch.zeros(len(rows), max(rows), 4), cfg_pad_rows.TEXT_ROWS: torch.tensor(rows)}
+
+
+def _folds(adapter, arguments, model=None, world=2):
+    """What a split call's layers read of it, and that nothing of it stays behind."""
+    with cfg_scale_calls.split_call(model or _nvfp4_model(), adapter, arguments, world):
+        folds = cfg_dispatch.cfg_pair_folds()
     assert cfg_dispatch.cfg_pair_folds() is True
+    return folds
+
+
+def test_a_padded_call_shares_a_scale_where_one_gpu_makes_one_call_of_it():
+    """The lengths are those before the pad, of the conditionings in this very call: ComfyUI
+    joins equal lengths and no others, a length and its double included."""
+    adapter = _FakeAdapter("pad", restores_stock_call=True)
+    assert _folds(adapter, _stamped(44, 44)) is True
+    assert _folds(adapter, {"context": torch.zeros(2, 44, 4)}) is True    # not padded
+    for rows in ((100, 28), (48, 24), (40, 40, 24, 24)):
+        assert _folds(adapter, _stamped(*rows)) is False, rows
+    for rows in ((40, 24, 24, 40), (40, 24, 32, 32), (40, 40, 40, 24)):
+        with pytest.raises(UnsupportedModelError, match="this NVFP4 file") as caught:
+            _folds(adapter, _stamped(*rows))
+        assert "[dgxm:P]" in str(caught.value)
+        assert _folds(adapter, _stamped(*rows), torch.nn.Module()) is True   # no layer shares a scale
+    # Three ranks, two of them with halves of one call: a scale over all three is not that call's.
+    with pytest.raises(UnsupportedModelError, match="this NVFP4 file"):
+        _folds(adapter, _stamped(40, 40, 24), world=3)
+
+
+def _cond_of(kind, **extras):
+    """A conditioning as ComfyUI's cond batch holds it: two of one ``kind`` may share a call."""
+    same = types.SimpleNamespace(cond=kind, process_cond=lambda **_kw: same,
+                                 can_concat=lambda other: other.cond == kind)
+    return {"model_conds": {"c_crossattn": same}, **extras}
+
+
+def _padded_cond(kind, rows, **extras):
+    item, count = _cond_of(kind, **extras), torch.tensor([rows])
+    item["model_conds"][cfg_pad_rows.TEXT_ROWS] = types.SimpleNamespace(
+        cond=count, process_cond=lambda **_kw: item["model_conds"][cfg_pad_rows.TEXT_ROWS],
+        can_concat=lambda _other: True)
+    return item
+
+
+def test_a_dispatched_step_shares_no_scale_where_a_rank_would_hold_several_calls():
+    """On the per-cond dispatch a rank keeps its own scales. That is one GPU's only where the
+    rank's calls are, so any other step refuses for a file that shares scales, and for no other."""
+    one, x = _cond_of("one"), torch.zeros(1, 4, 8, 8)
+    length_of = functools.partial(cfg_scale_calls.text_length, _FakeAdapter("pad", restores_stock_call=True))
+
+    def refused(*running):
+        return not cfg_scale_calls.ranks_run_own_calls(None, list(running), x, 2, length_of)
+
+    # A default mark or gligen boxes: which calls ComfyUI makes is not read. One conditioning
+    # a rank is a call of its own, and more may not be.
+    unread = {"default": True}
+    assert not refused([_cond_of("one", **unread)], [_cond_of("two")])
+    assert refused([one, _cond_of("two", **unread)], [_cond_of("three")])      # on one rank
+    assert refused([_cond_of("one", **unread)], [_cond_of("two"), _cond_of("three")])  # and beside it
+    assert refused([one, _cond_of("two", **unread)], [])  # the timestep range of the other side has ended
+    # The pad made one call of two lengths, where one GPU makes a call a length.
+    first, second = ([_padded_cond(side, rows) for rows in (40, 24)] for side in ("one", "two"))
+    assert refused(first, second)
+    for shares, answer in ((True, cfg_step.SCALE), (False, None)):  # and no other file refuses it
+        assert cfg_step.step(None, [first, second], x, cfg_step.Rules(None, 2, False, shares, False),
+                             length_of).refused == answer
+    assert not refused([_padded_cond("one", 40), _padded_cond("one", 40)], [_padded_cond("two", 24)] * 2)
+
+
+def test_a_split_call_refuses_the_step_where_a_rank_would_hold_two_lengths():
+    """A list with a hook keeps its pad, so ComfyUI makes one call of all four entries. Split
+    in two it gives a rank two lengths, for which one GPU takes two scales."""
+    x, rules = torch.zeros(1, 4, 8, 8), cfg_step.Rules(None, 2, False, True, False)
+    length_of = functools.partial(cfg_scale_calls.text_length, _FakeAdapter("pad", restores_stock_call=True))
+
+    def step(prompts, negatives, rules=rules):
+        running = [[_padded_cond("one", rows) for rows in side] for side in (prompts, negatives)]
+        return cfg_step.step(None, running, x, rules, length_of)
+
+    assert step((40, 24), (40, 32)) == cfg_step.Step(False, cfg_step.SCALE)
+    assert step((40, 24), (40, 32), rules._replace(shares_scale=False)) == cfg_step.Step(False)
+    assert step((40, 40), (24, 24)) == step((40, 40), (40, 40)) == cfg_step.Step(False)
+
+
+def test_two_hook_groups_refuse_the_dispatch_only_where_the_ranks_share_the_weights():
+    """ComfyUI patches a group into the weights before its call. Under fsdp the ranks hold
+    parts of one set of weights, and each would patch another group into them."""
+    first, second = object(), object()
+    running = [[_cond_of(side, hooks=group) for group in (first, second)] for side in ("one", "two")]
+    for sharded, refused in ((True, cfg_step.HOOK_GROUPS), (False, None)):
+        rules = cfg_step.Rules(None, 2, sharded, False, False)
+        assert cfg_step.step(None, running, torch.zeros(1, 4, 8, 8), rules, lambda _item: None) == (
+            cfg_step.Step(True, refused))
+
+
+def test_chromas_padded_call_is_read_from_its_mask():
+    trimmer, latent = _FakeAdapter("pad+mask", restores_stock_call=True), torch.zeros(1, 4, 8, 8)
+    for rows, folds in (((100, 28), False), ((44, 22), False), ((44, 44), True)):
+        sides = equalize_cond_lengths(trimmer, _cond(rows[0]), _cond(rows[1]), latent)
+        arguments = {"context": torch.cat([side[0][0] for side in sides])}
+        if "attention_mask" in sides[0][0][1]:
+            arguments["attention_mask"] = torch.cat([side[0][1]["attention_mask"] for side in sides])
+        assert _folds(trimmer, arguments) is folds, rows
 
 
 @pytest.mark.parametrize("rule", ["none", "pad", "pad+mask"])
 def test_a_family_that_keeps_the_pad_keeps_the_shared_scale(rule):
     """Only a family whose cfg-pad forward trims back to stock's own call
-    reads the original pair's fold. One that kept the pad would run every cfg
-    rank on the padded batch, which no single-GPU call makes either, so its
-    fold fact stays true and it keeps the cfg reducer. A family that pads
-    nothing (Flux, LongCat) leaves an unequal pair to the per-cond dispatch,
-    which drops the reducer itself."""
-    latent = None if rule == "none" else torch.zeros(1, 4, 8, 8)
-    equalize_cond_lengths(_FakeAdapter(rule), _cond(100), _cond(28), latent)
-    assert cfg_dispatch.cfg_pair_folds() is True
+    reads the lengths before the pad. One that kept the pad would run every cfg
+    rank on the padded batch, which no single-GPU call makes either, so it keeps
+    the cfg reducer. A family that pads nothing (Flux, LongCat) leaves an unequal
+    pair to the per-cond dispatch, which drops the reducer itself."""
+    adapter = _FakeAdapter(rule)
+    pos, neg = equalize_cond_lengths(adapter, _cond(100), _cond(28), torch.zeros(1, 4, 8, 8))
+    if rule == "none":
+        assert (pos[0][0].shape[1], neg[0][0].shape[1]) == (100, 28)
+        return
+    arguments = {"context": torch.cat([pos[0][0], neg[0][0]])}
+    if rule == "pad+mask":
+        arguments["attention_mask"] = torch.cat([pos[0][1]["attention_mask"], neg[0][1]["attention_mask"]])
+    assert _folds(adapter, arguments) is True
+
+
+def test_a_list_keeps_comfyuis_calls_where_nvfp4_layers_share_a_scale(monkeypatch):
+    """The pad would put several of ComfyUI's calls in one. A pair of one prompt a side keeps
+    it, and so does an entry that cfg2 refuses without it."""
+    from dgx_monarch.adapters import cfg_scale_calls
+
+    def padded(pos, neg, scale_shared=True):
+        monkeypatch.setattr(cfg_scale_calls, "shares_scale", lambda _model: scale_shared)
+        return not cfg_scale_calls.keeps_own_calls(object(), pos, neg)
+
+    assert not padded([*_cond(9), *_cond(4)], _cond(6)) and not padded(_cond(9), [*_cond(9), *_cond(4)])
+    assert padded([*_cond(9), *_cond(4)], _cond(6), scale_shared=False) and padded(_cond(9), _cond(4))
+    for key, value in (("hooks", object()), ("default", True), ("gligen", ("position", object(), []))):
+        held = [*_cond(9), *_cond(4)]
+        held[0][1][key] = value
+        assert padded(held, _cond(6)), key
 
 
 def test_the_measured_trimming_families_declare_it():
@@ -398,9 +581,9 @@ def test_the_measured_trimming_families_declare_it():
         assert cls.cfg_pad_restores_stock_call is False, cls.__name__
 
 
-def test_both_ranks_derive_the_fold_fact_from_the_shipped_conds_alone(monkeypatch):
-    """Rank replicated: the fact comes only from lengths every rank's request
-    carries, never from this rank's own identity."""
+def test_both_ranks_derive_the_fold_fact_from_the_whole_call_alone(monkeypatch):
+    """Rank replicated: the fact comes only from the call every rank holds
+    before the split, never from this rank's own identity."""
     import dgx_monarch.adapters.base as base
 
     def _boom(*_a, **_k):
@@ -410,13 +593,8 @@ def test_both_ranks_derive_the_fold_fact_from_the_shipped_conds_alone(monkeypatc
     monkeypatch.setattr(base, "sp_rank", _boom, raising=False)
     monkeypatch.setattr(base, "cfg_world", _boom, raising=False)
 
-    pos, neg = _cond(100), _cond(28)
-    seen = set()
-    for _rank in (0, 1):
-        equalize_cond_lengths(_FakeAdapter("pad+mask", restores_stock_call=True),
-                              pos, neg, torch.zeros(1, 4, 8, 8))
-        seen.add(cfg_dispatch.cfg_pair_folds())
-    assert seen == {False}
+    adapter = _FakeAdapter("pad", restores_stock_call=True)
+    assert {_folds(adapter, _stamped(100, 28)) for _rank in (0, 1)} == {False}
 
 
 # The forward cuts the Worker's pad by each entry's stamped row count
@@ -735,6 +913,48 @@ def test_options_inside_a_renamed_variadic_are_checked_and_sliced_as_options(mon
     wrapper(Executor(), torch.zeros(2, 4), transformer_options=options)
     assert seen[0]["transformer_options"]["cond_or_uncond"] == [0]
     assert torch.equal(seen[0]["transformer_options"]["sigmas"], torch.tensor([3.0, 3.0]))
+
+
+@pytest.mark.parametrize("rank", [0, 1])
+@pytest.mark.parametrize(("conds", "latents"), [(2, 1), (2, 2), (4, 1)])
+def test_each_rank_gets_the_prefix_cache_slots_of_its_own_conditionings(
+        monkeypatch, conds, latents, rank):
+    """ComfyUI's writable prefix cache holds one slot per conditioning, whatever the
+    latent batch: a rank handed every slot fails when the forward splits its rows by them."""
+    import dgx_monarch.adapters.cfg_parallel as cfg_parallel
+
+    monkeypatch.setattr(cfg_parallel, "cfg_world", lambda: 2)
+    monkeypatch.setattr(cfg_parallel, "cfg_rank", lambda: rank)
+    monkeypatch.setattr(cfg_parallel, "_all_gather_cfg", lambda local: local)
+    seen: list = []
+
+    class Executor:
+        class_obj = None
+
+        def original(self, x, context, transformer_options=None, prefix_cache=None, **kwargs):
+            raise AssertionError("signature only")
+
+        def __call__(self, x, context, transformer_options=None, prefix_cache=None, **kwargs):
+            seen.append((x, context, transformer_options, prefix_cache))
+            return x
+
+    device = torch.device("cpu")
+    # A slot is a module list, as comfy's PrefixCacheSlot is: one entry a block.
+    slots = [torch.nn.ModuleList([torch.nn.Identity()]) for _ in range(conds)]
+    rows = torch.arange(conds * latents).reshape(-1, 1)
+    options = {"cond_or_uncond": list(range(conds)), "uuids": list(range(conds))}
+    wrapper = make_cfg_parallel_wrapper(_ApplyModelSeamAdapter())
+    wrapper(Executor(), rows, rows.clone(), options, prefix_cache={device: slots})
+    x, context, local_options, cache = seen[0]
+    mine = list(range(conds))[rank * conds // 2:(rank + 1) * conds // 2]
+    assert local_options["cond_or_uncond"] == mine
+    assert x[:, 0].tolist() == context[:, 0].tolist() == [
+        cond * latents + row for cond in mine for row in range(latents)]
+    assert list(cache) == [device] and len(cache[device]) == len(mine)
+    assert all(got is slots[cond] for got, cond in zip(cache[device], mine, strict=True))
+    # A step that ComfyUI admitted no cache for hands none on.
+    wrapper(Executor(), rows, rows.clone(), options, prefix_cache=None)
+    assert seen[1][3] is None
 
 
 def test_install_is_idempotent_across_a_reload(monkeypatch):
@@ -1310,3 +1530,115 @@ def test_three_conds_on_two_ranks_leave_the_cfg_group_nothing_to_wait_on(
             2, rank, inner=_ScaledCondBatch(tree.proj))
         counts.append(applied.count("cfg"))
     assert counts == [0, 0]
+
+
+def _prefix_cached_call(monkeypatch, *, slot, peer, device="auto", nvfp4=True):
+    """One batched call with the writable prefix cache on rank 0 of a cfg pair:
+    the cache its forward got, and what it exchanged with the peer before it."""
+    import sys
+    import types
+
+    import dgx_monarch.adapters.cfg_parallel as cfg_parallel
+
+    packages = [types.ModuleType(name) for name in (
+        "comfy", "comfy.ldm", "comfy.ldm.qwen_image21", "comfy.ldm.qwen_image21.model")]
+    packages[-1].prefix_cache_key = lambda x, context, refs, slots: context.float()
+    for package in packages:
+        monkeypatch.setitem(sys.modules, package.__name__, package)
+    model, _coverage = _scaled_tree({"cfg": 2} if nvfp4 else {}, {"cfg": lambda tensor: tensor})
+    exchanged, seen = [], []
+
+    def gather(local):
+        if local.dtype != torch.bool:
+            return local   # the predictions
+        exchanged.append(local.tolist())
+        return torch.cat([local, torch.tensor(peer)])
+
+    monkeypatch.setattr(cfg_parallel, "cfg_world", lambda: 2)
+    monkeypatch.setattr(cfg_parallel, "cfg_rank", lambda: 0)
+    monkeypatch.setattr(cfg_parallel, "_all_gather_cfg", gather)
+
+    class Executor:
+        class_obj = model
+
+        def original(self, x, context, transformer_options=None, prefix_cache=None, **kwargs):
+            raise AssertionError("signature only")
+
+        def __call__(self, x, context, transformer_options=None, prefix_cache=None, **kwargs):
+            seen.append(prefix_cache)
+            return x
+
+    x, context = torch.zeros(2, 4), torch.tensor([[1.0, 2.0], [3.0, 4.0]])
+    options = {"cond_or_uncond": [0, 1], "uuids": ["cond", "uncond"],
+               "qwen_image21_cache": {"device": device, "dtype": "default"}}
+    cache = {} if slot is None else {"prefix_cache": {x.device: [slot, object()]}}
+    make_cfg_parallel_wrapper(_ApplyModelSeamAdapter())(Executor(), x, context, options, **cache)
+    return seen[0], exchanged
+
+
+class _Slot:
+    """comfy's PrefixCacheSlot, reduced to its key and the rows it holds."""
+
+    cache_shape = (1,)
+
+    def __init__(self, key):
+        self.key = None if key is None else torch.tensor([key])
+
+
+_FILLED, _STALE = [1.0, 2.0], [5.0, 6.0]
+
+
+@pytest.mark.parametrize(("key", "peer", "reused"), [
+    (_FILLED, [True, True], True),
+    (_FILLED, [True, False], False),   # the peer's side of a scheduled prompt changed
+    (_STALE, [True, True], False),     # this rank's side did
+    (None, [True, True], False),
+])
+def test_nvfp4_cfg_ranks_reuse_a_prefix_only_when_both_hold_it(monkeypatch, key, peer, reused):
+    """A fill calls each block twice, and each call of an NVFP4 Linear all-reduces over
+    the cfg pair: a rank that reuses its slot beside a filling peer would leave it waiting."""
+    slot = _Slot(key)
+    cache, exchanged = _prefix_cached_call(monkeypatch, slot=slot, peer=peer)
+    assert exchanged == [[True, key == _FILLED]]
+    assert list(cache.values()) == [[slot]]
+    assert (slot.key is not None) is reused
+
+
+@pytest.mark.parametrize(("key", "peer"), [(_FILLED, [False, False]), ("none", [True, True]),
+                                           ("none", [False, False])])
+def test_nvfp4_cfg_ranks_go_without_a_prefix_cache_only_one_of_them_admits(monkeypatch, key, peer):
+    """ComfyUI admits the cache by the memory of its own box. A rank without one calls
+    each block once at every step, so its peer drops the cache it holds."""
+    slot = None if key == "none" else _Slot(key)
+    cache, exchanged = _prefix_cached_call(monkeypatch, slot=slot, peer=peer)
+    assert cache is None
+    assert exchanged == [[slot is not None, slot is not None]]
+
+
+@pytest.mark.parametrize(("device", "nvfp4"), [("off", True), ("gpu", True), ("cpu", True),
+                                               ("auto", False)])
+def test_no_prefix_exchange_where_the_writable_cache_sets_no_collective(monkeypatch, device, nvfp4):
+    """ComfyUI admits the writable cache for the device auto alone, and only Linears
+    that share an activation scale run a collective inside the forward."""
+    slot = _Slot(_FILLED)
+    cache, exchanged = _prefix_cached_call(
+        monkeypatch, slot=slot, peer=[False, False], device=device, nvfp4=nvfp4)
+    assert exchanged == [] and list(cache.values()) == [[slot]] and slot.key is not None
+
+
+@pytest.mark.parametrize("swapped", [False, True], ids=["the prompts", "the negatives"])
+def test_a_dispatched_step_refuses_alike_where_one_rank_would_hold_two_lengths(swapped):
+    """With free memory for two of three padded entries the ranks run their own calls, and
+    Chroma's forward cuts one length off a call. That stops the rank of one side only, so both
+    ranks must refuse, or the other waits in the gather."""
+    def entry(rows):
+        return {"rows": rows, "model_conds": {"c_crossattn": cfg_list_plan._Input(0, lambda *_both: True)}}
+
+    def step(*two):
+        sides = [[entry(rows) for rows in two], [entry(32)]]
+        return cfg_step.step(cfg_list_plan._Holds(2), sides[::-1] if swapped else sides,
+                             torch.zeros(1, 4, 8, 8), cfg_step.Rules(None, 2, False, False, True),
+                             lambda cond: cond["rows"])
+
+    assert step(40, 24) == cfg_step.Step(True, cfg_step.LENGTHS)
+    assert step(40, 40) == cfg_step.Step(True)

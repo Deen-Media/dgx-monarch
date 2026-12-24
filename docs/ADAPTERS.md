@@ -25,7 +25,7 @@ class MyFamilyAdapter(Adapter):
 ```
 
 The three `cfg_` strings take these values (`adapters/base.py`):
-`cfg_cond_padding` is `"none"`, `"pad"`, `"pad+mask"` or `"pad+text-mask"`;
+`cfg_cond_padding` is `"none"`, `"pad"` or `"pad+mask"`;
 `cfg_split_seam` is `"diffusion_model"` or `"apply_model"`; and
 `cfg_batch_constant` is `None` or the key of the family's `CONDConstant`.
 
@@ -40,8 +40,19 @@ guider (dm-cfg2), one model per rank ([MODELS.md](MODELS.md)). The operator
 remedy is `auto`, a family- and world-compatible topology with physical cfg
 degree 1, or a true one-GPU run; do not name one ring degree as always
 available. For supported families the wrapper slices every forward argument
-whose tensors carry the batched call's dim-0 size, and two declarations decide
-where it runs and when it can run at all.
+whose tensors carry the batched call's dim-0 size. What ComfyUI keeps once per
+conditioning and not per row, the labels and UUIDs in `transformer_options` and
+the slots of Qwen Image 2.1's writable `prefix_cache`, it cuts by whole
+conditionings. Two declarations decide where it runs and when it can run at
+all.
+
+Where the family's Linears share an NVFP4 activation scale over the cfg ranks,
+each call of such a Linear is an all-reduce, so every rank must call the blocks
+equally often. Where the number of block calls follows something only one rank
+knows, the ranks must agree over the cfg group. Qwen Image 2.1's prefix caches
+are such a case: a fill calls each block twice, a reuse once.
+`adapters/qwen_image21_cache_agreement.py` settles the writable one before the
+forward and the older one where the forward picks it.
 
 `cfg_split_seam` names the comfy wrapper type the split installs on. The
 family's forward must build the `DIFFUSION_MODEL` executor. If it does not,
@@ -135,18 +146,22 @@ one length, is still refused.
 
 One limit: where the calls do not all divide and one of them holds
 conditionings of both ranks, a rank's calls hold fewer conditionings than
-ComfyUI's. The outputs are the same with plain weights. With NVFP4 weights
-whose activation scale is measured on each call, each rank measures it over its
-own conditionings and not over the whole call. Two prompts and one negative,
-where the negative has the length of one of the prompts, are such a list:
-ComfyUI makes one call of one prompt and one of the other prompt with the
-negative.
+ComfyUI's. The outputs are the same with plain weights. NVFP4 weights whose
+activation scale is measured on each call would get another scale on each rank
+than one GPU takes over the whole call, so such a step refuses there, class P
+(`cfg_scale_calls.ranks_run_own_calls`). Two prompts and one negative, where the
+negative has the length of one of the prompts, are such a list: ComfyUI makes
+one call of one prompt and one of the other prompt with the negative.
 
 The dispatch costs one all-gather of `world * ceil(conds / world)` latent-sized
-tensors per sampler step. No family declares the dispatch seam; comfy applies
-it itself. The `cond dispatch` seam in `tests/canary/comfy_seam_contracts.py`
-holds the stock properties it relies on, the cond classes' own `can_concat`,
-and the pack's rule against ComfyUI's own `can_concat_cond` on real conds.
+tensors per sampler step. Where Qwen Image 2.1's older prefix cache is on and
+the weights are not sharded by `fsdp`, one flag a rank goes ahead of it, so
+that a rank which that cache stops does not leave its peer in the gather. Under
+`fsdp` the ranks agree inside each call. No family declares the dispatch seam;
+comfy applies it itself. The `cond dispatch` seam in
+`tests/canary/comfy_seam_contracts.py` holds the stock properties it relies on,
+the cond classes' own `can_concat`, and the pack's rule against ComfyUI's own
+`can_concat_cond` on real conds.
 
 A family that declares a pad rule for asymmetric cfg prompts (`"pad"` /
 `"pad+mask"`) shapes how the driver equalizes cond and uncond so ComfyUI keeps
@@ -196,6 +211,62 @@ no columns for reference latents. Two Flux 2 prompts of at most 512 rows still
 share one call, since ComfyUI's own pad makes them equal.
 `tests/test_cfg2_unequal_pairs_comfy.py` holds each of them to one GPU's calls.
 
+Two sides that hold the same text lengths, each as often as the other, are not
+padded on any family: two combined prompts and their Conditioning Zero Out copy
+are the common case. ComfyUI joins the entries of each length in a call of
+their own, the ranks split each call, and an NVFP4 layer with no static input
+scale takes one scale a call, as on one GPU. A pad would make one call of them
+all. The rule holds where the entries also agree in what ComfyUI joins and
+schedules them by: hook group, ControlNet, area, timestep range, default mark
+and the other inputs they hold, such as reference latents
+(`cfg_pair.sides_alike`); no two entries with gligen boxes do. A list with a
+hook on the prompts alone is still padded, because each of its entries would
+otherwise be a call of its own, which cfg2 refuses, and so is one whose two
+sides run the same lengths at different steps. Radiance, whose pixel-space
+latent takes no pad, renders a list that agrees on cfg2, and `auto` reads the
+same facts from the sampler's tag, so it keeps cfg2 for it.
+
+Where NVFP4 Linears share an activation scale over the cfg ranks, no list of
+more than one prompt a side is padded, unless an entry has a hook group, gligen
+boxes or the default mark: which entries share a call can change from step to
+step with their timestep ranges, and a padded call can stand for several of
+ComfyUI's. A padded pair settles its scale on each model call from the entries
+in it (`adapters/cfg_scale_calls.py`): one length and the ranks share one scale,
+a length on each rank and each keeps its own, anything else and the step
+refuses, class P. A list that keeps its pad can also be parted by free memory in
+other places than one GPU parts the entries of each length. The step then
+refuses too (`cfg_scale_calls.padded_calls_hold_one_gpus`). The families that
+pad hold their text as `CONDRegular`, so a length and its double are two calls.
+`tests/test_cfg2_step_scales_comfy.py` holds Chroma, Qwen-Image, Mage-Flow and
+Lens to one GPU's outputs on both sides of a step boundary, with and without a
+ControlNet.
+
+One function, `cfg_step.step`, says which path the conditionings of a step take
+and whether cfg2 refuses them. The Worker asks it at each step. The driver asks
+it for `auto`, with stand-ins for the conditionings
+(`adapters/cfg_list_plan.py`), and takes no cfg row where any possible answer is
+a refusal, unless the family's sequence-parallel forward refuses what the list
+carries, so that no other route is left. Put a new refusal of the dispatch, the
+pad or the scale rule into that function, and both ends keep to it. The Worker
+does not ask ahead for later steps: ComfyUI reads its free memory again at each
+step, and with less of it makes smaller calls, which cfg2 may run.
+
+A pair with a ControlNet is not padded on any family. ComfyUI runs the
+ControlNet before the model's forward, on the text of the call it makes
+(`comfy/controlnet.py` `get_control`), and hands most ControlNets no text mask,
+so a pad that the family's forward cuts off again would still be real text to
+the ControlNet. `equalize_cond_lengths` leaves such a pair as it came, and the
+dispatch gives each rank ComfyUI's own call for its prompt, ControlNet
+included. `tests/test_cfg2_control_pairs_comfy.py` holds Chroma, Qwen-Image,
+Mage-Flow and Lens, the padding families whose forward adds a ControlNet's
+output, to one GPU's calls, with and without one. The one exception is the
+refusal on a pixel-space latent (Radiance), which comes first. With data
+parallelism beside cfg2,
+`split_conditioning_for_dp` copies the ControlNet once for the prompt and once
+for the negative. ComfyUI joins no two ControlNet objects and the dispatch
+reads two as different ones, so a ControlNet set on both sides refuses there,
+class P, at any prompt length.
+
 Chroma is the one `"pad+mask"` family. A stock forward that applied the
 driver-attached bias as it is would pay the masked-SDPA cost, and because the
 mask sends the call to a different SDPA kernel than an unmasked one, it would
@@ -217,11 +288,13 @@ it from `_inject_for_topology` on every load path (resident, the dual-model
 slots, the Gate cycle and the FSDP Gate cycle), right after it selects the
 adapter and before any sequence-parallel or cfg install, so it precedes the
 first `extra_conds` of every sample; an adapter without the attribute is left
-as it was. FLUX.3 and MOSS-Image use it to bind `extra_conds` on the base
-model (their paragraphs below). A hook that binds through `Adapter.bind` on
-the shared `BaseModel` instance survives the patcher clones a LoRA makes and
-the baked hot-swap arm, and one that reads the class function replaces rather
-than stacks on a repeat call.
+as it was. FLUX.3 and MOSS-Image use it to bind `extra_conds` on the base model
+(their paragraphs below). Qwen Image 2.1 uses it to bind `select_prefix_cache`
+on the diffusion model on every topology, because stock's own forward, which
+calls it, runs where there is no sequence-parallel degree. A hook that binds
+through `Adapter.bind` on the shared `BaseModel` instance survives the patcher
+clones a LoRA makes and the baked hot-swap arm, and one that reads the class
+function replaces rather than stacks on a repeat call.
 
 `inject_usp` binds, on the live diffusion model instance:
 
@@ -275,13 +348,17 @@ than stacks on a repeat call.
    `split` of a fixed size). One scale a piece is then what one GPU takes, and
    a rank's own rows cut the same way are not stock's pieces: bind that layer's
    forward and run it through `scale_rows.stock_pieces` with stock's own cut,
-   as `kandinsky5.py` and `minimax_h3.py` do. The canary's stock row pieces
-   seam reads the stock source of every sharded family, and the `comfy.ldm`
-   modules it imports, and fails on a place its table does not name: a value
-   compared with a number of 1,024 or more or with an upper-case constant, or a
-   `split`, `chunk`, `tensor_split` or `range` step of such a size. A cut whose
-   size is in a lower-case name, with no such compare around it, is not seen,
-   nor is a new cut inside a function the table already names, so read the
+   as `kandinsky5.py` and `minimax_h3.py` do. Where stock's block does more
+   than the layer once a piece (FLUX normalizes the rows and splits the
+   projection there too), take the pieces with `any_layer=True` and walk them
+   with `StockPieces.visit`, as `flux_pieces.py` does. The canary's stock row
+   pieces seam reads the stock source of every sharded family, and the
+   `comfy.ldm` modules it imports, and fails on a place its table does not
+   name: a value compared with a number of 1,024 or more or with an upper-case
+   constant, or a `split`, `chunk`, `tensor_split` or `range` step of such a
+   size. A cut whose size is in a lower-case name, with no such compare around
+   it, is not seen, nor is a new cut inside a function the table already names,
+   so read the
    forwards too. Mage Flow keeps its own row scope (`mage_nvfp4_scale.py`). A
    scope belongs to the block call it was opened around: a forward of the whole
    model that a patch or a wrapper starts inside a block begins with no scope,
@@ -418,21 +495,36 @@ than stacks on a repeat call.
    adapters rebind `forward_orig` alone, so stock's own code tiles, drops and
    places on every topology, and the sharded forward shards the stream stock's
    `forward_orig` takes. The kept count is usually odd, which the vouched pad
-   exclusion covers, and the fused-norm counts above are that stream's, so
-   they stay stock's. `tests/test_flux_views_comfy_exactness.py` holds uly2
+   exclusion covers, and the fused-norm counts above are that stream's, so they
+   stay stock's. With token masks, ComfyUI 0.47.0 and later also run the image
+   projection and MLP of a double block, and both projections of a single one,
+   over 16,384 rows at a time once the stream is longer, and normalize and
+   rotate q and k in one call. A rank that handed stock's block its own rows
+   would decide and cut by those, so `bind_flux_norm_parity` asks stock's
+   `chunk_tokens` for the whole stream and sends such a call to
+   `adapters/flux_pieces.py`: stock's two forwards with each piece of the whole
+   stream placed on the rank's rows. The `flux row pieces` seam holds both to
+   stock's blocks. `tests/test_flux_views_comfy_exactness.py` holds uly2
    to stock's bits on a real ComfyUI on CPU: in FLUX.2's layout with the view
    grid alone, the token masks alone, a view reference on a tile away from the
    front (where `reference_views` moves stock's positions; on the front tile it
    changes nothing) and all three together, batch 1 and 2, odd and even
    streams, every fused-norm launch at stock's rows, and the FSDP2 wrap running
    `preprocess_token_masks` and the forward; and in Flux 1's and LongCat's
-   layouts with all three together and with the moved view reference.
-   `preprocess_token_masks` touches no module and no parameter, so FSDP
-   replicates nothing for it; the `outside forward modules` seam holds that
-   with the module-free table below. cfg-parallel and data parallelism split
-   the batch, whose rows are the views, ring is not stock's math, and no
-   Ulysses degree above 2 is proven, so `adapters/flux_views.py` refuses a
-   render whose prompts carry any of the three on those topologies, on the
+   layouts with all three together and with the moved view reference. The same
+   file repeats part of that with the piece size lowered, once below a rank's
+   rows and once between those and the whole stream's: FLUX.2's layout with the
+   token masks alone, with the moved view reference and with all three, and
+   Flux 1's and LongCat's with all three. It also holds each rank to stock's
+   kernel for q and k, which no CPU output shows.
+   `tests/test_scale_rows_families.py` holds each rank's NVFP4 scales to
+   stock's pieces at 2, 3, 4 and 8 ranks. `preprocess_token_masks` touches no
+   module and no parameter, so FSDP replicates nothing for it; the `outside
+   forward modules` seam holds that with the module-free table below.
+   cfg-parallel and data parallelism split the batch, whose rows are the views,
+   ring is not stock's math, and no Ulysses degree above 2 is proven, so
+   `adapters/flux_views.py` refuses a render whose prompts carry any of the
+   three on those topologies, on the
    driver and on every Worker rank, and auto skips the cfg rows for it
    (TROUBLESHOOTING #148). ComfyUI's sample-time memory estimate counts every
    token of every view and reference, not the kept ones, so
@@ -1004,7 +1096,9 @@ than stacks on a repeat call.
    reference ([VALIDATION.md](VALIDATION.md#campaign-k-cfg2)).
    `tests/test_krea2_comfy_exactness.py` builds comfy's own `SingleStreamDiT`
    and shows that every joint and text attention and every text Linear gets
-   stock's operands, and that each rank's output equals stock's on the CPU.
+   stock's operands, and that each rank's output equals stock's, on any CPU:
+   its Linears run without the CPU's GEMM, which on some x86 processors rounds
+   a row differently at another row count.
    The joint blocks' Linears and the final layer still run on local rows (4665
    of 9329 per rank for the shipped 1536 canvas and 113-token prompt), and the
    measured latents show they keep stock's bits at those row counts.
@@ -1262,9 +1356,9 @@ than stacks on a repeat call.
    the NVFP4 native-view and mixed NVFP4 files read identical both ways.
    A real-ComfyUI test runs the stock model and the two-rank forward and
    finds the kernel operands, the wrapped Linear operands and the output
-   equal to stock's on the CPU. The image GEMMs at half rows keep stock's
-   bits at the measured canvases; Edit graphs with reference latents have
-   not been measured.
+   equal to stock's, on any CPU, with Linears as in Krea2's test above. On the
+   GPU the image GEMMs at half rows keep stock's bits at the
+   measured canvases; Edit graphs with reference latents have not been measured.
 
    Performance cost (not timed), pure Ulysses only. Per block per model call: four text
    `all_gather` calls (one for the `add_*` input, one for `to_add_out` and
@@ -1653,8 +1747,10 @@ than stacks on a repeat call.
    rows to the frames (`adapters/ltx_timestep.py`), because its share can begin
    and end inside a frame. Stock's own arithmetic runs on the frame rows and
    the index expands the result to the rank's rows. A spatial noise mask on
-   LTXAV, or any noise mask on the video-only LTXV, gives stock itself one row a
-   token, and that tensor shards like any other.
+   LTXAV, or any noise mask on the video-only LTXV, gives stock itself one row
+   a token. The block loop shards that tensor like any other, but every rank
+   holds the whole clip's rows, 15 hidden widths a token on LTXAV, and the
+   loader's price counts them (`ltx25_noise_mask.py`).
 
    Performance cost, sequence parallelism only. Per model call each rank runs
    every `rms_adaln` call and every gate projection over its stream's stock
@@ -1670,8 +1766,32 @@ than stacks on a repeat call.
    world - 1 after it. A per-frame timestep adds 2 x world copies during the
    call, for the filled scale and shift, and none after it. The LTX activation
    price (`ltx25_calibration.py`, block factor 27 against a fitted 21.5) covers
-   that at world 2; a larger world needs a refit. Under `auto` the loader
-   prices LTX at the whole world, the sequence degree `auto` runs at batch 1.
+   that at world 2; a larger world needs a refit. The rows of a noise mask that
+   varies inside a frame are a term of their own there, set from a CPU reading.
+   Where the topology leaves data-parallel ranks and they divide a video-only
+   batch, the loader prices the clips one rank samples, at that topology's
+   sequence degree (`ltx25_degree.py`). Any other batch is priced whole: under
+   `auto` at the whole world, the sequence degree `auto` runs for a batch it
+   does not split. A video-only sampler whose negative shares the prompt's call
+   is priced at two clips (`ltx25_cfg_pair.py`).
+
+   **Wan per-frame timesteps.** Wan 2.2 TI2V with a start image, and any Wan or
+   WanDancer call with one timestep a frame, gives stock a block modulation of
+   one row a latent frame, and the block repeats one parameter at a time over
+   its tokens (`repeat_e`). Each rank's blocks get those same frame rows
+   (`adapters/wan_timestep.py`). They run a copy of stock's own block code over
+   a copy of its module's names, in which `repeat_e` reads the frames the rank's
+   rows belong to; stock's repeat over the whole stream names those frames
+   before the shard. ComfyUI's module is not changed. A process makes that copy
+   once, so under `compile_dit` every Wan model a Worker loads shares one
+   compile. A block that does not repeat through `repeat_e` in its forward, or
+   that also repeats in another method or in a module of its own, gets one row
+   for each token of the rank's share instead: the same values, and more memory.
+   SCAIL and SCAIL-2 still refuse more than one timestep row. ComfyUI's Wan
+   blocks call comfy-kitchen's fused AdaLN for a stream of 16,777,216 values
+   (batch x tokens x width) or more and plain torch below that, so where one
+   GPU's stream is above the limit and a rank's share is below it, the two run
+   different kernels and can round differently.
 
    **MiniMax H3 output head and block loop.** The H3 adapter rebinds only
    `_forward`, so stock's `forward` still runs it inside ComfyUI's malloc
@@ -1729,8 +1849,16 @@ than stacks on a repeat call.
    one (padding masks, guide attenuation), either warn-and-drop when the pad
    rows are already content-zeroed and that degradation is part of the
    measured adapter contract, or raise `UnsupportedModelError` naming the fix.
-   Chroma and Z-Image reject an effective mask before sharded work and accept
-   a noop mask. Never change semantics without a signal.
+   The Flux family and Z-Image reject an effective mask before sharded work and
+   accept a noop mask. A mask can sit on one prompt alone, and under a cfg
+   split a refusal in the forward then stops one cfg group while the other
+   waits at the cfg gather. So the Flux family's masks are read from both
+   prompts of the whole request, by the driver before dispatch and by every
+   Worker rank before sampling (`adapters/flux_shared.py`,
+   `refuse_masked_request`), and the forward's guard is the backstop. A request
+   that takes no step passes, since no rank calls the model. A tagged refusal
+   that reads one prompt needs the same. Never change semantics without a
+   signal.
 
 Bindings go through `Adapter.bind` (idempotent instance-method replacement).
 The worker calls `inject_usp` exactly once per fresh base load; clones made

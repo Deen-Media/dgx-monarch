@@ -10,6 +10,7 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -315,11 +316,33 @@ if (scenario === 'reopen_during_fetch') {
   await settle();
   const row = walk(root).find((n) => n.textContent.includes('sample note')).textContent;
   process.stdout.write(JSON.stringify({ row }));
+} else if (scenario === 'worker_cards') {
+  // Each poll shows one Worker, which sends one of these readings; the clock moves only between polls.
+  const polls = JSON.parse(process.argv[3]);
+  let now = 0;
+  performance.now = () => now;
+  const root = new Node('div');
+  const cards = [];
+  for (const [at, read, rx, memory] of polls) {
+    now = at * 1000;
+    const host = { host: 'box', t: read, rails_m: read, rails: { r0: { rx_bytes: rx, tx_bytes: 0 } },
+                   mem_gib: { MemTotal: 100, MemAvailable: 50 } };
+    telemetryHandler = () => Promise.resolve(okResp({ ...TELEMETRY('0.49.1'), workers: [{ host, memory }] }));
+    if (!cards.length) sidebar.render(root);
+    else for (const { fn, ms } of intervals.values()) if (ms === 2500) fn();
+    await settle();
+    const nodes = walk(root);
+    const fails = nodes.findIndex((n) => n.textContent.endsWith('verify fails '));
+    cards.push({ rails: nodes.find((n) => n.textContent.startsWith('rails '))?.textContent ?? null,
+                 lora: fails < 0 ? null : nodes[fails].textContent + nodes[fails + 1].textContent,
+                 style: fails < 0 ? null : nodes[fails + 1].style.cssText });
+  }
+  process.stdout.write(JSON.stringify(cards));
 }
 """
 
 
-def _run_panel_dom(scenario: str) -> dict:
+def _run_panel_dom(scenario: str, *data) -> Any:
     node = shutil.which("node")
     if node is None:  # pragma: no cover - environment dependent
         pytest.skip("node not installed; readiness panel DOM check skipped")
@@ -329,7 +352,7 @@ def _run_panel_dom(scenario: str) -> dict:
     if probe.returncode != 0:  # pragma: no cover - environment dependent
         pytest.skip("node lacks module.registerHooks (Node 22.15 or later)")
     result = subprocess.run(
-        [node, "--input-type=module", "-e", DRIVER, scenario, PANEL.as_uri()],
+        [node, "--input-type=module", "-e", DRIVER, scenario, PANEL.as_uri(), *map(json.dumps, data)],
         capture_output=True, text=True, timeout=60, check=False,
     )
     if result.returncode != 0:  # pragma: no cover - surfaced only on a real break
@@ -374,3 +397,34 @@ def test_hidden_tab_pauses_panel_polls_and_closed_sidebar_keeps_badge_and_toast(
 def test_an_event_row_leaves_out_the_time_only_the_run_summary_reads():
     row = _run_panel_dom("event_row")["row"]
     assert row.endswith("notice  seq=3 phase=gate note=sample note")
+
+
+def test_a_rate_leaves_the_sidebar_when_dgxm_top_would_drop_it_too():
+    # The Worker's last reading is the one of 2.5 s, which the driver serves
+    # on every later poll. dgxm top, polling as often, is the reference.
+    from dgx_monarch.tui.data import Poller
+
+    polls = [(0.0, 100.0, 0), *((at, 102.5, 5_000_000_000) for at in (2.5, 5.0, 7.5, 10.0, 12.5))]
+    poller = Poller(loops=(), interval=2.5)
+    top = [poller._rail_rates("box", {"r0": {"rx_bytes": rx, "tx_bytes": 0}}, at, read)["r0"]["rx_gbs"]
+           for at, read, rx in polls]
+    assert top == [None, 2.0, 2.0, 2.0, 2.0, None]
+    cards = _run_panel_dom("worker_cards", [[*poll, {}] for poll in polls])
+    assert [card["rails"] for card in cards] == [
+        "rails r0 rx - tx - GB/s" if rate is None else f"rails r0 rx {rate:.2f} tx 0.00 GB/s" for rate in top]
+
+
+def test_a_card_shows_a_verify_count_only_when_the_worker_sent_one():
+    memories = [
+        {"aimdo_enabled": True, "proc_rss_gib": 1.5},  # a Worker that holds no model
+        None,
+        {"lora_mode": "hot_swap", "swap_verify_failures": 0},
+        {"lora_mode": "low_rss", "unbake_file_backed_gib": 1.2, "swap_verify_failures": 3},
+        {"uncond_model": "m", "lora_mode": "n/a"},  # a rank that holds only the second model
+    ]
+    cards = _run_panel_dom("worker_cards", [[2.5 * n, n, 0, memory] for n, memory in enumerate(memories)])
+    assert [card["lora"] for card in cards] == [
+        None, None, "hot_swap \u00b7 verify fails 0",
+        "low_rss \u00b7 unbake 1.2 GiB file-backed \u00b7 verify fails 3", "n/a \u00b7 verify fails unknown"]
+    green, red, plain = (card["style"] for card in cards[2:])
+    assert "color:#4ade80" in green and "color:#f87171" in red and "color" not in plain

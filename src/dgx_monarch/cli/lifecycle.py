@@ -11,8 +11,10 @@ from pathlib import Path
 
 from ..config import ClusterConfig, HostConfig, tcp_endpoint
 from ..log import get_logger
+from ..restart_words import OTHERS_FIRST, START
 from . import actor_sweep
 from .lifecycle_host import (
+    RECORD_LOCK_HINT,
     LifecycleResult,
     owned_listener_probe_shell,
     refuse_local_other_account,
@@ -26,23 +28,24 @@ from .lifecycle_host import terminal_marker_result as _terminal_marker_result
 from .lifecycle_host import validate_stop_arguments as _validate_stop_arguments
 from .lifecycle_host import validated_ssh_identity as _validated_ssh_identity
 from .lifecycle_lock import locked_rsync_path, locked_script
-from .lifecycle_managed import prepare_source_sync, restart_preflight, start_check_refusal, start_failure_detail
+from .lifecycle_managed import prepare_source_sync, restart_preflight, start_check_refusal
 from .lifecycle_managed import stop_failure_notes as _stop_failure_notes
 from .lifecycle_scripts import (
-    START_ENDED_EARLY,
     STOP_BEGAN,
     STOP_RUN_TIMEOUT_S,
     build_start_script,
     build_stop_script,
+    no_verdict_detail,
+    report_start,
     start_run_timeout_s,
 )
+from .lifecycle_scripts import unit_refused as _unit_refused
 from .lifecycle_scripts import worker_loop_args as _loop_args
 from .lifecycle_systemd import MANAGED_SRC_REL as _MANAGED_SRC_REL
 from .lifecycle_systemd import (
     MANAGER_VIEW_UNKNOWN,
     MANAGER_VIEW_UNKNOWN_DETAIL,
     UNIT_OWNERSHIP_MARKER,
-    UNIT_REFUSALS,
 )
 from .lifecycle_systemd import UNIT_NAME as _UNIT_NAME
 from .lifecycle_systemd import package_src_dir as _pkg_src_dir
@@ -115,8 +118,14 @@ def _pybin_shell(python_bin: str) -> str:
     )
 
 
-def sync_package(config: ClusterConfig, host: HostConfig) -> LifecycleResult:
-    """Sync the package; return None if transport loss leaves the outcome unknown."""
+def sync_package(
+    config: ClusterConfig, host: HostConfig, *, copied: list[str] | None = None,
+) -> LifecycleResult:
+    """Sync the package; return None if transport loss leaves the outcome unknown.
+
+    ``copied`` collects each host whose package a copy changed or may have
+    changed. A host that needs no copy, this machine or a release slot, is not there.
+    """
     _validated_ssh_identity(host)  # the refusal needs no lookup, so it comes first
     locality = _is_local(host)
     if locality is None:
@@ -156,12 +165,20 @@ def sync_package(config: ClusterConfig, host: HostConfig) -> LifecycleResult:
             text=True,
             timeout=120,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except OSError as exc:  # rsync never ran
         return sync_outcome(exc, host.name, "rsync", log)
-    if result.returncode != 0:
-        log.warning("rsync to %s failed: %s", host.name, result.stderr.strip())
-        return None if result.returncode == 255 else False
-    return True
+    except subprocess.TimeoutExpired as exc:
+        synced = sync_outcome(exc, host.name, "rsync", log)
+    else:
+        synced = True if result.returncode == 0 else None if result.returncode == 255 else False
+        if synced is not True:
+            log.warning("rsync to %s failed: %s", host.name, result.stderr.strip())
+    if copied is not None:
+        copied.append(host.name)
+    if synced is not True:
+        log.warning("the package on %s may now be partly new; a Worker that runs there still runs the old one, "
+                    "so do not render on it before a copy and a Worker restart succeed", host.name)
+    return synced
 
 
 def up(
@@ -177,7 +194,7 @@ def up(
     if not start_preflight(config, generation):
         return False
     ok: LifecycleResult = True
-    limit_s = start_run_timeout_s(generation)
+    limit = start_run_timeout_s(generation)
     for host in config.hosts:
         if only is not None and host.address not in only:
             continue
@@ -207,61 +224,21 @@ def up(
             pybin_shell=_pybin_shell(config.python_bin),
             loop_args=_loop_args(host, config),
         )
-        print(f"  {host.name}: starting the Worker (can take up to {limit_s} s)", flush=True)
+        # A hung old Worker, or a new one that never listens, can hold this host for minutes.
+        print(f"  {host.name}: starting the Worker (can take up to {limit} s)", flush=True)
         try:
-            result = run_on_host(config, host, locked_script(config.python_bin, script), timeout=limit_s)
-        except (OSError, subprocess.TimeoutExpired) as exc:
+            result = run_on_host(config, host, locked_script(config.python_bin, script), timeout=limit)
+        except subprocess.TimeoutExpired:
             ok = _combine_result(ok, None)
-            print(f"  {host.name}: UNKNOWN (" + ("lifecycle transport unavailable)" if isinstance(exc, OSError) else
-                  f"the start did not answer within {limit_s} s; it may have started the Worker)"))
+            print(f"  {host.name}: UNKNOWN (the start did not answer within {limit} s; it may still "
+                  "finish there, so read dgxm status before you start it again)")
             continue
-        if result.returncode == 255:
+        except OSError:
             ok = _combine_result(ok, None)
-            print(f"  {host.name}: UNKNOWN (lifecycle transport exited 255)")
+            print(f"  {host.name}: UNKNOWN (lifecycle transport unavailable)")
             continue
-        if LOOKUP_UNKNOWN in result.stdout.splitlines():
-            ok = _combine_result(ok, None)
-            print(f"  {host.name}: UNKNOWN ({LOOKUP_UNKNOWN_DETAIL})")
-            continue
-        if MANAGER_VIEW_UNKNOWN in result.stdout.splitlines():
-            ok = _combine_result(ok, None)
-            print(f"  {host.name}: UNKNOWN ({MANAGER_VIEW_UNKNOWN_DETAIL})")
-            continue
-        if _unit_refused(result.stdout):
-            ok = _combine_result(ok, False)
-            # The start's checks run before it changes anything, so this is what it did.
-            print(f"  {host.name}: FAILED {_unit_refusal(result.stdout)}; this start stopped and started nothing there")
-            continue
-        started = _terminal_marker_result(
-            result.stdout,
-            ("STARTED_SYSTEMD", "STARTED_NOHUP"),
-            (*START_ENDED_EARLY, "FAILED_SYSTEMD", "FAILED_NOHUP", "FAILED_GENERATION_RECORD"),
-        )
-        if started is None:
-            ok = _combine_result(ok, None)
-            print(f"  {host.name}: UNKNOWN (no terminal lifecycle marker)")
-            continue
-        lines = result.stdout.splitlines()
-        by_unit = {"STARTED_SYSTEMD", "FAILED_SYSTEMD", "FAILED_STRAY_ACTIVE"}
-        mode = "nohup" if by_unit.isdisjoint(lines) else "systemd"
-        # A start that ended before its sweep has no sweep to report as failed.
-        sweep_ok = set(START_ENDED_EARLY).isdisjoint(lines) and actor_sweep.report_result(host, result)
-        host_ok = started and sweep_ok
-        ok = _combine_result(ok, host_ok)
-        verdict = "up" if host_ok else (
-            "FAILED (actor sweep unsettled)" if started else "FAILED"
-        )
-        print(f"  {host.name}: {verdict} ({host.address}, {mode})")
-        if not started:
-            print(start_failure_detail(host.name, result))
-        for note in loop_notes(result.stdout):
-            print(f"    {host.name}: {note}")
+        ok = _combine_result(ok, report_start(host, result, generation=generation))
     return ok
-
-
-def _unit_refused(stdout: str) -> bool:
-    """A host script refused a Worker unit it could not show dgx-monarch wrote, or its overrides."""
-    return any(line.startswith(UNIT_REFUSALS) for line in stdout.splitlines())
 
 
 def down(config: ClusterConfig, *, stopped: list[HostConfig] | None = None,
@@ -336,12 +313,12 @@ def _stop_host(
     old_loop_left = not {"FAILED_NOHUP_ACTIVE", "FAILED_STRAY_ACTIVE"}.isdisjoint(lines)
     if stopped is not None and STOP_BEGAN in lines and not old_loop_left:
         # The stop changed this host, whatever its end, a lost transport
-        # (exit 255) included: a restart starts it again. An old loop that did
-        # not end still holds its port, so a start would only wait once more.
+        # (exit 255) included: a restart starts it again. Beside a loop that
+        # did not end, a start would only refuse.
         stopped.append(host)
     unknown = (
         "lifecycle transport exited 255" if result.returncode == 255
-        else "worker generation fence unavailable" if "UNKNOWN_GENERATION_FENCE" in lines
+        else f"worker generation fence unavailable; {RECORD_LOCK_HINT}" if "UNKNOWN_GENERATION_FENCE" in lines
         else "worker generation changed" if "REFUSED_GENERATION" in lines
         else LOOKUP_UNKNOWN_DETAIL if LOOKUP_UNKNOWN in lines
         else MANAGER_VIEW_UNKNOWN_DETAIL if MANAGER_VIEW_UNKNOWN in lines
@@ -367,7 +344,7 @@ def _stop_host(
         )
     )
     if done is None:
-        print(f"  {host.name}: UNKNOWN (no terminal lifecycle marker)")
+        print(f"  {host.name}: UNKNOWN ({no_verdict_detail(result, nothing_done=', so nothing was stopped there')})")
         return None
     sweep_ok = actor_sweep.report_result(host, result) if done else False
     host_ok = done and sweep_ok
@@ -422,10 +399,15 @@ def restart(config: ClusterConfig, sync: bool = True, *, not_idle: dict[str, str
         return ready
     if sync:
         # The package goes out before any stop, so a copy that fails stops nothing.
+        copied: list[str] = []
         for host in config.hosts:
-            synced = sync_package(config, host)
+            synced = sync_package(config, host, copied=copied)
             if synced is not True:
                 print(f"  {host.name}: {sync_verdict(synced, 'no Worker was stopped')}")
+                if copied:
+                    print(f"  the package on {', '.join(copied)} may now be new or partly new, and a Worker there "
+                          f"still runs the old one. Do not render on an attached mesh: fix the copy, {OTHERS_FIRST}, "
+                          "then run dgxm restart again and press Reset attached mesh")
                 print("restart refused before stopping any Worker service")
                 return synced
     stopped: list[HostConfig] = []
@@ -445,7 +427,7 @@ def restart(config: ClusterConfig, sync: bool = True, *, not_idle: dict[str, str
     if started is not True:
         # Say what this restart did, from what it recorded: every stop finished.
         print("restart: every Worker service above was stopped, and the start did not finish on "
-              "every host (see its lines); dgxm up starts them once the cause is fixed")
+              f"every host (see its lines); once the cause is fixed, {START}")
     return started
 
 

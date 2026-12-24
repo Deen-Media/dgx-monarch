@@ -8,6 +8,9 @@ yunchang's ring path selects, and it only exists where CUDA does.
 from __future__ import annotations
 
 import ast
+import re
+import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -336,6 +339,74 @@ def test_the_missing_package_answer_is_this_pythons_not_an_earlier_configures(mo
         capability.raise_if_unbuilt("SAGE_FP8", None)
     monkeypatch.setattr(capability, "_sage_importable", lambda: True)  # the package present
     capability.raise_if_unbuilt("SAGE_FP8", None)
+
+
+def _offered(text: str) -> list[str]:
+    """The kernels a refusal tells the user to pick from."""
+    found = re.search(r"kernels that carry head dimension \d+[^:]*: ([^.]+)\. Pick one", text, re.IGNORECASE)
+    assert found is not None, text
+    return found.group(1).split(", ")
+
+
+def test_a_package_installed_under_a_running_worker_needs_a_new_process_and_the_refusal_says_so(monkeypatch):
+    """yunchang tries the import once, so the install the refusal asks for changes nothing by itself."""
+    answered_at_import = types.ModuleType("yunchang.globals")
+    answered_at_import.HAS_SAGE_ATTENTION = False
+    monkeypatch.setitem(sys.modules, "yunchang", types.ModuleType("yunchang"))
+    monkeypatch.setitem(sys.modules, "yunchang.globals", answered_at_import)
+    monkeypatch.setitem(sys.modules, "sageattention", types.ModuleType("sageattention"))  # installed since
+    with pytest.raises(UnsupportedModelError) as refused:
+        capability.raise_if_unbuilt("SAGE_AUTO", 128)
+    text = str(refused.value)
+    assert "does not import" not in text, "false once the package is installed"
+    assert "did not import in this Worker's Python when this process first tried" in text
+    assert (text.index("Install sageattention into that Python on every Worker host")
+            < text.index("then click Reset attached mesh in the DGX Monarch panel or restart ComfyUI"))
+    answered_at_import.HAS_SAGE_ATTENTION = True  # a new process
+    capability.raise_if_unbuilt("SAGE_AUTO", 128)
+
+
+@pytest.mark.parametrize("kernel", ["SAGE_AUTO", "SAGE_FP16", "SAGE_FP8"])
+def test_a_refusal_for_a_missing_package_offers_only_kernels_that_pass_the_same_check(monkeypatch, kernel):
+    monkeypatch.setattr(capability, "_sage_importable", lambda: False)
+    with pytest.raises(UnsupportedModelError) as refused:
+        capability.raise_if_unbuilt(kernel, 128)
+    offered = _offered(str(refused.value))
+    assert offered == ["TORCH_CUDNN", "TORCH_FLASH"]
+    for name in offered:
+        capability.raise_if_unbuilt(name, 128)
+
+
+def test_a_family_with_no_declared_head_dimension_is_offered_torch_flash_and_no_list(monkeypatch):
+    """Most families declare none and the render path passes none, so no kernel can be checked against it."""
+    monkeypatch.setattr(capability, "_sage_importable", lambda: False)
+    with pytest.raises(UnsupportedModelError) as refused:
+        capability.assert_kernel_capability("SAGE_AUTO", "wan", None)
+    text = str(refused.value)
+    assert "TORCH_FLASH needs only torch. Pick it with the Init node's attention input." in text
+    assert "kernels that carry" not in text
+    capability.raise_if_unbuilt("TORCH_FLASH", None)
+
+
+@pytest.mark.parametrize(("sage", "offered"), [
+    (True, ["SAGE_AUTO", "SAGE_FP16", "SAGE_FP8", "TORCH_FLASH"]), (False, ["TORCH_FLASH"])],
+    ids=["with-sage", "without-sage"])
+def test_a_declined_probe_does_not_offer_the_kernel_that_declined(monkeypatch, sage, offered):
+    monkeypatch.setattr(capability, "_RECORDS", {})
+    monkeypatch.setattr(capability, "_sage_importable", lambda: sage)
+    with pytest.raises(UnsupportedModelError) as refused:
+        capability.assert_kernel_capability("TORCH_CUDNN", "chroma", 128, probe=_declining_probe)
+    assert _offered(str(refused.value)) == offered
+
+
+def test_a_declined_flash_at_the_widest_head_says_no_other_kernel_carries_it(monkeypatch):
+    monkeypatch.setattr(capability, "_RECORDS", {})
+    with pytest.raises(UnsupportedModelError) as refused:
+        capability.assert_kernel_capability(
+            "TORCH_FLASH", "ideogram4", IDEOGRAM4_HEAD_DIM, probe=_declining_probe)
+    text = str(refused.value)
+    assert "No other kernel in this build's table carries head dimension 256 on this Worker." in text
+    assert "Pick one" not in text and "Run this workflow on a cfg or single topology instead" in text
 
 
 def test_the_worker_binds_the_family_then_checks_then_injects() -> None:

@@ -118,6 +118,10 @@
       busy = false;
     }
   }
+  /** How many older entries of earlier imports leave the library to make room for this one. */
+  function leaving(reviewed: Plan) {
+    return Object.values(reviewed.dropped ?? {}).reduce((sum, count) => sum + count, 0);
+  }
   async function apply() {
     if (departed || recoveryBlocked || busy || reading || !plan || !confirmed || !plan.ready)
       return;
@@ -244,6 +248,11 @@
       {plan.changes.length} records reviewed · {plan.conflicts.length} unresolved conflicts · {plan
         .repair_list.length} source repairs
     </p>
+    {#if leaving(plan)}<p class="warning" role="note">
+        Studio keeps 2,000 source references that need repair and 2,000 entries of fields it does
+        not know, up to 16 MiB of each. This import takes the place of the {leaving(plan)} oldest. Saved
+        records and outputs stay.
+      </p>{/if}
     {#each plan.conflicts as conflict}
       <div class="surface">
         <h3>{conflict.kind} · {conflict.id}</h3>

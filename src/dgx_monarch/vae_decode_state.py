@@ -14,7 +14,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, cast
 
-from .vae_decode_code import NoCensus, canonical
+from .vae_decode_code import _PLAIN, NoCensus, canonical
 from .vae_decode_reads import IMPORT, _nested, global_reads, is_plain_module, is_type, reviewed_use, top
 from .vae_decode_wrappers import is_direct_bound_call, loaded_locals, writes_local
 
@@ -93,13 +93,13 @@ def _selection(
         if pos + 1 >= len(instructions):
             break
         if type(value) is set or type(value) is frozenset:
-            if _pure_set_sum(fn, code, instructions, load_pos, pos, value) or _pure_frozenset_contains(value, code, instructions, load_pos, pos):
-                return
             break
         key, op = instructions[pos:pos + 2]
-        if key.opname != "LOAD_CONST" or op.opname not in ("BINARY_SUBSCR", "BINARY_OP"):
+        if op.opname != "BINARY_SUBSCR" and (op.opname != "BINARY_OP" or op.argrepr != "[]"):
             break
-        if op.opname == "BINARY_OP" and op.argrepr != "[]":
+        if type(value) is list and len(loaded_locals(key)) == 1 and all(is_type(item, _PLAIN) for item in value):
+            return  # Any index gives a plain item, and the list goes no further.
+        if key.opname != "LOAD_CONST":
             break
         if type(value) is dict or type(value) is OrderedDict:
             # No lookup could be trusted until every key is known inert.
@@ -294,13 +294,13 @@ def table_use(fn: types.FunctionType, read: tuple[Any, ...], value: Any) -> None
 
 def unresolved_module(namespace: dict[str, Any], read: tuple[Any, ...]) -> None:
     """A local alias to the whole memory module can hide the consumer from global_reads."""
-    if read[0] == "<import>" and (read[2] in ("comfy.system_memory", "comfy.model_management")
-                                  or read[-1] in ("system_memory", "model_management")):
+    helpers = ("comfy.system_memory", "comfy.model_management")
+    if read[0] == "<import>" and (read[2] in helpers or read[-1] in ("system_memory", "model_management")):
         raise NoCensus("the decoder imports an unverified memory helper")
     value = namespace.get(read[0])
-    if type(value) is types.ModuleType and vars(value).get("__name__") in (
-        "comfy.system_memory", "comfy.model_management",
-    ):
+    if type(value) is types.ModuleType and (module := vars(value).get("__name__")) in helpers:
+        if len(read) > 1 and read[1] not in vars(value):
+            raise NoCensus(f"the decoder reads {module}.{read[1]}, which this ComfyUI does not have")
         raise NoCensus("the decoder has an indirect memory helper reference")
 
 

@@ -1348,3 +1348,36 @@ def test_packed_sequence_topology_passes_the_cfg_arm(direct_nested_tensor_surfac
     )
     latent = NestedTensor((torch.zeros(1, 2), torch.zeros(1, 3)))
     validate_render_topology(model, Topology(ulysses=2, world=2), latent)
+
+
+@pytest.mark.parametrize(("preset", "world"), [("cfg2", 2), ("uly2+cfg2", 4)])
+def test_the_packed_cfg_refusal_names_a_preset_that_runs_at_each_world(
+        direct_nested_tensor_surface, preset, world):
+    """uly2 at world 4 leaves dp2, which refuses the same latent once more."""
+    from dgx_monarch.nodes.render_validation import validate_render_topology
+    from dgx_monarch.topology import PRESETS, topology_from_preset
+
+    latent = NestedTensor((torch.zeros(1, 2), torch.zeros(1, 3)))
+    model = types.SimpleNamespace(mesh=types.SimpleNamespace(topology_preset=preset))
+    with pytest.raises(PackedCfgParallelError) as raised:
+        validate_render_topology(model, topology_from_preset(preset, world), latent)
+    remedy = str(raised.value).split("Run CFG > 1 on")[1]
+    for name in sorted(set(PRESETS) - {"single"}):
+        for sparks, count in (("two", 2), ("four", 4)):
+            if f"{name} on {sparks}" in remedy:
+                validate_render_topology(model, topology_from_preset(name, count), latent)
+    assert "uly2 on two Sparks" in remedy and "uly4 on four" in remedy
+
+
+def test_the_packed_dp_refusal_names_the_one_gpu_run(direct_nested_tensor_surface):
+    """'single' on two GPUs always refuses a packed latent, whatever its batch."""
+    from dgx_monarch.nodes.render_validation import validate_render_topology
+    from dgx_monarch.topology import topology_from_preset
+
+    latent = NestedTensor((torch.zeros(2, 2), torch.zeros(2, 3)))
+    model = types.SimpleNamespace(mesh=types.SimpleNamespace(topology_preset="single"))
+    with pytest.raises(PackedDataParallelError) as raised:
+        validate_render_topology(model, topology_from_preset("single", 2), latent)
+    assert "topology 'single', Init mode=local with gpus_per_host=1" in str(raised.value)
+    assert str(raised.value).endswith("See docs/TROUBLESHOOTING.md #16.")
+    validate_render_topology(model, topology_from_preset("single", 1), latent)

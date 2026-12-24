@@ -324,7 +324,8 @@ def test_a_new_driver_refuses_an_old_loop_before_dialing(held):
         worker_proc_id.dial_addresses([_host("h1", held.address)], {held.address: fields},
                                       monarch=DRIVER)
     text = str(refused.value)
-    assert "older release" in text and "`dgxm update`" in text
+    assert "older release" in text
+    assert "finish or stop every other render on these Workers, then run the Worker services on this driver's release (`dgxm update`" in text
     assert worker_proc_id.ENTRY in text and "no attach ran" in text
 
 
@@ -340,7 +341,39 @@ def test_a_record_from_another_boot_is_not_this_loops_id(held):
     _write_loop(held.home, {"pid": pid, "starttime": starttime,
                             "address": held.address, "proc_id": "0" * 16},
                 boot=BOOT)
-    assert _probe(held.address)["proc_id"] == worker_proc_id.UNPUBLISHED
+    assert _probe(held.address)["proc_id"] == "other_boot"
+
+
+def test_two_hosts_on_one_home_folder_are_told_so_and_not_told_to_restart(held, tmp_path):
+    """Each loop writes its record over the other's, so no restart can publish both ids."""
+    other = tmp_path / "other-host-proc"
+    (other / "4242").mkdir(parents=True)
+    (other / "sys/kernel/random").mkdir(parents=True)
+    (other / "sys/kernel/random/boot_id").write_text(BOOT + "\n", encoding="ascii")
+    (other / "4242/stat").write_text("4242 (python) S 1 " + "0 " * 17 + "777 " + "0 " * 30, encoding="ascii")
+    (other / "4242/cmdline").write_text("python", encoding="ascii")
+
+    def here() -> bool:
+        return actor_ledger.publish_loop(held.address, proc_id="1" * 16, monarch=DRIVER, home=str(held.home))
+
+    assert here() is True
+    assert _probe(held.address)["proc_id"] == "1" * 16
+    assert actor_ledger.publish_loop("tcp://192.0.2.9:26600", proc_id="2" * 16, monarch=DRIVER, loop_pid=4242,
+                                     proc_root=str(other), home=str(held.home)) is True
+    fields = _probe(held.address)
+    assert fields["proc_id"] == "other_boot"
+
+    # The refusal and Doctor's row name the shared home folder and offer no restart of the services.
+    problem, remedy = worker_proc_id.problem(fields)
+    status, _name, detail, _reason, _critical = _row(proc_id=fields["proc_id"], age_s="3600")
+    assert status == "FAIL"
+    for text in (problem + " " + remedy, detail):
+        assert "from another machine" in text and "share one home folder" in text
+        assert "dgxm restart" not in text and "restart the Worker" not in text
+
+    # The first loop's next write turns it round, so neither host's reading lasts.
+    assert here() is True
+    assert _probe(held.address)["proc_id"] == "1" * 16
 
 
 def test_no_ledger_at_all_reads_unpublished(held):
@@ -512,7 +545,8 @@ def test_the_attach_refuses_a_loop_on_another_torchmonarch_before_dialing(
     else:
         assert f"runs torchmonarch 0.0.1 and this driver runs {driver_monarch}" in text
     # Either way this driver is the newer side, which a verified update cannot repair.
-    assert "this driver runs the newer release, so bring the Workers to it" in text
+    assert ("this driver runs the newer release, so finish or stop every other render on these Workers, then "
+            "bring the Workers to it") in text
     assert f"torchmonarch=={driver_monarch}`) and run `dgxm restart`" in text
     assert f"forward repair in {worker_proc_id.UPDATE_ENTRY}" in text
     assert "`dgxm update --verify` refuses while they differ" in text
@@ -534,12 +568,19 @@ def test_every_host_dials_the_id_its_own_reading_carries():
     assert all(entry.startswith("service<") for entry in dial)
 
 
+# A restart ends every actor on every host, so its advice names the other renders first.
+_REPEATS = "if it repeats, finish or stop every other render on these Workers, then run `dgxm restart`"
+
+
 @pytest.mark.parametrize(("fields", "says"), [
-    ({"gen": "none", "proc_id": "none"}, "`dgxm up`"),
+    ({"gen": "none", "proc_id": "none"}, "every other render on these Workers, then run `dgxm up`"),
     ({"gen": "abc", "proc_id": "bare"}, "`dgxm update`"),
-    ({"gen": "abc", "proc_id": "unpublished"}, "render again"),
-    ({"gen": "abc", "proc_id": "malformed"}, "render again"),
+    ({"gen": "abc", "proc_id": "unpublished"}, f"render again, which reads the id again; {_REPEATS}"),
+    ({"gen": "abc", "proc_id": "malformed"}, f"render again, which reads the id again; {_REPEATS}"),
+    ({"gen": "abc", "proc_id": "other_boot"}, "give each host a home folder of its own"),
+    ({"gen": "abc", "proc_id": "other_boot"}, "`~/.local/state/dgx-monarch` on that host is writable and its disk has room"),
     ({"gen": "abc", "proc_id": "unreadable"}, "actor ledger file would not read (unreadable)"),
+    ({"gen": "abc", "proc_id": "unreadable"}, f"then render again; {_REPEATS}"),
     ({"gen": "unknown", "error": "TimeoutExpired"}, "did not read it (TimeoutExpired)"),
     ({}, "did not read it (no reading)"),
 ])
@@ -589,7 +630,7 @@ def test_a_loop_serving_an_id_reads_ok_and_shows_it():
     assert detail.endswith(f"proc_id=5c4ab03463a91f07 running torchmonarch={TORCHMONARCH_PIN}")
 
 
-@pytest.mark.parametrize("value", ["bare", "unpublished", "malformed"])
+@pytest.mark.parametrize("value", ["bare", "unpublished", "other_boot", "malformed"])
 def test_a_listening_loop_that_publishes_no_id_fails_and_names_the_entry(value):
     status, _name, detail, reason, _critical = _row(proc_id=value)
     assert (status, reason) == (FAIL, "")
@@ -597,17 +638,19 @@ def test_a_listening_loop_that_publishes_no_id_fails_and_names_the_entry(value):
     assert worker_proc_id.ENTRY in detail
 
 
+@pytest.mark.parametrize("value", ["unpublished", "other_boot"])
 @pytest.mark.parametrize("age", ["25", "64"])
-def test_a_fresh_loop_whose_record_does_not_name_it_yet_is_a_warning_not_a_failure(age):
+def test_a_fresh_loop_whose_record_does_not_name_it_yet_is_a_warning_not_a_failure(age, value):
     """Doctor read FAIL for a loop that restarted 25 s ago and had not published yet,
-    and 0 failures 21 s later with nothing in between, on the pair."""
-    status, _name, detail, reason, critical = _row(proc_id="unpublished", age_s=age)
+    and 0 failures 21 s later with nothing in between, on the pair. After a reboot the
+    record in its place is one from the boot before."""
+    status, _name, detail, reason, critical = _row(proc_id=value, age_s=age)
     assert (status, reason, critical) == (WARN, "", False)
     assert f"started {age} s ago" in detail and "Re-run doctor in a minute" in detail
     assert listener_generation.FRESH_LOOP_S == 65.0
 
 
-@pytest.mark.parametrize(("value", "age"), [("unpublished", "65"), ("unpublished", "unknown"),
+@pytest.mark.parametrize(("value", "age"), [("unpublished", "65"), ("unpublished", "unknown"), ("other_boot", "65"),
                                             ("bare", "5"), ("malformed", "5")])
 def test_an_old_loop_or_a_record_that_names_it_wrongly_still_fails(value, age):
     status, _name, _detail, _reason, _critical = _row(proc_id=value, age_s=age)
@@ -647,7 +690,8 @@ def test_a_running_version_the_probe_could_not_read_stays_an_unobserved_warning(
 # older version, comes from; there a verified update refuses with
 # prior_worker_drift, so the remedy must not be one.
 
-_TO_WORKERS = "this driver runs the newer release, so bring the Workers to it"
+_BRING = "finish or stop every other render on these Workers, then bring the Workers to it"
+_TO_WORKERS = f"this driver runs the newer release, so {_BRING}"
 _TO_DRIVER = "the Workers run the newer release, so put the driver's checkout and Python on their release"
 
 
@@ -674,7 +718,7 @@ def test_a_loop_newer_than_this_driver_asks_for_the_driver_and_a_comfyui_restart
 def test_versions_that_do_not_order_name_both_sides(reading, driver):
     _reason, remedy = worker_proc_id.version_problem(reading, driver)
     assert remedy.startswith("the driver and every Worker must run the same release: if this "
-                             "driver is the newer side, bring the Workers to it")
+                             f"driver is the newer side, {_BRING}")
     assert f"torchmonarch=={driver}`) and run `dgxm restart`" in remedy
     assert "if the Workers are, put the driver's checkout and Python on their release and " \
            "restart ComfyUI" in remedy

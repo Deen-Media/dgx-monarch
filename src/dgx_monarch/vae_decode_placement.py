@@ -19,9 +19,8 @@ from pathlib import Path
 from types import CodeType, FunctionType, ModuleType
 from typing import Any
 
-from .vae_decode_code import NoCensus, unwrapped
+from .vae_decode_code import unwrapped
 from .vae_decode_declarations import TILED
-from .vae_decode_graph import _MISSING, _lookup, attributes, held
 from .vae_decode_reads import _same_constant, reviewed_use
 
 _SUPER_METHODS = frozenset({
@@ -127,10 +126,13 @@ _PLACEMENT_CONSUMERS: dict[str, frozenset[str]] = {
         "0ddd3f91ab8caa024870c1ad0c6f0ba922863631c6c9967fb4dc89cbd0af31e1",
         "e2bf158c9b4732389f44a6f867f53a9796a5dc02d97ac1e7e937349b5a33d4c3",
     }),
+    # The one ComfyUI defines on a CUDA host. It looks for the GPU's own order of attention kernels, set under Windows only.
+    "comfy.ops.scaled_dot_product_attention": frozenset({"59ed2b9d0373fac8a5b1bf94a87bce580e4f709b6930c894ec364b7f535417ee"}),
     "comfy.pinned_memory._steal_pin": frozenset({"6c437a7c73371c336f472c7266f0f2563c9ee635cbbfc6d550871038ab3f1c4c"}),
     "comfy.pinned_memory.get_pin": frozenset({"8620d6e1bb37fa309c7f2b40ad14d41632cc6ce87f1b0ea4de1467730e86b4be"}),
     "comfy.rmsnorm.rms_norm": frozenset({"f44d7270fa70b234bcc39279a766b9f5c18c4d88ecc62749259c4b5a967060ab"}),
     "comfy.sd.VAE.__init__": frozenset({
+        "0d15d75676a8306eb83758ff52a9f00dfe3e63c99e5fc8e297130bd46782f1f8",
         "cb2cc0808ac9b95688aa45c6a1b8c6285f6188e64a81ac4b99afb50e2897f89c",
         "e99afc91826bf1f270af547bc4a1df30612241ddc8e8c77ec0204f246b363b1b",
     }),
@@ -158,49 +160,6 @@ _PLACEMENT_CONSUMERS: dict[str, frozenset[str]] = {
     "comfy.sd.VAE.prepare_decode": frozenset({"a0bfb9a173d66076cac8e963d21ecee32861bd8f30ccad05165a2f5c19d63093"}),
     "comfy.sd.VAE.seamless_pad": frozenset({"af3cff0ecaa3b4caef47ebef80e6510ebfdfc0661cd6ac4be344860ad06372c6"}),
 }
-
-
-def _field(obj: Any, key: str) -> Any:
-    data = attributes(obj)
-    if key not in data or _lookup(type(obj), key) is not _MISSING:
-        raise NoCensus(f"the decoder has an unverified placement field {key}")
-    return data[key]
-
-
-def check_links(vae: Any, model: Any) -> Any:
-    """Require all four live links. Never follow a property or a fallback lookup."""
-    patcher = _field(vae, "patcher")
-    if (_field(vae, "first_stage_model") is not model or _field(model, "current_patcher") is not patcher
-            or _field(patcher, "model") is not model):
-        raise NoCensus("the current VAE placement does not point back to the same model and patcher")
-    return patcher
-
-
-def check_patcher(patcher: Any) -> None:
-    for key in ("callbacks", "wrappers", "injections", "object_patches", "weight_wrapper_patches",
-                "hook_patches", "cached_hook_patches", "patches", "hook_backup", "backup", "backup_buffers",
-                "object_patches_backup"):
-        value = _field(patcher, key)
-        if type(value) is not dict or value:
-            raise NoCensus(f"the current patcher holds unverified {key}")
-    if (any(_field(patcher, key) is not None for key in ("current_hooks", "forced_hooks", "hook_patches_backup"))
-            or _field(patcher, "is_injected") is not False or _field(patcher, "force_cast_weights") is not False):
-        raise NoCensus("the current patcher may inject a hook or override a cast")
-
-
-def check_transfers(node: Any) -> None:
-    own = held(node)
-    for key in ("_v", "_v_signature", "_pin_state", "_prefetch", "dynamic_vbars"):
-        if key in own or _lookup(type(node), key) is not _MISSING:
-            raise NoCensus("the decoder may have an outstanding or lazy weight transfer")
-    for key in ("weight_lowvram_function", "bias_lowvram_function", "_compiled_call_impl"):
-        value = _lookup(type(node), key)
-        if own.get(key) is not None or (value is not _MISSING and value is not None):
-            raise NoCensus(f"the decoder has an unverified {key}")
-    for key in ("comfy_cast_weights", "comfy_force_cast_weights", "comfy_need_lazy_init_bias"):
-        value = _lookup(type(node), key)
-        if own.get(key, False) is not False or (value is not _MISSING and value is not False):
-            raise NoCensus(f"the decoder may require an unverified {key}")
 
 
 def _live_module(name: str) -> ModuleType | None:
@@ -259,7 +218,8 @@ def _compiled_placement(path: Path, name: str, line: int, stamp: tuple[int, ...]
     if len(parts) != line:
         return None
     owner, _, method = name.rpartition(".")
-    indent = b"    " * name.count(".")
+    nested = 3 if role == "comfy.ops.scaled_dot_product_attention" else name.count(".")  # inside try and two ifs
+    indent = b"    " * nested
     lines = parts[-1].split(b"\n", 1026)
     if role == "comfy.ops.disable_weight_init._zero_init_parameter":
         if not lines or lines[0] != indent + b"@staticmethod":

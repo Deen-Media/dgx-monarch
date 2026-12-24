@@ -1,10 +1,10 @@
 <script lang="ts">
-  import type { Artifact, Job, ReuseArtifact } from '../contracts';
+  import type { Artifact, Job, ReuseArtifact, Snapshot } from '../contracts';
   import type { StudioClient } from '../api';
   import { exactJob, jobSummary } from '../jobProvenance';
   import { recordedSeeds, recordedSettings } from '../recordedSettings';
   import { formatTime } from '../model';
-  import { exportText } from '../files';
+  import { exportText, saveBlob } from '../files';
   import { writeExactJSON } from '../exactJson';
   import {
     GALLERY_KINDS,
@@ -19,9 +19,8 @@
   import Thumbnail from '../components/Thumbnail.svelte';
   import ArtifactProjects from '../components/ArtifactProjects.svelte';
   import ProjectSelect from '../components/ProjectSelect.svelte';
-  import type { StoredRecord } from '../contracts';
   let {
-    projectSummaries,
+    snapshot,
     jobs,
     projectId,
     selected,
@@ -32,7 +31,7 @@
     setNotice,
     client,
   }: {
-    projectSummaries: StoredRecord[];
+    snapshot: Snapshot;
     jobs: Job[];
     projectId: string;
     selected: Artifact | null;
@@ -115,13 +114,7 @@
   });
   async function download(artifact: Artifact) {
     try {
-      const blob = await client.media(artifact.id),
-        url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = artifact.filename;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      saveBlob(await client.media(artifact.id), artifact.filename);
     } catch (cause) {
       setNotice(cause instanceof Error ? cause.message : String(cause));
     }
@@ -186,11 +179,11 @@
     >
   </div>
   <details>
-    <summary>Filter by operation, model, date, status or project</summary>
+    <summary>Filter by job category, model, date, status or project</summary>
     <div class="filter-grid">
       <label
-        >Operation<select bind:value={filter.operation}
-          ><option value="">All operations</option
+        >Job category<select bind:value={filter.operation}
+          ><option value="">All job categories</option
           >{#each ['image', 'video', 'edit', 'upscale', 'workflow', 'fleet'] as value}<option
               >{value}</option
             >{/each}</select
@@ -216,7 +209,7 @@
       <label><input type="checkbox" bind:checked={currentProject} /> Current project</label>
       {#if !currentProject}<ProjectSelect
           {client}
-          summaries={projectSummaries}
+          {snapshot}
           value={filter.project}
           onchange={(id) => (filter.project = id)}
         />{/if}

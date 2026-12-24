@@ -93,6 +93,9 @@ ignore = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "beyond_ci: cases that need a ComfyUI and too much time for the canary job, which leaves them out by name",
+]
 # Never add addopts = "-q": every documented invocation passes -q already,
 # pytest reads the two as -qq, and at -qq it prints no "N passed" summary line.
 filterwarnings = [

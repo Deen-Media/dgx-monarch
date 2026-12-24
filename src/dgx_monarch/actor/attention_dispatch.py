@@ -217,7 +217,7 @@ class _AttentionDispatch:
                 f"({failure_summary(exc)}), and the Worker never runs another kernel under "
                 f"its name. {self._kernel} stays built for the renders that ask for it. Use "
                 f"{self._kernel} or TORCH_FLASH with the Init node's attention input instead, or "
-                "fix the kernel's install on that host.",
+                "fix the kernel's install on that host and click Reset attached mesh in the DGX Monarch panel.",
                 troubleshooting=98)) from exc
 
         authority_changed = authority_key != self._authority_key

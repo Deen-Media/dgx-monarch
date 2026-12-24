@@ -15,12 +15,25 @@ machine blocks after them (the measured numbers and the consent descriptor) stay
 in the log, on the original error the shortened one is chained from, whether a
 Worker raised it inside Monarch's wrapper or the driver raised it directly.
 
-When the Init node asks for ``slab_weights=on`` and the combination has no
-exact Identity Gate PASS, the driver dispatches on stock residency and notes it
-here (``consent_projection.capacity_consent_authorization``). A Worker that then
-refuses the stock load saw only the setting arrive off, so its sentence says
-slab_weights is off and asks for ``slab_weights=on``. The same seam puts the
-cause and the remedy in place of those two clauses.
+When a combination has no exact Identity Gate PASS, the driver dispatches it on
+stock residency, ``slab_weights`` and ``lora_low_rss`` off, and notes it here
+(``note_if_slab_dropped``, and ``fleet_policy`` for a Fleet call). A Worker that
+then refuses saw only the settings arrive off, so its sentence asks for a setting
+the graph already has or the driver would turn off again. The same seam puts the
+cause and the remedy in place of its two slab clauses, and adds them as one
+sentence to a text that asks for ``lora_low_rss`` on. A normal render on
+``slab_weights=auto`` keeps the Worker's slab clauses: ``slab_weights=on`` there
+is a context of its own, which that render's first use checks. A Fleet call runs
+no check, and neither does a render under a SOL_ATTN kernel or one with two models
+on a cfg-parallel topology, so there ``auto`` is noted too, and under such a kernel
+the remedy is another kernel and not the gate.
+A check that could not finish has turned both settings off on the Init node for
+the session, and then the text names that check and what clears it
+(``gate_quarantine_scope.session_blocker``). A setting that the user turned off
+keeps the Worker's words, on the Init node and, where the caller gives
+cluster.toml's settings, there too. With ``lora_low_rss`` turned off that way the
+Worker turns slab off itself, whatever ``slab_weights`` says, so a slab text then
+names that setting first (``note_users_lora_off``).
 
 A lost Worker's error is Monarch's, not a refusal. The receive point recorded
 its cause in plain words (worker_box), and the prompt error opens with them as
@@ -42,7 +55,7 @@ from __future__ import annotations
 import functools
 import re
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any, TypeVar, cast
 
 from .. import driver_exit, mesh_safety
@@ -56,6 +69,7 @@ from ..refusal import RefusalClass, parse_leading_refusal_tag, read_rank
 # against those functions, so a one-sided edit fails there, not here.
 SLAB_OFF_BLOCKER = ("Slab rescue is unavailable here because slab_weights is off in "
                     "the effective worker args.")
+FITS = "What would fit: "
 EXPLICIT_STOCK_OPTIONS = ("clear the quarantine with an identity ceremony, or set "
                           "slab_weights=on when the combination is not quarantined, or ")
 # The gate's stock reference must load where this one refused, so the remedy
@@ -64,7 +78,18 @@ EXPLICIT_STOCK_OPTIONS = ("clear the quarantine with an identity ceremony, or se
 GATE_REMEDY = ("run Identity Gate (DGX Monarch) on this model with slab_weights=on in a "
                "graph whose stock reference fits the box that refused, for example with an optional "
                "driver model such as a prompt upsampler switched off, then queue the render "
-               "again, or ")
+               "again with slab_weights=on, or ")
+# A Worker's advice on a LoRA stack that ran with lora_low_rss off (actor/lora_partial_load,
+# actor/backup_agreement, and rank_readiness.PEER_CAUSE_TAIL on the peers). Held by the tests too.
+LORA_ON_ADVICE = ("lora_low_rss on (the default on a DGX Spark)",
+                  "lora_low_rss on, which keeps no weight backup")
+# The same advice where the ranks disagree about residency (actor/partial_load_guard). A render
+# with no LoRA meets that text too, and there the setting changes nothing.
+LORA_BAKE_ADVICE = "lora_low_rss on so the LoRA stack bakes"
+LORA_GATE_REMEDY = (" Run Identity Gate (DGX Monarch) on this model and LoRA stack with the same "
+                    "Init settings, then queue the render again.")
+LORA_DUAL_REMEDY = (" Queue this render again where its first-use identity gate can prove both "
+                    "models.")
 # The state a dual-model render on a cfg-parallel topology notes: each rank
 # holds one of its two models, so the gate cannot prove it there, no PASS can
 # authorize slab for it, and the remedy names none (nodes/gate_dual.py).
@@ -76,6 +101,30 @@ DUAL_GATE_REMEDY = ("queue this render again in a graph whose stock reference fi
                     "that refused, for example with an optional driver model such as a prompt "
                     "upsampler switched off, so its first-use identity gate proves both "
                     "models, or ")
+# A recorded FAIL of the pair or of either model alone (nodes/render_quarantine.py). The first
+# use does not check the pair again after it, so no remedy is named; the note's context is the
+# combination that failed.
+DUAL_FAILED = "two models, a FAIL"
+# The user turned lora_low_rss off. A Worker then runs no slab (residency_mode.slab_request), so
+# neither a gate run nor a restart brings slab back before the setting is on.
+SLAB_NEEDS_LORA_ON = ("lora_low_rss is off, on the Init node or in cluster.toml, and slab residency "
+                      "needs it on")
+LORA_ON_FIRST = "set lora_low_rss=on on the Init node, then "
+# The user turned both off: neither setting alone brings slab back.
+SLAB_NEEDS_BOTH_ON = ("lora_low_rss and slab_weights are off, on the Init node or in cluster.toml, and slab "
+                      "residency needs both on")
+BOTH_ON_FIRST = "set lora_low_rss=on and slab_weights=on on the Init node, then "
+# An identity check that could not finish turned the settings off on the Init node for the
+# session, so no setting and no gate run brings them back in it; the note's context says so.
+UNFINISHED_CHECK = "unfinished check"
+# No identity check runs under a SOL_ATTN kernel, the Identity Gate node's included
+# (adapters/sol_attention.sol_ceremony_skip_reason), so the remedies name another kernel.
+SOL_KERNEL = "a SOL_ATTN kernel"
+SOL_SLAB_REMEDY = ("set attention to an exact kernel and slab_weights=on on the Init node, in a graph "
+                   "whose stock reference fits the box that refused, so that the render's first use "
+                   "can run that check, or ")
+SOL_LORA_REMEDY = (" With an exact attention kernel on the Init node the render's first use runs that "
+                   "check, and a PASS gives the setting back.")
 
 # The machine blocks a refusal carries after its sentence: the measured numbers
 # (gate_audit_evidence.measured_tag) and the consent descriptor
@@ -99,26 +148,88 @@ _ENTRY = threading.local()
 _Method = TypeVar("_Method", bound=Callable[..., Any])
 
 
-def note_forced_stock(state: object, context: str | None = None) -> None:
-    """This node call's render runs stock although slab_weights=on: no Gate PASS
-    for ``state``, or ``DUAL_MODEL``. ``context`` names the capability context
+def note_forced_stock(state: object, context: str | None = None, *, asked: bool = True) -> None:
+    """This node call's render runs with slab_weights off by the driver's hand: no Gate
+    PASS for ``state``, or ``DUAL_MODEL``. ``context`` names the capability context
     that state was read in (gate_contexts.context_label), since the ledger keeps
-    one verdict per context. The first note of a node call stands."""
+    one verdict per context. ``asked`` is whether the Init node sets
+    slab_weights=on. The first note of a node call stands."""
     if forced_stock_state() is None:
-        _NOTE.state, _NOTE.context = str(state or "unknown"), context
+        _NOTE.state, _NOTE.context, _NOTE.asked = str(state or "unknown"), context, asked
 
 
-def note_if_slab_dropped(requested: Any, dispatched: Any, *, state: str = "unknown") -> None:
-    """Note a dispatch that turned off the slab_weights=on the graph asked for.
+def note_lora_off(state: str, context: str | None = None, *, stacked: bool = False) -> None:
+    """This node call's render runs with lora_low_rss off by the driver's hand, for the
+    same states; the first note stands. Kept as the sentence a text that asks for the
+    setting then carries. ``stacked`` says that the render is known to carry LoRAs."""
+    if getattr(_NOTE, "lora", None) is None:
+        remedy = {DUAL_MODEL: "", DUAL_FAILED: "", UNFINISHED_CHECK: "", DUAL_UNPROVEN: LORA_DUAL_REMEDY,
+                  SOL_KERNEL: SOL_LORA_REMEDY}.get(state, LORA_GATE_REMEDY)
+        _NOTE.lora = ("lora_low_rss was off for this render whatever the Init node says: "
+                      f"{_cause(state, context)}.{remedy}")
+        _NOTE.stacked = stacked
 
-    Every stock fallback of a normal render comes here (a missing PASS, a
-    failed authorization, a second model); ``state`` is ``DUAL_MODEL`` or
+
+def note_users_lora_off(*, slab_off: bool = False) -> None:
+    """lora_low_rss is off for this node call's render by the user's own setting, and with
+    ``slab_off`` slab_weights too. A later call that sees less then adds no sentence on it,
+    and a slab text names what is off."""
+    if getattr(_NOTE, "lora", None) is None:
+        _NOTE.lora, _NOTE.slab_off = "", slab_off
+
+
+def note_if_slab_dropped(requested: Any, dispatched: Any, *, state: str = "unknown",
+                         context: str | None = None, effective: Any = None, handle: Any = None,
+                         attention: str | None = None, models: Iterable[Any] = ()) -> None:
+    """Note a dispatch that turned off the slab_weights=on the user asked for, or a
+    lora_low_rss nobody turned off, and one whose lora_low_rss=off keeps slab off.
+
+    Every stock fallback of a normal render comes here (a missing PASS, a recorded
+    FAIL, a failed authorization, a second model); ``state`` is ``DUAL_MODEL`` or
     ``DUAL_UNPROVEN`` for a dual-model render (``gate_dual.forced_stock_state``).
     The no-PASS path has already noted its ledger state, and the first note stands.
+    ``requested`` is the graph's own policy dict. cluster.toml's settings stand
+    under it, read from ``handle`` or merged already in ``effective``; a caller
+    that gives neither is judged by the graph alone. ``attention`` is the
+    resolved kernel, and ``models`` the model requests the dispatch carries.
     """
-    if dict(dispatched or {}).get("slab_weights") is False and dict(
-            requested or {}).get("slab_weights") is True:
-        note_forced_stock(state)
+    from ..adapters.sol_attention import sol_ceremony_skip_reason
+    from .gate_identity import resolve_effective_worker_args
+
+    asked, held = _as_the_graph_asked(requested)
+    policy = {**dict(effective or {}), **asked}
+    if handle is not None:
+        policy = resolve_effective_worker_args(None, handle, requested_worker_args=policy)
+    users_lora_off = policy.get("lora_low_rss") is False
+    if held and not users_lora_off:  # else a restart would give no slab back
+        state, context = UNFINISHED_CHECK, held
+    elif sol_ceremony_skip_reason(attention) is not None:
+        state = SOL_KERNEL
+    sent, slab = dict(dispatched or {}), policy.get("slab_weights")
+    unchecked = state in (UNFINISHED_CHECK, SOL_KERNEL, DUAL_MODEL)  # slab_weights=on, too
+    # Both off can also be a dispatch copy, whose settings an earlier step of the driver took.
+    both_off = users_lora_off and slab is False and not getattr(_NOTE, "lora", None)
+    if both_off or (slab is not False and (users_lora_off or (
+            sent.get("slab_weights") is False and (slab is True or unchecked)))):
+        note_forced_stock(state, context, asked=not held and asked.get("slab_weights") is True)
+    if users_lora_off:
+        note_users_lora_off(slab_off=slab is False)
+    elif sent.get("lora_low_rss") is False:
+        note_lora_off(state, context, stacked=any((model or {}).get("loras") for model in models))
+
+
+def _as_the_graph_asked(requested: Any) -> tuple[dict, str]:
+    """The graph's settings as they stood before an identity check that could not finish turned
+    them off in this same dict, and that check in words, or "" where none did."""
+    from . import gate_quarantine_scope as scope
+
+    asked, held = dict(requested or {}), scope.session_blocker(requested)
+    if held:
+        with scope._LOCK:
+            record = scope._record_for(requested)
+            if record is not None:
+                scope._give_back({**record, "worker_args": asked})  # into the copy only
+    return asked, held
 
 
 def forced_stock_state() -> str | None:
@@ -126,28 +237,61 @@ def forced_stock_state() -> str | None:
 
 
 def _clear() -> None:
-    _NOTE.state = _NOTE.context = None
+    _NOTE.state = _NOTE.context = _NOTE.lora = None
+    _NOTE.asked, _NOTE.stacked, _NOTE.slab_off = True, False, False
+
+
+def _cause(state: str, context: str | None) -> str:
+    """Why the driver ran a render on stock residency, for ``state``, with no full stop."""
+    if state == DUAL_MODEL:
+        return ("a render with two models on a cfg-parallel topology runs on stock "
+                "residency, because each rank holds one of the two models and the identity "
+                "gate cannot swap-test the model a rank does not hold")
+    if state == UNFINISHED_CHECK:
+        return str(context)
+    if state == DUAL_FAILED:
+        return (f"an identity gate FAIL stands for {context}, so the driver ran this render on "
+                "stock residency")
+    if state == SOL_KERNEL:
+        return ("no identity check runs under a SOL_ATTN attention kernel, so the driver ran "
+                "this render on stock residency")
+    if state == DUAL_UNPROVEN:
+        return ("this pair of models has no dual identity-gate PASS for its current "
+                "state, so the driver ran this render on stock residency")
+    return ("this combination has no Identity Gate PASS for its current state "
+            f"({state}{f', read in the context {context}' if context else ''}), "
+            "so the driver ran this render on stock residency")
 
 
 def forced_stock_text(text: str, state: str) -> str:
-    """The stock refusal with the real cause and remedy in place of the setting."""
-    lead = "Slab residency was not used, although the Init node sets slab_weights=on: "
-    if state == DUAL_MODEL:
-        cause = (f"{lead}a render with two models on a cfg-parallel topology runs on stock "
-                 "residency, because each rank holds one of the two models and the identity "
-                 "gate cannot swap-test the model a rank does not hold.")
-        remedy = ""
-    elif state == DUAL_UNPROVEN:
-        cause = (f"{lead}this pair of models has no dual identity-gate PASS for its current "
-                 "state, so the driver ran this render on stock residency.")
-        remedy = DUAL_GATE_REMEDY
-    else:
-        context = getattr(_NOTE, "context", None)
-        cause = (f"{lead}this combination has no Identity Gate PASS for its current state "
-                 f"({state}{f', read in the context {context}' if context else ''}), "
-                 "so the driver ran this render on stock residency.")
-        remedy = GATE_REMEDY
+    """The stock refusal with the real cause and remedy in place of the setting.
+
+    The fleet card prints the options without the Worker's sentence on what blocks
+    slab, so there the cause goes ahead of them.
+    """
+    although = (", although the Init node sets slab_weights=on"
+                if getattr(_NOTE, "asked", True) else "")
+    why = _cause(state, getattr(_NOTE, "context", None))
+    remedy = {DUAL_MODEL: "", DUAL_FAILED: "", UNFINISHED_CHECK: "", DUAL_UNPROVEN: DUAL_GATE_REMEDY,
+              SOL_KERNEL: SOL_SLAB_REMEDY}.get(state, GATE_REMEDY)
+    if remedy and getattr(_NOTE, "lora", None) == "":  # the user's own lora_low_rss=off
+        why, remedy = ((SLAB_NEEDS_BOTH_ON, BOTH_ON_FIRST + remedy) if getattr(_NOTE, "slab_off", False)
+                       else (SLAB_NEEDS_LORA_ON, LORA_ON_FIRST + remedy))
+    cause = f"Slab residency was not used{although}: {why}."
+    if SLAB_OFF_BLOCKER not in text:
+        return text.replace(FITS + EXPLICIT_STOCK_OPTIONS, f"{cause} {FITS}{remedy}", 1)
     return text.replace(SLAB_OFF_BLOCKER, cause, 1).replace(EXPLICIT_STOCK_OPTIONS, remedy, 1)
+
+
+def _with_lora_cause(text: str) -> str:
+    """``text`` with the note on lora_low_rss, where it asks for the setting; ahead of its
+    troubleshooting entry."""
+    note = getattr(_NOTE, "lora", None)
+    advice = (*LORA_ON_ADVICE, *((LORA_BAKE_ADVICE,) if getattr(_NOTE, "stacked", False) else ()))
+    if not note or not any(words in text for words in advice):
+        return text
+    body, entry, number = text.rpartition(" See docs/TROUBLESHOOTING.md #")
+    return f"{body} {note}{entry}{number}" if entry else f"{text} {note}"
 
 
 def surfaced(exc: BaseException, forced: str | None = None) -> BaseException | None:
@@ -167,8 +311,8 @@ def surfaced(exc: BaseException, forced: str | None = None) -> BaseException | N
     tag = parse_leading_refusal_tag(text)
     if tag is None:
         return None
-    worded = _MACHINE_BLOCKS.sub("", forced_stock_text(text, forced)
-                                 if forced and tag.refusal_class is RefusalClass.CAPACITY else text)
+    worded = _with_lora_cause(_MACHINE_BLOCKS.sub("", forced_stock_text(text, forced)
+                              if forced and tag.refusal_class is RefusalClass.CAPACITY else text))
     if not wrapped and worded == raw:
         return None
     target = cast(BaseException, inner if wrapped else exc)

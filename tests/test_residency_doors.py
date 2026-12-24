@@ -49,7 +49,7 @@ from dgx_monarch.nodes import (
     samplers,
 )
 from dgx_monarch.nodes.common import MeshSpec, ModelSpec
-from test_core_reliability import _replaceable_fleet
+from test_core_reliability import ATTACHABLE, _replaceable_fleet
 from test_driver_unload import DIT_BYTES, UNET, _comfy, _h3_latent, _h3_need, _h3_request, _h3_rig
 from topology_transition_helpers import _acks, _Endpoint, _Future, _handle, _ValueMesh, _Workers
 
@@ -305,7 +305,7 @@ def test_a_configuration_change_drains_every_memo_and_ends_the_preset_credit(
     _stamp(monkeypatch)
     events: list = []
     config = types.SimpleNamespace(
-        source="cluster.toml", hosts=(types.SimpleNamespace(gpus=1),), comfy_dir="/comfy")
+        source="cluster.toml", hosts=(types.SimpleNamespace(gpus=1),), comfy_dir="/comfy", **ATTACHABLE)
     _replaceable_fleet(monkeypatch, config, events)
     monkeypatch.setattr(monarch_launch, "prepare_driver", lambda _config: None)
     with pytest.raises(RuntimeError, match="replacement reached"):
@@ -392,7 +392,7 @@ def test_a_new_fleet_in_place_of_a_retired_one_marks_the_load_still_to_come(
     _stamp(monkeypatch)
     events: list = []
     config = types.SimpleNamespace(
-        source="cluster.toml", hosts=(types.SimpleNamespace(gpus=1),), comfy_dir="/comfy")
+        source="cluster.toml", hosts=(types.SimpleNamespace(gpus=1),), comfy_dir="/comfy", **ATTACHABLE)
     _key, retired = _replaceable_fleet(monkeypatch, config, events)
     retired.defunct, retired.teardown_complete = True, True
     retired.config, retired.gpus_per_host = config, 1
@@ -417,7 +417,7 @@ def test_the_init_node_after_a_recycle_starts_a_fleet_whose_dit_is_charged(
     _stamp(monkeypatch)
     events: list = []
     config = types.SimpleNamespace(
-        source="cluster.toml", hosts=(types.SimpleNamespace(gpus=1),), comfy_dir="/comfy")
+        source="cluster.toml", hosts=(types.SimpleNamespace(gpus=1),), comfy_dir="/comfy", **ATTACHABLE)
     _key, retired = _replaceable_fleet(monkeypatch, config, events)
     retired.defunct, retired.teardown_complete, retired.config_fingerprint = True, True, "same"
     monkeypatch.setattr(mesh_mod, "config_fingerprint", lambda _path, data=None: "same")
@@ -436,7 +436,7 @@ def test_a_live_cached_fleet_marks_nothing(monkeypatch, isolated_environ):
     _stamp(monkeypatch)
     events: list = []
     config = types.SimpleNamespace(
-        source="cluster.toml", hosts=(types.SimpleNamespace(gpus=1),), comfy_dir="/comfy")
+        source="cluster.toml", hosts=(types.SimpleNamespace(gpus=1),), comfy_dir="/comfy", **ATTACHABLE)
     _key, live = _replaceable_fleet(monkeypatch, config, events)
     live.config_fingerprint = "same"
     monkeypatch.setattr(mesh_mod, "config_fingerprint", lambda _path, data=None: "same")

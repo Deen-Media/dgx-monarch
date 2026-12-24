@@ -1273,6 +1273,28 @@ def test_both_indivisible_batch_sites_print_one_message():
     assert str(loader_raised.value) == submit
 
 
+def test_the_batch_refusal_names_the_one_gpu_run_that_takes_any_batch():
+    """Refusals elsewhere send a render to 'single', which is dp2 on two GPUs
+    and refuses a batch of one here. Without the one-GPU run this text led back
+    to the refusal the user came from (docs/TROUBLESHOOTING.md #16)."""
+    from dgx_monarch.topology import topology_from_preset
+
+    model = types.SimpleNamespace(mesh=types.SimpleNamespace(topology_preset="single"))
+    samples = types.SimpleNamespace(shape=(1, 4, 64, 64))
+    topo = topology_from_preset("single", 2)
+    assert topo.dp == 2
+    with pytest.raises(ValueError) as submit:
+        render_validation.validate_render_topology(model, topo, samples)
+    with pytest.raises(ValueError) as loader:
+        render_validation.preflight_graph_batch_divides_dp(
+            _dp2_mesh(preset="single"), _dp2_graph(1), _DP2_LOADER)
+    for text in (str(submit.value), str(loader.value)):
+        assert "topology 'single', Init mode=local with gpus_per_host=1" in text
+        assert "needs a ComfyUI restart" in text
+        assert text.endswith("See docs/TROUBLESHOOTING.md #16.")
+    render_validation.validate_render_topology(model, topology_from_preset("single", 1), samples)
+
+
 def test_the_batch_answer_lands_above_the_footprint_card(loader_rig, monkeypatch):
     """A graph that is both over budget and batch indivisible must not be
     offered a rescue card, clicked, loaded, and only then refused by a policy

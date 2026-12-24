@@ -105,9 +105,11 @@ def _gen_proc_id(pid, born, boot):
     except (OSError, ValueError):
         return "unreadable", "unreadable"
     _loop = _raw.get("loop") if isinstance(_raw, dict) else None
-    if (not isinstance(_loop, dict) or _raw.get("version") != _gen_ledger_version
-            or str(_raw.get("boot_id", "")) != boot or str(_loop.get("pid")) != pid
-            or str(_loop.get("starttime")) != born):
+    if not isinstance(_loop, dict) or _raw.get("version") != _gen_ledger_version:
+        return "unpublished", "unpublished"
+    if str(_raw.get("boot_id", "")) != boot:
+        return "other_boot", "other_boot"
+    if str(_loop.get("pid")) != pid or str(_loop.get("starttime")) != born:
         return "unpublished", "unpublished"
     _value, _monarch = _loop.get("proc_id"), _loop.get("monarch")
     if _monarch is None:
@@ -246,7 +248,9 @@ def doctor_row(host_name: str,
     name = f"{host_name} {NAME_SUFFIX}"
     generation = str(fields.get("gen", ""))
     if not fields or generation in ("", "unknown"):
-        reason = str(fields.get("error", "the probe printed no reading"))
+        silent = ("a process holds the worker port, but this account cannot read which one"
+                  if fields.get("listening") == "true" else "the probe printed no reading")
+        reason = str(fields.get("error", silent))
         return (WARN, name,
                 f"unobserved: {reason}; the live listener generation is unknown "
                 f"({ENTRY})", UNOBSERVED, False)
@@ -276,7 +280,8 @@ def doctor_row(host_name: str,
             return FAIL, name, detail, "", False
         return WARN, name, detail, UNOBSERVED, False
     age = _age_s(fields)
-    if proc_id == worker_proc_id.UNPUBLISHED and age is not None and age < FRESH_LOOP_S:
+    if (proc_id in (worker_proc_id.UNPUBLISHED, worker_proc_id.OTHER_BOOT)
+            and age is not None and age < FRESH_LOOP_S):
         return WARN, name, (
             f"{detail}; this loop started {age:.0f} s ago and its record does not name it "
             f"yet, which it does within about {FRESH_LOOP_S:.0f} s of its start; a render "

@@ -145,7 +145,7 @@ class QwenImageAdapter(Adapter):
                     "qwen_image: this render carries an encoder_hidden_states_mask, which "
                     "the sharded USP attention kernel has no way to apply. Run masked / "
                     "asymmetric-length-prompt workflows on a cfg2 or single topology "
-                    "(docs/MODELS.md)."
+                    "(mode=local with gpus_per_host=1; docs/MODELS.md)."
                 )
 
             hidden_states, img_ids, orig_shape = self.process_img(x)
@@ -188,7 +188,8 @@ class QwenImageAdapter(Adapter):
                         "(Qwen-Image-Edit 2511), which splits per-block modulation at a "
                         "global token index that does not survive sequence sharding. Switch "
                         "the reference method to 'index'/'offset', or run this workflow on a "
-                        "cfg2/single topology (docs/MODELS.md)."
+                        "cfg2 or single topology ("
+                        "mode=local with gpus_per_host=1; docs/MODELS.md)."
                     )
                 transformer_options = transformer_options.copy()
                 transformer_options["reference_image_num_tokens"] = ref_num_tokens

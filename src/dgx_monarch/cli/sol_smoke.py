@@ -10,6 +10,7 @@ from collections.abc import Callable
 from typing import Any, TypedDict, cast
 
 from ..config import ClusterConfig, HostConfig
+from ..restart_words import START
 from .lifecycle import _is_local, _pkg_src_dir, _pybin_shell, run_on_host
 from .lifecycle_lock import lifecycle_lock_source
 from .lifecycle_managed import (
@@ -194,7 +195,7 @@ def source_refusal(stdout: str) -> str | None:
     lines = stdout.strip().splitlines()
     if lines == [NO_SOURCE]:
         return ("the source folder that host's Worker service imports does not exist there; "
-                "`dgxm up` copies the package into it")
+                f"{START}, which copies the package into it")
     if lines == [MOVED]:
         return MOVED_REFUSAL
     if lines == [LOCK_BUSY]:

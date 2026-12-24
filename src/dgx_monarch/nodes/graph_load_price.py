@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Mapping
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any
 
 from .. import box_names, consent_pending, driver_footprint, driver_spend_marks
@@ -33,6 +34,7 @@ _MAX_NAMED = 4
 WINDOW_TRANSIENT = "load"
 WINDOW_SETTLED = "resident"
 PAIR_PRESET = "uly2+fsdp"
+_PAIR = SimpleNamespace(topology_preset=PAIR_PRESET, world=2)  # what a price reads of a mesh; read-only
 # The most this text may take of refusal()'s 4,000 characters, beside what a
 # raise site adds after it (an Old model card's, a quarantine's, a session
 # blocker's, the panel's). Past it the budget terms are cut in the middle, and
@@ -432,10 +434,11 @@ def _switch_clause(shape: Any, fits: Callable[[Any], bool], terms: DriverStackTe
     return ""
 
 
-def _pair_clause(shape: Any, fits: Callable[[Any], bool], quant_kind: str,
-                 loras: tuple[str, ...]) -> str:
+def _pair_clause(shape: Any, fits: Callable[[Any], bool], quant_kind: str, loras: tuple[str, ...],
+                 terms: DriverStackTerms, prompt: object, stack_for: Callable[..., DriverStackTerms]) -> str:
     """The pair's shard build, named with the setting it needs, or nothing.
 
+    Its render is priced on that preset's layout, not on this mesh's.
     ``auto`` never resolves to it, so the text names the Init node's topology.
     A LoRA on FSDP shards has its own launch rules and first-use gate, so a
     graph with one is not offered it.
@@ -443,7 +446,8 @@ def _pair_clause(shape: Any, fits: Callable[[Any], bool], quant_kind: str,
     if (shape.fsdp_world or not shape.co_resident or shape.weights_resident
             or quant_kind not in _SHARDED_KINDS or loras):
         return ""
-    if not fits(replace(shape, fsdp_world=2)):
+    if not fits(replace(shape, fsdp_world=2,
+                        stack_bytes=shape.stack_bytes + stack_for(prompt, _PAIR).total - terms.total)):
         return ""
     share = driver_footprint.fsdp_shard_build_bytes(shape.weight_bytes, 2)
     return (f"On a pair of Sparks with the Init node's topology set to {PAIR_PRESET} "
@@ -455,7 +459,7 @@ def _pair_clause(shape: Any, fits: Callable[[Any], bool], quant_kind: str,
 
 def alternatives(shape: Any, *, fits: Callable[[Any], bool], unet_name: str, family: str,
                  quant_kind: str, terms: DriverStackTerms, deferred: bool, prompt: object,
-                 stack_for: Callable[[object], DriverStackTerms], pair: bool,
+                 stack_for: Callable[..., DriverStackTerms], pair: bool,
                  mesh: Any = None, site: str = SITE_LOADER) -> str:
     """What would fit in place of what does not; empty when nothing does.
 
@@ -478,7 +482,7 @@ def alternatives(shape: Any, *, fits: Callable[[Any], bool], unet_name: str, fam
         swaps += model_twins(shape, fits, terms, load_of, prompt, stack_for)
         parts = [f"On disk here, these would fit: {'; '.join(swaps)}."] if swaps else []
         parts.append(_switch_clause(shape, fits, terms, prompt, stack_for, load_of))
-        parts.append(_pair_clause(shape, fits, quant_kind, loras) if pair and not cast else "")
+        parts.append(_pair_clause(shape, fits, quant_kind, loras, terms, prompt, stack_for) if pair and not cast else "")
         return " ".join(part for part in parts if part)
     except Exception as exc:  # naming alternatives never replaces the refusal
         log.warning("loader preflight could not name what would fit (%r)", exc)

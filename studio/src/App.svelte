@@ -20,7 +20,6 @@
   } from './contracts';
   import { isActiveJob, requestJobAction } from './jobActions';
   import { OperationOpener } from './operationOpener.svelte';
-  import { persistRecord } from './recordPersistence';
   import { artifactDraft, droppedReuse, reuseNotice } from './artifactDraft';
   import { freshGraphNotice, inspectDraft, rebuildBindings } from './workflowInspector';
   import StatusMessages from './components/StatusMessages.svelte';
@@ -408,6 +407,7 @@
           selected={tracker.shown}
           comparison={tracker.shownComparison}
           artifacts={connection.snapshot.artifacts}
+          omitted={connection.snapshot.omitted?.artifacts}
           telemetry={connection.snapshot.telemetry}
           history={connection.metricHistory}
           presentation={connection.capabilities.presentation}
@@ -429,7 +429,7 @@
       </div>
     {:else if view === 'gallery'}<Gallery
         client={connection.client}
-        projectSummaries={connection.snapshot.records.projects ?? []}
+        snapshot={connection.snapshot}
         {jobs}
         projectId={draft.project_id}
         selected={tracker.selected}
@@ -464,13 +464,13 @@
     {:else if view === 'projects'}<WorkspaceRecords
         client={connection.client}
         onrefresh={refresh}
-        allRecords={connection.snapshot.records}
+        snapshot={connection.snapshot}
         {draft}
         selected={tracker.selected}
         {activeJobs}
         layout={{ width, showTelemetry, showConsole, view }}
-        saveRecord={async (kind, data, id, revision) =>
-          persistRecord(connection.client, refresh, setNotice, kind, data, id, revision)}
+        {setNotice}
+        {changeDraft}
         {applyRecord}
         {fail}
       />

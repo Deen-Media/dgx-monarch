@@ -11,8 +11,9 @@ from collections.abc import Callable
 
 from ..config import ClusterConfig, HostConfig
 from ..log import get_logger
+from ..restart_words import OTHERS_FIRST
 from . import private_group
-from .lifecycle_host import LifecycleResult, combine_result
+from .lifecycle_host import LifecycleResult, combine_result, failure_output
 from .lifecycle_lock import locked_script
 from .lifecycle_systemd import (
     MANAGED_SRC_REL,
@@ -28,7 +29,6 @@ from .loop_lookup import (
     FOREIGN_ACCOUNT_LOOP,
     LOOKUP_UNKNOWN,
     LOOKUP_UNKNOWN_DETAIL,
-    LOOP_STILL_THERE,
 )
 
 log = get_logger(__name__)
@@ -169,8 +169,9 @@ def external_setup(text,target,raw):
   if not isinstance(value,dict): raise ValueError('setup record type')
   if value.get('token')!=token or value.get('ordinal')!=ordinal or value.get('source_manifest')!=digest:
    raise ValueError('setup record identity')
-  info=txn.lstat()
-  if value.get('txn_dev')!=info.st_dev or value.get('txn_ino')!=info.st_ino: raise ValueError('setup transaction identity')
+  # No device number here or below: NFS and btrfs can get another one at a later
+  # mount, and this record must outlive a reboot.
+  if value.get('txn_ino')!=txn.lstat().st_ino: raise ValueError('setup transaction identity')
   return value
  data=record('transaction.json'); proof=record('verified.json')
  if data.get('managed_source') is not False or proof.get('managed_source') is not False:
@@ -187,8 +188,7 @@ def external_setup(text,target,raw):
    group=grp.getgrgid(info.st_gid); current=pwd.getpwuid(os.geteuid()).pw_name
    users={entry.pw_name for entry in pwd.getpwall() if entry.pw_gid==info.st_gid}|set(group.gr_mem)
    if users-{current} or has_access_list(str(path)): raise ValueError('shared checkout group')
-  if proof.get(prefix+'_dev')!=info.st_dev or proof.get(prefix+'_ino')!=info.st_ino:
-   raise ValueError('checkout identity changed')
+  if proof.get(prefix+'_ino')!=info.st_ino: raise ValueError('checkout identity changed')
  value=('PYTHONPATH='+raw).replace('%','%%').replace('\\','\\\\').replace('"','\\"')
  return setup_unit(text,'Environment="'+value+'"')
 class Found(ValueError):
@@ -345,8 +345,9 @@ _PROBE_FAILURES = {
     "FAILED_WORKER_INTERPRETER": "the shell could not run cluster.python there (missing or not "
                                  "executable), so the source check never ran",
     "FAILED_LIFECYCLE_LOCK": "the lifecycle lock wrapper failed before the source check gave a verdict, "
-                             "for example because the group or others can write a folder above its lock (on "
-                             "that host run `chmod go-w ~/.local ~/.local/state ~/.local/state/dgx-monarch`)",
+                             "for example because the home folder is a symbolic link, or because the group or "
+                             "others can write a folder above its lock (on that host run "
+                             "`chmod go-w ~/.local ~/.local/state ~/.local/state/dgx-monarch`)",
     "FAILED_SOURCE_PROBE": "the managed source check exited without a verdict",
 }
 _HOME_PREFIX = re.compile(r"(?:/home|/Users|/var/home)/[^/\s'\":]+|/root(?=[/\s'\":]|$)")
@@ -461,11 +462,7 @@ def start_failure_detail(host_name: str, result: subprocess.CompletedProcess[str
         return f"    {host_name}: {FOREIGN_ACCOUNT_LOOP}: {FOREIGN_ACCOUNT_DETAIL}{named}"
     if "FAILED_SOURCE_LAYOUT" in result.stdout.split():
         return f"    {probe_refusal(host_name, 'FAILED_SOURCE_LAYOUT', result)}"
-    if LOOP_STILL_THERE in result.stdout.split():
-        # The start tells systemd to stop the unit and does not read whether it did.
-        unit = "; systemd was told to stop its unit" if "FAILED_STRAY_ACTIVE" in result.stdout.split() else ""
-        return f"    {host_name}: an old Worker loop did not end, so no new one was started there{unit}"
-    return f"    stdout: {result.stdout.strip()}\n    stderr: {result.stderr.strip()}"
+    return failure_output(result)
 
 
 def stop_failure_notes(result: subprocess.CompletedProcess[str]) -> list[str]:
@@ -474,7 +471,8 @@ def stop_failure_notes(result: subprocess.CompletedProcess[str]) -> list[str]:
         return []
     said = " ".join(stderr_tail(line) for line in (result.stderr or "").strip().splitlines()[-2:])
     return [f"systemctl --user stop {UNIT_NAME} failed: {said or 'it gave no reason'}",
-            f"systemctl --user status {UNIT_NAME} on that host says why; dgxm install-service writes the unit anew"]
+            f"systemctl --user status {UNIT_NAME} on that host says why; to write the unit anew, "
+            f"{OTHERS_FIRST}, then run dgxm install-service"]
 
 
 def prepare_source_sync(

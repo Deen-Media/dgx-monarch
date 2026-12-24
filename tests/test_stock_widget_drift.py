@@ -194,6 +194,75 @@ def test_the_ideogram4_scheduler_alpha_holds_its_default_and_older_readers_skip_
     assert scheduler(convert(ui, names(master))) == {**settings, "alpha": 0.5}
 
 
+# Text Encode Qwen Image 2.1 as the recorded driver schema (ComfyUI 0.45.0) declares
+# it. ComfyUI's main branch of 2026-12-23 appended targets; no release has it yet.
+QWEN21_INFO = json.loads(
+    (REPO / "tests/fixtures/studio/object_info_bundled.json").read_text())["TextEncodeQwenImage21"]
+QWEN21_TEMPLATES = sorted((REPO / "example_workflows").glob("dgx-monarch-qwen-image21-*.json"))
+QWEN21_OLDER = ["prompt", "negative_prompt", "resolution"]
+
+
+def _qwen21_master_info() -> dict:
+    info = copy.deepcopy(QWEN21_INFO)
+    info["input"]["optional"]["targets"] = ["INT", {"default": 1, "min": 1, "max": 16, "advanced": True}]
+    info["input_order"]["optional"].append("targets")
+    return info
+
+
+def _qwen21_node(graph: dict) -> dict:
+    return next(node for node in graph["nodes"] if node["type"] == "TextEncodeQwenImage21")
+
+
+def _qwen21_converted(graph: dict, order: list[str]) -> dict:
+    """The node's widget inputs in the API prompt, for a ComfyUI with this widget order."""
+    prompt = convert(graph, lambda node_class: (order if node_class == "TextEncodeQwenImage21"
+                                                else repo_widget_names()(node_class)))
+    inputs = next(node["inputs"] for node in prompt.values() if node["class_type"] == "TextEncodeQwenImage21")
+    return {name: value for name, value in inputs.items() if not isinstance(value, list)}
+
+
+@pytest.mark.parametrize("path", QWEN21_TEMPLATES, ids=lambda path: path.stem)
+def test_the_qwen_image21_targets_hold_the_default_and_older_readers_skip_it(path):
+    """The templates hold targets at 1, the one picture 0.45.0 to 0.50.0 make. Those
+    lack the widget and read the other three values in their slots, and a count
+    only a newer ComfyUI can honor is named."""
+    master = [*QWEN21_OLDER, "targets"]
+    assert object_info_widget_names(QWEN21_INFO["input"]) == QWEN21_OLDER
+    assert object_info_widget_names(_qwen21_master_info()["input"]) == master
+    ui = json.loads(path.read_text())
+    node = _qwen21_node(ui)
+    settings = dict(zip(QWEN21_OLDER, node["widgets_values"], strict=False))
+    assert settings["resolution"] == 1024
+    assert node["dgxm_widgets"] == {**settings, "targets": 1}
+    assert layout_values(node, QWEN21_INFO) == _qwen21_converted(ui, QWEN21_OLDER) == settings
+    assert layout_values(node, _qwen21_master_info()) == _qwen21_converted(ui, master) == {
+        **settings, "targets": 1}
+    four = {**node, "widgets_values": [*settings.values(), 4]}
+    with pytest.raises(WorkflowError, match="targets holds 4"):
+        layout_values(four, QWEN21_INFO)
+
+
+def test_a_qwen_image21_graph_saved_without_targets_keeps_its_values_everywhere(tmp_path):
+    """A workflow saved before the widget holds three values and no fourth."""
+    saved = {"prompt": "a red kite", "negative_prompt": "blur", "resolution": 1536}
+    ui = json.loads(QWEN21_TEMPLATES[0].read_text())
+    node = _qwen21_node(ui)
+    node["widgets_values"] = list(saved.values())
+    del node["dgxm_widgets"]
+    for info, order in ((QWEN21_INFO, QWEN21_OLDER), (_qwen21_master_info(), [*QWEN21_OLDER, "targets"])):
+        # targets is left out, so a ComfyUI that has it runs the node at its default, 1.
+        assert layout_values(node, info) == _qwen21_converted(ui, order) == saved
+    # The browser: the widget past the saved values keeps its default, 1.
+    inputs = {name: ["STRING", {}] for name in QWEN21_OLDER[:2]}
+    inputs |= {"resolution": ["INT", {"default": 1024}], "targets": ["INT", {"default": 1}]}
+    (tmp_path / "case.json").write_text(json.dumps({
+        "nodeData": {"name": "TextEncodeQwenImage21", "category": "model/conditioning/qwen image",
+                     "input": {"required": inputs}},
+        "positional": list(saved.values())}))
+    held = json.loads(_run_extension(tmp_path, _SAVED_DRIVER))
+    assert held == {"widgets": {**saved, "targets": 1}, "resaved": {**saved, "targets": 1}, "toasts": 0}
+
+
 def test_the_frontend_heal_lists_the_table_and_restores_create_video_by_name(tmp_path):
     source = (REPO / "web/js/dgx_monarch_widgets.js").read_text()
     listed = re.search(r"const NAMED_STOCK = \[([^\]]*)\];", source)
@@ -282,8 +351,8 @@ function NodeType() {}
 globalThis.extension.beforeRegisterNodeDef(NodeType, nodeData);
 const node = Object.assign(new NodeType(), { type: nodeData.name, id: 1 });
 const values = positional ?? Object.values(saved);
-node.widgets = Object.entries(nodeData.input.required).map(([name, [choices]], index) => (
-    { name, value: values[index], options: { values: choices } }));
+node.widgets = Object.entries(nodeData.input.required).map(([name, [choices, config]], index) => (
+    { name, value: index < values.length ? values[index] : config?.default, options: { values: choices } }));
 node.onConfigure({ widgets_values: values, ...(saved ? { dgxm_widgets: saved } : {}) });
 const out = {};
 node.onSerialize(out);

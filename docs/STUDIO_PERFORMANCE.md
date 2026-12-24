@@ -1,6 +1,6 @@
 # Studio measurement record
 
-Asset sizes updated: 2026-12-22 (UTC). Observer timings updated: 2026-10-21
+Asset sizes updated: 2026-12-23 (UTC). Observer timings updated: 2026-10-21
 (UTC). Status: partial engineering measurements; performance acceptance remains
 **NOT RUN**.
 
@@ -13,13 +13,13 @@ overhead.
 
 | Asset | Bytes | Gzip bytes |
 |---|---:|---:|
-| `index.html` | 450 | 310 |
-| `index-CC9lAZfT.js` | 389,835 | 137,273 |
-| `index-DZRUgSeS.css` | 42,709 | 9,864 |
+| `index.html` | 450 | 308 |
+| `index-CWotIMQZ.js` | 392,849 | 138,461 |
+| `index-DppuYmrH.css` | 42,761 | 9,870 |
 
-The preceding bundle used `index-BBHsbGZR.js` (385,522 bytes, 135,847
+The preceding bundle used `index-DAIUiUiz.js` (392,703 bytes, 138,446
 gzip bytes) and the same stylesheet. Its `index.html` measured 450 bytes
-and 309 gzip bytes.
+and 307 gzip bytes.
 
 ## CPU observer microbenchmark
 

@@ -13,6 +13,7 @@ from .mesh_capacity_consent import (  # noqa: F401  # Public mesh_residency comp
 )
 from .refusal import RefusalClass, refusal
 from .residency_mode import ComfyManagedResidencyError
+from .restart_words import RESTART
 
 FLEET_RESIDENCY_CAPABILITY = "fleet_per_rank_residency"
 NORMAL_RENDER_RESIDENCY_CAPABILITY = "normal_render_residency"
@@ -144,8 +145,8 @@ def assert_normal_render_residency_mode(
                 "for one render. Nothing was loaded and nothing was quarantined. What works "
                 "instead: for a single-model render, render this combination once with "
                 "auto_gate=first_use (the default) so the first-use ceremony can prove it. For any "
-                "render, turn the Init node's comfy_managed widget off and reset the Attached mesh. If "
-                "that reset cannot confirm teardown, restart the Worker service (`dgxm restart`) and then ComfyUI.",
+                f"render, {residency_mode.TURN_OFF}. If "
+                f"that reset cannot confirm teardown, {RESTART} and restart ComfyUI.",
                 troubleshooting=residency_mode.TROUBLESHOOTING))
         if risky:
             raise RuntimeError(

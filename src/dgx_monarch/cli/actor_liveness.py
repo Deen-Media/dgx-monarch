@@ -13,7 +13,7 @@ import time
 from typing import Any
 
 from .. import worker_proc_id
-from . import actor_ledger, fleet_placement
+from . import actor_ledger, driver_marker, fleet_placement
 from . import proc_identity as pi
 
 LIVENESS_SCHEMA = 1
@@ -83,6 +83,10 @@ def liveness(
     rather than gone. This includes empty cmdline/environ reads and sufficiently
     large processes with a refused environ read and no Python module in argv
     (``proc_identity.unreadable_to_us``).
+
+    ``drivers`` says who started the counted ones (``driver_marker.tally``). It
+    takes nothing off the counts: only the asking driver can tell which of
+    those drivers still runs, and an automatic restart must see their actors.
     """
     from . import actor_reaper
 
@@ -143,9 +147,8 @@ def liveness(
             unreadable += 1
 
     ledger = actor_ledger.read_ledger(ledger_file, proc_root=proc_root)
-    rows_alive = sum(
-        1 for row in ledger.get("actors") or []
-        if pi.alive_and_not_zombie(row["pid"], row["starttime"], proc_root))
+    rows_alive = [row["pid"] for row in ledger.get("actors") or []
+                  if pi.alive_and_not_zombie(row["pid"], row["starttime"], proc_root)]
     written = float(ledger.get("written_at") or 0.0)
     loop = ledger.get("loop")
     loop_alive: bool | None = None
@@ -168,7 +171,8 @@ def liveness(
         # in `unreadable` (or `actors`) instead.
         "zombies": zombies,
         "unreadable": unreadable,
-        "ledger_rows_alive": rows_alive,
+        "ledger_rows_alive": len(rows_alive),
+        "drivers": driver_marker.tally(actor_pids.union(rows_alive), proc_root),
         "ledger_unreadable": _ledger_unreadable(ledger_file, proc_root),
         "ledger_boot_ok": bool(boot) and str(ledger.get("boot_id", "")) == boot,
         # Age of the tracker's last write. Negative when no ledger has been

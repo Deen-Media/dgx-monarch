@@ -20,8 +20,19 @@ here) the ranks are held to stock's batched call too. Krea2's toy rounds the two
 batch sizes apart on this CPU for any conditioning, so there the batched call
 is checked for the property the split relies on: a row of stock's batched call
 does not depend on the other row.
+
+Qwen-Image 2.1 also runs with ComfyUI's writable prefix cache, the one its model
+base admits for a cache device of ``auto`` under dynamic VRAM: two steps, a fill
+and a hit, with each rank held to stock's own two cached steps on its
+conditioning alone. On an NVFP4 file the ranks also share activation scales
+inside the forward, so there both ranks run at once, on two threads, and must
+issue the same exchanges in the same order.
 """
 from __future__ import annotations
+
+import queue
+import threading
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -41,24 +52,30 @@ def comfy_modules():
 
     with real_comfy("cfg2-zeroed", "comfy.ldm.krea2.model", "comfy.ldm.qwen_image21.model",
                     "comfy.samplers", "comfy.sampler_helpers", "comfy.conds",
-                    "comfy.patcher_extension") as modules:
+                    "comfy.model_base", "comfy.patcher_extension") as modules:
         yield modules
 
 
-def _model_calls(comfy, positive, negative, x_in, timestep):
-    """The model calls ComfyUI makes for the pair: one batched call when the two
-    concatenate, else one call each. Each is (x, t, context, extra keywords)."""
-    _ops, _krea2, _q21, samplers, helpers, conds, _pe = comfy
+def _encoded(comfy, sides, x_in):
+    """The conditionings as a sampler holds them for a whole run, by kind."""
+    _ops, _krea2, _q21, samplers, helpers, conds, _base, _pe = comfy
 
     def extra_conds(**params):   # what both families' extra_conds publish for the text
         return {"c_crossattn": conds.CONDRegular(params["cross_attn"])}
 
-    items = []
-    for side, kind in ((positive, "positive"), (negative, "negative")):
-        encoded = samplers.encode_model_conds(
-            extra_conds, helpers.convert_cond(side), x_in, "cpu", kind)
-        items.append(samplers.get_area_and_mult(encoded[0], x_in, timestep))
-    groups = [items] if samplers.can_concat_cond(items[0], items[1]) else [[i] for i in items]
+    return {kind: samplers.encode_model_conds(
+        extra_conds, helpers.convert_cond(side), x_in, "cpu", kind)
+        for kind, side in sides.items()}
+
+
+def _step_calls(comfy, encoded, x_in, timestep):
+    """The model calls ComfyUI makes for one step: one batched call when the two
+    sides concatenate, else one call each. Each is (x, t, context, extra keywords)."""
+    samplers = comfy[3]
+    items = [next(item for cond in side
+                  if (item := samplers.get_area_and_mult(cond, x_in, timestep)) is not None)
+             for side in encoded.values()]
+    groups = [items] if samplers.can_concat_cond(items[0], items[-1]) else [[i] for i in items]
     calls = []
     for group in groups:
         kwargs = samplers.cond_cat([item.conditioning for item in group])
@@ -68,26 +85,34 @@ def _model_calls(comfy, positive, negative, x_in, timestep):
     return calls
 
 
-def _split_on_two_ranks(monkeypatch, comfy, adapter, model, call):
-    """The batched call through the cfg split, rank 0 then rank 1; each rank's slice."""
+def _model_calls(comfy, positive, negative, x_in, timestep):
+    """The calls of one step for a prompt and its negative."""
+    encoded = _encoded(comfy, {"positive": positive, "negative": negative}, x_in)
+    return _step_calls(comfy, encoded, x_in, timestep)
+
+
+def _split_on_rank(monkeypatch, comfy, adapter, model, call, rank, **more_options):
+    """The batched call through the cfg split on one rank; the slice it would gather."""
     pe = comfy[-1]
     x, t, context, kwargs = call
     model_options: dict = {}
     cfg_parallel_module.install_cfg_parallel_wrapper(adapter, model_options)
     assert pe.get_all_wrappers(pe.WrappersMP.DIFFUSION_MODEL, model_options["transformer_options"])
-    outputs = []
-    for rank in (0, 1):
-        monkeypatch.setattr(cfg_parallel_module, "cfg_world", lambda: 2)
-        monkeypatch.setattr(cfg_parallel_module, "cfg_rank", lambda rank=rank: rank)
-        sent: list = []
-        monkeypatch.setattr(cfg_parallel_module, "_all_gather_cfg",
-                            lambda local, sent=sent: sent.append(local) or torch.cat([local] * 2))
-        options = {**model_options["transformer_options"],
-                   "cond_or_uncond": [0, 1], "uuids": ["cond", "uncond"]}
-        with torch.no_grad():
-            model.forward(x, t, context, transformer_options=options, **kwargs)
-        outputs.append(sent[0])
-    return outputs
+    monkeypatch.setattr(cfg_parallel_module, "cfg_world", lambda: 2)
+    monkeypatch.setattr(cfg_parallel_module, "cfg_rank", lambda: rank)
+    sent: list = []
+    monkeypatch.setattr(cfg_parallel_module, "_all_gather_cfg",
+                        lambda local: sent.append(local) or torch.cat([local] * 2))
+    options = {**model_options["transformer_options"], **more_options,
+               "cond_or_uncond": [0, 1], "uuids": ["cond", "uncond"]}
+    with torch.no_grad():
+        model.forward(x, t, context, transformer_options=options, **kwargs)
+    return sent[0]
+
+
+def _split_on_two_ranks(monkeypatch, comfy, adapter, model, call):
+    """The batched call through the cfg split, rank 0 then rank 1; each rank's slice."""
+    return [_split_on_rank(monkeypatch, comfy, adapter, model, call, rank) for rank in (0, 1)]
 
 
 def _krea2(comfy):
@@ -229,3 +254,213 @@ def test_qwen_image21_cfg2_slice_path_is_stocks_separate_calls(comfy_modules, mo
     ranks = _split_on_two_ranks(monkeypatch, comfy_modules, adapter, model, calls[0])
     for rank, local in enumerate(ranks):
         assert torch.equal(local, alone[rank]), f"rank {rank}"
+
+
+AUTO_CACHE = {"qwen_image21_cache": {"device": "auto", "dtype": "default"}}
+
+
+def _qwen21_with_writable_cache(comfy, encoded, latents, free=1 << 60):
+    """The toy, and the writable prefix cache its model base admits for these
+    conditionings: one slot each, put in their model conds by ComfyUI's own
+    ``get_writable_model``. The patcher's two answers are stand-ins, and so is
+    the load, which gives the slots storage; NaN bytes show a slot read unfilled.
+    No slots where ``free`` bytes admit no cache."""
+    model = _qwen21(comfy)
+    model.current_patcher = SimpleNamespace(
+        is_dynamic=lambda: True, get_free_memory=lambda _device: free)
+    model.reset_prefix_cache(True)
+    base_model = SimpleNamespace(diffusion_model=model, current_patcher=model.current_patcher,
+                                 get_dtype_inference=lambda: torch.float32)
+    cache = comfy[-2].QwenImage21.get_writable_model(
+        base_model, encoded, (latents, 64, 4, 6), {"transformer_options": AUTO_CACHE},
+        torch.device("cpu"))
+    if cache is None:
+        return model, []
+    for parameter in cache.to_empty(device="cpu").parameters():
+        parameter.fill_(255)
+    return model, cache.slots
+
+
+@pytest.mark.parametrize("latents", [1, 2])
+def test_qwen_image21_cfg2_fills_and_reads_each_ranks_own_prefix_cache(comfy_modules,
+                                                                       monkeypatch, latents):
+    """ComfyUI batches an equal pair with its writable prefix cache too, one slot
+    per conditioning. Each rank fills the slot of the conditioning it runs at the
+    first step and reads it at the second, with the bits of stock's own cached
+    steps on that conditioning alone; the other rank's slot is never written."""
+    generator = torch.Generator().manual_seed(11)
+    prompt = torch.randn(1, 9, 4, generator=generator)
+    sides = {"positive": [[prompt, {}]], "negative": [[torch.zeros_like(prompt), {}]]}
+    steps = [(torch.randn(latents, 64, 4, 6, generator=generator), torch.tensor([sigma]))
+             for sigma in (0.8, 0.4)]
+    prefix_cache = comfy_modules[2].PrefixCache
+    stock_filled, hits = prefix_cache.filled, []
+
+    def filled(self, key):
+        hits.append(stock_filled(self, key))
+        return hits[-1]
+
+    monkeypatch.setattr(prefix_cache, "filled", filled)
+
+    def two_steps(kinds, run):
+        """Both steps on one process's own model and slots: outputs, hits, slots."""
+        encoded = _encoded(comfy_modules, {kind: sides[kind] for kind in kinds}, steps[0][0])
+        model, slots = _qwen21_with_writable_cache(comfy_modules, encoded, latents)
+        hits.clear()
+        outputs = []
+        for x, t in steps:
+            (call,) = _step_calls(comfy_modules, encoded, x, t)   # one call: the pair batches
+            assert call[2].shape[0] == len(kinds) * latents
+            outputs.append(run(model, call))
+        return outputs, list(hits), slots
+
+    def one_gpu(model, call):
+        x, t, context, kwargs = call
+        with torch.no_grad():
+            return model.forward(x, t, context, transformer_options=dict(AUTO_CACHE), **kwargs)
+
+    batched, batched_hits, _slots = two_steps(("positive", "negative"), one_gpu)
+    assert batched_hits == [False, True]
+    for rank, kind in enumerate(sides):
+        alone, alone_hits, _slots = two_steps((kind,), one_gpu)
+        local, local_hits, slots = two_steps(
+            ("positive", "negative"),
+            lambda model, call, rank=rank: _split_on_rank(
+                monkeypatch, comfy_modules, QwenImage21Adapter(), model, call, rank, **AUTO_CACHE))
+        assert local_hits == alone_hits == [False, True], f"rank {rank}"
+        assert [slot.key is not None for slot in slots] == [rank == 0, rank == 1]
+        for step, (mine, stock, both) in enumerate(zip(local, alone, batched, strict=True)):
+            assert torch.equal(mine, stock), f"rank {rank}, step {step}"
+            # Stock's batched call is the same math, up to float rounding.
+            assert torch.allclose(mine, both[rank * latents:(rank + 1) * latents],
+                                  rtol=1e-4, atol=1e-5), f"rank {rank}, step {step}"
+
+
+class _Pair:
+    """The cfg group of two ranks on two threads. Each exchange takes the peer's
+    next one, and the two must be the same exchange: on hardware a rank whose peer
+    issues another, or none, waits until the stall budget."""
+
+    def __init__(self):
+        self.boxes = [queue.Queue(), queue.Queue()]
+        self.local = threading.local()
+        self.log: list[list[str]] = [[], []]
+
+    def exchange(self, name, value):
+        rank = self.local.rank
+        self.boxes[1 - rank].put((name, value))
+        peers, other = self.boxes[rank].get(timeout=60)
+        assert peers == name, f"rank {rank} runs '{name}' where its peer runs '{peers}'"
+        self.log[rank].append(name)
+        return [value, other] if rank == 0 else [other, value]
+
+    def run(self, render):
+        """``render(rank)`` on both ranks at once: their results, or the first failure."""
+        results, failures = [None, None], []
+
+        def one(rank):
+            self.local.rank = rank
+            try:
+                with torch.no_grad():
+                    results[rank] = render(rank)
+            except BaseException as error:
+                failures.append(error)
+            finally:
+                self.boxes[1 - rank].put(("nothing more", None))
+
+        threads = [threading.Thread(target=one, args=(rank,), daemon=True) for rank in (0, 1)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        if failures:
+            raise failures[0]
+        return results
+
+
+@pytest.mark.parametrize("case", ["scheduled-positive", "scheduled-negative",
+                                  "no-cache-on-rank-0", "no-cache-on-rank-1"])
+def test_qwen_image21_nvfp4_ranks_keep_one_prefix_cache_state(comfy_modules, monkeypatch, case):
+    """An NVFP4 Linear without a static scale all-reduces its activation peak over
+    the cfg pair at every call, and a prefix fill calls each block's Linears twice.
+    Where one side of a scheduled prompt changes, or one box admits no cache, both
+    ranks do what stock does on one GPU: refill both slots, or go without a cache.
+    They then issue the same exchanges, and each reduced peak is the one a single
+    GPU reads over its whole batch."""
+    from dgx_monarch.adapters import quant_activation_scale as qas
+
+    generator = torch.Generator().manual_seed(13)
+    first, second, other = (torch.randn(1, 9, 4, generator=generator) for _ in range(3))
+    scheduled = [[first, {"timestep_end": 0.5}], [second, {"timestep_start": 0.5}]]
+    sides = {"positive": [[first, {}]], "negative": [[other, {}]]}
+    if case.startswith("scheduled"):
+        sides[case.removeprefix("scheduled-")] = scheduled
+    short = {"no-cache-on-rank-0": 0, "no-cache-on-rank-1": 1}.get(case)
+    monkeypatch.setattr(comfy_modules[-2].comfy.model_management, "ensure_pin_budget",
+                        lambda *_args, **_kwargs: False)
+    steps = [(torch.randn(1, 64, 4, 6, generator=generator), torch.tensor([sigma]))
+             for sigma in (0.8, 0.6, 0.4, 0.2)]
+
+    def process(free):
+        """One process's own model, its block Linears marked NVFP4, and the calls of
+        every step with the slots its box admits."""
+        encoded = _encoded(comfy_modules, sides, steps[0][0])
+        model, slots = _qwen21_with_writable_cache(comfy_modules, encoded, 1, free=free)
+        assert bool(slots) == bool(free)
+        linears = [module for block in model.transformer_blocks for module in block.modules()
+                   if isinstance(module, torch.nn.Linear)]
+        for linear in linears:
+            linear.layout_type = "TensorCoreNVFP4Layout"
+        calls = []
+        for x, t in steps:
+            (call,) = _step_calls(comfy_modules, encoded, x, t)   # one call: the pair batches
+            calls.append(call)
+        return model, linears, calls
+
+    model, linears, stock_calls = process(1 << 60 if short is None else 0)
+    stock, stock_peaks = [], []
+    for linear in linears:
+        linear.register_forward_pre_hook(
+            lambda _module, args: stock_peaks[-1].append(args[0].abs().amax()))
+    for x, t, context, kwargs in stock_calls:
+        stock_peaks.append([])
+        with torch.no_grad():
+            stock.append(model.forward(x, t, context, transformer_options=dict(AUTO_CACHE),
+                                       **kwargs))
+    calls = [len(step) for step in stock_peaks]
+    once = calls[1]
+    assert calls == ([2 * once, once] * 2 if short is None else [once] * 4)
+
+    pair = _Pair()
+    peaks: list = [[], []]
+    monkeypatch.setattr(cfg_parallel_module, "cfg_world", lambda: 2)
+    monkeypatch.setattr(cfg_parallel_module, "cfg_rank", lambda: pair.local.rank)
+    monkeypatch.setattr(cfg_parallel_module, "_all_gather_cfg",
+                        lambda local: torch.cat(pair.exchange("gather", local)))
+
+    def reduce(local):
+        peaks[pair.local.rank].append(torch.maximum(*pair.exchange("reduce", local)))
+        return peaks[pair.local.rank][-1]
+
+    processes = [process(0 if rank == short else 1 << 60) for rank in (0, 1)]
+    for model, _linears, _calls in processes:
+        qas.install(model, {"cfg": 2}, family="qwen_image21", reducers={"cfg": reduce})
+    model_options: dict = {}
+    cfg_parallel_module.install_cfg_parallel_wrapper(QwenImage21Adapter(), model_options)
+
+    def render(rank):
+        model, _linears, rank_calls = processes[rank]
+        return [model.forward(x, t, context, transformer_options={
+                    **model_options["transformer_options"], **AUTO_CACHE,
+                    "cond_or_uncond": [0, 1], "uuids": ["cond", "uncond"]}, **kwargs)
+                for x, t, context, kwargs in rank_calls]
+
+    ranks = pair.run(render)
+    # One gather to agree, the forward's reductions, one gather of the predictions.
+    expected = [name for count in calls for name in ("gather", *["reduce"] * count, "gather")]
+    assert pair.log == [expected, expected]
+    whole = torch.stack([peak for step in stock_peaks for peak in step])
+    for rank in (0, 1):
+        assert torch.allclose(torch.cat(peaks[rank]), whole, rtol=1e-4, atol=1e-5), f"rank {rank}"
+        for step, (mine, both) in enumerate(zip(ranks[rank], stock, strict=True)):
+            assert torch.allclose(mine, both, rtol=1e-4, atol=1e-5), f"rank {rank}, step {step}"

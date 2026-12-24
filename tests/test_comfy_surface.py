@@ -703,10 +703,11 @@ def test_broad_adapter_subclass_branches_name_their_exact_rebound_targets():
 def test_adapter_bind_sites_and_rebound_contracts_are_a_bijection():
     actual_sites = _adapter_bind_site_keys()
     declared_sites = [site.ast_key for site in ADAPTER_BIND_SITES]
-    # 55 since 1.5.0: Wan's and SCAIL's _forward read the video's frame count, and
-    # Kandinsky5's feed-forward and the MiniMax H3 block cut where stock cuts.
-    assert len(actual_sites) == len(set(actual_sites)) == 55
-    assert len(declared_sites) == len(set(declared_sites)) == 55
+    # 56 since 1.5.0: Wan's and SCAIL's _forward read the video's frame count,
+    # Kandinsky5's feed-forward and the MiniMax H3 block cut where stock cuts, and
+    # Qwen Image 2.1's older prefix cache gets one answer for the ranks of a call.
+    assert len(actual_sites) == len(set(actual_sites)) == 56
+    assert len(declared_sites) == len(set(declared_sites)) == 56
     assert set(actual_sites) == set(declared_sites), (
         "Adapter.bind/self.bind sites differ from ADAPTER_BIND_SITES: "
         f"undeclared={sorted(set(actual_sites) - set(declared_sites))}, "
@@ -714,7 +715,7 @@ def test_adapter_bind_sites_and_rebound_contracts_are_a_bijection():
     )
 
     contract_paths = [contract.path for contract in REBOUND_METHOD_CONTRACTS]
-    assert len(contract_paths) == len(set(contract_paths)) == 50
+    assert len(contract_paths) == len(set(contract_paths)) == 51
     referenced_targets = {
         target for site in ADAPTER_BIND_SITES for target in site.targets
     }
@@ -746,7 +747,7 @@ def test_adapter_bind_sites_and_rebound_contracts_are_a_bijection():
         touchpoint.path for touchpoint in REWRITTEN_FORWARD_CALLEE_TOUCHPOINTS
     }
     assert rebound_paths == set(contract_paths)
-    assert (len(rebound_paths), len(caller_paths), len(callee_paths)) == (50, 4, 29)
+    assert (len(rebound_paths), len(caller_paths), len(callee_paths)) == (51, 4, 30)
     assert rebound_paths.isdisjoint(caller_paths | callee_paths)
 
 
@@ -853,7 +854,8 @@ def test_every_declared_replacement_accepts_its_target_stock_call_shapes():
                             f"shape for {target}: {exc}"
                         )
                 checked.append((key, replacement_name, target))
-    assert len(checked) == len(set(checked)) == 64   # + Wan's and SCAIL's _forward, the two cut layers
+    # + Wan's and SCAIL's _forward, the two cut layers, Qwen Image 2.1's older cache
+    assert len(checked) == len(set(checked)) == 65
 
 
 def test_model_detection_source_anchors_are_executable_and_name_missing_assignment():
@@ -890,6 +892,8 @@ def test_manifest_paths_are_unique_and_non_vacuous():
         "comfy_extras.nodes_minimax_h3.MiniMaxH3SigmaShift.execute",
         "comfy.model_management.cleanup_ephemeral_models",
         "comfy.ldm.minimax.model.MLP_CHUNK_TOKENS",
+        "comfy.ldm.flux.layers.CHUNK_TOKENS",
+        "comfy.ldm.flux.layers.chunk_tokens",
     }
     assert set(QUANT_ALGORITHM_FORMATS) == RESTORABLE_QUANT_FORMATS
     modules, patcher, detection, quantized = _fake_surface()
@@ -1491,6 +1495,30 @@ def test_zero_argument_call_rejects_a_new_required_parameter():
     assert str(error.value) == (
         f"Comfy touchpoint incompatible: {path} (production call shape rejected)"
     )
+
+
+def _calls_with_arguments() -> dict[str, list[str]]:
+    """The package's calls that hand anything on, by the last name of what they call."""
+    package = ADAPTER_SOURCES.parent
+    found: dict[str, list[str]] = {}
+    for source in sorted(package.rglob("*.py")):
+        for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call) and (node.args or node.keywords):
+                name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
+                if name:
+                    found.setdefault(name, []).append(f"{source.relative_to(package)}:{node.lineno}")
+    return found
+
+
+def test_a_touchpoint_declared_without_arguments_is_called_without_any():
+    # The real check binds the declared call to ComfyUI's signature. A declaration that
+    # leaves out a required argument passes on the stand-ins above, whose signatures are
+    # built from it, and fails on every real ComfyUI.
+    bare = {t.attribute.rsplit(".", 1)[-1]: t.path for t in TOUCHPOINTS
+            if t.callable and not t.positional and not t.parameters}
+    calls = _calls_with_arguments()
+    assert len(bare) > 10 and len(calls) > 1000
+    assert {bare[name]: calls[name] for name in bare.keys() & calls.keys()} == {}
 
 
 @pytest.mark.parametrize("class_name", sorted(EXPECTED_MODEL_BASE_TOUCHPOINTS))

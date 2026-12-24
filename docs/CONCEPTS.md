@@ -201,6 +201,11 @@ unconfirmed recycle outcomes block the latent output. Place this after the
 last distributed sampler; a later sampler recreates actors and reloads
 weights. The status output stays slot 0.
 
+Clear VRAM frees only the Worker fleet of its own Init node, at every level.
+The fleet of another configuration keeps its memory, and the node neither stops
+it nor waits for it. `include_driver` frees the ComfyUI process's own models as
+well.
+
 **Slab (`slab_weights`).** A slab is a plain block of shared memory that holds
 the model's weights exactly as stored in the checkpoint file. On Spark-class
 hardware the GPU can compute on ordinary memory directly, so the weights do
@@ -247,11 +252,11 @@ last one before it loads the next, and the price counts that, but the retained
 arena and any model in the other slot stay, within one setup: a graph with
 another topology, attention kernel or `sync_ulysses` rebuilds the setup first,
 which unloads every model on every Worker ([TROUBLESHOOTING #33](TROUBLESHOOTING.md#33-a-live-topology-or-residency-policy-change-times-out-while-retiring-a-large-resident)).
-So a refusal may still say "the old model (<name>) is still loaded" and offer
+So a refusal may still say "the old model (`<name>`) is still loaded" and offer
 **Clear and retry**, which runs this reset; **Always clear and retry** lets the
 driver run it for you. A new LoRA on a large model held with another one can
 meet the same card when the host copy that LoRA keeps holds the memory: "The
-model loaded earlier (<name>) holds about <N> GiB on the head that this change
+model loaded earlier (`<name>`) holds about `<N>` GiB on the head that this change
 needs. Clear the Sparks and run again?" A new strength or order of the LoRAs it
 holds, or one of them removed, reuses that host copy and does not.
 

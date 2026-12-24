@@ -17,12 +17,16 @@ and Anima's llm_adapter stays replicated outside the collective
 
 Sizes: a width, height or length a Note names is one the ComfyUI browser keeps
 when it is typed, each CogVideoX length gives an even latent count, and a clip's
-seconds are its frames over its rate. CPU only.
+seconds are its frames over its rate.
+
+Nodes: what a note says about a node the graph leaves out, or about a further
+chunk to queue, is what that node and the driver's checks do. CPU only.
 """
 from __future__ import annotations
 
 import inspect
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -34,8 +38,11 @@ from dgx_monarch.adapters import fsdp as fsdp_adapter
 from dgx_monarch.adapters.base import UnsupportedModelError
 from dgx_monarch.adapters.fsdp_islands import OUTSIDE_FORWARD_MODULE_ATTRS
 from dgx_monarch.adapters.fsdp_lora_admission import refuse_unless_fsdp_lora_admits
-from dgx_monarch.nodes import auto_gate, common, samplers
+from dgx_monarch.nodes import auto_gate, common, model_patch_preflight, samplers
+from dgx_monarch.nodes.render_validation import validate_render_topology
+from dgx_monarch.skip_layer_guidance import skip_layer_guidance_refusal_reason
 from dgx_monarch.studio.inventory import load_inventory
+from dgx_monarch.topology import topology_from_preset
 
 ROOT = Path(__file__).resolve().parents[1]
 SHIPPED = sorted((ROOT / "example_workflows").glob("*.json"))
@@ -453,3 +460,90 @@ def test_a_note_gives_the_clip_time_of_its_own_length_and_rate(path):
 def test_a_cogvideox_note_gives_the_rate_of_version_1_5(name):
     ((_, _, fps),) = CLIP_TIME.findall(_note(_doc(ROOT / "example_workflows" / f"{name}.json")))
     assert int(fps) == COGVIDEOX_15_FPS
+
+
+# ---- Nodes a graph leaves out, and chunks it leaves to the reader -----------
+def _shipped_note(name: str) -> str:
+    return " ".join(_note(_doc(ROOT / "example_workflows" / f"{name}.json")).split())
+
+
+def test_the_boogu_note_says_the_shift_node_refuses():
+    """preflight_shift_node stops it: tests/test_skip_layer_guidance_comfy.py runs it on Boogu's config."""
+    note = _shipped_note("dgx-monarch-boogu-t2i")
+    assert "instead of refusing" not in note
+    assert "The node therefore refuses here (docs/TROUBLESHOOTING.md #128)" in note
+
+
+def test_the_wandancer_note_offers_the_skip_only_where_it_renders():
+    note = _shipped_note("dgx-monarch-wandancer")
+    assert "cannot be wired here" not in note
+    assert "Skip Layer Guidance (DGX Monarch) after the shift node" in note
+    assert "only on one GPU: set mode local and gpus_per_host 1" in note
+    assert "uly2, which auto picks, and cfg2 refuse the skip (docs/TROUBLESHOOTING.md #126)" in note
+    assert "single and dp2 need an even batch" in note
+
+    def refused(preset: str, world: int) -> str | None:
+        """Why this graph, whose latent node always makes one video, cannot run the skip there."""
+        topo = topology_from_preset(preset, world)
+        reason = skip_layer_guidance_refusal_reason(
+            cfg=topo.cfg, sp=topo.sequence_parallel, family="wan_dancer", dual_model=False,
+            family_honours="wan_dancer" in model_patch_preflight.honouring_families())
+        if reason is not None:
+            return "skip"
+        model = SimpleNamespace(mesh=SimpleNamespace(topology_preset=preset))
+        try:
+            validate_render_topology(model, topo, SimpleNamespace(shape=(1, 16, 38, 104, 60)))
+        except ValueError as exc:
+            assert "latent batch 1 is not divisible by 2" in str(exc)
+            return "batch"
+        return None
+
+    assert "batch_size" not in NODE_INFO["WanDancerVideo"]["input"]["required"]
+    assert {preset: refused(preset, 2) for preset in ("uly2", "cfg2", "single", "dp2")} == {
+        "uly2": "skip", "cfg2": "skip", "single": "batch", "dp2": "batch"}
+    assert refused("single", 1) is None
+
+
+def _driving_frames_followed(total: int, presses: int, length: int, overlap: int) -> int:
+    """How many driving frames this many SCAIL-2 chunks follow.
+
+    WanSCAILToVideo's rule (comfy_extras/nodes_scail.py): a chunk after the first
+    starts the overlap before the frame the last one ended on, and takes what is
+    left of the clip, up to its length, cut to 4k+1 frames.
+    """
+    followed = offset = 0
+    for press in range(presses):
+        start = offset - (overlap if press else 0)
+        taken = min(total - start, length)
+        if taken > 0:
+            followed = max(followed, start + (taken - 1) // 4 * 4 + 1)
+        offset = start + length
+    return followed
+
+
+def test_the_scail2_note_counts_the_queue_presses_a_longer_clip_takes():
+    note = _shipped_note("dgx-monarch-wan-scail2")
+    doc = _doc(ROOT / "example_workflows" / "dgx-monarch-wan-scail2.json")
+    (node,) = [node for node in doc["nodes"] if node["type"] == "WanSCAILToVideo"]
+    widgets = dict(zip(gen_templates.STOCK["WanSCAILToVideo"], node["widgets_values"], strict=True))
+    length, overlap = widgets["length"], widgets["previous_frame_count"]
+    counted = re.findall(r"1 \+ ceil\(\(total_frames - (\d+)\) / (\d+)\) Queue presses in all", note)
+    assert counted == [(str(length), str(length - overlap))]
+    assert "driving clip's length rounded down to the 4k+1 grid" in note
+    assert f"repeats {overlap} frames and adds {length - overlap}" in note
+    wrong = []
+    for total in range(length, 1000):
+        rounded = (total - 1) // 4 * 4 + 1
+        presses = 1 + math.ceil((rounded - length) / (length - overlap))
+        # Enough to follow the whole clip, and one press fewer is not.
+        if (_driving_frames_followed(total, presses, length, overlap) != rounded
+                or _driving_frames_followed(total, presses - 1, length, overlap) >= rounded):
+            wrong.append((total, presses))
+    assert wrong == []
+
+
+def test_the_flowrvs_note_does_not_rule_out_the_tiled_decode():
+    """ComfyUI spreads the mask VAE's one channel over the tiled decode's three (comfy/utils.py)."""
+    note = _shipped_note("dgx-monarch-wan-flowrvs")
+    assert "tiled decode cannot read" not in note
+    assert "VAE Decode (Tiled) reads this file too" in note

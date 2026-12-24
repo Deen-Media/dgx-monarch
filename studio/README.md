@@ -77,7 +77,7 @@ Paint follows the current source across tab changes. When a replacement
 loads, Studio clears both the visible canvas and the saved mask, even if
 the images have the same dimensions.
 
-Gallery filters cover provenance, operation, model, date, status, project,
+Gallery filters cover provenance, job category, model, date, status, project,
 media kind and dimensions. Dimension filters match only records that carry a
 size, such as uploads: ComfyUI does not report the width or height of the
 outputs it saves. Images support shared zoom and wipe comparison;

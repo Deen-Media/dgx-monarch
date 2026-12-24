@@ -14,7 +14,7 @@ from .. import capacity_fit, mesh_safety
 from ..gate_audit_evidence import measured_tag
 from ..lora_file_sizes import known_file_bytes
 from ..refusal import RefusalClass, refusal
-from . import capacity_quote
+from . import capacity_quote, wall_remedy
 
 
 def _read_bytes(stack: object, resolve: Callable[[str], str]) -> int | None:
@@ -39,6 +39,7 @@ def words(block: dict) -> str:
 
 
 READ_STOCK_KEY = "read_stock_v1"
+_TROUBLESHOOTING = 93
 
 
 def price(row: capacity_quote.RankPrice, stored: Any, stack: object,
@@ -84,5 +85,6 @@ def admit(unet_name: str, stack: object) -> None:
     read = _measurement(size or 0, files, available)
     evidence = "\n" + measured_tag(read) if size is not None else ""
     raise mesh_safety.StockLoadCapacityError(refusal(
-        RefusalClass.CAPACITY, f"cannot change {unet_name}: {words(read)}.",
-        guard="stock_load_preflight", waivable=False) + evidence)
+        RefusalClass.CAPACITY,
+        f"cannot change {unet_name}: {words(read)}. What would fit: {wall_remedy.stack_read(read)}.",
+        guard="stock_load_preflight", waivable=False, troubleshooting=_TROUBLESHOOTING) + evidence)

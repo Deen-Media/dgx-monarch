@@ -291,7 +291,7 @@ def test_the_tag_records_every_entry_and_which_run_whole():
     tagged = called_rows.called_rows(source, {}, 3.5)
     assert [(side, rows, runs) for side, rows, _extras, runs in tagged] == [
         ("positive", 7, True), ("positive", 9, False), ("negative", 5, True)]
-    assert dict(tagged[0][2]) == {"pooled_output": ((1, 4),)}
+    assert called_rows.extras_of(tagged[0]) == {"pooled_output": ((1, 4),)}
     assert dict(tagged[2][2]) == {"reference_latents": ((1, 16, 4, 6),)}
     # At CFG 1.0 the negative makes no call unless the sampler keeps it.
     at_one = called_rows.called_rows(source, {}, 1.0)
@@ -382,6 +382,20 @@ def test_the_driver_folds_a_flux_render_whose_text_pads_into_uly4(monkeypatch, t
                     "flux")[0].describe() == "uly2+ring2"
     # Untagged (no sampler node read the pair): today's route.
     assert _resolve(monkeypatch, tmp_path, {"samples": latent}, "flux")[0].describe() == "uly2+ring2"
+
+
+def test_combined_prompts_and_their_copy_fold_as_other_lists_do(monkeypatch, tmp_path):
+    """The tag of a pair whose two sides hold the same lengths says so on its first entry. That
+    note is no input of the model, so at four Sparks the entry's rows count as they do without it."""
+    latent = torch.randn(1, 16, 128, 128)  # 4096 image tokens
+    for negative in ((77, 512), (77, 77)):  # which CFG 1.0 does not run
+        tagged = render_preflight.sampler_latent(
+            {"samples": latent}, "euler", cfg_value=1.0,
+            calls={"positive": [_entry(77), _entry(512)], "negative": [_entry(rows) for rows in negative]})
+        first = tagged[called_rows.CALLED_ROWS_METADATA_KEY][0]
+        assert (called_rows.SIDES_ALIKE in auto_streams.extras_of(first)) is (negative == (77, 512))
+        topo, _sage, reason = _resolve(monkeypatch, tmp_path, tagged, "flux")
+        assert topo.describe() == "uly4" and "a sharded stream of 77 rows" in reason, negative
 
 
 def test_a_negative_that_never_runs_cannot_move_a_render(monkeypatch, tmp_path):
@@ -593,6 +607,38 @@ def test_radiance_reads_every_entry_the_worker_pads(monkeypatch, tmp_path):
     assert _radiance_route(monkeypatch, tmp_path, [_entry(77)], [_entry(77)])[0] == "cfg2"
 
 
+def test_radiance_keeps_cfg2_for_two_prompts_against_the_same_lengths(monkeypatch, tmp_path):
+    """Two combined prompts and their zeroed copy: the Worker leaves them unpadded, the
+    ranks split each of ComfyUI's two calls, and auto keeps cfg2 for them. Where the two
+    sides agree in their lengths but not in what ComfyUI joins or schedules them by, the
+    Worker still refuses, so auto takes Ulysses."""
+    from dgx_monarch.actor.sampling import equalize_cond_lengths
+    from dgx_monarch.adapters.base import UnsupportedModelError
+    from dgx_monarch.adapters.flux_family import ChromaAdapter
+
+    pixel, hook, control = torch.zeros(PIXEL), object(), object()
+    early, late = {"start_percent": 0.0, "end_percent": 0.5}, {"start_percent": 0.5, "end_percent": 1.0}
+    for on_pos, on_neg in ((({}, {}),) * 2, (({"hooks": hook},) * 2,) * 2,
+                           (({"control": control},) * 2,) * 2, ((early, late),) * 2):
+        for order in (1, -1):
+            positive = [_entry(77, **on_pos[0]), _entry(84, **on_pos[1])]
+            negative = [_entry(77, **on_neg[0]), _entry(84, **on_neg[1])][::order]
+            out = equalize_cond_lengths(ChromaAdapter(), positive, negative, pixel)
+            assert out[0] is positive and out[1] is negative
+            assert _radiance_route(monkeypatch, tmp_path, positive, negative)[0] == "cfg2"
+    for on_pos, on_neg in ((({"hooks": hook},) * 2, ({}, {})), (({"hooks": hook},) * 2, ({"hooks": object()},) * 2),
+                           ((early, late), (late, early)), ((early, late), ({}, {})),
+                           (({"control": control},) * 2, ({}, {})),
+                           (({"reference_latents": [pixel]}, {}), ({}, {"reference_latents": [pixel]})),
+                           (({"gligen": ("position", hook, [])},) * 2,) * 2):
+        positive = [_entry(77, **on_pos[0]), _entry(84, **on_pos[1])]
+        negative = [_entry(77, **on_neg[0]), _entry(84, **on_neg[1])]
+        with pytest.raises(UnsupportedModelError, match="pixel-space cfg-parallel"):
+            equalize_cond_lengths(ChromaAdapter(), positive, negative, pixel)
+        route, reason = _radiance_route(monkeypatch, tmp_path, positive, negative)
+        assert route == "uly2" and "pixel-space" in reason, (on_pos, on_neg)
+
+
 class _Regular:
     """comfy.conds.CONDRegular as the fold rule calls it: it concatenates at equal shape."""
 
@@ -675,7 +721,7 @@ def test_the_driver_and_the_worker_agree_on_which_pairs_pad_and_refuse():
 
     assert cfg_cond_padding_for("chroma") == ChromaAdapter.cfg_cond_padding == "pad+mask"
     adapters = [ChromaAdapter(), *(SimpleNamespace(family="toy", cfg_cond_padding=rule)
-                                   for rule in ("none", "pad", "pad+text-mask"))]
+                                   for rule in ("none", "pad"))]
     masks = {"ones": _mask,
              "gaps": lambda rows: torch.cat([_mask(rows - 2), 0 * _mask(2)], dim=1),
              "unset": lambda _rows: None}

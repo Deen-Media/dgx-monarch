@@ -8,10 +8,46 @@ instead (adapters/cfg_pad_rows.py).
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
+from typing import NoReturn
+
 import torch
 
 from ..refusal import RefusalClass, refusal
 from .base import UnsupportedModelError
+
+
+def padded_text_lengths(text_len: int, attention_mask: torch.Tensor) -> torch.Tensor | None:
+    """Each batch row's text length before the equalizer's pad, read from its bias, or
+    None for a mask the equalizer did not make (``_chroma_cfg_pad_trim`` has the rule)."""
+    bias = attention_mask.reshape(attention_mask.shape[0], -1)
+    if bias.shape[-1] < text_len:
+        return None
+    text_zone, image_zone = bias[:, :text_len], bias[:, text_len:]
+    real = text_zone == 0
+    if (image_zone.numel() and bool((image_zone != 0).any())) or not bool(
+            (real | (text_zone <= torch.finfo(torch.float16).min)).all()):
+        return None
+    lengths = real.sum(dim=1)
+    is_prefix = real == (
+        torch.arange(text_len, device=real.device).unsqueeze(0) < lengths.unsqueeze(1)
+    )
+    return lengths if bool(is_prefix.all()) else None
+
+
+def one_length(lengths: Iterable[int | None]) -> bool:
+    """Whether one trim fits a rank's whole call: every row has the same length before the pad."""
+    return len(set(lengths)) < 2
+
+
+def refuse_two_lengths() -> NoReturn:
+    raise UnsupportedModelError(refusal(
+        RefusalClass.PHYSICS,
+        "chroma: this cfg-parallel rank's batch holds more than one real text "
+        "length after the trailing pad is removed, so no single trim reproduces "
+        "stock's unpadded call for every row. Use one prompt length across the "
+        "image batch, or a non-cfg topology.",
+    ))
 
 
 def _chroma_cfg_pad_trim(context: torch.Tensor, attention_mask):
@@ -39,29 +75,12 @@ def _chroma_cfg_pad_trim(context: torch.Tensor, attention_mask):
     if attention_mask is None:
         return context, None
     text_len = context.shape[1]
-    bias = attention_mask.reshape(attention_mask.shape[0], -1)
-    if bias.shape[-1] < text_len:
-        return context, attention_mask
-    text_zone, image_zone = bias[:, :text_len], bias[:, text_len:]
-    real = text_zone == 0
-    if (image_zone.numel() and bool((image_zone != 0).any())) or not bool(
-            (real | (text_zone <= torch.finfo(torch.float16).min)).all()):
-        return context, attention_mask
-    lengths = real.sum(dim=1)
-    is_prefix = real == (
-        torch.arange(text_len, device=real.device).unsqueeze(0) < lengths.unsqueeze(1)
-    )
-    if not bool(is_prefix.all()):
+    lengths = padded_text_lengths(text_len, attention_mask)
+    if lengths is None:
         return context, attention_mask
     rows = int(lengths[0])
-    if bool((lengths != rows).any()):
-        raise UnsupportedModelError(refusal(
-            RefusalClass.PHYSICS,
-            "chroma: this cfg-parallel rank's batch holds more than one real text "
-            "length after the trailing pad is removed, so no single trim reproduces "
-            "stock's unpadded call for every row. Use one prompt length across the "
-            "image batch, or a non-cfg topology.",
-        ))
+    if not one_length(lengths.tolist()):
+        refuse_two_lengths()
     if rows == text_len:
         return context, None
     return context[:, :rows], None

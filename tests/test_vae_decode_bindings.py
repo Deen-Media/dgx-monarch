@@ -92,7 +92,9 @@ def _wrap(fn):
     @functools.wraps(fn)
     def changed(x):
         return fn(x) + 1
-    return changed
+    # As the decoder's own module would define it: one of another package ends the comparison.
+    own = types.FunctionType(changed.__code__, fn.__globals__, fn.__name__, None, changed.__closure__)
+    return functools.update_wrapper(own, fn)
 
 
 @pytest.fixture
@@ -247,10 +249,10 @@ def test_decoder_data_that_changes_a_unit_changes_the_census(change):
 @pytest.mark.parametrize(("owner", "name"), [
     (torch, "cat"), (torch.Tensor, "permute"), (torch.nn.SiLU, "forward"), (torch.nn.functional, "silu"),
 ])
-def test_a_python_wrapper_on_a_torch_binding_changes_the_census(monkeypatch, owner, name):
+def test_a_python_wrapper_on_a_torch_binding_ends_the_comparison(monkeypatch, owner, name):
     side = _side()
     x = torch.tensor([1.0])
-    before = code.census(side.vae)
+    assert code.census(side.vae)
     expected = side.model.external(x)
     original = getattr(owner, name)
 
@@ -261,9 +263,9 @@ def test_a_python_wrapper_on_a_torch_binding_changes_the_census(monkeypatch, own
     with monkeypatch.context() as patch:
         patch.setattr(owner, name, changed)
         actual = side.model.external(x)
-        after = code.census(side.vae)
+        with pytest.raises(code.NoCensus, match="a function from outside ComfyUI and torch"):
+            code.census(side.vae)
     assert not torch.equal(actual, expected)
-    assert code.differences(before, after)
 
 
 @pytest.mark.parametrize("source", ["closure", "default", "class", "receiver"])

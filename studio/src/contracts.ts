@@ -242,6 +242,8 @@ export interface Snapshot {
   artifacts: Artifact[];
   operations: OperationRecord[];
   records: Records;
+  /** How many rows of a kind the lists above leave out; a kind listed in full has no entry. */
+  omitted?: Partial<Record<string, number>>;
   telemetry: Telemetry;
   driver: {
     state?: string;

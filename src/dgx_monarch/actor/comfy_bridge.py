@@ -14,6 +14,7 @@ from typing import Any
 
 from ..kernels import int8_gemm
 from ..log import get_logger
+from ..restart_words import RESTART
 from ..transfer_utils import (
     failure_summary,
     raise_with_distinct_cause,
@@ -350,19 +351,19 @@ def ensure_comfy(
         if _BOOTSTRAPPED != comfy_dir:
             raise RuntimeError(
                 f"this worker proc already bootstrapped ComfyUI from {_BOOTSTRAPPED} and "
-                f"cannot bootstrap again from {comfy_dir}. Reset the attached mesh, or restart "
-                "the Worker service (`dgxm restart`).")
+                f"cannot bootstrap again from {comfy_dir}. Reset the attached mesh; if that is "
+                f"not enough, {RESTART}.")
         if _CUSTOM_NODES_DISABLED is not custom_nodes_disabled:
             raise RuntimeError(
                 "this worker proc already bootstrapped with a different custom-node "
-                "policy (disable_custom_nodes). Reset the attached mesh, or restart the "
-                "Worker service (`dgxm restart`), so a fresh process takes the new policy")
+                "policy (disable_custom_nodes). Reset the attached mesh, so a fresh process "
+                f"takes the new policy; if that is not enough, {RESTART}")
         _apply_worker_args(_uma_memory_defaults(worker_args or {}))  # a failed comfy-managed stage B refuses here
         if _BOOTSTRAP_UNFINISHED is not None:
             raise RuntimeError(
                 f"this worker proc's ComfyUI bootstrap stopped at its {_BOOTSTRAP_UNFINISHED} and cannot "
                 "finish in this process (its Worker journal has the first error). Reset the attached mesh, "
-                "or restart the Worker service (`dgxm restart`), so a fresh process bootstraps")
+                f"so a fresh process bootstraps; if that is not enough, {RESTART}")
         return
 
     comfy_start.require_checkout(comfy_dir)
@@ -380,7 +381,7 @@ def ensure_comfy(
 
     import comfy.model_management  # noqa: F401  (import order: after argv guard)
 
-    from .. import vae_decode_env
+    from .. import gate_ledger, vae_decode_env
 
     vae_decode_env.loaded_comfy_commit()  # a VAE decode compares the commit this process loaded, not a later pull
     _patch_uma_free_memory(gpus_per_host)
@@ -397,6 +398,7 @@ def ensure_comfy(
     comfy_dynamic.stage_b(dynamic, reserve_vram_gb=effective.get("reserve_vram_gb"))
     _BOOTSTRAP_UNFINISHED = "model folders"
     comfy_start.add_model_folders(comfy_dir)  # before the packs: the yaml can name a custom_nodes folder
+    gate_ledger.pin_comfy_commit()  # the check between hosts and the Gate name this commit, not a later pull
     _BOOTSTRAP_UNFINISHED = "custom node packs"
     if not custom_nodes_disabled:
         _load_custom_node_modules()

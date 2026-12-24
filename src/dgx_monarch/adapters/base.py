@@ -240,7 +240,8 @@ def _make_usp_attention_callable(
             # Effective masks must route to cfg or single, never disappear.
             raise UnsupportedModelError(
                 "this render carries a non-trivial attention mask, which the sharded "
-                "attention kernel cannot apply. Run it on a cfg or single topology; "
+                "attention kernel cannot apply. Run it on a cfg or single "
+                "topology (mode=local with gpus_per_host=1); "
                 "a USP render that dropped it would be silently wrong (docs/MODELS.md)."
             )
         if skip_reshape:
@@ -406,7 +407,6 @@ class Adapter:
     #   "none": conds already concatenate or the model tolerates them
     #   "pad": right-pad the shorter c_crossattn with zeros
     #   "pad+mask": add a key-padding attention mask
-    #   "pad+text-mask": add a text-only attention mask
     cfg_cond_padding = "none"
     # True when inject_cfg_pad_forward trims the driver's uniform pad back off
     # at a batch-1 cfg rank, so the rank makes one GPU's call for its cond;

@@ -2404,3 +2404,61 @@ def test_a_sweeps_first_price_leaves_a_changed_cluster_config_free_to_replace_th
     with pytest.raises(Attached) as raised:
         RenderPipeline(depth=1).push(None, {"kind": "ksampler"}, {"samples": None}, 1.0, 2)
     assert raised.value.args[0] is not old and old.teardown_complete
+
+
+# Clear VRAM with a second cluster file's fleet beside the node's own, on the real attach.
+
+
+@pytest.mark.parametrize(("other", "own", "goes_on"), [
+    ("none", "stopped", True),
+    ("live", "stopped", True),
+    ("its stop timed out", "stopped", True),
+    ("stopped", "live", True),
+    ("live", "its stop timed out", False),
+    ("live", "a failed bring-up", False),
+])
+def test_clear_vram_at_recycle_asks_only_the_nodes_own_fleet(driver, monkeypatch, other, own, goes_on):
+    """Two Init nodes that name two cluster files hold two fleets. A Clear VRAM node stops its own and never
+    the other one, starts none only to stop it, and withholds the latent for its own fleet's state alone."""
+    import dataclasses
+
+    from dgx_monarch.nodes import ops, recycle_drain
+
+    monkeypatch.setattr(mesh_mod, "_MESH_PENDING", {})
+    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda: None)
+    monkeypatch.setattr(mesh_mod, "load_cluster_config",
+                        lambda path, data=None: dataclasses.replace(_config(), source=path))
+    driver.liveness = mesh_liveness.ALIVE  # a stop that timed out stays unconfirmed
+
+    def attach(source, stop_answers):
+        def get(timeout=None):
+            if not stop_answers:
+                raise TimeoutError("stop timed out")
+        handle = mesh_mod.get_mesh(mode="cluster", config_path=source)
+        driver.procs[-1].stop = lambda *_args, **_kwargs: SimpleNamespace(get=get)
+        return handle
+
+    mine = attach(SOURCE, own != "its stop timed out")
+    theirs = None if other == "none" else attach("/fake/second.toml", other != "its stop timed out")
+    if other not in ("none", "live"):
+        assert theirs.recycle_detailed().ok is (other == "stopped")
+    if own != "live":
+        assert mine.recycle_detailed().ok is (own != "its stop timed out")
+    if own == "a failed bring-up":
+        monkeypatch.setattr(mesh_mod, "_TRANSPORT_POISON", "actor spawn failed: x")
+
+    def state():
+        return theirs and (theirs.defunct, theirs.teardown_complete, theirs.replacement_blocked)
+
+    before, latent, spawned = state(), {"samples": object()}, len(driver.procs)
+
+    def clear():
+        return ops.DGXMonarchClearVRAM().clear(SimpleNamespace(handle=mine), "recycle", False, latent)["result"][1]
+
+    if goes_on:
+        assert clear() is latent and mine.teardown_complete
+    else:
+        with pytest.raises(mesh_mod.MeshAttachError):
+            clear()
+    assert len(driver.procs) == spawned, "no fleet was started only to be stopped"
+    assert state() == before

@@ -16,6 +16,7 @@ from .. import residency_mode
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
 from ..residency_mode import ComfyManagedResidencyError
+from ..restart_words import RESTART
 from ..transfer_utils import failure_summary, failure_text, safe_call
 from . import lora_cast_time
 
@@ -34,8 +35,8 @@ _SUBMODULES = ("host_buffer", "vram_buffer", "model_vbar", "model_mmap")
 
 _BRINGUP_TAIL = (
     " Nothing was loaded and nothing was quarantined. What works instead: turn "
-    "the Init node's comfy_managed widget off (or remove comfy_managed from "
-    "cluster.toml) and reset the attached mesh, which gives this box its "
+    "the Init node's comfy_managed widget off, remove comfy_managed from "
+    "cluster.toml if it is there, and reset the attached mesh, which gives this box its "
     "ordinary stock or slab residency back."
 )
 
@@ -93,10 +94,9 @@ def _assert_bring_up_not_failed() -> None:
         "classic residency in a worker whose policy still claims comfy-managed "
         "residency, and an identity-gate PASS from it would bind to a capability "
         "context the worker never honored. Nothing was loaded and nothing was quarantined. "
-        "What works instead: reset the attached mesh (the panel's Reset attached mesh "
-        "button), restart the worker service with dgxm restart only if needed, and "
-        "either fix the cause in that first refusal or "
-        "turn the Init node's comfy_managed widget off.",
+        "What works instead: fix the cause in that first refusal and reset the attached "
+        f"mesh (the panel's Reset attached mesh button), or {residency_mode.TURN_OFF}. "
+        f"If the reset is not enough, {RESTART}.",
         troubleshooting=residency_mode.TROUBLESHOOTING))
 
 
@@ -112,8 +112,8 @@ def _latch(want: bool) -> None:
             "inline instruction patches into the CUDA driver library and rebinds comfy's "
             "model patcher process-wide, which a live process cannot undo. Nothing was "
             "loaded and nothing was quarantined. What works instead: reset the attached "
-            "mesh (the panel's Reset attached mesh button), restart the worker service "
-            "with dgxm restart only if needed, and queue the render again.",
+            "mesh (the panel's Reset attached mesh button) and queue the render again; "
+            f"if the reset is not enough, {RESTART}.",
             troubleshooting=residency_mode.TROUBLESHOOTING))
     _REQUESTED = want
 
@@ -379,7 +379,7 @@ def assert_rdma_compatible() -> None:
         "host buffers for the multi-NIC scatter; that collision has never been "
         "measured. Nothing was loaded and nothing was quarantined. What works "
         "instead: leave rdma_latent_return off, its default since 2026-07-29, or "
-        "turn the Init node's comfy_managed widget off and reset the attached mesh.",
+        f"{residency_mode.TURN_OFF}.",
         troubleshooting=residency_mode.TROUBLESHOOTING))
 
 

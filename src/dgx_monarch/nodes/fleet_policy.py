@@ -8,7 +8,9 @@ from .. import __version__, residency_mode
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
 from ..residency_mode import ComfyManagedResidencyError
+from ..restart_words import RESTART
 from ..worker_runtime import WorkerRuntimeMismatch
+from . import refusal_lead
 from .common import ModelSpec, _process_gate_verdict
 
 log = get_logger(f"{__package__}.fleet")
@@ -47,6 +49,8 @@ def _fleet_worker_policy(spec: ModelSpec, handle) -> _FleetAuthorization:
     state, entry, process_verdict = "unknown", None, None
     session_pass_safe, context = False, None
     try:
+        # What was off before this call: after an unfinished check, or slab under lora_low_rss off.
+        refusal_lead.note_if_slab_dropped(spec.mesh.worker_args, requested, handle=handle)
         from ..actor.model_store import request_artifact_identity
         from ..gate_ledger import (
             GATE_PROTOCOL_VERSION,
@@ -140,9 +144,9 @@ def _fleet_worker_policy(spec: ModelSpec, handle) -> _FleetAuthorization:
             "back to. Nothing was loaded and nothing was quarantined. What works instead: render this "
             "combination once through a normal single-model DGX Monarch KSampler on a topology resolving "
             "without FSDP so the first-use ceremony can prove it, then Fleet takes that exact PASS; or turn "
-            "the Init node's comfy_managed widget off (or remove "
-            "comfy_managed from cluster.toml), reset the attached mesh (the panel's Reset attached mesh button), "
-            "and restart the Worker service with `dgxm restart` only if the reset cannot confirm actor teardown.",
+            "the Init node's comfy_managed widget off, remove comfy_managed from "
+            "cluster.toml if it is there, and reset the attached mesh (the panel's Reset attached mesh button). "
+            f"Only if the reset cannot confirm actor teardown, {RESTART}.",
             troubleshooting=residency_mode.TROUBLESHOOTING))
 
     log.warning(
@@ -151,11 +155,15 @@ def _fleet_worker_policy(spec: ModelSpec, handle) -> _FleetAuthorization:
         "lora_low_rss=off until an exact PASS exists",
         state, where,
     )
-    if requested.get("slab_weights") is True:
-        # A stock refusal then names this, not the setting the user made.
-        from .refusal_lead import note_forced_stock
-
-        note_forced_stock(state, where)
+    # A refusal then names this and not a setting, on auto too: Fleet runs no check of its
+    # own, so slab_weights=on or lora_low_rss on would arrive off again without a PASS.
+    read_in = where if context is not None else None
+    if policy.get("slab_weights") is not False:
+        refusal_lead.note_forced_stock(state, read_in, asked=requested.get("slab_weights") is True)
+    if policy.get("lora_low_rss") is not False:
+        refusal_lead.note_lora_off(state, read_in)
+    else:
+        refusal_lead.note_users_lora_off()
     return _FleetAuthorization(
         {**requested, "slab_weights": False, "lora_low_rss": False},
         model_request,

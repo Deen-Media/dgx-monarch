@@ -10,6 +10,7 @@ starts a Worker loop or a Monarch process.
 """
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -18,7 +19,17 @@ import test_doctor_listener_generation as generation
 from dgx_monarch import TORCHMONARCH_PIN, actor_lifetime, client_lease
 from dgx_monarch.cli import doctor, stray_actors
 from dgx_monarch.cli.probe_certainty import WARN
-from test_actor_reaper import LOOP_ARGV, OWNED_ENV, SPAWNER_ENV, make_proc, make_proc_root
+from test_actor_reaper import (
+    CONTAINER_SPACE,
+    HOST_SPACE,
+    LOOP_ARGV,
+    OWNED_ENV,
+    SPAWNER_ENV,
+    in_space,
+    make_proc,
+    make_proc_root,
+    planted,
+)
 
 cluster_rig = generation.cluster_rig
 PREFIX = stray_actors.PROBE_PREFIX
@@ -57,8 +68,23 @@ def test_a_probe_that_cannot_list_says_unread(tmp_path):
     assert _probe(str(tmp_path / "missing")) == PREFIX + "unread"
 
 
-def _rows(tmp_path, line: str, *, boot: str | None = "boot-abc"):
+def test_the_probe_names_its_scope_as_the_driver_plants_it(tmp_path):
+    """Said twice, in the probe and in the module: on this machine's own table both must agree."""
+    marker: dict[str, str] = {}
+    client_lease.plant_driver_marker(marker)
+    head, _sep, _items = _probe("/proc").removeprefix(PREFIX).partition(" ")
+    assert head == "boot=" + marker["DGXM_DRIVER_BOOT"]
+    with open("/proc/sys/kernel/random/boot_id", encoding="utf-8") as handle:
+        assert marker["DGXM_DRIVER_BOOT"] == f"{handle.read().strip()}@{os.readlink('/proc/self/ns/pid')}"
     root = make_proc_root(tmp_path)
+    in_space(root, CONTAINER_SPACE)
+    assert _probe(str(root)) == f"{PREFIX}boot=boot-abc@{CONTAINER_SPACE}"
+
+
+def _rows(tmp_path, line: str, *, boot: str | None = "boot-abc", space: str | None = None):
+    root = make_proc_root(tmp_path)
+    if space is not None:
+        in_space(root, space)
     if boot is None:
         (root / "sys/kernel/random/boot_id").unlink()
     make_proc(root, 400, argv=("/venv/bin/python", "main.py"), env=SPAWNER_ENV, starttime=200)
@@ -72,6 +98,24 @@ def test_another_hosts_child_whose_driver_is_gone_here_warns(tmp_path):
     assert (status, name) == (WARN, "h2 stray actor procs")
     assert "1 actor process(es)" in detail and "on h2" in detail and "pids 10)" in detail
     assert "`dgxm restart` ends them all now" in detail
+
+
+def test_a_driver_in_a_container_is_judged_only_from_inside_it(monkeypatch, tmp_path):
+    """The container shares the boot id of the host whose Workers it uses.
+
+    Only the process namespace says that the host is not the box the driver ran on:
+    the doctor on another table keeps quiet, and the one beside that driver names the
+    stray on the host, which the host's own rows cannot.
+    """
+    inside, outside = (
+        planted(monkeypatch, "777:150", space)[-1].removeprefix("DGXM_DRIVER_BOOT=")
+        for space in (CONTAINER_SPACE, HOST_SPACE))
+    items = f"10/777:150/{inside},11/400:200/{inside},12/777:150/{outside}"
+    rows = _rows(tmp_path / "inside", f"{PREFIX}boot={outside} {items}", space=CONTAINER_SPACE)
+    assert [name for _status, name, _detail in rows] == ["h2 stray actor procs"]
+    assert "1 actor process(es)" in rows[0][2] and "pids 10)" in rows[0][2]
+    away = f"10/777:150/{inside}"
+    assert _rows(tmp_path / "host", f"{PREFIX}boot=boot-h2 {away}", space=HOST_SPACE) == []
 
 
 def test_the_row_says_what_is_true_of_every_stray_it_lists(tmp_path):
@@ -127,8 +171,10 @@ def _host_script(cluster_rig, stdout: str, returncode: int = 0) -> tuple[list[di
 
 def test_doctor_runs_the_probe_on_each_host_and_prints_its_stray(cluster_rig, capsys):
     cluster_rig.setattr(stray_actors.pi, "boot_id", lambda *_args: "boot-here")
+    marker: dict[str, str] = {}
+    client_lease.plant_driver_marker(marker)
     stdout = (f"torchmonarch={TORCHMONARCH_PIN} torch=2.test comfy=True nccl_proto=unset\n"
-              f"{PREFIX}boot=boot-h1 2468/{GONE_PID}:150/boot-here\n")
+              f"{PREFIX}boot=boot-h1 2468/{GONE_PID}:150/{marker['DGXM_DRIVER_BOOT']}\n")
     rows, script = _host_script(cluster_rig, stdout)
     capsys.readouterr()
     row = next(r for r in rows if r["name"] == "h1 stray actor procs")
@@ -141,7 +187,9 @@ def test_doctor_runs_the_probe_on_each_host_and_prints_its_stray(cluster_rig, ca
 
 def test_a_host_whose_check_failed_gets_no_stray_row(cluster_rig, capsys):
     cluster_rig.setattr(stray_actors.pi, "boot_id", lambda *_args: "boot-here")
-    line = f"{PREFIX}boot=boot-h1 2468/{GONE_PID}:150/boot-here\n"
+    marker: dict[str, str] = {}
+    client_lease.plant_driver_marker(marker)
+    line = f"{PREFIX}boot=boot-h1 2468/{GONE_PID}:150/{marker['DGXM_DRIVER_BOOT']}\n"
     rows, _script = _host_script(cluster_rig, line, returncode=255)
     capsys.readouterr()
     assert not [r for r in rows if r["name"].endswith("stray actor procs")]

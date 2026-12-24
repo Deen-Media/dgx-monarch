@@ -19,10 +19,11 @@ from typing import Any
 from . import attach_trace
 from .config import ClusterConfig
 from .error_utils import failure_summary
+from .restart_words import RESTART
 
 # What to do once a restart did not go ahead. No waiting time: actors of a
 # closed ComfyUI exit by themselves only while client leases are on.
-REMEDY = "Finish or stop the other renders, then run `dgxm restart`"
+REMEDY = RESTART[0].upper() + RESTART[1:]
 
 
 def refusal(not_idle: dict[str, str]) -> str:
@@ -69,8 +70,8 @@ def raise_attach(error_type: type[RuntimeError], addresses: list[str], exc: Base
     remedy = (f"The automatic Worker restart did not go ahead, because {refused}. {REMEDY} and restart ComfyUI. "
               "If attaches still fail, rule out version skew (`dgxm doctor`)" if refused else
               "Rule out version skew first "
-              "(`dgxm doctor`), then a wedged Worker service: finish or stop any other render, "
-              "run `dgxm restart` and restart ComfyUI before retrying")
+              f"(`dgxm doctor`), then a wedged Worker service: {RESTART} and "
+              "restart ComfyUI before retrying")
     raise error_type(
         f"attach to workers {addresses} failed ({failure_summary(exc)}); {stop}. "
         f"{remedy} (docs/TROUBLESHOOTING.md #1, #2)."
@@ -89,14 +90,14 @@ def raise_released_attach(error_type: type[RuntimeError], addresses: list[str],
     auto-heal is disabled or its restart did not go ahead.
     """
     if not auto_heal:
-        restart_sentence = f"{REMEDY} first."
+        restart_sentence = f"First {RESTART}."
     elif restarted is True:
         restart_sentence = "The worker loops were restarted together."
     elif isinstance(restarted, str):
         restart_sentence = f"The automatic Worker restart did not go ahead, because {restarted}. {REMEDY}."
     else:
         restart_sentence = ("The worker-loop restart did not confirm (see the log line "
-                            f"above). {REMEDY} first.")
+                            f"above), so first {RESTART}.")
     why = (f"the id reading after it found none for {reread}" if reread
            else "no loop came back with a new id")
     raise error_type(

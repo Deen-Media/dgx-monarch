@@ -1,47 +1,53 @@
 <script lang="ts">
-  import type { StudioClient } from '../api';
   import LibraryTransfer from '../components/LibraryTransfer.svelte';
+  import ProjectMembership from '../components/ProjectMembership.svelte';
+  import ProjectSelect from '../components/ProjectSelect.svelte';
   import { retainRecordPage } from '../recordRetention';
-  import { RecordSession, recordProjects } from '../recordPersistence';
+  import { persistRecord, RecordSession, recordProjects, removeRecord } from '../recordPersistence';
   import { recordContent } from '../recordContent';
-  import { loadRecordCatalog } from '../recordCatalog';
+  import { ApiError, type StudioClient } from '../api';
+  import { catalogRevision, findRecord, loadRecordCatalog } from '../recordCatalog';
   import type { Draft } from '../model';
   import type {
     Artifact,
     Job,
     Layout,
-    Records,
     RecordKind,
     StoredRecord,
     RecordData,
     SaveRecord,
     ReportError,
+    Snapshot,
   } from '../contracts';
   import { exportText } from '../files';
   import { readExactJSON, showExactJSON, writeExactJSON } from '../exactJson';
   let {
-    allRecords,
+    snapshot,
     draft,
     selected,
     activeJobs,
     layout,
-    saveRecord,
+    setNotice,
+    changeDraft,
     applyRecord,
     fail,
     client,
     onrefresh,
   }: {
-    allRecords: Records;
+    snapshot: Pick<Snapshot, 'records' | 'omitted'>;
     draft: Draft;
     selected: Artifact | null;
     activeJobs: Job[];
     layout: Layout;
-    saveRecord: SaveRecord;
+    setNotice: (message: string) => void;
+    changeDraft: (change: Partial<Draft>) => void;
     applyRecord: (record: StoredRecord, kind: RecordKind) => Promise<void>;
     fail: ReportError;
     client: StudioClient;
     onrefresh: () => Promise<void>;
   } = $props();
+  const saveRecord: SaveRecord = (kind, data, id, revision) =>
+    persistRecord(client, onrefresh, setNotice, kind, data, id, revision);
   let busy = $state(false),
     recordKind = $state<RecordKind>('projects'),
     recordName = $state(''),
@@ -49,10 +55,8 @@
     negativeText = $state(''),
     gridId = $state(''),
     selectedRecord = $state<StoredRecord | null>(null);
-  let projectOptions = $state<StoredRecord[]>([]);
-  const projectRevision = $derived(
-    (allRecords.projects ?? []).map((row) => `${row.id}:${row.revision}`).join(','),
-  );
+  let projectOptions = $state<StoredRecord[] | null>(null);
+  const projectRevision = $derived(catalogRevision(snapshot, 'projects'));
   let projectTicket = 0;
   /** Read the project list; a read that a newer one overtook changes and reports nothing. */
   async function loadProjects() {
@@ -62,7 +66,7 @@
       if (ticket === projectTicket) projectOptions = rows;
     } catch (cause) {
       if (ticket !== projectTicket) return;
-      projectOptions = [];
+      projectOptions = null;
       fail(cause);
     }
   }
@@ -89,9 +93,7 @@
   // A new record keeps one identity per form session until a save is confirmed.
   const session = new RecordSession();
   let windowNotice = $state('');
-  const revisionKey = $derived(
-    (allRecords[recordKind] ?? []).map((row) => `${row.id}:${row.revision}`).join(','),
-  );
+  const revisionKey = $derived(catalogRevision(snapshot, recordKind));
   async function load(append = false) {
     const ticket = ++sequence,
       listing = `${recordKind}|${projectFilter}`;
@@ -152,7 +154,49 @@
       fail(cause);
     }
   }
+  function clearForm() {
+    selectedRecord = null;
+    recordName = '';
+    recordText = '';
+    negativeText = '';
+    gridId = '';
+  }
+  /** The record whose removal waits for confirmation. A newer revision has to be asked for again. */
+  let removing = $state('');
+  const revisionOf = (record: StoredRecord) => `${record.id}:${record.revision}`;
+  async function confirmRemoval(record: StoredRecord) {
+    busy = true;
+    try {
+      await removeRecord(client, onrefresh, setNotice, recordKind, record);
+      if (selectedRecord?.id === record.id) clearForm();
+      if (recordKind === 'projects') {
+        // Nothing here may go on naming the removed project: a save that did would be refused.
+        membership = membership.filter((id) => id !== record.id);
+        if (projectFilter === record.id) projectFilter = '';
+        if (draft.project_id === record.id) changeDraft({ project_id: '' });
+      }
+    } catch (cause) {
+      fail(cause);
+    } finally {
+      removing = '';
+      busy = false;
+    }
+    await load();
+  }
+  /**
+   * A record that was removed elsewhere has no revision any more. The next Save then makes it
+   * again, as the refusal says, with the text, the membership and the content the form holds.
+   */
+  async function saveAsNew(editing: StoredRecord) {
+    try {
+      if (!(await findRecord(client, recordKind, editing.id)))
+        selectedRecord = { ...editing, revision: 0 };
+    } catch {
+      // Not read: the form stays as it is, and the next refused Save looks again.
+    }
+  }
   async function createRecord() {
+    const editing = selectedRecord;
     busy = true;
     try {
       let data: RecordData = {
@@ -170,7 +214,6 @@
         data = { ...data, prompt: recordText, negative_prompt: negativeText };
       else if (recordKind === 'experiments') data = { ...data, notes: recordText, grid_id: gridId };
       else if (recordKind === 'projects') data.notes = recordText;
-      const editing = selectedRecord;
       await saveRecord(
         recordKind,
         data,
@@ -178,15 +221,13 @@
         editing?.revision ?? 0,
       );
       if (!editing) session.settle();
-      selectedRecord = null;
-      recordName = '';
-      recordText = '';
-      negativeText = '';
-      gridId = '';
+      clearForm();
       await load();
     } catch (e) {
       session.failed(e);
       fail(e);
+      if (editing?.revision && e instanceof ApiError && e.code === 'revision_conflict')
+        await saveAsNew(editing);
     } finally {
       busy = false;
     }
@@ -208,14 +249,14 @@
       await load();
     }}
   />
-  <label
-    >Project filter<select bind:value={projectFilter}
-      ><option value="">All projects and shared records</option
-      >{#each projectOptions as project}<option value={project.id}
-          >{project.data.name ?? project.id}</option
-        >{/each}</select
-    ></label
-  >
+  <ProjectSelect
+    {client}
+    {snapshot}
+    label="Project filter"
+    every="All projects and shared records"
+    value={projectFilter}
+    onchange={(id) => (projectFilter = id)}
+  />
   <div class="tabs">
     {#each kinds as kind}<button
         disabled={busy}
@@ -223,11 +264,8 @@
         aria-pressed={recordKind === kind}
         onclick={() => {
           recordKind = kind;
-          selectedRecord = null;
-          recordName = '';
-          recordText = '';
-          negativeText = '';
-          gridId = '';
+          clearForm();
+          removing = '';
           membership = draft.project_id ? [draft.project_id] : [];
         }}>{kind}</button
       >{/each}
@@ -253,9 +291,7 @@
                   : recordKind === 'projects'
                     ? 'Select project'
                     : 'Load into draft'}</button
-            ><button
-              disabled={busy || loading}
-              onclick={() => exportRecord(record)}>Export</button
+            ><button disabled={busy || loading} onclick={() => exportRecord(record)}>Export</button
             ><button
               disabled={busy || loading}
               onclick={() => {
@@ -267,8 +303,23 @@
                 gridId = typeof record.data.grid_id === 'string' ? record.data.grid_id : '';
                 membership = recordProjects(record.data);
               }}>Edit</button
+            ><button
+              disabled={busy || loading}
+              aria-expanded={removing === revisionOf(record)}
+              onclick={() => (removing = revisionOf(record))}>Remove</button
             >
           </div>
+          {#if removing === revisionOf(record)}<div role="group" aria-label="Confirm removal">
+              <p role="alert">
+                Remove {record.data?.name ?? record.id} for good? This cannot be undone. Export it first
+                to keep a copy. Jobs and outputs stay.
+              </p>
+              <div class="workflow-actions">
+                <button disabled={busy || loading} onclick={() => void confirmRemoval(record)}
+                  >Remove for good</button
+                ><button disabled={busy} onclick={() => (removing = '')}>Keep record</button>
+              </div>
+            </div>{/if}
           <details>
             <summary>Record content</summary>
             <pre>{showExactJSON(record.data)}</pre>
@@ -281,7 +332,7 @@
         >{/if}
     </div>
     <div class="surface">
-      <h2>{selectedRecord ? 'Update record' : 'Save a record'}</h2>
+      <h2>{selectedRecord?.revision ? 'Update record' : 'Save a record'}</h2>
       <label for="record-name">Name</label><input
         id="record-name"
         disabled={busy}
@@ -307,17 +358,13 @@
           A local grid freezes its definition and observed outcomes on save. Imported definitions
           remain available when their original run is absent.
         </p>{/if}
-      {#if recordKind !== 'projects'}<label
-          >Project membership<select
-            multiple
-            disabled={busy}
-            bind:value={membership}
-            aria-label="Record project membership"
-            >{#each projectOptions as project}<option value={project.id}
-                >{project.data.name ?? project.id}</option
-              >{/each}</select
-          ></label
-        >
+      {#if recordKind !== 'projects'}<ProjectMembership
+          label="Project membership"
+          projects={projectOptions}
+          held={selectedRecord ? recordProjects(selectedRecord.data) : []}
+          disabled={busy}
+          bind:value={membership}
+        />
         <p class="muted">
           No selected project means a shared record. Membership does not move source assets.
         </p>{/if}
@@ -334,16 +381,7 @@
       </p>
       <button class="primary" disabled={busy || !recordName.trim()} onclick={createRecord}
         >Save {recordKind}</button
-      >{#if selectedRecord}<button
-          disabled={busy}
-          onclick={() => {
-            selectedRecord = null;
-            recordName = '';
-            recordText = '';
-            negativeText = '';
-            gridId = '';
-          }}>Cancel edit</button
-        >{/if}
+      >{#if selectedRecord}<button disabled={busy} onclick={clearForm}>Cancel edit</button>{/if}
     </div>
   </div>
 </section>

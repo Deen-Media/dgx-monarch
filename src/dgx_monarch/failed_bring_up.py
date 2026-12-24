@@ -57,7 +57,7 @@ import threading
 from types import SimpleNamespace
 from typing import Any
 
-from . import attach_trace, mesh_creation, mesh_factory
+from . import attach_trace, mesh_creation, mesh_factory, restart_words
 from .log import get_logger
 
 log = get_logger("dgx_monarch.mesh")
@@ -411,7 +411,7 @@ def keeps_them_remedy() -> str:
             f"of their start, {_spawn_tail(claims)}") if bound else ""
     return (f"if a host keeps them{where}, they may belong to another ComfyUI, which this check cannot tell "
             "apart, nor can dgxm status: look at every ComfyUI that uses these Workers, on any machine, and "
-            "finish or stop its render. Only then run dgxm restart, which ends what is left with its Worker "
+            f"{restart_words.OTHERS_FIRST}. Only then run dgxm restart, which ends what is left with its Worker "
             f"service; a ComfyUI restart does not, since they are children of the Worker loop{tail}")
 
 

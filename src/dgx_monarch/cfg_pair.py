@@ -30,11 +30,87 @@ it can take the scope.
 """
 from __future__ import annotations
 
+from collections import Counter
+from collections.abc import Mapping
+
 # Present on either side, these change what comfy runs or how it groups the
 # pair, and no cfg record was measured on such a pair.
 _CHANGING_KEYS = ("default", "area", "mask", "gligen", "timestep_start", "timestep_end")
 # The same for these, read by value because the key can hold None.
 _GROUPING_VALUES = ("hooks", "control")
+# Values every entry has a model input for, given or not, or that no model input is made of.
+NEVER_JOINED_BY = frozenset({"pooled_output", "guidance", "strength", "mask", "mask_strength",
+                              "set_area_to_bounds", "control_apply_to_uncond"})
+
+
+def compared(value: object) -> str:
+    """What ComfyUI compares of an input: a plain value itself, the shape of a tensor, or
+    each item of a list; empty for anything else."""
+    if isinstance(value, str | int | float):
+        return repr(value)
+    if isinstance(value, list | tuple):
+        return f"[{', '.join(map(compared, value))}]"
+    shape = getattr(value, "shape", None)
+    return "" if shape is None else str(tuple(shape))
+
+
+def _joined_by(extras: object) -> tuple:
+    """What ComfyUI joins and schedules a conditioning by, beside its text: entries
+    with one answer run at the same steps and may share a call. Objects count by
+    identity, as ComfyUI compares them, and anything else by its name and its shape or
+    plain value: where and at which steps the entry runs (samplers.py
+    ``get_area_and_mult``, ``calculate_start_end_timesteps``; a CLIP hook schedule sets
+    ``clip_start_percent`` and ``clip_end_percent``), and inputs such as reference latents
+    and their method. An entry with gligen boxes has no equal: ComfyUI makes a patch of
+    its own of them."""
+    extras = extras if isinstance(extras, Mapping) else {}
+    objects = [*_GROUPING_VALUES]
+    if extras.get("set_area_to_bounds"):  # ComfyUI makes an area of this mask
+        objects.append("mask")
+    apart = {*NEVER_JOINED_BY, *_GROUPING_VALUES, "gligen"}
+    return (*((key, id(extras[key])) for key in objects if extras.get(key) is not None),
+            *sorted((str(key), compared(value)) for key, value in extras.items()
+                    if value is not None and key not in apart),
+            *((object(),) if extras.get("gligen") is not None else ()))
+
+
+def sides_alike(positive: object, negative: object) -> bool:
+    """Whether the two sides hold the same text lengths, each as often, on entries that
+    ComfyUI runs at the same steps and may join.
+
+    It then joins each length's entries in calls that the cfg ranks split evenly, so the
+    Worker leaves the pair unpadded (actor/sampling.equalize_cond_lengths). The driver asks
+    here too, for auto (nodes/called_rows.py)."""
+    def facts(entry: object) -> tuple:
+        if not isinstance(entry, list | tuple) or not entry:
+            return (None, ())
+        shape = getattr(entry[0], "shape", None)
+        rows = int(shape[1]) if shape is not None and len(shape) == 3 else None
+        return rows, _joined_by(entry[1] if len(entry) > 1 else None)
+
+    return (isinstance(positive, list | tuple) and isinstance(negative, list | tuple)
+            and Counter(map(facts, positive)) == Counter(map(facts, negative)))
+
+
+def unpadded_because(rule: str, positive: list, negative: list) -> str | None:
+    """Why the Worker's pad for cfg2 leaves two sides as they came, or None where it pads.
+
+    ``rule`` is the family's ``cfg_cond_padding``: "none" pads nothing, "equal" says that
+    the lengths are alike already, on every entry or on both sides (``sides_alike``), "mask"
+    that an entry ships a keep-mask where the pad would set its own, and "control" that a
+    ControlNet reads the text as ComfyUI sends it. The Worker pads by this answer
+    (actor/sampling.equalize_cond_lengths) and the driver reads a list by it
+    (adapters/cfg_list_plan.py)."""
+    shapes = [tuple(getattr(entry[0], "shape", ())) for entry in (*positive, *negative)]
+    extras = [entry[1] if len(entry) > 1 and isinstance(entry[1], dict) else {} for entry in (*positive, *negative)]
+    lengths = {int(shape[1]) for shape in shapes if len(shape) == 3}
+    if rule == "none":
+        return "none"
+    if len(lengths) < 2 or sides_alike(positive, negative):
+        return "equal"
+    if rule == "pad+mask" and any(extra.get("attention_mask") is not None for extra in extras):
+        return "mask"
+    return "control" if any(extra.get("control") is not None for extra in extras) else None
 
 
 def _text_rows(conditioning: object) -> int | None:

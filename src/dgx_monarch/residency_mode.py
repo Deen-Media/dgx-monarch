@@ -30,6 +30,14 @@ WORKER_ARG = "comfy_managed"
 ENV_ACTIVE = "DGXM_COMFY_MANAGED"
 TROUBLESHOOTING = 62
 
+# How this residency is left. The Init widget and cluster.toml [worker_args] can
+# each turn it on, and an omitted widget leaves the file's value, so a text that
+# names one alone, or offers either, may change nothing. The running actors keep it until a reset.
+TURN_OFF = (
+    "turn the Init node's comfy_managed widget off, remove comfy_managed from "
+    "cluster.toml if it is there, and reset the attached mesh"
+)
+
 # Default slab reserve when ``uma_reserve_gb`` is absent. The shared
 # ``capacity_floor`` exceeds this default, so this value alone cannot lower
 # a price. ``capacity_fit.slab_floor_bytes`` caps an operator reserve at the
@@ -60,16 +68,17 @@ REPORTABLE_QUARANTINE_LEVERS = ("lora_low_rss", "slab_weights")
 
 # One home for the FSDP refusal text, so the operator meets one sentence for one
 # combination: the driver raises it at the loader node, above the footprint
-# card, and the worker raises it at the load funnel.
+# card, and the worker raises it at the load funnel. It and the next text spell
+# ``TURN_OFF`` out: the refusal checks read a shared text as one literal.
 COMFY_MANAGED_FSDP_REFUSAL = (
     "comfy-managed residency is on for this worker and FSDP is active for this "
     "render. FSDP reshards weights into DTensors after the load while comfy's "
     "DynamicVRAM pages the same weights independently on every rank, and the "
     "two have never run together on this hardware. Nothing was loaded and "
     "nothing was quarantined. What works instead: for FSDP topologies, turn "
-    "the Init node's comfy_managed widget off and restart the Worker service "
-    "(`dgxm restart`), so FSDP's own sharding provides the capacity; or pick "
-    "a topology without FSDP."
+    "the Init node's comfy_managed widget off, remove comfy_managed from "
+    "cluster.toml if it is there, and reset the attached mesh, so FSDP's own "
+    "sharding provides the capacity; or pick a topology without FSDP."
 )
 
 
@@ -95,8 +104,8 @@ COMFY_MANAGED_KNOWN_WRONG_REFUSAL = (
     "to off for this graph. That skips the proof and dispatches on the policy "
     "the graph asked for, and every render is stamped rendered-under-waiver "
     "(docs/TROUBLESHOOTING.md #67 says what auto_gate=off costs). Or turn the "
-    "Init node's comfy_managed widget off and restart the Worker service "
-    "(`dgxm restart`)."
+    "Init node's comfy_managed widget off, remove comfy_managed from "
+    "cluster.toml if it is there, and reset the attached mesh."
 )
 
 

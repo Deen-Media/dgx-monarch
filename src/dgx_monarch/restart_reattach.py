@@ -62,6 +62,7 @@ from . import attach_trace, box_names, delivery_faults, driver_exit, residency_d
 from .delivery_faults import WorkerDeliveryError
 from .log import get_logger
 from .refusal import RefusalClass, refusal
+from .restart_words import OTHERS_FIRST, RESTART
 
 log = get_logger(__name__)
 
@@ -81,8 +82,7 @@ PRECHECK_PROBE_S = 3.0
 CHECK_EVENT = "restart_check"
 
 ALL, PARTIAL, NONE, UNKNOWN = "all", "partial", "none", "unknown"
-_RESTART_TOGETHER = ("finish or stop every other render on these Workers, then run `dgxm restart` so every "
-                     "Worker loop restarts together, then queue again")
+_RESTART_TOGETHER = f"{RESTART} so every Worker loop restarts together, then queue again"
 _ONE_SAMPLER_RENDER = (
     "run one render through KSampler (DGX Monarch), not KSampler Pipeline, "
     "Identity Gate or Fleet KSampler, with the loader and Init inputs unchanged: "
@@ -333,8 +333,7 @@ def _refuse_moves(handle: Any, moves: Moves, refused: BaseException) -> NoReturn
         f"{head} every Worker loop still serves the id this mesh dialed, so no "
         "loop restarted: the actor on that box is gone or unreachable for "
         "another reason. Nothing was loaded. Click Reset attached mesh in the DGX "
-        "Monarch panel, then queue again; if the reset cannot stop the fleet, finish or stop "
-        "every other render on these Workers, then run `dgxm restart`.", refused)
+        f"Monarch panel, then queue again; if the reset cannot stop the fleet, {RESTART}.", refused)
 
 
 def _refuse_retire(handle: Any, moves: Moves, cause: BaseException | None, *, loaded_nothing: bool = True) -> NoReturn:
@@ -351,8 +350,8 @@ def _refuse_retire(handle: Any, moves: Moves, cause: BaseException | None, *, lo
         f"every Worker loop serves a new proc id (on {_labels(handle, moves.moved)}), but this driver could "
         f"not retire the stale mesh: {seen}, so no replacement was attached beside processes that may still "
         f"hold memory. {load_note}{mesh_teardown.block_cause_sentence(handle)} What still runs may belong to "
-        "another ComfyUI, on any machine: finish or stop every other render on these Workers, and only "
-        "then run `dgxm restart`, which also sweeps survivors (docs/TROUBLESHOOTING.md #51).", cause)
+        f"another ComfyUI, on any machine: {OTHERS_FIRST}, and only then run `dgxm restart`, which "
+        "also sweeps survivors (docs/TROUBLESHOOTING.md #51).", cause)
 
 
 def _retire(handle: Any, moves: Moves, refused: BaseException, *, loaded_nothing: bool = True) -> str:

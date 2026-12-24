@@ -137,7 +137,10 @@ test('a move is one undoable draft change and a blocked move changes nothing', a
 });
 
 // Run the shipped Library save handler: a style record carries its text and no mode.
-const createCode = await componentFunctions('./views/WorkspaceRecords.svelte', ['createRecord']);
+const createCode = await componentFunctions('./views/WorkspaceRecords.svelte', [
+  'clearForm',
+  'createRecord',
+]);
 const library = new Function(
   'recordContent',
   'editing',

@@ -17,15 +17,21 @@ interactive writer.
 In cluster mode the Init node checks a fingerprint of the file's bytes on
 every Queue, and any byte change, a comment included, retires the old fleet
 before attaching a replacement. An edit the driver refuses keeps the old fleet
-attached, and reverting the edit reuses it. Another path is another fleet: an
-Init node that names a second cluster file attaches a second fleet, and the
-first one stays attached with the models it holds until it is reset (**Reset
-attached mesh**, once for each fleet). A local mesh reads only `[worker_args]`
-and `[monarch]`, and in local mode the Init node checks a fingerprint of those
-two tables on every Queue. An edit to a key the Workers read retires the live
-local fleet before attaching a replacement; an edit to `worker_vae_decode`,
-which only the driver reads, keeps the fleet and the models it holds, and the
-Init node arms the new value. A retired local fleet, after a Reset for example,
+attached, and reverting the edit reuses it. That holds for the settings the
+attach needs too: an empty `client_bind` or `transport_security`, or another
+`client_bind`, which needs a ComfyUI restart because a session keeps the
+transport address of its first attach. A fault that only the hosts can show,
+such as a host ssh cannot reach or a Worker on another torchmonarch, is found
+after the old fleet has stopped, so run `dgxm doctor` on an edited `[[hosts]]`
+list before the next Queue. Another path is another fleet: an Init node that
+names a second cluster file attaches a second fleet, and the first
+one stays attached with the models it holds until it is reset (**Reset attached
+mesh**, once for each fleet). A local mesh reads only `[worker_args]` and
+`[monarch]`, and in local mode the Init node checks a fingerprint of those two
+tables on every Queue. An edit to a key the Workers read retires the live local
+fleet before attaching a replacement; an edit to `worker_vae_decode`, which
+only the driver reads, keeps the fleet and the models it holds, and the Init
+node arms the new value. A retired local fleet, after a Reset for example,
 starts again on the file the Init node's `config_path` names. If the old
 processes are not confirmed stopped, replacement is blocked to prevent two
 fleets from holding models or rendezvous ports at once.
@@ -429,9 +435,10 @@ before setting it. Loading the file enforces two cross-key rules, as the Init
 node does: `comfy_managed = true` is rejected beside `slab_weights = true` and
 beside `lora_low_rss = true`, because this residency forces both settings off
 inside the worker. `slab_weights = "auto"` is allowed beside it: `auto` lets the worker choose, and the worker turns slab off in this case.
-Like `disable_custom_nodes`, it is a startup setting: changing it for an
-actor that has already bootstrapped is refused until the Attached mesh is
-reset.
+Like `disable_custom_nodes`, it is a startup setting: changing it for an actor
+that has already bootstrapped is refused until the Attached mesh is reset.
+While the file sets it, the Init node's widget cannot turn it off: remove the
+key.
 
 **Omit the key when you do not want it. Never write `comfy_managed = false`.**
 `[worker_args]` supplies defaults for the graph, and the merged dictionary is
@@ -612,9 +619,15 @@ with bytecode reads and writes in that tree turned off. Strict acceptance
 checks each worker's live source set and loaded module origins on its own.
 
 Each Worker host also needs `/usr/bin/python3` (Python 3.9 or newer, standard
-library only): the Worker lifecycle helpers run on it, not on `python`, so they
-still work while that venv is broken or being replaced, and `dgxm doctor` checks
-that it starts and is new enough.
+library only): the Worker lifecycle helpers run on it, not on `python`, and
+`dgxm doctor` checks that it starts and is new enough. The commands themselves
+need `python` too, because their lock on the host runs on it. With a `python`
+that is missing or cannot be executed, `dgxm up`, `down`, `restart`,
+`install-service` and `uninstall` change nothing there and name
+`FAILED_WORKER_INTERPRETER`. One that starts and ends with an error changes
+nothing either: the first three name `FAILED_LIFECYCLE_LOCK`, the other two its
+exit code, each with its last error line. Repair the venv, or stop the Worker
+by hand with `systemctl --user stop dgxm-worker.service`.
 
 ## `[studio]` (optional)
 

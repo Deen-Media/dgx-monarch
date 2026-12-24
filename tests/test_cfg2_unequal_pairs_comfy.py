@@ -114,7 +114,7 @@ def _latent(name, batch):
     return torch.randn(batch, *MODELS[name][2], generator=torch.Generator().manual_seed(3))
 
 
-def _run(comfy, patcher, positive, negative, x, model_options):
+def _run(comfy, patcher, positive, negative, x, model_options, step=0.5):
     """One pass of ComfyUI's cond path: the two outputs and every model call's
     latent batch, text rows and mask."""
     _base, _supported, samplers, helpers, _patcher_module, _hooks = comfy
@@ -132,7 +132,7 @@ def _run(comfy, patcher, positive, negative, x, model_options):
                                    "negative": helpers.convert_cond(negative)},
                 "cpu", latent_image=torch.zeros_like(x), seed=SEED, latent_shapes=[list(x.shape)])
             out = samplers.calc_cond_batch(patcher.model, [conds["positive"], conds["negative"]], x,
-                                           torch.full((x.shape[0],), 0.5), model_options)
+                                           torch.full((x.shape[0],), step), model_options)
     finally:
         handle.remove()
     return out, calls

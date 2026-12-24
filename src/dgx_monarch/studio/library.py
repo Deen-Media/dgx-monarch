@@ -19,9 +19,10 @@ from .contracts import (
     object_value,
     timestamp,
 )
+from .library_auxiliary import auxiliary_rows, displaced
 from .library_export import export_library, portable_reference
-from .library_values import project_ids, record_values, same_json
-from .store import Store
+from .library_values import project_ids, record_values, require_projects, same_json
+from .store import Store, in_project
 
 FORMAT = "dgxm.studio.library"
 MAX_LIBRARY_BYTES = 4 * 1024 * 1024
@@ -37,34 +38,15 @@ PREVIEW_LIMIT = 256
 PREVIEW_BYTES = 32 * 1024 * 1024
 IMPORT_LIMIT = RECORD_LIMIT
 IMPORT_BYTES = 16 * 1024 * 1024
-
-
-def _auxiliary_rows(plan: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
-    metadata = list(plan["metadata_rows"])
-    if plan["metadata"]:
-        metadata.append({"data": plan["metadata"], "project_ids": plan["project_ids"]})
-    # A reference under review appears bare in references and again with its
-    # reason in the repair list. Keep one row per reference, with the reason.
-    references: dict[str, dict[str, Any]] = {}
-    for reference in plan["repair_list"] + plan["references"]:
-        value = {key: value for key, value in reference.items() if key != "id"}
-        if "id" in reference:
-            value["source_id"] = reference["id"]
-        identity = digest({key: item for key, item in value.items() if key != "reason"})
-        if identity not in references or ("reason" in value and "reason" not in references[identity]):
-            references[identity] = value
-    return {kind: list({digest(row): {**row, "id": digest(row)} for row in rows}.values())
-            for kind, rows in (("library_metadata", metadata), ("library_references", list(references.values())))}
+FULL = {"library_previews": "Studio holds as many library reviews as it can. A review expires ten minutes after it was "
+                            "made; wait for that, then review this library again.",
+        "library_imports": "Studio keeps the receipt of every library import, and this state directory holds as many as "
+                           "it can, so it takes no further import. Records can still be saved here."}
 
 
 def _browser_bytes(record: dict[str, Any]) -> int:
     """What the browser catalog counts for one record: its compact UTF-8 JSON plus one."""
     return len(browser_json(record)) + 1
-
-
-def _imported(change: dict[str, Any]) -> dict[str, Any]:
-    """The record an import change writes."""
-    return {**change["extensions"], "id": change["id"], "revision": change["revision"] + 1, "data": change["data"]}
 
 
 def _remap_draft(draft: Any, mapping: dict[str, str], styles: dict[str, str]) -> None:
@@ -114,10 +96,21 @@ class Library:
         sizes = dict(self.store.db.execute(
             "SELECT id,length(CAST(document AS BLOB)) FROM objects WHERE kind=?", (kind,)))
         sizes.update({row["id"]: len(canonical(row).encode()) for row in rows})
-        if len(sizes) > count_limit:
-            raise StudioError("library_limit", f"The {kind} collection has reached its record limit.", 409)
-        if sum(sizes.values()) > byte_limit:
-            raise StudioError("library_limit", f"The {kind} collection has reached its storage limit.", 413)
+        if len(sizes) > count_limit or sum(sizes.values()) > byte_limit:
+            raise StudioError("library_limit", FULL[kind], 409)
+
+    def _imported(self, change: dict[str, Any]) -> dict[str, Any]:
+        """The record an import change writes."""
+        revision = self.store.next_revision(change["kind"], change["id"], change["revision"])
+        return {**change["extensions"], "id": change["id"], "revision": revision, "data": change["data"]}
+
+    def _missing_projects(self, changes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The project memberships an import would write without their project."""
+        projects = {row["id"] for row in self.store.all("projects")} | {
+            row["id"] for row in changes if row["kind"] == "projects" and row["action"] != "skip"}
+        return [{"kind": row["kind"], "id": row["id"], "project_id": project,
+                 "project_ids": project_ids(row["data"]), "reason": "project_missing"}
+                for row in changes for project in project_ids(row["data"]) if project not in projects]
 
     def save(self, kind: str, identity: str, data: dict[str, Any], revision: Any) -> dict[str, Any]:
         if kind == "experiments":
@@ -127,11 +120,10 @@ class Library:
         members = project_ids(data)
         if kind == "projects" and members:
             raise StudioError("project_membership", "Projects cannot be nested as library members.")
-        for project in members:
-            self.store.get("projects", project)
         value = {**data, "project_ids": members} if members or "project_ids" in data else data
-        # The reentrant store lock keeps the window check and the save atomic.
+        # The reentrant store lock keeps the checks and the save atomic.
         with self.store.lock:
+            require_projects(self.store, members)
             self._check_window(kind, identity, value, revision)
             return self.store.save_record(kind, identity, value, revision)
 
@@ -140,10 +132,11 @@ class Library:
         row = self.store.db.execute("SELECT revision FROM objects WHERE kind=? AND id=?", (kind, identity)).fetchone()
         if type(revision) is not int or (row[0] if row else 0) != revision:
             return  # save_record refuses a stale or malformed revision in its own words.
-        old = self.store.get(kind, identity) if row else {}
-        if self._exceeds_window(kind, [{**old, "id": identity, "revision": revision + 1, "data": data}]):
+        old, saved = self.store.get(kind, identity) if row else {}, self.store.next_revision(kind, identity, revision)
+        if self._exceeds_window(kind, [{**old, "id": identity, "revision": saved, "data": data}]):
             raise StudioError("record_window_limit", f"Saving this record would take the {kind} catalog past the "
-                              f"8 MiB browser window. Shorten this record or another {kind} record first.", 413)
+                              f"8 MiB browser window. Remove {kind} records you no longer need in Library, "
+                              "or shorten one, then save again.", 413)
 
     def _exceeds_window(self, kind: str, values: list[dict[str, Any]]) -> bool:
         """Whether writing these records grows a kind's catalog past the browser window.
@@ -167,7 +160,7 @@ class Library:
     def _check_import_window(self, changes: list[dict[str, Any]]) -> None:
         """Refuse an import that would take any kind's catalog past the browser window."""
         for kind in sorted({change["kind"] for change in changes if change["action"] != "skip"}):
-            values = [_imported(change) for change in changes if change["kind"] == kind and change["action"] != "skip"]
+            values = [self._imported(change) for change in changes if change["kind"] == kind and change["action"] != "skip"]
             if self._exceeds_window(kind, values):
                 raise StudioError("record_window_limit", f"Importing this library would take the {kind} catalog past "
                                   f"the 8 MiB browser window, so no records were imported. Import fewer {kind} "
@@ -190,9 +183,7 @@ class Library:
                 clauses.append("id=?")
                 params.append(project)
             else:
-                clauses.append("(EXISTS (SELECT 1 FROM json_each(json_extract(document,'$.data.project_ids')) WHERE value=?) "
-                               "OR (json_extract(document,'$.data.project_ids') IS NULL AND "
-                               "COALESCE(json_extract(document,'$.data.project_id'),json_extract(document,'$.data.draft.project_id'))=?))")
+                clauses.append(in_project("$.data"))
                 params.extend([project, project])
         records: list[dict[str, Any]] = []
         size, more = 2, False
@@ -301,13 +292,11 @@ class Library:
             for kind in RECORD_KINDS:
                 count = self.store.db.execute("SELECT count(*) FROM objects WHERE kind=?", (kind,)).fetchone()[0]
                 if count + sum(row["kind"] == kind and row["action"] == "create" for row in changes) > RECORD_LIMIT:
-                    raise StudioError("record_limit", f"Import would exceed the {kind} record limit.", 409)
+                    raise StudioError("record_limit", f"Importing this library would take the {kind} records past the "
+                                      f"{RECORD_LIMIT} Studio keeps, so no records were imported. Import fewer {kind} "
+                                      f"records, or remove {kind} records here first.", 409)
             self._check_import_window(changes)
-            projects = {row["id"] for row in self.store.all("projects")} | {
-                row["id"] for row in changes if row["kind"] == "projects" and row["action"] != "skip"}
-            missing = [{"kind": row["kind"], "id": row["id"], "project_id": project,
-                        "project_ids": project_ids(row["data"]), "reason": "project_missing"}
-                       for row in changes for project in project_ids(row["data"]) if project not in projects]
+            missing = self._missing_projects(changes)
             references = document.get("artifact_references", [])
             if not isinstance(references, list) or len(references) > RECORD_LIMIT:
                 raise StudioError("library_references", "Artifact references must be a bounded array.")
@@ -379,10 +368,10 @@ class Library:
                                if occurrences[key] == 1},
                 "typed_id_mapping": mappings,
                 "ready": not conflicts, "created_at": timestamp(), "expires_at": timestamp() + 600}
-        plan["digest"] = digest(plan)
         with self.store.lock, self.store.transaction():
-            for kind, values in _auxiliary_rows(plan).items():
-                self._check_capacity(kind, values, AUXILIARY_LIMIT, AUXILIARY_BYTES)
+            plan["dropped"] = {kind: len(rows) for kind, rows in
+                               displaced(self.store, plan, AUXILIARY_LIMIT, AUXILIARY_BYTES).items()}
+            plan["digest"] = digest(plan)
             self.store.db.execute("DELETE FROM objects WHERE kind='library_previews' "
                                   "AND json_extract(document,'$.expires_at') < ?", (timestamp(),))
             self._check_capacity("library_previews", [plan], PREVIEW_LIMIT, PREVIEW_BYTES)
@@ -419,14 +408,20 @@ class Library:
                     if row is None or not same_json(record_values(json.loads(row[1])), incoming):
                         raise StudioError("library_preview", "This review does not confirm whether to keep a differing "
                                           "record. No records were imported.", 409)
-            auxiliary = _auxiliary_rows(plan)
-            for kind, values in auxiliary.items():
-                self._check_capacity(kind, values, AUXILIARY_LIMIT, AUXILIARY_BYTES)
+            # A project removed, or older rows added, since the review would have shown in it.
+            leaving = displaced(self.store, plan, AUXILIARY_LIMIT, AUXILIARY_BYTES)
+            reviewed = {(row["kind"], row["id"], row["project_id"]) for row in plan["repair_list"]
+                        if row["reason"] == "project_missing"}
+            if (any((row["kind"], row["id"], row["project_id"]) not in reviewed
+                    for row in self._missing_projects(plan["changes"]))
+                    or any(len(rows) > plan.get("dropped", {}).get(kind, 0) for kind, rows in leaving.items())):
+                raise StudioError("revision_conflict", "Library changed after review; no records were imported.", 409)
             identity = identifier()
             result = {"id": identity, "state": "succeeded", "created_at": timestamp(),
                       "imported": sum(change["action"] in {"create", "replace"} for change in plan["changes"]),
                       "repair_list": plan["repair_list"], "id_mapping": plan["id_mapping"],
-                      "typed_id_mapping": plan["typed_id_mapping"]}
+                      "typed_id_mapping": plan["typed_id_mapping"],
+                      "dropped": {kind: len(rows) for kind, rows in leaving.items()}}
             # Receipts are never evicted: an old idempotency key must continue
             # to reconcile even when new imports reach the storage budget.
             self._check_capacity("library_imports", [result], IMPORT_LIMIT, IMPORT_BYTES)
@@ -442,10 +437,11 @@ class Library:
                     counts[kind] += 1
                     if counts[kind] > RECORD_LIMIT:
                         raise StudioError("record_limit", "Library grew after review; no records were imported.", 409)
-                value = _imported(change)
+                value = self._imported(change)
                 self.store._put(kind, value, value["revision"])
                 self.store._event("record.saved", change["id"], {"record_kind": kind, "revision": value["revision"]})
-            for kind, values in auxiliary.items():
+            for kind, values in auxiliary_rows(plan).items():
+                self.store.db.executemany("DELETE FROM objects WHERE kind=? AND id=?", [(kind, row) for row in leaving[kind]])
                 for value in values:
                     self.store._put(kind, value, 1)
             self.store._put("library_imports", result, 1)
@@ -457,12 +453,11 @@ class Library:
         if set(request) - {"project_ids", "revision"} or "project_ids" not in request:
             raise StudioError("project_membership", "Specify project_ids and the current membership revision.")
         members = project_ids(request)
-        for project in members:
-            self.store.get("projects", project)
         revision = request.get("revision")
         if type(revision) is not int or revision < 0:
             raise StudioError("revision", "Artifact membership needs its current revision.")
         with self.store.lock, self.store.transaction():
+            require_projects(self.store, members)
             artifact = self.store.get("artifacts", artifact_id)
             if artifact.get("membership_revision", 0) != revision:
                 raise StudioError("revision_conflict", "Artifact membership changed; reload before saving.", 409)

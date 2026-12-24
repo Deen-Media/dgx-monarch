@@ -163,7 +163,7 @@ NOT_REFUSAL_CLASSES = frozenset({
     # replaced. A lifecycle fault the identity gate reads as the fleet's, like
     # MeshAttachError, never a model or capacity refusal.
     "DefunctFleetError",
-    # cli/comfy_ports.py stands this in for a psutil error class a stub psutil
+    # cli/comfy_processes.py stands this in for a psutil error class a stub psutil
     # lacks (2026-10-27). Nothing raises it.
     "_NeverRaised",
     # The native-return latch error (2026-10-12) is raised by the driver after
@@ -268,6 +268,9 @@ NOT_REFUSAL_CLASSES = frozenset({
     # The same for a VAE whose code no Worker can be shown to hold: the decode
     # runs on the driver with the stock code (2026-12-08).
     "NoCensus",
+    # And for a rank whose test piece differs from the driver's: it gets no
+    # unit, and the unit board already holds the reason.
+    "Unfit",
     "WorkerSpawnError",
     "_Abort",
     "_InvalidQuantConfError",
@@ -399,12 +402,13 @@ class _ModuleWalk:
         self.raises: list[dict[str, object]] = []
 
     def collect_strings(self) -> None:
+        # A constant may be an f-string or a sum that takes in a shared phrase.
         for node in self.tree.body:
-            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) \
-                    and isinstance(node.value.value, str):
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant | ast.JoinedStr | ast.BinOp) \
+                    and (text := _static_text(node.value)):
                 for target in node.targets:
                     if isinstance(target, ast.Name):
-                        self.strings[target.id] = node.value.value
+                        self.strings[target.id] = text
 
     def collect_constants(self, package: dict[str, dict[str, str]]) -> None:
         for node in self.tree.body:

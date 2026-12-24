@@ -1,12 +1,13 @@
 """Small decode proofs for tests that isolate a single part of the wire contract."""
 from __future__ import annotations
 
-from dgx_monarch import vae_decode_env
+from dgx_monarch import vae_decode_env, vae_decode_flags
 from dgx_monarch.vae_decode_protocol import SCHEMA
 
 
 def environment(**changes):
     return {**dict.fromkeys(vae_decode_env.COMPARED, "test"), "comfy": "a" * 12, "vae_class": "Fake",
+            "kitchen": vae_decode_env.kitchen(), **vae_decode_flags.chosen(),
             "attention": {}, "flags": vae_decode_env.backend_flags(), **changes}
 
 

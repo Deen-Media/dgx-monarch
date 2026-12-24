@@ -30,6 +30,8 @@ This is the shared part of the real-ComfyUI exactness tests:
 - the log of every Linear GEMM of a forward, keyed on the input's layout;
 - the pairs of layouts at which stock and a rank ran the same call;
 - the replay of one Linear at such a pair, on the same random rows;
+- a Linear with no GEMM in it, whose bits no host can change, for a file whose
+  claims are about what the forwards hand each Linear;
 - the count of the comparisons a file held to float rounding because a replay
   differed on this host, with the Linears and layouts that caused it.
 """
@@ -224,6 +226,39 @@ def a_gemm_of_one_row_at_a_time(linear):
         out = torch.cat([linear(row[None], weight, bias) for row in rows])
         return out.reshape(*input.shape[:-1], out.shape[-1])
     return alone
+
+
+def linear_in_single_steps(input, weight, bias=None):
+    """torch's Linear with no GEMM: a row's products are added up one column of
+    the weight after another, each product and each sum an operation of its own
+    on float64 elements.
+
+    IEEE arithmetic fixes the result of every such operation, so a row's bits
+    follow from the row, the weight and the bias alone: not from the row count,
+    the layout, the vector width, the thread count or the BLAS."""
+    value, factor = (tensor.dequantize() if type(tensor).__name__ == "QuantizedTensor" else tensor
+                     for tensor in (input, weight))
+    total = torch.zeros(*value.shape[:-1], factor.shape[0], dtype=torch.float64)
+    for column in range(factor.shape[1]):
+        total += value[..., column, None].double() * factor[:, column].double()
+    if bias is not None:
+        total += bias.double()
+    return total.to(value.dtype)
+
+
+def run_linears_in_single_steps(monkeypatch, *, but_quantized: bool = False) -> None:
+    """Every Linear, in stock and on a rank, runs ``linear_in_single_steps`` for
+    the rest of the test: what reaches a Linear, and in which layout, is still
+    the forwards' own. ``but_quantized`` leaves a Linear whose weight stays
+    quantized to its own kernel, for a file that counts that kernel's rows."""
+    functional = torch.nn.functional
+    own = functional.linear
+
+    def linear(input, weight, bias=None):
+        quantized = type(weight).__name__ == "QuantizedTensor"
+        return (own if quantized and but_quantized else linear_in_single_steps)(input, weight, bias)
+
+    monkeypatch.setattr(functional, "linear", linear)
 
 
 def forward_pairs(log: dict, world: int) -> dict[str, set[tuple[Layout, Layout]]]:

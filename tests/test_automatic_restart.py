@@ -267,7 +267,7 @@ def test_a_failed_attach_never_ends_the_render_of_another_fleet(fleet, driver, b
     assert fleet.stops == [] and fleet.loops == {ONE: "loop-1", TWO: "loop-2"}
     assert all(fleet.actors[address] == ["an actor that renders"] for address in where)
     assert f"did not go ahead, because {', '.join(where)} {'are' if len(where) == 2 else 'is'} in use" in text
-    assert "Finish or stop the other renders, then run `dgxm restart`" in text and "estart ComfyUI" in text
+    assert "Finish or stop every other render on these Workers, then run `dgxm restart`" in text and "estart ComfyUI" in text
     assert "restarted together" not in text and "did not confirm" not in text
 
 
@@ -320,5 +320,5 @@ def test_with_auto_heal_off_no_host_is_asked(fleet, driver):
     driver.results.extend([TimeoutError("reply timed out")] * 2)
     with pytest.raises(driver.mesh.MeshAttachError, match="Rule out version skew first") as raised:
         driver.mesh._attach_cluster(_config(auto_heal=False))
-    assert "finish or stop any other render, run `dgxm restart`" in str(raised.value)
+    assert "finish or stop every other render on these Workers, then run `dgxm restart`" in str(raised.value)
     assert fleet.asked == []

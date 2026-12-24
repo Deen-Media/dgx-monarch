@@ -110,7 +110,7 @@ runtime's own pin guard (`attention_pins.py`), so these labels read basis
   under the guard `sol_attn:checkpoint_pin`. The one-GPU single cell renders:
   in a world of one GPU the checkpoint's own pins run as stock runs them and
   ask nothing. The matrix reads checkpoint pins only and drops a LoRA arm that
-  pins, so no single cell meets a LoRA's pin.
+  ComfyUI reads a pin from, so no single cell meets a LoRA's pin.
 - **The label is waivable only where a grant lets the cell render.** A grant
   clears this guard and no other, so the cell carries the waiver only where
   the same cell without the pins renders. Three cases carry none. On an FSDP
@@ -162,7 +162,10 @@ runtime's own pin guard (`attention_pins.py`), so these labels read basis
 - **What the rule does not read.** It reads checkpoint headers only. A LoRA
   can pin or unpin a module through the same config keys, which the runtime
   guard reads, so the matrix drops the lora-on arm of a template whose
-  configured LoRA carries one, with a pruned note. A checkpoint config whose
+  configured LoRA carries one, with a pruned note. It asks the runtime which
+  keys count: a config key that names no module path ComfyUI resolves pins
+  nothing, as one without the `diffusion_model.` prefix does in most files, and
+  that LoRA keeps its arm. A checkpoint config whose
   load the matrix cannot predict drops its artifact set with a note naming
   the file and key: one that is not the uint8 JSON ComfyUI writes, one past
   the read bound, one ComfyUI's own load fails on (not JSON, an entry that is
@@ -444,8 +447,14 @@ evicts it. If that recycle does not answer `ok`, the session summary's
 response the runner cannot read, a body that is not JSON or one cut short,
 is such an answer. The fleet may still be up, so restart the driver and the
 worker loops before the next session. The cell records stand. A session that
-ends on another client's work (section 5) leaves the fleet to that work: it
-skips the recycle, `close_recycle` says so, and the runner exits 3.
+ends while another client's work is queued leaves the fleet to that work: it
+skips the recycle, `close_recycle` says so, and the runner exits 3. The runner
+asks the driver for such work before the recycle, whether the session finished
+its cells, stopped early or found a rejected template. A read of the queue that
+fails is made once more after two seconds, so one lost answer does not count as
+an empty queue; after two failed reads the runner goes on to the recycle. Only
+a wedge (section 5) recycles without that question, because it asks for a
+driver restart.
 
 **To stop a run early**, send the runner a plain `kill`, or Ctrl-C where it
 runs in the foreground: the launch above detaches it from the terminal. It
@@ -453,11 +462,11 @@ cancels the prompt of the leg that is running, and only that one, waits up to
 two minutes for the queue to empty, recycles the fleet, writes the session
 summary with the reason under `interrupted`, and exits 130. A second signal
 cuts that wait short. A cell the signal cut short writes no record, so a resume
-runs it. Before the recycle the runner asks the driver what is queued, whenever
-the signal came: if another client's work is, the session leaves the fleet to
-it and exits 3, as above. A signal during that request or during the recycle,
-also the recycle of a session that ended by itself, ends the runner at once,
-without the summary. So does `kill -9` at any time, or closing the terminal of
+runs it. If another client's work is queued, the session leaves the fleet to
+it and exits 3, as above, whenever the signal came. A signal while the closing
+session asks for that work or during its recycle, also at the end of a session
+that finished by itself, ends the runner at once, without the summary. So does
+`kill -9` at any time, or closing the terminal of
 a runner started in the foreground without `nohup`. The cell records already
 written stand, but the fleet may still be up: once no other client's work is
 queued, restart the driver and the worker loops before the next session. A
@@ -749,14 +758,17 @@ changes.
 ## 6. Rig rules
 
 **Change runtime code only between waves, with the driver stopped.** Between waves:
-pull on both boxes, `dgxm restart`, run the doctor, relaunch the driver, then
+pull on both boxes, finish or stop every other render on these Workers, run
+`dgxm restart` and the doctor, relaunch the driver, then
 regenerate the matrix. A resume re-runs every settled cell whose label or
 reference moved, so a deployed label rule costs re-runs, never stale verdicts.
 Never edit the checkout a live runner is reading. The runner stamps the digest
 of the runtime source once, at session open, and every replacement fleet
 imports the runtime fresh off the disk, so an edit mid-wave runs in the next
 fleet while the records still name the old digest. The pin then names a
-runtime that did not answer.
+runtime that did not answer. The same holds for ComfyUI: the pin names the
+commit its checkout holds at session open, so restart the driver after a pull
+of ComfyUI and before the next session.
 
 **The memory floor.** Before it queues anything, every cell waits within a
 600-second window for available memory on every box of its own session to reach
@@ -770,7 +782,10 @@ says so.
 
 **Fleet recycles.** The runner replaces the fleet at session open, on every
 template change, whenever the comfy-managed lever moves, after any cell that
-did not render, and at session close. The summary keeps the session-open
+did not render, and at session close. A replacement before the close first
+waits up to five minutes for another client's queued work, which would lose
+the fleet; work still there then ends the session with exit 3, as in section 5.
+The summary keeps the session-open
 answer under `open_recycle`; one that is not `ok` goes on to the transport
 probe, which decides whether the session runs. A cold leg that crashes with a type in
 `RECOVERABLE_CRASHES` gets one retry on a new fleet. If that recycle does not

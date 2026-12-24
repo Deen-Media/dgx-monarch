@@ -45,7 +45,8 @@ def _authorize(model, handle, topo):
     authorization = gate_identity.authorize_normal_render(
         model, handle, gate_active=False, session_verdict=_process_gate_verdict,
         resolved_topology=topo, resolved_attention=attention)
-    refusal_lead.note_if_slab_dropped(model.mesh.worker_args, authorization.worker_args)
+    refusal_lead.note_if_slab_dropped(model.mesh.worker_args, authorization.worker_args,
+                                      handle=handle, attention=attention)
     consent_waiver.assert_ceremony_not_blocked(model, handle, authorization)
     if not single_model_authority(authorization.residency_mode, authorization.residency_grant):
         raise RuntimeError("No single-model authorization for this scheduler load")

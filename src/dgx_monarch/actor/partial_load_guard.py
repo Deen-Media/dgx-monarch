@@ -20,6 +20,7 @@ import threading
 from itertools import accumulate
 from typing import Any
 
+from .. import residency_mode
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
 
@@ -69,9 +70,22 @@ def local_full_load(model: Any) -> bool:
 
     ``model_lowvram`` is comfy's own flag, set beside the "loaded completely /
     loaded partially" journal line; worker status reports the same signal as
-    ``full_load``.
+    ``full_load``. Only the classic patcher sets it: a dynamic one
+    (comfy-managed residency) leaves it False however little is on the device.
     """
     return not bool(getattr(model, "model_lowvram", False))
+
+
+def reports_residency(patcher: Any) -> bool:
+    """Whether ComfyUI's load figures say what ``patcher`` holds on the device.
+
+    A dynamic patcher brings each weight in at its cast. Its ledger and its
+    backup count only the small weights it loads ahead, and no flag says that a
+    weight found no room. Its ``loaded_size()`` would ask the native loader,
+    which a status read must not do beside a render.
+    """
+    dynamic = getattr(patcher, "is_dynamic", None)
+    return not (callable(dynamic) and dynamic())
 
 
 def _distributed_world() -> int:
@@ -322,7 +336,11 @@ def check(model: Any, additional: tuple = (), agree: tuple[tuple, tuple[Any, Any
     # Logged before the exchange, on every rank: MIN erases which box was
     # short, so the journals are the only place that fact survives, and only
     # this line tells a render that passed from a guard that never ran.
-    log.info("partial-load guard: local full_load=%s world=%d", local_full, world)
+    if local_full and residency_mode.active():
+        log.info("partial-load guard: ComfyUI's dynamic loader places the weights and reports no "
+                 "partial load, so this rank passes with no reading, world=%d", world)
+    else:
+        log.info("partial-load guard: local full_load=%s world=%d", local_full, world)
     if agree is None:
         verdict = _all_ranks_full(local_full)
         if verdict == 1:

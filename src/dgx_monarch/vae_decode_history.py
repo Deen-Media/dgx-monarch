@@ -17,9 +17,11 @@ from typing import Any, cast
 from .vae_decode_classes import _top_fast_local
 from .vae_decode_code import _BUILTIN, _METADATA, _PLAIN, NoCensus, _outside, _Reader, canonical, qualified
 from .vae_decode_declarations import enum_descriptor_items, safe_enum_class, safe_enum_state
-from .vae_decode_graph import Graph, Settings, active_constructors, attributes
-from .vae_decode_reads import _nested, bound, global_reads, is_type, reviewed_use
-from .vae_decode_state import _arguments, _selection
+from .vae_decode_graph import Graph, Settings, active_constructors
+from .vae_decode_instance import attributes
+from .vae_decode_outside import cached, naming, refuse
+from .vae_decode_reads import _nested, bound, global_reads, is_type, reviewed_use, top
+from .vae_decode_state import _arguments, _selection, captures, global_writes, is_real_external_module, table_use
 from .vae_decode_wrappers import unsafe_init_ref, writes_local
 
 _LTX, _CACHE = "comfy.ldm.lightricks.vae.", "temporal_cache_state"
@@ -277,8 +279,6 @@ def check_history(graph: Graph, settings: Settings) -> set[types.FunctionType]:
 
 def _cm_inner(fn: types.FunctionType, ctx: tuple[Any, ...], budget: list[int], depth: int) -> types.FunctionType:
     from .vae_decode_placement import contextmanager_wrapped, is_asynccontextmanager
-    from .vae_decode_state import captures
-
     if is_asynccontextmanager(fn):
         raise NoCensus("the decoder uses an async context manager")
     if (cm := contextmanager_wrapped(fn)) is None:
@@ -346,9 +346,7 @@ def _scan_external_value(
             _scan_external_value(u, ctx, budget, depth + 1)
         return
     if type(value) is getattr(functools, "_lru_cache_wrapper", None):
-        if type(raw := vars(value).get("__wrapped__")) is not types.FunctionType:
-            raise NoCensus("an external cached wrapper cannot be verified")
-        inner = _cm_inner(raw, ctx, budget, depth)
+        inner = _cm_inner(cached(value), ctx, budget, depth)
         direct.add(id(inner))
         pending.append(inner) if id(inner) not in seen else None
         return
@@ -416,8 +414,6 @@ def _scan_external_value(
 
 def _check_external_captures(fn: types.FunctionType, ctx: tuple[Any, ...]) -> None:
     """Validate defaults and closure cells of transitively discovered external functions."""
-    from .vae_decode_state import captures
-
     captures(fn, entry=False, owner=None)
     budget = [4096]
     for item in (*(fn.__defaults__ or ()), *((fn.__kwdefaults__ or {}).values()), *vars(fn).values()):
@@ -443,15 +439,13 @@ def check_external_and_class_state(
         _reviewed_stock_global_write,
         _reviewed_stock_table_read,
         check_module_uses,
-        global_writes,
-        is_real_external_module,
-        table_use,
         unresolved_module,
     )
 
     pending, seen, seen_classes = list[types.FunctionType](), dict[int, types.FunctionType](), dict[int, type]()
     direct, ext_ctors = set[int](), dict[int, tuple[types.FunctionType, int]]()
-    ctx = (pending, seen, seen_classes, direct, ext_ctors)
+    ctx, outside = (pending, seen, seen_classes, direct, ext_ctors), list[types.FunctionType]()
+    via = dict[int, types.FunctionType]()  # for a function of ComfyUI's, the outside one that led to it
     for fn in external_fns:
         inner = _cm_inner(fn, ctx, [4096], 0)
         direct.add(id(inner))
@@ -474,17 +468,21 @@ def check_external_and_class_state(
         module = modname if type(modname := namespace.get("__name__")) is str else ""
         if is_real_external_module(namespace)[1] or is_real_state_library(module, namespace):
             continue
-        for key in global_writes(fn):
-            if not (bookkeeping(fn, module, key, namespace.get(key)) or _reviewed_stock_global_write(fn, key)):
-                raise NoCensus("the decoder may rebind a global")
-        _check_external_captures(fn, ctx)
-        for read in sorted(global_reads(fn.__code__), key=repr):
-            if (found := bound(namespace, read, None)) is None:
-                unresolved_module(namespace, read)
-            elif not is_real_state_library(found[0], found[3]):
-                if is_type(found[2], (dict, list, tuple, set, frozenset)) and not _reviewed_stock_table_read(fn, read):
-                    table_use(fn, read, found[2])
-                _scan_external_value(found[2], ctx, [4096])
+        outside.append(fn)
+        root, held = via.get(id(fn), fn) if top(module) == "comfy" else fn, len(pending)
+        with naming(root):
+            for key in global_writes(fn):
+                if not (bookkeeping(fn, module, key, namespace.get(key)) or _reviewed_stock_global_write(fn, key)):
+                    raise NoCensus("the decoder may rebind a global")
+            _check_external_captures(fn, ctx)
+            for read in sorted(global_reads(fn.__code__), key=repr):
+                if (found := bound(namespace, read, None)) is None:
+                    unresolved_module(namespace, read)
+                elif not is_real_state_library(found[0], found[3]):
+                    if is_type(found[2], (dict, list, tuple, set, frozenset)) and not _reviewed_stock_table_read(fn, read):
+                        table_use(fn, read, found[2])
+                    _scan_external_value(found[2], ctx, [4096])
+        via.update((id(child), root) for child in pending[held:])
     all_classes = [cls for cls, _ in classes.values()] + [cls for cid, cls in seen_classes.items() if cid not in classes]
     all_fns = list(dict.fromkeys([*followed, *seen.values()]))
     check_async_and_dispatch(all_fns, all_classes, _nested)
@@ -498,3 +496,4 @@ def check_external_and_class_state(
         all_fns, inactive | ext_inactive, all_classes, _lookup_strings,
         has_external=bool(seen or external_reads), attention_only=attention_only, direct_fns=direct,
         extra_vals=held_vals, settings=settings)
+    refuse([fn for fn in outside if fn not in followed])  # a bound method can lead back to a compared one

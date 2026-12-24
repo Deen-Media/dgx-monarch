@@ -74,9 +74,9 @@ def run_cli(monkeypatch, tmp_path: Path, history: dict) -> tuple[int, dict]:
             return io.BytesIO(b'{"gate-run": {"status": {"status_str": "success"}}}')
         raise OSError(f"unexpected request {url}")
 
-    import urllib.request
+    from dgx_monarch.cli import loopback_http
 
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(loopback_http, "urlopen", urlopen)
     args = SimpleNamespace(gate_action="last", host="127.0.0.1:8195", report_dir=str(tmp_path), timeout=10, apply=False)
     code = cli._cmd_gate_impl(args)
     assert len(submitted) == 1
@@ -215,3 +215,23 @@ def test_gate_last_imports_no_network_comfy_or_torch():
 def test_cli_keeps_its_gate_helper_names():
     assert cli._find_gate_report is gate_last.find_gate_report
     assert cli._prompt_input is gate_last.prompt_input
+
+
+def test_the_report_after_a_torn_one_is_found(tmp_path):
+    """A full disk or a power cut leaves a row without its newline. The next run's report
+    must not join it: the reader skips such a line and calls a finished run failed."""
+    from dgx_monarch.nodes import gate_verdict
+
+    runtime = {"_ledger_dir": lambda: str(tmp_path)}
+    path = tmp_path / "dgxm_gate_reports.jsonl"
+    for run in ("one", "two"):
+        gate_verdict.append_report_row(runtime, {"run_id": run, "verdict": "PASS", "latent": object(), "_token": 1})
+    whole = path.read_bytes()
+    path.write_bytes(whole + b'{"run_id": "torn", "verd')
+    for run in ("three", "four"):
+        gate_verdict.append_report_row(runtime, {"run_id": run, "verdict": "FAIL"})
+
+    assert gate_last.find_gate_report(str(tmp_path), "torn") is None
+    for run, verdict in (("one", "PASS"), ("two", "PASS"), ("three", "FAIL"), ("four", "FAIL")):
+        assert gate_last.find_gate_report(str(tmp_path), run) == {"run_id": run, "verdict": verdict}
+    assert len(path.read_bytes().splitlines()) == 5, "a whole last row gets no newline of its own"

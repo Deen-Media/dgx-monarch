@@ -234,6 +234,7 @@ def test_complete_http_generation_provenance_and_media_flow(tmp_path, monkeypatc
             assert any(row["id"] == "main:1:text" for row in inspection["bindings"])
             system.store.create("artifacts", {"id": "parent-output", "kind": "image", "job_id": None,
                                               "filename": "parent.png", "subfolder": "", "type": "output"})
+            await system.request("PUT", "/records/projects/project-one", json={"revision": 0, "data": {"name": "One"}})
             draft = {"workflow": workflow, "values": {"main:1:text": "integration prompt", "main:2:seed": 123},
                      "seed_policy": "fixed", "operation": "image", "project_id": "project-one",
                      "parent_artifact_ids": ["parent-output"]}

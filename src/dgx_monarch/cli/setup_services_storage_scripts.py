@@ -172,7 +172,7 @@ def build_cleanup_script(python_bin: str, token: str, ordinal: int, digest: str)
     source_validator = trusted_manifest_source()
     return f"""{_pybin(python_bin)}
 "$PYBIN" -I -S -B - {relative!r} {token!r} {ordinal} {digest!r} <<'PY'
-import fcntl,hashlib,importlib.machinery,json,os,pathlib,shutil,stat,subprocess,sys
+import fcntl,hashlib,importlib.machinery,json,os,pathlib,shutil,stat,subprocess,sys,time
 {reader}
 {source_validator}
 {lifecycle_lock}
@@ -191,7 +191,7 @@ def service(prop):
  return values.get(prop)
 allowed_names={{'reservation.json','slot.json','mutation.lock','closed.json','verified.json','transaction.json',
                'stop-intent.json','unit.tmp','live.tmp','enable.tmp','removed-unit_tmp','removed-live_tmp','removed-enable_tmp',
-               'objects.json'}}
+               'objects.json','start.json','start.tmp'}}
 # A cleanup renames the checked transaction here before it removes anything, so
 # one cut off part way is finished by the next cleanup of the same setup run.
 # A later run has a token of its own and does not look here: what a power loss
@@ -403,6 +403,9 @@ try:
    raise RuntimeError('stop intent changed')
  elif intent is not None: raise RuntimeError('stop intent disappeared')
  if 'objects.json' in names: trusted_json(txn/'objects.json')
+ for name in {{'start.json','start.tmp'}} & names:
+  info=(txn/name).lstat()
+  if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid(): raise RuntimeError('foreign start record')
  for name,kind,target in (('unit.tmp','file',None),('live.tmp','link',journal.get('link_target') if journal else None),
                           ('enable.tmp','link',journal.get('enable_target') if journal else None)):
   path=txn/name

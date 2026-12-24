@@ -33,6 +33,7 @@ def _refuse_if_restarted(handle: Any, exc: Exception, boundary: str = "pre") -> 
     from .. import restart_reattach
     from ..delivery_faults import WorkerDeliveryError
     from ..refusal import RefusalClass, refusal
+    from ..restart_words import RESTART
 
     if boundary == "pre":
         message = (
@@ -41,7 +42,7 @@ def _refuse_if_restarted(handle: Any, exc: Exception, boundary: str = "pre") -> 
             "this render did not attach again. Nothing was loaded, no verdict was recorded and "
             "no residency setting changed. Queue again; if it fails the same way, click Reset "
             "attached mesh in the DGX Monarch panel, and if that cannot stop the fleet, "
-            "finish or stop every other render on these Workers, then run `dgxm restart`."
+            f"{RESTART}."
         )
     else:
         message = (
@@ -49,7 +50,7 @@ def _refuse_if_restarted(handle: Any, exc: Exception, boundary: str = "pre") -> 
             "the proof render, and the Worker loops did not all report a restart, so "
             "this render did not attach again. No PASS verdict was recorded. Queue again; if it fails "
             "the same way, click Reset attached mesh in the DGX Monarch panel, and if that cannot stop the "
-            "fleet, finish or stop every other render on these Workers, then run `dgxm restart`."
+            f"fleet, {RESTART}."
         )
     refused = exc if isinstance(exc, WorkerDeliveryError) else WorkerDeliveryError(refusal(
         RefusalClass.CAPACITY,

@@ -83,6 +83,21 @@ def _preview_room(ntype: str, width: float) -> float:
     return 220 + 4 if _previews(ntype) else 0
 
 
+def _page_sockets(ntype: str, slots: list[dict]) -> int:
+    """The socket rows the page adds to a node that the file does not hold.
+
+    Generate Text gets an empty socket for each input that grows (pictures,
+    clips, tracks), one more where such an input is wired, and from ComfyUI
+    0.49 one for a model state. With these the size below is the one the page
+    drew, to the pixel: 516, 476 and 308 for the three shipped nodes (frontend
+    1.58.5 on ComfyUI 0.49.1).
+    """
+    if ntype != "TextGenerateV2":
+        return 0
+    grows = {name for name, spec in _specs(ntype).items() if spec[0] == "COMFY_AUTOGROW_V3"}
+    return len(grows) + 1 + sum(slot["name"].partition(".")[0] in grows for slot in slots)
+
+
 def _least_size(node: dict) -> tuple[float, float]:
     """The smallest [width, height] the frontend can draw this node at."""
     ntype = node["type"]
@@ -93,7 +108,7 @@ def _least_size(node: dict) -> tuple[float, float]:
     width = max(TITLE_BAR * 1.33 + 14 * 0.6 * len(title),
                 45 + 12 * 0.6 * (max((len(s["name"]) for s in slots), default=0)
                                  + max((len(o["name"]) for o in outputs), default=0)))
-    height = 20 * max(len(slots), len(outputs), 1) + 6
+    height = 20 * max(len(slots) + _page_sockets(ntype, slots), len(outputs), 1) + 6
     if rows:
         height += 24 * rows + 30 * _text_boxes(ntype) + 8
     height += _preview_room(ntype, max(width, node["size"][0]))
@@ -170,3 +185,12 @@ def test_no_node_covers_another_when_the_graph_opens(path):
     covered = [f"{a[0]} and {b[0]}" for a, b in combinations(boxes, 2)
                if a[1] < b[3] and b[1] < a[3] and a[2] < b[4] and b[2] < a[4]]
     assert not covered, f"{path.name}: " + "; ".join(covered)
+
+
+@pytest.mark.parametrize("path", EVERY_TEMPLATE, ids=lambda path: path.stem)
+def test_no_picture_wire_stands_where_the_page_moves_a_generate_text_prompt(path):
+    """Frontend 1.61.21 moves a wired prompt to its schema slot, 1, before it adds
+    the picture sockets, and logs an error when a wire of one of those is there."""
+    for node in _graph(path)["nodes"]:
+        if node["type"] == "TextGenerateV2":
+            assert "." not in node["inputs"][1]["name"], node["inputs"][1]["name"]

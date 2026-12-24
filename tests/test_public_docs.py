@@ -184,3 +184,69 @@ def test_canary_unpinned_inputs_documented_in_workflow_and_design():
     phrase = "or in torch and ComfyUI's requirements, which the job installs unpinned"
     for text in (workflow, design):
         assert phrase in " ".join(text.replace("#", " ").split())
+
+
+# The HTML the documents use on purpose. GitHub drops any other tag without a
+# trace, so `<name>` outside code marks leaves a hole in the sentence. One that
+# has no attribute and that the document never closes is a placeholder as well.
+SHOWN_TAGS = {"a", "b", "br", "details", "div", "em", "hr", "i", "img", "kbd", "p", "picture", "source",
+              "span", "strong", "sub", "summary", "sup", "table", "tbody", "td", "th", "thead", "tr"}
+TAGS_WITH_ATTRIBUTES = {"a", "img", "source"}
+PUBLISHED_DOCUMENTS = ("*.md", ".github/*.md", "docs/**/*.md", "scripts/*.md", "skills/**/*.md",
+                       "studio/*.md", "studio/tests/*.md")
+
+
+def _hidden_placeholders(text: str) -> list[tuple[int, str]]:
+    """Each placeholder in angle brackets that a reader of the rendered document does not see, with its line."""
+    from markdown_it import MarkdownIt
+
+    lines, hidden = text.splitlines(keepends=True), []
+    closed = {"br", "hr", *re.findall(r"</([a-z]+)>", text)}
+    for block in MarkdownIt("commonmark").enable("table").enable("strikethrough").parse(text):
+        found = []
+        for token in [block] if block.type == "html_block" else block.children or []:
+            if token.type in ("html_block", "html_inline"):
+                shown = re.sub(r"<!--.*?-->", "", token.content, flags=re.S)
+                for tag, closes, name, rest in re.findall(r"(<(/?)([A-Za-z][A-Za-z0-9-]*)([^>]*)>)", shown):
+                    bare = not closes and "=" not in rest and (name in TAGS_WITH_ATTRIBUTES or name not in closed)
+                    if name.lower() not in SHOWN_TAGS or bare:
+                        found.append(tag)
+            elif token.type == "link_open" and token.info == "auto":
+                if not re.match(r"(?:https?|mailto):", str(token.attrs["href"])):
+                    found.append(f"<{token.attrs['href']}>")
+        first, last = block.map or (0, 0)
+        # Blanked code marks, so that a line number is never that of a copy inside them.
+        source = re.sub(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", lambda code: re.sub(r"[^\n]", " ", code[0]),
+                        "".join(lines[first:last]), flags=re.S)
+        at = 0
+        for tag in found:
+            at = max(at, source.find(tag.split("\n")[0], at))
+            hidden.append((first + source.count("\n", 0, at) + 1, tag))
+            at += 1
+    return hidden
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("The model (<name>) holds <N> GiB.", [(1, "<name>"), (1, "<N>")]),
+    ('It says "the old model\n(<name>) on\n<host name>".', [(2, "<name>"), (3, "<host name>")]),
+    ("Model <a1>,\n`model <a1>` or\nmodel <a1>.", [(1, "<a1>"), (3, "<a1>")]),
+    ("| a |\n|---|\n| refuse:<class> |", [(3, "<class>")]),
+    ("<details>\n<summary>Run <id></summary>\n</details>", [(2, "<id>")]),
+    ("Read it from <source>.", [(1, "<source>")]),
+    ("It ends with exit <code>.", [(1, "<code>")]),
+    ("A <summary> of\n<table name>, <p> of <i>.", [(1, "<summary>"), (2, "<table name>"), (2, "<p>"), (2, "<i>")]),
+    ("Dial <tcp:port>.", [(1, "<tcp:port>")]),
+    ("`<name>`, `it says\n<name>`, &lt;name>, \\<name> and a <b>word</b><br>", []),
+    ("```\nrun <name>\n```\n\n    run <name>\n\n<!-- <name> -->", []),
+    ("<https://example.com/a>, 1 < 2 > 0, <-, <a id=\"x\"></a> and <img src=\"x\">", []),
+])
+def test_the_placeholder_check_finds_what_a_reader_cannot_see(text, expected):
+    assert _hidden_placeholders(text) == expected
+
+
+def test_no_published_document_hides_a_placeholder():
+    documents = sorted({path for pattern in PUBLISHED_DOCUMENTS for path in REPO.glob(pattern)})
+    assert REPO / "docs/TROUBLESHOOTING.md" in documents
+    hidden = [f"{path.relative_to(REPO).as_posix()}:{line}: {tag}"
+              for path in documents for line, tag in _hidden_placeholders(path.read_text(encoding="utf-8"))]
+    assert not hidden, "write each in code marks, or with &lt; for <:\n" + "\n".join(hidden)

@@ -205,8 +205,11 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   (`worker_proc_id.py`) and records the id in its actor ledger loop record
   before it listens, with the torchmonarch version it imported. One account
   keeps one loop record per machine: the first live loop keeps it until it
-  exits, and a second loop writes nothing over it and says it could not
-  publish its id. Every writer of the ledger (the loop's publish, its
+  exits, and a second loop writes nothing over it and says it could not publish
+  its id. The record is a file in the account's home folder, as the Worker unit
+  is, so each host needs a home of its own. A record with another boot id reads
+  `other_boot`, and the attach refusal names a shared home folder as the case
+  that repeats. Every writer of the ledger (the loop's publish, its
   tracker, a sweep's prune) holds an exclusive `flock` on
   `actor-procs.json.lock` beside the ledger from its read to its write
   (`cli/actor_ledger_lock.py`), so two loops that start together cannot both
@@ -370,18 +373,20 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   restart. Every host is asked first, and each again right before its own stop;
   when one refuses, the Workers already stopped start again. The error names
   the host and the reason and gives `dgxm restart`, which a person may always
-  run and which asks nothing. The driver's session stays as the failure left
-  it: usable when nothing dialed yet, otherwise refusing until ComfyUI
-  restarts. One gap is left, and it is short. The look reads processes, so it
-  cannot see a fleet that another driver is still building: one that has read
-  the Worker ids but not dialed, or has attached but whose first process has
-  not started. In two recorded starts on the pair an attach took at most 0.016
-  s and a spawn call at most 0.002 s ([VALIDATION](VALIDATION.md)), and the
-  look took about 0.1 s on one host; a stalled Worker loop stretches the wait
-  for its first process for as long as it stalls. A restart in that gap costs
-  the other driver the fleet it was building, as the loss of a Worker does. It
-  never costs a render that runs, since that one has an actor on every host it
-  uses.
+  run and which asks nothing. So every message that advises it, `dgxm up`,
+  `dgxm install-service` or a plain `dgxm update` where a Worker may be running
+  says to finish or stop every other render on these Workers first
+  (`restart_words`). The driver's session stays as the failure left it: usable
+  when nothing dialed yet, otherwise refusing until ComfyUI restarts. One gap
+  is left, and it is short. The look reads processes, so it cannot see a fleet
+  that another driver is still building: one that has read the Worker ids but
+  not dialed, or has attached but whose first process has not started. In two
+  recorded starts on the pair an attach took at most 0.016 s and a spawn call
+  at most 0.002 s ([VALIDATION](VALIDATION.md)), and the look took about 0.1 s
+  on one host; a stalled Worker loop stretches the wait for its first process
+  for as long as it stalls. A restart in that gap costs the other driver the
+  fleet it was building, as the loss of a Worker does. It never costs a render
+  that runs, since that one has an actor on every host it uses.
 - torchmonarch's in-process reaping (keepalive orphan timeout, parent death
   signal) stays the fast path. Under it, the driver renews a client lease
   against every live fleet, so an actor whose client is gone exits itself
@@ -410,8 +415,18 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   the replacement latch. A cluster host leaves out only a process it can place
   as another program's (a live non-loop parent with no Worker loop above it,
   the same session, no ledger row: `cli/fleet_placement`); whatever it cannot
-  place still counts. Supervision text, an unanswered probe, and every other
-  result leave the latch set. See [TROUBLESHOOTING.md #51](TROUBLESHOOTING.md#51-a-worker-actor-outlives-its-client-and-holds-tens-of-gib)
+  place still counts. Each host also says which driver started what it counted,
+  and the driver leaves out, for this release and for the proof that ends a
+  stop, only the actors of another driver that it can see running
+  (`cli/driver_marker`). A driver marker is a process id and a start time and,
+  since 1.5.0, the boot and process namespace they count in. It is looked up
+  only there; anywhere else it says nothing about its driver, neither alive nor
+  gone. The marker of an older driver names no such place: the sweep looks it
+  up in any process table, as before, and this check counts its actors. The
+  count itself keeps the other driver's actors, because an automatic Worker
+  restart would end them. Supervision text, an unanswered probe, and every
+  other result leave the latch set. See [TROUBLESHOOTING.md
+  #51](TROUBLESHOOTING.md#51-a-worker-actor-outlives-its-client-and-holds-tens-of-gib)
   and
   [#87](TROUBLESHOOTING.md#87-a-log-line-says-the-abandoned-lease-wedge-healed-and-the-render-paid-a-respawn).
 - The driver sets Monarch's proc-state query limit (`get_proc_state_max_idle`)
@@ -467,15 +482,30 @@ endpoints:
   another), and before the sampler a cancelled rank crosses a cancel vote in the
   exchange its peers reach first, which they read as their own cancel
   (`actor/cancel_agreement.py`). No rank is left inside a collective by a
-  cancel. When every expected rank returns a clean affirmative cancellation
-  reply for the exact render ID, world, distinct rank set, and setup generation
-  after healthy post-failure cleanup (`actor/cancellation.py`,
-  `sample_drain.py`), the driver retires the sample lease as consumed once and
-  leaves the mesh clean; any single wrapped error, failed cleanup, poisoned
-  CUDA context, silence, crash, or mixed, duplicate, or stale reply still
-  abandons the lease. Cleanup counts as failed, too, while the model store
-  refuses the next load because a slot's drop or a failed load's cleanup did
-  not finish (`actor/failure.py`).
+  cancel. A cancel can also reach the Workers before the sample is sent, and
+  the price round of a render that may bake in place then refuses. Once such a
+  submit has cleaned up, `submit_render` raises ComfyUI's own interrupt in
+  place of any ordinary error and does not retry, so ComfyUI reports a cancel
+  and Studio records one. A fault of the fleet keeps its own error when the
+  render runs in the session of a KSampler Pipeline or an identity check
+  (`nodes.submit_guard.raise_if_cancelled`), because the session's owner acts
+  on that error by its type: the pipeline leaves its cleanup to a thread only
+  for the refused quote itself (section 5.1), a fleet whose Worker loops all
+  restarted is retired, and the check withdraws its retest. In an identity
+  check a class-tagged refusal keeps its own error too, because the check acts
+  on its class ("What an aborted ceremony may take, and from whom"): a waivable
+  class K refusal takes no residency setting, and a refusal that answered an
+  FSDP proof withdraws the proof's denial. A cancel causes no such refusal
+  there: the one answer it spoils is the receipt of a dual render's in-place
+  bake, and a check never asks for that bake. When every expected rank returns
+  a clean affirmative cancellation reply for the exact render ID, world,
+  distinct rank set, and setup generation after healthy post-failure cleanup
+  (`actor/cancellation.py`, `sample_drain.py`), the driver retires the sample
+  lease as consumed once and leaves the mesh clean; any single wrapped error,
+  failed cleanup, poisoned CUDA context, silence, crash, or mixed, duplicate,
+  or stale reply still abandons the lease. Cleanup counts as failed, too, while
+  the model store refuses the next load because a slot's drop or a failed
+  load's cleanup did not finish (`actor/failure.py`).
 - `status()`: VRAM/UMA snapshot, resident model key, topology, NCCL initialized.
   It never waits on the GPU thread: it reads torch's device figures on the
   actor's event loop, only while the GPU lock is free, and while a load or a
@@ -717,8 +747,12 @@ The pieces are cut from the whole stream, so a rank's shard cut the same way
 gives other pieces and other scales. Under the shared scale a sharded forward
 therefore places stock's pieces on its own rows and runs the layer once a piece
 on every rank (`scale_rows.stock_pieces`): the Kandinsky 5 feed-forward (and
-its query and key where stock cuts them) and the MLP of a MiniMax H3 block. A
-model with no layer under the shared scale keeps stock's own forward.
+its query and key where stock cuts them), the MLP of a MiniMax H3 block, and,
+with UltraTex token masks on ComfyUI 0.47.0 and later, the projections and the
+image MLP of a FLUX block (`adapters/flux_pieces.py`). A model with no layer
+under the shared scale keeps stock's own forward, except those FLUX blocks:
+stock also makes one fused-norm call a piece there, so the sharded blocks cut
+with every weight format.
 
 A row-local op is not always row-count-invariant. Measured on 2026-10-16,
 comfy-kitchen 0.2.37's fused AdaLN took one CUDA kernel for calls of 1024
@@ -776,8 +810,41 @@ Under a per-frame noise mask, a sharded LTX 2.3 or 2.5 render keeps the video
 timestep modulation one row a latent frame on every rank, as stock does, with
 an index from the rank's rows to the frames (`adapters/ltx_timestep.py`), and
 expands one parameter set at a time. One row a token of the whole clip would
-add 114,688 bytes a video row to every rank, which the loader's activation
-price does not count.
+add 114,688 bytes a video row to every rank. A noise mask that varies inside a
+frame has no frame rows to keep: ComfyUI then holds one row a token itself, on
+every rank, and so does the video-only LTXV under any noise mask. The loader's
+activation price counts those rows where the graph shows such a mask
+(`ltx25_noise_mask.py`). It charges each rank 122,880 bytes a video token of
+the clip, 139,264 under sequence parallelism, and more there where the clip is
+padded. A mask whose graph shows one value in every frame adds nothing on LTX
+2.3 and 2.5. A mask that takes the rows on a latent whose size the graph does
+not state, such as a clip from VAE Encode, is not charged. A refusal at the
+loader node names it beside the render activations; a load that is admitted
+does not mention it. A node the walk does not know hides a mask set before it.
+
+The same price counts two clips where a sampler runs the prompt and the
+negative in one call (`ltx25_cfg_pair.py`). ComfyUI joins the pair where 1.5
+times its estimate is free. On LTX 2.3 and 2.5 without audio that is about 5 KB
+a video row, 36 KB on its older estimate, and one clip alone costs a rank
+57 KB a row or more at any degree, so ComfyUI joins the pair wherever one clip
+fits.
+The second clip is charged only where the graph shows all of it: a CFG written
+as a number other than 1.0, or a CFG++ sampler at 1.0; a checkpoint whose
+header says LTX 2.3 or 2.5; no audio on the latent; no cfg layout; and two
+texts that reach the model at one count of rows, which ComfyUI fills to 1,024.
+A prompt of more than 1,000 bytes could pass that count, so it is not taken as
+certain, and neither is any pair in a graph with two Init nodes, whose sampler
+can run on the other one's layout. Anything else keeps one clip, because a
+charge for a pair that ComfyUI does not make would refuse a render that fits,
+and a refusal says how many samplers were priced that way. ComfyUI's estimate
+for packed audio and for the video-only LTXV is larger than a clip and splits
+the pair where memory is short, so those keep one clip too.
+
+Wan and WanDancer keep a per-frame timestep modulation the same way
+(`adapters/wan_timestep.py`): each block gets stock's own frame rows, and its
+`repeat_e` reads the frames of the rank's rows. One row a token of the whole
+clip would hold 0.94 GiB on every rank for Wan 2.2 TI2V 5B at 1280x704 and 121
+frames.
 
 Ranks must also agree on each model call's batch. ComfyUI's
 `_calc_cond_batch` runs cond and uncond as one call only when its estimate of
@@ -818,6 +885,48 @@ otherwise (`nodes/adaptive_steps.py`, TROUBLESHOOTING #156). The pinned figure
 lasts through the whole call, so code in the forward that reads the patcher's
 free memory, such as Qwen Image 2.1's prefix-cache placement, reads the leanest
 rank's figure from the start of the call.
+
+The writable prefix cache, which ComfyUI admits for the cache device `auto`
+under dynamic VRAM, is outside that pin: ComfyUI admits it before the sampler,
+by the memory of its own box. On cfg2 it may differ between the ranks, and so
+may the step at which a scheduled prompt makes one rank fill its slot again.
+For most files that changes no exchange, because the ranks share only the
+gather after the forward. NVFP4 Linears without a static input scale all-reduce
+inside the forward, and a fill calls each block twice. With such a file the cfg
+ranks therefore agree on that cache before each call, in one all-gather of two
+flags a rank: all read, all fill, or none uses it. That is what ComfyUI does on
+one GPU, which refills every slot of a call when one is unfilled
+(`adapters/qwen_image21_cache_agreement.py`).
+
+ComfyUI's forward places the older cache itself, in `select_prefix_cache`, for
+the devices `cpu` and `gpu`, and for `auto` with a static patcher
+(`comfy_managed` off). The free-memory pin does not settle it: a host cache
+follows the pin budget of its own box, and the ranks can hold different slots.
+Every Worker therefore binds that method. It calls stock's, and the ranks that
+share the model call take the lowest of their answers: no cache, stopped, fill,
+reuse. Those ranks are the whole world under FSDP, whose weights every rank
+gathers in every block call, and otherwise the cfg group and the
+sequence-parallel group. A data-parallel group without FSDP shares nothing with
+another and chooses alone. While a cfg rank runs its part of a call that
+ComfyUI batched, the slot's key also holds the prefix of the whole call, so a
+rank fills and reuses at the steps one GPU does, and a slot never holds the
+activation scale of another pair.
+
+ComfyUI cannot find a slot of the older cache again once another stands before
+it, and stops with a torch error. No rank can render past that as one GPU
+would, so the ranks that share the render all refuse, class P. Without FSDP, a
+cfg rank that runs its own conditionings shares nothing inside the call, and
+the ranks may make different numbers of calls. It sends one flag before the
+gather of the predictions instead. On this path the pair stops when the slots
+of one rank fail. A GPU stops at the change itself where it looks up, after the
+changed prompt and in the same step, another one it already holds, and one step
+later otherwise. A rank with one prompt therefore stops one step after the
+change, and completes a render whose text changes at the last step. One GPU
+looks up both sides, so with some changes it stops one step before the pair,
+and at a change in the last step that the pair completes. ComfyUI looks the
+positive up first where the two differ in length, and the negative first where
+it splits an equal pair for memory. Under data parallelism the words carry no
+class, because another group may still be sampling.
 
 The estimate behind ComfyUI's load decision must count the rows the forward
 holds. ComfyUI prices the whole latent and every reference, and with UltraTex
@@ -1048,9 +1157,11 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   that hides a key on Chroma, which ComfyUI hands the flux family only beside
   `attention_mask_img_shape`, so a text keep-mask never reaches it; Boogu's
   caption masks that mask a row), the sampler tags the latent
-  (`nodes/reference_preflight.py`) and the pair keeps cfg2. The tag reads
-  each mask as ComfyUI's `extra_conds` hands it on, and a test drives each
-  branch through the real sharded forward (`tests/test_sequence_tag_forwards.py`). A file's
+  (`nodes/reference_preflight.py`) and the pair keeps cfg2. The tag reads each
+  mask as ComfyUI's `extra_conds` hands it on, and a test drives each branch
+  through the real sharded forward (`tests/test_sequence_tag_forwards.py`). The
+  flux family's rule lives in `adapters/flux_shared.py`, where the scan that
+  refuses such a mask before sampling reads it too. A file's
   kind keeps the pair only on a cfg2 row this render can run: at world 4
   with an odd batch the row leaves two data-parallel ranks the batch cannot
   split, where auto refuses it (`topology.cfg_row_strands`), so there the pair
@@ -1111,7 +1222,46 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   latent as built, and the Worker's refusal still stands. A pair the sequence
   forward refuses too has no route to fall to, so it keeps the cfg row and
   its refusal;
-- sage auto-on only for fp8 + USP at high res;
+- a list of prompts that cfg2 cannot be shown to run at every step skips every
+  cfg row too, because the Worker would refuse it, unless Ulysses refuses what
+  the list carries (the bullets above): it then has no route to fall to and
+  keeps cfg2, which can refuse. Such lists are two prompts and a negative that
+  ComfyUI runs in one call, a hook group or a ControlNet on one side only, and,
+  for an NVFP4 file whose layers take their activation scale from each call, a
+  list in which a rank would not run whole calls of ComfyUI's. The rule is one
+  function, `cfg_step.step`, which the Worker refuses by. The sampler's tag
+  keeps what decides of each entry (`cfg_list_plan.read_list`), with the
+  opposite areas and the copied ControlNet that ComfyUI's own functions add,
+  and auto asks the function for each state it cannot tell apart: every part of
+  the schedule between the ends of the timestep ranges, the step that falls
+  exactly on such an end, where the entries of both sides of it run, and free
+  memory for each number of conditionings a call. One refusal among them skips
+  the row. Auto reads the file's header only where its kind decides
+  (`topology_cfg_evidence.nvfp4_scales_each_call`), and it does not read the
+  `shared_act_scale` switch: with the shared scale off it still skips the row,
+  which costs speed and can give another picture. A list it cannot read skips
+  the row as well: gligen boxes, a default mark, and among several prompts a
+  keep-mask that hides a row or more than two sets of other inputs. One prompt
+  with one negative keeps its row, with a ControlNet, a mask or a hook group on
+  both sides too. An area on the prompt alone, or a mask there set to its
+  bounds, can skip it, because ComfyUI gives the negative a second entry for
+  it: over the whole latent all three can make one call, which no two ranks can
+  share, and over a part of it an NVFP4 file has a call that no rank holds
+  whole. A ControlNet on more than two machines skips it, where the Worker
+  copies it for each side. The default mark and gligen boxes skip it on such a
+  pair as well, though cfg2 runs the mark while memory is not short, and Boogu
+  the boxes on a pair of two lengths: that costs speed, and on an MXFP8, NVFP4
+  or cast file can give another picture, but the other route always runs. A
+  hook LoRA at strength 0 is an empty group, which ComfyUI drops before the
+  first step where no other hook is registered, so auto drops it there too. A
+  cfg topology set by hand stands as the user chose it. The Worker then refuses
+  at the step that cfg2 cannot run, which can be in the middle of a render.
+  `tests/test_cfg2_list_routes_comfy.py` runs the driver and two cfg ranks over
+  one grid of lists, for every family with a cfg2 row;
+- sage auto-on only for fp8 + USP at high res, and never where the conditionings
+  made auto skip a cfg row, a list of prompts or a Radiance pair of different
+  text rows: that row runs the Init kernel and gives one GPU's picture, the SAGE
+  routes of rows 11 and 21 do not, and they need a package the render did not;
 - FSDP only when the model does not fit resident (capacity mode), never for speed;
 - every auto decision logs its row and reason, for example
   `auto: uly2; krea2 fp8 at 1.05 MP, world 2, table row 99 (...)`. Krea 2 lost
@@ -1993,10 +2143,45 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
 - **A Worker's decode must be the driver's decode.** The Worker loads the same
   file (same name, same artifact signature) with the driver's VAE dtype, casts
   to the driver's output dtype, and decodes under the driver's attention
-  functions and torch backend flags, putting its own back after. A different
-  ComfyUI commit, torch or CUDA build, comfy-kitchen or einops release or VAE class is a
-  decline, and so is an attention kernel the Worker cannot run
-  (`vae_decode_env.py`). A Worker records the revision after importing
+  functions and torch backend flags, putting its own back after. The flags
+  include torch's deterministic mode, which ComfyUI's `--deterministic` turns
+  on and which torch hands to each convolution, whether cuDNN is used at all,
+  which of torch's attention kernels may run and in which order, which library
+  multiplies matrices, which kernel a depthwise convolution takes, and torch's
+  default dtype (`vae_decode_flags.py`). ComfyUI sets that order itself for
+  large inputs only, and the kernels round differently. The variable
+  `TORCH_BLAS_PREFER_CUBLASLT` picks the matrix library on one machine; the
+  driver's choice travels all the same. A setting that torch only reports, such
+  as whether a FlashAttention 3 kernel is registered in this process, cannot be
+  put there by a Worker, and a difference is a decline. The start option itself is compared below, so a driver started with
+  `--deterministic` decodes alone, since no Worker has that option, and the
+  reason names it. A different
+  ComfyUI commit, torch or CUDA build, comfy-kitchen or einops release, VAE class,
+  GPU, NVIDIA driver version, cuDNN or cuBLAS library is a decline. The GPU
+  counts with its memory up to 24 GiB, by which LTX's decoder sizes its steps.
+  cuBLAS is a package of its own. Another release can be installed over it, or
+  an installed CUDA can supply it, so one torch release can run with two of
+  them. The compare takes the version and the size of
+  the files that the process loaded for torch's own CUDA release, with the
+  release of nvrtc, which compiles some of its kernels. So is another set
+  of GPU kernels that torch replaced at its import by ones built with a Python
+  package. It does that with triton, and for some releases with NVIDIA's CUTLASS
+  package, which builds torch's RMS norm that MiniMax H3's decoder and LTX's
+  diffusion decoder call. So is one of the variables that change how torch,
+  NVIDIA's libraries or oneDNN compute, such as `NVIDIA_TF32_OVERRIDE`, when it
+  is set on the driver alone; the log line names it. Variables that only state
+  a release or name a folder do not count. Another workspace size of cuBLASLt
+  is a decline too, since cuBLASLt takes no algorithm that needs more. torch can
+  set it; the Worker compares the size and never sets it. Code in a process can change the
+  replaced kernels, these variables and that size after the VAE is loaded, so a
+  Worker reads them at every unit. A Worker starts without these variables, `CUBLAS_WORKSPACE_CONFIG` aside
+  (`cli/worker_process_env.py`), and it cannot take them over,
+  since a library reads them when it likes. So are other enabled comfy-kitchen backends or another order of
+  them, since the first one that takes a call computes it, and an attention
+  kernel the Worker cannot run (`vae_decode_env.py`). comfy-kitchen's order can
+  change after the VAE is loaded, also for one thread alone
+  (`comfy_kitchen.use_backend`), so a Worker reads it again at every unit, in
+  the thread that decodes. A Worker records the revision after importing
   `comfy.model_management`. The driver records it when ComfyUI loads this
   package. Both identify the checkout from loaded package and module paths,
   including a namespace package without an initializer. Only one consistent
@@ -2052,7 +2237,9 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   bound method must also agree on the other methods of its receiver. A class
   captured by a function keeps the decode local unless it is the enclosing
   class, an explicitly supported builtin or Tensor reference, or a stock
-  constructor default whose class the census checks separately. The census
+  constructor default whose class the census checks separately. A function on
+  the VAE object may also hold that same VAE, as ComfyUI's memory estimate
+  for MiniMax H3 does. The census
   trusts specific standard library and installed dependency classes only at
   their actual loaded bindings. The census also catches
   a change on one host to `torch_cat_if_needed`, a helper the Wan VAE
@@ -2065,8 +2252,11 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   revalidates the stock review, live census (including any bounded buffer reads)
   and live environment before planning and again after weighing and replay
   preparation, immediately before starting Worker pumps; MiniMax H3 also runs
-  that review before installing its temporal shadow. The loaded ComfyUI
-  checkout revision is captured separately once per process at startup
+  that review before installing its temporal shadow. The driver takes the same
+  review once more before it returns an image that holds a Worker's unit. After
+  a change it decodes every unit again itself. The weight digest is not taken
+  again, so a weight whose values change during a decode, or in a Worker after
+  its load, is not seen. The loaded ComfyUI checkout revision is captured separately once per process at startup
   (`vae_decode_env.py`). The driver sends the verified census with every unit
   and counts a reply only when it echoes the same census; the weight digest
   below comes later. A Worker takes its own at every unit and declines when an
@@ -2081,6 +2271,74 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   and values within depth and size limits. A directly referenced torch
   function can change the census even when its name stays the same.
 
+  A function from outside ComfyUI, torch and the few libraries the census
+  trusts is never compared: it keeps the decode on the driver
+  (`vae_decode_outside.refuse`). A custom node can put one over a layer's
+  `forward`, a helper or a child module on both hosts alike, and its code
+  then matches while a setting of its own module differs. Comparing such
+  settings cannot be complete, because the function can also read the
+  environment, a file or a clock. The rule covers every function the census
+  can reach from the decoder, whether or not this decode would run it.
+
+  The census trusts the installed torch, einops and comfy-kitchen and
+  records no entry for what their own code calls, so it checks that this
+  code is still theirs (`vae_decode_outside.check_library`). That covers
+  the methods of `torch.Tensor` and of the torch classes the decoder's
+  layers inherit from, and every library name that the decoder, those
+  methods or a function of `torch.nn` or einops reads. A Python function
+  passes only when its code is in its module's own file and every function
+  it holds passes too, because one of torch's decorators around a custom
+  function looks like torch's own. A compiled function must belong to one
+  of the libraries or to Python. Any other callable object or descriptor
+  ends the split. einops and comfy-kitchen reach their implementation through
+  a table and not by name, so einops' torch backend and each enabled backend's
+  version of a comfy-kitchen function that the decoder calls are checked as
+  well, also where the decoder reaches it through ComfyUI's own module, as
+  MiniMax H3 does (`comfy.quant_ops.ck`). A backend that is switched off
+  answers no call and is not checked. ComfyUI switches the triton one off on a
+  CUDA host unless `--enable-triton-backend` is given. A
+  kernel that an extension registers for one of torch's own operators, through
+  `torch.library` or from compiled code, is not detected. Two things are excused: a helper a library adds to a
+  torch class under a name that neither the class nor a base of it defines
+  and no decoder or torch code uses, and `reset_parameters`, which torch runs only while it
+  builds a layer.
+  Three more things can change what torch's calls compute without replacing
+  any code, so they also end the split
+  (`vae_decode_outside.check_overrides`): an active torch function or
+  dispatch mode, which includes `torch.set_default_device`, an active
+  `torch.autocast`, which belongs to one thread of one process, and a weight
+  whose class is neither `torch.nn.Parameter` nor `torch.Tensor`.
+  `torch.backends.cudnn.benchmark`, which `--fast autotune` turns on, ends it
+  too: with it each process picks its convolution kernels by its own timing.
+  `torch.cuda.tunable` does the same for matrix products and ends it as well.
+
+  ComfyUI's code is compared, not trusted, so a function counts as ComfyUI's
+  only when it is in the file of its module in the loaded ComfyUI folder
+  (`vae_decode_outside.check_comfys_own`). A custom node can name its module
+  `comfy.something` or run code in the namespace of one of ComfyUI's modules.
+  For a function behind `functools.lru_cache` the census follows the function
+  that the cache calls, since its `__wrapped__` is a label anybody can set.
+
+  DGX Monarch's own replacements are looked through to the function they
+  stand in front of.
+  A custom node that leaves the decoder, its helpers and those library
+  functions alone changes nothing here. The same rule holds for the
+  attention function a decoder calls
+  (`vae_decode_attention.check_attention`): ComfyUI's and this package's are
+  compared as described below, and any other keeps the decode on the driver.
+  That includes a ComfyUI function that calls an installed attention package,
+  as its SageAttention, FlashAttention and xformers paths do. Comparing the
+  package's files would not be enough. ComfyUI's SageAttention and
+  FlashAttention functions catch every error of the package, running out of
+  memory included, and then compute that call with torch's attention, with
+  one log line. Two hosts with equal files can so use different attention in
+  one image. Equal files are rare as well, since the package is often compiled
+  on each host: three installs of SageAttention 2.2.0 that were compared had
+  equal Python files and different libraries. Code that reads
+  `__slots__`, `__firstlineno__` or `__static_attributes__` also keeps the
+  decode local, since those follow the layout of a source file and are not
+  compared.
+
   The census and the attention check walk the same registered module
   graph. Each module has one position in the walk. Every registered
   child name contributes its target in registration order, including
@@ -2093,7 +2351,9 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   checks them separately on each request, including names, owners, order,
   aliases, dtype, shape, strides and logical bytes. Each of at most 256
   registrations can hold up to 64 KiB, with 2 MiB total. An expanded view
-  counts at its logical size. Only ordinary strided CPU and CUDA tensors
+  counts at its logical size and with the strides of its copy, since placing
+  the VAE on a GPU makes that copy, on the driver only after its census. Only
+  ordinary strided CPU and CUDA tensors
   with no active dispatch override are eligible. Unsupported or unreadable
   buffers keep a decode local. The comparison can require a device copy.
 
@@ -2106,18 +2366,20 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   wrappers, unverified class descriptors, and uncertain or in-place uses
   of mutable inputs, global tables, or class containers across attention
   callbacks, decoder helpers, constructors (including rebound `self`),
-  captured bound-method siblings, cross-package helper reads, and
-  transitively reached outside-package functions and their captures.
+  captured bound-method siblings, and cross-package helper reads.
   Unverified external objects (including callable enum members or
   objects whose `__call__` touches `self`) and non-canonical external
   classes also stay local. The checks allow direct reads of values
-  selected by literal indices, pure builtin `sum` reductions over integer
+  selected by literal indices, reads of one item of a list that holds only
+  plain values, pure builtin `sum` reductions over integer
   sets, non-escaping read-only checks on empty class lists, reviewed
   stock uses of invocation-local inputs, and verified stock
   infrastructure helpers and module constructors
   (`vae_decode_declarations.py`). MiniMax H3 checks also verify live
-  stock definitions for `decode_temporal`, `_adaptive_decode`, and
-  `_decode_pixels` at both the driver and Worker boundaries.
+  stock definitions for all seven functions of its class that get a unit's
+  latent or pixels, at both the driver and Worker boundaries:
+  `decode_temporal`, `_adaptive_decode`, `_decode_pixels`, `tiled_decode`,
+  `_decode_tile_row`, `blend` and `_finalize_pixels`.
 
   A decoder can also count units through an option on a child module.
   The census checks stores and deletes against instance settings and
@@ -2134,6 +2396,50 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   transform on a layer therefore keeps the decode on the driver, even if
   both processes appear to have installed the same wrapper. Stock empty
   transform lists and unset low-memory callbacks are eligible.
+
+  ComfyUI has two loaders, and the driver may use either
+  (`vae_decode_loader.py`). The classic one puts each weight on the device
+  before the decode, and a Worker always places its VAE that way. The dynamic
+  one, the default on CUDA, keeps the file's weights in host memory and hands
+  each layer its weight as the layer runs. ComfyUI's layers then call the
+  same torch operation in both cases, so the decodes agree when the layer
+  gets the same bytes in the same dtype. The driver therefore takes its
+  weight digest from the tensors ComfyUI's own cast hands to each layer,
+  after the loader prepared the model. A copy on the device that no longer
+  matches the file changes that digest, and the Worker then refuses the
+  unit. The checks accept the dynamic loader's records only for ComfyUI's
+  own `ModelPatcherDynamic`, with nothing to patch, no writable model, no
+  transfer in flight, every record pointing at that model's own address
+  range, and every weight in the VAE's dtype. Anything else keeps the decode
+  on the driver, and a Worker never accepts them for itself. The CPU tests
+  run each family's decoder under both loaders and compare every torch
+  operation with the bytes, shapes and strides it receives. They cannot show
+  that a GPU picks the same kernel for a weight inside the loader's address
+  range, nor that its pages keep their bytes under memory pressure.
+
+  The two processes also hold settings that the other one lacks
+  (`vae_decode_process.py`). ComfyUI's start turns DynamicVRAM and the
+  asynchronous allocator on in the driver only. While a prompt runs, its
+  executor sets how much host memory to keep free and a callback that drops
+  cached node outputs for it. Earlier nodes leave streams, cast buffers and
+  pinned memory behind, and on unified memory a Worker runs without streams.
+  The start options `--high-ram` and `--force-non-blocking` say how much memory
+  to pin and how to copy.
+  These values steer how layers are built, where their weights wait and which
+  stream copies them, never what a layer computes. The census leaves each one
+  out for the reviewed ComfyUI functions that read it and for no other
+  reader, and only while it has a type ComfyUI gives it. The callback must be
+  `ram_release` of ComfyUI's own output cache, and it and every function it
+  calls must be what ComfyUI's files define. A cast in flight is still
+  compared. With DynamicVRAM on, ComfyUI also builds a `Linear` without
+  weights and fills it from the file, which leaves a plain `bias = None` and
+  the file's order where torch registers both parameters. The census reads
+  such a layer as torch's constructor leaves it (`vae_decode_instance.py`).
+  For every family a test runs whole split decodes inside a prompt of
+  ComfyUI's own executor, from ComfyUI's Load VAE node, at each VAE dtype flag
+  and with DynamicVRAM on and off. Its small file has the dtype of the
+  published one and lacks the entries that one lacks. The Worker decodes in a
+  second process that the pack's own start sets up.
 
   The comparison leaves out the loader's placement counters and patch
   identifiers. Specific memory accounting functions can read local cgroup
@@ -2152,10 +2458,57 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   compare normally or the decoder stays local.
   Memory pressure may still change which kernel
   runs on a GPU. The CPU checks cannot establish that those outputs match.
+  One such change is known and closed: where ComfyUI's attention runs out of
+  memory it goes on with a formula in smaller steps, which rounds differently.
+  On a Worker that error ends the unit instead, and the driver decodes it
+  (`actor/vae_decode.py`). The driver's own units go on with the sliced form
+  (`slice_attention`), as ComfyUI does on one machine. With ComfyUI's split
+  attention (`--use-split-cross-attention` or `--use-quad-cross-attention`)
+  the decoder's attention also picks its steps from free memory before any
+  error, on one machine as on two, and nothing here sees that. The Worker sees
+  the error through ComfyUI's `comfy.model_management.raise_non_oom`. A Worker
+  without that function declines every unit, and the log names the function.
+  Each reviewed `VAE.decode` calls it too, so under a ComfyUI without it every
+  decode runs on the driver.
+
+  A second such change is closed on a Worker only. Where memory runs out inside
+  a cuDNN convolution, torch raises no error. It takes the next plan for that
+  shape, which may round differently, and keeps it for the life of the process.
+  A Worker reads torch's own count of out-of-memory errors (`num_ooms`) before
+  and after each unit. If it rose by more than the one error that ended the
+  unit, the rank declines that unit and every later one until the Workers
+  restart. Its `status()` gives the count after its last unit.
+
+  Three gaps stay open, and the decode goes on being split in each. The
+  allocator `backend:cudaMallocAsync` counts no such errors, so a Worker that
+  runs with it sees nothing, and its `status()` says `not counted`. By default
+  ComfyUI puts that allocator into the `PYTORCH_CUDA_ALLOC_CONF` of its own
+  process, and a Worker on the same machine inherits it, so on one machine with
+  several GPUs nothing is counted unless ComfyUI runs with
+  `--disable-cuda-malloc`. A Worker on another machine starts without it. The
+  driver's own convolutions can change in the same way, as they can in a decode
+  without a split, and no check sees that. And torch also goes on to the next
+  plan, and keeps it, after an error of cuDNN itself, which no counter shows.
+  All of this was read in torch's source and tested on the CPU with stand-ins,
+  not on a GPU.
+
+  On a CUDA host ComfyUI defines another attention function than on a CPU. It
+  hands torch a list of the attention kernels to try, in order, and on newer
+  releases it looks for another order for some GPUs under Windows. The census
+  compares the content of both and does not ask how they are used, since torch
+  only goes through them. CPU tests run every family with that function on
+  both sides (`tests/test_vae_decode_gpu_host.py`), and once more with two node
+  packs, this pack's own start and the launcher's options
+  (`tests/test_vae_decode_as_installed.py`); the kernels themselves only a GPU
+  can run.
 
   Each attention binding has its own location and digest. The Worker resolves
   the driver's choice, checks the locations and code, then installs the
   functions for the unit. A shared name alone cannot establish agreement.
+  The driver reads each function before it asks any Worker. If one comes
+  from a custom node or cannot be read, the whole decode stays there and
+  the log line gives the reason. A Worker makes the same check, so a digest
+  from an older driver does not get past it.
   A decoder can retain a method, helper or module after another import
   replaces the published module. The census leaves an attention choice to
   the Worker only if the code reads the exact namespace the Worker updates.
@@ -2192,6 +2545,31 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   specific helpers covered by dependency versions. It exercises one input
   per decoder. Other shapes, dynamic lookups, compiled kernels and changes
   inside a dependency without a version change can escape these checks.
+- **A Worker shows its result before it gets a unit.** Reading code, settings
+  and weights cannot find every difference: a compiled library can read a
+  variable of its own machine or hold a switch that Python does not show.
+  So the driver and each Worker also decode the same test piece
+  (`vae_decode_piece.py`), at every split decode. It is fixed noise of about
+  128 by 128 pixels (256 by 256 for LTX) and three latent frames, or one chunk's length for
+  MiniMax H3, and never larger than a unit. Each side decodes it the way it
+  decodes a unit, up to the cast to the output dtype. The driver decodes its
+  own before any rank starts. A rank decodes it before its first unit, and the
+  driver compares every bit. A rank whose output differs gets no unit, the
+  others go on, and one line names the rank. There is no tolerance and no
+  setting. The piece never enters the picture, and both sides put torch's
+  random state back after it. A piece that cannot be decoded, for want of
+  memory or because the Worker is lost, leaves the units on the driver, and a
+  cancel ends the decode as it does at any unit.
+
+  Two machines with equal hardware, driver and software are expected to give
+  equal bits here, as they must for the units. The CPU tests do not show it
+  for a GPU, so the piece's result on a pair is a measurement
+  ([VALIDATION.md](VALIDATION.md)). The piece cannot show a difference that
+  depends on a unit's size or values, on free memory or on the time. MiniMax
+  H3 is the plain case: it decodes the tiles of a chunk in batches whose size
+  follows the free memory of its own machine. Nor can it show a fault that
+  begins after it, in a later unit. The checks above and below therefore hold
+  without it.
 - **A Worker's decode must use the driver's weights.** A Worker refuses a
   file whose stat changed between its signature check and its load, and a load
   whose weights do not hash to the digest the driver sent
@@ -2201,15 +2579,29 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   shape is hashed by value at the VAE's compute dtype, a file entry the model
   does not hold is hashed by its bytes in the file (LTX 2.5's VAE file has
   one, `decoder.type_emb`, which ComfyUI neither builds nor reads), and a
-  model entry the file does not supply is framed by name, shape and dtype
-  (HunyuanVideo 1.5's VAE has eight `temb_proj` tensors that ComfyUI builds
-  and leaves holding whatever memory they were given). So every byte the file
+  model entry the file does not supply is framed by name, sizes and dtype
+  (HunyuanVideo 1.5's VAE has eight `temb_proj` tensors that the published
+  file lacks. ComfyUI builds them with any content, and its DynamicVRAM loader
+  with the two sizes turned). So every byte the file
   supplies counts, and a driver whose ComfyUI runs DynamicVRAM, which keeps an
   F16 file's weights in F16 and casts them at each call, matches a Worker that
-  built the same file in bf16. What is not proven: the value of a framed
-  entry, which neither side compares; a model whose code reads one stays on
-  the driver only if a framed name, shape or dtype differs. A side declines,
-  naming the cause and at most one key of each kind, on a file that is not
+  built the same file in bf16. There the digest reads each weight after that
+  cast. A `Linear` that this loader builds without weights records no dtype;
+  ComfyUI casts it to the dtype of its input, which is the VAE's. A weight that
+  lies in memory in another order than the file has it keeps the decode on the
+  driver, because a convolution over it can differ in the last bit. A custom
+  node that sets `channels_last` leaves such weights behind. The strides
+  decide, since a 1x1 convolution's values lie in the same places in both
+  orders and torch still picks its kernel by the strides. ComfyUI's own
+  loaders keep the file's order, so a stock load never meets this check. The
+  weights of MiniMax H3's encoder are left out: ComfyUI itself rearranges
+  them on the GPU at an encode, and no decode runs them. A MiniMax H3 decode
+  after VAE Encode therefore still splits. Every function of that VAE that gets
+  a unit's latent or pixels is held to a reviewed version, so a later ComfyUI
+  whose decode uses the encoder stays on the driver. What is not proven: the value of a framed entry, which neither side
+  compares; a model whose code reads one stays on the driver only if a
+  framed name, size or dtype differs. A side declines, naming the cause and
+  at most one key of each kind, on a file that is not
   safetensors, a header it cannot read, an entry held with another shape or
   as no tensor, a file entry the model does not hold beside a model entry
   the file does not supply, which is what a loader that renamed or converted
@@ -2225,7 +2617,12 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   then runs here alone, where an unguarded error failed the user's decode;
   on a Worker the rank refuses the split with that cause, where an unguarded
   error came back as a refusal that named only the failure. A cancel or an
-  exit still passes through. A held decode VAE whose digest differs
+  exit still passes through. The Worker takes the digest a second time after
+  ComfyUI has placed the weights on its GPU, because a custom node can wrap
+  that step (`ModelPatcher.patch_model`), and declines the load when the two
+  differ. The first digest stays where it is, before any CUDA work. The
+  second makes each load slower by about the time below; a reuse takes
+  neither. A held decode VAE whose digest differs
   is loaded again, a request without a digest is declined, a driver that
   cannot prove its weights keeps the decode, and so does a VAE whose patcher
   carries weight patches, which a Worker loading the file would not apply.
@@ -2243,7 +2640,10 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   evicts the DiT. Its load is priced against MemAvailable before any byte is
   read (the stock placement factor times the file, plus the absolute host
   floor or the operator's larger reserve), and each unit's working set before
-  it runs; a price that does not fit is a decline. `status()` reports it with
+  it runs. MemAvailable does not count what an earlier unit or a sampler left
+  idle in the actor's own allocator, so a short reading releases that memory
+  and is taken again; a price that still does not fit is a decline.
+  `status()` reports it with
   its bytes, and `clear_vram` at either level, `unload` and a teardown that
   releases models drop it, so the driver's free-before-refusing step (§5.9)
   reclaims it like any other reloadable cache. A DiT price reads MemAvailable, which counts a resident
@@ -2255,7 +2655,8 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   retired for that decode, and its units are decoded on the driver with one WARNING naming
   the cause: a failure costs time, never a wrong image. Whatever ends a
   rank's pump retires the rank first, so the loop never waits for a rank that
-  no longer has one. An error while the
+  no longer has one. A rank whose mesh was stopped before its first unit gets
+  no pump, and the driver decodes everything it would have taken. An error while the
   driver plans the split ends the split, never the decode: the whole decode
   runs on the driver with one WARNING. `worker_vae_decode`
   never reaches an actor, so it stays out of the published worker policy,
@@ -2267,7 +2668,9 @@ the VAE's file identity, dtype and header metadata, the output dtype and the
 driver's decode environment. The reply is the decoded unit in the dtype the
 stock function returns, copied into CPU pages the Worker touched first
 (`vae_decode_remote.py`). Every decode logs one INFO line on the driver saying
-whether it split and over how many ranks, and `dgxm doctor` reads the last one.
+whether it split and over how many ranks, or that a cancel or an error stopped
+it, and `dgxm doctor` reads the last one, without a split decode that was
+stopped.
 The hardware byte compare per family is in
 [VALIDATION.md](VALIDATION.md#worker-assisted-vae-decode).
 
@@ -2382,8 +2785,9 @@ Category **"DGX Monarch"**. The node surface is small by design:
   steps fails. A failed release fails the render, even after a good sample, as
   it fails the node in stock: the state it could not release may still hold
   memory on that Worker, so the error says the sample's result was dropped and
-  that `dgxm restart` clears the state, with the release's own error as its
-  cause. A sample's own error, a refusal or a cancel stays what it was.
+  that `dgxm restart`, once the other renders are finished or stopped, clears
+  the state, with the release's own error as its cause. A sample's own error, a
+  refusal or a cancel stays what it was.
 - `DGXMonarchKSampler` + `DGXMonarchKSamplerAdvanced`: stock sampler semantics,
   with the same widget names in the same order as the stock nodes.
 - `DGXMonarchKSamplerPipeline`: a seed sweep that takes a seeds string (one
@@ -2487,7 +2891,12 @@ Category **"DGX Monarch"**. The node surface is small by design:
   no grant. The driver alone matches the consent to the checkpoint file and the
   stack. The consent is for a load. With `auto_gate=off` a slab the Workers
   already hold stays, so a LoRA change made in place on it, or a revoked
-  consent, raises no card while that slab is held. The Workers still check
+  consent, raises no card while that slab is held. The Init node's policy keeps
+  the setting that consent gave it too: without `first_use`, a later load of the
+  same checkpoint, stack and options is slab again, until another model or stack
+  runs on that node, one of the files changes or the node runs again. A UNET
+  Loader that itself loads again, which takes an explicit topology, refuses once
+  instead and hands the setting back. The Workers still check
   their files and their setup against the driver's, but no consent. The node
   runs no ceremony, so under `auto_gate=first_use` a `*+fsdp` preset needs a
   standing PASS before it can load.
@@ -2750,11 +3159,48 @@ prompt error keeps names the box on its own first line ("On the sibling, actor
 call dgxm_worker.load_model failed."), by the rule under "A Worker's own
 refusal says here". When the driver
 sends a render on stock although `slab_weights=on`, for want of an Identity
-Gate PASS, after a failed authorization, for a second model, or from Fleet,
-the Worker sees only the setting arrive off; the same seam replaces its
-"slab_weights is off" clause and its "set slab_weights=on" option with that
-cause, and with the Identity Gate run where its stock reference fits as the
-remedy where a PASS would help.
+Gate PASS, after a recorded FAIL or a failed authorization, for a second model,
+or from Fleet, the Worker sees only the setting arrive off; the same seam
+replaces its "slab_weights is off" clause and its "set slab_weights=on" option
+with that cause, and with the Identity Gate run where its stock reference fits
+as the remedy where a PASS would help. On Fleet it does so on
+`slab_weights=auto` too, because a Fleet call runs no check and would send
+`slab_weights=on` off again. In a normal render on auto the Worker's words
+stand, because `slab_weights=on` is there a context of its own that the
+render's first use checks. Under a SOL_ATTN kernel nothing checks it, so auto
+is covered there too, and the remedy is an exact attention kernel and not the
+gate. Nothing checks it for a pair of models on a cfg-parallel topology either,
+so auto is covered there as well, with no remedy.
+
+Where the graph or cluster.toml turned `lora_low_rss` off, the Worker turns
+slab off itself, whatever `slab_weights` says (`residency_mode.slab_request`),
+so neither `slab_weights=on` nor a PASS nor a restart brings slab back. The
+stock text then names that setting as the cause and `lora_low_rss=on` as the
+first step, or both settings where `slab_weights` is turned off too, with the
+gate, the exact kernel or the pair's first use as the next, also where the
+driver turned nothing off. A pair of models with no way back to slab keeps its
+own cause. The fleet's own refusal, raised before any rank loads, prints the
+options without the Worker's sentence on slab, so there the cause goes ahead of
+them.
+
+A Worker's text that asks for `lora_low_rss` on keeps that option and gets one
+sentence more where the driver had turned the setting off for one of the same
+reasons: the cause, and what gives the setting back where something does. The
+text of ranks that disagree about weight residency gets it only where the
+dispatch is known to carry a LoRA stack, because a render without one meets the
+same text. A FAIL of a pair of models is named with no remedy, because the
+first use does not check that pair again and the gate node proves one model.
+
+After an identity check that could not finish, both settings are off on the
+Init node for the session and Identity Gate runs with them off, so both kinds
+of text name that check and the restart that clears it
+(`gate_quarantine_scope.session_blocker`). Apart from a stock text under
+`lora_low_rss` off, a setting that the graph or cluster.toml turned off keeps
+the Worker's words, and after such a check that is read from the graph as it
+stood before. Three cases keep them although the driver turned the setting off:
+a ledger that cannot be read, a pair of models under `auto_gate=off`, and
+`lora_low_rss` after an unfinished check on a graph that had set `slab_weights`
+off itself.
 
 `refusal.GUARDS` is the frozen guard vocabulary shared by the refusal sites,
 the consent subsystem and the WAIVER row's `target_guard` field. A guard
@@ -2990,15 +3436,35 @@ optimizations before dispatching the requested render.
   explicit-on siblings start, which the consent reader needs now that the
   Fleet context is not always second (`consent_quarantine._copied_here`; a row
   without the field had Fleet second).
+- The ComfyUI commit in a Gate row, in a grant and in the check between hosts
+  (`mesh_safety.assert_artifact_parity`) is the one the process loaded, not the
+  one its checkout is on now. The driver reads it when ComfyUI loads this
+  package and a Worker in its bootstrap, before it loads node packs or models
+  (`gate_ledger.pin_comfy_commit`), and each keeps it until it ends. A commit
+  that could not be read is kept as `unknown`, since a later reading cannot
+  name code already loaded. A pull under a running pair therefore changes
+  nothing by itself: renders go on with the code and the PASS rows they had.
+  The new commit comes with ComfyUI's restart: a fleet is known only to the
+  process that attached it, so the next load or render starts new Workers,
+  which load the code that is on disk then. A reset of the attached mesh alone
+  renews only the Workers, and the check then refuses the next load or render.
+  A process that loaded no ComfyUI reads the checkout at each call. Like the
+  VAE decode's label, the commit does not prove that the files match it or that
+  a module imported later came from it. A Worker with custom nodes disabled
+  imports ComfyUI's model code only at its first load.
 - The gate ledger's readers take its shared lock for at most 1.5 s
   (`gate_ledger_io.READ_LOCK_DEADLINE_S`), then read without it, so a stopped
   or stalled writer never holds a render; a torn row then reads as damage once.
-  Every append syncs the ledger's directory inside the lock, after its row,
-  and fails when the sync fails. When an append creates missing ancestor
-  directories, each created directory entry is synced in its parent before
-  opening the ledger file under a bounded parent lock
-  (`gate_ledger_io.DIR_LOCK_DEADLINE_S`). ComfyUI saves through any link in its
-  output directory, so the ledger follows those links too, once, when a
+  A line that stays damaged counts at every read, and each process logs it once
+  (`gate_ledger._tell_damage`), because telemetry reads the ledger at every
+  poll. The Gate's report file, which grants nothing, takes no lock and no
+  sync, but its writer also ends an unfinished last row before it adds one
+  (`nodes/gate_verdict.append_report_row`). Every append syncs the ledger's
+  directory inside the lock, after its row, and fails when the sync fails. When
+  an append creates missing ancestor directories, each created directory entry
+  is synced in its parent before opening the ledger file under a bounded parent
+  lock (`gate_ledger_io.DIR_LOCK_DEADLINE_S`). ComfyUI saves through any link
+  in its output directory, so the ledger follows those links too, once, when a
   `GateLedger` is made (`gate_ledger_path.real_directory`). The walk that then
   opens the directory follows none, so a folder that a link replaces afterwards
   is refused, and so is a link at the ledger's own name, on both reads and
@@ -3103,8 +3569,13 @@ It starts ComfyUI's DynamicVRAM and delegates weight placement to ComfyUI.
 It has no `auto` value and takes precedence over the request-level choices.
 It forces both residency optimizations off and refuses LoRA stacks, FSDP,
 dual-model renders, Fleet calls without an exact PASS, and RDMA latent return.
-It writes no capacity certificate or capacity audit row because it performs
-no byte verification.
+It writes no capacity certificate or capacity audit row because it performs no
+byte verification. The Init widget and `cluster.toml` can each turn it on and
+an omitted widget leaves the file's value, so every text that says how to leave
+it takes its words from `residency_mode.TURN_OFF` or spells them out, and a
+test holds each to both places. ComfyUI's dynamic patcher sets no partial-load
+flag and its ledger counts only the weights it loads ahead, so Worker status
+reports those figures as null rather than as a full load.
 
 Its Gate run tests repeatability within comfy-managed residency. It cannot
 compare against classic residency in the same process: DynamicVRAM installs
@@ -3690,10 +4161,9 @@ driver prices the spend at the node that makes it (`driver_spend_price.py`):
   ComfyUI's models, it says only where that ran, as every render-site refusal
   does (`driver_unload.py`). Its remedies are a shorter clip, a smaller canvas
   or file, and memory freed on the box; clearing the Sparks frees what the
-  Workers hold there, and the next queue then runs the loader, whose refusal
-  itemises the whole graph.
-  A spend it admits logs one line with its charge and room.
-  `DGXM_DISABLE_DRIVER_SPEND_PRICE=1` on the driver turns it off, for
+  Workers hold there. It leaves ComfyUI's node cache alone, so a kept loader
+  does not run again for it. A spend it admits logs one line with its charge
+  and room. `DGXM_DISABLE_DRIVER_SPEND_PRICE=1` on the driver turns it off, for
   diagnosis. A class another pack registers over one of these names is not
   wrapped, and the first loader price in the process logs a WARNING naming it.
 - **Not priced.** VAE loader nodes, 6 GiB at most here, under the floor's
@@ -3790,7 +4260,10 @@ file-backed rows into shards rather than copying the file, so it retains no
 legacy arena either. The loader node charges that placement one rank's share
 times `driver_footprint.FSDP_SHARD_BUILD_FACTOR`, plus the pinned bounce
 buffer the build allocates, and drops the arena term; the text encoder, the
-VAEs, the reference encodes and the activations are unchanged. Five facts
+VAEs, the reference encodes and the activations are unchanged. No world past 2
+has been measured, so a larger one is charged the pair's half of the file
+(`driver_footprint.fsdp_shard_fraction`), and the note on the card gives that
+half beside the `1/world` a rank holds. Five facts
 decide it, all on the driver before any RPC: the preset declares fsdp, the
 world resolves to 2 or more, the driver host holds one of the shards and not
 several (`gpus_per_host` is 1; a host running two ranks holds two shards, and
@@ -3909,6 +4382,17 @@ bound or its floor.
 | the driver host's own stack | the transient and settled windows above, one rank's share where a shard build is declared; under `auto` the transient window carries the driver models the graph loads | `nodes/loader_preflight.preflight_loader_footprint` and `nodes/render_preflight`, both over `driver_footprint.estimate_driver_footprint`, which prices a declared shard build through `driver_footprint.fsdp_shard_build_bytes` |
 | every rank at once | the leanest rank's row, before any rank allocates | `capacity_agreement.collect` and `capacity_agreement.decide` |
 | a model in the way | nothing: it prices no load, it decides whether a refusal offers a clear, from what a clear would give back on each short box | `old_model.rank_gain`, `old_model.fleet_offer` and `actor/actor_footprint.arena_bytes` |
+
+The prices with no slab rescue (the FSDP shard build, a classic LoRA stack's
+read and the comfy-managed load) take the refusal's "What would fit" from their
+own measured block (`actor/wall_remedy.py`), in each of the Worker's checks and
+on the fleet card alike. A quote row carries no words for it. The sharding
+check reads memory for itself, so when it refuses, the block takes the lower of
+its own reading and a new one, and the figures show memory that fell in
+between. The block does not carry `uma_reserve_gb`, so the comfy-managed
+refusal prices slab over the 5 GiB floor. A file size is named at the price
+that refused, because half the bytes are no remedy where the smaller file is
+priced higher.
 
 CPU tests require `actor/capacity_quote.UNPRICED_RUNGS` to stay empty. They also compare this table's internal residency names and function names with the source, rejecting missing rows and stale function references. ComfyUI's sample-time memory accounting is separate from these residency choices. A slab or an FSDP shard runs ComfyUI's full load once its weights are
 resident (`actor/resident_ledger.declare`), and a
@@ -4994,13 +5478,13 @@ its refusal says so and names Reset attached mesh.
 
 **A refusal names a box the way the user does.** The box the driver runs on is
 "the head". With one other box, that box is "the sibling"; with more, each is
-"the sibling at <host name>", so no two read alike. A fleet on the driver's box
+"the sibling at `<host name>`", so no two read alike. A fleet on the driver's box
 alone, a local fleet or a cluster.toml that lists only that box, is "this box",
 and a box that runs more than one rank names its GPU too ("GPU 1 on the head").
 The head is the `[[hosts]]` entry that resolves to the driver's own machine, the
 check rank 0's co-residency already makes, never the first entry by position;
 when that check cannot resolve the driver's entry, every box reads "the sibling
-at <host name>". One module words it (`box_names.py`). The agreement stamps the
+at `<host name>`". One module words it (`box_names.py`). The agreement stamps the
 name on every rank's answer, and the refusals under its guard (its own, and the
 undeliverable-actor refusals that end its wait, `restart_reattach.py`), the Old
 model in the way card, the agreement's log line, the FSDP clean-reload
@@ -5128,7 +5612,10 @@ driver never admits on a drop the agreement would not count: a stock resident
 only, never a slab-priced row, a reuse or a LoRA change that keeps its base.
 The render memory price (`render_memory_price.py`), ComfyUI's own sample-time
 estimate, reads the same MemAvailable and takes the same credit. It charges no
-weights, so it counts the drop less the new DiT's own bytes. That estimate and
+weights, so it counts the drop less the new DiT's own bytes. Where a load is
+still to come and sequence or cfg ranks share the render, it charges the DiT, 9
+GiB that a Worker holds beside it (`SHARED_RENDER_BYTES`) and the reserve, and
+counts the whole drop. That estimate and
 the reference and pose price are one rank's: a data-parallel rank is priced at
 its slice of the batch, and a sequence-parallel or cfg-parallel rank at the
 whole of it. A loader refusal can still offer a clear when the Workers report
@@ -5432,7 +5919,8 @@ Seven seams are held outside the behavioral suite:
    - `dgxm doctor`: preflight with a check that the hostname does not resolve
      to loopback (cleared by a configured `client_bind`), fabric IP reachability,
      NCCL env sanity, torch/monarch version match across hosts, UMA/page-cache
-     headroom warnings (drop_caches guidance), rail health. `--repair` is
+     headroom warnings (drop_caches guidance for page cache alone, without the
+     shared memory Linux counts in it), rail health. `--repair` is
      limited to a confirmed, inode/content-rechecked `chmod 0600` of the exact
      config; network/SSH/package/service/process/mesh/power remedies remain manual.
    - `dgxm init`: legacy interactive `cluster.toml` writer; config publication
@@ -5442,9 +5930,15 @@ Seven seams are held outside the behavioral suite:
      systemd-backed when its user unit is installed, with a nohup fallback).
      `up` and `down` also sweep worker actor processes that outlived their
      client, by exact procfs identity, never by pattern. An outcome a host
-     did not confirm exits 75 (install-service and uninstall too), a definite failure 1. Mutating lifecycle
-     legs cooperate on the target user's per-host lock; its exact scope and
-     limitations are canonical in [INSTALL.md](INSTALL.md#guided-multi-node-setup).
+     did not confirm exits 75 (install-service and uninstall too), a definite
+     failure 1. A stop, a start and an install wait up to 10 s for the old loop
+     to end, never kill it, and start nothing beside one that is still there. A
+     start or an install counts only once the new loop owns the listener,
+     within 10 s. A start that misses it stops the new unit, or signals the new
+     loop, with the same waits: it has failed once no loop is left, and is
+     unknown while one is. Mutating lifecycle legs cooperate on the target
+     user's per-host lock; its exact scope and limitations are canonical in
+     [INSTALL.md](INSTALL.md#guided-multi-node-setup).
    - `dgxm reap`: the same sweep on demand, including on a local-mode box
      with no `cluster.toml`; `--dry-run` prints the plan and signals nothing.
    - `dgxm update`: plain update refuses while ComfyUI runs or when any Worker
@@ -5462,9 +5956,10 @@ Seven seams are held outside the behavioral suite:
      checks (the loop lookup, another account's loop, the user manager's view
      after a checked daemon-reload) before it syncs the package, then installs
      and starts each host's Worker service as a systemd user unit, and fails a
-     host whose user lingering is off. It checks the manager's view again after
-     the reload and after the enable, before it stops or starts any loop on that
-     host, and a refusal there says how far the host got.
+     host whose unit's loop does not own its listener or whose user lingering
+     is off. It checks the manager's view again after the reload and after the
+     enable, before it stops or starts any loop on that host, and a refusal
+     there says how far the host got.
    - `dgxm diagnostics`: read-only capture of the driver's existing
      `/dgxm/telemetry` endpoint into a new private JSON file named by
      `--output`, bounded by duration, event count and bytes. It never attaches,
@@ -5480,7 +5975,9 @@ Seven seams are held outside the behavioral suite:
    - `dgxm sol-install`: stages per-host optional package plans and binds apply
      to their fleet digest under host lifecycle locks. Existing core runtime
      versions and files remain protected; other existing dependency changes
-     require explicit names. `dgxm sol-smoke` separately runs the opt-in GPU
+     require explicit names. A `sol-attn` that stays installed and records
+     another commit than the pinned one refuses, in the plan and in apply.
+     `dgxm sol-smoke` separately runs the opt-in GPU
      dense control after passive idle checks, without creating a mesh, and
      imports the package from the source each host's Worker service runs.
    - `dgxm uninstall`: under the shared config lock, stops Worker services,
@@ -5637,7 +6134,8 @@ dgx-monarch/
 │   │   ├── metrics_route.py   # bounded finite Prometheus projection
 │   │   ├── model_patch_preflight.py # driver refusals for the per-render skip,
 │   │   │                      #   context-window, shift and LoRA patches,
-│   │   │                      #   the H3 image latent's shift, and
+│   │   │                      #   the H3 image latent's shift, the Flux
+│   │   │                      #   family's attention mask, and
 │   │   │                      #   MOSS-Image reference images and text bias
 │   │   ├── h3_context_windows.py # the node that carries ComfyUI's MiniMax H3
 │   │   │                      #   context windows to the Workers
@@ -5707,7 +6205,9 @@ dgx-monarch/
 │   │   └── rdma_handoff.py    # durable worker descriptor ownership + ACK
 │   ├── adapters/              # §5.3 registry (one file per family)
 │   │   ├── flux_shared.py     # control-span/shard helpers the flux forwards
-│   │   │                      #   share with hunyuan, lens, and qwen_image
+│   │   │                      #   share with hunyuan, lens, and qwen_image,
+│   │   │                      #   and the scan and refusal of a mask they
+│   │   │                      #   cannot apply
 │   │   ├── attention_inputs.py # what ComfyUI hands a model-level attention
 │   │   │                      #   op, and the closed keyword set it accepts
 │   │   ├── stock_attention.py # stock attention left in place under sequence
@@ -5720,6 +6220,7 @@ dgx-monarch/
 │   │   ├── moss_image_seams.py # MOSS-Image window cut, block-patch vetting,
 │   │   │                      #   fused-norm route and attention ledger
 │   │   ├── ltx_timestep.py    # LTXAV's per-frame timestep rows on one rank
+│   │   ├── wan_timestep.py    # Wan's per-frame timestep rows on one rank
 │   │   └── minimax_h3_packing.py # MiniMax H3 per-token packing, masked-row
 │   │                          #   times and checkpoint timestep embeddings
 │   ├── kernels/               # proven-exact kernel replacements (§4)
@@ -5837,6 +6338,10 @@ dgx-monarch/
 │   │                          #   free that much from its text encoders (§5.9)
 │   ├── vae_decode_route.py    # Worker-assisted VAE decode (§5.6): the knob,
 │   │                          #   the keyed stock-decode wrappers and the split
+│   ├── vae_decode_pumps.py    # one thread per Worker rank that carries units out
+│   │                          #   and replies back
+│   ├── vae_decode_piece.py    # the small decode that the driver and each Worker
+│   │                          #   compare before a Worker's first unit
 │   ├── vae_decode_plan.py     # unit plans read off ComfyUI's own loops, and
 │   │                          #   their verified replays
 │   ├── vae_decode_schedule.py # the two-ended unit board: the driver takes the
@@ -5845,10 +6350,23 @@ dgx-monarch/
 │   │                          #   and why the rest do not
 │   ├── vae_decode_env.py      # what a Worker's decode shares with the
 │   │                          #   driver's: compared, or adopted for the decode
+│   ├── vae_decode_flags.py    # torch's settings that change what a decode
+│   │                          #   computes, read and set by name (leaf)
 │   ├── vae_decode_protocol.py # required evidence for each unit request
 │   ├── vae_decode_census.py   # the census of a VAE's code both sides take,
 │   │                          #   so a split runs only on the same code
 │   │                          #   (stdlib leaf)
+│   ├── vae_decode_attention.py # where a decoder binds its attention, and
+│   │                          #   which functions may be shared (stdlib leaf)
+│   ├── vae_decode_compare.py  # where two censuses differ (stdlib leaf)
+│   ├── vae_decode_instance.py # a decoder object's own attributes, read without
+│   │                          #   running its code (stdlib leaf)
+│   ├── vae_decode_process.py  # memory and transfer settings that only one of
+│   │                          #   the two processes has (stdlib leaf)
+│   ├── vae_decode_loader.py   # what ComfyUI's two model loaders keep on a VAE,
+│   │                          #   and the weights a layer is handed (stdlib leaf)
+│   ├── vae_decode_outside.py  # refuses functions from outside ComfyUI and
+│   │                          #   torch (stdlib leaf)
 │   ├── vae_decode_code.py     # digests of Python code without its file
 │   │                          #   name or line numbers (stdlib leaf)
 │   ├── vae_decode_reads.py    # the names a function's code reads, followed
@@ -5875,6 +6393,8 @@ dgx-monarch/
 │   │                          #   claim for the progress tracker (stdlib leaf)
 │   ├── telemetry_pool.py      # the bounded /proc scan behind the retained-pool
 │   │                          #   figure (stdlib leaf; telemetry keeps its cache)
+│   ├── telemetry_request.py   # when the driver first heard from the ComfyUI
+│   │                          #   request a render belongs to (request_since)
 │   ├── runtime_diagnostics.py # bounded advisory phase timings shared by the
 │   │                          #   driver and actors (stdlib leaf)
 │   ├── runtime_timing.py      # advisory queue-wait and GPU-phase timers; the
@@ -5919,6 +6439,8 @@ dgx-monarch/
 │   ├── tui/view_helpers.py    # dashboard rendering/recording helpers
 │   └── cli/                   # dgxm command adapters and lifecycle leaves
 │       ├── arguments.py        # public parser; command effects stay in leaves
+│       ├── ask.py              # every question on the terminal; a missing answer
+│       │                       #   is one error, whatever closed standard input
 │       ├── cluster_smoke.py    # owned DP/NCCL/source-cohort smoke + typed cleanup
 │       ├── config_removal.py   # checked lock-bound durable config unlink
 │       ├── diagnostics_command.py # dgxm diagnostics: bounded read-only capture
@@ -5932,7 +6454,12 @@ dgx-monarch/
 │       │                       #   history entry, shared with Studio
 │       ├── launcher.py         # managed local command ownership and publication
 │       ├── loopback_http.py    # the opener for reads of a server on this box,
-│       │                       #   which ignores the environment's proxy
+│       │                       #   which ignores the environment's proxy, and
+│       │                       #   a JSON read with a limit on the whole reply
+│       ├── comfy_ports.py      # the addresses where a local ComfyUI may answer,
+│       │                       #   and whether a driver with this pack is there
+│       ├── comfy_processes.py  # which processes are ComfyUI, what their flags
+│       │                       #   say and where they listen; sends no request
 │       ├── comfy_top.py        # foreground driver and owned dashboard supervisor
 │       ├── comfy_top_process.py # bounded owned-process signal and settlement helpers
 │       ├── comfy_top_signal.py # owned foreground signal observation and startup gate
@@ -5990,6 +6517,8 @@ dgx-monarch/
 │       ├── setup_services_compensation_script.py # intent-latched owned cleanup
 │       ├── setup_services_generation.py # embedded generation marker/fence helpers
 │       ├── setup_services_platform.py # concrete SSH/systemd transaction adapter
+│       ├── setup_services_probe_script.py # read-back of what the transaction published
+│       ├── setup_services_report.py # words for a host that refused or keeps the new service
 │       ├── setup_services_evidence.py # what setup must see on a host before any change
 │       ├── private_group.py    # one rule for folders only this account can write, and a helper that creates them 0700
 │       ├── setup_services_activation_scripts.py # exact systemd effect scripts
@@ -6111,7 +6640,7 @@ exceptions are:
 |---|---:|---|
 | `mesh.py` | 690 | driver mesh lifecycle, actor dispatch, teardown, and recovery orchestration; deliberate-recycle outcomes live in `mesh_recycle.py`, creation publication in `mesh_creation.py`, worker-policy broadcast and process-group setup in `mesh_setup_transition.py`, behavior probes in `monarch_semantics.py`, and diagnostic composition in `error_utils.py` |
 | `cli/doctor.py` | 765 | user-facing preflight plus the hardware failure catalogue |
-| `cli/actor_reaper.py` | 603 | procfs actor identity, orphan provenance, the termination sequence and the doctor report; the read-only liveness answer the driver asks after a stop times out lives in `actor_liveness.py`, and a candidate's parent is settled in `actor_parent.py` |
+| `cli/actor_reaper.py` | 603 | procfs actor identity, orphan provenance, the termination sequence and the doctor report; the read-only liveness answer the driver asks after a stop times out lives in `actor_liveness.py`, a candidate's parent is settled in `actor_parent.py`, and what its driver marker can say here in `driver_marker.py` |
 | `adoption_evidence.py` | 726 | opt-in, request-bound resident-adoption authority, full-file identity/cache, and strict worker/result validation; the render path retains only narrow integration hooks; the stat record and the load's stat keys live in `gate_artifacts.py` |
 | `actor/unbake.py` | 692 | byte-verified checkpoint capture/restore engine |
 | `config.py` | 638 | typed cluster schema, fabric profiles, validation, and TOML rendering; strict table-key vocabulary lives in `config_schema.py` |
@@ -6120,7 +6649,7 @@ exceptions are:
 | `actor/capacity_quote.py` | 539 | residency memory estimates and the response fields parsed by the driver, including slab LoRA bake memory and default LoRA-path selection |
 | `capacity_agreement.py` | 567 | the driver's collection, its one pure decision function and the fleet card it composes |
 | `actor/worker.py` | 509 | ordered checks and adapter installation for each freshly loaded base in `_inject_for_topology` |
-| `comfy_surface.py` | 533 | one executable inventory of every stock ComfyUI touchpoint, deliberately flat so a failing canary identifies the changed API |
+| `comfy_surface.py` | 534 | one executable inventory of every stock ComfyUI touchpoint, deliberately flat so a failing canary identifies the changed API |
 | `adapters/fsdp.py` | 589 | the FSDP launch contract in one place: admitted kinds and profiles, the live precision rescan, the wrap with ignored islands and quantized shards, the streaming shard build hand-off, and the shard-build price |
 | `nodes/gate_identity.py` | 524 | canonical normal/Fleet capability construction, proof-scope binding, authorization, and typed denial; the explicit-slab sibling contexts live in `nodes/gate_slab_siblings.py` |
 | `nodes/loader_preflight.py` | 593 | the loader-site capacity answer in one place: the two windows, the residency ladder they are priced against and the slab rescue offer |
@@ -6290,7 +6819,9 @@ Every milestone must satisfy this checklist:
   host memory: about 17 GiB/s busbw for a 2-rank 256 MiB all-reduce inside
   Monarch actors.
 - On unified memory the page cache competes with GPU allocations, so doctor
-  warns and suggests drop_caches. ComfyUI's own planner also read free memory
+  warns and suggests drop_caches. It takes shared memory out of that figure
+  first: Linux counts resident slab weights inside `Cached`, and drop_caches
+  frees none of them. ComfyUI's own planner also read free memory
   there; the pack corrects that reading in its actors and in the driver
   (§5.9, "ComfyUI in the driver reads the box as it is"), and doctor's
   `driver memory reading` row says which reading the running driver has, and
