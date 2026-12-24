@@ -49,6 +49,8 @@ from gemm_layout_helpers import (
     in_a_view_torch_cannot_fold,
     laid_out,
     largest_difference,
+    linear_in_single_steps,
+    run_linears_in_single_steps,
     within_rounding,
 )
 
@@ -300,6 +302,54 @@ def test_the_made_hosts_round_a_view_or_a_row_count_apart_or_keep_every_rows_bit
     bias = torch.randn(5, generator=_generator())
     assert alone(view, weight, bias).shape == (2, 3, 5)
     assert within_rounding(alone(view, weight, bias), linear(dense, weight, bias))
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_a_linear_in_single_steps_gives_a_row_its_bits_in_any_company(dtype):
+    """Dense, in a view, in any part of the rows, alone, on another thread and
+    at another thread count, a row gets the same bits, and they are the product
+    summed in float64 one column after another."""
+    rows = torch.randn(2, 14, 64, generator=_generator()).to(dtype)
+    weight, bias = (torch.randn(shape, generator=_generator()).to(dtype) for shape in ((48, 64), (48,)))
+    whole = linear_in_single_steps(rows, weight, bias)
+    assert whole.shape == (2, 14, 48) and whole.dtype == dtype
+    assert torch.equal(linear_in_single_steps(in_a_view_torch_cannot_fold(rows), weight, bias), whole)
+    for count in (1, 5, 8, 13):
+        assert torch.equal(linear_in_single_steps(rows[:, -count:], weight, bias), whole[:, -count:])
+    got: list = []
+    thread = threading.Thread(target=lambda: got.append(linear_in_single_steps(rows[1, 3:11], weight, bias)))
+    thread.start()
+    thread.join()
+    assert torch.equal(got[0], whole[1, 3:11])
+    for item, row, column in ((0, 0, 0), (1, 13, 47), (0, 8, 31)):
+        total = 0.0
+        for value, factor in zip(rows[item, row].tolist(), weight[column].tolist(), strict=True):
+            total += value * factor
+        assert whole[item, row, column] == torch.tensor(total + bias[column].item(), dtype=torch.float64).to(dtype)
+    if dtype == torch.float32:
+        assert within_rounding(whole, torch.nn.functional.linear(rows, weight, bias))
+
+
+def test_linears_in_single_steps_replace_every_gemm_or_all_but_a_quantized_one(monkeypatch):
+    """A quantized weight is told by its class, and is dequantized or, where
+    asked, left to its own kernel with its operands as they came."""
+    class QuantizedTensor:
+        def dequantize(self):
+            return torch.full((3, 4), 2.0)
+
+    own: list = []
+    monkeypatch.setattr(torch.nn.functional, "linear", lambda *call: own.append(call))
+    ones, quantized = torch.ones(1, 5, 4), QuantizedTensor()
+    with monkeypatch.context() as inner:
+        run_linears_in_single_steps(inner)
+        assert torch.equal(torch.nn.functional.linear(ones, quantized), torch.full((1, 5, 3), 8.0))
+        assert torch.equal(torch.nn.Linear(4, 3, bias=False).requires_grad_(False)(0 * ones), torch.zeros(1, 5, 3))
+    assert not own
+    run_linears_in_single_steps(monkeypatch, but_quantized=True)
+    assert torch.equal(torch.nn.functional.linear(ones, torch.ones(3, 4)), torch.full((1, 5, 3), 4.0))
+    assert not own
+    torch.nn.functional.linear(ones, quantized)
+    assert own == [(ones, quantized, None)]
 
 
 # (batch, the rows a rank holds, heads, head dimension): shapes like those the

@@ -1096,9 +1096,9 @@ function replaces rather than stacks on a repeat call.
    reference ([VALIDATION.md](VALIDATION.md#campaign-k-cfg2)).
    `tests/test_krea2_comfy_exactness.py` builds comfy's own `SingleStreamDiT`
    and shows that every joint and text attention and every text Linear gets
-   stock's operands, and that each rank's output equals stock's, on a CPU whose
-   GEMM gives a row the same bits at either row count; on another CPU the test
-   gives every row a GEMM of its own.
+   stock's operands, and that each rank's output equals stock's, on any CPU:
+   its Linears run without the CPU's GEMM, which on some x86 processors rounds
+   a row differently at another row count.
    The joint blocks' Linears and the final layer still run on local rows (4665
    of 9329 per rank for the shipped 1536 canvas and 113-token prompt), and the
    measured latents show they keep stock's bits at those row counts.
@@ -1356,8 +1356,8 @@ function replaces rather than stacks on a repeat call.
    the NVFP4 native-view and mixed NVFP4 files read identical both ways.
    A real-ComfyUI test runs the stock model and the two-rank forward and
    finds the kernel operands, the wrapped Linear operands and the output
-   equal to stock's, on a CPU as in Krea2's test above, with the same stand-in
-   on another. On the GPU the image GEMMs at half rows keep stock's bits at the
+   equal to stock's, on any CPU, with Linears as in Krea2's test above. On the
+   GPU the image GEMMs at half rows keep stock's bits at the
    measured canvases; Edit graphs with reference latents have not been measured.
 
    Performance cost (not timed), pure Ulysses only. Per block per model call: four text

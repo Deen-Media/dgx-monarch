@@ -16,16 +16,15 @@ all six text Linears are wrapped, because the three `add_*` projections share
 one input; and the output equals stock's with a max abs difference of 0.0.
 
 The image-stream Linears and the quantized text Linears run on a rank's rows,
-so the kernel operands and the output can equal stock's only under a GEMM that
-gives a row the same bits at both row counts. Not every CPU has one: on some
-x86 processors MKL rounds a row differently in a call of few rows, or in the
-last rows of a call. So every case first asks this CPU's GEMM, at its own row
-counts and through the Linears it runs, quantized ones included (`hold_row_bits`
-in tests/gemm_layout_helpers.py). Where the bits stay, that GEMM runs. Where
-they do not, stock and ranks both run every Linear one row at a time. No check
-is loosened or skipped for it.
+so the kernel operands and the output can equal stock's only under a Linear that
+gives a row the same bits at both row counts. A CPU's GEMM may not: on some x86
+processors MKL rounds a row differently in a call of few rows, or in the last
+rows of a call. So stock and ranks both run every Linear, quantized ones
+included, with no GEMM at all (`linear_in_single_steps` in
+tests/gemm_layout_helpers.py). No check is loosened or skipped for it, and one
+more case runs this CPU's own GEMMs and holds the output to float rounding.
 
-Under either one the output check alone cannot see the text-row departure; the
+The output check alone cannot see the text-row departure; the
 Linear operand check is what fails without the full-row text projections. The
 image-stream Linears still run on this rank's rows until a GPU probe shows
 whether that is exact; the test pins it, so wrapping them must update the test.
@@ -48,12 +47,7 @@ from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, option
 from dgx_monarch.adapters import base, chroma_text, mage_flow
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.mage_flow import MageFlowAdapter
-from gemm_layout_helpers import (
-    a_gemm_of_one_row_at_a_time,
-    a_gemm_of_these_rows_rounds_apart,
-    hold_row_bits,
-    shard,
-)
+from gemm_layout_helpers import run_linears_in_single_steps, within_rounding
 from test_flux_pad_exclusion import _LOCAL, _Harness, _install_stubs, _rank
 
 WORLD = 2
@@ -283,21 +277,12 @@ def _image_rows(grid, references):
     return grid[0] * grid[1] + sum(h * w for h, w in REFERENCE_GRIDS[references])
 
 
-def _hold_row_bits(monkeypatch, comfy, family, state, batch, text_rows, image_rows, quantized):
-    """Ask the GEMM through the Linears of a model of its own, so that no record of the case counts them."""
-    model = _model(comfy, family, state)
-    image, text = ([_linear(block, path) for block in model.transformer_blocks for path in paths]
-                   for paths in (SHARDED_IMAGE, quantized))
-    hold_row_bits(monkeypatch, batch, (image, (image_rows, shard(image_rows, WORLD))),
-                  (text, (text_rows, shard(text_rows, WORLD))))
-
-
 def _check(monkeypatch, comfy, text_rows, grid, batch, references, *, mask=False,
            family="dense", quantized=()):
     inputs = _inputs(text_rows, grid, batch, references, mask)
     state = _state(comfy, quantized)
     image_rows = _image_rows(grid, references)
-    _hold_row_bits(monkeypatch, comfy, family, state, batch, text_rows, image_rows, quantized)
+    run_linears_in_single_steps(monkeypatch)
     with torch.no_grad():
         stock, expected, stock_calls, func = _stock(comfy, family, inputs, state)
     models, outputs, harness = _sharded(
@@ -406,26 +391,22 @@ def test_a_quantized_text_linear_keeps_its_shard(
            quantized=QUANTIZED_TEXT)
 
 
+def test_no_claim_rests_on_this_cpus_gemm(monkeypatch, comfy_mage):
+    """A GEMM that refuses every call: no Linear of stock or of a rank asks it."""
+    def refused(*_args, **_kwargs):
+        raise AssertionError("a Linear ran this CPU's GEMM")
+
+    monkeypatch.setattr(torch.nn.functional, "linear", refused)
+    _check(monkeypatch, comfy_mage, 5, (3, 5), 1, 1, family="mixed", quantized=QUANTIZED_TEXT)
+
+
 @pytest.mark.parametrize("batch", [1, 2])
-@pytest.mark.parametrize("side", ["stock", "rank"])
-@pytest.mark.parametrize("stream,quantized", [("image", ()), ("image", QUANTIZED_TEXT), ("text", QUANTIZED_TEXT)],
-                         ids=["image", "image, quantized text", "quantized text"])
-def test_the_claims_hold_on_a_cpu_whose_gemm_rounds_with_the_row_count(
-    monkeypatch, comfy_mage, stream, quantized, side, batch
-):
-    """Such a CPU on any CPU: its GEMM gives other bits at the rows one side
-    runs a stream at. The probe must see it, and every check must then hold."""
-    rows = 5 if stream == "text" else _image_rows((3, 5), 1)
-    drifting = a_gemm_of_these_rows_rounds_apart(
-        a_gemm_of_one_row_at_a_time(torch.nn.functional.linear),
-        {batch * (rows if side == "stock" else shard(rows, WORLD))})
-    monkeypatch.setattr(torch.nn.functional, "linear", drifting)
-    _check(monkeypatch, comfy_mage, 5, (3, 5), batch, 1, family="mixed", quantized=quantized)
-    assert torch.nn.functional.linear is not drifting
-
-
-def test_a_gemm_that_keeps_a_rows_bits_is_the_one_that_runs(monkeypatch, comfy_mage):
-    keeping = a_gemm_of_one_row_at_a_time(torch.nn.functional.linear)
-    monkeypatch.setattr(torch.nn.functional, "linear", keeping)
-    _check(monkeypatch, comfy_mage, 5, (3, 5), 2, 1, family="mixed", quantized=QUANTIZED_TEXT)
-    assert torch.nn.functional.linear is keeping
+@pytest.mark.parametrize("quantized", [(), QUANTIZED_TEXT], ids=["unquantized", "quantized text"])
+def test_this_cpus_own_gemms_give_stocks_output_to_rounding(monkeypatch, comfy_mage, quantized, batch):
+    inputs = _inputs(5, (3, 5), batch, 1, False)
+    state = _state(comfy_mage, quantized)
+    with torch.no_grad():
+        _reference, expected, stock_calls, func = _stock(comfy_mage, "mixed", inputs, state)
+    _models, outputs, _harness = _sharded(
+        monkeypatch, comfy_mage, "mixed", inputs, state, func, stock_calls)
+    assert all(within_rounding(out, expected) for out in outputs)
