@@ -31,7 +31,12 @@ def build_parser(commands: Mapping[str, Command]) -> argparse.ArgumentParser:
         "version", help="print the dgx-monarch version and its torchmonarch pin"
     ).set_defaults(func=commands["version"])
     diagnostics = sub.add_parser("diagnostics", help="capture bounded sanitized telemetry without changing runtime state")
-    diagnostics.add_argument("--host", default=None, help="existing ComfyUI HOST:PORT, the port required")
+    diagnostics.add_argument(
+        "--host",
+        default=None,
+        help="existing ComfyUI HOST:PORT, the port required (default: a local driver, your account's first, then one "
+        "with a live mesh; else 127.0.0.1:8188)",
+    )
     diagnostics.add_argument("--duration-s", type=float, default=30, help="capture window, 0.1-300 seconds")
     diagnostics.add_argument("--max-events", type=int, default=4096, help="maximum retained phase events, 1-20000")
     diagnostics.add_argument("--max-bytes", type=int, default=1048576, help="artifact byte limit, 65536-8388608")

@@ -11,6 +11,7 @@ from collections.abc import Iterable
 
 from . import loopback_http
 from .comfy_processes import (
+    _starting_comfy_candidate,
     argv_flag,
     argv_port,
     command_lines,
@@ -122,8 +123,9 @@ def find_comfy_ports() -> ComfyAddresses:
     (pid None unless found), even without psutil."""
     mine, theirs = ComfyAddresses(), ComfyAddresses()
     served: set[str] = set()
-    server: dict[str, bool] = {}  # whether this account runs the process that was seen to serve there
-    hinted: dict[str, bool] = {}  # the same for an address no process was seen to serve: one of its own is enough
+    # Whether this account runs a process that was seen to serve there; of several, one of its own is enough.
+    server: dict[str, bool] = {}
+    hinted: dict[str, bool] = {}  # the same for an address no process was seen to serve
     unheard: dict[int, str | None] = {}  # ComfyUI processes not seen to listen where their flags say
     try:
         import psutil
@@ -134,16 +136,22 @@ def find_comfy_ports() -> ComfyAddresses:
                 continue
             pid = process.info.get("pid")
             itself = runs_comfy(args, pid)
-            if not itself and not looks_like_comfy(args):
+            named = itself or looks_like_comfy(args)
+            if not named and not _starting_comfy_candidate(args):
                 continue
+            own = same_user(process)  # before the sockets, whose read skips a process that has ended by then
             try:
                 port, listening = argv_port(args), listening_ports(psutil, process)
             except ProcessLookupError:
                 continue
-            own = same_user(process)
+            if not named:
+                # Another account's ``python main.py``, its folder hidden too, may be the ComfyUI on a fixed port.
+                if listening is None and not own and (flagged := _flag_address(args)) in _ALWAYS_ASKED:
+                    hinted.setdefault(flagged, False)
+                continue
             if listening and port in listening:
                 address = _own_address(listening[port], port)
-                mine[address], server[address] = pid, own
+                mine[address], server[address] = pid, own or server.get(address, False)
                 served.add(address)
                 continue
             opened = [f"127.0.0.1:{other}" for other in listening or ()]

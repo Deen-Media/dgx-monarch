@@ -5502,8 +5502,10 @@ runs. The other commands ask another account's only on port 8188 or 8191 of
 127.0.0.1, so on any other port its state does not show in your `dgxm status`
 or `dgxm doctor`. An account that may read those sockets, such as root, is
 shown it on every port. `gate`, `top` and `diagnostics` take another account's
-only when none of yours answers; under `sudo`, yours are root's. Name any other
-with `--host`.
+only when none of yours answers; under `sudo`, yours are root's. On port 8188
+and 8191 of 127.0.0.1 a ComfyUI counts as yours when no process shows whose it
+is, and another account's `python main.py` set to that port counts as the one
+there. Name any other with `--host`.
 
 When the process list cannot be read, or holds a process whose command line
 your account may not read, plain `dgxm update` prints a note that names the

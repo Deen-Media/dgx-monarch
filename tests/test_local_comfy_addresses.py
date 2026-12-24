@@ -40,6 +40,10 @@ class Denied(Exception):
     """psutil.AccessDenied."""
 
 
+class Gone(Denied):
+    """psutil.NoSuchProcess."""
+
+
 def comfy(pid, sockets, *flags, method="net_connections", uid=None, argv=("python", "/srv/ComfyUI/main.py"),
           cwd="/", parents=()):
     """A ComfyUI process whose LISTEN sockets are ``(ip, port)`` pairs, or an error to raise on the read.
@@ -78,7 +82,7 @@ def running(monkeypatch):
                     **process.info, "cmdline": ad_value if command is None else command}})
 
         monkeypatch.setitem(sys.modules, "psutil", SimpleNamespace(
-            CONN_LISTEN="LISTEN", Error=Denied, AccessDenied=Denied, process_iter=process_iter,
+            CONN_LISTEN="LISTEN", Error=Denied, AccessDenied=Denied, NoSuchProcess=Gone, process_iter=process_iter,
             Process=lambda pid: next(process for process in processes if process.info["pid"] == pid)))
 
     return install
@@ -278,6 +282,90 @@ def test_gate_takes_the_driver_of_this_account(running, serving, processes, driv
     assert chosen == 8189 or not unread or not [path for address, path in asked if address == "127.0.0.1:8189"]
 
 
+def gated(running, serving, processes, drivers):
+    """The port of the driver that ``dgxm gate`` takes, with these ports answering, each with its live Workers."""
+    running(*processes)
+    asked = serving({f"127.0.0.1:{port}": workers for port, workers in drivers.items()})
+    assert cli.main(["gate"]) == 2
+    return [int(address.rpartition(":")[2]) for address, path in asked if path.startswith("history")]
+
+
+@pytest.mark.parametrize("make", [
+    lambda pid, uid: comfy(pid, [("127.0.0.1", 8189)], "--port", "8189", uid=uid),
+    lambda pid, uid: comfy(pid, [("127.0.0.1", 8189)], "--port", "9000", uid=uid),
+    lambda pid, uid: SimpleNamespace(**{**vars(contained(uid)), "pid": pid, "info": {**contained(uid).info, "pid": pid}}),
+], ids=["served", "another open port", "in a container"])
+@pytest.mark.parametrize("owners", [(os.geteuid(), ANOTHER), (ANOTHER, os.geteuid())], ids=["mine first", "theirs first"])
+def test_an_address_that_two_accounts_name_is_mine_in_either_order(running, serving, make, owners):
+    named = [make(pid, uid) for pid, uid in enumerate(owners, 2)]
+    assert gated(running, serving, [mine_on(8195), *named], {8195: 0, 8189: 1}) == [8189]
+
+
+PLAIN = ("python", "main.py")
+IN_APP = ("python", "/app/main.py")
+
+
+@pytest.mark.parametrize(("argv", "flags", "port"), [
+    (PLAIN, (), 8188), (PLAIN, ("--lowvram",), 8188), (IN_APP, (), 8188), (IN_APP, ("--listen", ANY), 8188),
+    (IN_APP, ("--port", "8191"), 8191),
+    # One that a debugger starts: its command line names ComfyUI, but it does not show as ComfyUI itself.
+    (("python", "-m", "pdb", "/srv/ComfyUI/main.py"), ("--port", "8191"), 8191),
+])
+def test_another_accounts_comfyui_that_shows_a_command_line_alone_comes_after_mine(running, serving, argv, flags, port):
+    theirs = comfy(77, Denied(), *flags, argv=argv)
+    assert gated(running, serving, [mine_on(8195), theirs], {8195: 0, port: 1}) == [8195]
+    assert gated(running, serving, [theirs], {port: 0}) == [port]
+    assert gated(running, serving, [mine_on(8195), mine_on(port), theirs], {8195: 0, port: 1}) == [port]
+
+
+@pytest.mark.parametrize("beside", [
+    comfy(77, Denied(), "--port", "9000", argv=IN_APP),
+    comfy(77, Denied(), "--port", "0", argv=IN_APP),
+    comfy(77, Denied(), "--listen", "192.0.2.10", argv=IN_APP),
+    comfy(77, Denied(), argv=("vim", "main.py")),
+    comfy(77, Denied(), argv=PLAIN, uid=os.geteuid()),
+    comfy(77, [], argv=PLAIN, uid=ANOTHER),  # its folder can be read, and holds no ComfyUI
+], ids=["another port", "any free port", "another address", "an editor", "mine", "another program"])
+def test_a_process_that_is_not_the_one_on_8188_leaves_it_mine(running, serving, beside):
+    """No process shows for the driver on 8188, as for one in a container of mine."""
+    assert gated(running, serving, [mine_on(8195), beside], {8195: 0, 8188: 1}) == [8188]
+    found = comfy_ports.find_comfy_ports()
+    assert found.foreign <= set(found)
+
+
+def ending(process, reads):
+    """The same process, which ends after that many reads of its account and its sockets."""
+    left = [reads]
+
+    def alive(read):
+        def answer(*args, **kwargs):
+            left[0] -= 1
+            if left[0] < 0:
+                raise Gone
+            return read(*args, **kwargs)
+        return answer
+
+    return SimpleNamespace(**{**vars(process), "uids": alive(process.uids),
+                              "net_connections": alive(process.net_connections)})
+
+
+@pytest.mark.parametrize("reads", [0, 1, 2])
+@pytest.mark.parametrize(("argv", "port"), [(("python", "/srv/ComfyUI/main.py"), 8195), (PLAIN, 8188)])
+def test_a_process_of_mine_that_ends_during_the_scan_makes_no_address_foreign(running, serving, reads, argv, port):
+    """A helper that ComfyUI forked has its command line and its open port. A plain one names no ComfyUI."""
+    flags = () if port == 8188 else ("--port", str(port))
+    served = [mine_on(8195)]
+
+    def helper():
+        return ending(comfy(2, [("127.0.0.1", port)], *flags, argv=argv, parents=served), reads)
+
+    running(helper())
+    assert not comfy_ports.find_comfy_ports().foreign
+    other = 8188 if port == 8195 else 8195
+    theirs = [comfy(77, Denied())] if other == 8188 else []
+    assert gated(running, serving, [*served, helper(), *theirs], {port: int(port == 8188), other: int(other == 8188)}) == [port]
+
+
 @pytest.mark.parametrize("theirs", [READ, contained(ANOTHER)], ids=["served", "in a container"])
 def test_status_and_doctor_still_see_a_driver_of_another_account_that_can_be_read(running, serving, theirs):
     """`sudo dgxm status` and doctor show the user's driver on a custom port. Only the order of gate and top looks at
@@ -320,7 +408,7 @@ def test_the_account_of_a_process_that_can_be_read_changes_the_order_alone(runni
     assert seen[0] == seen[1] and not seen[0][3]
 
 
-@pytest.mark.parametrize("command", ["gate", "top"])
+@pytest.mark.parametrize("command", ["gate", "top", "diagnostics"])
 def test_the_help_gives_the_order_a_driver_is_chosen_in(capsys, command):
     with pytest.raises(SystemExit):
         cli.main([command, "--help"])
