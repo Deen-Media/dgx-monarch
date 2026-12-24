@@ -95,12 +95,12 @@ def loops(tmp_path, monkeypatch):
             child.send_signal(signal.SIGSTOP)
         return child
 
-    def pids() -> list[int]:
-        found = subprocess.run(["pgrep", "-f", "--", f"--address {host.address}( |$)"], capture_output=True, text=True)
+    def pids(at: HostConfig = host) -> list[int]:
+        found = subprocess.run(["pgrep", "-f", "--", f"--address {at.address}( |$)"], capture_output=True, text=True)
         return [int(pid) for pid in found.stdout.split()]
 
-    def listening() -> bool:
-        table, endpoint = _proc_listener_target(host.address)
+    def listening(at: HostConfig = host) -> bool:
+        table, endpoint = _proc_listener_target(at.address)
         rows = [line.split() for line in Path(table).read_text().splitlines()]
         return any(row[1] == endpoint and row[3] == "0A" for row in rows)
 
@@ -227,6 +227,59 @@ def test_an_install_starts_its_unit_once_the_old_loop_is_gone(loops, capsys):
     bound = lifecycle_scripts.INSTALL_RUN_TIMEOUT_S
     assert loops.timeouts[-1] == bound
     assert f"  worker: installing the unit and starting it (can take up to {bound} s)\n" in capsys.readouterr().out
+
+
+def test_a_second_install_moves_the_running_unit_to_its_new_address(loops, tmp_path, capsys):
+    """No loop search for the new address finds the old loop, so only the manager can end it.
+
+    This manager keeps what it started: a start changes nothing while the unit
+    runs, a stop ends its loop, and only then does a start read the unit file.
+    """
+    calls = loops.with_unit()
+    unit = tmp_path / "home/.config/systemd/user/dgxm-worker.service"
+    loop, tools = tmp_path / "loop-pid", tmp_path / "bin"
+    recorded = (tools / "systemctl").read_text().replace("*) worker-python ", "*) : worker-python ")
+    _tool(tools, "recorded-systemctl", recorded.split("\n", 1)[1])
+    _tool(tools, "systemctl", f"""
+case " $* " in *" stop "*|*" restart "*)
+  if [ -s "{loop}" ]; then
+    kill "$(cat "{loop}")" 2>/dev/null
+    while kill -0 "$(cat "{loop}")" 2>/dev/null; do sleep 0.05; done
+    rm -f "{loop}"
+  fi;; esac
+case " $* " in *" start "*|*" restart "*)
+  if [ ! -s "{loop}" ]; then
+    address=$(grep '^ExecStart=' "{unit}" | grep -o 'tcp://[0-9.]*:[0-9]*' | head -n 1)
+    worker-python -m dgx_monarch.cli.worker_loop --address "$address" >/dev/null 2>&1 </dev/null &
+    echo $! > "{loop}"
+  fi;; esac
+exec recorded-systemctl "$@"
+""")
+    [first] = loops.config.hosts
+    host, _, port = first.address.rpartition(":")
+    second = replace(first, address=f"{host}:{int(port) + 1}")
+    moved = replace(loops.config, hosts=(second,))
+    try:
+        assert lifecycle.install_systemd(loops.config) is True, capsys.readouterr().out
+        old = int(loop.read_text())
+        assert loops.listening(first) and not loops.listening(second)
+
+        assert lifecycle.install_systemd(moved) is True, capsys.readouterr().out
+        assert "worker: systemd unit active" in capsys.readouterr().out
+        assert int(loop.read_text()) != old and not loops.pids(first)
+        assert loops.listening(second) and not loops.listening(first)
+        assert second.address in unit.read_text() and first.address not in unit.read_text()
+        assert calls.read_text().split().count("restart") == 2
+
+        # The same address once more replaces the loop and leaves one of everything.
+        before = int(loop.read_text())
+        assert lifecycle.install_systemd(moved) is True, capsys.readouterr().out
+        assert loops.pids(second) == [int(loop.read_text())] != [before]
+        assert loops.listening(second) and not loops.pids(first)
+        assert [path.name for path in unit.parent.iterdir() if path.is_file()] == [unit.name]
+    finally:
+        for pid in loops.pids(second):
+            os.kill(pid, signal.SIGKILL)
 
 
 def test_an_install_leaves_the_units_own_stuck_loop_to_systemd(loops, monkeypatch, capsys):

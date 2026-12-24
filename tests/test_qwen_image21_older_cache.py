@@ -354,6 +354,30 @@ def run(comfy_modules, monkeypatch):  # noqa: F811
     return make
 
 
+@pytest.mark.parametrize("negative_rows", [9, 5], ids=["one-call", "a-call-a-rank"])
+@pytest.mark.parametrize("options", [CPU, AUTO, OFF], ids=["cpu", "auto", "off"])
+def test_several_images_in_one_latent_render_as_on_one_gpu(run, comfy_modules, options, negative_rows):  # noqa: F811
+    """The pair splits the two sides of the guidance, never the images of a latent, which
+    attend to each other: every step gives one GPU's images."""
+    if not hasattr(_qwen21(comfy_modules), "target_embeddings"):
+        pytest.skip("this ComfyUI makes one image in a Qwen Image 2.1 latent")
+    render = run(options, [[_text(9, 1), {}]], [[_text(negative_rows, 2), {}]])
+    render.latents = [torch.randn(1, 64, 3, 4, 6, generator=torch.Generator().manual_seed(40 + step))
+                      for step in range(len(SIGMAS))]
+    stock, stopped = render.one_gpu()
+    assert stopped is None and len(stock) == len(SIGMAS)
+    assert stock[0][0].shape == (2, *render.latents[0].shape)
+    ranks = render.two_ranks(lambda _step: True, lambda _step: True)
+    assert [error for _done, error in ranks] == [None, None]
+    assert [len(done) for done, _error in ranks] == [len(SIGMAS)] * 2
+    _same_steps(ranks, stock, calls=False)
+
+    # The images do depend on each other, so a cut between them would show above.
+    joint, render.latents = render.latents, [latent[:, :, 0] for latent in render.latents]
+    alone, _stopped = render.one_gpu()
+    assert joint[0].ndim == 5 and not torch.allclose(stock[0][0][:, :, :, 0], alone[0][0], rtol=1e-3, atol=1e-5)
+
+
 @pytest.mark.parametrize("without_room", [0, 1])
 @pytest.mark.parametrize("nvfp4", [False, True], ids=["plain", "nvfp4"])
 @pytest.mark.parametrize("negative_rows", [9, 5], ids=["one-call", "a-call-a-rank"])

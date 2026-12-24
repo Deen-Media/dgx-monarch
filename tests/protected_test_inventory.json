@@ -3252,6 +3252,7 @@
       "test_another_fault_keeps_its_own_error": "52d6fc4c6170a69e",
       "test_ranks_that_share_no_exchange_choose_alone": "f69d2c7b0fdb4452",
       "test_room_on_one_box_renders_as_one_gpu": "4d9eb6a31b717508",
+      "test_several_images_in_one_latent_render_as_on_one_gpu": "6f688f6125533a78",
       "test_sharded_weights_keep_the_ranks_block_calls_alike": "f598657c62c0ab40",
       "test_sharded_weights_take_one_answer_over_the_world": "4a5ba7e1b5a69bc9",
       "test_the_cfg_pair_takes_the_lower_state_of_the_two": "29f295e2316221df",
