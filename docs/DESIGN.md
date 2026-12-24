@@ -2273,8 +2273,8 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
 
   The census reads the instructions that Python compiled the code to, and
   each minor version of Python compiles to other ones. So a decode splits on
-  Python 3.12 only: `vae_decode_pythons.PROVEN` lists the versions on which
-  every case of this check is proven. The driver asks that list before it
+  Python 3.11 and 3.12 only: `vae_decode_pythons.PROVEN` lists the versions on
+  which every case of this check is proven. The driver asks that list before it
   looks for a mesh, and a Worker before it loads the VAE. On any other
   version, one newer than this release included, the decode stays on the
   driver. A Worker whose minor version is not the driver's declines too.
@@ -2285,7 +2285,11 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   the list of what it can follow is closed (`vae_decode_instructions.py`): an
   instruction, an argument of one that does many things, or a kind of constant
   that the list does not name keeps the decode on the driver, and the reason
-  names it.
+  names it. On Python 3.11 a comprehension is a function of its own; the
+  census follows it where it stands (`vae_decode_comprehension.py`), so it
+  finds there what it finds on 3.12. `tests/test_vae_decode_small_decoders.py`
+  holds decoders of a few lines of Python, runs each, and compares what the
+  run changed with what the census said.
 
   A function from outside ComfyUI, torch and the few libraries the census
   trusts is never compared: it keeps the decode on the driver
@@ -6379,6 +6383,10 @@ dgx-monarch/
 │   │                          #   (stdlib leaf)
 │   ├── vae_decode_instructions.py # the closed list of Python instructions the
 │   │                          #   census can follow (stdlib leaf)
+│   ├── vae_decode_comprehension.py # a comprehension on Python 3.11, followed
+│   │                          #   where it stands (stdlib leaf)
+│   ├── vae_decode_writes.py   # whether a decoder changes or keeps a buffer or
+│   │                          #   a weight of its own (stdlib leaf)
 │   ├── vae_decode_instance.py # a decoder object's own attributes, read without
 │   │                          #   running its code (stdlib leaf)
 │   ├── vae_decode_process.py  # memory and transfer settings that only one of

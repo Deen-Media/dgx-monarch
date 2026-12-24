@@ -1,6 +1,7 @@
 """Trace the stock CPU unit of every supported video decoder with generated weights."""
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 from types import FunctionType, ModuleType, SimpleNamespace
@@ -992,8 +993,9 @@ def _missing(called, covered):
     if (type(check) is FunctionType and check.__module__ == target and check.__globals__ is vars(module)
             and check.__qualname__ == "_validate_param_error"):
         installed = check.__code__
-    unseen = {name for identity, (body, name) in called.items() if identity not in covered
-              and not (body is installed and name == target + "._validate_param_error")}
+    # On Python 3.11 a comprehension is a function of its own, so it is named by the function that it stands in.
+    unseen = {re.sub(r"(\.<locals>|\.<(list|set|dict)comp>)+$", "", name) for identity, (body, name) in called.items()
+              if identity not in covered and not (body is installed and name == target + "._validate_param_error")}
     return unseen - _MEMORY - _RESHAPE - _KERNELS
 
 

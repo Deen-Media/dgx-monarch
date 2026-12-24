@@ -10,6 +10,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .vae_decode_code import NoCensus, _Reader, unwrapped
+from .vae_decode_comprehension import comprehension_cells
 from .vae_decode_declarations import is_inplace_attr, is_native_tensor_mutator
 from .vae_decode_reads import is_plain_module, reviewed_use
 from .vae_decode_stock import is_store_callable
@@ -245,13 +246,14 @@ def param_keys(
     return keys
 
 
-def _is_isinstance_arg2(ns: dict[str, Any], ops: list[dis.Instruction], i: int, j: int) -> bool:
+def _is_isinstance_arg2(ns: dict[str, Any], ops: list[dis.Instruction], i: int, j: int, cells: frozenset[str]) -> bool:
     if "isinstance" in ns or j + 1 >= len(ops) or ops[j + 1].opname != "CALL" or ops[j + 1].arg != 2:
         return False
     for k in range(i - 1, max(-1, i - 8), -1):
         if ops[k].opname in ("LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS") and ops[k].argval == "isinstance":
             return True
-        if ops[k].opname not in ("LOAD_FAST", "LOAD_FAST_BORROW", "LOAD_FAST_CHECK", "LOAD_ATTR", "BINARY_SUBSCR", "LOAD_CONST"):
+        if (ops[k].opname not in ("LOAD_FAST", "LOAD_FAST_BORROW", "LOAD_FAST_CHECK", "LOAD_ATTR", "BINARY_SUBSCR", "LOAD_CONST")
+                and not (ops[k].opname == "LOAD_DEREF" and ops[k].argval in cells)):
             return False
     return False
 
@@ -275,7 +277,7 @@ def _passed_owner_attrs(all_fns: Sequence[types.FunctionType]) -> set[str]:
                         j += 1
                         v = (vars(v).get(ops[j].argval) if is_plain_module(v)
                              else mro_member(v, ops[j].argval) if issubclass(type(v), type) else None)
-                    if (is_plain_module(v) or issubclass(type(v), type)) and not _is_isinstance_arg2(ns, ops, i, j):
+                    if (is_plain_module(v) or issubclass(type(v), type)) and not _is_isinstance_arg2(ns, ops, i, j, comprehension_cells(code)):
                         attrs.update(vars(v).keys() if is_plain_module(v) else (k for b in vars(type)["__mro__"].__get__(v) for k in vars(type)["__dict__"].__get__(b)))
                     i = j + 1
                     continue

@@ -1,0 +1,470 @@
+"""Small decoders that show what the check of a decoder's code finds, and what it must not miss (no ComfyUI).
+
+Each is the body of a block's ``forward`` in a few lines. Its test asks the check about it, and then runs it and looks
+whether the decoder's buffer, its weight or anything around them changed. A decoder that changes one must be refused, on
+every Python that a decode splits on, and one that only reads should pass.
+"""
+from __future__ import annotations
+
+import sys
+import warnings
+
+import pytest
+import torch
+
+from dgx_monarch.vae_decode_census import census
+from dgx_monarch.vae_decode_code import NoCensus
+from vae_decode_small_decoders import module, vae
+from vae_decode_witness import stand_ins as stand_ins
+
+HELPERS = """
+TABLE = [2, 3]
+NAMES = {'a': 2}
+FROZEN = frozenset({1, 2})
+FROZEN_S = frozenset({'a', 'b'})
+KEEP = []
+
+class Ctx:
+    def __init__(self, t):
+        self.t = t
+    def __enter__(self):
+        return self.t
+    def __exit__(self, *a):
+        return None
+
+def h(t):
+    yield 1
+    return t
+
+class Kind:
+    pass
+
+def bump(t):
+    t.add_(1)
+    return t
+
+class Keeper:
+    def put(t, u=None):
+        t.add_(1)
+    def take(self, u):
+        return 1
+
+def hand(t, k):
+    k.put(t)
+
+def same(t, k):
+    return k.take(k, t)
+
+class Mis(dict):
+    def __missing__(self, k):
+        k.add_(1)
+
+class HashT:
+    def __hash__(self):
+        return 1
+
+def pick(t):
+    return sum([t * i for i in range(2)])
+
+def pickadd(t):
+    return [t.add_(1) for i in range(2)]
+
+def pickret(t):
+    return [t for i in range(2)]
+
+def peek(t):
+    sys._getframe().f_locals['t'].add_(1)
+
+def peek2():
+    sys._getframe(1).f_locals['t'].add_(1)
+
+def current():
+    sys.exc_info()[1].args[0].add_(1)
+
+class Seq:
+    def __getitem__(self, i):
+        return torch.ones(4)[i]
+
+class Acc:
+    def __init__(self):
+        self.total = 0
+    def __iadd__(self, o):
+        self.total = self.total + o
+        return self
+
+class Vec:
+    def __add__(self, o):
+        return o * 2
+
+class Cache:
+    def __init__(self):
+        self.d = {}
+    def __setitem__(self, k, v):
+        self.d[k] = v
+    def __getitem__(self, k):
+        return self.d[k]
+
+class Mut:
+    def __add__(self, o):
+        o.add_(1)
+        return 1
+    __radd__ = __getitem__ = __contains__ = __eq__ = __lt__ = __iadd__ = __delitem__ = __add__
+    __hash__ = None
+    def __setitem__(self, k, v):
+        (k if k is not 0 else v).add_(1)
+    def __setattr__(self, k, v):
+        v.add_(1)
+
+def seen(e, x):
+    return x * len(str(e))
+
+class Reg:
+    def __init_subclass__(cls, t):
+        t.add_(1)
+
+def through(t):
+    f = lambda: t
+    f.__closure__[0].cell_contents.add_(1)
+
+def through2(t):
+    f = lambda: t.add_(1)
+    f()
+
+def through3(t):
+    f = lambda v: v * t
+    return f(2)
+
+class ACtx:
+    async def __aenter__(self):
+        return bump
+    async def __aexit__(self, *a):
+        return None
+
+class Box:
+    @staticmethod
+    def of(t):
+        b = Box()
+        b.t = t
+        return b
+    def __enter__(self):
+        return self.t
+    def __exit__(self, *a):
+        return None
+
+class Neg(Box):
+    @staticmethod
+    def of(t):
+        b = Neg()
+        b.t = t
+        return b
+    def __neg__(self):
+        return self.t
+
+def grow(h, x):
+    h.append(1)
+    return x
+"""
+# These only read, and the check says so. In a decoder whose name starts with w_ something else is written to, a tensor
+# that the block made, so there the check also turns down a buffer that it cannot follow to its end.
+READ = {
+    "idx_read": "return x + self.counter[0]",
+    "slice_read": "return x + self.counter[0:1]",
+    "comp_read": "t = self.counter\nreturn x + sum([x * t[i] for i in range(2)])",
+    "comp_read_stack": "t = self.counter\nreturn x + torch.stack([t[i] * 2 for i in range(2)]).sum()",
+    "comp_set": "t = self.counter\nreturn x + len({t.shape[i] for i in range(1)})",
+    "comp_dict": "t = self.counter\nreturn x + {i: t[i] * 2 for i in range(2)}[0]",
+    "comp_two_cells": "t = self.counter\nu = x * 2\nreturn x + sum([u * t[i] for i in range(2)])",
+    "comp_tern": "t = self.counter\nreturn x + sum([t[i] * 2 for i in (range(2) if x.ndim else range(1))])",
+    "comp_if": "t = self.counter\nreturn x + sum([t[i] * 2 for i in range(2) if i])",
+    "comp_nested": "t = self.counter\nreturn x + sum([sum([t[i] * j for j in range(2)]) for i in range(2)])",
+    "comp_two_for": "t = self.counter\nreturn x + sum([t[i] * j for i in range(2) for j in range(2)])",
+    "comp_iter_buf": "return x + sum([c * 2 for c in self.counter])",
+    "comp_iter_method": "return x + sum([c * 2 for c in self.counter.unbind()])",
+    "comp_self": "return x + sum([self.counter[i] * 2 for i in range(2)])",
+    "comp_plain": "s = x * 2\nreturn x + sum([s * i for i in range(2)])",
+    "comp_module": "h = x\nreturn sum([b(h) for b in self.blocks])",
+    "comp_walrus_plain": "y = [(w := x * i) for i in range(2)]\nreturn w + y[0]",
+    "comp_late": "t = x\nr = sum([t * i for i in range(2)])\nt = self.counter\nreturn x + r",
+    "lam_ret": "t = self.counter\nreturn lambda: t",
+    "lam_call": "t = self.counter\nreturn x + (lambda: t)()",
+    "def_nonlocal": "t = self.counter\ndef f():\n    nonlocal t\n    t = x\nf()\nreturn x + t",
+    "gen_sum": "t = self.counter\nreturn x + sum(t[i] for i in range(2))",
+    "gen_list": "t = self.counter\nreturn x + list(t * i for i in range(2))[0]",
+    "lam_and_comp": "t = self.counter\nf = lambda: t\nreturn x + sum([t[i] for i in range(2)])",
+    "isinst": "return x if isinstance(x, Kind) else x * 2",
+    "isinst_cell": "return x if isinstance(x, Kind) else sum([x * i for i in range(2)])",
+    "table_const": "return x * TABLE[0]",
+    "table_big": "return x * TABLE[300 - 299]",
+    "table_dict": "return x * NAMES['a']",
+    "table_in": "return x if 1 in FROZEN else x * 2",
+    "table_in_str": "return x if 'a' in FROZEN_S else x * 2",
+    "import_abs": "from comfy.ldm.wan._small_other import factor\nreturn x * factor",
+    "import_rel": "from ._small_other import factor\nreturn x * factor",
+    "import_rel_fn": "from ._small_other import scale\nreturn scale(x)",
+    "cls_list_if": "return x if self.hooks else x * 2",
+    "cls_list_not": "return x if not self.hooks else x * 2",
+    "cls_list_and": "return x if self.hooks and x.ndim else x * 2",
+    "cls_list_while": "while self.hooks:\n    x = x * 2\nreturn x",
+    "cls_list_len": "return x * len(self.hooks)",
+    "cls_list_for": "for h in self.hooks:\n    x = h(x)\nreturn x",
+    "with_ctx": "with torch.no_grad():\n    return x + self.counter",
+    "fstr": "return x * len(f'{self.counter}')",
+    "fstr_spec": "return x * len(f'{x.ndim:>3}{x.ndim!r}')",
+    "any_gen": "return x if any(i for i in range(2)) else x * 2",
+    "all_gen_buf": "t = self.counter\nreturn x if all(t[i] > 0 for i in range(2)) else x * 2",
+    "tuple_gen": "return x + tuple(x * i for i in range(2))[0]",
+    "chain_cmp": "return x if 0 < x.ndim < 5 else x * 2",
+    "super_attr": "return super().base_scale(x)",
+    "match": "match x.ndim:\n    case 1:\n        return x\nreturn x * 2",
+    "embed_plain": "return torch.nn.functional.embedding(x, self.weight)",
+    "bn_eval": "return torch.nn.functional.batch_norm(x, self.counter, self.weight, training=False)",
+    "del_name": "t = self.counter\ndel t\nreturn x",
+    "assert_plain": "assert x.ndim, 'dims'\nreturn x",
+    "buf_as_index": "return x + torch.arange(5.0)[self.counter.long()]",
+    "buf_as_key": "return x + torch.arange(5.0)[self.counter.abs() > 9].sum()",
+    "exc_plain": "try:\n    return x * 2\nexcept RuntimeError as e:\n    raise ValueError(str(e)) from e",
+    "exc_pass": "try:\n    y = x * 2\nexcept RuntimeError as e:\n    y = seen(e, x)\nreturn y",
+    "exc_shape_msg": "if x.ndim > 9:\n    raise ValueError(f'bad {self.counter.shape}')\nreturn x",
+    "class_body_plain": "class K:\n    t = 2\nreturn x * K.t",
+    "closure_read": "return x + through3(self.counter)",
+    "ctx_supp": "with contextlib.suppress(ValueError):\n    x = x * 2\nreturn x",
+    "print_buf": "return x * len(repr(self.counter))",
+    "is_buf": "return x if self.counter is not None else x * 2",
+    "buf_bool": "return x if self.counter.sum() > 9 else x * 2",
+    "buf_cmp": "return x * (self.counter == 0)",
+    "buf_ops": "return (x - self.counter * 2) / (1 + self.counter.abs())",
+    "log_exc": "try:\n    x = x * 2\nexcept Exception as e:\n    logging.warning('failed: %s', e)\n    raise\nreturn x",
+    "log_exc_f": "try:\n    x = x * 2\nexcept Exception as e:\n    logging.warning(f'failed: {e}')\nreturn x",
+    "exc_oom": "try:\n    x = x * 2\nexcept RuntimeError as e:\n    if 'out of memory' not in str(e):\n        raise e\n    x = x * 2\nreturn x",
+    "exc_type": "try:\n    x = x * 2\nexcept Exception as e:\n    if type(e).__name__ == 'A' or isinstance(e, KeyError):\n        raise\nreturn x",
+    "exc_finally": "try:\n    return x + self.counter\nfinally:\n    x = None",
+    "exc_other_write": "y = torch.zeros(2)\ntry:\n    y[0] = 1\nexcept Exception as e:\n    raise ValueError(str(e))\nreturn x + y",
+    "exc_return": "try:\n    return x * 2\nexcept Exception as e:\n    return x * len(e.args)",
+    "own_seq": "return x * Seq()[0]",
+    "own_seq_buf": "return x + Seq()[self.counter.long()]",
+    "isinst_in_comp": "t = x\nk = [isinstance(t, Keeper) for i in range(2)]\nreturn x",
+    "isinst_beside_comp": "t = self.counter\nz = [t is not None for i in range(2)]\nif isinstance(t, Keeper):\n    return x\nreturn x * len(z)",
+    "class_as_own_isinstance": "t = self.counter\nz = [same(t, Keeper) for i in range(2)]\nreturn x",
+    "op_hash": "{HashT(): 1}\nreturn x",
+    "own_add": "return x + (Vec() + self.counter)",
+    "w_comp_of_items": "y = torch.zeros(2)\ny.add_(1)\nk = 2\nz = [self.counter * k for i in range(2)]\nreturn x + y + z[0]",
+    "w_comp_cell_read": "y = torch.zeros(2)\ny.add_(1)\nt = self.counter\nz = [t + i for i in range(2)]\nreturn x + y + z[0]",
+    "w_comp_param": "y = torch.zeros(2)\ny.add_(1)\nreturn x + y + pick(self.counter)",
+    "w_comp_exc": "y = torch.zeros(2)\ny.add_(1)\nz = [{}[self.counter] for i in range(0)]\nreturn x + y",
+    "w_with_read": "y = torch.zeros(2)\ny.add_(1)\nwith torch.no_grad():\n    z = x + self.counter\nreturn z + y",
+    "w_slice_read": "y = torch.zeros(2)\ny.add_(1)\nreturn x + y + self.counter[0:2]",
+    "w_cond_read": "y = torch.zeros(2)\ny.add_(1)\nt = self.counter if x.ndim else y\nreturn x + y + t",
+}
+# These the check turns down, with the reason above them.
+REFUSED = {
+    "the decoder has an unverified buffer use": {
+        "idx_add": "self.counter[0].add_(1)\nreturn x",
+        "idx_local_add": "c = self.counter[0]\nc.add_(1)\nreturn x",
+        "slice_add": "self.counter[0:1].add_(1)\nreturn x",
+        "neg_idx_add": "self.counter[-1].add_(1)\nreturn x",
+        "tuple_idx_add": "self.counter[0, ...].add_(1)\nreturn x",
+        "idx_iadd": "c = self.counter[0]\nc += 1\nreturn x",
+        "idx_setitem": "self.counter[0][0:] = 1\nreturn x",
+        "idx_param_add": "self.weight[0].add_(1)\nreturn x",
+        "idx_helper": "return x + bump(self.counter[0])",
+        "idx_out": "torch.add(x, 1, out=self.counter[0])\nreturn x",
+        "plain_add": "self.counter.add_(1)\nreturn x",
+        "setitem": "self.counter[0] = 1\nreturn x",
+        "iadd": "self.counter += 1\nreturn x",
+        "comp_add": "t = self.counter\n[t.add_(1) for i in range(2)]\nreturn x",
+        "comp_add_self": "[self.counter.add_(1) for i in range(2)]\nreturn x",
+        "comp_item_add": "[c.add_(1) for c in (self.counter,)]\nreturn x",
+        "comp_unbind_add": "[c.add_(1) for c in self.counter.unbind()]\nreturn x",
+        "comp_iter_add": "[c.add_(1) for c in self.counter]\nreturn x",
+        "comp_idx_add": "t = self.counter\n[t[i].add_(1) for i in range(2)]\nreturn x",
+        "comp_nested_add": "t = self.counter\n[[t.add_(1) for j in range(2)] for i in range(2)]\nreturn x",
+        "comp_helper": "t = self.counter\nreturn x + sum([bump(t) for i in range(2)])",
+        "comp_helper_item": "return x + sum([bump(c) for c in (self.counter,)])",
+        "comp_result_add": "t = self.counter\n[t for i in range(2)][0].add_(1)\nreturn x",
+        "comp_result_loop_add": "t = self.counter\nfor c in [t for i in range(2)]:\n    c.add_(1)\nreturn x",
+        "comp_dict_add": "t = self.counter\n{i: t for i in range(2)}[0].add_(1)\nreturn x",
+        "comp_name": "f = torch.Tensor.add_\n[f(self.counter, 1) for i in range(2)]\nreturn x",
+        "comp_name2": "f = torch.Tensor.add_\nt = self.counter\n[f(t, 1) for i in range(2)]\nreturn x",
+        "comp_name_bound": "f = self.counter.add_\n[f(1) for i in range(2)]\nreturn x",
+        "comp_name_bump": "f = bump\nt = self.counter\n[f(t) for i in range(2)]\nreturn x",
+        "comp_out": "t = self.counter\n[torch.add(x, 1, out=t) for i in range(2)]\nreturn x",
+        "comp_setitem": "t = self.counter\n[t.__setitem__(i, 1) for i in range(2)]\nreturn x",
+        "comp_walrus": "t = self.counter\n[(w := t) for i in range(2)]\nw.add_(1)\nreturn x",
+        "comp_rebind_add": "t = self.counter\nr = [t[i] * 2 for i in range(2)]\nt.add_(1)\nreturn x + r[0]",
+        "lam_add": "t = self.counter\n(lambda: t.add_(1))()\nreturn x",
+        "with_ctx_add": "with torch.no_grad() as g:\n    self.counter.add_(1)\nreturn x",
+        "try_add": "try:\n    self.counter[0].add_(1)\nfinally:\n    pass\nreturn x",
+        "for_add": "for i in range(2):\n    self.counter[i].add_(1)\nreturn x",
+        "for_buf_add": "for c in self.counter:\n    c.add_(1)\nreturn x",
+        "unpack_add": "a, b = self.counter, x\na.add_(1)\nreturn x",
+        "star_unpack_add": "a, *b = self.counter, x\na.add_(1)\nreturn x",
+        "kw_out": "torch.add(input=x, other=1, out=self.counter)\nreturn x",
+        "star_call": "bump(*(self.counter,))\nreturn x",
+        "star_kw_call": "bump(**{'t': self.counter})\nreturn x",
+        "tern_buf_add": "c = self.counter if x.ndim else x\nc.add_(1)\nreturn x",
+        "or_buf_add": "c = self.none or self.counter\nc.add_(1)\nreturn x",
+        "and_buf_add": "c = x.ndim and self.counter\nc.add_(1)\nreturn x",
+        "getattr_add": "getattr(self.counter, 'add_')(1)\nreturn x",
+        "embed_norm": "torch.nn.functional.embedding(x, self.weight, max_norm=1.0)\nreturn x",
+        "bn_train": "return torch.nn.functional.batch_norm(x, self.counter, self.weight, training=True)",
+        "bn_pos0": "return torch.nn.functional.batch_norm(x, self.counter, self.weight, None, None, 0)",
+        "nullctx_add": "with contextlib.nullcontext(self.counter) as t:\n    t.add_(1)\nreturn x",
+        "nullctx_read": "with contextlib.nullcontext(self.counter) as t:\n    return x + t",
+        "nullctx_idx_add": "with contextlib.nullcontext(self.counter) as t:\n    t[0].add_(1)\nreturn x",
+        "ownctx_add": "with Ctx(self.counter) as t:\n    t.add_(1)\nreturn x",
+        "match_bind_add": "match self.counter:\n    case t:\n        t.add_(1)\nreturn x",
+        "neg_add": "(-self.counter).add_(1)\nreturn x",
+        "pos_add": "(+self.counter).add_(1)\nreturn x",
+        "star_list_add": "[*(self.counter,)][0].add_(1)\nreturn x",
+        "star_tuple_add": "(*[self.counter],)[0].add_(1)\nreturn x",
+        "dict_merge_add": "{**{'a': self.counter}}['a'].add_(1)\nreturn x",
+        "slice_obj_add": "KEEP2 = slice(self.counter)\nKEEP2.start.add_(1)\nreturn x",
+        "default_add": "(lambda t=self.counter: t.add_(1))()\nreturn x",
+        "default_def_add": "def f(*, t=self.counter):\n    t.add_(1)\nf()\nreturn x",
+        "yield_from_add": "def g():\n    r = yield from h(self.counter)\n    r.add_(1)\nlist(g())\nreturn x",
+        "chained_cmp_add": "c = self.counter if 0 < x.ndim < 3 else x\nc.add_(1)\nreturn x",
+        "walrus_add": "if (t := self.counter) is not None:\n    t.add_(1)\nreturn x",
+        "any_gen_add": "any(t.add_(1) is None for t in (self.counter,))\nreturn x",
+        "tuple_gen_add": "tuple(t for t in (self.counter,))[0].add_(1)\nreturn x",
+        "list_gen_add": "list(t for t in (self.counter,))[0].add_(1)\nreturn x",
+        "for_enum_add": "for i, t in enumerate((self.counter,)):\n    t.add_(1)\nreturn x",
+        "for_zip_add": "for a, t in zip((x,), (self.counter,)):\n    t.add_(1)\nreturn x",
+        "op_setitem_mut": "Mut()[0] = self.counter\nreturn x",
+        "op_setattr_mut": "Mut().a = self.counter\nreturn x",
+        "class_body_mut": "class K:\n    self.counter.add_(1)\nreturn x",
+        "class_kw_add": "class K(Reg, t=self.counter):\n    pass\nreturn x",
+        "type_alias_add": "type A = self.counter\nA.__value__.add_(1)\nreturn x",
+        "type_param_add": "def f[T: self.counter]():\n    pass\nf.__type_params__[0].__bound__.add_(1)\nreturn x",
+        "ann_add": "def f(t: self.counter):\n    pass\nf.__annotations__['t'].add_(1)\nreturn x",
+        "defaults_add": "def f(t=self.counter):\n    pass\nf.__defaults__[0].add_(1)\nreturn x",
+        "closure_call_add": "through2(self.counter)\nreturn x",
+        "set_pop_add": "{self.counter}.pop().add_(1)\nreturn x",
+        "ctx_obj_ret": "with Box.of(self.counter) as t:\n    t.add_(1)\nreturn x",
+        "unary_ret": "(-Neg.of(self.counter)).add_(1)\nreturn x",
+        "frame_gen": "g = h(self.counter)\nnext(g)\ng.gi_frame.f_locals['t'].add_(1)\nreturn x",
+        "class_beside_comp": "t = self.counter\nz = [t is not None for i in range(2)]\nhand(t, Keeper)\nreturn x",
+        "class_in_comp": "t = self.counter\nz = [hand(t, Keeper) for i in range(2)]\nreturn x",
+        "own_cache": "c = Cache()\nc['a'] = x\nreturn torch.mul(c['a'], self.counter)",
+        "w_comp_keep_local": "y = torch.zeros(2)\ny.add_(1)\nz = [self.counter for i in range(2)]\nreturn x + y + z[0]",
+        "w_comp_keep_local2": "y = torch.zeros(2)\ny.add_(1)\nz = [t for t in (self.counter, y)]\nreturn x + y + z[0]",
+        "w_comp_dict_local": "y = torch.zeros(2)\ny.add_(1)\nz = {i: self.counter for i in range(2)}\nreturn x + y + z[0]",
+        "w_comp_cell_give": "y = torch.zeros(2)\ny.add_(1)\nt = self.counter\nz = [t for i in range(2)]\nreturn x + y + z[0]",
+        "w_comp_cell_add": "y = torch.zeros(2)\ny.add_(1)\nt = self.counter\nz = [t.add_(1) for i in range(2)]\nreturn x + y",
+        "w_comp_cell_item_add": "y = torch.zeros(2)\ny.add_(1)\nz = [self.counter for i in range(2)]\nz[1].add_(1)\nreturn x + y",
+        "w_comp_nested_give": "y = torch.zeros(2)\ny.add_(1)\nz = [[self.counter for i in range(2)] for j in range(2)]\nreturn x + y + z[0][1]",
+        "w_comp_nested_give_add": "y = torch.zeros(2)\ny.add_(1)\nz = [[self.counter for i in range(2)] for j in range(2)]\nz[0][1].add_(1)\nreturn x + y",
+        "w_comp_lam_cell": "y = torch.zeros(2)\ny.add_(1)\nt = self.counter\nz = [(lambda: t) for i in range(2)]\nz[0]().add_(1)\nreturn x + y",
+        "w_comp_lam_read": "y = torch.zeros(2)\ny.add_(1)\nt = self.counter\nz = [(lambda: t + 1)() for i in range(2)]\nreturn x + y + z[0]",
+        "w_comp_lam_item": "y = torch.zeros(2)\ny.add_(1)\nz = [(lambda u: u.add_(1)) for i in range(2)]\nz[0](self.counter)\nreturn x + y",
+        "w_comp_param_add": "y = torch.zeros(2)\ny.add_(1)\npickadd(self.counter)\nreturn x + y",
+        "w_comp_param_ret": "y = torch.zeros(2)\ny.add_(1)\npickret(self.counter)[0].add_(1)\nreturn x + y",
+        "w_gen_give": "y = torch.zeros(2)\ny.add_(1)\nz = list(self.counter for i in range(2))\nreturn x + y + z[0]",
+    },
+    "the decoder may change or share an input across calls": {
+        "idx_keep": "KEEP.append(self.counter[0])\nreturn x",
+        "comp_result_keep": "t = self.counter\nKEEP.append([t for i in range(2)])\nreturn x",
+        "comp_keep": "t = self.counter\n[KEEP.append(t) for i in range(2)]\nreturn x",
+        "lam_keep": "t = self.counter\nKEEP.append(lambda: t)\nreturn x",
+        "def_keep": "t = self.counter\ndef f():\n    return t\nKEEP.append(f)\nreturn x",
+        "gen_keep": "t = self.counter\nKEEP.append(t for i in range(2))\nreturn x",
+        "comp_of_lam": "t = self.counter\nKEEP.extend([lambda: t for i in range(2)])\nreturn x",
+        "comp_of_gen": "t = self.counter\nKEEP.extend([(t for j in range(2)) for i in range(2)])\nreturn x",
+        "comp_in_lam": "t = self.counter\nKEEP.append(lambda: [t for i in range(2)])\nreturn x",
+        "import_rel_bad": "from ._small_other import count\nreturn count(x)",
+        "cls_list_val": "return self.hooks or x",
+        "cls_list_keep": "KEEP.append(self.hooks)\nreturn x",
+        "cls_list_pass": "return grow(self.hooks, x)",
+        "cls_list_local": "h = self.hooks\nh.append(1)\nreturn x",
+    },
+    "the decoder may mutate shared attribute saved": {
+        "lam_attr": "t = self.counter\nself.saved = lambda: t\nreturn x",
+    },
+    "the decoder inspects instance settings via pattern matching": {
+        "match_seq_add": "match [self.counter]:\n    case [t]:\n        t.add_(1)\nreturn x",
+        "match_map_add": "match {'a': self.counter}:\n    case {'a': t}:\n        t.add_(1)\nreturn x",
+        "match_class_add": "match self.counter:\n    case torch.Tensor(data=d):\n        d.add_(1)\nreturn x",
+        "match_star_add": "match [0, self.counter]:\n    case [a, *rest]:\n        rest[0].add_(1)\nreturn x",
+        "match_as_add": "match [self.counter]:\n    case [torch.Tensor() as t]:\n        t.add_(1)\nreturn x",
+    },
+    "the decoder may mutate attributes dynamically": {
+        "closure_add": "through(self.counter)\nreturn x",
+        "frame_locals_call": "t = self.counter\nlocals()['t'].add_(1)\nreturn x",
+    },
+    "the decoder uses coroutine or async-generator code": {
+        "async_add": "async def co(t):\n    return t\ntry:\n    co(self.counter).send(None)\nexcept StopIteration as e:\n    e.value.add_(1)\nreturn x",
+        "async_with_add": "async def co(t):\n    async with ACtx() as c:\n        c(t)\ntry:\n    co(self.counter).send(None)\nexcept StopIteration:\n    pass\nreturn x",
+    },
+    "the decoder may mutate shared attribute counter": {
+        "del_buf": "del self.counter\nreturn x",
+    },
+    "the decoder may rebind a global": {
+        "glob_store": "global GL\nGL = self.counter\nreturn x",
+    },
+    "the decoder references an unverified module sys": {
+        "frame_locals": "peek(self.counter)\nreturn x",
+        "frame_back": "t = self.counter\npeek2()\nreturn x",
+        "exc_info_add": "try:\n    raise ValueError(self.counter)\nexcept ValueError:\n    sys.exc_info()[1].args[0].add_(1)\nreturn x",
+        "exc_info_helper": "try:\n    raise ValueError(self.counter)\nexcept ValueError:\n    current()\nreturn x",
+    },
+    "the decoder references an unverified module operator": {
+        "lib_operator": "operator.add(Mut(), self.counter)\nreturn x",
+        "lib_getitem": "operator.getitem(Mut(), self.counter)\nreturn x",
+    },
+    "the decoder imports an unverified module nowhere_module": {
+        "exc_optional": "try:\n    import nowhere_module as m\nexcept ImportError:\n    m = None\nreturn x",
+    },
+    "the decoder inherits from an unverified class builtins.dict": {
+        "op_missing": "Mis()[self.counter]\nreturn x",
+    },
+    "the decoder may mutate shared attribute total": {
+        "own_acc": "a = Acc()\na += self.counter\nreturn x + a.total",
+    },
+}
+# The check turns these down too, though a run changes nothing: some fail as they run, and for some the check cannot
+# tell. The decode then stays on the driver, which costs time and no exactness.
+HARMLESS = {
+    "idx_setitem", "import_rel_bad", "cls_list_val", "embed_norm", "bn_train", "bn_pos0", "nullctx_read", "neg_add",
+    "slice_obj_add", "glob_store", "exc_optional", "own_acc", "own_cache", "w_comp_keep_local", "w_comp_keep_local2",
+    "w_comp_dict_local", "w_comp_cell_give", "w_comp_nested_give", "w_comp_lam_read", "w_gen_give",
+}
+NEWER = {"type_alias_add": (3, 12), "type_param_add": (3, 12)}  # the syntax came with this Python
+CASES = {**{name: ("", body) for name, body in READ.items()},
+         **{name: (reason, body) for reason, bodies in REFUSED.items() for name, body in bodies.items()}}
+
+
+def _changed(made, model) -> bool:
+    """Whether a decode changes the decoder's tensors or attributes, or what its module and class keep."""
+    block = model.child
+
+    def state():
+        return ([t.detach().clone() for t in (*block.buffers(), *block.parameters())],
+                [len(made.KEEP), len(made.Base.hooks), sorted(vars(block)), sorted(block._buffers), block.training,
+                 [(str(t.dtype), t.requires_grad) for t in (*block.buffers(), *block.parameters())]])
+
+    before = state()
+    with torch.inference_mode(False), torch.no_grad(), warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            model.decode(torch.ones(2))
+        except (AttributeError, IndexError, RuntimeError, TypeError):
+            pass  # a decode that fails can have written before it did
+    after = state()
+    return before[1] != after[1] or not all(
+        old.shape == new.shape and torch.equal(old, new) for old, new in zip(before[0], after[0], strict=True))
+
+
+@pytest.mark.parametrize("name", CASES)
+def test_the_check_turns_down_what_a_run_shows_to_change_the_decoder(stand_ins, monkeypatch, name):
+    if sys.version_info[:2] < NEWER.get(name, (3, 11)):
+        pytest.skip("this Python has no such syntax")
+    reason, body = CASES[name]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        made = module(monkeypatch, {name: body}, HELPERS)
+    try:
+        census(vae(made, name))
+        said = ""
+    except NoCensus as exc:
+        said = str(exc)
+    assert said == reason
+    assert _changed(made, vae(made, name).first_stage_model) is (reason != "" and name not in HARMLESS)
