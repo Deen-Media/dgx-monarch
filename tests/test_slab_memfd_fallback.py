@@ -89,7 +89,7 @@ def test_an_error_of_the_call_is_the_systems_own(monkeypatch, own):
 def test_with_neither_function_the_load_refuses_and_the_worker_stays_usable(checkpoint, monkeypatch):
     with monkeypatch.context() as patch:
         without_python_memfd(patch)
-        patch.setattr(slab_arena, "_libc_memfd_create", lambda: None)
+        patch.setattr(ctypes, "CDLL", lambda *_args, **_kwargs: object())  # a C library without the function
         with pytest.raises(UnsupportedModelError) as caught:
             WeightSlab(checkpoint[0])
     text = str(caught.value)

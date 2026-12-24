@@ -650,6 +650,42 @@ def test_the_first_image_is_freed_before_the_driver_decodes_every_unit_again(mon
     assert image is made[1]() and alive == [[], [False]]
 
 
+@pytest.mark.parametrize("kind", [MULTIDIM, H3_CHUNK])
+def test_a_driver_that_changed_does_not_decode_twice_where_no_worker_gave_a_unit(monkeypatch, kind):
+    """The whole picture is its own already."""
+    from contextlib import nullcontext
+
+    made = []
+
+    def decode(*_args, **_kwargs):
+        made.append(torch.zeros(2))
+        return made[-1]
+
+    def changed(*_args, **_kwargs):
+        raise NoCensus("the driver changed")
+
+    class _Chunked:
+        decode_temporal = _adaptive_decode = decode
+
+    fsm, latent = _Chunked(), torch.zeros(1, 4, 4, 4)
+    for name, value in (("_reviewed", True), ("_pumps", nullcontext()), ("_weighed", {})):
+        monkeypatch.setattr(vae_decode_route._Route, name, lambda *_args, value=value: value)
+    monkeypatch.setattr(vae_decode_route, "review_driver", changed)
+    monkeypatch.setattr(vae_decode_plan, "multidim_plan", lambda *_args, **_kwargs: [
+        vae_decode_plan.Geometry(at, (1, 4, 2, 2), (16, 4, 2, 1)) for at in (0, 4)])
+    monkeypatch.setattr(vae_decode_plan, "h3_units", lambda _fsm, z: ([z, z], [z, z]))
+    monkeypatch.setattr(vae_decode_plan, "h3_canvas_shape", lambda _fsm, _window: (1, 3, 2, 4, 4))
+    vae = SimpleNamespace(first_stage_model=fsm, vae_dtype=torch.float32, vae_output_dtype=lambda: torch.float32)
+    record = DecodeRecord(family="a family", entry=DECODE)
+    route = vae_decode_route._Route(_handle(), Family("a family", kind, frozenset({DECODE})), vae, [1], {}, {}, record,
+                                    {"a": "b"})
+    image = route.split_h3(fsm, latent) if kind == H3_CHUNK else route.split_multidim(decode, {
+        "samples": latent, "function": decode, "tile": (2, 2), "overlap": 0, "upscale_amount": 2, "out_channels": 3,
+        "output_device": "cpu", "downscale": False, "index_formulas": None, "pbar": None})
+    assert len(made) == 1 and image is made[0]
+    assert not record.failures
+
+
 @pytest.mark.parametrize("mutation", [
     "unchanged", "direct_transform", "forward_hook", "external_binding",
     "route_rebind_and_transform", "cleared_active_route", "foreign_active_route",

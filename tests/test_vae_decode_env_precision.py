@@ -246,6 +246,47 @@ def test_a_cublas_for_another_cuda_release_in_the_process_does_not_count(monkeyp
         vae_decode_flags._cublas.cache_clear()
 
 
+def test_an_installed_cuda_without_the_package_for_nvrtc_does_not_end_the_split(monkeypatch):
+    """It brings its own nvrtc, so pip knows no release of it."""
+    from importlib import metadata
+
+    if not torch.backends.cuda.is_built():
+        pytest.skip("this torch has no cuBLAS")
+    release = metadata.version
+
+    def without_nvrtc(name):
+        if name == "nvidia-cuda-nvrtc":
+            raise metadata.PackageNotFoundError(name)
+        return release(name)
+
+    monkeypatch.setattr(metadata, "version", without_nvrtc)
+    vae = types.SimpleNamespace(first_stage_model=_NoModules(), device=None)
+    vae_decode_flags._cublas.cache_clear()
+    try:
+        assert re.fullmatch(r"\d+\.\d+\.\d+ \(cublas \d+ bytes, cublasLt \d+ bytes\)", vae_decode_env.describe(vae)["cublas"])
+    finally:
+        vae_decode_flags._cublas.cache_clear()
+
+
+def test_a_torch_that_does_not_tell_the_workspace_of_cublaslt_does_not_end_the_split(monkeypatch):
+    monkeypatch.delattr(torch._C, "_cuda_getCublasLtWorkspaceSize", raising=False)
+    vae = types.SimpleNamespace(first_stage_model=_NoModules(), device=None)
+    assert vae_decode_env.describe(vae)["cublaslt_workspace_size"] == "none"
+
+
+def test_two_hosts_that_set_the_same_variables_in_another_order_are_equal(monkeypatch):
+    vae, hosts = types.SimpleNamespace(first_stage_model=_NoModules(), device=None), []
+    names = ["CUBLAS_WORKSPACE_CONFIG", "NVIDIA_TF32_OVERRIDE"]
+    for order in (names, names[::-1]):
+        for name in names:
+            monkeypatch.delenv(name, raising=False)
+        for name in order:
+            monkeypatch.setenv(name, "0")
+        assert [name for name in os.environ if name in names] == order
+        hosts.append({**vae_decode_env.describe(vae), "comfy": "a" * 12})
+    assert vae_decode_env.mismatches(*hosts) == []
+
+
 def test_the_kernels_torch_replaced_are_named_with_the_package_that_builds_them(monkeypatch):
     """torch replaces its norm for some releases of nvidia-cutlass-dsl only, and MiniMax H3's decoder calls that norm."""
     registry = sys.modules.get("torch._native.registry")

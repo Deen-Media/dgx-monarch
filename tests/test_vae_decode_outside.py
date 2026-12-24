@@ -109,6 +109,20 @@ def test_the_reason_names_the_nodes_function_and_not_the_one_it_calls(comfy, cas
         census(vae)
 
 
+def test_the_reason_calls_nothing_missing_that_this_comfyui_has(comfy, monkeypatch):
+    """The node reaches torch through ComfyUI's memory module, which the check does not follow."""
+    import comfy.model_management
+    from comfy.ldm.wan import vae as wan
+
+    with torch.inference_mode():
+        vae, _, _ = _generated(comfy, "wan21")
+    pack = _pack("def forward(self, x):\n    library = management.torch\n    return stock(self, x) + library.zeros(1)\n",
+                 stock=wan.RMS_norm.forward, management=comfy.model_management)
+    monkeypatch.setattr(wan.RMS_norm, "forward", pack.forward)
+    with pytest.raises(NoCensus, match=f"an indirect memory helper reference, in some_pack.nodes.forward, {OUTSIDE}"):
+        census(vae)
+
+
 def _scaled_source(stock) -> str:
     """The function's own source, with its answer multiplied by a value from the environment."""
     tree = ast.parse(textwrap.dedent(inspect.getsource(stock)))

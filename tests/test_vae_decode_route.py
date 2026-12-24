@@ -37,7 +37,7 @@ from dgx_monarch.vae_decode_families import (
     classify,
     small_still,
 )
-from dgx_monarch.vae_decode_schedule import UnitBoard, pump
+from dgx_monarch.vae_decode_schedule import BoardStats, RankFailure, UnitBoard, pump
 from dgx_monarch.vae_decode_telemetry import DecodeRecord
 from vae_decode_wire_helpers import destination, environment, evidence
 
@@ -416,6 +416,21 @@ def test_the_decode_record_and_its_lines(caplog):
     from dgx_monarch import telemetry
 
     assert any(event.get("kind") == "vae_decode" for event in telemetry.events_tail(16))
+
+
+def test_a_decode_that_the_driver_takes_back_gives_that_reason_and_counts_the_workers_units(caplog):
+    """The warning has room for one reason, and one Worker had failed before."""
+    board = BoardStats(units=7, local=3, remote={1: 3, 2: 1}, fallback=1, failures=[RankFailure(2, "TimeoutError: no reply")])
+    record = DecodeRecord(family="wan21", entry=DECODE_TILED)
+    record.absorb(board)
+    record.disown(board, "this driver's decoder changed while the decode ran")
+    vae_decode_telemetry.publish(record)
+    warning, = [entry.getMessage() for entry in caplog.records if entry.levelname == "WARNING"]
+    assert warning == ("Worker-assisted VAE decode fell back to this driver for 5 of 7 units, so the image is the "
+                       "one-host decode: this driver's decoder changed while the decode ran")
+    row = vae_decode_telemetry.last()
+    assert (row["local"], row["fallback"], row["remote"]) == (7, 5, {"1": 0, "2": 0})
+    assert row["failures"][1] == "rank 2: TimeoutError: no reply"
 
 
 @pytest.mark.parametrize("remote", [0, 1])

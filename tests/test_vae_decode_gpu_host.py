@@ -145,6 +145,23 @@ def test_a_worker_without_memory_for_its_attention_sends_no_unit(comfy, gpu_host
     assert "out of memory" in record["failures"][0], record
 
 
+def test_a_memory_error_that_the_gpu_would_raise_again_is_taken_away_with_the_unit(comfy, monkeypatch):
+    """CUDA can keep such an error for the next call. ComfyUI makes a call of its own for that and drops what it raises."""
+    management, kept = comfy.sd.model_management, []
+
+    def synchronize():
+        if kept:
+            raise kept.pop()
+
+    monkeypatch.setattr(management, "synchronize", synchronize)
+    error, again = (management.ACCELERATOR_ERROR("CUDA error: out of memory") for _ in range(2))
+    kept.append(again)
+    with pytest.raises(management.ACCELERATOR_ERROR) as raised, vae_decode._one_formula(management):
+        management.raise_non_oom(error)
+    assert raised.value is error
+    management.synchronize()  # what the Worker does next on its GPU
+
+
 @pytest.mark.parametrize("family, said", [
     ("wan21", "the decoder reads comfy.model_management.raise_non_oom, which this ComfyUI does not have"),
     ("minimax_h3", "has no attribute 'raise_non_oom'"),  # its attention has no other formula, so the unit meets it
