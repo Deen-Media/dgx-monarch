@@ -132,6 +132,7 @@ _PLACEMENT_CONSUMERS: dict[str, frozenset[str]] = {
     "comfy.pinned_memory.get_pin": frozenset({"8620d6e1bb37fa309c7f2b40ad14d41632cc6ce87f1b0ea4de1467730e86b4be"}),
     "comfy.rmsnorm.rms_norm": frozenset({"f44d7270fa70b234bcc39279a766b9f5c18c4d88ecc62749259c4b5a967060ab"}),
     "comfy.sd.VAE.__init__": frozenset({
+        "0d15d75676a8306eb83758ff52a9f00dfe3e63c99e5fc8e297130bd46782f1f8",
         "cb2cc0808ac9b95688aa45c6a1b8c6285f6188e64a81ac4b99afb50e2897f89c",
         "e99afc91826bf1f270af547bc4a1df30612241ddc8e8c77ec0204f246b363b1b",
     }),
