@@ -2068,6 +2068,14 @@ sections after them list every change.
   precision of a split VAE decode on torch 2.13 and 2.14; and Wan-Animate 2
   close to the memory limit. Two Radiance checkpoints stay refused on cfg2
   ([MODELS](docs/MODELS.md#model-radiance)).
+- Slab residency works on a Python built without `os.memfd_create`, as uv's
+  builds are. There the first load into a slab failed with "module 'os' has no
+  attribute 'memfd_create'", and each later load on that Worker asked for a mesh
+  reset, which could not help. The default, `slab_weights` at `auto`, was enough
+  to meet it on a DGX Spark, with a Krea 2 or Flux 2 file. The Worker now calls
+  the C library's own `memfd_create`. Where that is missing too, the load
+  refuses, class P: it names the Python build and says that `slab_weights` off
+  loads the model. 1.4.0 has the same fault.
 
 ### Rendering
 

@@ -429,6 +429,12 @@
       "waivable": false
     },
     {
+      "site": "actor/slab_arena.py::_memfd_from_libc::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "actor/slab_certificate.py::CertificateBuilder._header_digest::SlabCertificateError#0",
       "class": "P",
       "guard": null,

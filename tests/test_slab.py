@@ -25,7 +25,7 @@ from dgx_monarch.safetensors_header import (
     UnsupportedSafetensorsDtypeError,
     read_safetensors_header,
 )
-from slab_lifetime_helpers import reset_slab_lifetime
+from slab_lifetime_helpers import record_memfds, reset_slab_lifetime
 
 _TAG = {torch.bfloat16: "BF16", torch.float32: "F32",
         torch.float8_e4m3fn: "F8_E4M3", torch.uint8: "U8", torch.int8: "I8"}
@@ -210,15 +210,7 @@ def test_unknown_dtype_with_legal_padding_is_the_narrow_fallback_error(tmp_path)
 
 def test_constructor_short_read_is_failure_atomic(ckpt, monkeypatch):
     path, _ = ckpt
-    created: list[int] = []
-    real_memfd_create = os.memfd_create
-
-    def tracking_memfd(name, flags):
-        fd = real_memfd_create(name, flags)
-        created.append(fd)
-        return fd
-
-    monkeypatch.setattr(slab_module.os, "memfd_create", tracking_memfd)
+    created = record_memfds(monkeypatch)
     monkeypatch.setattr(slab_module.os, "preadv", lambda *_args, **_kwargs: 0)
 
     with pytest.raises(RuntimeError, match="short read"):
@@ -232,15 +224,7 @@ def test_constructor_short_read_is_failure_atomic(ckpt, monkeypatch):
 
 def test_arena_setup_failure_closes_memfd(ckpt, monkeypatch):
     path, _ = ckpt
-    created: list[int] = []
-    real_memfd_create = os.memfd_create
-
-    def tracking_memfd(name, flags):
-        fd = real_memfd_create(name, flags)
-        created.append(fd)
-        return fd
-
-    monkeypatch.setattr(slab_module.os, "memfd_create", tracking_memfd)
+    created = record_memfds(monkeypatch)
     monkeypatch.setattr(
         slab_module.os, "ftruncate",
         lambda *_args: (_ for _ in ()).throw(OSError("ftruncate failed")),

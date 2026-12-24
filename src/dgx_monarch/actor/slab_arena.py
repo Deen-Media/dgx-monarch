@@ -6,15 +6,57 @@ import io
 import logging
 import mmap
 import os
+import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from ..refusal import RefusalClass, refusal
 from ..transfer_utils import raise_with_distinct_cause, reconcile_error
 from . import slab_lifetime
 
 log = logging.getLogger("dgx-monarch")
 
 _ALIGN = 256  # cuBLAS/vectorized-load friendly tensor alignment
+_MFD_CLOEXEC = 0x0001  # linux/memfd.h, for a Python that lacks os.MFD_CLOEXEC with os.memfd_create
+
+
+def _libc_memfd_create() -> Any:
+    """The C library's own function, or ``None`` where it has none."""
+    return getattr(ctypes.CDLL(None, use_errno=True), "memfd_create", None)
+
+
+def _memfd_from_libc() -> Callable[[str], int] | None:
+    """``None`` where Python has ``os.memfd_create``, else a call to the C library's own.
+
+    Python offers the function only where the C library it was built against had
+    it. uv's builds are made against an older one, while the C library they run
+    on has it (glibc since 2.27). Where neither has it no slab can exist, and
+    this refuses: call it before anything is published, so nothing is retained.
+    """
+    if hasattr(os, "memfd_create"):
+        return None
+    function = _libc_memfd_create()
+    if function is None:
+        from ..adapters.base import UnsupportedModelError
+
+        raise UnsupportedModelError(refusal(
+            RefusalClass.PHYSICS,
+            f"slab residency keeps the weights in a shared memory file, and neither this Worker's Python "
+            f"({' '.join(sys.version.split())}) nor its C library has the function that makes one, "
+            "memfd_create. Nothing was loaded. What works instead: set slab_weights to off on the Init "
+            "node, which loads the model without a slab and takes more memory, or run the Workers on a "
+            "Python that has os.memfd_create."))
+    function.argtypes, function.restype = (ctypes.c_char_p, ctypes.c_uint), ctypes.c_int
+
+    def create(name: str) -> int:
+        fd = int(function(os.fsencode(name), _MFD_CLOEXEC))
+        if fd < 0:
+            error = ctypes.get_errno()
+            raise OSError(error, os.strerror(error))
+        return fd
+
+    return create
 
 
 @dataclass
@@ -185,6 +227,7 @@ class _Arena:
     def __init__(self, name: str, capacity: int, *, handoff: list[_Arena] | None = None):
         if capacity <= 0:
             raise ValueError(f"slab arena capacity must be positive, got {capacity}")
+        from_libc = _memfd_from_libc()
         self.fd = -1
         self.mm: mmap.mmap | None = None
         self.base = 0
@@ -200,11 +243,15 @@ class _Arena:
         try:
             self._provisional_poisoned_before = slab_lifetime.prepublish_resource(self)
             # A bare integer FD has no finalizer. If Python is interrupted after
-            # memfd_create returns but before STORE_ATTR, retain this prepublished
-            # intent and poison the process; the kernel owns the unknown FD until
-            # recycle, and cleanup must never guess or retry its number.
+            # memfd_create (its own or the C library's) returns but before
+            # STORE_ATTR, retain this prepublished intent and poison the process;
+            # the kernel owns the unknown FD until recycle, and cleanup must never
+            # guess or retry its number.
             # Close-on-exec: a child this process starts (nvidia-smi, a compile) never inherits the arena.
-            self.fd = os.memfd_create(name, os.MFD_CLOEXEC)
+            if from_libc is None:
+                self.fd = os.memfd_create(name, os.MFD_CLOEXEC)
+            else:
+                self.fd = from_libc(name)
             os.ftruncate(self.fd, capacity)
             self.mm = mmap.mmap(self.fd, capacity, mmap.MAP_SHARED)
             if self.mm is None:  # defensive for alternate mmap implementations
