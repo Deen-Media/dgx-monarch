@@ -12,6 +12,7 @@ from dgx_monarch import mesh as mesh_mod
 from dgx_monarch import mesh_lease, mesh_setup
 from dgx_monarch.adapters.base import UnsupportedModelError
 from dgx_monarch.nodes.render_session import RenderSession
+from instruction_helpers import is_call, lines_of, stores_local
 from topology_transition_helpers import (
     _acks,
     _dispatch_sample,
@@ -271,7 +272,6 @@ def test_abandoned_apply_return_interrupt_counts_and_finalizes_once(monkeypatch)
 
 
 def test_retire_retries_every_executable_finalization_handoff_line():
-    import dis
     import inspect
     import sys
 
@@ -288,10 +288,7 @@ def test_retire_retries_every_executable_finalization_handoff_line():
         start + offset for offset, line in enumerate(source)
         if "self._drain_finalization()" in line
     )
-    targets = sorted({
-        line for _offset, line in dis.findlinestarts(helper.__code__)
-        if handoff_start <= line <= handoff_end
-    })
+    targets = [line for line in lines_of(helper.__code__) if handoff_start <= line <= handoff_end]
     assert handoff_start in targets
     assert handoff_end in targets
 
@@ -393,9 +390,9 @@ def test_begin_read_call_handoff_cannot_orphan_a_reader_token():
     )
     call_index = next(
         index for index in range(load_index + 1, len(instructions))
-        if instructions[index].opname == "CALL"
+        if is_call(instructions[index])
     )
-    assert instructions[call_index + 1].opname == "STORE_FAST"
+    assert stores_local(instructions[call_index + 1], "read_token")
     target = instructions[call_index + 1].offset
     primary = StopNow("begin_read return handoff interrupted")
     monitoring = sys.monitoring
@@ -1052,7 +1049,6 @@ def test_lost_read_token_retries_cleanup_helper_entry(monkeypatch):
 
 
 def test_read_authority_retries_every_executable_cleanup_line():
-    import dis
     import inspect
     import sys
 
@@ -1069,7 +1065,7 @@ def test_read_authority_retries_every_executable_cleanup_line():
         start + offset for offset, line in reversed(list(enumerate(source)))
         if "self._capture_end_read(token)" in line
     )
-    executable = {line for _offset, line in dis.findlinestarts(generator.__code__)}
+    executable = set(lines_of(generator.__code__))
     targets = [cleanup_start, cleanup_end]
     assert cleanup_start != cleanup_end
     assert all(target in executable for target in targets)

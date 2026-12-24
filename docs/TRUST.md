@@ -1167,11 +1167,11 @@ copied from historical evidence.
   [`slab_lifetime.py:84-91`](../src/dgx_monarch/actor/slab_lifetime.py#L84-L91 "anchor:prepublish_resource") and
   [`slab_lifetime.py:112-128`](../src/dgx_monarch/actor/slab_lifetime.py#L112-L128 "anchor:confirm_prepublished_resource").
   Instruction-boundary coverage includes
-  [`test_store_ensure.py:30-82`](../tests/test_store_ensure.py#L30-L82 "anchor:test_partial_adoption_record_never_mistakes_an_empty_slot_for_publication"),
-  [`test_store_ensure.py:262-315`](../tests/test_store_ensure.py#L262-L315 "anchor:test_fsdp_pin_call_return_interrupt_is_recovered_from_caller_handoff"),
-  [`test_store_ensure.py:318-391`](../tests/test_store_ensure.py#L318-L391 "anchor:test_post_load_recovery_interrupt_retains_transaction_until_unload"),
-  [`test_store_ensure.py:394-459`](../tests/test_store_ensure.py#L394-L459 "anchor:test_slot_publication_interrupt_adopts_exact_resident_for_safe_reuse"), and
-  [`test_store_ensure.py:462-502`](../tests/test_store_ensure.py#L462-L502 "anchor:test_slab_load_return_interrupt_recovers_exact_caller_handoff").
+  [`test_store_ensure.py:31-83`](../tests/test_store_ensure.py#L31-L83 "anchor:test_partial_adoption_record_never_mistakes_an_empty_slot_for_publication"),
+  [`test_store_ensure.py:263-316`](../tests/test_store_ensure.py#L263-L316 "anchor:test_fsdp_pin_call_return_interrupt_is_recovered_from_caller_handoff"),
+  [`test_store_ensure.py:319-392`](../tests/test_store_ensure.py#L319-L392 "anchor:test_post_load_recovery_interrupt_retains_transaction_until_unload"),
+  [`test_store_ensure.py:395-460`](../tests/test_store_ensure.py#L395-L460 "anchor:test_slot_publication_interrupt_adopts_exact_resident_for_safe_reuse"), and
+  [`test_store_ensure.py:463-503`](../tests/test_store_ensure.py#L463-L503 "anchor:test_slab_load_return_interrupt_recovers_exact_caller_handoff").
 - A failed model load whose cleanup cannot be confirmed leaves process-wide
   cleanup poison. Slab mappings and non-slab resources such as pinned FSDP
   checkpoints are retained at module scope rather than closed while Comfy may
@@ -1250,20 +1250,20 @@ copied from historical evidence.
   [`test_slab.py:1138-1173`](../tests/test_slab.py#L1138-L1173 "anchor:test_arena_fd_close_uncertainty_is_terminal_and_never_retried"),
   [`test_slab.py:1176-1219`](../tests/test_slab.py#L1176-L1219 "anchor:test_partial_weight_slab_preserves_primary_and_retains_uncertain_arena"),
   [`test_slab.py:1374-1412`](../tests/test_slab.py#L1374-L1412 "anchor:test_slab_load_exposed_baseexception_has_durable_owner"),
-  [`test_slab_instruction_handoffs.py:541-648`](../tests/test_slab_instruction_handoffs.py#L541-L648 "anchor:test_failed_hook_restore_guards_slab_until_later_confirmed_restore"),
-  [`test_store_ensure.py:505-551`](../tests/test_store_ensure.py#L505-L551 "anchor:test_fsdp_pin_close_failure_blocks_reuse_until_exact_resource_retry"),
-  [`test_store_ensure.py:554-608`](../tests/test_store_ensure.py#L554-L608 "anchor:test_fsdp_pin_fd_close_is_never_retried_after_release_then_raise"),
-  [`test_store_ensure.py:611-656`](../tests/test_store_ensure.py#L611-L656 "anchor:test_fsdp_pin_fd_close_is_never_retried_after_fail_before_release"),
-  [`test_store_ensure.py:719-772`](../tests/test_store_ensure.py#L719-L772 "anchor:test_failed_load_cleanup_baseexception_retains_owned_slab"),
-  [`test_store_ensure.py:775-844`](../tests/test_store_ensure.py#L775-L844 "anchor:test_non_slab_failed_load_cleanup_poison_requires_confirmed_unload_retry"),
-  [`test_store_ensure.py:847-894`](../tests/test_store_ensure.py#L847-L894 "anchor:test_failed_load_resource_stays_open_until_global_cleanup_is_confirmed"),
-  [`test_store_ensure.py:897-969`](../tests/test_store_ensure.py#L897-L969 "anchor:test_cleanup_failed_load_prepublishes_and_retains_the_whole_failed_batch"),
-  [`test_store_ensure.py:972-1016`](../tests/test_store_ensure.py#L972-L1016 "anchor:test_cleanup_failed_load_publication_interruption_latches_process_poison"),
-  [`test_store_ensure.py:1019-1044`](../tests/test_store_ensure.py#L1019-L1044 "anchor:test_retained_only_cleanup_failure_latches_poison"),
-  [`test_store_detect_options.py:820-859`](../tests/test_store_detect_options.py#L820-L859 "anchor:test_partial_pin_close_failure_preserves_primary_and_retains_cleanup"), and
-  [`test_store_detect_options.py:952-969`](../tests/test_store_detect_options.py#L952-L969 "anchor:test_partial_pin_unlink_failure_retains_fd_until_explicit_cleanup").
+  [`test_slab_instruction_handoffs.py:542-649`](../tests/test_slab_instruction_handoffs.py#L542-L649 "anchor:test_failed_hook_restore_guards_slab_until_later_confirmed_restore"),
+  [`test_store_ensure.py:506-552`](../tests/test_store_ensure.py#L506-L552 "anchor:test_fsdp_pin_close_failure_blocks_reuse_until_exact_resource_retry"),
+  [`test_store_ensure.py:555-609`](../tests/test_store_ensure.py#L555-L609 "anchor:test_fsdp_pin_fd_close_is_never_retried_after_release_then_raise"),
+  [`test_store_ensure.py:612-657`](../tests/test_store_ensure.py#L612-L657 "anchor:test_fsdp_pin_fd_close_is_never_retried_after_fail_before_release"),
+  [`test_store_ensure.py:720-773`](../tests/test_store_ensure.py#L720-L773 "anchor:test_failed_load_cleanup_baseexception_retains_owned_slab"),
+  [`test_store_ensure.py:776-845`](../tests/test_store_ensure.py#L776-L845 "anchor:test_non_slab_failed_load_cleanup_poison_requires_confirmed_unload_retry"),
+  [`test_store_ensure.py:848-895`](../tests/test_store_ensure.py#L848-L895 "anchor:test_failed_load_resource_stays_open_until_global_cleanup_is_confirmed"),
+  [`test_store_ensure.py:898-970`](../tests/test_store_ensure.py#L898-L970 "anchor:test_cleanup_failed_load_prepublishes_and_retains_the_whole_failed_batch"),
+  [`test_store_ensure.py:973-1017`](../tests/test_store_ensure.py#L973-L1017 "anchor:test_cleanup_failed_load_publication_interruption_latches_process_poison"),
+  [`test_store_ensure.py:1020-1045`](../tests/test_store_ensure.py#L1020-L1045 "anchor:test_retained_only_cleanup_failure_latches_poison"),
+  [`test_store_detect_options.py:821-860`](../tests/test_store_detect_options.py#L821-L860 "anchor:test_partial_pin_close_failure_preserves_primary_and_retains_cleanup"), and
+  [`test_store_detect_options.py:953-970`](../tests/test_store_detect_options.py#L953-L970 "anchor:test_partial_pin_unlink_failure_retains_fd_until_explicit_cleanup").
   The platform prerequisite is covered by
-  [`test_store_detect_options.py:670-675`](../tests/test_store_detect_options.py#L670-L675 "anchor:test_fsdp_pin_requires_linux_proc_fd_before_open_or_alias_creation").
+  [`test_store_detect_options.py:671-676`](../tests/test_store_detect_options.py#L671-L676 "anchor:test_fsdp_pin_requires_linux_proc_fd_before_open_or_alias_creation").
 
 ## Version-burn policy
 

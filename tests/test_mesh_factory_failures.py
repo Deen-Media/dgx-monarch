@@ -20,6 +20,7 @@ from dgx_monarch.mesh_factory import (
     spawn_worker_fleet,
 )
 from dgx_monarch.mesh_stop import cleanup_stop_s
+from instruction_helpers import is_call, loads_local, stores_local
 
 STOP_S = cleanup_stop_s()  # the bring-up rollback's stop: 65 s at Monarch's defaults
 
@@ -119,16 +120,15 @@ def test_cluster_attach_transition_keeps_the_transport_handoff_pending(boundary)
     instructions = list(dis.get_instructions(spawn_worker_fleet))
     load_index = next(
         index for index, instruction in enumerate(instructions)
-        if instruction.opname == "LOAD_FAST"
-        and instruction.argval == "attach_cluster"
+        if loads_local(instruction, "attach_cluster")
     )
     call_index = next(
         index for index in range(load_index + 1, len(instructions))
-        if instructions[index].opname == "CALL"
+        if is_call(instructions[index])
     )
     if boundary == "return":
         target = instructions[call_index + 1]
-        assert target.opname == "STORE_FAST" and target.argval == "hosts"
+        assert stores_local(target, "hosts")
     else:
         target = next(
             instruction for instruction in instructions[call_index + 1:]
@@ -522,7 +522,7 @@ def test_spawn_procs_instruction_handoff_never_orphans_proc_mesh(
         )
         call_index = next(
             index for index, instruction in enumerate(instructions)
-            if instruction.opname == "CALL"
+            if is_call(instruction)
             and instruction.positions.lineno == callback_line
         )
     else:
@@ -533,11 +533,10 @@ def test_spawn_procs_instruction_handoff_never_orphans_proc_mesh(
         )
         call_index = next(
             index for index in range(load_index + 1, len(instructions))
-            if instructions[index].opname == "CALL"
+            if is_call(instructions[index])
         )
     target = instructions[call_index + 1]
-    expected = ("POP_TOP", None) if boundary == "callback" else ("STORE_FAST", "procs")
-    assert (target.opname, target.argval) == expected
+    assert target.opname == "POP_TOP" if boundary == "callback" else stores_local(target, "procs")
     monitoring = sys.monitoring
     tool_id = next(index for index in range(6)
                    if monitoring.get_tool(index) is None)
@@ -600,7 +599,7 @@ def test_spawn_callback_registration_instruction_is_reconciled(monkeypatch):
     )
     call_index = next(
         index for index in range(load_index + 1, len(instructions))
-        if instructions[index].opname == "CALL"
+        if is_call(instructions[index])
     )
     target = instructions[call_index + 1]
     assert target.opname == "POP_TOP"
@@ -675,7 +674,7 @@ def test_spawn_callback_unregister_instruction_is_reconciled(monkeypatch):
     )
     call_index = next(
         index for index in range(load_index + 1, len(instructions))
-        if instructions[index].opname == "CALL"
+        if is_call(instructions[index])
     )
     target = instructions[call_index + 1]
     assert target.opname == "POP_TOP"
@@ -742,7 +741,7 @@ def test_spawn_callback_cleanup_flag_instruction_is_reconciled(monkeypatch):
     instructions = list(dis.get_instructions(_unregister_callback_once))
     call_index = next(
         index for index, instruction in enumerate(instructions)
-        if instruction.opname == "CALL"
+        if is_call(instruction)
     )
     target = next(
         instruction for instruction in instructions[call_index + 1:]

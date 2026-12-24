@@ -12,6 +12,7 @@ import pytest
 
 from dgx_monarch import client_lease
 from dgx_monarch.mesh_stop import cleanup_stop_s
+from instruction_helpers import is_call, stores_local
 
 STOP_S = cleanup_stop_s()  # the creation rollback's stop: 65 s at Monarch's defaults
 
@@ -335,9 +336,9 @@ def test_creation_instruction_handoffs_stop_the_owned_proc_mesh(monkeypatch, bou
     mesh = _mesh_publication_fakes(monkeypatch, spawn, start)
     instructions = list(dis.get_instructions(mesh.get_mesh))
     needle = {
-        "fleet": ("LOAD_GLOBAL", "spawn_worker_fleet", "STORE_FAST", "fleet"),
-        "handle": ("LOAD_GLOBAL", "MeshHandle", "STORE_FAST", "handle"),
-        "lease": ("LOAD_ATTR", "start_client_lease", "POP_TOP", None),
+        "fleet": ("LOAD_GLOBAL", "spawn_worker_fleet", "fleet"),
+        "handle": ("LOAD_GLOBAL", "MeshHandle", "handle"),
+        "lease": ("LOAD_ATTR", "start_client_lease", None),
     }[boundary]
     load_index = next(
         index for index, instruction in enumerate(instructions)
@@ -345,10 +346,10 @@ def test_creation_instruction_handoffs_stop_the_owned_proc_mesh(monkeypatch, bou
     )
     call_index = next(
         index for index in range(load_index + 1, len(instructions))
-        if instructions[index].opname == "CALL"
+        if is_call(instructions[index])
     )
     target = instructions[call_index + 1]
-    assert target.opname == needle[2] and target.argval == needle[3]
+    assert target.opname == "POP_TOP" if needle[2] is None else stores_local(target, needle[2])
     monitoring = sys.monitoring
     tool_id = next(index for index in range(6)
                    if monitoring.get_tool(index) is None)
@@ -465,7 +466,7 @@ def test_outer_proc_stop_instruction_publishes_ambiguity_before_the_call_returns
     )
     call_index = next(
         index for index in range(load_index + 1, len(instructions))
-        if instructions[index].opname == "CALL"
+        if is_call(instructions[index])
     )
     target = instructions[call_index + 1]
     interrupted = KeyboardInterrupt("ProcMesh stop return instruction interrupted")
@@ -780,7 +781,7 @@ def test_preacquisition_claim_registration_boundary_never_reaches_spawn(
     )
     call_index = next(
         index for index in range(load_index + 1, len(instructions))
-        if instructions[index].opname == "CALL"
+        if is_call(instructions[index])
     )
     target = instructions[call_index + 1]
     assert target.opname == "POP_TOP"
@@ -851,21 +852,19 @@ def test_preacquisition_claim_object_boundary_has_no_owned_proc_mesh(monkeypatch
         if instruction.opname == "LOAD_GLOBAL"
         and instruction.argval == "object"
         and any(
-            later.opname == "STORE_FAST"
-            and later.argval == "cleanup_claim"
+            stores_local(later, "cleanup_claim")
             for later in instructions[index + 1:index + 5]
         )
     )
     call_index = next(
         index for index in range(load_index + 1, len(instructions))
-        if instructions[index].opname == "CALL"
+        if is_call(instructions[index])
     )
     target = next(
         instruction for instruction in instructions[call_index + 1:]
-        if instruction.opname == "STORE_FAST"
-        and instruction.argval == "cleanup_claim"
+        if stores_local(instruction, "cleanup_claim")
     )
-    assert target.opname == "STORE_FAST" and target.argval == "cleanup_claim"
+    assert stores_local(target, "cleanup_claim")
     interrupted = KeyboardInterrupt("cleanup claim object return interrupted")
     monitoring = sys.monitoring
     tool_id = next(index for index in range(6)

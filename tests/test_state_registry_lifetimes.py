@@ -33,6 +33,7 @@ from dgx_monarch.nodes import (
     recycle_drain,
     residency_record,
 )
+from instruction_helpers import lines_of
 
 REPO =Path(__file__).resolve().parents[1]
 SRC = REPO / "src" / "dgx_monarch"
@@ -964,7 +965,6 @@ def test_an_interrupted_audit_never_leaves_a_claim_without_a_row(
     leaves a row behind its claim or leaves the token free. A claim with no
     row would skip the audit for every later bypass of that kind, combination
     and channel until the next recycle."""
-    import dis
 
     class StopNow(BaseException):
         pass
@@ -977,8 +977,7 @@ def test_an_interrupted_audit_never_leaves_a_claim_without_a_row(
 
     fire = _environment_bypass(tmp_path, monkeypatch, writer)
     code = consent_projection.audit_non_memo_grant.__code__
-    lines = sorted({line for _offset, line in dis.findlinestarts(code)
-                    if line is not None and line > code.co_firstlineno})
+    lines = [line for line in lines_of(code) if line > code.co_firstlineno]
     interrupted: list[int] = []
     stuck: list[int] = []
     for target in lines:

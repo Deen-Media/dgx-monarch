@@ -17,6 +17,7 @@ import pytest
 from actor_lifetime_helpers import _Recorder
 from dgx_monarch import actor_lifetime, client_lease, mesh_safety
 from dgx_monarch.cli import proc_identity
+from instruction_helpers import is_call
 
 
 class _FakeWorkers:
@@ -449,7 +450,7 @@ def test_renewer_start_instruction_handoff_never_starts_a_duplicate():
     )
     call_index = next(
         index for index in range(load_index + 1, len(instructions))
-        if instructions[index].opname == "CALL"
+        if is_call(instructions[index])
     )
     target = instructions[call_index + 1]
     assert target.opname == "POP_TOP"

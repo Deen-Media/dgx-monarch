@@ -457,15 +457,21 @@ def test_driver_refusals_carry_status_and_cleaned_detail():
     assert (local.upstream_status, local.upstream_detail) == (None, None)
 
 
-def test_unreadable_driver_bodies_are_unknown_responses():
-    deep = b"[" * 100_000 + b"]" * 100_000
+def test_unreadable_driver_bodies_are_unknown_responses(monkeypatch):
+    from dgx_monarch.studio import comfy
+
+    # Since 3.14 the depth a parser accepts follows the size of the stack: tens of thousands
+    # on an ordinary one. An event that is too deep needs a larger budget where the stack is larger.
+    depth = 500_000
+    monkeypatch.setattr(comfy, "MAX_EVENT_BYTES", 2 * depth)
+    deep = b"[" * depth + b"]" * depth
     digits = b'{"value": ' + b"1" * 5000 + b"}"
 
     async def websocket(request):
         socket = web.WebSocketResponse()
         await socket.prepare(request)
         await socket.receive_json()
-        await socket.send_str("[" * 30_000 + "]" * 30_000)
+        await socket.send_str(deep.decode())
         await socket.close()
         return socket
 

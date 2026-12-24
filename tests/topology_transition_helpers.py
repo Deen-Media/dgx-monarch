@@ -133,6 +133,9 @@ class _ObservedLock:
     def __exit__(self, *_args):
         self.release()
 
+    def locked(self):  # threading.Condition takes this from its lock since 3.14, where an RLock has it
+        return self.inner.locked()
+
     def _is_owned(self):
         return self.inner._is_owned()
 
