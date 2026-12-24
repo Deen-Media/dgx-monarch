@@ -258,6 +258,15 @@ class QwenImage21Adapter(Adapter):
                         "Qwen Image 2.1 workflow.",
                     )
                 )
+            if x.ndim != 4:
+                # ComfyUI's main branch of 2026-12-23 gives a latent with several targets an
+                # image dimension before the height. The cut below knows one target's rows.
+                raise UnsupportedModelError(refusal(
+                    RefusalClass.PHYSICS,
+                    "qwen_image21 Ulysses splits one target image, and this latent holds "
+                    f"{x.shape[2]}. Use targets 1 in the text encode node and queue one "
+                    "prompt for each image.",
+                ))
             refs = validate_reference_count(ref_latents)
             B, _C, H, W = x.shape
             image_slots = list(image_slots or [])

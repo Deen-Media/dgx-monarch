@@ -1197,6 +1197,12 @@
       "waivable": false
     },
     {
+      "site": "adapters/qwen_image21.py::QwenImage21Adapter.inject_usp.usp_forward::UnsupportedModelError#4",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "adapters/qwen_image21.py::QwenImage21Adapter.matches::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
