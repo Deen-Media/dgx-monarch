@@ -13,8 +13,17 @@ tests record the rows each fp8 GEMM call receives, beside each instruct
 Linear's operand and the output. This CPU's fp8 GEMM gives each row the same
 bits at either row count, at this width and at Boogu's 3360 and 13568, so the
 operand and GEMM-row checks, not the output, are what fail without the
-selection. Layouts whose input scale is not a per-tensor
-constant keep the shard. The fixtures come from
+selection.
+
+The other block Linears run on a rank's rows, so the operands after the first
+block and the output equal stock's only under a GEMM that gives a row the same
+bits at both row counts, which not every x86 CPU has. Every case asks this CPU's
+GEMM first (`hold_row_bits` in tests/gemm_layout_helpers.py). Where the bits do
+not stay, stock and ranks both run every unquantized Linear one row at a time.
+No check is loosened or skipped for it.
+
+Layouts whose input scale is not a per-tensor constant keep the shard. The
+fixtures come from
 tests/test_boogu_comfy_exactness.py and skip where ComfyUI is not importable.
 """
 from __future__ import annotations
@@ -29,6 +38,7 @@ import torch
 from dgx_monarch.adapters import boogu_ulysses, chroma_text
 from dgx_monarch.adapters.base import InjectionContext, make_usp_attention
 from dgx_monarch.adapters.boogu import BooguAdapter
+from gemm_layout_helpers import a_gemm_of_these_rows_rounds_apart, hold_row_bits, shard
 from test_boogu_comfy_exactness import (  # noqa: F401  (fixtures re-exported)
     CHANNELS,
     FEATURES,
@@ -157,9 +167,36 @@ def _gemm_spy(monkeypatch, sink):
     monkeypatch.setattr(fp8, "_fp8_scaled_mm", record)
 
 
+def _row_counts(text_rows, grid, refs):
+    """By block: the rows of one batch item that its Linears run, in stock and on a rank."""
+    size = grid[0] * grid[1]
+    image, joint = size + sum(refs), text_rows + size + sum(refs)
+    return [("noise_refiner.", size, shard(size, WORLD)),
+            *(("ref_image_refiner.", rows, shard(rows, WORLD)) for rows in refs),
+            ("double_stream_layers.", image, shard(image, WORLD)),
+            ("double_stream_layers.", joint, shard(text_rows, WORLD) + shard(image, WORLD)),
+            ("single_stream_layers.", joint, shard(joint, WORLD))]
+
+
+def _hold_row_bits(monkeypatch, real, state, text_rows, grid, refs, batch):
+    """The instruct Linears are not asked and keep their GEMM: a rank runs them at stock's rows, which the tests count."""
+    linears = {name: module for name, module in _model(real, state).named_modules()
+               if hasattr(module, "in_features") and not name.endswith(PATHS)}
+    functional = torch.nn.functional
+    linear = functional.linear
+    hold_row_bits(monkeypatch, batch, *(
+        ([module for name, module in linears.items() if name.startswith(block)], (stock, rank))
+        for block, stock, rank in _row_counts(text_rows, grid, refs)), dtype=torch.bfloat16)
+    alone = functional.linear
+    if alone is not linear:
+        monkeypatch.setattr(functional, "linear", lambda value, weight, bias=None: (
+            linear if type(weight).__name__ == "QuantizedTensor" else alone)(value, weight, bias))
+
+
 def _run(monkeypatch, real, text_rows, grid, refs, batch):
     sdpa = _sdpa(real)
     state = _fp8_state(_dense_state(real))
+    _hold_row_bits(monkeypatch, real, state, text_rows, grid, refs, batch)
     x, timesteps, context, ref_latents = _inputs(text_rows, grid, refs, batch)
     x, context = x.to(torch.bfloat16), context.to(torch.bfloat16)
     ref_latents = None if ref_latents is None else [r.to(torch.bfloat16) for r in ref_latents]
@@ -223,8 +260,11 @@ def _by(records, who):
 def test_fp8_instruct_linears_see_every_instruct_row_in_stock_layout(
     monkeypatch, real, text_rows, grid, refs, batch
 ):
-    _expected, _outputs, operands, _gemms, models = _run(
-        monkeypatch, real, text_rows, grid, refs, batch)
+    _operands_are_stock(_run(monkeypatch, real, text_rows, grid, refs, batch), text_rows, grid, refs, batch)
+
+
+def _operands_are_stock(run, text_rows, grid, refs, batch):
+    _expected, _outputs, operands, _gemms, models = run
     # The shipped file's two entry shapes: fp8 with no input_scale, and the
     # same with full_precision_matrix_mult for instruct_to_k and _to_v.
     for model in models:
@@ -259,8 +299,11 @@ def test_fp8_forward_equals_stock_and_each_fp8_gemm_takes_stock_rows(
     """The five instruct Linears without ``full_precision_matrix_mult`` reach
     the fp8 GEMM, at stock's ``batch * text_rows`` rows on every rank; the
     other layers are unquantized here, so no other fp8 GEMM runs."""
-    expected, outputs, _operands, gemms, _models = _run(
-        monkeypatch, real, text_rows, grid, refs, batch)
+    _output_is_stock(_run(monkeypatch, real, text_rows, grid, refs, batch), text_rows, batch)
+
+
+def _output_is_stock(run, text_rows, batch):
+    expected, outputs, _operands, gemms, _models = run
     stock = _by(gemms, "stock")
     assert len(stock) == 5 * 2
     for shape, dtype in stock:
@@ -271,6 +314,23 @@ def test_fp8_forward_equals_stock_and_each_fp8_gemm_takes_stock_rows(
         assert outputs[rank].shape == expected.shape
         assert (outputs[rank].float() - expected.float()).abs().max().item() == 0.0, rank
         assert torch.equal(outputs[rank], expected), rank
+
+
+@pytest.mark.usefixtures("one_thread")
+@pytest.mark.parametrize("batch", [1, 2])
+@pytest.mark.parametrize("side", ["stock", "rank"])
+@pytest.mark.parametrize("block", range(5), ids=["noise", "reference", "image", "joint out", "single"])
+def test_the_claims_hold_on_a_cpu_whose_gemm_rounds_with_the_row_count(monkeypatch, real, block, side, batch):
+    """Such a CPU on any CPU: its GEMM gives other bits at the rows one side
+    runs a block at. The probe must see it, and every check must then hold."""
+    case = CASES[1]
+    rows = batch * _row_counts(*case)[block][1 + (side == "rank")]
+    drifting = a_gemm_of_these_rows_rounds_apart(torch.nn.functional.linear, {rows})
+    monkeypatch.setattr(torch.nn.functional, "linear", drifting)
+    run = _run(monkeypatch, real, *case, batch)
+    assert torch.nn.functional.linear is not drifting
+    _operands_are_stock(run, *case, batch)
+    _output_is_stock(run, case[0], batch)
 
 
 def _entry(fmt, out_features, in_features):

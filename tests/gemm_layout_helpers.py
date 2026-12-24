@@ -229,7 +229,7 @@ def a_gemm_of_one_row_at_a_time(linear):
     return alone
 
 
-def keeps_row_bits(linears, batch: int, row_counts) -> bool:
+def keeps_row_bits(linears, batch: int, row_counts, dtype=torch.float32) -> bool:
     """Whether this host gives a row the same bits in every Linear of
     ``linears`` at each of ``row_counts`` rows for a batch item, in every place.
 
@@ -241,7 +241,7 @@ def keeps_row_bits(linears, batch: int, row_counts) -> bool:
     """
     generator = torch.Generator().manual_seed(1)
     for linear in linears:
-        for row in torch.randn(8, linear.in_features, generator=generator):
+        for row in torch.randn(8, linear.in_features, generator=generator).to(dtype):
             for laid in (Layout.dense, Layout.sliced):
                 outputs = torch.cat([
                     linear(laid_out(row.repeat(batch, rows, 1), laid(batch, rows, len(row)))).flatten(0, 1)
@@ -251,13 +251,13 @@ def keeps_row_bits(linears, batch: int, row_counts) -> bool:
     return True
 
 
-def hold_row_bits(monkeypatch, batch: int, *asked) -> None:
+def hold_row_bits(monkeypatch, batch: int, *asked, dtype=torch.float32) -> None:
     """Leaves this host's GEMM in place where ``keeps_row_bits`` holds for every
     ``(linears, row_counts)`` of ``asked``. Elsewhere every Linear, in stock and
     on a rank, runs one row at a time for the rest of the test: what reaches a
     Linear, and in which layout, is still the forwards' own."""
     def kept() -> bool:
-        return all(keeps_row_bits(linears, batch, row_counts) for linears, row_counts in asked)
+        return all(keeps_row_bits(linears, batch, row_counts, dtype) for linears, row_counts in asked)
 
     with torch.no_grad():
         if kept():

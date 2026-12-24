@@ -25,11 +25,12 @@ a GEMM that gives a row the same bits at stock's row count and at a rank's. Not
 every CPU has one: MKL rounds a row differently at some row counts on some x86
 processors. So every case first asks this CPU's GEMM, at its own two row counts
 and with the weights of the joint blocks (`hold_row_bits` in
-tests/gemm_layout_helpers.py). Where the bits stay, stock and ranks run that GEMM. Where they do not, both run every Linear
-one row at a time, which leaves the operands, their order, layout and strides
-to the forwards. No check is loosened or skipped for it. Whether cuBLAS keeps
-those bits at those row counts is a hardware question this file cannot answer.
-Skips where ComfyUI is not importable.
+tests/gemm_layout_helpers.py). Where the bits stay, stock and ranks run that
+GEMM. Where they do not, both run every Linear one row at a time, which leaves
+the operands, their order, layout and strides to the forwards. No check is
+loosened or skipped for it. Whether cuBLAS keeps those bits at those row counts
+is a hardware question this file cannot answer. Skips where ComfyUI is not
+importable.
 """
 from __future__ import annotations
 
