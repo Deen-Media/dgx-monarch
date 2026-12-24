@@ -486,6 +486,8 @@ def test_outer_proc_stop_instruction_publishes_ambiguity_before_the_call_returns
     with pytest.raises(RuntimeError, match="handle construction failed") as failure:
         try:
             mesh.get_mesh(mode="local", gpus_per_host=1)
+        except KeyboardInterrupt as lost:  # left alone it would end the whole pytest run
+            pytest.fail(f"the interrupted stop was not taken over by the cleanup: {lost}")
         finally:
             monitoring.set_local_events(tool_id, stop_code, 0)
             monitoring.register_callback(
@@ -1296,7 +1298,10 @@ def test_confirmed_stop_outranks_an_interrupted_cache_eviction(monkeypatch):
 
     monkeypatch.setattr(mesh.MeshHandle, "_retire_completed", interrupt_first_retirement)
     with pytest.raises(RuntimeError) as failure:
-        mesh.get_mesh(mode="local", gpus_per_host=1)
+        try:
+            mesh.get_mesh(mode="local", gpus_per_host=1)
+        except KeyboardInterrupt as lost:  # left alone it would end the whole pytest run
+            pytest.fail(f"the interrupted eviction was not taken over by the cleanup: {lost}")
 
     assert failure.value is startup_error
     assert retire_calls == 2
