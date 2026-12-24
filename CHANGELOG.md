@@ -1911,6 +1911,17 @@ sections after them list every change.
   value older releases used. On ComfyUI 0.45 to 0.47, which lack the widget,
   Studio, the sweep converter and the frontend extension skip it, as they
   skip Create Video's `chroma_subsampling` on 0.43.
+- The three Qwen Image 2.1 templates hold the new `targets` widget of Text
+  Encode Qwen Image 2.1, the number of pictures made together in one latent, at
+  its default 1, the one picture earlier versions make. ComfyUI's main branch of
+  2026-12-23 added it after `resolution`; no release has it yet. On ComfyUI
+  0.45.0 to 0.50.0, which lack the widget, Studio, the sweep converter and the
+  frontend extension skip it. A workflow saved without it keeps its values on
+  every one of these versions.
+- A Qwen Image 2.1 latent with more than one target is refused on Ulysses, which
+  splits the rows of one image. The refusal comes on every rank before the first
+  exchange, keeps the fleet, and says to use one target and one prompt for each
+  image. Such a latent ended in a Python error before.
 - A checkpoint or LoRA that pins ComfyUI 0.48.0's third attention kernel,
   comfy-kitchen's spark, which attends only a share of key blocks, is now
   named for what it is. The render record read it as `comfy_kitchen_sol` with

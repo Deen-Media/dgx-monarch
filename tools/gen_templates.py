@@ -153,8 +153,10 @@ STOCK = {
     # The native Qwen Image 2.1 node has two text widgets followed by the
     # reference-image target resolution. `vae` and its autogrowing images are
     # sockets, not widgets; the generator declares all 16 image sockets below
-    # so image_10 never changes index when a reader adds more.
-    "TextEncodeQwenImage21": ["prompt", "negative_prompt", "resolution"],
+    # so image_10 never changes index when a reader adds more. targets arrived
+    # in ComfyUI's main branch of 2026-12-23; every template holds its default,
+    # 1, which dgx_monarch/stock_widget_drift.py lets older ComfyUI skip.
+    "TextEncodeQwenImage21": ["prompt", "negative_prompt", "resolution", "targets"],
     "QwenImage21Cache": ["device", "dtype"],
     "CLIPVisionLoader": ["clip_name"],
     "CLIPVisionEncode": ["crop"],
@@ -4577,7 +4579,8 @@ TEMPLATES = {
              "widgets": {"prompt": "A quiet, sunlit studio with a ceramicist shaping a "
                                       "blue vase at a wooden wheel; documentary photograph, "
                                       "soft window light, natural materials, fine detail.",
-                         "negative_prompt": "blurry, low quality, watermark, text, logo", "resolution": 1024},
+                         "negative_prompt": "blurry, low quality, watermark, text, logo", "resolution": 1024,
+                         "targets": 1},
              "wire": {"clip": ("clip", 0), "vae": ("vae", 0)}},
             {"key": "ks", "type": "DGXMonarchKSampler", "pos": (3, 1),
              "widgets": {"steps": 25, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple"},
@@ -4638,7 +4641,8 @@ TEMPLATES = {
                                       "Use image_10's alpha-matted region as the change guide: replace "
                                       "only that region with hand-painted blue-and-gold ceramic detail, "
                                       "keeping edges clean and the unmasked composition unchanged.",
-                         "negative_prompt": "blurry, low quality, watermark, text, logo", "resolution": 1024},
+                         "negative_prompt": "blurry, low quality, watermark, text, logo", "resolution": 1024,
+                         "targets": 1},
              "wire": {"clip": ("clip", 0), "vae": ("vae", 0),
                       **{f"images.image_{i}": (f"rgba{i}", 0) for i in range(1, 11)}}},
             {"key": "ks", "type": "DGXMonarchKSampler", "pos": (4, 2),
@@ -4694,7 +4698,8 @@ TEMPLATES = {
                                       "replace the vase's painted decoration with a blue-and-gold "
                                       "botanical pattern, while retaining the visible studio, shape, "
                                       "lighting and all opaque source content.",
-                         "negative_prompt": "blurry, low quality, watermark, text, logo", "resolution": 1024},
+                         "negative_prompt": "blurry, low quality, watermark, text, logo", "resolution": 1024,
+                         "targets": 1},
              "wire": {"clip": ("clip", 0), "vae": ("vae", 0),
                       "images.image_1": ("rgba", 0)}},
             {"key": "ks", "type": "DGXMonarchKSampler", "pos": (4, 2),

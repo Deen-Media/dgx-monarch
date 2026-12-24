@@ -65,7 +65,7 @@ def test_qwen21_text_to_image_is_the_native_1024_euler_simple_cfg1_recipe():
     graph = _graph(T2I)
     cond, sampler = _nodes(graph, "TextEncodeQwenImage21")[0], _nodes(graph, "DGXMonarchKSampler")[0]
     assert cond["widgets_values"] == [
-        cond["widgets_values"][0], "blurry, low quality, watermark, text, logo", 1024,
+        cond["widgets_values"][0], "blurry, low quality, watermark, text, logo", 1024, 1,
     ]
     assert sampler["dgxm_widgets"]["sampler_name"] == "euler"
     assert sampler["dgxm_widgets"]["scheduler"] == "simple"

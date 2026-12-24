@@ -1579,6 +1579,15 @@ alpha-conditioned reference editing, with no locked-pixel or denoise-mask
 guarantee. The template is batch one, 1024 square, 25 Euler/simple steps at
 CFG 1.
 
+ComfyUI's main branch of 2026-12-23, in no release yet, gave the conditioning
+node a last widget, `targets`, the number of pictures made together in one
+latent. Its default, 1, is the one picture earlier versions make, and the three
+templates hold it. ComfyUI 0.45.0 to 0.50.0 lack the widget: Studio, the sweep
+converter and this pack's frontend extension skip it there, as for
+Ideogram4Scheduler's `alpha` ([Ideogram4](#model-ideogram4)). A workflow saved
+without it keeps its values on every one of these versions
+(`src/dgx_monarch/stock_widget_drift.py`).
+
 Keep the worker cache off unless you choose `DGXMonarchQwenImage21Cache`; the
 stock MODEL cache node cannot connect to DGXM_MODEL. Default cache storage
 keeps native K/V values, while INT8 and INT4 compression is approximate.

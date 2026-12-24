@@ -41754,7 +41754,7 @@
       }
     },
     {
-      "digest": "71130c70ceef9c5899c1fadde997f9b22608ab6ade18233c78c16fc1d55c2e28",
+      "digest": "c0a3a856b5e1bd4aebc26a89073286d5e513b55c59442bee98fffe547b09d642",
       "id": "workflow.dgx-monarch-qwen-image21-edit-mask-rgba",
       "name": "dgx-monarch-qwen-image21-edit-mask-rgba",
       "source": "example_workflows/dgx-monarch-qwen-image21-edit-mask-rgba.json",
@@ -42114,7 +42114,7 @@
             ],
             "pos": [
               680,
-              1394
+              1416
             ],
             "properties": {
               "Node name for S&R": "VAELoader"
@@ -42152,7 +42152,7 @@
             ],
             "pos": [
               1020,
-              1394
+              1416
             ],
             "properties": {
               "Node name for S&R": "LoadImage"
@@ -42185,7 +42185,7 @@
             ],
             "pos": [
               1020,
-              1770
+              1792
             ],
             "properties": {
               "Node name for S&R": "LoadImageMask"
@@ -42229,7 +42229,7 @@
             ],
             "pos": [
               1371,
-              1394
+              1416
             ],
             "properties": {
               "Node name for S&R": "JoinImageWithAlpha"
@@ -42242,6 +42242,12 @@
             "widgets_values": []
           },
           {
+            "dgxm_widgets": {
+              "negative_prompt": "blurry, low quality, watermark, text, logo",
+              "prompt": "Edit only the alpha-matted region of image_1: replace the vase's painted decoration with a blue-and-gold botanical pattern, while retaining the visible studio, shape, lighting and all opaque source content.",
+              "resolution": 1024,
+              "targets": 1
+            },
             "flags": {},
             "id": 9,
             "inputs": [
@@ -42373,13 +42379,14 @@
             },
             "size": [
               315,
-              558
+              580
             ],
             "type": "TextEncodeQwenImage21",
             "widgets_values": [
               "Edit only the alpha-matted region of image_1: replace the vase's painted decoration with a blue-and-gold botanical pattern, while retaining the visible studio, shape, lighting and all opaque source content.",
               "blurry, low quality, watermark, text, logo",
-              1024
+              1024,
+              1
             ]
           },
           {
@@ -42533,7 +42540,7 @@
       }
     },
     {
-      "digest": "888347b55801559bf3552dd2284a9434972331648c5d0857364b675f2142e814",
+      "digest": "40778d6f30143e7d882ff22807f36eb1d888d5464d883c3f672b111434642fef",
       "id": "workflow.dgx-monarch-qwen-image21-edit-rgba",
       "name": "dgx-monarch-qwen-image21-edit-rgba",
       "source": "example_workflows/dgx-monarch-qwen-image21-edit-rgba.json",
@@ -43141,7 +43148,7 @@
             ],
             "pos": [
               680,
-              1394
+              1416
             ],
             "properties": {
               "Node name for S&R": "VAELoader"
@@ -43181,7 +43188,7 @@
             ],
             "pos": [
               1020,
-              1584
+              1606
             ],
             "properties": {
               "Node name for S&R": "LoadImage"
@@ -43222,7 +43229,7 @@
             ],
             "pos": [
               1371,
-              1584
+              1606
             ],
             "properties": {
               "Node name for S&R": "LoadImage"
@@ -43263,7 +43270,7 @@
             ],
             "pos": [
               1711,
-              1584
+              1606
             ],
             "properties": {
               "Node name for S&R": "LoadImage"
@@ -43304,7 +43311,7 @@
             ],
             "pos": [
               2051,
-              1584
+              1606
             ],
             "properties": {
               "Node name for S&R": "LoadImage"
@@ -43345,7 +43352,7 @@
             ],
             "pos": [
               2391,
-              1584
+              1606
             ],
             "properties": {
               "Node name for S&R": "LoadImage"
@@ -43386,7 +43393,7 @@
             ],
             "pos": [
               1020,
-              1960
+              1982
             ],
             "properties": {
               "Node name for S&R": "LoadImage"
@@ -43427,7 +43434,7 @@
             ],
             "pos": [
               1371,
-              1960
+              1982
             ],
             "properties": {
               "Node name for S&R": "LoadImage"
@@ -43468,7 +43475,7 @@
             ],
             "pos": [
               1711,
-              1960
+              1982
             ],
             "properties": {
               "Node name for S&R": "LoadImage"
@@ -43509,7 +43516,7 @@
             ],
             "pos": [
               2051,
-              1960
+              1982
             ],
             "properties": {
               "Node name for S&R": "LoadImage"
@@ -43550,7 +43557,7 @@
             ],
             "pos": [
               2391,
-              1960
+              1982
             ],
             "properties": {
               "Node name for S&R": "LoadImage"
@@ -43594,7 +43601,7 @@
             ],
             "pos": [
               1020,
-              2336
+              2358
             ],
             "properties": {
               "Node name for S&R": "JoinImageWithAlpha"
@@ -43635,7 +43642,7 @@
             ],
             "pos": [
               1371,
-              2336
+              2358
             ],
             "properties": {
               "Node name for S&R": "JoinImageWithAlpha"
@@ -43676,7 +43683,7 @@
             ],
             "pos": [
               1711,
-              2336
+              2358
             ],
             "properties": {
               "Node name for S&R": "JoinImageWithAlpha"
@@ -43717,7 +43724,7 @@
             ],
             "pos": [
               2051,
-              2336
+              2358
             ],
             "properties": {
               "Node name for S&R": "JoinImageWithAlpha"
@@ -43758,7 +43765,7 @@
             ],
             "pos": [
               2391,
-              2336
+              2358
             ],
             "properties": {
               "Node name for S&R": "JoinImageWithAlpha"
@@ -43799,7 +43806,7 @@
             ],
             "pos": [
               1020,
-              2526
+              2548
             ],
             "properties": {
               "Node name for S&R": "JoinImageWithAlpha"
@@ -43840,7 +43847,7 @@
             ],
             "pos": [
               1371,
-              2526
+              2548
             ],
             "properties": {
               "Node name for S&R": "JoinImageWithAlpha"
@@ -43881,7 +43888,7 @@
             ],
             "pos": [
               1711,
-              2526
+              2548
             ],
             "properties": {
               "Node name for S&R": "JoinImageWithAlpha"
@@ -43922,7 +43929,7 @@
             ],
             "pos": [
               2051,
-              2526
+              2548
             ],
             "properties": {
               "Node name for S&R": "JoinImageWithAlpha"
@@ -43963,7 +43970,7 @@
             ],
             "pos": [
               2391,
-              2526
+              2548
             ],
             "properties": {
               "Node name for S&R": "JoinImageWithAlpha"
@@ -43976,6 +43983,12 @@
             "widgets_values": []
           },
           {
+            "dgxm_widgets": {
+              "negative_prompt": "blurry, low quality, watermark, text, logo",
+              "prompt": "Edit image_1 while preserving its subject and layout. Use image_2 through image_9 as ordered visual references. Use image_10's alpha-matted region as the change guide: replace only that region with hand-painted blue-and-gold ceramic detail, keeping edges clean and the unmasked composition unchanged.",
+              "resolution": 1024,
+              "targets": 1
+            },
             "flags": {},
             "id": 26,
             "inputs": [
@@ -44107,13 +44120,14 @@
             },
             "size": [
               315,
-              558
+              580
             ],
             "type": "TextEncodeQwenImage21",
             "widgets_values": [
               "Edit image_1 while preserving its subject and layout. Use image_2 through image_9 as ordered visual references. Use image_10's alpha-matted region as the change guide: replace only that region with hand-painted blue-and-gold ceramic detail, keeping edges clean and the unmasked composition unchanged.",
               "blurry, low quality, watermark, text, logo",
-              1024
+              1024,
+              1
             ]
           },
           {
@@ -44267,7 +44281,7 @@
       }
     },
     {
-      "digest": "e4037526041d54f4020b1e943752b43ceb2e0bf213485d3842dab76afa1debce",
+      "digest": "bcd0a6809fe2b711426c9f7240c89f0f1e2dd4964c06070c65678a44a6f74322",
       "id": "workflow.dgx-monarch-qwen-image21-t2i",
       "name": "dgx-monarch-qwen-image21-t2i",
       "source": "example_workflows/dgx-monarch-qwen-image21-t2i.json",
@@ -44595,7 +44609,7 @@
             ],
             "pos": [
               680,
-              1548
+              1570
             ],
             "properties": {
               "Node name for S&R": "VAELoader"
@@ -44610,6 +44624,12 @@
             ]
           },
           {
+            "dgxm_widgets": {
+              "negative_prompt": "blurry, low quality, watermark, text, logo",
+              "prompt": "A quiet, sunlit studio with a ceramicist shaping a blue vase at a wooden wheel; documentary photograph, soft window light, natural materials, fine detail.",
+              "resolution": 1024,
+              "targets": 1
+            },
             "flags": {},
             "id": 6,
             "inputs": [
@@ -44741,13 +44761,14 @@
             },
             "size": [
               315,
-              558
+              580
             ],
             "type": "TextEncodeQwenImage21",
             "widgets_values": [
               "A quiet, sunlit studio with a ceramicist shaping a blue vase at a wooden wheel; documentary photograph, soft window light, natural materials, fine detail.",
               "blurry, low quality, watermark, text, logo",
-              1024
+              1024,
+              1
             ]
           },
           {

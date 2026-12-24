@@ -179,7 +179,7 @@
    "type": "VAELoader",
    "pos": [
     680,
-    1548
+    1570
    ],
    "size": [
     315,
@@ -216,7 +216,7 @@
    ],
    "size": [
     315,
-    558
+    580
    ],
    "flags": {},
    "order": 5,
@@ -345,8 +345,15 @@
    "widgets_values": [
     "A quiet, sunlit studio with a ceramicist shaping a blue vase at a wooden wheel; documentary photograph, soft window light, natural materials, fine detail.",
     "blurry, low quality, watermark, text, logo",
-    1024
-   ]
+    1024,
+    1
+   ],
+   "dgxm_widgets": {
+    "prompt": "A quiet, sunlit studio with a ceramicist shaping a blue vase at a wooden wheel; documentary photograph, soft window light, natural materials, fine detail.",
+    "negative_prompt": "blurry, low quality, watermark, text, logo",
+    "resolution": 1024,
+    "targets": 1
+   }
   },
   {
    "id": 7,
