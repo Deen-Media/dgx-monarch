@@ -3240,7 +3240,7 @@
       "test_tiny_pinned_comfy_qwen21_stock_cache_off_cpu": "aa8e145d31e767fb",
       "test_usp_disables_cache_and_binds_exact_forward": "c5437c45747ea032",
       "test_usp_rechecks_the_mutable_worker_selector_before_sequence_building": "d664a5866808a58e",
-      "test_usp_refuses_a_latent_with_several_targets_before_sequence_building": "e4aa4803b731ecef",
+      "test_usp_refuses_a_latent_with_several_targets_before_sequence_building": "1f64aee99f66bedd",
       "test_usp_rejects_foreign_attention_override_before_sequence_building": "5ab362554ec75393"
     },
     "tests/test_qwen_image21_older_cache.py": {

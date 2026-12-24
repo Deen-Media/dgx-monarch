@@ -1921,7 +1921,8 @@ sections after them list every change.
 - A Qwen Image 2.1 latent with more than one target is refused on Ulysses, which
   splits the rows of one image. The refusal comes on every rank before the first
   exchange, keeps the fleet, and says to use one target and one prompt for each
-  image. Such a latent ended in a Python error before.
+  image, or topology `cfg2` at a CFG above 1, which takes such a latent. Such a
+  latent ended in a Python error before.
 - A checkpoint or LoRA that pins ComfyUI 0.48.0's third attention kernel,
   comfy-kitchen's spark, which attends only a share of key blocks, is now
   named for what it is. The render record read it as `comfy_kitchen_sol` with

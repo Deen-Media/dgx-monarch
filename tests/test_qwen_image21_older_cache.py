@@ -358,7 +358,8 @@ def run(comfy_modules, monkeypatch):  # noqa: F811
 @pytest.mark.parametrize("options", [CPU, AUTO, OFF], ids=["cpu", "auto", "off"])
 def test_several_images_in_one_latent_render_as_on_one_gpu(run, comfy_modules, options, negative_rows):  # noqa: F811
     """The pair splits the two sides of the guidance, never the images of a latent, which
-    attend to each other: every step gives one GPU's images."""
+    attend to each other: every step gives one GPU's images. The refusal on Ulysses and
+    docs/MODELS.md name cfg2 for such a latent, and are right only while this holds."""
     if not hasattr(_qwen21(comfy_modules), "target_embeddings"):
         pytest.skip("this ComfyUI makes one image in a Qwen Image 2.1 latent")
     render = run(options, [[_text(9, 1), {}]], [[_text(negative_rows, 2), {}]])
