@@ -8,12 +8,13 @@ harness in tests/test_flux_pad_exclusion.py). The stub kernel calls the same
 attention function stock's override hook handed it, on operands laid out with
 stock's strides, so a difference anywhere upstream shows as a difference here.
 
-Four things must hold for every shape: each attention kernel call receives
+Five things must hold for every shape: each attention kernel call receives
 exactly stock's q, k and v (values, key order and shape); each wrapped text
 Linear receives exactly stock's input (all text rows, stock's strides, the
 same values); each block makes one text gather per wrapped input, four when
 all six text Linears are wrapped, because the three `add_*` projections share
-one input; and the output equals stock's with a max abs difference of 0.0.
+one input; the output Linear receives every image row on every rank, as in
+stock; and the output equals stock's with a max abs difference of 0.0.
 
 The image-stream Linears and the quantized text Linears run on a rank's rows,
 so the kernel operands and the output can equal stock's only under a Linear that
@@ -24,8 +25,8 @@ included, with no GEMM at all (`linear_in_single_steps` in
 tests/gemm_layout_helpers.py). No check is loosened or skipped for it, and one
 more case runs this CPU's own GEMMs and holds the output to float rounding.
 
-The output check alone cannot see the text-row departure; the
-Linear operand check is what fails without the full-row text projections. The
+The output check alone sees neither the text rows nor the output Linear's rows
+depart from stock's; the Linear operand checks do. The
 image-stream Linears still run on this rank's rows until a GPU probe shows
 whether that is exact; the test pins it, so wrapping them must update the test.
 The same checks run on a model built from comfy's mixed-precision Linear, the
@@ -339,6 +340,15 @@ def _check(monkeypatch, comfy, text_rows, grid, batch, references, *, mask=False
             for path in SHARDED_IMAGE:
                 (got_shape, _stride, _value), = _linear(block, path).seen
                 assert got_shape[1] == -(-image_rows // WORLD), (index, path)
+
+    # The head: every image row on every rank, in stock's shape and strides.
+    (want_shape, want_stride, want), = stock.proj_out.seen
+    assert want_shape[1] == image_rows
+    for rank, model in enumerate(models):
+        (got_shape, got_stride, got), = model.proj_out.seen
+        assert got_shape == want_shape, rank
+        assert _real_strides(got_shape, got_stride) == _real_strides(want_shape, want_stride), rank
+        assert torch.equal(got, want), rank
 
     for out in outputs:
         assert out.shape == expected.shape

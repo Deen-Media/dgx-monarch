@@ -26,6 +26,7 @@ from collections import Counter
 
 import pytest
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 import pad_rows_comfy_helpers as pad_rows_helpers
 import test_boogu_comfy_exactness as boogu_file
@@ -329,6 +330,41 @@ def test_a_linear_in_single_steps_gives_a_row_its_bits_in_any_company(dtype):
         assert whole[item, row, column] == torch.tensor(total + bias[column].item(), dtype=torch.float64).to(dtype)
     if dtype == torch.float32:
         assert within_rounding(whole, torch.nn.functional.linear(rows, weight, bias))
+
+
+class _Operations(TorchDispatchMode):
+    """The names of the ATen operations that run while it is entered."""
+
+    def __init__(self):
+        super().__init__()
+        self.names: set[str] = set()
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        self.names.add(func.overloadpacket.__name__)
+        return func(*args, **(kwargs or {}))
+
+
+# What picks out, converts, multiplies or adds single elements. A matrix product
+# in any form (mm, addmm, bmm, mv, linear, einsum) runs an operation outside
+# this set, and so does a sum along an axis.
+_SINGLE_STEPS = {"zeros", "select", "slice", "unsqueeze", "_to_copy", "mul", "add_"}
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_a_linear_in_single_steps_runs_no_matrix_product(dtype):
+    """Its bits alone do not show this: some CPUs' GEMMs also give a row the
+    same bits in any company, so the operations themselves are held."""
+    rows, weight, bias = (torch.ones(shape, dtype=dtype) for shape in ((2, 5, 4), (3, 4), (3,)))
+    with _Operations() as ran:
+        linear_in_single_steps(rows, weight, bias)
+    assert {"mul", "add_"} <= ran.names <= _SINGLE_STEPS
+    for product in (lambda: rows @ weight.T, lambda: rows[0].mm(weight.T), lambda: rows[0] @ weight[0],
+                    lambda: torch.addmm(bias, rows[0], weight.T), lambda: rows.bmm(weight.T.expand(2, 4, 3)),
+                    lambda: torch.einsum("bni,oi->bno", rows, weight),
+                    lambda: torch.nn.functional.linear(rows, weight, bias)):
+        with _Operations() as ran:
+            product()
+        assert not ran.names <= _SINGLE_STEPS, ran.names
 
 
 def test_linears_in_single_steps_replace_every_gemm_or_all_but_a_quantized_one(monkeypatch):
