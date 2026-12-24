@@ -5505,7 +5505,8 @@ shown it on every port. `gate`, `top` and `diagnostics` take another account's
 only when none of yours answers; under `sudo`, yours are root's. On port 8188
 and 8191 of 127.0.0.1 a ComfyUI counts as yours when no process shows whose it
 is, and another account's `python main.py` set to that port counts as the one
-there. Name any other with `--host`.
+there. A ComfyUI in a container counts as the account that its process has on
+this machine, often root. Name any other with `--host`.
 
 When the process list cannot be read, or holds a process whose command line
 your account may not read, plain `dgxm update` prints a note that names the

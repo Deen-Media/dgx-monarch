@@ -315,7 +315,17 @@ def test_another_accounts_comfyui_that_shows_a_command_line_alone_comes_after_mi
     theirs = comfy(77, Denied(), *flags, argv=argv)
     assert gated(running, serving, [mine_on(8195), theirs], {8195: 0, port: 1}) == [8195]
     assert gated(running, serving, [theirs], {port: 0}) == [port]
+    if argv in (PLAIN, IN_APP):  # it names no ComfyUI, so it sets the order alone
+        found = comfy_ports.find_comfy_ports()
+        assert found[f"127.0.0.1:{port}"] is None and not found.others
     assert gated(running, serving, [mine_on(8195), mine_on(port), theirs], {8195: 0, port: 1}) == [port]
+
+
+@pytest.mark.parametrize("order", [1, -1], ids=["mine first", "theirs first"])
+def test_a_container_of_mine_keeps_its_address_beside_such_a_command_line(running, serving, order):
+    mine = SimpleNamespace(**{**vars(comfy(2, [])), "cwd": nobody_knows})
+    there = [mine, comfy(77, Denied(), argv=PLAIN)][::order]
+    assert gated(running, serving, [mine_on(8195), *there], {8195: 0, 8188: 1}) == [8188]
 
 
 @pytest.mark.parametrize("beside", [
