@@ -777,8 +777,9 @@ Monarch's own text. A Worker lost while a render waits on it for sampling, the
 setup of a running fleet, a model load, the file identity check, the
 scheduler's model load, the split VAE decode or a Fleet job sends a toast at
 the failure, with the words of the WARNING above in place of Monarch's text. A
-capacity quote, a fleet's bring-up and, on a cluster, the Identity Gate's check
-of the Workers' builds do not send it. If the whole Worker service was killed,
+split VAE decode then gives no error: the driver decodes the rest. A capacity
+quote, a fleet's bring-up and, on a cluster, the Identity Gate's check of the
+Workers' builds do not send the toast. If the whole Worker service was killed,
 Monarch's own report of the same loss shows beside it, as one more toast or two.
 Since 1.5.0 the render's error has its own type,
 `dgx_monarch.worker_loss.WorkerLostError`, which is the type ComfyUI names and

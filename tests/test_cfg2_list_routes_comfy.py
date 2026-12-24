@@ -282,6 +282,7 @@ STILL_PADDED = {
     "masks leave a default nothing, and memory parts two": (
         (40, 40), (40, 40, 24, 40), False, ALL_OF_IT, DEFAULT, 3, True),
     "masks leave a default nothing": ((40,) * 3, (24,) * 3, False, ALL_OF_IT, DEFAULT, 4, False),
+    "areas leave a default nothing": ((40,) * 3, (24,) * 3, False, {"area": (64, 64, 0, 0)}, DEFAULT, 4, False),
     "a default beside timestep ranges": ((40, 40), (24, 24), False, {"start_percent": 0.0, "end_percent": 1.0},
                                          DEFAULT, 2, False),
     "a default around an area": ((40,) * 3, (24,) * 3, False, {"area": (2, 2, 0, 0)}, DEFAULT, 4, False),
