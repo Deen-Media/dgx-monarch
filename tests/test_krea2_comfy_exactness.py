@@ -24,8 +24,8 @@ out of those Linears. So the joint operand checks and the output equality need
 a GEMM that gives a row the same bits at stock's row count and at a rank's. Not
 every CPU has one: MKL rounds a row differently at some row counts on some x86
 processors. So every case first asks this CPU's GEMM, at its own two row counts
-and with the weights of the joint blocks (`_keeps_row_bits`). Where the bits
-stay, stock and ranks run that GEMM. Where they do not, both run every Linear
+and with the weights of the joint blocks (`hold_row_bits` in
+tests/gemm_layout_helpers.py). Where the bits stay, stock and ranks run that GEMM. Where they do not, both run every Linear
 one row at a time, which leaves the operands, their order, layout and strides
 to the forwards. No check is loosened or skipped for it. Whether cuBLAS keeps
 those bits at those row counts is a hardware question this file cannot answer.
@@ -48,6 +48,7 @@ from dgx_monarch.adapters.krea2 import Krea2Adapter
 from gemm_layout_helpers import (
     a_gemm_of_one_row_at_a_time,
     a_gemm_of_these_rows_rounds_apart,
+    hold_row_bits,
     shard,
 )
 from module_location_helpers import from_checkout
@@ -185,34 +186,6 @@ def _row_counts(text_rows, latent_hw):
     return text_rows + image_rows, shard(text_rows, WORLD) + shard(image_rows, WORLD)
 
 
-def _keeps_row_bits(linear, model, batch, row_counts) -> bool:
-    """Whether `linear` gives a row the same bits at each row count and at each place.
-
-    Every joint-block Linear multiplies copies of one row, at every count. All
-    the output rows must then be the same.
-    """
-    generator = torch.Generator().manual_seed(1)
-    for module in model.blocks.modules():
-        if not isinstance(module, torch.nn.Linear):
-            continue
-        for row in torch.randn(4, module.in_features, generator=generator):
-            outputs = torch.cat([linear(row.repeat(batch, rows, 1), module.weight, module.bias).flatten(0, 1)
-                                 for rows in row_counts])
-            if not torch.equal(outputs, outputs[:1].expand_as(outputs)):
-                return False
-    return True
-
-
-def _hold_row_bits(monkeypatch, model, batch, row_counts) -> None:
-    """Give stock and ranks one row at a time where this CPU's GEMM does not keep a row's bits."""
-    linear = torch.nn.functional.linear
-    if _keeps_row_bits(linear, model, batch, row_counts):
-        return
-    linear = a_gemm_of_one_row_at_a_time(linear)
-    assert _keeps_row_bits(linear, model, batch, row_counts)
-    monkeypatch.setattr(torch.nn.functional, "linear", linear)
-
-
 def _run(monkeypatch, comfy_krea2, model, args, kwargs, *, pure_ulysses):
     """Stock once on `model`, then the bound forward on a copy per rank."""
     ops, _ = comfy_krea2
@@ -291,7 +264,8 @@ def _joint_calls(run, rank):
 def _scenario(monkeypatch, comfy_krea2, text_rows, latent_hw, batch, kwargs=None,
               *, pure_ulysses=True):
     model = _toy(comfy_krea2)
-    _hold_row_bits(monkeypatch, model, batch, _row_counts(text_rows, latent_hw))
+    joint = [module for module in model.blocks.modules() if isinstance(module, torch.nn.Linear)]
+    hold_row_bits(monkeypatch, batch, (joint, _row_counts(text_rows, latent_hw)))
     run = _run(monkeypatch, comfy_krea2, model, _inputs(text_rows, latent_hw, batch),
                kwargs or {}, pure_ulysses=pure_ulysses)
     assert len(run.stock_text) == 4 and len(run.stock_joint) == BLOCKS

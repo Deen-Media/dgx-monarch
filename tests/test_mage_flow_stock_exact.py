@@ -15,16 +15,25 @@ same values); each block makes one text gather per wrapped input, four when
 all six text Linears are wrapped, because the three `add_*` projections share
 one input; and the output equals stock's with a max abs difference of 0.0.
 
-This CPU's float32 GEMM gives the same bits at half the rows, so the output
-check alone cannot see the text-row departure; the Linear operand check is what
-fails without the full-row text projections. The image-stream Linears still
-run on this rank's rows until a GPU probe shows whether that is exact; the test
-pins it, so wrapping them must update the test. The same checks run on a model
-built from comfy's mixed-precision Linear, the class a quantized file loads
-every layer through: a layer it holds unquantized takes the full-row path, and
-one comfy's loader gives a quantized `layout_type` keeps this rank's rows. Skips
-where ComfyUI is not importable; comfy.cli_args parses argv on import, so the
-fixture forces ``--cpu``.
+The image-stream Linears and the quantized text Linears run on a rank's rows,
+so the kernel operands and the output can equal stock's only under a GEMM that
+gives a row the same bits at both row counts. Not every CPU has one: on some
+x86 processors MKL rounds a row differently in a call of few rows, or in the
+last rows of a call. So every case first asks this CPU's GEMM, at its own row
+counts and through the Linears it runs, quantized ones included (`hold_row_bits`
+in tests/gemm_layout_helpers.py). Where the bits stay, that GEMM runs. Where
+they do not, stock and ranks both run every Linear one row at a time. No check
+is loosened or skipped for it.
+
+Under either one the output check alone cannot see the text-row departure; the
+Linear operand check is what fails without the full-row text projections. The
+image-stream Linears still run on this rank's rows until a GPU probe shows
+whether that is exact; the test pins it, so wrapping them must update the test.
+The same checks run on a model built from comfy's mixed-precision Linear, the
+class a quantized file loads every layer through: a layer it holds unquantized
+takes the full-row path, and one comfy's loader gives a quantized `layout_type`
+keeps this rank's rows. Skips where ComfyUI is not importable; comfy.cli_args
+parses argv on import, so the fixture forces ``--cpu``.
 """
 from __future__ import annotations
 
@@ -39,11 +48,18 @@ from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, option
 from dgx_monarch.adapters import base, chroma_text, mage_flow
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.mage_flow import MageFlowAdapter
+from gemm_layout_helpers import (
+    a_gemm_of_one_row_at_a_time,
+    a_gemm_of_these_rows_rounds_apart,
+    hold_row_bits,
+    shard,
+)
 from test_flux_pad_exclusion import _LOCAL, _Harness, _install_stubs, _rank
 
 WORLD = 2
 TEXT_LINEARS = ("attn.add_q_proj", "attn.add_k_proj", "attn.add_v_proj",
                 "attn.to_add_out", "txt_mlp.net.0.proj", "txt_mlp.net.2")
+QUANTIZED_TEXT = ("attn.add_k_proj", "txt_mlp.net.2")
 SHARDED_IMAGE = ("attn.to_q", "attn.to_k", "attn.to_v", "attn.to_out.0",
                  "img_mlp.net.0.proj", "img_mlp.net.2")
 # Reference latent grids: one gives 6 extra image rows, two give 15.
@@ -263,15 +279,29 @@ def _sharded(monkeypatch, comfy, family, inputs, state, func, stock_calls):
     return models, outputs, harness
 
 
+def _image_rows(grid, references):
+    return grid[0] * grid[1] + sum(h * w for h, w in REFERENCE_GRIDS[references])
+
+
+def _hold_row_bits(monkeypatch, comfy, family, state, batch, text_rows, image_rows, quantized):
+    """Ask the GEMM through the Linears of a model of its own, so that no record of the case counts them."""
+    model = _model(comfy, family, state)
+    image, text = ([_linear(block, path) for block in model.transformer_blocks for path in paths]
+                   for paths in (SHARDED_IMAGE, quantized))
+    hold_row_bits(monkeypatch, batch, (image, (image_rows, shard(image_rows, WORLD))),
+                  (text, (text_rows, shard(text_rows, WORLD))))
+
+
 def _check(monkeypatch, comfy, text_rows, grid, batch, references, *, mask=False,
            family="dense", quantized=()):
     inputs = _inputs(text_rows, grid, batch, references, mask)
     state = _state(comfy, quantized)
+    image_rows = _image_rows(grid, references)
+    _hold_row_bits(monkeypatch, comfy, family, state, batch, text_rows, image_rows, quantized)
     with torch.no_grad():
         stock, expected, stock_calls, func = _stock(comfy, family, inputs, state)
     models, outputs, harness = _sharded(
         monkeypatch, comfy, family, inputs, state, func, stock_calls)
-    image_rows = grid[0] * grid[1] + sum(h * w for h, w in REFERENCE_GRIDS[references])
 
     # Every kernel call: stock's q, k, v, in stock's order, laid out as stock's.
     blocks = len(stock.transformer_blocks)
@@ -373,4 +403,29 @@ def test_a_quantized_text_linear_keeps_its_shard(
     and `add_v_proj` still share one gather, and the other text Linears of
     the same mixed-precision class run on full rows."""
     _check(monkeypatch, comfy_mage, text_rows, grid, batch, references, family="mixed",
-           quantized=("attn.add_k_proj", "txt_mlp.net.2"))
+           quantized=QUANTIZED_TEXT)
+
+
+@pytest.mark.parametrize("batch", [1, 2])
+@pytest.mark.parametrize("side", ["stock", "rank"])
+@pytest.mark.parametrize("stream,quantized", [("image", ()), ("image", QUANTIZED_TEXT), ("text", QUANTIZED_TEXT)],
+                         ids=["image", "image, quantized text", "quantized text"])
+def test_the_claims_hold_on_a_cpu_whose_gemm_rounds_with_the_row_count(
+    monkeypatch, comfy_mage, stream, quantized, side, batch
+):
+    """Such a CPU on any CPU: its GEMM gives other bits at the rows one side
+    runs a stream at. The probe must see it, and every check must then hold."""
+    rows = 5 if stream == "text" else _image_rows((3, 5), 1)
+    drifting = a_gemm_of_these_rows_rounds_apart(
+        a_gemm_of_one_row_at_a_time(torch.nn.functional.linear),
+        {batch * (rows if side == "stock" else shard(rows, WORLD))})
+    monkeypatch.setattr(torch.nn.functional, "linear", drifting)
+    _check(monkeypatch, comfy_mage, 5, (3, 5), batch, 1, family="mixed", quantized=quantized)
+    assert torch.nn.functional.linear is not drifting
+
+
+def test_a_gemm_that_keeps_a_rows_bits_is_the_one_that_runs(monkeypatch, comfy_mage):
+    keeping = a_gemm_of_one_row_at_a_time(torch.nn.functional.linear)
+    monkeypatch.setattr(torch.nn.functional, "linear", keeping)
+    _check(monkeypatch, comfy_mage, 5, (3, 5), 2, 1, family="mixed", quantized=QUANTIZED_TEXT)
+    assert torch.nn.functional.linear is keeping

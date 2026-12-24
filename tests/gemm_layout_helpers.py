@@ -30,6 +30,9 @@ This is the shared part of the real-ComfyUI exactness tests:
 - the log of every Linear GEMM of a forward, keyed on the input's layout;
 - the pairs of layouts at which stock and a rank ran the same call;
 - the replay of one Linear at such a pair, on the same random rows;
+- a probe of whether this host's GEMM gives a row the same bits at two row
+  counts, and the GEMM of one row at a time in its place where it does not, for
+  a file whose claims are about what the forwards hand each Linear;
 - the count of the comparisons a file held to float rounding because a replay
   differed on this host, with the Linears and layouts that caused it.
 """
@@ -224,6 +227,44 @@ def a_gemm_of_one_row_at_a_time(linear):
         out = torch.cat([linear(row[None], weight, bias) for row in rows])
         return out.reshape(*input.shape[:-1], out.shape[-1])
     return alone
+
+
+def keeps_row_bits(linears, batch: int, row_counts) -> bool:
+    """Whether this host gives a row the same bits in every Linear of
+    ``linears`` at each of ``row_counts`` rows for a batch item, in every place.
+
+    Each Linear is called as a forward calls it, so a quantized one takes its
+    own path. It gets copies of one row, for which all the output rows must be
+    the same: as dense rows at every count, and as a slice of a longer axis at
+    every count. The two layouts are not held to each other, since stock and a
+    rank hand a Linear the same one.
+    """
+    generator = torch.Generator().manual_seed(1)
+    for linear in linears:
+        for row in torch.randn(8, linear.in_features, generator=generator):
+            for laid in (Layout.dense, Layout.sliced):
+                outputs = torch.cat([
+                    linear(laid_out(row.repeat(batch, rows, 1), laid(batch, rows, len(row)))).flatten(0, 1)
+                    for rows in row_counts])
+                if not torch.equal(outputs, outputs[:1].expand_as(outputs)):
+                    return False
+    return True
+
+
+def hold_row_bits(monkeypatch, batch: int, *asked) -> None:
+    """Leaves this host's GEMM in place where ``keeps_row_bits`` holds for every
+    ``(linears, row_counts)`` of ``asked``. Elsewhere every Linear, in stock and
+    on a rank, runs one row at a time for the rest of the test: what reaches a
+    Linear, and in which layout, is still the forwards' own."""
+    def kept() -> bool:
+        return all(keeps_row_bits(linears, batch, row_counts) for linears, row_counts in asked)
+
+    with torch.no_grad():
+        if kept():
+            return
+        functional = torch.nn.functional
+        monkeypatch.setattr(functional, "linear", a_gemm_of_one_row_at_a_time(functional.linear))
+        assert kept(), "a row's bits still differ with every row in a GEMM of its own"
 
 
 def forward_pairs(log: dict, world: int) -> dict[str, set[tuple[Layout, Layout]]]:
