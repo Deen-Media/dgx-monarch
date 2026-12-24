@@ -45,6 +45,7 @@ from ..vae_decode_flags import chosen
 from ..vae_decode_piece import random_state_kept
 from ..vae_decode_plan import pretouched_cpu
 from ..vae_decode_protocol import SCHEMA, require_envelope, require_evidence
+from ..vae_decode_pythons import unlike_driver, unproven
 from ..vae_decode_stock import review_worker
 
 log = get_logger(__name__)
@@ -396,6 +397,9 @@ def run(worker: Any, request: object) -> dict:
             raise Decline("this rank's CUDA context is poisoned by an earlier sticky device fault")
         if (getattr(worker, "_active_worker_args", None) or {}).get("comfy_managed"):
             raise Decline("comfy_managed residency is on in this actor")
+        if why := unproven("this host") or unlike_driver(request.get("census")):
+            reply["census"] = ""  # the driver keeps this for the VAE, like an answer about its code
+            raise Decline(why)
         spec = _validated(request)
         held, loaded = _resident(worker, spec)
         # These can change after the load. adopted() reads what else can change at every unit.

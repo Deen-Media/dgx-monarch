@@ -2271,6 +2271,14 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   and values within depth and size limits. A directly referenced torch
   function can change the census even when its name stays the same.
 
+  The census reads the instructions that Python compiled the code to, and
+  each minor version of Python compiles to other ones. So a decode splits on
+  Python 3.12 only: `vae_decode_pythons.PROVEN` lists the versions on which
+  every case of this check is proven. The driver asks that list before it
+  looks for a mesh, and a Worker before it loads the VAE. On any other
+  version, one newer than this release included, the decode stays on the
+  driver. A Worker whose minor version is not the driver's declines too.
+
   A function from outside ComfyUI, torch and the few libraries the census
   trusts is never compared: it keeps the decode on the driver
   (`vae_decode_outside.refuse`). A custom node can put one over a layer's
@@ -6359,6 +6367,8 @@ dgx-monarch/
 │   ├── vae_decode_attention.py # where a decoder binds its attention, and
 │   │                          #   which functions may be shared (stdlib leaf)
 │   ├── vae_decode_compare.py  # where two censuses differ (stdlib leaf)
+│   ├── vae_decode_pythons.py  # the Python versions a decode splits on
+│   │                          #   (stdlib leaf)
 │   ├── vae_decode_instance.py # a decoder object's own attributes, read without
 │   │                          #   running its code (stdlib leaf)
 │   ├── vae_decode_process.py  # memory and transfer settings that only one of

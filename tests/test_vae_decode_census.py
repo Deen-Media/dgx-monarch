@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import re
 import sys
 import threading
 import time
@@ -709,8 +710,10 @@ def test_a_worker_echoes_the_census_it_took_and_declines_other_code_by_name():
     with pytest.raises(vae_decode_env.Decline, match=r"differs from the driver's in class .*\.Block: a custom node"):
         vae_decode._same_code({"census": sent}, worker.vae, reply)
     assert reply["census"] not in ("", digest(sent))
-    # Another Python by itself is no difference: two that compile the same code agree, and split.
-    elsewhere = {**sent, "python": "3.99.0"}
+    # Another patch release by itself is no difference: both compile the same code, and it splits. A Worker
+    # on another minor version declines before it takes a census (tests/test_vae_decode_pythons.py).
+    release = f"{sys.version_info[0]}.{sys.version_info[1]}.99"
+    elsewhere = {**sent, "python": release}
     assert digest(elsewhere) == digest(sent) and differences(elsewhere, sent) == []
     reply = {}
     vae_decode._same_code({"census": elsewhere}, _family().vae, reply)
@@ -718,8 +721,8 @@ def test_a_worker_echoes_the_census_it_took_and_declines_other_code_by_name():
     # Where the code does differ too, the reason names both Pythons beside the entries.
     with pytest.raises(vae_decode_env.Decline, match=r"in global torch\.cat, global torch\.nn\.ModuleList, "
                                                      r"held the VAE object\.memory_used_decode and \d+ more "
-                                                     r"\(this host runs Python 3\.\d+\.\d+, the driver 3\.99\.0\): "):
-        vae_decode._same_code({"census": {**dict.fromkeys(sent, "other"), "python": "3.99.0"}}, _family().vae, {})
+                                                     rf"\(this host runs Python 3\.\d+\.\d+, the driver {re.escape(release)}\): "):
+        vae_decode._same_code({"census": {**dict.fromkeys(sent, "other"), "python": release}}, _family().vae, {})
 
     other = _family()
     other.vae.first_stage_model.register_forward_hook(lambda m, a, out: out)

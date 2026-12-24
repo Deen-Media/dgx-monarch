@@ -3395,7 +3395,10 @@ sections after them list every change.
   decode loop runs once on the driver with only its per-unit decode swapped,
   so the output is byte-identical to the one-host tiled decode: MiniMax H3
   through both nodes, and the Wan 2.1 and 2.2, HunyuanVideo 1.0 and 1.5 and LTX
-  video VAEs through VAE Decode (Tiled). A VAE with quantized layers, and any
+  video VAEs through VAE Decode (Tiled). A decode splits on Python 3.12 only:
+  the split compares the code that Python compiled on both hosts, and on
+  another version, or where the hosts run two versions, the decode stays on the
+  driver and the log says why. A VAE with quantized layers, and any
   decode on a driver whose ComfyUI decodes on the CPU, stay on the driver. A
   Worker loads the driver's VAE file, by the name Load VAE lists, in the
   driver's dtype, decodes under the driver's attention and torch

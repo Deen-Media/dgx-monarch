@@ -271,6 +271,19 @@ def _the_decode_reliefs_note_of_a_fleet_ends_with_the_test():
 
 
 @pytest.fixture(autouse=True)
+def _a_split_decode_is_tested_on_the_python_at_hand(request, monkeypatch):
+    """The tests of the split VAE decode show what it does on this Python, whether or not a user's decode splits on it.
+
+    Which versions those are is ``vae_decode_pythons.PROVEN``, which its own tests hold.
+    """
+    name = request.module.__name__
+    if name.startswith(("test_vae_decode", "test_vae_weight")) and name != "test_vae_decode_pythons":
+        from dgx_monarch import vae_decode_pythons
+
+        monkeypatch.setattr(vae_decode_pythons, "PROVEN", (sys.version_info[:2],))
+
+
+@pytest.fixture(autouse=True)
 def _a_stamped_cfg_pair_ends_with_the_test():
     """``cfg_pad_rows`` notes the render whose pair the cfg pad stamped: process state.
 
