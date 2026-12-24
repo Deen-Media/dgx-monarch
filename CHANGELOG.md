@@ -3398,10 +3398,11 @@ sections after them list every change.
   video VAEs through VAE Decode (Tiled). A decode splits on Python 3.12 only:
   the split compares the code that Python compiled on both hosts, and on
   another version, or where the hosts run two versions, the decode stays on the
-  driver and the log says why. A VAE with quantized layers, and any
-  decode on a driver whose ComfyUI decodes on the CPU, stay on the driver. A
-  Worker loads the driver's VAE file, by the name Load VAE lists, in the
-  driver's dtype, decodes under the driver's attention and torch
+  driver and the log says why. So does the decode of a decoder whose code holds
+  a Python instruction that this check cannot follow. A VAE with quantized
+  layers, and any decode on a driver whose ComfyUI decodes on the CPU, stay on
+  the driver. A Worker loads the driver's VAE file, by the name Load VAE lists,
+  in the driver's dtype, decodes under the driver's attention and torch
   backend flags, holds one decode VAE that `status()` reports and `clear_vram`
   drops, and declines any unit it cannot decode exactly, which the driver then
   decodes with one WARNING; a reply of any other shape or dtype than the stock

@@ -2279,6 +2279,14 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   version, one newer than this release included, the decode stays on the
   driver. A Worker whose minor version is not the driver's declines too.
 
+  A decode may read the decoder's buffers and weights and may neither change
+  nor keep them, or the next unit would find others than on the driver. The
+  census follows them through the instructions (`vae_decode_buffers.py`), and
+  the list of what it can follow is closed (`vae_decode_instructions.py`): an
+  instruction, an argument of one that does many things, or a kind of constant
+  that the list does not name keeps the decode on the driver, and the reason
+  names it.
+
   A function from outside ComfyUI, torch and the few libraries the census
   trusts is never compared: it keeps the decode on the driver
   (`vae_decode_outside.refuse`). A custom node can put one over a layer's
@@ -6369,6 +6377,8 @@ dgx-monarch/
 │   ├── vae_decode_compare.py  # where two censuses differ (stdlib leaf)
 │   ├── vae_decode_pythons.py  # the Python versions a decode splits on
 │   │                          #   (stdlib leaf)
+│   ├── vae_decode_instructions.py # the closed list of Python instructions the
+│   │                          #   census can follow (stdlib leaf)
 │   ├── vae_decode_instance.py # a decoder object's own attributes, read without
 │   │                          #   running its code (stdlib leaf)
 │   ├── vae_decode_process.py  # memory and transfer settings that only one of

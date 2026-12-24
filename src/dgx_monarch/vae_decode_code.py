@@ -7,8 +7,7 @@ it, a function's defaults and what it closes over, and the functions a class
 defines. This package's own wrappers on ComfyUI are read through to the
 function they stand in for, since the driver and a Worker hold different ones.
 
-A leaf: the standard library only, so the census and the decode environment
-both import it.
+A leaf: outside its functions it imports the standard library only.
 """
 from __future__ import annotations
 
@@ -21,9 +20,8 @@ import types
 from contextlib import suppress
 from typing import Any
 
-# functools.wraps copies a shim's markers to an extension's own function.
-# Only read through wrappers whose code belongs to the original factory and
-# whose closure cell still binds the same wrapped target.
+# functools.wraps copies a shim's markers to an extension's own function. Only read through wrappers
+# whose code belongs to the original factory and whose closure cell still binds the same wrapped target.
 _SHIMS = {
     "vae_decode_route": (("_entry_wrapper", "__wrapped__", "original"), ("_tiled_wrapper", "__wrapped__", "original")),
     "vae_decode_relief": (("with_relief", "__wrapped__", "original"), ("with_sampler_guard", "__wrapped__", "original")),
@@ -34,7 +32,6 @@ _SHIMS = {
     "actor.pread_backend": (("_enable_pread_backend", "_dgxm_orig", "_orig"),),
     "actor.lora_cast_time": (("_patch_weight_to_device", "_dgxm_stock", "stock"), ("_then_keep_full_load_weights", "_dgxm_stock", "stock")),
 }
-_OUTSIDE = ("torch", "builtins")
 _BUILTIN = (types.BuiltinFunctionType, types.WrapperDescriptorType, types.MethodDescriptorType,
             types.ClassMethodDescriptorType, types.MethodWrapperType, types.GetSetDescriptorType, types.MemberDescriptorType)
 _PLAIN = (type(None), bool, int, float, complex, str, bytes, type(Ellipsis))
@@ -87,7 +84,7 @@ _DEFAULT_CLASSES = frozenset({
 
 
 def _outside_module(module: str) -> bool:
-    return any(module == name or module.startswith(name + ".") for name in _OUTSIDE)
+    return any(module == name or module.startswith(name + ".") for name in ("torch", "builtins"))
 
 
 def _outside(cls: type) -> bool:
@@ -404,6 +401,9 @@ class _Reader:
 
     def code(self, code: types.CodeType, depth: int = 0) -> str:
         """A code object without what differs from host to host: file name and line numbers."""
+        from .vae_decode_instructions import check_code
+
+        check_code(code)
         digest = hashlib.sha256()
         for part in (code.co_name, code.co_argcount, code.co_posonlyargcount, code.co_kwonlyargcount,
                      code.co_flags, code.co_names, code.co_varnames, code.co_freevars, code.co_cellvars):

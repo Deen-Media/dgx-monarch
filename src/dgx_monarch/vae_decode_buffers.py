@@ -13,8 +13,9 @@ from typing import Any
 from .vae_decode_capacity import collect_callee_aliases, eval_taint_call, param_keys
 from .vae_decode_code import NoCensus, _Reader
 from .vae_decode_declarations import canonical_safe_callables, is_inplace_attr, is_native_tensor_mutator
+from .vae_decode_instructions import step
 from .vae_decode_stock import buffer_fits as _fits
-from .vae_decode_stock import buffer_index, callable_slot_name, code_has_tensor_write, eval_attr_load, step_stack_op
+from .vae_decode_stock import buffer_index, callable_slot_name, code_has_tensor_write, eval_attr_load
 from .vae_decode_taint import (
     _UNK_REF,
     EMPTY_SLOT,
@@ -368,7 +369,7 @@ def _trace_taint(
                     mutates = True
                 stk.append((any_t, None, None, None, None, any_t))
             else:
-                step_stack_op(nm, op, stk, EMPTY_SLOT)
+                step(nm, op, stk, EMPTY_SLOT)
             _push(idx + 1, stk, kw_names)
         after = (len(tainted_locals), len(inplace_locals), len(container_locals),
                  sum(len(v) for v in local_names.values()), sum(len(v) for v in local_refs.values()))
