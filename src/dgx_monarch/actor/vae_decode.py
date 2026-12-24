@@ -54,7 +54,7 @@ KINDS = ("multidim", "h3_chunk")
 # Set where torch met an out-of-memory error in a unit and did not raise it (_same_plans). Process lifetime, like
 # the plan that torch may have kept for that convolution.
 _OTHER_PLANS = threading.Event()
-# torch's count of those errors after the last unit, for status(): None before the first unit.
+# torch's count of those errors after the last unit, for status(): None before the first unit. Process lifetime.
 _COUNTED: dict[str, int | str | None] = {"num_ooms": None}
 _FOLDERS = ("vae", "vae_approx")
 _GIB = float(1 << 30)
