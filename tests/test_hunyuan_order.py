@@ -28,6 +28,7 @@ from dgx_monarch.adapters import base, chroma_text, hunyuan
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.hunyuan import HunyuanAdapter
 from pad_rows_comfy_helpers import assert_ring_pad_refusal, grant_ring_pad_waiver
+from rank_thread_helpers import take_torch_thread_count
 from test_flux_pad_exclusion import (
     _CONTEXT,
     _LOCAL,
@@ -170,6 +171,7 @@ def _drive(harness, inputs, *, pure_ulysses, double_cls=_HunyuanDouble):
     errors: list = [None] * harness.world
 
     def body(rank):
+        take_torch_thread_count()
         try:
             _LOCAL.rank = rank
             outputs[rank] = models[rank].forward_orig(**inputs)

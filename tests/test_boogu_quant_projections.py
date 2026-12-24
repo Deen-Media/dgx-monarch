@@ -39,6 +39,7 @@ from dgx_monarch.adapters import boogu_ulysses, chroma_text
 from dgx_monarch.adapters.base import InjectionContext, make_usp_attention
 from dgx_monarch.adapters.boogu import BooguAdapter
 from gemm_layout_helpers import run_linears_in_single_steps
+from rank_thread_helpers import take_torch_thread_count
 from test_boogu_comfy_exactness import (  # noqa: F401  (fixtures re-exported)
     CHANNELS,
     FEATURES,
@@ -200,6 +201,7 @@ def _run(monkeypatch, real, text_rows, grid, refs, batch):
     replicated: dict[int, list] = {rank: [] for rank in range(WORLD)}
 
     def body(rank):
+        take_torch_thread_count()
         try:
             _LOCAL.rank = rank
             outputs[rank] = models[rank].forward(

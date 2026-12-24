@@ -53,6 +53,7 @@ from gemm_layout_helpers import (
     run_linears_in_single_steps,
     within_rounding,
 )
+from rank_thread_helpers import take_torch_thread_count
 
 WORLD = 2
 
@@ -432,6 +433,7 @@ def _whole_axis_call(monkeypatch, batch: int, local: int, dim: int) -> list:
     errors: list = []
 
     def body(rank):
+        take_torch_thread_count()
         try:
             flux_harness._LOCAL.rank = rank
             backs[rank] = boogu_file._WholeAxisUSP()(None, *operands[rank])
@@ -476,6 +478,7 @@ def _xfuser_harness_calls(monkeypatch, batch: int, local: int, heads: int, dim: 
         errors: list = []
 
         def body(rank, harness=harness, backs=backs, errors=errors):
+            take_torch_thread_count()
             try:
                 flux_harness._LOCAL.rank = rank
                 backs[rank] = harness.attend("xfuser", q_shards[rank], k_full, v_full)

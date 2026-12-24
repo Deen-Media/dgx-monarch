@@ -38,6 +38,7 @@ from dgx_monarch.nodes.common import MeshSpec, ModelSpec
 from dgx_monarch.nodes.skip_layer_guidance import DGXMonarchSkipLayerGuidance
 from dgx_monarch.refusal import RefusalClass
 from dgx_monarch.skip_layer_guidance import skip_layer_guidance_refusal_reason
+from rank_thread_helpers import take_torch_thread_count
 from test_flux3_comfy_exactness import _same, _StockKernelHarness
 from test_flux_pad_exclusion import _LOCAL, _install_stubs
 from test_moss_image_comfy_exactness import (  # noqa: F401  (fixture re-exported)
@@ -193,6 +194,7 @@ def test_the_carried_skip_runs_the_sharded_forward_to_stocks_bits(monkeypatch, m
     errors: list = [None] * WORLD
 
     def body(rank):
+        take_torch_thread_count()
         try:
             _LOCAL.rank = _PHASE.who = rank
             outputs[rank] = _step(ranks[rank], cond, uncond, x)

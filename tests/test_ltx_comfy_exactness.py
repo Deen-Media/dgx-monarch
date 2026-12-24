@@ -41,6 +41,7 @@ from dgx_monarch.adapters import base, ltx_parity
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.ltx import LTXAdapter
 from module_location_helpers import from_checkout
+from rank_thread_helpers import take_torch_thread_count
 from test_flux_pad_exclusion import _LOCAL, _Harness, _install_stubs
 
 WORLD = 2
@@ -296,6 +297,7 @@ def _compare(monkeypatch, comfy_ltx, model, make_call):
     errors: list = [None] * WORLD
 
     def body(rank):
+        take_torch_thread_count()
         try:
             _LOCAL.rank = rank
             with torch.no_grad():

@@ -38,6 +38,7 @@ from dgx_monarch.adapters.base import InjectionContext, UnsupportedModelError
 from dgx_monarch.adapters.minimax_h3_image import MiniMaxH3ImageAdapter
 from dgx_monarch.refusal import RefusalClass, parse_leading_refusal_tag
 from module_location_helpers import from_checkout
+from rank_thread_helpers import take_torch_thread_count
 from test_flux3_comfy_exactness import _plain, _same, _StockKernelHarness
 from test_flux_pad_exclusion import _LOCAL, _install_stubs
 
@@ -380,6 +381,7 @@ def _sharded(monkeypatch, comfy, model, kernel, x, context, *, ring_world=1, **r
     errors: list = [None] * WORLD
 
     def body(rank):
+        take_torch_thread_count()
         try:
             _LOCAL.rank = rank
             outputs[rank], _ = _run(comfy, models[rank], x, context, **run)

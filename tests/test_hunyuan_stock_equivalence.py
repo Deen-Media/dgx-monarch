@@ -53,6 +53,7 @@ from gemm_layout_helpers import (
     hand_back,
 )
 from module_location_helpers import from_checkout
+from rank_thread_helpers import take_torch_thread_count
 from test_flux_pad_exclusion import _LOCAL, _a_ranks_rows_back, _Harness, _install_stubs, _rank
 
 WORLD = 2
@@ -307,6 +308,7 @@ def _sharded(monkeypatch, models, x, timesteps, context, kwargs, *, gemm=None, r
     errors: list = [None] * WORLD
 
     def body(rank):
+        take_torch_thread_count()
         try:
             _LOCAL.rank = rank
             with torch.no_grad():

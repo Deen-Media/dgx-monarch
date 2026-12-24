@@ -31,6 +31,7 @@ from collections.abc import Callable, Sequence
 import torch
 
 from dgx_monarch.adapters import base
+from rank_thread_helpers import take_torch_thread_count
 from real_comfy_helpers import COMFY_DIR, real_comfy  # noqa: F401  (the family tests import both)
 from test_flux_pad_exclusion import _LOCAL, _a_ranks_rows_back, _Harness, _install_stubs, _rank
 
@@ -139,6 +140,7 @@ def run_ranks(harness: StockKernelHarness, models: Sequence,
     errors: list[BaseException | None] = [None] * len(models)
 
     def body(rank: int) -> None:
+        take_torch_thread_count()
         try:
             _LOCAL.rank = rank
             with torch.no_grad():

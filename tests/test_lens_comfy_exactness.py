@@ -43,6 +43,7 @@ from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, option
 from dgx_monarch.adapters import base, chroma_text, lens
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.lens import LensAdapter
+from rank_thread_helpers import take_torch_thread_count
 
 WORLD = 2
 HEADS = 4
@@ -267,6 +268,7 @@ def _sharded(monkeypatch, ops, lens_model, stock, inputs, *, pure_ulysses):
     errors: list = [None] * WORLD
 
     def body(rank):
+        take_torch_thread_count()
         try:
             harness_module._LOCAL.rank = _WHO.who = rank
             with torch.no_grad():

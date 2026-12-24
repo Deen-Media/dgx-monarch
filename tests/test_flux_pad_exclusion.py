@@ -36,6 +36,7 @@ from dgx_monarch.adapters.flux_family import (
     FluxAdapter,
     LongCatAdapter,
 )
+from rank_thread_helpers import take_torch_thread_count
 
 ADAPTERS = [FluxAdapter, Flux2Adapter, LongCatAdapter]
 
@@ -421,6 +422,7 @@ def _drive(harness: _Harness, adapter_cls, model: _ToyFlux, streams,
     errors: list = [None] * harness.world
 
     def body(rank: int) -> None:
+        take_torch_thread_count()
         try:
             _LOCAL.rank = rank
             outputs[rank] = model.forward_orig(

@@ -19,6 +19,7 @@ from dgx_monarch.adapters import base, chroma_text, qwen_image
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.qwen_image import QwenImageAdapter
 from pad_rows_comfy_helpers import grant_ring_pad_waiver
+from rank_thread_helpers import take_torch_thread_count
 from test_flux_pad_exclusion import (
     _LOCAL,
     _TAG,
@@ -163,6 +164,7 @@ def _drive(harness, text, image, grid, *, pure_ulysses, blocks=2, block_cls=_Qwe
     errors: list = [None] * harness.world
 
     def body(rank):
+        take_torch_thread_count()
         try:
             _LOCAL.rank = rank
             outputs[rank] = models[rank]._forward(

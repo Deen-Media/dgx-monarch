@@ -48,6 +48,7 @@ from dgx_monarch.adapters import base, chroma_text, mage_flow
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.mage_flow import MageFlowAdapter
 from gemm_layout_helpers import run_linears_in_single_steps, within_rounding
+from rank_thread_helpers import take_torch_thread_count
 from test_flux_pad_exclusion import _LOCAL, _Harness, _install_stubs, _rank
 
 WORLD = 2
@@ -254,6 +255,7 @@ def _sharded(monkeypatch, comfy, family, inputs, state, func, stock_calls):
     errors: list = [None] * WORLD
 
     def body(rank):
+        take_torch_thread_count()
         try:
             _LOCAL.rank = rank
             with torch.no_grad():

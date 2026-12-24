@@ -79,6 +79,7 @@ from gemm_layout_helpers import (
     shard,
 )
 from pad_rows_comfy_helpers import assert_ring_pad_refusal, grant_ring_pad_waiver
+from rank_thread_helpers import take_torch_thread_count
 from test_boogu_ulysses_order import SHAPES
 from test_flux_pad_exclusion import _LOCAL, _a_ranks_rows_back, _Harness, _install_stubs, _rank
 
@@ -282,6 +283,7 @@ def _run(monkeypatch, comfy, text_rows, grid, refs, batch, *, pure_ulysses=True,
     errors: list = [None] * WORLD
 
     def body(rank):
+        take_torch_thread_count()
         try:
             _LOCAL.rank = rank
             outputs[rank] = models[rank].forward(

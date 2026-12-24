@@ -28,6 +28,7 @@ import test_flux_pad_exclusion as harness_module
 from dgx_monarch.adapters import base, chroma_text, lens
 from dgx_monarch.adapters.base import InjectionContext, UnsupportedModelError
 from dgx_monarch.adapters.lens import LensAdapter, LensJointOrder
+from rank_thread_helpers import take_torch_thread_count
 from test_flux_pad_exclusion import (
     _LOCAL,
     _TAG,
@@ -163,6 +164,7 @@ def _drive(harness, image, text, grid, *, pure_ulysses, blocks=2,
     errors: list = [None] * harness.world
 
     def body(rank):
+        take_torch_thread_count()
         try:
             _LOCAL.rank = rank
             out = models[rank]._forward(x, torch.zeros(batch, dtype=torch.float64), text,

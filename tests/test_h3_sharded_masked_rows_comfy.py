@@ -57,6 +57,7 @@ from dgx_monarch.adapters.minimax_h3_packing import (
 )
 from dgx_monarch.refusal import RefusalClass, parse_refusal_tag
 from module_location_helpers import from_checkout
+from rank_thread_helpers import take_torch_thread_count
 from test_flux3_comfy_exactness import _same
 from test_flux_pad_exclusion import _LOCAL, _a_ranks_rows_back, _Harness, _install_stubs, _rank
 
@@ -233,6 +234,7 @@ def _sharded(comfy, monkeypatch, model, inputs, world, *, ring=1, inner=False, m
     errors: list = [None] * world
 
     def body(rank):
+        take_torch_thread_count()
         try:
             _LOCAL.rank = rank
             outputs[rank] = _call(models[rank], inputs, inner, masks or {})

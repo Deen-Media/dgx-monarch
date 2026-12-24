@@ -32,6 +32,7 @@ from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.pixeldit import Ideogram4Adapter
 from dgx_monarch.topology import PRESETS
 from pad_rows_comfy_helpers import assert_ring_pad_refusal, grant_ring_pad_waiver
+from rank_thread_helpers import take_torch_thread_count
 from test_flux_pad_exclusion import (
     _LOCAL,
     _TAG,
@@ -206,6 +207,7 @@ def _run(monkeypatch, text, image, grid, *, world, pure_ulysses, strict=True, ri
     errors: list = [None] * world
 
     def body(rank):
+        take_torch_thread_count()
         try:
             _LOCAL.rank = rank
             outputs[rank] = models[rank]._forward(

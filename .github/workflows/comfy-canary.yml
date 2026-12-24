@@ -191,6 +191,7 @@ on:
       - "tests/module_location_helpers.py"
       - "tests/prompt_queue_helpers.py"
       - "tests/rank_exit_helpers.py"
+      - "tests/rank_thread_helpers.py"
       - "tests/test_driver_spend_price.py"
       - "tests/scale_rows_combo_helpers.py"
       - "tests/test_rank_readiness.py"
