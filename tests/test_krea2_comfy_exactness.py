@@ -19,13 +19,17 @@ the claims are:
 * the output head's Linear receives stock's full unpadded joint rows and strides;
 * each rank's output equals stock's, max abs difference 0.0.
 
-The joint blocks run their Linears on local rows, and the
-joint q, k and v come out of those Linears. So the joint operand checks and the
-output equality both need a CPU GEMM that gives each row the same bits at any
-row count, and no precondition here checks it. The text-path checks hold on any
-CPU, because that path runs on all text rows before the shard. Whether cuBLAS
-keeps those bits at those row counts is a hardware question this file cannot
-answer. Skips where ComfyUI is not importable.
+The joint blocks run their Linears on local rows, and the joint q, k and v come
+out of those Linears. So the joint operand checks and the output equality need
+a GEMM that gives a row the same bits at stock's row count and at a rank's. Not
+every CPU has one: MKL rounds a row differently at some row counts on some x86
+processors. So every case first asks this CPU's GEMM, at its own two row counts
+and with the weights of the joint blocks (`_keeps_row_bits`). Where the bits
+stay, stock and ranks run that GEMM. Where they do not, both run every Linear
+one row at a time, which leaves the operands, their order, layout and strides
+to the forwards. No check is loosened or skipped for it. Whether cuBLAS keeps
+those bits at those row counts is a hardware question this file cannot answer.
+Skips where ComfyUI is not importable.
 """
 from __future__ import annotations
 
@@ -41,6 +45,11 @@ from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, option
 from dgx_monarch.adapters import base
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.krea2 import Krea2Adapter
+from gemm_layout_helpers import (
+    a_gemm_of_one_row_at_a_time,
+    a_gemm_of_these_rows_rounds_apart,
+    shard,
+)
 from module_location_helpers import from_checkout
 from test_flux_pad_exclusion import _LOCAL, _Harness, _install_stubs, _rank
 
@@ -170,6 +179,40 @@ def _inputs(text_rows, latent_hw, batch):
     return x, timesteps, context
 
 
+def _row_counts(text_rows, latent_hw):
+    """The joint rows of one batch item: in stock, and on a rank, pads included."""
+    image_rows = -(-latent_hw[0] // PATCH) * -(-latent_hw[1] // PATCH)
+    return text_rows + image_rows, shard(text_rows, WORLD) + shard(image_rows, WORLD)
+
+
+def _keeps_row_bits(linear, model, batch, row_counts) -> bool:
+    """Whether `linear` gives a row the same bits at each row count and at each place.
+
+    Every joint-block Linear multiplies copies of one row, at every count. All
+    the output rows must then be the same.
+    """
+    generator = torch.Generator().manual_seed(1)
+    for module in model.blocks.modules():
+        if not isinstance(module, torch.nn.Linear):
+            continue
+        for row in torch.randn(4, module.in_features, generator=generator):
+            outputs = torch.cat([linear(row.repeat(batch, rows, 1), module.weight, module.bias).flatten(0, 1)
+                                 for rows in row_counts])
+            if not torch.equal(outputs, outputs[:1].expand_as(outputs)):
+                return False
+    return True
+
+
+def _hold_row_bits(monkeypatch, model, batch, row_counts) -> None:
+    """Give stock and ranks one row at a time where this CPU's GEMM does not keep a row's bits."""
+    linear = torch.nn.functional.linear
+    if _keeps_row_bits(linear, model, batch, row_counts):
+        return
+    linear = a_gemm_of_one_row_at_a_time(linear)
+    assert _keeps_row_bits(linear, model, batch, row_counts)
+    monkeypatch.setattr(torch.nn.functional, "linear", linear)
+
+
 def _run(monkeypatch, comfy_krea2, model, args, kwargs, *, pure_ulysses):
     """Stock once on `model`, then the bound forward on a copy per rank."""
     ops, _ = comfy_krea2
@@ -248,6 +291,7 @@ def _joint_calls(run, rank):
 def _scenario(monkeypatch, comfy_krea2, text_rows, latent_hw, batch, kwargs=None,
               *, pure_ulysses=True):
     model = _toy(comfy_krea2)
+    _hold_row_bits(monkeypatch, model, batch, _row_counts(text_rows, latent_hw))
     run = _run(monkeypatch, comfy_krea2, model, _inputs(text_rows, latent_hw, batch),
                kwargs or {}, pure_ulysses=pure_ulysses)
     assert len(run.stock_text) == 4 and len(run.stock_joint) == BLOCKS
@@ -338,6 +382,34 @@ def test_inputs_stock_ignores_stay_ignored(monkeypatch, comfy_krea2, batch):
     _assert_joint_operands_are_stock(run)
     _assert_text_operands_are_stock(run)
     _assert_output_is_stock(run)
+
+
+@pytest.mark.parametrize("batch", [1, 2])
+@pytest.mark.parametrize("text_rows,latent_hw", SHAPES)
+@pytest.mark.parametrize("side", ["stock", "rank"])
+def test_the_claims_hold_on_a_cpu_whose_gemm_rounds_with_the_row_count(
+    monkeypatch, comfy_krea2, text_rows, latent_hw, batch, side,
+):
+    """Such a CPU on any CPU: the GEMM at the row count of one side gives other bits.
+
+    The probe must see it, and every check must then hold without a tolerance.
+    """
+    rows = batch * _row_counts(text_rows, latent_hw)[side == "rank"]
+    drifting = a_gemm_of_these_rows_rounds_apart(
+        a_gemm_of_one_row_at_a_time(torch.nn.functional.linear), {rows})
+    monkeypatch.setattr(torch.nn.functional, "linear", drifting)
+    run = _scenario(monkeypatch, comfy_krea2, text_rows, latent_hw, batch)
+    assert torch.nn.functional.linear is not drifting
+    _assert_joint_operands_are_stock(run)
+    _assert_text_operands_are_stock(run)
+    _assert_output_is_stock(run)
+
+
+def test_a_gemm_that_keeps_a_rows_bits_is_the_one_that_runs(monkeypatch, comfy_krea2):
+    keeping = a_gemm_of_one_row_at_a_time(torch.nn.functional.linear)
+    monkeypatch.setattr(torch.nn.functional, "linear", keeping)
+    _scenario(monkeypatch, comfy_krea2, 5, (5, 6), 2)
+    assert torch.nn.functional.linear is keeping
 
 
 @pytest.mark.parametrize("text_rows,latent_hw", SHAPES)
