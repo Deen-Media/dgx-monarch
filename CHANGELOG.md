@@ -4963,9 +4963,10 @@ sections after them list every change.
 - Fix: `dgxm update`, `status`, `doctor`, `gate` and `top` now find a ComfyUI
   that listens on one address of the box other than 127.0.0.1, and one on a
   custom port where psutil is older than 6.0. `update` and guided setup also
-  find another account's on a custom port; the others leave that one alone, and
-  `--host` names it for `gate` and `top`. All of them ask directly when the
-  environment names a proxy. Doctor's `worker VAE decode` row does too. A plain
+  find another account's on a custom port; the others leave that one alone
+  unless they may read its sockets, as root may, and then too `gate` and `top`
+  take your account's first; `--host` names it for them. All of them ask
+  directly when the environment names a proxy. Doctor's `worker VAE decode` row does too. A plain
   `dgxm update` took such a ComfyUI for "ComfyUI is not running" and could
   restart the Workers under a live driver; behind a proxy it refused with
   ComfyUI stopped. When the process list cannot be read in full, a plain update

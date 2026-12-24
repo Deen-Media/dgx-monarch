@@ -44,13 +44,17 @@ class ComfyAddresses(dict[str, int | None]):
 
     ``gap`` says why the list may miss a ComfyUI, and is empty after a full
     process scan. A caller that acts on "no driver" must read it (``scan_gap``).
-    ``others`` holds the addresses where only another account's process is known.
+    ``foreign`` holds the addresses of a process that is not shown to run under
+    this account, whether its sockets could be read or not. It sets the order.
+    ``others`` holds those of them that are known from command lines alone,
+    because the process hides its sockets. They can be left out of the list.
     ``claimed`` holds the addresses that belong to a ComfyUI process that runs,
     seen to listen there or not. A connection refused there means that it is
     still starting or that it is elsewhere, never that no driver runs.
     """
 
     gap: str = ""
+    foreign: frozenset[str] = frozenset()
     others: frozenset[str] = frozenset()
     claimed: frozenset[str] = frozenset()
 
@@ -118,6 +122,8 @@ def find_comfy_ports() -> ComfyAddresses:
     (pid None unless found), even without psutil."""
     mine, theirs = ComfyAddresses(), ComfyAddresses()
     served: set[str] = set()
+    server: dict[str, bool] = {}  # whether this account runs the process that was seen to serve there
+    hinted: dict[str, bool] = {}  # the same for an address no process was seen to serve: one of its own is enough
     unheard: dict[int, str | None] = {}  # ComfyUI processes not seen to listen where their flags say
     try:
         import psutil
@@ -134,12 +140,15 @@ def find_comfy_ports() -> ComfyAddresses:
                 port, listening = argv_port(args), listening_ports(psutil, process)
             except ProcessLookupError:
                 continue
+            own = same_user(process)
             if listening and port in listening:
                 address = _own_address(listening[port], port)
-                mine[address] = pid
+                mine[address], server[address] = pid, own
                 served.add(address)
                 continue
-            mine.update(dict.fromkeys((f"127.0.0.1:{other}" for other in listening or ()), pid))
+            opened = [f"127.0.0.1:{other}" for other in listening or ()]
+            mine.update(dict.fromkeys(opened, pid))
+            hinted.update({address: own or hinted.get(address, False) for address in opened})
             flagged = _flag_address(args)
             if flagged is None:
                 # Its open ports are asked at 127.0.0.1 alone: elsewhere one can be Monarch's, which gets no HTTP.
@@ -149,9 +158,11 @@ def find_comfy_ports() -> ComfyAddresses:
                     unheard[pid] = None
                 continue
             if listening is None:
-                (mine if same_user(process) else theirs)[flagged] = pid
+                (mine if own else theirs)[flagged] = pid
             elif itself:
                 mine.setdefault(flagged, None)
+            if itself or listening is None:
+                hinted[flagged] = own or hinted.get(flagged, False)
             if itself:
                 unheard[pid] = flagged
         mine.gap = mine.gap or _unplaced(unheard, mine, served)
@@ -160,6 +171,7 @@ def find_comfy_ports() -> ComfyAddresses:
     found = {**dict.fromkeys(_ALWAYS_ASKED), **theirs, **mine}
     ordered = ComfyAddresses(sorted(found.items(), key=lambda item: (port_of(item[0]), item[0])))
     ordered.gap, ordered.others = mine.gap, frozenset(theirs.keys() - mine.keys())
+    ordered.foreign = frozenset(address for address, own in {**hinted, **server}.items() if not own)
     ordered.claimed = frozenset(served.union(filter(None, unheard.values())))
     return ordered
 
@@ -177,8 +189,9 @@ def port_of(address: str) -> int:
 def driver_candidates(addresses: Iterable[str] | None = None) -> tuple[str, ...]:
     """The addresses that status, doctor, gate and top ask, out of ``addresses`` or a new scan.
 
-    Another account's driver is left out, since its faults are not this account's to mend, but not on a port
-    that is always asked: a ComfyUI in a container can be there. Update and setup check the whole list."""
+    Another account's driver that hides its sockets is left out, since its faults are not this account's to mend,
+    but not on a port that is always asked: a ComfyUI in a container can be there. Root, which may read them, is
+    shown those too. Update and setup check the whole list."""
     found = find_comfy_ports() if addresses is None else addresses
     others: frozenset[str] = getattr(found, "others", frozenset())
     return tuple(address for address in found if address not in others or address in _ALWAYS_ASKED)
@@ -296,13 +309,14 @@ def resolve_driver_host(host: str | None, addresses: Iterable[str]) -> str:
     """Honor an explicit host; otherwise prefer this account's confirmed drivers, then a live mesh.
 
     ``dgxm gate`` queues a run on the driver named here. Another account's among the
-    ``driver_candidates`` is taken only when none of this account answers."""
+    ``driver_candidates`` is taken only when none of this account answers, also where
+    the caller may read every process, as root may."""
     if host:
         return host
-    others: frozenset[str] = getattr(addresses, "others", frozenset())
+    foreign: frozenset[str] = getattr(addresses, "foreign", frozenset())
     live = {asked: workers for asked in driver_candidates(addresses) if (workers := probe_driver(asked)) is not None}
     # The first of equals wins, so the lowest port does.
-    return max(live, key=lambda address: (address not in others, live[address] > 0), default=_ALWAYS_ASKED[0])
+    return max(live, key=lambda address: (address not in foreign, live[address] > 0), default=_ALWAYS_ASKED[0])
 
 
 def driver_probe(host: str | None, addresses: Iterable[str]) -> tuple[str | None, bool]:

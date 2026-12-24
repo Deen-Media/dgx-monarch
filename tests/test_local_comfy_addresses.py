@@ -207,7 +207,28 @@ def test_another_accounts_comfyui_is_asked_where_its_flags_say(running, plain_up
     assert comfy_ports.find_comfy_ports()[address] == 4321
 
 
+ANOTHER = os.geteuid() + 1
 THEIRS = comfy(77, Denied(), "--port", "8189")
+# The same for root, which may read the sockets of every account.
+READ = comfy(77, [("127.0.0.1", 8189)], "--port", "8189", uid=ANOTHER)
+
+
+def mine_on(port, uid=None):
+    return comfy(1, [("127.0.0.1", port)], "--port", str(port), uid=uid)
+
+
+def nobody_knows():
+    raise Denied
+
+
+def contained(uid):
+    """A ComfyUI in a container: neither its open port nor its folder shows from here."""
+    return SimpleNamespace(**{**vars(comfy(77, [], "--port", "8189", uid=uid)), "cwd": nobody_knows})
+
+
+def account(real, effective):
+    """A process whose real and effective account differ, as after a change of one of them."""
+    return SimpleNamespace(**{**vars(READ), "uids": lambda: SimpleNamespace(real=real, effective=effective)})
 
 
 @pytest.mark.parametrize(("processes", "drivers", "chosen"), [
@@ -220,13 +241,83 @@ THEIRS = comfy(77, Denied(), "--port", "8189")
     # My own process may deny its sockets too, and one address can be named by both.
     ([comfy(1, Denied(), "--port", "8195", uid=os.geteuid())], {8195: 0}, 8195),
     ([comfy(1, [("127.0.0.1", 8189)], "--port", "8189"), THEIRS], {8189: 0}, 8189),
-], ids=["both live", "mine idle", "mine stopped", "theirs on 8188", "a container on 8191", "mine denied", "one address"])
+    # Whose process it is decides, and not whether its sockets can be read.
+    ([mine_on(8195), READ], {8195: 0, 8189: 1}, 8195),
+    ([mine_on(8195), READ], {8195: 0, 8189: 0}, 8195),
+    ([mine_on(8195), comfy(77, [("127.0.0.1", 8188)], uid=ANOTHER)], {8195: 0, 8188: 1}, 8195),
+    ([READ], {8189: 1}, 8189),
+    ([mine_on(8195), READ], {8189: 0}, 8189),
+    # The effective account counts, and one that cannot be read is not shown to be mine.
+    ([mine_on(8195), account(os.geteuid(), ANOTHER)], {8195: 0, 8189: 1}, 8195),
+    ([mine_on(8195), account(ANOTHER, os.geteuid())], {8195: 0, 8189: 1}, 8189),
+    ([mine_on(8195), SimpleNamespace(**{**vars(READ), "uids": nobody_knows})], {8195: 0, 8189: 1}, 8195),
+    ([SimpleNamespace(**{**vars(READ), "uids": nobody_knows})], {8189: 1}, 8189),
+    # In a container: its own network shows no open port here, and its root is this account only for root itself.
+    ([mine_on(8195), contained(ANOTHER)], {8195: 0, 8189: 1}, 8195),
+    ([mine_on(8195), contained(os.geteuid())], {8195: 0, 8189: 1}, 8189),
+    # The one seen to serve an address owns it, whoever else is set to it or has its number open elsewhere.
+    ([mine_on(8195), READ, SimpleNamespace(**{**vars(contained(None)), "pid": 2, "info": {
+        **contained(None).info, "pid": 2}})], {8195: 0, 8189: 1}, 8195),
+    ([mine_on(8189), mine_on(8191), comfy(77, [("192.0.2.9", 8189)], "--port", "9000", uid=ANOTHER)],
+     {8189: 1, 8191: 0}, 8189),
+    # A launcher of mine that waits for the other account's ComfyUI, as sudo -u does, serves nothing itself.
+    ([mine_on(8195), contained(ANOTHER),
+      comfy(2, [], "--port", "8189", argv=("sudo", "-u", "them", "python", "/srv/ComfyUI/main.py"))],
+     {8195: 0, 8189: 1}, 8195),
+], ids=["both live", "mine idle", "mine stopped", "theirs on 8188", "a container on 8191", "mine denied", "one address",
+        "read, theirs live", "read, both idle", "read on 8188", "read, alone", "read, mine silent",
+        "now another account", "now this account", "account unknown", "account unknown, alone",
+        "a container of another account", "a container of this account", "mine set to their address",
+        "their other port has my number", "my launcher"])
 def test_gate_takes_the_driver_of_this_account(running, serving, processes, drivers, chosen):
     running(*processes)
     asked = serving({f"127.0.0.1:{port}": workers for port, workers in drivers.items()})
     assert cli.main(["gate"]) == 2  # an empty history, or no answer: it stops before it posts
     assert [address for address, path in asked if path.startswith("history")] == [f"127.0.0.1:{chosen}"]
-    assert chosen == 8189 or not [path for address, path in asked if address == "127.0.0.1:8189"]
+    unread = any(process is THEIRS for process in processes)
+    assert chosen == 8189 or not unread or not [path for address, path in asked if address == "127.0.0.1:8189"]
+
+
+@pytest.mark.parametrize("theirs", [READ, contained(ANOTHER)], ids=["served", "in a container"])
+def test_status_and_doctor_still_see_a_driver_of_another_account_that_can_be_read(running, serving, theirs):
+    """`sudo dgxm status` and doctor show the user's driver on a custom port. Only the order of gate and top looks at
+    the account."""
+    running(mine_on(8195), theirs)
+    asked = serving({"127.0.0.1:8195": 0, "127.0.0.1:8189": 1}, dirty={"127.0.0.1:8189"})
+    assert comfy_ports.driver_candidates() == ("127.0.0.1:8188", "127.0.0.1:8189", "127.0.0.1:8191", "127.0.0.1:8195")
+    assert mesh_health_row.status_line(mesh_health_row.fetch_mesh_block()).startswith("DIRTY")
+    assert doctor._mesh_health_row()["status"] == doctor._FAIL
+    assert "127.0.0.1:8189" in {host for host, path in asked if path == "dgxm/telemetry"}
+    doctor._frontend_skew_row()
+    assert ("127.0.0.1:8189", "system_stats") in asked
+
+
+@pytest.mark.parametrize("make", [
+    lambda uid: [mine_on(8189, uid)],
+    lambda uid: [contained(uid)],
+    lambda uid: [mine_on(8195), mine_on(8189, uid)],
+    lambda uid: [comfy(1, [("127.0.0.1", 9000)], "--port", "8195", uid=uid)],
+    lambda uid: [comfy(1, [("192.0.2.10", 8195)], "--listen", "192.0.2.10", "--port", "8195", uid=uid)],
+    lambda uid: [SimpleNamespace(**{**vars(comfy(1, [], "--port", "0", uid=uid)), "cwd": nobody_knows})],
+], ids=["served", "in a container", "beside mine", "another port", "another address", "any free port"])
+def test_the_account_of_a_process_that_can_be_read_changes_the_order_alone(running, plain_update, make):
+    """What an update and guided setup go by stays: the addresses, the gap, the claimed ones, and each answer."""
+    def updated(*drivers, **answers):
+        try:
+            return plain_update(*drivers, **answers)
+        except AssertionError as past:
+            return str(past)
+
+    seen = []
+    for uid in (os.geteuid(), ANOTHER):
+        running(*make(uid))
+        found = comfy_ports.find_comfy_ports()
+        plain = [updated("127.0.0.1:8189"), updated(), updated(without_pack=tuple(found))]
+        verified = update_activity.activity_snapshot(None, 0, comfy_ports, comfy_ports.comfy_candidate_count)
+        setup = setup_services_platform.SystemSetupServiceOps.activity_snapshot(SimpleNamespace(_activity_probe=None))
+        seen.append((dict(found), found.gap, found.claimed, found.others, comfy_ports.driver_candidates(found), plain,
+                     verified.blockers(), setup.verdict()))
+    assert seen[0] == seen[1] and not seen[0][3]
 
 
 @pytest.mark.parametrize("command", ["gate", "top"])
