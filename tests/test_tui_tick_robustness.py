@@ -468,6 +468,27 @@ def test_the_pool_counts_this_accounts_processes_alone_where_all_can_be_read(mon
     assert opened == [f"/proc/{pid}/smaps" for pid, uid in owner.items() if uid == os.geteuid()]
 
 
+def test_the_owner_of_a_process_whose_files_the_kernel_gives_to_root_is_its_account():
+    """An own process whose map this account may not read must fail the scan, not drop out of it unseen."""
+    import os
+    import subprocess
+    import sys
+
+    from dgx_monarch import telemetry_pool
+
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import ctypes, sys; assert ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) == 0; "  # PR_SET_DUMPABLE
+         "print('hidden', flush=True); sys.stdin.read()"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert child.stdout.readline() == "hidden\n"
+        if os.geteuid() != 0:
+            assert os.stat(f"/proc/{child.pid}/smaps").st_uid != os.geteuid()
+        assert telemetry_pool.process_owner(str(child.pid)) == os.geteuid()
+    finally:
+        child.communicate(timeout=30)
+
+
 @pytest.mark.parametrize("ends", ["before its owner is read", "before its map is opened"])
 def test_a_process_that_ends_during_the_scan_leaves_no_figure(monkeypatch, ends):
     import os
