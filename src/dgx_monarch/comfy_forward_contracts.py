@@ -52,7 +52,7 @@ HELPER_LEAF_TOUCHPOINTS: tuple[Touchpoint, ...] = (
     _call("comfy.ldm.flux.layers", "apply_mod", positional=("tensor", "m_mult")),
     _call("comfy.ldm.flux.layers", "attention", "pe", "mask", "transformer_options", "preferred_attention",
           positional=("q", "k", "v")),
-    _call("comfy.ldm.flux.layers", "AttentionTensorContainer"),
+    _call("comfy.ldm.flux.layers", "AttentionTensorContainer", positional=("tensor",)),
     _call("comfy.ldm.wan.model", "sinusoidal_embedding_1d", positional=("dim", "position")),
     # The block repeats a per-frame modulation row over the tokens it is handed; a rank
     # answers that call from its own rows' frames (adapters/wan_timestep.py).

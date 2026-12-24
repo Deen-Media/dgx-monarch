@@ -1497,6 +1497,30 @@ def test_zero_argument_call_rejects_a_new_required_parameter():
     )
 
 
+def _calls_with_arguments() -> dict[str, list[str]]:
+    """The package's calls that hand anything on, by the last name of what they call."""
+    package = ADAPTER_SOURCES.parent
+    found: dict[str, list[str]] = {}
+    for source in sorted(package.rglob("*.py")):
+        for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call) and (node.args or node.keywords):
+                name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
+                if name:
+                    found.setdefault(name, []).append(f"{source.relative_to(package)}:{node.lineno}")
+    return found
+
+
+def test_a_touchpoint_declared_without_arguments_is_called_without_any():
+    # The real check binds the declared call to ComfyUI's signature. A declaration that
+    # leaves out a required argument passes on the stand-ins above, whose signatures are
+    # built from it, and fails on every real ComfyUI.
+    bare = {t.attribute.rsplit(".", 1)[-1]: t.path for t in TOUCHPOINTS
+            if t.callable and not t.positional and not t.parameters}
+    calls = _calls_with_arguments()
+    assert len(bare) > 10 and len(calls) > 1000
+    assert {bare[name]: calls[name] for name in bare.keys() & calls.keys()} == {}
+
+
 @pytest.mark.parametrize("class_name", sorted(EXPECTED_MODEL_BASE_TOUCHPOINTS))
 def test_deleting_any_adapter_model_class_names_the_exact_touchpoint(class_name: str):
     modules, patcher, detection, quantized = _fake_surface()
