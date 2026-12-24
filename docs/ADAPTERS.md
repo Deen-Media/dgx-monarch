@@ -1099,9 +1099,11 @@ function replaces rather than stacks on a repeat call.
    stock's operands, and that each rank's output equals stock's, on any CPU:
    its Linears run without the CPU's GEMM, which on some x86 processors rounds
    a row differently at another row count.
-   The joint blocks' Linears and the final layer still run on local rows (4665
-   of 9329 per rank for the shipped 1536 canvas and 113-token prompt), and the
-   measured latents show they keep stock's bits at those row counts.
+   The joint blocks' Linears still run on local rows (4665 of 9329 per rank for
+   the shipped 1536 canvas and 113-token prompt), and the measured latents show
+   they keep stock's bits at those row counts. Under pure Ulysses the final layer
+   runs on every text and image row, gathered without pads, as in stock; on ring
+   and hybrid it runs on local rows.
 
    Performance cost (not timed), pure Ulysses only. Per joint block per model call, the
    order treatment copies q, k, v and the output once each, with its
@@ -1118,6 +1120,8 @@ function replaces rather than stacks on a repeat call.
    113-token prompt and 1.0 TFLOP for a 440-token one. The shipped 1536 graph
    makes 16 model calls per render (8 steps; its 113-token prompt and 5-token
    negative cannot batch), so 28 blocks give 448 joint reorders per rank.
+   Before the final layer each rank gathers both streams at the model's width,
+   where ring and hybrid gather only its narrow image output after it.
    Time a warm render at the 113-token and 440-token prompts, before and
    after, on hardware.
 
@@ -1139,7 +1143,7 @@ function replaces rather than stacks on a repeat call.
    pad; the shipped image template's prompt is 169 text rows (149 Qwen and 20
    byt5, counted with comfy's tokenizer), which pads both loops
    at 2048 by 2048. Ring and hybrid topologies keep their existing order and
-   refuse a padded render class K, since they cannot drop the named rows. A
+   refuse a padded render (class K), since they cannot drop the named rows. A
    shard also runs the four
    text-stream Linears of each double block (`txt_attn.qkv`, `txt_attn.proj`,
    `txt_mlp[0]` and `txt_mlp[2]`) on half the text rows, and a BLAS may pick
@@ -1202,7 +1206,7 @@ function replaces rather than stacks on a repeat call.
    query length (`adapters/boogu_ulysses.py`): the joint call gets both
    streams' pad rows, and under pure Ulysses a `RankMajorJointOrder`, and the
    image call gets the image stream's pad rows alone. The pad rows are named on
-   every topology, so ring and hybrid refuse a padded render class K. A joint pad coordinate can
+   every topology, so ring and hybrid refuse a padded render (class K). A joint pad coordinate can
    fall inside the image axis, where it would drop a real image row, so the
    two calls never share a set. The noise, reference and single loops name
    their own tail pad rows. The seven instruct Linears of each double block
@@ -1216,8 +1220,8 @@ function replaces rather than stacks on a repeat call.
    call quantizes every row as stock does; layouts that scale from the input
    itself, NVFP4 and MXFP8 among them, keep the shard
    (tests/test_boogu_quant_projections.py).
-   Ring and hybrid get none of this: they keep rank-major order and attend
-   their pads.
+   Ring and hybrid get none of this: they keep rank-major order, and a padded
+   render there refuses (class K) unless the `ring_pad` waiver is granted.
 
    Hardware results: with the fp8 instruct Linears selected,
    every uly2 gate of the shipped fp8_scaled file matched its
