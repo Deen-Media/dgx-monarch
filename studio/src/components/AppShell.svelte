@@ -40,7 +40,14 @@
 </script>
 
 <div class="app-shell" class:presentation style:--control-width={`${width}px`}>
-  {#if !presentation}<aside class="nav-rail" aria-label="Primary navigation">
+  {#if !presentation}<!-- A browser leaves a focused button that is partly in view where it is; on a narrow window the bar
+    scrolls sideways, so bring the whole button into view. -->
+    <aside
+      class="nav-rail"
+      aria-label="Primary navigation"
+      onfocusin={(e) =>
+        (e.target as HTMLElement).scrollIntoView({ block: 'nearest', inline: 'nearest' })}
+    >
       <a
         class="brand-mark"
         href="#workspace"
