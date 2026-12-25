@@ -40,6 +40,7 @@ from typing import Any
 
 from .. import family_select, h3_rows, latent_scale
 from ..adapters.detect import CheckpointSniffError, sniff_checkpoint
+from ..cfg_pair import runs_at_every_step
 from ..h3_activation import H3_FAMILY
 from ..h3_context_windows import normalize_context_windows
 from ..log import get_logger
@@ -117,17 +118,6 @@ def _uncond_runs(source: Mapping[str, Any], cfg_value: Any, latent: Mapping[str,
         return False
 
 
-# A step window on an entry, as ComfyUI keys it: Conditioning Set Timestep
-# Range sets ``start_percent`` and ``end_percent``, a CLIP hook schedule the
-# ``clip_`` pair (comfy/sd.py). Only a start at or under 0 and an end at or
-# over 1 mean the whole schedule (``percent_to_sigma`` reads them as its ends).
-_WINDOW_STARTS = ("start_percent", "clip_start_percent")
-_WINDOW_ENDS = ("end_percent", "clip_end_percent")
-# The sigmas ComfyUI converts a window into at sampling, on a copy; present on
-# an entry here only if something else set them, and no value is read as whole.
-_WINDOW_SIGMAS = ("timestep_start", "timestep_end")
-
-
 def _called_whole(entry: Any) -> bool:
     """Whether ComfyUI calls the model on this entry at every step, on the whole latent.
 
@@ -143,16 +133,11 @@ def _called_whole(entry: Any) -> bool:
     extra = entry[1] if isinstance(entry, (list, tuple)) and len(entry) > 1 else None
     if not isinstance(extra, Mapping):
         return True  # exact_call_total reads it as unreadable and counts nothing
-    if "default" in extra or "area" in extra or any(key in extra for key in _WINDOW_SIGMAS):
+    if "default" in extra or "area" in extra:
         return False
     if extra.get("set_area_to_bounds") and "mask" in extra:
         return False
-    try:
-        starts = [float(extra[key]) for key in _WINDOW_STARTS if key in extra]
-        ends = [float(extra[key]) for key in _WINDOW_ENDS if key in extra]
-    except (TypeError, ValueError, OverflowError):  # an int too large for a float too
-        return False
-    return all(value <= 0.0 for value in starts) and all(value >= 1.0 for value in ends)
+    return runs_at_every_step(extra)
 
 
 def model_calls(request: Mapping[str, Any], latent: Mapping[str, Any],

@@ -659,8 +659,11 @@
       "test_the_target_width_reads_torch_dtypes_and_names_and_an_unknown_one_prices_high": "da26c136f89268f8"
     },
     "tests/test_cfg2_list_routes_comfy.py": {
+      "test_a_clip_hook_schedule_is_a_range_too": "2433f99492ebcbe1",
       "test_a_padded_list_gives_one_gpus_picture_or_refuses": "ed38a5711d24fefb",
       "test_a_rank_that_runs_two_lengths_in_one_call_leaves_cfg2": "7f4d12988a1a9a47",
+      "test_a_timed_pair_is_no_plain_pair": "b9ca6bf7e7c703f7",
+      "test_a_timed_radiance_pair_goes_where_the_worker_runs_it": "7ea5103feec150de",
       "test_an_empty_hook_group_counts_where_a_controlnet_brings_a_hook": "8be2f7c674b4ae9d",
       "test_an_ordinary_pair_leaves_cfg2_only_for_an_area": "c62cf155c1f8b9fa",
       "test_auto_leaves_cfg2_only_where_the_worker_may_refuse": "c33e0c2ccf554eb0",

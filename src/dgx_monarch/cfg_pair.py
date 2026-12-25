@@ -34,13 +34,37 @@ from collections import Counter
 from collections.abc import Mapping
 
 # Present on either side, these change what comfy runs or how it groups the
-# pair, and no cfg record was measured on such a pair.
-_CHANGING_KEYS = ("default", "area", "mask", "gligen", "timestep_start", "timestep_end")
+# pair, and no cfg record was measured on such a pair. Nor was one on a pair with
+# a step window (``runs_at_every_step``).
+_CHANGING_KEYS = ("default", "area", "mask", "gligen")
 # The same for these, read by value because the key can hold None.
 _GROUPING_VALUES = ("hooks", "control")
 # Values every entry has a model input for, given or not, or that no model input is made of.
 NEVER_JOINED_BY = frozenset({"pooled_output", "guidance", "strength", "mask", "mask_strength",
                               "set_area_to_bounds", "control_apply_to_uncond"})
+
+# A step window on an entry, as ComfyUI keys it: Conditioning Set Timestep
+# Range sets ``start_percent`` and ``end_percent``, a CLIP hook schedule the
+# ``clip_`` pair (comfy/sd.py). Only a start at or under 0 and an end at or
+# over 1 mean the whole schedule (``percent_to_sigma`` reads them as its ends).
+_WINDOW_STARTS = ("start_percent", "clip_start_percent")
+_WINDOW_ENDS = ("end_percent", "clip_end_percent")
+# The sigmas ComfyUI converts a window into at sampling, on a copy; present on
+# an entry a node reads only if something else set them, and no value is read as whole.
+_WINDOW_SIGMAS = ("timestep_start", "timestep_end")
+
+
+def runs_at_every_step(extras: Mapping) -> bool:
+    """Whether a conditioning's step window, if it has one, is the whole schedule.
+
+    A window that cannot be read, or whose bound is no number, is not."""
+    if any(key in extras for key in _WINDOW_SIGMAS):
+        return False
+    try:
+        return (all(float(extras[key]) <= 0.0 for key in _WINDOW_STARTS if key in extras)
+                and all(float(extras[key]) >= 1.0 for key in _WINDOW_ENDS if key in extras))
+    except (TypeError, ValueError, OverflowError):  # an int too large for a float too
+        return False
 
 
 def compared(value: object) -> str:
@@ -123,7 +147,7 @@ def _text_rows(conditioning: object) -> int | None:
     tensor, options = entry
     if not isinstance(options, dict):
         return None
-    if any(key in options for key in _CHANGING_KEYS) \
+    if any(key in options for key in _CHANGING_KEYS) or not runs_at_every_step(options) \
             or any(options.get(key) is not None for key in _GROUPING_VALUES):
         return None
     shape = getattr(tensor, "shape", None)

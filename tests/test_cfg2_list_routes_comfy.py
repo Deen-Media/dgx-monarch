@@ -12,17 +12,23 @@ among them.
 """
 from __future__ import annotations
 
+import importlib
 import itertools
 import types
+from types import SimpleNamespace
 
 import pytest
 import torch
 
 import test_cfg2_control_pairs_comfy as toys
+import test_cfg2_list_routes as routes
 import test_cfg2_unequal_pairs_comfy as pairs
+from dgx_monarch.actor.sampling import equalize_cond_lengths
 from dgx_monarch.adapters import cfg_list_plan, cfg_list_rule_for, cfg_pad_rows
 from dgx_monarch.adapters.cfg_list_plan import PER_COND
-from dgx_monarch.nodes import auto_streams, called_rows
+from dgx_monarch.adapters.flux_family import ChromaAdapter
+from dgx_monarch.cfg_pair import text_rows_differ, text_rows_equal
+from dgx_monarch.nodes import auto_streams, called_rows, common, render_preflight
 from test_cfg2_control_pairs_comfy import _clean, comfy  # noqa: F401  (fixtures)
 
 EARLY, LATE = {"start_percent": 0.0, "end_percent": 0.1}, {"start_percent": 0.1, "end_percent": 1.0}
@@ -355,6 +361,105 @@ def test_what_the_driver_cannot_read_leaves_cfg2():
     unlike = _sides([(24, {"reference_latents": [torch.zeros(1, 16, side, side)]}) for side in (4, 6)],
                     [(24, PLAIN)] * 2)
     assert cfg_list_plan.leaves_cfg2(_plan(unlike, torch.zeros(1, 16, 8, 8))[0], "pad", 2, lambda: False)
+
+
+def _ranged(sides, *ranges):
+    """The two sides after ComfyUI's Conditioning Set Timestep Range, where a side has one."""
+    node = importlib.import_module("nodes").ConditioningSetTimestepRange()
+    return [side if window is None else node.set_range(side, *window)[0]
+            for side, window in zip(sides, ranges, strict=True)]
+
+
+WHOLE = (0.0, 1.0)
+TIMED = {"the prompt": ((0.0, 0.5), None), "the negative": (None, (0.2, 1.0)), "both": ((0.0, 0.5),) * 2,
+         "in turn": ((0.0, 0.5), (0.5, 1.0))}
+# The cfg2 rows that take a pair by its text rows, each with a file it does so for.
+BY_ROWS = [("chroma", 1024, "bf16"), ("chroma", 1216, "bf16"), ("krea2", 1280, "bf16"),
+           ("qwen_image", 1280, "fp8_scaled"), ("boogu", 1024, "fp8_scaled")]
+
+
+def _auto(monkeypatch, tmp_path, family, px, layout, sides, *, pixel=False, **options):
+    """auto's route by the tags that a sampler node puts on the latent, and its reason."""
+    model = routes._model(monkeypatch, tmp_path, family, layout, 2)
+    model.options.update(options)
+    samples = torch.zeros((1, 3, px, px) if pixel else (1, 16, px // 8, px // 8))
+    if pixel:
+        monkeypatch.setattr(routes.latent_scale, "comfy_spatial_downscale", lambda _path: 1)
+    latent = render_preflight.sampler_latent(
+        {"samples": samples}, "euler", text_rows_differ(*sides), cfg_value=4.0,
+        calls={"positive": sides[0], "negative": sides[1]})
+    topology, sage, reason = common._resolve_topology_for_latent(model, latent, 4.0, 2)
+    return topology.describe(), sage, reason
+
+
+@pytest.mark.parametrize(("family", "px", "layout"), BY_ROWS)
+def test_a_timed_pair_is_no_plain_pair(comfy, monkeypatch, tmp_path, family, px, layout):  # noqa: F811
+    """No cfg2 row was measured on a pair of which one side stops or starts within the schedule,
+    so the rows that take only a pair of different text rows leave it to Ulysses. ComfyUI's node
+    with its own defaults, 0 to 1, changes nothing."""
+    def route(rows, *ranges):
+        sides = _ranged(_sides([(rows, PLAIN)], [(24, PLAIN)], masked=family == "boogu"), *ranges)
+        assert not any(ranges) or any("start_percent" in entry[1] for side in sides for entry in side)
+        return _auto(monkeypatch, tmp_path, family, px, layout, sides), text_rows_equal(*sides)
+
+    plain, equal = route(40, None, None), route(24, None, None)
+    assert (plain[0][0], plain[1]) == ("cfg2", False) and (equal[0][0], equal[1]) == ("uly2", True)
+    for ranges in ((WHOLE, None), (None, WHOLE), (WHOLE, WHOLE)):
+        assert (route(40, *ranges), route(24, *ranges)) == (plain, equal), ranges
+    for case, ranges in TIMED.items():
+        for rows in (40, 24):
+            timed, says_equal = route(rows, *ranges)
+            assert timed == equal[0] and not says_equal, (case, rows)
+
+
+def test_a_clip_hook_schedule_is_a_range_too(comfy):  # noqa: F811
+    """ComfyUI's Set CLIP Hooks can schedule the text encoder and leave the hooks off the
+    conditioning, which then holds only the range that each text was encoded for."""
+    from comfy import hooks, sd
+
+    def encoded(*starts):
+        group = hooks.create_hook_lora({}, 1.0, 1.0)
+        if starts:
+            frames = hooks.HookKeyframeGroup()
+            for at, start in enumerate(starts):
+                frames.add(hooks.HookKeyframe(strength=1.0 - at / 2, start_percent=start))
+            group.set_keyframes_on_hooks(frames)
+        nothing = lambda *_args, **_kwargs: None  # noqa: E731
+        clip = SimpleNamespace(
+            patcher=SimpleNamespace(forced_hooks=group, load_device=torch.device("cpu"), patch_hooks=nothing),
+            use_clip_schedule=True, layer_idx=None, load_model=nothing, apply_hooks_to_conds=None,
+            cond_stage_model=SimpleNamespace(
+                reset_clip_options=nothing, set_clip_options=nothing,
+                encode_token_weights=lambda _tokens: (torch.zeros(1, 40, 8), None)))
+        clip.add_hooks_to_dict = lambda options: sd.CLIP.add_hooks_to_dict(clip, options)
+        return sd.CLIP.encode_from_tokens_scheduled(clip, {}, show_pbar=False)
+
+    negative = _sides([], [(24, PLAIN)])[1]
+    (whole,), parts = encoded(), encoded(0.0, 0.5)
+    assert [(entry[1]["clip_start_percent"], entry[1]["clip_end_percent"]) for entry in (whole, *parts)] == \
+        [WHOLE, (0.0, 0.5), (0.5, 1.0)]
+    assert text_rows_differ([whole], negative)
+    assert not any(text_rows_differ([part], negative) for part in parts)
+
+
+def test_a_timed_radiance_pair_goes_where_the_worker_runs_it(comfy, monkeypatch, tmp_path):  # noqa: F811
+    """On a pixel-space latent the Worker refuses to pad a pair, and leaves one with a keep-mask
+    as it came. A timed pair is read entry by entry, as a pair with a ControlNet is, so with a
+    mask it keeps cfg2 on a file whose row takes every pair."""
+    from dgx_monarch.adapters.base import UnsupportedModelError
+
+    pixel = torch.zeros(1, 3, 64, 64)
+    for ranges, masked in itertools.product(TIMED.values(), (False, True)):
+        sides = _ranged(_sides([(40, PLAIN)], [(24, PLAIN)], masked=masked), *ranges)
+        cast = _auto(monkeypatch, tmp_path, "chroma", 1024, "bf16", sides, pixel=True, weight_dtype="fp8_e4m3fn")
+        bf16 = _auto(monkeypatch, tmp_path, "chroma", 1024, "bf16", sides, pixel=True)
+        assert (cast[0], bf16[0]) == ("cfg2" if masked else "uly2", "uly2"), cast[2]
+        if masked:
+            out = equalize_cond_lengths(ChromaAdapter(), *sides, pixel)
+            assert out[0] is sides[0] and out[1] is sides[1]
+        else:
+            with pytest.raises(UnsupportedModelError, match="pixel-space cfg-parallel"):
+                equalize_cond_lengths(ChromaAdapter(), *sides, pixel)
 
 
 def test_every_family_with_a_cfg2_row_is_held_here():

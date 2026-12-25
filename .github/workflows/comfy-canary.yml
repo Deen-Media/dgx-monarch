@@ -44,6 +44,9 @@ on:
       - "tests/test_cfg2_unequal_pairs_comfy.py"
       - "tests/test_cfg2_control_pairs_comfy.py"
       - "tests/test_cfg2_list_routes_comfy.py"
+      # What it imports: auto's route for a list and the small checkpoint files.
+      - "tests/test_cfg2_list_routes.py"
+      - "tests/test_cfg_pair_kind.py"
       - "tests/test_cfg2_step_scales_comfy.py"
       - "tests/real_comfy_helpers.py"
       - "tests/test_cfg_pad_stamp_delivery.py"

@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from dgx_monarch.cfg_pair import text_rows_differ
+from dgx_monarch.cfg_pair import runs_at_every_step, text_rows_differ, text_rows_equal
 from dgx_monarch.nodes import common, guiders, render_preflight, render_result, samplers
 
 PAIR = render_preflight.CFG_PAIR_DIFFERS_METADATA_KEY
@@ -39,11 +39,29 @@ def test_only_one_plain_entry_a_side_with_different_rows_reads_as_differing() ->
     assert not text_rows_differ(_cond(66, attention_mask=torch.ones(1, 66)), _cond(66))
 
 
+WINDOW_KEYS = ["start_percent", "end_percent", "clip_start_percent", "clip_end_percent"]
+
+
 @pytest.mark.parametrize("key", ["area", "mask", "timestep_start", "timestep_end",
-                                 "gligen", "default"])
+                                 *WINDOW_KEYS, "gligen", "default"])
 def test_a_key_that_changes_comfys_grouping_leaves_the_pair_unread(key) -> None:
     assert not text_rows_differ(_cond(57, **{key: (1, 1, 0, 0)}), _cond(66))
     assert not text_rows_differ(_cond(57), _cond(66, **{key: None}))
+
+
+def test_a_step_window_counts_unless_it_is_the_whole_schedule() -> None:
+    """The keys an entry has at the node (tests/test_cfg2_list_routes_comfy.py takes them from
+    ComfyUI's own node). ComfyUI reads a start below 0 as 0 and an end above 1 as 1."""
+    whole = ({"start_percent": 0.0, "end_percent": 1.0}, {"clip_start_percent": 0, "clip_end_percent": 1},
+             {"start_percent": -1.0}, {"end_percent": 2.0}, dict(zip(WINDOW_KEYS, (0.0, 1.0) * 2, strict=True)))
+    part = ({"start_percent": 0.0, "end_percent": 0.5}, {"clip_start_percent": 0.001, "clip_end_percent": 1.0},
+            {"start_percent": 0.0, "end_percent": 1.0, "clip_start_percent": 0.0, "clip_end_percent": 0.9},
+            {"start_percent": float("nan")}, {"end_percent": "late"}, {"start_percent": 10 ** 400})
+    for options, plain in (*((window, True) for window in whole), *((window, False) for window in part)):
+        assert runs_at_every_step(options) is plain, options
+        for sides in ((_cond(57, **options), _cond(66)), (_cond(57), _cond(66, **options))):
+            assert text_rows_differ(*sides) is plain, options
+        assert text_rows_equal(_cond(57, **options), _cond(57)) is plain, options
 
 
 def test_hooks_and_control_count_by_value() -> None:

@@ -1181,7 +1181,8 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   It rides on the latent beside the cfg++ tag, so every site that resolves
   the render's topology, the Gate capability context included, reads the
   same one, and the wire drops it. An equal pair, a combined, masked or
-  timed conditioning, a Sampler Custom graph whose guider has no negative,
+  timed conditioning (a timestep range or a CLIP hook schedule; 0 to 1 is
+  no range), a Sampler Custom graph whose guider has no negative,
   and the dual-model guider with a second model wired stay untagged and take
   each family's Ulysses row (Chroma below 1.2 MP, which has none, the uly2
   fallback). The rule holds because both families' text is a
@@ -1214,6 +1215,8 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   (`auto_streams.cfg_pair_refused`; one test runs it and the Worker's
   equalizer over one grid of pairs). Where the pair tag reads one plain
   entry a side, its answer stands, a masked pair of different rows included.
+  A timed pair is not plain, so its entries answer, and with a keep-mask it
+  keeps a cfg row that takes every pair.
   One predicate (`cfg_parallel.pixel_space_pad_refused`) decides both, the
   Worker before it pads and auto before it picks a row, each on the grid
   after stock's empty-latent fix on the model's latent format (so a stock
