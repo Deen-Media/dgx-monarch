@@ -20,29 +20,47 @@ from typing import Any
 
 from .vae_decode_code import NoCensus
 
+# Nothing on the stack that the check follows: these leave it as it is.
+_STILL = frozenset(
+    "CACHE COPY_FREE_VARS DELETE_DEREF DELETE_FAST DELETE_GLOBAL EXTENDED_ARG KW_NAMES MAKE_CELL NOP "
+    "PRECALL RESUME".split())
+# How many values each takes and gives. What it gives can hold what it took, so each given value is followed when a
+# taken one was. ``None``: as many as the argument says.
+_MOVES: dict[str, tuple[int | None, int]] = {
+    "ASYNC_GEN_WRAP": (1, 1), "BEFORE_ASYNC_WITH": (1, 2), "BEFORE_WITH": (1, 2), "BUILD_SLICE": (None, 1),
+    "BUILD_STRING": (None, 1), "CALL_INTRINSIC_1": (1, 1), "CALL_INTRINSIC_2": (2, 1), "CHECK_EG_MATCH": (2, 2),
+    "CLEANUP_THROW": (3, 2), "END_SEND": (2, 1), "FORMAT_VALUE": (None, 1), "GET_AITER": (1, 1), "GET_ANEXT": (1, 2),
+    "GET_AWAITABLE": (1, 1), "LIST_TO_TUPLE": (1, 1), "MAKE_FUNCTION": (None, 1), "MATCH_CLASS": (3, 1),
+    "MATCH_KEYS": (2, 3), "PREP_RERAISE_STAR": (2, 1), "PUSH_EXC_INFO": (1, 2), "UNARY_INVERT": (1, 1),
+    "UNARY_NEGATIVE": (1, 1), "UNARY_POSITIVE": (1, 1),
+}
+# What these give is new, or holds nothing of what they took: a number, a truth value, a name's binding.
+# CHECK_EXC_MATCH, GET_LEN and the two tests of a pattern leave the value that they look at on the stack.
+_FRESH: dict[str, tuple[int, int]] = {
+    "CHECK_EXC_MATCH": (1, 1), "DELETE_ATTR": (1, 0), "END_ASYNC_FOR": (2, 0), "END_FOR": (2, 0), "GET_LEN": (0, 1),
+    "LOAD_ASSERTION_ERROR": (0, 1), "LOAD_CLOSURE": (0, 1),
+    "MATCH_MAPPING": (0, 1), "MATCH_SEQUENCE": (0, 1), "POP_EXCEPT": (1, 0), "RETURN_GENERATOR": (0, 1),
+    "WITH_EXCEPT_START": (0, 1),
+}
+# A comparison gives a new value too. The check has always followed it when its left side was followed.
+_COMPARES = frozenset({"COMPARE_OP", "CONTAINS_OP", "IS_OP"})
 # These have a branch of their own in the trace (vae_decode_buffers.py) or in ``step`` below.
 _NAMED = frozenset(
     "BINARY_OP BINARY_SLICE BINARY_SUBSCR BUILD_CONST_KEY_MAP BUILD_LIST BUILD_MAP BUILD_SET BUILD_TUPLE CALL "
     "CALL_FUNCTION_EX COPY DELETE_SUBSCR DICT_MERGE DICT_UPDATE FOR_ITER GET_ITER GET_YIELD_FROM_ITER IMPORT_FROM "
     "IMPORT_NAME JUMP_BACKWARD JUMP_BACKWARD_NO_INTERRUPT JUMP_FORWARD JUMP_IF_FALSE_OR_POP JUMP_IF_TRUE_OR_POP "
-    "LIST_APPEND LIST_EXTEND LOAD_ATTR LOAD_CLASSDEREF LOAD_CONST LOAD_DEREF LOAD_FAST LOAD_FAST_AND_CLEAR "
-    "LOAD_FAST_CHECK LOAD_FROM_DICT_OR_DEREF LOAD_FROM_DICT_OR_GLOBALS LOAD_GLOBAL LOAD_METHOD LOAD_NAME "
+    "LIST_APPEND LIST_EXTEND LOAD_ATTR LOAD_CONST LOAD_DEREF LOAD_FAST LOAD_FAST_AND_CLEAR "
+    "LOAD_FAST_CHECK LOAD_FROM_DICT_OR_DEREF LOAD_FROM_DICT_OR_GLOBALS LOAD_GLOBAL LOAD_METHOD "
     "LOAD_SUPER_ATTR MAP_ADD POP_JUMP_BACKWARD_IF_FALSE POP_JUMP_BACKWARD_IF_NONE POP_JUMP_BACKWARD_IF_NOT_NONE "
     "POP_JUMP_BACKWARD_IF_TRUE POP_JUMP_FORWARD_IF_FALSE POP_JUMP_FORWARD_IF_NONE POP_JUMP_FORWARD_IF_NOT_NONE "
     "POP_JUMP_FORWARD_IF_TRUE POP_JUMP_IF_FALSE POP_JUMP_IF_NONE POP_JUMP_IF_NOT_NONE POP_JUMP_IF_TRUE POP_TOP "
     "PUSH_NULL RAISE_VARARGS RERAISE RETURN_CONST RETURN_VALUE SEND SET_ADD SET_UPDATE STORE_ATTR STORE_DEREF "
     "STORE_FAST STORE_GLOBAL STORE_SLICE STORE_SUBSCR SWAP UNARY_NOT UNPACK_EX UNPACK_SEQUENCE "
     "YIELD_VALUE".split())
-# Of these the trace needs only how many values they take from the stack and put there.
-_BY_EFFECT = frozenset(
-    "ASYNC_GEN_WRAP BEFORE_ASYNC_WITH BEFORE_WITH BUILD_SLICE BUILD_STRING CACHE CALL_INTRINSIC_1 CALL_INTRINSIC_2 "
-    "CHECK_EG_MATCH CHECK_EXC_MATCH CLEANUP_THROW COMPARE_OP CONTAINS_OP COPY_FREE_VARS DELETE_ATTR DELETE_DEREF "
-    "DELETE_FAST DELETE_GLOBAL DELETE_NAME END_ASYNC_FOR END_FOR END_SEND EXTENDED_ARG FORMAT_VALUE GET_AITER "
-    "GET_ANEXT GET_AWAITABLE GET_LEN IS_OP KW_NAMES LIST_TO_TUPLE LOAD_ASSERTION_ERROR LOAD_BUILD_CLASS "
-    "LOAD_CLOSURE LOAD_LOCALS MAKE_CELL MAKE_FUNCTION MATCH_CLASS MATCH_KEYS MATCH_MAPPING MATCH_SEQUENCE NOP "
-    "POP_EXCEPT PRECALL PREP_RERAISE_STAR PUSH_EXC_INFO RESUME RETURN_GENERATOR SETUP_ANNOTATIONS STORE_NAME UNARY_INVERT "
-    "UNARY_NEGATIVE UNARY_POSITIVE WITH_EXCEPT_START".split())
-KNOWN = _NAMED | _BY_EFFECT
+# What makes a class, and what only the body of one holds. Both hosts' code can be compared with them in it, and the trace
+# knows none of them: ``refuse_a_class_made_here`` turns such a decoder down.
+_A_CLASS = frozenset("DELETE_NAME LOAD_BUILD_CLASS LOAD_CLASSDEREF LOAD_LOCALS LOAD_NAME SETUP_ANNOTATIONS STORE_NAME".split())
+KNOWN = _STILL | frozenset(_MOVES) | frozenset(_FRESH) | _COMPARES | _NAMED | _A_CLASS
 # The instructions that do another thing for every argument, and the arguments read. A print at the prompt and an
 # ``import *`` are left out: no function holds them, and the first hands its value to a hook that nobody reads.
 _ARGUMENTS: dict[str, frozenset[int]] = {
@@ -62,10 +80,22 @@ def _check_constant(value: Any, depth: int = 0) -> None:
         raise NoCensus(f"the decoder's code holds a constant of a kind that this check does not know ({kind.__name__})")
 
 
+MADE_A_CLASS = "the decoder makes a class while it decodes, and this check cannot read that class before"
+
+
+def _names(code: types.CodeType) -> set[str]:
+    return {dis.opname[number] for number in set(code.co_code[::2])}
+
+
+def refuse_a_class_made_here(code: types.CodeType) -> None:
+    """Refuse a function with a ``class`` statement: the check reads the methods of the classes that exist before a decode."""
+    if not _A_CLASS.isdisjoint(_names(code)):
+        raise NoCensus(MADE_A_CLASS)
+
+
 def check_code(code: types.CodeType) -> None:
     """Refuse a code object with an instruction, an argument or a constant that is not in the lists above."""
-    raw = code.co_code
-    names = {dis.opname[number] for number in set(raw[::2])}
+    raw, names = code.co_code, _names(code)
     for name in sorted(names - KNOWN):
         raise NoCensus(f"the decoder's code holds the Python instruction {name}, which this check does not know")
     if not names.isdisjoint(_ARGUMENTS):
@@ -113,13 +143,22 @@ def step(nm: str, op: dis.Instruction, stk: list[Any], empty: Any) -> None:
         stk.append(empty)
     elif nm == "POP_TOP":
         take(1)
-    elif nm in _BY_EFFECT:
-        try:
-            eff = dis.stack_effect(op.opcode, op.arg) if op.opcode else 0
-        except ValueError:
-            eff = 0
-        if eff < 0:
-            take(-eff)
-        stk.extend([empty] * eff)
-    else:
+    elif nm in _COMPARES:
+        take(1)
+    elif nm in _FRESH:
+        taken, given = _FRESH[nm]
+        take(taken)
+        stk.extend([empty] * given)
+    elif nm in _MOVES:
+        known, given = _MOVES[nm]
+        if known == given == 1:
+            return
+        arg = int(op.arg or 0)
+        count = (known if known is not None else 1 + bool(arg & 4) if nm == "FORMAT_VALUE"
+                 else 1 + (arg & 0xF).bit_count() if nm == "MAKE_FUNCTION" else arg)
+        slots = take(count)
+        has_t = any(s[0] for s in slots)
+        stk.extend([(has_t, None, None, None, None, has_t and (nm in ("BUILD_SLICE", "MATCH_CLASS", "MATCH_KEYS")
+                                                              or any(s[0] and s[5] for s in slots)))] * given)
+    elif nm not in _STILL:
         raise NoCensus(f"the decoder's code holds the Python instruction {nm}, which this check does not know")

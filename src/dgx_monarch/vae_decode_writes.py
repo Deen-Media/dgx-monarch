@@ -11,6 +11,7 @@ from .vae_decode_buffers import _trace_taint
 from .vae_decode_capacity import collect_callee_aliases, param_keys
 from .vae_decode_code import NoCensus, _Reader
 from .vae_decode_declarations import canonical_safe_callables, is_native_tensor_mutator
+from .vae_decode_operators import METHODS
 from .vae_decode_stock import code_has_tensor_write
 from .vae_decode_taint import TAINT_OPS, non_underscore_mut_spec, passed_calls_mutator, propagate_param_relays
 
@@ -36,6 +37,7 @@ def check_tensor_state(
         "safe_output_ids": safe_ids, "ro_rope_ids": ro_rope_ids, "py_under_ids": py_under_ids,
         "native_mut_attrs": frozenset(native_mut_attrs), "store_attrs": frozenset(store_attrs),
         "ho_attrs": ho_attrs, "mut_op_attrs": mut_op_attrs,
+        "own_operators": METHODS & {*(c.co_name for fn in all_fns for c in nested(fn.__code__)), *(n for a in fn_ext_aliases.values() for n, _ in a), *native_mut_attrs, *store_attrs},
     }
     def native_mut_chk(v: Any) -> bool:
         return is_native_tensor_mutator(v, ro_rope_ids) or id(v) in ro_rope_ids
@@ -114,7 +116,7 @@ def check_tensor_state(
     while True:
         src_frozen, csrc_frozen, added = frozenset(sources), frozenset(c_sources), False
         for fn, code, ops, s_loc, fargs, cb, allow_ql in live_codes:
-            if not src_frozen.intersection(code.co_names):
+            if not src_frozen.intersection(code.co_names) and not any(op.opname == "PUSH_EXC_INFO" for op in ops):
                 continue
             mutates, passed_to, returns, stores, returns_c = _trace_taint(
                 code, ops, src_frozen, container_sources=csrc_frozen, known_py=known_py, param_escapers=esc_frozen,

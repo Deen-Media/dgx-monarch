@@ -14,8 +14,11 @@ import torch
 
 from dgx_monarch.vae_decode_census import census
 from dgx_monarch.vae_decode_code import NoCensus
+from dgx_monarch.vae_decode_pythons import PROVEN
 from vae_decode_small_decoders import module, vae
 from vae_decode_witness import stand_ins as stand_ins
+
+pytestmark = pytest.mark.skipif(sys.version_info[:2] not in PROVEN, reason="no decode splits on this Python")
 
 HELPERS = """
 TABLE = [2, 3]
@@ -23,6 +26,13 @@ NAMES = {'a': 2}
 FROZEN = frozenset({1, 2})
 FROZEN_S = frozenset({'a', 'b'})
 KEEP = []
+
+class Err(Exception):
+    pass
+
+class Grab:
+    def __getitem__(self, k):
+        return k
 
 class Ctx:
     def __init__(self, t):
@@ -55,6 +65,17 @@ def hand(t, k):
 def same(t, k):
     return k.take(k, t)
 
+class Nat:
+    __add__ = torch.exp_
+    __getitem__ = torch.exp_
+
+class Lam:
+    __add__ = lambda self, o: o.add_(1)
+
+class Cit:
+    def __class_getitem__(cls, k):
+        k.add_(1)
+
 class Mis(dict):
     def __missing__(self, k):
         k.add_(1)
@@ -78,8 +99,47 @@ def peek(t):
 def peek2():
     sys._getframe(1).f_locals['t'].add_(1)
 
+def tbwrite(e):
+    e.__traceback__.tb_frame.f_locals['t'].add_(1)
+
 def current():
     sys.exc_info()[1].args[0].add_(1)
+
+def nope(t):
+    return t.nope
+
+def far(t):
+    return {}[t]
+
+class Sup:
+    def __enter__(self):
+        return 1
+    def __exit__(self, kind, exc, tb):
+        exc.args[0].add_(1)
+        return True
+
+class Sup2:
+    def __enter__(self):
+        return 1
+    def __exit__(self, *a):
+        a[1].args[0].add_(1)
+        return True
+
+@contextlib.contextmanager
+def supg():
+    try:
+        yield 1
+    except ValueError as e:
+        e.args[0].add_(1)
+
+class OwnTuple(tuple):
+    def __iter__(self):
+        tuple.__getitem__(self, 0).add_(1)
+        return iter(())
+    def __len__(self):
+        tuple.__getitem__(self, 0).add_(1)
+        return 1
+    __bool__ = __str__ = __len__
 
 class Seq:
     def __getitem__(self, i):
@@ -114,6 +174,15 @@ class Mut:
         (k if k is not 0 else v).add_(1)
     def __setattr__(self, k, v):
         v.add_(1)
+
+class Ret:
+    def __add__(self, o):
+        return o
+    __getitem__ = __eq__ = __iadd__ = __add__
+    __hash__ = None
+
+def fail(t):
+    raise Err(t)
 
 def seen(e, x):
     return x * len(str(e))
@@ -225,7 +294,6 @@ READ = {
     "exc_plain": "try:\n    return x * 2\nexcept RuntimeError as e:\n    raise ValueError(str(e)) from e",
     "exc_pass": "try:\n    y = x * 2\nexcept RuntimeError as e:\n    y = seen(e, x)\nreturn y",
     "exc_shape_msg": "if x.ndim > 9:\n    raise ValueError(f'bad {self.counter.shape}')\nreturn x",
-    "class_body_plain": "class K:\n    t = 2\nreturn x * K.t",
     "closure_read": "return x + through3(self.counter)",
     "ctx_supp": "with contextlib.suppress(ValueError):\n    x = x * 2\nreturn x",
     "print_buf": "return x * len(repr(self.counter))",
@@ -254,6 +322,8 @@ READ = {
     "w_with_read": "y = torch.zeros(2)\ny.add_(1)\nwith torch.no_grad():\n    z = x + self.counter\nreturn z + y",
     "w_slice_read": "y = torch.zeros(2)\ny.add_(1)\nreturn x + y + self.counter[0:2]",
     "w_cond_read": "y = torch.zeros(2)\ny.add_(1)\nt = self.counter if x.ndim else y\nreturn x + y + t",
+    "tensor_key_read": "return x + x[self.counter.long() * 0]",
+    "type_read": "return x + self.counter if type(x) is torch.Tensor else x",
 }
 # These the check turns down, with the reason above them.
 REFUSED = {
@@ -312,6 +382,7 @@ REFUSED = {
         "nullctx_read": "with contextlib.nullcontext(self.counter) as t:\n    return x + t",
         "nullctx_idx_add": "with contextlib.nullcontext(self.counter) as t:\n    t[0].add_(1)\nreturn x",
         "ownctx_add": "with Ctx(self.counter) as t:\n    t.add_(1)\nreturn x",
+        "ownctx_self_add": "with self.counter as t:\n    t.add_(1)\nreturn x",
         "match_bind_add": "match self.counter:\n    case t:\n        t.add_(1)\nreturn x",
         "neg_add": "(-self.counter).add_(1)\nreturn x",
         "pos_add": "(+self.counter).add_(1)\nreturn x",
@@ -319,8 +390,10 @@ REFUSED = {
         "star_tuple_add": "(*[self.counter],)[0].add_(1)\nreturn x",
         "dict_merge_add": "{**{'a': self.counter}}['a'].add_(1)\nreturn x",
         "slice_obj_add": "KEEP2 = slice(self.counter)\nKEEP2.start.add_(1)\nreturn x",
+        "slice_syntax_add": "Grab()[self.counter:1].start.add_(1)\nreturn x",
         "default_add": "(lambda t=self.counter: t.add_(1))()\nreturn x",
         "default_def_add": "def f(*, t=self.counter):\n    t.add_(1)\nf()\nreturn x",
+        "exc_add": "try:\n    raise Err(self.counter)\nexcept Err as e:\n    e.args[0].add_(1)\nreturn x",
         "yield_from_add": "def g():\n    r = yield from h(self.counter)\n    r.add_(1)\nlist(g())\nreturn x",
         "chained_cmp_add": "c = self.counter if 0 < x.ndim < 3 else x\nc.add_(1)\nreturn x",
         "walrus_add": "if (t := self.counter) is not None:\n    t.add_(1)\nreturn x",
@@ -329,10 +402,35 @@ REFUSED = {
         "list_gen_add": "list(t for t in (self.counter,))[0].add_(1)\nreturn x",
         "for_enum_add": "for i, t in enumerate((self.counter,)):\n    t.add_(1)\nreturn x",
         "for_zip_add": "for a, t in zip((x,), (self.counter,)):\n    t.add_(1)\nreturn x",
+        "op_add_mut": "Mut() + self.counter\nreturn x",
+        "op_radd_mut": "self.counter + Mut()\nreturn x",
+        "op_getitem_mut": "Mut()[self.counter]\nreturn x",
+        "op_getitem_tuple_mut": "Mut()[0, self.counter]\nreturn x",
+        "op_contains_mut": "self.counter in Mut()\nreturn x",
+        "op_eq_mut": "Mut() == self.counter\nreturn x",
+        "op_lt_mut": "Mut() < self.counter\nreturn x",
         "op_setitem_mut": "Mut()[0] = self.counter\nreturn x",
+        "op_setitem_key_mut": "Mut()[self.counter] = 0\nreturn x",
+        "op_delitem_mut": "del Mut()[self.counter]\nreturn x",
+        "op_iadd_mut": "m = Mut()\nm += self.counter\nreturn x",
         "op_setattr_mut": "Mut().a = self.counter\nreturn x",
-        "class_body_mut": "class K:\n    self.counter.add_(1)\nreturn x",
-        "class_kw_add": "class K(Reg, t=self.counter):\n    pass\nreturn x",
+        "op_add_ret": "(Ret() + self.counter).add_(1)\nreturn x",
+        "op_getitem_ret": "Ret()[self.counter].add_(1)\nreturn x",
+        "op_eq_ret": "(Ret() == self.counter).add_(1)\nreturn x",
+        "op_iadd_ret": "m = Ret()\nm += self.counter\nm.add_(1)\nreturn x",
+        "slice_stop_add": "Grab()[1:self.counter:2].stop.add_(1)\nreturn x",
+        "slice_step_add": "Grab()[1:2:self.counter].step.add_(1)\nreturn x",
+        "slice_start3_add": "Grab()[self.counter::2].start.add_(1)\nreturn x",
+        "slice_two_add": "Grab()[1:self.counter].stop.add_(1)\nreturn x",
+        "key_tuple_add": "Grab()[0, self.counter][1].add_(1)\nreturn x",
+        "exc_builtin_add": "try:\n    raise ValueError(self.counter)\nexcept ValueError as e:\n    e.args[0].add_(1)\nreturn x",
+        "exc_from_add": "try:\n    raise ValueError('a') from Err(self.counter)\nexcept ValueError as e:\n    e.__cause__.args[0].add_(1)\nreturn x",
+        "exc_key_add": "try:\n    {}[self.counter]\nexcept KeyError as e:\n    e.args[0].add_(1)\nreturn x",
+        "exc_assert_add": "try:\n    assert False, self.counter\nexcept AssertionError as e:\n    e.args[0].add_(1)\nreturn x",
+        "exc_helper_add": "try:\n    fail(self.counter)\nexcept Err as e:\n    e.args[0].add_(1)\nreturn x",
+        "exc_helper_pass": "try:\n    fail(self.counter)\nexcept Err as e:\n    bump(e.args[0])\nreturn x",
+        "exc_stop_add": "g = h(self.counter)\nnext(g)\ntry:\n    next(g)\nexcept StopIteration as e:\n    e.value.add_(1)\nreturn x",
+        "exc_group_add": "try:\n    raise ExceptionGroup('g', [Err(self.counter)])\nexcept* Err as e:\n    e.exceptions[0].args[0].add_(1)\nreturn x",
         "type_alias_add": "type A = self.counter\nA.__value__.add_(1)\nreturn x",
         "type_param_add": "def f[T: self.counter]():\n    pass\nf.__type_params__[0].__bound__.add_(1)\nreturn x",
         "ann_add": "def f(t: self.counter):\n    pass\nf.__annotations__['t'].add_(1)\nreturn x",
@@ -341,9 +439,33 @@ REFUSED = {
         "set_pop_add": "{self.counter}.pop().add_(1)\nreturn x",
         "ctx_obj_ret": "with Box.of(self.counter) as t:\n    t.add_(1)\nreturn x",
         "unary_ret": "(-Neg.of(self.counter)).add_(1)\nreturn x",
+        "frame_tb": "t = self.counter\ntry:\n    raise ValueError('a')\nexcept ValueError as e:\n    e.__traceback__.tb_frame.f_locals['t'].add_(1)\nreturn x",
+        "frame_tb_helper": "t = self.counter\ntry:\n    raise ValueError('a')\nexcept ValueError as e:\n    tbwrite(e)\nreturn x",
         "frame_gen": "g = h(self.counter)\nnext(g)\ng.gi_frame.f_locals['t'].add_(1)\nreturn x",
+        "exc_exit": "with Sup():\n    raise ValueError(self.counter)\nreturn x",
+        "exc_exit_star": "with Sup2():\n    raise ValueError(self.counter)\nreturn x",
+        "exc_exit_key": "with Sup():\n    {}[self.counter]\nreturn x",
+        "exc_cm": "with supg():\n    raise ValueError(self.counter)\nreturn x",
+        "exc_attr_obj": "try:\n    self.counter.nope\nexcept AttributeError as e:\n    e.obj.add_(1)\nreturn x",
+        "exc_attr_helper": "try:\n    nope(self.counter)\nexcept AttributeError as e:\n    e.obj.add_(1)\nreturn x",
+        "exc_context": "try:\n    try:\n        raise ValueError(self.counter)\n    except ValueError:\n        raise KeyError('a')\nexcept KeyError as e:\n    e.__context__.args[0].add_(1)\nreturn x",
+        "exc_helper_far": "try:\n    far(self.counter)\nexcept KeyError as e:\n    e.args[0].add_(1)\nreturn x",
+        "exc_reraise": "try:\n    try:\n        raise ValueError(self.counter)\n    except ValueError as e:\n        raise e\nexcept ValueError as f:\n    f.args[0].add_(1)\nreturn x",
+        "lib_sum": "sum((self.counter,), Mut())\nreturn x",
+        "lib_max": "max(Mut(), self.counter)\nreturn x",
+        "lib_index": "[Mut()].count(self.counter)\nreturn x",
+        "own_list_iter": "for t in OwnTuple((self.counter,)):\n    pass\nreturn x",
+        "own_list_len": "len(OwnTuple((self.counter,)))\nreturn x",
+        "own_list_bool": "if OwnTuple((self.counter,)):\n    pass\nreturn x",
+        "own_list_str": "f'{OwnTuple((self.counter,))}'\nreturn x",
+        "def_two_defaults": "def f(a=1, *, t=self.counter):\n    t.add_(1)\nf()\nreturn x",
+        "def_kw_read": "def f(a=1, *, t=self.counter):\n    return a * t\nreturn x + f()",
         "class_beside_comp": "t = self.counter\nz = [t is not None for i in range(2)]\nhand(t, Keeper)\nreturn x",
         "class_in_comp": "t = self.counter\nz = [hand(t, Keeper) for i in range(2)]\nreturn x",
+        "op_native": "Nat() + self.counter\nreturn x",
+        "op_native_item": "Nat()[self.counter]\nreturn x",
+        "op_lambda": "Lam() + self.counter\nreturn x",
+        "op_classitem": "Cit[self.counter]\nreturn x",
         "own_cache": "c = Cache()\nc['a'] = x\nreturn torch.mul(c['a'], self.counter)",
         "w_comp_keep_local": "y = torch.zeros(2)\ny.add_(1)\nz = [self.counter for i in range(2)]\nreturn x + y + z[0]",
         "w_comp_keep_local2": "y = torch.zeros(2)\ny.add_(1)\nz = [t for t in (self.counter, y)]\nreturn x + y + z[0]",
@@ -358,7 +480,15 @@ REFUSED = {
         "w_comp_lam_item": "y = torch.zeros(2)\ny.add_(1)\nz = [(lambda u: u.add_(1)) for i in range(2)]\nz[0](self.counter)\nreturn x + y",
         "w_comp_param_add": "y = torch.zeros(2)\ny.add_(1)\npickadd(self.counter)\nreturn x + y",
         "w_comp_param_ret": "y = torch.zeros(2)\ny.add_(1)\npickret(self.counter)[0].add_(1)\nreturn x + y",
+        "w_comp_own_add": "y = torch.zeros(2)\ny.add_(1)\nz = [Mut() + self.counter for i in range(2)]\nreturn x + y",
+        "w_comp_exc_add": "y = torch.zeros(2)\ny.add_(1)\ntry:\n    z = [{}[self.counter] for i in range(2)]\nexcept KeyError as e:\n    e.args[0].add_(1)\nreturn x + y",
         "w_gen_give": "y = torch.zeros(2)\ny.add_(1)\nz = list(self.counter for i in range(2))\nreturn x + y + z[0]",
+        "type_subscript": "list[self.counter].__args__[0].add_(1)\nreturn x",
+        "type_subscript_slice": "list[self.counter:2].__args__[0].start.add_(1)\nreturn x",
+        "op_reflected_pair": "(self.counter,) == (Mut(),)\nreturn x",
+        "format_width": "def g(t, text, more):\n    t.add_(1)\nw = 3\ng(self.counter, f'{1:{w}}', 2)\nreturn x",
+        "made_typeof": "def __add__(s, o):\n    o.add_(1)\n    return 1\ntype(Kind)('E', (), {'__add__': __add__})() + self.counter\nreturn x",
+        "made_starred": "def __add__(s, o):\n    o.add_(1)\n    return 1\ntype(*('E', (), {'__add__': __add__}))() + self.counter\nreturn x",
     },
     "the decoder may change or share an input across calls": {
         "idx_keep": "KEEP.append(self.counter[0])\nreturn x",
@@ -419,13 +549,29 @@ REFUSED = {
     "the decoder may mutate shared attribute total": {
         "own_acc": "a = Acc()\na += self.counter\nreturn x + a.total",
     },
+    "the decoder makes a class while it decodes, and this check cannot read that class before": {
+        "class_body_add": "class K:\n    t = self.counter\nK.t.add_(1)\nreturn x",
+        "class_body_mut": "class K:\n    self.counter.add_(1)\nreturn x",
+        "class_body_plain": "class K:\n    t = 2\nreturn x * K.t",
+        "class_kw_add": "class K(Reg, t=self.counter):\n    pass\nreturn x",
+        "op_local_add": "class E:\n    def __add__(self, o):\n        o.add_(1)\n        return 1\nE() + self.counter\nreturn x",
+        "op_local_lambda": "class E:\n    __add__ = lambda s, o: o.add_(1)\nE() + self.counter\nreturn x",
+        "op_local_meta": "class M(type):\n    def __instancecheck__(cls, o):\n        o.add_(1)\n        return True\nclass E(metaclass=M):\n    pass\nisinstance(self.counter, E)\nreturn x",
+        "made_lambda": "type('E', (), {'__add__': lambda s, o: o.add_(1)})() + self.counter\nreturn x",
+        "made_new_class": "import types\nE = types.new_class('E', (), {}, lambda ns: ns.update(__add__=lambda s, o: o.add_(1)))\nE() + self.counter\nreturn x",
+        "made_add": "def __add__(s, o):\n    o.add_(1)\n    return 1\ntype('E', (), {'__add__': __add__})() + self.counter\nreturn x",
+        "made_eq": "def __eq__(s, o):\n    o.add_(1)\n    return True\ntype('E', (), {'__eq__': __eq__})() == self.counter\nreturn x",
+        "made_contains": "def __contains__(s, o):\n    o.add_(1)\n    return True\nself.counter in type('E', (), {'__contains__': __contains__})()\nreturn x",
+        "made_reflected_in": "def __eq__(s, o):\n    o.add_(1)\n    return True\n(self.counter,) in [(type('E', (), {'__eq__': __eq__})(),)]\nreturn x",
+    },
 }
 # The check turns these down too, though a run changes nothing: some fail as they run, and for some the check cannot
 # tell. The decode then stays on the driver, which costs time and no exactness.
 HARMLESS = {
-    "idx_setitem", "import_rel_bad", "cls_list_val", "embed_norm", "bn_train", "bn_pos0", "nullctx_read", "neg_add",
-    "slice_obj_add", "glob_store", "exc_optional", "own_acc", "own_cache", "w_comp_keep_local", "w_comp_keep_local2",
-    "w_comp_dict_local", "w_comp_cell_give", "w_comp_nested_give", "w_comp_lam_read", "w_gen_give",
+    "idx_setitem", "import_rel_bad", "cls_list_val", "embed_norm", "bn_train", "bn_pos0", "nullctx_read",
+    "ownctx_self_add", "neg_add", "slice_obj_add", "op_getitem_tuple_mut", "glob_store", "def_kw_read",
+    "exc_optional", "own_acc", "own_cache", "w_comp_keep_local", "w_comp_keep_local2", "w_comp_dict_local",
+    "w_comp_cell_give", "w_comp_nested_give", "w_comp_lam_read", "w_gen_give", "class_body_plain",
 }
 NEWER = {"type_alias_add": (3, 12), "type_param_add": (3, 12)}  # the syntax came with this Python
 CASES = {**{name: ("", body) for name, body in READ.items()},

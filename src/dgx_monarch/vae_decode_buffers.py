@@ -14,7 +14,8 @@ from .vae_decode_capacity import eval_taint_call
 from .vae_decode_code import NoCensus
 from .vae_decode_comprehension import comprehension_cells, is_comprehension
 from .vae_decode_declarations import is_inplace_attr, is_native_tensor_mutator
-from .vae_decode_instructions import step
+from .vae_decode_instructions import MADE_A_CLASS, step
+from .vae_decode_operators import operator_calls
 from .vae_decode_stock import buffer_fits as _fits
 from .vae_decode_stock import buffer_index, callable_slot_name, eval_attr_load
 from .vae_decode_taint import (
@@ -90,6 +91,11 @@ def proof(entries: list[tuple[int, str, str, Any]]) -> str:
     return digest.hexdigest()
 
 
+# What a handler catches may hold a buffer: an exception carries the values it was made with, the key that was missing,
+# the object without the attribute, a generator's last value and the frames it passed. So it is followed as one.
+_CAUGHT: Slot = (True, None, None, None, None, True)
+
+
 def _trace_taint(
     code: types.CodeType, ops: list[dis.Instruction], sources: frozenset[str], *,
     initial_locals: frozenset[str] = frozenset(), initial_containers: frozenset[str] = frozenset(),
@@ -104,7 +110,7 @@ def _trace_taint(
     native_mut_attrs: frozenset[str] = frozenset(), store_attrs: frozenset[str] = frozenset(),
     ho_attrs: Mapping[str, frozenset[int]] | None = None, mut_op_attrs: Mapping[str, frozenset[MutSpec]] | None = None,
     fn_globals: dict[str, Any] | None = None, canonical_builtins: bool = False, fn_args: dict[str, Any] | None = None,
-    allow_quant_linear: bool = False,
+    allow_quant_linear: bool = False, own_operators: frozenset[str] = frozenset(),
     given_vars: Mapping[str, Slot] | None = None, held: dict[int, Any] | None = None,
 ) -> tuple[bool, set[tuple[str | None, int | str]], bool, bool, bool]:
     """CFG worklist returning ``(mutates, passed_to, returns, stores, returns_c)``."""
@@ -201,12 +207,18 @@ def _trace_taint(
             stk = list(st_in)
             for entry in exc_entries:
                 if entry.start <= op.offset < entry.end and entry.target in off_to_idx:
-                    pad = max(0, entry.depth - len(stk)) + 1 + int(entry.lasti)
-                    _push(off_to_idx[entry.target], [*stk[:entry.depth], *([EMPTY_SLOT] * pad)], ())
+                    pad = max(0, entry.depth - len(stk)) + int(entry.lasti)
+                    _push(off_to_idx[entry.target], [*stk[:entry.depth], *([EMPTY_SLOT] * pad), _CAUGHT], ())
             nm, av = op.opname, op.argval
             if nm in ("CACHE", "NOP", "EXTENDED_ARG", "RESUME", "PRECALL"):
                 _push(idx + 1, stk, kw_names)
                 continue
+            given = given_c = False
+            if own_operators and (run := operator_calls(nm, op, stk, EMPTY_SLOT, own_operators, refs)):
+                passed_to.update(run)
+                ran = {name.removeprefix("c:") for name, _ in run}
+                mutates, stores = mutates or bool(ran & native_mut_attrs), stores or bool(ran & store_attrs or run & param_storers)
+                given, given_c = bool(run & param_escapers), bool(run & param_c_escapers)
             if nm == "PUSH_NULL":
                 stk.append(NULL_SLOT)
             elif nm == "LOAD_CONST":
@@ -237,7 +249,7 @@ def _trace_taint(
                     self_local=self_local if self_local in body.co_freevars else None, safe_output_ids=safe_output_ids,
                     ro_rope_ids=ro_rope_ids, py_under_ids=py_under_ids, traced_fn_ids=traced_fn_ids, native_mut_attrs=native_mut_attrs,
                     store_attrs=store_attrs, ho_attrs=ho_attrs, mut_op_attrs=mut_op_attrs, fn_globals=fn_globals,
-                    canonical_builtins=canonical_builtins, allow_quant_linear=allow_quant_linear,
+                    canonical_builtins=canonical_builtins, allow_quant_linear=allow_quant_linear, own_operators=own_operators,
                     given_vars={".0": iterated, **{v: _load_var(v) for v in body.co_freevars}}, held=refs)
                 mutates, stores = mutates or b_mut, stores or b_sto
                 passed_to.update(b_to)
@@ -304,9 +316,11 @@ def _trace_taint(
                 if nm in ("STORE_SUBSCR", "STORE_SLICE") and stk and stk.pop()[0]:
                     stores = True
             elif nm in ("BINARY_SUBSCR", "BINARY_SLICE"):
+                key_t = any(key[0] for key in stk[-2 if nm == "BINARY_SLICE" else -1:])
                 del stk[max(0, len(stk) - (2 if nm == "BINARY_SLICE" else 1)):]
                 b_slot = stk.pop() if stk else EMPTY_SLOT
-                stk.append((b_slot[0], None, None, None, None, b_slot[5]))
+                kept = key_t and any(issubclass(type(refs.get(rid)), type) for rid in b_slot[4] or ())  # list[x] holds x
+                stk.append((b_slot[0] or kept, None, None, None, None, b_slot[5] or kept))
             elif nm == "BINARY_OP":
                 rhs, lhs = (stk.pop() if stk else EMPTY_SLOT), (stk.pop() if stk else EMPTY_SLOT)
                 is_c = (lhs[0] and lhs[5]) or (rhs[0] and rhs[5])
@@ -370,6 +384,9 @@ def _trace_taint(
                 kraw = stk.pop()[3] if nm == "CALL_KW" and stk else kw_names
                 kw_names, ordered = (), list(reversed([stk.pop() if stk else EMPTY_SLOT for _ in range(int(op.arg or 0))]))
                 top2, top1 = (stk.pop() if stk else EMPTY_SLOT), (stk.pop() if stk else EMPTY_SLOT)
+                called = {name for slot in (top1, top2) if slot[2] for name in slot[2].split(",")}
+                if ("type" in called and op.arg == 3) or "new_class" in called:
+                    raise NoCensus(MADE_A_CLASS)
                 if (ga := eval_getattr_call(top1, top2, ordered, refs, ro_rope_ids, sources, container_sources,
                                             native_mut_attrs, bound_methods, inst_methods)) is not None:
                     mutates = mutates or ga[0]
@@ -395,6 +412,8 @@ def _trace_taint(
                 stk.append((any_t, None, None, None, None, any_t))
             else:
                 step(nm, op, stk, EMPTY_SLOT)
+            if given and stk and not nm.startswith(("STORE_", "DELETE_")):  # an own operator method gives back what it got
+                stk[-1] = (True, None, None, None, None, given_c or stk[-1][5])
             _push(idx + 1, stk, kw_names)
         after = (len(tainted_locals), len(inplace_locals), len(container_locals),
                  sum(len(v) for v in local_names.values()), sum(len(v) for v in local_refs.values()))

@@ -386,9 +386,8 @@ def test_the_worker_imports_no_driver_mesh_module_for_its_decode():
     leaf_modules = {
         "vae_decode_attention", "vae_decode_buffers", "vae_decode_capacity", "vae_decode_census", "vae_decode_classes",
         "vae_decode_code", "vae_decode_compare", "vae_decode_comprehension", "vae_decode_declarations", "vae_decode_env",
-        "vae_decode_flags", "vae_decode_graph",
-        "vae_decode_history", "vae_decode_instance", "vae_decode_instructions", "vae_decode_loader", "vae_decode_outside",
-        "vae_decode_placement",
+        "vae_decode_flags", "vae_decode_graph", "vae_decode_history", "vae_decode_instance", "vae_decode_instructions",
+        "vae_decode_loader", "vae_decode_operators", "vae_decode_outside", "vae_decode_placement",
         "vae_decode_process", "vae_decode_protocol", "vae_decode_reads",
         "vae_decode_state", "vae_decode_stock", "vae_decode_taint", "vae_decode_wrappers", "vae_decode_writes",
     }

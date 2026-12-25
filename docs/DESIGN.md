@@ -2287,9 +2287,17 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   that the list does not name keeps the decode on the driver, and the reason
   names it. On Python 3.11 a comprehension is a function of its own; the
   census follows it where it stands (`vae_decode_comprehension.py`), so it
-  finds there what it finds on 3.12. `tests/test_vae_decode_small_decoders.py`
-  holds decoders of a few lines of Python, runs each, and compares what the
-  run changed with what the census said.
+  finds there what it finds on 3.12. What can carry a buffer out of sight
+  counts as that buffer: a key or a slice made of it, and any exception that a
+  handler of the decoder catches, since an exception holds the values it was
+  raised with. A method of the decoder's own classes that Python runs for an
+  operator is given what the operator is given (`vae_decode_operators.py`). A
+  decoder that makes a class while it runs, with a `class` statement or a call
+  of `type`, keeps the decode on the driver, because the census cannot read
+  the methods of such a class before.
+  `tests/test_vae_decode_small_decoders.py` holds a few lines of Python for
+  each of these cases, runs each, and compares what the run changed with what
+  the census said.
 
   A function from outside ComfyUI, torch and the few libraries the census
   trusts is never compared: it keeps the decode on the driver
@@ -6385,6 +6393,8 @@ dgx-monarch/
 │   │                          #   census can follow (stdlib leaf)
 │   ├── vae_decode_comprehension.py # a comprehension on Python 3.11, followed
 │   │                          #   where it stands (stdlib leaf)
+│   ├── vae_decode_operators.py # the methods Python runs for an operator
+│   │                          #   (stdlib leaf)
 │   ├── vae_decode_writes.py   # whether a decoder changes or keeps a buffer or
 │   │                          #   a weight of its own (stdlib leaf)
 │   ├── vae_decode_instance.py # a decoder object's own attributes, read without

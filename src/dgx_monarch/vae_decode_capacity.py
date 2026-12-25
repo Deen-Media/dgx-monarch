@@ -385,6 +385,7 @@ def check_async_and_dispatch(
     """Reject coroutine or async-generator code and custom torch dispatch hooks on non-library classes."""
     from .vae_decode_classes import _LIBRARY_CLASSES, is_canonical_outside
     from .vae_decode_code import canonical
+    from .vae_decode_instructions import refuse_a_class_made_here
 
     for fn in all_fns:
         for code in nested(fn.__code__):
@@ -393,6 +394,9 @@ def check_async_and_dispatch(
             if (code.co_name in _TORCH_DISPATCH_HOOKS or any(h in code.co_names for h in _TORCH_DISPATCH_HOOKS)
                     or any(type(c) is str and c in _TORCH_DISPATCH_HOOKS for c in code.co_consts)):
                 raise NoCensus("the decoder defines a custom torch dispatch hook")
+    for fn in all_fns:
+        for code in nested(fn.__code__):
+            refuse_a_class_made_here(code)
     for cls in all_classes:
         if is_canonical_outside(cls) or canonical(cls, _LIBRARY_CLASSES):
             continue

@@ -12,9 +12,12 @@ import pytest
 
 from dgx_monarch.vae_decode_census import census
 from dgx_monarch.vae_decode_code import NoCensus
-from dgx_monarch.vae_decode_instructions import check_code
+from dgx_monarch.vae_decode_instructions import check_code, step
+from dgx_monarch.vae_decode_pythons import PROVEN
 from vae_decode_small_decoders import module, vae
 from vae_decode_witness import stand_ins as stand_ins
+
+pytestmark = pytest.mark.skipif(sys.version_info[:2] not in PROVEN, reason="no decode splits on this Python")
 
 # What a compiler of these versions can write, or a person by hand, and the check turns down.
 LEFT_OUT = {(3, 11): {"IMPORT_STAR", "PRINT_EXPR"}, (3, 12): {"INTERPRETER_EXIT", "RESERVED"}}
@@ -41,7 +44,6 @@ def test_the_decoder_as_compiled_is_read(decoder):
     assert census(decoder(lambda code: code))
 
 
-@pytest.mark.skipif(sys.version_info[:2] not in LEFT_OUT, reason="the list is not proven on this Python")
 def test_only_the_instructions_left_out_on_purpose_are_turned_down():
     turned_down = {}
     for name, number in dis.opmap.items():
@@ -64,6 +66,16 @@ def test_an_instruction_outside_the_list_keeps_the_decode_on_the_driver(decoder,
     assert str(told.value) == f"the decoder's code holds the Python instruction {name}, which this check does not know"
 
 
+@pytest.mark.parametrize("name", [
+    "DELETE_NAME", "LOAD_BUILD_CLASS", "LOAD_CLASSDEREF", "LOAD_LOCALS", "LOAD_NAME", "SETUP_ANNOTATIONS", "STORE_NAME"])
+def test_an_instruction_that_only_a_class_statement_needs_keeps_it_there_too(decoder, name):
+    if name not in dis.opmap:
+        pytest.skip("this Python has no such instruction")
+    with pytest.raises(NoCensus) as told:
+        census(decoder(_with(dis.opmap[name], 0)))
+    assert str(told.value) == "the decoder makes a class while it decodes, and this check cannot read that class before"
+
+
 @pytest.mark.parametrize("name,argument", [
     ("BINARY_OP", 26), ("BINARY_OP", 255),
     ("CALL_INTRINSIC_1", 0), ("CALL_INTRINSIC_1", 1), ("CALL_INTRINSIC_1", 2), ("CALL_INTRINSIC_1", 12),
@@ -80,7 +92,8 @@ def test_an_unknown_argument_of_an_instruction_that_does_many_things_keeps_it_th
 
 
 @pytest.mark.parametrize("constant,kind", [
-    (slice(0, 2), "slice"), ([1], "list"), ((1, (slice(0, 2),)), "slice"), (frozenset({(1, object)}), "type")])
+    (slice(0, 2), "slice"), ([1], "list"), ((1, (slice(0, 2),)), "slice"), (frozenset({(1, object)}), "type"),
+    (type("Own", (int,), {})(1), "Own")])
 def test_a_constant_of_an_unknown_kind_keeps_the_decode_on_the_driver(decoder, constant, kind):
     with pytest.raises(NoCensus) as told:
         census(decoder(lambda code: code.replace(co_consts=(*code.co_consts, constant))))
@@ -90,3 +103,10 @@ def test_a_constant_of_an_unknown_kind_keeps_the_decode_on_the_driver(decoder, c
 def test_a_constant_of_every_known_kind_is_read(decoder):
     known = (None, True, 3, 1.5, 2j, "a", b"a", ..., (1, ("a", None)), frozenset({1, "a"}))
     assert census(decoder(lambda code: code.replace(co_consts=(*code.co_consts, *known))))
+
+
+def test_a_step_of_an_unknown_name_is_never_passed_over():
+    """``check_code`` meets such a name first. Should one get past it, the values it takes may not end as clean ones."""
+    any_step = next(dis.get_instructions(lambda a: a))
+    with pytest.raises(NoCensus, match=r"^the decoder's code holds the Python instruction NEWER_THAN_THIS, which this check"):
+        step("NEWER_THAN_THIS", any_step, [], None)
