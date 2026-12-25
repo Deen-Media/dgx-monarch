@@ -1476,12 +1476,14 @@ Read this before the first update from 1.4.0, in this order. An install on
    ComfyUI process and in every actor, with the same output as
    comfy-kitchen's CUTLASS kernel. Triton builds a launcher against the
    Python headers, so check for them on the driver and on every Worker host,
-   as [Install the node pack](#install-the-node-pack) shows. Where they are
-   missing, install the system package for the interpreter's version,
-   `python3.12-dev` on Ubuntu 24.04. Without them a process runs CUTLASS and
-   logs one WARNING, and the new `INT8 GEMM` rows of `dgxm doctor` warn. To
-   keep CUTLASS, set `int8_gemm = "cutlass"` in `[worker_args]` and start
-   ComfyUI with `DGXM_INT8_GEMM=cutlass`
+   as [Install the node pack](#install-the-node-pack) shows. It runs with
+   comfy-kitchen 0.2.37, 0.2.40 and 0.2.41 only. ComfyUI 0.47.0 and later
+   install a newer one, where a process runs CUTLASS and logs a WARNING.
+   Where the headers are missing, install the system package for the
+   interpreter's version, `python3.12-dev` on Ubuntu 24.04. Without them a
+   process runs CUTLASS and logs one WARNING, and the new `INT8 GEMM` rows of
+   `dgxm doctor` warn. To keep CUTLASS, set `int8_gemm = "cutlass"` in
+   `[worker_args]` and start ComfyUI with `DGXM_INT8_GEMM=cutlass`
    ([TROUBLESHOOTING #138](TROUBLESHOOTING.md#138-the-log-shows-an-int8-gemm-warning-and-int8-renders-run-stock-cutlass)).
 6. `[worker_args]` takes three new keys, `int8_gemm`, `fp8_matrix_mult` and
    `worker_vae_decode`. A 1.4.0 checkout refuses a cluster.toml that holds
@@ -1573,6 +1575,10 @@ Read this before the first update from 1.4.0, in this order. An install on
     ([DESIGN](DESIGN.md#55-model-store-reuse--lora-hot-swap)). A ComfyUI on
     another build than its Workers gets a warning and no refusal
     ([TROUBLESHOOTING #8](TROUBLESHOOTING.md#8-version-skew-between-hosts)).
+    The Gate's ledger, `dgxm_gate_ledger.jsonl` in ComfyUI's output folder,
+    may no longer be a link itself. If yours is one, move the file it leads to
+    into its place. An output folder that is a link still works
+    ([TROUBLESHOOTING #5](TROUBLESHOOTING.md#5-loads-fail--oom-on-uma-boxes-dgx-spark-etc)).
     The Worker loop and `scripts/comfy-driver.sh` now set
     `MIMALLOC_PURGE_DELAY=0`, so a process on torch 2.15 gives freed host
     memory back at once. A driver you start by hand or from your own unit
@@ -1633,53 +1639,100 @@ Read this before the first update from 1.4.0, in this order. An install on
     one GPU, uly2 and uly2+fsdp, and refuses on cfg2, dp2, ring and any wider
     mesh
     ([TROUBLESHOOTING #148](TROUBLESHOOTING.md#148-a-render-with-ultratex-conditioning-refuses-on-cfg2-dp2-ring-or-a-wider-mesh)).
-19. Some renders now take another path than on 1.4.0. In a world of one GPU
-    a checkpoint's own attention pins run as stock ComfyUI runs them, with no
-    Sol-Attn waiver card
+19. Some renders now take another path than on 1.4.0. Each case in this list
+    can give another picture once for the same seed. Step 14 adds the
+    conditionings of several images, and step 26 MiniMax H3 on four Sparks.
+    - **Any render with a LoRA**, on any topology and in local mode, because
+      the Workers now compute the weights stock ComfyUI computes
+      ([TROUBLESHOOTING #145](TROUBLESHOOTING.md#145-a-lora-render-on-a-worker-differs-from-stock-comfyui)).
+    - **Anima renders**, on any topology and in local mode, because the
+      Workers now prepare the text as stock ComfyUI does
+      ([TROUBLESHOOTING #151](TROUBLESHOOTING.md#151-an-anima-render-on-the-workers-differs-from-stock-comfyui)).
+    - **`auto` takes another layout.** Anima renders on `uly2` at every size,
+      where it took cfg2 below 1.2 MP on BF16. A prompt and a negative that encode to the same number of text rows take
+      Ulysses on Boogu FP8 below 1.2 MP, on Chroma below 1.64 MP, on Krea 2
+      BF16 from 1.2 to 2.36 MP and on Qwen-Image FP8 from 1.2 to 1.77 MP.
+      There a pair takes Ulysses at any length if a side has several prompts,
+      or if a side carries a ControlNet, an area, a mask set on the
+      conditioning, a hook, a CLIP hook schedule that changes during the
+      render or a timestep range other than 0 to 1, because cfg2 was measured
+      there on plain pairs only.
+      Plain pairs of different length keep cfg2, and so does every pair on an
+      MXFP8 or NVFP4 file and on a full-precision file loaded as fp8. Chroma
+      FP8 from 1.2 to 1.64 MP keeps cfg2 for every pair too, as on 1.4.0,
+      since Ulysses there runs SAGE, which does not read bytes equal to one GPU
+      ([VALIDATION](VALIDATION.md#campaign-k-equal-pairs)). On these files too, a
+      list of prompts that cfg2 might refuse takes Ulysses, without SAGE, such
+      as a list on a Kroma FP8 file from 1.2 to 2.36 MP. So does one prompt
+      with one negative where a ControlNet, a hook, an area or a mask on one
+      side only, a default conditioning, or gligen boxes could make cfg2 refuse
+      ([TROUBLESHOOTING #97](TROUBLESHOOTING.md#97-a-cfg2-render-refuses-saying-the-model-call-does-not-split)).
+      On four Sparks an odd batch whose rows pad takes `uly4` in place of
+      `uly2+ring2`, so a render that ran there changes: on Qwen-Image,
+      Ernie-Image, CogVideoX, Wan, Anima and Kandinsky 5, where 1.4.0 attended
+      the padding without a word, and on the other families under the padded
+      ring's waiver
+      ([TROUBLESHOOTING #21](TROUBLESHOOTING.md#21-sequence-length-needs-divisibility-padding--ulysses-only-on-ringhybrid)).
+    - **Small renders under sequence parallelism, and LTX at any size.** Flux
+      1, Flux 2, Chroma, Radiance, LongCat, Qwen Image 2.1 and LTX run
+      comfy-kitchen's fused AdaLN, and LTX's gate projection, at the row count
+      one GPU uses, because those calls pick their kernel by row count. Small
+      means up to about 720 square on two Sparks, and up to 1024 on four
+      ([VALIDATION](VALIDATION.md#fused-adaln-switch-other-families)).
+    - **Padded rows on Ulysses** no longer take part in attention. That
+      changes a Wan 2.1, Wan 2.2, SCAIL, SCAIL-2, WanDancer, Anima or Kandinsky
+      5 render whose rows do not divide across the ranks. Every CogVideoX
+      render on Ulysses changes, padded or not, because its attention now also
+      takes its keys in stock's order. Ideogram 4 changes where the prompt's mask pads text
+      rows, because Ulysses now keeps that mask. It was dropped with a warning
+      before.
+    - **cfg2 where the prompt and the negative encode to different text
+      rows.** On HunyuanImage 2.1, HunyuanVideo 1.5, Flux 1, Flux 2 and
+      LongCat-Image the Worker no longer pads the shorter text, and on Lens
+      the shorter text now runs at its own rows. Chroma, Qwen-Image and
+      Mage-Flow change where such a pair carries a ControlNet. Krea 2,
+      Qwen-Image, Mage-Flow, Z-Image and Kandinsky 5 change where the negative
+      is zeroed and shorter than the prompt, such as a Conditioning Zero Out
+      of an empty prompt.
+    - **An NVFP4 file with no static input scale**, in these cases:
+      - where the ranks share an activation scale and a stream is padded: the
+        padding no longer counts in the scale, as on Mage-Flow in 1.4.0;
+      - on cfg2, for Krea 2, Qwen-Image, Mage-Flow or Lens, where several
+        combined prompts of different length meet a negative of the same
+        lengths, such as their Conditioning Zero Out copy;
+      - on cfg2, for these four, Z-Image or Kandinsky 5, where one text of the
+        pair is twice, three or four times as long as the other, or 3 to 2 or
+        4 to 3, where the texts that run change length between timestep
+        ranges, and where as many negatives of other lengths meet several
+        combined prompts;
+      - on a sequence-parallel topology with more than 8,192 rows in total,
+        for Kandinsky 5, and on ComfyUI 0.48.0 and later for MiniMax H3;
+      - on `uly2` with UltraTex token masks, on ComfyUI 0.47.0 and later, for
+        a FLUX file with more than 16,384 kept image and text rows together.
+        Any other FLUX file with those masks can change there too, on `uly2`
+        or `uly2+fsdp`, because ComfyUI normalizes and rotates q and k in one
+        kernel, and the fused norm picks its kernel by the rows of a piece.
+    - **Data parallelism** (`dp2`, `dp2+fsdp`, or `single` on more than one
+      Spark): a batch rendered with a sampler that adds noise while it runs,
+      such as `euler_ancestral`, an SDE sampler or `lcm`, and the other cases
+      that
+      [TROUBLESHOOTING #159](TROUBLESHOOTING.md#159-a-data-parallel-render-of-an-earlier-seed-gives-another-picture-after-the-update)
+      lists.
+    - **Files with `w3a8_int8` or `w5a8_int8` layers**, which ComfyUI 0.47.0
+      and later load: the Workers now give stock's values.
+    - **Two templates.** Wan FlowRVS runs its checkpoint in BF16 where
+      ComfyUI's default picked FP16; set `weight_dtype` to `bf16` in a
+      workflow saved from the older template to match. Its default prompt
+      changed too. WanDancer adds the frame-rate phrase to its global prompt
+      and gives CLIP Vision the whole picture, as ComfyUI's own graph does.
+    - **Ideogram 4 on ComfyUI 0.48.0 or later** does not match a render made
+      on an older ComfyUI, stock or sharded, because ComfyUI changed a text
+      encoder layer the model reads.
+
+    Three more paths changed. In a world of one GPU a checkpoint's own
+    attention pins run as stock ComfyUI runs them, with no Sol-Attn waiver
+    card
     ([TROUBLESHOOTING #117](TROUBLESHOOTING.md#117-a-render-refuses-because-the-checkpoint-or-a-lora-pins-an-attention-kernel)).
-    Anima under `auto` renders on uly2 at every size, where it took cfg2
-    below 1.2 MP on BF16, and the Workers prepare its text as stock ComfyUI
-    does
-    ([TROUBLESHOOTING #151](TROUBLESHOOTING.md#151-an-anima-render-on-the-workers-differs-from-stock-comfyui)).
-    `auto` takes cfg2 on Boogu FP8 below 1.2 MP and on Chroma below 1.64 MP
-    only when the prompt and the negative encode to different text rows, and
-    Ulysses for an equal pair, except on Chroma FP8 from 1.2 to 1.64 MP, where
-    every pair keeps cfg2 as on 1.4.0, since Ulysses there runs SAGE, which
-    does not read bytes equal to one GPU
-    ([VALIDATION](VALIDATION.md#campaign-k-equal-pairs)). uly2 renders of
-    Flux 1, Flux 2, Chroma, LongCat and Qwen Image 2.1, and LTX renders
-    under sequence parallelism, run comfy-kitchen's fused AdaLN, and LTX's
-    gate projection, at the row count one GPU uses, because those calls pick
-    their kernel by row count. A render below about 1024 square, or of LTX,
-    can differ from the same render on 1.4.0
-    ([VALIDATION](VALIDATION.md#fused-adaln-switch-other-families)).
-    Under data parallelism (`dp2`, `dp2+fsdp`, or `single` on more than one
-    Spark) a batch rendered with a sampler that adds noise while it runs, such
-    as `euler_ancestral`, an SDE sampler or `lcm`, gives another picture once
-    for the same seed, and so do the other cases that [TROUBLESHOOTING
-    #159](TROUBLESHOOTING.md#159-a-data-parallel-render-of-an-earlier-seed-gives-another-picture-after-the-update)
-    lists. On cfg2, HunyuanImage 2.1, HunyuanVideo 1.5, Flux 1, Flux 2 and
-    LongCat-Image give another picture once where the prompt and the negative
-    encode to different text rows, because the Worker no longer pads the
-    shorter one, and so do Chroma, Qwen-Image, Mage-Flow and Lens where such a
-    pair carries a ControlNet. On cfg2, an NVFP4 file with no static input
-    scale of Krea 2, Qwen-Image, Mage-Flow or Lens does so too where several
-    combined prompts of different length meet a negative of the same lengths,
-    such as their Conditioning Zero Out copy. So does such a file of these, of
-    Z-Image or of Kandinsky 5 where one text of the pair is twice, three or
-    four times as long as the other, or 3 to 2 or 4 to 3, where the texts that
-    run change length between timestep ranges, and where as many negatives of
-    other lengths meet several combined prompts. So does an NVFP4 Kandinsky 5
-    file, and on ComfyUI 0.48.0 and later an NVFP4 MiniMax H3 or
-    MiniMax-H3-Image file, on a
-    sequence-parallel topology with more than 8,192 rows in total and at most
-    8,192 on each rank. On ComfyUI 0.47.0 and later, so does an NVFP4 FLUX file
-    with no static input scale and UltraTex token masks on `uly2`, with more
-    than 16,384 kept image and text rows together and at most 16,384 on each
-    rank. Any other FLUX file with those masks can too, on `uly2` or
-    `uly2+fsdp`, once those rows pass 16,384 in total, whatever each rank
-    holds, because ComfyUI normalizes and rotates q and k in one kernel there,
-    and the fused norm picks its kernel by the rows of a piece.
     A forced `family_adapter` binds a model only where its adapter would take
     it under `auto`
     ([TROUBLESHOOTING #154](TROUBLESHOOTING.md#154-a-forced-family_adapter-refuses-a-model-its-adapter-does-not-take-under-auto)).
@@ -1747,6 +1800,17 @@ Read this before the first update from 1.4.0, in this order. An install on
     encoder and the checkpoint's text projection where it charged the whole
     checkpoint
     ([DESIGN](DESIGN.md#the-residency-ladder)).
+    LTX is charged 6.75 GiB more on each Spark where Sparks share a render, so
+    a long or large clip that 1.4.0 admitted can refuse. By that price, two
+    Sparks with 110 GiB free take up to 241 frames of a silent 3840x2176 text
+    to video clip on LTX 2.3 FP8 with its BF16 text encoder, where it was 281,
+    and 113 at a CFG above 1, where it was 137. A painted noise mask, and the second clip that a
+    negative adds without audio, are charged too
+    ([TROUBLESHOOTING #52](TROUBLESHOOTING.md#52-driver-side-footprint-preflight-refused-a-render)).
+    The render memory check counts a model that Sparks sharing a render have
+    yet to load. A 1024x1024 picture on two Sparks needs 26.9 GiB free for
+    Krea 2 FP8 and 49.4 GiB for FLUX.2 dev FP8
+    ([TROUBLESHOOTING #79](TROUBLESHOOTING.md#79-a-cross-spark-render-refuses-because-the-ranks-disagree-about-weight-residency)).
 25. The driver prices what a node spends on its box before the sampler where
     the loader did not: Add Guide (MiniMax H3), Reference to Video (MiniMax
     H3) with a reference video, and the stock loader nodes of a text encoder,
@@ -1821,6 +1885,28 @@ Read this before the first update from 1.4.0, in this order. An install on
     runs each gated combination's first-use Gate again, once. Worker setup
     refuses any other build, such as stock 0.7.0, with that line
     ([TROUBLESHOOTING #104](TROUBLESHOOTING.md#104-worker-setup-refuses-the-installed-xfuser-or-doctor-warns-about-it)).
+31. A saved CogVideoX graph needs one more node. Both CogVideoX 1.5 templates
+    rendered noise, on 1.4.0 too, because ComfyUI's ordinary samplers do not
+    fit the sampling class it gives this model. A DGX Monarch render of a
+    CogVideoX model with an ordinary sampler now refuses without the node, or
+    with the node at another `sampling` than `v_prediction`. Open the template
+    again, or put Model Sampling Discrete (DGX Monarch) between the model
+    loader and the sampler, with `sampling` at `v_prediction` and `zsnr` on
+    ([TROUBLESHOOTING #160](TROUBLESHOOTING.md#160-a-cogvideox-render-is-noise-or-refuses-for-want-of-model-sampling-discrete-dgx-monarch)).
+32. The Chroma template now sets shift 1, with the node Model Sampling
+    AuraFlow (DGX Monarch); it ran at ComfyUI's default, about 3.16. The new
+    template gives another picture with the same seed. A graph that you saved
+    keeps its shift. To move it to the new setting, put that node between the
+    model loader and the sampler, with `shift` at 1. The picture of the Wan
+    Bernini-R template changes too: its prompt now starts with the fixed task
+    sentence of ComfyUI's own graphs. A graph that you saved keeps its prompt;
+    copy the sentence from the template to use it there.
+33. The CogVideoX 1.5 image to video template now gives the model its start
+    image at the strength that the vendor's configuration sets; before, it was
+    about 2 times too weak. The node of step 31 does not change that in a
+    graph that you saved, and nothing refuses such a graph. Open the template
+    again, or rewire the start image as the entry says
+    ([TROUBLESHOOTING #160](TROUBLESHOOTING.md#160-a-cogvideox-render-is-noise-or-refuses-for-want-of-model-sampling-discrete-dgx-monarch)).
 
 ### Upgrading from 1.3.0
 

@@ -4481,6 +4481,10 @@ dual-model render keeps stock residency
 
 **Do not restart a healthy job during the test renders.** Killing the queue
 during the check makes the next attempt pay the same cost again.
+A render that meets another render's check waits up to 1800 s for it. Set
+`DGXM_AUTO_GATE_WAIT` in ComfyUI's environment to another number of seconds, 0
+or more, to change that; a value that is not such a number logs a WARNING and
+reads as 1800.
 
 ## 62. Comfy-managed residency: what the `comfy_managed` widget does, and everything it refuses
 

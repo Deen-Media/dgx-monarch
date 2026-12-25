@@ -1172,7 +1172,7 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   ranks divide, world 2, or one GPU. A header the tag cannot read never gets
   that far, since auto refuses it first. `tests/test_pair_scope_grid.py`
   names every cell whose outcome changed against the scopes before. A cfg2
-  render of an equal pair says so (`nodes/cfg_pair_notice.py`), from every
+  render of a plain equal pair says so (`nodes/cfg_pair_notice.py`), from every
   KSampler node and from Sampler Custom behind a CFG guider: a log line per
   render, and for a hand-chosen cfg2 a browser notice per queued prompt, never
   a mark on the node. The Gate node's proof render gives none: its verdict
