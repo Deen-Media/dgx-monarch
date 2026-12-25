@@ -315,7 +315,8 @@ def _trace_taint(
                         its_own and av in TAINT_OPS.converts):
                     mutates = True
                 push_self = (nm == "LOAD_METHOD") or (
-                    nm == "LOAD_ATTR" and sys.version_info >= (3, 12) and op.arg is not None and bool(op.arg & 1))
+                    nm in ("LOAD_ATTR", "LOAD_SUPER_ATTR") and sys.version_info >= (3, 12)
+                    and op.arg is not None and bool(op.arg & 1))
                 if av == "__call__" and not is_super:
                     stk.append((rec_slot[0], rec_slot[1], rec_slot[2], None, rec_slot[4], rec_slot[5]))
                     if push_self:
