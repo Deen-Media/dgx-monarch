@@ -340,8 +340,8 @@ Release maintainers must complete these checks on the intended release commit:
    `tests/canary/comfy_seam_contracts.py` on CPU. Run the full consent
    enumeration too, which CI leaves out:
    `DGXM_CONSENT_ENUMERATION_FULL=1 python -m pytest -q tests/test_no_material_consent_enumeration.py`
-   reads every gate-ledger sequence of up to three events (about two
-   minutes on one core).
+   reads every gate-ledger sequence of up to three events (about seven
+   minutes on one core of a DGX Spark).
 2. `python -m build` succeeds. Inspect both artifacts and install them only in
    disposable validation environments. The wheel contains the package and CLI;
    the source checkout provides the complete ComfyUI node pack. This project

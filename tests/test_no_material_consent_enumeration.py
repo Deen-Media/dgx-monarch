@@ -39,7 +39,7 @@ of what stays, still refuses.
 Sequences of one and two events run by default: 1122 sequences, 2244 ledgers
 read. Three run when ``DGXM_CONSENT_ENUMERATION_FULL=1`` is set, before every
 release (CONTRIBUTING, "Release checks"): 37 059 sequences, 74 118 ledgers read,
-about two minutes on one core.
+about seven minutes on one core of a DGX Spark.
 
 The real gate ledgers of the rig are replayed the same way outside the suite:
 every (key, artifacts) read contextless and under every context it names, under
