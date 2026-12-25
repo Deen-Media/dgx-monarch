@@ -18,6 +18,7 @@ ComfyUI is not importable.
 from __future__ import annotations
 
 import inspect
+import logging
 import re
 import sys
 import threading
@@ -531,6 +532,53 @@ def _another_release(monkeypatch, name, change):
     rebuilt = vars(made["MiniMaxH3VideoVAE"])[name]
     assert rebuilt.__code__.co_firstlineno == fn.__code__.co_firstlineno
     monkeypatch.setattr(minimax.MiniMaxH3VideoVAE, name, rebuilt)
+
+
+@pytest.mark.parametrize("weights", ["as they were", "changed in between"])
+def test_minimax_h3_splits_again_in_tiles_after_the_memory_ran_out(comfy, vae_folder, wrappers, ranks, monkeypatch, weights):
+    """The Worker loads the VAE from its file, so it must not decode when the driver's weights are no longer that file's."""
+    from dgx_monarch.vae_decode_plan import H3Replay
+
+    channels = save_for_load_vae("minimax_h3", vae_folder / "small.safetensors")
+    as_served(monkeypatch)
+    replay, decoding, before = H3Replay.__call__, [], []
+
+    def full(*_args, **_kwargs):
+        raise torch.OutOfMemoryError("no room")
+
+    def full_in_the_last_chunk(self, *args, **kwargs):
+        if not before and self._next == len(self._plan) - 1:
+            before.append(sum(self._board.stats.remote.values()))
+            full()
+        return replay(self, *args, **kwargs)
+
+    def as_comfyui_says_it(said):
+        if "Ran out of memory" in said.getMessage() and weights == "changed in between":
+            weight = next(decoding[-1].first_stage_model.decoder.parameters())
+            weight.data = weight.data * 1.5
+        return True
+
+    def node():
+        with small_sizes(), gpu_defaults():
+            vae, alone = load_vae("small.safetensors"), load_vae("small.safetensors")
+        _, latent, _ = _decode_of(vae, "minimax_h3", channels)
+        model = alone.first_stage_model
+        monkeypatch.setattr(logging.getLogger(), "filters", [as_comfyui_says_it])
+        decoding.append(alone)
+        model.decode_temporal = lambda *args, **kwargs: (vars(model).pop("decode_temporal"), full())
+        expected = comfy.sd.VAE.decode.__wrapped__(alone, latent)
+        decoding.append(vae)
+        monkeypatch.setattr(H3Replay, "__call__", full_in_the_last_chunk)
+        assert same_bytes(vae.decode(latent), expected)
+        record = vae_decode_telemetry.last()
+        assert before, record
+        again = record["remote"].get("1", 0) - before[0]
+        if weights == "as they were":
+            assert again > 0 and not record["failures"] and not record["reason"], record
+        else:
+            assert again == 0 and "weights that differ from the driver's VAE" in record["failures"][0], record
+
+    in_prompt(node)
 
 
 def test_the_h3_functions_rebuilt_as_they_are_still_split(comfy, vae_folder, wrappers, ranks, monkeypatch):

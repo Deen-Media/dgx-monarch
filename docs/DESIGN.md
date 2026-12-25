@@ -2298,13 +2298,14 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   also where the code calls it by its name. Many ways lead to a method that
   writes an object as a text, so any call that is given a buffer counts as one
   that runs such a method. A decoder that makes a class while it runs, with a
-  `class` statement or a call of `type`, keeps the decode on the driver,
-  because the census cannot read the methods of such a class before. A
+  `class` statement or a direct call of `type` that lists its arguments, keeps
+  the decode on the driver: the census cannot read its methods before. A
   library's write is known by what the call is named or given: torch's
   trailing underscore, also in the code of a Python function of torch, an
   `inplace` or `out` by name or by position, any call of NumPy, whose arrays
-  share the memory of the tensor they come from, and a function of the decoder
-  that writes and is handed over beside a buffer. A decoder that moves or
+  share the memory of the tensor they come from, and an ordinary method of the
+  decoder or a function of its module that writes and is handed over beside a
+  buffer. A decoder that moves or
   converts itself, as `self.to(...)` does, is refused too, and so is one that
   calls `eval`, `train`, `to_empty` or `share_memory`, which only a module
   has. `half`, `to` and the like give a new tensor when a tensor is asked. So
@@ -2315,13 +2316,21 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   each of these cases, runs each, and compares what the run changed with what
   the census said.
 
-  By design the census does not see four kinds of write. A function of a
-  library that has none of these marks is taken to read only, unless it is one
-  of the few of torch that are known to write. A child module that is
+  By design the census does not see six kinds of write. A function of a
+  library that has none of these marks is taken to read only, unless it is
+  one of the few of torch that are known to write. A static method, a class
+  method or a child module of the decoder is not followed when it is handed
+  to a library beside a buffer. Nor is a function that writes and that the
+  decoder keeps in another object and calls there. A child module that is
   converted and kept, as in `block = block.half()`, is taken for a tensor. A
-  class that is made by a call of the type of another class is read by the
-  names of its methods, and a lambda has none. And a write from outside the
-  decoder's code, by another thread or process, leaves no trace in it.
+  class that is made by a call of the type of another class, by `type` with
+  unpacked arguments or through another function, or by
+  `dataclasses.make_dataclass`, is read by the names of its methods, and a
+  lambda has none. And a write from outside the decoder's code, by another
+  thread or process, leaves no trace in it. No decoder that splits does any
+  of these in ComfyUI 0.45.0 or 0.50.0. The driver compares its decoder
+  before and after its own test piece, below, and so finds such a write in
+  that piece, but for the kinds named there.
 
   A function from outside ComfyUI, torch and the few libraries the census
   trusts is never compared: it keeps the decode on the driver
@@ -2539,7 +2548,10 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   several GPUs nothing is counted unless ComfyUI runs with
   `--disable-cuda-malloc`. A Worker on another machine starts without it. The
   driver's own convolutions can change in the same way, as they can in a decode
-  without a split, and no check sees that. And torch also goes on to the next
+  without a split, and no check sees that. The likely case is a pass that ran
+  out of memory: a MiniMax H3 decode starts over in tiles of the same shapes,
+  and if memory was first short inside a convolution, the driver then computes
+  them by another plan than the Worker. And torch also goes on to the next
   plan, and keeps it, after an error of cuDNN itself, which no counter shows.
   All of this was read in torch's source and tested on the CPU with stand-ins,
   not on a GPU.
@@ -2612,6 +2624,47 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   random state back after it. A piece that cannot be decoded, for want of
   memory or because the Worker is lost, leaves the units on the driver, and a
   cancel ends the decode as it does at any unit.
+
+  The driver's own decode of the piece also shows whether the decoder changes
+  itself (`vae_decode_piece.DecoderState`). The driver compares the decoder
+  before and after it: which modules it has, the values of every buffer, and
+  of every buffer and weight the dtype, the device, the shape and the place
+  in memory. When one differs, the log names it and no Worker is asked. The
+  decoder first gets back what it held, a converted weight too, whose old
+  values still lie where they lay. Then the driver decodes every unit with
+  ComfyUI's own code, so the picture is the one that ComfyUI alone gives. A
+  decoder with a tensor that cannot be compared, such as a sparse one, is not
+  split.
+
+  ComfyUI itself can move a weight to make room. A weight or buffer that lies
+  elsewhere with equal bytes counts as moved: the driver decodes alone then
+  too, but the log says that it was moved, and it stays where ComfyUI put it.
+
+  ComfyUI can decode one image in several passes. So the driver also compares
+  before each pass, with the decoder as it was when its weights were
+  digested: a Worker has those values, and after a change in an earlier pass
+  it is not asked. The next decode starts afresh.
+
+  A pass can also end with an error, as when memory runs out. ComfyUI then
+  loads the weights again and starts over in tiles, as a MiniMax H3 decode
+  does. The driver compares after such a pass too, and then lets go of the
+  old weights, whose memory ComfyUI may want back. If the decoder is as
+  before, the tiles split like a first pass, with a new digest of the
+  weights. If it changed itself or a weight was moved, no Worker is asked in
+  the rest of that decode.
+
+  The comparison copies the buffers only. For the largest VAE that splits,
+  MiniMax H3's with 4.8 GiB of weights and 8 KiB of buffers, one takes less
+  than 10 ms on a DGX Spark's CPU. A copy of every weight would take half a
+  second or more and 4.8 GiB of memory.
+
+  Two kinds of write remain that neither the census nor this comparison sees.
+  One of the six kinds above can write new values into a weight where it
+  lies. The decode under way is not protected against that. The next split is
+  declined, because the driver's weights no longer match the file that a
+  Worker loads. After such a write on a Worker only, its next test piece can
+  show it. And one of them can write in a unit after the piece, in the pass
+  where that happens first.
 
   Two machines with equal hardware, driver and software are expected to give
   equal bits here, as they must for the units. The CPU tests do not show it

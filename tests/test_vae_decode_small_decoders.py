@@ -16,6 +16,8 @@ import torch.utils.checkpoint
 
 from dgx_monarch.vae_decode_census import census
 from dgx_monarch.vae_decode_code import NoCensus
+from dgx_monarch.vae_decode_families import MULTIDIM
+from dgx_monarch.vae_decode_piece import Changed, decode_here, decoder_kept
 from dgx_monarch.vae_decode_pythons import PROVEN
 from vae_decode_small_decoders import module, vae
 from vae_decode_witness import stand_ins as stand_ins
@@ -791,3 +793,159 @@ def test_a_conversion_of_a_child_is_found(stand_ins, monkeypatch, way):
         census(decoder())
     assert str(told.value) == "the decoder has an unverified buffer use"
     assert _changed(made, decoder().first_stage_model)
+
+
+# Decoders that change themselves and that the check of the code lets pass. The driver's own decode of the test piece
+# shows the change. Each case names what changed, and gives what a decode after it depends on.
+UNSEEN = {
+    "static_in_library": ("buffer child.counter", "torch.utils.checkpoint.checkpoint(self.raised, self.counter, use_reentrant=False)\n"
+                                                  "return x + self.counter"),
+    "kept_in_object": ("buffer child.counter", "Ctx(self.raise_it).t(self.counter)\nreturn x + self.counter"),
+    "class_from_tuple": ("buffer child.counter", "made = ('E', (), {'__add__': lambda s, o: o.add_(1)})\ntype(*made)() + self.counter\n"
+                                                 "return x + self.counter"),
+    "child_halved_after": ("weight child.blocks.0.weight", "block = self.blocks[0]\ny = block(x.to(block.weight.dtype))\n"
+                                                           "block = block.half()\nreturn y.to(x.dtype)"),
+    "child_halved_before": ("weight child.blocks.0.weight", "block = self.blocks[0]\nblock = block.half()\n"
+                                                            "return block(x.to(block.weight.dtype)).to(x.dtype)"),
+    "child_added": ("part child.blocks.1", "Ctx(self.grow).t(self.blocks)\nreturn x * len(self.blocks)"),
+    "one_value_for_all": ("buffer child.shared", "Ctx(self.raise_it).t(self.shared[:1])\nreturn x + self.shared[2:]"),
+}
+RAISES = """
+@staticmethod
+def raised(t):
+    return t.add_(1)
+def raise_it(self, t):
+    return t.add_(1)
+def grow(self, blocks):
+    blocks.append(torch.nn.Identity())
+"""
+
+
+def _with_child(made, name):
+    """The decoder with a child whose weight loses digits in half precision, a buffer whose values are not numbers, and
+    one whose four values are one place in memory."""
+    model = vae(made, name)
+    model.device, block = torch.device("cpu"), model.first_stage_model.child
+    block.blocks.append(torch.nn.Linear(2, 2))
+    for weight in block.blocks[0].parameters():
+        torch.nn.init.constant_(weight, 0.1)
+    block.register_buffer("unset", torch.full((2,), float("nan")))
+    block.register_buffer("shared", torch.zeros(1).expand(4))
+    return model
+
+
+@pytest.mark.parametrize("name", UNSEEN)
+def test_the_test_piece_shows_a_change_that_the_code_does_not(stand_ins, monkeypatch, name):
+    """The decoder is then as if the test piece had not been: each unit after it comes out as on ComfyUI alone."""
+    changed, body = UNSEEN[name]
+    made = module(monkeypatch, {name: body}, HELPERS, RAISES)
+    census(vae(made, name))  # a case that this check learns to turn down belongs in the table above
+    with torch.inference_mode():  # as ComfyUI loads a VAE and decodes
+        driver, alone = _with_child(made, name), _with_child(made, name)
+        with pytest.raises(Changed, match=f"changed its own {changed} while"):
+            decode_here(driver, MULTIDIM, torch.ones(2))
+        for unit in torch.randn(3, 2, generator=torch.Generator().manual_seed(1)):
+            assert torch.equal(driver.first_stage_model.decode(unit), alone.first_stage_model.decode(unit))
+
+
+def test_a_decoder_that_only_reads_is_the_same_object_after_the_test_piece(stand_ins, monkeypatch):
+    made = module(monkeypatch, {"reads": "return self.blocks[0](x) + self.counter"})
+    model = _with_child(made, "reads")
+    held = [*model.first_stage_model.buffers(), *model.first_stage_model.parameters()]
+    with torch.inference_mode():
+        assert torch.equal(decode_here(model, MULTIDIM, torch.ones(2)), model.first_stage_model.decode(torch.ones(2)))
+    now = [*model.first_stage_model.buffers(), *model.first_stage_model.parameters()]
+    assert len(now) == len(held) and all(new is old for new, old in zip(now, held, strict=True))
+
+
+def _weight(change):
+    """A change of where the weight lies or how it is read. The memory itself stays as it is, but for ``flip``."""
+    return lambda block: setattr(block.weight, "data", change(block.weight.data))
+
+
+CHANGES = [  # what no decoder above does: each is made on the module itself, and the name says where
+    ("buffer counter", lambda block: block.register_buffer("counter", torch.ones(2))),
+    ("buffer counter", lambda block: block.register_buffer("counter", block.counter.view(torch.int32))),
+    ("buffer counter", lambda block: block.register_buffer("counter", torch.zeros(2).to_sparse())),
+    ("buffer extra", lambda block: block.register_buffer("extra", torch.ones(2))),
+    ("buffer unset", lambda block: block.unset.zero_()),
+    ("weight weight", _weight(lambda held: held.flip(0))),
+    ("weight weight", _weight(lambda held: held.t())),
+    ("weight weight", _weight(lambda held: held.reshape(4))),
+    ("weight weight", _weight(lambda held: held.as_strided((2, 2), (2, 1), 2))),
+    ("part blocks", lambda block: block.add_module("blocks", torch.nn.ModuleList())),
+    ("part extra", lambda block: block.add_module("extra", torch.nn.Identity())),
+    ("order of the parts of the decoder", lambda block: block._modules.update(blocks=block._modules.pop("blocks"))),
+]
+
+
+@pytest.mark.parametrize("what,change", CHANGES)
+@pytest.mark.parametrize("fails", [False, True])
+def test_every_part_buffer_and_weight_comes_back_also_after_an_error(monkeypatch, what, change, fails):
+    block = module(monkeypatch, {"any": "return x"}).Base()
+    block.weight.data = torch.arange(6.0).reshape(3, 2)[:2]
+    block.register_buffer("unset", torch.full((2,), float("nan")))
+    block.last = torch.nn.Identity()
+    parts = list(block.named_children())
+    before = {name: (held, held.detach().clone()) for name, held in block.state_dict(keep_vars=True).items()}
+    with pytest.raises(ZeroDivisionError if fails else Changed, match="" if fails else f"its own {what} while"), decoder_kept(block, "a unit"):
+        change(block)
+        assert not fails or 1 / 0
+    after = block.state_dict(keep_vars=True)
+    assert list(after) == list(before) and list(block.named_children()) == parts
+    assert all(after[name] is held and torch.allclose(held, values, 0, 0, equal_nan=True) for name, (held, values) in before.items())
+
+
+def test_buffers_from_inference_mode_come_back_in_a_decode_outside_it(monkeypatch):
+    """ComfyUI's nodes load a VAE in that mode, and a custom node may decode with it in another. Outside the mode torch
+    writes the first of them and raises, so the second one would stay as the decoder left it."""
+    with torch.inference_mode():
+        block = module(monkeypatch, {"any": "return x"}).Base()
+        block.register_buffer("second", torch.zeros(2))
+    with pytest.raises(Changed, match="buffer counter"), decoder_kept(block, "a unit"), torch.inference_mode():
+        block.counter.add_(1)
+        block.second.add_(1)
+    assert (block.counter.tolist(), block.second.tolist()) == ([0, 0], [0, 0])
+
+
+def test_a_change_that_cannot_be_undone_is_told_and_is_no_error(monkeypatch):
+    block = module(monkeypatch, {"any": "return x"}).Base()
+    told = None
+    try:
+        with decoder_kept(block, "a unit"):
+            block.counter.untyped_storage().resize_(0)
+    except Exception as exc:
+        told = exc.with_traceback(None)
+    del block.counter  # a report of a failure would print it, and its memory is gone
+    assert isinstance(told, Changed) and "buffer counter" in str(told)
+
+
+def _anew(block, name):
+    block.register_parameter(name, torch.nn.Parameter(getattr(block, name).detach().clone()))
+
+
+MOVES = {  # as ComfyUI moves a weight: new memory for the same object, or a new object; and a buffer
+    "weight weight": lambda block: setattr(block.weight, "data", block.weight.data.clone()),
+    "weight weight, anew": lambda block: _anew(block, "weight"),
+    "weight weight, in other order": lambda block: setattr(block.weight, "data", block.weight.data.t().contiguous().t()),
+    "buffer shared": lambda block: block.register_buffer("shared", block.shared.contiguous()),
+}
+
+
+@pytest.mark.parametrize("what", MOVES)
+@pytest.mark.parametrize("counts", [False, True])
+def test_what_comfyui_moved_stays_there_and_only_the_decoders_own_change_is_undone(monkeypatch, what, counts):
+    """To put a moved weight back would take the memory that ComfyUI has just made free."""
+    block = module(monkeypatch, {"any": "return x"}).Base()
+    block.weight.data = torch.arange(4.0).reshape(2, 2)
+    block.register_buffer("shared", torch.ones(1).expand(4))
+    values, own = {name: held.detach().clone() for name, held in block.state_dict().items()}, "buffer counter"
+    said = f"the decoder changed its own {own}" if counts else f"the decoder's {what.split(',')[0]} was moved in memory"
+    with pytest.raises(Changed, match=said), decoder_kept(block, "a unit"):
+        MOVES[what](block)
+        moved = {name: (held, held.data_ptr()) for name, held in block.state_dict(keep_vars=True).items()}
+        if counts:
+            block.counter.add_(1)
+    after = block.state_dict(keep_vars=True)
+    assert all(after[name] is held and held.data_ptr() == place for name, (held, place) in moved.items())
+    assert all(torch.equal(after[name], values[name]) for name in values)

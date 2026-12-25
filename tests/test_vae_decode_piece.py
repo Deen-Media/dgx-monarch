@@ -125,33 +125,58 @@ def _digest(census):
 
 @pytest.fixture
 def tiled(comfy, monkeypatch):
-    """A split of a fake decode over simulated ranks: ``run(piece, ranks)`` gives route, peers and both images."""
+    """A split of a fake decode over simulated ranks: ``run(piece, ranks)`` gives route, peers and both images.
+
+    ``model`` makes a decoder with a state. The driver, the ranks and ComfyUI alone then have one each, ``run.models``,
+    and the ranks' is compared around each decode, as a real Worker does it. ``there`` makes another one for the ranks.
+    """
     pools = []
     raw = _fake_decode([8, 8])
 
-    def run(piece=lambda _rank, latent: {"output": raw(latent)}, over=(1,), decode=raw, delay_s=0.05):
+    def run(piece=lambda _rank, latent: {"output": raw(latent)}, over=(1,), decode=raw, delay_s=0.05, model=None,
+            there=None, tile=12):
+        fsm, here, alone, unit = SimpleNamespace(decode=decode), raw, raw, raw
+        if model is not None:
+            fsm, peer, other = run.models = model(raw), (there or model)(raw), model(raw)
+            here, alone, one_at_a_time = fsm.decode, other.decode, threading.Lock()
+
+            def unit(latent, name="a unit"):
+                with one_at_a_time, torch.inference_mode(), vae_decode_piece.decoder_kept(peer, name):
+                    return peer.decode(latent)
+
+            def piece(_rank, latent):
+                return {"output": unit(latent, "the test piece")}
         samples = torch.randn(1, 4, 61, 53, generator=torch.Generator().manual_seed(2))
         vae = SimpleNamespace(vae_dtype=torch.bfloat16, vae_output_dtype=lambda: torch.float32, device=torch.device("cpu"),
-                              first_stage_model=SimpleNamespace(decode=decode))
-        stock = lambda a: raw(a.to(torch.bfloat16)).to(dtype=torch.float32)  # noqa: E731 - the stock lambda's shape
-        peers = _Peers(lambda latent: raw(latent).to(torch.float32), piece)
+                              first_stage_model=fsm)
+
+        def stock(decoder):
+            return lambda a: decoder(a.to(torch.bfloat16)).to(dtype=torch.float32)  # the stock lambda's shape
+
+        peers = _Peers(lambda latent: unit(latent).to(torch.float32), piece)
         pools.append(peers.pool)
         monkeypatch.setattr(vae_decode_remote, "sender", peers.sender)
         monkeypatch.setattr(vae_decode_remote, "waiter", peers.waiter)
 
         def slow(a):
             time.sleep(delay_s)
-            return stock(a)
+            return stock(here)(a)
 
-        arguments = {"samples": samples, "function": slow, "tile": (12, 12), "overlap": 4,
+        arguments = {"samples": samples, "function": slow, "tile": (tile, tile), "overlap": 4,
                      "upscale_amount": 8, "out_channels": 3, "output_device": "cpu", "downscale": False,
                      "index_formulas": None, "pbar": None}
-        route = _route(vae, MULTIDIM, list(over))
-        driver_example(monkeypatch, vae, peers, comfy.tiled, arguments["function"])
-        monkeypatch.setattr(vae_decode_piece, "decode_here", _DECODE_HERE)  # the piece is under test here
-        run.route, run.peers = route, peers
-        return (route, peers, route.split_multidim(comfy.tiled, arguments),
-                comfy.tiled(**{**arguments, "function": stock}))
+
+        def fresh():
+            """The next decode of the same VAE."""
+            run.route, run.peers = _route(vae, MULTIDIM, list(over)), peers
+            driver_example(monkeypatch, vae, peers, comfy.tiled, arguments["function"])
+            monkeypatch.setattr(vae_decode_piece, "decode_here", _DECODE_HERE)  # the piece is under test here
+            return run.route
+
+        run.fresh, route = fresh, fresh()
+        run.split = lambda: run.route.split_multidim(comfy.tiled, arguments)
+        run.alone = lambda: comfy.tiled(**{**arguments, "function": stock(alone)})
+        return route, peers, run.split(), run.alone()
 
     yield run
     for pool in pools:
@@ -209,6 +234,109 @@ def test_a_piece_this_driver_cannot_decode_leaves_every_unit_here(tiled, comfy):
     assert route.record.local == route.record.units
     note, = route._notes
     assert note.startswith("this driver could not decode the test piece (") and "no room" in note
+
+
+class _Stateful(torch.nn.Module):
+    """A decoder with a layer and two buffers in its picture. It does ``change`` after each unit that ``when`` names."""
+
+    def __init__(self, raw, change, when):
+        super().__init__()
+        self.raw, self.change, self.when, self.scale = raw, change, when, torch.nn.Conv2d(3, 3, 1).requires_grad_(False)
+        for weight in self.scale.parameters():
+            torch.nn.init.constant_(weight, 0.1)
+        self.register_buffer("counter", torch.zeros(1))
+        self.register_buffer("unset", torch.full((1,), float("nan")))
+
+    def decode(self, latent):
+        out = self.scale(self.raw(latent).to(self.scale.weight.dtype)).float() + self.counter + self.unset.nan_to_num(7)
+        if self.when(latent):
+            self.change(self)
+        return out
+
+
+CHANGES = {
+    "buffer counter": lambda model: model.counter.add_(1),
+    "buffer unset": lambda model: model.unset.zero_(),
+    "buffer counter, replaced": lambda model: model.register_buffer("counter", model.counter + 1),
+    "weight scale.weight": lambda model: model.scale.half(),
+    "weight scale.weight, and back": lambda model: model.scale.half().float(),
+}
+# The test piece is 16 latents wide and high here, and no unit is. The first unit, which the driver decodes, is in every case.
+WHEN = {
+    "always": lambda latent: True,
+}
+
+
+def _changing(change, when):
+    return lambda raw: _Stateful(raw, CHANGES[change], WHEN[when])
+
+
+def _steady(raw):
+    return _Stateful(raw, None, lambda latent: False)
+
+
+def _same_state(one, other):
+    one, other = one.state_dict(), other.state_dict()
+    return list(one) == list(other) and all(
+        one[name].dtype == other[name].dtype and torch.allclose(one[name], other[name], 0, 0, equal_nan=True) for name in one)
+
+
+@pytest.mark.parametrize("change", CHANGES)
+def test_a_decoder_that_changes_itself_gives_the_picture_of_comfyui_alone(tiled, change):
+    """The test piece shows it. The driver then decodes all units, from the decoder as it was."""
+    with torch.inference_mode():  # as ComfyUI decodes
+        route, peers, image, stock = tiled(model=_changing(change, "always"), there=_steady, tile=20)
+    assert same_bytes(image, stock) and _same_state(tiled.models[0], tiled.models[2])
+    assert not any(route.record.remote.values()) and route.record.local == route.record.units
+    said = f"the decoder changed its own {change.split(',')[0]} while it decoded the test piece"
+    assert not peers.asked and route._notes[0].startswith(said)
+
+
+@pytest.mark.parametrize("kind, make", [
+    ("buffer", lambda: torch.eye(2).to_sparse()), ("buffer", lambda: torch.ones(2, device="meta")),
+    ("buffer", lambda: torch.ones(2, dtype=torch.complex64).conj()),
+    ("weight", lambda: torch.nn.Parameter(torch.eye(2).to_sparse(), requires_grad=False)),
+    ("buffer", lambda: torch.quantize_per_tensor(torch.ones(3), 0.1, 0, torch.qint8)),  # to compare one ends the process
+    ("weight", lambda: torch.nn.Parameter(torch.quantize_per_tensor(torch.ones(3), 0.1, 0, torch.qint8), requires_grad=False)),
+    ("buffer", lambda: torch.nested.nested_tensor([torch.ones(2), torch.ones(3)])),
+    ("weight", lambda: torch.nn.Parameter(torch.nested.nested_tensor([torch.ones(2), torch.ones(3)]), requires_grad=False)),
+], ids=["sparse", "without memory", "conjugate", "sparse weight", "quantized", "quantized weight", "nested", "nested weight"])
+def test_a_decoder_with_a_tensor_that_cannot_be_compared_is_not_split(tiled, kind, make):
+    """It must not end the decode either."""
+    def odd(raw):
+        model = _steady(raw)
+        (model.register_buffer if kind == "buffer" else model.register_parameter)("odd", make())
+        return model
+
+    route, peers, image, stock = tiled(model=odd, there=_steady, tile=20)
+    assert same_bytes(image, stock) and not peers.asked and not route.record.failures
+    assert route._notes[0].startswith(f"the decoder's {kind} odd is of a kind that cannot be compared after a decode")
+
+
+def test_a_weight_that_comfyui_moves_ends_the_split_with_a_reason_of_its_own(tiled):
+    """ComfyUI makes room that way. Its values are the same, so the reason must not blame the decoder."""
+    def move(model):
+        model.scale.weight.data = model.scale.weight.data.clone()
+
+    route, _, image, stock = tiled(model=lambda raw: _Stateful(raw, move, WHEN["always"]), there=_steady, tile=20)
+    assert same_bytes(image, stock) and not any(route.record.remote.values())
+    assert route._notes[0].startswith("the decoder's weight scale.weight was moved in memory while it decoded the test piece")
+
+
+def test_no_worker_is_asked_in_the_passes_after_a_change_and_again_in_the_next_decode(tiled):
+    """ComfyUI decodes one image in several passes. From the second on, only this driver's buffer has the new value."""
+    def once(model):
+        model.counter.fill_(1)
+
+    route, peers, image, stock = tiled(model=lambda raw: _Stateful(raw, once, WHEN["always"]), there=_steady, tile=20)
+    assert same_bytes(image, stock) and same_bytes(tiled.split(), tiled.alone()) and not peers.asked
+    assert not any(route.record.remote.values()) and route.record.local == route.record.units
+    assert route._notes[-1].startswith("the decoder changed its own buffer counter earlier in this decode")
+    for model in tiled.models:  # as ComfyUI has it once it has loaded the VAE anew
+        model.counter.zero_()
+        model.when = lambda latent: False
+    route = tiled.fresh()
+    assert same_bytes(tiled.split(), tiled.alone()) and any(route.record.remote.values()) and not route.record.failures
 
 
 @pytest.mark.parametrize("where", ["driver", "inside a layer", "worker"])

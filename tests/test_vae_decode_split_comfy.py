@@ -40,12 +40,14 @@ import torch
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from comfy_version_helpers import H3_IMAGE_RELEASE, H3_RELEASE, skip_or_fail
-from dgx_monarch import vae_decode_env, vae_decode_remote, vae_decode_route
+from dgx_monarch import vae_decode_env, vae_decode_piece, vae_decode_remote, vae_decode_route
 from dgx_monarch.vae_decode_census import digest
 from dgx_monarch.vae_decode_families import H3_CHUNK, MULTIDIM, Family, classify
 from dgx_monarch.vae_decode_telemetry import DecodeRecord
 from module_location_helpers import from_checkout
 from vae_decode_wire_helpers import evidence
+
+_DECODE_HERE = vae_decode_piece.decode_here
 
 
 def _comfy_dir() -> str | None:
@@ -604,6 +606,112 @@ def test_h3_chunked_decode_split_is_byte_identical(comfy, ranks, tokens, dtype, 
     assert route.record.units == driver._decode_temporal_chunks(tokens)[1]
     assert route.record.local + sum(route.record.remote.values()) == route.record.units
     assert sum(route.record.remote.values()) >= 1
+
+
+def test_an_h3_decoder_that_changes_itself_gives_the_picture_of_comfyui_alone(comfy, ranks, monkeypatch):
+    """The driver's test piece shows the change, so it decodes every chunk, from the decoder as it was before."""
+    from vae_decode_witness import h3_example
+
+    def counting():
+        fsm = _h3(comfy)
+        fsm.register_buffer("counter", torch.zeros(()))
+        pixels = fsm._decode_pixels
+        fsm._decode_pixels = lambda z: pixels(z) + fsm.counter.add_(0.01)
+        return fsm
+
+    driver, alone, worker = counting(), counting(), counting()
+    z = torch.randn(1, 24, 27, 6, 7, generator=torch.Generator().manual_seed(5))
+    simulated = ranks(_Ranks(lambda window: type(worker)._adaptive_decode(worker, window)))
+    route = _route(SimpleNamespace(first_stage_model=driver, device=torch.device("cpu")), H3_CHUNK, [1])
+    h3_example(monkeypatch, route.vae, simulated)
+    monkeypatch.setattr(vae_decode_piece, "decode_here", _DECODE_HERE)  # h3_example puts another in its place
+    driver.arm_slow_first()
+    with torch.inference_mode():
+        assert same_bytes(route.run(lambda: driver.decode(z)), alone.decode(z))
+    assert not simulated.seen and route.record.local == route.record.units > 1
+    assert "changed its own buffer counter while it decoded the test piece" in route.record.reason
+
+
+class _Full:
+    """A small H3 decoder on a machine whose memory runs out in one chunk, until ComfyUI starts again in tiles.
+
+    ``change`` is what the decoder does to itself after each tile.
+    """
+
+    def __init__(self, comfy, chunk, change=lambda fsm: None):
+        self.mm, self.fsm, self.chunk = comfy.sd.model_management, _h3(comfy), chunk
+        self.full, self.part = chunk is not None, 0
+        fsm, pixels, finalize = self.fsm, self.fsm._decode_pixels, self.fsm._finalize_pixels
+        fsm.scale = torch.nn.Linear(1, 1, bias=False).requires_grad_(False)
+        fsm.scale.weight.fill_(0.5)
+        fsm.register_buffer("counter", torch.zeros(()))
+
+        def decode(z):
+            out = pixels(z) * fsm.scale.weight.float() + fsm.counter
+            change(fsm)
+            return out
+
+        def written(part):  # ComfyUI's loop calls it for each chunk, whoever decoded that
+            self.part += 1
+            if self.full and self.part > self.chunk:
+                self.part = 0
+                raise torch.OutOfMemoryError("no room")
+            return finalize(part)
+
+        fsm._decode_pixels, fsm._finalize_pixels = decode, written
+
+    def decode(self, z, between=lambda: None):
+        """As ``comfy.sd.VAE.decode`` does it, with the load of the weights before the second attempt."""
+        try:
+            return self.fsm.decode(z, output_buffer=torch.empty(self.fsm.decode_output_shape(z.shape)))
+        except Exception as exc:
+            self.mm.raise_non_oom(exc)
+        self.full = False
+        self.fsm.scale.weight.data = self.fsm.scale.weight.data.clone()
+        between()
+        return self.fsm.decode_tiled(z, tile_x=16, tile_y=16, overlap=4)
+
+
+H3_CHANGES = {
+    "nothing": lambda fsm: None,
+    "buffer counter": lambda fsm: fsm.counter.add_(0.01),
+    "weight scale.weight": lambda fsm: fsm.scale.half(),
+    "a move": lambda fsm: setattr(fsm.scale.weight, "data", fsm.scale.weight.data.clone()),
+}
+
+
+@pytest.mark.parametrize("change, chunk", [("nothing", "last"), ("a move", "last"), *((change, "first") for change in H3_CHANGES)])
+def test_an_h3_decode_that_goes_on_in_tiles_after_the_memory_ran_out(comfy, ranks, monkeypatch, change, chunk):
+    """The tiles split too, unless the decoder is no longer the one that the Worker has. The picture is always ComfyUI's."""
+    from torch.multiprocessing.reductions import StorageWeakRef
+
+    from vae_decode_witness import h3_example
+
+    z = torch.randn(1, 24, 27, 6, 7, generator=torch.Generator().manual_seed(5))
+    chunks = _h3(comfy)._decode_temporal_chunks(27)[1]
+    driver, alone = (_Full(comfy, 0 if chunk == "first" else chunks - 1, H3_CHANGES[change]) for _ in range(2))
+    fsm, worker = driver.fsm, _Full(comfy, None).fsm
+    simulated = ranks(_Ranks(lambda window: type(worker)._adaptive_decode(worker, window)))
+    route = _route(SimpleNamespace(first_stage_model=fsm), H3_CHUNK, [1])
+    monkeypatch.setattr(vae_decode_remote, "weighed_source", lambda _vae: {**route.source, "weight_fingerprint": "simulated"})
+    h3_example(monkeypatch, route.vae, simulated)
+    fsm.arm_slow_first()
+    old, asked = StorageWeakRef(fsm.scale.weight.untyped_storage()), []
+
+    def between():
+        asked.append(len(simulated.seen))
+        assert old.expired()  # so ComfyUI gets the memory of the old weights back
+        fsm.arm_slow_first()
+
+    with torch.inference_mode():
+        assert same_bytes(route.run(lambda: driver.decode(z, between)), alone.decode(z))
+    assert fsm.scale.weight.dtype == alone.fsm.scale.weight.dtype and torch.equal(fsm.counter, alone.fsm.counter)
+    assert asked[0] and (len(simulated.seen) > asked[0]) is (change == "nothing")
+    if change == "nothing":
+        assert not route.record.failures and not route.record.reason and route.record.units == 2 * chunks
+        return
+    said = "the decoder's weight scale.weight was moved in memory" if change == "a move" else f"the decoder changed its own {change}"
+    assert route.record.reason.startswith(f"{said} in a pass that ended with an error")
 
 
 def test_h3_still_and_a_failing_rank_keep_the_stock_bytes(comfy, ranks, monkeypatch):

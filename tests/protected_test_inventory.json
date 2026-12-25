@@ -4330,6 +4330,8 @@
       "test_a_tight_reply_budget_keeps_the_stock_bytes_and_its_bound": "0e583bf8b31066ab",
       "test_a_vae_compute_dtype_clone_stays_on_the_driver": "5f9dab40cbf8d809",
       "test_a_wrong_size_reply_is_refused_before_the_stock_blend": "96966b3d98a2c7c8",
+      "test_an_h3_decode_that_goes_on_in_tiles_after_the_memory_ran_out": "3967b32ac6bfdb40",
+      "test_an_h3_decoder_that_changes_itself_gives_the_picture_of_comfyui_alone": "dca745de200060d3",
       "test_h3_chunked_decode_split_is_byte_identical": "6b0246267dede243",
       "test_h3_still_and_a_failing_rank_keep_the_stock_bytes": "709d8333ad4639e0",
       "test_more_ranks_than_tiles_and_a_single_tile": "7eedff6270069618",

@@ -21,7 +21,8 @@ from . import driver_exit
 from .log import get_logger
 from .vae_decode_code import NoCensus
 from .vae_decode_families import DECODE, DECODE_TILED, H3_CHUNK, MULTIDIM, Family, classify, small_still
-from .vae_decode_pumps import pumps, unit_board, unit_wait_s
+from .vae_decode_piece import Changed, DecoderState
+from .vae_decode_pumps import kept, pumps, unit_board, unit_wait_s
 from .vae_decode_pythons import unproven
 from .vae_decode_stock import review_driver
 from .vae_decode_telemetry import DecodeRecord, publish
@@ -290,8 +291,7 @@ class _Route:
     """One stock decode call routed over the Workers."""
 
     def __init__(self, handle: Any, family: Family, vae: Any, ranks: list[int],
-                 source: dict[str, Any], env: dict[str, Any], record: DecodeRecord,
-                 census: dict[str, str]) -> None:
+                 source: dict[str, Any], env: dict[str, Any], record: DecodeRecord, census: dict[str, str]) -> None:
         self.census, self.handle, self.family, self.vae = census, handle, family, vae
         self.ranks, self.source, self.env, self.record = ranks, source, env, record
         self.token: Any = None
@@ -300,33 +300,34 @@ class _Route:
         self._weighed_source: Any = None
         self._h3_hook: Any = None
         self._h3_temporal: Any = None
+        self._before: Any = None  # the decoder as it was when its weights were digested
 
     def note(self, why: str) -> None:
         if why not in self._notes:
             self._notes.append(why)
 
-    def _reviewed(self, kind: str, original: Any, function: Any) -> bool:
+    def _refused(self, kind: str, original: Any, function: Any) -> str | None:
         try:
             review_driver(self.vae, kind, original, function, route=self)
         except NoCensus as exc:
-            self.note(str(exc))
-            return False
-        return True
+            return str(exc)
+        return None
 
-    def _kept(self, kind: str, original: Any, function: Any, board: Any) -> bool:
-        """Whether this driver is still as it was when it sent its code, asked before a rank's unit is in the image."""
-        if not any(board.stats.remote.values()):
-            return True
-        try:
-            review_driver(self.vae, kind, original, function, route=self)
-        except NoCensus as exc:
-            self.record.disown(board.stats, "this driver's decoder changed while the decode ran, so it decodes "
-                                            f"every unit again ({exc})")
-            return False
-        return True
+    def _reviewed(self, kind: str, original: Any, function: Any) -> bool:
+        if (why := self._refused(kind, original, function)) is not None:
+            self.note(why)
+        return why is None
 
     def _weighed(self) -> dict[str, Any] | None:
-        """The source with the digest of the weights, or None after noting why there is none."""
+        """The source with the digest of the weights, or None after noting why there is none.
+
+        The digest and the state of the decoder are taken together, and after a pass that failed both are taken anew.
+        """
+        try:
+            self._before = self._before or DecoderState(getattr(self.vae, "first_stage_model", None))
+        except Changed as exc:
+            self.note(str(exc))
+            return None
         if self._weighed_source is None:
             from .vae_decode_remote import weighed_source  # any failure is a reason, never an error
             self._weighed_source = weighed_source(self.vae)
@@ -366,7 +367,7 @@ class _Route:
                                       "the stock decode asked for no unit the split can take")
             publish(self.record)
 
-    _board, _pumps, _wait_s = staticmethod(unit_board), pumps, staticmethod(unit_wait_s)
+    _board, _pumps, _kept, _wait_s = staticmethod(unit_board), pumps, kept, staticmethod(unit_wait_s)
 
     def split_multidim(self, original: Callable[..., Any], arguments: dict[str, Any]) -> Any:
         from .vae_decode_plan import MultidimReplay, PlanError, multidim_inputs, multidim_output_shapes, multidim_plan
