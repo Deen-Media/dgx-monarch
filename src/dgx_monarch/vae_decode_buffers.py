@@ -15,7 +15,7 @@ from .vae_decode_code import NoCensus
 from .vae_decode_comprehension import comprehension_cells, is_comprehension
 from .vae_decode_declarations import is_inplace_attr, is_native_tensor_mutator
 from .vae_decode_instructions import MADE_A_CLASS, step
-from .vae_decode_operators import operator_calls
+from .vae_decode_operators import TEXT, operator_calls
 from .vae_decode_stock import buffer_fits as _fits
 from .vae_decode_stock import buffer_index, callable_slot_name, eval_attr_load
 from .vae_decode_taint import (
@@ -230,6 +230,7 @@ def _trace_taint(
                 passed_to.update(run)
                 ran = {name.removeprefix("c:") for name, _ in run}
                 mutates, stores = mutates or bool(ran & native_mut_attrs), stores or bool(ran & store_attrs or run & param_storers)
+                run = {(name, at) for name, at in run if name.removeprefix("c:") not in TEXT}  # those give a new text
                 given, given_c = bool(run & param_escapers), bool(run & param_c_escapers)
             if nm == "PUSH_NULL":
                 stk.append(NULL_SLOT)

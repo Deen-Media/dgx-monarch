@@ -2291,21 +2291,23 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   counts as that buffer: a key or a slice made of it, and any exception that a
   handler of the decoder catches, since an exception holds the values it was
   raised with. A method of the decoder's own classes that Python runs for an
-  operator is given what the operator is given (`vae_decode_operators.py`). A
-  decoder that makes a class while it runs, with a `class` statement or a call
-  of `type`, keeps the decode on the driver, because the census cannot read
-  the methods of such a class before. A library's write is known by what the
-  call is named or given: torch's trailing underscore, also in the code of a
-  Python function of torch, an `inplace` or `out` by name or by position, any
-  call of NumPy, whose arrays share the memory of the tensor they come from,
-  and a function of the decoder that writes and is handed over beside a
-  buffer. A decoder that moves or converts itself, as `self.to(...)` does, is
-  refused too, and so is one that calls `eval`, `train`, `to_empty` or
-  `share_memory`, which only a module has. `half`, `to` and the like give a
-  new tensor when a tensor is asked. So the census minds them on the module
-  itself, through `super()`, on a child that the code also calls, and wherever
-  the result is dropped, which would do nothing to a tensor; `apply` counts
-  there too.
+  operator is given what the operator is given (`vae_decode_operators.py`),
+  also where the code calls it by its name. Many ways lead to a method that
+  writes an object as a text, so any call that is given a buffer counts as one
+  that runs such a method. A decoder that makes a class while it runs, with a
+  `class` statement or a call of `type`, keeps the decode on the driver,
+  because the census cannot read the methods of such a class before. A
+  library's write is known by what the call is named or given: torch's
+  trailing underscore, also in the code of a Python function of torch, an
+  `inplace` or `out` by name or by position, any call of NumPy, whose arrays
+  share the memory of the tensor they come from, and a function of the decoder
+  that writes and is handed over beside a buffer. A decoder that moves or
+  converts itself, as `self.to(...)` does, is refused too, and so is one that
+  calls `eval`, `train`, `to_empty` or `share_memory`, which only a module
+  has. `half`, `to` and the like give a new tensor when a tensor is asked. So
+  the census minds them on the module itself, through `super()`, on a child
+  that the code also calls, and wherever the result is dropped, which would do
+  nothing to a tensor; `apply` counts there too.
   `tests/test_vae_decode_small_decoders.py` holds a few lines of Python for
   each of these cases, runs each, and compares what the run changed with what
   the census said.

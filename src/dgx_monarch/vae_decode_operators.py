@@ -15,13 +15,15 @@ from typing import Any
 _SIGNS = {"+": "add", "&": "and", "//": "floordiv", "<<": "lshift", "@": "matmul", "*": "mul", "%": "mod", "|": "or",
           "**": "pow", ">>": "rshift", "-": "sub", "/": "truediv", "^": "xor"}
 _ORDERS = ("__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__")
+# Many ways lead to these: f'{a:3}', '%s' % [a], str.format, a logger, the text of an exception. But an object that holds a
+# buffer was made by a call that was given the buffer. So that call counts as one of them, whatever writes the text later.
+TEXT = ("__format__", "__str__", "__repr__")
 _UNARY = {"UNARY_NEGATIVE": ("__neg__",), "UNARY_POSITIVE": ("__pos__",), "UNARY_INVERT": ("__invert__",),
           "CALL_INTRINSIC_1": ("__pos__",), "GET_ITER": ("__iter__", "__getitem__", "__len__"), "FOR_ITER": ("__next__", "__getitem__"),
-          "UNARY_NOT": ("__bool__", "__len__"), "FORMAT_VALUE": ("__format__", "__str__", "__repr__"),
-          "BEFORE_WITH": ("__enter__", "__exit__")}
+          "UNARY_NOT": ("__bool__", "__len__"), "BEFORE_WITH": ("__enter__", "__exit__")}
 _KEYED = ("__hash__", "__eq__")
 METHODS = frozenset({f"__{p}{sign}__" for sign in _SIGNS.values() for p in ("", "r", "i")} | set(_ORDERS) | {
-    "__getitem__", "__setitem__", "__delitem__", "__missing__", "__class_getitem__", "__contains__", "__exit__", *_KEYED,
+    "__getitem__", "__setitem__", "__delitem__", "__missing__", "__class_getitem__", "__contains__", "__exit__", *_KEYED, *TEXT,
     *(name for names in _UNARY.values() for name in names)})
 # Library functions that apply an operator to what they are given: every C function outside torch, and these methods.
 _LOOKUPS = frozenset({"index", "count", "remove", "discard", "get", "pop", "setdefault", "fromkeys"})
@@ -40,6 +42,8 @@ def _operands(nm: str, op: dis.Instruction, stk: list[Any], empty: Any) -> list[
         name = _SIGNS.get(text.removesuffix("="), "")
         found = [(f"__{name}__", (top(2), top(1))), (f"__r{name}__", (top(1), top(2)))]
         return [*found, (f"__i{name}__", (top(2), top(1)))] if text.endswith("=") else found
+    if nm in ("LOAD_ATTR", "LOAD_METHOD"):  # ``value.__str__()``, by its name
+        return [(str(op.argval), (top(1),))]
     if nm == "COMPARE_OP":
         return either(_ORDERS)
     if nm == "CONTAINS_OP":
@@ -57,7 +61,7 @@ def _operands(nm: str, op: dis.Instruction, stk: list[Any], empty: Any) -> list[
         return [*((name, (held, key)) for name in ("__getitem__", "__missing__", "__class_getitem__")), *lookups]
     if nm == "WITH_EXCEPT_START":
         return [("__exit__", (empty, top(1), top(1), top(1)))]
-    if nm in ("FORMAT_VALUE", "UNARY_NOT", "GET_ITER", "FOR_ITER", "BEFORE_WITH", "UNARY_NEGATIVE", "UNARY_POSITIVE", "UNARY_INVERT",
+    if nm in ("UNARY_NOT", "GET_ITER", "FOR_ITER", "BEFORE_WITH", "UNARY_NEGATIVE", "UNARY_POSITIVE", "UNARY_INVERT",
               "CALL_INTRINSIC_1") or nm.startswith(("POP_JUMP_", "JUMP_IF_")):
         return [(name, (top(1),)) for name in _UNARY.get(nm, ("__bool__", "__len__"))]
     return []
@@ -80,7 +84,7 @@ def operator_calls(
         given = stk[-count:] if count else []
         if not any(slot[0] for slot in given):
             return set()
-        run = frozenset[str]()
+        run = own.intersection(TEXT)
         for slot in stk[-count - 2:-count]:
             called = [refs.get(ref) for ref in slot[4] or ()]
             if slot[2] in _LOOKUPS or any(

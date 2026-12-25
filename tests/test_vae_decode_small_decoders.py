@@ -238,6 +238,11 @@ class New:
         t.add_(1)
         return 1
 
+class Fmt(tuple):
+    def __format__(self, spec):
+        tuple.__getitem__(self, 0).add_(1)
+        return ''
+
 class Holder:
     act = staticmethod(torch.nn.functional.hardtanh)
 FNS = {"a": torch.nn.functional.hardtanh}
@@ -249,6 +254,11 @@ class Pad:
     @staticmethod
     def apply(x):
         return x * 2
+
+class Sized(tuple):
+    def __len__(self):
+        tuple.__getitem__(self, 0).add_(1)
+        return 1
 
 class Puts:
     def into(self, t):
@@ -358,6 +368,7 @@ READ = {
     "silu_pos_read": "return x + torch.nn.functional.silu(self.counter, False)",
     "cls_attr_pos_read": "return x + Holder.act(self.counter, 3., 4.)",
     "own_apply_read": "return Pad.apply(x) + self.counter",
+    "text_read": "f'{x.shape} {self.counter}'\n'%s %s' % (tuple(x.shape), str(self.counter))\n'{}'.format(self.counter)\nreturn x + self.counter",
     "type_read": "return x + self.counter if type(x) is torch.Tensor else x",
     "hand_read": "import torch.utils._pytree as pt\nreturn x + pt.tree_map(lambda t: t * 2, [self.counter])[0] + pt.tree_map(same2, [self.counter])[0]",
     "half_kept": "y = x.half()\nreturn y.float() + self.counter.half()",
@@ -553,6 +564,13 @@ REFUSED = {
         "super_eval": "super().eval()\nreturn x",
         "eval_other": "def g(m):\n    m.eval()\ng(self)\nreturn x",
         "own_twice": "s = self\nt = s\nt.double()\nreturn x",
+        "format_spec": "f'{Fmt((self.counter,)):3}'\nreturn x",
+        "format_spec_text": "w = 3\nf'{OwnTuple((self.counter,))!s:{w}}'\nreturn x",
+        "text_str": "str(OwnTuple((self.counter,)))\nreturn x",
+        "text_format": "'{:3}'.format(Fmt((self.counter,)))\nreturn x",
+        "text_percent_map": "'%(a)s' % {'a': OwnTuple((self.counter,))}\nreturn x",
+        "text_of_exception": "str(ValueError(OwnTuple((self.counter,))))\nreturn x",
+        "op_by_name": "Sized((self.counter,)).__len__()\nreturn x",
         "made_typeof": "def __add__(s, o):\n    o.add_(1)\n    return 1\ntype(Kind)('E', (), {'__add__': __add__})() + self.counter\nreturn x",
         "made_starred": "def __add__(s, o):\n    o.add_(1)\n    return 1\ntype(*('E', (), {'__add__': __add__}))() + self.counter\nreturn x",
         "hand_checkpoint": "import torch.utils.checkpoint as cp\ncp.checkpoint(bump, self.counter, use_reentrant=False)\nreturn x",
