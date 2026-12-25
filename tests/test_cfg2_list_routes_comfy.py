@@ -462,6 +462,36 @@ def test_a_timed_radiance_pair_goes_where_the_worker_runs_it(comfy, monkeypatch,
                 equalize_cond_lengths(ChromaAdapter(), *sides, pixel)
 
 
+def test_a_range_over_the_whole_schedule_leaves_two_sides_alike(comfy, monkeypatch, tmp_path):  # noqa: F811
+    """Two prompts and the same lengths as negatives, with ComfyUI's range node at its defaults on
+    one side: they run at the same steps, so the Worker pads nothing and Radiance keeps cfg2. A
+    real range on one side leaves the sides unlike, and the Worker refuses to pad them there."""
+    from dgx_monarch.adapters.base import UnsupportedModelError
+
+    pixel, two = torch.zeros(1, 3, 64, 64), [(40, PLAIN), (24, PLAIN)]
+    for ranges, alike in (((WHOLE, None), True), ((None, WHOLE), True), ((WHOLE, WHOLE), True),
+                          *((window, window[0] == window[1]) for window in TIMED.values())):
+        sides = _ranged(_sides(two, two), *ranges)
+        route = _auto(monkeypatch, tmp_path, "chroma", 1024, "bf16", sides, pixel=True, weight_dtype="fp8_e4m3fn")
+        assert route[0] == ("cfg2" if alike else "uly2"), (ranges, route[2])
+        if alike:
+            out = equalize_cond_lengths(ChromaAdapter(), *sides, pixel)
+            assert out[0] is sides[0] and out[1] is sides[1]
+        else:
+            with pytest.raises(UnsupportedModelError, match="pixel-space cfg-parallel"):
+                equalize_cond_lengths(ChromaAdapter(), *sides, pixel)
+
+
+@pytest.mark.parametrize("nvfp4", [False, True], ids=["plain", "nvfp4"])
+@pytest.mark.parametrize("name", NAMES)
+def test_the_worker_runs_two_sides_that_differ_in_a_whole_range(comfy, monkeypatch, name, nvfp4):  # noqa: F811
+    two = [(40, PLAIN), (24, PLAIN)]
+    for ranges in ((WHOLE, None), (None, WHOLE)):
+        sides = _ranged(_sides(two, two, masked=name == "Boogu"), *ranges)
+        assert not _driver(pairs.MODELS[name][1], sides, nvfp4, monkeypatch)
+        assert not _worker(comfy, monkeypatch, name, sides, nvfp4)
+
+
 def test_every_family_with_a_cfg2_row_is_held_here():
     from dgx_monarch.topology_table import AUTO_TABLE
 

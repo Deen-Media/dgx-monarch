@@ -661,6 +661,7 @@
     "tests/test_cfg2_list_routes_comfy.py": {
       "test_a_clip_hook_schedule_is_a_range_too": "2433f99492ebcbe1",
       "test_a_padded_list_gives_one_gpus_picture_or_refuses": "ed38a5711d24fefb",
+      "test_a_range_over_the_whole_schedule_leaves_two_sides_alike": "459c703ce9411a0e",
       "test_a_rank_that_runs_two_lengths_in_one_call_leaves_cfg2": "7f4d12988a1a9a47",
       "test_a_timed_pair_is_no_plain_pair": "b9ca6bf7e7c703f7",
       "test_a_timed_radiance_pair_goes_where_the_worker_runs_it": "7ea5103feec150de",
@@ -670,6 +671,7 @@
       "test_auto_leaves_cfg2_where_memory_can_part_a_hooked_list": "bb8ad9748683b913",
       "test_auto_reads_hooks_and_controlnets_as_the_worker_does": "70fde9675f5e2350",
       "test_every_family_with_a_cfg2_row_is_held_here": "bd3a783e9ba47596",
+      "test_the_worker_runs_two_sides_that_differ_in_a_whole_range": "af5d2064fc053ba6",
       "test_what_the_driver_cannot_read_leaves_cfg2": "71489e2ac18f377a"
     },
     "tests/test_cfg2_unequal_pairs_comfy.py": {
@@ -765,7 +767,7 @@
       "test_dispatch_install_is_idempotent_across_a_reload": "5f410bf05d9cc545",
       "test_each_rank_gets_the_prefix_cache_slots_of_its_own_conditionings": "752b11a53be38721",
       "test_equalize_leaves_a_pair_with_a_controlnet_unpadded": "a60e7977153299f0",
-      "test_equalize_leaves_two_sides_of_the_same_lengths_as_they_came": "951ef30917acf3bb",
+      "test_equalize_leaves_two_sides_of_the_same_lengths_as_they_came": "bb51ecc811a0828b",
       "test_equalize_none_rule_is_identity": "38d737b8a56f5f7c",
       "test_equalize_noop_when_lengths_match": "76b874a27f2e4a2b",
       "test_equalize_pad_extends_a_shipped_keep_mask_so_lens_batches": "fa02395c0c965228",

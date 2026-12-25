@@ -84,14 +84,16 @@ def _joined_by(extras: object) -> tuple:
     identity, as ComfyUI compares them, and anything else by its name and its shape or
     plain value: where and at which steps the entry runs (samplers.py
     ``get_area_and_mult``, ``calculate_start_end_timesteps``; a CLIP hook schedule sets
-    ``clip_start_percent`` and ``clip_end_percent``), and inputs such as reference latents
-    and their method. An entry with gligen boxes has no equal: ComfyUI makes a patch of
+    ``clip_start_percent`` and ``clip_end_percent``; a window over the whole schedule is
+    none, ``runs_at_every_step``), and inputs such as reference latents and their method. An entry with gligen boxes has no equal: ComfyUI makes a patch of
     its own of them."""
     extras = extras if isinstance(extras, Mapping) else {}
     objects = [*_GROUPING_VALUES]
     if extras.get("set_area_to_bounds"):  # ComfyUI makes an area of this mask
         objects.append("mask")
     apart = {*NEVER_JOINED_BY, *_GROUPING_VALUES, "gligen"}
+    if runs_at_every_step(extras):
+        apart.update(_WINDOW_STARTS, _WINDOW_ENDS)
     return (*((key, id(extras[key])) for key in objects if extras.get(key) is not None),
             *sorted((str(key), compared(value)) for key, value in extras.items()
                     if value is not None and key not in apart),
