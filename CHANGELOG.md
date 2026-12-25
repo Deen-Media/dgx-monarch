@@ -126,13 +126,15 @@ holds the dated hardware records.
   `compile_dit` keeps slab on families it leaves eager, and its cache across
   reboots ([#14](docs/TROUBLESHOOTING.md#14-first-render-pauses-9-s-with-compile_dit-on)). Cancel stops every Worker at one step, and the fleet and its
   loaded models stay for the next render.
-- On two Sparks `auto` takes Ulysses on Chroma, Krea 2, Qwen-Image and Boogu for
-  prompt pairs that 1.4.0 ran on cfg2 or refused there: a prompt and a negative
-  of the same length, several prompts on a side, or a ControlNet, an area, a
-  mask, a hook or a timestep range on either side. cfg2 was measured equal to
-  one GPU there only on plain pairs of different length. Step 19 of [INSTALL](docs/INSTALL.md#upgrading-from-140) names the files and sizes.
+- On two Sparks, for some files and sizes of Chroma, Krea 2, Qwen-Image and
+  Boogu, `auto` takes Ulysses for prompt pairs that 1.4.0 ran on cfg2 or refused
+  there: a prompt and a negative of the same length, several prompts on a side,
+  or a ControlNet, an area, a mask, a hook or a timestep range on either side.
+  cfg2 was measured equal to one GPU there only on plain pairs of different
+  length. Step 19 of [INSTALL](docs/INSTALL.md#upgrading-from-140) names the files and sizes.
 - cfg2 runs more lists of prompts ([#97](docs/TROUBLESHOOTING.md#97-a-cfg2-render-refuses-saying-the-model-call-does-not-split)). `auto` renders Radiance pairs that
-  1.4.0 refused, and on four Sparks takes `uly4` for MiniMax H3 and for odd
+  1.4.0 refused, and on two Sparks moves its template from cfg2 to Ulysses. On
+  four Sparks it takes `uly4` for MiniMax H3 and for odd
   batches of most families ([#49](docs/TROUBLESHOOTING.md#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence)). On one GPU a checkpoint's own attention pins
   run without a waiver ([#117](docs/TROUBLESHOOTING.md#117-a-render-refuses-because-the-checkpoint-or-a-lora-pins-an-attention-kernel)).
 - New refusals: a padded ring on CogVideoX, Wan, Anima, Kandinsky 5, Qwen-Image,

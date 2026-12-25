@@ -1667,6 +1667,19 @@ Read this before the first update from 1.4.0, in this order. An install on
       with one negative where a ControlNet, a hook, an area or a mask on one
       side only, a default conditioning, or gligen boxes could make cfg2 refuse
       ([TROUBLESHOOTING #97](TROUBLESHOOTING.md#97-a-cfg2-render-refuses-saying-the-model-call-does-not-split)).
+      Radiance takes Ulysses for every pair on a full-precision file loaded
+      without a cast, on an INT8 file, and on an FP8 file below 1.2 MP, so its
+      template moves from cfg2 to Ulysses. On its other files, below 1.64 MP, a
+      plain pair of different length takes Ulysses, and one of equal length
+      keeps cfg2.
+      On four Sparks with an odd batch, such as one picture, cfg2 would leave
+      two Sparks without work. `auto` still refuses a plain pair of different
+      length there if it takes cfg2 on two Sparks. The other pairs named here
+      take `uly2+ring2` or `uly4` in place of the refusal of 1.4.0, unless
+      Ulysses refuses what they carry. From 1.2 MP they run SAGE on Chroma,
+      Radiance and Krea 2 files that are FP8, MXFP8, NVFP4 or loaded as fp8,
+      unless cfg2 might refuse the pair
+      ([MODELS](MODELS.md#checking-the-four-spark-uly4-fold)).
       On four Sparks an odd batch whose rows pad takes `uly4` in place of
       `uly2+ring2`, so a render that ran there changes: on Qwen-Image,
       Ernie-Image, CogVideoX, Wan, Anima and Kandinsky 5, where 1.4.0 attended

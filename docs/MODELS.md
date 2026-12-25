@@ -79,14 +79,15 @@ Ulysses. Radiance skips them for
 a pair of different text rows, which
 cfg2 cannot pad on its pixel-space latent; the sampler records every entry's
 rows, so a pair of two entries, a ControlNet, a timestep range or an area is
-read too. A pair of two entries or with a ControlNet in which an entry ships
-a keep-mask cfg2 does not pad, and runs each side on its own GPU, so it keeps
-cfg2; so does a pair of combined prompts whose two sides hold the same rows.
+read too. A pair of two entries, or with a timestep range, an area or the same
+ControlNet on both sides, in which an entry ships a keep-mask cfg2 does not
+pad, and runs each side on its own GPU, so it keeps cfg2; so does a pair of
+combined prompts whose two sides hold the same rows.
 Where a mask hides a row, combined prompts take Ulysses, and one prompt with
 one negative keeps cfg2 only if both encode to the same number of text rows, or
 if a timestep range, an area, or the same ControlNet on both sides, is set. On a
-full-precision Radiance file loaded without a cast, `auto` takes Ulysses for
-every pair.
+full-precision Radiance file loaded without a cast, on an INT8 one, and on an
+FP8 one below 1.2 MP, `auto` takes Ulysses for every pair.
 A list of prompts that two Sparks may not be able to share takes Ulysses on
 every family, unless Ulysses refuses what the list carries, as references with
 the `index_timestep_zero` method or, on Qwen-Image and Boogu, a text mask that
@@ -102,6 +103,17 @@ boxes, with one prompt and one negative as well; among several prompts,
 reference images on some of them only or of more than one size; and lists that
 cfg2 refuses only when free memory is short. SAGE stays off for every list that
 skips a cfg2 row.
+On four Sparks with an odd batch, such as one picture, cfg2 would leave two
+Sparks without work. There `auto` refuses each LongCat pair without a
+ControlNet, and on the other families each plain pair of different text rows,
+that takes cfg2 on two Sparks; the refusal names the presets to choose from. An
+equal pair on those other families, one counted as equal, every Radiance pair
+and a LongCat pair with the same ControlNet on both sides take `uly2+ring2`, or
+[`uly4`](#checking-the-four-spark-uly4-fold) where their rows pad and that fold
+covers the family, unless Ulysses refuses what they carry. From 1.2 MP they run
+SAGE there on the FP8, MXFP8, NVFP4 and cast files of Chroma, Radiance and Krea
+2, unless cfg2 might refuse the pair. This project has not run these routes on
+four Sparks.
 Only a conditioning that record cannot read at all keeps cfg2 where the rows
 above keep an equal pair, and the Worker refuses it if its rows differ and no
 entry ships a keep-mask. Anima's cfg2 row was withdrawn on 2026-11-10, so
@@ -137,7 +149,7 @@ that match the tested configurations in its model details. See
 | Krea2 (RAW+Turbo) | ✓ | ★ | ★ | 🔒 | ✓ | **HW** | Auto cfg2 covers FP8 and BF16 from 1.2 to 2.36 MP; padded ring needs a waiver; reference-image graphs use single, on one GPU at batch 1. [Details](#model-krea2-raw-turbo) · [Workflow](../example_workflows/dgx-monarch-krea2-t2i.json) |
 | Kroma | ✓ | 🔒 | ★ | 🔒 | ✓ | **HW** | BF16 and local INT8, pure Ulysses; BF16 2x refinement. Manual `uly2+fsdp`, batch 1; `dp2+fsdp` batch 2 **CHECK**. LoRA untested. cfg2 is measured, not the same math: on the shipped zeroed negative it read one-step NRMS 0.009 to 0.011 against one GPU at 1152 and 1536 and full renders diverged (2026-10-16), so `auto` keeps Ulysses. Padded ring needs a waiver. [Details](#model-kroma) · [Workflow](../example_workflows/dgx-monarch-kroma-t2i.json) |
 | Chroma | ✓ | ★ | ★ | ✓ | ✓ | **HW** | NVFP4 is waiver-only; Ulysses rejects effective masks. Auto cfg2 covers a prompt and a negative of different text rows below 1.64 MP, as on the shipped graph; an equal pair is measured, not the same math (BF16 NRMS 0.034 on cfg2), so `auto` keeps Ulysses for it. Two kinds of pair stay on cfg2 below 1.64 MP: FP8 from 1.2 MP up, where Ulysses runs SAGE and is not bytes equal to one GPU, and an MXFP8, NVFP4 or cast file. At 1.64 MP and above every pair takes Ulysses. [Details](#model-chroma) · [Workflow](../example_workflows/dgx-monarch-chroma-t2i.json) |
-| Radiance | ✓ | ★ | ★ | ✓ | ✓ | **HW** | cfg2 requires equal-length prompts, so `auto` skips Chroma's cfg2 rows for a Radiance pair of different text rows, a ControlNet, a timestep range or an area included: such a pair takes Ulysses, as the shipped zeroed negative does. A pair of two entries or with a ControlNet in which an entry ships a keep-mask keeps cfg2, which runs it unpadded, and so does a pair of combined prompts whose two sides hold the same rows; where a mask hides a row, combined prompts take Ulysses. [Details](#model-radiance) · [Workflow](../example_workflows/dgx-monarch-radiance-t2i.json) |
+| Radiance | ✓ | ★ | ★ | ✓ | ✓ | **HW** | cfg2 requires equal-length prompts, so `auto` skips Chroma's cfg2 rows for a Radiance pair of different text rows, a ControlNet, a timestep range or an area included: such a pair takes Ulysses. A pair of two entries, or with a timestep range, an area or the same ControlNet on both sides, in which an entry ships a keep-mask keeps cfg2, which runs it unpadded, and so does a pair of combined prompts whose two sides hold the same rows; where a mask hides a row, combined prompts take Ulysses. [Details](#model-radiance) · [Workflow](../example_workflows/dgx-monarch-radiance-t2i.json) |
 | Ideogram4 | ✓ | ✓ | ★ | 🔒 | ✓ | **HW** | Explicit cfg2 splits the two checkpoints; sharded attention uses Torch Flash. The fp8_scaled pair is measured, not the same math as the BF16 pair: one-step NRMS 0.161 against it on one GPU, past the 0.10 floor, from the file's quantization, not the parallel method. [Details](#model-ideogram4) · [Workflow](../example_workflows/dgx-monarch-ideogram4-t2i.json) |
 | Flux 1 Dev | ✓ | 🔒 | ★ | ✓ | ✓ | **HW** | Padded ring is guarded; distilled checkpoints use CFG 1. Use converted LoRAs. [Details](#model-flux-1-dev) · [Workflow](../example_workflows/dgx-monarch-flux1-t2i.json) |
 | Flux 1 Schnell | ✓ | 🔒 | ★ | ✓ | ✓ | **HW** | CFG 1; Schnell-specific padded inputs remain unmeasured. [Details](#model-flux-1-schnell) · [Workflow](../example_workflows/dgx-monarch-flux1-t2i.json) |
@@ -229,7 +241,8 @@ NRMS 0.0104 to 0.040 on the pair, [equal pairs](VALIDATION.md#equal-pairs-krea2-
 Since 2026-11-24 such a pair leaves cfg2 only where its fallback is bytes
 equal to one GPU: on BF16 auto takes Ulysses (row 12, bytes equal), and on FP8
 it stays on cfg2, because its fallback is the SAGE route (one-step NRMS 0.030
-to 0.058). A cfg2 render of a plain equal pair writes a log line; when cfg2 was
+to 0.058); on four Sparks with an odd batch, where cfg2 cannot run, it takes
+SAGE. A cfg2 render of a plain equal pair writes a log line; when cfg2 was
 chosen by hand the browser also shows a notice, once per queued prompt. Nothing
 marks the sampler node. [Support matrix](#support-matrix) names the pairs that
 get neither. Only FP8-scaled was measured among the FP8 files;
@@ -396,8 +409,8 @@ fallback below 1.2 MP and keeps cfg2 from 1.2 to 1.64 MP, where Ulysses would
 run SAGE (one-step NRMS 0.057 to 0.078 against that reference). That is a rule,
 not a ranking: the 0.034 reading of an equal pair on cfg2 is BF16, and no FP8
 equal pair has been measured on both routes. An MXFP8, NVFP4 or cast file
-keeps cfg2 at every size below 1.64 MP, which logs a notice. At 1.64 MP and
-above, such as 1296 square (1.68 MP), auto selects Ulysses for every format,
+keeps cfg2 on two Sparks at every size below 1.64 MP, which logs a notice. At
+1.64 MP and above, such as 1296 square (1.68 MP), auto selects Ulysses for every format,
 with SAGE on FP8, which needs sageattention on each worker. 1280 square is
 1.638 MP, just below that size. The mask and NVFP4 guards still apply.
 
@@ -411,7 +424,7 @@ Detail status (`Radiance`): **HW**.
 
 **Tested configurations.** FP32 at 1024x1024 on Ulysses, ring2 and cfg2, including a 30-step render; Ulysses with odd-length text; FSDP against ordinary residency with the BF16 core and two replicated FP32 parameters.
 
-**Known limitations.** An explicit cfg2 preset refuses prompts of unequal lengths on the Worker, before its first model call, because the pad mask has no latent grid in pixel space, unless an entry ships its own keep-mask, or several combined prompts meet a negative of the same lengths, such as their Conditioning Zero Out copy: both leave the pair unpadded. Chroma's fixes and controls cover Radiance only on the paths tested on Radiance. Radiance shares Chroma's rows, but `auto` reads the pixel-space latent and skips the cfg2 rows for a prompt and a negative of different text rows, so such a pair takes Ulysses (uly2 on two GPUs), as the shipped zeroed negative does. The sampler records every entry's rows and keep-masks, so a pair of two entries, a ControlNet, a timestep range or an area is read as the Worker reads it, and such a pair with a keep-mask, or with the same rows on both sides, keeps cfg2, but combined prompts take Ulysses where a mask hides a row, and so does a pair with a ControlNet on one side only. A full-precision file loaded without a cast takes Ulysses for every pair. Only a conditioning that record cannot read at all keeps cfg2 where Chroma's rows keep an equal pair, and the Worker refuses it if its rows differ and no entry ships a keep-mask (pick uly2 for such a graph). Radiance cfg2 was compared at 1024 only. Two Radiance checkpoints in the dual-model guider refuse on cfg2 (class P) before the first step, because only Ideogram4 gives each rank one of the two; this release keeps that refusal. No render of two Radiance checkpoints has been compared with one GPU on any layout.
+**Known limitations.** An explicit cfg2 preset refuses prompts of unequal lengths on the Worker, before its first model call, because the pad mask has no latent grid in pixel space, unless an entry ships its own keep-mask, or several combined prompts meet a negative of the same lengths, such as their Conditioning Zero Out copy: both leave the pair unpadded. Chroma's fixes and controls cover Radiance only on the paths tested on Radiance. Radiance shares Chroma's rows, but `auto` reads the pixel-space latent and skips the cfg2 rows for a prompt and a negative of different text rows, so such a pair takes Ulysses (uly2 on two GPUs). The sampler records every entry's rows and keep-masks, so a pair of two entries, a ControlNet, a timestep range or an area is read as the Worker reads it, and such a pair with a keep-mask, or with the same rows on both sides, keeps cfg2, but combined prompts take Ulysses where a mask hides a row, and so does a pair with a ControlNet on one side only. A full-precision file loaded without a cast, an INT8 file, and an FP8 file below 1.2 MP take Ulysses for every pair, the shipped template's included. Only a conditioning that record cannot read at all keeps cfg2 where Chroma's rows keep an equal pair, and the Worker refuses it if its rows differ and no entry ships a keep-mask (pick uly2 for such a graph). Radiance cfg2 was compared at 1024 only. Two Radiance checkpoints in the dual-model guider refuse on cfg2 (class P) before the first step, because only Ideogram4 gives each rank one of the two; this release keeps that refusal. No render of two Radiance checkpoints has been compared with one GPU on any layout.
 
 **Test results.** [Comparisons and limits](VALIDATION.md#evidence-radiance).
 
@@ -2144,7 +2157,7 @@ Detail status (`CogVideoX 1.5 (i2v)`): **HW**.
 **Differences from the authors' pipeline.** The template has the authors' 1360x768, 50 steps and CFG 6. It differs in these points:
 
 - Frames: 45, and they publish 81. At 81 the latent frame count is odd: the authors put the extra frame in front and drop it afterwards, and ComfyUI repeats the first one at the end. At 45 neither happens.
-- CFG: constant, as in their diffusers example. In their own script it rises over the steps.
+- CFG: constant, as in their diffusers example. In their own script it changes from step to step, between 1 and 7.
 - Sampler: Euler on the simple scheduler. Their script samples with CogVideoX DPM.
 - Prompts: ComfyUI does not cut a long prompt, and they cut it at 226 tokens. The template has a written negative prompt, and theirs is empty.
 - Start image: ComfyUI takes the mean of the VAE's encoding, and they take a random sample of it. The template crops the image from the centre, and they resize it to the size.
