@@ -7,6 +7,7 @@ import {
   checkImportFile,
   checkRequestBody,
   requestLimit,
+  statusMessage,
   DEFAULT_REQUEST_BYTES,
 } from './api.ts';
 const realFetch = globalThis.fetch;
@@ -77,6 +78,27 @@ test('backend refusals remain errors with their authoritative message', async ()
       (e: unknown) =>
         e instanceof ApiError && e.status === 409 && e.message === 'Configuration changed',
     );
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+test('a refused media read gives the reason the companion sent', async () => {
+  const text = 'Media exceeds the 64 MiB display budget.';
+  const answers = [
+    new Response(JSON.stringify({ error: { code: 'media_limit', message: text } }), {
+      status: 413,
+    }),
+    new Response('<html>bad gateway</html>', { status: 502 }),
+  ];
+  globalThis.fetch = async () => answers.shift()!;
+  const client = new StudioClient('test-token');
+  try {
+    await assert.rejects(
+      client.media('output'),
+      (e: unknown) =>
+        e instanceof ApiError && e.status === 413 && e.code === 'media_limit' && e.message === text,
+    );
+    await assert.rejects(client.thumbnail('output'), { status: 502, message: statusMessage(502) });
   } finally {
     globalThis.fetch = realFetch;
   }
