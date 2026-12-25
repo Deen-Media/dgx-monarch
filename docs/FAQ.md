@@ -105,8 +105,8 @@ Spark may not make those images faster. Fleet does nothing useful on one GPU.
 **Do I have to rebuild my workflows?**
 No. Drop in **DGX Monarch Init**. Only a few nodes have a cluster version: the
 diffusion-model loader, the LoRA loader, the samplers and guiders, Model
-Sampling SD3, Model Sampling Discrete, ModelSamplingMiniMaxH3, MiniMax H3
-Context Windows, Qwen Image 2.1 Cache, Skip Layer Guidance, and Basic
+Sampling SD3, Model Sampling AuraFlow, Model Sampling Discrete,
+ModelSamplingMiniMaxH3, MiniMax H3 Context Windows, Qwen Image 2.1 Cache, Skip Layer Guidance, and Basic
 Scheduler. CLIP, text encode, empty latent, VAE decode, and save stay in normal
 ComfyUI
 ([QUICKSTART.md](QUICKSTART.md)). When you hit Queue it tells you which stock

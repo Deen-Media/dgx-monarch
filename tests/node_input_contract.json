@@ -42,6 +42,10 @@
   "DGXMonarchModelSamplingDiscrete": {
     "required": [["model", "DGXM_MODEL", null], ["sampling", "COMBO", "eps"], ["zsnr", "BOOLEAN", false]]
   },
+  "DGXMonarchModelSamplingAuraFlow": {
+    "required": [["model", "DGXM_MODEL", null], ["shift", "FLOAT", 1.73]],
+    "optional": [["sampling", "COMBO", "flow"]]
+  },
   "DGXMonarchQwenImage21Cache": {
     "required": [["model", "DGXM_MODEL", null], ["device", "COMBO", "off"], ["dtype", "COMBO", "default"]]
   },

@@ -1,8 +1,8 @@
 {
  "id": "chroma-even-prompt-pair",
  "revision": 0,
- "last_node_id": 11,
- "last_link_id": 10,
+ "last_node_id": 12,
+ "last_link_id": 11,
  "nodes": [
   {
    "id": 1,
@@ -124,7 +124,7 @@
      "type": "DGXM_MODEL",
      "slot_index": 0,
      "links": [
-      4
+      2
      ]
     }
    ],
@@ -142,6 +142,49 @@
   },
   {
    "id": 4,
+   "type": "DGXMonarchModelSamplingAuraFlow",
+   "pos": [
+    1371,
+    80
+   ],
+   "size": [
+    351,
+    118
+   ],
+   "flags": {},
+   "order": 3,
+   "mode": 0,
+   "inputs": [
+    {
+     "name": "model",
+     "type": "DGXM_MODEL",
+     "link": 2
+    }
+   ],
+   "outputs": [
+    {
+     "name": "model",
+     "type": "DGXM_MODEL",
+     "slot_index": 0,
+     "links": [
+      5
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "DGXMonarchModelSamplingAuraFlow"
+   },
+   "widgets_values": [
+    1.0,
+    "flow"
+   ],
+   "dgxm_widgets": {
+    "shift": 1.0,
+    "sampling": "flow"
+   }
+  },
+  {
+   "id": 5,
    "type": "CLIPLoader",
    "pos": [
     680,
@@ -152,7 +195,7 @@
     118
    ],
    "flags": {},
-   "order": 3,
+   "order": 4,
    "mode": 0,
    "inputs": [],
    "outputs": [
@@ -161,8 +204,8 @@
      "type": "CLIP",
      "slot_index": 0,
      "links": [
-      2,
-      3
+      3,
+      4
      ]
     }
    ],
@@ -176,48 +219,10 @@
    ]
   },
   {
-   "id": 5,
-   "type": "CLIPTextEncode",
-   "pos": [
-    1020,
-    940
-   ],
-   "size": [
-    315,
-    110
-   ],
-   "flags": {},
-   "order": 4,
-   "mode": 0,
-   "inputs": [
-    {
-     "name": "clip",
-     "type": "CLIP",
-     "link": 2
-    }
-   ],
-   "outputs": [
-    {
-     "name": "CONDITIONING",
-     "type": "CONDITIONING",
-     "slot_index": 0,
-     "links": [
-      5
-     ]
-    }
-   ],
-   "properties": {
-    "Node name for S&R": "CLIPTextEncode"
-   },
-   "widgets_values": [
-    "A close-up photograph of a tiger's eye, speckled amber iris ringed by intricately detailed fur, natural light, subtle shadows, unfiltered amateur photography"
-   ]
-  },
-  {
    "id": 6,
    "type": "CLIPTextEncode",
    "pos": [
-    1371,
+    1020,
     940
    ],
    "size": [
@@ -248,11 +253,49 @@
     "Node name for S&R": "CLIPTextEncode"
    },
    "widgets_values": [
-    "low quality, blurry, watermark, text artifacts, oversaturated colors, deformed anatomy, noisy background, harsh flash, plastic skin, flat lighting, banding, heavy film grain"
+    "A close-up photograph of a tiger's eye, speckled amber iris ringed by intricately detailed fur, natural light, subtle shadows, unfiltered amateur photography"
    ]
   },
   {
    "id": 7,
+   "type": "CLIPTextEncode",
+   "pos": [
+    1371,
+    940
+   ],
+   "size": [
+    315,
+    110
+   ],
+   "flags": {},
+   "order": 6,
+   "mode": 0,
+   "inputs": [
+    {
+     "name": "clip",
+     "type": "CLIP",
+     "link": 4
+    }
+   ],
+   "outputs": [
+    {
+     "name": "CONDITIONING",
+     "type": "CONDITIONING",
+     "slot_index": 0,
+     "links": [
+      7
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "CLIPTextEncode"
+   },
+   "widgets_values": [
+    "low quality, blurry, watermark, text artifacts, oversaturated colors, deformed anatomy, noisy background, harsh flash, plastic skin, flat lighting, banding, heavy film grain"
+   ]
+  },
+  {
+   "id": 8,
    "type": "EmptySD3LatentImage",
    "pos": [
     1371,
@@ -263,7 +306,7 @@
     118
    ],
    "flags": {},
-   "order": 6,
+   "order": 7,
    "mode": 0,
    "inputs": [],
    "outputs": [
@@ -272,7 +315,7 @@
      "type": "LATENT",
      "slot_index": 0,
      "links": [
-      7
+      8
      ]
     }
    ],
@@ -286,10 +329,10 @@
    ]
   },
   {
-   "id": 8,
+   "id": 9,
    "type": "DGXMonarchKSampler",
    "pos": [
-    1711,
+    1747,
     596
    ],
    "size": [
@@ -297,28 +340,28 @@
     294
    ],
    "flags": {},
-   "order": 7,
+   "order": 8,
    "mode": 0,
    "inputs": [
     {
      "name": "model",
      "type": "DGXM_MODEL",
-     "link": 4
+     "link": 5
     },
     {
      "name": "positive",
      "type": "CONDITIONING",
-     "link": 5
+     "link": 6
     },
     {
      "name": "negative",
      "type": "CONDITIONING",
-     "link": 6
+     "link": 7
     },
     {
      "name": "latent_image",
      "type": "LATENT",
-     "link": 7
+     "link": 8
     }
    ],
    "outputs": [
@@ -327,7 +370,7 @@
      "type": "LATENT",
      "slot_index": 0,
      "links": [
-      8
+      9
      ]
     }
    ],
@@ -354,10 +397,10 @@
    }
   },
   {
-   "id": 9,
+   "id": 10,
    "type": "VAELoader",
    "pos": [
-    1711,
+    1747,
     1130
    ],
    "size": [
@@ -365,7 +408,7 @@
     80
    ],
    "flags": {},
-   "order": 8,
+   "order": 9,
    "mode": 0,
    "inputs": [],
    "outputs": [
@@ -374,7 +417,7 @@
      "type": "VAE",
      "slot_index": 0,
      "links": [
-      9
+      10
      ]
     }
    ],
@@ -386,10 +429,10 @@
    ]
   },
   {
-   "id": 10,
+   "id": 11,
    "type": "VAEDecode",
    "pos": [
-    2051,
+    2087,
     596
    ],
    "size": [
@@ -397,18 +440,18 @@
     96
    ],
    "flags": {},
-   "order": 9,
+   "order": 10,
    "mode": 0,
    "inputs": [
     {
      "name": "samples",
      "type": "LATENT",
-     "link": 8
+     "link": 9
     },
     {
      "name": "vae",
      "type": "VAE",
-     "link": 9
+     "link": 10
     }
    ],
    "outputs": [
@@ -417,7 +460,7 @@
      "type": "IMAGE",
      "slot_index": 0,
      "links": [
-      10
+      11
      ]
     }
    ],
@@ -427,10 +470,10 @@
    "widgets_values": []
   },
   {
-   "id": 11,
+   "id": 12,
    "type": "SaveImage",
    "pos": [
-    2391,
+    2427,
     596
    ],
    "size": [
@@ -438,13 +481,13 @@
     282
    ],
    "flags": {},
-   "order": 10,
+   "order": 11,
    "mode": 0,
    "inputs": [
     {
      "name": "images",
      "type": "IMAGE",
-     "link": 10
+     "link": 11
     }
    ],
    "outputs": [
@@ -474,73 +517,81 @@
   ],
   [
    2,
-   4,
-   0,
-   5,
-   0,
-   "CLIP"
-  ],
-  [
-   3,
-   4,
-   0,
-   6,
-   0,
-   "CLIP"
-  ],
-  [
-   4,
    3,
    0,
-   8,
+   4,
    0,
    "DGXM_MODEL"
   ],
   [
-   5,
+   3,
    5,
    0,
-   8,
-   1,
-   "CONDITIONING"
+   6,
+   0,
+   "CLIP"
+  ],
+  [
+   4,
+   5,
+   0,
+   7,
+   0,
+   "CLIP"
+  ],
+  [
+   5,
+   4,
+   0,
+   9,
+   0,
+   "DGXM_MODEL"
   ],
   [
    6,
    6,
    0,
-   8,
+   9,
+   1,
+   "CONDITIONING"
+  ],
+  [
+   7,
+   7,
+   0,
+   9,
    2,
    "CONDITIONING"
   ],
   [
-   7,
-   7,
-   0,
    8,
+   8,
+   0,
+   9,
    3,
    "LATENT"
   ],
   [
-   8,
-   8,
+   9,
+   9,
    0,
-   10,
+   11,
    0,
    "LATENT"
-  ],
-  [
-   9,
-   9,
-   0,
-   10,
-   1,
-   "VAE"
   ],
   [
    10,
    10,
    0,
    11,
+   1,
+   "VAE"
+  ],
+  [
+   11,
+   11,
+   0,
+   12,
    0,
    "IMAGE"
   ]

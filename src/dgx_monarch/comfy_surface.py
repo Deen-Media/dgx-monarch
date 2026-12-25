@@ -143,6 +143,8 @@ TOUCHPOINTS: tuple[Touchpoint, ...] = (
     _call("comfy_extras.nodes_model_advanced", "ModelSamplingSD3.patch", positional=("self", "model", "shift")),
     _call("comfy_extras.nodes_model_advanced", "ModelSamplingDiscrete"),
     _call("comfy_extras.nodes_model_advanced", "ModelSamplingDiscrete.patch", positional=("self", "model", "sampling", "zsnr")),
+    _call("comfy_extras.nodes_model_advanced", "ModelSamplingAuraFlow"),
+    _call("comfy_extras.nodes_model_advanced", "ModelSamplingAuraFlow.patch_aura", "sampling", positional=("self", "model", "shift")),
     _attr("comfy.patcher_extension", "WrappersMP.DIFFUSION_MODEL"),
     _attr("comfy.patcher_extension", "WrappersMP.APPLY_MODEL"),
     _attr("comfy.patcher_extension", "WrappersMP.CALC_COND_BATCH"),

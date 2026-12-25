@@ -4829,8 +4829,8 @@ rendering. The advice neither blocks the queue nor edits the graph.
 and save nodes. Those run on the driver on both paths by design, so there is
 nothing to swap them for. The advisor works from a table of known
 replacements, so it does not point at any other node by its id. A stock node on
-the model line that is not in the table, such as `CFGOverride` or
-`ModelSamplingAuraFlow`, has no DGX Monarch version. It takes a stock `MODEL`
+the model line that is not in the table, such as `CFGOverride`, has no DGX
+Monarch version. It takes a stock `MODEL`
 and cannot connect to a cluster model, so it has to come out of the graph, and
 the render then runs without what that node set.
 
@@ -4858,6 +4858,9 @@ states its condition.
 Sampling Discrete (DGX Monarch), which takes the same two widgets in the same
 order, and each Worker applies ComfyUI's own node. CogVideoX needs it
 ([#160](#160-a-cogvideox-render-is-noise-or-refuses-for-want-of-model-sampling-discrete-dgx-monarch)).
+
+**Model Sampling AuraFlow.** A stock `ModelSamplingAuraFlow` swaps for Model
+Sampling AuraFlow (DGX Monarch), with the same two widgets.
 
 **Skip Layer Guidance.** A stock `SkipLayerGuidanceDiTSimple` swaps for Skip
 Layer Guidance (DGX Monarch), which takes the same four widgets in the same
@@ -9897,8 +9900,8 @@ its first dispatch.
 
 **Fix:** remove the node. MOSS-Image's own configuration already applies the
 vendor's shift of 5, and the other families render with their own sampling.
-dgx-monarch carries no other shift node, so a different shift on those
-families needs stock ComfyUI on one GPU.
+For a different shift on those families, use Model Sampling AuraFlow (DGX
+Monarch), which sets it at multiplier 1.0.
 
 ## 129. A MOSS-Image INT8, grouped INT8 or ConvRot W4A4 render with a LoRA refuses on every topology
 

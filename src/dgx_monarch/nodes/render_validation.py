@@ -172,6 +172,7 @@ _MODEL_LINK_KEYS = {
     "DGXMonarchModelSamplingSD3": ("model",),
     "DGXMonarchModelSamplingMiniMaxH3": ("model",),
     "DGXMonarchModelSamplingDiscrete": ("model",),
+    "DGXMonarchModelSamplingAuraFlow": ("model",),
     "DGXMonarchQwenImage21Cache": ("model",),
     "DGXMonarchBasicGuider": ("model",),
     "DGXMonarchCFGGuider": ("model",),

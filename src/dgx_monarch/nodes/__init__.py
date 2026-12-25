@@ -11,6 +11,7 @@ from .h3_context_windows import DGXMonarchMiniMaxH3ContextWindows
 from .init import DGXMonarchInit
 from .loaders import DGXMonarchLoraLoader, DGXMonarchUncondUNETLoader, DGXMonarchUNETLoader
 from .model_sampling import (
+    DGXMonarchModelSamplingAuraFlow,
     DGXMonarchModelSamplingDiscrete,
     DGXMonarchModelSamplingMiniMaxH3,
     DGXMonarchModelSamplingSD3,
@@ -35,6 +36,7 @@ NODE_CLASS_MAPPINGS = {
     "DGXMonarchModelSamplingSD3": DGXMonarchModelSamplingSD3,
     "DGXMonarchModelSamplingMiniMaxH3": DGXMonarchModelSamplingMiniMaxH3,
     "DGXMonarchModelSamplingDiscrete": DGXMonarchModelSamplingDiscrete,
+    "DGXMonarchModelSamplingAuraFlow": DGXMonarchModelSamplingAuraFlow,
     "DGXMonarchQwenImage21Cache": DGXMonarchQwenImage21Cache,
     "DGXMonarchSkipLayerGuidance": DGXMonarchSkipLayerGuidance,
     "DGXMonarchMiniMaxH3ContextWindows": DGXMonarchMiniMaxH3ContextWindows,
@@ -61,6 +63,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "DGXMonarchModelSamplingSD3": "Model Sampling SD3 (DGX Monarch)",
     "DGXMonarchModelSamplingMiniMaxH3": "ModelSamplingMiniMaxH3 (DGX Monarch)",
     "DGXMonarchModelSamplingDiscrete": "Model Sampling Discrete (DGX Monarch)",
+    "DGXMonarchModelSamplingAuraFlow": "Model Sampling AuraFlow (DGX Monarch)",
     "DGXMonarchQwenImage21Cache": "Qwen Image 2.1 Cache (DGX Monarch)",
     "DGXMonarchSkipLayerGuidance": "Skip Layer Guidance (DGX Monarch)",
     "DGXMonarchMiniMaxH3ContextWindows": "MiniMax H3 Context Windows (DGX Monarch)",

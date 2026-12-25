@@ -22,6 +22,7 @@ EXPECTED_NODE_KEYS = {
     "DGXMonarchModelSamplingSD3",
     "DGXMonarchModelSamplingMiniMaxH3",
     "DGXMonarchModelSamplingDiscrete",
+    "DGXMonarchModelSamplingAuraFlow",
     "DGXMonarchQwenImage21Cache",
     "DGXMonarchSkipLayerGuidance",
     "DGXMonarchMiniMaxH3ContextWindows",

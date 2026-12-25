@@ -1919,7 +1919,7 @@ Render-time model patches are outside both keys. `ModelSpec.model_sampling`
 carries either `None` or a validated canonical wire spec such as
 `{kind: "sd3", shift: 5.0}`, `{kind: "minimax_h3", shift_video: 1.0,
 shift_audio: 1.0}` or `{kind: "discrete", sampling: "v_prediction",
-zsnr: true}`, each kind with an exact key set. The worker applies that spec to a clone of the
+zsnr: true}` (`aura_flow` carries `shift` and `sampling`), each kind with an exact key set. The worker applies that spec to a clone of the
 resident ComfyUI patcher immediately before sampling (and before sigma
 calculation where applicable), so changing a sampling shift neither mutates the
 stored patcher nor causes a checkpoint reload. The coarser gate combination key
@@ -2839,6 +2839,11 @@ Category **"DGX Monarch"**. The node surface is small by design:
   ComfyUI's `KSAMPLER` does. The refusal for want of the node lasts as long as
   ComfyUI's class does that. With `zsnr` off the log carries a warning
   ([TROUBLESHOOTING #160](TROUBLESHOOTING.md#160-a-cogvideox-render-is-noise-or-refuses-for-want-of-model-sampling-discrete-dgx-monarch)).
+- `DGXMonarchModelSamplingAuraFlow`: stock `ModelSamplingAuraFlow`'s `shift`
+  and optional `sampling` in stock's order with stock's defaults, on the same
+  wire and outside model residency identity like the SD3 shift, but at
+  multiplier 1.0. Each Worker applies ComfyUI's own node, and no family is
+  refused. The Chroma template sets shift 1.0 with it.
 - `DGXMonarchSkipLayerGuidance`: stock `SkipLayerGuidanceDiTSimple`'s four
   widgets in stock's order with stock's defaults, kept on the model spec and,
   like the shift, outside model residency identity and outside the Gate
@@ -3059,7 +3064,7 @@ Node contract stability is workflow stability: **NODE_CLASS_MAPPINGS keys,
 input names, and defaults are semver-governed API.** New inputs are optional or
 hidden and go at the end, because ComfyUI stores widget values by position.
 `tests/test_node_contract.py` snapshots the keys, ordered input names, types
-and defaults (`tests/node_input_contract.json`). Ten of the 22 nodes declare a
+and defaults (`tests/node_input_contract.json`). Ten of the 23 nodes declare a
 hidden `UNIQUE_ID`. Only the two UNET loaders read its value
 (`nodes/loaders.py`): their checks of the graph start from that node, such as
 the batch and adaptive-step preflights, the dual-model Ulysses checks and the
@@ -6788,7 +6793,7 @@ exceptions are:
 | `actor/capacity_quote.py` | 539 | residency memory estimates and the response fields parsed by the driver, including slab LoRA bake memory and default LoRA-path selection |
 | `capacity_agreement.py` | 567 | the driver's collection, its one pure decision function and the fleet card it composes |
 | `actor/worker.py` | 509 | ordered checks and adapter installation for each freshly loaded base in `_inject_for_topology` |
-| `comfy_surface.py` | 536 | one executable inventory of every stock ComfyUI touchpoint, deliberately flat so a failing canary identifies the changed API |
+| `comfy_surface.py` | 538 | one executable inventory of every stock ComfyUI touchpoint, deliberately flat so a failing canary identifies the changed API |
 | `adapters/fsdp.py` | 589 | the FSDP launch contract in one place: admitted kinds and profiles, the live precision rescan, the wrap with ignored islands and quantized shards, the streaming shard build hand-off, and the shard-build price |
 | `nodes/gate_identity.py` | 524 | canonical normal/Fleet capability construction, proof-scope binding, authorization, and typed denial; the explicit-slab sibling contexts live in `nodes/gate_slab_siblings.py` |
 | `nodes/loader_preflight.py` | 593 | the loader-site capacity answer in one place: the two windows, the residency ladder they are priced against and the slab rescue offer |

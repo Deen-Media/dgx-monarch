@@ -1,6 +1,7 @@
 """Pure validation for per-render model-sampling overrides.
 
-Three kinds travel on the wire. ``sd3`` is ComfyUI's ModelSamplingSD3 shift.
+Four kinds travel on the wire. ``sd3`` is ComfyUI's ModelSamplingSD3 shift, and
+``aura_flow`` its ModelSamplingAuraFlow node, the same shift at multiplier 1.0.
 ``minimax_h3`` is ComfyUI's ModelSamplingMiniMaxH3 node (``MiniMaxH3SigmaShift``),
 which sets the video and audio flow shifts together; p-h3-image needs it at 1.0
 and 1.0 (h3_sigma_shift.py). ``discrete`` is ComfyUI's ModelSamplingDiscrete
@@ -20,6 +21,9 @@ from typing import Literal, TypedDict
 SD3: Literal["sd3"] = "sd3"
 MINIMAX_H3: Literal["minimax_h3"] = "minimax_h3"
 DISCRETE: Literal["discrete"] = "discrete"
+AURA_FLOW: Literal["aura_flow"] = "aura_flow"
+# ComfyUI's ModelSamplingAuraFlow choices, in its order.
+AURA_FLOW_SAMPLINGS = ("flow", "img_to_img_velocity")
 # ComfyUI's MiniMaxH3SigmaShift bounds both widgets to 0.01..100.
 H3_SHIFT_MIN = 0.01
 H3_SHIFT_MAX = 100.0
@@ -44,7 +48,14 @@ class DiscreteModelSamplingWire(TypedDict):
     zsnr: bool
 
 
-AnyModelSamplingWire = ModelSamplingWire | H3ModelSamplingWire | DiscreteModelSamplingWire
+class AuraFlowModelSamplingWire(TypedDict):
+    kind: Literal["aura_flow"]
+    shift: float
+    sampling: str
+
+
+AnyModelSamplingWire = (ModelSamplingWire | H3ModelSamplingWire | DiscreteModelSamplingWire
+                        | AuraFlowModelSamplingWire)
 
 
 @dataclass(frozen=True)
@@ -53,10 +64,11 @@ class ModelSamplingSpec:
 
     For ``minimax_h3``, ``shift`` is the video shift and ``shift_audio`` the
     audio shift; ``sd3`` leaves ``shift_audio`` unset. ``discrete`` has no shift
-    and holds the stock node's ``sampling`` and ``zsnr``, which the others leave unset.
+    and holds the stock node's ``sampling`` and ``zsnr``. ``aura_flow`` holds a
+    shift and its own ``sampling``. A field a kind does not name stays unset.
     """
 
-    kind: Literal["sd3", "minimax_h3", "discrete"]
+    kind: Literal["sd3", "minimax_h3", "discrete", "aura_flow"]
     shift: float = 0.0
     shift_audio: float | None = None
     sampling: str | None = None
@@ -68,6 +80,8 @@ class ModelSamplingSpec:
                     "shift_audio": float(self.shift_audio or 0.0)}
         if self.kind == DISCRETE:
             return {"kind": DISCRETE, "sampling": self.sampling, "zsnr": self.zsnr}  # type: ignore[typeddict-item]
+        if self.kind == AURA_FLOW:
+            return {"kind": AURA_FLOW, "shift": self.shift, "sampling": self.sampling}  # type: ignore[typeddict-item]
         return {"kind": self.kind, "shift": self.shift}  # type: ignore[typeddict-item]
 
 
@@ -92,9 +106,11 @@ def normalize_model_sampling(value: object | None) -> AnyModelSamplingWire | Non
     if isinstance(value, ModelSamplingSpec):
         if value.kind == MINIMAX_H3 and value.shift_audio is None:
             raise ValueError("model_sampling minimax_h3 needs shift_audio")
-        if value.kind == SD3 and value.shift_audio is not None:
-            raise ValueError("model_sampling sd3 takes no shift_audio")
-        if value.kind != DISCRETE and (value.sampling is not None or value.zsnr is not None):
+        if value.kind in (SD3, AURA_FLOW) and value.shift_audio is not None:
+            raise ValueError(f"model_sampling {value.kind} takes no shift_audio")
+        if value.kind == AURA_FLOW and value.zsnr is not None:
+            raise ValueError("model_sampling aura_flow takes no zsnr")
+        if value.kind not in (DISCRETE, AURA_FLOW) and (value.sampling is not None or value.zsnr is not None):
             raise ValueError(f"model_sampling {value.kind} takes no sampling or zsnr")
         if value.kind == DISCRETE and (value.shift != 0.0 or value.shift_audio is not None):
             raise ValueError("model_sampling discrete takes no shift")
@@ -118,10 +134,17 @@ def normalize_model_sampling(value: object | None) -> AnyModelSamplingWire | Non
         if not isinstance(zsnr, bool):
             raise ValueError("model_sampling zsnr must be true or false")
         return {"kind": DISCRETE, "sampling": sampling, "zsnr": zsnr}
+    if kind == AURA_FLOW:
+        if set(value) != {"kind", "shift", "sampling"}:
+            raise ValueError("model_sampling aura_flow must contain exactly 'kind', 'shift' and 'sampling'")
+        if not isinstance(value["sampling"], str) or value["sampling"] not in AURA_FLOW_SAMPLINGS:
+            raise ValueError(f"model_sampling sampling must be one of {', '.join(AURA_FLOW_SAMPLINGS)}")
+        return {"kind": AURA_FLOW, "shift": _shift(value["shift"], "shift", 0.0, 100.0),
+                "sampling": value["sampling"]}
     if set(value) != {"kind", "shift"}:
         raise ValueError("model_sampling must contain exactly 'kind' and 'shift'")
     if kind != SD3:
-        raise ValueError("model_sampling kind must be 'sd3', 'minimax_h3' or 'discrete'")
+        raise ValueError("model_sampling kind must be 'sd3', 'aura_flow', 'minimax_h3' or 'discrete'")
     return {"kind": SD3, "shift": _shift(value["shift"], "shift", 0.0, 100.0)}
 
 
@@ -135,6 +158,8 @@ def freeze_model_sampling(value: object | None) -> ModelSamplingSpec | None:
                                  shift_audio=normalized["shift_audio"])
     if normalized["kind"] == DISCRETE:
         return ModelSamplingSpec(kind=DISCRETE, sampling=normalized["sampling"], zsnr=normalized["zsnr"])
+    if normalized["kind"] == AURA_FLOW:
+        return ModelSamplingSpec(kind=AURA_FLOW, shift=normalized["shift"], sampling=normalized["sampling"])
     return ModelSamplingSpec(kind=SD3, shift=normalized["shift"])
 
 

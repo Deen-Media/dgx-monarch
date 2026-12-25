@@ -1770,6 +1770,57 @@
   "name": "DGXMonarchLoraLoader",
   "python_module": "custom_nodes.dgx-monarch"
  },
+ "DGXMonarchModelSamplingAuraFlow": {
+  "input": {
+   "required": {
+    "model": [
+     "DGXM_MODEL"
+    ],
+    "shift": [
+     "FLOAT",
+     {
+      "default": 1.73,
+      "min": 0.0,
+      "max": 100.0,
+      "step": 0.01
+     }
+    ]
+   },
+   "optional": {
+    "sampling": [
+     [
+      "flow",
+      "img_to_img_velocity"
+     ],
+     {
+      "default": "flow",
+      "advanced": true
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "model",
+    "shift"
+   ],
+   "optional": [
+    "sampling"
+   ]
+  },
+  "output": [
+   "DGXM_MODEL"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "model"
+  ],
+  "output_node": false,
+  "name": "DGXMonarchModelSamplingAuraFlow",
+  "python_module": "custom_nodes.dgx-monarch"
+ },
  "DGXMonarchModelSamplingDiscrete": {
   "input": {
    "required": {

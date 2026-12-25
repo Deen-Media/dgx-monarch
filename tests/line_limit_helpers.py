@@ -10,7 +10,7 @@ CEILINGS = {
     "cli/actor_reaper.py": 603, "adoption_evidence.py": 726,
     # Loader, worker, and Comfy integration seams stay with the state they bind.
     "actor/unbake.py": 692, "config.py": 638, "actor/sampling.py": 620,
-    "actor/comfy_bridge.py": 531, "actor/worker.py": 509, "comfy_surface.py": 536,
+    "actor/comfy_bridge.py": 531, "actor/worker.py": 509, "comfy_surface.py": 538,
     "actor/lora_partial_load.py": 525,
     # FSDP and capacity pricing are deliberately centralized for exact accounting.
     "adapters/fsdp.py": 589, "actor/capacity_quote.py": 539,

@@ -4253,7 +4253,10 @@ TEMPLATES = {
              "widgets": {"topology": "auto", "mode": "auto", "auto_gate": "first_use"}},
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
              "Chroma 1 HD text to image at 1024x1024, 26 steps at cfg 3.5 with euler "
-             "and the beta scheduler. topology=auto runs it on one Spark. On a "
+             "and the beta scheduler. Model Sampling AuraFlow (DGX Monarch) sets the "
+             "shift to 1.0, as the ComfyUI workflow of the model's creator does; "
+             "without it ComfyUI samples this family at a shift of about 3.16, which "
+             "spends fewer steps on fine detail. topology=auto runs it on one Spark. On a "
              "configured pair below 1.2 MP with cfg above 1.0 it picks cfg2, a grant "
              "that covers bf16, fp8 and int8 checkpoints; "
              "1024x1024 is 1.05 MP, so the shipped fp8 graph lands on cfg2. The "
@@ -4280,6 +4283,10 @@ TEMPLATES = {
             {"key": "unet", "type": "DGXMonarchUNETLoader", "pos": (1, 0),
              "widgets": {"unet_name": "Chroma1-HD-fp8mixed.safetensors"},
              "wire": {"mesh": ("init", 0)}},
+            # ComfyUI's class for Chroma takes 1.15 as an exponent, a shift of 3.16.
+            {"key": "sampling", "type": "DGXMonarchModelSamplingAuraFlow", "pos": (2, 0),
+             "widgets": {"shift": 1.0, "sampling": "flow"},
+             "wire": {"model": ("unet", 0)}},
             {"key": "clip", "type": "CLIPLoader", "pos": (0, 2),
              "widgets": {"clip_name": "t5xxl_fp8_e4m3fn_scaled.safetensors",
                          "type": "chroma"}},
@@ -4317,7 +4324,7 @@ TEMPLATES = {
             {"key": "ks", "type": "DGXMonarchKSampler", "pos": (3, 1),
              "widgets": {"steps": 26, "cfg": 3.5, "sampler_name": "euler",
                          "scheduler": "beta"},
-             "wire": {"model": ("unet", 0), "positive": ("pos", 0),
+             "wire": {"model": ("sampling", 0), "positive": ("pos", 0),
                       "negative": ("neg", 0), "latent_image": ("latent", 0)}},
             {"key": "vae", "type": "VAELoader", "pos": (3, 3),
              "widgets": {"vae_name": "ae.safetensors"}},
@@ -4397,9 +4404,9 @@ TEMPLATES = {
             # Latent builds it.
             {"key": "latent", "type": "EmptyChromaRadianceLatentImage", "pos": (2, 3),
              "widgets": {"width": 1024, "height": 1024, "batch_size": 1}},
-            # No model sampling node. Chroma declares multiplier 1.0 and shift
-            # defaults to 1.0, which is exactly the official Flow Shift setting;
-            # DGXMonarchModelSamplingSD3 would apply multiplier 1000 instead.
+            # No model sampling node. ComfyUI's class takes its default 1.15 as an
+            # exponent, a shift of 3.16. The creator's own code uses 2.72, or 3.16
+            # with its recommended setting, and their ComfyUI workflow 3.0.
             {"key": "ks", "type": "DGXMonarchKSampler", "pos": (3, 1),
              "widgets": {"steps": 30, "cfg": 3.5, "sampler_name": "euler",
                          "scheduler": "beta"},
@@ -4493,8 +4500,8 @@ TEMPLATES = {
              "and simple: the base 2512 checkpoint is not guidance distilled, so cfg "
              "4.0 is real CFG and the negative prompt steers, and a 20B model at "
              "this size for 50 steps is a long first render. There is no model "
-             "sampling node here: the official ComfyUI example sets shift 3.1 "
-             "through a multiplier 1.0 AuraFlow patch this repo has no node for, so "
+             "sampling node here: the official ComfyUI example sets shift 3.1, "
+             "which Model Sampling AuraFlow (DGX Monarch) can do, but "
              "the render runs the checkpoint's own shift of 1.15, the value the "
              "recorded legs ran. On a configured pair topology=auto picks cfg2 for "
              "an FP8 checkpoint from 1.2 to 1.77 MP (auto table row 68), which "

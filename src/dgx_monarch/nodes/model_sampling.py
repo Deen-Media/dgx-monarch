@@ -101,3 +101,42 @@ class DGXMonarchModelSamplingDiscrete:
     def patch(self, model: ModelSpec, sampling: str, zsnr: bool):
         refuse_shift_after_skip(model, "Model Sampling Discrete (DGX Monarch)")
         return (model.with_model_sampling({"kind": "discrete", "sampling": sampling, "zsnr": zsnr}),)
+
+
+class DGXMonarchModelSamplingAuraFlow:
+    """Stock ModelSamplingAuraFlow's two widgets, applied on every Worker.
+
+    The names, order, choices, range and defaults are stock's, so a graph
+    advisor swap keeps both values. Each Worker applies ComfyUI's own node to
+    its render clone (actor/model_sampling_render.py). Like stock, a later
+    sampling node replaces an earlier one, and no model is refused. The schema
+    stays literal for the Studio inventory; tests/test_aura_flow_sampling_comfy.py
+    holds it to stock's.
+    """
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "model": (MODEL_TYPE,),
+                "shift": ("FLOAT", {"default": 1.73, "min": 0.0, "max": 100.0, "step": 0.01}),
+            },
+            "optional": {
+                "sampling": (["flow", "img_to_img_velocity"], {"default": "flow", "advanced": True}),
+            },
+        }
+
+    RETURN_TYPES = (MODEL_TYPE,)
+    RETURN_NAMES = ("model",)
+    FUNCTION = "patch"
+    CATEGORY = NODE_CATEGORY
+    DESCRIPTION = (
+        "Sets the flow shift on every Worker at multiplier 1.0, as ComfyUI's "
+        "ModelSamplingAuraFlow node does. It fits the families that sample at that "
+        "multiplier, such as Chroma and Qwen-Image. Wan and Kandinsky 5 take Model "
+        "Sampling SD3 (DGX Monarch)."
+    )
+
+    def patch(self, model: ModelSpec, shift: float, sampling: str = "flow"):
+        refuse_shift_after_skip(model, "Model Sampling AuraFlow (DGX Monarch)")
+        return (model.with_model_sampling({"kind": "aura_flow", "shift": shift, "sampling": sampling}),)

@@ -1216,7 +1216,7 @@
       }
     },
     {
-      "digest": "3e962025fb6e079524cbe63144ac05b9aaacef7efb3d03677600dfb891fc4b2e",
+      "digest": "68276660be52ef415ecce35001e3ea687e3ed9a128497c3f47242a0cffa3e9ea",
       "id": "workflow.dgx-monarch-chroma-t2i",
       "name": "dgx-monarch-chroma-t2i",
       "source": "example_workflows/dgx-monarch-chroma-t2i.json",
@@ -1227,39 +1227,39 @@
           "linearData": {
             "inputs": [
               [
-                5,
-                "text"
-              ],
-              [
                 6,
                 "text"
               ],
               [
-                8,
+                7,
+                "text"
+              ],
+              [
+                9,
                 "seed"
               ],
               [
-                7,
+                8,
                 "width"
               ],
               [
-                7,
+                8,
                 "height"
               ],
               [
-                8,
+                9,
                 "steps"
               ],
               [
-                8,
+                9,
                 "cfg"
               ],
               [
-                8,
+                9,
                 "sampler_name"
               ],
               [
-                8,
+                9,
                 "scheduler"
               ],
               [
@@ -1268,14 +1268,14 @@
               ]
             ],
             "outputs": [
-              11
+              12
             ]
           }
         },
         "groups": [],
         "id": "chroma-1-hd-text-to-image",
-        "last_link_id": 10,
-        "last_node_id": 11,
+        "last_link_id": 11,
+        "last_node_id": 12,
         "links": [
           [
             1,
@@ -1287,73 +1287,81 @@
           ],
           [
             2,
-            4,
-            0,
-            5,
-            0,
-            "CLIP"
-          ],
-          [
-            3,
-            4,
-            0,
-            6,
-            0,
-            "CLIP"
-          ],
-          [
-            4,
             3,
             0,
-            8,
+            4,
             0,
             "DGXM_MODEL"
           ],
           [
-            5,
+            3,
             5,
             0,
-            8,
-            1,
-            "CONDITIONING"
+            6,
+            0,
+            "CLIP"
+          ],
+          [
+            4,
+            5,
+            0,
+            7,
+            0,
+            "CLIP"
+          ],
+          [
+            5,
+            4,
+            0,
+            9,
+            0,
+            "DGXM_MODEL"
           ],
           [
             6,
             6,
             0,
-            8,
+            9,
+            1,
+            "CONDITIONING"
+          ],
+          [
+            7,
+            7,
+            0,
+            9,
             2,
             "CONDITIONING"
           ],
           [
-            7,
-            7,
-            0,
             8,
+            8,
+            0,
+            9,
             3,
             "LATENT"
           ],
           [
-            8,
-            8,
+            9,
+            9,
             0,
-            10,
+            11,
             0,
             "LATENT"
-          ],
-          [
-            9,
-            9,
-            0,
-            10,
-            1,
-            "VAE"
           ],
           [
             10,
             10,
             0,
             11,
+            1,
+            "VAE"
+          ],
+          [
+            11,
+            11,
+            0,
+            12,
             0,
             "IMAGE"
           ]
@@ -1444,12 +1452,12 @@
             },
             "size": [
               560,
-              437
+              482
             ],
             "title": "DGX Monarch | Chroma 1 HD text to image",
             "type": "Note",
             "widgets_values": [
-              "Chroma 1 HD text to image at 1024x1024, 26 steps at cfg 3.5 with euler and the beta scheduler. topology=auto runs it on one Spark. On a configured pair below 1.2 MP with cfg above 1.0 it picks cfg2, a grant that covers bf16, fp8 and int8 checkpoints; 1024x1024 is 1.05 MP, so the shipped fp8 graph lands on cfg2. The negative is a real prompt: cfg-parallel pads the shorter side and masks the appended rows, aligning the masked key extent to a multiple of 8, so unequal prompt lengths batch cleanly on cfg2. From 1.2 to 1.64 MP auto keeps cfg2 for bf16, fp8 and int8 checkpoints (Campaign K, 2026-10-14). Above 1.64 MP auto selects uly2, requalified on hardware 2026-08-21 for streams that divide the sequence-parallel degree exactly. A Chroma stream that does not divide it is padded and its pad rows are dropped from every attention call, so an odd prompt and a blank negative both reach uly2 instead of refusing. The two counts do not have to match; cfg2 is the path that pads and masks a mismatch. The shipped pair counts 100 and 28, both even on purpose: that exclusion has a full-sequence point only under Ulysses, so on ring or hybrid a padded stream stops with the waivable ring_pad card. The sharded kernel still refuses an effective attention mask, so send a masked or regional conditioning to cfg2 or to a one-GPU run. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. Expects Chroma1-HD-fp8mixed.safetensors in models/diffusion_models, t5xxl_fp8_e4m3fn_scaled.safetensors in models/text_encoders, and the Flux VAE, ae.safetensors, in models/vae. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
+              "Chroma 1 HD text to image at 1024x1024, 26 steps at cfg 3.5 with euler and the beta scheduler. Model Sampling AuraFlow (DGX Monarch) sets the shift to 1.0, as the ComfyUI workflow of the model's creator does; without it ComfyUI samples this family at a shift of about 3.16, which spends fewer steps on fine detail. topology=auto runs it on one Spark. On a configured pair below 1.2 MP with cfg above 1.0 it picks cfg2, a grant that covers bf16, fp8 and int8 checkpoints; 1024x1024 is 1.05 MP, so the shipped fp8 graph lands on cfg2. The negative is a real prompt: cfg-parallel pads the shorter side and masks the appended rows, aligning the masked key extent to a multiple of 8, so unequal prompt lengths batch cleanly on cfg2. From 1.2 to 1.64 MP auto keeps cfg2 for bf16, fp8 and int8 checkpoints (Campaign K, 2026-10-14). Above 1.64 MP auto selects uly2, requalified on hardware 2026-08-21 for streams that divide the sequence-parallel degree exactly. A Chroma stream that does not divide it is padded and its pad rows are dropped from every attention call, so an odd prompt and a blank negative both reach uly2 instead of refusing. The two counts do not have to match; cfg2 is the path that pads and masks a mismatch. The shipped pair counts 100 and 28, both even on purpose: that exclusion has a full-sequence point only under Ulysses, so on ring or hybrid a padded stream stops with the waivable ring_pad card. The sharded kernel still refuses an effective attention mask, so send a masked or regional conditioning to cfg2 or to a one-GPU run. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. Expects Chroma1-HD-fp8mixed.safetensors in models/diffusion_models, t5xxl_fp8_e4m3fn_scaled.safetensors in models/text_encoders, and the Flux VAE, ae.safetensors, in models/vae. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
             ]
           },
           {
@@ -1471,7 +1479,7 @@
             "outputs": [
               {
                 "links": [
-                  4
+                  2
                 ],
                 "name": "model",
                 "slot_index": 0,
@@ -1496,16 +1504,59 @@
             ]
           },
           {
+            "dgxm_widgets": {
+              "sampling": "flow",
+              "shift": 1.0
+            },
             "flags": {},
             "id": 4,
-            "inputs": [],
+            "inputs": [
+              {
+                "link": 2,
+                "name": "model",
+                "type": "DGXM_MODEL"
+              }
+            ],
             "mode": 0,
             "order": 3,
             "outputs": [
               {
                 "links": [
-                  2,
-                  3
+                  5
+                ],
+                "name": "model",
+                "slot_index": 0,
+                "type": "DGXM_MODEL"
+              }
+            ],
+            "pos": [
+              1371,
+              80
+            ],
+            "properties": {
+              "Node name for S&R": "DGXMonarchModelSamplingAuraFlow"
+            },
+            "size": [
+              351,
+              118
+            ],
+            "type": "DGXMonarchModelSamplingAuraFlow",
+            "widgets_values": [
+              1.0,
+              "flow"
+            ]
+          },
+          {
+            "flags": {},
+            "id": 5,
+            "inputs": [],
+            "mode": 0,
+            "order": 4,
+            "outputs": [
+              {
+                "links": [
+                  3,
+                  4
                 ],
                 "name": "CLIP",
                 "slot_index": 0,
@@ -1532,20 +1583,20 @@
           },
           {
             "flags": {},
-            "id": 5,
+            "id": 6,
             "inputs": [
               {
-                "link": 2,
+                "link": 3,
                 "name": "clip",
                 "type": "CLIP"
               }
             ],
             "mode": 0,
-            "order": 4,
+            "order": 5,
             "outputs": [
               {
                 "links": [
-                  5
+                  6
                 ],
                 "name": "CONDITIONING",
                 "slot_index": 0,
@@ -1570,20 +1621,20 @@
           },
           {
             "flags": {},
-            "id": 6,
+            "id": 7,
             "inputs": [
               {
-                "link": 3,
+                "link": 4,
                 "name": "clip",
                 "type": "CLIP"
               }
             ],
             "mode": 0,
-            "order": 5,
+            "order": 6,
             "outputs": [
               {
                 "links": [
-                  6
+                  7
                 ],
                 "name": "CONDITIONING",
                 "slot_index": 0,
@@ -1608,14 +1659,14 @@
           },
           {
             "flags": {},
-            "id": 7,
+            "id": 8,
             "inputs": [],
             "mode": 0,
-            "order": 6,
+            "order": 7,
             "outputs": [
               {
                 "links": [
-                  7
+                  8
                 ],
                 "name": "LATENT",
                 "slot_index": 0,
@@ -1651,35 +1702,35 @@
               "steps": 26
             },
             "flags": {},
-            "id": 8,
+            "id": 9,
             "inputs": [
               {
-                "link": 4,
+                "link": 5,
                 "name": "model",
                 "type": "DGXM_MODEL"
               },
               {
-                "link": 5,
+                "link": 6,
                 "name": "positive",
                 "type": "CONDITIONING"
               },
               {
-                "link": 6,
+                "link": 7,
                 "name": "negative",
                 "type": "CONDITIONING"
               },
               {
-                "link": 7,
+                "link": 8,
                 "name": "latent_image",
                 "type": "LATENT"
               }
             ],
             "mode": 0,
-            "order": 7,
+            "order": 8,
             "outputs": [
               {
                 "links": [
-                  8
+                  9
                 ],
                 "name": "LATENT",
                 "slot_index": 0,
@@ -1687,7 +1738,7 @@
               }
             ],
             "pos": [
-              1711,
+              1747,
               596
             ],
             "properties": {
@@ -1710,14 +1761,14 @@
           },
           {
             "flags": {},
-            "id": 9,
+            "id": 10,
             "inputs": [],
             "mode": 0,
-            "order": 8,
+            "order": 9,
             "outputs": [
               {
                 "links": [
-                  9
+                  10
                 ],
                 "name": "VAE",
                 "slot_index": 0,
@@ -1725,7 +1776,7 @@
               }
             ],
             "pos": [
-              1711,
+              1747,
               1130
             ],
             "properties": {
@@ -1742,25 +1793,25 @@
           },
           {
             "flags": {},
-            "id": 10,
+            "id": 11,
             "inputs": [
               {
-                "link": 8,
+                "link": 9,
                 "name": "samples",
                 "type": "LATENT"
               },
               {
-                "link": 9,
+                "link": 10,
                 "name": "vae",
                 "type": "VAE"
               }
             ],
             "mode": 0,
-            "order": 9,
+            "order": 10,
             "outputs": [
               {
                 "links": [
-                  10
+                  11
                 ],
                 "name": "IMAGE",
                 "slot_index": 0,
@@ -1768,7 +1819,7 @@
               }
             ],
             "pos": [
-              2051,
+              2087,
               596
             ],
             "properties": {
@@ -1783,16 +1834,16 @@
           },
           {
             "flags": {},
-            "id": 11,
+            "id": 12,
             "inputs": [
               {
-                "link": 10,
+                "link": 11,
                 "name": "images",
                 "type": "IMAGE"
               }
             ],
             "mode": 0,
-            "order": 10,
+            "order": 11,
             "outputs": [
               {
                 "links": [],
@@ -1802,7 +1853,7 @@
               }
             ],
             "pos": [
-              2391,
+              2427,
               596
             ],
             "properties": {
@@ -41346,7 +41397,7 @@
       }
     },
     {
-      "digest": "5d46ce8148878bb945fdb64f8d4b79829c2111d6f1cea5cc60890192a40d322a",
+      "digest": "2fe38091ff34ce7bc558019dd93e18b1e7ddc26831dcfa8a0dda4c9166f46475",
       "id": "workflow.dgx-monarch-qwen-image-t2i",
       "name": "dgx-monarch-qwen-image-t2i",
       "source": "example_workflows/dgx-monarch-qwen-image-t2i.json",
@@ -41579,7 +41630,7 @@
             "title": "DGX Monarch | Qwen-Image 2512 text to image",
             "type": "Note",
             "widgets_values": [
-              "Qwen-Image text to image at 1328x1328, 50 steps at cfg 4.0 with euler and simple: the base 2512 checkpoint is not guidance distilled, so cfg 4.0 is real CFG and the negative prompt steers, and a 20B model at this size for 50 steps is a long first render. There is no model sampling node here: the official ComfyUI example sets shift 3.1 through a multiplier 1.0 AuraFlow patch this repo has no node for, so the render runs the checkpoint's own shift of 1.15, the value the recorded legs ran. On a configured pair topology=auto picks cfg2 for an FP8 checkpoint from 1.2 to 1.77 MP (auto table row 68), which covers this 1328x1328 canvas: Campaign K (2026-10-14) read the base 2512 FP8 file on cfg2 bit-identical to one GPU and faster than Ulysses. Above 1.77 MP, and for other precisions from 1.2 MP, auto picks Ulysses, and below 1.2 MP it takes the generic uly2 fallback; docs/MODELS.md records Ulysses and cfg2 evidence for the base 2512 FP8 file. Qwen-Image-Edit 2511 is out of scope, and under Ulysses the sharded forward refuses any render that carries a text attention mask. Auto keeps the Init node's attention kernel on this family and does not switch it to SAGE: on this graph SAGE under Ulysses read 1-step NRMS 0.162 against one GPU in the September 2026 campaign, over the 0.10 limit. An explicit SAGE choice still runs as selected and needs sageattention on every worker, because a first configure that cannot import it raises instead of falling back. This canvas is the official one, and at 1328 square it patchifies to 83 by 83 image tokens, an odd 6889. Under pure Ulysses the pad row of that odd stream is dropped from attention: on 2026-10-06 uly2 matched the single-GPU output exactly at 1328 and at 1024. 1024 square gives 64 by 64, an even 4096, and is the canvas the row's fresh run used. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. Expects qwen_image_2512_fp8_e4m3fn.safetensors in models/diffusion_models, qwen_2.5_vl_7b_fp8_scaled.safetensors in models/text_encoders, and qwen_image_vae.safetensors in models/vae. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
+              "Qwen-Image text to image at 1328x1328, 50 steps at cfg 4.0 with euler and simple: the base 2512 checkpoint is not guidance distilled, so cfg 4.0 is real CFG and the negative prompt steers, and a 20B model at this size for 50 steps is a long first render. There is no model sampling node here: the official ComfyUI example sets shift 3.1, which Model Sampling AuraFlow (DGX Monarch) can do, but the render runs the checkpoint's own shift of 1.15, the value the recorded legs ran. On a configured pair topology=auto picks cfg2 for an FP8 checkpoint from 1.2 to 1.77 MP (auto table row 68), which covers this 1328x1328 canvas: Campaign K (2026-10-14) read the base 2512 FP8 file on cfg2 bit-identical to one GPU and faster than Ulysses. Above 1.77 MP, and for other precisions from 1.2 MP, auto picks Ulysses, and below 1.2 MP it takes the generic uly2 fallback; docs/MODELS.md records Ulysses and cfg2 evidence for the base 2512 FP8 file. Qwen-Image-Edit 2511 is out of scope, and under Ulysses the sharded forward refuses any render that carries a text attention mask. Auto keeps the Init node's attention kernel on this family and does not switch it to SAGE: on this graph SAGE under Ulysses read 1-step NRMS 0.162 against one GPU in the September 2026 campaign, over the 0.10 limit. An explicit SAGE choice still runs as selected and needs sageattention on every worker, because a first configure that cannot import it raises instead of falling back. This canvas is the official one, and at 1328 square it patchifies to 83 by 83 image tokens, an odd 6889. Under pure Ulysses the pad row of that odd stream is dropped from attention: on 2026-10-06 uly2 matched the single-GPU output exactly at 1328 and at 1024. 1024 square gives 64 by 64, an even 4096, and is the canvas the row's fresh run used. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. Expects qwen_image_2512_fp8_e4m3fn.safetensors in models/diffusion_models, qwen_2.5_vl_7b_fp8_scaled.safetensors in models/text_encoders, and qwen_image_vae.safetensors in models/vae. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
             ]
           },
           {

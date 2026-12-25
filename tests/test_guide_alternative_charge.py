@@ -43,6 +43,7 @@ _OUTPUTS = {
     "DGXMonarchBasicScheduler": ("SIGMAS",),
     "DGXMonarchModelSamplingMiniMaxH3": (MODEL_TYPE,),
     "DGXMonarchModelSamplingDiscrete": (MODEL_TYPE,),
+    "DGXMonarchModelSamplingAuraFlow": (MODEL_TYPE,),
     "ModelSamplingSD3": ("MODEL",),
     "SomeoneElsesModelPreview": (MODEL_TYPE, "IMAGE"),
 }

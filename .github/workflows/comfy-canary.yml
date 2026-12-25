@@ -97,6 +97,7 @@ on:
       - "tests/test_h3_ring_pad_preflight.py"
       - "tests/test_h3_sigma_shift_comfy.py"
       - "tests/test_discrete_sampling_comfy.py"
+      - "tests/test_aura_flow_sampling_comfy.py"
       # Both H3 files above read the ComfyUI version through it, and every real-ComfyUI
       # test and canary script resolves COMFYUI_DIR / COMFY_DIR through checkout_dir_helpers.py.
       - "tests/checkout_dir_helpers.py"
@@ -677,14 +678,14 @@ jobs:
         run: >-
           pytest -q tests/test_h3_sigma_shift_comfy.py tests/test_p_h3_image_comfy_exactness.py
           tests/test_h3_head_form_comfy.py tests/test_h3_sharded_masked_rows_comfy.py
-      # Model Sampling Discrete (DGX Monarch) applies ComfyUI's node on the
+      # Model Sampling AuraFlow and Model Sampling Discrete (DGX Monarch) apply ComfyUI's node on the
       # render clone, and CogVideoX samples a known answer with it and noise
       # without it. A red "without the node" test means ComfyUI corrected its class.
       - name: Model Sampling Discrete carrier and CogVideoX sampling vs comfy master (CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           COMFYUI_DIR: ../ComfyUI
-        run: pytest -q tests/test_discrete_sampling_comfy.py
+        run: pytest -q tests/test_discrete_sampling_comfy.py tests/test_aura_flow_sampling_comfy.py
       # MiniMax-H3-Image (ComfyUI 0.45.0): the sharded forward against stock at
       # world 1 and through the threaded two-rank harness, pad rows excluded.
       - name: MiniMax-H3-Image sharded forward vs comfy master (CPU)
@@ -872,6 +873,7 @@ jobs:
           tests/test_custom_guidance_comfy.py
           tests/test_h3_sigma_shift_comfy.py
           tests/test_discrete_sampling_comfy.py
+          tests/test_aura_flow_sampling_comfy.py
           tests/test_p_h3_image_comfy_exactness.py
           tests/test_h3_head_form_comfy.py
           tests/test_h3_sharded_masked_rows_comfy.py
