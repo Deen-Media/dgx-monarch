@@ -11970,3 +11970,16 @@ itself once a ComfyUI release scales the input. A header the driver cannot
 read passes unchecked. CPU tests sample ComfyUI's own CogVideoX class over a
 model whose right answer is known (`tests/test_discrete_sampling_comfy.py`).
 No other family dgx-monarch supports uses that class.
+
+**A CogVideoX 1.5 image to video clip follows its start image weakly:** the
+vendor trained the 1.5 image-to-video weights on a start latent divided by the
+VAE's scale factor 0.7 (`invert_scale_latents` in the checkpoint's VAE
+configuration). ComfyUI multiplies by 0.7, so with Instruct Pix To Pix
+Conditioning the model gets the start image 2.04 times too weak, in stock
+ComfyUI too. DGX Monarch leaves ComfyUI's result as it is, so a saved graph with that
+node keeps the weak start image. The template now uses VAE Encode,
+LatentMultiply at 2.04 and Hunyuan Latent Refiner in its place; open it again or
+rewire the graph that way. The factor belongs to the 1.5 image-to-video weights
+alone. The CogVideoX 1.0 image-to-video weights and the Fun 1.5 inpaint weights
+use the plain factor, so set LatentMultiply to 1.0 for them; nothing checks
+this for you. The effect on the picture has not been measured on hardware yet.

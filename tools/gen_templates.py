@@ -3913,11 +3913,16 @@ TEMPLATES = {
              "50 steps at cfg 6.0. " + COGVIDEO_SAMPLING + "Point Load Image at your own first frame; the "
              "shipped filename is a placeholder, and Image Scale puts it on the "
              "latent canvas before the VAE sees it. Comfy ships no CogVideoX image "
-             "node, so the bridge is the stock Instruct Pix To Pix Conditioning "
-             "node: it encodes that one frame into both conditionings as the concat "
-             "latent, and the model zero pads it to the length of the clip, as the "
-             "vendor pipeline does. Its LATENT output stays unwired because it is "
-             "one frame of zeros; Empty Hunyuan Latent Video builds the real canvas. "
+             "node, so the bridge is VAE Encode, LatentMultiply and the stock Hunyuan "
+             "Latent Refiner, which only puts that one encoded frame into both "
+             "conditionings as the concat latent; the model zero pads it to the length "
+             "of the clip, as the vendor pipeline does. This model ignores the "
+             "refiner's noise_augmentation, and its LATENT output stays unwired: Empty "
+             "Hunyuan Latent Video builds the real canvas. LatentMultiply is at 2.04 "
+             "because the 1.5 image to video weights were trained on a start image "
+             "divided by the VAE's scale factor 0.7, and ComfyUI multiplies by it. Set "
+             "it to 1.0 for CogVideoX 1.0 image to video or Fun inpaint weights "
+             "(docs/TROUBLESHOOTING.md #160). "
              "An unwired image turns the render into text to video without an "
              "error. The 1.5 image to video card asks for the short side at 768 and "
              "the long side between 768 and 1360 and divisible by 16, and the latent "
@@ -3974,21 +3979,28 @@ TEMPLATES = {
              "widgets": {"vae_name": "cogvideox_vae_bf16.safetensors"}},
             {"key": "image", "type": "LoadImage", "pos": (0, 5),
              "widgets": {"image": "example.png", "upload": "image"}},
-            # Instruct Pix To Pix Conditioning crops to a multiple of 8 but never
-            # resizes, so the pixels are put on the canvas here instead of letting
-            # concat_cond resize the encoded latent.
+            # VAE Encode never resizes, so the pixels are put on the canvas here
+            # instead of letting concat_cond resize the encoded latent.
             {"key": "scale", "type": "ImageScale", "pos": (1, 5),
              "widgets": {"upscale_method": "lanczos", "width": 1360, "height": 768,
                          "crop": "center"},
              "wire": {"image": ("image", 0)}},
-            # This is the only stock node that sets concat_latent_image from a
-            # plain image with no mask. The CogVideoX VAE is 3D, so one image
-            # encodes to a one-frame latent and CogVideoX.concat_cond zero pads it
-            # to the clip.
-            # Slot 2 (its own latent) is one frame of zeros and stays unwired.
-            {"key": "i2v", "type": "InstructPixToPixConditioning", "pos": (2, 2),
+            # The CogVideoX VAE is 3D, so one image encodes to a one-frame latent
+            # and CogVideoX.concat_cond zero pads it to the clip.
+            {"key": "enc", "type": "VAEEncode", "pos": (2, 5),
+             "wire": {"pixels": ("scale", 0), "vae": ("vae", 0)}},
+            # The 1.5 image-to-video weights expect the start latent divided by the
+            # VAE's scale factor (invert_scale_latents in the vendor's vae/config.json),
+            # and concat_cond multiplies by it: 1 / 0.7**2 = 2.0408, in the widget's
+            # steps 2.04.
+            {"key": "gain", "type": "LatentMultiply", "pos": (2, 6),
+             "widgets": {"multiplier": 2.04}, "wire": {"samples": ("enc", 0)}},
+            # The stock node that sets concat_latent_image from a latent with no
+            # mask. Slot 2 (a 32-channel latent of zeros) stays unwired.
+            {"key": "i2v", "type": "HunyuanRefinerLatent", "pos": (2, 2),
+             "widgets": {"noise_augmentation": 0.0},
              "wire": {"positive": ("pos", 0), "negative": ("neg", 0),
-                      "vae": ("vae", 0), "pixels": ("scale", 0)}},
+                      "latent": ("gain", 0)}},
             {"key": "latent", "type": "EmptyHunyuanLatentVideo", "pos": (2, 4),
              "widgets": {"width": 1360, "height": 768, "length": 45,
                          "batch_size": 1}},

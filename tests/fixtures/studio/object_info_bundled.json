@@ -2856,6 +2856,60 @@
   "name": "GetVideoComponents",
   "python_module": "comfy_extras.nodes_video"
  },
+ "HunyuanRefinerLatent": {
+  "input": {
+   "required": {
+    "positive": [
+     "CONDITIONING",
+     {}
+    ],
+    "negative": [
+     "CONDITIONING",
+     {}
+    ],
+    "latent": [
+     "LATENT",
+     {}
+    ],
+    "noise_augmentation": [
+     "FLOAT",
+     {
+      "advanced": true,
+      "default": 0.1,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.01
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "positive",
+    "negative",
+    "latent",
+    "noise_augmentation"
+   ]
+  },
+  "output": [
+   "CONDITIONING",
+   "CONDITIONING",
+   "LATENT"
+  ],
+  "output_is_list": [
+   false,
+   false,
+   false
+  ],
+  "output_name": [
+   "positive",
+   "negative",
+   "latent"
+  ],
+  "output_node": false,
+  "name": "HunyuanRefinerLatent",
+  "python_module": "comfy_extras.nodes_hunyuan"
+ },
  "Ideogram4Scheduler": {
   "input": {
    "required": {
@@ -3181,54 +3235,6 @@
   "output_node": false,
   "name": "ImageToMask",
   "python_module": "comfy_extras.nodes_mask"
- },
- "InstructPixToPixConditioning": {
-  "input": {
-   "required": {
-    "positive": [
-     "CONDITIONING",
-     {}
-    ],
-    "negative": [
-     "CONDITIONING",
-     {}
-    ],
-    "vae": [
-     "VAE",
-     {}
-    ],
-    "pixels": [
-     "IMAGE",
-     {}
-    ]
-   }
-  },
-  "input_order": {
-   "required": [
-    "positive",
-    "negative",
-    "vae",
-    "pixels"
-   ]
-  },
-  "output": [
-   "CONDITIONING",
-   "CONDITIONING",
-   "LATENT"
-  ],
-  "output_is_list": [
-   false,
-   false,
-   false
-  ],
-  "output_name": [
-   "positive",
-   "negative",
-   "latent"
-  ],
-  "output_node": false,
-  "name": "InstructPixToPixConditioning",
-  "python_module": "comfy_extras.nodes_ip2p"
  },
  "JoinImageWithAlpha": {
   "input": {

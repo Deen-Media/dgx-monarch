@@ -18444,7 +18444,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "70024d2439867bcef7b76d7c0718972e0a6315546b04b66f552795fa13bd80c4",
+      "digest": "8f874a9751c0869464db57d99a53eaf62ea0b2006855c351a23ca3fe3c79edbc",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-cogvideox-i2v",
       "interfaces": {

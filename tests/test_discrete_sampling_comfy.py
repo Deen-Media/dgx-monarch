@@ -12,7 +12,10 @@ the driver's question about ComfyUI's class to that class.
 from __future__ import annotations
 
 import inspect
+import itertools
+import json
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -61,13 +64,19 @@ def comfy():
             import comfy.sample as sample
             import comfy.samplers as samplers
             import comfy.supported_models as supported_models
+            import comfy_extras.nodes_hunyuan as nodes_hunyuan
+            import comfy_extras.nodes_ip2p as nodes_ip2p
+            import comfy_extras.nodes_post_processing  # noqa: F401  (nodes_latent alone is a circular import)
+            nodes_latent = sys.modules["comfy_extras.nodes_latent"]
             import comfy_extras.nodes_model_advanced as nodes_model_advanced
             import comfy_extras.nodes_void as nodes_void
         finally:
             sys.argv = argv_before
         yield SimpleNamespace(
             model_base=model_base, model_patcher=model_patcher, model_sampling=model_sampling,
-            sample=sample, samplers=samplers, void=nodes_void, supported_models=supported_models, node=nodes_model_advanced.ModelSamplingDiscrete)
+            sample=sample, samplers=samplers, void=nodes_void, supported_models=supported_models,
+            node=nodes_model_advanced.ModelSamplingDiscrete, start_image=nodes_hunyuan.HunyuanRefinerLatent,
+            multiply=nodes_latent.LatentMultiply, pix2pix=nodes_ip2p.InstructPixToPixConditioning)
     finally:
         gone = [name for name, module in list(sys.modules.items())
                 if _is_comfy_module(name) or (comfy_dir is not None and from_checkout(module, comfy_dir))]
@@ -275,3 +284,37 @@ def test_the_worker_clone_carries_what_a_stock_graph_gets(comfy, name, zsnr):
     # The next render without the node gets the model's own object back.
     assert resident.get_model_object("model_sampling") is before
     assert sampling.model_sampling_render_clone(resident, None).get_model_object("model_sampling") is before
+
+
+def _start_latent_at_the_model(comfy, conditioning):
+    """What CogVideoX.concat_cond hands a model with 16 extra channels."""
+    resident = _resident(comfy)
+    resident.model.diffusion_model.in_channels = 32
+    return resident.model.concat_cond(noise=torch.zeros(1, 16, 12, 6, 8), device=torch.device("cpu"),
+                                      concat_latent_image=conditioning[0][1]["concat_latent_image"].clone())
+
+
+def test_the_image_template_gives_the_start_image_the_size_the_weights_expect(comfy):
+    """The vendor divides the start latent by 0.7 for the 1.5 image-to-video weights; ComfyUI multiplies."""
+    graph = json.loads((Path(__file__).resolve().parents[1] / "example_workflows"
+                        / "dgx-monarch-cogvideox-i2v.json").read_text())
+    nodes = {node["type"]: node for node in graph["nodes"]}
+    links = {link[0]: (link[1], link[3], link[4]) for link in graph["links"]}
+    chain = ["VAEEncode", "LatentMultiply", "HunyuanRefinerLatent", "DGXMonarchKSampler"]
+    for source, target in itertools.pairwise(chain):
+        assert any(link[:2] == (nodes[source]["id"], nodes[target]["id"]) for link in links.values()), target
+    multiplier, = nodes["LatentMultiply"]["widgets_values"]
+    augmentation, = nodes["HunyuanRefinerLatent"]["widgets_values"]
+
+    encoded = torch.randn(1, 16, 1, 6, 8, generator=torch.Generator().manual_seed(0))
+    text = [[torch.zeros(1, 4, 8), {}]]
+    scaled = comfy.multiply.execute({"samples": encoded}, multiplier).result[0]
+    positive, negative, _ = comfy.start_image.execute(text, text, scaled, augmentation).result
+    for side in (positive, negative):
+        got = _start_latent_at_the_model(comfy, side)
+        assert torch.allclose(got[:, :, :1], encoded / 0.7, rtol=1e-3)
+        assert not got[:, :, 1:].any()
+
+    vae = SimpleNamespace(encode=lambda _pixels: encoded)
+    weak = comfy.pix2pix.execute(text, text, torch.zeros(1, 48, 64, 3), vae).result[0]
+    assert torch.allclose(_start_latent_at_the_model(comfy, weak)[:, :, :1], encoded * 0.7)
