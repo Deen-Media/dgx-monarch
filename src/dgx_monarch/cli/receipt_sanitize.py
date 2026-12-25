@@ -46,10 +46,12 @@ _EXCEPTION_REPR = re.compile(
     r"\b[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Failure)\s*\([^)]*\)"
 )
 _IP_CANDIDATE = re.compile(
-    # An IPv4 address may stand before a port, a colon or the end of a sentence, and after a colon or an ellipsis.
-    r"(?<!\d)(?<!\d\.)\d{1,3}(?:\.\d{1,3}){3}(?!\d|\.\d)|"
-    r"(?<![0-9A-Fa-f:.])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,}"
-    r"(?:%[A-Za-z0-9_.-]+)?(?![0-9A-Fa-f:.])"
+    # An IPv4 address may stand before a port, a colon, a date or the end of a sentence, and after a colon or
+    # an ellipsis.
+    r"(?<!\d)(?<!\d\.)\d{1,3}(?:\.\d{1,3}){3}(?!\d|\.\d{1,3}(?!\d))|"
+    # An IPv6 address may too. Its last group can be a port, so it may have five digits here.
+    r"(?<![0-9A-Fa-f:])(?<!\d\.)[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,5}){2,}"
+    r"(?:%[A-Za-z0-9_.-]+|(?![0-9A-Fa-f:]|(?:\.\d{1,3}){3}))"
 )
 _SAFE_DOTTED = frozenset({
     "dgx_monarch.cli", "torch.bfloat16", "torch.float16", "torch.float32", "torch.nn",
@@ -76,13 +78,20 @@ def _is_safe_dotted(candidate: str) -> bool:
 
 def _redact_ip(match: re.Match[str]) -> str:
     candidate = match.group(0)
-    try:
-        address = ipaddress.ip_address(candidate.split("%", 1)[0])
-    except ValueError:
-        return candidate
-    if address.version == 4 and (address.is_loopback or address.is_unspecified):
-        return candidate  # every host has these, so they name none
-    return "[network identity redacted]"
+    text = candidate.partition("%")[0]
+    before = ":" if text.startswith(":") and not text.startswith("::") else ""  # as in "tcp:" and an address
+    text = text[len(before):]
+    # The whole, or what stands before a colon, a port, or a port and a colon.
+    shorter = text.rpartition(":")[0]
+    for shown in (text, shorter, shorter.rpartition(":")[0]):
+        try:
+            address = ipaddress.ip_address(shown)
+        except ValueError:
+            continue
+        if address.is_loopback or address.is_unspecified:
+            return candidate  # every host has these, so they name none
+        return f"{before}[network identity redacted]{text[len(shown):]}"
+    return candidate
 
 
 def _names_file(match: re.Match[str], labels: list[str]) -> bool:
