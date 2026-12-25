@@ -1313,7 +1313,9 @@ TEMPLATES = {
              "widgets": {"topology": "auto", "mode": "auto", "auto_gate": "first_use"}},
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
              "Krea 2 text to image at 1536x1536 through the turbo checkpoint: 8 steps "
-             "at cfg 1.0 with euler_cfg_pp. topology=auto runs it on one Spark and "
+             "at cfg 1.0 with euler_cfg_pp. ComfyUI's own Krea 2 graph samples with "
+             "plain euler. euler_cfg_pp still guides at cfg 1.0, so the same seed "
+             "gives another picture here. topology=auto runs it on one Spark and "
              "splits it across the pair once a cluster.toml is configured. On a pair "
              "auto picks cfg2 for this graph: auto table row 15 covers an fp8 or "
              "bf16 checkpoint from 1.2 to 2.36 MP, and euler_cfg_pp keeps the "
@@ -1592,7 +1594,10 @@ TEMPLATES = {
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
              "Wan 2.1 text to video at 832x480, 81 frames (about 5 s at 16 fps), "
              "20 steps at cfg 5.0 with uni_pc, the solver both official Wan 2.1 "
-             "sources use. auto splits the token sequence, not the CFG batch, on "
+             "sources use. Wan's own defaults for this 14B checkpoint are 50 steps "
+             "and shift 5.0; this graph runs 20 steps at shift 8.0, the shift of "
+             "ComfyUI's graph for the 1.3B checkpoint. "
+             "auto splits the token sequence, not the CFG batch, on "
              "this family (docs/MODELS.md) and runs the same graph on one Spark "
              "when no cluster.toml is configured. The SD3 sampling shift is render "
              "math on the resident model, so it goes through Model Sampling SD3 "
@@ -2340,7 +2345,10 @@ TEMPLATES = {
              "shift node. The vendor demo runs flow shift 5.0 with UniPC and APG "
              "guidance, and this graph reproduces neither, so change the widget "
              "only to try that shift. The negative prompt is an English rendering "
-             "of the vendor default, not a string the vendor published. For the "
+             "of the vendor default, not a string the vendor published. The prompt "
+             "starts with the fixed task sentence that ComfyUI's own Bernini graphs "
+             "put before every prompt; keep it, with no space after it, when you "
+             "write your own. For the "
              "six-step preview recipe, add Load LoRA (DGX Monarch) with "
              "lightx2v_T2V_14B_cfg_step_distill_v2_lora_rank64_bf16.safetensors from "
              "models/loras at 3.0 on the high expert and 1.5 on the low one, set "
@@ -2376,7 +2384,9 @@ TEMPLATES = {
              "widgets": {"clip_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
                          "type": "wan"}},
             {"key": "pos", "type": "CLIPTextEncode", "pos": (1, 2),
-             "widgets": {"text": "Day time, side lighting, medium shot, center "
+             "widgets": {"text": "You are a helpful assistant specialized in "
+                                 "text-to-video generation."
+                                 "Day time, side lighting, medium shot, center "
                                  "composition. A large, fluffy white polar bear sits "
                                  "upright on a snowbank, holding a brown wooden "
                                  "acoustic guitar. The bear's thick furry right paw "
@@ -3550,7 +3560,10 @@ TEMPLATES = {
              "on 2026-10-06 this graph's uly2 render matched the single-GPU output exactly. "
              "The negative comes from Conditioning Zero Out instead of an empty text "
              "encode, which keeps the two conditionings the same length, so an "
-             "explicit cfg2 preset splits one batched call. A real negative of "
+             "explicit cfg2 preset splits one batched call. The vendor's own code "
+             "encodes an empty prompt for the negative instead, and runs 50 steps. "
+             "Conditioning Zero Out leaves the glyph tokens of quoted words in the "
+             "negative, so guidance does not strengthen those words. A real negative of "
              "another length, with quoted text or without, runs on cfg2 too: each "
              "Spark runs one of the two prompts whole. That way has CPU tests and "
              "no hardware reading. Put any words you want rendered in "
