@@ -301,6 +301,7 @@ class _Route:
         self._h3_hook: Any = None
         self._h3_temporal: Any = None
         self._before: Any = None  # the decoder as it was when its weights were digested
+        self._again: Any = None  # what a pass that ended with an error changed in it, until this driver has repeated it
 
     def note(self, why: str) -> None:
         if why not in self._notes:
@@ -402,6 +403,7 @@ class _Route:
                                 max_wait_s=self._wait_s(), check_interrupt=_interrupt)
         if not self._reviewed(MULTIDIM, original, arguments["function"]):
             return original(**arguments)
+        result = None  # and stays so when the pass failed and this driver repeats it
         with self._pumps(board, MULTIDIM, inputs, output_dtype, shapes.__getitem__, output_dtype, source):
             result = original(**{**arguments, "function": replay})
         self._broken(replay)
@@ -467,6 +469,7 @@ class _Route:
         if live is not saved:
             self.note("the driver MiniMax H3 decode_temporal method changed before dispatch")
             return original(z, output_buffer)
+        result = None  # as in split_multidim
         try:
             with instance_attribute(fsm, "_adaptive_decode", replay), \
                     self._pumps(board, H3_CHUNK, inputs, None, shapes.__getitem__, None, source):

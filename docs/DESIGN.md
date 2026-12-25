@@ -2328,9 +2328,9 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   `dataclasses.make_dataclass`, is read by the names of its methods, and a
   lambda has none. And a write from outside the decoder's code, by another
   thread or process, leaves no trace in it. No decoder that splits does any
-  of these in ComfyUI 0.45.0 or 0.50.0. The driver compares its decoder
-  before and after its own test piece, below, and so finds such a write in
-  that piece, but for the kinds named there.
+  of these in ComfyUI 0.45.0 or 0.50.0. Driver and Worker compare the decoder
+  before and after they decode, below, and so find such a write, but for the
+  kinds named there.
 
   A function from outside ComfyUI, torch and the few libraries the census
   trusts is never compared: it keeps the decode on the driver
@@ -2651,20 +2651,33 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   old weights, whose memory ComfyUI may want back. If the decoder is as
   before, the tiles split like a first pass, with a new digest of the
   weights. If it changed itself or a weight was moved, no Worker is asked in
-  the rest of that decode.
+  the rest of that decode. ComfyUI alone would start the tiles from the
+  decoder as its own failed pass left it, and this driver has decoded only a
+  part of that pass. So after a change it gives the decoder back what it held
+  and repeats the pass alone. The error of that second run, if there is one,
+  goes to ComfyUI. A cancel ends the decode at once and nothing is repeated.
+  If a Worker decoded a part of that pass, the driver's decoder goes back to
+  what it was before the pass, which is not always the state that ComfyUI
+  alone would leave.
+
+  A unit after the piece can be the first to change the decoder. So a Worker
+  compares its decoder in the same way around each unit, and declines a unit
+  that changed it. The driver decodes that unit, and compares its own decoder
+  after the last one. When a unit changed it, the driver gives it back what
+  it held and decodes every unit again.
 
   The comparison copies the buffers only. For the largest VAE that splits,
   MiniMax H3's with 4.8 GiB of weights and 8 KiB of buffers, one takes less
-  than 10 ms on a DGX Spark's CPU. A copy of every weight would take half a
-  second or more and 4.8 GiB of memory.
+  than 10 ms on a DGX Spark's CPU, and a Worker pays it for every unit. A copy
+  of every weight would take half a second or more and 4.8 GiB of memory.
 
   Two kinds of write remain that neither the census nor this comparison sees.
   One of the six kinds above can write new values into a weight where it
   lies. The decode under way is not protected against that. The next split is
   declined, because the driver's weights no longer match the file that a
   Worker loads. After such a write on a Worker only, its next test piece can
-  show it. And one of them can write in a unit after the piece, in the pass
-  where that happens first.
+  show it. And a unit on the driver can make a change that a later unit on
+  the driver takes back.
 
   Two machines with equal hardware, driver and software are expected to give
   equal bits here, as they must for the units. The CPU tests do not show it

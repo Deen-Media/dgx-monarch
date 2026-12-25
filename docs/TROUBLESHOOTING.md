@@ -10869,6 +10869,15 @@ The WARNING names the rank and its first cause:
   unit again`: something in the ComfyUI process, such as a custom node,
   replaced a function, a setting or a hook the decoder uses during this
   decode. The picture is the driver's own decode after the change.
+- `the decoder changed its own buffer <name> while the decode ran, so this
+  driver decodes every unit again`, or `weight <name>` or `part <name>`: the
+  decoder did that while the driver decoded a unit. The driver put it back
+  first, so the picture is the one that ComfyUI alone gives. `the decoder's
+  weight <name> was moved in memory while the decode ran` says that only its
+  place changed, as when ComfyUI makes room; it stays there.
+- `the decoder changed its own buffer <name> while it decoded a unit`, or
+  `weight <name>` or `part <name>`: the same on a Worker. It put that back and
+  sent nothing, and the driver decodes that unit.
 - `its test piece differs from this driver's`: before its first unit a Worker
   decodes a small piece of fixed noise that the driver decodes too, and here
   the two results were not equal bit for bit. That Worker gets no unit; the

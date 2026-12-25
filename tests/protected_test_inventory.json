@@ -4321,6 +4321,7 @@
       "test_the_query_split_equals_one_dense_composite_mask": "ea3baaf7b201d273"
     },
     "tests/test_vae_decode_split_comfy.py": {
+      "test_a_cancel_in_an_h3_decoder_that_changes_itself_ends_the_decode_at_once": "560931cc52e9f517",
       "test_a_decode_that_starts_at_exit_stays_here_unlogged": "2be6bfa611fea92f",
       "test_a_decode_under_way_at_exit_decodes_here_and_logs_nothing": "3889d36dff20249b",
       "test_a_failing_rank_falls_back_with_the_stock_bytes": "4dd34011d9713b03",
@@ -4330,7 +4331,7 @@
       "test_a_tight_reply_budget_keeps_the_stock_bytes_and_its_bound": "0e583bf8b31066ab",
       "test_a_vae_compute_dtype_clone_stays_on_the_driver": "5f9dab40cbf8d809",
       "test_a_wrong_size_reply_is_refused_before_the_stock_blend": "96966b3d98a2c7c8",
-      "test_an_h3_decode_that_goes_on_in_tiles_after_the_memory_ran_out": "3967b32ac6bfdb40",
+      "test_an_h3_decode_that_goes_on_in_tiles_after_the_memory_ran_out": "058a4c2427bf25ee",
       "test_an_h3_decoder_that_changes_itself_gives_the_picture_of_comfyui_alone": "dca745de200060d3",
       "test_h3_chunked_decode_split_is_byte_identical": "6b0246267dede243",
       "test_h3_still_and_a_failing_rank_keep_the_stock_bytes": "709d8333ad4639e0",
@@ -4348,6 +4349,7 @@
       "test_a_one_pass_minimax_h3_vae_declines_a_chunk": "957af58e07bd93fe",
       "test_a_poisoned_context_declines_and_a_failed_decode_is_probed": "d9d9ff6e8643389e",
       "test_a_teardown_that_releases_models_drops_the_decode_vae": "91039ba17405b394",
+      "test_a_unit_that_changes_the_decoder_is_declined_and_leaves_it_as_it_was": "9bdebd21e59f5c93",
       "test_a_unit_that_does_not_fit_is_declined": "1b3fadf772f744e5",
       "test_a_unit_that_fits_once_the_idle_pool_is_empty_is_decoded": "e5441dcf6fb90e41",
       "test_a_unit_this_rank_cannot_decode_is_declined_not_raised": "a89500d16983152a",

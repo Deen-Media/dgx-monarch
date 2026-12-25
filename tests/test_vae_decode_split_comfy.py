@@ -638,13 +638,14 @@ class _Full:
     ``change`` is what the decoder does to itself after each tile.
     """
 
-    def __init__(self, comfy, chunk, change=lambda fsm: None):
+    def __init__(self, comfy, chunk, change=lambda fsm: None, error=torch.OutOfMemoryError):
         self.mm, self.fsm, self.chunk = comfy.sd.model_management, _h3(comfy), chunk
-        self.full, self.part = chunk is not None, 0
+        self.full, self.part, self.ended = chunk is not None, 0, 0
         fsm, pixels, finalize = self.fsm, self.fsm._decode_pixels, self.fsm._finalize_pixels
         fsm.scale = torch.nn.Linear(1, 1, bias=False).requires_grad_(False)
         fsm.scale.weight.fill_(0.5)
         fsm.register_buffer("counter", torch.zeros(()))
+        fsm.register_buffer("spare", torch.zeros(1))
 
         def decode(z):
             out = pixels(z) * fsm.scale.weight.float() + fsm.counter
@@ -654,8 +655,8 @@ class _Full:
         def written(part):  # ComfyUI's loop calls it for each chunk, whoever decoded that
             self.part += 1
             if self.full and self.part > self.chunk:
-                self.part = 0
-                raise torch.OutOfMemoryError("no room")
+                self.part, self.ended = 0, self.ended + 1
+                raise error("no room")
             return finalize(part)
 
         fsm._decode_pixels, fsm._finalize_pixels = decode, written
@@ -676,11 +677,13 @@ H3_CHANGES = {
     "nothing": lambda fsm: None,
     "buffer counter": lambda fsm: fsm.counter.add_(0.01),
     "weight scale.weight": lambda fsm: fsm.scale.half(),
+    "buffer spare": lambda fsm: fsm.spare.untyped_storage().resize_(0),  # it cannot be given back, and no picture needs it
     "a move": lambda fsm: setattr(fsm.scale.weight, "data", fsm.scale.weight.data.clone()),
 }
 
 
-@pytest.mark.parametrize("change, chunk", [("nothing", "last"), ("a move", "last"), *((change, "first") for change in H3_CHANGES)])
+@pytest.mark.parametrize("chunk", ["first", "last"])
+@pytest.mark.parametrize("change", H3_CHANGES)
 def test_an_h3_decode_that_goes_on_in_tiles_after_the_memory_ran_out(comfy, ranks, monkeypatch, change, chunk):
     """The tiles split too, unless the decoder is no longer the one that the Worker has. The picture is always ComfyUI's."""
     from torch.multiprocessing.reductions import StorageWeakRef
@@ -712,6 +715,23 @@ def test_an_h3_decode_that_goes_on_in_tiles_after_the_memory_ran_out(comfy, rank
         return
     said = "the decoder's weight scale.weight was moved in memory" if change == "a move" else f"the decoder changed its own {change}"
     assert route.record.reason.startswith(f"{said} in a pass that ended with an error")
+    assert any("decodes every unit again" in line for line in route.record.failures) is (
+        chunk == "last" and change not in ("a move", "buffer spare"))
+
+
+def test_a_cancel_in_an_h3_decoder_that_changes_itself_ends_the_decode_at_once(comfy, ranks, monkeypatch):
+    """No chunk is decoded again for a picture that nobody wants, and the next decode finds the decoder as this one did."""
+    from vae_decode_witness import h3_example
+
+    cancel, chunks = comfy.sd.model_management.InterruptProcessingException, _h3(comfy)._decode_temporal_chunks(27)[1]
+    driver, worker = _Full(comfy, chunks - 1, H3_CHANGES["buffer counter"], error=cancel), _Full(comfy, None).fsm
+    simulated = ranks(_Ranks(lambda window: type(worker)._adaptive_decode(worker, window)))
+    route = _route(SimpleNamespace(first_stage_model=driver.fsm), H3_CHUNK, [1])
+    h3_example(monkeypatch, route.vae, simulated)
+    driver.fsm.arm_slow_first()
+    with torch.inference_mode(), pytest.raises(cancel):
+        route.run(lambda: driver.decode(torch.randn(1, 24, 27, 6, 7)))
+    assert simulated.seen and driver.ended == 1 and not driver.fsm.counter
 
 
 def test_h3_still_and_a_failing_rank_keep_the_stock_bytes(comfy, ranks, monkeypatch):

@@ -264,6 +264,9 @@ CHANGES = {
 # The test piece is 16 latents wide and high here, and no unit is. The first unit, which the driver decodes, is in every case.
 WHEN = {
     "always": lambda latent: True,
+    "for a unit": lambda latent: latent.shape[-2:] != (16, 16),
+    "for a larger unit": lambda latent: latent.shape[-1] > 16,
+    "for some values": lambda latent: latent.sum() > 50,
 }
 
 
@@ -282,14 +285,28 @@ def _same_state(one, other):
 
 
 @pytest.mark.parametrize("change", CHANGES)
-def test_a_decoder_that_changes_itself_gives_the_picture_of_comfyui_alone(tiled, change):
-    """The test piece shows it. The driver then decodes all units, from the decoder as it was."""
+@pytest.mark.parametrize("when", WHEN)
+def test_a_decoder_that_changes_itself_gives_the_picture_of_comfyui_alone(tiled, change, when):
+    """In the test piece, or first in a later unit. The driver then decodes all units, from the decoder as it was."""
     with torch.inference_mode():  # as ComfyUI decodes
-        route, peers, image, stock = tiled(model=_changing(change, "always"), there=_steady, tile=20)
+        route, peers, image, stock = tiled(model=_changing(change, when), there=_steady, tile=20)
     assert same_bytes(image, stock) and _same_state(tiled.models[0], tiled.models[2])
     assert not any(route.record.remote.values()) and route.record.local == route.record.units
-    said = f"the decoder changed its own {change.split(',')[0]} while it decoded the test piece"
-    assert not peers.asked and route._notes[0].startswith(said)
+    said = f"the decoder changed its own {change.split(',')[0]} while "
+    if when == "always":
+        assert not peers.asked and route._notes[0].startswith(said + "it decoded the test piece")
+    else:
+        assert len(peers.asked) > 1 and route.record.failures[0].startswith(said + "the decode ran")
+
+
+@pytest.mark.parametrize("change", CHANGES)
+def test_a_worker_whose_own_decoder_changes_gives_no_such_unit_and_has_it_back(tiled, change):
+    """Only the Worker's decoder changes here. What it decoded before that is right and stays in the picture."""
+    with torch.inference_mode():
+        route, peers, image, stock = tiled(model=_steady, there=_changing(change, "for a unit"), tile=20)
+    peers.pool.shutdown(wait=True)  # a unit can still be under way there
+    assert same_bytes(image, stock) and all(_same_state(model, tiled.models[2]) for model in tiled.models)
+    assert f"the decoder changed its own {change.split(',')[0]} while it decoded a unit" in route.record.failures[0]
 
 
 @pytest.mark.parametrize("kind, make", [
@@ -318,18 +335,22 @@ def test_a_weight_that_comfyui_moves_ends_the_split_with_a_reason_of_its_own(til
     def move(model):
         model.scale.weight.data = model.scale.weight.data.clone()
 
-    route, _, image, stock = tiled(model=lambda raw: _Stateful(raw, move, WHEN["always"]), there=_steady, tile=20)
-    assert same_bytes(image, stock) and not any(route.record.remote.values())
-    assert route._notes[0].startswith("the decoder's weight scale.weight was moved in memory while it decoded the test piece")
+    for when, words in (("always", "while it decoded the test piece"), ("for some values", "while the decode ran")):
+        route, _, image, stock = tiled(model=lambda raw, when=when: _Stateful(raw, move, WHEN[when]), there=_steady, tile=20)
+        assert same_bytes(image, stock) and not any(route.record.remote.values())
+        assert (route._notes or route.record.failures)[0].startswith(f"the decoder's weight scale.weight was moved in memory {words}")
 
 
-def test_no_worker_is_asked_in_the_passes_after_a_change_and_again_in_the_next_decode(tiled):
+@pytest.mark.parametrize("when", ["always", "for some values"])
+def test_no_worker_is_asked_in_the_passes_after_a_change_and_again_in_the_next_decode(tiled, when):
     """ComfyUI decodes one image in several passes. From the second on, only this driver's buffer has the new value."""
     def once(model):
         model.counter.fill_(1)
 
-    route, peers, image, stock = tiled(model=lambda raw: _Stateful(raw, once, WHEN["always"]), there=_steady, tile=20)
-    assert same_bytes(image, stock) and same_bytes(tiled.split(), tiled.alone()) and not peers.asked
+    route, peers, image, stock = tiled(model=lambda raw: _Stateful(raw, once, WHEN[when]), there=_steady, tile=20)
+    asked = len(peers.asked)
+    assert same_bytes(image, stock) and bool(asked) is (when != "always")
+    assert same_bytes(tiled.split(), tiled.alone()) and len(peers.asked) == asked
     assert not any(route.record.remote.values()) and route.record.local == route.record.units
     assert route._notes[-1].startswith("the decoder changed its own buffer counter earlier in this decode")
     for model in tiled.models:  # as ComfyUI has it once it has loaded the VAE anew

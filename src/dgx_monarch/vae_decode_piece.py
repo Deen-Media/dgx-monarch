@@ -9,7 +9,8 @@ picture.
 
 The driver's own decode of it also shows whether the decoder changes its own
 buffers or weights. Then no Worker takes a part, and the driver decodes from
-the decoder as it was before (``decoder_kept``).
+the decoder as it was before (``decoder_kept``). A Worker compares its decoder
+in the same way around each unit, and the driver around the whole decode.
 
 It cannot show a difference that depends on a unit's shape or values, on free
 memory or on the time, or one that begins after it. Every other check
