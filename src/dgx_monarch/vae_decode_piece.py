@@ -7,6 +7,11 @@ whose output differs in one bit gets no unit. The output is compared as the
 decoder returns it, before the cast to the output dtype, and never reaches the
 picture.
 
+The driver's own decode of it also shows whether the decoder changes its own
+buffers or weights. Then no Worker takes a part, and the driver decodes from
+the decoder as it was before (``decoder_kept``). A Worker compares its decoder
+in the same way around each unit, and the driver around the whole decode.
+
 It cannot show a difference that depends on a unit's shape or values, on free
 memory or on the time, or one that begins after it. Every other check
 therefore stands without it.
@@ -16,7 +21,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, NamedTuple
 
 from .vae_decode_families import H3_CHUNK
 from .vae_decode_schedule import PlainDecline, ReplyCheck, Send, UnitBoard, Wait, _summary
@@ -26,6 +31,11 @@ from .vae_decode_schedule import PlainDecline, ReplyCheck, Send, UnitBoard, Wait
 _PIXELS, _LATENTS, _FRAMES, _SEED = 128, 8, 3, 1093
 _DIFFERS = ("its test piece differs from this driver's ({theirs} there, {mine} here), so its units are not used. "
             "Compare ComfyUI, torch, the NVIDIA driver and the start flags on both machines")
+
+
+class Changed(Exception):
+    """A buffer, a weight or a part of the decoder is not as it was before a decode that may only read them, or it
+    could not be compared then."""
 
 
 class Unfit(Exception):
@@ -57,12 +67,172 @@ def random_state_kept(device: Any) -> Iterator[None]:
         yield
 
 
+def _place(tensor: Any) -> tuple[Any, ...] | None:
+    """What a tensor is and where its values lie."""
+    return None if tensor is None else (tensor.dtype, tensor.device, tensor.shape, tensor.stride(), tensor.storage_offset(),
+                                        tensor.untyped_storage().data_ptr())
+
+
+def _row(held: Any) -> Any:
+    """The memory from the first to the last value of ``held`` as one row: an expanded buffer, whose values share
+    their memory, can be written in this form only."""
+    if not held.numel():
+        return held.reshape(-1)
+    reach = 1 + sum((n - 1) * step for n, step in zip(held.shape, held.stride(), strict=True))
+    return held.as_strided((reach,), (1,), held.storage_offset())
+
+
+def _hosted(held: Any) -> Any:
+    """``held`` in host memory. It allocates nothing on the GPU, which may be full when a decoder is compared."""
+    return _row(held).cpu().as_strided(held.shape, held.stride())
+
+
+class Difference(NamedTuple):
+    """What is not as it was in a decoder, and why it does not split then."""
+
+    what: str
+    why: str
+    given_back: bool = False  # the decoder's own change, and it has been undone
+
+
+class DecoderState:
+    """A decoder's parts, buffers and weights as they are now, to compare it with later and to give back.
+
+    The check of the code follows the functions it can (vae_decode_buffers.py). This looks at the tensors afterwards,
+    so it finds a write whoever made it. Every buffer is copied and compared by its values. A weight is compared by its
+    type, its shape and where it lies, because a copy of all weights costs gigabytes and time at every decode. New
+    values written where a weight lies are therefore not found. A part is compared by whether it is the same object.
+
+    A tensor that lies elsewhere with equal values was only moved, as ComfyUI does to make room: it stays there. All
+    else is the decoder's own change and is given back. A converted weight needs no copy for that: ``_was`` holds its
+    old memory, also that of a file which ComfyUI maps. So a state is dropped before ComfyUI loads its weights again.
+    """
+
+    def __init__(self, model: Any) -> None:
+        import torch
+
+        self._tables = [(f"{path}." if path else "", kind, table, dict(table))
+                        for path, module in (model.named_modules() if isinstance(model, torch.nn.Module) else ())
+                        for kind, table in (("part", module._modules), ("buffer", module._buffers), ("weight", module._parameters))]
+        self._was: dict[int, Any] = {}
+        self._values: dict[int, Any] = {}
+        for path, kind, _, before in self._tables:
+            for name, held in before.items() if kind != "part" else ():
+                if held is not None and not self._taken(held, kind):
+                    raise Changed(f"the decoder's {kind} {path}{name} is of a kind that cannot be compared after a decode, "
+                                  "so nothing would show a change of it")
+
+    def _taken(self, held: Any, kind: str) -> bool:
+        """Note ``held`` as it is. False for one that cannot be compared, as a sparse tensor or one without memory."""
+        import torch
+
+        if held.layout is not torch.strided or held.is_quantized or held.is_nested:
+            return False  # torch ends the process when it compares the bytes of a quantized one
+        try:
+            self._was[id(held)] = held.detach()
+            if kind == "buffer":
+                self._values[id(held)] = _row(held.detach()).cpu().clone()
+        except Exception:
+            return False
+        return self._moved(held, held) is None
+
+    def _moved(self, now: Any, held: Any) -> bool | None:
+        """None when ``now`` is what ``held`` was, True when it only lies elsewhere, False when it is another tensor."""
+        if now is None or held is None:
+            return None if now is held else False
+        old, values = self._was[id(held)], self._values.get(id(held))
+        try:
+            if (now.dtype, now.shape) != (old.dtype, old.shape):
+                return False
+            stayed = _place(now) == _place(old)
+            if stayed and values is None:
+                return None  # a weight, whose values are not looked at
+            same = _same(_hosted(now), _hosted(old) if values is None else values.as_strided(old.shape, old.stride()))
+        except Exception:  # of a kind that cannot be read this way, which ``old`` is not (_taken)
+            return False
+        return False if not same else None if stayed else True
+
+    def _found(self) -> list[tuple[int, str, str, bool]]:
+        """Each table with an entry that is not as it was: its index, the entry, its name for a person, whether it only moved."""
+        found = []
+        for index, (path, kind, table, before) in enumerate(self._tables):
+            for name in {**before, **table}:
+                now, held = table.get(name), before.get(name)
+                moved = (None if now is held else False) if kind == "part" else self._moved(now, held)
+                if moved is not None:
+                    found.append((index, name, f"{kind} {path}{name}", moved))
+            if kind == "part" and list(table) != list(before):
+                found.append((index, "", f"order of the parts of {path[:-1] or 'the decoder'}", False))
+        return found
+
+    @staticmethod
+    def _told(found: list[tuple[int, str, str, bool]]) -> Difference | None:
+        if not found:
+            return None
+        *_, name, moved = min(found, key=lambda entry: entry[3])  # the decoder's own changes first
+        if moved:
+            return Difference(f"the decoder's {name} was moved in memory", "and a split needs it to stay in its place")
+        return Difference(f"the decoder changed its own {name}", "so another machine would decode from other values")
+
+    def difference(self) -> Difference | None:
+        """The first part, buffer or weight that is not as it was, or None."""
+        return self._told(self._found())
+
+    def give_back(self) -> Difference | None:
+        """Undo what the decoder changed, leave what was moved, and return the first of them.
+
+        A change that cannot be undone, as of a buffer whose memory is gone, is no error here: a decode goes on.
+        """
+        import torch
+
+        found = self._found()
+        told = self._told(found)
+        own = {index for index, *_, moved in found if not moved}
+        if told is None or not own:
+            return told
+        try:
+            with torch.inference_mode():  # it can write a tensor that was made in this mode, and any other
+                self._undo(own, {(index, name) for index, name, _, moved in found if moved})
+        except Exception:
+            return told
+        return told._replace(given_back=True)
+
+    def _undo(self, own: set[int], moved: set[tuple[int, str]]) -> None:
+        for index in own:
+            _, kind, table, before = self._tables[index]
+            kept = {name: table[name] if (index, name) in moved else held for name, held in before.items()}
+            table.clear()
+            table.update(kept)
+            for name, held in before.items() if kind != "part" else ():
+                if held is None or (index, name) in moved:
+                    continue
+                if _place(held) != _place(self._was[id(held)]):
+                    held.data = self._was[id(held)]
+                if id(held) in self._values:
+                    _row(held).copy_(self._values[id(held)])
+
+
+@contextmanager
+def decoder_kept(model: Any, during: str) -> Iterator[None]:
+    """Undo what the block changes in the decoder, and raise ``Changed`` when it is not as the block found it."""
+    state, found = DecoderState(model), None
+    try:
+        yield
+    finally:
+        found = state.give_back()
+    if found is not None:
+        raise Changed(f"{found.what} while it decoded {during}, {found.why}")
+
+
 def decode_here(vae: Any, kind: str, latent: Any) -> Any:
-    """What this driver's decoder returns for ``latent``, on the path of a unit up to its last cast."""
+    """What this driver's decoder returns for ``latent``, on the path of a unit up to its last cast.
+
+    ``Changed`` when the decoder does not stay as it was. The next decode starts from what it was before in any case.
+    """
     from .vae_decode_plan import pretouched_cpu
 
     fsm = vae.first_stage_model
-    with random_state_kept(vae.device):
+    with random_state_kept(vae.device), decoder_kept(fsm, "the test piece"):
         placed = latent.to(vae.device)
         out = type(fsm)._adaptive_decode(fsm, placed) if kind == H3_CHUNK else fsm.decode(placed)
         return pretouched_cpu(out.detach())
@@ -102,6 +272,8 @@ class Piece:
         try:
             self.latent = noise(inputs[0], expected(0), kind)
             self.output = decode_here(route.vae, kind, self.latent)
+        except Changed as exc:
+            route.note(str(exc))
         except Exception as exc:
             route.note(f"this driver could not decode the test piece ({_summary(exc)})")
         self._add("driver", time.perf_counter() - started)

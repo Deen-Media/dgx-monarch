@@ -65,6 +65,8 @@ _KNOWN_NODE_TYPES = frozenset({
     "DGXMonarchLoraLoader",
     "DGXMonarchModelSamplingSD3",
     "DGXMonarchModelSamplingMiniMaxH3",
+    "DGXMonarchModelSamplingDiscrete",
+    "DGXMonarchModelSamplingAuraFlow",
     "DGXMonarchSkipLayerGuidance",
     "DGXMonarchKSampler",
     "DGXMonarchKSamplerAdvanced",
@@ -752,6 +754,8 @@ _MODEL_SINKS = frozenset({
 })
 _MODEL_PASSTHROUGH = frozenset({"DGXMonarchLoraLoader", "DGXMonarchModelSamplingSD3",
                                 "DGXMonarchModelSamplingMiniMaxH3",
+                                "DGXMonarchModelSamplingDiscrete",
+                                "DGXMonarchModelSamplingAuraFlow",
                                 "DGXMonarchSkipLayerGuidance"})
 
 _LORA_VARIANTS = [path for path in TESTING_TEMPLATES

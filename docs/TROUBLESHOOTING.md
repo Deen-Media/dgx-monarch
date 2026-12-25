@@ -4481,6 +4481,10 @@ dual-model render keeps stock residency
 
 **Do not restart a healthy job during the test renders.** Killing the queue
 during the check makes the next attempt pay the same cost again.
+A render that meets another render's check waits up to 1800 s for it. Set
+`DGXM_AUTO_GATE_WAIT` in ComfyUI's environment to another number of seconds, 0
+or more, to change that; a value that is not such a number logs a WARNING and
+reads as 1800.
 
 ## 62. Comfy-managed residency: what the `comfy_managed` widget does, and everything it refuses
 
@@ -4829,8 +4833,8 @@ rendering. The advice neither blocks the queue nor edits the graph.
 and save nodes. Those run on the driver on both paths by design, so there is
 nothing to swap them for. The advisor works from a table of known
 replacements, so it does not point at any other node by its id. A stock node on
-the model line that is not in the table, such as `CFGOverride` or
-`ModelSamplingAuraFlow`, has no DGX Monarch version. It takes a stock `MODEL`
+the model line that is not in the table, such as `CFGOverride`, has no DGX
+Monarch version. It takes a stock `MODEL`
 and cannot connect to a cluster model, so it has to come out of the graph, and
 the render then runs without what that node set.
 
@@ -4853,6 +4857,14 @@ states its condition.
   (DGX Monarch). The toast maps every stock `UNETLoader` to Load Diffusion
   Model (DGX Monarch), which the guider refuses there. Both loaders take the
   mesh of one Init node.
+
+**Model Sampling Discrete.** A stock `ModelSamplingDiscrete` swaps for Model
+Sampling Discrete (DGX Monarch), which takes the same two widgets in the same
+order, and each Worker applies ComfyUI's own node. CogVideoX needs it
+([#160](#160-a-cogvideox-render-is-noise-or-refuses-for-want-of-model-sampling-discrete-dgx-monarch)).
+
+**Model Sampling AuraFlow.** A stock `ModelSamplingAuraFlow` swaps for Model
+Sampling AuraFlow (DGX Monarch), with the same two widgets.
 
 **Skip Layer Guidance.** A stock `SkipLayerGuidanceDiTSimple` swaps for Skip
 Layer Guidance (DGX Monarch), which takes the same four widgets in the same
@@ -9892,8 +9904,8 @@ its first dispatch.
 
 **Fix:** remove the node. MOSS-Image's own configuration already applies the
 vendor's shift of 5, and the other families render with their own sampling.
-dgx-monarch carries no other shift node, so a different shift on those
-families needs stock ComfyUI on one GPU.
+For a different shift on those families, use Model Sampling AuraFlow (DGX
+Monarch), which sets it at multiplier 1.0.
 
 ## 129. A MOSS-Image INT8, grouped INT8 or ConvRot W4A4 render with a LoRA refuses on every topology
 
@@ -10749,6 +10761,9 @@ decode, or one unit of it, on the driver. The line names the reason:
 | `one tile`, `one temporal chunk` | the decode has a single unit | none |
 | `the Sol-H3-VAE decoder decodes the whole clip in one pass`, `the p-h3-image VAE decodes single frames` | two MiniMax H3 VAEs in ComfyUI 0.44.0 or newer that this project does not split: one has no temporal chunks, the other decodes one frame ([MODELS](MODELS.md#model-minimax-h3-t2va-fl2va-ref2va-av)) | none: it decodes on the driver |
 | `another extension replaced decode_temporal` or `_adaptive_decode` `on this MiniMax H3 VAE object` | a custom node put its own function over one of the two methods the split stands in for; the split would decode past it and no Worker holds it, so the decode is that custom node's | none while that custom node patches the VAE; without it the decode splits |
+| `the decoder changed its own buffer <name> while it decoded the test piece`, or `earlier in this decode`, or `in a pass that ended with an error`; also `weight <name>` or `part <name>` | the driver decodes a small test piece before a split, and compares its decoder before and after it, before each pass over the image, and after a pass that ended with an error, as when memory runs out and ComfyUI starts again in tiles. Something that the decoder keeps was not as before. Another machine would then decode from other values, so the driver decoded that pass and the later ones itself. A change by the test piece it put back first. No decoder that splits does this in ComfyUI 0.45.0 or 0.50.0; a newer ComfyUI can bring one | none needed: the image is the same without the split |
+| `the decoder's weight <name> was moved in memory while it decoded the test piece`, or `earlier in this decode`, or `in a pass that ended with an error`; also `buffer <name>` | the same comparison found equal values in another place. ComfyUI or a custom node moved them, as ComfyUI does to make room. The driver decoded that pass and the later ones itself, and left them where they are | none needed for this image. If it returns, free memory on the driver |
+| `the decoder's buffer <name> is of a kind that cannot be compared after a decode`; also `weight <name>` | the decoder keeps a tensor that this project cannot read before and after a decode, such as a sparse one. A change of it would then stay unseen. No decoder that splits in ComfyUI 0.45.0 or 0.50.0 has one | none needed: the image is the same without the split |
 | `the latent could not be copied to host memory` | the latent lives on a device and the one host copy the Workers' inputs are cut from could not be made | free memory on the driver, then queue again |
 | `the VAE Compute Dtype node set this VAE to compute in <dtype>` | ComfyUI's VAE Compute Dtype node keeps the weights the loader built and changes only the compute dtype; a Worker builds its VAE in one dtype, so its decode may differ | set the node's dtype to `default`, or drop the node and start ComfyUI with the VAE dtype flag you want, such as `--fp32-vae`, to split |
 
@@ -10866,6 +10881,15 @@ The WARNING names the rank and its first cause:
   unit again`: something in the ComfyUI process, such as a custom node,
   replaced a function, a setting or a hook the decoder uses during this
   decode. The picture is the driver's own decode after the change.
+- `the decoder changed its own buffer <name> while the decode ran, so this
+  driver decodes every unit again`, or `weight <name>` or `part <name>`: the
+  decoder did that while the driver decoded a unit. The driver put it back
+  first, so the picture is the one that ComfyUI alone gives. `the decoder's
+  weight <name> was moved in memory while the decode ran` says that only its
+  place changed, as when ComfyUI makes room; it stays there.
+- `the decoder changed its own buffer <name> while it decoded a unit`, or
+  `weight <name>` or `part <name>`: the same on a Worker. It put that back and
+  sent nothing, and the driver decodes that unit.
 - `its test piece differs from this driver's`: before its first unit a Worker
   decodes a small piece of fixed noise that the driver decodes too, and here
   the two results were not equal bit for bit. That Worker gets no unit; the
@@ -10910,6 +10934,8 @@ The image is the driver's own decode, with the change in it.
 | `the decoder reads unchecked placement state <name>` or `the decoder may inspect unchecked placement state dynamically` | a custom node wrapped a ComfyUI function that places weights, or this ComfyUI release changed one that DGX Monarch has not reviewed | start ComfyUI without that custom node, or update DGX Monarch |
 | `a node patched <names> on this VAE's patcher` | a node set an object patch on the VAE | none while that custom node patches the VAE; without it the decode splits |
 | `the decoder's code holds the Python instruction <name>` or `holds a constant of a kind`, then `which this check does not know` or `that this check does not know` | the decoder does something in Python whose effect on its buffers the check cannot follow, so it cannot show that the decode only reads them. No decoder that splits holds such code in ComfyUI 0.45.0 or 0.50.0; a newer ComfyUI can bring one | none needed: the image is the same without the split |
+| `the decoder has an unverified buffer use` | the decoder may change one of its buffers or weights while it decodes, or keep one for later, or this check cannot rule that out. Another machine would then decode from other values. No decoder that splits does this in ComfyUI 0.45.0 or 0.50.0; a newer ComfyUI can bring one | none needed: the image is the same without the split |
+| `the decoder makes a class while it decodes, and this check cannot read that class before` | the methods of a class that the decoder makes as it runs could change its buffers, and the check reads the code before that class exists. No decoder that splits does this in ComfyUI 0.45.0 or 0.50.0; a newer ComfyUI can bring one | none needed: the image is the same without the split |
 | `its code cannot be read` or `the VAE's code could not be read` | the VAE calls an object whose code the census cannot digest, so no Worker can be held to it | none; the decode stays on the driver |
 
 A WARNING `VAE decode not split: planning the split failed (<error>), so the
@@ -11910,3 +11936,57 @@ same seed, batch size and sampler. Three cases still differ:
 CPU tests compare each rank with the one-GPU batch on every sampler ComfyUI
 registers except `dpm_adaptive`, and on the LCM Upscale node
 (`tests/test_dp_rows_comfy.py`). No pair render has been compared yet.
+
+## 160. A CogVideoX render is noise, or refuses for want of Model Sampling Discrete (DGX Monarch)
+
+**Symptom:** a CogVideoX video shows noise at any number of steps, in stock
+ComfyUI on one GPU too. Since 1.5.0 the same graph with DGX Monarch nodes stops
+before dispatch with a class P refusal: "`<checkpoint>` is a CogVideoX
+checkpoint. ComfyUI's own sampling for this family hands the model a latent
+about 4,500 times too large at the first step under an ordinary sampler, so
+this render would be noise, on one GPU too." The node with `sampling` at
+anything but `v_prediction` refuses too: at its default `eps` the render is
+worse noise than without it.
+
+**Cause:** ComfyUI samples CogVideoX with a class of its own,
+`V_PREDICTION_DDPM`, which hands the model the sampler's latent as it is and
+expects it at unit size. KSampler and every sampler that KSamplerSelect lists
+work on a latent that grows with the noise level, to about 4,500 at the first
+step. The model reads numbers far outside its training range, and the result
+stays close to the start noise. The class is the same in ComfyUI 0.45.0 and
+0.50.0. Both CogVideoX templates before 1.5.0 had this fault. Checks of the
+pair against one GPU could not find it, because both rendered the same noise.
+
+**Fix:** put Model Sampling Discrete (DGX Monarch) between the model loader (or
+the last LoRA loader) and the sampler, with `sampling` at `v_prediction` and
+`zsnr` on, or open the CogVideoX template again. In a stock graph, ComfyUI's
+ModelSamplingDiscrete with the same two settings does the same. `zsnr` is off
+by default in both nodes: with it off the video starts from too little noise
+and ends further from the right result (twice as far on the CPU test model),
+and the ComfyUI log carries a warning. Any sampler and scheduler of KSampler
+then works, except the scheduler `linear_quadratic`, which ends at almost
+nothing, and the sampler `dpm_adaptive`, which ends at about twice the right
+contrast. The templates use euler on simple at 50 steps and CFG 6.
+
+ComfyUI's VOIDSampler keeps the latent at unit size itself, so in stock ComfyUI
+it needs no such node, and with the node it renders wrong. The Workers cannot
+load its sampler object.
+
+The driver asks ComfyUI's class and not its version, so the refusal ends by
+itself once a ComfyUI release scales the input. A header the driver cannot
+read passes unchecked. CPU tests sample ComfyUI's own CogVideoX class over a
+model whose right answer is known (`tests/test_discrete_sampling_comfy.py`).
+No other family dgx-monarch supports uses that class.
+
+**A CogVideoX 1.5 image to video clip follows its start image weakly:** the
+vendor trained the 1.5 image-to-video weights on a start latent divided by the
+VAE's scale factor 0.7 (`invert_scale_latents` in the checkpoint's VAE
+configuration). ComfyUI multiplies by 0.7, so with Instruct Pix To Pix
+Conditioning the model gets the start image 2.04 times too weak, in stock
+ComfyUI too. DGX Monarch leaves ComfyUI's result as it is, so a saved graph with that
+node keeps the weak start image. The template now uses VAE Encode,
+LatentMultiply at 2.04 and Hunyuan Latent Refiner in its place; open it again or
+rewire the graph that way. The factor belongs to the 1.5 image-to-video weights
+alone. The CogVideoX 1.0 image-to-video weights and the Fun 1.5 inpaint weights
+use the plain factor, so set LatentMultiply to 1.0 for them; nothing checks
+this for you. The effect on the picture has not been measured on hardware yet.

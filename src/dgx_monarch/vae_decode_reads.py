@@ -79,7 +79,7 @@ def global_reads(code: types.CodeType) -> frozenset[tuple[Any, ...]]:
             if chain:
                 reads.add(tuple(chain))
             chain = None
-            if name == "LOAD_CONST":
+            if name in ("LOAD_CONST", "LOAD_SMALL_INT"):
                 constants = [*constants, instruction.argval][-2:]
                 continue
             if name == "IMPORT_NAME":
@@ -195,9 +195,8 @@ def _reviewed(path: Path, name: str, line: int, flags: int, stamp: tuple[int, ..
     lexical = (b"import torch, math, logging, sys, os, platform, psutil, comfy, comfy_aimdo, comfy_kitchen, "
                b"torch.nn.functional as F, model_management, numpy as np\n")
     if declaration == "comfy.ops.uncast_bias_weight":
-        # The inline release calls os.wait_stream on its local stream.
-        # An invented import of os changes CPython's method call encoding.
-        # Use the actual imports for this role on the running interpreter.
+        # The inline release calls os.wait_stream on its local stream. An invented import of os changes CPython's
+        # method call encoding, so use the actual imports for this role on the running interpreter.
         lexical = b"import torch, comfy.model_management, comfy_aimdo.model_vbar\n"
     if declaration == "comfy.utils.tiled_scale_multidim":
         lexical = b"import torch, itertools\n"
@@ -216,13 +215,12 @@ def _reviewed(path: Path, name: str, line: int, flags: int, stamp: tuple[int, ..
     prefix = b"\n" * (line - name.count(".") - 2)
     unit = compile(lexical + prefix + source, str(path), "exec", flags=flags, dont_inherit=True)
     for _ in name.split("."):
-        unit, = (part for part in unit.co_consts if type(part) is types.CodeType)
+        unit, = (part for part in unit.co_consts if type(part) is types.CodeType and part.co_name != "__annotate__")
     return unit
 
 
 def _same_constant(actual: Any, expected: Any) -> bool:
-    # Only descend as far as the reviewed tree. Never ask a foreign constant
-    # to serialize, compare or format itself.
+    # Only descend as far as the reviewed tree. Never ask a foreign constant to serialize, compare or format itself.
     if type(actual) is not type(expected):
         return False
     if type(expected) is types.CodeType:
@@ -232,6 +230,8 @@ def _same_constant(actual: Any, expected: Any) -> bool:
             "co_code", "co_consts", "co_exceptiontable"))
     if type(expected) is tuple:
         return len(actual) == len(expected) and all(_same_constant(a, b) for a, b in zip(actual, expected, strict=True))
+    if type(expected) is slice:  # from Python 3.14 a slice of constants is a constant of the code
+        return all(_same_constant(getattr(actual, k), getattr(expected, k)) for k in ("start", "stop", "step"))
     if expected is Ellipsis:
         return actual is Ellipsis
     if type(expected) is float:

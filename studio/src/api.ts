@@ -87,7 +87,7 @@ export class StudioClient {
         signal,
       },
     );
-    if (!response.ok) throw new ApiError(response.status, `Media unavailable (${response.status})`);
+    if (!response.ok) throw refusal(response.status, readable(await response.text()));
     const limit = thumbnail ? 512 * 1024 : 64 * 1024 * 1024;
     const size = Number(response.headers.get('Content-Length') ?? 0);
     if (size > limit) {

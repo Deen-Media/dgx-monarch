@@ -534,10 +534,16 @@ def test_external_placement_consumers_reject_body_replacements_and_wrong_recursi
             assert reviewed_placement_consumer(wrapped_fake) is False
             assert reviewed_placement_consumer(fake_inner) is False
 
+        # torch's first call of it leaves this on it. Another function there is what torch would call in its place.
         with monkeypatch.context() as patch:
-            patch.setitem(vars(inner_cp), "__dynamo_disable", lambda *a, **k: None)
-            assert reviewed_placement_consumer(cp.checkpoint) is False
-            assert reviewed_placement_consumer(inner_cp) is False
+            patch.setitem(vars(inner_cp), "__dynamo_disable", torch._dynamo.disable(inner_cp, True, wrapping=False))
+            assert reviewed_placement_consumer(cp.checkpoint) is True
+            assert reviewed_placement_consumer(inner_cp) is True
+        for other in (lambda *a, **k: None, torch._dynamo.disable(fake_inner, True, wrapping=False)):
+            with monkeypatch.context() as patch:
+                patch.setitem(vars(inner_cp), "__dynamo_disable", other)
+                assert reviewed_placement_consumer(cp.checkpoint) is False
+                assert reviewed_placement_consumer(inner_cp) is False
 
 
 def test_dispatch_revalidates_after_planning_and_weighing(monkeypatch):
@@ -3610,6 +3616,7 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "TrapInstNameEnum.ONE.__dict__[_TrapInstStr('_name_')] = 'ONE'\n",
         vars(enum_ext),
     )
+    enum_ext.SIDE_EFFECTS.clear()  # from Python 3.13 the dict compares the planted key as it takes it in
     monkeypatch.setitem(sys.modules, "ext_enum_table_probe", enum_ext)
     assert vae_decode_declarations.safe_enum_state(enum_ext.Mode313.ONE, enum_ext.Mode313) is not None
     assert vae_decode_declarations.safe_enum_state(enum_ext.IntKind.ONE, enum_ext.IntKind) is not None

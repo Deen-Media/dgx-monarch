@@ -21,6 +21,7 @@ from typing import Any
 
 from .vae_decode_code import unwrapped
 from .vae_decode_declarations import TILED
+from .vae_decode_outside import runs_uncompiled
 from .vae_decode_reads import _same_constant, reviewed_use
 
 _SUPER_METHODS = frozenset({
@@ -204,6 +205,9 @@ def _file_imports(path: Path, stamp: tuple[int, ...]) -> tuple[int, bytes] | Non
     return flags, lexical
 
 
+_ENUM_NEW = "enum.Enum.__new__"
+
+
 @functools.lru_cache(maxsize=256)
 def _compiled_placement(path: Path, name: str, line: int, stamp: tuple[int, ...], role: str) -> CodeType | None:
     imports = _file_imports(path, stamp)
@@ -237,7 +241,7 @@ def _compiled_placement(path: Path, name: str, line: int, stamp: tuple[int, ...]
     if end > 1024:
         return None
     plain = b"\n".join(row[len(indent):] for row in lines[:end]).rstrip(b"\n") + b"\n"
-    if len(plain) > (1 << 17) or hashlib.sha256(plain).hexdigest() not in _PLACEMENT_CONSUMERS[role]:
+    if len(plain) > (1 << 17) or (role != _ENUM_NEW and hashlib.sha256(plain).hexdigest() not in _PLACEMENT_CONSUMERS[role]):
         return None
     source = plain
     for cls in reversed(owner.split(".") if owner else []):
@@ -245,7 +249,7 @@ def _compiled_placement(path: Path, name: str, line: int, stamp: tuple[int, ...]
         source = b"class " + cls.encode() + b":\n" + indented
     unit = compile(lexical + source, str(path), "exec", flags=flags, dont_inherit=True)
     for _ in name.split("."):
-        unit, = (part for part in unit.co_consts if type(part) is CodeType)
+        unit, = (part for part in unit.co_consts if type(part) is CodeType and part.co_name != "__annotate__")
     return unit
 
 def _contextmanager_target(entry: Any, fn: FunctionType) -> bool:
@@ -298,7 +302,7 @@ def _compiled_external(path: Path, name: str, line: int, stamp: tuple[int, ...],
     if len(plain) > (1 << 17):
         return None
     unit = compile(lexical + plain, str(path), "exec", flags=flags, dont_inherit=True)
-    sub, = (part for part in unit.co_consts if type(part) is CodeType)
+    sub, = (part for part in unit.co_consts if type(part) is CodeType and part.co_name != "__annotate__")
     return sub
 
 
@@ -349,7 +353,7 @@ def _disable_dynamo_inner(wrapper: Any, source: ModuleType) -> FunctionType | No
         return None
     if (recursive is not True or type(inner) is not FunctionType
             or vars(wrapper).get("__wrapped__") is not inner
-            or "__dynamo_disable" in vars(inner)):
+            or ("__dynamo_disable" in vars(inner) and not runs_uncompiled(vars(inner)["__dynamo_disable"], inner))):
         return None
     if not _verified_external_fn(inner, source, "torch.utils.checkpoint", "checkpoint",
                                  ("torch", "utils", "checkpoint.py"), decorator=b"@torch._disable_dynamo"):
@@ -377,6 +381,25 @@ def _external_placement(fn: FunctionType, module: str) -> bool:
     return False
 
 
+def _is_python_enum_new(fn: FunctionType) -> bool:
+    """Whether ``fn`` is ``Enum.__new__`` as Python's enum.py has it. Since Python 3.13 it reads one attribute under a name
+    that it makes up, on the class of the enum and never on a model, so no state of the loader."""
+    source = _live_module("enum")
+    enum = vars(source).get("Enum") if source is not None else None
+    if source is None or type(enum) is not vars(source).get("EnumType"):
+        return False
+    entry, filename, code = vars(type)["__dict__"].__get__(enum).get("__new__"), vars(source).get("__file__"), fn.__code__
+    if (type(entry) is not staticmethod or entry.__func__ is not fn or fn.__globals__ is not vars(source) or fn.__closure__ is not None
+            or type(filename) is not str or code.co_filename != filename):
+        return False
+    try:
+        info = Path(filename).stat()
+        return _same_constant(code, _compiled_placement(Path(filename), "Enum.__new__", code.co_firstlineno, (
+            info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns), _ENUM_NEW))
+    except (OSError, ValueError, SyntaxError):
+        return False
+
+
 def reviewed_placement_consumer(fn: Any) -> bool:
     """Prove a live placement consumer matches an individually reviewed stock function."""
     if type(fn) is not FunctionType or fn.__builtins__ is not vars(builtins) or type(fn.__module__) is not str:
@@ -384,6 +407,8 @@ def reviewed_placement_consumer(fn: Any) -> bool:
     module = fn.__module__
     if _external_placement(fn, module):
         return True
+    if module == "enum":
+        return _is_python_enum_new(fn)
     if not module.startswith(("comfy.", "comfy_aimdo.")):
         return False
     source = _live_module(module)

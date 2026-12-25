@@ -1172,7 +1172,7 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   ranks divide, world 2, or one GPU. A header the tag cannot read never gets
   that far, since auto refuses it first. `tests/test_pair_scope_grid.py`
   names every cell whose outcome changed against the scopes before. A cfg2
-  render of an equal pair says so (`nodes/cfg_pair_notice.py`), from every
+  render of a plain equal pair says so (`nodes/cfg_pair_notice.py`), from every
   KSampler node and from Sampler Custom behind a CFG guider: a log line per
   render, and for a hand-chosen cfg2 a browser notice per queued prompt, never
   a mark on the node. The Gate node's proof render gives none: its verdict
@@ -1181,7 +1181,8 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   It rides on the latent beside the cfg++ tag, so every site that resolves
   the render's topology, the Gate capability context included, reads the
   same one, and the wire drops it. An equal pair, a combined, masked or
-  timed conditioning, a Sampler Custom graph whose guider has no negative,
+  timed conditioning (a timestep range or a CLIP hook schedule; 0 to 1 is
+  no range), a Sampler Custom graph whose guider has no negative,
   and the dual-model guider with a second model wired stay untagged and take
   each family's Ulysses row (Chroma below 1.2 MP, which has none, the uly2
   fallback). The rule holds because both families' text is a
@@ -1214,6 +1215,8 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   (`auto_streams.cfg_pair_refused`; one test runs it and the Worker's
   equalizer over one grid of pairs). Where the pair tag reads one plain
   entry a side, its answer stands, a masked pair of different rows included.
+  A timed pair is not plain, so its entries answer, and with a keep-mask it
+  keeps a cfg row that takes every pair.
   One predicate (`cfg_parallel.pixel_space_pad_refused`) decides both, the
   Worker before it pads and auto before it picks a row, each on the grid
   after stock's empty-latent fix on the model's latent format (so a stock
@@ -1914,8 +1917,9 @@ checks the early return and the fields the load writes.
 
 Render-time model patches are outside both keys. `ModelSpec.model_sampling`
 carries either `None` or a validated canonical wire spec such as
-`{kind: "sd3", shift: 5.0}` or `{kind: "minimax_h3", shift_video: 1.0,
-shift_audio: 1.0}`, each kind with an exact key set. The worker applies that spec to a clone of the
+`{kind: "sd3", shift: 5.0}`, `{kind: "minimax_h3", shift_video: 1.0,
+shift_audio: 1.0}` or `{kind: "discrete", sampling: "v_prediction",
+zsnr: true}` (`aura_flow` carries `shift` and `sampling`), each kind with an exact key set. The worker applies that spec to a clone of the
 resident ComfyUI patcher immediately before sampling (and before sigma
 calculation where applicable), so changing a sampling shift neither mutates the
 stored patcher nor causes a checkpoint reload. The coarser gate combination key
@@ -2273,7 +2277,7 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
 
   The census reads the instructions that Python compiled the code to, and
   each minor version of Python compiles to other ones. So a decode splits on
-  Python 3.11 and 3.12 only: `vae_decode_pythons.PROVEN` lists the versions on
+  Python 3.11, 3.12, 3.13 and 3.14 only: `vae_decode_pythons.PROVEN` lists the versions on
   which every case of this check is proven. The driver asks that list before it
   looks for a mesh, and a Worker before it loads the VAE. On any other
   version, one newer than this release included, the decode stays on the
@@ -2295,13 +2299,14 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   also where the code calls it by its name. Many ways lead to a method that
   writes an object as a text, so any call that is given a buffer counts as one
   that runs such a method. A decoder that makes a class while it runs, with a
-  `class` statement or a call of `type`, keeps the decode on the driver,
-  because the census cannot read the methods of such a class before. A
+  `class` statement or a direct call of `type` that lists its arguments, keeps
+  the decode on the driver: the census cannot read its methods before. A
   library's write is known by what the call is named or given: torch's
   trailing underscore, also in the code of a Python function of torch, an
   `inplace` or `out` by name or by position, any call of NumPy, whose arrays
-  share the memory of the tensor they come from, and a function of the decoder
-  that writes and is handed over beside a buffer. A decoder that moves or
+  share the memory of the tensor they come from, and an ordinary method of the
+  decoder or a function of its module that writes and is handed over beside a
+  buffer. A decoder that moves or
   converts itself, as `self.to(...)` does, is refused too, and so is one that
   calls `eval`, `train`, `to_empty` or `share_memory`, which only a module
   has. `half`, `to` and the like give a new tensor when a tensor is asked. So
@@ -2312,13 +2317,21 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   each of these cases, runs each, and compares what the run changed with what
   the census said.
 
-  By design the census does not see four kinds of write. A function of a
-  library that has none of these marks is taken to read only, unless it is one
-  of the few of torch that are known to write. A child module that is
+  By design the census does not see six kinds of write. A function of a
+  library that has none of these marks is taken to read only, unless it is
+  one of the few of torch that are known to write. A static method, a class
+  method or a child module of the decoder is not followed when it is handed
+  to a library beside a buffer. Nor is a function that writes and that the
+  decoder keeps in another object and calls there. A child module that is
   converted and kept, as in `block = block.half()`, is taken for a tensor. A
-  class that is made by a call of the type of another class is read by the
-  names of its methods, and a lambda has none. And a write from outside the
-  decoder's code, by another thread or process, leaves no trace in it.
+  class that is made by a call of the type of another class, by `type` with
+  unpacked arguments or through another function, or by
+  `dataclasses.make_dataclass`, is read by the names of its methods, and a
+  lambda has none. And a write from outside the decoder's code, by another
+  thread or process, leaves no trace in it. No decoder that splits does any
+  of these in ComfyUI 0.45.0 or 0.50.0. Driver and Worker compare the decoder
+  before and after they decode, below, and so find such a write, but for the
+  kinds named there.
 
   A function from outside ComfyUI, torch and the few libraries the census
   trusts is never compared: it keeps the decode on the driver
@@ -2536,7 +2549,10 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   several GPUs nothing is counted unless ComfyUI runs with
   `--disable-cuda-malloc`. A Worker on another machine starts without it. The
   driver's own convolutions can change in the same way, as they can in a decode
-  without a split, and no check sees that. And torch also goes on to the next
+  without a split, and no check sees that. The likely case is a pass that ran
+  out of memory: a MiniMax H3 decode starts over in tiles of the same shapes,
+  and if memory was first short inside a convolution, the driver then computes
+  them by another plan than the Worker. And torch also goes on to the next
   plan, and keeps it, after an error of cuDNN itself, which no counter shows.
   All of this was read in torch's source and tested on the CPU with stand-ins,
   not on a GPU.
@@ -2609,6 +2625,60 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   random state back after it. A piece that cannot be decoded, for want of
   memory or because the Worker is lost, leaves the units on the driver, and a
   cancel ends the decode as it does at any unit.
+
+  The driver's own decode of the piece also shows whether the decoder changes
+  itself (`vae_decode_piece.DecoderState`). The driver compares the decoder
+  before and after it: which modules it has, the values of every buffer, and
+  of every buffer and weight the dtype, the device, the shape and the place
+  in memory. When one differs, the log names it and no Worker is asked. The
+  decoder first gets back what it held, a converted weight too, whose old
+  values still lie where they lay. Then the driver decodes every unit with
+  ComfyUI's own code, so the picture is the one that ComfyUI alone gives. A
+  decoder with a tensor that cannot be compared, such as a sparse one, is not
+  split.
+
+  ComfyUI itself can move a weight to make room. A weight or buffer that lies
+  elsewhere with equal bytes counts as moved: the driver decodes alone then
+  too, but the log says that it was moved, and it stays where ComfyUI put it.
+
+  ComfyUI can decode one image in several passes. So the driver also compares
+  before each pass, with the decoder as it was when its weights were
+  digested: a Worker has those values, and after a change in an earlier pass
+  it is not asked. The next decode starts afresh.
+
+  A pass can also end with an error, as when memory runs out. ComfyUI then
+  loads the weights again and starts over in tiles, as a MiniMax H3 decode
+  does. The driver compares after such a pass too, and then lets go of the
+  old weights, whose memory ComfyUI may want back. If the decoder is as
+  before, the tiles split like a first pass, with a new digest of the
+  weights. If it changed itself or a weight was moved, no Worker is asked in
+  the rest of that decode. ComfyUI alone would start the tiles from the
+  decoder as its own failed pass left it, and this driver has decoded only a
+  part of that pass. So after a change it gives the decoder back what it held
+  and repeats the pass alone. The error of that second run, if there is one,
+  goes to ComfyUI. A cancel ends the decode at once and nothing is repeated.
+  If a Worker decoded a part of that pass, the driver's decoder goes back to
+  what it was before the pass, which is not always the state that ComfyUI
+  alone would leave.
+
+  A unit after the piece can be the first to change the decoder. So a Worker
+  compares its decoder in the same way around each unit, and declines a unit
+  that changed it. The driver decodes that unit, and compares its own decoder
+  after the last one. When a unit changed it, the driver gives it back what
+  it held and decodes every unit again.
+
+  The comparison copies the buffers only. For the largest VAE that splits,
+  MiniMax H3's with 4.8 GiB of weights and 8 KiB of buffers, one takes less
+  than 10 ms on a DGX Spark's CPU, and a Worker pays it for every unit. A copy
+  of every weight would take half a second or more and 4.8 GiB of memory.
+
+  Two kinds of write remain that neither the census nor this comparison sees.
+  One of the six kinds above can write new values into a weight where it
+  lies. The decode under way is not protected against that. The next split is
+  declined, because the driver's weights no longer match the file that a
+  Worker loads. After such a write on a Worker only, its next test piece can
+  show it. And a unit on the driver can make a change that a later unit on
+  the driver takes back.
 
   Two machines with equal hardware, driver and software are expected to give
   equal bits here, as they must for the units. The CPU tests do not show it
@@ -2759,6 +2829,21 @@ Category **"DGX Monarch"**. The node surface is small by design:
   guard, from the loaded model, where it also refuses a ComfyUI without the
   stock node
   ([TROUBLESHOOTING #144](TROUBLESHOOTING.md#144-a-p-h3-image-render-or-modelsamplingminimaxh3-dgx-monarch-refuses)).
+- `DGXMonarchModelSamplingDiscrete`: stock `ModelSamplingDiscrete`'s two
+  widgets in stock's order with stock's defaults, on the same wire and outside
+  model residency identity like the shifts. Each Worker applies ComfyUI's own
+  node to its render clone. CogVideoX needs it at `v_prediction` with `zsnr`
+  on: ComfyUI's own class for that family hands the model an ordinary sampler's
+  latent unscaled. The driver refuses CogVideoX without the node, or with the
+  node at another `sampling`, class P, under KSampler, Fleet KSampler or any sampler object that samples as
+  ComfyUI's `KSAMPLER` does. The refusal for want of the node lasts as long as
+  ComfyUI's class does that. With `zsnr` off the log carries a warning
+  ([TROUBLESHOOTING #160](TROUBLESHOOTING.md#160-a-cogvideox-render-is-noise-or-refuses-for-want-of-model-sampling-discrete-dgx-monarch)).
+- `DGXMonarchModelSamplingAuraFlow`: stock `ModelSamplingAuraFlow`'s `shift`
+  and optional `sampling` in stock's order with stock's defaults, on the same
+  wire and outside model residency identity like the SD3 shift, but at
+  multiplier 1.0. Each Worker applies ComfyUI's own node, and no family is
+  refused. The Chroma template sets shift 1.0 with it.
 - `DGXMonarchSkipLayerGuidance`: stock `SkipLayerGuidanceDiTSimple`'s four
   widgets in stock's order with stock's defaults, kept on the model spec and,
   like the shift, outside model residency identity and outside the Gate
@@ -2979,7 +3064,7 @@ Node contract stability is workflow stability: **NODE_CLASS_MAPPINGS keys,
 input names, and defaults are semver-governed API.** New inputs are optional or
 hidden and go at the end, because ComfyUI stores widget values by position.
 `tests/test_node_contract.py` snapshots the keys, ordered input names, types
-and defaults (`tests/node_input_contract.json`). Ten of the 21 nodes declare a
+and defaults (`tests/node_input_contract.json`). Ten of the 23 nodes declare a
 hidden `UNIQUE_ID`. Only the two UNET loaders read its value
 (`nodes/loaders.py`): their checks of the graph start from that node, such as
 the batch and adaptive-step preflights, the dual-model Ulysses checks and the
@@ -6708,7 +6793,7 @@ exceptions are:
 | `actor/capacity_quote.py` | 539 | residency memory estimates and the response fields parsed by the driver, including slab LoRA bake memory and default LoRA-path selection |
 | `capacity_agreement.py` | 567 | the driver's collection, its one pure decision function and the fleet card it composes |
 | `actor/worker.py` | 509 | ordered checks and adapter installation for each freshly loaded base in `_inject_for_topology` |
-| `comfy_surface.py` | 534 | one executable inventory of every stock ComfyUI touchpoint, deliberately flat so a failing canary identifies the changed API |
+| `comfy_surface.py` | 538 | one executable inventory of every stock ComfyUI touchpoint, deliberately flat so a failing canary identifies the changed API |
 | `adapters/fsdp.py` | 589 | the FSDP launch contract in one place: admitted kinds and profiles, the live precision rescan, the wrap with ignored islands and quantized shards, the streaming shard build hand-off, and the shard-build price |
 | `nodes/gate_identity.py` | 524 | canonical normal/Fleet capability construction, proof-scope binding, authorization, and typed denial; the explicit-slab sibling contexts live in `nodes/gate_slab_siblings.py` |
 | `nodes/loader_preflight.py` | 593 | the loader-site capacity answer in one place: the two windows, the residency ladder they are priced against and the slab rescue offer |

@@ -1216,7 +1216,7 @@
       }
     },
     {
-      "digest": "3e962025fb6e079524cbe63144ac05b9aaacef7efb3d03677600dfb891fc4b2e",
+      "digest": "68276660be52ef415ecce35001e3ea687e3ed9a128497c3f47242a0cffa3e9ea",
       "id": "workflow.dgx-monarch-chroma-t2i",
       "name": "dgx-monarch-chroma-t2i",
       "source": "example_workflows/dgx-monarch-chroma-t2i.json",
@@ -1227,39 +1227,39 @@
           "linearData": {
             "inputs": [
               [
-                5,
-                "text"
-              ],
-              [
                 6,
                 "text"
               ],
               [
-                8,
+                7,
+                "text"
+              ],
+              [
+                9,
                 "seed"
               ],
               [
-                7,
+                8,
                 "width"
               ],
               [
-                7,
+                8,
                 "height"
               ],
               [
-                8,
+                9,
                 "steps"
               ],
               [
-                8,
+                9,
                 "cfg"
               ],
               [
-                8,
+                9,
                 "sampler_name"
               ],
               [
-                8,
+                9,
                 "scheduler"
               ],
               [
@@ -1268,14 +1268,14 @@
               ]
             ],
             "outputs": [
-              11
+              12
             ]
           }
         },
         "groups": [],
         "id": "chroma-1-hd-text-to-image",
-        "last_link_id": 10,
-        "last_node_id": 11,
+        "last_link_id": 11,
+        "last_node_id": 12,
         "links": [
           [
             1,
@@ -1287,73 +1287,81 @@
           ],
           [
             2,
-            4,
-            0,
-            5,
-            0,
-            "CLIP"
-          ],
-          [
-            3,
-            4,
-            0,
-            6,
-            0,
-            "CLIP"
-          ],
-          [
-            4,
             3,
             0,
-            8,
+            4,
             0,
             "DGXM_MODEL"
           ],
           [
-            5,
+            3,
             5,
             0,
-            8,
-            1,
-            "CONDITIONING"
+            6,
+            0,
+            "CLIP"
+          ],
+          [
+            4,
+            5,
+            0,
+            7,
+            0,
+            "CLIP"
+          ],
+          [
+            5,
+            4,
+            0,
+            9,
+            0,
+            "DGXM_MODEL"
           ],
           [
             6,
             6,
             0,
-            8,
+            9,
+            1,
+            "CONDITIONING"
+          ],
+          [
+            7,
+            7,
+            0,
+            9,
             2,
             "CONDITIONING"
           ],
           [
-            7,
-            7,
-            0,
             8,
+            8,
+            0,
+            9,
             3,
             "LATENT"
           ],
           [
-            8,
-            8,
+            9,
+            9,
             0,
-            10,
+            11,
             0,
             "LATENT"
-          ],
-          [
-            9,
-            9,
-            0,
-            10,
-            1,
-            "VAE"
           ],
           [
             10,
             10,
             0,
             11,
+            1,
+            "VAE"
+          ],
+          [
+            11,
+            11,
+            0,
+            12,
             0,
             "IMAGE"
           ]
@@ -1444,12 +1452,12 @@
             },
             "size": [
               560,
-              437
+              482
             ],
             "title": "DGX Monarch | Chroma 1 HD text to image",
             "type": "Note",
             "widgets_values": [
-              "Chroma 1 HD text to image at 1024x1024, 26 steps at cfg 3.5 with euler and the beta scheduler. topology=auto runs it on one Spark. On a configured pair below 1.2 MP with cfg above 1.0 it picks cfg2, a grant that covers bf16, fp8 and int8 checkpoints; 1024x1024 is 1.05 MP, so the shipped fp8 graph lands on cfg2. The negative is a real prompt: cfg-parallel pads the shorter side and masks the appended rows, aligning the masked key extent to a multiple of 8, so unequal prompt lengths batch cleanly on cfg2. From 1.2 to 1.64 MP auto keeps cfg2 for bf16, fp8 and int8 checkpoints (Campaign K, 2026-10-14). Above 1.64 MP auto selects uly2, requalified on hardware 2026-08-21 for streams that divide the sequence-parallel degree exactly. A Chroma stream that does not divide it is padded and its pad rows are dropped from every attention call, so an odd prompt and a blank negative both reach uly2 instead of refusing. The two counts do not have to match; cfg2 is the path that pads and masks a mismatch. The shipped pair counts 100 and 28, both even on purpose: that exclusion has a full-sequence point only under Ulysses, so on ring or hybrid a padded stream stops with the waivable ring_pad card. The sharded kernel still refuses an effective attention mask, so send a masked or regional conditioning to cfg2 or to a one-GPU run. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. Expects Chroma1-HD-fp8mixed.safetensors in models/diffusion_models, t5xxl_fp8_e4m3fn_scaled.safetensors in models/text_encoders, and the Flux VAE, ae.safetensors, in models/vae. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
+              "Chroma 1 HD text to image at 1024x1024, 26 steps at cfg 3.5 with euler and the beta scheduler. Model Sampling AuraFlow (DGX Monarch) sets the shift to 1.0, as the ComfyUI workflow of the model's creator does; without it ComfyUI samples this family at a shift of about 3.16, which spends fewer steps on fine detail. topology=auto runs it on one Spark. On a configured pair below 1.2 MP with cfg above 1.0 it picks cfg2, a grant that covers bf16, fp8 and int8 checkpoints; 1024x1024 is 1.05 MP, so the shipped fp8 graph lands on cfg2. The negative is a real prompt: cfg-parallel pads the shorter side and masks the appended rows, aligning the masked key extent to a multiple of 8, so unequal prompt lengths batch cleanly on cfg2. From 1.2 to 1.64 MP auto keeps cfg2 for bf16, fp8 and int8 checkpoints (Campaign K, 2026-10-14). Above 1.64 MP auto selects uly2, requalified on hardware 2026-08-21 for streams that divide the sequence-parallel degree exactly. A Chroma stream that does not divide it is padded and its pad rows are dropped from every attention call, so an odd prompt and a blank negative both reach uly2 instead of refusing. The two counts do not have to match; cfg2 is the path that pads and masks a mismatch. The shipped pair counts 100 and 28, both even on purpose: that exclusion has a full-sequence point only under Ulysses, so on ring or hybrid a padded stream stops with the waivable ring_pad card. The sharded kernel still refuses an effective attention mask, so send a masked or regional conditioning to cfg2 or to a one-GPU run. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. Expects Chroma1-HD-fp8mixed.safetensors in models/diffusion_models, t5xxl_fp8_e4m3fn_scaled.safetensors in models/text_encoders, and the Flux VAE, ae.safetensors, in models/vae. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
             ]
           },
           {
@@ -1471,7 +1479,7 @@
             "outputs": [
               {
                 "links": [
-                  4
+                  2
                 ],
                 "name": "model",
                 "slot_index": 0,
@@ -1496,16 +1504,59 @@
             ]
           },
           {
+            "dgxm_widgets": {
+              "sampling": "flow",
+              "shift": 1.0
+            },
             "flags": {},
             "id": 4,
-            "inputs": [],
+            "inputs": [
+              {
+                "link": 2,
+                "name": "model",
+                "type": "DGXM_MODEL"
+              }
+            ],
             "mode": 0,
             "order": 3,
             "outputs": [
               {
                 "links": [
-                  2,
-                  3
+                  5
+                ],
+                "name": "model",
+                "slot_index": 0,
+                "type": "DGXM_MODEL"
+              }
+            ],
+            "pos": [
+              1371,
+              80
+            ],
+            "properties": {
+              "Node name for S&R": "DGXMonarchModelSamplingAuraFlow"
+            },
+            "size": [
+              351,
+              118
+            ],
+            "type": "DGXMonarchModelSamplingAuraFlow",
+            "widgets_values": [
+              1.0,
+              "flow"
+            ]
+          },
+          {
+            "flags": {},
+            "id": 5,
+            "inputs": [],
+            "mode": 0,
+            "order": 4,
+            "outputs": [
+              {
+                "links": [
+                  3,
+                  4
                 ],
                 "name": "CLIP",
                 "slot_index": 0,
@@ -1532,20 +1583,20 @@
           },
           {
             "flags": {},
-            "id": 5,
+            "id": 6,
             "inputs": [
               {
-                "link": 2,
+                "link": 3,
                 "name": "clip",
                 "type": "CLIP"
               }
             ],
             "mode": 0,
-            "order": 4,
+            "order": 5,
             "outputs": [
               {
                 "links": [
-                  5
+                  6
                 ],
                 "name": "CONDITIONING",
                 "slot_index": 0,
@@ -1570,20 +1621,20 @@
           },
           {
             "flags": {},
-            "id": 6,
+            "id": 7,
             "inputs": [
               {
-                "link": 3,
+                "link": 4,
                 "name": "clip",
                 "type": "CLIP"
               }
             ],
             "mode": 0,
-            "order": 5,
+            "order": 6,
             "outputs": [
               {
                 "links": [
-                  6
+                  7
                 ],
                 "name": "CONDITIONING",
                 "slot_index": 0,
@@ -1608,14 +1659,14 @@
           },
           {
             "flags": {},
-            "id": 7,
+            "id": 8,
             "inputs": [],
             "mode": 0,
-            "order": 6,
+            "order": 7,
             "outputs": [
               {
                 "links": [
-                  7
+                  8
                 ],
                 "name": "LATENT",
                 "slot_index": 0,
@@ -1651,35 +1702,35 @@
               "steps": 26
             },
             "flags": {},
-            "id": 8,
+            "id": 9,
             "inputs": [
               {
-                "link": 4,
+                "link": 5,
                 "name": "model",
                 "type": "DGXM_MODEL"
               },
               {
-                "link": 5,
+                "link": 6,
                 "name": "positive",
                 "type": "CONDITIONING"
               },
               {
-                "link": 6,
+                "link": 7,
                 "name": "negative",
                 "type": "CONDITIONING"
               },
               {
-                "link": 7,
+                "link": 8,
                 "name": "latent_image",
                 "type": "LATENT"
               }
             ],
             "mode": 0,
-            "order": 7,
+            "order": 8,
             "outputs": [
               {
                 "links": [
-                  8
+                  9
                 ],
                 "name": "LATENT",
                 "slot_index": 0,
@@ -1687,7 +1738,7 @@
               }
             ],
             "pos": [
-              1711,
+              1747,
               596
             ],
             "properties": {
@@ -1710,14 +1761,14 @@
           },
           {
             "flags": {},
-            "id": 9,
+            "id": 10,
             "inputs": [],
             "mode": 0,
-            "order": 8,
+            "order": 9,
             "outputs": [
               {
                 "links": [
-                  9
+                  10
                 ],
                 "name": "VAE",
                 "slot_index": 0,
@@ -1725,7 +1776,7 @@
               }
             ],
             "pos": [
-              1711,
+              1747,
               1130
             ],
             "properties": {
@@ -1742,25 +1793,25 @@
           },
           {
             "flags": {},
-            "id": 10,
+            "id": 11,
             "inputs": [
               {
-                "link": 8,
+                "link": 9,
                 "name": "samples",
                 "type": "LATENT"
               },
               {
-                "link": 9,
+                "link": 10,
                 "name": "vae",
                 "type": "VAE"
               }
             ],
             "mode": 0,
-            "order": 9,
+            "order": 10,
             "outputs": [
               {
                 "links": [
-                  10
+                  11
                 ],
                 "name": "IMAGE",
                 "slot_index": 0,
@@ -1768,7 +1819,7 @@
               }
             ],
             "pos": [
-              2051,
+              2087,
               596
             ],
             "properties": {
@@ -1783,16 +1834,16 @@
           },
           {
             "flags": {},
-            "id": 11,
+            "id": 12,
             "inputs": [
               {
-                "link": 10,
+                "link": 11,
                 "name": "images",
                 "type": "IMAGE"
               }
             ],
             "mode": 0,
-            "order": 10,
+            "order": 11,
             "outputs": [
               {
                 "links": [],
@@ -1802,7 +1853,7 @@
               }
             ],
             "pos": [
-              2391,
+              2427,
               596
             ],
             "properties": {
@@ -1823,7 +1874,7 @@
       }
     },
     {
-      "digest": "4a968189e51d660e9e411809026d26f7f28249c0d28e992d1f4a0c0fd225db7c",
+      "digest": "8f874a9751c0869464db57d99a53eaf62ea0b2006855c351a23ca3fe3c79edbc",
       "id": "workflow.dgx-monarch-cogvideox-i2v",
       "name": "dgx-monarch-cogvideox-i2v",
       "source": "example_workflows/dgx-monarch-cogvideox-i2v.json",
@@ -1834,51 +1885,51 @@
           "linearData": {
             "inputs": [
               [
-                5,
-                "text"
-              ],
-              [
                 6,
                 "text"
               ],
               [
-                12,
+                7,
+                "text"
+              ],
+              [
+                15,
                 "seed"
               ],
               [
-                9,
+                10,
                 "width"
               ],
               [
-                9,
+                10,
                 "height"
               ],
               [
-                11,
+                14,
                 "width"
               ],
               [
-                11,
+                14,
                 "height"
               ],
               [
-                12,
+                15,
                 "steps"
               ],
               [
-                12,
+                15,
                 "cfg"
               ],
               [
-                12,
+                15,
                 "sampler_name"
               ],
               [
-                12,
+                15,
                 "scheduler"
               ],
               [
-                8,
+                9,
                 "image"
               ],
               [
@@ -1887,14 +1938,14 @@
               ]
             ],
             "outputs": [
-              14
+              17
             ]
           }
         },
         "groups": [],
         "id": "cogvideox-image-to-video",
-        "last_link_id": 15,
-        "last_node_id": 14,
+        "last_link_id": 18,
+        "last_node_id": 17,
         "links": [
           [
             1,
@@ -1906,113 +1957,137 @@
           ],
           [
             2,
-            4,
-            0,
-            5,
-            0,
-            "CLIP"
-          ],
-          [
-            3,
-            4,
-            0,
-            6,
-            0,
-            "CLIP"
-          ],
-          [
-            4,
-            8,
-            0,
-            9,
-            0,
-            "IMAGE"
-          ],
-          [
-            5,
-            5,
-            0,
-            10,
-            0,
-            "CONDITIONING"
-          ],
-          [
-            6,
-            6,
-            0,
-            10,
-            1,
-            "CONDITIONING"
-          ],
-          [
-            7,
-            7,
-            0,
-            10,
-            2,
-            "VAE"
-          ],
-          [
-            8,
-            9,
-            0,
-            10,
-            3,
-            "IMAGE"
-          ],
-          [
-            9,
             3,
             0,
-            12,
+            4,
             0,
             "DGXM_MODEL"
           ],
           [
-            10,
-            10,
-            0,
-            12,
-            1,
-            "CONDITIONING"
-          ],
-          [
-            11,
-            10,
-            1,
-            12,
-            2,
-            "CONDITIONING"
-          ],
-          [
-            12,
-            11,
-            0,
-            12,
             3,
-            "LATENT"
+            5,
+            0,
+            6,
+            0,
+            "CLIP"
           ],
           [
-            13,
-            12,
+            4,
+            5,
             0,
-            13,
-            0,
-            "LATENT"
-          ],
-          [
-            14,
             7,
             0,
-            13,
+            "CLIP"
+          ],
+          [
+            5,
+            9,
+            0,
+            10,
+            0,
+            "IMAGE"
+          ],
+          [
+            6,
+            10,
+            0,
+            11,
+            0,
+            "IMAGE"
+          ],
+          [
+            7,
+            8,
+            0,
+            11,
             1,
             "VAE"
           ],
           [
-            15,
+            8,
+            11,
+            0,
+            12,
+            0,
+            "LATENT"
+          ],
+          [
+            9,
+            6,
+            0,
             13,
             0,
+            "CONDITIONING"
+          ],
+          [
+            10,
+            7,
+            0,
+            13,
+            1,
+            "CONDITIONING"
+          ],
+          [
+            11,
+            12,
+            0,
+            13,
+            2,
+            "LATENT"
+          ],
+          [
+            12,
+            4,
+            0,
+            15,
+            0,
+            "DGXM_MODEL"
+          ],
+          [
+            13,
+            13,
+            0,
+            15,
+            1,
+            "CONDITIONING"
+          ],
+          [
             14,
+            13,
+            1,
+            15,
+            2,
+            "CONDITIONING"
+          ],
+          [
+            15,
+            14,
+            0,
+            15,
+            3,
+            "LATENT"
+          ],
+          [
+            16,
+            15,
+            0,
+            16,
+            0,
+            "LATENT"
+          ],
+          [
+            17,
+            8,
+            0,
+            16,
+            1,
+            "VAE"
+          ],
+          [
+            18,
+            16,
+            0,
+            17,
             0,
             "IMAGE"
           ]
@@ -2103,12 +2178,12 @@
             },
             "size": [
               560,
-              572
+              707
             ],
             "title": "DGX Monarch | CogVideoX image to video",
             "type": "Note",
             "widgets_values": [
-              "CogVideoX image to video at 1360x768, 45 frames (about 2.8 s at 16 fps), 50 steps at cfg 6.0. Point Load Image at your own first frame; the shipped filename is a placeholder, and Image Scale puts it on the latent canvas before the VAE sees it. Comfy ships no CogVideoX image node, so the bridge is the stock Instruct Pix To Pix Conditioning node: it encodes that one frame into both conditionings as the concat latent, and the model zero pads it to the length of the clip, as the vendor pipeline does. Its LATENT output stays unwired because it is one frame of zeros; Empty Hunyuan Latent Video builds the real canvas. An unwired image turns the render into text to video without an error. The 1.5 image to video card asks for the short side at 768 and the long side between 768 and 1360 and divisible by 16, and the latent frame count must be even because 1.5 patches two latent frames at once, so 45 frames is safe where the vendor's 81 is not; 53, 61, 69, 77 and 85 are the longer safe lengths. The length box moves in steps of 4, and the steps between those give an odd count. This family pads every conditioning to a fixed 226 tokens, so cfg2 runs, but the auto table has no cfg2 row for it and picks uly2 at every resolution; for the CFG split, set the Init topology to cfg2 by hand. A CogVideoX 1.0-layout LoRA skips every key on a 1.5 checkpoint and raises no error, and the 1.0 files sit beside the 1.5 one under nearly the same name. The ComfyUI-layout BF16 I2V auto/Ulysses path is HW-scoped: cold and warm 45-frame renders completed, and the decoded one-step probe read NRMS 0.015932 against its local reference. Diffusers-layout loading and inpaint are not covered. VAE Decode returns an image batch; Save Image writes numbered frames. For a video file, use the stock Create Video and Save Video nodes. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. Expects CogVideoX_1_5_5b_I2V_bf16.safetensors in models/diffusion_models, t5xxl_fp16.safetensors in models/text_encoders, and cogvideox_vae_bf16.safetensors in models/vae. The checkpoint must be in the ComfyUI layout: the diffusers-layout file of the same name on Kijai/CogVideoX-comfy does not load, and docs/TROUBLESHOOTING.md #102 gives the key rename that converts it. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
+              "CogVideoX image to video at 1360x768, 45 frames (about 2.8 s at 16 fps), 50 steps at cfg 6.0. Keep Model Sampling Discrete (DGX Monarch) between the loader and the sampler, at v_prediction with zsnr on: without it a KSampler renders noise on this family, in ComfyUI on one GPU too (docs/TROUBLESHOOTING.md #160). With it, euler on the simple scheduler takes the steps of the scheduler that the 1.5 checkpoints ship, and 50 steps at cfg 6.0 are the model card's. Point Load Image at your own first frame; the shipped filename is a placeholder, and Image Scale puts it on the latent canvas before the VAE sees it. Comfy ships no CogVideoX image node, so the bridge is VAE Encode, LatentMultiply and the stock Hunyuan Latent Refiner, which only puts that one encoded frame into both conditionings as the concat latent; the model zero pads it to the length of the clip, as the vendor pipeline does. This model ignores the refiner's noise_augmentation, and its LATENT output stays unwired: Empty Hunyuan Latent Video builds the real canvas. LatentMultiply is at 2.04 because the 1.5 image to video weights were trained on a start image divided by the VAE's scale factor 0.7, and ComfyUI multiplies by it. Set it to 1.0 for CogVideoX 1.0 image to video or Fun inpaint weights (docs/TROUBLESHOOTING.md #160). An unwired image turns the render into text to video without an error. The 1.5 image to video card asks for the short side at 768 and the long side between 768 and 1360 and divisible by 16, and the latent frame count must be even because 1.5 patches two latent frames at once, so 45 frames is safe where the vendor's 81 is not; 53, 61, 69, 77 and 85 are the longer safe lengths. The length box moves in steps of 4, and the steps between those give an odd count. This family pads every conditioning to a fixed 226 tokens, so cfg2 runs, but the auto table has no cfg2 row for it and picks uly2 at every resolution; for the CFG split, set the Init topology to cfg2 by hand. A CogVideoX 1.0-layout LoRA skips every key on a 1.5 checkpoint and raises no error, and the 1.0 files sit beside the 1.5 one under nearly the same name. The ComfyUI-layout BF16 I2V auto/Ulysses path is HW-scoped: cold and warm 45-frame renders completed, and the decoded one-step probe read NRMS 0.015932 against its local reference; both predate the sampling node here, so they show equal results and not a good picture. Diffusers-layout loading and inpaint are not covered. VAE Decode returns an image batch; Save Image writes numbered frames. For a video file, use the stock Create Video and Save Video nodes. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. Expects CogVideoX_1_5_5b_I2V_bf16.safetensors in models/diffusion_models, t5xxl_fp16.safetensors in models/text_encoders, and cogvideox_vae_bf16.safetensors in models/vae. The checkpoint must be in the ComfyUI layout: the diffusers-layout file of the same name on Kijai/CogVideoX-comfy does not load, and docs/TROUBLESHOOTING.md #102 gives the key rename that converts it. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
             ]
           },
           {
@@ -2130,7 +2205,7 @@
             "outputs": [
               {
                 "links": [
-                  9
+                  2
                 ],
                 "name": "model",
                 "slot_index": 0,
@@ -2155,16 +2230,59 @@
             ]
           },
           {
+            "dgxm_widgets": {
+              "sampling": "v_prediction",
+              "zsnr": true
+            },
             "flags": {},
             "id": 4,
-            "inputs": [],
+            "inputs": [
+              {
+                "link": 2,
+                "name": "model",
+                "type": "DGXM_MODEL"
+              }
+            ],
             "mode": 0,
             "order": 3,
             "outputs": [
               {
                 "links": [
-                  2,
-                  3
+                  12
+                ],
+                "name": "model",
+                "slot_index": 0,
+                "type": "DGXM_MODEL"
+              }
+            ],
+            "pos": [
+              1371,
+              80
+            ],
+            "properties": {
+              "Node name for S&R": "DGXMonarchModelSamplingDiscrete"
+            },
+            "size": [
+              351,
+              118
+            ],
+            "type": "DGXMonarchModelSamplingDiscrete",
+            "widgets_values": [
+              "v_prediction",
+              true
+            ]
+          },
+          {
+            "flags": {},
+            "id": 5,
+            "inputs": [],
+            "mode": 0,
+            "order": 4,
+            "outputs": [
+              {
+                "links": [
+                  3,
+                  4
                 ],
                 "name": "CLIP",
                 "slot_index": 0,
@@ -2191,20 +2309,20 @@
           },
           {
             "flags": {},
-            "id": 5,
+            "id": 6,
             "inputs": [
               {
-                "link": 2,
+                "link": 3,
                 "name": "clip",
                 "type": "CLIP"
               }
             ],
             "mode": 0,
-            "order": 4,
+            "order": 5,
             "outputs": [
               {
                 "links": [
-                  5
+                  9
                 ],
                 "name": "CONDITIONING",
                 "slot_index": 0,
@@ -2229,20 +2347,20 @@
           },
           {
             "flags": {},
-            "id": 6,
+            "id": 7,
             "inputs": [
               {
-                "link": 3,
+                "link": 4,
                 "name": "clip",
                 "type": "CLIP"
               }
             ],
             "mode": 0,
-            "order": 5,
+            "order": 6,
             "outputs": [
               {
                 "links": [
-                  6
+                  10
                 ],
                 "name": "CONDITIONING",
                 "slot_index": 0,
@@ -2267,15 +2385,15 @@
           },
           {
             "flags": {},
-            "id": 7,
+            "id": 8,
             "inputs": [],
             "mode": 0,
-            "order": 6,
+            "order": 7,
             "outputs": [
               {
                 "links": [
                   7,
-                  14
+                  17
                 ],
                 "name": "VAE",
                 "slot_index": 0,
@@ -2300,14 +2418,14 @@
           },
           {
             "flags": {},
-            "id": 8,
+            "id": 9,
             "inputs": [],
             "mode": 0,
-            "order": 7,
+            "order": 8,
             "outputs": [
               {
                 "links": [
-                  4
+                  5
                 ],
                 "name": "IMAGE",
                 "slot_index": 0,
@@ -2339,20 +2457,20 @@
           },
           {
             "flags": {},
-            "id": 9,
+            "id": 10,
             "inputs": [
               {
-                "link": 4,
+                "link": 5,
                 "name": "image",
                 "type": "IMAGE"
               }
             ],
             "mode": 0,
-            "order": 8,
+            "order": 9,
             "outputs": [
               {
                 "links": [
-                  8
+                  6
                 ],
                 "name": "IMAGE",
                 "slot_index": 0,
@@ -2380,35 +2498,109 @@
           },
           {
             "flags": {},
-            "id": 10,
+            "id": 11,
             "inputs": [
               {
-                "link": 5,
-                "name": "positive",
-                "type": "CONDITIONING"
-              },
-              {
                 "link": 6,
-                "name": "negative",
-                "type": "CONDITIONING"
+                "name": "pixels",
+                "type": "IMAGE"
               },
               {
                 "link": 7,
                 "name": "vae",
                 "type": "VAE"
-              },
-              {
-                "link": 8,
-                "name": "pixels",
-                "type": "IMAGE"
               }
             ],
             "mode": 0,
-            "order": 9,
+            "order": 10,
             "outputs": [
               {
                 "links": [
-                  10
+                  8
+                ],
+                "name": "LATENT",
+                "slot_index": 0,
+                "type": "LATENT"
+              }
+            ],
+            "pos": [
+              1371,
+              1554
+            ],
+            "properties": {
+              "Node name for S&R": "VAEEncode"
+            },
+            "size": [
+              315,
+              96
+            ],
+            "type": "VAEEncode",
+            "widgets_values": []
+          },
+          {
+            "flags": {},
+            "id": 12,
+            "inputs": [
+              {
+                "link": 8,
+                "name": "samples",
+                "type": "LATENT"
+              }
+            ],
+            "mode": 0,
+            "order": 11,
+            "outputs": [
+              {
+                "links": [
+                  11
+                ],
+                "name": "LATENT",
+                "slot_index": 0,
+                "type": "LATENT"
+              }
+            ],
+            "pos": [
+              1371,
+              1930
+            ],
+            "properties": {
+              "Node name for S&R": "LatentMultiply"
+            },
+            "size": [
+              315,
+              96
+            ],
+            "type": "LatentMultiply",
+            "widgets_values": [
+              2.04
+            ]
+          },
+          {
+            "flags": {},
+            "id": 13,
+            "inputs": [
+              {
+                "link": 9,
+                "name": "positive",
+                "type": "CONDITIONING"
+              },
+              {
+                "link": 10,
+                "name": "negative",
+                "type": "CONDITIONING"
+              },
+              {
+                "link": 11,
+                "name": "latent",
+                "type": "LATENT"
+              }
+            ],
+            "mode": 0,
+            "order": 12,
+            "outputs": [
+              {
+                "links": [
+                  13
                 ],
                 "name": "positive",
                 "slot_index": 0,
@@ -2416,7 +2608,7 @@
               },
               {
                 "links": [
-                  11
+                  14
                 ],
                 "name": "negative",
                 "slot_index": 1,
@@ -2434,25 +2626,27 @@
               940
             ],
             "properties": {
-              "Node name for S&R": "InstructPixToPixConditioning"
+              "Node name for S&R": "HunyuanRefinerLatent"
             },
             "size": [
               315,
               184
             ],
-            "type": "InstructPixToPixConditioning",
-            "widgets_values": []
+            "type": "HunyuanRefinerLatent",
+            "widgets_values": [
+              0.0
+            ]
           },
           {
             "flags": {},
-            "id": 11,
+            "id": 14,
             "inputs": [],
             "mode": 0,
-            "order": 10,
+            "order": 13,
             "outputs": [
               {
                 "links": [
-                  12
+                  15
                 ],
                 "name": "LATENT",
                 "slot_index": 0,
@@ -2489,35 +2683,35 @@
               "steps": 50
             },
             "flags": {},
-            "id": 12,
+            "id": 15,
             "inputs": [
               {
-                "link": 9,
+                "link": 12,
                 "name": "model",
                 "type": "DGXM_MODEL"
               },
               {
-                "link": 10,
+                "link": 13,
                 "name": "positive",
                 "type": "CONDITIONING"
               },
               {
-                "link": 11,
+                "link": 14,
                 "name": "negative",
                 "type": "CONDITIONING"
               },
               {
-                "link": 12,
+                "link": 15,
                 "name": "latent_image",
                 "type": "LATENT"
               }
             ],
             "mode": 0,
-            "order": 11,
+            "order": 14,
             "outputs": [
               {
                 "links": [
-                  13
+                  16
                 ],
                 "name": "LATENT",
                 "slot_index": 0,
@@ -2525,7 +2719,7 @@
               }
             ],
             "pos": [
-              1711,
+              1747,
               596
             ],
             "properties": {
@@ -2548,25 +2742,25 @@
           },
           {
             "flags": {},
-            "id": 13,
+            "id": 16,
             "inputs": [
               {
-                "link": 13,
+                "link": 16,
                 "name": "samples",
                 "type": "LATENT"
               },
               {
-                "link": 14,
+                "link": 17,
                 "name": "vae",
                 "type": "VAE"
               }
             ],
             "mode": 0,
-            "order": 12,
+            "order": 15,
             "outputs": [
               {
                 "links": [
-                  15
+                  18
                 ],
                 "name": "IMAGE",
                 "slot_index": 0,
@@ -2574,7 +2768,7 @@
               }
             ],
             "pos": [
-              2051,
+              2087,
               596
             ],
             "properties": {
@@ -2594,16 +2788,16 @@
           },
           {
             "flags": {},
-            "id": 14,
+            "id": 17,
             "inputs": [
               {
-                "link": 15,
+                "link": 18,
                 "name": "images",
                 "type": "IMAGE"
               }
             ],
             "mode": 0,
-            "order": 13,
+            "order": 16,
             "outputs": [
               {
                 "links": [],
@@ -2613,7 +2807,7 @@
               }
             ],
             "pos": [
-              2391,
+              2427,
               596
             ],
             "properties": {
@@ -2634,7 +2828,7 @@
       }
     },
     {
-      "digest": "b26fafc904550ae770e504c836f172e86edf62a7ef988a350bb8e63350a39a2c",
+      "digest": "bab6be13d6a7aeccbfdc767c7611b97749d929ec974082a7a02465cd8376577c",
       "id": "workflow.dgx-monarch-cogvideox-t2v",
       "name": "dgx-monarch-cogvideox-t2v",
       "source": "example_workflows/dgx-monarch-cogvideox-t2v.json",
@@ -2645,39 +2839,39 @@
           "linearData": {
             "inputs": [
               [
-                5,
-                "text"
-              ],
-              [
                 6,
                 "text"
               ],
               [
-                8,
+                7,
+                "text"
+              ],
+              [
+                9,
                 "seed"
               ],
               [
-                7,
+                8,
                 "width"
               ],
               [
-                7,
+                8,
                 "height"
               ],
               [
-                8,
+                9,
                 "steps"
               ],
               [
-                8,
+                9,
                 "cfg"
               ],
               [
-                8,
+                9,
                 "sampler_name"
               ],
               [
-                8,
+                9,
                 "scheduler"
               ],
               [
@@ -2686,14 +2880,14 @@
               ]
             ],
             "outputs": [
-              11
+              12
             ]
           }
         },
         "groups": [],
         "id": "cogvideox-text-to-video",
-        "last_link_id": 10,
-        "last_node_id": 11,
+        "last_link_id": 11,
+        "last_node_id": 12,
         "links": [
           [
             1,
@@ -2705,73 +2899,81 @@
           ],
           [
             2,
-            4,
-            0,
-            5,
-            0,
-            "CLIP"
-          ],
-          [
-            3,
-            4,
-            0,
-            6,
-            0,
-            "CLIP"
-          ],
-          [
-            4,
             3,
             0,
-            8,
+            4,
             0,
             "DGXM_MODEL"
           ],
           [
-            5,
+            3,
             5,
             0,
-            8,
-            1,
-            "CONDITIONING"
+            6,
+            0,
+            "CLIP"
+          ],
+          [
+            4,
+            5,
+            0,
+            7,
+            0,
+            "CLIP"
+          ],
+          [
+            5,
+            4,
+            0,
+            9,
+            0,
+            "DGXM_MODEL"
           ],
           [
             6,
             6,
             0,
-            8,
+            9,
+            1,
+            "CONDITIONING"
+          ],
+          [
+            7,
+            7,
+            0,
+            9,
             2,
             "CONDITIONING"
           ],
           [
-            7,
-            7,
-            0,
             8,
+            8,
+            0,
+            9,
             3,
             "LATENT"
           ],
           [
-            8,
-            8,
+            9,
+            9,
             0,
-            10,
+            11,
             0,
             "LATENT"
-          ],
-          [
-            9,
-            9,
-            0,
-            10,
-            1,
-            "VAE"
           ],
           [
             10,
             10,
             0,
             11,
+            1,
+            "VAE"
+          ],
+          [
+            11,
+            11,
+            0,
+            12,
             0,
             "IMAGE"
           ]
@@ -2862,12 +3064,12 @@
             },
             "size": [
               560,
-              437
+              497
             ],
             "title": "DGX Monarch | CogVideoX text to video",
             "type": "Note",
             "widgets_values": [
-              "CogVideoX text to video at 720x480, 45 frames (about 2.8 s at 16 fps), 50 steps at cfg 6.0. This family pads every conditioning to a fixed 226 tokens, so the positive and the negative always match in length and cfg2 runs. The auto table has no cfg2 row for it, though, so auto picks uly2 at every resolution; for the CFG split, set the Init topology to cfg2 by hand. The 1.5 card specifies 1360x768 for text to video, and its image to video rule is short side 768, long side between 768 and 1360 and divisible by 16. The latent frame count must be even, because 1.5 patches two latent frames at once and the transformer pads an odd count by wrapping frame 0 around: pick 45, 53, 61, 69, 77 or 85, which are 8 apart. The length box moves in steps of 4, and the steps between those, the vendor's 81 included, give an odd count. Change the three latent widgets together. A CogVideoX 1.0-layout LoRA skips every key on a 1.5 checkpoint and raises no error. VAE Decode returns an image batch; Save Image writes numbered frames. For a video file, use the stock Create Video and Save Video nodes. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. Expects CogVideoX_1_5_5b_T2V_bf16.safetensors in models/diffusion_models, t5xxl_fp16.safetensors in models/text_encoders, and cogvideox_vae_bf16.safetensors in models/vae. The checkpoint must be in the ComfyUI layout: the diffusers-layout file of the same name on Kijai/CogVideoX-comfy does not load, and docs/TROUBLESHOOTING.md #102 gives the key rename that converts it. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
+              "CogVideoX text to video at 1360x768, 45 frames (about 2.8 s at 16 fps), 50 steps at cfg 6.0. Keep Model Sampling Discrete (DGX Monarch) between the loader and the sampler, at v_prediction with zsnr on: without it a KSampler renders noise on this family, in ComfyUI on one GPU too (docs/TROUBLESHOOTING.md #160). With it, euler on the simple scheduler takes the steps of the scheduler that the 1.5 checkpoints ship, and 50 steps at cfg 6.0 are the model card's. This family pads every conditioning to a fixed 226 tokens, so the positive and the negative always match in length and cfg2 runs. The auto table has no cfg2 row for it, though, so auto picks uly2 at every resolution; for the CFG split, set the Init topology to cfg2 by hand. 1360x768 is the only size the vendor supports for text to video with 1.5. The latent frame count must be even, because 1.5 patches two latent frames at once and the transformer pads an odd count by wrapping frame 0 around: pick 45, 53, 61, 69, 77 or 85, which are 8 apart. The length box moves in steps of 4, and the steps between those, the vendor's 81 included, give an odd count. Change the three latent widgets together. A CogVideoX 1.0-layout LoRA skips every key on a 1.5 checkpoint and raises no error. VAE Decode returns an image batch; Save Image writes numbered frames. For a video file, use the stock Create Video and Save Video nodes. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. Expects CogVideoX_1_5_5b_T2V_bf16.safetensors in models/diffusion_models, t5xxl_fp16.safetensors in models/text_encoders, and cogvideox_vae_bf16.safetensors in models/vae. The checkpoint must be in the ComfyUI layout: the diffusers-layout file of the same name on Kijai/CogVideoX-comfy does not load, and docs/TROUBLESHOOTING.md #102 gives the key rename that converts it. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
             ]
           },
           {
@@ -2889,7 +3091,7 @@
             "outputs": [
               {
                 "links": [
-                  4
+                  2
                 ],
                 "name": "model",
                 "slot_index": 0,
@@ -2914,16 +3116,59 @@
             ]
           },
           {
+            "dgxm_widgets": {
+              "sampling": "v_prediction",
+              "zsnr": true
+            },
             "flags": {},
             "id": 4,
-            "inputs": [],
+            "inputs": [
+              {
+                "link": 2,
+                "name": "model",
+                "type": "DGXM_MODEL"
+              }
+            ],
             "mode": 0,
             "order": 3,
             "outputs": [
               {
                 "links": [
-                  2,
-                  3
+                  5
+                ],
+                "name": "model",
+                "slot_index": 0,
+                "type": "DGXM_MODEL"
+              }
+            ],
+            "pos": [
+              1371,
+              80
+            ],
+            "properties": {
+              "Node name for S&R": "DGXMonarchModelSamplingDiscrete"
+            },
+            "size": [
+              351,
+              118
+            ],
+            "type": "DGXMonarchModelSamplingDiscrete",
+            "widgets_values": [
+              "v_prediction",
+              true
+            ]
+          },
+          {
+            "flags": {},
+            "id": 5,
+            "inputs": [],
+            "mode": 0,
+            "order": 4,
+            "outputs": [
+              {
+                "links": [
+                  3,
+                  4
                 ],
                 "name": "CLIP",
                 "slot_index": 0,
@@ -2950,20 +3195,20 @@
           },
           {
             "flags": {},
-            "id": 5,
+            "id": 6,
             "inputs": [
               {
-                "link": 2,
+                "link": 3,
                 "name": "clip",
                 "type": "CLIP"
               }
             ],
             "mode": 0,
-            "order": 4,
+            "order": 5,
             "outputs": [
               {
                 "links": [
-                  5
+                  6
                 ],
                 "name": "CONDITIONING",
                 "slot_index": 0,
@@ -2988,20 +3233,20 @@
           },
           {
             "flags": {},
-            "id": 6,
+            "id": 7,
             "inputs": [
               {
-                "link": 3,
+                "link": 4,
                 "name": "clip",
                 "type": "CLIP"
               }
             ],
             "mode": 0,
-            "order": 5,
+            "order": 6,
             "outputs": [
               {
                 "links": [
-                  6
+                  7
                 ],
                 "name": "CONDITIONING",
                 "slot_index": 0,
@@ -3026,14 +3271,14 @@
           },
           {
             "flags": {},
-            "id": 7,
+            "id": 8,
             "inputs": [],
             "mode": 0,
-            "order": 6,
+            "order": 7,
             "outputs": [
               {
                 "links": [
-                  7
+                  8
                 ],
                 "name": "LATENT",
                 "slot_index": 0,
@@ -3053,8 +3298,8 @@
             ],
             "type": "EmptyHunyuanLatentVideo",
             "widgets_values": [
-              720,
-              480,
+              1360,
+              768,
               45,
               1
             ]
@@ -3070,35 +3315,35 @@
               "steps": 50
             },
             "flags": {},
-            "id": 8,
+            "id": 9,
             "inputs": [
               {
-                "link": 4,
+                "link": 5,
                 "name": "model",
                 "type": "DGXM_MODEL"
               },
               {
-                "link": 5,
+                "link": 6,
                 "name": "positive",
                 "type": "CONDITIONING"
               },
               {
-                "link": 6,
+                "link": 7,
                 "name": "negative",
                 "type": "CONDITIONING"
               },
               {
-                "link": 7,
+                "link": 8,
                 "name": "latent_image",
                 "type": "LATENT"
               }
             ],
             "mode": 0,
-            "order": 7,
+            "order": 8,
             "outputs": [
               {
                 "links": [
-                  8
+                  9
                 ],
                 "name": "LATENT",
                 "slot_index": 0,
@@ -3106,7 +3351,7 @@
               }
             ],
             "pos": [
-              1711,
+              1747,
               596
             ],
             "properties": {
@@ -3129,14 +3374,14 @@
           },
           {
             "flags": {},
-            "id": 9,
+            "id": 10,
             "inputs": [],
             "mode": 0,
-            "order": 8,
+            "order": 9,
             "outputs": [
               {
                 "links": [
-                  9
+                  10
                 ],
                 "name": "VAE",
                 "slot_index": 0,
@@ -3144,7 +3389,7 @@
               }
             ],
             "pos": [
-              1711,
+              1747,
               1130
             ],
             "properties": {
@@ -3161,25 +3406,25 @@
           },
           {
             "flags": {},
-            "id": 10,
+            "id": 11,
             "inputs": [
               {
-                "link": 8,
+                "link": 9,
                 "name": "samples",
                 "type": "LATENT"
               },
               {
-                "link": 9,
+                "link": 10,
                 "name": "vae",
                 "type": "VAE"
               }
             ],
             "mode": 0,
-            "order": 9,
+            "order": 10,
             "outputs": [
               {
                 "links": [
-                  10
+                  11
                 ],
                 "name": "IMAGE",
                 "slot_index": 0,
@@ -3187,31 +3432,36 @@
               }
             ],
             "pos": [
-              2051,
+              2087,
               596
             ],
             "properties": {
-              "Node name for S&R": "VAEDecode"
+              "Node name for S&R": "VAEDecodeTiled"
             },
             "size": [
               315,
-              96
+              184
             ],
-            "type": "VAEDecode",
-            "widgets_values": []
+            "type": "VAEDecodeTiled",
+            "widgets_values": [
+              512,
+              64,
+              64,
+              16
+            ]
           },
           {
             "flags": {},
-            "id": 11,
+            "id": 12,
             "inputs": [
               {
-                "link": 10,
+                "link": 11,
                 "name": "images",
                 "type": "IMAGE"
               }
             ],
             "mode": 0,
-            "order": 10,
+            "order": 11,
             "outputs": [
               {
                 "links": [],
@@ -3221,7 +3471,7 @@
               }
             ],
             "pos": [
-              2391,
+              2427,
               596
             ],
             "properties": {
@@ -9321,7 +9571,7 @@
       }
     },
     {
-      "digest": "450f59fd91261e7881d95dc6b0ff574f7c13acb6ba8aad1085fa6935bb36b9cc",
+      "digest": "13fe2b88bb73d65cc6d4ae8c0d3e427d06a35779e2063299b24efa9962bd6848",
       "id": "workflow.dgx-monarch-hunyuan-image",
       "name": "dgx-monarch-hunyuan-image",
       "source": "example_workflows/dgx-monarch-hunyuan-image.json",
@@ -9545,12 +9795,12 @@
             },
             "size": [
               560,
-              437
+              482
             ],
             "title": "DGX Monarch | HunyuanImage 2.1 text to image",
             "type": "Note",
             "widgets_values": [
-              "HunyuanImage 2.1 text to image at 2048x2048, 20 steps at cfg 3.5. A 17B DiT: auto picks uly2 on a configured pair at every resolution, and on 2026-10-06 this graph's uly2 render matched the single-GPU output exactly. The negative comes from Conditioning Zero Out instead of an empty text encode, which keeps the two conditionings the same length, so an explicit cfg2 preset splits one batched call. A real negative of another length, with quoted text or without, runs on cfg2 too: each Spark runs one of the two prompts whole. That way has CPU tests and no hardware reading. Put any words you want rendered in double quotes: the tokenizer builds glyph tokens only from quoted spans, so without them the second text encoder this graph loads does nothing. The refiner is a separate checkpoint with its own VAE and latent layout, so it cannot resample this graph's latent: decode with the 2.1 VAE, re-encode the pixels with hunyuan_image_refiner_vae_fp16.safetensors, pass both conditionings through Hunyuan Latent Refiner, then sample the refiner checkpoint for 4 steps at cfg 1.0. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. Expects hunyuanimage2.1_fp8_e4m3fn.safetensors in models/diffusion_models, qwen_2.5_vl_7b_fp8_scaled.safetensors plus byt5_small_glyphxl_fp16.safetensors in models/text_encoders, and hunyuan_image_2.1_vae_fp16.safetensors in models/vae; the refiner stage adds hunyuanimage2.1_refiner_fp8_e4m3fn.safetensors and hunyuan_image_refiner_vae_fp16.safetensors to the same two folders. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
+              "HunyuanImage 2.1 text to image at 2048x2048, 20 steps at cfg 3.5. A 17B DiT: auto picks uly2 on a configured pair at every resolution, and on 2026-10-06 this graph's uly2 render matched the single-GPU output exactly. The negative comes from Conditioning Zero Out instead of an empty text encode, which keeps the two conditionings the same length, so an explicit cfg2 preset splits one batched call. The vendor's own code encodes an empty prompt for the negative instead, and runs 50 steps. Conditioning Zero Out leaves the glyph tokens of quoted words in the negative, so guidance does not strengthen those words. A real negative of another length, with quoted text or without, runs on cfg2 too: each Spark runs one of the two prompts whole. That way has CPU tests and no hardware reading. Put any words you want rendered in double quotes: the tokenizer builds glyph tokens only from quoted spans, so without them the second text encoder this graph loads does nothing. The refiner is a separate checkpoint with its own VAE and latent layout, so it cannot resample this graph's latent: decode with the 2.1 VAE, re-encode the pixels with hunyuan_image_refiner_vae_fp16.safetensors, pass both conditionings through Hunyuan Latent Refiner, then sample the refiner checkpoint for 4 steps at cfg 1.0. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. Expects hunyuanimage2.1_fp8_e4m3fn.safetensors in models/diffusion_models, qwen_2.5_vl_7b_fp8_scaled.safetensors plus byt5_small_glyphxl_fp16.safetensors in models/text_encoders, and hunyuan_image_2.1_vae_fp16.safetensors in models/vae; the refiner stage adds hunyuanimage2.1_refiner_fp8_e4m3fn.safetensors and hunyuan_image_refiner_vae_fp16.safetensors to the same two folders. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
             ]
           },
           {
@@ -14057,7 +14307,7 @@
       }
     },
     {
-      "digest": "c1810069dc7e7f940a374e4b67bbc342fe1fa727eb3f1f81bdf2a5b9ec80debd",
+      "digest": "ef6646e9ce73887927856aeb6523652f11e7a80afa9309b0023444b173393bc5",
       "id": "workflow.dgx-monarch-krea2-t2i",
       "name": "dgx-monarch-krea2-t2i",
       "source": "example_workflows/dgx-monarch-krea2-t2i.json",
@@ -14285,12 +14535,12 @@
             },
             "size": [
               560,
-              437
+              467
             ],
             "title": "DGX Monarch | Krea 2 text to image",
             "type": "Note",
             "widgets_values": [
-              "Krea 2 text to image at 1536x1536 through the turbo checkpoint: 8 steps at cfg 1.0 with euler_cfg_pp. topology=auto runs it on one Spark and splits it across the pair once a cluster.toml is configured. On a pair auto picks cfg2 for this graph: auto table row 15 covers an fp8 or bf16 checkpoint from 1.2 to 2.36 MP, and euler_cfg_pp keeps the unconditional pass at cfg 1.0, so cfg2 has two halves to split. Campaign K (2026-10-14) read this graph on cfg2 bit-identical to one GPU and faster than Ulysses. Above 2.36 MP, or under a plain sampler such as euler at cfg 1.0, auto picks Ulysses and turns SAGE on for an fp8 checkpoint, so the kernel the Init widget shows is replaced at dispatch. sageattention must then be installed on every worker, because a first configure that cannot import it raises instead of falling back. The first render of a new model, LoRA and residency combination runs the identity gate before any pixels, on this graph's mesh and topology: proof renders of at most two steps, from a fresh load before and after the swap or reload under test, must match bit for bit, and with slab residency on, one more render with slab off must match too. Allow a few minutes for these two to four proof renders. Later renders of the same combination skip the gate. Expects krea2_turbo_fp8_scaled.safetensors in models/diffusion_models, qwen3vl_4b_bf16.safetensors in models/text_encoders, and qwen_image_vae.safetensors in models/vae, the VAE the official Krea 2 graphs name. The gate fixture tests/fixtures/workflows/krea2_uly2_api.json names wan_2.1_vae.safetensors because it records what one gate run loaded. VAE decode runs after the ranks' results are gathered, so the cross-rank latent check does not depend on which VAE is used. The published NRMS figures compare decoded pixels, so each holds for the VAE it decoded with. ComfyUI's own Krea 2 graphs can have Generate Text rewrite the request before it is encoded; that prompt enhancer is not part of this graph, so write the full prompt yourself."
+              "Krea 2 text to image at 1536x1536 through the turbo checkpoint: 8 steps at cfg 1.0 with euler_cfg_pp. ComfyUI's own Krea 2 graph samples with plain euler. euler_cfg_pp still guides at cfg 1.0, so the same seed gives another picture here. topology=auto runs it on one Spark and splits it across the pair once a cluster.toml is configured. On a pair auto picks cfg2 for this graph: auto table row 15 covers an fp8 or bf16 checkpoint from 1.2 to 2.36 MP, and euler_cfg_pp keeps the unconditional pass at cfg 1.0, so cfg2 has two halves to split. Campaign K (2026-10-14) read this graph on cfg2 bit-identical to one GPU and faster than Ulysses. Above 2.36 MP, or under a plain sampler such as euler at cfg 1.0, auto picks Ulysses and turns SAGE on for an fp8 checkpoint, so the kernel the Init widget shows is replaced at dispatch. sageattention must then be installed on every worker, because a first configure that cannot import it raises instead of falling back. The first render of a new model, LoRA and residency combination runs the identity gate before any pixels, on this graph's mesh and topology: proof renders of at most two steps, from a fresh load before and after the swap or reload under test, must match bit for bit, and with slab residency on, one more render with slab off must match too. Allow a few minutes for these two to four proof renders. Later renders of the same combination skip the gate. Expects krea2_turbo_fp8_scaled.safetensors in models/diffusion_models, qwen3vl_4b_bf16.safetensors in models/text_encoders, and qwen_image_vae.safetensors in models/vae, the VAE the official Krea 2 graphs name. The gate fixture tests/fixtures/workflows/krea2_uly2_api.json names wan_2.1_vae.safetensors because it records what one gate run loaded. VAE decode runs after the ranks' results are gathered, so the cross-rank latent check does not depend on which VAE is used. The published NRMS figures compare decoded pixels, so each holds for the VAE it decoded with. ComfyUI's own Krea 2 graphs can have Generate Text rewrite the request before it is encoded; that prompt enhancer is not part of this graph, so write the full prompt yourself."
             ]
           },
           {
@@ -41147,7 +41397,7 @@
       }
     },
     {
-      "digest": "5d46ce8148878bb945fdb64f8d4b79829c2111d6f1cea5cc60890192a40d322a",
+      "digest": "2fe38091ff34ce7bc558019dd93e18b1e7ddc26831dcfa8a0dda4c9166f46475",
       "id": "workflow.dgx-monarch-qwen-image-t2i",
       "name": "dgx-monarch-qwen-image-t2i",
       "source": "example_workflows/dgx-monarch-qwen-image-t2i.json",
@@ -41380,7 +41630,7 @@
             "title": "DGX Monarch | Qwen-Image 2512 text to image",
             "type": "Note",
             "widgets_values": [
-              "Qwen-Image text to image at 1328x1328, 50 steps at cfg 4.0 with euler and simple: the base 2512 checkpoint is not guidance distilled, so cfg 4.0 is real CFG and the negative prompt steers, and a 20B model at this size for 50 steps is a long first render. There is no model sampling node here: the official ComfyUI example sets shift 3.1 through a multiplier 1.0 AuraFlow patch this repo has no node for, so the render runs the checkpoint's own shift of 1.15, the value the recorded legs ran. On a configured pair topology=auto picks cfg2 for an FP8 checkpoint from 1.2 to 1.77 MP (auto table row 68), which covers this 1328x1328 canvas: Campaign K (2026-10-14) read the base 2512 FP8 file on cfg2 bit-identical to one GPU and faster than Ulysses. Above 1.77 MP, and for other precisions from 1.2 MP, auto picks Ulysses, and below 1.2 MP it takes the generic uly2 fallback; docs/MODELS.md records Ulysses and cfg2 evidence for the base 2512 FP8 file. Qwen-Image-Edit 2511 is out of scope, and under Ulysses the sharded forward refuses any render that carries a text attention mask. Auto keeps the Init node's attention kernel on this family and does not switch it to SAGE: on this graph SAGE under Ulysses read 1-step NRMS 0.162 against one GPU in the September 2026 campaign, over the 0.10 limit. An explicit SAGE choice still runs as selected and needs sageattention on every worker, because a first configure that cannot import it raises instead of falling back. This canvas is the official one, and at 1328 square it patchifies to 83 by 83 image tokens, an odd 6889. Under pure Ulysses the pad row of that odd stream is dropped from attention: on 2026-10-06 uly2 matched the single-GPU output exactly at 1328 and at 1024. 1024 square gives 64 by 64, an even 4096, and is the canvas the row's fresh run used. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. Expects qwen_image_2512_fp8_e4m3fn.safetensors in models/diffusion_models, qwen_2.5_vl_7b_fp8_scaled.safetensors in models/text_encoders, and qwen_image_vae.safetensors in models/vae. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
+              "Qwen-Image text to image at 1328x1328, 50 steps at cfg 4.0 with euler and simple: the base 2512 checkpoint is not guidance distilled, so cfg 4.0 is real CFG and the negative prompt steers, and a 20B model at this size for 50 steps is a long first render. There is no model sampling node here: the official ComfyUI example sets shift 3.1, which Model Sampling AuraFlow (DGX Monarch) can do, but the render runs the checkpoint's own shift of 1.15, the value the recorded legs ran. On a configured pair topology=auto picks cfg2 for an FP8 checkpoint from 1.2 to 1.77 MP (auto table row 68), which covers this 1328x1328 canvas: Campaign K (2026-10-14) read the base 2512 FP8 file on cfg2 bit-identical to one GPU and faster than Ulysses. Above 1.77 MP, and for other precisions from 1.2 MP, auto picks Ulysses, and below 1.2 MP it takes the generic uly2 fallback; docs/MODELS.md records Ulysses and cfg2 evidence for the base 2512 FP8 file. Qwen-Image-Edit 2511 is out of scope, and under Ulysses the sharded forward refuses any render that carries a text attention mask. Auto keeps the Init node's attention kernel on this family and does not switch it to SAGE: on this graph SAGE under Ulysses read 1-step NRMS 0.162 against one GPU in the September 2026 campaign, over the 0.10 limit. An explicit SAGE choice still runs as selected and needs sageattention on every worker, because a first configure that cannot import it raises instead of falling back. This canvas is the official one, and at 1328 square it patchifies to 83 by 83 image tokens, an odd 6889. Under pure Ulysses the pad row of that odd stream is dropped from attention: on 2026-10-06 uly2 matched the single-GPU output exactly at 1328 and at 1024. 1024 square gives 64 by 64, an even 4096, and is the canvas the row's fresh run used. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. Expects qwen_image_2512_fp8_e4m3fn.safetensors in models/diffusion_models, qwen_2.5_vl_7b_fp8_scaled.safetensors in models/text_encoders, and qwen_image_vae.safetensors in models/vae. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
             ]
           },
           {
@@ -53305,7 +53555,7 @@
       }
     },
     {
-      "digest": "b8c8dcb774141cf571ee075caaeb6ee0ea85901a431356a61d0c2361106a6593",
+      "digest": "59d7ec575d575e9b22211bf2f6dcc85085217196519399fdaf9cfeff4cb7c07d",
       "id": "workflow.dgx-monarch-wan-bernini",
       "name": "dgx-monarch-wan-bernini",
       "source": "example_workflows/dgx-monarch-wan-bernini.json",
@@ -53634,12 +53884,12 @@
             },
             "size": [
               578,
-              602
+              632
             ],
             "title": "DGX Monarch | Wan Bernini-R text to video (high and low experts)",
             "type": "Note",
             "widgets_values": [
-              "Wan Bernini-R text to video at 832x480, 81 frames (about 5 s at 16 fps), 40 steps at cfg 5.0 split between the two experts: the high-noise checkpoint runs steps 0 to 20 and hands the part-denoised latent to the low-noise one for steps 20 to 40, and each stage starts its own res_multistep solver history. Bernini-R is a renderer fine tune of Wan 2.2 and loads through the stock Wan path, so auto splits the token sequence, not the CFG batch; the Bernini Conditioning node needs ComfyUI f8e51b67 or newer. The two experts share one model slot on the workers, so a render loads the high checkpoint and then swaps it for the low one, and each checkpoint runs its own first-render identity gate. With nothing wired into it, Bernini Conditioning is text to video; wiring a source video or reference images into it asks for the in-context conditioning path, which no recorded render has measured. The reference_images socket is a growable group with a minimum of none, so this graph ships it collapsed: for the r2v and rv2v tasks, grow it on the node and wire your own images. Sampling shift is Wan's own 8.0, which the public Comfy Bernini graph inherits by setting no shift node. The vendor demo runs flow shift 5.0 with UniPC and APG guidance, and this graph reproduces neither, so change the widget only to try that shift. The negative prompt is an English rendering of the vendor default, not a string the vendor published. For the six-step preview recipe, add Load LoRA (DGX Monarch) with lightx2v_T2V_14B_cfg_step_distill_v2_lora_rank64_bf16.safetensors from models/loras at 3.0 on the high expert and 1.5 on the low one, set both stages to 6 steps split at 3, and drop cfg to 1.0. The int8_convrot pair in the same repository has the same shape and loads the same way, with no fidelity claim here. Tests cover the FP8-scaled high/low auto/Ulysses text-to-video graph: cold and warm 81-frame renders completed, and the decoded one-step probe matched its local reference exactly. It does not cover in-context conditioning, other quantizations, FSDP, LoRA or continuous solver history. VAE Decode returns an image batch; Save Image writes numbered frames. For a video file, use the stock Create Video and Save Video nodes. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. Expects wan2.2_bernini_r_high_noise_fp8_scaled.safetensors plus wan2.2_bernini_r_low_noise_fp8_scaled.safetensors in models/diffusion_models, umt5_xxl_fp8_e4m3fn_scaled.safetensors in models/text_encoders, and wan_2.1_vae.safetensors in models/vae. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
+              "Wan Bernini-R text to video at 832x480, 81 frames (about 5 s at 16 fps), 40 steps at cfg 5.0 split between the two experts: the high-noise checkpoint runs steps 0 to 20 and hands the part-denoised latent to the low-noise one for steps 20 to 40, and each stage starts its own res_multistep solver history. Bernini-R is a renderer fine tune of Wan 2.2 and loads through the stock Wan path, so auto splits the token sequence, not the CFG batch; the Bernini Conditioning node needs ComfyUI f8e51b67 or newer. The two experts share one model slot on the workers, so a render loads the high checkpoint and then swaps it for the low one, and each checkpoint runs its own first-render identity gate. With nothing wired into it, Bernini Conditioning is text to video; wiring a source video or reference images into it asks for the in-context conditioning path, which no recorded render has measured. The reference_images socket is a growable group with a minimum of none, so this graph ships it collapsed: for the r2v and rv2v tasks, grow it on the node and wire your own images. Sampling shift is Wan's own 8.0, which the public Comfy Bernini graph inherits by setting no shift node. The vendor demo runs flow shift 5.0 with UniPC and APG guidance, and this graph reproduces neither, so change the widget only to try that shift. The negative prompt is an English rendering of the vendor default, not a string the vendor published. The prompt starts with the fixed task sentence that ComfyUI's own Bernini graphs put before every prompt; keep it, with no space after it, when you write your own. For the six-step preview recipe, add Load LoRA (DGX Monarch) with lightx2v_T2V_14B_cfg_step_distill_v2_lora_rank64_bf16.safetensors from models/loras at 3.0 on the high expert and 1.5 on the low one, set both stages to 6 steps split at 3, and drop cfg to 1.0. The int8_convrot pair in the same repository has the same shape and loads the same way, with no fidelity claim here. Tests cover the FP8-scaled high/low auto/Ulysses text-to-video graph: cold and warm 81-frame renders completed, and the decoded one-step probe matched its local reference exactly. It does not cover in-context conditioning, other quantizations, FSDP, LoRA or continuous solver history. VAE Decode returns an image batch; Save Image writes numbered frames. For a video file, use the stock Create Video and Save Video nodes. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. Expects wan2.2_bernini_r_high_noise_fp8_scaled.safetensors plus wan2.2_bernini_r_low_noise_fp8_scaled.safetensors in models/diffusion_models, umt5_xxl_fp8_e4m3fn_scaled.safetensors in models/text_encoders, and wan_2.1_vae.safetensors in models/vae. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
             ]
           },
           {
@@ -53880,7 +54130,7 @@
             ],
             "type": "CLIPTextEncode",
             "widgets_values": [
-              "Day time, side lighting, medium shot, center composition. A large, fluffy white polar bear sits upright on a snowbank, holding a brown wooden acoustic guitar. The bear's thick furry right paw continuously strums the metal strings up and down, while its heavy body sways side to side. The bear's dark black nose twitches, and its mouth is slightly open as it moves its head. Behind the polar bear, white snowflakes gently drift downward across a vast icy landscape under a bright, deep blue sky. Sunlight casts crisp shadows on the snowy ground, illuminating the bear's thick fur and the polished surface of the guitar."
+              "You are a helpful assistant specialized in text-to-video generation.Day time, side lighting, medium shot, center composition. A large, fluffy white polar bear sits upright on a snowbank, holding a brown wooden acoustic guitar. The bear's thick furry right paw continuously strums the metal strings up and down, while its heavy body sways side to side. The bear's dark black nose twitches, and its mouth is slightly open as it moves its head. Behind the polar bear, white snowflakes gently drift downward across a vast icy landscape under a bright, deep blue sky. Sunlight casts crisp shadows on the snowy ground, illuminating the bear's thick fur and the polished surface of the guitar."
             ]
           },
           {
@@ -57327,7 +57577,7 @@
       }
     },
     {
-      "digest": "825bc9264898e2c7ed305c63aed908cae48e907eb27b4bd3416b1af981e03add",
+      "digest": "0afd92480b7c6d6753604d8eadde0cdd5b15880dc31de770664bf81d707e0ba4",
       "id": "workflow.dgx-monarch-wan-t2v",
       "name": "dgx-monarch-wan-t2v",
       "source": "example_workflows/dgx-monarch-wan-t2v.json",
@@ -57563,12 +57813,12 @@
             },
             "size": [
               560,
-              362
+              392
             ],
             "title": "DGX Monarch | Wan text to video",
             "type": "Note",
             "widgets_values": [
-              "Wan 2.1 text to video at 832x480, 81 frames (about 5 s at 16 fps), 20 steps at cfg 5.0 with uni_pc, the solver both official Wan 2.1 sources use. auto splits the token sequence, not the CFG batch, on this family (docs/MODELS.md) and runs the same graph on one Spark when no cluster.toml is configured. The SD3 sampling shift is render math on the resident model, so it goes through Model Sampling SD3 (DGX Monarch); the stock patch node cannot take a mesh model. Wan 2.2's 14B mixture of experts is two checkpoints on one denoise schedule: open dgx-monarch-wan22-t2v or dgx-monarch-wan22-i2v instead of rebuilding this graph by hand, because those also run a different sampling shift and a second sampler stage. VAE Decode returns an image batch; Save Image writes numbered frames. For a video file, use the stock Create Video and Save Video nodes. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. Expects wan2.1_t2v_14B_fp8_scaled.safetensors in models/diffusion_models, umt5_xxl_fp8_e4m3fn_scaled.safetensors in models/text_encoders, and wan_2.1_vae.safetensors in models/vae. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
+              "Wan 2.1 text to video at 832x480, 81 frames (about 5 s at 16 fps), 20 steps at cfg 5.0 with uni_pc, the solver both official Wan 2.1 sources use. Wan's own defaults for this 14B checkpoint are 50 steps and shift 5.0; this graph runs 20 steps at shift 8.0, the shift of ComfyUI's graph for the 1.3B checkpoint. auto splits the token sequence, not the CFG batch, on this family (docs/MODELS.md) and runs the same graph on one Spark when no cluster.toml is configured. The SD3 sampling shift is render math on the resident model, so it goes through Model Sampling SD3 (DGX Monarch); the stock patch node cannot take a mesh model. Wan 2.2's 14B mixture of experts is two checkpoints on one denoise schedule: open dgx-monarch-wan22-t2v or dgx-monarch-wan22-i2v instead of rebuilding this graph by hand, because those also run a different sampling shift and a second sampler stage. VAE Decode returns an image batch; Save Image writes numbered frames. For a video file, use the stock Create Video and Save Video nodes. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. Expects wan2.1_t2v_14B_fp8_scaled.safetensors in models/diffusion_models, umt5_xxl_fp8_e4m3fn_scaled.safetensors in models/text_encoders, and wan_2.1_vae.safetensors in models/vae. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
             ]
           },
           {

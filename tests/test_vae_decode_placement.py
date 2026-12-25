@@ -230,3 +230,23 @@ def test_verified_torch_functional_interpolate_passes_placement_and_monkeypatch_
     assert reviewed_placement_consumer(F.interpolate) is False
     monkeypatch.setattr(F, "interpolate", rogue_interpolate)
     assert reviewed_placement_consumer(F.interpolate) is False
+
+
+def test_only_pythons_own_enum_lookup_may_read_an_attribute_under_a_name_it_makes_up(monkeypatch):
+    """``Enum.__new__`` does so from Python 3.13, on the class of the enum, where no state of the loader is."""
+    import enum
+    import types
+
+    from dgx_monarch.vae_decode_placement import reviewed_placement_consumer
+
+    own = vars(enum.Enum)["__new__"]
+    assert reviewed_placement_consumer(own.__func__) is True
+
+    def __new__(cls, value):
+        return getattr(cls, str(value))
+
+    other = types.FunctionType(__new__.__code__.replace(co_filename=enum.__file__, co_qualname="Enum.__new__"), vars(enum), "__new__")
+    other.__module__, other.__qualname__ = "enum", "Enum.__new__"
+    assert reviewed_placement_consumer(other) is False
+    monkeypatch.setattr(own.__func__, "__code__", other.__code__)
+    assert reviewed_placement_consumer(own.__func__) is False

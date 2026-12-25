@@ -39,10 +39,10 @@ selects a topology for the requested resolution and logs its choice. Without
 ## 2. Only some nodes move to the cluster
 
 DGX Monarch versions of model operations run on the mesh: the diffusion-model
-loader, LoRA loader, samplers, guiders, Model Sampling SD3,
-ModelSamplingMiniMaxH3, MiniMax H3 Context Windows, Qwen Image 2.1 Cache, Skip
-Layer Guidance, and Basic Scheduler. Templates include the DGX Monarch shift
-and skip nodes where needed; the stock nodes cannot accept a mesh model. The
+loader, LoRA loader, samplers, guiders, Model Sampling SD3, Model Sampling
+AuraFlow, Model Sampling Discrete, ModelSamplingMiniMaxH3, MiniMax H3 Context Windows, Qwen Image 2.1
+Cache, Skip Layer Guidance, and Basic Scheduler. Templates include the DGX
+Monarch sampling and skip nodes where needed; the stock nodes cannot accept a mesh model. The
 CLIP loader, text encodes, empty latent, VAE decode, and save nodes remain in
 the ComfyUI process on both paths and have no cluster variant.
 

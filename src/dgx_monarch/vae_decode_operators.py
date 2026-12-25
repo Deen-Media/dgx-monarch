@@ -9,6 +9,7 @@ The standard library only.
 from __future__ import annotations
 
 import dis
+import sys
 import types
 from typing import Any
 
@@ -20,7 +21,8 @@ _ORDERS = ("__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__")
 TEXT = ("__format__", "__str__", "__repr__")
 _UNARY = {"UNARY_NEGATIVE": ("__neg__",), "UNARY_POSITIVE": ("__pos__",), "UNARY_INVERT": ("__invert__",),
           "CALL_INTRINSIC_1": ("__pos__",), "GET_ITER": ("__iter__", "__getitem__", "__len__"), "FOR_ITER": ("__next__", "__getitem__"),
-          "UNARY_NOT": ("__bool__", "__len__"), "BEFORE_WITH": ("__enter__", "__exit__")}
+          "UNARY_NOT": ("__bool__", "__len__"), "TO_BOOL": ("__bool__", "__len__"), "BEFORE_WITH": ("__enter__", "__exit__"),
+          "LOAD_SPECIAL": ("__enter__", "__exit__")}
 _KEYED = ("__hash__", "__eq__")
 METHODS = frozenset({f"__{p}{sign}__" for sign in _SIGNS.values() for p in ("", "r", "i")} | set(_ORDERS) | {
     "__getitem__", "__setitem__", "__delitem__", "__missing__", "__class_getitem__", "__contains__", "__exit__", *_KEYED, *TEXT,
@@ -45,7 +47,8 @@ def _operands(nm: str, op: dis.Instruction, stk: list[Any], empty: Any) -> list[
     if nm in ("LOAD_ATTR", "LOAD_METHOD"):  # ``value.__str__()``, by its name
         return [(str(op.argval), (top(1),))]
     if nm == "COMPARE_OP":
-        return either(_ORDERS)
+        # From Python 3.13 it can also make a truth value of the answer itself, which may be the other operand.
+        return either((*_ORDERS, "__bool__", "__len__") if sys.version_info >= (3, 13) else _ORDERS)
     if nm == "CONTAINS_OP":
         return [("__contains__", (top(1), top(2))), *((name, (top(1),)) for name in ("__iter__", "__next__")), *either(("__eq__",)),
                 ("__hash__", (top(2),))]
@@ -61,8 +64,7 @@ def _operands(nm: str, op: dis.Instruction, stk: list[Any], empty: Any) -> list[
         return [*((name, (held, key)) for name in ("__getitem__", "__missing__", "__class_getitem__")), *lookups]
     if nm == "WITH_EXCEPT_START":
         return [("__exit__", (empty, top(1), top(1), top(1)))]
-    if nm in ("UNARY_NOT", "GET_ITER", "FOR_ITER", "BEFORE_WITH", "UNARY_NEGATIVE", "UNARY_POSITIVE", "UNARY_INVERT",
-              "CALL_INTRINSIC_1") or nm.startswith(("POP_JUMP_", "JUMP_IF_")):
+    if nm in _UNARY or nm.startswith(("POP_JUMP_", "JUMP_IF_")):
         return [(name, (top(1),)) for name in _UNARY.get(nm, ("__bool__", "__len__"))]
     return []
 

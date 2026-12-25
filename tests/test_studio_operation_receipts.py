@@ -22,11 +22,13 @@ import pytest
 
 from dgx_monarch.cli.probe_certainty import UNKNOWN_EXIT
 from dgx_monarch.cli.setup_config_lock import SetupConfigLock
+from dgx_monarch.config import format_tcp_address
 from dgx_monarch.gate_ledger import GateLedger
 from dgx_monarch.studio import management_config, management_reports
 from dgx_monarch.studio.comfy import transport_failure
 from dgx_monarch.studio.contracts import StudioError, digest
 from dgx_monarch.studio.management_fields import parse
+from dgx_monarch.studio.operation_receipts import printed_lines
 from dgx_monarch.studio.operations import Operations
 from dgx_monarch.studio.store import Store
 
@@ -464,6 +466,31 @@ def test_a_failed_worker_action_names_the_host_and_the_cause_without_an_address(
         "alpha: up ([url redacted] systemd)",
         "host 2: FAILED (connect to host [network identity redacted] port 22: No route to host)",
         "host 2: stop it with systemctl --user stop dgxm-worker, or read [path redacted]"]
+
+
+@pytest.mark.parametrize("address", ["192.0.2.", "2001:db8::"])
+def test_hosts_named_by_address_are_told_apart_by_their_place_in_cluster_toml(ops, config, monkeypatch, address):
+    # The first name is the start of the second, and the last address is not in the file.
+    names = [f"{address}1", f"{address}17"]
+    config.write_text(config.read_text().replace('"alpha"', f'"{names[0]}"').replace('"spark-b"', f'"{names[1]}"'))
+    assert ops.host_names() == names
+    child(monkeypatch, 1, (
+        f"  {address}17: FAILED (No route to host)\n"
+        f"  {address}1: up ({format_tcp_address(names[0], 26600)}, systemd)\n"
+        f"  {address}170: no answer\n").encode())
+    result = apply(ops, ops.preview({"action": "workers.up"}))
+    assert result["receipt"]["output"] == {"complete": True, "lines": [
+        "host 2: FAILED (No route to host)",
+        "host 1: up ([url redacted] systemd)",
+        "[network identity redacted]: no answer"]}
+
+
+@pytest.mark.parametrize("name", ["spark-b", "192.0.2.1", "2001:db8::1"])
+def test_a_host_name_after_one_slash_or_inside_a_worker_address_does_not_show(name):
+    host = f"[{name}]" if ":" in name else name
+    path, address = printed_lines(f"logs/{name}: up\nup (tcp://{host}:26600, systemd)\n".encode(), ["alpha", name])["lines"]
+    assert name not in path and path.endswith(": up")
+    assert address == "up ([url redacted] systemd)"
 
 
 def test_a_long_output_keeps_its_end_and_says_that_it_is_not_whole(ops, monkeypatch):

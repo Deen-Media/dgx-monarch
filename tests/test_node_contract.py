@@ -21,6 +21,8 @@ EXPECTED_NODE_KEYS = {
     "DGXMonarchLoraLoader",
     "DGXMonarchModelSamplingSD3",
     "DGXMonarchModelSamplingMiniMaxH3",
+    "DGXMonarchModelSamplingDiscrete",
+    "DGXMonarchModelSamplingAuraFlow",
     "DGXMonarchQwenImage21Cache",
     "DGXMonarchSkipLayerGuidance",
     "DGXMonarchMiniMaxH3ContextWindows",

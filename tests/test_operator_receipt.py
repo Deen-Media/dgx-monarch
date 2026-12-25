@@ -192,7 +192,24 @@ def test_notes_redact_an_address_whatever_stands_beside_it(note):
     assert "192.0.2.5" not in safe and "[network identity redacted]" in safe
 
 
+@pytest.mark.parametrize("address", ["192.0.2.5", "2001:db8::5", "2001:db8:0:0:0:0:0:5"])
 @pytest.mark.parametrize("note", [
+    "{}: up", "dial {}:26600 refused", "dial {}:26600: refused", "tcp:{}:26600", "No route to {}", "No route to {}.",
+    "Connecting...{}: refused", "[{}]:8188, {}, up", "{}.log failed", "{}.2026-12-24", "{}.2026-12-24: x",
+])
+def test_notes_redact_either_kind_of_address_and_keep_what_stands_beside_it(address, note):
+    assert receipt.sanitize_note(note.replace("{}", address)) == note.replace("{}", "[network identity redacted]")
+
+
+@pytest.mark.parametrize("note", ["2001:db8::5%eth0: up", "2001:db8::192.0.2.5: up", "17:44:14:192.0.2.5: up"])
+def test_notes_redact_an_address_with_a_zone_an_ipv4_ending_or_a_time_before_it(note):
+    safe = receipt.sanitize_note(note)
+    assert "db8::5" not in safe and "0.2.5" not in safe and safe.endswith("[network identity redacted]: up")
+
+
+@pytest.mark.parametrize("note", [
+    "aa:bb:cc:dd:ee:ff: a card", "ratio 4:3:2:1", "took 1:02:03: fine", "bound to [::1]:8220",
+    "::1: up", "listens on [::]:8188", "torch::jit: ok",
     "17:44:14 done", "took 0:03:12.5.", "ratio 16:9", "torch 2.9.1: ok", "driver 580.95.05: ok",
     "ComfyUI 0.50.0.", "section 1.2.3.4.5: ok", "tag 580.300.20.1: ok", "read 12.5:3.4 GiB", "2026-12-24 17:44:14: up",
     "driver at 127.0.0.1:8188", "Cannot listen on 127.0.0.1:8220: in use.", "listens on 0.0.0.0:8188",

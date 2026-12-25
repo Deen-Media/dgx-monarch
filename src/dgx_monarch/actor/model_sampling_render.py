@@ -1,8 +1,9 @@
 """Worker application of a model-sampling patch on the per-render clone.
 
-Both kinds run ComfyUI's own node on the clone that
-``model_sampling_render_clone`` builds: ``sd3`` through
-ModelSamplingSD3, and ``minimax_h3`` through ``MiniMaxH3SigmaShift``
+Every kind runs ComfyUI's own node on the clone that
+``model_sampling_render_clone`` builds: ``sd3`` through ModelSamplingSD3,
+``aura_flow`` through ModelSamplingAuraFlow, ``discrete`` through
+ModelSamplingDiscrete, and ``minimax_h3`` through ``MiniMaxH3SigmaShift``
 (ModelSamplingMiniMaxH3), which puts the paired video and audio sampling on the
 clone, keeps the stock object's noise scale, and sets the two transformer_options
 keys the H3 forward reads, the sharded one included (adapters/minimax_h3.py).
@@ -26,7 +27,7 @@ from ..h3_sigma_shift import (
     is_image_latent,
     missing_shift_reason,
 )
-from ..model_sampling import MINIMAX_H3, AnyModelSamplingWire, normalize_model_sampling
+from ..model_sampling import AURA_FLOW, DISCRETE, MINIMAX_H3, AnyModelSamplingWire, normalize_model_sampling
 from ..refusal import RefusalClass, refusal
 
 
@@ -100,6 +101,16 @@ def apply_model_sampling(render_patcher: Any, wire: AnyModelSamplingWire | None)
         if node is None:  # assert_supported refused this render inside the load guard
             _refuse_stock_node_missing()
         return node.execute(render_patcher, wire["shift_video"], wire["shift_audio"])[0]
+    if wire["kind"] == DISCRETE:
+        from comfy_extras.nodes_model_advanced import ModelSamplingDiscrete
+
+        discrete, = ModelSamplingDiscrete().patch(render_patcher, wire["sampling"], wire["zsnr"])
+        return discrete
+    if wire["kind"] == AURA_FLOW:
+        from comfy_extras.nodes_model_advanced import ModelSamplingAuraFlow
+
+        shifted, = ModelSamplingAuraFlow().patch_aura(render_patcher, wire["shift"], sampling=wire["sampling"])
+        return shifted
     from comfy_extras.nodes_model_advanced import ModelSamplingSD3
 
     shifted, = ModelSamplingSD3().patch(render_patcher, wire["shift"])

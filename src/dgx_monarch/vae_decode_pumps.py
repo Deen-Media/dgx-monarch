@@ -1,7 +1,7 @@
 """The threads that carry one split decode's units to the Workers and back.
 
-``pumps`` is a method of ``vae_decode_route._Route``, kept here for that
-file's size. Each remote rank gets one thread, which claims units from the
+``pumps`` and ``kept`` are methods of ``vae_decode_route._Route``, kept here
+for that file's size. Each remote rank gets one thread, which claims units from the
 board and waits for their replies.
 """
 from __future__ import annotations
@@ -51,7 +51,10 @@ def pumps(self: Any, board: UnitBoard, kind: str, inputs: Any, output_dtype: Any
     send = remote.sender(self.handle, self.token, base, inputs)
     wait = remote.waiter(self.handle)
     bound = {}
-    for rank in self.ranks:
+    found = None if self._before is None else self._before.difference()
+    if found is not None:  # since an earlier pass, and a rank still has what the digest of the weights spoke of
+        self.note(f"{found.what} earlier in this decode, {found.why}")
+    for rank in self.ranks if found is None else ():
         if rank in self._retired:
             continue
         try:
@@ -78,8 +81,45 @@ def pumps(self: Any, board: UnitBoard, kind: str, inputs: Any, output_dtype: Any
                 thread.start()
                 threads.append(thread)
         yield
+    except BaseException as exc:
+        if not _failed(self, board, exc):
+            raise
     finally:
         board.close()
         for thread in threads:
             thread.join(timeout=_JOIN_S)
         self._retired |= self.record.absorb(board.stats)
+
+
+def _failed(self: Any, board: UnitBoard, exc: BaseException) -> bool:
+    """After a pass that ended with an error: whether this driver has to repeat it alone before the error may count.
+
+    When memory runs out, ComfyUI loads its weights again and starts over in tiles, so nothing here may keep their old
+    memory. The tiles split like a first pass, unless the decoder is no longer the one that the ranks have. ComfyUI
+    alone starts them from the decoder as its own failed pass left it. A driver that decoded a part of the units has
+    another one when the decoder changes itself, so it decodes that pass again from the decoder as it was before.
+    """
+    state, self._before, self._weighed_source = self._before, None, None
+    shared = any(board.stats.remote.values())
+    found = state.give_back() if shared else state.difference()
+    if found is None:
+        return False
+    self._retired.update(self.ranks)
+    self.note(f"{found.what} in a pass that ended with an error, {found.why}")
+    self._again = found if found.given_back and isinstance(exc, Exception) else None  # a cancel is no Exception
+    return self._again is not None
+
+
+def kept(self: Any, kind: str, original: Any, function: Any, board: Any) -> bool:
+    """Whether this driver is still as it was when it sent its code, asked before a rank's unit is in the image."""
+    if not any(board.stats.remote.values()):
+        return True
+    found, self._again = self._again or self._before.give_back(), None  # what a unit decoded here did
+    if found is not None:
+        why = f"{found.what} while the decode ran, so this driver decodes every unit again"
+    elif (refused := self._refused(kind, original, function)) is not None:
+        why = f"this driver's decoder changed while the decode ran, so it decodes every unit again ({refused})"
+    else:
+        return True
+    self.record.disown(board.stats, why)
+    return False

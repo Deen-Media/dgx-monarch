@@ -27,6 +27,7 @@ from dgx_monarch.actor.store_detect import LivePrecisionEvidence
 from dgx_monarch.adapters import detect, layer_records
 from dgx_monarch.adapters.base import UnsupportedModelError
 from dgx_monarch.adapters.moss_image import MOSSImageAdapter
+from dgx_monarch.nodes import cogvideo_sampling
 from dgx_monarch.nodes import fleet as fleet_mod
 from dgx_monarch.nodes import model_patch_preflight as preflight
 from dgx_monarch.nodes.common import MeshSpec, ModelSpec
@@ -141,6 +142,8 @@ def sniff(monkeypatch):
         return state["result"]
 
     monkeypatch.setattr(preflight, "_sniffed_checkpoint", fake)
+    # The CogVideoX check reads the family on every render (tests/test_discrete_sampling.py).
+    monkeypatch.setattr(cogvideo_sampling, "preflight_unit_input", lambda *_args: None)
     return state
 
 

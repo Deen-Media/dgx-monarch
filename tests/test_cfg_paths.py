@@ -326,6 +326,14 @@ def test_equalize_leaves_two_sides_of_the_same_lengths_as_they_came(rule):
     pos[0][1].update(guidance=3.5, pooled_output=torch.zeros(1, 8))
     out_pos, out_neg = equalize_cond_lengths(adapter, pos, neg, latent)
     assert out_pos is pos and out_neg is neg
+    # Nor does a range over the whole schedule, whichever node set it.
+    for whole in ({"start_percent": 0.0, "end_percent": 1.0}, {"clip_start_percent": 0, "clip_end_percent": 1}):
+        pos, neg = [*_cond(9), *_cond(4)], [*_cond(9), *_cond(4)]
+        for entry in pos:
+            entry[1].update(whole)
+        for sides in ((pos, neg), (neg, pos)):
+            out = equalize_cond_lengths(adapter, *sides, latent)
+            assert out[0] is sides[0] and out[1] is sides[1], whole
     for other in ((9, 9, 4), (4, 4, 9), (9,), (9, 5)):
         out_pos, out_neg = equalize_cond_lengths(
             adapter, [*_cond(9), *_cond(4)], [entry for rows in other for entry in _cond(rows)], latent)

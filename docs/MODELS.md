@@ -65,23 +65,37 @@ to 2.36 MP and Qwen-Image one from 1.2 to 1.77 MP. Boogu has a cfg2 row below
 1.2 MP. Chroma's and Boogu's cfg2 rows take only a prompt and a negative that
 encode to different text rows; an equal pair takes Ulysses, except on Chroma
 FP8 from 1.2 to 1.64 MP and on an MXFP8, NVFP4 or cast file at the sizes these
-rows cover, which keep every pair on cfg2. At 1.64 MP and above on Chroma, and
-at 1.2 MP and above on Boogu, every pair takes Ulysses. Radiance skips them for
+rows cover, which keep every pair on cfg2. Krea 2 BF16 and Qwen-Image FP8
+files follow the same rule at their sizes. On these four families `auto` counts
+a pair as an equal one if a side has several prompts, or if a side carries a
+ControlNet, an area, a mask set on the conditioning, a hook or a timestep range
+other than 0 to 1, because cfg2 was measured there on plain pairs only. On
+every family cfg2 runs such a pair without the log line and the browser notice
+that a plain pair of equal text rows can get. With equal text rows it can still
+differ from one GPU there, because one GPU joins the two sides in one model call
+wherever ComfyUI allows it, and two Sparks split that call. At
+1.64 MP and above on Chroma, and at 1.2 MP and above on Boogu, every pair takes
+Ulysses. Radiance skips them for
 a pair of different text rows, which
 cfg2 cannot pad on its pixel-space latent; the sampler records every entry's
 rows, so a pair of two entries, a ControlNet, a timestep range or an area is
 read too. A pair of two entries or with a ControlNet in which an entry ships
 a keep-mask cfg2 does not pad, and runs each side on its own GPU, so it keeps
 cfg2; so does a pair of combined prompts whose two sides hold the same rows.
-Where a mask hides a row, combined prompts take Ulysses, and only one prompt
-with one negative keeps cfg2.
+Where a mask hides a row, combined prompts take Ulysses, and one prompt with
+one negative keeps cfg2 only if both encode to the same number of text rows, or
+if a timestep range, an area, or the same ControlNet on both sides, is set. On a
+full-precision Radiance file loaded without a cast, `auto` takes Ulysses for
+every pair.
 A list of prompts that two Sparks may not be able to share takes Ulysses on
 every family, unless Ulysses refuses what the list carries, as references with
 the `index_timestep_zero` method or, on Qwen-Image and Boogu, a text mask that
 hides a row: two prompts and a negative that run in one model call, a hook LoRA
 on the prompt alone, and on an NVFP4 file that takes its activation scales from
 each call, two prompts of different length with a negative of one of their
-lengths. A timestep range counts at each step it changes. `auto` also takes
+lengths. A timestep range counts at each step it changes. One prompt with one
+negative takes Ulysses too where a ControlNet, a hook, an area or a mask on one
+side only could make cfg2 refuse. `auto` also takes
 Ulysses for some lists that cfg2 would run, which costs speed, and on an MXFP8,
 NVFP4 or cast file can give another picture: a default conditioning or gligen
 boxes, with one prompt and one negative as well; among several prompts,
@@ -169,8 +183,8 @@ that match the tested configurations in its model details. See
 | WanDancer | ✓ | n/a | ★ | ✓ | ✓ | **HW** | Two-pass FP8 tested; reference_latent is unsupported. [Details](#model-wandancer) · [Workflow](../example_workflows/dgx-monarch-wandancer.json) |
 | Wan-Animate 2 | ✓ | n/a | ★ | 🔒 | 🔒 | **HW** | Warm INT8/BF16 workflows tested; FSDP, ring and cache have not been tested on hardware. [Details](#model-wan-animate-2) · [Workflow](../example_workflows/dgx-monarch-wan-animate2.json) |
 | HunyuanVideo 1.5 (+SR) | ✓ | 🔒 | ★ | ✓ | 🔒 | **HW** | Unequal-prompt cfg2 runs one prompt on each rank and is unmeasured on hardware; SR uses explicit topology; FSDP unmeasured. [Details](#model-hunyuanvideo-1-5-sr) · [Workflow](../example_workflows/dgx-monarch-hunyuan-video.json) |
-| CogVideoX 1.5 (t2v) | ✓ | ✓ | ★ | ✓ | ✓ | **HW** | Fixed 226-token conditioning; the tested 1.0-layout LoRA did not apply. [Details](#model-cogvideox-1-5-t2v) · [Workflow](../example_workflows/dgx-monarch-cogvideox-t2v.json) |
-| CogVideoX 1.5 (i2v) | ✓ | ✓ | ★ | ✓ | ✓ | **HW** | Use the ComfyUI BF16 I2V checkpoint; Diffusers loading and inpaint have not been compared. [Details](#model-cogvideox-1-5-i2v) · [Workflow](../example_workflows/dgx-monarch-cogvideox-i2v.json) |
+| CogVideoX 1.5 (t2v) | ✓ | ✓ | ★ | ✓ | ✓ | **HW** | Keep Model Sampling Discrete (DGX Monarch) in the graph; conditioning padded to at least 226 tokens; the tested 1.0-layout LoRA did not apply. The comparisons ran without that node, and their pictures were noise; the corrected template has not been rendered on two Sparks. [Details](#model-cogvideox-1-5-t2v) · [Workflow](../example_workflows/dgx-monarch-cogvideox-t2v.json) |
+| CogVideoX 1.5 (i2v) | ✓ | ✓ | ★ | ✓ | ✓ | **HW** | Keep Model Sampling Discrete (DGX Monarch) in the graph; use the ComfyUI BF16 I2V checkpoint; Diffusers loading and inpaint have not been compared. The comparisons ran without that node, and their pictures were noise; the corrected template has not been rendered on two Sparks. [Details](#model-cogvideox-1-5-i2v) · [Workflow](../example_workflows/dgx-monarch-cogvideox-i2v.json) |
 | CogVideoX 1.5 (inpaint) | ✓ | ✓ | ★ | ✓ | ✓ | impl | No inpaint comparison; no template yet. [Details](#model-cogvideox-1-5-inpaint) |
 | Kandinsky5-Video Lite | ✓ | 🔒 | ★ | ✓ | ⚪ | **HW** | Use SD3 shift 5; FSDP unexercised. [Details](#model-kandinsky5-video-lite) · [Workflow](../example_workflows/dgx-monarch-kandinsky5-video-lite.json) |
 | Kandinsky5-Video Pro | ✓ | 🔒 | ★ | ✓ | 🔒 | **HW** | FSDP validated for the 4096-dimension model; LoRA/FSDP unmeasured. [Details](#model-kandinsky5-video-pro) · [Workflow](../example_workflows/dgx-monarch-kandinsky5-video-pro.json) |
@@ -215,9 +229,10 @@ NRMS 0.0104 to 0.040 on the pair, [equal pairs](VALIDATION.md#equal-pairs-krea2-
 Since 2026-11-24 such a pair leaves cfg2 only where its fallback is bytes
 equal to one GPU: on BF16 auto takes Ulysses (row 12, bytes equal), and on FP8
 it stays on cfg2, because its fallback is the SAGE route (one-step NRMS 0.030
-to 0.058). Every cfg2 render of an equal pair writes a log line; when cfg2 was
+to 0.058). A cfg2 render of a plain equal pair writes a log line; when cfg2 was
 chosen by hand the browser also shows a notice, once per queued prompt. Nothing
-marks the sampler node. Only FP8-scaled was measured among the FP8 files;
+marks the sampler node. [Support matrix](#support-matrix) names the pairs that
+get neither. Only FP8-scaled was measured among the FP8 files;
 MXFP8 and NVFP4 share its precision class. INT8 renders keep Ulysses: their
 cfg2 read bit-identical but no faster than Ulysses below 1536 (0.97x to
 1.03x) and 1.08x faster at 1536, so choose cfg2 explicitly only where a size
@@ -359,6 +374,8 @@ Detail status (`Chroma`): **HW**.
 
 **Recommended workflow.** [Open workflow](../example_workflows/dgx-monarch-chroma-t2i.json).
 
+**Sampling.** The template sets shift 1 with Model Sampling AuraFlow (DGX Monarch), as the creator's ComfyUI workflow does. Without that node ComfyUI's default applies, about 3.16. Every reading and time on record for this model was taken at that default; the template at shift 1 has not been rendered on two Sparks.
+
 **Tested configurations.** BF16 pure Ulysses at 1024 and 1536 and named multi-step controls; cfg2 through the mask-trim path; named FP8 and INT8 controls. Campaign K (2026-10-14) timed cfg2 on BF16, FP8-mixed and INT8 ConvRot at 1152, 1216 and 1280 square, bit-identical to one GPU. Those comparisons used the shipped pair, whose text rows differ; a BF16 pair of equal rows read NRMS 0.034 on cfg2. FSDP support is separate from these resident comparisons.
 
 **Known limitations.** These comparisons do not cover ring, hybrid, effective masks, other precisions or NVFP4. NVFP4 needs its waiver even though one uneven cfg2 pair reads exact under it.
@@ -394,7 +411,7 @@ Detail status (`Radiance`): **HW**.
 
 **Tested configurations.** FP32 at 1024x1024 on Ulysses, ring2 and cfg2, including a 30-step render; Ulysses with odd-length text; FSDP against ordinary residency with the BF16 core and two replicated FP32 parameters.
 
-**Known limitations.** An explicit cfg2 preset refuses prompts of unequal lengths on the Worker, before its first model call, because the pad mask has no latent grid in pixel space, unless an entry ships its own keep-mask, or several combined prompts meet a negative of the same lengths, such as their Conditioning Zero Out copy: both leave the pair unpadded. Chroma's fixes and controls cover Radiance only on the paths tested on Radiance. Radiance shares Chroma's rows, but `auto` reads the pixel-space latent and skips the cfg2 rows for a prompt and a negative of different text rows, so such a pair takes Ulysses (uly2 on two GPUs), as the shipped zeroed negative does. The sampler records every entry's rows and keep-masks, so a pair of two entries, a ControlNet, a timestep range or an area is read as the Worker reads it, and such a pair with a keep-mask, or with the same rows on both sides, keeps cfg2, combined prompts only where no mask hides a row; only a conditioning that record cannot read at all keeps cfg2 where Chroma's rows keep an equal pair, and the Worker refuses it if its rows differ and no entry ships a keep-mask (pick uly2 for such a graph). Radiance cfg2 was compared at 1024 only. Two Radiance checkpoints in the dual-model guider refuse on cfg2 (class P) before the first step, because only Ideogram4 gives each rank one of the two; this release keeps that refusal. No render of two Radiance checkpoints has been compared with one GPU on any layout.
+**Known limitations.** An explicit cfg2 preset refuses prompts of unequal lengths on the Worker, before its first model call, because the pad mask has no latent grid in pixel space, unless an entry ships its own keep-mask, or several combined prompts meet a negative of the same lengths, such as their Conditioning Zero Out copy: both leave the pair unpadded. Chroma's fixes and controls cover Radiance only on the paths tested on Radiance. Radiance shares Chroma's rows, but `auto` reads the pixel-space latent and skips the cfg2 rows for a prompt and a negative of different text rows, so such a pair takes Ulysses (uly2 on two GPUs), as the shipped zeroed negative does. The sampler records every entry's rows and keep-masks, so a pair of two entries, a ControlNet, a timestep range or an area is read as the Worker reads it, and such a pair with a keep-mask, or with the same rows on both sides, keeps cfg2, but combined prompts take Ulysses where a mask hides a row, and so does a pair with a ControlNet on one side only. A full-precision file loaded without a cast takes Ulysses for every pair. Only a conditioning that record cannot read at all keeps cfg2 where Chroma's rows keep an equal pair, and the Worker refuses it if its rows differ and no entry ships a keep-mask (pick uly2 for such a graph). Radiance cfg2 was compared at 1024 only. Two Radiance checkpoints in the dual-model guider refuse on cfg2 (class P) before the first step, because only Ideogram4 gives each rank one of the two; this release keeps that refusal. No render of two Radiance checkpoints has been compared with one GPU on any layout.
 
 **Test results.** [Comparisons and limits](VALIDATION.md#evidence-radiance).
 
@@ -1930,6 +1947,8 @@ Detail status (`Wan Bernini-R`): **HW**.
 
 **Recommended workflow.** [Open workflow](../example_workflows/dgx-monarch-wan-bernini.json). Use the template settings and validated artifacts.
 
+**Prompt.** Keep the sentence "You are a helpful assistant specialized in text-to-video generation." at the start, with no space after it, as in ComfyUI's own Bernini graphs. The template had no such sentence when its readings and times were taken.
+
 **Tested configurations.** FP8-scaled high/low text-to-video under Ulysses, with cold/warm completion and an exact decoded 81-frame one-step local-reference probe.
 
 **Known limitations.** Start fresh solver history for each stage. In-context conditioning, other precisions, LoRA, FSDP and continuous solver history have no passing reference comparison.
@@ -2102,9 +2121,11 @@ Detail status (`CogVideoX 1.5 (t2v)`): **HW**.
 
 **Recommended workflow.** [Open workflow](../example_workflows/dgx-monarch-cogvideox-t2v.json). Use the template settings and validated artifacts.
 
-**Tested configurations.** Ulysses against DP2, and a BF16 48-frame one-step decoded comparison against the local reference.
+**Sampling.** Keep Model Sampling Discrete (DGX Monarch) between the loader and the sampler, at `v_prediction` with `zsnr` on. ComfyUI's own sampling for this family does not fit KSampler, on one GPU either, and the driver refuses the graph without the node, or with the node at another `sampling` ([TROUBLESHOOTING #160](TROUBLESHOOTING.md#160-a-cogvideox-render-is-noise-or-refuses-for-want-of-model-sampling-discrete-dgx-monarch)). The authors publish 50 steps, CFG 6, 81 frames at 16 fps and 1360x768 for this checkpoint ([model card](https://huggingface.co/zai-org/CogVideoX1.5-5B)). The template uses their steps, CFG and size, and renders 45 frames. Before 1.5.0 it rendered 720x480, which is outside what they support for text to video: their own script goes back to 1360x768. By our own comparison, Euler on the simple scheduler takes the same timesteps as the scheduler in their files.
 
-**Known limitations.** Conditioning is fixed at 226 tokens. Set a length of 45, 53, 61, 69, 77 or 85 frames: 1.5 needs an even latent frame count. The length box moves in steps of 4, and its steps between those, 49 and 81 among them, give an odd one, which ComfyUI pads by wrapping the first latent frame onto the end. The available 1.0-layout LoRA did not apply to 1.5. No other LoRA has a passing comparison here.
+**Tested configurations.** Ulysses against DP2, and a BF16 48-frame one-step decoded comparison against the local reference. Both ran without the sampling node, and their pictures were noise: they show that the split gives the same result, not that the video is good. The corrected template has not been rendered on two Sparks.
+
+**Known limitations.** Conditioning is padded to at least 226 tokens. ComfyUI does not cut a longer prompt, and the authors cut it at 226. Set a length of 45, 53, 61, 69, 77 or 85 frames: 1.5 needs an even latent frame count. The length box moves in steps of 4, and its steps between those, 49 and 81 among them, give an odd one, which ComfyUI pads by wrapping the first latent frame onto the end. The available 1.0-layout LoRA did not apply to 1.5. No other LoRA has a passing comparison here.
 
 **Test results.** [Comparisons and limits](VALIDATION.md#evidence-cogvideox-1-5-t2v).
 
@@ -2116,7 +2137,19 @@ Detail status (`CogVideoX 1.5 (i2v)`): **HW**.
 
 **Recommended workflow.** [Open workflow](../example_workflows/dgx-monarch-cogvideox-i2v.json). Use the template settings and validated artifacts.
 
-**Tested configurations.** ComfyUI-layout BF16 I2V Ulysses: cold/warm completion and a decoded 45-frame one-step comparison within the stated local-reference limit.
+**Sampling.** Keep Model Sampling Discrete (DGX Monarch) between the loader and the sampler, at `v_prediction` with `zsnr` on ([TROUBLESHOOTING #160](TROUBLESHOOTING.md#160-a-cogvideox-render-is-noise-or-refuses-for-want-of-model-sampling-discrete-dgx-monarch)). The authors publish 50 steps, CFG 6, 81 frames at 16 fps, a short side of 768 and a long side of 768 to 1360 ([model card](https://huggingface.co/zai-org/CogVideoX1.5-5B-I2V)). The template keeps their steps, CFG and 1360x768, and renders 45 frames.
+
+**Start image.** The 1.5 image to video weights expect the start image's latent divided by the VAE's scale factor of 0.7, and ComfyUI multiplies by it. So the template uses ComfyUI's VAE Encode, LatentMultiply at 2.04 and Hunyuan Latent Refiner. Keep 2.04 for these weights. The CogVideoX 1.0 image to video weights and the Fun 1.5 inpaint weights need 1.0 there, and nothing checks that. This is shown on the CPU; no picture has been measured on hardware.
+
+**Differences from the authors' pipeline.** The template has the authors' 1360x768, 50 steps and CFG 6. It differs in these points:
+
+- Frames: 45, and they publish 81. At 81 the latent frame count is odd: the authors put the extra frame in front and drop it afterwards, and ComfyUI repeats the first one at the end. At 45 neither happens.
+- CFG: constant, as in their diffusers example. In their own script it rises over the steps.
+- Sampler: Euler on the simple scheduler. Their script samples with CogVideoX DPM.
+- Prompts: ComfyUI does not cut a long prompt, and they cut it at 226 tokens. The template has a written negative prompt, and theirs is empty.
+- Start image: ComfyUI takes the mean of the VAE's encoding, and they take a random sample of it. The template crops the image from the centre, and they resize it to the size.
+
+**Tested configurations.** ComfyUI-layout BF16 I2V Ulysses: cold/warm completion and a decoded 45-frame one-step comparison within the stated local-reference limit. Both ran without the sampling node, and their pictures were noise: they show that the split gives the same result, not that the video is good. The corrected template has not been rendered on two Sparks.
 
 **Known limitations.** Diffusers-layout loading and inpaint are not covered. Use a valid I2V first-frame input and a length with an even latent frame count, 45, 53, 61, 69, 77 or 85 frames; cfg2 and LoRA do not inherit this Ulysses result.
 
@@ -2132,7 +2165,7 @@ Detail status (`CogVideoX 1.5 (inpaint)`): impl.
 
 **Tested configurations.** No separate checkpoint/workflow comparison.
 
-**Known limitations.** Status stays impl. T2V and I2V results do not qualify inpaint.
+**Known limitations.** Status stays impl. T2V and I2V results do not qualify inpaint. An inpaint graph needs Model Sampling Discrete (DGX Monarch) too.
 
 **Test results.** [Comparisons and limits](VALIDATION.md#evidence-cogvideox-1-5-inpaint).
 
@@ -2668,8 +2701,8 @@ templates already do. The Wan, HunyuanVideo and Kandinsky5 templates use VAE
 Decode and so keep their one-host decode. The MiniMax H3 templates split as
 shipped.
 
-**Which Python.** A VAE decode splits on Python 3.11 and 3.12 only, and on
-the same one of the two on the driver and on every Worker host. The split
+**Which Python.** A VAE decode splits on Python 3.11, 3.12, 3.13 and 3.14 only,
+and on the same one of them on the driver and on every Worker host. The split
 compares the code that Python compiled on each host, and this release has
 proven that comparison on no other version.
 On another Python every decode stays on the driver: the image is the same, and

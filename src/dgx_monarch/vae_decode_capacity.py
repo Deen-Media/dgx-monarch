@@ -252,7 +252,8 @@ def _is_isinstance_arg2(ns: dict[str, Any], ops: list[dis.Instruction], i: int, 
     for k in range(i - 1, max(-1, i - 8), -1):
         if ops[k].opname in ("LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS") and ops[k].argval == "isinstance":
             return True
-        if (ops[k].opname not in ("LOAD_FAST", "LOAD_FAST_BORROW", "LOAD_FAST_CHECK", "LOAD_ATTR", "BINARY_SUBSCR", "LOAD_CONST")
+        if (ops[k].opname not in ("LOAD_FAST", "LOAD_FAST_BORROW", "LOAD_FAST_CHECK", "LOAD_ATTR", "BINARY_SUBSCR", "LOAD_CONST", "LOAD_SMALL_INT")
+                and (ops[k].opname, ops[k].argrepr) != ("BINARY_OP", "[]")
                 and not (ops[k].opname == "LOAD_DEREF" and ops[k].argval in cells)):
             return False
     return False

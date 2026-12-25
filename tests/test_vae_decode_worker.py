@@ -121,6 +121,28 @@ def test_a_decoded_unit_comes_back_on_the_wire_as_the_stock_function_returns_it(
     assert torch.equal(chunk["output"], latent.repeat_interleave(4, dim=2))
 
 
+def test_a_unit_that_changes_the_decoder_is_declined_and_leaves_it_as_it_was(monkeypatch, comfy_stub):
+    """The driver then decodes that unit itself, and the next one here starts from the values the driver started from."""
+    from vae_decode_witness import worker_example
+
+    held = _held()
+    fsm = held.vae.first_stage_model
+    fsm.register_buffer("counter", torch.zeros(2))
+    monkeypatch.setattr(vae_decode, "_resident", lambda worker, spec: (held, True))
+    worker, request = _worker(), _request(model=held.vae, input=torch.ones(1, 4, 2, 5, 5).to(torch.bfloat16))
+    run = vae_decode._run_unit
+    monkeypatch.setattr(vae_decode, "_run_unit", lambda model, spec, latent: model.decode(latent) + model.counter.add_(1).sum())
+    worker_example(monkeypatch, worker, held.vae, request)
+    reply = vae_decode.run(worker, request)
+    assert reply["ok"] is False and "output" not in reply
+    assert "the decoder changed its own buffer counter while it decoded a unit" in reply["reason"]
+    assert fsm.counter.tolist() == [0, 0]
+    monkeypatch.setattr(vae_decode, "_run_unit", run)
+    worker_example(monkeypatch, worker, held.vae, request)
+    reply = vae_decode.run(worker, request)
+    assert reply["ok"] is True and torch.equal(reply["output"], fsm.decode(request["input"]))
+
+
 @pytest.mark.parametrize("fault", [vae_decode.Decline, RuntimeError])
 def test_a_vae_that_was_built_and_not_kept_is_freed_with_the_reply(monkeypatch, comfy_stub, fault):
     """A VAE's model and its patcher hold each other, so without a collection they stay on the GPU for a while."""

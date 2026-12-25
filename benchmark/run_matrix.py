@@ -324,6 +324,32 @@ def _apply_model_sampling_sd3(model, settings: dict, *, patch=None):
     return patch(model, shift)[0]
 
 
+def _model_sampling_discrete(settings: dict) -> tuple[str, bool] | None:
+    """Validate the optional Model Sampling Discrete widgets, which CogVideoX needs."""
+    field = "model_sampling_discrete"
+    if field not in settings:
+        return None
+    value = settings[field]
+    if not isinstance(value, dict) or set(value) != {"sampling", "zsnr"}:
+        raise ValueError(f"{field} must be a table of sampling and zsnr")
+    if "model_sampling_sd3_shift" in settings:
+        raise ValueError(f"set {field} or model_sampling_sd3_shift, not both")
+    from dgx_monarch.model_sampling import normalize_model_sampling
+
+    normalize_model_sampling({"kind": "discrete", **value})
+    return value["sampling"], value["zsnr"]
+
+
+def _apply_model_sampling_discrete(model, settings: dict):
+    """Apply the optional discrete sampling node before topology binding."""
+    values = _model_sampling_discrete(settings)
+    if values is None:
+        return model
+    from dgx_monarch.nodes.model_sampling import DGXMonarchModelSamplingDiscrete
+
+    return DGXMonarchModelSamplingDiscrete().patch(model, *values)[0]
+
+
 # DGXMonarchSkipLayerGuidance's widgets as matrix keys, in the node's order.
 _SLG_LAYER_KEYS = ("slg_double_layers", "slg_single_layers")
 _SLG_PERCENT_KEYS = (("slg_start_percent", 0.0), ("slg_end_percent", 1.0))
@@ -379,6 +405,7 @@ _CASE_KEYS = frozenset({
     "width", "height", "batch", "steps", "cfg", "sampler", "scheduler", "seed", "repeats",
     "reference", "sampling_path", "guidance", "loras",
     "latent_channels", "latent_downscale", "latent_t", "model_sampling_sd3_shift",
+    "model_sampling_discrete",
     *_SLG_LAYER_KEYS, *(name for name, _default in _SLG_PERCENT_KEYS),
 })
 # Keys one sampling route reads and the other does not. A [defaults] block can
@@ -450,7 +477,7 @@ def _matrix_problems(cases: list, defaults: dict) -> list[str]:
         # The value checks run_case applies before it renders, run here for
         # every case, so a bad value in a later case stops the matrix too.
         for check in (_sampling_path, _init_options, _lora_stack,
-                      _model_sampling_sd3_shift, _skip_layer_guidance_settings):
+                      _model_sampling_sd3_shift, _model_sampling_discrete, _skip_layer_guidance_settings):
             try:
                 check(merged)
             except ValueError as exc:
@@ -991,6 +1018,7 @@ def run_case(
     # The stack a graph would chain after its loader, in declaration order.
     for lora_name, strength in lora_stack:
         (model,) = DGXMonarchLoraLoader().load_lora(model, lora_name, strength)
+    model = _apply_model_sampling_discrete(model, merged)
     model = _apply_model_sampling_sd3(model, merged)
     model = _apply_skip_layer_guidance(model, merged)
 

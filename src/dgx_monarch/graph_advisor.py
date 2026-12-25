@@ -55,6 +55,8 @@ SWAPS: dict[str, str] = {
     "CFGGuider": "DGXMonarchCFGGuider",
     "DualModelGuider": "DGXMonarchDualModelGuider",
     "ModelSamplingSD3": "DGXMonarchModelSamplingSD3",
+    "ModelSamplingDiscrete": "DGXMonarchModelSamplingDiscrete",
+    "ModelSamplingAuraFlow": "DGXMonarchModelSamplingAuraFlow",
     "SkipLayerGuidanceDiTSimple": "DGXMonarchSkipLayerGuidance",
     "MiniMaxH3ContextWindows": "DGXMonarchMiniMaxH3ContextWindows",
     "MiniMaxH3SigmaShift": "DGXMonarchModelSamplingMiniMaxH3",
@@ -66,6 +68,8 @@ DISPLAY_NAMES: dict[str, str] = {
     "DGXMonarchUNETLoader": "Load Diffusion Model (DGX Monarch)",
     "DGXMonarchLoraLoader": "Load LoRA (DGX Monarch)",
     "DGXMonarchModelSamplingSD3": "Model Sampling SD3 (DGX Monarch)",
+    "DGXMonarchModelSamplingDiscrete": "Model Sampling Discrete (DGX Monarch)",
+    "DGXMonarchModelSamplingAuraFlow": "Model Sampling AuraFlow (DGX Monarch)",
     "DGXMonarchSkipLayerGuidance": "Skip Layer Guidance (DGX Monarch)",
     "DGXMonarchMiniMaxH3ContextWindows": "MiniMax H3 Context Windows (DGX Monarch)",
     "DGXMonarchModelSamplingMiniMaxH3": "ModelSamplingMiniMaxH3 (DGX Monarch)",
@@ -204,8 +208,8 @@ def _stock_only(swappable: list[tuple[str, str]]) -> Advisory:
             "the driver box alone and the rest of the cluster stays idle. To run it "
             f"on the cluster, add the {DISPLAY_NAMES[INIT_CLASS]} node and swap: "
             f"{_listed(lines)}. Leave the CLIP, VAE, text, latent and save nodes as "
-            "they are. Any other stock node on the model line, such as CFGOverride or "
-            "ModelSamplingAuraFlow, has no DGX Monarch version and cannot take the "
+            "they are. Any other stock node on the model line, such as "
+            "CFGOverride, has no DGX Monarch version and cannot take the "
             f"cluster model, so it has to come out ({_POINTER})."
         ),
         note=f"stock workflow: {len(lines)} nodes to swap for the cluster",

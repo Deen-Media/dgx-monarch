@@ -219,7 +219,11 @@ def _synthetic_submit(patch, capture):
 
     def header(name, override):
         assert override is None
-        headers.append(name)
+        # The check that asks, past the two helpers that turn a header into a family.
+        frame = sys._getframe(1)
+        while frame.f_code.co_name.startswith("_sniffed_family"):
+            frame = frame.f_back
+        headers.append((frame.f_code.co_name, name))
         return "ideogram4", "bf16"
 
     patch.setattr(model_patch_preflight, "_sniffed_checkpoint", header)
@@ -253,6 +257,18 @@ def _synthetic_submit(patch, capture):
     handle.lock.notify_all = lambda: None
     handle._dgxm_render_session_state = types.SimpleNamespace(condition=handle.lock, owner=None)
     return handle, _stub_direct_submit(patch, handle, capture)
+
+
+def _assert_header_questions(handle, *specs):
+    """The LoRA check reads the header of each model that carries a LoRA and of no other.
+
+    The CogVideoX check asks for the family of every model, once each, and is counted apart.
+    Nothing else asks. The reader runs on the driver and keeps a file's answer
+    (adapters/detect.py), so a question calls no Worker."""
+    asked = {caller: [name for who, name in handle.header_reads if who == caller]
+             for caller in {who for who, _name in handle.header_reads}}
+    assert asked.pop("preflight_lora_quant", []) == [spec.unet_name for spec in specs if spec.loras]
+    assert asked == {"preflight_unit_input": [spec.unet_name for spec in specs]}
 
 
 def _single_submit(patch, auto_gate):
@@ -313,7 +329,7 @@ def test_the_real_submit_strips_an_incoming_field_and_stamps_its_own(monkeypatch
         common.submit_render(spec, request, {"samples": object()}, cfg_value=1.0, steps_hint=2,
                              handoff=PendingRenderHandoff())
     assert asked == [1]
-    assert handle.header_reads == [spec.unet_name]
+    _assert_header_questions(handle, spec)
     assert request.get(IN_PLACE_BAKE_PROVEN, False) is (is_proven is True)
 
 
@@ -343,7 +359,7 @@ def test_the_permission_reads_the_graphs_own_policy_not_the_stock_fallback(monke
         common.submit_render(spec, {}, {"samples": object()}, cfg_value=1.0, steps_hint=2,
                              handoff=PendingRenderHandoff())
     assert seen == [{"lora_low_rss": False}]
-    assert handle.header_reads == [spec.unet_name]
+    _assert_header_questions(handle, spec)
 
 
 def _worker(seen):
@@ -556,7 +572,7 @@ def dual_dispatch(monkeypatch, bare_ensure):
                 common.submit_render(cond, request, {"samples": object()}, cfg_value=1.0,
                                      steps_hint=2, handoff=PendingRenderHandoff())
             assert mesh.worker_args == asked
-            assert live.header_reads == [spec.unet_name for spec in (cond, other) if spec.loras]
+            _assert_header_questions(live, cond, other)
             record_state = render_submit.residency_record
             assert set(record_state._SLOTS) == {"cond", "uncond"}
             for slot, spec in (("cond", cond), ("uncond", other)):

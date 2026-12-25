@@ -538,8 +538,8 @@ rounds (NOT RUN below).
   ([record](#pair-runs-late-1-5-0)): the attach within a render after the
   Workers restart, the error a lost Worker gives, a Worker service that is
   killed, a Worker loop that is frozen, the count of actor processes at exit,
-  the split VAE decode of three families, five template graphs and the
-  equal-pair readings
+  the split VAE decode of three families, five template graphs, one-step
+  renders of five model families against one GPU and the equal-pair readings
   ([record](#equal-pairs-krea2-qwen-2026-11-24)). Fixes for faults those runs
   found are in later commits than any of these builds.
 - **NOT RUN for the changes after 2026-11-16 (added 2026-12-22)**, each held by
@@ -611,7 +611,18 @@ candidate.
 | `30937bf`, 2026-12-08 | Reset pressed 3 s after `dgxm restart` | FAIL, 2 of 3: `proc_stop_timed_out` after 32 s, and every render queued after it in that session refused (1 and 15 renders). The third answered `recycled` in 5.5 s. The later fix has not run on hardware |
 | `30937bf`, 2026-12-08 | ComfyUI ended once each by Ctrl+C while idle, during a render and during a re-attach, and by SIGTERM while idle, with every process of both Worker services listed each second | Only the Worker loop was left on both Sparks 3 s after the idle Ctrl+C, 11 s after the one during a render and 111 s after the SIGTERM. During the re-attach no actor was running, and none started after |
 | `30937bf`, 2026-12-08 | Worker-assisted VAE decode on `auto` against the driver's own decode: Wan 2.2 TI2V, HunyuanVideo 1.5 and MiniMax H3 | Every frame identical: 121, 33 and 124 |
-| `30937bf`, 2026-12-15 | The FlowRVS, CogVideoX 1.5 T2V and I2V, WanDancer and Wan SCAIL2 templates as shipped, and each at one step on uly2 against one GPU | Each shipped graph rendered to the end, on uly2 by `auto`; each one-step uly2 latent was bytes equal to one GPU's, both stages of WanDancer included |
+| `7e0a3b0`, 2026-12-01 | One euler step on cfg2 against one GPU, for a prompt and a negative of different text rows: Krea2 RAW BF16 at 1280 square with a zeroed empty negative, with a real negative, and with a short negative at batch 2; Qwen-Image 2512 FP8 at 1216 square with a zeroed empty negative; Lens BF16 at 1344 square with the prompts of its template | Latents bytes equal, 5 of 5 |
+| `7e0a3b0`, 2026-12-01 | The same on cfg2 for pairs of equal text rows: Krea2 RAW BF16 at 1280 square, with the zeroed positive as the negative and with two real negatives | NRMS 0.0104 with the zeroed positive, from a KSampler and from Sampler Custom behind a CFG guider, and 0.0390 and 0.0405 with the real negatives, as on `c5d9084` |
+| `7e0a3b0`, 2026-12-01 | One euler step on uly2 against one GPU, for pairs of equal text rows: Chroma1-HD BF16 at 1248 square and INT8 ConvRot at 1024 square, with the prompt itself as the negative; Krea2 RAW BF16 at 1280 square and Qwen-Image 2512 FP8 at 1216 square, with the zeroed positive as the negative. The same step for Ideogram 4 FP8 at 1024 square, with its unconditional file | Latents bytes equal, 5 of 5. `auto` chose uly2 for the Chroma INT8, Krea2 and Qwen-Image renders |
+| `30937bf`, 2026-12-15 | The FlowRVS, CogVideoX 1.5 T2V and I2V, WanDancer and Wan SCAIL2 templates as shipped, and each at one step on uly2 against one GPU | Each shipped graph rendered to the end, on uly2 by `auto`; each one-step uly2 latent was bytes equal to one GPU's, both stages of WanDancer included. The CogVideoX pictures were noise ([correction](#evidence-cogvideox-1-5-t2v)) |
+
+The one-step renders on `7e0a3b0` used seed 4242, at CFG 3.5 on Krea2 and
+Chroma, 4.0 on Qwen-Image, 5.0 on Lens and 7.0 on Ideogram 4. A Wan 2.2 TI2V 5B
+render at 864x480 with 17 frames, 2,025 rows and so one pad row on uly2, was
+bytes equal to one GPU too, on `7e0a3b0` on 2026-12-01 and on `30937bf` on
+2026-12-08 and 2026-12-15. These readings show nothing about the split or the
+pad row, because of the sampler: one `uni_pc` step returns the scaled starting
+noise, whatever the model computes ([record](#evidence-wan-2-2-ti2v-5b)).
 
 The table does not list every run of these builds. On `c5d9084` and `7e0a3b0`,
 at their default settings, the error after a whole Worker service was killed
@@ -622,7 +633,7 @@ run. On `30937bf` a render during which the second Spark's loop was frozen for
 actor as well, a render queued 6 to 7 s after the resume refused and the next
 one rendered.
 
-The Krea2 readings of the same builds are under
+More Krea2 readings of the same builds are under
 [equal pairs](#equal-pairs-krea2-qwen-2026-11-24). Records: the private
 evidence directory, the run folders of these builds.
 
@@ -1147,6 +1158,11 @@ layouts. Shared activation scale reduced Ulysses NRMS from 0.131 to 0.120
 and cfg2 from 0.134 to 0.129, still above 0.10. A waived probe of
 the unequal 100/28 pair was exact, but the folded 44/44 pair remained above
 the limit. Neither isolated success removes the guard. An older test had inconsistent token counts and supplies no accuracy evidence.
+
+**Addition, 2026-12-25.** Every reading here was taken at ComfyUI's default
+shift for this model, about 3.16. The template of 1.5.0 sets shift 1. The
+comparisons stand, because both sides of each had the same shift. No reading
+at shift 1 has been taken on two Sparks.
 
 <a id="evidence-radiance"></a>
 
@@ -2891,6 +2907,31 @@ one-step uly2 latents of the T2V template (720x480) and the I2V template
 (1360x768), 45 frames each, were bytes equal to one GPU's, and both templates
 rendered their shipped 50 steps to the end under `auto` on uly2.
 
+**Correction, 2026-12-25.** Every CogVideoX render recorded here and in
+[BENCHMARKS](BENCHMARKS.md) used the old sampling, without the node Model
+Sampling Discrete (DGX Monarch) that 1.5.0 adds, and that sampling gives noise
+([TROUBLESHOOTING #160](TROUBLESHOOTING.md#160-a-cogvideox-render-is-noise-or-refuses-for-want-of-model-sampling-discrete-dgx-monarch)).
+
+- Measured: both 50-step latents of 2026-12-15 (`30937bf`, ComfyUI 0.45.0) are
+  noise. In every channel they correlate with their own starting noise by at
+  least 0.949 (T2V) and 0.957 (I2V). Neighbouring values correlate by at most
+  0.14 (T2V) and 0.11 (I2V), where the 1,249 real results on record have 0.58
+  or more. These are numbers from the saved latents; nobody opened a picture.
+- Measured on the CPU, with ComfyUI 0.45.0 and a small model whose right answer
+  is known, at 50 steps of euler on simple: without the node the first input is
+  about 4,500 times too large and the result is 12 times the answer's size away
+  from it. With the node the result is 0.06 of that size away
+  (`tests/test_discrete_sampling_comfy.py`).
+- Read in the source, not measured: the cause, and that earlier releases did
+  the same. ComfyUI added CogVideoX in 0.21.0 with a sampling class that hands
+  the model its input unscaled, which its ordinary samplers do not allow for.
+  The two templates have had the same sampler settings since 1.0.0.
+
+The comparisons stand for what they compared: a split render and its reference,
+both with the old sampling. They say nothing about the picture. The corrected
+templates have not been rendered on two Sparks. The T2V template now renders at
+1360x768, so the 720x480 readings above are at its old size.
+
 <a id="evidence-cogvideox-1-5-i2v"></a>
 
 ### CogVideoX 1.5 I2V
@@ -2898,6 +2939,14 @@ rendered their shipped 50 steps to the end under `auto` on uly2.
 ComfyUI-layout BF16 auto/Ulysses completed cold/warm
 45-frame renders. Its decoded one-step probe read NRMS 0.015932 against
 the local reference. Diffusers-layout loading and inpaint are not covered.
+These renders used the old sampling, which gives noise
+([correction](#evidence-cogvideox-1-5-t2v)).
+
+**Addition, 2026-12-25.** The renders above also gave the model its start image
+about 2 times too weak: ComfyUI multiplies its latent by 0.7, where the vendor's
+configuration divides by it. The template of 1.5.0 corrects this. It is shown on
+the CPU with ComfyUI's own class (`tests/test_discrete_sampling_comfy.py`); its
+effect on the picture has not been measured on hardware.
 
 <a id="evidence-cogvideox-1-5-inpaint"></a>
 

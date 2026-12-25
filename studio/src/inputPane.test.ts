@@ -170,6 +170,25 @@ test('one layout rule keeps the whole Create pane from scrolling sideways', () =
   assert.match(css, /\.field \[hidden\] \{\s*display: none;\s*\}/);
 });
 
+/** The contrast of two #rrggbb colours, as WCAG 2 defines it. */
+function contrast(one: string, two: string): number {
+  const light = (hex: string) =>
+    [0.2126, 0.7152, 0.0722].reduce((sum, weight, i) => {
+      const part = parseInt(hex.slice(1 + 2 * i, 3 + 2 * i), 16) / 255;
+      return sum + weight * (part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4);
+    }, 0);
+  const [high, low] = [light(one), light(two)].sort((a, b) => b - a);
+  return (high + 0.05) / (low + 0.05);
+}
+
+test("the small type label beside a field's name keeps 4.5 to 1 on the pane", () => {
+  const css = readFileSync(new URL('./styles/generation.css', import.meta.url), 'utf8');
+  const pane = css.match(/^\.controls-panel \{[^}]*?background: (#[0-9a-f]{6});/m)?.[1] ?? '';
+  const label = css.match(/^\.field-type \{[^}]*?[^-]color: (#[0-9a-f]{6});/m)?.[1] ?? '';
+  const ratio = contrast(label, pane);
+  assert.ok(ratio >= 4.5, `${label} on ${pane} is ${ratio.toFixed(2)} to 1`);
+});
+
 test('a short window keeps a field list floor and pins the footer, which fields stop above', () => {
   const css = readFileSync(new URL('./styles/generation.css', import.meta.url), 'utf8');
   const rule = css.slice(css.indexOf('/* On a short window the field list keeps'));

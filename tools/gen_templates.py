@@ -1030,6 +1030,15 @@ def _tail(sampler_key: str) -> list[dict]:
     ]
 
 
+# Both CogVideoX templates: the node, and why these settings.
+COGVIDEO_SAMPLING = (
+    "Keep Model Sampling Discrete (DGX Monarch) between the loader and the "
+    "sampler, at v_prediction with zsnr on: without it a KSampler renders noise "
+    "on this family, in ComfyUI on one GPU too (docs/TROUBLESHOOTING.md #160). "
+    "With it, euler on the simple scheduler takes the steps of the scheduler "
+    "that the 1.5 checkpoints ship, and 50 steps at cfg 6.0 are the model "
+    "card's. ")
+
 # Many template notes share these sentences. GATE states what the first-use
 # gate compares and what it costs, on every graph a DGX Monarch sampler drives,
 # Sampler Custom and the dual-model guider included: the ceremony renders on the
@@ -1304,7 +1313,9 @@ TEMPLATES = {
              "widgets": {"topology": "auto", "mode": "auto", "auto_gate": "first_use"}},
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
              "Krea 2 text to image at 1536x1536 through the turbo checkpoint: 8 steps "
-             "at cfg 1.0 with euler_cfg_pp. topology=auto runs it on one Spark and "
+             "at cfg 1.0 with euler_cfg_pp. ComfyUI's own Krea 2 graph samples with "
+             "plain euler. euler_cfg_pp still guides at cfg 1.0, so the same seed "
+             "gives another picture here. topology=auto runs it on one Spark and "
              "splits it across the pair once a cluster.toml is configured. On a pair "
              "auto picks cfg2 for this graph: auto table row 15 covers an fp8 or "
              "bf16 checkpoint from 1.2 to 2.36 MP, and euler_cfg_pp keeps the "
@@ -1583,7 +1594,10 @@ TEMPLATES = {
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
              "Wan 2.1 text to video at 832x480, 81 frames (about 5 s at 16 fps), "
              "20 steps at cfg 5.0 with uni_pc, the solver both official Wan 2.1 "
-             "sources use. auto splits the token sequence, not the CFG batch, on "
+             "sources use. Wan's own defaults for this 14B checkpoint are 50 steps "
+             "and shift 5.0; this graph runs 20 steps at shift 8.0, the shift of "
+             "ComfyUI's graph for the 1.3B checkpoint. "
+             "auto splits the token sequence, not the CFG batch, on "
              "this family (docs/MODELS.md) and runs the same graph on one Spark "
              "when no cluster.toml is configured. The SD3 sampling shift is render "
              "math on the resident model, so it goes through Model Sampling SD3 "
@@ -2331,7 +2345,10 @@ TEMPLATES = {
              "shift node. The vendor demo runs flow shift 5.0 with UniPC and APG "
              "guidance, and this graph reproduces neither, so change the widget "
              "only to try that shift. The negative prompt is an English rendering "
-             "of the vendor default, not a string the vendor published. For the "
+             "of the vendor default, not a string the vendor published. The prompt "
+             "starts with the fixed task sentence that ComfyUI's own Bernini graphs "
+             "put before every prompt; keep it, with no space after it, when you "
+             "write your own. For the "
              "six-step preview recipe, add Load LoRA (DGX Monarch) with "
              "lightx2v_T2V_14B_cfg_step_distill_v2_lora_rank64_bf16.safetensors from "
              "models/loras at 3.0 on the high expert and 1.5 on the low one, set "
@@ -2367,7 +2384,9 @@ TEMPLATES = {
              "widgets": {"clip_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
                          "type": "wan"}},
             {"key": "pos", "type": "CLIPTextEncode", "pos": (1, 2),
-             "widgets": {"text": "Day time, side lighting, medium shot, center "
+             "widgets": {"text": "You are a helpful assistant specialized in "
+                                 "text-to-video generation."
+                                 "Day time, side lighting, medium shot, center "
                                  "composition. A large, fluffy white polar bear sits "
                                  "upright on a snowbank, holding a brown wooden "
                                  "acoustic guitar. The bear's thick furry right paw "
@@ -3541,7 +3560,10 @@ TEMPLATES = {
              "on 2026-10-06 this graph's uly2 render matched the single-GPU output exactly. "
              "The negative comes from Conditioning Zero Out instead of an empty text "
              "encode, which keeps the two conditionings the same length, so an "
-             "explicit cfg2 preset splits one batched call. A real negative of "
+             "explicit cfg2 preset splits one batched call. The vendor's own code "
+             "encodes an empty prompt for the negative instead, and runs 50 steps. "
+             "Conditioning Zero Out leaves the glyph tokens of quoted words in the "
+             "negative, so guidance does not strengthen those words. A real negative of "
              "another length, with quoted text or without, runs on cfg2 too: each "
              "Spark runs one of the two prompts whole. That way has CPU tests and "
              "no hardware reading. Put any words you want rendered in "
@@ -3837,14 +3859,13 @@ TEMPLATES = {
             {"key": "init", "type": "DGXMonarchInit", "pos": (0, 0),
              "widgets": {"topology": "auto", "mode": "auto", "auto_gate": "first_use"}},
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
-             "CogVideoX text to video at 720x480, 45 frames (about 2.8 s at 16 fps), "
-             "50 steps at cfg 6.0. This family pads every conditioning to a fixed "
+             "CogVideoX text to video at 1360x768, 45 frames (about 2.8 s at 16 fps), "
+             "50 steps at cfg 6.0. " + COGVIDEO_SAMPLING + "This family pads every conditioning to a fixed "
              "226 tokens, so the positive and the negative always match in length "
              "and cfg2 runs. The auto table has no cfg2 row for it, though, so auto "
              "picks uly2 at every resolution; for the CFG split, set the Init "
-             "topology to cfg2 by hand. The 1.5 card specifies 1360x768 for text to "
-             "video, and its image to video rule is short side 768, long side "
-             "between 768 and 1360 and divisible by 16. The latent frame count must "
+             "topology to cfg2 by hand. 1360x768 is the only size the vendor "
+             "supports for text to video with 1.5. The latent frame count must "
              "be even, because 1.5 patches two latent frames at once and the "
              "transformer pads an odd count by wrapping frame 0 around: pick 45, "
              "53, 61, 69, 77 or 85, which are 8 apart. The length box moves in steps "
@@ -3862,6 +3883,11 @@ TEMPLATES = {
             {"key": "unet", "type": "DGXMonarchUNETLoader", "pos": (1, 0),
              "widgets": {"unet_name": "CogVideoX_1_5_5b_T2V_bf16.safetensors"},
              "wire": {"mesh": ("init", 0)}},
+            # ComfyUI's own sampling for this family does not fit a KSampler
+            # (docs/TROUBLESHOOTING.md #160).
+            {"key": "sampling", "type": "DGXMonarchModelSamplingDiscrete", "pos": (2, 0),
+             "widgets": {"sampling": "v_prediction", "zsnr": True},
+             "wire": {"model": ("unet", 0)}},
             {"key": "clip", "type": "CLIPLoader", "pos": (0, 2),
              "widgets": {"clip_name": "t5xxl_fp16.safetensors", "type": "cogvideox"}},
             {"key": "pos", "type": "CLIPTextEncode", "pos": (1, 2),
@@ -3872,15 +3898,18 @@ TEMPLATES = {
              "widgets": {"text": "blurry, low quality, distorted, watermark, text"},
              "wire": {"clip": ("clip", 0)}},
             {"key": "latent", "type": "EmptyHunyuanLatentVideo", "pos": (2, 3),
-             "widgets": {"width": 720, "height": 480, "length": 45,
+             "widgets": {"width": 1360, "height": 768, "length": 45,
                          "batch_size": 1}},
             {"key": "ks", "type": "DGXMonarchKSampler", "pos": (3, 1),
              "widgets": {"steps": 50, "cfg": 6.0},
-             "wire": {"model": ("unet", 0), "positive": ("pos", 0),
+             "wire": {"model": ("sampling", 0), "positive": ("pos", 0),
                       "negative": ("neg", 0), "latent_image": ("latent", 0)}},
             {"key": "vae", "type": "VAELoader", "pos": (3, 3),
              "widgets": {"vae_name": "cogvideox_vae_bf16.safetensors"}},
-            {"key": "dec", "type": "VAEDecode", "pos": (4, 1),
+            # Tiled, as in the image to video template at this canvas.
+            {"key": "dec", "type": "VAEDecodeTiled", "pos": (4, 1),
+             "widgets": {"tile_size": 512, "overlap": 64, "temporal_size": 64,
+                         "temporal_overlap": 16},
              "wire": {"samples": ("ks", 0), "vae": ("vae", 0)}},
             {"key": "save", "type": "SaveImage", "pos": (5, 1),
              "widgets": {"filename_prefix": "dgx_monarch_cogvideox"},
@@ -3894,14 +3923,19 @@ TEMPLATES = {
              "widgets": {"topology": "auto", "mode": "auto", "auto_gate": "first_use"}},
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
              "CogVideoX image to video at 1360x768, 45 frames (about 2.8 s at 16 fps), "
-             "50 steps at cfg 6.0. Point Load Image at your own first frame; the "
+             "50 steps at cfg 6.0. " + COGVIDEO_SAMPLING + "Point Load Image at your own first frame; the "
              "shipped filename is a placeholder, and Image Scale puts it on the "
              "latent canvas before the VAE sees it. Comfy ships no CogVideoX image "
-             "node, so the bridge is the stock Instruct Pix To Pix Conditioning "
-             "node: it encodes that one frame into both conditionings as the concat "
-             "latent, and the model zero pads it to the length of the clip, as the "
-             "vendor pipeline does. Its LATENT output stays unwired because it is "
-             "one frame of zeros; Empty Hunyuan Latent Video builds the real canvas. "
+             "node, so the bridge is VAE Encode, LatentMultiply and the stock Hunyuan "
+             "Latent Refiner, which only puts that one encoded frame into both "
+             "conditionings as the concat latent; the model zero pads it to the length "
+             "of the clip, as the vendor pipeline does. This model ignores the "
+             "refiner's noise_augmentation, and its LATENT output stays unwired: Empty "
+             "Hunyuan Latent Video builds the real canvas. LatentMultiply is at 2.04 "
+             "because the 1.5 image to video weights were trained on a start image "
+             "divided by the VAE's scale factor 0.7, and ComfyUI multiplies by it. Set "
+             "it to 1.0 for CogVideoX 1.0 image to video or Fun inpaint weights "
+             "(docs/TROUBLESHOOTING.md #160). "
              "An unwired image turns the render into text to video without an "
              "error. The 1.5 image to video card asks for the short side at 768 and "
              "the long side between 768 and 1360 and divisible by 16, and the latent "
@@ -3917,7 +3951,8 @@ TEMPLATES = {
              "the 1.5 one under nearly the same name. The ComfyUI-layout BF16 I2V "
              "auto/Ulysses path is HW-scoped: cold and warm 45-frame renders "
              "completed, and the decoded one-step probe read NRMS 0.015932 against "
-             "its local reference. Diffusers-layout loading and inpaint are not "
+             "its local reference; both predate the sampling node here, so they "
+             "show equal results and not a good picture. Diffusers-layout loading and inpaint are not "
              "covered. " + FRAMES +
              " " + GATE + " Expects CogVideoX_1_5_5b_I2V_bf16.safetensors in "
              "models/diffusion_models, t5xxl_fp16.safetensors in "
@@ -3929,6 +3964,11 @@ TEMPLATES = {
             {"key": "unet", "type": "DGXMonarchUNETLoader", "pos": (1, 0),
              "widgets": {"unet_name": "CogVideoX_1_5_5b_I2V_bf16.safetensors"},
              "wire": {"mesh": ("init", 0)}},
+            # ComfyUI's own sampling for this family does not fit a KSampler
+            # (docs/TROUBLESHOOTING.md #160).
+            {"key": "sampling", "type": "DGXMonarchModelSamplingDiscrete", "pos": (2, 0),
+             "widgets": {"sampling": "v_prediction", "zsnr": True},
+             "wire": {"model": ("unet", 0)}},
             {"key": "clip", "type": "CLIPLoader", "pos": (0, 2),
              "widgets": {"clip_name": "t5xxl_fp16.safetensors", "type": "cogvideox"}},
             {"key": "pos", "type": "CLIPTextEncode", "pos": (1, 2),
@@ -3952,27 +3992,34 @@ TEMPLATES = {
              "widgets": {"vae_name": "cogvideox_vae_bf16.safetensors"}},
             {"key": "image", "type": "LoadImage", "pos": (0, 5),
              "widgets": {"image": "example.png", "upload": "image"}},
-            # Instruct Pix To Pix Conditioning crops to a multiple of 8 but never
-            # resizes, so the pixels are put on the canvas here instead of letting
-            # concat_cond resize the encoded latent.
+            # VAE Encode never resizes, so the pixels are put on the canvas here
+            # instead of letting concat_cond resize the encoded latent.
             {"key": "scale", "type": "ImageScale", "pos": (1, 5),
              "widgets": {"upscale_method": "lanczos", "width": 1360, "height": 768,
                          "crop": "center"},
              "wire": {"image": ("image", 0)}},
-            # This is the only stock node that sets concat_latent_image from a
-            # plain image with no mask. The CogVideoX VAE is 3D, so one image
-            # encodes to a one-frame latent and CogVideoX.concat_cond zero pads it
-            # to the clip.
-            # Slot 2 (its own latent) is one frame of zeros and stays unwired.
-            {"key": "i2v", "type": "InstructPixToPixConditioning", "pos": (2, 2),
+            # The CogVideoX VAE is 3D, so one image encodes to a one-frame latent
+            # and CogVideoX.concat_cond zero pads it to the clip.
+            {"key": "enc", "type": "VAEEncode", "pos": (2, 5),
+             "wire": {"pixels": ("scale", 0), "vae": ("vae", 0)}},
+            # The 1.5 image-to-video weights expect the start latent divided by the
+            # VAE's scale factor (invert_scale_latents in the vendor's vae/config.json),
+            # and concat_cond multiplies by it: 1 / 0.7**2 = 2.0408, in the widget's
+            # steps 2.04.
+            {"key": "gain", "type": "LatentMultiply", "pos": (2, 6),
+             "widgets": {"multiplier": 2.04}, "wire": {"samples": ("enc", 0)}},
+            # The stock node that sets concat_latent_image from a latent with no
+            # mask. Slot 2 (a 32-channel latent of zeros) stays unwired.
+            {"key": "i2v", "type": "HunyuanRefinerLatent", "pos": (2, 2),
+             "widgets": {"noise_augmentation": 0.0},
              "wire": {"positive": ("pos", 0), "negative": ("neg", 0),
-                      "vae": ("vae", 0), "pixels": ("scale", 0)}},
+                      "latent": ("gain", 0)}},
             {"key": "latent", "type": "EmptyHunyuanLatentVideo", "pos": (2, 4),
              "widgets": {"width": 1360, "height": 768, "length": 45,
                          "batch_size": 1}},
             {"key": "ks", "type": "DGXMonarchKSampler", "pos": (3, 1),
              "widgets": {"steps": 50, "cfg": 6.0},
-             "wire": {"model": ("unet", 0), "positive": ("i2v", 0),
+             "wire": {"model": ("sampling", 0), "positive": ("i2v", 0),
                       "negative": ("i2v", 1), "latent_image": ("latent", 0)}},
             # A full-frame decode at this canvas prices well past a pair's unified
             # memory, so the tiled decoder is the shipped path.
@@ -4219,7 +4266,10 @@ TEMPLATES = {
              "widgets": {"topology": "auto", "mode": "auto", "auto_gate": "first_use"}},
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
              "Chroma 1 HD text to image at 1024x1024, 26 steps at cfg 3.5 with euler "
-             "and the beta scheduler. topology=auto runs it on one Spark. On a "
+             "and the beta scheduler. Model Sampling AuraFlow (DGX Monarch) sets the "
+             "shift to 1.0, as the ComfyUI workflow of the model's creator does; "
+             "without it ComfyUI samples this family at a shift of about 3.16, which "
+             "spends fewer steps on fine detail. topology=auto runs it on one Spark. On a "
              "configured pair below 1.2 MP with cfg above 1.0 it picks cfg2, a grant "
              "that covers bf16, fp8 and int8 checkpoints; "
              "1024x1024 is 1.05 MP, so the shipped fp8 graph lands on cfg2. The "
@@ -4246,6 +4296,10 @@ TEMPLATES = {
             {"key": "unet", "type": "DGXMonarchUNETLoader", "pos": (1, 0),
              "widgets": {"unet_name": "Chroma1-HD-fp8mixed.safetensors"},
              "wire": {"mesh": ("init", 0)}},
+            # ComfyUI's class for Chroma takes 1.15 as an exponent, a shift of 3.16.
+            {"key": "sampling", "type": "DGXMonarchModelSamplingAuraFlow", "pos": (2, 0),
+             "widgets": {"shift": 1.0, "sampling": "flow"},
+             "wire": {"model": ("unet", 0)}},
             {"key": "clip", "type": "CLIPLoader", "pos": (0, 2),
              "widgets": {"clip_name": "t5xxl_fp8_e4m3fn_scaled.safetensors",
                          "type": "chroma"}},
@@ -4283,7 +4337,7 @@ TEMPLATES = {
             {"key": "ks", "type": "DGXMonarchKSampler", "pos": (3, 1),
              "widgets": {"steps": 26, "cfg": 3.5, "sampler_name": "euler",
                          "scheduler": "beta"},
-             "wire": {"model": ("unet", 0), "positive": ("pos", 0),
+             "wire": {"model": ("sampling", 0), "positive": ("pos", 0),
                       "negative": ("neg", 0), "latent_image": ("latent", 0)}},
             {"key": "vae", "type": "VAELoader", "pos": (3, 3),
              "widgets": {"vae_name": "ae.safetensors"}},
@@ -4363,9 +4417,9 @@ TEMPLATES = {
             # Latent builds it.
             {"key": "latent", "type": "EmptyChromaRadianceLatentImage", "pos": (2, 3),
              "widgets": {"width": 1024, "height": 1024, "batch_size": 1}},
-            # No model sampling node. Chroma declares multiplier 1.0 and shift
-            # defaults to 1.0, which is exactly the official Flow Shift setting;
-            # DGXMonarchModelSamplingSD3 would apply multiplier 1000 instead.
+            # No model sampling node. ComfyUI's class takes its default 1.15 as an
+            # exponent, a shift of 3.16. The creator's own code uses 2.72, or 3.16
+            # with its recommended setting, and their ComfyUI workflow 3.0.
             {"key": "ks", "type": "DGXMonarchKSampler", "pos": (3, 1),
              "widgets": {"steps": 30, "cfg": 3.5, "sampler_name": "euler",
                          "scheduler": "beta"},
@@ -4459,8 +4513,8 @@ TEMPLATES = {
              "and simple: the base 2512 checkpoint is not guidance distilled, so cfg "
              "4.0 is real CFG and the negative prompt steers, and a 20B model at "
              "this size for 50 steps is a long first render. There is no model "
-             "sampling node here: the official ComfyUI example sets shift 3.1 "
-             "through a multiplier 1.0 AuraFlow patch this repo has no node for, so "
+             "sampling node here: the official ComfyUI example sets shift 3.1, "
+             "which Model Sampling AuraFlow (DGX Monarch) can do, but "
              "the render runs the checkpoint's own shift of 1.15, the value the "
              "recorded legs ran. On a configured pair topology=auto picks cfg2 for "
              "an FP8 checkpoint from 1.2 to 1.77 MP (auto table row 68), which "
