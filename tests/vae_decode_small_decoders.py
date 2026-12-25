@@ -5,6 +5,7 @@ import contextlib
 import logging
 import operator
 import sys
+import textwrap
 import types
 
 import torch
@@ -39,15 +40,18 @@ class Decoder_{name}(torch.nn.Module):
 '''
 
 
-def module(monkeypatch, bodies: dict[str, str], helpers: str = "") -> types.ModuleType:
-    """One module of ComfyUI's with a decoder for each body: the ``forward`` of its one block, given ``x``."""
+def module(monkeypatch, bodies: dict[str, str], helpers: str = "", methods: str = "") -> types.ModuleType:
+    """One module of ComfyUI's with a decoder for each body: the ``forward`` of its one block, given ``x``.
+
+    ``methods`` are more methods of the class that every block inherits from.
+    """
     other = types.ModuleType("comfy.ldm.wan._small_other")
     made = types.ModuleType("comfy.ldm.wan._small_decoders")
     other.__package__ = made.__package__ = "comfy.ldm.wan"
     exec("factor = 2\nCALLS = []\ndef scale(x):\n    return x * 2\n"  # noqa: S102  a decoder is source text here
          "def count(x):\n    CALLS.append(1)\n    return x * len(CALLS)\n", vars(other))
     vars(made).update(torch=torch, contextlib=contextlib, operator=operator, logging=logging, sys=sys)
-    source = [_BASE, helpers]
+    source = [_BASE + textwrap.indent(methods, "    "), helpers]
     for name, body in bodies.items():
         source.append(_DECODER.format(name=name, body="\n".join("        " + line for line in body.split("\n"))))
     exec(compile("\n".join(source), "small_decoders", "exec", dont_inherit=True), vars(made))  # noqa: S102

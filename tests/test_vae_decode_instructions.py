@@ -127,3 +127,24 @@ def test_the_ends_of_a_slice_are_part_of_the_comparison(stand_ins, monkeypatch):
     bodies = ("return x[0:1] + self.counter[0:1]", "return x[0:1] + self.counter[0:2]", "return x[0:1] + self.counter[0:1:2]")
     entries = [census(vae(module(monkeypatch, {"cut": body}), "cut")) for body in bodies]
     assert len({str(sorted(found.items())) for found in entries}) == len(bodies)
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="these names are new in Python 3.14")
+@pytest.mark.parametrize("body", [
+    "h = []\nheapq.heappush_max(h, (1, self.counter))\nh[0][1].add_(1)\nreturn x",
+    "h = [(3, x)]\nheapq.heappushpop_max(h, (1, self.counter))\nh[0][1].add_(1)\nreturn x",
+    "h = [(3, x)]\nheapq.heapreplace_max(h, (1, self.counter))\nh[0][1].add_(1)\nreturn x"])
+def test_a_buffer_in_a_heap_with_the_largest_first_keeps_the_decode_on_the_driver(stand_ins, monkeypatch, body):
+    """The last line writes to the buffer that the heap holds."""
+    with pytest.raises(NoCensus, match="unverified buffer use"):
+        census(vae(module(monkeypatch, {"heap": body}, "import heapq\n"), "heap"))
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="these names are new in Python 3.14")
+@pytest.mark.parametrize("factor", [3, 4])
+def test_a_decoder_that_computes_with_an_annotation_keeps_the_decode_on_the_driver(stand_ins, monkeypatch, factor):
+    """The comparison leaves annotations out, so two hosts that multiply by 3 and by 4 would count as equal."""
+    made = module(monkeypatch, {"noted": "return x * self.noted.__annotate__(1)['o']"},
+                  methods=f"def noted(self, o: {factor}):\n    return o\n")
+    with pytest.raises(NoCensus, match="mutate attributes dynamically"):
+        census(vae(made, "noted"))

@@ -378,7 +378,7 @@ _STORE_METHOD_IDS = frozenset(id(x) for x in (
 ))
 _STORE_METHOD_NAMES = frozenset({
     "add", "append", "appendleft", "extend", "extendleft", "insert", "update", "setdefault",
-    "symmetric_difference_update", "heappush", "heappushpop", "heapreplace", "insort", "insort_left", "insort_right",
+    "symmetric_difference_update", "heappush", "heappushpop", "heapreplace", "heappush_max", "heappushpop_max", "heapreplace_max", "insort", "insort_left", "insort_right",
     "__iadd__", "__ior__",
 })
 

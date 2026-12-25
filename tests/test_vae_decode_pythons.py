@@ -129,4 +129,5 @@ def test_ci_decodes_against_a_comfyui_release_on_every_version_of_the_list():
     ordinary = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["lint-and-unit"]
     (rest,) = [step for step in job["steps"] if "tests/test_vae_decode_*.py" in step.get("run", "")]
     there = json.dumps(ordinary["strategy"]["matrix"]["python"])
-    assert rest["if"] == "${{ !contains(fromJSON('" + there + "'), matrix.python) }}"
+    assert rest["if"] == ("${{ !cancelled() && steps.install.outcome == 'success' && "
+                          "!contains(fromJSON('" + there + "'), matrix.python) }}")

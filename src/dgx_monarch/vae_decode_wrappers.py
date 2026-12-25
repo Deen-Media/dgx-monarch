@@ -200,7 +200,7 @@ def decode_target(fn: FunctionType, owner: Any, entry: Any) -> FunctionType | No
 
 _SUPER = builtins.super
 DYNAMIC_MUTATOR_NAMES = frozenset({
-    "setattr", "delattr", "__setattr__", "__delattr__", "__getattribute__", "__dict__", "__annotations__", "__doc__",
+    "setattr", "delattr", "__setattr__", "__delattr__", "__getattribute__", "__dict__", "__annotations__", "__annotate__", "__doc__",
     "__defaults__", "__kwdefaults__", "__code__", "__closure__", "__type_params__", "__globals__", "__builtins__",
     "__self__", "__func__", "keywords", "__reduce__", "__reduce_ex__", "__getstate__", "__setstate__", "vars",
     "globals", "locals", "__init__", "eval", "exec", "compile", "__import__", "sys", "_sys", "_getframe", "__slots__",

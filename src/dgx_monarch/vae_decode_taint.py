@@ -90,7 +90,7 @@ TAINT_OPS = types.SimpleNamespace(
     }),
     store_methods=frozenset({
         "add", "append", "appendleft", "extend", "extendleft", "insert", "update", "setdefault",
-        "symmetric_difference_update", "heappush", "heappushpop", "heapreplace", "insort", "insort_left", "insort_right", "__iadd__", "__ior__",
+        "symmetric_difference_update", "heappush", "heappushpop", "heapreplace", "heappush_max", "heappushpop_max", "heapreplace_max", "insort", "insort_left", "insort_right", "__iadd__", "__ior__",
     }),
     pure_calls=frozenset({"next", "iter", "list", "tuple", "dict", "len", "sum", "getattr"}),
     rhs_safe=frozenset({"add_", "sub_", "mul_", "div_"}),
