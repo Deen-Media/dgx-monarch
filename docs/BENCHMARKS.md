@@ -54,6 +54,9 @@ CFG 3 graphs now run `normal`, which takes the same work per step.
 latents and RGBA pixels against native ComfyUI. Qwen-Image 2512 timings below
 belong to a different model and do not establish a Qwen Image 2.1 speedup.
 
+Every Chroma time in this file was taken at ComfyUI's default shift, about 3.16.
+The template of 1.5.0 sets shift 1 and has not been timed.
+
 ## Method
 
 - **Hardware**: two NVIDIA DGX Spark (GB10, 121.6 GiB unified memory each),
@@ -677,6 +680,12 @@ Reading the table:
 
 - **Long video gains most.** HunyuanVideo, Kandinsky5 Lite, the Wan 2.1 and
   2.2 graphs, Bernini-R, CogVideoX and MiniMax H3 run 1.57x to 1.85x.
+- **CogVideoX times are for the old graph.** Its rows ran without the sampling
+  node the templates now carry, and the videos were noise
+  ([TROUBLESHOOTING #160](TROUBLESHOOTING.md#160-a-cogvideox-render-is-noise-or-refuses-for-want-of-model-sampling-discrete-dgx-monarch)).
+  The corrected templates have not been timed. The text to video row is a
+  reading of the old template at its old size: the template now renders at
+  1360x768. The verdict says only that the pair matched one GPU.
 - **LTX gains less.** The LTX graphs run 1.13x to 1.42x.
 - **Two PASS rows gain little.** SCAIL2's testing graph runs 1.27x, and
   FlowRVS's one-step synthetic graph takes 4.0 s either way.
@@ -1148,6 +1157,11 @@ Video, warm seconds:
 | LTX 2.5 two-stage | 76.1 | 64.1 | refused | 56.1 | refused | refused | uly4 | 1.36x | 1.14x |
 | LTX 2.3 T2V | 74.1 | 52.0 | 40.0 | 38.1 | 40.0 | refused | uly4 | 1.94x | 1.36x |
 | Wan FlowRVS (1 step) | 4.0 | 4.0 | 4.0 | 4.0 | 4.0 | refused | any (tie) | 1.00x | 1.00x |
+
+The CogVideoX rows ran without the sampling node its templates now carry, and
+their videos were noise. The corrected templates have not been timed, and the
+text to video one now renders at 1360x768 instead of 720x480
+([TROUBLESHOOTING #160](TROUBLESHOOTING.md#160-a-cogvideox-render-is-noise-or-refuses-for-want-of-model-sampling-discrete-dgx-monarch)).
 
 Wan SCAIL2's uly2+cfg2 render was the fastest, at 838.7 s, but failed the
 quality check, so its speedups use uly4. LTX 2.5 two-stage on uly4 read NRMS

@@ -190,14 +190,16 @@ holds the dated hardware records.
 ### Limits
 
 - Native latent RDMA stays off by default. Not yet run on hardware: stock xFuser
-  0.8.0, the update from 1.4.0, and every change after the last development
-  build that ran, on 2026-12-15, which CPU tests hold. All templates last ran on
-  the build of 2026-11-15. Not tested: a card with its own memory, a fresh ARM64 pair and
-  four machines. [VALIDATION](docs/VALIDATION.md) has the details.
-- Not yet compared with one GPU: the changed pictures of padded Wan, Anima and
-  Kandinsky 5 renders, of cfg2, of data parallelism and of most NVFP4 files;
-  Ideogram 4 and 4.6 on ComfyUI 0.48.0; masked MiniMax H3; and
-  `sequential_steps`. The VAE decode split was compared on earlier builds.
+  0.8.0, the update from 1.4.0, the corrected CogVideoX 1.5 templates, the
+  Chroma template at shift 1, and every change after the last development build
+  that ran, on 2026-12-15, which CPU tests hold. All templates last ran on the
+  build of 2026-11-15. Not tested: a card with its own memory, a fresh ARM64
+  pair and four machines. [VALIDATION](docs/VALIDATION.md) has the details.
+- Not compared with one GPU on this build: the changed pictures of padded Wan,
+  Anima and Kandinsky 5 renders, of cfg2, of data parallelism and of most NVFP4
+  files; Ideogram 4 and 4.6 on ComfyUI 0.48.0; masked MiniMax H3; and
+  `sequential_steps`. Earlier builds were compared for the VAE decode split and
+  for cfg2 on Krea2, Qwen-Image and Lens.
 - ComfyUI 0.47.0 to 0.50.0 pin later comfy-kitchen releases, where INT8 files
   run CUTLASS with a WARNING instead of the new kernel. MOSS-Image INT8 files
   refuse a LoRA ([#129](docs/TROUBLESHOOTING.md#129-a-moss-image-int8-grouped-int8-or-convrot-w4a4-render-with-a-lora-refuses-on-every-topology)), and its
