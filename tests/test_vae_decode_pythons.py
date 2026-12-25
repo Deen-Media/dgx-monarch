@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+import yaml
 
 from dgx_monarch import vae_decode_pythons, vae_decode_remote, vae_decode_route
 from dgx_monarch.actor import vae_decode as actor
@@ -112,3 +113,16 @@ def test_each_document_names_the_versions_of_the_list(document):
     text = " ".join((ROOT / document).read_text(encoding="utf-8").split())
     named = re.findall(r"splits on Python (3\.\d+(?:(?:, | and )3\.\d+)*)", text)
     assert named and all(versions == vae_decode_pythons.listed() for versions in named)
+
+
+def test_ci_decodes_against_a_comfyui_release_on_every_version_of_the_list():
+    listed = [f"{major}.{minor}" for major, minor in vae_decode_pythons.PROVEN]
+    canary = yaml.safe_load((ROOT / ".github/workflows/comfy-canary.yml").read_text(encoding="utf-8"))
+    job = canary["jobs"]["vae-decode-split-against-comfy"]
+    matrix = job["strategy"]["matrix"]
+    assert "release" in matrix["comfy"]
+    assert sorted([*matrix["python"], *(more["python"] for more in matrix["include"] if more["comfy"] == "release")]) == listed
+    (setup,) = [step for step in job["steps"] if "setup-python" in step.get("uses", "")]
+    assert setup["with"]["python-version"] == "${{ matrix.python }}"
+    without = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["lint-and-unit"]
+    assert set(listed) <= set(without["strategy"]["matrix"]["python"])
