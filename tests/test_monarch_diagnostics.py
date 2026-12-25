@@ -203,7 +203,7 @@ from dgx_monarch.monarch_policy import apply_policy, parse_policy
 policy = parse_policy({"diagnostics": {"otlp_endpoint": "http://127.0.0.1:4318", "otlp_logs": True}})
 apply_policy(policy, role="driver")
 state = configure_policy(policy.diagnostics)
-assert state.get("export_scope") == "upstream_metrics_and_logs", state
+assert state.get("export_scope") == "upstream_metrics_logs_and_spans", state
 assert os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://127.0.0.1:4318"
 print("ok")
 '''
@@ -223,7 +223,8 @@ def test_node_registration_leaves_monarch_unloaded_so_driver_otlp_can_start():
     env = {key: value for key, value in os.environ.items()
            if key != 'OTEL_EXPORTER_OTLP_ENDPOINT' and not key.startswith('MONARCH_RDMA_')
            and key not in ('DGXM_MONARCH_POLICY', 'DGXM_RDMA_QP_SPLIT')}
-    env.update(PYTHONPATH=str(repo / 'src'), PYTHONDONTWRITEBYTECODE='1')
+    # The entrypoint copies demo inputs into ComfyUI's input folder; a probe writes none.
+    env.update(PYTHONPATH=str(repo / 'src'), PYTHONDONTWRITEBYTECODE='1', DGXM_DEMO_INPUTS='off')
     result = subprocess.run([sys.executable, '-c', _IMPORT_ORDER_PROBE, str(repo)], env=env,
                             capture_output=True, text=True, timeout=300, check=False)
     assert result.returncode == 0, result.stderr[-4000:]
@@ -243,7 +244,7 @@ def test_otlp_endpoint_is_installed_only_before_native_import(monkeypatch, isola
         otlp_endpoint='http://127.0.0.1:4318', otlp_logs=True))
     assert os.environ['OTEL_EXPORTER_OTLP_ENDPOINT'] == 'http://127.0.0.1:4318'
     assert adapter.status()['available'] is True
-    assert adapter.status()['export_scope'] == 'upstream_metrics_and_logs'
+    assert adapter.status()['export_scope'] == 'upstream_metrics_logs_and_spans'
 
 
 def test_inherited_matching_child_endpoint_can_attach_instruments(monkeypatch):
@@ -255,3 +256,75 @@ def test_inherited_matching_child_endpoint_can_attach_instruments(monkeypatch):
         otlp_endpoint='http://127.0.0.1:4318', otlp_logs=True))
     assert adapter.status()['available'] is True
     assert adapter.status()['upstream_log_export_acknowledged'] is True
+
+
+def test_configure_failure_after_exporter_assignment_cleans_up_and_propagates_interrupts(fake_meter, monkeypatch):
+    """Failure after exporter assignment cleans up status, preserves live ownership, and propagates interrupts."""
+    del fake_meter
+
+    # 1. Ordinary error after exporter.start() stops and clears the exporter so status has no stale counters.
+    def fail_register(callback=None):
+        if callback is not None:
+            raise RuntimeError("export hook rejected")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(diagnostics, "configure_export", fail_register)
+        state = adapter.configure(metrics=True)
+    assert state["metrics"] is False and state["available"] is False
+    assert state["reason"] == "instrument_setup_failed"
+    assert "queued" not in state and "queue_capacity" not in state
+    assert adapter._EXPORTER is None
+    # A clean retry after the failure succeeds.
+    recovered = adapter.configure(metrics=True)
+    assert recovered["metrics"] is True and recovered["available"] is True
+    adapter.configure(metrics=False)
+
+    # 2. A non-Exception interrupt after exporter.start() cleans up and propagates instead of being swallowed.
+    class _Interrupt(BaseException):
+        pass
+
+    def interrupt_register(callback=None):
+        if callback is not None:
+            raise _Interrupt("setup cancelled")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(diagnostics, "configure_export", interrupt_register)
+        with pytest.raises(_Interrupt, match="setup cancelled"):
+            adapter.configure(metrics=True)
+    assert adapter._EXPORTER is None
+    assert adapter.status()["metrics"] is False and adapter.status()["available"] is False
+
+    # 3. If the exporter thread is still alive when failure cleanup joins, keep ownership and report it.
+    release_stuck = threading.Event()
+    entered_stuck = threading.Event()
+
+    class _StuckExporter(adapter._MetricExporter):
+        def _run(self):
+            entered_stuck.set()
+            release_stuck.wait(timeout=5.0)
+
+    def fail_after_stuck(callback=None):
+        if callback is not None:
+            assert entered_stuck.wait(timeout=2.0)
+            raise RuntimeError("hook failed while exporter stuck")
+
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(adapter, "_MetricExporter", _StuckExporter)
+            mp.setattr(diagnostics, "configure_export", fail_after_stuck)
+            stuck_state = adapter.configure(metrics=True)
+        assert stuck_state["metrics"] is False and stuck_state["available"] is False
+        assert stuck_state["reason"] == "exporter_still_running"
+        assert adapter._EXPORTER is not None
+        assert "queue_capacity" in stuck_state
+        # While stuck, a retry refuses to spawn a second exporter.
+        again = adapter.configure(metrics=True)
+        assert again["reason"] == "exporter_still_running"
+    finally:
+        release_stuck.set()
+        if adapter._EXPORTER is not None and adapter._EXPORTER._thread.ident is not None:
+            adapter._EXPORTER._thread.join(timeout=2.0)
+    # Once the thread stops, a retry succeeds cleanly.
+    final = adapter.configure(metrics=True)
+    assert final["metrics"] is True and final["available"] is True
+    adapter.configure(metrics=False)

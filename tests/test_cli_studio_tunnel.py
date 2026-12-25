@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import fcntl
 import io
+import ipaddress
 import os
 from pathlib import Path
 
 import pytest
 
-from dgx_monarch.studio import launch, sign_in, unit, unit_state
+from dgx_monarch.studio import launch, sign_in, state_clock, unit, unit_state
 from dgx_monarch.studio.tunnel import (
     BAD_HOST,
     BROWSE,
@@ -41,6 +42,8 @@ from dgx_monarch.studio.tunnel import (
 FAKE_TOKEN = "fake_" + "0" * 38
 SESSION = {"SSH_CONNECTION": "192.0.2.20 50022 192.0.2.10 22"}
 SESSION_HOST = "user@192.0.2.10"
+# Only a link-local address reaches sshd with a zone; indexed by host number.
+LINK_LOCAL = ipaddress.ip_network("fe80::/10")
 # The readiness clocks: wall time NOW and monotonic time MONO are the same instant.
 NOW, MONO = 1_800_000_000.0, 5_000.0
 
@@ -67,6 +70,7 @@ class Rig:
         monkeypatch.chdir(self.work)
         monkeypatch.setattr(unit_state, "_monotonic", lambda: MONO)
         monkeypatch.setattr(unit_state, "_realtime", lambda: NOW)
+        monkeypatch.setattr(state_clock, "written_ns", lambda directory: int(NOW * 1e9))
         self.status: unit_state.UnitStatus | None = None
         self.status_calls = 0
         monkeypatch.setattr(unit_state, "unit_status", self._unit_status)
@@ -119,7 +123,8 @@ class Rig:
         self.status = unit_state.UnitStatus(
             load_state="loaded", active_state=active, sub_state="running" if running else "dead",
             main_pid=4242 if running else 0, control_group="/user.slice/dgxm-studio.service",
-            fragment_path=str(path), start_monotonic_us=int((MONO - started_ago) * 1_000_000))
+            fragment_path=str(path), start_monotonic_us=int((MONO - started_ago) * 1_000_000),
+            start_epoch=NOW - started_ago)
 
     def config(self, text: str, path: Path | None = None) -> Path:
         path = path or self.home / ".config" / "dgx-monarch" / "cluster.toml"
@@ -149,7 +154,7 @@ def block(port: int, source: str, forward: str, sign: list[str], target: str = "
     """The printed lines, in order."""
     return [PORT_LINE.format(port=port, source=source), RUN_THIS, "  " + forward,
             sign_in.another_way_line(port, target=target), BROWSE.format(address=f"http://{target}:{port}/"),
-            *sign, SAME_ADDRESS, FORWARD_FAILED]
+            *sign, SAME_ADDRESS.replace("127.0.0.1", target), FORWARD_FAILED]
 
 
 def test_the_printed_lines_keep_their_text():
@@ -204,8 +209,8 @@ def test_accepted_hosts_reach_the_forward_line(rig, host):
 
 @pytest.mark.parametrize("host", [
     "-oProxyCommand=x", "a b", "a;b", "$(x)", "a`id`b", "ssh://studio-host", "user@host@x", "host:22", "a%b",
-    "_lead", "studio\x1bhost", "", "fe80::1%eth0", "fe80::1%`id`", "fe80::1%$(id)", "2001:db8::5%;id",
-    "::1%-oX=y", "fe80::1%\n", "user@fe80::1%eth0",
+    "_lead", "studio\x1bhost", "", f"{LINK_LOCAL[1]}%eth0", f"{LINK_LOCAL[1]}%`id`", f"{LINK_LOCAL[1]}%$(id)",
+    "2001:db8::5%;id", "::1%-oX=y", f"{LINK_LOCAL[1]}%\n", f"user@{LINK_LOCAL[1]}%eth0",
 ])
 def test_refused_hosts_print_bad_host_and_nothing_else(rig, host):
     rig.companion()
@@ -225,7 +230,7 @@ def test_the_derived_host_comes_from_the_ssh_session(rig, ssh_port, forward):
 
 
 @pytest.mark.parametrize("environ", [
-    {"SSH_CONNECTION": "fe80::2%eth0 50022 fe80::1%eth0 22"},
+    {"SSH_CONNECTION": f"{LINK_LOCAL[2]}%eth0 50022 {LINK_LOCAL[1]}%eth0 22"},
     {"SSH_CONNECTION": "192.0.2.20 50022"},
     {},
 ])
@@ -271,6 +276,21 @@ def test_port_from_the_config_the_usual_search_finds(rig, table, port, source):
     code, out, err = rig.call("studio-host")
     assert (code, err) == (0, [])
     assert out == block(port, source, sign_in.forward_line("studio-host", port), [SIGN_IN_BY_OPEN])
+
+
+def test_the_port_and_whether_the_file_names_it_come_from_one_read(rig, monkeypatch):
+    path = rig.config("[studio]\nport = 8230\n")
+    first_read = launch._read_private_config
+
+    def read_then_replaced(file):
+        data = first_read(file)
+        path.write_text("[studio]\ndriver = \"http://127.0.0.1:8188\"\n")  # a save in between names no port
+        return data
+
+    monkeypatch.setattr(launch, "_read_private_config", read_then_replaced)
+    code, out, err = rig.call("studio-host")
+    assert (code, err) == (0, [])
+    assert out == block(8230, FROM_CONFIG, sign_in.forward_line("studio-host", 8230), [SIGN_IN_BY_OPEN])
 
 
 def test_port_from_a_typed_config_wins_over_the_search(rig):
@@ -380,6 +400,16 @@ def test_no_link_without_a_live_companion_on_a_terminal(rig, case):
     assert out == block(port, source, sign_in.forward_line(SESSION_HOST, port), [SIGN_IN_BY_OPEN])
 
 
+def test_a_page_naming_port_0_is_no_live_studio(rig):
+    # The link pattern lets one to five digits through and a URL parser reads 0 as a port, but no
+    # companion binds port 0, so such a page names no Studio to forward to.
+    rig.companion(port=0)
+    code, out, err = rig.call(environ=SESSION)
+    assert (code, err) == (0, [])
+    assert FAKE_TOKEN not in "\n".join(out)
+    assert out == block(8220, FROM_DEFAULT, sign_in.forward_line(SESSION_HOST, 8220), [SIGN_IN_BY_OPEN])
+
+
 def test_an_unsafe_state_directory_reads_as_no_live_studio(rig):
     rig.companion(port=8232)
     rig.state.chmod(0o755)
@@ -411,6 +441,8 @@ def test_a_companion_on_ipv6_loopback_gets_the_bracketed_target(rig):
     assert (code, err) == (0, [])
     assert out[2] == "  ssh -o ExitOnForwardFailure=yes -L [::1]:8233:[::1]:8233 user@192.0.2.10"
     assert out[4] == "Then browse: http://[::1]:8233/"
+    # The footer names the address both ends keep, as the lines above it do.
+    assert out[-2] == "Keep [::1] and the same port on both ends; Studio refuses localhost and any other port."
     assert out == block(8233, FROM_STUDIO, sign_in.forward_line(SESSION_HOST, 8233, target="::1"),
                         [LINK_FOLLOWS, "  " + url], target="[::1]")
 

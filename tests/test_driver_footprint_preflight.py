@@ -27,8 +27,17 @@ from pathlib import Path
 
 import pytest
 
-from dgx_monarch import capacity_fit, capacity_floor, driver_footprint, mesh_safety
-from dgx_monarch.nodes import gate_cross_mode, render_preflight
+from dgx_monarch import (
+    capacity_fit,
+    capacity_floor,
+    driver_footprint,
+    h3_activation,
+    h3_calibration,
+    mesh_safety,
+    mesh_setup,
+)
+from dgx_monarch.nodes import gate_cross_mode, render_preflight, residency_record
+from residency_status_helpers import status_row
 
 REPO = Path(__file__).resolve().parents[1]
 SRC = REPO / "src" / "dgx_monarch"
@@ -97,6 +106,7 @@ def _clean_module_state(monkeypatch):
     monkeypatch.setattr(mesh_safety, "gpu_is_integrated", lambda: True)
     monkeypatch.delenv(driver_footprint.DRIVER_PREFLIGHT_DISABLE_ENV,
                        raising=False)
+    monkeypatch.delenv(mesh_safety.ACTIVATION_PREFLIGHT_DISABLE_ENV, raising=False)
     yield
     driver_footprint.host_is_local.cache_clear()
 
@@ -237,7 +247,7 @@ def test_remote_rank0_is_charged_no_weight_term():
     estimate = _estimate(DIT_REF2VA_BF16, MEM_AUTO_DISPATCH, co_resident=False)
     if estimate.weight_bytes != 0:
         pytest.fail("a remote rank 0 must contribute no weight term")
-    if "not on the driver host" not in estimate.notes["weights"]:
+    if "the first Worker is on another box" not in estimate.notes["weights"]:
         pytest.fail(f"the omission must be stated: {estimate.notes['weights']}")
 
 
@@ -678,22 +688,24 @@ def test_cluster_rank0_on_the_drivers_own_fabric_ip_is_co_resident(monkeypatch):
     and the check could not refuse anything."""
     monkeypatch.setattr(socket, "gethostname", lambda: "driver-box")
     monkeypatch.setattr(socket, "getfqdn", lambda *_a: "localhost")
-    monkeypatch.setattr(driver_footprint, "_address_is_local",
-                        lambda address: address == "10.10.0.1")
+    monkeypatch.setattr("dgx_monarch.host_locality._address_is_local",
+                        lambda address: address == "192.0.2.1")
     driver_footprint.host_is_local.cache_clear()
-    if not driver_footprint.rank0_co_resident(_cluster_mesh("10.10.0.1")):
+    if not driver_footprint.rank0_co_resident(_cluster_mesh("192.0.2.1")):
         pytest.fail("the driver's own fabric address is this box")
     driver_footprint.host_is_local.cache_clear()
-    if driver_footprint.rank0_co_resident(_cluster_mesh("10.10.0.2")):
+    if driver_footprint.rank0_co_resident(_cluster_mesh("192.0.2.2")):
         pytest.fail("the sibling's fabric address is not this box")
 
 
 def test_address_probe_answers_loopback_without_a_name_lookup():
     """The probe is a route lookup, not a name lookup: it sends no packet and
     it answers for a literal address that DNS knows nothing about."""
-    if not driver_footprint._address_is_local("127.0.0.1"):
+    from dgx_monarch.host_locality import _address_is_local
+
+    if not _address_is_local("127.0.0.1"):
         pytest.fail("loopback is always an address on this box")
-    if driver_footprint._address_is_local("203.0.113.7"):   # RFC 5737 TEST-NET
+    if _address_is_local("203.0.113.7"):   # RFC 5737 TEST-NET
         pytest.fail("a documentation-range address is not on this box")
 
 
@@ -735,12 +747,12 @@ def _h3_rig(monkeypatch, tmp_path, *, size: int, mem: int, preset="auto",
                         lambda _path: ("minimax_h3", "bf16"))
     monkeypatch.setattr(driver_footprint, "file_size_bytes", lambda _path: size)
     monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: mem)
-    monkeypatch.setattr(render_preflight, "_LAST_RENDERED_UNET", None)
-    monkeypatch.setattr(render_preflight, "_LAST_SUBMITTED_UNET", None)
-    monkeypatch.setattr(render_preflight, "_LAST_DRIVER_CHARGED_UNET", None)
+    residency_record.reset()
     mesh = types.SimpleNamespace(
         topology_preset=preset, worker_args=dict(worker_args or {}),
         handle=handle or types.SimpleNamespace(owns_hosts=False))
+    if preset != "auto":
+        residency_record.placed({"cond": unet_name})  # an explicit preset's loader node loaded it
     model = types.SimpleNamespace(unet_name=unet_name, mesh=mesh, options={})
     latent = {"samples": types.SimpleNamespace(shape=(1, 24, 2, 20, 32))}
     return model, latent
@@ -759,25 +771,44 @@ def test_render_site_reads_the_operators_cluster_toml_reserve(monkeypatch, tmp_p
     seen: list = []
     monkeypatch.setattr(driver_footprint, "driver_footprint_preflight",
                         lambda estimate, **_kw: seen.append(estimate))
-    render_preflight.activation_footprint_preflight_for_request(
-        model, {"positive": [[object(), {}]]}, latent)
-    if not seen or seen[0].reserve != 24 * _GIB:
-        pytest.fail(f"the cluster.toml reserve must win: {seen}")
+    request = {"positive": [[object(), {}]]}
+    activations = []
+    estimate = h3_activation.estimate_h3_activation
+
+    def capture(**kwargs):
+        activations.append(estimate(**kwargs))
+        return activations[-1]
+
+    monkeypatch.setattr(h3_activation, "estimate_h3_activation", capture)
+
+    def observed(reading):
+        for estimates in (seen, activations):
+            entry, = estimates
+            assert entry.reserve == 24 * _GIB and entry.mem_available == reading * _GIB
+            assert entry.weight_bytes == DIT_REF2VA_INT8_PRUNED
+            estimates.clear()
+
+    with pytest.raises(mesh_safety.StockLoadCapacityError, match=r"24\.0 GiB reserve"):
+        render_preflight.activation_footprint_preflight_for_request(model, request, latent)
+    observed(40)
+    monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: 64 * _GIB)
+    render_preflight.activation_footprint_preflight_for_request(model, request, latent)
+    observed(64)
 
 
 def test_a_retry_after_a_failed_render_is_not_charged_twice(monkeypatch, tmp_path):
-    """A class C double charge. Both submission-path memos are stamped too
-    late to cover a failed render: note_successful_render only after
-    `pending.result()` returns, note_submitted_render only from the pipelined
-    push. On the sequential path (every stock sampler node) a render that dies
-    after the worker loads the checkpoint leaves the slot resident with both
-    memos unset. Without the preflight's own memo the retry would charge the
-    whole file again against a MemAvailable that already holds it, and refuse
-    a config that just loaded.
+    """A class C double charge. A render that dies after the worker loads the
+    checkpoint leaves the slot resident, and the residency record says only
+    that the slot may hold it. The retry asks this box's Workers, which name
+    the model, so it is not charged the whole file again against a
+    MemAvailable that already holds it, and a config that just loaded is not
+    refused.
 
     Driven through the shipped entry point twice under `auto`, with the render
     failing in between, at a MemAvailable that fits the load exactly once."""
-    mem = DIT_REF2VA_INT8 + 6 * _GIB
+    # The render's activations pay the H3 fixed floor too, so the reading
+    # holds it beside the load and the reserve.
+    mem = DIT_REF2VA_INT8 + 6 * _GIB + h3_calibration.H3_ACTIVATION_FLOOR_BYTES
     model, latent = _h3_rig(monkeypatch, tmp_path, size=DIT_REF2VA_INT8, mem=mem)
     request = {"positive": [[object(), {"minimax_refs": CONFIG_A_REFS}]]}
     charged: list = []
@@ -791,13 +822,26 @@ def test_a_retry_after_a_failed_render_is_not_charged_twice(monkeypatch, tmp_pat
 
     render_preflight.activation_footprint_preflight_for_request(
         model, request, latent)
-    # The render dispatches, the worker loads, the sampler raises. Neither
-    # submission memo is stamped, and the worker keeps the slot loaded.
+    # The render dispatches, the worker loads, the sampler raises, and the
+    # worker keeps the slot loaded.
+    residency_record.failed(residency_record.dispatched({"cond": model.unet_name}))
+    held = {"request_key": repr((model.unet_name, (), (), "int8"))}
+    from dgx_monarch.topology import Topology
+
+    handle = model.mesh.handle
+    handle.world = handle.setup_generation = 1
+    handle.setup_key = mesh_setup.nccl_setup_key(Topology(world=1), "auto", False)
+    mesh_setup.publish_worker_capabilities(handle, [{"host": "actor", "rank": 0, "world": 1}])
+    calls = []
+    handle.call_all = lambda method, **kw: calls.append(method) or [
+        dict(status_row(0, 1, cond=held), host={"host": "actor"})]
     monkeypatch.setattr(mesh_safety, "mem_available_bytes",
                         lambda: mem - DIT_REF2VA_INT8)
     render_preflight.activation_footprint_preflight_for_request(
         model, request, latent)   # must not raise
 
+    assert calls == ["status"]
+    assert residency_record.held(model.unet_name)
     if len(charged) != 2:
         pytest.fail(f"expected two estimates, got {len(charged)}")
     if not charged[0].weight_bytes:
@@ -812,16 +856,15 @@ def test_a_retry_after_a_failed_render_is_not_charged_twice(monkeypatch, tmp_pat
 
 
 def test_a_weight_dtype_cast_stands_the_check_down(monkeypatch, tmp_path):
-    """A cast's resident size is not the file's, which is why
-    mesh_safety.stock_load_preflight skips one too. Charging the 61.7 GiB file
-    for an fp8 cast that lands near 31 GiB resident would refuse a run that
-    fits, and the cast already does what the message advises."""
+    """Unsupported cast placements cannot use the stock file size as a price.
+    Stock casts are covered with mixed-width headers in test_render_cast_price."""
     calls: list = []   # hoisted: a per-iteration list would close over the loop
     monkeypatch.setattr(driver_footprint, "estimate_driver_footprint",
                         lambda **kw: calls.append(kw))
     for dtype in ("fp8_e4m3fn", "fp8_e5m2", "bf16"):
         model, latent = _h3_rig(monkeypatch, tmp_path, size=DIT_REF2VA_BF16,
                                 mem=MEM_AUTO_DISPATCH)
+        model.mesh.worker_args["comfy_managed"] = True
         model.options = {"weight_dtype": dtype}
         render_preflight.activation_footprint_preflight_for_request(
             model, {"positive": [[object(), {"minimax_refs": CONFIG_A_REFS}]]},
@@ -1026,3 +1069,25 @@ def test_driver_footprint_is_a_leaf_module():
         pytest.fail(f"driver_footprint must stay a leaf, imports {hits}")
     if len(path.read_text().splitlines()) > 500:
         pytest.fail("driver_footprint must stay under the 500-line rule")
+
+
+def test_the_ltx_split_option_is_true_on_four_sparks():
+    """uly2 or ring2 at world 4 leaves data-parallel ranks, which refuse LTX's
+    audio and video latent, and it shards the rows less than uly4 does."""
+    ltx = driver_footprint.DRIVER_STACK_FAMILIES["ltx"]
+    estimate = driver_footprint.estimate_driver_footprint(
+        profile=ltx, mem_available=int(20.0 * _GIB), weight_bytes=DIT_REF2VA_INT8)
+    message = driver_footprint.render_refusal(estimate, "x.safetensors", ltx)
+    assert "world 2" not in message
+    assert "whose degree is the whole world (uly2 on two, uly4 on four)" in message
+
+
+@pytest.mark.parametrize("family", sorted(driver_footprint.DRIVER_STACK_FAMILIES))
+def test_no_refusal_offers_to_drop_the_page_cache(family):
+    """The refusal compares with MemAvailable, which already counts the cache."""
+    profile = driver_footprint.DRIVER_STACK_FAMILIES[family]
+    estimate = driver_footprint.estimate_driver_footprint(
+        profile=profile, mem_available=int(20.0 * _GIB), weight_bytes=DIT_REF2VA_INT8)
+    message = driver_footprint.render_refusal(estimate, "x.safetensors", profile)
+    assert "MemAvailable" in message and "cache" not in message
+    assert "stop co-resident LLM servers, dgxm reap" in message

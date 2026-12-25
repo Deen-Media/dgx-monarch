@@ -1,16 +1,24 @@
 import { ApiError, type StudioClient } from './api.ts';
 import type { RecordData, RecordKind, StoredRecord } from './contracts';
+import { readExactJSON, writeBody } from './exactJson.ts';
 import { findRecord } from './recordCatalog.ts';
 
 /** Client code for a kept identity that an earlier attempt already saved with other content. */
 export const RECORD_SAVED_EARLIER = 'record_saved_earlier';
 
-const canonical = (value: unknown): string =>
-  JSON.stringify(value, (_key, item) =>
-    item && typeof item === 'object' && !Array.isArray(item)
-      ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b)))
-      : item,
-  );
+function sortKeys(item: unknown): unknown {
+  if (Array.isArray(item)) return item.map(sortKeys);
+  if (item && typeof item === 'object') {
+    if ('toJSON' in item && typeof item.toJSON === 'function') return sortKeys(item.toJSON());
+    return Object.fromEntries(
+      Object.entries(item)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, value]) => [key, sortKeys(value)]),
+    );
+  }
+  return item;
+}
+const canonical = (value: unknown): string => writeBody(sortKeys(value));
 /** The companion keeps every field the client sends and may add its own, such as grid snapshots. */
 const holds = (stored: RecordData, sent: RecordData) =>
   Object.entries(sent).every(([key, value]) => canonical(stored[key]) === canonical(value));
@@ -33,6 +41,7 @@ export async function putRecord(
       `/records/${kind}/${encodeURIComponent(id)}`,
       { revision, data },
       'PUT',
+      readExactJSON,
     );
     return { record, replayed: false };
   } catch (cause) {
@@ -77,6 +86,37 @@ export async function persistRecord(
   }
   notice(saved);
   return record;
+}
+
+/**
+ * Remove a record at the revision on screen; the companion refuses one that changed since. A record
+ * that is already gone counts as removed, so a removal whose reply was lost can be pressed again.
+ */
+export async function removeRecord(
+  client: StudioClient,
+  refresh: () => Promise<void>,
+  notice: (text: string) => void,
+  kind: RecordKind,
+  record: StoredRecord,
+): Promise<void> {
+  try {
+    await client.request(
+      `/records/${kind}/${encodeURIComponent(record.id)}`,
+      { revision: record.revision },
+      'DELETE',
+    );
+  } catch (cause) {
+    if (!(cause instanceof ApiError) || cause.code !== 'not_found') throw cause;
+  }
+  const removed = `${kind} record removed.`;
+  try {
+    await refresh();
+  } catch (cause) {
+    // The record is gone; a failed refresh must not read as a failed removal.
+    notice(`${removed} The view did not refresh: ${message(cause)}`);
+    return;
+  }
+  notice(removed);
 }
 
 /** One record identity per form session, kept until a save is confirmed or the identity is used. */

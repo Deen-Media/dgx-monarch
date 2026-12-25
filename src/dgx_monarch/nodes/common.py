@@ -10,17 +10,12 @@ This module holds what every node imports, plus thin wrappers onto
 """
 from __future__ import annotations
 
-import sys
 import threading
-from dataclasses import dataclass, field, replace
+from dataclasses import InitVar, dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from .. import family_select, latent_scale
-from ..adapters.detect import (
-    CheckpointSniffError,
-    sniff_checkpoint_for_topology,
-    sniff_nearest_signatures,
-)
+from ..adapters.detect import sniff_checkpoint_for_topology
 from ..adoption_evidence import (
     claim_active_context as _claim_adoption_context,
 )
@@ -30,6 +25,7 @@ from ..adoption_evidence import (
 from ..adoption_evidence import (
     suspend_active_context as _suspend_adoption_context,
 )
+from ..h3_context_windows import ContextWindowsSpec, context_windows_field
 from ..log import get_logger
 from ..mesh import MeshHandle, ensure_live
 from ..model_sampling import ModelSamplingSpec, freeze_model_sampling, normalize_model_sampling
@@ -37,22 +33,23 @@ from ..qwen_image21_cache import normalize_qwen_image21_cache
 from ..sampling_contract import latent_size_tags
 from ..skip_layer_guidance import SkipLayerGuidanceSpec, normalize_skip_layer_guidance
 from ..topology import Topology, choose_auto_topology, topology_from_preset
-from ..topology_cfg_evidence import sniffed_checkpoint_variant
+from ..topology_cfg_evidence import file_tags, loaded_quant_kind
 from ..transfer import pack_conditioning
 from ..transfer_utils import (
     prefer_error,
     raise_with_distinct_cause,
     reconcile_error,
     safe_call,
-    safe_note,
 )
 from . import auto_gate as _auto_gate_impl
-from . import consent_waiver, gate_inconclusive, gate_process_state, render_preflight
+from . import auto_streams, consent_waiver, gate_inconclusive, gate_process_state, render_preflight
+from .called_rows import CALLED_ROWS_METADATA_KEY
 from .gate_identity import model_for_request
 from .gate_identity import quarantine_unproven_paths as _quarantine_unproven_paths
 from .gate_quarantine_scope import (
     restore_requested_levers as _restore_requested_levers,
 )
+from .nearest_signature import warn_nearest_signature
 from .pending import PendingRenderHandoff
 from .render_quarantine import (
     _apply_persisted_quarantine as _apply_persisted_quarantine,
@@ -64,6 +61,7 @@ log = get_logger(__name__)
 
 LATENT_DOWNSCALE_METADATA_KEY = render_preflight.LATENT_DOWNSCALE_METADATA_KEY
 CFG_KEEPS_UNCOND_METADATA_KEY = render_preflight.CFG_KEEPS_UNCOND_METADATA_KEY
+CFG_PAIR_DIFFERS_METADATA_KEY = render_preflight.CFG_PAIR_DIFFERS_METADATA_KEY
 
 
 @dataclass(frozen=True)
@@ -77,6 +75,17 @@ class MeshSpec:
     worker_args: dict = field(default_factory=dict)
     pipeline_depth: int = 1        # cross-render prefetch depth (F2); 1 = off
     auto_gate: str = "first_use"   # "first_use" | "off" (Init widget)
+    # replace() carries this driver-only state across a handle change. InitVar
+    # excludes it from field serialization, equality and the public repr.
+    _projection_state: InitVar[Any] = field(default=None, kw_only=True)
+
+    def __post_init__(self, _projection_state: Any) -> None:
+        from .consent_projection import ProjectionState
+
+        if (not isinstance(_projection_state, ProjectionState)
+                or _projection_state.policy is not self.worker_args):
+            _projection_state = ProjectionState(self.worker_args)
+        object.__setattr__(self, "_projection_state", _projection_state)
 
     @property
     def world(self) -> int:
@@ -94,6 +103,7 @@ class ModelSpec:
     slot: str = "cond"
     model_sampling: ModelSamplingSpec | None = None
     skip_layer_guidance: SkipLayerGuidanceSpec | None = None
+    context_windows: ContextWindowsSpec | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "model_sampling", freeze_model_sampling(self.model_sampling))
@@ -129,7 +139,7 @@ class ModelSpec:
             "loras": [dict(entry) for entry in self.loras],
             "model_sampling": normalize_model_sampling(self.model_sampling),
             "skip_layer_guidance": normalize_skip_layer_guidance(self.skip_layer_guidance),
-        }
+        } | context_windows_field(self.context_windows)
 
 
 # A header sniff cannot tie checkpoint variant, graph shape, LoRA, quantization
@@ -153,31 +163,11 @@ def _first_impl_warn(family: str) -> bool:
         return True
 
 
-def _warn_nearest_signature(path: str) -> None:
-    """Name the row an unmatched header came closest to.
-
-    It runs only when no row matched, so it never misnames a supported
-    checkpoint, and it tells the operator which family_adapter value to try. A
-    near miss identifies nothing, so the text suggests rather than asserts.
-    """
-    try:
-        nearest = sniff_nearest_signatures(path)
-    except (CheckpointSniffError, OSError):
-        return
-    if not nearest:
-        return
-    best = nearest[0]
-    log.warning(
-        "no signature matched this checkpoint header; the closest is %s (%d of %d "
-        "key paths present, missing %s). If that is the architecture, name it in "
-        "the Init node's family_adapter widget; auto has no table row or preflight "
-        "for it.", best.family, best.present, best.total, ", ".join(best.missing))
-
-
 def resolve_topology(model: ModelSpec, latent_samples, cfg_value: float | None,
                      world: int | None = None, *, latent_downscale: int | None = None,
-                     size_tags: tuple = (None, None),
-                     keeps_uncond: bool = False) -> tuple[Topology, bool, str]:
+                     size_tags: tuple = (None, None), keeps_uncond: bool = False,
+                     pair_differs: bool = False, views: bool = False,
+                     sequence_refused: bool = False, called: Any = None) -> tuple[Topology, bool, str]:
     """Resolve the mesh's topology preset for this render.
 
     Returns (topology, sage, reason). Explicit presets pass through; "auto"
@@ -186,7 +176,10 @@ def resolve_topology(model: ModelSpec, latent_samples, cfg_value: float | None,
     comfy's latent format declares for the checkpoint. ``size_tags`` are the
     latent's own, so auto reads the grid the workers will sample.
     ``keeps_uncond`` says the sampler keeps the uncond pass at CFG 1.0, so a
-    cfg row stays eligible there (topology.sampler_keeps_uncond_at_cfg1).
+    cfg row stays eligible there (topology.sampler_keeps_uncond_at_cfg1),
+    ``pair_differs`` that the prompt pair's text rows differ (cfg_pair), and
+    ``views`` that the pair carries UltraTex view inputs (adapters/flux_views),
+    and ``called`` the calls' rows the sampler tagged (nodes/called_rows.py).
     """
     scale_override = (
         None if latent_downscale is None
@@ -209,8 +202,6 @@ def resolve_topology(model: ModelSpec, latent_samples, cfg_value: float | None,
     sniffed, quant = sniff_checkpoint_for_topology(path)
     forced = family_select.override_for_model(model)
     family = family_select.effective_family(sniffed, forced)
-    # Read under an override too: naming krea2 must not lift a Kroma exclusion.
-    variant = sniffed_checkpoint_variant(path, family)
     if forced:
         # A forced family must not emit the header-selected advisory. Warn once
         # regardless of promotion status and log the header result for diagnosis.
@@ -231,18 +222,12 @@ def resolve_topology(model: ModelSpec, latent_samples, cfg_value: float | None,
     # unmatched header, not hardware evidence, so single-GPU auto renders get
     # it too. Keyed by path, so each unmatched file gets its own hint.
     if not forced and family == "unknown" and _first_impl_warn(f"unknown-family:{path}"):
-        _warn_nearest_signature(path)
-    weight_dtype = model.options.get("weight_dtype", "default")
-    # Keep fp32 in this set (the sniff reports it as itself): the loader casts
-    # every full-precision storage kind to fp8, so the fp8 row describes the
-    # render.
-    if quant in {"bf16", "fp16", "fp32"} and weight_dtype.startswith("fp8"):
-        quant = "fp8"
+        warn_nearest_signature(path)
+    quant = loaded_quant_kind(quant, model.options.get("weight_dtype", "default"))
 
     # Per-frame spatial megapixels of the grid the workers will sample, at the
-    # ratio comfy's latent format declares for this checkpoint (the legacy
-    # 8x/RGB guess when comfy names none). latent_scale holds the one
-    # definition, shared with the sweep matrix.
+    # ratio comfy's latent format declares for this checkpoint (the legacy 8x/RGB
+    # guess when comfy names none); latent_scale's one definition, as the sweep's.
     shape = latent_scale.rendered_latent_shape(path, latent_samples, *size_tags)
     scale = scale_override
     if scale is None:
@@ -250,19 +235,27 @@ def resolve_topology(model: ModelSpec, latent_samples, cfg_value: float | None,
     megapixels = latent_scale.latent_megapixels(shape, scale)
 
     # fits_resident stays at its True default: auto never selects FSDP. The
-    # driver prices its own host through the loader preflight; nothing on the
-    # driver prices a remote worker's pool, which needs worker-side facts.
-    # Capacity runs use the explicit *+fsdp presets (docs/MODELS.md).
-    # The cfg++ flag and the variant ride only when set, so an untagged call keeps its shape.
-    tags: dict[str, Any] = {"keeps_uncond": True} if keeps_uncond else {}
-    if variant:
+    # driver prices its own host through the loader preflight, and nothing on
+    # it prices a remote worker's pool; capacity runs use the *+fsdp presets.
+    # The tags and the variant ride only when set, so an untagged call keeps its shape.
+    # cfg_refused, and the rows and heads the four-Spark fold reads, come from auto_streams.
+    streams = auto_streams.call_tags(path, family, shape, world, pair_differs, called)
+    tags: dict[str, Any] = {name: value for name, value in (
+        ("keeps_uncond", keeps_uncond), ("pair_differs", pair_differs), ("views", views),
+        ("sequence_refused", sequence_refused), ("cfg_refused", streams.get("cfg_refused")),
+        ("stream_rows", streams.get("stream_rows")),
+        ("header_heads", streams.get("header_heads"))) if value}
+    found = file_tags(path, family, quant, pair_differs)
+    if variant := found.get("variant"):
         tags["variant"] = variant
+    if kind := found.get("pair_kind"):
+        tags["pair_kind"] = kind
     decision = choose_auto_topology(
         family, quant, megapixels, world, cfg_value=cfg_value, batch_size=shape[0], **tags)
     # Observed by telemetry only.
     facts = auto_facts(decision, world=world, quant=quant, megapixels=megapixels,
                        family=family, cfg=cfg_value, keeps_uncond=keeps_uncond,
-                       batch=shape[0])
+                       batch=shape[0], pair_differs=pair_differs)
     return ResolvedTopology(decision.topology, decision.sage, decision.reason, facts)
 
 
@@ -279,8 +272,9 @@ def _resolve_topology_for_latent(
             latent[LATENT_DOWNSCALE_METADATA_KEY])
     if latent_size_tags(latent) != (None, None):
         extra["size_tags"] = latent_size_tags(latent)
-    if latent.get(CFG_KEEPS_UNCOND_METADATA_KEY):  # set by the sampler nodes
-        extra["keeps_uncond"] = True
+    extra.update({name: True for key, name in render_preflight.TOPOLOGY_TAGS
+                  if latent.get(key) and latent[key] != render_preflight.CUSTOM_UNCOND})
+    extra.update({"called": latent[CALLED_ROWS_METADATA_KEY]} if CALLED_ROWS_METADATA_KEY in latent else {})
     return resolve_topology(model, latent["samples"], cfg_value, world, **extra)
 
 
@@ -310,9 +304,12 @@ def run_render(model: ModelSpec, request: dict, latent: dict, cfg_value: float |
     """Sequential render: eager submit, immediate collect, no overlap. The
     pipelined path shares ``submit_render``; this must stay its depth-1 form."""
     consent_waiver.validate_inherited_stamps(latent)
+    # An earlier combination's aborted ceremony proved nothing about this one,
+    # so it is priced, proved and rendered with the levers the graph asked for.
+    _restore_requested_levers(model, request.get("uncond_model"))
     # Family-scoped capacity refusal (docs/TROUBLESHOOTING.md #47) before any
     # other side effect; no-op for every family but the registered ones.
-    render_preflight.activation_footprint_preflight_for_request(model, request, latent)
+    credited_at = render_preflight.activation_footprint_preflight_for_request(model, request, latent)
     # Claim the opt-in one-render authority before packed preflight, automatic
     # Gate orchestration, model binding, or mesh lifecycle can have a side
     # effect. Copied ContextVars share the locked scope, so only one caller can
@@ -323,30 +320,31 @@ def run_render(model: ModelSpec, request: dict, latent: dict, cfg_value: float |
     # orchestration can run a ceremony or mutate residency policy.
     model, _bound_handle = _bind_packed_render_model(
         model, latent, cfg_value)
+    auto_streams.preflight_explicit_ulysses_dual_heads(model, None, request)
+    from . import attention_waiver_preflight
+
+    attention_waiver_preflight.preflight_before_gate(model, request, latent, cfg_value)
 
     # Prove the path before dispatching the user's full render. A failed
     # ceremony sets the policy to stock first, so no pixels from the disproved
     # slab/lazy-swap path can leave this call. The proof context belongs to the
-    # user render, not to nested first-use Gate legs before it. An earlier
-    # combination's aborted ceremony proved nothing about this one, so this
-    # combination starts from the levers the graph asked for.
-    _restore_requested_levers(model)
+    # user render, not to nested first-use Gate legs before it.
     with _suspend_adoption_context():
         gate_result = _maybe_auto_gate(
             model, request, latent, cfg_value, steps_hint)
     if gate_result not in gate_inconclusive.NO_QUARANTINE_VERDICTS:
-        _quarantine_unproven_paths(model)
+        _quarantine_unproven_paths(model, uncond=request.get("uncond_model"))
     handoff = PendingRenderHandoff()
+    escaping: BaseException | None = None
     try:
-        pending = submit_render(
-            model_for_request(model, request), request, latent, cfg_value, steps_hint,
-            handoff=handoff,
-            _claimed_adoption_context=adoption_context_claim,
-        )
-        result = pending.result()
-        render_preflight.note_successful_render(getattr(model, "unet_name", None))
-        return result
+        # The submit prices again if a door dropped a DiT that price credited (its own setup can).
+        with render_preflight.residency_record.credited_at(credited_at):
+            pending = submit_render(
+                model_for_request(model, request), request, latent, cfg_value, steps_hint,
+                handoff=handoff, _claimed_adoption_context=adoption_context_claim)
+        return pending.result()
     except BaseException as primary:
+        escaping = primary
         cleanup_error: BaseException | None = None
         for attempt in range(2):
             try:
@@ -375,6 +373,7 @@ def run_render(model: ModelSpec, request: dict, latent: dict, cfg_value: float |
             winner, cause = reconcile_error(
                 primary, cleanup_error, "render cleanup also failed")
             if winner is not primary:
+                escaping = winner
                 raise_with_distinct_cause(winner, cause)
         raise
     finally:
@@ -383,10 +382,12 @@ def run_render(model: ModelSpec, request: dict, latent: dict, cfg_value: float |
             try:
                 handoff.clear(interrupted_pending)
             except BaseException as cleanup_exc:
-                active = sys.exception()
-                if active is None:
+                if escaping is None:
                     raise
-                safe_note(active, "render handoff clear failed", cleanup_exc)
+                winner, cause = reconcile_error(
+                    escaping, cleanup_exc, "render handoff clear failed")
+                if winner is not escaping:
+                    raise_with_distinct_cause(winner, cause)
 
 
 # Forward these names to ``nodes/gate_process_state`` at read time. Its
@@ -449,14 +450,10 @@ def _release_auto_gate_claim(token: tuple[str, ...]) -> BaseException | None:
     return _auto_gate_impl.release_auto_gate_claim(token)
 
 
-def _auto_gate_context(
-    model: ModelSpec,
-    request_kind: str,
-    latent: dict | None = None,
-    cfg_value: float | None = None,
-) -> tuple[str, tuple[str, ...]] | None:
-    return _auto_gate_impl.auto_gate_context(
-        model, request_kind, latent, cfg_value)
+def _auto_gate_context(model: ModelSpec, request_kind: str, latent: dict | None = None,
+                       cfg_value: float | None = None, uncond_model: dict | None = None,
+                       ) -> tuple[str, tuple[str, ...]] | None:
+    return _auto_gate_impl.auto_gate_context(model, request_kind, latent, cfg_value, uncond_model)
 
 
 def auto_gate_required(
@@ -464,18 +461,22 @@ def auto_gate_required(
     request_kind: str = "ksampler",
     latent: dict | None = None,
     cfg_value: float | None = None,
+    uncond_model: dict | None = None,
 ) -> bool:
     if latent is not None:
         model, _bound_handle = _bind_packed_render_model(
             model, latent, cfg_value)
     return _auto_gate_impl.auto_gate_required(
-        model, request_kind, latent, cfg_value)
+        model, request_kind, latent, cfg_value, uncond_model)
 
 
 def _maybe_auto_gate(model: ModelSpec, request: dict, latent: dict,
                      cfg_value: float | None, steps_hint: int) -> str | None:
     model, _bound_handle = _bind_packed_render_model(
         model, latent, cfg_value)
+    from . import attention_waiver_preflight
+
+    attention_waiver_preflight.preflight_before_gate(model, request, latent, cfg_value)
     return _auto_gate_impl.maybe_auto_gate(
         model, request, latent, cfg_value, steps_hint)
 

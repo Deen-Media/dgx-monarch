@@ -133,6 +133,9 @@ class _ObservedLock:
     def __exit__(self, *_args):
         self.release()
 
+    def locked(self):  # threading.Condition takes this from its lock since 3.14, where an RLock has it
+        return self.inner.locked()
+
     def _is_owned(self):
         return self.inner._is_owned()
 
@@ -167,6 +170,21 @@ def _handle(workers: _Workers) -> tuple[MeshHandle, Topology, Topology]:
         setup_generation=1,
     )
     return handle, old, new
+
+
+def _named_lease(handle, generation, render_id):
+    """Use real registration and cancellation with a transport double."""
+    from dgx_monarch import cancel_landing
+
+    handle.workers = SimpleNamespace(
+        cancel_sample=SimpleNamespace(broadcast=lambda _target: None))
+    lease = mesh_setup.SetupBoundFuture.prepared(handle, generation)
+    with handle.lock:
+        lease._register_locked()
+        cancel_landing.admit_locked(lease, render_id)
+        lease._mark_enqueue_started_locked()
+        lease._bind_future_locked(_Future(_ValueMesh([])))
+    return lease
 
 
 def _dispatch_sample(handle, send, *, setup_token, authority=None):

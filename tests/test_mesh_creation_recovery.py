@@ -11,7 +11,11 @@ import types
 import pytest
 
 from dgx_monarch import client_lease, mesh, mesh_creation, mesh_factory
+from dgx_monarch.mesh_stop import PROC_STOP_DEFAULT_S, cleanup_stop_s
 from dgx_monarch.monarch_policy import MonarchPolicy
+from instruction_helpers import is_call, stores_local
+
+STOP_S = cleanup_stop_s()  # the creation cleanup's stop: 65 s at Monarch's defaults
 
 
 class _Interrupt(BaseException):
@@ -124,7 +128,7 @@ def _instruction_after_ready_boundary(boundary: str) -> int:
         call = next(
             instruction
             for instruction in instructions[pop_load + 1 :]
-            if instruction.opname == "CALL"
+            if is_call(instruction)
         )
         return _next_instruction(instructions, call).offset
     raise AssertionError(f"unknown READY boundary: {boundary}")
@@ -198,6 +202,153 @@ def test_local_mesh_is_replaced_when_worker_args_change(
 
     live["swap_verify"] = 7
     assert mesh.get_mesh(mode="local", gpus_per_host=1) is not first
+
+
+def test_a_driver_only_key_keeps_a_live_local_mesh_and_reaches_the_decode_route(
+    isolated_mesh_runtime, monkeypatch, tmp_path,
+):
+    """`[worker_args] worker_vae_decode` is read on the driver alone.
+
+    Toggling it keeps the live local fleet and every model it holds, and the
+    Init node, which gets the same handle back, arms the value the file holds
+    now. The handle and its config are not changed.
+    """
+    from dgx_monarch import config as config_module
+    from dgx_monarch import vae_decode_route
+    from dgx_monarch.nodes import init as init_module
+
+    proc_mesh = _ProcMesh()
+    monkeypatch.setattr(mesh, "spawn_worker_fleet", _spawn_returning(proc_mesh))
+    monkeypatch.setattr(mesh.mesh_helpers, "start_client_lease", lambda: True)
+    monkeypatch.setattr(mesh, "find_config_path", config_module.find_config_path)
+    monkeypatch.setattr(mesh, "local_config", config_module.local_config)
+    monkeypatch.setattr(vae_decode_route, "install", lambda: None)
+    monkeypatch.setattr(vae_decode_route, "_ARMED", None)
+    path = tmp_path / "cluster.toml"
+
+    tokens = []
+
+    def init(table: str):  # the Init node, run as a Queue runs it after the file changed
+        path.write_text(f"[worker_args]\n{table}\n", encoding="utf-8")
+        # ComfyUI runs the node again only when IS_CHANGED moves, so a toggle that left it
+        # alone would never reach the route.
+        token = init_module.DGXMonarchInit.IS_CHANGED(topology="auto", mode="local", config_path=str(path))
+        assert token not in tokens, table
+        tokens.append(token)
+        (spec,) = init_module.DGXMonarchInit().init(
+            topology="auto", mode="local", config_path=str(path), gpus_per_host=1)
+        return spec.handle
+
+    first = init("swap_verify = 2")
+    held = dict(first.config.worker_args)
+    assert vae_decode_route.armed_handle() is None
+    assert init('swap_verify = 2\nworker_vae_decode = "auto"') is first
+    assert vae_decode_route.armed_handle() is first
+    assert init('swap_verify = 2\nworker_vae_decode = "off"') is first
+    assert vae_decode_route.armed_handle() is None
+    assert proc_mesh.stop_reasons == []
+    assert dict(first.config.worker_args) == held
+    # A key the actors read still replaces the fleet.
+    assert init("swap_verify = 7") is not first
+
+
+@pytest.mark.parametrize("edit", ["swap_verify = 7", 'swap_verify = 2\nworker_vae_decode = "auto"'])
+def test_a_cluster_file_edit_still_replaces_the_fleet(isolated_mesh_runtime, monkeypatch, tmp_path, edit):
+    """Cluster mode digests the file's bytes (docs/CLUSTER.md), so the local rule for
+    driver-only keys changes nothing there: an actor key or worker_vae_decode both recycle."""
+    path = tmp_path / "cluster.toml"
+    path.write_text("[worker_args]\nswap_verify = 2\n", encoding="utf-8")
+    config = types.SimpleNamespace(
+        source=str(path), hosts=(types.SimpleNamespace(gpus=1),), comfy_dir="",
+        client_bind="tcp://192.0.2.1:0", transport_security="trusted_fabric")
+    key = mesh._mesh_cache_key(str(path), "/fake/comfy", True)
+    stopped = []
+    handle = types.SimpleNamespace(
+        defunct=False, config_fingerprint=mesh.config_fingerprint(path),
+        n_hosts=1, gpus_per_host=1, comfy_dir="/fake/comfy",
+        shutdown=lambda timeout_s, stop_timeout_s=None, _refuse_at_exit=False: stopped.append(
+            (timeout_s, stop_timeout_s)))
+
+    def replacement_reached(_config, _handoff):
+        raise RuntimeError("replacement attach reached")
+
+    monkeypatch.setattr(mesh, "find_config_path", lambda _path=None: path)
+    monkeypatch.setattr(mesh, "load_cluster_config", lambda _path, data=None: config)
+    monkeypatch.setattr(mesh, "_attach_cluster", replacement_reached)
+    monkeypatch.setattr(mesh, "_MESHES", {key: handle})
+    monkeypatch.setattr(mesh, "_TRANSPORT_MODE", "cluster")
+    assert mesh.get_mesh(config_path=str(path), mode="cluster") is handle
+    path.write_text(f"[worker_args]\n{edit}\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="replacement attach reached"):
+        mesh.get_mesh(config_path=str(path), mode="cluster")
+    assert stopped == [(30, PROC_STOP_DEFAULT_S)]  # the config-change stop keeps the bound
+
+
+@pytest.fixture
+def local_mesh_with_real_configs(isolated_mesh_runtime, monkeypatch, tmp_path):
+    """Local fleets as stand-ins, with the real search, reader and Init node; no file in the search order."""
+    from dgx_monarch import config as config_module
+    from dgx_monarch.nodes import init as init_module
+
+    monkeypatch.setattr(mesh, "spawn_worker_fleet", lambda *args: _spawn_returning(_ProcMesh())(*args))
+    monkeypatch.setattr(mesh.mesh_helpers, "start_client_lease", lambda: True)
+    monkeypatch.setattr(mesh, "find_config_path", config_module.find_config_path)
+    monkeypatch.setattr(mesh, "local_config", config_module.local_config)
+    monkeypatch.setattr(config_module, "default_config_paths", lambda: [tmp_path / "searched.toml"])
+
+    def init(path):
+        (spec,) = init_module.DGXMonarchInit().init(
+            topology="auto", mode="local", config_path=str(path), gpus_per_host=1)
+        return spec.handle
+
+    return init
+
+
+_NAMED = "[worker_args]\nreserve_vram_gb = 20.0\numa_reserve_gb = 30.0\n[monarch]\nstartup_timeout_s = 90\n"
+
+
+@pytest.mark.parametrize("searched", ["", "[worker_args]\nreserve_vram_gb = 1.0\n"],
+                         ids=["none-found", "another-found"])
+def test_a_retired_local_mesh_respawns_on_the_file_the_init_node_named(
+    local_mesh_with_real_configs, tmp_path, searched,
+):
+    """ComfyUI serves the Init node's cached mesh after a Reset, so only the handle can say
+    which file that node named; the default search finds another file or none."""
+    named = tmp_path / "named.toml"
+    named.write_text(_NAMED, encoding="utf-8")
+    if searched:
+        (tmp_path / "searched.toml").write_text(searched, encoding="utf-8")
+
+    first = local_mesh_with_real_configs(named)
+    assert first.config.worker_args == {"reserve_vram_gb": 20.0, "uma_reserve_gb": 30.0}
+    for _reset in range(2):  # the second respawn starts from the same cached handle
+        mesh.ensure_live(first).recycle_detailed()
+        fresh = mesh.ensure_live(first)
+        assert fresh is not first and not fresh.defunct
+        assert fresh.config == first.config
+        assert fresh.config.monarch.startup_timeout_s == 90
+        assert fresh.config_fingerprint == first.config_fingerprint
+    assert mesh.ensure_live(first) is fresh
+
+
+def test_a_reused_local_mesh_respawns_on_the_file_named_last(local_mesh_with_real_configs, tmp_path):
+    """Two files with the same settings share one fleet; the one a later Init named is the one in use."""
+    before, after = tmp_path / "before.toml", tmp_path / "after.toml"
+    for path in (before, after):
+        path.write_text(_NAMED, encoding="utf-8")
+    handle = local_mesh_with_real_configs(before)
+    assert local_mesh_with_real_configs(after) is handle
+    before.unlink()
+    handle.recycle_detailed()
+    assert mesh.ensure_live(handle).config == handle.config
+
+
+def test_a_local_mesh_that_named_no_file_still_respawns_on_the_searched_one(local_mesh_with_real_configs, tmp_path):
+    (tmp_path / "searched.toml").write_text(_NAMED, encoding="utf-8")
+    handle = local_mesh_with_real_configs("")
+    handle.recycle_detailed()
+    assert mesh.ensure_live(handle).config == handle.config
+    assert handle.config.worker_args["reserve_vram_gb"] == 20.0
 
 
 def test_local_worker_args_fingerprint_tracks_values_not_order():
@@ -298,7 +449,7 @@ def test_late_transport_poison_refuses_ready_and_cleans_private_handle(
     assert len(pending) == 1
     assert pending[0].teardown_complete is True
     assert proc_mesh.stop_reasons == ["dgx-monarch client detach"]
-    assert proc_mesh.stop_timeouts == [30]
+    assert proc_mesh.stop_timeouts == [STOP_S]
     assert mesh._MESHES == {}
     assert mesh._MESH_PENDING == {}
     assert mesh._MESH_CREATING == {}
@@ -436,7 +587,7 @@ def test_failure_latch_store_interruption_cleans_returned_fleet_and_wins(
     assert failure.value is interrupted
     assert failure.value is not ordinary
     assert proc_mesh.stop_reasons == ["dgx-monarch client detach"]
-    assert proc_mesh.stop_timeouts == [30]
+    assert proc_mesh.stop_timeouts == [STOP_S]
     assert mesh._MESHES == {}
     assert mesh._MESH_PENDING == {}
     assert mesh._MESH_CREATING == {}
@@ -452,12 +603,14 @@ def test_bind_evidence_interruption_cannot_release_cluster_transport(
         source="/fake/cluster.toml",
         comfy_dir=None,
         worker_args={},
-        client_bind="tcp://10.0.0.1:0",
+        client_bind="tcp://192.0.2.1:0",
+        transport_security="trusted_fabric",
         hosts=[types.SimpleNamespace(gpus=1)],
     )
     monkeypatch.setattr(mesh, "find_config_path", lambda _path: config.source)
-    monkeypatch.setattr(mesh, "load_cluster_config", lambda _path: config)
-    monkeypatch.setattr(mesh, "config_fingerprint", lambda _path: "config-digest")
+    monkeypatch.setattr(mesh, "read_config_bytes", lambda _path: b"")  # no file on disk
+    monkeypatch.setattr(mesh, "load_cluster_config", lambda _path, data=None: config)
+    monkeypatch.setattr(mesh, "config_fingerprint", lambda _path, data=None: "config-digest")
 
     def fail_after_bind(_config, _cluster, _gph, _attach, _bootstrap, handoff):
         mesh._TRANSPORT_BIND = config.client_bind
@@ -469,8 +622,7 @@ def test_bind_evidence_interruption_cannot_release_cluster_transport(
     target = max(
         instruction.offset
         for instruction in dis.get_instructions(mesh.get_mesh)
-        if instruction.opname == "STORE_FAST"
-        and instruction.argval == "transport_releasable"
+        if stores_local(instruction, "transport_releasable")
         and instruction.positions.lineno is not None
         and "transport_releasable = False"
         in linecache.getline(mesh.__file__, instruction.positions.lineno)
@@ -642,7 +794,7 @@ def test_next_get_mesh_terminally_reconciles_an_exited_creator_frame(
     handle = mesh.get_mesh(mode="local", gpus_per_host=1)
 
     assert stale_proc.stop_reasons == ["dgx-monarch client detach"]
-    assert stale_proc.stop_timeouts == [30]
+    assert stale_proc.stop_timeouts == [STOP_S]
     assert fresh_proc.stop_reasons == []
     assert mesh_factory.creation_cleanup_registered(cleanup_claim) is False
     assert mesh._MESH_CREATING == {}

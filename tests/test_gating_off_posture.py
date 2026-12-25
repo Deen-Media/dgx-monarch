@@ -29,7 +29,7 @@ _RISKY_POLICY = {"slab_weights": "auto", "lora_low_rss": True}
 def _stub_folder_paths(monkeypatch, tmp_path):
     """Resolve every artifact name to one readable file, as the driver would."""
     artifact = tmp_path / "artifact.safetensors"
-    artifact.write_bytes(b"x" * 4096)
+    artifact.write_bytes(b"\x02\x00\x00\x00\x00\x00\x00\x00{}" + b"\x00" * 4086)
     module = types.ModuleType("folder_paths")
     module.get_full_path = lambda _kind, _name: str(artifact)
     monkeypatch.setitem(sys.modules, "folder_paths", module)

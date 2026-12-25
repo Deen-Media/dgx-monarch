@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { experimentDefinition } from './experimentRecords.ts';
+import { validateBlocker } from './gridState.ts';
 
 test('restoring an experiment uses its frozen definition and never its job outcomes as draft state', () => {
   const data = {
@@ -47,4 +48,41 @@ test('an experiment definition that cannot fit the editor is refused without dro
     /one or two/,
   );
   assert.throws(() => experimentDefinition({ grid_id: 'missing' }), /no saved grid definition/);
+});
+
+test('saved experiments preserve 9007199254740993 in draft and axes and refuse unsafe base seeds by name', () => {
+  const bigSeed = 9007199254740993n;
+  const restored = experimentDefinition({
+    grid_request: {
+      draft: {
+        workflow: { '1': { class_type: 'KSampler', inputs: { seed: bigSeed } } },
+        values: { 'root:1:seed': bigSeed },
+      },
+      axes: [{ name: 'root:1:seed', values: [bigSeed, 9007199254740994n] }],
+      seed_policy: 'fixed',
+    },
+  });
+  assert.equal(
+    (restored.draft.workflow as Record<string, { inputs: { seed: unknown } }>)['1'].inputs.seed,
+    bigSeed,
+  );
+  assert.equal(restored.draft.values['root:1:seed'], bigSeed);
+  assert.equal(restored.valuesA, '[9007199254740993,9007199254740994]');
+  assert.match(
+    validateBlocker(true, restored),
+    /Axis A holds 9007199254740993 and 9007199254740994, whole numbers outside the safe integer range/,
+  );
+  assert.throws(
+    () =>
+      experimentDefinition({
+        grid_request: {
+          draft: { workflow: { '1': { inputs: { seed: 7 } } } },
+          axes: [{ name: 'root:1:steps', values: [10, 20] }],
+          seed_policy: 'increment',
+          seed_binding: 'root:1:seed',
+          base_seed: bigSeed,
+        },
+      }),
+    /Saved base seed 9007199254740993 is outside the safe integer range/,
+  );
 });

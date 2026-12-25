@@ -19,11 +19,16 @@ from types import SimpleNamespace
 
 import pytest
 
+from dgx_monarch import TORCHMONARCH_PIN
 from dgx_monarch.cli import doctor, listener_generation
 from dgx_monarch.cli.probe_certainty import OK, UNOBSERVED, WARN, probe_row
 
+# The listener probe asks the user manager about the Worker unit; these tests
+# get the answer of a machine with none, never this machine's own.
+pytestmark = pytest.mark.usefixtures("no_user_manager")
+
 HOST = "h1"
-ADDRESS = "tcp://10.0.0.1:26600"
+ADDRESS = "tcp://192.0.2.1:26600"
 
 
 def _reading(**overrides) -> dict[str, str]:
@@ -32,7 +37,7 @@ def _reading(**overrides) -> dict[str, str]:
         "gen": "5c4ab03463a9", "loop_pid": "4242", "age_s": "612",
         "listening": "true", "unit_state": "active", "unit_restarts": "0",
         "unit_started": "Mon_2026-09-07_10:11:12_UTC", "marker": "match",
-        "proc_id": "5c4ab03463a91f07",
+        "proc_id": "5c4ab03463a91f07", "monarch": TORCHMONARCH_PIN,
     }
     fields.update(overrides)
     return fields
@@ -65,6 +70,24 @@ def test_the_real_row_prints_and_never_gates_the_run():
     row = probe_row(*listener_generation.doctor_row(HOST, _reading()))
     assert row["status"] == OK
     assert "critical" not in row
+
+
+@pytest.mark.parametrize(("body", "state"), [
+    # No bus to ask, as in a plain ssh shell of an account without lingering.
+    ("echo 'Failed to connect to bus' >&2; exit 1", "unknown"),
+    ("printf 'NRestarts=0\\nExecMainStartTimestamp=\\nActiveState=inactive\\n'", "inactive"),
+])
+def test_a_manager_that_does_not_answer_is_not_a_host_without_the_unit(monkeypatch, tmp_path, body, state):
+    import os
+
+    stand_in = tmp_path / "bin" / "systemctl"
+    stand_in.parent.mkdir()
+    stand_in.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    stand_in.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{stand_in.parent}:{os.environ['PATH']}")
+    with socket.create_server(("127.0.0.1", 0)) as free:
+        port = free.getsockname()[1]
+    assert f" unit_state={state} " in _run(f"tcp://127.0.0.1:{port}")
 
 
 def test_a_probe_that_printed_nothing_reads_unobserved_not_failed():
@@ -151,7 +174,7 @@ def _config(*addresses: str):
     return ClusterConfig(
         hosts=tuple(HostConfig(name=f"h{index}", address=address)
                     for index, address in enumerate(addresses, 1)),
-        client_bind="tcp://10.0.0.1:0", transport_security="trusted_fabric")
+        client_bind="tcp://192.0.2.1:0", transport_security="trusted_fabric")
 
 
 def test_a_hosts_reading_comes_back_parsed_and_bounded():
@@ -179,11 +202,11 @@ def test_a_probe_that_could_not_read_reports_it_and_never_raises(result, expecte
 
 
 def test_the_fleet_reading_is_keyed_by_worker_address():
-    config = _config(ADDRESS, "tcp://10.0.0.2:26600")
+    config = _config(ADDRESS, "tcp://192.0.2.2:26600")
     runner = _Runner(SimpleNamespace(
         stdout=listener_generation.LINE_PREFIX + "abc123", stderr="", returncode=0))
     assert set(listener_generation.fleet(config, runner=runner)) == {
-        ADDRESS, "tcp://10.0.0.2:26600"}
+        ADDRESS, "tcp://192.0.2.2:26600"}
 
 
 def test_doctor_sends_the_snippet_and_prints_the_row():
@@ -221,9 +244,8 @@ def cluster_rig(monkeypatch):
     monkeypatch.setattr(doctor, "_mesh_health_row",
                         lambda: {"status": OK, "name": "mesh health", "detail": "stub"})
     monkeypatch.setattr(doctor.socket, "gethostname", lambda: "driver")
-    monkeypatch.setattr(doctor.socket, "gethostbyname", lambda _name: "10.0.0.1")
+    monkeypatch.setattr(doctor.socket, "gethostbyname", lambda _name: "192.0.2.1")
     monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/rsync")
-    monkeypatch.setattr(doctor, "_tcp_probe", lambda *_a, **_kw: False)
     monkeypatch.setattr(
         doctor, "passive_worker_health",
         lambda *_a, **_kw: {"running": True, "listening": True, "healthy": True})
@@ -261,6 +283,25 @@ def test_a_host_whose_remote_check_exited_nonzero_still_gets_its_row(
     assert _same_exit_without_it(rows, row)
 
 
+def test_a_lost_ssh_connection_is_unknown_and_no_failure_of_the_host(cluster_rig, capsys):
+    """A verified update restores the old release on exit 1, and stays unknown on 75."""
+    cluster_rig.setattr(doctor.driver_memory_row, "doctor_row", lambda: (OK, "driver memory reading", "stub"))
+    lost = SimpleNamespace(returncode=255, stdout="", stderr="ssh: connect to host 192.0.2.1 port 22: timed out\n")
+    cluster_rig.setattr(doctor, "run_on_host", lambda *_a, **_kw: lost)
+    rows = doctor._doctor_rows(_config(ADDRESS))
+    row = next(row for row in rows if row["name"] == "h1 env")
+    assert (row["status"], row["reason"], row["critical"]) == (WARN, UNOBSERVED, True)
+    assert row["detail"] == ("unobserved: remote check exited 255: "
+                             "ssh: connect to host 192.0.2.1 port 22: timed out")
+    assert doctor._failures(rows) == []
+    assert doctor.doctor_exit(_config(ADDRESS)) == 75
+
+    # Any other exit is the host's own answer.
+    lost.returncode = 1
+    assert doctor.doctor_exit(_config(ADDRESS)) == 1
+    capsys.readouterr()
+
+
 def test_a_host_whose_ssh_raised_still_gets_its_row(cluster_rig, capsys):
     def refuse(*_args, **_kwargs):
         raise OSError("no route")
@@ -283,3 +324,12 @@ def test_the_row_a_failed_host_owes_reads_like_any_other_unobserved_one():
     assert detail.startswith("unobserved: ssh failed: OSError")
     assert listener_generation.ENTRY in detail
     assert (reason, critical) == (UNOBSERVED, False)
+
+
+def test_a_listener_whose_owner_cannot_be_read_is_not_called_silence():
+    status, _name, detail, reason, critical = listener_generation.doctor_row("h1", {
+        "gen": "unknown", "loop_pid": "unknown", "age_s": "unknown", "listening": "true", "marker": "unknown",
+        "proc_id": "unknown", "monarch": "unknown"})
+    assert (status, reason, critical) == (WARN, UNOBSERVED, False)
+    assert "a process holds the worker port" in detail and "printed no reading" not in detail
+    assert "printed no reading" in listener_generation.doctor_row("h1", {})[2]

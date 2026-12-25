@@ -22,6 +22,7 @@ from typing import Any
 
 import torch
 
+from ..error_utils import is_device_memory_shortage
 from ..log import get_logger
 
 log = get_logger(__name__)
@@ -169,6 +170,28 @@ def _shard_capacity_refusal(name: str, exc: BaseException):
         guard="stock_load_preflight", waivable=False))
 
 
+def refuse_tied_parameters(diffusion_model: torch.nn.Module) -> None:
+    """Refuse, class P, a model that reaches one Parameter under two names.
+
+    The wrap replaces each parameter by name, so a weight two modules share
+    would leave one owner a shard and the other the whole tensor, and the tie
+    is lost. No stock model class ties a weight; every rank holds the same
+    model, so every rank refuses alike, before anything is changed.
+    """
+    from ..refusal import RefusalClass, refusal
+    from .base import UnsupportedModelError
+
+    first: dict[int, str] = {}
+    for name, param in diffusion_model.named_parameters(remove_duplicate=False):
+        owner = first.setdefault(id(param), name)
+        if owner != name:
+            raise UnsupportedModelError(refusal(
+                RefusalClass.PHYSICS,
+                f"FSDP cannot shard {type(diffusion_model).__name__}: {owner} and {name} are "
+                "one shared weight, and sharding it by name would leave one of them whole "
+                "and break the tie. Use a resident topology for this checkpoint."))
+
+
 def build_shards(diffusion_model: torch.nn.Module, wrap: Callable[[], None],
                  ignored: set | None = None, copier: DeviceCopier | None = None) -> int:
     """Run ``wrap`` (the fully_shard calls) on meta parameters, then fill shards.
@@ -223,10 +246,8 @@ def build_shards(diffusion_model: torch.nn.Module, wrap: Callable[[], None],
             device = torch.device("cuda", torch.cuda.current_device())
         try:
             local = copier.copy(full[start:stop], device)
-        except torch.cuda.OutOfMemoryError as exc:
-            raise _shard_capacity_refusal(name, exc) from exc
         except RuntimeError as exc:
-            if "NV_ERR_NO_MEMORY" not in str(exc) and "out of memory" not in str(exc).lower():
+            if not is_device_memory_shortage(exc):
                 raise
             raise _shard_capacity_refusal(name, exc) from exc
         dtensor = DTensor.from_local(

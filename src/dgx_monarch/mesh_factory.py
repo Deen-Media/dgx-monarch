@@ -5,8 +5,16 @@ import threading
 import time
 from typing import Any
 
+from . import driver_exit, proc_stops, retired_meshes
 from .error_utils import raise_with_distinct_cause, reconcile_error, safe_note
-from .mesh_runtime import get_off_loop
+from .mesh_runtime import get_off_loop, kept_root_log_level
+from .mesh_spawn_diag import (
+    lead_with_worker_words,
+    observe_spawn_faults,
+    recover_worker_words,
+    worker_words,
+)
+from .mesh_stop import RECONCILE_GROUP_S, cleanup_stop_s, stop_procs
 
 Fleet = tuple[Any, Any, Any, bool]
 
@@ -30,6 +38,26 @@ class FleetHandoff:
         self.attach_in_progress = False
         self.transport_failure_safe = False
         self.spawn_in_progress = False
+        self.bootstrap_refusal: BaseException | None = None
+        self.config: Any | None = None  # the hosts the spawn ran on, for a liveness proof
+        self.spawn_settled = False  # every rank's proc started: no spawn can still be queued
+        self.loop_gens: dict[str, str] = {}  # the listener generation of each loop dialed (mesh_attach)
+
+
+def recording_bootstrap_refusal(command: Any, handoff: FleetHandoff) -> Any:
+    """Wrap the per-rank launch command so its own refusal can be recognized.
+
+    The pinned Monarch runs it once per rank on the calling thread before any spawn,
+    raising from ``spawn_procs`` (tests/test_spawn_contract.py), so its error proves no
+    process started and no spawn was queued; Monarch 0.7.0 called it inside the native spawn.
+    """
+    def command_for(point: Any) -> Any:
+        try:
+            return command(point)
+        except BaseException as exc:
+            handoff.bootstrap_refusal = exc
+            raise
+    return command_for
 
 
 def safe_failure_evidence(value: Any) -> str:
@@ -137,13 +165,12 @@ def reconcile_creation_cleanup(
     handoff.cleanup_started = True
     try:
         if handle is None:
-            get_off_loop(procs.stop("dgx-monarch client detach"), 30,
-                         "dgxm-creation-rollback")
+            stop_procs(procs, "dgx-monarch client detach", cleanup_stop_s(), "dgxm-creation-rollback")
         elif handle.teardown_complete:
             handoff.cleanup_confirmed = True
             handle._retire_completed()
         else:
-            handle.shutdown(timeout_s=30)
+            handle.shutdown(timeout_s=RECONCILE_GROUP_S, stop_timeout_s=cleanup_stop_s())
             handoff.cleanup_confirmed = True
             handle._retire_completed()
     except BaseException as cleanup_exc:
@@ -242,8 +269,10 @@ def owned_spawned_proc(
 class WorkerSpawnError(RuntimeError):
     def __init__(self, original: BaseException, cleanup: BaseException | None,
                  local_transport_initialized: bool = False,
-                 rollback_confirmed: bool = False):
-        self.original_text = safe_failure_message(original)
+                 rollback_confirmed: bool = False,
+                 fallback_words: str | None = None):
+        self.original_text = lead_with_worker_words(
+            safe_failure_message(original), fallback_words)
         self.cleanup_text = (safe_failure_evidence(cleanup)
                              if cleanup is not None else "")
         super().__init__(self.original_text)
@@ -270,11 +299,57 @@ class WorkerSpawnError(RuntimeError):
         raise winner from cause
 
 
+def left_nothing_running(handoff: FleetHandoff, exc: WorkerSpawnError) -> bool:
+    """Whether a failed cluster spawn left nothing unknown; if so, it closes the spawn.
+
+    True when no spawn was issued, or the rollback stop completed without error. A
+    bring-up's only processes are its one ProcMesh's ranks (it never starts or stops a
+    Worker loop); that ProcMesh is the object Monarch built, returned or raised after its
+    spawn callback. Its stop awaits the spawn first, and Monarch completes it once every
+    rank has stopped or been killed: no rank process still runs then, though a killed one
+    may free memory for seconds (tests/test_stop_future_contract.py); a normal teardown
+    trusts the same signal. An unremoved spawn callback is still open.
+    """
+    if not exc.rollback_confirmed or exc.cleanup is not None or handoff.callback_cleanup_unconfirmed:
+        return False
+    handoff.spawn_in_progress = False
+    return True
+
+
+def _mesh_name(workers: Any, timeout_s: float = 5.0) -> str | None:
+    """The new mesh's name, read once at bring-up for the fault hook (retired_meshes)."""
+    if timeout_s <= 0:
+        return None
+    try:
+        return get_off_loop(workers._name, timeout_s, "dgxm-mesh-name")
+    except Exception:
+        return None
+
+
+def _record_mesh(workers: Any, config: Any, use_cluster: bool, gpus_per_host: int) -> None:
+    """Record the new mesh for the fault hook: its name, and its ranks' boxes in plain words.
+    The first build also registers the exit flag's hook, after Monarch's own (driver_exit)."""
+    driver_exit.install()
+    name = _mesh_name(workers)
+    retired_meshes.remember(workers, name)
+    try:
+        from types import SimpleNamespace
+
+        from . import box_names, worker_loss
+
+        ranks = (len(getattr(config, "hosts", ()) or ()) if use_cluster else 1) * gpus_per_host
+        fleet = SimpleNamespace(owns_hosts=use_cluster, config=config, gpus_per_host=gpus_per_host)
+        worker_loss.remember(name, box_names.fleet_labels(fleet, ranks))
+    except Exception:
+        pass  # the hook then keeps Monarch's own words for this mesh
+
+
 def spawn_worker_fleet(config, use_cluster: bool, gpus_per_host: int,
                        attach_cluster, bootstrap,
                        handoff: FleetHandoff | None = None) -> Fleet:
     if handoff is None:
         handoff = FleetHandoff()
+    handoff.config = config
     if use_cluster:
         try:
             handoff.attach_in_progress = True
@@ -292,10 +367,11 @@ def spawn_worker_fleet(config, use_cluster: bool, gpus_per_host: int,
             error = RuntimeError(
                 f"torchmonarch is not importable ({exc}). Install dgx-monarch with "
                 "ComfyUI's Python as docs/INSTALL.md shows; a bare `pip install -r requirements.txt` "
-                "cannot find the patched xfuser wheel the guide builds.")
+                "can pick another Python and skips the guide's torch constraint.")
             raise WorkerSpawnError(error, None, rollback_confirmed=True) from exc
         handoff.spawn_in_progress = True
-        hosts, owns_hosts = this_host(), False
+        with kept_root_log_level():
+            hosts, owns_hosts = this_host(), False
     from monarch._src.actor.proc_mesh import (
         register_proc_mesh_spawn_callback,
         unregister_proc_mesh_spawn_callback,
@@ -308,9 +384,14 @@ def spawn_worker_fleet(config, use_cluster: bool, gpus_per_host: int,
     capture = handoff.proc_meshes.append
     handoff.spawn_host, handoff.spawn_host_isolated = _isolated_spawn_host(hosts)
     procs = None
+    workers = None
+    spawn_faults = None
+    deadline = 0.0
+    proc_name = proc_stops.fresh_name()  # its controller's reports name it (proc_stops)
     try:
         deadline = time.monotonic() + config.monarch.startup_timeout_s
-        launch_command = actor_bootstrap_command(config, use_cluster)
+        launch_command = recording_bootstrap_refusal(
+            actor_bootstrap_command(config, use_cluster), handoff)
         with _PROC_SPAWN_HANDOFF_LOCK:
             handoff.callback_cleanup_unconfirmed = True
             operation_error: BaseException | None = None
@@ -321,9 +402,11 @@ def spawn_worker_fleet(config, use_cluster: bool, gpus_per_host: int,
                 with phase("spawn"):
                     procs = handoff.spawn_host.spawn_procs(
                         per_host={"gpus": gpus_per_host}, bootstrap=bootstrap,
-                        bootstrap_command=launch_command)
+                        bootstrap_command=launch_command, name=proc_name)
             except BaseException as exc:
                 operation_error = exc
+                if exc is handoff.bootstrap_refusal and not handoff.proc_meshes:
+                    handoff.proc_spawn_called = False  # refused before any process started
             for _attempt in range(2):
                 if not handoff.callback_cleanup_unconfirmed:
                     break
@@ -344,10 +427,14 @@ def spawn_worker_fleet(config, use_cluster: bool, gpus_per_host: int,
             raise RuntimeError(
                 "spawned ProcMesh ownership could not be proven for this invocation")
         procs = owned_procs
+        proc_stops.remember(procs, proc_name)
         wait_initialized(procs, deadline, "dgxm-procs-ready")
+        handoff.spawn_settled = True  # an error from the wait above names one rank only
+        spawn_faults = observe_spawn_faults()
         with phase("spawn"):
             workers = procs.spawn("dgxm_worker", GPUWorker)
         wait_worker_ready(workers, deadline)
+        _record_mesh(workers, config, use_cluster, gpus_per_host)
         handoff.fleet = hosts, procs, workers, owns_hosts
         handoff.spawn_in_progress = False
         return hosts, procs, workers, owns_hosts
@@ -368,9 +455,9 @@ def spawn_worker_fleet(config, use_cluster: bool, gpus_per_host: int,
         if owned_procs is not None:
             handoff.cleanup_started = True
             try:
-                get_off_loop(
-                    owned_procs.stop("dgx-monarch partial bring-up rollback"),
-                    60, "dgxm-bringup-rollback")
+                proc_stops.remember(owned_procs, proc_name)
+                stop_procs(owned_procs, "dgx-monarch partial bring-up rollback", cleanup_stop_s(),
+                           "dgxm-bringup-rollback")
                 handoff.cleanup_confirmed = True
                 rollback_confirmed = True
             except BaseException as stop_exc:
@@ -378,7 +465,27 @@ def spawn_worker_fleet(config, use_cluster: bool, gpus_per_host: int,
         elif handoff.proc_ownership_unconfirmed:
             cleanup_error = RuntimeError(
                 "spawned ProcMesh ownership is unconfirmed; no foreign process was stopped")
+        fallback_words: str | None = None
+        if (
+            spawn_faults is not None
+            and workers is not None
+            and isinstance(exc, Exception)
+            and (cleanup_error is None or isinstance(cleanup_error, Exception))
+            and worker_words(safe_failure_message(exc)) is None
+        ):
+            try:
+                fallback_words = recover_worker_words(
+                    spawn_faults, workers, deadline, _mesh_name)
+            except Exception:
+                fallback_words = None
+            except BaseException as cancel_exc:
+                exc, _ = reconcile_error(
+                    exc, cancel_exc, "spawn diagnostic collection interrupted")
         raise WorkerSpawnError(
             exc, cleanup_error,
             local_transport_initialized=not use_cluster,
-            rollback_confirmed=rollback_confirmed) from exc
+            rollback_confirmed=rollback_confirmed,
+            fallback_words=fallback_words) from exc
+    finally:
+        if spawn_faults is not None:
+            spawn_faults.close()

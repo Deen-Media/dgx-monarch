@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import errno
+import ipaddress
 import os
 import socket
 import subprocess
@@ -11,11 +12,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from dgx_monarch.studio import sign_in
+from dgx_monarch.studio import operations_lock, sign_in, token_record
 from dgx_monarch.studio.contracts import StudioError
 
 TOKEN = "T" * 21 + "_-" + "k" * 20
 URL = f"http://127.0.0.1:8220/#token={TOKEN}"
+# Only a link-local address reaches sshd with a zone; indexed by host number.
+LINK_LOCAL = ipaddress.ip_network("fe80::/10")
 
 
 @pytest.fixture
@@ -236,6 +239,17 @@ def test_token_file_cannot_name_a_state_file(state, name):
         _write_token(state / name, state)
     assert str(raised.value) == "The owner token file cannot replace a companion state file."
     assert not (state / name).exists()
+
+
+@pytest.mark.parametrize("name", ["operations.lock", "token-file.json", "studio.sqlite3-journal", "notes.txt"])
+def test_in_the_state_directory_the_token_writer_names_only_owner_token(state, name):
+    # A fresh state directory has no operations.lock yet; the token must never become it, or any later file.
+    with pytest.raises(StudioError) as raised:
+        _write_token(state / name, state)
+    assert str(raised.value) == "The owner token file cannot replace a companion state file."
+    assert not (state / name).exists()
+    _write_token(state / sign_in.OWNER_FILE, state)
+    assert (state / sign_in.OWNER_FILE).read_text() == TOKEN + "\n"
 
 
 def test_only_the_page_writer_may_write_sign_in_html(state):
@@ -462,8 +476,9 @@ def test_terminal_stdout_counts_any_doubt_as_no(monkeypatch):
 ACCEPTED = ["studio-host", "studio_head", "user@studio-host", "studio.example", "192.0.2.10", "2001:db8::5",
             "user@2001:db8::5", "u@::1", "Alice.B@studio-host", "_runner@studio-host", "a"]
 REFUSED = ["-oProxyCommand=x", "a b", "a;b", "$(x)", "`id`", "a`b", "ssh://studio-host", "user@host@x",
-           "host:22", "a%b", "_lead", "studio\x07host", "", "fe80::1%eth0", "fe80::1%`id`", "fe80::1%$(id)",
-           "2001:db8::5%;id", "::1%-oX=y", "fe80::1%\n", "user@fe80::1%eth0", "studio-host\n", "studio-host.",
+           "host:22", "a%b", "_lead", "studio\x07host", "", f"{LINK_LOCAL[1]}%eth0", f"{LINK_LOCAL[1]}%`id`",
+           f"{LINK_LOCAL[1]}%$(id)", "2001:db8::5%;id", "::1%-oX=y", f"{LINK_LOCAL[1]}%\n",
+           f"user@{LINK_LOCAL[1]}%eth0", "studio-host\n", "studio-host.",
            "@studio-host", "-user@studio-host", "user name@studio-host", "[2001:db8::5]", "x" * 254,
            "u" * 33 + "@studio-host", "café", "studio-host -L"]
 
@@ -522,8 +537,9 @@ def test_ssh_session_destination_reads_the_third_field_and_port(monkeypatch):
 
 def test_ssh_session_destination_drops_a_scoped_address(monkeypatch):
     monkeypatch.setattr(sign_in.getpass, "getuser", lambda: "user")
-    for address in ("fe80::1%eth0", "fe80::1%`id`", "fe80::1%$(id)"):
-        assert sign_in.ssh_session_destination({"SSH_CONNECTION": f"fe80::2 50514 {address} 22"}) is None
+    for zone in ("eth0", "`id`", "$(id)"):
+        session = f"{LINK_LOCAL[2]} 50514 {LINK_LOCAL[1]}%{zone} 22"
+        assert sign_in.ssh_session_destination({"SSH_CONNECTION": session}) is None
 
 
 def test_another_way_line_names_the_port_twice():
@@ -543,7 +559,7 @@ def test_ssh_forward_hint_lines(monkeypatch):
         "  ssh -p 2222 -o ExitOnForwardFailure=yes -L 127.0.0.1:8220:127.0.0.1:8220 user@192.0.2.10",
         sign_in.another_way_line(8220),
         "Then open the sign-in link there."]
-    scoped = {"SSH_CONNECTION": "fe80::2 50514 fe80::1%eth0 22"}
+    scoped = {"SSH_CONNECTION": f"{LINK_LOCAL[2]} 50514 {LINK_LOCAL[1]}%eth0 22"}
     assert sign_in.ssh_forward_hint(scoped, 8220) == [
         sign_in.SSH_SESSION,
         "  ssh -o ExitOnForwardFailure=yes -L 127.0.0.1:8220:127.0.0.1:8220 <host>",
@@ -601,7 +617,9 @@ def test_sign_in_constants_hold_the_design_text(name):
 
 def test_sign_in_patterns_and_state_files():
     assert sign_in.STATE_FILES == {"companion.lock", "studio.sqlite3", "studio.sqlite3-wal",
-                                   "studio.sqlite3-shm", "sign-in.html"}
+                                   "studio.sqlite3-shm", "sign-in.html", "operations.lock", "token-file.json"}
+    assert operations_lock.OPERATIONS_LOCK in sign_in.STATE_FILES
+    assert token_record.RECORD_FILE in sign_in.STATE_FILES
     assert sign_in.LINK.pattern == (
         r"http://(?:127\.\d{1,3}\.\d{1,3}\.\d{1,3}|\[::1\]):\d{1,5}/#token=[A-Za-z0-9_-]{32,128}")
     assert sign_in.EARLIER_TOKEN.fullmatch(TOKEN + "\n")

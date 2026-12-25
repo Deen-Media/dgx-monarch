@@ -8,6 +8,7 @@ No real management command runs: spawned children are fakes, except one real
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import sys
 from contextlib import closing
@@ -19,6 +20,7 @@ import pytest
 import dgx_monarch
 from dgx_monarch import __version__
 from dgx_monarch.cli.probe_certainty import UNKNOWN_EXIT
+from dgx_monarch.studio import launch
 from dgx_monarch.studio.contracts import StudioError
 from dgx_monarch.studio.experiments import GridExperiments
 from dgx_monarch.studio.jobs import Jobs
@@ -208,7 +210,8 @@ def test_diagnostics_write_authority_is_rechecked_before_execution(store, tmp_pa
         ops.execution_lock.release()
         await asyncio.gather(*ops.tasks)
         result = store.get("operations", accepted["id"])
-        assert result["state"] == "unknown" and result["receipt"]["error"] == "operation_unavailable"
+        # Refused before it ran, so the outcome is known.
+        assert result["state"] == "failed" and result["receipt"]["refusal"]["code"] == "operation_unavailable"
         assert not (tmp_path / "capture.json").exists()
     asyncio.run(scenario())
 
@@ -224,7 +227,7 @@ def fake_child(code, output=b""):
 
         async def wait():
             return code
-        return SimpleNamespace(pid=4321, stdout=stream, wait=wait)
+        return SimpleNamespace(pid=4321, stdout=stream, stderr=None, wait=wait)
     return spawn, calls
 
 
@@ -256,6 +259,88 @@ def test_local_adapter_receipt_maps_unknown_exit(store, monkeypatch, action):
     asyncio.run(ops.execute(operation))
     assert store.get("operations", "local")["state"] == "unknown"
     assert calls[0][4:6] == ("-m", "dgx_monarch.studio.local_commands")
+
+
+REPORTS = {"doctor": {"checks": [{"name": "torch", "status": "ok"}], "summary": {"ok": 1}, "readiness": {"state": "ready"}},
+           "status": {"hosts": [], "mesh": {"state": "idle"}, "readiness": {"state": "ready"}}}
+
+
+@pytest.mark.parametrize("action", sorted(REPORTS))
+def test_a_warning_on_the_error_output_leaves_the_report_whole(store, monkeypatch, action):
+    """A real child prints a warning, as a package can on import, around the command's one JSON document."""
+    script = ("import json, sys\nprint('FutureWarning: this package is deprecated', file=sys.stderr, flush=True)\n"
+              "print(sys.argv[1], flush=True)\nprint('another warning', file=sys.stderr)\n")
+    real = asyncio.create_subprocess_exec
+
+    async def spawn(*argv, **kwargs):
+        return await real(sys.executable, "-I", "-B", "-c", script, json.dumps(REPORTS[action]), **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    ops = Operations(store, Driver())
+    store.create("operations", {"id": "report", "action": action})
+    state, receipt = asyncio.run(ops.execute_owned({"id": "report", "action": action, "parameters": {}}))
+    assert state == "succeeded" and receipt["report"] == REPORTS[action]
+
+
+def test_a_config_another_account_gained_write_access_to_holds_back_what_reads_it(store, config, monkeypatch):
+    """The companion checked the file at its start; a file shared later is not read by any operation."""
+    spawn, calls = fake_child(0)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    config.chmod(0o600)
+    ops = Operations(store, Driver(), config=config, allow_management=True, driver_service="comfy.service")
+
+    def reasons():
+        return {row["id"]: row["reason"] for row in ops.capabilities() if not row["available"]}
+
+    assert reasons() == {}
+    review = ops.preview({"action": "workers.down"})
+    assert review["available"]
+    config.chmod(0o666)
+    refusal = f"{config}: {launch.CONFIG_NOT_PRIVATE}"
+    assert reasons() == dict.fromkeys(
+        ("doctor", "doctor.repair", "init", "launcher", "reap.apply", "reap.preview", "service.install", "setup",
+         "sol-install", "sol-smoke", "status", "uninstall", "update", "workers.down", "workers.restart", "workers.up"),
+        refusal)
+    for action in ("doctor", "workers.up"):
+        shared = ops.preview({"action": action})
+        assert (shared["available"], shared["reason"], shared["adapter_plan"]) == (False, refusal, None)
+    request = {"digest": review["digest"], "confirmed": True, "idempotency_key": "shared"}
+    with pytest.raises(StudioError) as refused:
+        ops.apply(review["id"], request)
+    assert (refused.value.code, str(refused.value)) == ("operation_unavailable", refusal)
+    assert calls == []
+    # Others may read this one but not write it, so the repair of its mode stays on offer.
+    config.chmod(0o644)
+    assert reasons() == {} and ops.preview({"action": "doctor.repair"})["available"]
+
+
+def test_a_config_shared_while_an_operation_waits_stops_it(store, config, monkeypatch):
+    spawn, calls = fake_child(0)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    config.chmod(0o600)
+
+    async def scenario():
+        ops = Operations(store, Driver(), config=config, allow_management=True)
+        review = ops.preview({"action": "workers.down"})
+        await ops.execution_lock.acquire()
+        accepted = ops.apply(review["id"], {"digest": review["digest"], "idempotency_key": "w", "confirmed": True})
+        config.chmod(0o666)
+        ops.execution_lock.release()
+        await asyncio.gather(*ops.tasks)
+        return store.get("operations", accepted["id"])
+
+    result = asyncio.run(scenario())
+    assert result["state"] == "failed" and launch.CONFIG_NOT_PRIVATE in result["receipt"]["refusal"]["message"]
+    assert calls == []
+
+
+def test_a_config_that_is_missing_or_unreadable_as_toml_is_not_called_shared(store, tmp_path):
+    broken = tmp_path / "broken.toml"
+    broken.write_text("[studio\n")
+    broken.chmod(0o600)
+    for path in (tmp_path / "missing.toml", broken):
+        rows = {row["id"]: row for row in Operations(store, Driver(), config=path, allow_management=True).capabilities()}
+        assert rows["workers.up"]["available"] and rows["setup"]["available"]
 
 
 def test_version_receipt_comes_from_the_child(store, monkeypatch):

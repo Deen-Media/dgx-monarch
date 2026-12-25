@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import gzip
 import importlib.util
+import ipaddress
 import json
 import sys
 from pathlib import Path
+
+import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -116,6 +119,17 @@ def _run(tmp_path: Path, root_name: str, check: bool = False) -> tuple[Path, lis
     return root, drift
 
 
+def test_a_record_cut_short_is_named_and_left_out_of_the_export(tmp_path, capsys):
+    # The sweep's own reader decides, so a record the runner would run again
+    # is not a traceback here either.
+    cells = tmp_path / "cells"
+    _write_cells(cells)
+    (cells / "ccccccccccc3.json").write_text('{\n  "cell": {"id": "cc', encoding="utf-8")
+    names = [name for name, _record in campaign_stats.load_records(cells)]
+    assert "ccccccccccc3.json" not in names and len(names) == 3
+    assert "ccccccccccc3.json" in capsys.readouterr().err
+
+
 def _export(root: Path) -> Path:
     return root / "benchmark" / "reports" / "fixture_2026-09_cells.csv.gz"
 
@@ -168,6 +182,16 @@ def test_private_names_are_replaced_everywhere_and_public_ones_kept(tmp_path):
     assert "rank 0 (host head)" in rows[2]["legs.cold.message"]
     assert "~/ComfyUI" in rows[2]["legs.cold.message"]
     assert "~/.config" in rows[1]["ledger.blocked_contexts"]
+
+
+@pytest.mark.parametrize("block", ["10.0.0.0/8", "169.254.0.0/16", "fc00::/7", "fe80::/10"])
+def test_an_export_replaces_every_address_the_leak_check_reports(block):
+    address = ipaddress.ip_network(block)[258]
+    scrub = campaign_stats.Scrubber({}, {})
+    assert scrub.text(f"peer {address}: lost, then {address}") == "peer <ip>: lost, then <ip>"
+    # The candidates the leak check rejects stay as they are.
+    for kept in ("built with v10.1.2.3", "at 10:20:30", "std::fd00::find", f"any of {block}"):
+        assert scrub.text(kept) == kept
 
 
 def test_the_report_pairs_a_cell_with_its_one_gpu_reference(tmp_path):
@@ -229,4 +253,208 @@ def test_family_overview_keeps_failed_and_unscored_records():
         {"cell.family": "example", "verdict": "PASS-capacity", "observed": "refuse:C"},
     ]
     text = "\n".join(report.family_overview(rows, "Fixture"))
-    assert '| <a id="example-fixture"></a>example | 5 | 1 | 1 | 2 | 1 | 1 | 2 | 1 |' in text
+    assert '| <a id="example-fixture"></a>example | 5 | 1 | 1 | 2 | 1 | 1 | 2 | 1 | 0 |' in text
+
+
+def test_a_skipped_resident_comparison_has_a_count_of_its_own():
+    # A cell whose resident twin met a capacity wall keeps its PASS with no bar
+    # and no number; it is in neither the scored nor the missing count, so the
+    # table names it in a column of its own.
+    report = _load("campaign_stats_report")
+    rows = [{"cell.family": "flux2", "verdict": "PASS", "observed": "render",
+             "cell.reference.kind": "resident-leg", "cell.reference.bar": "bit-identical",
+             "fidelity.skipped": "resident reference refuse:C"}]
+    text = "\n".join(report.family_overview(rows, "Fixture"))
+    assert "| scored | missing score | skipped compare |" in text
+    assert '| <a id="flux2-fixture"></a>flux2 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |' in text
+    summary = json.loads(_load("campaign_stats_index").summary_json(
+        {"fixture": [dict(row, attempt="0", cell_id="c1") for row in rows]}))
+    assert summary["fixture"]["groups"][0]["fidelity"]["skipped"] == 1
+
+
+def test_the_corrected_pages_say_when_and_what_moved():
+    report = _load("campaign_stats_report")
+    rows = [{"cell.family": "flux2", "verdict": "PASS", "observed": "render",
+             "fidelity.skipped": "resident reference refuse:C"}] * 3
+    text = "\n".join(report.family_overview(rows, "Fixture", report.CORRECTIONS["followon_2026-09"]))
+    assert "**Correction (2026-12-01).**" in text and "3 primary records" in text
+
+
+def test_a_recycle_the_driver_refused_is_not_counted_as_a_recycle():
+    """The reset column holds the recycle's answer: ``ok``, or the failure as text."""
+    rows = [{"cell.family": "flux2", "verdict": "PASS", "observed": "render", "attempt": "0",
+             "cell_id": f"c{index}", "reset.recycle": answer}
+            for index, answer in enumerate(["ok", "ok", "http 503", "TimeoutError: timed out", ""])]
+    summary = json.loads(_load("campaign_stats_index").summary_json({"fixture": rows}))
+    reset = summary["fixture"]["groups"][0]["reset"]
+    assert reset["recycled"] == 2 and reset["recycle_failed"] == 2
+
+
+def test_exports_with_different_headers_are_refused_by_name(tmp_path):
+    """The column page takes one header for every export, so it checks that they share one."""
+    index = _load("campaign_stats_index")
+    same = {"one": [{"cell_id": "a", "verdict": "PASS"}], "two": [{"cell_id": "b", "verdict": "PASS"}],
+            "empty": []}
+    assert index.shared_header(same) == ["cell_id", "verdict"]
+    assert index.shared_header({}) == [] and index.shared_header({"empty": []}) == []
+    assert "Every export has the same header." in index.render_columns(same)
+    for other in ([{"cell_id": "b", "verdict": "PASS", "extra.column": "1"}],
+                  [{"cell_id": "b"}],
+                  [{"verdict": "PASS", "cell_id": "b"}]):
+        differing = {"one": same["one"], "two": other}
+        try:
+            index.render_columns(differing)
+        except index.HeaderMismatch as refusal:
+            assert "one" in str(refusal) and "two" in str(refusal)
+        else:
+            raise AssertionError(f"a second export with header {list(other[0])} was accepted")
+    assert "extra.column" in str(_raised(index, {"one": same["one"], "two": [dict(same["two"][0], **{"extra.column": "1"})]}))
+
+    root, _ = _run(tmp_path, "out")
+    rows = campaign_stats.read_export(_export(root))
+    try:
+        campaign_stats.render_documents({"fixture_2026-09": rows, "later_2026-10": [dict(rows[0], new_field="1")]})
+    except campaign_stats.CampaignStatsError as refusal:
+        assert "new_field" in str(refusal)
+    else:
+        raise AssertionError("the documents were rendered over two different headers")
+
+
+def _write_export(root, name, content):
+    path = root / campaign_stats.REPORTS / f"{name}{campaign_stats.EXPORT_SUFFIX}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(gzip.compress(content.encode("utf-8"), mtime=0))
+    return path
+
+
+@pytest.mark.parametrize("content", [
+    "",
+    "\n",
+    "cell_id,,verdict\na,1,PASS\n",
+    'cell_id,verdict,"verdict"\na,FAIL,PASS\n',
+    "cell_id,verdict,verdict\n",
+    "cell_id,verdict\na,PASS\nb\n",
+    "cell_id,verdict\na,PASS\nb,FAIL,extra\n",
+    'cell_id,verdict\na,"PASS\n',
+])
+def test_a_malformed_export_stops_the_report_before_any_write(tmp_path, capsys, content):
+    _write_export(tmp_path, "broken", content)
+    summary = tmp_path / "summary.json"
+    summary.write_bytes(b"previous")
+    for options in (["--summary-json", str(summary)], ["--check"]):
+        assert campaign_stats.main(["--root", str(tmp_path), *options]) == 2
+        assert "broken" in capsys.readouterr().err
+        assert not (tmp_path / "docs").exists()
+        assert summary.read_bytes() == b"previous"
+
+
+@pytest.mark.parametrize("damage", ["not gzip", "truncated", "invalid block"])
+def test_a_damaged_compressed_export_stops_the_report_before_any_write(tmp_path, capsys, damage):
+    path = _write_export(tmp_path, "damaged", "cell_id,verdict\na,PASS\n")
+    original = path.read_bytes()
+    if damage == "not gzip":
+        path.write_bytes(b"cell_id,verdict\na,PASS\n")
+    elif damage == "truncated":
+        path.write_bytes(original[:-1])
+    else:
+        # The gzip header is ten bytes. Deflate reserves block type 3.
+        path.write_bytes(original[:10] + b"\x07" + original[11:])
+    summary = tmp_path / "summary.json"
+    assert campaign_stats.main(["--root", str(tmp_path), "--summary-json", str(summary)]) == 2
+    error = capsys.readouterr().err
+    assert path.name in error and "Traceback" not in error
+    assert not (tmp_path / "docs").exists() and not summary.exists()
+
+
+@pytest.mark.parametrize("first", ["cell_id,verdict\n", "cell_id,verdict\na,PASS\n"])
+@pytest.mark.parametrize("second", ["verdict,cell_id\n", "cell_id,verdict,new\n", "verdict,cell_id\nFAIL,b\n"])
+def test_export_headers_must_match_even_without_rows(tmp_path, capsys, first, second):
+    _write_export(tmp_path, "early", first)
+    _write_export(tmp_path, "late", second)
+    assert campaign_stats.main(["--root", str(tmp_path)]) == 2
+    error = capsys.readouterr().err
+    assert "early" in error and "late" in error and "header" in error
+    assert not (tmp_path / "docs").exists()
+
+
+@pytest.mark.parametrize("body", ["", 'a,PASS,"first, second\r\nthird ""quoted"""\r\nb,FAIL,\r\n'])
+def test_matching_export_headers_keep_their_columns_and_quoted_values(tmp_path, body):
+    _write_export(tmp_path, "early", "cell_id,verdict,details\n")
+    path = _write_export(tmp_path, "late", '"cell_id",verdict,details\r\n' + body)
+    rows = campaign_stats.read_export(path)
+    assert [row["details"] for row in rows] == (['first, second\r\nthird "quoted"', ""] if body else [])
+    assert campaign_stats.main(["--root", str(tmp_path)]) == 0
+    columns = (tmp_path / campaign_stats.COLUMNS_DOC).read_text()
+    assert "| `details` |" in columns
+    assert campaign_stats.main(["--root", str(tmp_path), "--check"]) == 0
+
+
+def _raised(index, campaigns):
+    try:
+        index.shared_header(campaigns)
+    except index.HeaderMismatch as refusal:
+        return refusal
+    raise AssertionError("no refusal")
+
+
+def test_both_report_formats_separate_scored_missing_and_skipped_together():
+    report = _load("campaign_stats_report")
+    index = _load("campaign_stats_index")
+    rows = [
+        {"attempt": "0", "cell_id": "c1", "cell.family": "flux2", "verdict": "PASS",
+         "observed": "render", "fidelity.bar": "step-nrms", "fidelity.nrms": "0.02"},
+        {"attempt": "0", "cell_id": "c2", "cell.family": "flux2", "verdict": "CHECK",
+         "observed": "render", "fidelity.bar": "step-nrms", "fidelity.nrms": ""},
+        {"attempt": "0", "cell_id": "c3", "cell.family": "flux2", "verdict": "PASS",
+         "observed": "render", "fidelity.skipped": "resident reference refuse:C"},
+        {"attempt": "1", "cell_id": "c3", "cell.family": "flux2", "verdict": "PASS",
+         "observed": "render", "fidelity.skipped": "resident reference refuse:C"},
+    ]
+    md = "\n".join(report.family_overview(report.primary(rows), "Fixture"))
+    assert '| <a id="flux2-fixture"></a>flux2 | 3 | 2 | 0 | 1 | 0 | 0 | 1 | 1 | 1 |' in md
+    summary = json.loads(index.summary_json({"fixture": rows}))
+    fid = summary["fixture"]["groups"][0]["fidelity"]
+    assert fid["scored"] == 1 and fid["missing"] == 1 and fid["skipped"] == 1
+
+
+def test_published_september_pages_match_eleven_primary_and_four_attempt_skips():
+    report = _load("campaign_stats_report")
+    expected_primary = {
+        "stable_source_2026-09": ("stable-source-2026-09.md", 3),
+        "followon_2026-09": ("followon-2026-09.md", 3),
+        "sweep349_2026-09": ("sweep349-2026-09.md", 5),
+    }
+    total_primary_skips = 0
+    total_attempt_skips = 0
+    for campaign, (page_name, want_primary) in expected_primary.items():
+        rows = campaign_stats.read_export(REPO / campaign_stats.REPORTS / f"{campaign}{campaign_stats.EXPORT_SUFFIX}")
+        prim_skips = sum(report.skipped_compare(r) for r in report.primary(rows))
+        att_skips = sum(report.skipped_compare(r) for r in rows if r.get("attempt") != "0")
+        assert prim_skips == want_primary
+        total_primary_skips += prim_skips
+        total_attempt_skips += att_skips
+        page = (REPO / "docs" / "campaign-results" / page_name).read_text(encoding="utf-8")
+        assert f"**Correction (2026-12-01).** Until this date the table below left the {want_primary} primary records" in page
+    assert total_primary_skips == 11 and total_attempt_skips == 4
+
+
+def test_a_leg_whose_sampler_failed_names_no_machine(tmp_path):
+    # Its memory block holds one key, memory_error, and the reason in place of
+    # the machines. Read as a machine's name it was a second sibling, and the
+    # export of the whole campaign stopped.
+    cells = tmp_path / "cells"
+    _write_cells(cells)
+    path = cells / "aaaaaaaaaaa1.json"
+    record = json.loads(path.read_text())
+    reason = "OSError: [Errno 28] No space left on device"
+    record["legs"]["cold"]["memory"] = {"memory_error": reason}
+    path.write_text(json.dumps(record))
+    root, _ = _run(tmp_path, "out")
+    failed, pair = campaign_stats.read_export(_export(root))[:2]
+    assert failed["legs.cold.memory.memory_error"] == reason
+    assert failed["derived.sampled_hosts"] == "head+sibling"
+    # The other legs still name the second box, and it still reads "sibling".
+    assert pair["legs.warm.memory.sibling.MemAvailable.min"] != ""
+    assert SIBLING.encode() not in gzip.decompress(_export(root).read_bytes())
+    columns = (root / "docs" / "CAMPAIGN_COLUMNS.md").read_text()
+    assert "its sampler could not write them" in columns

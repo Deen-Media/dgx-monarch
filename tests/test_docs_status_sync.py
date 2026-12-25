@@ -68,6 +68,8 @@ _SUPPORT_ROW_CONTRACT: dict[_RowKey, tuple[str, str]] = {
     ("image", "MOSS-Image SFT"): ("moss_image", "HW"),
     ("image", "MOSS-Image Base"): ("moss_image", "HW"),
     ("image", "Kromoss"): ("moss_image", "HW"),
+    ("image", "p-h3-image"): ("minimax_h3", "HW"),
+    ("image", "MiniMax-H3-Image"): ("minimax_h3_image", "impl"),
     ("image", "LongCat-Image"): ("longcat", "HW"),
     ("image", "HunyuanImage 2.1 (+refiner)"): ("hunyuan", "HW"),
     ("image", "Qwen-Image"): ("qwen_image", "HW"),
@@ -89,6 +91,7 @@ _SUPPORT_ROW_CONTRACT: dict[_RowKey, tuple[str, str]] = {
     ("video", "Wan 2.1 (t2v)"): ("wan", "HW"),
     ("video", "Wan 2.2 (t2v, high/low)"): ("wan", "HW"),
     ("video", "Wan 2.2 (i2v)"): ("wan", "HW"),
+    ("video", "Wan 2.2 TI2V 5B"): ("wan", "HW"),
     ("video", "Wan 2.1 (i2v)"): ("wan", "HW"),
     ("video", "Wan FlowRVS"): ("wan", "HW"),
     ("video", "Wan Bernini-R"): ("wan", "HW"),
@@ -214,6 +217,18 @@ _REQUIRED_DETAIL_EVIDENCE: dict[
         "VALIDATION.md",
         '<a id="evidence-wan-animate-2"></a>',
         ("INT8", "BF16", "identical rank latents"),
+    ),
+    "p-h3-image": (
+        "VALIDATION.md",
+        '<a id="evidence-p-h3-image"></a>',
+        ("PASS for all three files", "pixel-identical to stock",
+         "minimax_h3 USP injected: 50 blocks, sp=2", "NRMS 0.0)"),
+    ),
+    "Wan 2.2 TI2V 5B": (
+        "VALIDATION.md",
+        '<a id="evidence-wan-2-2-ti2v-5b"></a>',
+        ("20 steps", "121 of 121 pixel-identical", "table row 50",
+         "correlation 0.9999"),
     ),
 }
 _DETAIL_STATUS_RE = re.compile(
@@ -660,6 +675,7 @@ def test_hw_warning_exempt_families_are_explicitly_reviewed() -> None:
         f"review code and this contract together, got {sorted(code)}"
     )
     statuses = _doc_family_statuses()
+    # Wan 2.2 TI2V 5B passed its 20-step comparisons on 2026-11-04.
     assert statuses["wan"] == {"HW"} and "wan" not in code
     assert statuses["wan_scail"] == {"HW"} and "wan_scail" not in code
     assert statuses["wan_dancer"] == {"HW"} and "wan_dancer" not in code
@@ -671,6 +687,8 @@ def test_hw_warning_exempt_families_are_explicitly_reviewed() -> None:
     # The 2026-08-04 campaign exercised the former time_shift_slope
     # contract; the carried-audio ODE change demoted the row on 2026-08-06,
     # and the 2026-08-07 re-gate ladder repromoted it (docs/VALIDATION.md).
+    # p-h3-image, a MiniMax H3 DiT, passed its runbook cells 1 to 3 for all
+    # three DiT files on 2026-11-05.
     assert statuses["minimax_h3"] == {"HW"} and "minimax_h3" not in code
 
 
@@ -694,7 +712,7 @@ def test_auto_markers_and_refusals_match_runtime_contract() -> None:
     zimage = _markdown_cells(
         lines[_row_index(lines, "Z-Image latent")]
     )
-    assert "cfg2 requires equal-token prompts" in zimage[7]
+    assert "cfg2 trims prompts of unequal token counts, but only equal-token prompts were compared" in zimage[7]
 
     ideogram = _markdown_cells(lines[_row_index(lines, "Ideogram4")])
     assert "Explicit cfg2 splits the two checkpoints" in ideogram[7]
@@ -719,6 +737,7 @@ _MODE_COLUMN = {"cfg2": 2, "uly": 3, "ring": 4, "fsdp": 5}
 _AUTO_MARK = "★"
 _PENDING_MARK = "⏳"
 _CONSTRAINED_MARK = "🔒"
+_REFUSED_MARK = "✗"
 
 # Megapixel probes that straddle every crossover boundary in AUTO_TABLE, so a
 # row that only selects cfg2 below 1.2 MP is seen as well as one that only
@@ -763,8 +782,7 @@ _STARRED_MODE_GRANT: dict[tuple[str, str], tuple[str, str]] = {
     ("Krea2 (RAW+Turbo)", "uly"): (
         "granted", "2026-10-06 bit-identical to dp2 and one GPU; detail table fp8 uly2; VALIDATION 2026-07-10 turbo fp8 uly2 vs dp2"),
     ("Chroma", "cfg2"): (
-        "granted", "2026-08-11 FP8 cfg2 1024x1024, exact cross-rank; 2026-10-14 BF16 and "
-        "FP8-mixed cfg2 bit-identical to one GPU at 1152 to 1280"),
+        "scoped", "Auto cfg2 covers a prompt and a negative of different text rows"),
     ("Chroma", "uly"): ("granted", "2026-08-21 requalification: fp8 NRMS 0.023 / bf16 0.010 at 1536"),
     ("Ideogram4", "uly"): (
         "granted", "2026-10-06 bit-identical to dp2 and one GPU; 2026-08-11 fp8 dual-model pair, DP2 NRMS 0.000"),
@@ -814,10 +832,12 @@ _STARRED_MODE_GRANT: dict[tuple[str, str], tuple[str, str]] = {
     ("Z-Image latent", "uly"): ("granted", "2026-08-11 DP2 NRMS 0.000, fresh 1536x1536"),
     ("Lens", "uly"): ("granted", "2026-10-06 bit-identical to one GPU; 2026-07-28 DP2 NRMS 0.060-0.061 after the pad-row fix"),
     ("Omnigen2", "ring"): ("granted", "certified DP2 NRMS 0.002; fresh run 2026-08-11"),
-    ("Anima", "cfg2"): (
-        "scoped", "Auto cfg2 covers BF16 below 1.2 MP on the shipped unequal prompt pair"),
-    ("Anima", "uly"): ("granted", "byte-identical to true single GPU 2026-08-11"),
-    ("Boogu", "cfg2"): ("scoped", "Unequal prompts use per-conditioning cfg2 dispatch"),
+    # Withdrawn on 2026-11-10: the 2026-08-11 reference was a Worker's one GPU,
+    # which ran Anima's text off stock's branch (TROUBLESHOOTING #151).
+    ("Anima", "uly"): ("withdrawn", "await a comparison against stock"),
+    ("Boogu", "cfg2"): (
+        "scoped", "Auto cfg2 covers FP8 below 1.2 MP when the prompt and the negative "
+        "encode to different text rows"),
     ("Boogu", "uly"): ("granted", "2026-10-06 bit-identical to dp2; 2026-08-11 DP2 NRMS 0.022"),
     ("PixelDiT / PiD", "uly"): ("granted", "world-2 bf16: uly2 matched dp2 exactly 2026-08-11"),
     ("Kandinsky5-Image", "uly"): (
@@ -846,6 +866,12 @@ _STARRED_MODE_GRANT: dict[tuple[str, str], tuple[str, str]] = {
     ("Kandinsky5-Video Pro", "uly"): ("scoped", "FSDP validated"),
     ("MiniMax H3 (t2va/fl2va/ref2va AV)", "uly"): (
         "granted", "2026-08-07 carried-audio scope, NRMS 0.000 per stream"),
+    ("p-h3-image", "uly"): (
+        "granted", "2026-11-05 BF16, INT8 ConvRot and W4A8 uly2 pixel-identical to one "
+        "rank, and one rank to stock, at one step and 2912 square"),
+    ("Wan 2.2 TI2V 5B", "uly"): (
+        "granted", "2026-11-04 uly2 pixel-identical to one GPU for text and image to "
+        "video, and one GPU to stock for text to video, 121 of 121 frames at 20 steps"),
 }
 
 # Cells that must read constrained (_CONSTRAINED_MARK): FSDP cells whose
@@ -906,14 +932,21 @@ def _support_matrix_rows() -> dict[str, list[str]]:
 
 def _auto_selected_modes(family: str, cfg_value: float,
                          variant: str | None = None) -> set[str]:
-    """Every parallel mode `auto` can land on for this family at this CFG."""
+    """Every parallel mode `auto` can land on for this family at this CFG.
+
+    Both prompt pairs count: a row scoped to pairs of different text rows
+    (Boogu 79, Chroma 20 and 19) is one auto takes on the shipped graphs.
+    """
+    from itertools import product
+
     from dgx_monarch.topology import choose_auto_topology
 
     modes: set[str] = set()
-    for quant in ("bf16", "fp8"):
+    for quant, pair_differs in product(("bf16", "fp8"), (False, True)):
         for megapixels in _MP_PROBES:
             topology = choose_auto_topology(
-                family, quant, megapixels, 2, cfg_value=cfg_value, variant=variant
+                family, quant, megapixels, 2, cfg_value=cfg_value, variant=variant,
+                pair_differs=pair_differs,
             ).topology
             if topology.cfg > 1:
                 modes.add("cfg2")
@@ -1024,6 +1057,41 @@ def test_documented_typed_refusals_read_as_constrained_cells() -> None:
     assert not failures, "\n".join(failures)
 
 
+def test_cfg_parallel_refusing_adapters_read_refused_in_the_matrix() -> None:
+    """A family whose every adapter refuses cfg-parallel shows the refused mark.
+
+    ``cfg_parallel_supported = False`` without the dual-model grant makes the
+    Worker raise class P at any cfg degree above 1, for every artifact, which
+    the legend marks _REFUSED_MARK; ``n/a`` would say the mode runs. Derived
+    from the adapter registry, so a newly refusing family cannot keep ``n/a``.
+    """
+    from dgx_monarch.adapters import ADAPTERS
+
+    by_family: dict[str, list] = {}
+    for adapter in ADAPTERS:
+        by_family.setdefault(adapter.family, []).append(adapter)
+    refusing = {
+        family for family, adapters in by_family.items()
+        if all(not getattr(a, "cfg_parallel_supported", True)
+               and not getattr(a, "dual_model_cfg_supported", False) for a in adapters)
+    }
+    assert refusing, "no adapter refuses cfg-parallel; the check would test nothing"
+    rows = _support_matrix_rows()
+    checked = []
+    failures = []
+    for (_section, model), (family, _status) in _SUPPORT_ROW_CONTRACT.items():
+        if family not in refusing:
+            continue
+        checked.append(model)
+        cell = rows[model][_MODE_COLUMN["cfg2"]]
+        if cell != _REFUSED_MARK:
+            failures.append(
+                f"{model}: family {family!r} refuses cfg-parallel for every artifact, "
+                f"so its cfg2 cell must read {_REFUSED_MARK}, found {cell!r}")
+    assert checked, "no matrix row maps to a cfg-parallel-refusing family"
+    assert not failures, "\n".join(failures)
+
+
 # Cells a review marked constrained because the runtime admits the mode but no
 # comparison qualifies it. Unlike _TYPED_REFUSAL, each entry also holds the
 # exact Notes phrase that names the mode as unqualified. Like it, the rule
@@ -1095,8 +1163,14 @@ def test_issue_223_documentation_corrections_remain_in_sync() -> None:
     assert "## 78." in troubleshooting
     assert "definite non-timeout ordinary failure" in troubleshooting
     assert "chooses from measured rows" not in readme
+    # The one-stop rule holds only for an unknown, thrown or interrupted step: a prior
+    # start that definitely fails gets one more stop (cli/update_transaction.py).
     assert "may stop that confirmed Worker-service generation once" in " ".join(security.split())
-    assert "It never issues a second stop" in security
+    assert "It never issues a second stop" not in security
+    assert "when a later step ends unknown, throws or is interrupted" in " ".join(security.split())
+    assert "stops the services once more only if that prior start definitely fails" in " ".join(
+        security.split())
+    assert "a prior start that definitely fails gets one more stop" in " ".join(install.split())
     assert "missing, changed, or replaced-and-restored marker (an ABA mismatch)" in " ".join(
         security.split()
     )
@@ -1361,6 +1435,50 @@ def test_documented_dev_loop_matches_ci() -> None:
     assert "concurrent_endpoint" in contributing
 
 
+def test_the_developer_skill_names_the_plain_and_the_concurrent_endpoints() -> None:
+    """`status` runs nvidia-smi, so as a plain endpoint it would hold up a cancel.
+    tests/test_worker_concurrency.py checks the decorators themselves."""
+    skill = " ".join(_file_text(DEV_SKILL).split())
+    rule = skill.split("**Concurrent endpoints, serial compute", 1)[1].split("**Cross-render pipeline", 1)[0]
+    assert "the instant endpoints, `status` among them" not in rule
+    concurrent, plain = rule.split("stay plain:", 1)
+    assert "(`artifact_identity`, `capacity_quote`, `status`)" in concurrent
+    assert plain.startswith(" `renew_client_lease`, `cancel_sample` and `ack_latent_handoff`.")
+    worker = _file_text(os.path.join(HERE, "..", "src", "dgx_monarch", "actor", "worker.py"))
+    assert "for the same reason as status()" not in worker
+
+
+def test_the_1_4_0_upgrade_text_names_what_the_first_update_meets() -> None:
+    """1.4.0's updater cannot name a failed `sageattention` row, its plain update cannot
+    restart a Worker unit with a drop-in, and two kinds of its consents no longer count."""
+    install = " ".join(_file_text(INSTALL).split())
+    steps = install.split("### Upgrading from 1.4.0", 1)[1].split("### Upgrading from 1.3.0", 1)[0]
+    for words in ("its `sageattention` row must not fail", "\"$COMFY_PYTHON\" -c 'import sageattention'",
+                  "doctor diagnostics: other fail (1)", "systemctl --user cat dgxm-worker.service",
+                  "the folders `dgxm-worker.service.d`, `dgxm-.service.d` and `service.d` under each of",
+                  "move every file out of them", "remove the files the refusal names, finish or stop every "
+                  "other render on these Workers, then run `dgxm restart`",
+                  "a render that needs one asks once more", "a Sol-Attn waiver, whose key now names",
+                  "any consent given for a render with a LoRA"):
+        assert words in steps, words
+    release = " ".join(_file_text(CHANGELOG).split("\n## [1.5.0]", 1)[1].split("\n## [1.4.0]", 1)[0].split())
+    assert "any consent granted there for a render with a LoRA, are asked for once more" in release
+    assert "refuse a Worker unit that has a drop-in, or another file, such as a renamed copy," in release
+    assert "keyed by checkpoint, topology and world, not by kernel and share" not in release
+    assert "The driver still recycles after an interrupt for now" not in release
+    assert "the fleet and its loaded models stay for the next render" in release
+
+
+def test_the_cluster_guide_says_which_commands_refuse_a_worker_drop_in() -> None:
+    cluster = " ".join(_file_text(CLUSTER).split())
+    reach = cluster.split("Where a drop-in does reach the Worker,", 1)[1].split("**Precedence.**", 1)[0]
+    refuses, rest = reach.split("refuse while it exists", 1)
+    for command in ("`dgxm up`", "`dgxm restart`", "`dgxm install-service`", "the verified update"):
+        assert command in refuses, command
+    assert "uninstall" not in refuses
+    assert "`dgxm uninstall` does not refuse" in rest
+
+
 def test_ltx_guides_preserve_the_supported_floor_and_adapter_pointer() -> None:
     """Keep the compatibility minimum, not an old source-inspection timestamp."""
     for path in (MODELS, VALIDATION, GEN_TEMPLATES):
@@ -1413,3 +1531,29 @@ def test_current_operator_native_posture_preserves_scope_and_safe_defaults():
     assert "separately reviewed" in security
     assert "No CI workflow, Actions runner, or scheduled job" in security
     assert "explicitly authorized" in security
+
+
+def test_the_attach_trace_section_says_what_a_refused_setting_shows() -> None:
+    """These refusals write no attach_trace line, so #101 says what the error names.
+    A changed client_bind is refused by its two addresses, without the setting's name."""
+    from dgx_monarch.config import ClusterConfig
+    from dgx_monarch.mesh_attach import settings_refusal
+
+    old, new = "tcp://192.0.2.9:0", "tcp://192.0.2.10:0"
+    changed = settings_refusal(ClusterConfig(client_bind=new, transport_security="trusted_fabric"), old)
+    assert changed and old in changed and new in changed and "client_bind" not in changed
+    no_bind = settings_refusal(ClusterConfig(transport_security="trusted_fabric"), None)
+    no_security = settings_refusal(ClusterConfig(client_bind=new), None)
+    assert no_bind and "cluster.client_bind" in no_bind
+    assert no_security and "cluster.transport_security" in no_security
+    section = " ".join(_file_text(TROUBLESHOOTING).split("\n## 101. ", 1)[1].split("\n## 102. ", 1)[0].split())
+    assert ("the error in ComfyUI names the missing setting, or the two addresses when "
+            "`client_bind` changed") in section
+
+
+def test_the_split_decode_table_lists_every_file_that_loads_as_a_wan_21_vae():
+    """Qwen Image's VAE has the Wan 2.1 layout, so ComfyUI builds the same class and its larger stills split."""
+    with open(MODELS, encoding="utf-8") as fh:
+        row, = [line for line in fh if line.startswith("| Wan 2.1 (also")]
+    for name in ("wan_2.1_vae", "wan21_flow_rvs_mask_vae_bf16", "qwen_image_vae"):
+        assert f"`{name}.safetensors`" in row

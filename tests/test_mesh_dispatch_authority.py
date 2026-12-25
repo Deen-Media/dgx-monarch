@@ -581,3 +581,152 @@ def test_interrupted_policy_restore_does_not_mask_body_failure():
             raise RuntimeError("render root failure")
 
     assert handle.worker_args_key is None and handle.active_worker_args == {}
+
+
+def test_watch_delivery_ends_at_first_matching_poll_and_never_leaks_keyword(monkeypatch):
+    from types import SimpleNamespace
+
+    from dgx_monarch import delivery_faults, mesh_helpers, restart_reattach
+
+    class _StepFuture:
+        def __init__(self, steps, on_step=None):
+            self._steps = list(steps)
+            self._on_step = on_step
+            self.calls = 0
+
+        def get(self, timeout=None):
+            del timeout
+            self.calls += 1
+            if self._on_step is not None:
+                self._on_step(self.calls)
+            if not self._steps:
+                raise AssertionError("unexpected extra poll step")
+            nxt = self._steps.pop(0)
+            if isinstance(nxt, BaseException):
+                raise nxt
+            return nxt
+
+    addr = "tcp://192.0.2.10:26600"
+    other = "tcp://192.0.2.11:26600"
+    uid = "mesh-uid-1"
+
+    def _make_handle(future, *, with_config=True, mesh_name="dgxm_worker-mesh-uid-1"):
+        workers = _Workers([])
+        workers.provenance_baseline = _Endpoint(future)
+        if mesh_name is not None:
+            workers._name = _Future(mesh_name)
+        handle, _old, _new = _handle(workers)
+        handle.config = (
+            SimpleNamespace(hosts=(SimpleNamespace(name="spark-a", address=addr),))
+            if with_config else None
+        )
+        return handle, workers
+
+    delivery_faults.clear()
+    try:
+        monkeypatch.setattr(delivery_faults, "POLL_S", 0.01)
+        monkeypatch.setattr(mesh_helpers, "get_off_loop", lambda fut, timeout_s: fut.get(timeout=timeout_s))
+
+        # 1. Matching delivery failure recorded during first poll ends immediately without keyword leakage.
+        fut1 = _StepFuture(
+            [TimeoutError("step1")],
+            on_step=lambda n: n == 1 and assert_recorded(
+                f"undeliverable message to {addr} dgxm_worker<{uid}>"),
+        )
+
+        def assert_recorded(text):
+            assert delivery_faults.record(text) is True
+
+        h1, w1 = _make_handle(fut1)
+        tok1 = mesh_setup.current_setup_token(h1)
+        with pytest.raises(delivery_faults.WorkerDeliveryError, match="provenance_baseline"):
+            h1.call_all("provenance_baseline", tok1.generation, timeout_s=600.0,
+                        setup_token=tok1, watch_delivery=True)
+        assert fut1.calls == 1
+        assert w1.provenance_baseline.calls == [((tok1.generation,), {})]
+
+        # 2. Unrelated delivery events recorded DURING polling (after since) do not stop the call.
+        delivery_faults.clear()
+
+        def record_unrelated(n):
+            if n == 1:
+                assert_recorded(f"undeliverable message to {other} dgxm_worker<{uid}>")
+                assert_recorded(f"undeliverable message to {addr} dgxm_worker<other-uid>")
+
+        fut2 = _StepFuture(
+            [TimeoutError("step1"), _ValueMesh([{"rank": 0}, {"rank": 1}])],
+            on_step=record_unrelated,
+        )
+        h2, w2 = _make_handle(fut2)
+        tok2 = mesh_setup.current_setup_token(h2)
+        assert h2.call_all("provenance_baseline", tok2.generation, timeout_s=600.0,
+                           setup_token=tok2, watch_delivery=True) == [{"rank": 0}, {"rank": 1}]
+        assert fut2.calls == 2
+        assert w2.provenance_baseline.calls == [((tok2.generation,), {})]
+
+        # 3. Absent metadata (no watched hosts or unreadable mesh uid) falls back cleanly.
+        fut3 = _StepFuture([_ValueMesh([{"rank": 0}, {"rank": 1}])])
+        h3, w3 = _make_handle(fut3, with_config=False)
+        tok3 = mesh_setup.current_setup_token(h3)
+        assert h3.call_all("provenance_baseline", tok3.generation, timeout_s=600.0,
+                           setup_token=tok3, watch_delivery=True) == [{"rank": 0}, {"rank": 1}]
+        assert w3.provenance_baseline.calls == [((tok3.generation,), {})]
+
+        fut4 = _StepFuture([_ValueMesh([{"rank": 0}, {"rank": 1}])])
+        h4, _w4 = _make_handle(fut4, mesh_name="not-a-worker-mesh")
+        tok4 = mesh_setup.current_setup_token(h4)
+        assert h4.call_all("provenance_baseline", tok4.generation, timeout_s=600.0,
+                           setup_token=tok4, watch_delivery=True) == [{"rank": 0}, {"rank": 1}]
+
+        # 4. Non-allowlisted endpoints (including load_model, cancel_sample, and ack_latent_handoff)
+        #    refuse watch_delivery so mutating or ownership calls never route through restart watching.
+        workers_m = _Workers([])
+        workers_m.load_model = _Endpoint(_Future(_ValueMesh([{}])))
+        workers_m.cancel_sample = _Endpoint(_Future(_ValueMesh([{}])))
+        workers_m.ack_latent_handoff = _Endpoint(_Future(_ValueMesh([{}])))
+        h_mut, _old_m, _new_m = _handle(workers_m)
+        tok_m = mesh_setup.current_setup_token(h_mut)
+        for ep_name, ep_args, ep_kw in (
+            ("load_model", ("m.safetensors", {}, []), {"setup_token": tok_m}),
+            ("cancel_sample", ("rid-1",), {}),
+            ("ack_latent_handoff", (1, "tok-1"), {}),
+            ("custom_unknown", (), {}),
+        ):
+            with pytest.raises(ValueError, match="approved read-only endpoints"):
+                h_mut.call_all(ep_name, *ep_args, watch_delivery=True, **ep_kw)
+        assert workers_m.load_model.calls == []
+        assert workers_m.cancel_sample.calls == []
+        assert workers_m.ack_latent_handoff.calls == []
+
+        # 5. SupervisionError: full restart raises WorkerDeliveryError unevicted; partial restart evicts and re-raises.
+        class _FakeSupervision(RuntimeError):
+            pass
+
+        monkeypatch.setattr(restart_reattach, "_supervised", lambda exc: isinstance(exc, _FakeSupervision))
+        monkeypatch.setattr(restart_reattach, "read_moves", lambda *_a, **_k: restart_reattach.Moves(moved=(addr,)))
+        fut5 = _StepFuture([_FakeSupervision("actor died")])
+        h5, _w5 = _make_handle(fut5)
+        tok5 = mesh_setup.current_setup_token(h5)
+        with pytest.raises(delivery_faults.WorkerDeliveryError, match="provenance_baseline") as raised5:
+            h5.call_all("provenance_baseline", tok5.generation, timeout_s=600.0,
+                        setup_token=tok5, watch_delivery=True)
+        assert "Nothing was loaded" not in str(raised5.value)
+        assert getattr(raised5.value, "moves", None).verdict == restart_reattach.ALL
+        assert h5.defunct is False
+
+        monkeypatch.setattr(
+            restart_reattach, "read_moves",
+            lambda *_a, **_k: restart_reattach.Moves(moved=(addr,), kept=(other,)),
+        )
+        fut6 = _StepFuture([_FakeSupervision("partial restart")])
+        h6, _w6 = _make_handle(fut6)
+        tok6 = mesh_setup.current_setup_token(h6)
+        evicted: list[BaseException] = []
+        monkeypatch.setattr(mesh_helpers, "mark_defunct_preserving_primary",
+                            lambda _h, exc, **_k: evicted.append(exc))
+        with pytest.raises(_FakeSupervision, match="partial restart"):
+            h6.call_all("provenance_baseline", tok6.generation, timeout_s=600.0,
+                        setup_token=tok6, watch_delivery=True)
+        assert len(evicted) == 1
+    finally:
+        delivery_faults.clear()

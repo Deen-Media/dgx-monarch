@@ -19,6 +19,7 @@ from ..config import ClusterConfig, HostConfig, tcp_endpoint
 from . import probe_certainty
 
 _UNIT_NAME = "dgxm-worker.service"
+_RUNTIME_USER_ROOT = "/run/user"
 
 
 class FleetHealth(NamedTuple):
@@ -31,15 +32,27 @@ class FleetHealth(NamedTuple):
     unobserved: tuple[str, ...]
 
 
-def _health_verdict(running: bool | None, listening: bool | None) -> bool | None:
-    """Combine tri-state process and LISTEN observations.
+FOREIGN_LOOP_MODE = "another account runs a loop on this address, which is not supported"
+# The start paths refuse this case; a health read says it in words and changes no verdict.
+FOREIGN_LOOP_UNKNOWN_MODE = "whether another account runs a loop on this address could not be read"
+FOREIGN_LISTENER_MODE = "the port is held by a process that is not this Worker loop"
 
-    Both must be True for health; either False establishes failure. Otherwise
-    return None, which cannot authorize a restart.
+
+def _health_verdict(
+    running: bool | None, listening: bool | None, owner: bool | None,
+) -> bool | None:
+    """Combine tri-state process, LISTEN and ownership observations.
+
+    Health needs a loop that owns the listener. A loop or listener seen down
+    is a failure, and so is a listener no loop of this account owns while one
+    runs: that loop cannot serve. Otherwise return None, which cannot
+    authorize a restart.
     """
-    if running is True and listening is True:
+    if running is True and listening is True and owner is True:
         return True
     if running is False or listening is False:
+        return False
+    if running is True and listening is True and owner is False:
         return False
     return None
 
@@ -83,43 +96,101 @@ def passive_worker_health(
 ) -> dict[str, Any]:
     """Inspect one loop without opening its protocol socket.
 
-    ``running``, ``listening`` and ``healthy`` are all tri-state: ``None``
-    means the host command or proc table could not provide an answer.  Only an
-    exact process plus exact LISTEN endpoint is healthy, and only a host that
-    reported one of them down is definitely not. ``pgrep`` exits 1 for "no
-    match" and 2 or 3 for a fault, so only the 1 is read as a stopped loop: a
-    broken or missing ``pgrep`` says nothing about the process.
+    ``running``, ``listening``, ``owner`` and ``healthy`` are all tri-state:
+    ``None`` means the host command or proc table could not provide an
+    answer. Only a loop of this account that owns the exact LISTEN socket is
+    healthy (``owner`` True); a host that reported the loop or the listener
+    down, or a listener that no loop of this account owns, is definitely
+    not. ``pgrep`` exits 1 for "no match" and 2 or 3 for a fault, so only the
+    1 is read as a stopped loop: a broken or missing ``pgrep`` says nothing
+    about the process. The listener verdict is the word awk prints from
+    ``END`` after reading the whole table, taken only when awk exits 0: a
+    missing, failing or killed awk read nothing, so the listener is unknown,
+    not closed. Ownership is unknown unless every loop's descriptors were
+    listed.
     """
+    from .lifecycle_host import owned_listener_probe_shell
+
     proc_path, endpoint = _proc_listener_target(host.address)
     pattern = shlex.quote(loop_regex(host))
-    script = f"""
+    runtime_root = shlex.quote(_RUNTIME_USER_ROOT)
+    # A loop beside the unit is stray only when the manager says the unit does
+    # not run. A shell with no session bus address asks again through the
+    # account's runtime folder; with no answer at all the unit state is unknown.
+    # A unit that cannot start, as beside a loop that holds its port, waits for
+    # its next try as activating, sub-state auto-restart: it does not run either.
+    script = owned_listener_probe_shell(host, loop_regex(host)) + f"""
+dgxm_unit_ask() {{
+  DGXM_UNIT_OUT=$(systemctl --user is-active "$1" 2>/dev/null)
+  DGXM_UNIT_RC=$?
+  case "$DGXM_UNIT_RC:$DGXM_UNIT_OUT" in
+    0:active|0:reloading|0:refreshing|3:inactive|3:failed|3:deactivating|3:maintenance|4:inactive) ;;
+    3:activating)
+      case "$(systemctl --user show "$1" --property=SubState --value 2>/dev/null)" in
+        auto-restart|auto-restart-queued) DGXM_UNIT_OUT=auto-restart ;;
+      esac
+      ;;
+    *) return 1 ;;
+  esac
+  printf '%s\\n' "$DGXM_UNIT_OUT"
+}}
+dgxm_unit_state() {{
+  dgxm_unit_ask "$1" && return 0
+  if [ -z "${{XDG_RUNTIME_DIR:-}}" ]; then
+    DGXM_FALLBACK_UID=$(id -u 2>/dev/null || true)
+    case "$DGXM_FALLBACK_UID" in
+      ''|*[!0-9]*) DGXM_FALLBACK_UID="" ;;
+    esac
+    if [ -n "$DGXM_FALLBACK_UID" ] && [ -d {runtime_root}/"$DGXM_FALLBACK_UID" ]; then
+      (export XDG_RUNTIME_DIR={runtime_root}/"$DGXM_FALLBACK_UID"; dgxm_unit_ask "$1") && return 0
+    fi
+  fi
+  printf 'unknown\\n'
+  return 1
+}}
 UNIT="$HOME/.config/systemd/user/{_UNIT_NAME}"
 if [ -f "$UNIT" ]; then
   echo MODE=systemd
-  if ! systemctl --user is-active --quiet {_UNIT_NAME} && \
-      pgrep -f -- {pattern} >/dev/null; then
-    echo STRAY_NOHUP=1
-  fi
+  DGXM_UNIT_STATE=$(dgxm_unit_state {_UNIT_NAME} || true)
+  echo "UNIT_STATE=$DGXM_UNIT_STATE"
+  case "$DGXM_UNIT_STATE" in
+    inactive|failed|auto-restart)
+      if dgxm_loop_pids {pattern} >/dev/null; then
+        echo STRAY_NOHUP=1
+      fi
+      ;;
+  esac
 else
   echo MODE=nohup
 fi
-if pgrep -f -- {pattern} >/dev/null; then
+if dgxm_loop_pids {pattern} >/dev/null; then
   echo PROCESS=running
 elif [ $? -eq 1 ]; then
   echo PROCESS=stopped
 else
   echo PROCESS=unknown
 fi
+if dgxm_foreign_loop {pattern} >/dev/null; then
+  echo FOREIGN_LOOP=1
+elif [ $? -eq 2 ]; then
+  echo FOREIGN_LOOP=unknown
+fi
+LISTEN_STATE=unknown
 if [ -r {shlex.quote(proc_path)} ]; then
-  if awk -v endpoint={shlex.quote(endpoint)} \
-      '$2 == endpoint && $4 == "0A" {{ found=1 }} END {{ exit !found }}' \
-      {shlex.quote(proc_path)}; then
-    echo LISTENER=listening
-  else
-    echo LISTENER=not_listening
+  if SEEN=$(awk -v endpoint={shlex.quote(endpoint)} \
+      '$2 == endpoint && $4 == "0A" {{ found=1 }}
+       END {{ print (found ? "listening" : "not_listening") }}' \
+      {shlex.quote(proc_path)}); then
+    case "$SEEN" in listening|not_listening) LISTEN_STATE=$SEEN ;; esac
   fi
+fi
+echo "LISTENER=$LISTEN_STATE"
+if dgxm_owned_listener_ready; then
+  echo OWNER=loop
+elif [ $? -eq 1 ]; then
+  echo OWNER=other
 else
-  echo LISTENER=unknown
+  echo OWNER=unknown
 fi
 """
     try:
@@ -128,6 +199,7 @@ fi
         return {
             "running": None,
             "listening": None,
+            "owner": None,
             "healthy": None,
             "mode": "unknown",
             "error": type(exc).__name__,
@@ -136,6 +208,7 @@ fi
         return {
             "running": None,
             "listening": None,
+            "owner": None,
             "healthy": None,
             "mode": "unknown",
             "error": f"host command exited {result.returncode}",
@@ -152,13 +225,23 @@ fi
         "not_listening": False,
         "unknown": None,
     }.get(fields.get("LISTENER", ""))
+    owner = {"loop": True, "other": False}.get(fields.get("OWNER", ""))
     mode = fields.get("MODE", "unknown")
     if fields.get("STRAY_NOHUP") == "1":
         mode = "systemd, STRAY nohup loop; run dgxm down then up"
+    elif mode == "systemd" and fields.get("UNIT_STATE") == "unknown":
+        mode = "systemd, unit state unknown"
+    if fields.get("FOREIGN_LOOP") == "1":
+        mode += f"; {FOREIGN_LOOP_MODE}"
+    elif running is True and listening is True and owner is False:
+        mode += f"; {FOREIGN_LISTENER_MODE}"
+    if fields.get("FOREIGN_LOOP") == "unknown":
+        mode += f"; {FOREIGN_LOOP_UNKNOWN_MODE}"
     return {
         "running": running,
         "listening": listening,
-        "healthy": _health_verdict(running, listening),
+        "owner": owner,
+        "healthy": _health_verdict(running, listening, owner),
         "mode": mode,
         "error": None,
     }
@@ -169,18 +252,21 @@ def worker_service_row(
 ) -> tuple[str, str, str, str, bool]:
     """Return ``(status, name, detail, reason, critical)`` for a Worker service.
 
-    A timeout or command that never ran warns with reason ``unobserved``; treating
-    it as a definite failure could authorize an unsafe update rollback. An observed
-    healthy loop is OK. An unhealthy loop or a reported unknown state is FAIL.
+    Only an observed healthy loop is OK, and only an observed stopped loop or
+    closed port is FAIL. No verdict, whether the command never ran or the host
+    answered without observing one half, warns with reason ``unobserved``:
+    reading it as a failure could authorize an unsafe update rollback.
     """
     process = {True: "running", False: "stopped"}.get(health["running"], "unknown")
     listener = {True: "listening", False: "not listening"}.get(
         health["listening"], "unknown")
+    if health["listening"] is True and health.get("owner") is False:
+        listener = "held by a process that is not this Worker loop"
+    healthy = health["healthy"]
     status, reason = (
-        (probe_certainty.OK, "") if health["healthy"] is True
+        (probe_certainty.OK, "") if healthy is True
+        else (probe_certainty.FAIL, "") if healthy is False
         else probe_certainty.blind_row(probe_certainty.FAIL)
-        if health.get("error")
-        else (probe_certainty.FAIL, "")
     )
     return (
         status,

@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from ..config import default_config_paths, find_config_path, load_cluster_config
+from ..config import config_file_exists, default_config_paths, find_config_path, load_cluster_config
 from ..config_schema import (
     DEFAULT_STUDIO_DRIVER,
     DEFAULT_STUDIO_PORT,
@@ -44,6 +44,9 @@ WORKDIR_CONFIG = ("dgxm studio up does not write a cluster.toml found in the wor
 MOVE_STATE = ("To use the new driver with fresh records, move the old ones aside, then start Studio again: "
               "mv {state} {state}-{suffix}")
 BOUND_ELSEWHERE = "This state directory is bound to {bound}; this launch asked for {asked}."
+# The store's own driver binding refusal, which dgxm studio up and the companion read before they bind anything.
+OTHER_ORIGIN = ("This state directory belongs to a different driver origin. "
+                "Use its original driver or choose a separate --state-dir.")
 # The dgxm-studio --check phrase for a missing extra; dgxm studio up refuses a service whose check prints it.
 EXTRA_MISSING = "studio extra not installed"
 XDG_STATE_RELATIVE = "XDG_STATE_HOME must be an absolute path; unset it or pass an absolute --state-dir."
@@ -89,7 +92,7 @@ def find_studio_config(explicit: str | None) -> tuple[Path | None, str | None]:
         found = find_config_path(None)
         return (None, None) if found is None else (found.expanduser().absolute(), None)
     for candidate, label in zip(candidates, labels, strict=True):
-        if candidate.is_file():
+        if config_file_exists(candidate):
             return candidate.expanduser().absolute(), label
     return None, None
 
@@ -104,7 +107,7 @@ def _read_private_config(path: Path) -> bytes:
         raise ClusterConfigError(f"{path}: cannot read the file: {exc.strerror or exc}") from exc
     try:
         info = os.fstat(descriptor)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or _others_can_write(info):
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or _others_can_write(info, descriptor):
             raise ClusterConfigError(f"{path}: {CONFIG_NOT_PRIVATE}")
         chunks = []
         while chunk := os.read(descriptor, 1 << 16):
@@ -114,15 +117,33 @@ def _read_private_config(path: Path) -> bytes:
         os.close(descriptor)
 
 
-def read_studio_config(config: Path | None, notes: list[str] | None = None) -> StudioTable:
+def config_refusal(config: Path | None) -> str | None:
+    """CONFIG_NOT_PRIVATE for a cluster.toml another account could change, else ``None``.
+
+    A file that is missing, cannot be read or is not valid TOML is not refused here: Studio runs
+    without it, and the operations that need it fail. ``dgxm --config FILE doctor`` names the cause.
+    """
+    if config is None:
+        return None
+    try:
+        _read_private_config(config.expanduser())
+    except ClusterConfigError as exc:
+        return str(exc) if str(exc).endswith(CONFIG_NOT_PRIVATE) else None
+    return None
+
+
+def read_studio_config(config: Path | None, notes: list[str] | None = None,
+                       named: set[str] | None = None) -> StudioTable:
     """Read the [studio] table of one private cluster.toml, with defaults filled in.
 
     No file, or a file without the table, gives the defaults. The file must be
     a regular file this user owns that no other account can write
     (CONFIG_NOT_PRIVATE). The root keys and the table are checked here; a file
-    with [[hosts]] must also load through load_cluster_config. A file with no
-    [[hosts]] is a local-mode file: NO_HOSTS_NOTE is appended to notes and
-    reading goes on. Every refusal is a ClusterConfigError naming the file.
+    with [[hosts]] must also load through load_cluster_config, from the same
+    bytes, so the table and the hosts come from one version of the file. A
+    file with no [[hosts]] is a local-mode file: NO_HOSTS_NOTE is appended to
+    notes and reading goes on. ``named`` receives the keys the file's own
+    [studio] table names. Every refusal is a ClusterConfigError naming the file.
     """
     if config is None:
         return _defaults()
@@ -135,9 +156,11 @@ def read_studio_config(config: Path | None, notes: list[str] | None = None) -> S
     validate_root_keys(raw, path)
     table = validate_studio_table(raw["studio"], path) if "studio" in raw else _defaults()
     if raw.get("hosts"):
-        load_cluster_config(path)
+        load_cluster_config(path, data)
     elif notes is not None:
         notes.append(NO_HOSTS_NOTE)
+    if named is not None and isinstance(raw.get("studio"), dict):
+        named.update(raw["studio"])
     return table
 
 

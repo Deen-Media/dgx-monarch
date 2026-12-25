@@ -399,6 +399,34 @@ def synthetic_layers(count: int, *, tokens: int = 64, width: int = 64,
     return layers
 
 
+def tap_layer_inputs(root: torch.nn.Module, layouts: frozenset[str],
+                     limit: int) -> tuple[dict[str, torch.Tensor], list]:
+    """Hook each module whose layout is in ``layouts`` to keep its first input on the host.
+
+    ``layout_type`` holds the layout's class name: the same test the
+    shared-scale hook's install walks the tree with. The copy is a float32
+    host tensor of the whole input, so at a long sequence each one costs real
+    unified memory: the hook stops copying once ``limit`` layers are held (0
+    holds every one). The layers kept are the first ``limit`` to run, the set
+    the table prices.
+    """
+    taps: dict[str, torch.Tensor] = {}
+    handles = []
+
+    def tap(name):
+        def hook(_module, args, _output):
+            if name in taps or (limit and len(taps) >= limit):
+                return
+            if args and torch.is_tensor(args[0]):
+                taps[name] = args[0].detach().to(device="cpu", dtype=torch.float32)
+        return hook
+
+    for name, module in root.named_modules():
+        if getattr(module, "layout_type", None) in layouts:
+            handles.append(module.register_forward_hook(tap(name)))
+    return taps, handles
+
+
 def capture_layer_inputs(unet: str, te: str, prompt: str, negative: str, *,
                          steps: int, cfg: float, sampler: str, scheduler: str,
                          width: int, height: int, seed: int,
@@ -431,20 +459,7 @@ def capture_layer_inputs(unet: str, te: str, prompt: str, negative: str, *,
     if path is None:
         raise FileNotFoundError(f"diffusion model {unet!r} is in no ComfyUI diffusion_models folder")
     model = comfy.sd.load_diffusion_model(path)
-    taps: dict[str, torch.Tensor] = {}
-    handles = []
-
-    def tap(name):
-        def hook(_module, args, _output):
-            if name not in taps and args and torch.is_tensor(args[0]):
-                taps[name] = args[0].detach().to(device="cpu", dtype=torch.float32)
-        return hook
-
-    for name, module in model.model.diffusion_model.named_modules():
-        # layout_type holds the layout's class name: the same test the
-        # shared-scale hook's install walks the tree with.
-        if getattr(module, "layout_type", None) in SHARD_DEPENDENT_LAYOUTS:
-            handles.append(module.register_forward_hook(tap(name)))
+    taps, handles = tap_layer_inputs(model.model.diffusion_model, SHARD_DEPENDENT_LAYOUTS, limit)
     try:
         latent = {"samples": torch.zeros(1, 4, height // 8, width // 8)}
         nodes.common_ksampler(model, seed, steps, cfg, sampler, scheduler,
@@ -452,8 +467,7 @@ def capture_layer_inputs(unet: str, te: str, prompt: str, negative: str, *,
     finally:
         for handle in handles:
             handle.remove()
-    ordered = list(taps.items())
-    return ordered[:limit] if limit else ordered
+    return list(taps.items())
 
 
 def parse_reading(value: str) -> tuple[str, float]:

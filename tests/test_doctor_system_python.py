@@ -19,8 +19,8 @@ from dgx_monarch.cli import doctor, doctor_probes, probe_certainty
 from dgx_monarch.cli.lifecycle_generation import SYSTEM_PYTHON, SYSTEM_PYTHON_MIN
 from dgx_monarch.config import ClusterConfig, HostConfig
 
-HOST = HostConfig(name="h1", address="tcp://10.0.0.2:26600")
-CONFIG = ClusterConfig(hosts=(HOST,), client_bind="tcp://10.0.0.1:0",
+HOST = HostConfig(name="h1", address="tcp://192.0.2.2:26600")
+CONFIG = ClusterConfig(hosts=(HOST,), client_bind="tcp://192.0.2.1:0",
                        transport_security="trusted_fabric")
 
 
@@ -139,9 +139,8 @@ def rig(monkeypatch):
     monkeypatch.setattr(doctor, "_mesh_health_row",
                         lambda: {"status": probe_certainty.OK, "name": "mesh health", "detail": "stub"})
     monkeypatch.setattr(doctor.socket, "gethostname", lambda: "driver")
-    monkeypatch.setattr(doctor.socket, "gethostbyname", lambda _name: "10.0.0.1")
+    monkeypatch.setattr(doctor.socket, "gethostbyname", lambda _name: "192.0.2.1")
     monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/rsync")
-    monkeypatch.setattr(doctor, "_tcp_probe", lambda *_a, **_kw: False)
     monkeypatch.setattr(doctor, "passive_worker_health",
                         lambda *_a, **_kw: {"running": True, "listening": True, "healthy": True})
     return monkeypatch

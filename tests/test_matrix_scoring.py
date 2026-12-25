@@ -110,24 +110,101 @@ def test_run_case_reduces_a_cfg_pair_before_it_attests_the_latent(reader: str):
     assert _first_call_line(body, "scored_latent") < _first_call_line(body, reader)
 
 
-def test_run_case_labels_the_topology_the_tagged_ksampler_render_resolves():
-    # DGXMonarchKSampler tags a cfg++ latent, so its render may keep a cfg row
-    # at CFG 1. The provenance label must ask resolve_topology the same
-    # question, and only on the KSampler path: a dropped or inverted keyword
-    # would label an a03-style Krea2 leg uly2 while the render resolves cfg2.
-    calls = [
-        node
-        for statement in _run_case_body()
-        for node in ast.walk(statement)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "resolve_topology"
-    ]
-    assert len(calls) == 1, "run_case resolves its provenance topology once"
-    keyword = next((kw for kw in calls[0].keywords if kw.arg == "keeps_uncond"), None)
-    assert keyword is not None, "run_case never passes keeps_uncond"
-    assert ast.unparse(keyword.value) == (
-        "sampling_path == 'ksampler' and sampler_keeps_uncond_at_cfg1(merged['sampler'])")
+def _prompt(rows: int = 512, **extras) -> list:
+    return [[torch.zeros(1, rows, 8), extras]]
+
+
+# At four Sparks auto picks by the rows of every call: 1448 square is 91 x 91 =
+# 8281 image rows, which four ranks pad, so that render takes uly4; 1024 square
+# divides and keeps the ring.
+_FOUR_SPARKS = {"world": 4, "family": "flux", "quant": "bf16", "cfg": 1.0,
+                "sampler": "euler", "pair": (_prompt(), _prompt())}
+_LAYOUTS = {
+    f"{route}-{side}": {**_FOUR_SPARKS, "sampling_path": route, "side": side, "layout": layout}
+    for route in ("ksampler", "flux2") for side, layout in ((1448, "uly4"), (1024, "uly2+ring2"))}
+# At two Sparks each of the other tags decides alone between cfg2 and uly2.
+_TWO_SPARKS = {**_FOUR_SPARKS, "world": 2, "sampling_path": "ksampler"}
+_LAYOUTS.update({
+    # Two calls at CFG 1 only because the sampler keeps the unconditional pass,
+    # and a cfg2 row proven only for prompts of different text rows.
+    "cfg-pp-unequal-pair": {**_TWO_SPARKS, "family": "krea2", "side": 1536,
+                            "sampler": "euler_cfg_pp", "pair": (_prompt(40), _prompt(60)),
+                            "layout": "cfg2"},
+    "views": {**_TWO_SPARKS, "family": "longcat", "side": 1024, "cfg": 4.0,
+              "pair": (_prompt(view_grid=(2, 2)), _prompt()), "layout": "uly2"},
+    # Qwen-Image's sharded forward refuses a text mask, which cfg2 runs.
+    "refused-split": {**_TWO_SPARKS, "family": "qwen_image", "quant": "fp8", "side": 1328,
+                      "cfg": 4.0, "layout": "cfg2",
+                      "pair": (_prompt(attention_mask=torch.tensor([[1] * 511 + [0]])),
+                               _prompt())},
+})
+
+
+@pytest.mark.parametrize("scene", _LAYOUTS.values(), ids=_LAYOUTS)
+def test_a_row_names_the_topology_the_sampler_node_submits(monkeypatch, tmp_path, scene):
+    # The sampler node reads the sampler and the conditionings and tags the
+    # latent with what auto needs of them. The row must name the layout of the
+    # latent the real node submitted.
+    from dgx_monarch import family_select, render_memory_price
+    from dgx_monarch.adapters import stream_rows
+    from dgx_monarch.nodes import auto_streams
+
+    checkpoint = tmp_path / "model.safetensors"
+    checkpoint.write_bytes(b"")
+    monkeypatch.setitem(sys.modules, "folder_paths", types.SimpleNamespace(
+        get_full_path=lambda _kind, _name: str(checkpoint)))
+    monkeypatch.setattr(common, "sniff_checkpoint_for_topology", lambda _path: (
+        scene["family"], scene["quant"]))
+    monkeypatch.setattr(common, "file_tags", lambda *_args: {})
+    monkeypatch.setattr(render_memory_price, "detect_comfy_model_config", lambda _path:
+                        types.SimpleNamespace(latent_format=types.SimpleNamespace(
+                            latent_channels=16, spacial_downscale_ratio=8, latent_dimensions=2,
+                            temporal_downscale_ratio=1)))
+    monkeypatch.setattr(stream_rows, "unet_config", lambda _path: {"patch_size": 2})
+    monkeypatch.setattr(auto_streams, "header_heads", lambda _path: (24,))
+    handle = types.SimpleNamespace(world=scene["world"],
+                                   active_worker_args={"attention": "TORCH_FLASH"})
+    mesh = common.MeshSpec(handle=handle, topology_preset="auto", attention="TORCH_FLASH",
+                           sync_ulysses=True,
+                           worker_args={family_select.WORKER_ARG_KEY: scene["family"]})
+    model = common.ModelSpec(mesh=mesh, unet_name="model.safetensors", options={})
+    submitted: list[tuple] = []
+
+    def run_render(model, request, latent, *, cfg_value, steps_hint):
+        submitted.append((model, latent, cfg_value))
+        return {"samples": _RENDERED.clone()}
+
+    def stub(name: str, **members) -> None:
+        monkeypatch.setitem(sys.modules, name, types.SimpleNamespace(**members))
+
+    stub("node_helpers", conditioning_set_values=lambda conditioning, values: [
+        [rows, {**extras, **values}] for rows, extras in conditioning])
+    stub("comfy_extras")
+    stub("comfy_extras.nodes_custom_sampler",
+         RandomNoise=types.SimpleNamespace(execute=lambda noise_seed: (
+             types.SimpleNamespace(seed=noise_seed),)),
+         KSamplerSelect=types.SimpleNamespace(execute=lambda sampler_name: ("sampler",)))
+    stub("comfy_extras.nodes_flux", Flux2Scheduler=types.SimpleNamespace(
+        execute=lambda steps, width, height: (torch.linspace(1.0, 0.0, steps + 1),)))
+    monkeypatch.setattr(samplers, "run_render", run_render)
+    monkeypatch.setattr(samplers, "custom_sampler_for_wire", lambda sampler: sampler)
+    monkeypatch.setattr(samplers, "_canonical_noise_for_wire", lambda noise: noise)
+    monkeypatch.setattr(loaders.DGXMonarchUNETLoader, "load", lambda *_args: (model,))
+    monkeypatch.setattr(render_progress, "snapshot", lambda: {})
+    monkeypatch.setattr(run_matrix, "_init_tracked_mesh", lambda settings, handles: mesh)
+    monkeypatch.setattr(run_matrix, "encode_prompts",
+                        lambda te, prompt, negative, encode_negative=True: scene["pair"])
+    row = run_matrix.run_case({
+        "name": "cell", "topology": "auto", "sampling_path": scene["sampling_path"],
+        "unet": "model.safetensors", "te": {"name": "te.safetensors", "type": "flux"},
+        "prompt": "p", "seed": 1, "steps": 2, "cfg": scene["cfg"], "sampler": scene["sampler"],
+        "scheduler": "simple", "width": scene["side"], "height": scene["side"], "repeats": 1,
+        "negative": "",
+    }, {}, {}, mesh_handles=[])
+    ((sent_model, latent, cfg_value),) = submitted
+    rendered, _sage, _reason = common._resolve_topology_for_latent(sent_model, latent, cfg_value)
+    assert rendered.describe() == scene["layout"]
+    assert row["effective_topology"]["name"] == scene["layout"]
 
 
 # A plain sampler return leaves the row with exactly these fields; a render
@@ -212,7 +289,13 @@ def test_run_case_records_a_waiver_stamped_render_and_its_latent(monkeypatch, sa
     assert torch.equal(row["latent"], _RENDERED)
     assert row["latent_sha256"] == run_matrix._latent_sha256(_RENDERED)
     assert row["waiver_runs"] == ["run-a", "run-b"]
-    assert set(row) == _ROW_FIELDS | {"waiver_runs"}
+    assert set(row) == _ROW_FIELDS | {"waiver_runs"} | _route_fields(sampling_path)
+
+
+def _route_fields(sampling_path: str) -> set[str]:
+    # The case sets cfg, scheduler and negative, which the flux2 route does not
+    # read; the row names them beside its settings.
+    return {"settings_not_applied"} if sampling_path == "flux2" else set()
 
 
 @pytest.mark.parametrize("sampling_path", ("ksampler", "flux2"))
@@ -221,4 +304,4 @@ def test_run_case_keeps_the_plain_tuple_row_unchanged(monkeypatch, sampling_path
     assert row["status"] == "ok"
     assert torch.equal(row["latent"], _RENDERED)
     assert row["latent_sha256"] == run_matrix._latent_sha256(_RENDERED)
-    assert set(row) == _ROW_FIELDS
+    assert set(row) == _ROW_FIELDS | _route_fields(sampling_path)

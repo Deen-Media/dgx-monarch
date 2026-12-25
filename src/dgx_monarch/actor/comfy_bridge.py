@@ -10,22 +10,25 @@ import contextlib
 import os
 import sys
 import time
-from typing import Any, cast
+from typing import Any
 
+from ..kernels import int8_gemm
 from ..log import get_logger
+from ..restart_words import RESTART
 from ..transfer_utils import (
     failure_summary,
     raise_with_distinct_cause,
     reconcile_error,
     safe_call,
 )
-from . import comfy_dynamic, slab_lifetime
+from . import comfy_dynamic, comfy_start, slab_lifetime, slab_posture
 from .comfy_custom_nodes import (
     load_custom_node_modules as _load_custom_node_modules,
 )
 from .comfy_custom_nodes import (
     preload_failure_hint as _preload_failure_hint,  # noqa: F401 - compatibility
 )
+from .model_paths import resolve_model_path as resolve_model_path  # its callers read it here
 from .pread_backend import _disable_pread_backend, _enable_pread_backend
 from .slab_arena import _finish_prepublished, _SlabHookRestore
 
@@ -33,6 +36,7 @@ log = get_logger(__name__)
 
 _BOOTSTRAPPED: str | None = None  # proc lifetime: ensure_comfy sets it once and a later disagreement raises
 _CUSTOM_NODES_DISABLED: bool | None = None  # proc lifetime: same latch, same one-way rule
+_BOOTSTRAP_UNFINISHED: str | None = None  # proc lifetime: the later stage a bootstrap was in when it stopped
 _MEMORY_BASELINE_MODULE = None  # proc lifetime: the module identity the baseline below was taken under
 _MEMORY_BASELINE: dict[str, object] = {}  # proc lifetime: comfy's untouched knobs, retaken on a module swap
 
@@ -59,16 +63,15 @@ def _patch_uma_free_memory(uma_pool_shares: int = 1) -> None:
         if not getattr(torch.cuda.get_device_properties(mm.get_torch_device()), "is_integrated", 0):
             return  # discrete GPU: real VRAM, cuda.mem_get_info is correct
     except Exception as exc:
-        safe_call(
-            log.warning,
-            "UMA free-memory patch skipped (%s); estimate loader may mis-size",
-            failure_summary(exc),
-        )
+        safe_call(log.warning, "UMA free-memory patch skipped (%s); estimate loader may mis-size",
+                  failure_summary(exc))
         return
 
     shares = max(1, int(uma_pool_shares))
+    original = mm.get_free_memory
 
     def _uma_free_memory(dev=None, torch_free_too=False):
+        _ = original
         if dev is None:
             dev = mm.get_torch_device()
         host_available = psutil.virtual_memory().available // shares
@@ -79,12 +82,10 @@ def _patch_uma_free_memory(uma_pool_shares: int = 1) -> None:
         mem_free_total = host_available + mem_free_torch
         return (mem_free_total, mem_free_torch) if torch_free_too else mem_free_total
 
-    cast(Any, _uma_free_memory)._dgxm_uma = True
+    vars(_uma_free_memory).update(_dgxm_uma=True, __wrapped__=original)  # the VAE census reads past it
     mm.get_free_memory = _uma_free_memory
-    log.info(
-        "patched get_free_memory for GB10 unified memory (psutil host-available/%d)",
-        shares,
-    )
+    log.info("patched get_free_memory for GB10 unified memory (psutil host-available/%d)",
+             shares)
 
 
 def _uma_memory_defaults(worker_args: dict, integrated: bool | None = None) -> dict:
@@ -120,9 +121,9 @@ def _uma_memory_defaults(worker_args: dict, integrated: bool | None = None) -> d
                 "defaults and skips the unified-memory posture",
                 failure_summary(exc),
             )
-            return worker_args
+            return slab_posture.without_slab(worker_args, "the unified-memory probe failed")
     if not integrated:
-        return worker_args
+        return slab_posture.without_slab(worker_args, "this GPU is discrete")
     out = dict(worker_args)
     out.setdefault("disable_pinned_memory", True)
     out.setdefault("disable_async_offload", True)
@@ -310,8 +311,8 @@ def load_diffusion_model_slab(path: str, model_options: dict, loader,
         if fit.applies and not fit.fits:
             raise StockLoadCapacityError(refusal(
                 RefusalClass.CAPACITY, f"stock residency cannot load {unet_name or os.path.basename(path)}: the load needs "
-                f"{fit.required_gib} GiB (a {fit.size_gib} GiB file, the host copy it is placed from and the "
-                f"host floor) and only {fit.avail_gib} GiB of unified memory is available. Slab residency cannot "
+                f"{fit.required_gib} GiB ({fit.terms}) and only {fit.avail_gib} GiB of unified memory is "
+                "available. Slab residency cannot "
                 "help: the slab loader cannot represent this checkpoint's dtype, so it fell back to a stock load, "
                 "and no capacity consent can change that. What would fit: more free unified memory on this host, "
                 "or a pruned or quantized artifact.", guard="stock_load_preflight", waivable=False)) from load_exc
@@ -335,28 +336,37 @@ def ensure_comfy(
     *,
     gpus_per_host: int = 1,
 ) -> None:
-    """Idempotent per-proc comfy bootstrap. Safe to call from every endpoint."""
-    global _BOOTSTRAPPED, _CUSTOM_NODES_DISABLED
+    """Idempotent per-proc comfy bootstrap. Safe to call from every endpoint.
+
+    The process is marked bootstrapped before the later stages, so a
+    comfy-managed stage B failure is refused by every later policy application
+    (comfy_dynamic.apply_policy). A later stage that stops the bootstrap leaves
+    ``_BOOTSTRAP_UNFINISHED`` naming it, and every later call refuses: a setup
+    must never report success without its stage B or its custom node packs.
+    """
+    global _BOOTSTRAPPED, _CUSTOM_NODES_DISABLED, _BOOTSTRAP_UNFINISHED
+    int8_gemm.configure_from_worker_args(worker_args)  # before comfy imports comfy-kitchen; never raises
     custom_nodes_disabled = bool((worker_args or {}).get("disable_custom_nodes"))
     if _BOOTSTRAPPED is not None:
         if _BOOTSTRAPPED != comfy_dir:
             raise RuntimeError(
                 f"this worker proc already bootstrapped ComfyUI from {_BOOTSTRAPPED} and "
-                f"cannot bootstrap again from {comfy_dir}. Reset the attached mesh, or restart "
-                "the Worker service (`dgxm restart`).")
+                f"cannot bootstrap again from {comfy_dir}. Reset the attached mesh; if that is "
+                f"not enough, {RESTART}.")
         if _CUSTOM_NODES_DISABLED is not custom_nodes_disabled:
             raise RuntimeError(
                 "this worker proc already bootstrapped with a different custom-node "
-                "policy (disable_custom_nodes). Reset the attached mesh, or restart the "
-                "Worker service (`dgxm restart`), so a fresh process takes the new policy")
-        _apply_worker_args(_uma_memory_defaults(worker_args or {}))
+                "policy (disable_custom_nodes). Reset the attached mesh, so a fresh process "
+                f"takes the new policy; if that is not enough, {RESTART}")
+        _apply_worker_args(_uma_memory_defaults(worker_args or {}))  # a failed comfy-managed stage B refuses here
+        if _BOOTSTRAP_UNFINISHED is not None:
+            raise RuntimeError(
+                f"this worker proc's ComfyUI bootstrap stopped at its {_BOOTSTRAP_UNFINISHED} and cannot "
+                "finish in this process (its Worker journal has the first error). Reset the attached mesh, "
+                f"so a fresh process bootstraps; if that is not enough, {RESTART}")
         return
 
-    if not os.path.isdir(comfy_dir) or not os.path.isfile(os.path.join(comfy_dir, "comfy", "sd.py")):
-        raise FileNotFoundError(
-            f"ComfyUI not found at {comfy_dir!r} on this host. Every worker host needs a ComfyUI "
-            "checkout at the same path (or set hosts[].comfy_dir in cluster.toml)."
-        )
+    comfy_start.require_checkout(comfy_dir)
 
     # comfy.cli_args must not see monarch/bootstrap argv.
     sys.argv = ["dgx-monarch-worker"]
@@ -371,18 +381,28 @@ def ensure_comfy(
 
     import comfy.model_management  # noqa: F401  (import order: after argv guard)
 
+    from .. import gate_ledger, vae_decode_env
+
+    vae_decode_env.loaded_comfy_commit()  # a VAE decode compares the commit this process loaded, not a later pull
     _patch_uma_free_memory(gpus_per_host)
     _instrument_gpu_load()
 
     _BOOTSTRAPPED = comfy_dir
     _CUSTOM_NODES_DISABLED = custom_nodes_disabled
+    _BOOTSTRAP_UNFINISHED = "worker arguments"
     effective = _uma_memory_defaults(worker_args or {})
     _apply_worker_args(effective)
     # Stage B: hooks, device, patcher rebind. After the reserve is resolved and
     # before custom nodes load, mirroring stock ComfyUI main.py's order.
+    _BOOTSTRAP_UNFINISHED = "stage B"
     comfy_dynamic.stage_b(dynamic, reserve_vram_gb=effective.get("reserve_vram_gb"))
+    _BOOTSTRAP_UNFINISHED = "model folders"
+    comfy_start.add_model_folders(comfy_dir)  # before the packs: the yaml can name a custom_nodes folder
+    gate_ledger.pin_comfy_commit()  # the check between hosts and the Gate name this commit, not a later pull
+    _BOOTSTRAP_UNFINISHED = "custom node packs"
     if not custom_nodes_disabled:
         _load_custom_node_modules()
+    _BOOTSTRAP_UNFINISHED = None
     log.info("comfy bootstrapped from %s", comfy_dir)
 
 
@@ -449,7 +469,7 @@ def _instrument_gpu_load() -> None:
                     if strongest is not primary_error:
                         raise_with_distinct_cause(strongest, cause)
 
-    cast(Any, timed)._dgxm_timed = True
+    vars(timed).update(_dgxm_timed=True, __wrapped__=inner)  # the VAE census reads past it
     mm.load_models_gpu = timed
 
 
@@ -467,6 +487,7 @@ def _apply_worker_args(worker_args: dict) -> None:
     (bool), disable_smart_memory (bool), safetensors_backend ("pread"|unset). The UMA
     guidance behind the defaults is in docs/VALIDATION.md.
     """
+    int8_gemm.configure_from_worker_args(worker_args)  # a live proc switches its INT8 GEMM in place
     import comfy.model_management as mm
 
     global _MEMORY_BASELINE_MODULE, _MEMORY_BASELINE
@@ -503,26 +524,8 @@ def _apply_worker_args(worker_args: dict) -> None:
         -1 if worker_args.get("disable_pinned_memory")
         else _MEMORY_BASELINE["MAX_PINNED_MEMORY"])
     # comfy's import-time "pinned N / M streams" lines are both overwritten
-    # above and nothing else records the result; log the final UMA posture.
-    log.info("UMA posture: streams=%s pinned=%s smart_memory=%s reserve=%.1fGiB",
-             mm.NUM_STREAMS, mm.MAX_PINNED_MEMORY,
-             not mm.DISABLE_SMART_MEMORY, mm.EXTRA_RESERVED_VRAM / 2**30)
-
-
-def resolve_model_path(kind: str, name: str) -> str:
-    """Resolve a model NAME (as shown in loader widgets) to this host's path.
-
-    Model files are referenced by name so each host resolves against its own
-    models directory; the requirement is the same relative layout on all hosts.
-    """
-    import folder_paths
-
-    path = folder_paths.get_full_path(kind, name)
-    if path is None:
-        import socket
-
-        raise FileNotFoundError(
-            f"model {name!r} (kind {kind!r}) not found on host {socket.gethostname()}. "
-            "Cluster renders need the model present on every worker host under the same name."
-        )
-    return path
+    # above; log the final UMA posture and the mimalloc purge delay (cli/worker_process_env).
+    log.info("UMA posture: streams=%s pinned=%s smart_memory=%s reserve=%.1fGiB "
+             "host_purge_delay=%s", mm.NUM_STREAMS, mm.MAX_PINNED_MEMORY,
+             not mm.DISABLE_SMART_MEMORY, mm.EXTRA_RESERVED_VRAM / 2**30,
+             os.environ.get("MIMALLOC_PURGE_DELAY", "default"))

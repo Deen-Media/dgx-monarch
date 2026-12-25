@@ -279,8 +279,8 @@ def test_abandoned_only_wedge_heals_before_the_first_fleet_dispatch(monkeypatch)
     assert result["samples"].flatten().tolist() == [0.0, 1.0]
     assert log.lines == [(
         "info",
-        "healing the abandoned-lease wedge: a crashed render left 2 abandoned "
-        "sample lease(s), so Fleet dispatch would raise LifecycleBusyError; "
+        "healing the abandoned-lease wedge: an earlier render that was interrupted or "
+        "failed left 2 abandoned sample lease(s), so Fleet dispatch would raise LifecycleBusyError; "
         "recycling the attached mesh once, then dispatching this Fleet queue on "
         "the new fleet (docs/TROUBLESHOOTING.md #87)",
     )]
@@ -416,8 +416,8 @@ def test_the_render_path_keeps_its_heal_and_its_log_line(monkeypatch):
     assert events == [("recycle", "wedged")]
     assert log.lines == [(
         "info",
-        "healing the abandoned-lease wedge: a crashed render left 2 abandoned "
-        "sample lease(s), so dispatch raises LifecycleBusyError; recycling the "
+        "healing the abandoned-lease wedge: an earlier render that was interrupted or "
+        "failed left 2 abandoned sample lease(s), so dispatch raises LifecycleBusyError; recycling the "
         "attached mesh once, then retrying this submit on the new fleet "
         "(docs/TROUBLESHOOTING.md #87)",
     )]

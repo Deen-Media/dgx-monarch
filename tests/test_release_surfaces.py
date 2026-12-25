@@ -32,6 +32,7 @@ COMMITTED_BENCHMARK_FILES = {
     "benchmark/sweep/media.py",
     "benchmark/sweep/memhog.py",
     "benchmark/sweep/memsample.py",
+    "benchmark/sweep/records.py",
     "benchmark/sweep/report.py",
     "benchmark/sweep/run.py",
     "benchmark/sweep/sweep.example.toml",
@@ -148,6 +149,16 @@ GATES_OUTSIDE_THE_DEV_EXTRA = {
         "the quantized-shard suite behind this gate runs on a rig venv, and "
         "the wrapper's structural ops are exercised there against the real "
         "QuantizedTensor rather than a stand-in"),
+    "comfy_kitchen.int8_decode": (
+        "comfy-kitchen ships with ComfyUI, which the host application owns; the "
+        "test behind this gate reads the real extension's INT8 decode functions "
+        "through the INT8 GEMM proxy on a rig venv, and the stub-backed proxy "
+        "test beside it runs everywhere"),
+    "comfy_aimdo.host_buffer": (
+        "comfy-aimdo ships with ComfyUI's dynamic VRAM, which the host "
+        "application owns; the test behind this gate runs stock ComfyUI's "
+        "dynamic load on the CPU where ComfyUI resolves, and the pair's "
+        "two-process test covers the same rule with a stand-in patcher"),
     "comfy.model_base": (
         "ComfyUI itself, which the host application owns; the render-memory "
         "canary behind this gate pins the mirrored formula against comfy's "
@@ -155,6 +166,16 @@ GATES_OUTSIDE_THE_DEV_EXTRA = {
     "comfy.model_management": (
         "ComfyUI itself; the same render-memory canary reads the flash-path "
         "switch it mirrors"),
+    "torch.testing._internal.distributed.fake_pg": (
+        "torch's fake process group, a private module of torch itself, which "
+        "CI installs first; the FSDP2 empty-shard test behind this gate runs "
+        "in the canary's quantized-weight step, and a torch that moves the "
+        "module skips it by name"),
+    "triton": (
+        "triton comes with CUDA PyTorch builds (including CI's pinned cu132 "
+        "torch) rather than the dev extra; the freeze-shutdown regression "
+        "checks real triton nanobind teardown where triton is installed, "
+        "and the synthetic freeze-isolation tests beside it run everywhere"),
 }
 # `importorskip` names the module; the extra names the distribution that ships it.
 IMPORT_NAME_TO_DISTRIBUTION = {"yaml": "pyyaml", "PIL": "pillow"}
@@ -204,6 +225,7 @@ def test_sdist_manifest_carries_every_repository_surface():
         "recursive-include .github *.md *.yml",
         "recursive-include docs *",
         "recursive-include example_workflows *.jpg *.json",
+        "recursive-include example_workflows/input *.png *.mp4 *.mp3",
         "include tests/fixtures/workflows/README.md",
         "recursive-include scripts *.md *.sh",
         "recursive-include tests *.json *.py",
@@ -342,6 +364,37 @@ def test_ci_requires_exact_sdist_and_python_module_membership():
     assert "ignored Claude worktree content leaked into sdist" in workflow
 
 
+def _workflows() -> dict[str, str]:
+    return {path.name: path.read_text() for path in sorted((REPO / ".github" / "workflows").glob("*.yml"))}
+
+
+def test_the_studio_workflow_runs_on_every_push_the_main_workflow_runs_on():
+    """A merge to main ran the unit jobs and skipped the Studio checks."""
+    triggers = {}
+    for name in ("ci.yml", "studio.yml"):
+        # YAML 1.1 reads the bare key `on` as the boolean true.
+        loaded = yaml.safe_load(_workflows()[name])
+        triggers[name] = loaded.get("on", loaded.get(True))
+    assert triggers["studio.yml"]["push"]["branches"] == triggers["ci.yml"]["push"]["branches"]
+    assert "main" in triggers["studio.yml"]["push"]["branches"]
+    assert "pull_request" in triggers["studio.yml"]
+
+
+def test_every_action_is_pinned_to_one_commit_with_its_version_beside_it():
+    """One workflow held an older revision of an action than the rest, with no
+    version beside it to show the difference."""
+    revisions: dict[str, set[str]] = {}
+    for name, text in _workflows().items():
+        for line in text.splitlines():
+            if "uses:" not in line:
+                continue
+            match = re.fullmatch(r"\s*-?\s*uses: ([\w./-]+)@([0-9a-f]{40}) # (v\d+\.\d+\.\d+)", line)
+            assert match, f"{name}: {line.strip()}"
+            revisions.setdefault(match[1], set()).add(f"{match[2]} {match[3]}")
+    assert revisions
+    assert {action: len(pins) for action, pins in revisions.items() if len(pins) != 1} == {}
+
+
 def test_repository_tool_caches_are_ignored():
     ignored = set((REPO / ".gitignore").read_text().splitlines())
     assert {".venv/", ".mypy_cache/", ".hypothesis/"} <= ignored
@@ -350,11 +403,31 @@ def test_repository_tool_caches_are_ignored():
 def test_ci_uses_production_torch_build_for_fake_cuda_contracts():
     workflow = (REPO / ".github" / "workflows" / "ci.yml").read_text()
     setup = (REPO / "scripts" / "setup_env.sh").read_text()
-    requirement = "torch==2.12.0 --index-url https://download.pytorch.org/whl/cu132"
+    requirement = "torch==2.15.0 --index-url https://download.pytorch.org/whl/cu132"
 
-    assert f"pip install --no-cache-dir {requirement}" in workflow
-    assert requirement in setup
-    assert '("2.12.0+cu132", "13.2", False)' in workflow
+    # Setup and both unit jobs request torch 2.15.0 from the cu132 index.
+    # The unit jobs also verify the loaded torch build and CUDA version.
+    assert workflow.count(f"pip install --no-cache-dir {requirement}") == 2
+    assert 'TORCH_PIN="2.15.0"' in setup
+    assert '"torch==$TORCH_PIN" --index-url https://download.pytorch.org/whl/cu132' in setup
+    assert workflow.count('("2.15.0+cu132", "13.2", False)') == 2
+    jobs = yaml.safe_load(workflow)["jobs"]
+    for name in ("lint-and-unit", "lint-and-unit-arm64"):
+        steps = jobs[name]["steps"]
+        install, = [step for step in steps if step.get("name") == "Install (pinned CUDA-linked torch + pinned monarch)"]
+        suite, = [step for step in steps if step.get("name") == "pytest (no-GPU unit suite)"]
+        assert "if" not in install and "if" not in suite
+        assert steps.index(install) < steps.index(suite)
+        commands = install["run"].splitlines()
+        install_at = commands.index(f"pip install --no-cache-dir {requirement}")
+        verify_at = commands.index(
+            "python -c 'import torch; actual = (torch.__version__, torch.version.cuda, torch.cuda.is_available()); "
+            'assert actual == ("2.15.0+cu132", "13.2", False), actual\''
+        )
+        assert install_at < commands.index("python tools/check_dependencies.py") < verify_at
+        assert suite["run"].strip() == "bash scripts/test_cpu.sh"
+    assert not re.search(r"torch==(?!2\.15\.0\b)\d", workflow + setup)
+    assert "2.12" not in workflow
     assert "python tools/check_dependencies.py" in workflow
     assert "python -m pip check" not in workflow
     assert "Install (pinned CUDA-linked torch + pinned monarch)" in workflow
@@ -423,6 +496,27 @@ def test_comfy_canary_runs_the_seam_behavioral_contracts():
     ).read_text(), "the seam suite must ship in the reviewable source distribution"
 
 
+def test_comfy_canary_runs_every_check_after_an_earlier_failure():
+    """One red check must hide none after it. When ComfyUI 0.47.0 turned the
+    release entry red at its seam step, about fifty later checks never ran,
+    and a red comfy-kitchen step on master hid the three checks after it.
+    Every step after Install runs once Install has passed, unless the run was
+    cancelled, and no step turns a failure green, so the job still ends red
+    when any step failed."""
+    workflow = yaml.safe_load((REPO / ".github" / "workflows" / "comfy-canary.yml").read_text())
+    job = workflow["jobs"]["import-against-comfy"]
+    steps = job["steps"]
+    install = [step.get("name") for step in steps].index("Install")
+    assert steps[install].get("id") == "install"
+    checks = steps[install + 1:]
+    assert len(checks) >= 50
+    unguarded = [step["name"] for step in checks
+                 if step.get("if") != "${{ !cancelled() && steps.install.outcome == 'success' }}"]
+    assert not unguarded, f"these checks would not run after an earlier failure: {unguarded}"
+    assert "continue-on-error" not in job
+    assert not [step.get("name") for step in steps if "continue-on-error" in step]
+
+
 def test_public_source_has_no_hardware_route():
     workflows = REPO / ".github" / "workflows"
     assert not (workflows / "hardware-smoke.yml").exists()
@@ -460,7 +554,7 @@ def test_torchmonarch_canary_is_read_only_artifacted_and_never_auto_bumps():
     assert 'pip install --upgrade torchmonarch' in workflow
     assert "--pre" not in workflow
     assert workflow.count("dgxm-torchmonarch-canary") >= 2
-    assert "tests/fixtures/torchmonarch_pin_0_7_0.json" in workflow
+    assert "tests/fixtures/torchmonarch_pin_0_8_0.json" in workflow
     assert "snapshot --output \"$ARTIFACTS/pin.json\"" in workflow
     assert "snapshot --output \"$ARTIFACTS/latest.json\"" in workflow
     assert "latest-vs-pin-report.md" in workflow
@@ -477,7 +571,6 @@ def test_torchmonarch_canary_is_read_only_artifacted_and_never_auto_bumps():
     assert (REPO / "src" / "dgx_monarch" / "monarch_surface.py").is_file()
     assert (REPO / "src" / "dgx_monarch" / "monarch_surface_report.py").is_file()
     assert (REPO / "tests" / "canary" / "monarch_surface_canary.py").is_file()
-    assert (REPO / "tests" / "fixtures" / "torchmonarch_pin_0_7_0.json").is_file()
 
 
 def test_torchmonarch_probe_surfaces_are_carried_by_sdist_patterns():
@@ -554,8 +647,10 @@ def test_torchmonarch_canary_gate_reports_all_failed_or_missing_stages():
 
 def test_header_accepts_alignment_padded_layouts(tmp_path):
     """Producers may pad between and after tensors; overlap stays a hard error.
-    Strict contiguity would refuse legal files outright, because a structural
-    header error never falls back to the stock loader."""
+    The reference safetensors reader refuses such a gap and trailing bytes, but
+    ComfyUI's own loader (the one a DynamicVRAM process takes) accepts both, so
+    strict contiguity would refuse files stock ComfyUI loads, because a
+    structural header error never falls back to the stock loader."""
     import json
     import struct
 

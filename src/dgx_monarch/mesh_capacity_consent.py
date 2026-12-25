@@ -1,6 +1,8 @@
 """Capacity-rescue consent constants and the dispatch binding they carry."""
 from __future__ import annotations
 
+from .restart_words import RESTART
+
 # The third authority a sample can carry, and the weakest of the three: an
 # operator's capacity-rescue consent. It authorizes residency for one dispatch
 # and nothing else: never an identity verdict, vouching, or a
@@ -66,8 +68,8 @@ def assert_capacity_consent_grant(
             f"{grant.get('consent_contract')!r}, and this worker runs "
             f"{__version__} under contract {CAPACITY_CONSENT_CONTRACT}: the "
             "driver and the Worker service disagree about what a consent "
-            "authorizes, so nothing was loaded. Restart the Worker service "
-            "(`dgxm restart`), then restart ComfyUI and queue the render again")
+            f"authorizes, so nothing was loaded. To fix it, {RESTART}, "
+            "restart ComfyUI and queue the render again")
     wire = consent_pending.grant_from_wire(grant.get("consent"))
     if wire is None or wire.kind != KIND_RESCUE_SLAB:
         raise RuntimeError(

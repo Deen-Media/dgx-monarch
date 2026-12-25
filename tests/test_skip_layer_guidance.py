@@ -245,9 +245,11 @@ def test_the_reason_precedence_is_dual_model_then_cfg_then_family():
 
 def test_the_cfg_remedy_names_only_the_topologies_that_keep_the_skip_on_the_family():
     honouring = _reason(cfg=2, family="moss_image", family_honours=True)
-    assert honouring.endswith("set the Init topology to auto, uly2, ring2, dp2 or single to keep the skip.")
+    assert honouring.endswith("set the Init topology to auto, uly2, ring2, dp2 or single to keep the skip "
+                              "(for a batch of one, single needs mode=local with gpus_per_host=1).")
     other = _reason(cfg=2)
-    assert other.endswith("set the Init topology to dp2 or single to keep the skip.")
+    assert other.endswith("set the Init topology to dp2 or single to keep the skip "
+                          "(for a batch of one, single needs mode=local with gpus_per_host=1).")
     assert "uly2" not in other and "auto" not in other
 
 
@@ -301,7 +303,7 @@ def test_the_driver_offers_a_non_honouring_family_only_dp2_or_single_on_cfg(snif
     with pytest.raises(UnsupportedModelError) as caught:
         preflight.preflight_skip_layer_guidance(_skipping(), topology_from_preset(preset, 2), {})
     text = _class_p(caught.value, 126)
-    assert "set the Init topology to dp2 or single to keep the skip." in text
+    assert "set the Init topology to dp2 or single to keep the skip (for a batch of one, single needs " in text
     assert "uly2" not in text
 
 

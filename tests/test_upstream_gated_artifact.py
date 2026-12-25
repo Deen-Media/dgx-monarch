@@ -189,15 +189,43 @@ def test_a_forced_family_override_cannot_walk_past_the_gate(models, monkeypatch)
 
     A forced family names which adapter re-expresses the math. It cannot supply
     a forward this release does not carry, and this gate keeps the host alive,
-    so no override may bypass it.
+    so no override may bypass it. Both production override readers must observe
+    the actual forced inputs entering the production calls while rejecting the
+    auto and miskeyed controls.
     """
-    text = _driver_refusal(models, monkeypatch, models.l2p,
-                           worker_args={"family_adapter": "chroma"})
+    # Auto / miskeyed controls must read as None (not forced) under the real readers.
+    assert family_select.override_from_worker_args({"family_adapter": "chroma"}) is None
+    assert family_select.override_for_worker(_worker(family_override="chroma")) is None
+
+    # Capture the actual mesh and worker entering the production entry points and
+    # evaluate their overrides through the real production readers.
+    observed_driver_overrides: list[str | None] = []
+    observed_worker_overrides: list[str | None] = []
+    real_load = DGXMonarchUNETLoader.load
+    real_ensure = store_fsdp.ensure
+
+    def spy_load(self, mesh, unet_name, *args, **kwargs):
+        observed_driver_overrides.append(family_select.override_from_worker_args(mesh.worker_args))
+        return real_load(self, mesh, unet_name, *args, **kwargs)
+
+    def spy_ensure(worker, unet_name, options, loras, *args, **kwargs):
+        observed_worker_overrides.append(family_select.override_for_worker(worker))
+        return real_ensure(worker, unet_name, options, loras, *args, **kwargs)
+
+    monkeypatch.setattr(DGXMonarchUNETLoader, "load", spy_load)
+    monkeypatch.setattr(store_fsdp, "ensure", spy_ensure)
+
+    forced_args = {family_select.WORKER_ARG_KEY: "chroma"}
+    text = _driver_refusal(models, monkeypatch, models.l2p, worker_args=forced_args)
     assert "local_decoder" in text
-    worker = _worker(family_override="chroma")
+    assert observed_driver_overrides == ["chroma"]
+
+    worker = _worker()
+    worker.store.family_override = "chroma"
     with pytest.raises(UnsupportedModelError):
-        store_fsdp.ensure(worker, models.l2p, {"family_adapter": "chroma"}, [])
+        store_fsdp.ensure(worker, models.l2p, forced_args, [])
     assert worker.store.calls == []
+    assert observed_worker_overrides == ["chroma"]
 
 
 def test_the_gate_answers_before_the_comfy_managed_policy_card(models, monkeypatch):

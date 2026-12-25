@@ -161,6 +161,18 @@ def test_every_example_config_key_reaches_the_loader():
     assert {"sol_kernels", "mem_floor_gib", "video_timeout_s", "toggles"} <= set(data)
 
 
+def test_the_example_config_says_what_an_absent_template_folder_does(tmp_path):
+    # Its comment promised a skip, while a missing folder fails the conversion
+    # and leaves the matrix without cells.
+    from benchmark.sweep import convert
+
+    text = (REPO / "benchmark" / "sweep" / "sweep.example.toml").read_text()
+    comment = " ".join(line.lstrip("# ") for line in
+                       text.split("template_dirs =")[0].splitlines()[-4:])
+    _graphs, failed = convert.convert_dir([tmp_path / "gone"], tmp_path / "graphs", lambda _node: [])
+    assert failed and "A missing one is a failure" in comment and "skipped" not in comment
+
+
 def test_the_example_config_reaches_every_committed_template():
     # A template dir the config leaves out is never read, and a LoRA template
     # with no entry runs its lora-off cell only: both cut the sweep down in
@@ -252,6 +264,27 @@ def test_cell_ids_are_stable_and_unmatched_files_are_reported(tmp_path):
     assert "stray_bf16.safetensors" in unmatched
 
 
+def test_the_upstream_refusal_is_the_configured_comfy_checkouts(tmp_path):
+    """A cell's upstream refusal is the gate's answer for the ComfyUI the sweep drives,
+    not for this process. SenseNova's two top-level keys beside six layers under net.
+    and an fp8 layer at the top level whose scale nothing records: refused where that
+    checkout keeps the file whole (the release rule), passed where it strips net."""
+    from dgx_monarch.stock_prefix_drift import SENSENOVA_KEYS
+    from stock_prefix_checkouts import MASTER, RELEASE, write_checkout
+
+    config = _rig(tmp_path)
+    tensors = {key: torch.zeros(2, 2) for key in (*FAMILY_KEYS["krea2"], *SENSENOVA_KEYS,
+                                                  *(f"net.blocks.{i}.weight" for i in range(6)))}
+    tensors["fm_modules.extra.weight"] = torch.zeros(2, 2, dtype=torch.float8_e4m3fn)
+    tensors["fm_modules.extra.weight_scale"] = torch.ones(2)
+    name = "krea2_raw_bf16.safetensors"
+    save_file(tensors, str(config["model_dir"] / name))
+    for text, refused in ((RELEASE, True), (MASTER, False)):
+        write_checkout(config["comfy_dir"], text)
+        cells, _pruned, _unmatched = matrix.build_cells(config)
+        assert {cell["upstream_refusal"] for cell in cells if name in cell["unets"].values()} == {refused}
+
+
 def test_reference_specs_name_a_bar_and_a_source(tmp_path):
     cells, _pruned, _unmatched = matrix.build_cells(_rig(tmp_path))
     assert _pick(cells, "krea2", "uly2+fsdp", artifact_quant="bf16")["reference"] == {
@@ -318,8 +351,8 @@ def test_every_untagged_refusal_the_runtime_raises_is_recognised():
     assert len(denials) >= 5
     texts = [*denials,
              "automatic FSDP Gate context/ledger lookup failed",
-             "automatic FSDP execution is unavailable for a dual-model request "
-             "because the clean-reload Gate proves one model only",
+             "automatic FSDP execution is unavailable for a dual-model request: "
+             "the FSDP clean-reload proof reloads one model slot, not both",
              "explicit topology preset 'dp2' on world 2 preserves its literal "
              "model-parallel degree and therefore leaves dp2, but latent batch 1 "
              "is not divisible by 2.",
@@ -461,6 +494,28 @@ def test_a_dp_cell_whose_batch_does_not_split_takes_the_class_the_driver_raises(
     assert split["batch_toggled"] and split["label"] == "render"
 
 
+def test_the_hoisted_batch_check_runs_the_drivers_preflight_with_the_loaders_id(
+        tmp_path, monkeypatch):
+    # The driver's check prices only the samplers that take the calling
+    # loader's model, so the mirror must pass the loader's node id; without it
+    # the check makes no claim and the fallback alone would label the cell.
+    calls: list[tuple] = []
+    real = matrix.preflight_graph_batch_divides_dp
+
+    def spy(mesh, graph, loader_id=None):
+        calls.append((loader_id, graph.get(str(loader_id), {}).get("class_type")))
+        return real(mesh, graph, loader_id)
+
+    monkeypatch.setattr(matrix, "preflight_graph_batch_divides_dp", spy)
+    config = _rig(tmp_path)
+    config.update(image_presets=["dp2"], video_presets=["auto"])
+    cells, _pruned, _unmatched = matrix.build_cells(config)
+    hoisted = _pick(cells, "krea2", "dp2", artifact_quant="bf16", batch="1")
+    assert (hoisted["label"], hoisted["basis"]) == ("refuse:P", "guard")
+    assert ("2", "DGXMonarchUNETLoader") in calls
+    assert all(loader_id is not None for loader_id, _class in calls)
+
+
 def test_the_adapter_refuses_at_the_load_before_the_cfg_one_shortcut(tmp_path):
     # A family with no cfg-parallel support refuses when the worker binds its
     # adapter; the cfg 1.0 wrapper only trips later, at the sampler.
@@ -491,9 +546,16 @@ def test_an_auto_row_that_cannot_resolve_labels_rather_than_aborting(tmp_path):
     config = _rig(tmp_path)
     config["world"] = 4
     # Keep the tiny graph and switch only its header signature to Chroma bf16,
-    # whose auto row at 1 MP is cfg2. At world 4 that row cannot fold its spare
-    # ranks, so auto refuses, and the matrix must label that refusal.
+    # whose auto row at 1 MP is cfg2 for a prompt pair of different text rows,
+    # so the graph carries two different prompts. At world 4 that row cannot
+    # fold its spare ranks, so auto refuses, and the matrix must label that refusal.
     _checkpoint(config["model_dir"], "krea2_raw_bf16.safetensors", "chroma")
+    path = config["out_dir"] / "graphs" / "krea2.json"
+    graph = json.loads(path.read_text())
+    graph["6"] = {"class_type": "CLIPTextEncode", "inputs": {"text": "a red fox in snow"}}
+    graph["7"] = {"class_type": "CLIPTextEncode", "inputs": {"text": "blurry"}}
+    graph["4"]["inputs"].update(positive=["6", 0], negative=["7", 0])
+    path.write_text(json.dumps(graph))
     cells, _pruned, _unmatched = matrix.build_cells(config)
     auto = [cell for cell in cells if cell["preset"] == "auto" and cell["template"] == "krea2"
             and cell["session"] == "cluster"]
@@ -533,19 +595,40 @@ def test_text_encoder_loader_classes_pin_against_the_artifact_manifest_widgets()
 def test_resident_text_encoder_gib_reads_every_clip_loader_widget(tmp_path):
     te_dir = tmp_path / "comfy" / "models" / "text_encoders"
     te_dir.mkdir(parents=True)
-    (te_dir / "clip_l.safetensors").write_bytes(b"x" * 2**20)
-    (te_dir / "t5xxl.safetensors").write_bytes(b"x" * 2**20)
-    graph = {
+    clip_l = te_dir / "clip_l.safetensors"
+    t5xxl = te_dir / "t5xxl.safetensors"
+    # Sparse unequal GiB-scale files so neither (0.0), first (0.3), second (0.5),
+    # and both (0.8) produce four distinct 0.1-GiB rounded totals.
+    with clip_l.open("wb") as fh:
+        fh.truncate(int(0.3 * 2**30))
+    with t5xxl.open("wb") as fh:
+        fh.truncate(int(0.5 * 2**30))
+
+    both_graph = {
         "1": {"class_type": "DualCLIPLoader",
               "inputs": {"clip_name1": "clip_l.safetensors", "clip_name2": "t5xxl.safetensors"}},
         "2": {"class_type": "CLIPVisionLoader", "inputs": {"clip_name": "clip_l.safetensors"}},
     }
-    # The DualCLIPLoader's two files count; the CLIPVisionLoader is not priced.
-    assert matrix.resident_text_encoder_gib(graph, tmp_path / "comfy") == \
-        round(2 * 2**20 / 2**30, 1)
-    # A name the folder does not hold prices as absent, never guessed.
+    first_only = {
+        "1": {"class_type": "DualCLIPLoader",
+              "inputs": {"clip_name1": "clip_l.safetensors", "clip_name2": "nowhere.safetensors"}},
+    }
+    second_only = {
+        "1": {"class_type": "DualCLIPLoader",
+              "inputs": {"clip_name1": "nowhere.safetensors", "clip_name2": "t5xxl.safetensors"}},
+    }
+    vision_only = {"1": {"class_type": "CLIPVisionLoader", "inputs": {"clip_name": "clip_l.safetensors"}}}
     missing = {"1": {"class_type": "CLIPLoader", "inputs": {"clip_name": "nowhere.safetensors"}}}
-    assert matrix.resident_text_encoder_gib(missing, tmp_path / "comfy") == 0.0
+
+    got_none = matrix.resident_text_encoder_gib(missing, tmp_path / "comfy")
+    got_first = matrix.resident_text_encoder_gib(first_only, tmp_path / "comfy")
+    got_second = matrix.resident_text_encoder_gib(second_only, tmp_path / "comfy")
+    got_both = matrix.resident_text_encoder_gib(both_graph, tmp_path / "comfy")
+    got_vision = matrix.resident_text_encoder_gib(vision_only, tmp_path / "comfy")
+
+    assert (got_none, got_first, got_second, got_both) == (0.0, 0.3, 0.5, 0.8)
+    assert len({got_none, got_first, got_second, got_both}) == 4
+    assert got_vision == 0.0
 
 
 def test_a_local_cell_prices_the_resident_text_encoder():
@@ -867,6 +950,14 @@ def test_kernels_that_resolve_to_one_collapse_to_one_cell(tmp_path):
     assert all(cell["reference"].get("cell", next(iter(ids))) in ids for cell in cells)
 
 
+def _template_pair(graph: dict) -> None:
+    """Wire the template's prompt and negative, two texts of different rows:
+    since 2026-11-24 Krea2's cfg2 row 15 grants no other pair."""
+    graph["8"] = {"class_type": "CLIPTextEncode", "inputs": {"text": "a red fox in snow"}}
+    graph["9"] = {"class_type": "CLIPTextEncode", "inputs": {"text": ""}}
+    graph["4"]["inputs"].update(positive=["8", 0], negative=["9", 0])
+
+
 def _krea2_fp8_square(config: dict, stem: str, graph: dict, side: int = 1536) -> None:
     """Write ``graph`` at ``side`` square beside a krea2 FP8 checkpoint."""
     _checkpoint(config["model_dir"], "krea2_raw_fp8_scaled.safetensors", "krea2",
@@ -915,6 +1006,7 @@ def _krea2_bf16_square(config: dict, stem: str, unet: str, merge_record: bool,
     graph = _graph(unet, cfg=1.5)
     graph["3"] = {"class_type": "EmptySD3LatentImage",
                   "inputs": {"width": side, "height": side, "batch_size": 1}}
+    _template_pair(graph)
     (config["out_dir"] / "graphs" / f"{stem}.json").write_text(json.dumps(graph))
 
 
@@ -939,7 +1031,7 @@ def test_a_kroma_auto_cell_resolves_the_ulysses_row_the_runtime_takes(tmp_path, 
 
 
 def test_a_sampler_custom_cfg_pp_graph_keeps_the_cfg_one_skip_under_auto(tmp_path):
-    # Sampler Custom (DGX Monarch) takes a SAMPLER object with no name, so its
+    # The driver does not read Sampler Custom's sampling function, so its
     # latent stays untagged and auto keeps the CFG-1 skip, even when the stock
     # KSamplerSelect feeding it names a cfg++ sampler. The sweep reads the name
     # off KSamplerSelect, so its auto label must not take that name as the tag.
@@ -975,19 +1067,46 @@ def test_a_sampler_custom_cfg_pp_graph_keeps_the_cfg_one_skip_under_auto(tmp_pat
 
 def test_the_auto_tagging_samplers_match_the_nodes_that_tag():
     # The sweep's set must name exactly the node classes whose sample call
-    # hands sampler_latent a sampler name. Sampler Custom passes None.
-    tagging, untagged = set(), set()
+    # hands sampler_latent a sampler name. Sampler Custom passes None. Every
+    # call also hands it the pair tag (cfg_pair), which the sweep predicts
+    # with auto_pair_differs, the UltraTex views tag (adapters/flux_views), and
+    # the sequence-refused tag (nodes/reference_preflight), which no sweep cell
+    # carries: no shipped template on a family with a pair-scoped cfg2 row has
+    # a text mask or reference latents.
+    tagging, untagged, pairless = set(), set(), set()
     for path in sorted((REPO / "src" / "dgx_monarch" / "nodes").glob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for klass in (node for node in tree.body if isinstance(node, ast.ClassDef)):
             for call in ast.walk(klass):
                 if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) \
-                        and call.func.id == "sampler_latent" and len(call.args) == 2:
+                        and call.func.id == "sampler_latent":
                     named = not (isinstance(call.args[1], ast.Constant)
                                  and call.args[1].value is None)
                     (tagging if named else untagged).add(klass.name)
+                    if len(call.args) != 5:
+                        pairless.add(klass.name)
     assert tagging == set(matrix.UNCOND_TAGGING_SAMPLERS)
     assert untagged == {"DGXMonarchSamplerCustom"}
+    assert not pairless, (f"sampler_latent called without the pair, views and sequence tags in "
+                          f"{sorted(pairless)}")
+
+
+def test_the_sweep_predicts_the_pair_tag_from_the_prompt_texts():
+    assert matrix.auto_pair_differs({"prompts": {"positive": "a cat", "negative": "blurry"}})
+    assert not matrix.auto_pair_differs({"prompts": {"positive": "blurry", "negative": "blurry"}})
+    # An unresolved pair is no pair at all (prompt_texts), and reads untagged.
+    assert not matrix.auto_pair_differs({"prompts": {}})
+    # Token counts for a stream the tag reads decide: two texts of equal rows
+    # read as equal. Anima's counted stream is its T5 ids, not the Qwen3 rows
+    # the tag reads, so the texts stand in there; no Anima auto row has read
+    # the tag since row 47 was withdrawn (2026-11-10).
+    facts = {"prompts": {"positive": "a cat", "negative": "a dog"}}
+    assert not matrix.auto_pair_differs(
+        facts, {"family": "chroma", "text_tokens": {"positive": 7, "negative": 7}})
+    assert matrix.auto_pair_differs(
+        facts, {"family": "chroma", "text_tokens": {"positive": 7, "negative": 9}})
+    assert matrix.auto_pair_differs(
+        facts, {"family": "anima", "text_tokens": {"positive": 7, "negative": 7}})
 
 
 def test_an_artifact_groups_array_names_the_base_loaders_extras(tmp_path):
@@ -2307,28 +2426,39 @@ def test_the_pin_read_takes_comfys_config_tensors_through_the_runtime_reader(tmp
     assert sorted(pin.label for pin in pins.values()) == [
         "comfy_kitchen_int8", "comfy_kitchen_int8", "comfy_kitchen_sol tau=0.7"]
     assert not [key for key in pins if "norm" in key]
-    # The rig's GPUs bind both kernels, which a render on one GPU reads.
+    # The rig's GPUs bind every kernel ComfyUI 0.48.0 knows, which a render on one GPU reads.
     assert all(pin.bound and not pin.cleared for pin in pins.values())
     assert matrix.checkpoint_pins([tmp_path / "missing.safetensors"]) == {}
 
 
-@pytest.mark.parametrize(("tensor", "reason"), [
-    (torch.tensor(list(b"not json"), dtype=torch.uint8), "is not JSON"),
-    (_config_tensor([5, PIN_INT8]), "not an object ahead of every kernel"),
-    (_config_tensor(None), "not an object ahead of every kernel"),
-    (_config_tensor("comfy_kitchen_int8"), "not an object ahead of every kernel"),
+@pytest.mark.parametrize(("tensor", "reason", "binds_spark"), [
+    (torch.tensor(list(b"not json"), dtype=torch.uint8), "is not JSON", None),
+    (_config_tensor([5, PIN_INT8]), "not an object ahead of every kernel", None),
+    (_config_tensor(None), "not an object ahead of every kernel", None),
+    (_config_tensor("comfy_kitchen_int8"), "not an object ahead of every kernel", None),
+    # Stock 0.48+ refuses unless 0 < keep_percent < 100, so both ends refuse.
+    (_config_tensor({"attention": "comfy_kitchen_spark", "keep_percent": 0}),
+     "or a spark share not between 0 and 100", True),
+    (_config_tensor({"attention": "comfy_kitchen_spark", "keep_percent": 100}),
+     "or a spark share not between 0 and 100", True),
+    # Without target ComfyUI evidence a spark config cannot be predicted.
+    (_config_tensor({"attention": "comfy_kitchen_spark", "keep_percent": 30}),
+     "target ComfyUI spark support is unavailable", None),
     (torch.tensor(list(json.dumps(PIN_INT8).encode()), dtype=torch.int8),
-     "is I8, not the uint8 JSON ComfyUI writes"),
+     "is I8, not the uint8 JSON ComfyUI writes", None),
 ])
-def test_a_pin_config_whose_load_the_matrix_cannot_predict_is_named(tmp_path, tensor, reason):
-    """ComfyUI's load raises on a config that is not JSON, and on an entry that
-    is not an object ahead of the kernel it binds, so no guard runs and no
-    label holds; ComfyUI writes uint8 alone, so another dtype is no config it
+def test_a_pin_config_whose_load_the_matrix_cannot_predict_is_named(
+        tmp_path, tensor, reason, binds_spark):
+    """ComfyUI's load raises on a config that is not JSON, on an entry that is
+    not an object ahead of the kernel it binds, and (0.48.0 and later) on a
+    spark share not between 0 and 100, so no guard runs and no label holds;
+    without target ComfyUI spark evidence a spark config is refused rather than
+    assumed modern; ComfyUI writes uint8 alone, so another dtype is no config it
     wrote."""
     path = tmp_path / "odd_int8.safetensors"
     _pinned_checkpoint(path, {}, extra={"blocks.0.attn.comfy_attention.config": tensor})
     with pytest.raises(matrix.PinConfigError, match=reason) as caught:
-        matrix.checkpoint_pins([path])
+        matrix.checkpoint_pins([path], binds_spark=binds_spark)
     assert "odd_int8.safetensors: blocks.0.attn.comfy_attention.config" in str(caught.value)
 
 
@@ -2353,18 +2483,19 @@ def test_a_checkpoint_comfy_cannot_load_drops_its_set_with_a_note(tmp_path):
     assert _local(cells, "plain")["label"] == "render"
 
 
-def test_a_pinned_checkpoint_refuses_class_k_wherever_its_pins_run(tmp_path):
+def test_a_pinned_checkpoint_refuses_class_k_wherever_its_pins_run_off_one_gpu(tmp_path):
     """Without sequence parallelism a pinned approximate kernel runs as on one
-    GPU, so the worker's guard refuses class K under the Sol-Attn waiver on
-    single (alone, reading the binding), cfg2, dp2, cfg2+fsdp and dp2+fsdp."""
+    GPU. On one GPU the checkpoint's own pins run as stock runs them and ask
+    nothing; on cfg2, dp2, cfg2+fsdp and dp2+fsdp the worker's guard refuses
+    class K under the Sol-Attn waiver."""
     config = _pinned_int8(tmp_path)
     config.update(toggles={"auto_gate": ["off"]},
                   toggle_presets={"auto_gate": ["cfg2+fsdp", "dp2+fsdp"]})
     cells, _pruned, _unmatched = matrix.build_cells(config)
     guard = "sol_attn:checkpoint_pin"
     local = _local(cells, "pinned")
-    assert (local["preset"], local["label"], local["basis"]) == ("single", "refuse:K", "header")
-    assert (local["waiver"], local["waiver_guards"]) == (True, [guard])
+    assert (local["preset"], local["label"], local["basis"]) == ("single", "render", "guard")
+    assert (local["waiver"], local["waiver_guards"]) == (False, [])
     assert local["checkpoint_pins"] == {"comfy_kitchen_int8": 2}
     for preset in ("cfg2", "dp2"):
         cell = _pick(cells, "pinned", preset)
@@ -2424,21 +2555,28 @@ def test_an_unpinned_int8_checkpoint_keeps_its_numeric_bar(tmp_path):
                                      "bar": "step-nrms", "probe_steps": 1}, preset
 
 
-def test_a_pinned_bf16_checkpoint_meets_the_fsdp_launch_contract_first(tmp_path):
-    """The FSDP shard build of a bf16 file would clear its pins, but a header
-    that pins one never reaches it: the uint8 config tensors leave the launch
-    precision unproven, and the launch contract refuses class P above the pin
-    rule. Its resident cells still meet the pin guard."""
+def test_a_pinned_bf16_checkpoint_reaches_the_fsdp_shard_build_which_clears_its_pins(tmp_path):
+    """The launch check does not count the uint8 config tensors, so a bf16 header
+    that pins proves bf16 and reaches the shard build, which clears its pins: the
+    cell answers as the same file without pins does. Its resident cells still meet
+    the pin guard."""
     config = _pin_rig(tmp_path, {
         "pinnedbf": ({"blocks.0.attn": PIN_INT8}, torch.bfloat16),
         "plainbf": ({}, torch.bfloat16)})
     cells, _pruned, _unmatched = matrix.build_cells(config)
     assert _pick(cells, "pinnedbf", "cfg2")["label"] == "refuse:K"
     for preset in ("cfg2+fsdp", "dp2+fsdp"):
-        pinned = _pick(cells, "pinnedbf", preset)
-        assert (pinned["launch_quant"], pinned["label"], pinned["basis"]) == (
-            "unknown", "refuse:P", "guard"), preset
-        assert _pick(cells, "plainbf", preset)["launch_quant"] == "bf16", preset
+        pinned, plain = _pick(cells, "pinnedbf", preset), _pick(cells, "plainbf", preset)
+        assert pinned["launch_quant"] == plain["launch_quant"] == "bf16", preset
+        assert (pinned["label"], pinned["basis"]) == (plain["label"], plain["basis"]), preset
+    from dgx_monarch import attention_pins
+
+    pin = {"blocks.0.attn.comfy_attention": attention_pins.BlockPin("comfy_kitchen_int8", bound=True)}
+    summary = matrix.pin_summary(pin, matrix.topology_from_preset("cfg2+fsdp", 2), "bf16")
+    assert summary is not None and summary.public()["attention_pins_dropped"] == {
+        attention_pins.DROPPED_FSDP: 1}
+    kept = matrix.pin_summary(pin, matrix.topology_from_preset("cfg2+fsdp", 2), "int8")
+    assert kept is not None and kept.public()["attention_pins_ran"] is True  # the direct wrap keeps them
 
 
 @pytest.mark.parametrize(("sampler", "waivable"), [("euler", False), ("euler_cfg_pp", True)])
@@ -2460,10 +2598,13 @@ def test_a_pinned_cfg_cell_at_cfg_one_is_waivable_only_where_the_grant_renders(
         # Without the pins the same cell answers the cfg rule (or renders).
         plain = _pick(cells, "plain", preset, **over)["label"]
         assert plain == ("render" if waivable else "refuse:P"), preset
-    # dp2 and single run no cfg wrapper, so the grant renders there.
-    for cell in (_pick(cells, "pinned", "dp2"), _local(cells, "pinned")):
-        assert (cell["label"], cell["waiver"], cell["waiver_guards"]) == (
-            "refuse:K", True, [guard]), cell["preset"]
+    # dp2 runs no cfg wrapper, so the grant renders there; on one GPU the
+    # checkpoint's own pins ask nothing.
+    cell = _pick(cells, "pinned", "dp2")
+    assert (cell["label"], cell["waiver"], cell["waiver_guards"]) == ("refuse:K", True, [guard])
+    local = _local(cells, "pinned")
+    assert (local["label"], local["basis"], local["waiver"], local["waiver_guards"]) == (
+        "render", "guard", False, [])
 
 
 def test_a_sol_kernel_without_sequence_parallelism_refuses_class_p_before_the_pins(tmp_path):
@@ -2508,6 +2649,46 @@ def test_a_lora_that_pins_drops_its_lora_arm(tmp_path):
             and line.endswith("so the lora-on arm is dropped")]
     assert [cell for cell in cells if cell["template"] == "styled" and cell["loras"]]
     assert not [line for line in pruned if line.startswith("styled: ")]
+
+
+# A key set convert_lora prefixes whole, one of capacity_lora_bake's triggers.
+_CONTROL_LORA = {name: torch.zeros(1, 1) for name in (
+    "img_in.lora_A.weight", "single_blocks.0.norm.key_norm.scale")}
+_PIN_KEY = "blocks.0.attn.comfy_attention.config"
+
+
+@pytest.mark.parametrize(("key", "config", "extra", "keeps"), [
+    # ComfyUI resolves a LoRA's config key as the file spells it and skips one
+    # that names no module of the loaded model.
+    (_PIN_KEY, PIN_INT8, {}, True),
+    ("model.diffusion_model." + _PIN_KEY, PIN_INT8, {}, True),
+    ("diffusion_model.diffusion_model." + _PIN_KEY, PIN_INT8, {}, True),
+    # A control format whose every key ComfyUI prefixes: here the bare key counts.
+    (_PIN_KEY, PIN_INT8, _CONTROL_LORA, False),
+    ("diffusion_model." + _PIN_KEY, PIN_INT8, _CONTROL_LORA, True),
+    # Read by ComfyUI, so the arm goes: a pin, and a config that names no kernel,
+    # which takes the checkpoint's own pin away.
+    ("diffusion_model." + _PIN_KEY, PIN_INT8, {}, False),
+    ("diffusion_model." + _PIN_KEY, {}, {}, False),
+], ids=["bare", "model prefix", "prefix twice", "control format, bare",
+        "control format, prefixed", "pin", "no kernel"])
+def test_a_lora_pin_key_comfyui_never_reads_keeps_the_lora_arm(tmp_path, key, config, extra, keeps):
+    """Every key with the config ending used to drop the arm; the runtime counts
+    only those ComfyUI stages, so the matrix asks the same function."""
+    rig = _pinned_int8(tmp_path)
+    loras = rig["comfy_dir"] / "models" / "loras"
+    loras.mkdir(parents=True)
+    save_file({key: _config_tensor(config), **extra}, str(loras / "style.safetensors"))
+    assert matrix.pinning_loras(rig, ["style.safetensors"]) == ([] if keeps else ["style.safetensors"])
+    graph = _graph("plain_int8.safetensors")
+    graph["6"] = {"class_type": "DGXMonarchLoraLoader",
+                  "inputs": {"model": ["2", 0], "lora_name": "placeholder.safetensors",
+                             "strength_model": 0.8}}
+    (rig["out_dir"] / "graphs" / "styled.json").write_text(json.dumps(graph))
+    rig["loras"] = {"styled": ["style.safetensors"]}
+    cells, pruned, _unmatched = matrix.build_cells(rig)
+    assert bool([cell for cell in cells if cell["template"] == "styled" and cell["loras"]]) is keeps
+    assert bool([line for line in pruned if line.startswith("styled: style.safetensors pins")]) is not keeps
 
 
 @pytest.mark.parametrize("method", [["comfy_kitchen_int8"], {"attention": "comfy_kitchen_int8"}, 5],
@@ -2561,11 +2742,11 @@ def test_a_pinned_nvfp4_cell_on_cfg2_carries_no_shard_quant_waiver(tmp_path):
         cell = _pick(cells, "chromapin", preset, artifact_quant="nvfp4")
         assert (cell["label"], cell["waiver"]) == ("refuse:K", True), preset
         assert shard in cell["waiver_guards"] and pin not in cell["waiver_guards"], preset
-    # One GPU runs no shard bar, so the pin guard answers there and its grant renders.
+    # One GPU runs no shard bar, and the checkpoint's own pins ask nothing there.
     single = [cell for cell in cells if cell["template"] == "chromapin"
               and cell["session"] == "local" and "nvfp4" in cell["artifact_quant"]]
     assert [(cell["label"], cell["basis"], cell["waiver"], cell["waiver_guards"])
-            for cell in single] == [("refuse:K", "header", True, [pin])]
+            for cell in single] == [("render", "guard", False, [])]
     # The same cell without the pins keeps the shard-quant card, and the
     # unpinned bf16 artifact of the pinned template renders.
     plain = _pick(cells, "chromaplain", "cfg2", artifact_quant="nvfp4")
@@ -2871,3 +3052,172 @@ def test_ideogram4_refuses_a_ulysses_degree_that_does_not_divide_its_heads(tmp_p
     (graphs / "ig4.json").write_text(json.dumps(_graph("ideogram4_bf16.safetensors")))
     cells, _pruned, _unmatched = matrix.build_cells(pair)
     assert _pick(cells, "ig4", "uly2")["label"] == "render"
+
+
+def _write_comfy_attention_stub(comfy_dir: Path, *, with_spark: bool) -> None:
+    path = comfy_dir / "comfy" / "ldm" / "modules" / "attention.py"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sig = ("q, k, v, heads, *, tau=1.0, spark_topk_ratio=0.0, **kwargs"
+           if with_spark else "q, k, v, heads, *, tau=1.0, **kwargs")
+    path.write_text(f"def attention_comfy_kitchen_sol({sig}):\n    return None\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("share", [0, 30, 100, -5, 150])
+@pytest.mark.parametrize("with_sol", [False, True])
+def test_spark_pins_consult_target_comfy_capability_across_shares_and_fallback(
+        tmp_path, share, with_sol):
+    spark_entry = {"attention": "comfy_kitchen_spark", "keep_percent": share}
+    cfg = [spark_entry, {"attention": "comfy_kitchen_sol", "tau": 0.7}] if with_sol else spark_entry
+
+    # 1. Older ComfyUI (0.45-0.47): skips spark at every share, falls through to none or Sol.
+    old_cfg = _pin_rig(tmp_path / "old", {"target": ({"blocks.0.attn": cfg}, torch.int8),
+                                          "plain": ({}, torch.int8)})
+    _write_comfy_attention_stub(old_cfg["comfy_dir"], with_spark=False)
+    old_cells, old_pruned, _ = matrix.build_cells(old_cfg)
+    assert not [line for line in old_pruned if line.startswith("target: ")]
+    old_local = _local(old_cells, "target")
+    if with_sol:
+        assert old_local["checkpoint_pins"] == {"comfy_kitchen_sol tau=0.7": 1}
+        assert (_pick(old_cells, "target", "cfg2")["label"],
+                _pick(old_cells, "target", "cfg2")["waiver"],
+                _pick(old_cells, "target", "cfg2")["waiver_guards"]) == (
+            "refuse:K", True, ["sol_attn:checkpoint_pin"])
+        assert _pick(old_cells, "target", "uly2")["reference"]["bar"] == matrix.WAIVED_BAR
+    else:
+        assert old_local["checkpoint_pins"] == {}
+        assert _pick(old_cells, "target", "cfg2")["label"] == "render"
+        assert _pick(old_cells, "target", "uly2")["reference"]["bar"] == "step-nrms"
+
+    # 2. Supporting ComfyUI (0.48+): rejects endpoints/out-of-range, binds 30 unwaivable.
+    new_cfg = _pin_rig(tmp_path / "new", {"target": ({"blocks.0.attn": cfg}, torch.int8),
+                                          "plain": ({}, torch.int8)})
+    _write_comfy_attention_stub(new_cfg["comfy_dir"], with_spark=True)
+    new_cells, new_pruned, _ = matrix.build_cells(new_cfg)
+    if share == 30:
+        assert not [line for line in new_pruned if line.startswith("target: ")]
+        new_local = _local(new_cells, "target")
+        assert new_local["checkpoint_pins"] == {"comfy_kitchen_spark keep=30%": 1}
+        assert (_pick(new_cells, "target", "cfg2")["label"],
+                _pick(new_cells, "target", "cfg2")["waiver"],
+                _pick(new_cells, "target", "cfg2")["waiver_guards"]) == ("refuse:K", False, [])
+        assert _pick(new_cells, "target", "uly2")["reference"]["bar"] == matrix.WAIVED_BAR
+    else:
+        assert not [cell for cell in new_cells if cell["template"] == "target"]
+        assert any(line.startswith("target: ") and "spark share not between 0 and 100" in line
+                   for line in new_pruned)
+
+    # 3. Unavailable target evidence: refuses spark configs rather than assuming modern support.
+    unk_cfg = _pin_rig(tmp_path / "unk", {"target": ({"blocks.0.attn": cfg}, torch.int8),
+                                          "sol": ({"blocks.0.attn": PIN_INT8}, torch.int8)})
+    unk_cells, unk_pruned, _ = matrix.build_cells(unk_cfg)
+    assert not [cell for cell in unk_cells if cell["template"] == "target"]
+    assert any(line.startswith("target: ") and "target ComfyUI spark support is unavailable" in line
+               for line in unk_pruned)
+    assert _local(unk_cells, "sol")["checkpoint_pins"] == {"comfy_kitchen_int8": 1}
+
+
+def test_older_comfy_still_prunes_a_non_object_entry_after_skipped_spark(tmp_path):
+    old_cfg = _pin_rig(tmp_path / "old_bad", {
+        "bad": ({"blocks.0.attn": [{"attention": "comfy_kitchen_spark", "keep_percent": 30}, 5]}, torch.int8),
+        "plain": ({}, torch.int8),
+    })
+    _write_comfy_attention_stub(old_cfg["comfy_dir"], with_spark=False)
+    cells, pruned, _ = matrix.build_cells(old_cfg)
+    assert not [cell for cell in cells if cell["template"] == "bad"]
+    assert any(line.startswith("bad: ") and "not an object ahead of every kernel" in line for line in pruned)
+    assert _local(cells, "plain")["label"] == "render"
+
+
+def test_spark_matrix_matches_real_stock_comfy_loader_when_available(tmp_path):
+    """Compare matrix pruning, labels, refusals and bars directly against the real ComfyUI loader."""
+    from checkout_dir_helpers import optional_comfy_dir
+    from dgx_monarch import attention_pins
+    from module_location_helpers import from_checkout
+
+    comfy_dir = optional_comfy_dir(default=None)
+    if comfy_dir is None:
+        pytest.skip("no COMFYUI_DIR/COMFY_DIR set for stock loader comparison")
+    if not (comfy_dir / "comfy" / "ldm" / "modules" / "attention.py").is_file():
+        pytest.skip("configured ComfyUI directory lacks comfy/ldm/modules/attention.py")
+
+    def is_comfy_module(name: str) -> bool:
+        return name in ("folder_paths", "comfy") or name.startswith(("comfy.", "comfy_"))
+
+    preserved = {name: mod for name, mod in sys.modules.items() if is_comfy_module(name)}
+    for name in preserved:
+        sys.modules.pop(name, None)
+    original_path = list(sys.path)
+    original_argv = sys.argv
+    if str(comfy_dir) not in sys.path:
+        sys.path.insert(0, str(comfy_dir))
+    try:
+        sys.argv = ["pytest-spark-matrix", "--cpu"]
+        try:
+            options = pytest.importorskip("comfy.options")
+            options.enable_args_parsing()
+            stock_attention = pytest.importorskip("comfy.ldm.modules.attention")
+        finally:
+            sys.argv = original_argv
+        if not hasattr(stock_attention, "ComfyAttention"):
+            pytest.skip("configured ComfyUI lacks ComfyAttention")
+
+        stock_has_spark = attention_pins.comfy_supports_spark(comfy_dir)
+        assert stock_has_spark in (True, False)
+        assert attention_pins._comfy_binds_spark(stock_attention.ComfyAttention()) is stock_has_spark
+
+        kitchen = stock_attention.comfy_kitchen
+        saved_sol_available = kitchen.sol_attn_is_available
+        kitchen.sol_attn_is_available = lambda *_args, **_kwargs: True
+        try:
+            for idx, (share, with_sol) in enumerate(
+                (s, sol_flag) for s in (0, 30, 100, -5, 150, "20") for sol_flag in (False, True)
+            ):
+                spark_entry = {"attention": "comfy_kitchen_spark", "keep_percent": share}
+                cfg = [spark_entry, {"attention": "comfy_kitchen_sol", "tau": 0.7}] if with_sol else spark_entry
+                module = stock_attention.ComfyAttention()
+                state = {"config": _config_tensor(cfg)}
+                stock_failed = False
+                try:
+                    module._load_from_state_dict(state, "", {}, True, [], [], [])
+                except (ValueError, TypeError):
+                    stock_failed = True
+                stock_pin = None if stock_failed else attention_pins.block_pin(module)
+
+                rig = _pin_rig(tmp_path / f"case_{idx}", {"target": ({"blocks.0.attn": cfg}, torch.int8),
+                                                          "plain": ({}, torch.int8)})
+                rig["comfy_dir"] = comfy_dir
+                cells, pruned, _ = matrix.build_cells(rig)
+                pruned_target = any(line.startswith("target: ") for line in pruned)
+                assert pruned_target is stock_failed, (share, with_sol, stock_has_spark, pruned)
+                if stock_failed:
+                    assert not [cell for cell in cells if cell["template"] == "target"]
+                    continue
+                local = _local(cells, "target")
+                expected_pins = {stock_pin.label: 1} if stock_pin is not None else {}
+                assert local["checkpoint_pins"] == expected_pins, (share, with_sol, stock_pin)
+                if stock_pin is None:
+                    assert _pick(cells, "target", "cfg2")["label"] == "render"
+                    assert _pick(cells, "target", "uly2")["reference"] == {
+                        "kind": "cell", "cell": local["id"], "bar": "step-nrms", "probe_steps": 1}
+                elif stock_pin.kernel == attention_pins.SPARK:
+                    assert (_pick(cells, "target", "cfg2")["label"],
+                            _pick(cells, "target", "cfg2")["waiver"],
+                            _pick(cells, "target", "cfg2")["waiver_guards"]) == ("refuse:K", False, [])
+                    assert _pick(cells, "target", "uly2")["reference"] == {
+                        "kind": "cell", "cell": local["id"], "bar": matrix.WAIVED_BAR, "probe_steps": 1}
+                else:
+                    assert (_pick(cells, "target", "cfg2")["label"],
+                            _pick(cells, "target", "cfg2")["waiver"],
+                            _pick(cells, "target", "cfg2")["waiver_guards"]) == (
+                        "refuse:K", True, ["sol_attn:checkpoint_pin"])
+                    assert _pick(cells, "target", "uly2")["reference"] == {
+                        "kind": "cell", "cell": local["id"], "bar": matrix.WAIVED_BAR, "probe_steps": 1}
+        finally:
+            kitchen.sol_attn_is_available = saved_sol_available
+    finally:
+        gone = [name for name, mod in list(sys.modules.items())
+                if is_comfy_module(name) or from_checkout(mod, str(comfy_dir))]
+        for name in gone:
+            sys.modules.pop(name, None)
+        sys.modules.update(preserved)
+        sys.path[:] = original_path

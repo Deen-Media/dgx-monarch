@@ -3,8 +3,8 @@
   import type { Artifact, Job, Seeds, Telemetry, ReuseArtifact } from '../contracts';
   import type { FollowedJob } from '../jobTracker.svelte';
   import { isJobOutput } from '../jobFollow';
-  import { formatTime } from '../model';
-  import TelemetryCharts from '../components/TelemetryCharts.svelte';
+  import { recentStep } from '../recentOutputs';
+  import TelemetryPanel from '../components/TelemetryPanel.svelte';
   import Thumbnail from '../components/Thumbnail.svelte';
   import type { MetricSeries, Presentation } from '../telemetryHistory';
   import Viewer from '../components/Viewer.svelte';
@@ -13,11 +13,13 @@
     selected,
     comparison,
     artifacts,
+    omitted = 0,
     telemetry,
     history,
     presentation,
     driverState,
     connectionState,
+    serverTime = null,
     activeCount,
     job = null,
     working = false,
@@ -34,11 +36,15 @@
     selected: Artifact | null;
     comparison: Artifact | null;
     artifacts: Artifact[];
+    /** How many stored outputs, uploads and masks the snapshot's list leaves out. */
+    omitted?: number;
     telemetry: Telemetry;
     history: MetricSeries[];
     presentation?: Presentation;
     driverState?: string;
     connectionState: string;
+    /** The companion's time at the newest snapshot, which ages retained telemetry. */
+    serverTime?: number | null;
     /** Active or unresolved jobs, as Queue counts them. */
     activeCount: number;
     job?: FollowedJob | null;
@@ -53,7 +59,17 @@
     onconsent?: () => void;
   } = $props();
   // Uploads and masks have no job, and a live preview is a running job's approximate frame.
-  const outputs = $derived((artifacts ?? []).filter(isJobOutput).slice(0, 8));
+  const listed = $derived((artifacts ?? []).filter(isJobOutput));
+  const outputs = $derived(listed.slice(0, 8));
+  /** Left and Right on a tile select the previous or next output, as a click does, and take focus. */
+  function stepRecent(event: KeyboardEvent, index: number) {
+    const target = recentStep(event, index, outputs.length);
+    if (target === null) return;
+    event.preventDefault();
+    onselect(outputs[target]);
+    const tiles = (event.currentTarget as HTMLElement).parentElement?.children;
+    (tiles?.[target] as HTMLElement | undefined)?.focus();
+  }
 </script>
 
 <div class="workspace-center">
@@ -77,57 +93,31 @@
       >
     </div>
     <div class="recent-list">
-      {#each outputs as artifact (artifact.id)}<button
+      {#each outputs as artifact, index (artifact.id)}<button
           class:selected={selected?.id === artifact.id}
+          aria-pressed={selected?.id === artifact.id}
           title={artifact.filename ?? artifact.id}
           onclick={() => onselect(artifact)}
+          onkeydown={(event) => stepRecent(event, index)}
           ><span class="recent-thumb" aria-hidden="true"><Thumbnail {artifact} {client} /></span
           ><span>{artifact.intermediate ? 'Preview · ' : ''}{artifact.filename ?? artifact.id}</span
           ></button
         >{/each}{#if !outputs.length}<span class="muted">Completed outputs will appear here.</span
         >{/if}
     </div>
+    {#if listed.length > outputs.length}<p class="muted">
+        Showing {outputs.length} of {omitted ? 'at least ' : ''}{listed.length} outputs. Press View gallery
+        to see more.
+      </p>{/if}
   </div>
 </div>
-{#if showTelemetry}<aside class="telemetry-panel" id="studio-telemetry">
-    <div class="panel-title">
-      <h2>Spark telemetry</h2>
-    </div>
-    <div class="sample-state">
-      <span class="status-dot" class:healthy={connectionState === 'connected'}
-      ></span>{telemetry?.state === 'connected'
-        ? 'Latest sample'
-        : telemetry?.observed_at
-          ? 'Last known sample'
-          : 'No telemetry sample'}<small
-        >{telemetry?.observed_at ? formatTime(telemetry.observed_at) : 'Not sampled'} · {telemetry?.state ??
-          'unknown'}</small
-      >
-    </div>
-    <div class="telemetry-summary">
-      <span>Active or unresolved jobs</span><strong>{activeCount}</strong><span>Driver</span><strong
-        class="text-small">{driverState ?? 'unknown'}</strong
-      >
-      <!-- This tab's job, never the driver's global render block. -->
-      <span>{job && !job.own ? 'Newest active job' : "This tab's job"}</span><strong
-        class="text-small">{job?.headline ?? 'None'}</strong
-      >
-    </div>
-    <TelemetryCharts {history} {presentation} />
-    <details>
-      <summary>Authoritative host sample</summary>
-      <pre>{JSON.stringify(telemetry ?? {}, null, 2)}</pre>
-    </details>
-    <div class="memory-legend">
-      <span><i style="background:#22d3ee"></i>GPU</span><span
-        ><i style="background:#34d399"></i>Slab</span
-      ><span><i style="background:#fb923c"></i>Retained pool</span><span
-        ><i style="background:#c084fc"></i>Anonymous</span
-      ><span><i style="background:#64748b"></i>Other</span><span
-        ><i style="background:#facc15"></i>Reclaimable cache</span
-      >
-    </div>
-    <small
-      >Unknown counters stay unknown. Overlapping memory categories are not added together.</small
-    >
-  </aside>{/if}
+{#if showTelemetry}<TelemetryPanel
+    {telemetry}
+    {history}
+    {presentation}
+    {driverState}
+    {connectionState}
+    {serverTime}
+    {activeCount}
+    {job}
+  />{/if}

@@ -2,7 +2,7 @@
 
 Configure once outside runtime ownership locks. Metrics use a bounded daemon
 queue so an exporter cannot block a render. The same thread samples ownership
-occupancy into up-down counters (occupancy_metrics). OTLP destination and
+occupancy into gauges (occupancy_metrics). OTLP destination and
 collection interval belong to Monarch's startup environment, not this adapter.
 Disabling stops new records; it does not claim to flush an external telemetry
 backend.
@@ -28,8 +28,8 @@ _POLICY_STATE: dict[str, Any] = {}
 def configure_policy(policy: Any) -> dict[str, Any]:
     """Apply validated explicit policy before native provider initialization.
 
-    In 0.7 the endpoint enables upstream logs as well as metrics. Their content
-    is not the sanitized DGX diagnostic schema, so separate consent is required.
+    In 0.8 the endpoint enables upstream logs and spans as well as metrics. Their
+    content is not the sanitized DGX diagnostic schema, so separate consent is required.
     An already initialized provider cannot be redirected or flushed here.
     """
     global _POLICY_STATE
@@ -47,7 +47,7 @@ def configure_policy(policy: Any) -> dict[str, Any]:
     configure(metrics=validated.metrics)
     with _LOCK:
         _POLICY_STATE = {
-            "export_scope": "upstream_metrics_and_logs" if endpoint else "no_managed_otlp",
+            "export_scope": "upstream_metrics_logs_and_spans" if endpoint else "no_managed_otlp",
             "upstream_log_export_acknowledged": validated.otlp_logs,
         }
     return status()
@@ -59,13 +59,18 @@ def start_refusal(policy: Any) -> str | None:
     The driver asks before it admits anything, so a refused edit never stops
     the running exporter: a refusal through configure_policy would.
     """
+    from .monarch_policy import SIGNAL_OTLP_ENV, export_installed
+
+    if any(os.environ.get(name) for name in SIGNAL_OTLP_ENV):
+        return "ambient_otlp_signal_endpoint"
     endpoint = policy.otlp_endpoint
     existing = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "")
     if not endpoint or existing == endpoint:
         return None
-    if existing:
+    if existing and not export_installed():
         return "ambient_otlp_endpoint_conflict"
-    if any(name.startswith("monarch._rust_bindings") for name in sys.modules):
+    # Monarch keeps the destination it loaded with, an earlier policy's here or none.
+    if existing or any(name.startswith("monarch._rust_bindings") for name in sys.modules):
         return "otlp_restart_required"
     return None
 
@@ -108,12 +113,13 @@ def configure_policy_logged(policy: Any, role: str) -> dict[str, Any]:
 
 class _MetricExporter:
     def __init__(self, meter: Any) -> None:
-        # The 0.7 Python wrapper does not implement gauges/observables or
-        # custom histogram boundaries. Never request unsupported instruments.
+        # The 0.8 Python wrapper implements counters, up-down counters,
+        # histograms and gauges, but no observable instruments or custom
+        # histogram boundaries. Never request unsupported instruments.
         self._count = meter.create_counter("dgxm.phase.completed")
         self._duration = meter.create_histogram("dgxm.phase.duration.seconds")
         # Occupancy levels ride this thread; a meter without them keeps phases.
-        self._levels = occupancy_metrics.level_counters(meter)
+        self._levels = occupancy_metrics.level_gauges(meter)
         self._queue: queue.Queue[dict[str, Any]] = queue.Queue(_QUEUE_CAPACITY)
         self._stopped = threading.Event()
         self.dropped = 0
@@ -187,11 +193,26 @@ of daemon threads when an external backend is unhealthy.
             exporter.start()
             runtime_diagnostics.configure_export(exporter.submit)
             _STATE = {"metrics": True, "available": True}
-        except BaseException:
+        except BaseException as exc:
+            runtime_diagnostics.configure_export()
+            still_alive = False
             if _EXPORTER is not None:
-                _EXPORTER.stop()
-            _STATE = {"metrics": False, "available": False,
-                      "reason": "instrument_setup_failed"}
+                try:
+                    _EXPORTER.stop()
+                    if _EXPORTER._thread.ident is not None:
+                        _EXPORTER._thread.join(timeout=0.2)
+                except Exception:
+                    pass
+                still_alive = _EXPORTER._thread.is_alive()
+                if not still_alive:
+                    _EXPORTER = None
+            _STATE = {
+                "metrics": False,
+                "available": False,
+                "reason": "exporter_still_running" if still_alive else "instrument_setup_failed",
+            }
+            if not isinstance(exc, Exception):
+                raise
         return status()
 
 

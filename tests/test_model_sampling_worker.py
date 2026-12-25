@@ -23,6 +23,7 @@ from dgx_monarch.rdma_ownership import (
     HandoffRegistry,
 )
 from dgx_monarch.transfer import LatentReturn, read_latent_result
+from instruction_helpers import constant_return, is_call
 
 
 class NestedTensor:
@@ -308,6 +309,41 @@ def test_a_per_cond_dispatch_family_reaches_the_sampler_unpadded(monkeypatch):
     assert len(_equalization_calls(monkeypatch, None)) == 1
 
 
+@pytest.mark.parametrize("kind", ["ksampler", "custom"])
+@pytest.mark.parametrize("scale_shared", [True, False])
+def test_combined_prompts_reach_the_sampler_as_they_came_where_nvfp4_shares_a_scale(
+        monkeypatch, kind, scale_shared):
+    """A list of several prompts keeps ComfyUI's own calls, one a text length, where NVFP4
+    layers take one activation scale a call. Every other file keeps the pad."""
+    from dgx_monarch import adapters, adoption_evidence
+    from dgx_monarch.adapters import quant_activation_scale as scale
+
+    worker = _worker(monkeypatch)
+    worker.topology["cfg"] = 2
+    model = types.SimpleNamespace()
+    if scale_shared:
+        setattr(model, scale.COVERAGE_ATTR, scale.ScaleCoverage("toy", ("cfg",), 1, 0, 0, True))
+    worker.store.patchers["cond"].model = types.SimpleNamespace(diffusion_model=model)
+    monkeypatch.setattr(adoption_evidence, "build_worker_evidence", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(adapters, "get_adapter", lambda _model: types.SimpleNamespace(
+        family="toy", cfg_cond_padding="pad", cfg_parallel_supported=True, cfg_batch_constant=None))
+    seen = {}
+
+    def stop(_patcher, request, *_args, **_kwargs):
+        seen.update(request if kind == "ksampler" else request["guider"])
+        raise RuntimeError("the denoise loop is out of scope here")
+
+    monkeypatch.setattr(worker_mod, f"run_{kind}", stop)
+    sides = {"positive": [[torch.ones(1, rows, 4), {}] for rows in (9, 4)],
+             "negative": [[torch.ones(1, 6, 4), {}]]}
+    request = {"kind": kind, "model": _model("primary", None), "latent": {"samples": torch.zeros(1, 4, 8, 8)},
+               **(sides if kind == "ksampler" else {"guider": {"kind": "cfg", **sides}})}
+    with pytest.raises(RuntimeError, match="out of scope"):
+        worker_mod.GPUWorker._sample_impl.__wrapped__(worker, request, cancel_event=threading.Event())
+    assert [entry[0].shape[1] for side in ("positive", "negative") for entry in seen[side]] == (
+        [9, 4, 6] if scale_shared else [9, 9, 9])
+
+
 def test_ksampler_and_custom_receive_primary_and_uncond_render_clones(monkeypatch):
     worker = _worker(monkeypatch)
     clones = []
@@ -448,7 +484,7 @@ def _call_after(code, attribute, *, last=False):
     start = loads[-1 if last else 0]
     call = next(
         index for index in range(start, len(instructions))
-        if instructions[index].opname == "CALL"
+        if is_call(instructions[index])
     )
     return instructions[call + 1].offset
 
@@ -707,10 +743,7 @@ def test_ack_instruction_boundaries_remain_retryable(boundary):
         )
         target = instructions[store + 1].offset
     else:
-        target = next(
-            instruction.offset for instruction in instructions
-            if instruction.opname == "RETURN_CONST" and instruction.argval == "released"
-        )
+        target = constant_return(instructions, "released").offset
     primary = StopNow(f"ACK {boundary} interrupted")
     _interrupt_instruction(
         code, target, lambda: registry.acknowledge(3, token), primary)

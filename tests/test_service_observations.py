@@ -1,5 +1,6 @@
 import threading
 import time
+import types
 from dataclasses import replace
 
 from dgx_monarch import operator_readiness as readiness
@@ -90,8 +91,8 @@ def test_observe_only_calls_passive_health_with_bounded_timeout(monkeypatch):
     monkeypatch.setattr(worker_health, "passive_worker_health", passive)
     for name in ("up", "down", "restart"):
         monkeypatch.setattr(lifecycle, name, lambda *a, **k: (_ for _ in ()).throw(AssertionError("mutation")))
-    assert module.observe(config()) == [{"ordinal": 0, "running": True, "listening": True,
-                                         "healthy": True, "health_error": False}]
+    assert module.observe(config()) == [{"ordinal": 0, "address": "tcp://127.0.0.1:26600", "running": True,
+                                         "listening": True, "healthy": True, "health_error": False}]
     assert seen == [2.0]
 
 
@@ -162,6 +163,15 @@ def test_actor_errors_and_malformed_cleanup_remain_unknown():
     assert verdict(good, [{"rank": 0, "world": 1, "setup_cleanup_failed": False}]) == "ready"
 
 
+def test_a_worker_mid_setup_reads_unknown_never_ready():
+    """Status now answers during a setup; the Worker in hand is neither ready nor blocked."""
+    good = fresh([{"ordinal": 0, "healthy": True}])
+    mid = {"rank": 0, "world": 1, "setup_cleanup_failed": False, "setup_in_progress": True}
+    assert verdict(good, [mid]) == "unknown"
+    assert verdict(good, [{**mid, "setup_in_progress": False}]) == "ready"
+    assert verdict(good, [{**mid, "setup_cleanup_failed": True, "setup_in_progress": False}]) == "blocked"
+
+
 def test_stuck_probe_becomes_unavailable_without_spawning_replacement(monkeypatch):
     monkeypatch.setattr(module, "current_config", lambda: (config(), (1,)))
     started, release = threading.Event(), threading.Event()
@@ -216,3 +226,26 @@ def test_stale_route_snapshot_cannot_preserve_ready():
     assert _stale_snapshot(payload, "RefreshFailed")["readiness"]["overall"] == "unknown"
     payload["worker_services"]["expires_at"] = time.time() - 1
     assert _stale_snapshot(payload, "RefreshFailed")["readiness"]["lifecycle"]["worker_service"]["state"] == "unknown"
+
+
+def test_current_config_snapshots_mesh_registry_under_mesh_lock(monkeypatch):
+    from dgx_monarch import mesh as mesh_mod
+
+    events: list[str] = []
+
+    class _TrackingLock:
+        def __enter__(self):
+            events.append("enter")
+            return self
+
+        def __exit__(self, *_a):
+            events.append("exit")
+
+    cfg = config()
+    handle = types.SimpleNamespace(config=cfg)
+    monkeypatch.setattr(mesh_mod, "_MESH_LOCK", _TrackingLock())
+    monkeypatch.setattr(mesh_mod, "_MESHES", {("k",): handle})
+    resolved, cohort = module.current_config()
+    assert resolved == cfg
+    assert cohort == (handle,)
+    assert events == ["enter", "exit"]

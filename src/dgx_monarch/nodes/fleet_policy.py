@@ -8,6 +8,9 @@ from .. import __version__, residency_mode
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
 from ..residency_mode import ComfyManagedResidencyError
+from ..restart_words import RESTART
+from ..worker_runtime import WorkerRuntimeMismatch
+from . import refusal_lead
 from .common import ModelSpec, _process_gate_verdict
 
 log = get_logger(f"{__package__}.fleet")
@@ -44,8 +47,10 @@ def _fleet_worker_policy(spec: ModelSpec, handle) -> _FleetAuthorization:
     # initial value of policy is merged too, so a raise before the reassignment still fails closed.
     policy = {**dict(getattr(getattr(handle, "config", None), "worker_args", None) or {}), **requested}
     state, entry, process_verdict = "unknown", None, None
-    session_pass_safe = False
+    session_pass_safe, context = False, None
     try:
+        # What was off before this call: after an unfinished check, or slab under lora_low_rss off.
+        refusal_lead.note_if_slab_dropped(spec.mesh.worker_args, requested, handle=handle)
         from ..actor.model_store import request_artifact_identity
         from ..gate_ledger import (
             GATE_PROTOCOL_VERSION,
@@ -86,6 +91,8 @@ def _fleet_worker_policy(spec: ModelSpec, handle) -> _FleetAuthorization:
         token = gate_verdict_token(
             key, artifacts.current, identity["comfy"], context)
         process_verdict = _process_gate_verdict(token)
+    except WorkerRuntimeMismatch:
+        raise  # two torch builds hold no Gate authority (worker_runtime.py)
     except Exception as exc:
         state = "unknown"
         log.error(
@@ -118,6 +125,10 @@ def _fleet_worker_policy(spec: ModelSpec, handle) -> _FleetAuthorization:
             },
         )
 
+    from ..gate_contexts import context_label
+
+    # The ledger keeps one verdict per context, so every text names the one it read.
+    where = context_label(context) if context is not None else "a context the lookup could not build"
     if residency_mode.requested(policy):
         # Fleet cannot run the ceremony and cannot turn this rung off for one
         # call, so the fail-closed branch has no residency to fall back to.
@@ -126,22 +137,33 @@ def _fleet_worker_policy(spec: ModelSpec, handle) -> _FleetAuthorization:
         raise ComfyManagedResidencyError(refusal(
             RefusalClass.PHYSICS,
             "Fleet cannot run the identity ceremony itself, and this model and LoRA combination "
-            f"has no usable PASS for the comfy-managed residency capability context (ledger state: {state}). "
+            f"has no usable PASS for the comfy-managed residency capability context (ledger state: {state}, "
+            f"read in {where}). "
             "Fleet can turn slab_weights and lora_low_rss off for one call, but comfy-managed residency "
             "is a bootstrap policy that one call cannot turn off, so no safe residency is left to fall "
             "back to. Nothing was loaded and nothing was quarantined. What works instead: render this "
-            "combination once through a normal DGX Monarch KSampler so the first-use ceremony can prove "
-            "it, then Fleet takes that exact PASS; or turn the Init node's comfy_managed widget off (or remove "
-            "comfy_managed from cluster.toml), reset the attached mesh (the panel's Reset attached mesh button), "
-            "and restart the Worker service with `dgxm restart` only if the reset cannot confirm actor teardown.",
+            "combination once through a normal single-model DGX Monarch KSampler on a topology resolving "
+            "without FSDP so the first-use ceremony can prove it, then Fleet takes that exact PASS; or turn "
+            "the Init node's comfy_managed widget off, remove comfy_managed from "
+            "cluster.toml if it is there, and reset the attached mesh (the panel's Reset attached mesh button). "
+            f"Only if the reset cannot confirm actor teardown, {RESTART}.",
             troubleshooting=residency_mode.TROUBLESHOOTING))
 
     log.warning(
         "fleet: this model+LoRA combination has no usable identity-gate PASS for the "
-        "current capability context (ledger state: %s); forcing slab_weights=off and "
+        "current capability context (ledger state: %s, read in %s); forcing slab_weights=off and "
         "lora_low_rss=off until an exact PASS exists",
-        state,
+        state, where,
     )
+    # A refusal then names this and not a setting, on auto too: Fleet runs no check of its
+    # own, so slab_weights=on or lora_low_rss on would arrive off again without a PASS.
+    read_in = where if context is not None else None
+    if policy.get("slab_weights") is not False:
+        refusal_lead.note_forced_stock(state, read_in, asked=requested.get("slab_weights") is True)
+    if policy.get("lora_low_rss") is not False:
+        refusal_lead.note_lora_off(state, read_in)
+    else:
+        refusal_lead.note_users_lora_off()
     return _FleetAuthorization(
         {**requested, "slab_weights": False, "lora_low_rss": False},
         model_request,

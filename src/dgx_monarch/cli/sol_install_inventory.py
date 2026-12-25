@@ -6,7 +6,7 @@ import json
 import re
 import stat
 import sysconfig
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -102,3 +102,31 @@ def distribution_inventory(distributions: Iterable[md.Distribution] | None = Non
         groups.setdefault(name, []).append(distribution)
     return {name: rows[0] if len(rows) == 1 else _editable_pair(name, rows, sites)
             for name, rows in groups.items()}
+
+
+def require_source_commit(name: str, commit: str, kept: Collection[str]) -> None:
+    """Refuse a package that stays installed although it records another source commit.
+
+    Unless it is editable, pip keeps an installed package of the requested
+    version whatever commit it was built from, and leaves it out of its report.
+    A package installed from a wheel file, as apply installs it, records no
+    commit and is taken by version.
+    """
+    distribution = distribution_inventory().get(name) if name in kept else None
+    if distribution is None:
+        return
+    try:
+        path = _metadata_path(distribution)
+        if path is None:
+            raise ValueError("no metadata directory")
+        # distribution.read_text answers None for a file it may not read, as it does for a missing one.
+        record = json.loads((path / "direct_url.json").read_text("utf-8"))
+        recorded = record.get("vcs_info", {}).get("commit_id", commit)
+    except FileNotFoundError:
+        return
+    except (AttributeError, OSError, ValueError):
+        raise DistributionInventoryError(f"the installed source record of {name} is unreadable; "
+                                         "inspect that distribution and plan again") from None
+    if recorded != commit:
+        raise DistributionInventoryError(f"{name} is installed from another source commit; uninstall it "
+                                         "from the Worker Python on this host and plan again")

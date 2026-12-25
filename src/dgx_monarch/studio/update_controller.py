@@ -10,13 +10,14 @@ import stat
 import subprocess
 import sys
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 from ..cli import probe_certainty
 from ..cli.receipt_sanitize import sanitize_note
-from ..cli.update_bootstrap import _LOADER, _regular_bytes, _snapshot, _write_private
+from ..cli.update_bootstrap import _LOADER, _regular_bytes, _snapshot, _write_private, make_output_optional
 from ..cli.update_types import UpdateResult
 from ..runtime_provenance import dgx_source_manifest_sha256
 from .contracts import StudioError
@@ -26,9 +27,10 @@ LOADER = _LOADER.replace("from dgx_monarch.cli.update_bootstrap import _child",
                          "from dgx_monarch.studio.update_controller import child as _child")
 SOURCE = Path(__file__).resolve().parents[1]
 
-# The legacy backend returns these exits only before it fetches, merges,
-# installs or restarts anything: a refusal, or a probe that never answered.
-# Exit 1 covers failures both before and after the checkout moves.
+# The legacy backend returns these exits only before it merges, installs or
+# restarts anything: a refusal, or a probe that never answered. One refusal
+# comes after its fetch moved remote-tracking refs. Exit 1 covers failures
+# both before and after the checkout moves.
 LEGACY_NO_CHANGE_EXITS = frozenset({2, probe_certainty.UNKNOWN_EXIT})
 # The isolated controller exits with this code when its read-only admission
 # refuses, before it runs any backend.
@@ -37,6 +39,8 @@ CONTROLLER_REFUSED_EXIT = 2
 PRE_MUTATION_STEPS = frozenset({"target_resolution", "repository_guard", "activity_guard", "release_staging",
                                 "confirmation", "pre_stop_recheck", "stage_cleanup"})
 STDERR_NAME = "controller-stderr.log"
+# Where the child records its receipt publication, after the settlement.
+PUBLICATION_NAME = "receipt-publication.json"
 STDERR_TAIL_BYTES = 16384
 STDERR_LINES = 6
 INTERRUPTED_BYTES = 65536
@@ -47,26 +51,27 @@ def config_digest(path: Path) -> str:
 
 
 def binding(driver: dict[str, Any] | None) -> dict[str, Any]:
+    from .interpreter_trust import verify_python_environment
     from .management_update import writers_trusted
 
     executable = Path(driver["config"]["executable"] if driver else sys.executable)
-    info = executable.stat()
-    if (not executable.is_absolute() or not stat.S_ISREG(info.st_mode) or info.st_uid not in {0, os.getuid()}
-            or not writers_trusted(info)):
-        raise StudioError("update_interpreter", "Update controller requires the reviewed owner-controlled Python interpreter.", 409)
-    environment = []
-    for path in (executable.parent / "pyvenv.cfg", executable.parent.parent / "pyvenv.cfg"):
-        entry: dict[str, Any] = {"path": str(path), "sha256": None}
-        if path.exists() or path.is_symlink():
-            metadata = path.lstat()
-            # The same rule as the selected checkout: a default-umask venv
-            # (0664 under a group that holds only its owner) stays trusted.
-            if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid not in {0, os.getuid()}
-                    or not writers_trusted(metadata) or metadata.st_size > 65536):
-                raise StudioError("update_interpreter", "The Python environment configuration is not owner-controlled.", 409)
-            entry["sha256"] = config_digest(path)
-        environment.append(entry)
-    return {"executable": str(executable), "resolved": str(executable.resolve()),
+
+    def _interpreter_error(_msg: str) -> StudioError:
+        return StudioError(
+            "update_interpreter", "Update controller requires the reviewed owner-controlled Python interpreter.", 409)
+
+    def _config_error(msg: str) -> StudioError:
+        return StudioError("update_interpreter", msg, 409)
+
+    resolved, info, environment = verify_python_environment(
+        executable,
+        frozenset({0, os.getuid()}),
+        others_can_write=lambda st, where: not writers_trusted(st, where),
+        untrusted_error=_interpreter_error,
+        unavailable_error=_interpreter_error,
+        config_error=_config_error,
+    )
+    return {"executable": str(executable), "resolved": str(resolved),
             "identity": [info.st_dev, info.st_ino, info.st_mtime_ns],
             "environment": environment, "source_manifest": dgx_source_manifest_sha256(SOURCE)}
 
@@ -86,10 +91,42 @@ def prepare(directory: Path, config: Path | None, repo: Path, reviewed: dict[str
         raise StudioError("update_changed", "Controller source changed after review; private controller retained.", 409)
     info = root.stat()
     return {"path": str(root), "manifest_sha256": digest, "identity": [info.st_dev, info.st_ino],
-            "executable": reviewed["controller"]["executable"], "lock_fd": lock_fd}
+            "executable": reviewed["controller"]["executable"], "controller": dict(reviewed["controller"]),
+            "lock_fd": lock_fd}
 
 
 def run(prepared: dict[str, Any]) -> UpdateResult:
+    from .interpreter_trust import verify_python_environment
+    from .management_update import writers_trusted
+
+    expected_controller = prepared.get("controller")
+    if not isinstance(expected_controller, dict):
+        raise StudioError("update_interpreter", "Update controller lacks its reviewed interpreter binding.", 409)
+    executable = Path(prepared["executable"])
+
+    def _interpreter_error(_msg: str) -> StudioError:
+        return StudioError(
+            "update_interpreter", "Update controller requires the reviewed owner-controlled Python interpreter.", 409)
+
+    def _config_error(msg: str) -> StudioError:
+        return StudioError("update_interpreter", msg, 409)
+
+    resolved, info, environment = verify_python_environment(
+        executable,
+        frozenset({0, os.getuid()}),
+        others_can_write=lambda st, where: not writers_trusted(st, where),
+        untrusted_error=_interpreter_error,
+        unavailable_error=_interpreter_error,
+        config_error=_config_error,
+    )
+    current_controller = {
+        "executable": str(executable),
+        "resolved": str(resolved),
+        "identity": [info.st_dev, info.st_ino, info.st_mtime_ns],
+        "environment": environment,
+    }
+    if any(current_controller[k] != expected_controller.get(k) for k in current_controller):
+        raise StudioError("update_changed", "Update controller interpreter changed after review.", 409)
     root = Path(prepared["path"])
     env = dict(os.environ)
     env.pop("PYTHONPATH", None)
@@ -208,8 +245,9 @@ def _admit(request: dict[str, Any], reviewed: dict[str, Any]) -> tuple[Path, Any
     from ..cli.update_inspect import inspect_checkout
     from ..config import load_cluster_config
     from .management_repository import RepositoryOps
-    from .management_update import checkout_identity, driver_checkout
+    from .management_update import checkout_identity, driver_checkout, receipt_destination
 
+    receipt_destination(reviewed.get("receipt_path"))
     if binding(None) != reviewed["controller"]:
         raise StudioError("update_changed", "Isolated controller source or interpreter differs from review.", 409)
     lock = os.fstat(request["lock_fd"])
@@ -254,7 +292,8 @@ def _legacy(request: dict[str, Any], reviewed: dict[str, Any], repo: Path, confi
     if code == 0:
         outcome, message = "legacy_updated", "Legacy update completed."
     elif code in LEGACY_NO_CHANGE_EXITS:
-        outcome, message = "legacy_refused", "Legacy update refused before it fetched, installed or restarted anything."
+        outcome, message = ("legacy_refused", "Legacy update refused before it merged, installed or restarted "
+                            "anything; the checkout, packages and Workers are unchanged.")
     else:
         outcome, message = "legacy_incomplete", "Legacy update did not finish; the checkout, packages or Workers may have changed."
     return UpdateResult(code, outcome, message, {"mode": "legacy", "exit_code": code,
@@ -265,6 +304,8 @@ def child(root: Path, manifest: dict[str, Any]) -> int:
     from ..cli.update_receipt import interrupted_receipt
     from ..cli.update_transaction import UpdateRequest, execute_verified_update
     from .management_update import ReviewedUpdate
+
+    make_output_optional()
 
     def interrupt(_signum: int, _frame: object) -> None:
         signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -289,13 +330,50 @@ def child(root: Path, manifest: dict[str, Any]) -> int:
             result = _legacy(request, reviewed, repo, config)
         else:
             result = execute_verified_update(UpdateRequest(reviewed["release"]["target_sha"]), ReviewedUpdate(ops, reviewed["release"]))
-        if reviewed.get("receipt_path"):
-            from ..cli.operator_receipt import write_receipt
-            write_receipt(result.receipt, reviewed["receipt_path"])
     except BaseException as exc:
         receipt = interrupted_receipt(exc)
         if receipt:
             _write_private(root / "interrupted.json", json.dumps(dict(receipt)).encode())
         raise
+    # The settlement is kept first, so a receipt path taken after the last
+    # check never turns a finished update into an unknown one.
     _write_private(root / "result.json", json.dumps(asdict(result)).encode())
+    if reviewed.get("receipt_path"):
+        _publish(root, result, reviewed["receipt_path"])
     return result.exit_code
+
+
+def _publish(root: Path, result: UpdateResult, path: str) -> None:
+    """Publish the receipt and record how that went; the outcome never changes the exit code."""
+    from ..cli.operator_receipt import publication_uncertain, write_receipt
+
+    try:
+        record = {"state": "published", "path": str(write_receipt(result.receipt, path))}
+    except KeyboardInterrupt as exc:
+        record = {"state": "unknown", "path": path, "reason": type(exc).__name__}
+    except Exception as exc:
+        # A post-link or post-fsync close fault leaves publication uncertain, never "not written".
+        state = "unknown" if publication_uncertain(exc) else "failed"
+        record = {"state": state, "path": path, "reason": type(exc).__name__}
+    with suppress(OSError):
+        _write_private(root / PUBLICATION_NAME, json.dumps(record).encode())
+
+
+def receipt_publication(prepared: dict[str, Any], path: str | None) -> dict[str, str] | None:
+    """Whether the child wrote the reviewed receipt file after a settled update: published, failed or unknown.
+
+    A missing record is unknown, never "not written": the child may have
+    ended after the file was written and before its record was.
+    """
+    if not path:
+        return None
+    try:
+        if not isinstance(prepared.get("path"), str):
+            raise ValueError("no private controller")
+        record = json.loads(_regular_bytes(Path(prepared["path"]) / PUBLICATION_NAME))
+    except (OSError, ValueError):
+        return {"state": "unknown", "path": path}
+    if (not isinstance(record, dict) or record.get("state") not in {"published", "failed", "unknown"}
+            or not all(isinstance(value, str) for value in record.values())):
+        return {"state": "unknown", "path": path}
+    return {"state": record["state"], "path": path, **({"reason": record["reason"]} if "reason" in record else {})}

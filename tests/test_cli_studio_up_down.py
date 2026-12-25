@@ -167,6 +167,19 @@ def test_up_writes_the_unit_on_a_fresh_install(rig: Rig):
     assert rig.unit_path.read_text().splitlines()[0] == unit.UNIT_MARKER
 
 
+@pytest.mark.parametrize("no_time", ["", "n/a"], ids=["empty", "systemd_249"])
+@pytest.mark.parametrize("installed", [False, True])
+def test_up_starts_a_unit_that_never_ran(rig: Rig, no_time: str, installed: bool):
+    """Such a unit has no start time, and systemd's versions print that in two ways."""
+    rig.no_time = no_time
+    config = rig.config()
+    if installed:
+        rig.install(rig.settings(config), active="inactive")
+    result = _up(rig, config=config)
+    assert result.code == 0, result.text
+    assert "Started dgxm-studio.service on http://127.0.0.1:8220." in result.out.splitlines()
+
+
 def test_up_reports_a_failed_unit_with_journal_lines(rig: Rig):
     rig.start = "fail"
     result = _up(rig)
@@ -359,6 +372,41 @@ def test_down_reads_back_removes_leftovers_and_reports_dropins(rig: Rig):
         studio_command.LEFT_DROPINS.format(paths=dropins / "override.conf"),
         studio_command.REMOVED.format(state=rig.state)]
     assert (dropins / "override.conf").exists()
+
+
+OTHER_FRAGMENT = "/home/user/.config/systemd/user.control/dgxm-studio.service"
+USER_DROPIN = "/home/user/.config/systemd/user/dgxm-studio.service.d/override.conf"
+VENDOR_DROPIN = "/usr/lib/systemd/user/service.d/10-timeout-abort.conf"
+
+
+@pytest.mark.parametrize(("loaded", "down", "rotate"), [
+    ({"FragmentPath": OTHER_FRAGMENT}, f"FragmentPath={OTHER_FRAGMENT}", f"FragmentPath={OTHER_FRAGMENT}"),
+    ({"FragmentPath": "/dev/null", "LoadState": "masked"}, "FragmentPath=/dev/null",
+     "LoadState=masked; FragmentPath=/dev/null"),
+    ({"DropInPaths": USER_DROPIN}, None, f"DropInPaths={USER_DROPIN}"),
+    ({"NeedDaemonReload": "yes"}, None, "NeedDaemonReload=yes"),
+    ({"DropInPaths": VENDOR_DROPIN}, None, None),
+])
+def test_down_and_rotate_act_only_on_the_unit_systemd_loads_from_dgxm_s_file(rig: Rig, loaded, down, rotate):
+    # The same name in a higher-precedence directory, a mask or a stale copy is not the unit dgxm wrote.
+    config = rig.config()
+    rig.install(rig.settings(config))
+    rig.serve(at=rig.now + 0.1)
+    rig.loaded = loaded
+    result = rig.cli("--config", str(config), "studio", "token", "--rotate")
+    if rotate is None:
+        assert result.code == 0, result.text
+    else:
+        assert (result.code, result.err.strip()) == (
+            1, f"{unit.LOADED_ELSEWHERE.format(command='token --rotate')} {rotate}")
+        assert rig.systemctl("restart") == [] and rig.systemctl("reset-failed") == []
+    result = rig.cli("studio", "down")
+    if down is None:
+        assert result.code == 0, result.text
+        assert not rig.unit_path.exists()
+        return
+    assert (result.code, result.err.strip()) == (1, f"{unit.LOADED_ELSEWHERE.format(command='down')} {down}")
+    assert rig.systemctl("disable") == [] and rig.unit_path.exists()
 
 
 def test_down_refuses_when_the_unit_is_still_loaded(rig: Rig, monkeypatch: pytest.MonkeyPatch):

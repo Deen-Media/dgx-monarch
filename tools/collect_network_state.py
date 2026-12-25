@@ -6,16 +6,18 @@ import json
 import os
 import selectors
 import signal
-import stat
 import subprocess
 import sys
 import tempfile
+import termios
 import time
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 LIMIT = 256 * 1024
 TIMEOUT = 15
+# How long a read at the terminal has to end by itself once asked.
+STOP_GRACE = 2.0
 
 
 def trusted_tool(name):
@@ -35,9 +37,68 @@ def trusted_tool(name):
     raise FileNotFoundError(f'Missing system tool: {name}')
 
 
+def _terminal_settings():
+    """The controlling terminal and its settings, read before a prompt may change them."""
+    try:
+        fd = os.open('/dev/tty', os.O_RDWR | os.O_NOCTTY)
+    except OSError:
+        return None
+    try:
+        return fd, termios.tcgetattr(fd)
+    except termios.error:
+        os.close(fd)
+        return None
+
+
+def _restore_terminal(terminal):
+    """Put the terminal back as it was. Only for a child that is gone: while a
+    prompt still waits, echo must stay as that prompt set it."""
+    if terminal is None:
+        return
+    fd, settings = terminal
+    try:
+        termios.tcsetattr(fd, termios.TCSANOW, settings)
+    except (termios.error, OSError):
+        pass
+    finally:
+        os.close(fd)
+
+
+def _stop(process, interactive):
+    """End a read that ran past its bound; say how it went.
+
+    A read without a terminal is killed with its whole session. A read at the
+    terminal is one program waiting at a prompt with echo off: it is asked to
+    end first, so that it can put the terminal back, and killed only after
+    STOP_GRACE. ``refused`` means this user may not signal the child (a setuid
+    program that has become root); the caller then leaves it and still reports
+    why the read stopped.
+    """
+    try:
+        if not interactive:
+            os.killpg(process.pid, signal.SIGKILL)
+            return 'killed'
+        process.send_signal(signal.SIGTERM)
+        try:
+            process.wait(timeout=STOP_GRACE)
+            return 'ended'
+        except subprocess.TimeoutExpired:
+            process.send_signal(signal.SIGKILL)
+            return 'killed'
+    except ProcessLookupError:
+        return 'ended'
+    except PermissionError:
+        try:
+            process.wait(timeout=STOP_GRACE)
+            return 'ended'
+        except subprocess.TimeoutExpired:
+            return 'refused'
+
+
 def run_read(argv, timeout=TIMEOUT, limit=LIMIT, interactive=False):
     """Bound combined output and wall time, including descendants holding pipes."""
     result = {'command': argv, 'status': 'failed', 'stdout': '', 'stderr': ''}
+    terminal = _terminal_settings() if interactive else None
     try:
         process = subprocess.Popen(
             argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -45,6 +106,8 @@ def run_read(argv, timeout=TIMEOUT, limit=LIMIT, interactive=False):
             env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C'},
         )
     except OSError as exc:
+        if terminal is not None:
+            os.close(terminal[0])
         result['error'] = str(exc)
         return result
     streams = {'stdout': bytearray(), 'stderr': bytearray()}
@@ -80,13 +143,18 @@ def run_read(argv, timeout=TIMEOUT, limit=LIMIT, interactive=False):
                     failure = 'timeout'
         finally:
             if failure or process.poll() is None:
-                try:
-                    process.kill() if interactive else os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            process.wait()
+                result['stop'] = _stop(process, interactive)
+            if result.get('stop') != 'refused':
+                process.wait()
+                if interactive and 'stop' in result:
+                    # send_signal can return silently when the child already exited.
+                    result['stop'] = 'killed' if process.returncode == -signal.SIGKILL else 'ended'
             process.stdout.close()
             process.stderr.close()
+            if result.get('stop') in ('ended', 'killed'):
+                _restore_terminal(terminal)
+            elif terminal is not None:
+                os.close(terminal[0])
     result.update({name: value.decode('utf-8', errors='replace') for name, value in streams.items()})
     result['returncode'] = process.returncode
     result['status'] = failure or ('ok' if process.returncode == 0 else 'failed')
@@ -111,7 +179,8 @@ def local_identity():
 
 
 def utc_now():
-    return datetime.now(UTC).isoformat()
+    # The host's python3 may be 3.9, and datetime.UTC is new in 3.11.
+    return datetime.now(timezone.utc).isoformat()  # noqa: UP017
 
 
 def collect(use_sudo=False):
@@ -179,7 +248,8 @@ def private_directory(requested):
         os.mkdir(directory, 0o700)
     fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     metadata = os.fstat(fd)
-    if metadata.st_uid != os.getuid() or stat.S_IMODE(metadata.st_mode) != 0o700:
+    # Only the access bits decide: below a set-group-ID parent the new folder has that bit too.
+    if metadata.st_uid != os.getuid() or metadata.st_mode & 0o777 != 0o700:
         os.close(fd)
         raise ValueError('Output directory must be private and owned by the current user')
     return directory, fd

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import os
 import types
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
@@ -28,20 +28,19 @@ from ..log import get_logger
 from ..refusal import RefusalClass, refusal
 from . import cfg_dispatch
 from .base import UnsupportedModelError
+from .quant_scale_plan import SharedScalePlanIdentity as SharedScalePlanIdentity
+from .quant_scale_plan import wrapped_plan as wrapped_plan
+from .quant_scale_trace import trace_line
+from .shared_scale_switch import (  # noqa: F401  (the switch, reached here too)
+    ENABLE_ARG,
+    ENABLE_ENV,
+    LOG_ARG,
+    LOG_ENV,
+    enabled_now,
+    env_from_worker_args,
+)
 
 log = get_logger(__name__)
-# Off switch and first-step trace, both read once per install and both failing
-# open, like the env-gated compile in actor/worker_compile.py. The worker arg
-# beside each variable reaches every rank, as it must: the off switch decides
-# whether a rank issues a collective. The bare variable is a single-box aid. Set
-# on one box of a pair, it refuses on both only for an unwaived chroma render
-# (the class-K bar is read in the load guard, and the readiness exchange carries
-# a refusing rank's not-ready flag). Any other render that runs a reducer stalls
-# at the first one: one rank waits in a max all-reduce its peer never issues.
-ENABLE_ENV = "DGXM_SHARED_ACT_SCALE"
-LOG_ENV = "DGXM_LOG_ACT_SCALE"
-ENABLE_ARG = "shared_act_scale"
-LOG_ARG = "log_act_scale"
 # The private marks, so a reader tells this build's writer from comfy's own
 # state (the shape of USP_ATTENTION_OVERRIDE_ATTR in adapters/base.py).
 WRAPPED_ATTR = "_dgxm_shared_activation_scale"
@@ -72,27 +71,14 @@ SHARD_QUANT_GUARDS: Mapping[str, str] = MappingProxyType({
 })
 
 
-def enabled_now() -> bool:
-    """Whether the shared scale is on for the install about to run."""
-    return os.environ.get(ENABLE_ENV, "1") != "0"
-
-
-def env_from_worker_args(worker_args: Mapping[str, Any],
-                         previous: Mapping[str, Any] | None = None) -> bool:
-    """Write both variables from the worker args; report an enable change.
-
-    A key the last call carried and this one drops pops its variable, so
-    removing the key restores the default. A key neither call carried is left
-    alone, because the bare variable is also a single-box aid. The hook wraps
-    forwards at load, so a caller holding residents evicts on a True return.
-    """
-    was = enabled_now()
-    for key, name in ((ENABLE_ARG, ENABLE_ENV), (LOG_ARG, LOG_ENV)):
-        if key in worker_args:
-            os.environ[name] = "1" if worker_args.get(key) else "0"
-        elif previous is not None and key in previous:
-            os.environ.pop(name, None)
-    return was is not enabled_now()
+def wrapped_linears(*patchers: Any) -> int:
+    """How many Linears carry the shared scale on the models these patchers hold."""
+    total = 0
+    for patcher in patchers:
+        model = getattr(getattr(patcher, "model", None), "diffusion_model", None)
+        coverage = getattr(model, COVERAGE_ATTR, None) if model is not None else None
+        total += int(getattr(coverage, "wrapped", 0) or 0)
+    return total
 
 
 def _nvfp4_divisor() -> float:
@@ -186,11 +172,11 @@ DISPATCH_EXCLUDED = frozenset({"cfg"})  # sp stays: a rank holds part of its con
 def plan_for_call(plan: SharedScalePlan) -> SharedScalePlan:
     """Omit CFG reduction when each rank runs an independent stock cond call.
 
-    This applies to per-cond dispatch and to families whose CFG-pad forward
-    restores stock inputs when the original pair would not fold. Only those
-    families record ``cfg_pair_folds``. Reducing across CFG in these cases
-    would combine activation maxima that stock computes separately; retain
-    any SP reduction within each call.
+    This applies to per-cond dispatch and to a split call of a family whose
+    CFG-pad forward restores stock inputs, where the conditionings in that call
+    would not fold on one GPU (``cfg_scale_calls.split_call`` records it for each
+    call). Reducing across CFG in these cases would combine activation maxima
+    that stock computes separately; retain any SP reduction within each call.
     """
     if not plan.reducers:
         return plan
@@ -204,6 +190,7 @@ def plan_for_call(plan: SharedScalePlan) -> SharedScalePlan:
 def shared_activation_scale(
     input: torch.Tensor, plan: SharedScalePlan, divisor: float,
     trace: list[torch.Tensor] | None = None,
+    spans: Sequence[torch.Tensor] | None = None,
 ) -> torch.Tensor:
     """The scale a single GPU would have taken over the whole tensor.
 
@@ -214,10 +201,15 @@ def shared_activation_scale(
     instead lands one bfloat16 ulp away. The scale stays a device tensor, and an
     all-reduce with async_op False blocks the stream rather than the host, so
     only `trace` ever syncs the host, and it adds no second collective.
+
+    ``spans`` are the views of ``input`` holding real rows
+    (adapters/scale_rows.py); the default is the whole input. A rank with no
+    real row contributes zero, which leaves the group's max alone.
     """
-    flat = input.reshape(-1, input.shape[-1])
-    local = (torch.zeros(1, device=input.device, dtype=torch.float32)
-             if flat.numel() == 0 else flat.abs().amax().to(torch.float32).reshape(1))
+    views = [view for view in ((input,) if spans is None else spans) if view.numel()]
+    local = torch.zeros(1, device=input.device, dtype=torch.float32)
+    for view in views:
+        local = torch.maximum(local, view.abs().amax().to(torch.float32).reshape(1))
     # Cloned because xfuser's all_reduce returns its own input and its docstring
     # says to assume it modifies it: without the copy the trace would print the
     # reduced amax under both labels. One element, so the copy is free.
@@ -295,20 +287,29 @@ def _original_forward(module: Any):
 
 
 def _wrap(module: Any, path: str, plan: SharedScalePlan, divisor: float,
-          trace: bool) -> None:
+          trace: bool, model_paths: frozenset[str] = frozenset()) -> None:
     original = _original_forward(module)
     logged = [not trace]
 
     def forward(self, input, *args, **kwargs):
-        if not comfy_would_quantize(self, input):
+        if getattr(self, "input_scale", None) is not None or not comfy_would_quantize(self, input):
             return original(input, *args, **kwargs)
         record: list[torch.Tensor] | None = None if logged[0] else []
+        if not plan:  # trace only (switch off, or one GPU): read comfy's whole input
+            if record is not None:  # and set nothing, so logging changes no result
+                logged[0] = True
+                scale = shared_activation_scale(input, plan, divisor, record)
+                trace_line(log, path, record, scale, plan)
+            return original(input, *args, **kwargs)
         active = plan_for_call(plan)  # per call, so the trace names what ran
-        from . import mage_nvfp4_scale
-        scale = shared_activation_scale(mage_nvfp4_scale.real_input(path, input), active, divisor, record)
+        from . import mage_nvfp4_scale, scale_rows
+        scale_rows.check_streams_read(model_paths)  # a renamed module refuses here
+        real = mage_nvfp4_scale.real_input(path, input)
+        scale = shared_activation_scale(real, active, divisor, record,
+                                        spans=scale_rows.spans(path, real))
         if record is not None:
             logged[0] = True
-            _trace(path, record, scale, active)
+            trace_line(log, path, record, scale, active)
         self.input_scale = scale
         try:
             return original(input, *args, **kwargs)
@@ -329,18 +330,6 @@ def _wrap(module: Any, path: str, plan: SharedScalePlan, divisor: float,
     setattr(module, WRAPPED_ATTR, plan.names)
 
 
-@torch.compiler.disable
-def _trace(path, record, scale, plan) -> None:
-    """One line per wrapped Linear per rank, for the first step only.
-
-    The only host sync in this module, and it runs under the knob alone.
-    """
-    local, reduced = record
-    log.info("shared activation scale: %s local_amax=%.6g reduced_amax=%.6g "
-             "scale=%.6g reducers=%s", path, float(local), float(reduced),
-             float(scale), ",".join(plan.names) or "none")
-
-
 def install(
     diffusion_model: Any,
     topology: Mapping[str, Any] | None,
@@ -357,7 +346,10 @@ def install(
     switch set the scan still counts, so the class-K guard reads a switched-off
     render as uncovered; under the trace knob it also wraps, with an empty plan,
     which issues no collective and takes comfy's own fallback scale unchanged,
-    so the "before" leg is stock math with the per-rank amax printed.
+    so the "before" leg is stock math with the per-rank amax printed. A model
+    that holds a wrapped Linear also gets its forward wrapped, so that no
+    forward of the whole model reads a row scope its caller opened
+    (scale_rows.clear_at_model_entry).
     """
     plan = plan_for_topology(topology, dual_model_cfg=dual_model_cfg, reducers=reducers)
     enabled = enabled_now()
@@ -366,7 +358,11 @@ def install(
     shard_dependent = wrapped = declined = 0
     # No module tree means no quantized Linear, so nothing to scan.
     walk = getattr(diffusion_model, "named_modules", None)
-    for path, module in (walk() if callable(walk) else ()):
+    modules = list(walk()) if callable(walk) else []
+    # Every module path, handed to each wrapper so a block loop's streams are
+    # checked against the model that runs (scale_rows.check_streams_read).
+    paths = frozenset(path for path, _module in modules)
+    for path, module in modules:
         if getattr(module, "layout_type", None) not in SHARD_DEPENDENT_LAYOUTS:
             continue
         shard_dependent += 1
@@ -376,12 +372,17 @@ def install(
         if mark is not None:
             # A second install rebinds nothing; report what the first one did,
             # so a repeated load callback reads the same coverage.
-            wrapped += 1 if mark else 0
-            declined += 0 if mark else 1
+            if plan:
+                wrapped += 1 if mark else 0
+                declined += 0 if mark else 1
             continue
         if not plan:
             # Unsharded: every rank sees the whole tensor, so nothing is missing
-            # and nothing is declined.
+            # and nothing is declined. Under the trace knob it still wraps, with
+            # an empty plan that issues no collective, so a one-GPU leg prints
+            # comfy's own amax for the layers a sharded leg traces.
+            if trace and _takes_an_input_scale(module):
+                _wrap(module, path, SharedScalePlan(()), divisor, trace)
             continue
         if not _takes_an_input_scale(module):
             declined += 1
@@ -391,8 +392,11 @@ def install(
                 _wrap(module, path, SharedScalePlan(()), divisor, trace)
             declined += 1
             continue
-        _wrap(module, path, plan, divisor, trace)
+        _wrap(module, path, plan, divisor, trace, paths)
         wrapped += 1
+    if wrapped:  # a forward of the whole model starts under no caller's row scope
+        from . import scale_rows
+        scale_rows.clear_at_model_entry(diffusion_model)
     coverage = ScaleCoverage(family=str(family), reducers=plan.names, wrapped=wrapped,
                              declined=declined, shard_dependent=shard_dependent,
                              enabled=enabled)
@@ -425,9 +429,10 @@ CHROMA_MEASUREMENT = (
     "1-step NRMS 0.120 on uly2 and 0.129 on cfg2 with the shared scale on, "
     "0.131 and 0.134 without it, against a bf16 baseline of 0.032, floor 0.10, "
     "measured 2026-09-05")
-REMEDY = ("a single or dp topology where each rank sees the whole tensor, or "
+REMEDY = ("a single or dp topology, where no scale depends on the shard "
+          "(for a batch of one, single needs mode=local with gpus_per_host=1), or "
           "render this model from an fp8, mxfp8 or int8 artifact, whose "
-          "activation scales do not depend on the shard.")
+          "activation scales do not depend on the shard either.")
 
 
 def _refusal_text(coverage: ScaleCoverage) -> str:
@@ -440,18 +445,18 @@ def _refusal_text(coverage: ScaleCoverage) -> str:
                 f"render: {CHROMA_MEASUREMENT}. The rest of that gap is not "
                 f"explained yet. Use {REMEDY}")
     # The off switch is named only when it is the cause: an operator who never
-    # set it would go hunting for it, and nobody can edit a layer out of a
-    # checkpoint.
-    first = (f"Turn the shared scale back on ({ENABLE_ARG} = true in "
-             f"worker_args, or {ENABLE_ENV} unset on every worker), or use"
-             if not coverage.enabled else "Use")
+    # set it would go hunting for it. It follows what works, as a remark: this
+    # refusal stands with it on.
+    switch = (f" The shared scale is off here; {ENABLE_ARG} = true in worker_args, or the key "
+              "removed, turns it back on and does not clear this refusal."
+              if not coverage.enabled else "")
     return (f"{coverage.declined} nvfp4 layer(s) of this {family} render would "
             "quantize their activations against a scale each rank computes from "
             "its own shard, which is measured wrong math: the rank that misses "
             "the outlier picks a scale about twenty times too small. The shared "
             f"scale removes that term and {family} still reads past the floor "
             f"with it on ({CHROMA_MEASUREMENT}), so this topology is refused "
-            f"either way. {first} {REMEDY}")
+            f"either way. Use {REMEDY}{switch}")
 
 
 @torch.compiler.disable

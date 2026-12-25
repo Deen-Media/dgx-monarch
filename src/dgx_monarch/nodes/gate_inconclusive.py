@@ -2,10 +2,13 @@
 
 No-material skips only a later empty ceremony for the exact exercised context;
 it grants no risky residency. A ceremony a measured class K guard stopped
-grants nothing either and takes no lever. Every other incomplete or prevented
-proof stays unproven and quarantines both residency levers for its own
-combination, within the exemptions of ``consent_rescue.unproven_quarantine_levers``.
-Classification is structured, token-bound evidence, never inferred from logs.
+grants nothing either and takes no lever, and neither does one whose request
+cannot fit the path it would prove, nor one whose stock reference cannot load
+while a capacity-rescue consent covers the slab load it proved. Every other
+incomplete or prevented proof stays unproven and quarantines both residency
+levers for its own combination, within the exemptions of
+``consent_rescue.unproven_quarantine_levers``. Classification is structured,
+token-bound evidence, never inferred from logs.
 """
 from __future__ import annotations
 
@@ -34,17 +37,38 @@ NO_MATERIAL_VERDICT = "INCONCLUSIVE_NO_MATERIAL"
 # stopped. Unproven like every abort, and it quarantines nothing.
 KNOWN_WRONG_ABORT_VERDICT = "ERROR_KNOWN_WRONG_ABORT"
 
+# The third dispatcher-only verdict: a ceremony that stopped before its proof
+# render because the request cannot fit the path it would prove
+# (nodes/gate_capacity_stop). The ledger row it wrote says INCONCLUSIVE.
+# Authorization finds no PASS and dispatches stock, and no process verdict is
+# cached, so the next request of the combination meets the same check.
+CAPACITY_STOP_DISPATCH_VERDICT = "INCONCLUSIVE_CAPACITY_STOP"
+
+# The fourth: a ceremony whose stock reference a typed class C capacity refusal
+# kept from loading, with no LoRA stack, agreeing slab legs and an active
+# capacity-rescue consent (docs/DESIGN.md, "Where the ceremony cannot help").
+# The ledger rows say INCONCLUSIVE with cross_mode CAPACITY; the consent, not
+# a PASS, authorizes the slab dispatch that follows.
+CAPACITY_RESCUE_DISPATCH_VERDICT = "INCONCLUSIVE_CAPACITY_RESCUE"
+# Where the result carries the consent that settled it.
+RESCUE_RESULT_KEY = "capacity_rescue"
+
 # The dispatch verdicts that take no lever off the graph, read by both render
 # paths so one vocabulary decides it. ``None`` (no ceremony called for) and the
-# last two disproved nothing about residency; PASS proved the path;
+# four dispatcher-only verdicts disproved nothing about residency; PASS proved the path;
 # DUAL_MODEL_STOCK ran no ceremony and renders stock. FAIL does quarantine,
 # but only its own combination: submit turns the levers off on each dispatch
 # clone (nodes/render_quarantine), because every checkpoint on the Init node
 # shares the graph's policy dict.
 NO_QUARANTINE_VERDICTS = frozenset({
     None, "PASS", "DUAL_MODEL_STOCK", NO_MATERIAL_VERDICT,
-    KNOWN_WRONG_ABORT_VERDICT, "FAIL",
+    KNOWN_WRONG_ABORT_VERDICT, CAPACITY_STOP_DISPATCH_VERDICT,
+    CAPACITY_RESCUE_DISPATCH_VERDICT, "FAIL", "ERROR_FLEET_FAULT",
 })
+# The fifth dispatcher-only verdict: a fault of the fleet stopped the check, or
+# stopped it twice already this session (nodes/gate_retest.py). It recorded
+# nothing and takes no lever; the render follows the ledger as it stood.
+FLEET_FAULT_DISPATCH_VERDICT = "ERROR_FLEET_FAULT"
 
 # First-use state, distinct from ledger verdicts to prevent trust comparisons.
 GRANTED_STATE = "granted_no_material"
@@ -66,8 +90,8 @@ def cycle_had_nothing_to_swap(slab_proof: Any) -> bool:
         or getattr(slab_proof, "family", None) is None
     ):
         return False
-    return all(
-        isinstance(row, dict) and bool(row.get(CYCLE_KEY)) for row in cycle
+    return all(  # only a real True: a reply carrying the text "false" is not one
+        isinstance(row, dict) and row.get(CYCLE_KEY) is True for row in cycle
     )
 
 
@@ -94,6 +118,29 @@ def classify(
     return KIND_NO_MATERIAL
 
 
+# A no-material row the Workers' swap cycle stamped with no proof render
+# around it (nodes/gate_nothing_to_gate.py) says so under this key; a
+# ceremony's row carries none. Both are Worker evidence, and later queues read
+# them alike (row_grants_skip).
+BASIS_KEY = "no_material_basis"
+BASIS_NO_RENDER = "worker swap cycle, no proof render"
+
+
+def log_nothing_to_gate(origin: Any, model: Any, basis: str | None = None) -> None:
+    """The one INFO line for a no-material verdict, however it was reached.
+
+    ``basis`` is the driver's reason for taking the path with no proof render;
+    a ceremony that rendered passes none and logs the line it always did, word
+    for word.
+    """
+    decided = ("" if basis is None else
+               "; the Workers' swap cycle stamped this with no proof render, as the "
+               f"driver read the graph ({basis})")
+    log.info("identity gate: nothing to gate on this graph (%s, %s): no LoRA stack "
+             "and slab residency is not engaged, so there is nothing to compare%s; "
+             "INCONCLUSIVE recorded, residency levers unchanged", origin, model, decided)
+
+
 def record_inconclusive(
     result: dict,
     slab_proof: Any,
@@ -106,11 +153,14 @@ def record_inconclusive(
     result[RESULT_KEY] = kind
     origin, model = result.get("origin"), result.get("model")
     if kind == KIND_NO_MATERIAL:
-        log.info("identity gate: nothing to gate on this graph (%s, %s): no LoRA stack "
-                 "and slab residency is not engaged, so there is nothing to compare; "
-                 "INCONCLUSIVE recorded, residency levers unchanged", origin, model)
+        log_nothing_to_gate(origin, model)
         return kind
     reasons = "; ".join(result.get("inconclusive_reasons") or ())
+    if result.get("proof_kind") == "slab_cross_residency":
+        # No swap ran: the slab-against-stock comparison is the proof here.
+        log.warning("identity gate INCONCLUSIVE (%s, %s): %s", origin, model,
+                    reasons or "see cross_mode")
+        return kind
     log.warning("identity gate INCONCLUSIVE (%s, %s): %s; the swaps did not take "
                 "the lazy path, so there is nothing to compare",
                 origin, model, reasons or "see swap_transitions")
@@ -131,7 +181,42 @@ def dispatch_verdict(result: Mapping[str, Any]) -> str:
     """Return the dispatch verdict for a newly completed ceremony."""
     if finished_no_material(result):
         return NO_MATERIAL_VERDICT
+    if str(result.get("verdict")) == "INCONCLUSIVE" and result.get(RESCUE_RESULT_KEY):
+        return CAPACITY_RESCUE_DISPATCH_VERDICT
     return str(result.get("verdict"))
+
+
+def settle_stock_reference_unavailable(model: Any, result: dict, detail: Mapping[str, Any]) -> bool:
+    """Keep slab for a ceremony stock cannot reference when a rescue consent is live.
+
+    Runs after the terminal rows are written, so the consent read sees the
+    ceremony's own verdict (``consent_quarantine.stock_reference_unavailable``)
+    and not its RETESTING row. Stamps the result and logs one line; takes no
+    lever. Anything else, or any fault, leaves today's quarantine to the caller.
+    """
+    try:
+        from .consent_quarantine import stock_reference_unavailable
+        from .consent_rescue import render_grant
+
+        if not stock_reference_unavailable({**detail, "verdict": result.get("verdict")}):
+            return False
+        grant = render_grant(model)
+        if grant is None:
+            return False
+        result[RESCUE_RESULT_KEY] = {"consent_id": str(getattr(grant, "id", "")),
+                                     "consent_source": str(getattr(grant, "consent_source", ""))}
+        log.warning(
+            "identity gate kept slab residency for %s: stock residency cannot load it "
+            "(%s), so the gate has no stock reference, and capacity-rescue consent %s "
+            "from %s is active; INCONCLUSIVE recorded with cross_mode CAPACITY and no "
+            "lever taken (the consent lets the load fit; it proves nothing about accuracy)",
+            result.get("model"), detail.get("capacity_detail"),
+            result[RESCUE_RESULT_KEY]["consent_id"],
+            result[RESCUE_RESULT_KEY]["consent_source"])
+        return True
+    except Exception as exc:  # the caller's quarantine is the fail-closed answer
+        log.warning("the capacity-rescue settlement was not read (%r)", exc)
+        return False
 
 
 def known_wrong_abort_verdict(cause: BaseException) -> str | None:
@@ -175,6 +260,26 @@ def remember_known_wrong_abort(tokens: Iterable[tuple[str, ...]]) -> None:
             # classifications answer the same question, so one token never
             # carries both.
             _NO_MATERIAL_TOKENS.pop(key, None)
+
+
+def classification(token: tuple[str, ...]) -> str | None:
+    """The token's remembered kind: no material, a class K abort, or None."""
+    key = tuple(token)
+    with _LOCK:
+        return ("no_material" if _NO_MATERIAL_TOKENS.get(key)
+                else "known_wrong" if _KNOWN_WRONG_ABORT_TOKENS.get(key) else None)
+
+
+def restore_classification(token: tuple[str, ...], kind: str | None) -> None:
+    """Put back what ``classification`` read for one token."""
+    key = tuple(token)
+    with _LOCK:
+        _NO_MATERIAL_TOKENS.pop(key, None)
+        _KNOWN_WRONG_ABORT_TOKENS.pop(key, None)
+        if kind == "no_material":
+            _NO_MATERIAL_TOKENS[key] = True
+        elif kind == "known_wrong":
+            _KNOWN_WRONG_ABORT_TOKENS[key] = True
 
 
 def forget_known_wrong_aborts() -> None:
@@ -246,6 +351,22 @@ def ledger_detail(detail: dict, ceremony: Mapping[str, Any]) -> dict:
     if not finished_no_material(ceremony):
         return detail
     return {**detail, RESULT_KEY: KIND_NO_MATERIAL}
+
+
+# On the Fleet and explicit-on slab rows a no-material ceremony writes. The
+# consent reader reads the Fleet row as it reads the kind (consent_quarantine.compared_nothing);
+# an explicit-on row never decides, and beneath it only the denials other checks copied
+# there go, with a guard a later row of its own version closed there
+# (consent_quarantine._liftable); row_grants_skip reads only the kind, so those
+# contexts still re-gate on first use.
+REVOKED_BY_NO_MATERIAL = "no_material_revocation"
+
+
+def revocation_detail(detail: dict, ceremony: Mapping[str, Any]) -> dict:
+    """Mark the revocation rows of a ceremony that compared nothing."""
+    if not finished_no_material(ceremony):
+        return detail
+    return {**detail, REVOKED_BY_NO_MATERIAL: True}
 
 
 def row_grants_skip(lookup: GateLedgerLookup) -> bool:

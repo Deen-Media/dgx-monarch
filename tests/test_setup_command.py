@@ -13,6 +13,7 @@ import tomllib
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -85,8 +86,8 @@ def _runner(payloads: list[dict[str, object]] | None = None):
 
 def _request(tmp_path: Path, **changes) -> setup_command.SetupRequest:
     values = {
-        "hosts": (setup_command.CandidateHost("secret-spark", "10.20.30.40"),),
-        "client_ip": "10.20.30.40",
+        "hosts": (setup_command.CandidateHost("secret-spark", "198.51.100.40"),),
+        "client_ip": "198.51.100.40",
         "config_path": tmp_path / "cluster.toml",
         "profile": "safe",
         "python_bin": "python3",
@@ -211,6 +212,60 @@ def test_config_parent_refuses_an_unsafe_intermediate_directory(tmp_path: Path):
         setup_config_parent.prepare_config_parent(unsafe / "private")
 
     assert not (unsafe / "private").exists()
+
+
+def _group_of(monkeypatch, *members: str) -> None:
+    """Every group holds this account, and ``members`` too, whatever accounts the test machine has."""
+    owner = SimpleNamespace(pw_name="operator", pw_gid=os.getegid())
+    monkeypatch.setattr("pwd.getpwuid", lambda _uid: owner)
+    monkeypatch.setattr("pwd.getpwall", lambda: [owner])
+    monkeypatch.setattr("grp.getgrgid", lambda _gid: SimpleNamespace(gr_mem=["operator", *members]))
+
+
+def test_only_the_config_folder_admits_its_owners_private_group(tmp_path: Path, monkeypatch):
+    folder = tmp_path / "config"
+    folder.mkdir(mode=0o700)
+    folder.chmod(0o775)
+    _group_of(monkeypatch)
+
+    setup_config_parent.prepare_config_parent(folder, private_group_ok=True)
+    assert setup_config_parent.config_parent_blocker(folder) is None
+    with pytest.raises(OSError, match="unsafe"):
+        setup_config_parent.prepare_config_parent(folder)
+    with pytest.raises(setup_config_lock.SetupConfigLockUnavailable):
+        with setup_config_lock.SetupConfigLock(tmp_path / "cluster.toml", state_root=folder):
+            pass
+
+    _group_of(monkeypatch, "another-user")
+    with pytest.raises(OSError, match="unsafe"):
+        setup_config_parent.prepare_config_parent(folder, private_group_ok=True)
+    assert setup_config_parent.config_parent_blocker(folder) == "config_folder_writable_by_others"
+
+
+def test_the_config_folder_check_creates_nothing_and_accepts_a_folder_setup_would_make(tmp_path: Path):
+    missing = tmp_path / "new" / "deeper"
+    assert setup_config_parent.config_parent_blocker(missing) is None
+    assert not (tmp_path / "new").exists()
+
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o1777)
+    # The sticky bit keeps other accounts from replacing a folder made here, but not from adding files beside it.
+    assert setup_config_parent.config_parent_blocker(shared / "mine") is None
+    assert setup_config_parent.config_parent_blocker(shared) == "config_folder_writable_by_others"
+
+
+def test_the_config_folder_check_names_a_folder_this_account_cannot_use(tmp_path: Path, monkeypatch):
+    (tmp_path / "file").write_text("not a folder", encoding="utf-8")
+    assert setup_config_parent.config_parent_blocker(tmp_path / "file" / "config") == "config_folder_unusable"
+
+    monkeypatch.setattr(setup_config_parent.os, "access", lambda *_args, **_kwargs: False)
+    assert setup_config_parent.config_parent_blocker(tmp_path) == "config_folder_unusable"
+    assert setup_config_parent.config_parent_blocker(tmp_path / "new") == "config_folder_unusable"
+    monkeypatch.undo()
+    assert setup_config_parent.config_parent_blocker(tmp_path) is None
+    monkeypatch.setattr(setup_config_parent.os, "geteuid", lambda: tmp_path.stat().st_uid + 1)
+    assert setup_config_parent.config_parent_blocker(tmp_path) == "config_folder_unusable"
 
 
 def test_config_parent_fd_handoff_preserves_primary_and_closes_children(tmp_path: Path, monkeypatch):
@@ -478,7 +533,7 @@ def test_plan_is_strict_deterministic_model_aware_and_sanitized(tmp_path: Path):
     assert "existing_config_replacement_planned" in first.warnings
 
     public = json.dumps(first.as_dict(), sort_keys=True)
-    for secret in ("secret-spark", "10.20.30.40", str(tmp_path)):
+    for secret in ("secret-spark", "198.51.100.40", str(tmp_path)):
         assert secret not in public
     assert "diff" not in first.as_dict()
     assert "current/cluster.toml" in first.diff
@@ -692,7 +747,7 @@ def test_reviewed_plan_refuses_changed_request_without_reprobe(tmp_path: Path):
         setup_command.run_setup(
             replace(
                 preview_request,
-                client_ip="10.20.30.41",
+                client_ip="198.51.100.41",
                 apply=True,
                 assume_yes=True,
             ),
@@ -1649,6 +1704,48 @@ def test_receipt_publication_cancellation_recovers_receipt_then_re_raises(tmp_pa
     assert any(step["name"] == "receipt_recovery" for step in written[0]["steps"])
 
 
+@pytest.mark.parametrize("presses", [1, 2])
+def test_ctrl_c_in_the_receipt_of_a_finished_setup_takes_services_and_config_back(tmp_path: Path, presses: int):
+    """docs/INSTALL.md: the verified setup is undone, and a second Ctrl-C leaves that without a receipt."""
+    runner, _calls = _runner()
+    config = tmp_path / "cluster.toml"
+    earlier = b'[cluster]\nclient_bind = "tcp://198.51.100.40:0"\n'
+    config.write_bytes(earlier)
+    config.chmod(0o600)
+    calls: list[str] = []
+    written: list[dict[str, object]] = []
+
+    def writer(receipt, _path=None):
+        calls.append("receipt")
+        if calls.count("receipt") == 1:
+            assert receipt["status"] == "succeeded" and config.read_bytes() != earlier
+        if calls.count("receipt") <= presses:
+            raise KeyboardInterrupt
+        written.append(dict(receipt))
+        return Path("/not/exposed/receipt.json")
+
+    smoke = {"result": "PASS", "world": 1, "status_rank_coverage": 1, "source_manifest_sha256": "d" * 64,
+             "source_rank_coverage": 1, "teardown_confirmed": True}
+    with pytest.raises(KeyboardInterrupt):
+        setup_command.run_setup(
+            _request(tmp_path, apply=True, assume_yes=True, install_service=True, start_workers=True, verify=True),
+            ops=_ops(
+                runner,
+                execute_services=lambda request: calls.append("service") or _successful_services(request),
+                compensate_services=lambda request, result: (
+                    calls.append("compensate") or _compensated_services(request, result)
+                ),
+                run_smoke=lambda _path, _comfy: SimpleNamespace(as_dict=lambda: smoke),
+                run_doctor=lambda _config: True,
+                write_receipt=writer,
+            ),
+        )
+
+    assert calls == ["service", "receipt", "compensate", "receipt"]
+    assert config.read_bytes() == earlier
+    assert [receipt["status"] for receipt in written] == (["partial"] if presses == 1 else [])
+
+
 def test_cancellation_after_success_receipt_link_rolls_back_and_replaces_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1718,8 +1815,8 @@ def test_artifact_or_dirty_source_mismatch_blocks_before_any_mutation(tmp_path: 
             [_payload(service_active=False), _payload(service_active=True)],
             {
                 "hosts": (
-                    setup_command.CandidateHost("secret-a", "10.20.30.40"),
-                    setup_command.CandidateHost("secret-b", "10.20.30.41"),
+                    setup_command.CandidateHost("secret-a", "198.51.100.40"),
+                    setup_command.CandidateHost("secret-b", "198.51.100.41"),
                 ),
                 "verify": True,
                 "install_service": True,
@@ -1969,7 +2066,7 @@ def test_successful_verify_accepts_typed_smoke_result_and_sanitizes_receipt(tmp_
     assert outcome.status == "succeeded"
     assert outcome.verified is True
     encoded = json.dumps(outcome.receipt, sort_keys=True)
-    for secret in ("secret-spark", "10.20.30.40", str(tmp_path)):
+    for secret in ("secret-spark", "198.51.100.40", str(tmp_path)):
         assert secret not in encoded
 
 
@@ -2064,17 +2161,169 @@ def test_required_receipt_publication_failure_is_a_partial_outcome(tmp_path: Pat
     assert (tmp_path / "cluster.toml").exists()
 
 
+def test_a_receipt_whose_folder_close_failed_reads_as_maybe_written(tmp_path: Path, monkeypatch):
+    """Published before its folder's close failed, the receipt may be on disk: neither written nor absent."""
+    runner, _calls = _runner()
+    target = tmp_path / "receipts" / "setup.json"
+    real_close = os.close
+    failed = {"close": False}
+
+    def failing_close(fd: int) -> None:
+        if not failed["close"] and target.exists() and os.path.samefile(f"/proc/self/fd/{fd}", target.parent):
+            failed["close"] = True
+            real_close(fd)
+            raise OSError(5, "simulated close EIO")
+        real_close(fd)
+
+    monkeypatch.setattr(operator_receipt.os, "close", failing_close)
+    outcome = setup_command.run_setup(
+        _request(tmp_path, apply=True, assume_yes=True),
+        ops=_ops(runner, write_receipt=lambda receipt, _path=None: operator_receipt.write_receipt(receipt, target)),
+    )
+
+    assert failed["close"] and target.is_file()
+    assert outcome.status == "partial"
+    assert outcome.failure == "receipt_write_unknown"
+    assert outcome.receipt_written is None
+
+
+@pytest.mark.parametrize("uncertain", [True, False], ids=["may-be-on-disk", "not-written"])
+@pytest.mark.parametrize("refusal", ["readiness_blocked", "config_lock_unavailable"])
+def test_a_refused_setup_says_what_is_true_of_its_receipt(tmp_path: Path, refusal: str, uncertain: bool):
+    """A refused setup's result code says whether its receipt may be on disk, as a setup that succeeded does."""
+    runner, _calls = _runner()
+    target = tmp_path / "receipts" / "setup.json"
+
+    def write_receipt(_receipt, _path=None):
+        if uncertain:
+            raise operator_receipt._uncertain_publication_error("published, but its folder's close failed", target)
+        raise OSError("state directory unavailable")
+
+    def unavailable(_path):
+        raise OSError("lock")
+
+    changes = {"transport_security": ""} if refusal == "readiness_blocked" else {}
+    ops_changes = {"config_lock": unavailable} if refusal == "config_lock_unavailable" else {}
+    outcome = setup_command.run_setup(_request(tmp_path, apply=True, assume_yes=True, **changes),
+                                      ops=_ops(runner, write_receipt=write_receipt, **ops_changes))
+
+    assert outcome.status == "partial"
+    assert outcome.failure == f"{refusal}_receipt_write_{'unknown' if uncertain else 'failed'}"
+    assert outcome.receipt_written is (None if uncertain else False)
+
+
+def test_a_result_code_names_its_receipt_by_what_publication_answered():
+    assert operator_receipt.receipt_failure("live_readiness_changed", True) == "live_readiness_changed"
+    assert operator_receipt.receipt_failure("live_readiness_changed", False) == "live_readiness_changed_receipt_write_failed"
+    assert operator_receipt.receipt_failure("live_readiness_changed", None) == "live_readiness_changed_receipt_write_unknown"
+
+
+@pytest.mark.parametrize("uncertain", [True, False], ids=["unknown", "failed"])
+@pytest.mark.parametrize(
+    ("exit_kind", "expected_base"),
+    [
+        ("live_readiness_changed", "live_readiness_changed"),
+        ("apply_failed", "apply_failed"),
+        ("pre_config_service", "service_activation_failed"),
+        ("verification_unknown", "verification_unknown"),
+        ("verification_failed", "verification_failed"),
+    ],
+)
+def test_setup_apply_receipt_exits_distinguish_unknown_from_failed(
+    tmp_path: Path, exit_kind: str, expected_base: str, uncertain: bool
+):
+    """Every receipt publication exit in cli/setup_apply.py preserves unknown vs failed receipt status."""
+    target = tmp_path / "receipts" / "setup.json"
+
+    def write_receipt(_receipt, _path=None):
+        if uncertain:
+            raise operator_receipt._uncertain_publication_error("published, but folder close failed", target)
+        raise OSError("state directory unavailable")
+
+    if exit_kind == "live_readiness_changed":
+        runner, _calls = _runner([_payload(), _payload(dirty=True)])
+        ops = _ops(runner, write_receipt=write_receipt)
+        preview = _request(tmp_path)
+        plan = setup_command.build_setup_plan(preview, ops=ops)
+        outcome = setup_command.run_setup(replace(preview, apply=True, assume_yes=True), ops=ops, plan=plan)
+    elif exit_kind == "apply_failed":
+        runner, _calls = _runner()
+        default_roundtrip = setup_command.SetupOps().roundtrip
+        roundtrip_calls = 0
+
+        def fail_apply_roundtrip(text: str):
+            nonlocal roundtrip_calls
+            roundtrip_calls += 1
+            if roundtrip_calls >= 2:
+                raise OSError("roundtrip boom")
+            return default_roundtrip(text)
+
+        preview = _request(tmp_path)
+        plan = setup_command.build_setup_plan(preview, ops=_ops(runner))
+        ops = _ops(runner, write_receipt=write_receipt, roundtrip=fail_apply_roundtrip)
+        outcome = setup_command.run_setup(replace(preview, apply=True, assume_yes=True), ops=ops, plan=plan)
+    elif exit_kind == "pre_config_service":
+        runner, _calls = _runner()
+
+        def fail_services(service_request):
+            return _service_result(
+                service_request,
+                certainty=setup_services.ServiceCertainty.FAILED,
+                code="activation_failed",
+                changed=True,
+                compensated=True,
+            )
+
+        ops = _ops(runner, write_receipt=write_receipt, execute_services=fail_services)
+        outcome = setup_command.run_setup(
+            _request(tmp_path, apply=True, assume_yes=True, install_service=True, start_workers=True),
+            ops=ops,
+        )
+    elif exit_kind == "verification_unknown":
+        runner, _calls = _runner()
+        ops = _ops(
+            runner,
+            write_receipt=write_receipt,
+            execute_services=_successful_services,
+            compensate_services=_compensated_services,
+            run_doctor=lambda _config: True,
+            run_smoke=lambda _path, _comfy: (_ for _ in ()).throw(OSError("smoke transport lost")),
+        )
+        outcome = setup_command.run_setup(
+            _request(tmp_path, apply=True, assume_yes=True, install_service=True, start_workers=True, verify=True),
+            ops=ops,
+        )
+    else:
+        runner, _calls = _runner()
+        ops = _ops(
+            runner,
+            write_receipt=write_receipt,
+            execute_services=_successful_services,
+            compensate_services=_compensated_services,
+            run_doctor=lambda _config: True,
+            run_smoke=lambda _path, _comfy: {"result": "FAIL", "error": "sample_failed"},
+        )
+        outcome = setup_command.run_setup(
+            _request(tmp_path, apply=True, assume_yes=True, install_service=True, start_workers=True, verify=True),
+            ops=ops,
+        )
+
+    assert outcome.status == "partial"
+    assert outcome.receipt_written is (None if uncertain else False)
+    assert outcome.failure == f"{expected_base}_receipt_write_{'unknown' if uncertain else 'failed'}"
+
+
 # A re-apply over an existing file keeps the operator's override tables
 # (setup_config_carry.py, docs/CLUSTER.md#re-running-setup). The fabric block is
 # the switched-fabric override a four-Spark owner reported in the forum.
 _PAIR = (
-    setup_command.CandidateHost("secret-spark", "10.20.30.40"),
-    setup_command.CandidateHost("secret-spark-b", "10.20.30.41"),
+    setup_command.CandidateHost("secret-spark", "198.51.100.40"),
+    setup_command.CandidateHost("secret-spark-b", "198.51.100.41"),
 )
 _OPERATOR_FILE = """\
 # hand-edited after the first setup
 [cluster]
-client_bind = "tcp://10.20.30.99:0"
+client_bind = "tcp://198.51.100.99:0"
 fabric_profile = "generic-roce"
 transport_security = "trusted_fabric"
 python = "/old/venv/bin/python"
@@ -2082,11 +2331,11 @@ ssh_key = "/old/keys/id_ed25519"
 
 [[hosts]]
 name = "secret-spark"
-address = "tcp://10.20.30.40:26600"
+address = "tcp://198.51.100.40:26600"
 
 [[hosts]]
 name = "secret-spark-b"
-address = "tcp://10.20.30.41:26600"
+address = "tcp://198.51.100.41:26600"
 
 [fabric.dgx-spark-pair]
 # all four RoCE functions on the switch
@@ -2136,7 +2385,7 @@ def test_reapply_keeps_operator_tables_while_setup_values_win(tmp_path: Path):
     }
     assert type(candidate["worker_args"]["reserve_vram_gb"]) is int
     # Setup's own values win wherever it renders them.
-    assert plan.config.client_bind == "tcp://10.20.30.40:0"
+    assert plan.config.client_bind == "tcp://198.51.100.40:0"
     assert plan.config.python_bin == "python3"
     assert plan.config.ssh_key == ""
     assert plan.config.fabric_profile == "dgx-spark-pair"
@@ -2159,7 +2408,7 @@ def test_reapply_keeps_operator_tables_while_setup_values_win(tmp_path: Path):
     public = plan.as_dict()
     assert public["kept_tables"] == list(plan.kept_tables)
     assert public["refused_tables"] == []
-    for secret in ("secret-spark", "10.20.30.4", "/old/", str(tmp_path)):
+    for secret in ("secret-spark", "198.51.100.4", "/old/", str(tmp_path)):
         assert secret not in json.dumps(public, sort_keys=True)
 
     outcome = setup_command.run_setup(
@@ -2294,19 +2543,298 @@ def test_carried_names_are_quoted_and_a_table_that_cannot_round_trip_is_refused(
     existing = (
         '[fabric."lab switch.v2"]\nNCCL_IB_TC = 104\nNCCL_IB_TIMEOUT = 22.5\n\n'
         '[fabric."bad\\u007fname"]\nNCCL_DEBUG = "INFO"\n\n'
-        '[monarch.rdma.host_targets]\n"10.20.30.41" = "nic:mlx5_1"\n'
+        '[monarch.rdma.host_targets]\n"198.51.100.41" = "nic:mlx5_1"\n'
     )
 
     carried = setup_config_carry.carry_existing_tables(
-        _stub_render, existing, resolution, ["10.20.30.40", "10.20.30.41"]
+        _stub_render, existing, resolution, ["198.51.100.40", "198.51.100.41"]
     )
 
     parsed = tomllib.loads(carried.text)
     assert parsed["fabric"] == {"lab switch.v2": {"NCCL_IB_TC": 104, "NCCL_IB_TIMEOUT": 22.5}}
-    assert parsed["monarch"] == {"rdma": {"host_targets": {"10.20.30.41": "nic:mlx5_1"}}}
+    assert parsed["monarch"] == {"rdma": {"host_targets": {"198.51.100.41": "nic:mlx5_1"}}}
     assert carried.kept == ('fabric."lab switch.v2"', "monarch.rdma.host_targets")
     # A raw DEL is not valid inside a TOML string, so that name cannot be
     # written back; the table blocks the apply instead of being dropped.
     assert carried.refused == ('fabric."bad\u007fname"',)
     assert carried.blockers == ("existing_config_fabric_invalid",)
     assert setup_config_carry.kept_counts(carried.kept) == {"fabric": 1, "monarch": 1, "studio": 0, "worker_args": 0}
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_a_repeated_artifact_survives_the_cli_build_then_supplied_plan_path(
+    tmp_path: Path, monkeypatch, capsys, apply: bool,
+):
+    """The CLI builds one plan and hands it back to run_setup, which validates it.
+
+    Plan building deduplicated a repeated --artifact while validation counted the
+    raw paths, so a plan-only run with the same artifact twice refused as invalid input.
+    """
+    from dgx_monarch.cli import setup_cli
+    from test_setup_cli import _args
+
+    artifact = {"ordinal": 1, "exists": True, "regular": True, "size": 1, "sha256": "a" * 64}
+    runner, calls = _runner([{**_payload(), "artifacts": [artifact]}])
+    ops = _ops(runner)
+    monkeypatch.setattr(setup_command, "SetupOps", lambda: ops)
+    args = _args(
+        host=["spark-a,192.0.2.2,1"], setup_config_path=str(tmp_path / "cluster.toml"),
+        fabric_profile="single-node", comfy_dir="", artifact=["models/a.safetensors"] * 2,
+        apply=apply, yes=apply,
+    )
+
+    assert setup_cli.run(args) == 0, capsys.readouterr()
+    # One host: the plan's probe, then on apply the live recheck before mutation.
+    assert len(calls) == (2 if apply else 1)
+    assert (tmp_path / "cluster.toml").exists() is apply
+    request = setup_cli.request_from_args(args)
+    assert request.artifacts == ("models/a.safetensors",)
+
+
+def _host_replies(monkeypatch, tmp_path: Path, second: object, **changes):
+    """Run the CLI's own path over two hosts: the first answers, the second replies with ``second``."""
+    from dgx_monarch.cli import setup_cli
+    from test_setup_cli import _args
+
+    def run(_config, host, _script, *, timeout):
+        reply = _payload() if host.name == "spark-a" else second
+        if isinstance(reply, BaseException):
+            raise reply
+        if isinstance(reply, int):
+            return subprocess.CompletedProcess([], reply, "", "no route to host")
+        return subprocess.CompletedProcess([], 0, setup_probe._MARKER + json.dumps(reply) + "\n", "")
+
+    changed: list[str] = []
+
+    def execute(request):
+        changed.append("services")
+        return _successful_services(request)
+
+    monkeypatch.setattr(setup_command, "SetupOps", lambda _ops=_ops(run, execute_services=execute): _ops)
+    values = {
+        "setup_config_path": str(tmp_path / "cluster.toml"), "profile": "balanced", "fabric_profile": None,
+        "comfy_dir": "", **changes,
+    }
+    return setup_cli.run(_args(**values)), changed
+
+
+_NO_INTERPRETER = {"schema": 1, "python_available": False, "artifacts": []}
+
+
+@pytest.mark.parametrize(
+    ("second", "expected"),
+    [
+        (255, ["fabric_profile_not_inferred", "host_2_probe_failed"]),
+        (subprocess.TimeoutExpired("ssh", 300), ["fabric_profile_not_inferred", "host_2_transport_unavailable"]),
+        (_NO_INTERPRETER, ["fabric_profile_not_inferred", "host_2_python_unavailable"]),
+        ({**_payload(), "link_layers": []}, ["fabric_profile_not_inferred", "host_2_rdma_port_not_active"]),
+        ({**_payload(), "link_layers": ["InfiniBand"]}, ["fabric_profile_not_inferred"]),
+    ],
+    ids=["unreachable", "timeout", "no-interpreter", "no-active-port", "other-link-layer"],
+)
+def test_a_host_that_leaves_the_fabric_open_is_named_in_the_plan(
+    tmp_path: Path, monkeypatch, capsys, second: object, expected: list[str],
+):
+    code, _changed = _host_replies(monkeypatch, tmp_path, second, json=True)
+
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 0 and payload["status"] == "planned"
+    assert payload["plan"]["blockers"] == expected
+    assert payload["plan"]["ready"] is False
+    assert [item["blocker"] for item in payload["plan"]["remediations"]] == expected
+
+    code, changed = _host_replies(monkeypatch, tmp_path, second, apply=True, yes=True, install_service=True)
+
+    output = capsys.readouterr().out
+    assert code == 2 and "result: readiness_blocked" in output
+    assert all(blocker in output for blocker in expected)
+    assert changed == [] and not (tmp_path / "cluster.toml").exists()
+
+
+def test_a_named_fabric_profile_still_plans_without_an_active_port(tmp_path: Path, monkeypatch, capsys):
+    idle = {**_payload(), "link_layers": []}
+    code, _changed = _host_replies(monkeypatch, tmp_path, idle, fabric_profile="generic-roce", json=True)
+
+    plan = json.loads(capsys.readouterr().out)["plan"]
+    assert code == 0 and plan["blockers"] == [] and plan["fabric_profile"] == "generic-roce"
+
+
+def test_an_unanswered_host_does_not_read_as_hardware_that_rules_the_profile_out(
+    tmp_path: Path, monkeypatch, capsys,
+):
+    receipt = tmp_path / "receipt.json"
+    code, changed = _host_replies(
+        monkeypatch, tmp_path, 255, profile="advanced", fabric_profile="generic-roce", json=True,
+        apply=True, yes=True, receipt=str(receipt),
+    )
+
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 2 and changed == []
+    assert payload["plan"]["blockers"] == ["host_2_probe_failed", "profile_hardware_not_observed"]
+    assert payload["receipt"]["selection"]["profile"] == "advanced"
+    assert {step["name"]: step["status"] for step in payload["receipt"]["steps"]}["profile_compile"] == "failed"
+
+    no_torch = {
+        **_payload(), "torch_version": None, "cuda_available": None, "gpu_count": None, "integrated": None,
+        "gpu_models": [],
+    }
+    for second in (255, no_torch):  # a dry run shows the plan, like any other blocked dry run
+        code, _changed = _host_replies(
+            monkeypatch, tmp_path, second, profile="advanced", fabric_profile="generic-roce", json=True,
+        )
+        plan = json.loads(capsys.readouterr().out)["plan"]
+        assert code == 0 and plan["ready"] is False and plan["profile"]["name"] == "balanced"
+        assert "profile_hardware_not_observed" in plan["blockers"]
+
+    discrete = {**_payload(), "integrated": False}
+    code, _changed = _host_replies(
+        monkeypatch, tmp_path, discrete, profile="advanced", fabric_profile="generic-roce", json=True,
+    )
+    assert code == 2 and json.loads(capsys.readouterr().out)["error"]["code"] == "profile_refused"
+
+
+def _install(tmp_path: Path, folder: Path):
+    """Apply with a service install through the real config writer; return the outcome and the service calls."""
+    runner, _calls = _runner()
+    services: list[str] = []
+
+    def execute(request):
+        services.append("services")
+        return _successful_services(request)
+
+    outcome = setup_command.run_setup(
+        _request(tmp_path, config_path=folder / "cluster.toml", apply=True, assume_yes=True, install_service=True),
+        ops=_ops(runner, execute_services=execute),
+    )
+    return outcome, services
+
+
+def test_setup_writes_into_a_config_folder_of_the_accounts_private_group(tmp_path: Path, monkeypatch):
+    """A 0002 umask makes ~/.config/dgx-monarch 0775 by a group of its owner only: nobody else can write it."""
+    parent = tmp_path / "config"
+    folder = parent / "dgx-monarch"
+    folder.mkdir(parents=True)
+    parent.chmod(0o775)
+    folder.chmod(0o775)
+    _group_of(monkeypatch)
+
+    outcome, services = _install(tmp_path, folder)
+
+    assert outcome.status == "succeeded", outcome.failure
+    assert outcome.plan.blockers == () and services == ["services"]
+    assert stat.S_IMODE((folder / "cluster.toml").stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize(
+    ("case", "blocker"),
+    [
+        ("open-folder", "config_folder_writable_by_others"),
+        ("open-parent", "config_folder_writable_by_others"),
+        ("shared-group", "config_folder_writable_by_others"),
+        ("linked", "config_folder_linked"),
+        ("file", "config_folder_unusable"),
+    ],
+)
+def test_an_unsafe_config_folder_blocks_the_plan_before_any_service_change(
+    tmp_path: Path, monkeypatch, case: str, blocker: str,
+):
+    parent = tmp_path / "config"
+    folder = parent / "dgx-monarch"
+    folder.mkdir(parents=True)
+    _group_of(monkeypatch, "another-user")
+    if case == "open-folder":
+        folder.chmod(0o777)
+    elif case == "open-parent":
+        folder.rmdir()
+        parent.chmod(0o777)
+    elif case == "shared-group":
+        folder.chmod(0o775)
+    elif case == "file":
+        folder.rmdir()
+        folder.write_text("not a folder", encoding="utf-8")
+    else:
+        (tmp_path / "linked").symlink_to(parent)
+        folder = tmp_path / "linked" / "dgx-monarch"
+
+    outcome, services = _install(tmp_path, folder)
+
+    assert services == []
+    assert outcome.failure == "readiness_blocked"
+    assert outcome.plan.blockers == (blocker,)
+    assert not (folder / "cluster.toml").exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads and enters a folder whatever its mode")
+@pytest.mark.parametrize(
+    ("closed", "mode"),
+    [("above", 0o311), ("above", 0o444), ("above", 0o600), ("above/config", 0o444), ("above/config", 0o600)],
+)
+def test_a_folder_this_account_cannot_read_or_enter_blocks_the_plan_with_its_own_reason(
+    tmp_path: Path, monkeypatch, capsys, closed: str, mode: int,
+):
+    """Setup cannot even look for the file below a folder it cannot enter; the action has to say what is missing."""
+    folder = tmp_path / "above" / "config"
+    folder.mkdir(parents=True)
+    folder.chmod(0o700)
+    (tmp_path / closed).chmod(mode)
+    try:
+        with pytest.raises(PermissionError):
+            setup_config_parent.prepare_config_parent(folder, private_group_ok=True)
+            (folder / "cluster.toml").write_text("", encoding="utf-8")
+        code, _changed = _host_replies(
+            monkeypatch, tmp_path, _payload(), setup_config_path=str(folder / "cluster.toml"), json=True,
+        )
+    finally:
+        (tmp_path / closed).chmod(0o700)
+
+    plan = json.loads(capsys.readouterr().out)["plan"]
+    assert code == 0 and plan["ready"] is False and plan["blockers"] == ["config_folder_unusable"]
+    action = plan["remediations"][0]["action"]
+    assert "be able to read, write and enter it" in action
+    assert "every part of the path above it must be a folder this account can read and enter" in action
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root enters a folder whatever its mode")
+def test_a_linked_folder_that_hides_the_config_blocks_the_plan_as_linked(tmp_path: Path, monkeypatch, capsys):
+    folder = tmp_path / "real"
+    folder.mkdir()
+    folder.chmod(0o600)
+    (tmp_path / "linked").symlink_to(folder)
+    try:
+        code, _changed = _host_replies(
+            monkeypatch, tmp_path, _payload(), setup_config_path=str(tmp_path / "linked" / "cluster.toml"), json=True,
+        )
+    finally:
+        folder.chmod(0o700)
+
+    plan = json.loads(capsys.readouterr().out)["plan"]
+    assert code == 0 and plan["ready"] is False and plan["blockers"] == ["config_folder_linked"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file whatever its mode")
+@pytest.mark.parametrize("second", [_payload(), 255], ids=["every-host-answers", "a-host-is-silent"])
+def test_a_config_that_cannot_be_read_in_a_sound_folder_is_not_shown_as_new(
+    tmp_path: Path, monkeypatch, capsys, second: object,
+):
+    """A blocker that says nothing about the folder does not excuse the unread file."""
+    (tmp_path / "cluster.toml").write_text("", encoding="utf-8")
+    (tmp_path / "cluster.toml").chmod(0)
+
+    code, _changed = _host_replies(monkeypatch, tmp_path, second, json=True)
+
+    assert code == 1 and json.loads(capsys.readouterr().out)["error"]["code"] == "setup_failed"
+
+
+def test_a_supplied_plan_is_refused_when_its_config_folder_became_unsafe(tmp_path: Path):
+    runner, _calls = _runner()
+    folder = tmp_path / "config"
+    folder.mkdir(mode=0o700)
+    preview = _request(tmp_path, config_path=folder / "cluster.toml")
+    ops = _ops(runner)
+    plan = setup_command.build_setup_plan(preview, ops=ops)
+    folder.chmod(0o777)
+
+    with pytest.raises(ValueError, match="does not match"):
+        setup_command.run_setup(replace(preview, apply=True, assume_yes=True), ops=ops, plan=plan)
+
+    assert not (folder / "cluster.toml").exists()

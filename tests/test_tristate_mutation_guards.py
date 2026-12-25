@@ -24,10 +24,11 @@ _ACTIVITY_MODULES = ("cli/comfy_ports.py", "cli/worker_health.py")
 
 # Modules scanned for a collapsing call before a pull, pin or restart.
 # `cli/lifecycle.py` is here because it owns `restart`, the third sink above;
-# the two modules that call it are already on the list. `cli/studio_command.py`
+# the modules that call it are on the list too. `cli/studio_command.py`
 # installs, restarts and removes the Studio user service.
 _MUTATION_SINKS = (
-    "cli/legacy_update.py", "cli/lifecycle.py", "cli/main.py", "cli/studio_command.py", "mesh_attach.py")
+    "automatic_restart.py", "cli/legacy_update.py", "cli/lifecycle.py", "cli/main.py", "cli/studio_command.py",
+    "mesh_attach.py")
 
 # Studio drives the same mutations from a browser: driver stop and restart,
 # Worker lifecycle, update and package changes. Every module in it is a sink.
@@ -50,6 +51,8 @@ _NON_MUTATION_READERS = frozenset({
     "is_api_prompt",   # studio.workflows: the shape of a JSON document
     "is_link",         # studio.widget_values: the [node_id, slot] shape of a prompt value
     "_is_widget",      # studio.widget_values: whether a schema row draws a widget
+    "_is_combo",       # studio.widget_values: whether a schema row is a list of choices
+    "is_widget",       # studio.subgraph_compile: whether a saved inner socket is marked as a widget
 })
 
 _TRI_STATE_READERS = ("driver_probe", "passive_unhealthy_workers")

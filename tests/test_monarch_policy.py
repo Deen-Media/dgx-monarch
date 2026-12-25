@@ -277,6 +277,106 @@ def test_late_native_activation_uses_runtime_and_reads_back(isolated_policy, mon
     assert result["native_readback"] == "verified"
 
 
+def test_every_role_fixes_the_channel_reconnect_bound_at_one_day(isolated_policy, monkeypatch):
+    """docs/TROUBLESHOOTING.md #2: with torchmonarch's 60 s default a Worker
+    down longer than a minute stays unreachable from this driver until it
+    restarts. The bound goes into the environment a Worker loop or an actor
+    starts with, and into the Runtime layer the readback checks."""
+    values = {}
+    monkeypatch.setitem(sys.modules, "monarch.config", SimpleNamespace(
+        configure=lambda **kwargs: values.update(kwargs), get_global_config=lambda: values))
+    monkeypatch.setitem(sys.modules, "monarch._src.rdma.rdma", SimpleNamespace(_rdma_manager_init_cache={}))
+    environment = policy.policy_environment(policy.MonarchPolicy(), "worker")
+    assert environment["HYPERACTOR_CHANNEL_RECONNECT_TIMEOUT"] == "1day"
+    policy.apply_policy(policy.MonarchPolicy(), role="worker")
+    assert os.environ["HYPERACTOR_CHANNEL_RECONNECT_TIMEOUT"] == "1day"
+    policy.activate_native_policy()
+    assert values["channel_reconnect_timeout"] == "1day"
+    # Monarch reads a day back in this spelling (checked on the 0.8.0 wheel), so
+    # any other value fails the readback.
+    values["channel_reconnect_timeout"] = "1m"
+    with pytest.raises(RuntimeError, match="channel_reconnect_timeout differs"):
+        policy.verify_native_policy()
+
+
+def test_the_driver_sets_monarchs_state_query_limit_and_an_operator_may_raise_it(isolated_policy, monkeypatch):
+    """After a lost Worker the live box's actors left 60 to 70 s into the stop, behind
+    Monarch's 1 min state query of the lost box. The driver sets 15 s in the Runtime
+    layer and reads it back; the variable outranks it, and the readback then accepts
+    the operator's value. No start environment carries it: only the driver reads it."""
+    values = {}
+    monkeypatch.delenv("HYPERACTOR_MESH_GET_PROC_STATE_MAX_IDLE", raising=False)
+    monkeypatch.setitem(sys.modules, "monarch.config", SimpleNamespace(
+        configure=lambda **kwargs: values.update(kwargs), get_global_config=lambda: values))
+    monkeypatch.setitem(sys.modules, "monarch._src.rdma.rdma", SimpleNamespace(_rdma_manager_init_cache={}))
+    assert "HYPERACTOR_MESH_GET_PROC_STATE_MAX_IDLE" not in policy.policy_environment(policy.MonarchPolicy(), "w")
+    policy.apply_policy(policy.MonarchPolicy())
+    policy.activate_native_policy()
+    assert values["get_proc_state_max_idle"] == "15s"
+    values["get_proc_state_max_idle"] = "1m"  # what Monarch reads back with the variable set
+    with pytest.raises(RuntimeError, match="get_proc_state_max_idle differs"):
+        policy.verify_native_policy()
+    monkeypatch.setenv("HYPERACTOR_MESH_GET_PROC_STATE_MAX_IDLE", "1m")
+    assert policy.verify_native_policy()["native_readback"] == "verified"
+    values["channel_reconnect_timeout"] = "1m"  # the variable excuses no other key
+    with pytest.raises(RuntimeError, match="channel_reconnect_timeout differs"):
+        policy.verify_native_policy()
+
+
+def test_an_actor_neither_sets_nor_checks_the_state_query_limit(isolated_policy, monkeypatch):
+    """An actor's environment need not hold the operator's variable, and an attach can
+    give it another value: only the driver role sets and reads back the limit."""
+    values = {"get_proc_state_max_idle": "1m"}
+    monkeypatch.delenv("HYPERACTOR_MESH_GET_PROC_STATE_MAX_IDLE", raising=False)
+    monkeypatch.setitem(sys.modules, "monarch.config", SimpleNamespace(
+        configure=lambda **kwargs: values.update(kwargs), get_global_config=lambda: values))
+    monkeypatch.setitem(sys.modules, "monarch._src.rdma.rdma", SimpleNamespace(_rdma_manager_init_cache={}))
+    policy.apply_policy(policy.MonarchPolicy(), role="actor")
+    assert policy.activate_native_policy()["native_readback"] == "verified"
+    assert values["get_proc_state_max_idle"] == "1m"
+
+
+def test_the_pinned_runtime_reads_the_reconnect_bound_back(tmp_path):
+    """The real wheel, in a fresh interpreter: the driver's admission leaves a
+    one-day bound in Monarch's effective configuration, where the default is
+    one minute."""
+    import subprocess
+
+    pytest.importorskip("monarch.actor")
+    home = tmp_path / "home"
+    home.mkdir()
+    script = (
+        "import os\n"
+        "from dgx_monarch import monarch_policy as policy\n"
+        "policy.apply_policy(policy.MonarchPolicy(), role='driver')\n"
+        "import monarch.actor\n"
+        "policy.activate_native_policy()\n"
+        "from monarch.config import get_global_config\n"
+        "print(get_global_config()['get_proc_state_max_idle'])\n"
+        "print(get_global_config()['channel_reconnect_timeout'])\n")
+    from pathlib import Path
+
+    environment = {key: value for key, value in os.environ.items()
+                   if not key.startswith(("MONARCH_", "HYPERACTOR_", "DGXM_", "OTEL_"))}
+    # The child imports the dgx_monarch this test imported, ahead of any other.
+    source = str(Path(policy.__file__).resolve().parents[1])
+    environment.update(HOME=str(home), CUDA_VISIBLE_DEVICES="",
+                       MONARCH_LOG_SUFFIX=f"dgxm_reconnect_test_{os.getpid()}",
+                       PYTHONPATH=os.pathsep.join([source, *sys.path]))
+    try:
+        result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
+                                timeout=120, env=environment)
+    finally:
+        import pwd
+
+        user = pwd.getpwuid(os.getuid()).pw_name
+        for path in Path("/tmp", user).glob(  # noqa: S108 - Monarch's fixed log folder
+                f"monarch_log_*{environment['MONARCH_LOG_SUFFIX']}*.log"):
+            path.unlink(missing_ok=True)
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert result.stdout.strip().splitlines()[-2:] == ["15s", "1day"]
+
+
 def test_prior_rdma_manager_refuses_late_admission(isolated_policy, monkeypatch):
     configured = []
     monkeypatch.setitem(sys.modules, "monarch.config", SimpleNamespace(configure=lambda **kwargs: configured.append(kwargs)))
@@ -470,6 +570,11 @@ _AMBIENT_REFUSALS = {
                  "DGXM_RDMA_QP_SPLIT conflicts with the validated Monarch policy; unset it in the "
                  "environment that starts this process, since the validated policy, from "
                  "cluster.toml's [monarch] table or this release's defaults, sets it"),
+    "reconnect": ("HYPERACTOR_CHANNEL_RECONNECT_TIMEOUT", "60s",
+                  "HYPERACTOR_CHANNEL_RECONNECT_TIMEOUT conflicts with the validated Monarch "
+                  "policy; unset it in the environment that starts this process, since the "
+                  "validated policy, from cluster.toml's [monarch] table or this release's "
+                  "defaults, sets it"),
 }
 
 
@@ -482,9 +587,63 @@ def test_each_ambient_refusal_names_its_remedy_and_troubleshooting_119(isolated_
     message = str(caught.value)
     assert message.startswith(text)
     assert message.endswith("(docs/TROUBLESHOOTING.md #119)")
-    if case != "qp_split":
+    if case not in ("qp_split", "reconnect"):
         assert value not in message  # names the variable, never its value
     assert policy.POLICY_ENV not in os.environ
+
+
+def _exporting_process(monkeypatch, ambient: str = ""):
+    """A process whose first policy exports to a collector, as the driver admits it before Monarch loads."""
+    from dgx_monarch import monarch_diagnostics as diagnostics
+
+    monkeypatch.setattr(diagnostics, "_POLICY_STATE", {})
+    for name in tuple(sys.modules):
+        if name.startswith("monarch._rust_bindings"):
+            monkeypatch.delitem(sys.modules, name)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
+    if ambient:
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", ambient)
+    exporting = policy.MonarchPolicy(diagnostics=policy.DiagnosticsPolicy(
+        otlp_endpoint="http://192.0.2.7:4318", otlp_logs=True))
+    assert diagnostics.start_refusal(exporting.diagnostics) is None
+    policy.apply_policy(exporting)
+    assert diagnostics.configure_policy(exporting.diagnostics)["available"] is True
+    assert os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://192.0.2.7:4318"
+    return diagnostics, exporting
+
+
+def test_removing_the_endpoint_this_process_installed_asks_for_a_restart(isolated_policy, monkeypatch):
+    """The pack set the variable itself, so the start environment holds nothing to unset."""
+    diagnostics, exporting = _exporting_process(monkeypatch)
+    policy.apply_policy(exporting)  # an edit elsewhere in the file: the same endpoint, admitted again
+    installed = policy.snapshot()
+    assert "export_installed" not in installed
+    for _queue in range(2):  # the refusal changes nothing, so the next one reads the same
+        assert diagnostics.start_refusal(policy.DiagnosticsPolicy()) is None
+        with pytest.raises(ClusterConfigError) as caught:
+            policy.apply_policy(policy.MonarchPolicy())
+        message = str(caught.value)
+        assert "otlp_endpoint was removed" in message and "restart ComfyUI" in message
+        assert "unset" not in message and "ambient" not in message and "192.0.2.7" not in message
+        assert message.endswith("(docs/TROUBLESHOOTING.md #119)")
+        assert policy.snapshot() == installed
+    policy.apply_policy(exporting)  # putting the endpoint back is admitted
+
+
+def test_changing_the_endpoint_this_process_installed_asks_for_a_restart(isolated_policy, monkeypatch):
+    diagnostics, _exporting = _exporting_process(monkeypatch)
+    changed = policy.DiagnosticsPolicy(otlp_endpoint="http://192.0.2.8:4318", otlp_logs=True)
+    assert diagnostics.start_refusal(changed) == "otlp_restart_required"
+
+
+def test_an_endpoint_the_start_environment_holds_stays_ambient(isolated_policy, monkeypatch):
+    """The policy named the same URL, but a restart alone would bring the variable back."""
+    diagnostics, exporting = _exporting_process(monkeypatch, ambient="http://192.0.2.7:4318")
+    policy.apply_policy(exporting)
+    with pytest.raises(ClusterConfigError, match=r"^ambient OTLP endpoint conflicts with disabled"):
+        policy.apply_policy(policy.MonarchPolicy())
+    changed = policy.DiagnosticsPolicy(otlp_endpoint="http://192.0.2.8:4318", otlp_logs=True)
+    assert diagnostics.start_refusal(changed) == "ambient_otlp_endpoint_conflict"
 
 
 def test_worker_start_refuses_with_the_driver_text(isolated_policy, monkeypatch, tmp_path):
@@ -508,3 +667,36 @@ def test_worker_start_refuses_with_the_driver_text(isolated_policy, monkeypatch,
     assert result.returncode != 0
     assert result.stderr.splitlines()[-1] == f"dgx_monarch.config_schema.ClusterConfigError: {caught.value}"
     assert "monarch._rust_bindings" not in result.stderr
+
+
+def test_worker_start_conflicting_policy_stops_before_listener_startup(isolated_policy, monkeypatch, tmp_path):
+    """Conflicting ambient policy refuses inside worker_loop.main before Monarch transport or listener startup."""
+    import types
+
+    from dgx_monarch.cli import actor_ledger, worker_loop
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("DGXM_RDMA_QP_SPLIT", "2")
+    monkeypatch.setattr(sys, "argv", ["worker_loop", "--address", "tcp://127.0.0.1:26651"])
+
+    started: list[str] = []
+    fake_monarch = types.ModuleType("monarch")
+    fake_actor = types.ModuleType("monarch.actor")
+    fake_actor.enable_transport = lambda *a, **kw: started.append("enable_transport")
+    fake_actor.run_worker_loop_forever = lambda *a, **kw: started.append("run_worker_loop_forever")
+    fake_monarch.actor = fake_actor
+    monkeypatch.setitem(sys.modules, "monarch", fake_monarch)
+    monkeypatch.setitem(sys.modules, "monarch.actor", fake_actor)
+    monkeypatch.setattr(actor_ledger, "publish_loop", lambda *a, **kw: started.append("publish_loop") or True)
+    monkeypatch.setattr(actor_ledger, "start_tracker", lambda *a, **kw: started.append("start_tracker"))
+
+    saved_umask = os.umask(0o022)
+    os.umask(saved_umask)
+    try:
+        with pytest.raises(ClusterConfigError, match="DGXM_RDMA_QP_SPLIT"):
+            worker_loop.main()
+    finally:
+        os.umask(saved_umask)
+    assert started == []

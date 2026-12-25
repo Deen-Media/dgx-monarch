@@ -42,7 +42,7 @@ def proc_root(tmp_path):
     return root
 
 
-def _tick(proc_root, tmp_path, *, loop_pid, address="tcp://10.0.0.1:26600", now=1000.0,
+def _tick(proc_root, tmp_path, *, loop_pid, address="tcp://192.0.2.1:26600", now=1000.0,
           writer=actor_ledger.write_ledger):
     return actor_ledger.tick(
         address,
@@ -68,7 +68,7 @@ def test_the_tracker_records_only_actor_marked_descendants(proc_root, tmp_path):
 
     ledger = _tick(proc_root, tmp_path, loop_pid=100)
     assert [row["pid"] for row in ledger["actors"]] == [101, 102]
-    assert ledger["loop"] == {"pid": 100, "starttime": 500, "address": "tcp://10.0.0.1:26600"}
+    assert ledger["loop"] == {"pid": 100, "starttime": 500, "address": "tcp://192.0.2.1:26600"}
     assert all(row["orphan_since"] is None for row in ledger["actors"])
     assert ledger["boot_id"] == _BOOT
 
@@ -204,7 +204,7 @@ def test_an_unwritable_state_directory_never_raises(proc_root, tmp_path):
 
 def test_the_tracker_thread_is_a_daemon():
     recorder = _Recorder()
-    actor_ledger.start_tracker("tcp://10.0.0.1:26600", thread_factory=recorder)
+    actor_ledger.start_tracker("tcp://192.0.2.1:26600", thread_factory=recorder)
     assert len(recorder.created) == 1
     assert recorder.created[0]["daemon"] is True
     assert recorder.created[0]["name"] == "dgxm-actor-ledger"

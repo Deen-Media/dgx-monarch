@@ -7,7 +7,7 @@ from copy import deepcopy
 import pytest
 
 from dgx_monarch.studio import jobs as jobs_module
-from dgx_monarch.studio.contracts import StudioError
+from dgx_monarch.studio.contracts import StudioError, digest
 from dgx_monarch.studio.history import page_jobs
 from dgx_monarch.studio.jobs import Jobs
 from dgx_monarch.studio.preview_drafts import prepare_preview
@@ -56,6 +56,19 @@ def test_styles_use_explicit_binding_order_and_preserve_draft(request_body, sche
     assert request_body == original
 
 
+@pytest.mark.parametrize("mode", [None, "append", "template", "prefix", 7])
+def test_a_saved_style_mode_is_ignored(request_body, schema, mode):
+    # Only {prompt} decides how a style applies; older records may carry any mode.
+    for text, expected in (("ink", "cat, ink"), ("ink {prompt}", "ink cat")):
+        style = {"id": "ink", "prompt": text}
+        if mode is not None:
+            style["mode"] = mode
+        request_body.update(styles=[style], style_bindings={"prompt": "root:2:text"})
+        prompt, values, effective = prepare_preview(request_body, schema)
+        assert prompt["2"]["inputs"]["text"] == values["root:2:text"] == expected
+        assert effective["styles"]["unexpanded"]["prompt"] == "cat"
+
+
 def test_styles_never_guess_from_labels(request_body, schema):
     request_body["styles"] = [{"id": "a", "prompt": "pretty"}]
     with pytest.raises(StudioError, match="explicit prompt"):
@@ -85,6 +98,18 @@ def test_unfilled_lora_slots_are_explicitly_neutralized(request_body, schema):
     assert prompt["5"]["inputs"]["strength_model"] == 0
     assert effective["resolved_loras"][1]["enabled"] is False
     assert request_body["workflow"]["5"]["inputs"]["strength_model"] == 0.6
+
+
+def test_a_lora_stack_leaves_same_named_inputs_of_other_nodes_alone(request_body, schema):
+    # A node that is no LoRA loader may declare strength_model too, and may leave it out.
+    schema["Text"]["input"]["optional"] = {"strength_model": ["FLOAT", {"min": 0, "max": 1}]}
+    request_body["workflow"]["3"]["inputs"]["strength_model"] = 0.25
+    request_body["lora_stack"] = [{"id": "b.safetensors", "model_strength": 0.8}]
+    prompt, values, _ = prepare_preview(request_body, schema)
+    assert "strength_model" not in prompt["2"]["inputs"]
+    assert prompt["3"]["inputs"]["strength_model"] == 0.25
+    assert values == {"root:4:lora_name": "b.safetensors", "root:4:strength_model": 0.8,
+                      "root:5:lora_name": "b.safetensors", "root:5:strength_model": 0.0}
 
 
 def test_lora_unknown_assets_limits_and_unsupported_strength_refuse(request_body, schema):
@@ -297,6 +322,26 @@ def test_fixed_seed_policy_sends_the_seed_fields_unchanged(tmp_path):
         del request["seed_policy"]
         assert Jobs(store, None).build_preview(request, schema=SEED_SCHEMA)["effective"]["seeds"] == {
             "1.seed": 5, "2.noise_seed": 9}
+    finally:
+        store.close()
+
+
+def test_a_review_raises_no_warning_and_its_review_fields_stay_out_of_the_record(tmp_path):
+    """Generate submits a review without a warning at once. The fields only a review holds, its
+    identity, times, errors and warnings, never reach the job's frozen record or its digest."""
+    store = Store(tmp_path / "state")
+    try:
+        jobs = Jobs(store, None)
+        jobs.schema = SEED_SCHEMA
+        first = jobs.build_preview(seed_request("fixed"), schema=SEED_SCHEMA)
+        second = jobs.build_preview(seed_request("fixed"), schema=SEED_SCHEMA)
+        assert first["warnings"] == [] and first["errors"] == []
+        assert first["expires_at"] - first["created_at"] == pytest.approx(jobs_module.PREVIEW_SECONDS, abs=1)
+        # Two reviews of one Fixed draft are separate records that freeze the same submission.
+        assert first["id"] != second["id"] and first["digest"] == second["digest"]
+        snapshot = jobs.reviewed_snapshot(first["id"])
+        assert not set(snapshot) & jobs_module.SNAPSHOT_OMITTED
+        assert snapshot["digest"] == digest({key: value for key, value in snapshot.items() if key != "digest"})
     finally:
         store.close()
 

@@ -106,7 +106,7 @@ const workspace = new Function(
   'initial',
   'moveStyle',
   `'use strict';
-  let draft = initial, undoDraft = null, workflowId = '', dirty = false, error = '', notice = '';
+  let draft = initial, undoDraft = null, undoWorkflowId = '', workflowId = '', dirty = false, error = '', notice = '';
   let bindings = [], connections = [], bindingErrors = [], rawWorkflow = '';
   const changes = [], guard = { edit: (change) => changes.push(change) };
   const submission = { preview: { id: 'reviewed' } };
@@ -137,7 +137,10 @@ test('a move is one undoable draft change and a blocked move changes nothing', a
 });
 
 // Run the shipped Library save handler: a style record carries its text and no mode.
-const createCode = await componentFunctions('./views/WorkspaceRecords.svelte', ['createRecord']);
+const createCode = await componentFunctions('./views/WorkspaceRecords.svelte', [
+  'clearForm',
+  'createRecord',
+]);
 const library = new Function(
   'recordContent',
   'editing',

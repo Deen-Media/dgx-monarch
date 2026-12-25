@@ -966,7 +966,7 @@ def test_fleet_collectors_are_daemon_threads(monkeypatch):
         fleet, "_retire_fleet_future", lambda _future, *, consumed: None)
     monkeypatch.setattr(fleet, "_close_fleet_progress", lambda _progress: None)
     pending_jobs = [
-        fleet._FleetPending(index, f"job-{index}", object(), f"render-{index}")
+        fleet._FleetPending(index, f"job-{index}", SimpleNamespace(), f"render-{index}")
         for index in range(2)
     ]
     results = [None, None]
@@ -1564,6 +1564,55 @@ def test_cross_mode_hostile_error_diagnostics_are_total(monkeypatch):
     assert latent is None
 
 
+@pytest.mark.parametrize("leg", ["refused_at_exit", "cut_at_exit", "not_exiting"])
+def test_a_cross_mode_leg_the_exit_cut_aborts_with_no_verdict_and_no_line(monkeypatch, leg):
+    """The identity gate's stock reference leg is in flight when the driver
+    begins to exit: its next send is refused (driver_exit.DriverExitingError),
+    or Monarch's exit step cuts a call. That leg proves nothing, so the error
+    propagates as itself and the ceremony aborts on it: no ERROR verdict for
+    the ceremony to record, and no WARNING that names the error. Not exiting,
+    the failed leg answers ERROR and warns, as before."""
+    from dgx_monarch import driver_exit
+
+    flag = threading.Event()
+    monkeypatch.setattr(driver_exit, "_EXITING", flag)
+    failure = (driver_exit.DriverExitingError(driver_exit.SENT_NOTHING)
+               if leg == "refused_at_exit" else RuntimeError("stock reference failed"))
+    warnings: list[str] = []
+    monkeypatch.setattr(gate_cross_mode.first_render, "cross_residency_check", lambda: None)
+    runtime = {
+        "_temporary_worker_policy": lambda *_args, **_kwargs: nullcontext([]),
+        "_model_with_worker_overrides": lambda model, *_args, **_kwargs: model,
+        "copy_transaction": lambda value: value,
+        "is_artifact_binding_error": lambda _exc: False,
+        "is_stock_load_capacity_error": lambda _exc: False,
+        "is_memory_exhaustion": gate.is_memory_exhaustion,
+        "log": SimpleNamespace(warning=lambda message, *args: warnings.append(message % args)),
+    }
+    if leg != "not_exiting":
+        flag.set()
+
+    def run():
+        return gate_cross_mode.run_cross_residency_reference(
+            runtime=runtime, ceremony_model=object(),
+            handle=SimpleNamespace(call_all=lambda *_args, **_kwargs: None),
+            original_worker_args={},
+            slab_proof=SimpleNamespace(error=None, expected=True, cycle=None),
+            frozen_request={}, frozen_latent={}, artifact_binding={}, cfg_value=1.0,
+            steps_hint=1, stock_latent={"samples": object()},
+            transaction_render=lambda *_args, **_kwargs: (_ for _ in ()).throw(failure),
+            bind_request=lambda request, _binding: request)
+
+    if leg == "not_exiting":
+        verdict, latent = run()
+        assert verdict["verdict"] == "ERROR" and latent is None
+        assert len(warnings) == 1 and "stock reference failed" in warnings[0]
+        return
+    with pytest.raises(type(failure)) as raised:
+        run()
+    assert raised.value is failure and warnings == []
+
+
 def test_auto_gate_cleanup_cancellation_outranks_ordinary_primary():
     primary = RuntimeError("ceremony failed")
     cancellation = _Cancelled("active-context restoration cancelled")
@@ -1644,3 +1693,82 @@ def test_ambiguous_rpc_dirty_publication_survives_hostile_diagnostics():
         handle.setup_cleanup_state.outcome
         is mesh_setup.SetupCleanupOutcome.TIMEOUT_UNKNOWN
     )
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "success_cancel_clear",
+        "success_ordinary_clear_inside_caller_except",
+        "failed_ordinary_clear",
+        "failed_cancel_clear",
+        "cancelled_render_ordinary_clear",
+        "cancelled_render_cancel_clear",
+    ],
+)
+def test_run_render_handoff_clear_preserves_active_error_and_cancellation_precedence(monkeypatch, mode):
+    clear_calls = 0
+
+    class _Handoff:
+        def begin(self, *_a, **_k):
+            pass
+
+        def abort(self):
+            pass
+
+        def clear(self, _pending):
+            nonlocal clear_calls
+            clear_calls += 1
+            if mode in ("failed_ordinary_clear", "success_ordinary_clear_inside_caller_except",
+                        "cancelled_render_ordinary_clear"):
+                raise RuntimeError("clear boom")
+            raise _Cancelled("clear cancelled")
+
+    class _Pending:
+        def result(self):
+            if mode in ("success_cancel_clear", "success_ordinary_clear_inside_caller_except"):
+                return {"samples": "ok"}
+            if mode in ("cancelled_render_ordinary_clear", "cancelled_render_cancel_clear"):
+                raise _Cancelled("primary render cancelled")
+            raise RuntimeError("primary render boom")
+
+        def abandon(self):
+            pass
+
+    monkeypatch.setattr(common.consent_waiver, "validate_inherited_stamps", lambda *_: [])
+    monkeypatch.setattr(
+        common.render_preflight, "activation_footprint_preflight_for_request",
+        lambda *_: None,
+    )
+    monkeypatch.setattr(common, "_claim_adoption_context", lambda: object())
+    monkeypatch.setattr(common, "_bind_packed_render_model", lambda model, *_: (model, None))
+    monkeypatch.setattr(common, "_suspend_adoption_context", nullcontext)
+    monkeypatch.setattr(common, "_maybe_auto_gate", lambda *_: None)
+    monkeypatch.setattr(common, "model_for_request", lambda model, _request: model)
+    monkeypatch.setattr(common, "submit_render", lambda *_a, **_k: _Pending())
+    monkeypatch.setattr(common, "PendingRenderHandoff", _Handoff)
+
+    if mode == "success_ordinary_clear_inside_caller_except":
+        outer = ValueError("unrelated caller exception")
+        try:
+            raise outer
+        except ValueError:
+            with pytest.raises(RuntimeError, match="clear boom"):
+                common.run_render(SimpleNamespace(unet_name=None), {}, {}, None, 1)
+        assert getattr(outer, "__notes__", ()) == ()
+    elif mode == "failed_ordinary_clear":
+        with pytest.raises(RuntimeError, match="primary render boom") as exc_info:
+            common.run_render(SimpleNamespace(unet_name=None), {}, {}, None, 1)
+        notes = getattr(exc_info.value, "__notes__", ())
+        assert any("render handoff clear failed" in n for n in notes)
+    elif mode in ("cancelled_render_ordinary_clear", "cancelled_render_cancel_clear"):
+        with pytest.raises(_Cancelled, match="primary render cancelled") as exc_info:
+            common.run_render(SimpleNamespace(unet_name=None), {}, {}, None, 1)
+        notes = getattr(exc_info.value, "__notes__", ())
+        assert any("render handoff clear failed" in n for n in notes)
+    else:
+        with pytest.raises(_Cancelled, match="clear cancelled") as exc_info:
+            common.run_render(SimpleNamespace(unet_name=None), {}, {}, None, 1)
+        if mode == "failed_cancel_clear":
+            assert isinstance(exc_info.value.__cause__, RuntimeError)
+    assert clear_calls == 1

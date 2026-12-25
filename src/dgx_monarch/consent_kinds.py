@@ -29,7 +29,8 @@ class KindSpec:
 
     Class-K waivers travel with each request, not cached worker policy. Their
     memos remain valid until revoked or their identity changes, covering later
-    renders of the same combination, topology, and world.
+    renders of the same combination, topology, and world, and for Sol-Attn of
+    the same exact kernels.
     """
 
     kind: str
@@ -47,10 +48,17 @@ class KindSpec:
     # Scoped guards whose card states other evidence than ``measured``, as
     # (guard, text) pairs. The text reads after "Measured: ".
     guard_measured: tuple[tuple[str, str], ...] = ()
+    # An action kind's accept runs this action and grants nothing: no memo,
+    # no ledger row, no bypass of any guard. Such a kind stays outside the
+    # frozen ledger vocabulary, whose every member moves the Gate protocol.
+    action: str = ""
+    # The card's "always" checkbox for an action kind, or "".
+    always_label: str = ""
 
     @property
     def refusal_class(self) -> str:
-        return KIND_CLASS[self.kind]
+        # Every action kind answers a capacity refusal.
+        return "C" if self.action else KIND_CLASS[self.kind]
 
     def measured_for(self, guard: str | None) -> str | None:
         """The evidence a card for this guard states: its own text, or the kind's."""
@@ -73,6 +81,22 @@ _SPECS: tuple[KindSpec, ...] = (
         default_guard="stock_load_preflight",
         context_fields=("combo_key", "weight_dtype"),
         wired=True,
+    ),
+    KindSpec(
+        kind="clear-retry",
+        style="capacity",
+        title="Old model in the way",
+        risk="A model loaded earlier still holds memory this load needs.",
+        evidence=("Clear and retry gives back all the memory the Sparks hold for models, "
+                  "the same as Reset attached mesh, and changes no setting."),
+        primary_label="Clear and retry",
+        env_var="DGXM_ALLOW_CLEAR_RETRY",
+        auto_eligible=False,
+        default_guard="cross_rank_capacity",
+        context_fields=("unet_name",),
+        wired=True,
+        action="recycle",
+        always_label="Always clear and retry",
     ),
     KindSpec(
         kind="waive-unvouched-slab",
@@ -134,12 +158,10 @@ _SPECS: tuple[KindSpec, ...] = (
     KindSpec(
         kind="waive-known-wrong:sol-attn",
         style="accuracy",
-        # The title names no tau: the tau is part of the kernel name the
-        # operator picked, and one card per tau would be a card per widget
-        # value for the same measured wrongness. It names no kernel either,
-        # because a checkpoint or LoRA that pins comfy-kitchen's Sol or int8
-        # kernel per block raises this card too (attention_pins.py); that
-        # card's detail line names the pinned kernel and its module count.
+        # The card title stays kernel-neutral while memo_context["kernel"]
+        # binds the exact effective approximate kernel set and exact parameters
+        # (widget Sol tau, pinned Sol tau, int8, mixed pins), so distinct
+        # approximate kernels and parameter changes never share permission.
         title="Render {artifact} with an approximate attention kernel",
         risk=("This kernel is approximate by construction and is not identity "
               "preserving: under sol-attn the same seed gives a different "
@@ -150,11 +172,10 @@ _SPECS: tuple[KindSpec, ...] = (
         env_var="DGXM_WAIVE_KNOWN_WRONG",
         auto_eligible=False,
         default_guard="sol_attn",
-        context_fields=("combo_key", "topology", "world"),
-        # Wired: the kernel wrapper raises this card on every render that has
-        # no grant, and so does the sample path for a pinned kernel that would
-        # run. Scoped to the resolved topology and world because routing
-        # density depends on the shape each rank sees.
+        context_fields=("combo_key", "topology", "world", "kernel"),
+        # Wired: the kernel wrapper and driver preflight raise this card on
+        # every render without a matching grant, scoped to combination,
+        # topology, world, and exact effective kernel set/parameters.
         wired=True,
         measured="a different composition, measured 2026-08-15",
         # A pinned kernel was never measured: its card rests on construction,
@@ -237,3 +258,31 @@ def consent_context(kind: str, **fields: Any) -> dict[str, Any]:
     context = {name: fields[name] for name in spec.context_fields}
     consent_store.canonical_context(context)  # fail closed on non-JSON values
     return context
+
+
+def numbers_from_measured(measured: Mapping[str, Any] | None) -> str | None:
+    """Format the card's figures from structured refusal evidence.
+
+    A class-K refusal can carry a ``detail`` line instead (the pinned kernel
+    and its module count, ``accuracy_waiver.card_tail``), shown in the same place.
+
+    ``headroom_bytes`` is what is available minus the refusing site's price,
+    so ``needs`` comes back as that price, not the file size. For a stock load
+    the price is ``capacity_fit.stock_required_bytes``: the file, or the copy a
+    loader dtype cast builds, the host copy it is placed from, and the host
+    floor. A block that carries no headroom falls back to the file size.
+    """
+    if not isinstance(measured, Mapping):
+        return None
+    detail = measured.get("detail")
+    if isinstance(detail, str) and detail:
+        return detail  # a class-K card's one line about this refusal
+    needs = measured.get("checkpoint_bytes")
+    available = measured.get("mem_available_bytes")
+    if not isinstance(needs, int) or not isinstance(available, int):
+        return None
+    headroom = measured.get("headroom_bytes")
+    if isinstance(headroom, int) and not isinstance(headroom, bool):
+        needs = available - headroom
+    gib = float(1 << 30)
+    return f"needs {needs / gib:.1f} GiB, {available / gib:.1f} GiB available"

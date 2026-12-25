@@ -1,8 +1,11 @@
 """Bounded passive Worker service observations for driver telemetry."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import importlib
 import math
+import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -12,9 +15,11 @@ from .config import ClusterConfig, find_config_path, load_cluster_config
 
 
 def current_config() -> tuple[ClusterConfig | None, tuple[object, ...]]:
-    from .mesh import _MESHES
+    mesh_mod = sys.modules.get("dgx_monarch.mesh") or importlib.import_module("dgx_monarch.mesh")
 
-    handles = list(_MESHES.values())
+    mesh_lock = getattr(mesh_mod, "_MESH_LOCK", None)
+    with (mesh_lock if mesh_lock is not None else contextlib.nullcontext()):
+        handles = list(mesh_mod._MESHES.values())
     if handles:
         configs = [getattr(handle, "config", None) for handle in handles]
         if not all(isinstance(config, ClusterConfig) for config in configs):
@@ -36,6 +41,8 @@ def observe(config: ClusterConfig) -> list[dict]:
         health = passive_worker_health(config, host, runner=run_on_host, timeout=timeout)
         rows.append({
             "ordinal": ordinal,
+            # Which Worker this is: a reader's own cluster.toml can hold other hosts in another order.
+            "address": host.address,
             "running": health.get("running"),
             "listening": health.get("listening"),
             "healthy": health.get("healthy"),
@@ -156,6 +163,10 @@ def actor_problems(actors: object) -> list[dict]:
         cleanup = actor.get("setup_cleanup_failed", False)
         if cleanup is True or not isinstance(cleanup, bool):
             problems.append({"setup_cleanup_failed": cleanup})
+        if actor.get("setup_in_progress", False) is not False:
+            # A setup or teardown in hand (or a malformed field) is no fault and no ready
+            # Worker: a row that observes nothing, so readiness reads it unknown.
+            problems.append({"setup_in_progress": True})
         if any(value is not None and value is not False and
                (not isinstance(value, str) or bool(value.strip()))
                for value in (actor.get(key) for key in ("status_error", "health_error", "error"))):

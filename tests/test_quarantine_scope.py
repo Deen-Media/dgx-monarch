@@ -272,6 +272,54 @@ def test_the_remembered_records_are_bounded():
             == gate_quarantine_scope._RECORD_LIMIT)
 
 
+def test_every_entry_that_reads_the_graphs_levers_starts_from_what_the_graph_asked():
+    """A session quarantine lives in the graph's shared policy dict, so every path
+    that dispatches or proves another combination gives that one its levers back
+    first: the sequential and pipelined renders, the seed sweep, Fleet and the
+    Identity Gate node. Otherwise the quarantine changed their capability context."""
+    import inspect
+
+    from dgx_monarch.nodes import common, fleet, gate_node, pipeline, samplers
+
+    def before(source: str, first: str, then: str) -> bool:
+        return first in source and source.index(first) < source.index(then)
+
+    assert before(inspect.getsource(common.run_render),
+                  "_restore_requested_levers(model", "_maybe_auto_gate(")
+    assert "common._restore_requested_levers(model" in inspect.getsource(pipeline)
+    assert "_restore_requested_levers(model)" in inspect.getsource(samplers)
+    fleet_source = inspect.getsource(fleet)
+    assert before(fleet_source, "restore_requested_levers(spec)", "ensure_live(mesh.handle)")
+    assert before(inspect.getsource(gate_node), "restore_requested_levers(model)",
+                  "runtime.run_identity_ceremony(")
+
+
+def test_a_record_dropped_past_the_bound_gives_its_graph_the_levers_it_asked_for(
+        monkeypatch, caplog):
+    """DESIGN: the next combination through a graph starts with the graph's requested
+    settings. A dropped record could no longer give them back, so the drop does it."""
+    monkeypatch.setattr(gate_quarantine_scope, "_RECORDS", [])
+    first = _graph(slab_weights=True, lora_low_rss=True)
+    gate_identity.quarantine_unproven_paths(first, RuntimeError("actor died"))
+    assert first.mesh.worker_args == {"slab_weights": False, "lora_low_rss": False}
+    with caplog.at_level(logging.WARNING):
+        for index in range(gate_quarantine_scope._RECORD_LIMIT):
+            other = _graph(slab_weights=True)
+            other.unet_name = f"model_{index}.safetensors"
+            gate_identity.quarantine_unproven_paths(other, RuntimeError("actor died"))
+
+    assert len(gate_quarantine_scope._RECORDS) == gate_quarantine_scope._RECORD_LIMIT
+    assert first.mesh.worker_args == {"slab_weights": True, "lora_low_rss": True}
+    assert any("chroma_nvfp4.safetensors" in record.getMessage()
+               and "lora_low_rss, slab_weights" in record.getMessage()
+               for record in caplog.records if "gave" in record.getMessage())
+    # The newest graphs keep their quarantine and their record.
+    assert other.mesh.worker_args["slab_weights"] is False
+    assert sorted(gate_quarantine_scope.restore_requested_levers(_sibling(other))) == [
+        "lora_low_rss", "slab_weights"]
+    assert other.mesh.worker_args == {"slab_weights": True}  # the lever it never named stays absent
+
+
 def test_the_quarantine_log_line_names_the_combination_and_the_class(caplog):
     model = _graph(slab_weights=True, lora_low_rss=True)
     tagged = _ActorError(_InnerRefusal(refusal.refusal(
@@ -337,11 +385,16 @@ def test_an_unproven_abort_still_pushes_the_stock_policy(monkeypatch):
     assert pushes == [{"slab_weights": False, "lora_low_rss": False}]
 
 
-def test_a_delivery_failure_abort_takes_the_levers_and_pushes_nothing(monkeypatch):
+def test_a_kept_delivery_failure_abort_takes_the_levers_and_pushes_nothing(monkeypatch):
     """Issue #47: a gate leg on a mesh whose Worker loops restarted ends on the
     price wait's fast refusal. The actors that would take the stock policy are
-    gone, and a 600 s push to them would hold the abort, so none is sent; the
-    combination's levers still go off, as for any unproven abort."""
+    gone, and a 600 s push to them would hold the abort, so none is sent.
+
+    Reversed on purpose since 1.5 for every other case: a fleet fault is no
+    verdict, so a ceremony it cuts short withdraws its retest and never comes
+    here (nodes/gate_retest.py, tests/test_gate_fleet_faults.py). It still comes
+    here when a comparison had already counted against the model before the
+    fault; then the levers go off, as for any unproven abort."""
     from dgx_monarch.delivery_faults import WorkerDeliveryError
 
     pushes = []
@@ -358,6 +411,44 @@ def test_a_delivery_failure_abort_takes_the_levers_and_pushes_nothing(monkeypatc
 
     assert pushes == []
     assert model.mesh.worker_args == {"slab_weights": False, "lora_low_rss": False}
+
+
+@pytest.mark.parametrize("abort", ["refused_at_exit", "cut_at_exit", "not_exiting"])
+def test_an_abort_once_the_driver_is_exiting_takes_no_lever_and_pushes_nothing(
+        monkeypatch, caplog, abort):
+    """A ceremony in flight when the driver begins to exit aborts on the exit's
+    refusal (driver_exit.DriverExitingError) or on a call Monarch's exit step
+    cut. Neither says anything about the combination: no lever goes off, no
+    record is kept, no policy is pushed and no line names the abort. Not
+    exiting, the same untyped abort quarantines and pushes, as before."""
+    from dgx_monarch import driver_exit
+
+    flag = threading.Event()
+    monkeypatch.setattr(driver_exit, "_EXITING", flag)
+    monkeypatch.setattr(gate_quarantine_scope, "_RECORDS", [])
+    pushes = []
+    monkeypatch.setattr(gate_identity, "apply_worker_policy",
+                        lambda *args, **kwargs: pushes.append(args) or [])
+    model = _graph(slab_weights=True, lora_low_rss=True)
+    handle = SimpleNamespace(setup_key=("ready",), config=None)
+    cause = (driver_exit.DriverExitingError(driver_exit.SENT_NOTHING)
+             if abort == "refused_at_exit" else RuntimeError("actor died"))
+    if abort != "not_exiting":
+        flag.set()
+
+    with caplog.at_level(logging.INFO):
+        gate_identity.force_stock_quarantine(model, handle, cause=cause)
+
+    if abort == "not_exiting":
+        assert model.mesh.worker_args == {"slab_weights": False, "lora_low_rss": False}
+        assert len(gate_quarantine_scope._RECORDS) == 1 and len(pushes) == 1
+        assert any("could not complete" in record.getMessage() for record in caplog.records)
+        return
+    # The render-time callers (pipeline, common) quarantine without a push; the same holds.
+    gate_identity.quarantine_unproven_paths(model, cause)
+    assert model.mesh.worker_args == {"slab_weights": True, "lora_low_rss": True}
+    assert gate_quarantine_scope._RECORDS == [] and pushes == []
+    assert [record.getMessage() for record in caplog.records] == []
 
 
 def _patch_auto_state(monkeypatch, token):
@@ -522,7 +613,7 @@ def test_every_render_path_restores_before_it_reads_the_risk():
         ("samplers.py", "if auto_gate_required("),
     ):
         source = (SRC / "nodes" / module).read_text()
-        assert (source.index("_restore_requested_levers(model)")
+        assert (source.index("_restore_requested_levers(model")
                 < source.index(marker)), module
 
 
@@ -532,8 +623,14 @@ def test_every_no_quarantine_verdict_is_a_verdict_the_render_path_can_see():
         None, "PASS", "DUAL_MODEL_STOCK",
         gate_inconclusive.NO_MATERIAL_VERDICT,
         gate_inconclusive.KNOWN_WRONG_ABORT_VERDICT,
+        # A ceremony the request's capacity stopped before its proof render.
+        gate_inconclusive.CAPACITY_STOP_DISPATCH_VERDICT,
+        # A ceremony stock cannot reference, settled by an active rescue consent.
+        gate_inconclusive.CAPACITY_RESCUE_DISPATCH_VERDICT,
         # FAIL quarantines each dispatch of its own combination, never the graph.
         "FAIL",
+        # A fault of the fleet stopped the check: no verdict, no lever (gate_retest).
+        gate_inconclusive.FLEET_FAULT_DISPATCH_VERDICT,
     })
 
 
@@ -1077,3 +1174,283 @@ def test_an_interrupted_early_collection_aborts_before_the_settings_change(
     contender = RenderSession(timeout_s=0)
     contender.bind(handle)
     contender.close()
+
+
+# A dual-model dispatch reads two FAIL keys: the pair's own, with its digest over
+# both artifact sets, and the conditional model's single key, because a FAIL on
+# that model alone is the same model on the same residency path.
+
+_UNCOND = {"unet_name": "u.safetensors", "options": {}, "loras": []}
+
+
+def _dual_rig(monkeypatch, tmp_path):
+    from dgx_monarch.actor import model_store
+
+    handle, a, b, artifacts = _two_checkpoints(monkeypatch, tmp_path)
+    monkeypatch.setattr(model_store, "resolve_model_path", lambda kind, name: name)
+    monkeypatch.setattr(gate_ledger, "artifact_signature", lambda name: f"{name}-sig")
+    first = ["a.safetensors-sig", "style.safetensors-sig"]
+    artifacts["a.safetensors"] = gate_ledger.artifact_set_signature(first)
+    artifacts["u.safetensors"] = gate_ledger.artifact_set_signature(["u.safetensors-sig"])
+    pair = gate_ledger.artifact_set_signature([*first, "u.safetensors-sig"])
+    return handle, a, b, artifacts, pair
+
+
+def _enforce_dual(model, handle, topology):
+    from dgx_monarch.nodes import render_quarantine
+
+    return render_quarantine._enforce_persisted_quarantine(
+        model, handle, resolved_topology=topology, resolved_attention="TORCH_FLASH",
+        uncond=_UNCOND)
+
+
+def _quarantine_line(caplog) -> str:
+    return next(record.getMessage() for record in caplog.records
+                if "previously FAILED" in record.getMessage())
+
+
+def test_a_persisted_dual_fail_quarantines_the_pair_and_not_its_conditional_model(
+        monkeypatch, tmp_path, caplog):
+    from dgx_monarch.topology import Topology
+
+    handle, a, _b, _artifacts, pair = _dual_rig(monkeypatch, tmp_path)
+    topology = Topology(world=1)
+    gate_ledger.GateLedger(str(tmp_path)).record(
+        gate_quarantine_scope.combination(a, _UNCOND), pair, "commit", "FAIL",
+        {"quarantine_levers": ["slab_weights", "lora_low_rss"]},
+        _dispatch_context(a, handle, topology))
+
+    with caplog.at_level(logging.ERROR):
+        quarantined = _enforce_dual(a, handle, topology)
+    assert quarantined.mesh.worker_args == _OFF
+    assert gate_quarantine_scope.combination_label(a, _UNCOND) in _quarantine_line(caplog)
+    assert _enforce(a, handle, topology) is None  # the conditional model alone keeps its levers
+
+
+def test_a_single_fail_on_the_unconditional_model_quarantines_the_pair(
+        monkeypatch, tmp_path, caplog):
+    """The model in the second slot, with its stack, is the same residency path too."""
+    from dgx_monarch.topology import Topology
+
+    handle, a, _b, artifacts, _pair = _dual_rig(monkeypatch, tmp_path)
+    topology = Topology(world=1)
+    uncond = SimpleNamespace(unet_name=_UNCOND["unet_name"], options={}, loras=())
+    gate_ledger.GateLedger(str(tmp_path)).record(
+        gate_quarantine_scope.combination(uncond), artifacts["u.safetensors"], "commit",
+        "FAIL", {"quarantine_levers": ["slab_weights", "lora_low_rss"]},
+        _dispatch_context(a, handle, topology))
+
+    with caplog.at_level(logging.ERROR):
+        quarantined = _enforce_dual(a, handle, topology)
+    assert quarantined is not None and quarantined.mesh.worker_args == _OFF
+    line = _quarantine_line(caplog)
+    assert gate_quarantine_scope.combination_label(uncond) in line
+    assert a.mesh.worker_args != _OFF  # the graph's own dict keeps what it asked for
+    assert _enforce(a, handle, topology) is None  # the conditional model alone keeps its levers
+
+
+@pytest.mark.parametrize("held", ["persisted", "session"])
+def test_a_proven_pair_does_not_outlive_a_fail_of_its_unconditional_model_alone(
+        monkeypatch, tmp_path, caplog, held):
+    """The pair holds a PASS. Then the unconditional model fails its own check,
+    written as that check writes it: itself as the model, its own LoRA stack
+    (another than the conditional model's), its own capability context. The
+    dual render reads that key, from the ledger or from this session's verdicts
+    when the row was lost, and runs with the levers off."""
+    from dgx_monarch.nodes.common import ModelSpec
+    from dgx_monarch.topology import Topology
+
+    handle, a, _b, artifacts, pair = _dual_rig(monkeypatch, tmp_path)
+    topology = Topology(world=1)
+    stack = [{"name": "other.safetensors", "strength": 0.5}]
+    uncond = {"unet_name": "u.safetensors", "options": {}, "loras": stack}
+    second = ["u.safetensors-sig", "other.safetensors-sig"]
+    artifacts["u.safetensors"] = gate_ledger.artifact_set_signature(second)
+    pair = gate_ledger.artifact_set_signature(["a.safetensors-sig", "style.safetensors-sig", *second])
+    alone = ModelSpec(mesh=a.mesh, unet_name="u.safetensors", loras=tuple(stack))
+    assert gate_quarantine_scope.combination(alone) != gate_quarantine_scope.combination(a)
+    ledger = gate_ledger.GateLedger(str(tmp_path))
+    ledger.record(gate_quarantine_scope.combination(a, uncond), pair, "commit", "PASS",
+                  None, _dispatch_context(a, handle, topology))
+
+    def enforce():
+        from dgx_monarch.nodes import render_quarantine
+
+        return render_quarantine._enforce_persisted_quarantine(
+            a, handle, resolved_topology=topology, resolved_attention="TORCH_FLASH",
+            uncond=uncond)
+
+    assert enforce() is None  # the PASS alone leaves the pair its levers
+    own_context = _dispatch_context(alone, handle, topology)
+    if held == "persisted":
+        ledger.record(gate_quarantine_scope.combination(alone), artifacts["u.safetensors"],
+                      "commit", "FAIL", {"quarantine_levers": ["slab_weights", "lora_low_rss"]},
+                      own_context)
+    else:
+        common._record_process_gate_verdicts([gate_ledger.gate_verdict_token(
+            gate_quarantine_scope.combination(alone), artifacts["u.safetensors"].current,
+            "commit", own_context)], "FAIL")
+
+    with caplog.at_level(logging.ERROR):
+        quarantined = enforce()
+    assert quarantined is not None and quarantined.mesh.worker_args == _OFF
+    said = next(record.getMessage() for record in caplog.records
+                if "identity gate" in record.getMessage())
+    assert ("previously FAILED" if held == "persisted" else "FAILED earlier this session") in said
+    assert gate_quarantine_scope.combination_label(alone) in said
+    assert a.mesh.worker_args == _ASKED  # the graph's own dict keeps what it asked for
+    assert _enforce(a, handle, topology) is None  # the conditional model alone keeps its levers
+
+
+@pytest.mark.parametrize(("failed", "quarantines"), [("a", True), ("b", False)])
+def test_a_single_fail_quarantines_a_pair_only_when_it_is_the_conditional_model(
+        monkeypatch, tmp_path, caplog, failed, quarantines):
+    from dgx_monarch.topology import Topology
+
+    handle, a, b, artifacts, _pair = _dual_rig(monkeypatch, tmp_path)
+    topology = Topology(world=1)
+    _persist_fail(tmp_path, a if failed == "a" else b, handle, artifacts, topology)
+
+    with caplog.at_level(logging.ERROR):
+        quarantined = _enforce_dual(a, handle, topology)
+    if quarantines:
+        assert quarantined.mesh.worker_args == _OFF
+        line = _quarantine_line(caplog)
+        assert gate_quarantine_scope.combination_label(a) in line
+        assert gate_quarantine_scope.combination(a, _UNCOND) not in line
+    else:
+        assert quarantined is None
+
+
+def test_a_dual_models_quarantine_holds_at_the_loader_of_either_file():
+    """A dual check proved nothing of the pair: neither loader gives the levers back, a third file's does."""
+    model = _graph(slab_weights=True, lora_low_rss=True)
+    uncond = {"unet_name": "uncond.safetensors", "options": {}, "loras": []}
+    gate_quarantine_scope.write_scoped_quarantine(
+        model, {"slab_weights": False, "lora_low_rss": False}, RuntimeError("actor died"), uncond=uncond)
+    for name in (model.unet_name, "uncond.safetensors"):
+        assert gate_quarantine_scope.restore_for_load(model.mesh, name) == []
+    assert gate_quarantine_scope.restore_for_load(model.mesh, "third.safetensors", {"uncond.safetensors"}) == []
+    assert model.mesh.worker_args == {"slab_weights": False, "lora_low_rss": False}
+    assert sorted(gate_quarantine_scope.restore_for_load(model.mesh, "third.safetensors", {"fourth.safetensors"})
+                  ) == ["lora_low_rss", "slab_weights"]
+    assert model.mesh.worker_args == {"slab_weights": True, "lora_low_rss": True}
+
+
+def test_a_quarantine_that_names_no_file_holds_at_every_loader(monkeypatch):
+    """A record that could not be bound to its combination is not the loader's to end."""
+    unreadable = iter([RuntimeError("unreadable")])
+
+    def label(*_args):
+        for error in unreadable:  # the binding's call; the log line's comes after it
+            raise error
+        return "a combination"
+
+    monkeypatch.setattr(gate_quarantine_scope, "combination_label", label)
+    model = _graph(slab_weights=True, lora_low_rss=True)
+    gate_identity.quarantine_unproven_paths(model, RuntimeError("actor died"))
+    assert gate_quarantine_scope.restore_for_load(model.mesh, "another.safetensors") == []
+    assert model.mesh.worker_args == {"slab_weights": False, "lora_low_rss": False}
+
+
+def test_every_entry_gives_the_levers_back_before_it_prices():
+    """The capacity price reads the levers too: priced first, another combination's quarantine refused a
+    load that the graph's own settings admit."""
+    import inspect
+
+    from dgx_monarch.nodes import common, gate_node, loaders, pipeline, requeue_price, samplers
+
+    def before(entry, first: str, then: str) -> bool:
+        source = inspect.getsource(entry)
+        return first in source and source.index(first) < source.index(then)
+
+    price = "activation_footprint_preflight_for_request("
+    assert before(common.run_render, "_restore_requested_levers(model", price)
+    assert before(pipeline.RenderPipeline._push_bound, "common._restore_requested_levers(model", price)
+    assert before(loaders.DGXMonarchUNETLoader.load, "restore_for_load(mesh", "preflight_loader_footprint(")
+    assert before(requeue_price.price_cached_loader, "restore_requested_levers(model", "_price(")
+    assert before(samplers.DGXMonarchBasicScheduler.get_sigmas, "restore_for_sigmas(model)", "sigma_load.compute(")
+    # Every sampler, the seed sweep and the Identity Gate node reach that one first.
+    for node in (samplers.DGXMonarchKSampler, samplers.DGXMonarchKSamplerPipeline,
+                 samplers.DGXMonarchKSamplerAdvanced, samplers.DGXMonarchSamplerCustom):
+        assert "requeue_price.price_cached_loader(model, prompt" in inspect.getsource(node.sample)
+    assert before(gate_node, "requeue_price.price_cached_loader(model", "runtime.run_identity_ceremony(")
+
+
+def _texts_after(monkeypatch, enforce):
+    """What the user reads after ``enforce``: a stock refusal, a LoRA one, and ranks that disagree."""
+    from dgx_monarch import mesh_safety
+    from dgx_monarch.nodes import refusal_lead
+    from test_forced_stock_words import _partial_load, _ranks_disagree, _read
+    from test_graph_load_price import _worker_stock_refusal
+
+    def before():
+        clone = enforce()  # and then the submit's own note, which sees the clone
+        refusal_lead.note_if_slab_dropped(clone.mesh.worker_args, dict(clone.mesh.worker_args))
+
+    return (_read(mesh_safety.StockLoadCapacityError(_worker_stock_refusal(monkeypatch)), before),
+            _read(_partial_load(monkeypatch, "failed"), before),
+            _read(_ranks_disagree(), before))
+
+
+@pytest.mark.parametrize("asked", [{"swap_verify": 1}, {"slab_weights": True, "lora_low_rss": True}],
+                         ids=["auto", "on"])
+def test_a_refusal_after_a_fail_names_it_and_not_the_settings_it_took(monkeypatch, tmp_path, asked):
+    """The dispatch clone carries both off, so only this step still knows what the graph asked for."""
+    from dgx_monarch.topology import Topology
+
+    handle, a, _b, artifacts = _two_checkpoints(monkeypatch, tmp_path, asked)
+    topology = Topology(world=1)
+    _persist_fail(tmp_path, a, handle, artifacts, topology)
+    stock, *lora = _texts_after(monkeypatch, lambda: _enforce(a, handle, topology))
+    cause = "this combination has no Identity Gate PASS for its current state (fail)"
+    for text in lora:
+        assert cause in text and "Run Identity Gate (DGX Monarch) on this model and LoRA stack" in text
+    if "slab_weights" in asked:
+        assert cause in stock and "or set slab_weights=on when" not in stock
+    else:  # slab_weights=on is a context of its own, which the render's first use checks
+        assert "or set slab_weights=on when" in stock
+
+
+def test_a_setting_the_config_file_turned_off_is_not_the_fails(monkeypatch, tmp_path):
+    from dgx_monarch.topology import Topology
+
+    handle, a, _b, artifacts = _two_checkpoints(monkeypatch, tmp_path, {"slab_weights": True})
+    handle.config.worker_args = {"lora_low_rss": False}
+    topology = Topology(world=1)
+    _persist_fail(tmp_path, a, handle, artifacts, topology)
+    stock, *lora = _texts_after(monkeypatch, lambda: _enforce(a, handle, topology))
+    assert "What would fit: set lora_low_rss=on on the Init node, then run Identity Gate" in stock
+    for text in lora:
+        assert "Identity Gate" not in text and "whatever the Init node says" not in text
+
+
+@pytest.mark.parametrize("stacked", ["first", "second", "neither"])
+def test_a_refusal_after_a_pairs_fail_names_it_and_offers_no_check(monkeypatch, tmp_path, stacked):
+    """The first use does not check a failed pair again, and the gate node proves one model.
+
+    Ranks disagree about residency with no LoRA too, so that text has it only with a stack, in
+    either slot."""
+    from dataclasses import replace
+
+    from dgx_monarch.nodes import render_quarantine
+    from dgx_monarch.topology import Topology
+
+    handle, a, _b, _artifacts, _pair = _dual_rig(monkeypatch, tmp_path)
+    topology, stack = Topology(world=1), a.loras
+    a = a if stacked == "first" else replace(a, loras=())
+    second = {**_UNCOND, "loras": [dict(entry) for entry in stack] if stacked == "second" else []}
+    files = [f"{name}-sig" for name in (
+        a.unet_name, *(lora["name"] for lora in a.loras), second["unet_name"],
+        *(lora["name"] for lora in second["loras"]))]
+    gate_ledger.GateLedger(str(tmp_path)).record(
+        gate_quarantine_scope.combination(a, second), gate_ledger.artifact_set_signature(files), "commit",
+        "FAIL", {"quarantine_levers": ["slab_weights", "lora_low_rss"]},
+        _dispatch_context(a, handle, topology))
+    stock, lora, disagree = _texts_after(monkeypatch, lambda: render_quarantine._enforce_persisted_quarantine(
+        a, handle, resolved_topology=topology, resolved_attention="TORCH_FLASH", uncond=second))
+    cause = f"an identity gate FAIL stands for {gate_quarantine_scope.combination_label(a, second)}, so the driver"
+    assert (cause in disagree) is (stacked != "neither")
+    for text in (stock, lora):
+        assert cause in text
+        assert "Identity Gate (DGX Monarch)" not in text and "queue this render again" not in text.lower()

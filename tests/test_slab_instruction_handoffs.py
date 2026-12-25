@@ -22,7 +22,8 @@ from dgx_monarch.actor.slab_arena import (
     _OwnedDescriptor,
     _SlabHookRestore,
 )
-from slab_lifetime_helpers import reset_slab_lifetime
+from instruction_helpers import is_call, loads_local, stores_local
+from slab_lifetime_helpers import record_memfds, reset_slab_lifetime, without_python_memfd
 
 
 class _InstructionAbort(BaseException):
@@ -54,14 +55,13 @@ def _after_call(code, needle: str) -> int:
     instructions = list(dis.get_instructions(code))
     load_index = next(
         index for index, instruction in enumerate(instructions)
-        if instruction.argval == needle
-        and instruction.opname in {
-            "LOAD_ATTR", "LOAD_FAST", "LOAD_GLOBAL", "LOAD_METHOD",
-        }
+        if loads_local(instruction, needle)
+        or (instruction.argval == needle
+            and instruction.opname in {"LOAD_ATTR", "LOAD_GLOBAL", "LOAD_METHOD"})
     )
     call_index = next(
         index for index in range(load_index + 1, len(instructions))
-        if instructions[index].opname == "CALL"
+        if is_call(instructions[index])
     )
     return instructions[call_index + 1].offset
 
@@ -70,7 +70,8 @@ def _after_instruction(code, opname: str, argval: str) -> int:
     instructions = list(dis.get_instructions(code))
     index = next(
         index for index, instruction in enumerate(instructions)
-        if instruction.opname == opname and instruction.argval == argval
+        if (stores_local(instruction, argval) if opname == "STORE_FAST"
+            else instruction.opname == opname and instruction.argval == argval)
     )
     return instructions[index + 1].offset
 
@@ -116,19 +117,6 @@ def _interrupt_after_call(
     invoke: Callable[[], Any],
 ) -> _InstructionAbort:
     return _interrupt_once(code, _after_call(code, needle), invoke)
-
-
-def _record_memfds(monkeypatch) -> tuple[list[int], Callable[..., int]]:
-    created: list[int] = []
-    healthy = slab_arena.os.memfd_create
-
-    def create(name, flags):
-        fd = healthy(name, flags)
-        created.append(fd)
-        return fd
-
-    monkeypatch.setattr(slab_arena.os, "memfd_create", create)
-    return created, healthy
 
 
 def _assert_fd_closed(fd: int) -> None:
@@ -200,7 +188,7 @@ def test_slab_load_constructor_return_has_durable_exact_owner(
     for name, module in (("comfy", comfy), ("comfy.utils", utils),
                          ("comfy.model_base", model_base)):
         monkeypatch.setitem(sys.modules, name, module)
-    created, _healthy = _record_memfds(monkeypatch)
+    created = record_memfds(monkeypatch)
     handoff: list[WeightSlab] = []
 
     _interrupt_after_call(
@@ -220,7 +208,7 @@ def test_primary_arena_return_is_owned_before_weight_slab_assignment(
     checkpoint,
     monkeypatch,
 ):
-    created, _healthy = _record_memfds(monkeypatch)
+    created = record_memfds(monkeypatch)
     handoff: list[WeightSlab] = []
 
     _interrupt_after_call(
@@ -268,19 +256,49 @@ def test_annex_arena_return_is_owned_before_weight_slab_assignment(
     assert not slab_lifetime.cleanup_pending()
 
 
+def _last_call_of(code, name: str) -> int:
+    """The instruction after the last call of the local ``name``."""
+    instructions = list(dis.get_instructions(code))
+    load = max(index for index, instruction in enumerate(instructions)
+               if loads_local(instruction, name))
+    call = next(index for index in range(load + 1, len(instructions)) if is_call(instructions[index]))
+    return instructions[call + 1].offset
+
+
+def _memfds_named(name: str) -> list[int]:
+    """This process's open descriptors of the memory file ``name``, from the kernel's own list."""
+    found = []
+    for entry in os.listdir("/proc/self/fd"):
+        try:
+            if os.readlink(f"/proc/self/fd/{entry}").startswith(f"/memfd:{name}"):
+                found.append(int(entry))
+        except OSError:
+            continue  # the listing's own descriptor, closed since
+    return found
+
+
 @pytest.mark.skipif(not hasattr(sys, "monitoring"), reason="requires Python 3.12")
-def test_unknown_memfd_return_poison_is_durable_and_never_retried(monkeypatch):
-    created, _healthy = _record_memfds(monkeypatch)
+@pytest.mark.parametrize("interrupted", [
+    "after Python's own call", "after the C library's call", "inside the C library's call"])
+def test_unknown_memfd_return_poison_is_durable_and_never_retried(monkeypatch, interrupted):
+    if interrupted == "after Python's own call":
+        if not hasattr(os, "memfd_create"):
+            pytest.skip("this Python has no os.memfd_create")
+        code = _Arena.__init__.__code__
+        target = _after_call(code, "memfd_create")
+    else:
+        without_python_memfd(monkeypatch)
+        code = _Arena.__init__.__code__
+        target = _last_call_of(code, "from_libc")
+        if interrupted == "inside the C library's call":
+            code = slab_arena._memfd_from_libc().__code__
+            target = _after_instruction(code, "STORE_FAST", "fd")
     handoff: list[_Arena] = []
 
-    _interrupt_after_call(
-        _Arena.__init__.__code__,
-        "memfd_create",
-        lambda: _Arena("dgxm-interrupted-memfd", 4096, handoff=handoff),
-    )
+    _interrupt_once(code, target, lambda: _Arena("dgxm-interrupted-memfd", 4096, handoff=handoff))
 
+    created = _memfds_named("dgxm-interrupted-memfd")
     assert len(created) == 1
-    os.fstat(created[0])
     assert len(handoff) == 1
     arena = handoff[0]
     assert arena.fd == -1 and arena.acquisition_uncertain

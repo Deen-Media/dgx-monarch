@@ -1,22 +1,27 @@
 """Source-bound Studio updates and explicitly reviewed driver restoration."""
 from __future__ import annotations
 
+import asyncio
 import grp
 import os
 import pwd
 import tempfile
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from ..cli.private_group import has_access_list
+from ..cli.receipt_preflight import check_receipt_destination
 from ..cli.receipt_sanitize import sanitize_note
 from ..cli.update_command import SystemUpdateOps
+from ..cli.update_end_state import find_end_sentence
 from ..cli.update_inspect import inspect_checkout
-from ..cli.update_lock import UpdateLock
-from ..cli.update_types import Certainty
+from ..cli.update_lock import UpdateLock, UpdateLockUnavailable
+from ..cli.update_types import Certainty, UpdateResult
 from ..cli.update_worktree import remove_worktree
 from ..config import load_cluster_config
 from . import update_controller
@@ -26,44 +31,69 @@ from .management_config import absolute
 from .management_repository import RepositoryOps
 from .store import private_directory
 from .threads import blocking, settle
+from .update_queue import QueueRefusal, check_initial_queue
 
+_DRIVER_STOP = ("If the bound driver service runs, Studio refuses unless ComfyUI's queue reads empty, then stops the "
+                "service and checks it again.")
 REVIEW_SCOPE = {
-    "verified": ("Exact source and dependency selection. Studio stops the bound driver service if it runs and checks "
-                 "it again. The verified transaction then runs its repository, activity and dependency guards, "
-                 "stages the release on every host, stops, activates and starts the Workers after exact confirmation, "
-                 "runs Doctor, the cluster smoke and the exact readback, and restores the prior release after a "
-                 "definite failure."),
+    "verified": (f"Exact source and dependency selection. {_DRIVER_STOP} The verified transaction then runs its "
+                 "repository, activity and dependency guards, stages the release on every host, stops, activates and "
+                 "starts the Workers after exact confirmation, runs Doctor, the cluster smoke and the exact readback, "
+                 "and restores the prior release after a definite failure."),
     "legacy": ("Exact upstream candidate selection, after the release-slot check of every configured Worker host. "
-               "Studio stops the bound driver service if it runs and checks it again. The original in-place update "
-               "then runs its driver probe and release-slot check, package contract and dependency admission, "
-               "fast-forward merge, driver pin and editable install, Worker pin, Worker restart and Doctor. It stages "
-               "no release and has no rollback."),
+               f"{_DRIVER_STOP} The original in-place update then runs its driver probe and release-slot check, "
+               "package contract and dependency admission, fast-forward merge, driver pin and editable install, Worker "
+               "pin, Worker restart and Doctor. It stages no release and has no rollback."),
 }
+# A review is applied once, so each refusal below asks for a new review.
+UPDATE_LOCKED = ("Another dgxm update holds this checkout's update lock, or the lock could not be taken safely, so "
+                 "nothing changed; review the update again once that update ends.")
+RECEIPT_TAKEN = ("The receipt path cannot take a new receipt ({reason}), so nothing changed; review the update "
+                 "again with a new path or none.")
+RECEIPT_NOT_WRITTEN = ("The receipt file was not written; this operation record keeps the update's receipt under "
+                       "update.")
+RECEIPT_UNKNOWN = "Studio cannot tell whether the receipt file was written; look for it at this path."
 DRIVER_SERVICE_REQUIRED = ("Update requires the ComfyUI driver service selected with --driver-service, which binds "
                            "the driver's interpreter and checkout.")
-RESTART_POLICY = ("Restore the stopped driver only after the update succeeds or the backend refuses before it changes "
-                  "anything, and only while the stopped driver identity still matches.")
+RESTART_POLICY = ("Restore the stopped driver only after the update succeeds or the backend refuses before changing "
+                  "the checkout, packages or Workers, and only while the stopped driver identity still matches.")
 
 
-def writers_trusted(info: os.stat_result) -> bool:
-    """The checkout trust rule: no world write, and group write only through a group that holds no other account."""
+def writers_trusted(info: os.stat_result, where: Path | str | int) -> bool:
+    """The checkout trust rule: no world write, and group write only via a single-owner group without an ACL.
+
+    ``where`` is a descriptor or a path; a path's list is read on the entry it resolves to, as a followed
+    stat describes it (a link's own stat reads 0777 and is refused above).
+    """
     if info.st_mode & 0o002:
         return False
     if not info.st_mode & 0o020:
         return True
     try:
-        owner = pwd.getpwuid(os.getuid()).pw_name
+        owner = pwd.getpwuid(info.st_uid).pw_name
         group = grp.getgrgid(info.st_gid)
         members = {entry.pw_name for entry in pwd.getpwall() if entry.pw_gid == info.st_gid} | set(group.gr_mem)
     except KeyError:
         return False
-    return not members - {owner}
+    if members - {owner}:
+        return False
+    return not has_access_list(where if isinstance(where, int) else os.path.realpath(where))
 
 
 def checkout_identity(repo: Path) -> dict[str, Any]:
-    info = repo.stat()
-    if not repo.is_dir() or info.st_uid != os.getuid() or not writers_trusted(info):
-        raise StudioError("update_repository", "Select an owner-controlled source checkout that other users cannot write.", 409)
+    refused = StudioError("update_repository", "Select an owner-controlled source checkout that other users cannot write.",
+                          409)
+    # The stat and the access list come from one descriptor, so a checkout named through a link is judged as its folder.
+    try:
+        descriptor = os.open(repo, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except NotADirectoryError:
+        raise refused from None
+    try:
+        info = os.fstat(descriptor)
+        if info.st_uid != os.getuid() or not writers_trusted(info, descriptor):
+            raise refused
+    finally:
+        os.close(descriptor)
     with (repo / "pyproject.toml").open("rb") as stream:
         project = tomllib.load(stream)
     if project.get("project", {}).get("name") != "dgx-monarch" or not (repo / "src/dgx_monarch/__init__.py").is_file():
@@ -87,6 +117,39 @@ def driver_checkout(driver: dict[str, Any] | None, repo: Path) -> dict[str, str]
         raise StudioError("update_repository", "Select the checkout the bound ComfyUI driver imports, the target of its "
                           "custom_nodes/dgx-monarch.", 409)
     return {"link": str(link), "resolved": str(resolved)}
+
+
+def receipt_destination(value: str | None) -> str | None:
+    """The checked receipt path, refused at review, before apply and in the child while publication would refuse it."""
+    if not value:
+        return None
+    absolute(value)
+    try:
+        return str(check_receipt_destination(value))
+    except (OSError, ValueError, TypeError) as exc:
+        raise StudioError("update_receipt", RECEIPT_TAKEN.format(reason=exc), 409) from exc
+
+
+@contextmanager
+def update_lock(repo: Path) -> Iterator[Any]:
+    """Hold the checkout's update lock; another update holding it is a refusal before any change."""
+    try:
+        lock = UpdateLock(repo)
+        held = lock.__enter__()
+    except (UpdateLockUnavailable, OSError) as exc:
+        raise StudioError("update_lock", UPDATE_LOCKED, 409) from exc
+    try:
+        yield held
+    finally:
+        lock.__exit__(None, None, None)
+
+
+def end_state(result: UpdateResult) -> tuple[str, str | None]:
+    """The update message and, whole, the sentence that says where the hosts were left, when it has one."""
+    ending = find_end_sentence(result.receipt.get("notes")) if isinstance(result.receipt, Mapping) else None
+    if ending is None or not result.message.endswith(f". {ending}"):
+        return result.message, None
+    return result.message.removesuffix(f". {ending}"), ending
 
 
 def legacy_driver_host(origin: str) -> str | None:
@@ -133,8 +196,11 @@ class ReviewedUpdate:
 
 
 class Updates:
-    def __init__(self, config: Path | None, driver: DriverService | None, origin: str, directory: Path):
+    def __init__(self, config: Path | None, driver: DriverService | None, origin: str, directory: Path,
+                 client: Any = None):
         self.config, self.driver, self.origin, self.directory = config, driver, origin, directory
+        # The driver client reads ComfyUI's queue before a stop; without one a running driver is never stopped.
+        self.client = client
 
     def selected_config(self) -> Path:
         if self.config is None:
@@ -152,8 +218,7 @@ class Updates:
                                privileged_process_inspection=parameters["privileged_process_inspection"])
 
     def preview(self, parameters: dict[str, Any]) -> dict[str, Any]:
-        if parameters.get("receipt"):
-            absolute(parameters["receipt"])
+        receipt_path = receipt_destination(parameters.get("receipt"))
         ops = self.operations(parameters)
         config = self.selected_config()
         config_sha256 = update_controller.config_digest(config)
@@ -164,7 +229,7 @@ class Updates:
             raise StudioError("update_driver", "Explicit driver-stop authority is required for the running driver.", 409)
         if parameters["restore_driver"] and (not driver or driver["state"] != "active" or not parameters["stop_driver"]):
             raise StudioError("update_driver", "Restoration requires an explicitly reviewed stop of the running owner driver.", 409)
-        with UpdateLock(ops.repo):
+        with update_lock(ops.repo):
             mode = parameters.get("mode", "verified")
             legacy_candidate = None
             if mode == "legacy":
@@ -203,13 +268,14 @@ class Updates:
         if update_controller.config_digest(config) != config_sha256:
             raise StudioError("update_changed", "Configuration changed during review.", 409)
         return {"token": identifier(), "prior_commit": prior.current_sha, "prior_release": asdict(original),
-                "mode": mode, "legacy_candidate": legacy_candidate, "receipt_path": parameters.get("receipt") or None,
+                "mode": mode, "legacy_candidate": legacy_candidate, "receipt_path": receipt_path,
                 "checkout": checkout_identity(ops.repo), "driver_checkout": bound, "release": asdict(metadata),
                 "driver_identity": driver, "controller": controller, "config_sha256": config_sha256,
                 "review_scope": REVIEW_SCOPE[mode], "restart_policy": RESTART_POLICY}
 
     async def admit(self, ops: Any, parameters: dict[str, Any], reviewed: dict[str, Any], lock_fd: int) -> dict[str, Any]:
         """Recheck the review and freeze the controller; every refusal here precedes any change."""
+        receipt_destination(reviewed.get("receipt_path"))
         expected = reviewed["release"]
         if checkout_identity(ops.repo) != reviewed["checkout"]:
             raise StudioError("update_changed", "The selected source checkout identity changed after review.", 409)
@@ -249,37 +315,82 @@ class Updates:
                 raise StudioError("update_driver_service", DRIVER_SERVICE_REQUIRED, 409)
         except StudioError as exc:
             return refused(exc)
-        with UpdateLock(ops.repo) as lock:
+        with ExitStack() as held:
             try:
+                lock = held.enter_context(update_lock(ops.repo))
                 prepared = await self.admit(ops, parameters, {**reviewed, "mode": mode}, lock.fileno())
             except StudioError as exc:
                 return refused(exc)
             receipt["controller"] = prepared
-            checkpoint({**receipt, "phase": "controller_prepared"})
             stopped = None
             driver_identity = reviewed["driver_identity"]
-            if driver_identity["state"] == "active":
-                checkpoint({**receipt, "phase": "driver_stop_requested", "driver_identity": driver_identity})
-                state, stop_receipt = await settle(driver.perform("stop", driver_identity))
+            active = driver_identity["state"] == "active"
+            origin = self.origin
+
+            async def discard() -> bool:
+                try:
+                    await blocking(update_controller.cleanup, prepared)
+                    return True
+                except (StudioError, OSError):
+                    return False
+
+            # Before dispatch even a lost checkpoint leaves no service effect.
+            try:
+                checkpoint({**receipt, "phase": "controller_prepared"})
+                if active:
+                    await check_initial_queue(self.client, origin, driver_identity)
+                    checkpoint({**receipt, "phase": "driver_stop_requested", "driver_identity": driver_identity})
+                else:
+                    checkpoint({**receipt, "phase": mode + "_update_requested"})
+            except QueueRefusal as busy:
+                return "failed", {**refused(busy)[1], "controller_cleaned": await discard()}
+            except (Exception, asyncio.CancelledError):
+                await discard()
+                raise
+
+            if active:
+                async def stop() -> tuple[str, dict[str, Any]]:
+                    try:
+                        return await driver.stop_for_update(driver_identity, origin)
+                    except QueueRefusal as busy:
+                        return "failed", {**refused(busy)[1], "controller_cleaned": await discard()}
+                    except StudioError as exc:
+                        # The service refused the reviewed binding before dispatch, so nothing was changed.
+                        return "failed", {**refused(exc)[1], "controller_cleaned": await discard()}
+
+                # Hold the checkout lock through dispatch, readback or definite refusal cleanup.
+                state, stop_receipt = await settle(stop())
+                if state == "failed":
+                    return state, stop_receipt
                 receipt["driver_stop"] = stop_receipt
                 checkpoint(receipt)
                 if state != "succeeded":
                     return "unknown", {**receipt, "recovery": "Driver stop is uncertain; update and restoration were not attempted."}
                 stopped = stop_receipt["observed_identity"]
-            checkpoint({**receipt, "phase": mode + "_update_requested"})
+                checkpoint({**receipt, "phase": mode + "_update_requested"})
 
             result = await blocking(update_controller.run, prepared)
             outcome = update_controller.settlement(mode, result)
-            receipt.update(update=dict(result.receipt), result_code=result.code, result_message=sanitize_note(result.message),
+            message, ending = end_state(result)
+            receipt.update(update=dict(result.receipt), result_code=result.code, result_message=sanitize_note(message),
+                           **({"end_state": ending} if ending else {}),
                            settlement=outcome, controller_stderr=update_controller.stderr_tail(prepared))
+            # A controller that refused at admission ran no update, so it had no receipt to publish.
+            publication = (None if result.code == "controller_refused" else
+                           update_controller.receipt_publication(prepared, reviewed.get("receipt_path")))
+            if publication is not None:
+                notes = {"failed": RECEIPT_NOT_WRITTEN, "unknown": RECEIPT_UNKNOWN}
+                receipt["receipt_publication"] = {**publication, **(
+                    {"note": notes[publication["state"]]} if publication["state"] in notes else {})}
             checkpoint(receipt)
             if outcome == "unknown":
                 return "unknown", {**receipt, "recovery": "The update outcome is unknown; driver restoration was suppressed. "
                                    "Inspect the backend receipt and the retained private controller before any retry."}
             if outcome == "settled_after_change":
-                return "failed", {**receipt, "recovery": "The verified transaction changed Worker services, then restored "
-                                  "the prior release after a definite failure; the driver checkout stays at its prior "
-                                  "commit. Driver restoration was not attempted: inspect the receipt, then start ComfyUI."}
+                where = ending or "The prior release was restored."
+                return "failed", {**receipt, "recovery": "The verified transaction began to change Worker services, then "
+                                  f"stopped on a definite failure. {where} The driver checkout stays at its prior commit. Driver "
+                                  "restoration was not attempted: inspect the receipt, then start ComfyUI."}
             if stopped and parameters["restore_driver"]:
                 current = await blocking(driver.inspect)
                 if current["config_digest"] != stopped["config_digest"] or current["state"] != "inactive":
@@ -296,5 +407,6 @@ class Updates:
             await blocking(update_controller.cleanup, prepared)
             if outcome == "refused":
                 return "failed", {**receipt, "controller_cleaned": True,
-                                  "recovery": "The backend refused before it changed anything; see its reason."}
+                                  "recovery": "The backend refused the update before changing the checkout, packages "
+                                              "or Workers. See its reason."}
             return "succeeded", {**receipt, "controller_cleaned": True}

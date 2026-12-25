@@ -7,10 +7,11 @@ from copy import deepcopy
 import pytest
 
 from dgx_monarch.studio.contracts import StudioError, canonical
+from dgx_monarch.studio.grid_views import live_view
 from dgx_monarch.studio.history import page_artifacts, page_jobs
 from dgx_monarch.studio.jobs import Jobs
 from dgx_monarch.studio.store import Store
-from dgx_monarch.studio.wire_records import PAGE_BYTES, snapshot_rows
+from dgx_monarch.studio.wire_records import PAGE_BYTES, WORKFLOW_NAME_CHARS, snapshot_rows, snapshot_window
 
 
 @pytest.fixture
@@ -118,6 +119,28 @@ def test_job_summary_carries_the_recorded_seeds_alone(store):
     rows, _ = snapshot_rows(store)
     assert {row["id"]: row["submission"]["effective"] for row in rows["jobs"]} == {
         identity: submission["effective"] for identity, submission in summaries.items()}
+
+
+def test_job_summary_carries_the_drafts_workflow_name(store):
+    """The viewer names a running job's workflow from its summary row; a long name is cut."""
+    def named(identity, name):
+        value = job(identity, prompt_id=identity)
+        value["submission"]["requested"]["workflowName"] = name
+        return value
+    store.create("jobs", named("named", "minimax_h3_mp4_sound"))
+    store.create("jobs", named("long", "\u2603" * 500))
+    store.create("jobs", named("odd", {"not": "text"}))
+    store.create("jobs", job("unnamed", prompt_id="unnamed"))
+    store.create("jobs", job("external", prompt_id="other", external=True, submission={"prompt": {}}))
+    listed = {item["id"]: item["submission"]["requested"] for item in page_jobs(store, {})["items"]}
+    rows, _ = snapshot_rows(store)
+    assert listed == {row["id"]: row["submission"]["requested"] for row in rows["jobs"]}
+    assert listed["named"] == {"operation": "fleet", "project_id": "p", "workflowName": "minimax_h3_mp4_sound"}
+    assert listed["long"]["workflowName"] == "\u2603" * WORKFLOW_NAME_CHARS
+    assert listed["odd"]["workflowName"] is None and listed["unnamed"]["workflowName"] is None
+    # An imported job has no request; the row says so rather than borrowing a name.
+    assert listed["external"] == {"operation": None, "project_id": None, "workflowName": None}
+    assert store.get("jobs", "long")["submission"]["requested"]["workflowName"] == "\u2603" * 500
 
 
 def test_a_seed_a_browser_cannot_hold_exactly_travels_as_its_digits(store):
@@ -260,3 +283,45 @@ def test_late_dispatch_ack_cannot_overwrite_reconciled_identity(store):
     value = store.get("jobs", "original")
     assert value["prompt_id"] == "accepted" and value["state"] == "running"
     assert value["error"]["code"] == "prompt_identity"
+
+
+def test_a_snapshot_reads_its_rows_in_index_order(tmp_path):
+    """Without an index SQLite reads and sorts every stored job and output for each snapshot."""
+    store = Store(tmp_path / "state")
+    # A store an earlier companion made has the rows and not the indexes; opening it adds them.
+    store.db.executescript("DROP INDEX objects_by_updated; DROP INDEX jobs_by_priority;")
+    store.create("jobs", job())
+    store.close()
+    store = Store(tmp_path / "state")
+    statements = []
+    try:
+        store.db.set_trace_callback(statements.append)
+        rows, _omitted, _cursor = snapshot_window(store)
+        store.db.set_trace_callback(None)
+        assert [row["id"] for row in rows["jobs"]] == ["original"]
+        lists = [sql for sql in statements if "ORDER BY" in sql]
+        assert len(lists) == 9
+        for sql in lists:
+            index = "jobs_by_priority" if "kind='jobs'" in sql else "objects_by_updated"
+            plan = " ".join(row[3] for row in store.db.execute("EXPLAIN QUERY PLAN " + sql))
+            assert f"USING INDEX {index}" in plan and "FOR ORDER BY" not in plan, plan
+    finally:
+        store.close()
+
+
+def test_a_grid_view_reads_only_the_outputs_of_its_own_jobs(store):
+    """Grids polls an open run, and its history lists many: each view must not read every output."""
+    for index in range(3):
+        store.create("jobs", {"id": f"job-{index}", "state": "succeeded", "prompt_id": f"prompt-{index}"})
+        store.create("artifacts", {"id": f"output-{index}", "job_id": f"job-{index}"})
+    statements = []
+    store.db.set_trace_callback(statements.append)
+    try:
+        view = live_view(store, {"id": "grid", "cells": [{"job_id": f"job-{index}", "attempts": [f"job-{index}"]}
+                                                         for index in range(2)]})
+    finally:
+        store.db.set_trace_callback(None)
+    assert [cell["artifact_ids"] for cell in view["cells"]] == [["output-0"], ["output-1"]]
+    (outputs,) = [sql for sql in statements if "kind='artifacts'" in sql]
+    plan = " ".join(row[3] for row in store.db.execute("EXPLAIN QUERY PLAN " + outputs))
+    assert "USING INDEX artifacts_by_job" in plan, plan

@@ -1,10 +1,19 @@
 """Shard helpers the flux-family forwards share with the adapters that reuse
-their control-span remap (hunyuan, lens, mage_flow, qwen_image)."""
+their control-span remap (hunyuan, lens, mage_flow, qwen_image), and the
+attention mask no sharded flux-family forward can apply: the scan of a whole
+request that the driver and every Worker rank make, and the one refusal."""
 from __future__ import annotations
+
+import math
+from collections.abc import Mapping
+from functools import partial
+from typing import Any, NoReturn
 
 import torch
 
-from .base import padded_row_indices, shard_seq
+from ..refusal import RefusalClass, refusal
+from ..sampling_contract import custom_schedule_steps
+from .base import UnsupportedModelError, _mask_is_noop, padded_row_indices, shard_seq
 
 # The named probe that vouches the flux-family divisibility pad-row exclusion.
 # flux, flux2 and longcat share one forward (the same shard, the same two drop
@@ -76,3 +85,121 @@ def _assert_ids_shard_with_tokens(*pairs: tuple[torch.Tensor, torch.Tensor]) -> 
         assert ids.shape[1] == tokens.shape[1], (
             f"position id shard carries {ids.shape[1]} rows against "
             f"{tokens.shape[1]} token rows")
+
+
+# The families whose forward ComfyUI hands a joint attention mask (comfy/model_base.py
+# Flux.extra_conds, which Flux2, LongCatImage, Chroma and ChromaRadiance inherit).
+MASKED_FAMILIES = frozenset({"chroma", "flux", "flux2", "longcat"})
+# An entry with one of these may never reach the model: a step window, as Conditioning Set
+# Timestep Range, a CLIP hook schedule and sampling itself key it, or a default conditioning.
+_MAY_NOT_RUN = frozenset({"start_percent", "end_percent", "clip_start_percent", "clip_end_percent",
+                          "timestep_start", "timestep_end", "default"})
+# ComfyUI's schedulers that never give more steps than the request asks for. ddim_uniform can
+# (12 asked give 13), and a node pack's scheduler may.
+_NO_EXTRA_STEPS = frozenset({"simple", "sgm_uniform", "karras", "exponential", "beta", "normal",
+                             "linear_quadratic", "kl_optimal"})
+
+
+def published_mask_is_effective(extras: Mapping[str, Any], *, unreadable: bool = True) -> bool:
+    """Whether ComfyUI hands the forward this entry's mask, and it is not a no-op.
+
+    ComfyUI passes a mask on only beside ``attention_mask_img_shape``; a text
+    encoder's plain keep-mask never reaches the forward. Resizing to the latent's
+    tokens keeps an all-visible mask all visible, so the mask as the
+    conditioning holds it answers for the resized one. ``unreadable`` is the
+    answer for a mask that cannot be read.
+    """
+    if extras.get("attention_mask") is None or extras.get("attention_mask_img_shape") is None:
+        return False
+    try:
+        return not _mask_is_noop(extras["attention_mask"])
+    except Exception:
+        return unreadable
+
+
+def _cfg_is_one(value: Any) -> bool:
+    try:
+        return math.isclose(float(value), 1.0)
+    except (TypeError, ValueError):
+        return True  # unread: the negative may not run
+
+
+def _takes_no_step(request: Mapping[str, Any], *, doubt: bool) -> bool:
+    """Whether ComfyUI returns this request's latent without a model call.
+
+    It does for a Sampler Custom schedule of one sigma, for a denoise of 0, and
+    for a KSampler Advanced stage that starts at or past its own end or the
+    schedule's. ``doubt`` is the answer for a start past the steps asked for on
+    a scheduler that may give more of them.
+    """
+    if request.get("kind") == "custom":
+        try:
+            return custom_schedule_steps(request.get("sigmas")) == 0
+        except ValueError:
+            return False  # the sampler refuses that schedule itself
+    if float(request.get("denoise", 1.0)) <= 0.0:
+        return True
+    stage = request.get("advanced") or {}
+    start, end = stage.get("start_at_step"), stage.get("end_at_step")
+    if start is None:
+        return False
+    if end is not None and end <= start:
+        return True
+    return start >= request["steps"] and (doubt or request.get("scheduler") in _NO_EXTRA_STEPS)
+
+
+def carries_effective_mask(topology: Any, request: Any) -> bool:
+    """Whether a sharded forward of this render meets an effective mask.
+
+    A request that takes no step calls no model, so its masks never count.
+    Under a cfg split each group runs one prompt, so a mask on one of them would
+    refuse in that group's forward alone while the other waited at the cfg
+    gather. There every entry of both prompts counts, a doubtful one too.
+    Without a cfg split every rank runs the same entries and its own forward
+    refuses alike, so the scan leaves these doubts to that guard: the negative
+    at CFG 1.0 or of a two-model guider, an entry with a step window, a mask
+    that cannot be read, and a start past the steps asked for.
+
+    Reads the request's own pair or the guider's, which the driver and every
+    Worker rank hold alike. ``topology`` is a ``Topology`` or a Worker's dict.
+    """
+    degree = topology.get if isinstance(topology, Mapping) else partial(getattr, topology)
+    if int(degree("ulysses", 1)) * int(degree("ring", 1)) <= 1 or not isinstance(request, Mapping):
+        return False
+    cfg_split = int(degree("cfg", 1)) > 1
+    if _takes_no_step(request, doubt=not cfg_split):
+        return False
+    guider = request.get("guider")
+    source = guider if isinstance(guider, Mapping) else request
+    prompts = [source.get("positive")]
+    if cfg_split or not (source.get("kind") == "dual_model" or _cfg_is_one(source.get("cfg"))):
+        prompts.append(source.get("negative"))
+    entries = [entry[1] for prompt in prompts if isinstance(prompt, list | tuple) for entry in prompt
+               if isinstance(entry, list | tuple) and len(entry) > 1 and isinstance(entry[1], Mapping)]
+    return any(published_mask_is_effective(extras, unreadable=cfg_split) for extras in entries
+               if cfg_split or not _MAY_NOT_RUN & extras.keys())
+
+
+def refuse_effective_mask(family: str) -> NoReturn:
+    """Raise the one refusal of a mask the sharded forward cannot apply."""
+    raise UnsupportedModelError(refusal(
+        RefusalClass.PHYSICS,
+        f"{family}: this render carries an effective attention mask, which the sharded USP "
+        "attention kernel cannot apply. ComfyUI's Apply Style Model node attaches one when its "
+        "strength_type is attn_bias and its strength is not 1.0. Use topology cfg2 on two GPUs "
+        "when the render has a negative prompt and CFG above 1.0, or a one-GPU local run "
+        "(mode=local, gpus_per_host=1). Both run ComfyUI's own forward, which applies the mask.",
+        troubleshooting=77,
+    ))
+
+
+def refuse_masked_request(family: str | None, topology: Any, request: Any) -> None:
+    """Refuse a flux-family render whose request carries a mask its sharded forward cannot apply.
+
+    The driver calls it before dispatch with the family of the checkpoint header
+    (nodes/model_patch_preflight.py), and every Worker rank after the load with
+    the loaded model's family (actor/sample_protocol.py). It issues no
+    collective, so every rank refuses alike before the sampler's first one.
+    """
+    if family in MASKED_FAMILIES and carries_effective_mask(topology, request):
+        refuse_effective_mask(str(family))

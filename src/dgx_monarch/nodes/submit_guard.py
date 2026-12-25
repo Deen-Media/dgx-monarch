@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, TypeVar
 
-from .. import mesh_setup
+from .. import mesh_setup, reconcile_running
 from ..log import get_logger
 from ..transfer_utils import (
     prefer_error,
@@ -13,6 +13,7 @@ from ..transfer_utils import (
     safe_call,
     safe_note,
 )
+from . import gate_abort, gate_process_state, gate_retest, pending
 from .pending import PendingRender
 from .render_session import RenderSession
 
@@ -40,6 +41,7 @@ class SubmitRenderGuard:
         self.telemetry_token = object()
         self.telemetry_started = False
         self.dispatch_started = False
+        self.residency: Any = None  # the dispatch's token in the residency record
         self.transferred = False
         self._pending_cleaned = False
         self._audit_cleaned = False
@@ -58,6 +60,20 @@ class SubmitRenderGuard:
         from . import consent_waiver
 
         consent_waiver.retire_audit(self.render_id)
+
+    def _finish_telemetry(self) -> None:
+        """End the tracker's render as a stopped one: this submit never became a render."""
+        from ..telemetry import render_progress
+
+        render_progress.stopped(self.telemetry_token)
+        render_progress.finish(self.telemetry_token)
+
+    def _release_owners(self) -> None:
+        """Abandon the prepared sample, then close the candidate, the close even when the first fails."""
+        try:
+            mesh_setup.abandon_sample(self.future)
+        finally:
+            self.candidate.close()
 
     def cleanup(self, primary: BaseException | None) -> None:
         """Idempotently retire an untransferred submit and close the candidate."""
@@ -81,6 +97,13 @@ class SubmitRenderGuard:
                     "_pending_cleaned",
                 )
             else:
+                # Both take the fleet's lock. When a refused quote's fleet is
+                # stopping under that lock, the stop releases them at its end,
+                # and the refusal goes back now (reconcile_running.hand_to_stop).
+                # Only an exception raised in here between hand and mark releases twice; both are idempotent.
+                if not self._future_cleaned and reconcile_running.hand_to_stop(
+                        self.handle, primary, self._release_owners):
+                    self._future_cleaned = self._candidate_cleaned = True
                 if self.future is not None:
                     attempt(
                         "sample lease abandon",
@@ -100,11 +123,9 @@ class SubmitRenderGuard:
                         "_progress_cleaned",
                     )
                 if self.telemetry_started:
-                    from ..telemetry import render_progress
-
                     attempt(
                         "render telemetry finish",
-                        lambda: render_progress.finish(self.telemetry_token),
+                        self._finish_telemetry,
                         "_telemetry_cleaned",
                     )
         # The submit closes the candidate itself just before it publishes the
@@ -182,3 +203,25 @@ def run_guarded_submit(
                 primary, cleanup_exc)
             if primary is not previous:
                 raise_with_distinct_cause(primary, cause)
+
+
+def raise_if_cancelled(handle: Any, error: Exception, *, inherited: bool) -> None:
+    """Raise ComfyUI's interrupt in place of the ``error`` that a cancelled submit met.
+
+    A lost fleet keeps its own error in a session the submit ``inherited``, because the
+    session's owner acts on it by type, and an interrupt would hide it. After a refused quote
+    the KSampler Pipeline node leaves its cleanup to a thread (pipeline_abort), a fleet whose
+    Worker loops all restarted is retired (restart_reattach.refuse_pinned), and an identity
+    check withdraws its retest and pushes nothing to the lost Workers (gate_retest).
+
+    An identity check acts on a class-tagged refusal too: a waivable accuracy refusal takes no
+    residency setting (gate_quarantine_scope), and any of them withdraws the denial that an
+    FSDP proof published (gate_abort). A Cancel causes none there. It spoils only the receipt
+    of a dual render's in-place bake, which a check never asks for (in_place_bake_permission).
+    """
+    if inherited and (
+            getattr(handle, "defunct", False) or gate_retest.fleet_fault(error)
+            or (getattr(gate_process_state._AUTO_GATE_ACTIVE, "on", False)
+                and gate_abort.settled_refusal_tag(error) is not None)):
+        return
+    pending._throw_if_comfy_interrupted()

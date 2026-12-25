@@ -17,10 +17,10 @@ import math
 import os
 import stat
 import time
-import urllib.request
 from collections import OrderedDict, deque
 from typing import TextIO, cast
 
+from ..cli import loopback_http
 from ..config import (
     ClusterConfigError,
     find_config_path,
@@ -28,6 +28,7 @@ from ..config import (
     load_cluster_config,
     tcp_endpoint,
 )
+from ..service_observations import service_rows
 
 RAIL_ALIASES = {"rocep1s0f0": "f0", "roceP2p1s0f0": "P2p"}
 _SEEN_EVENT_LIMIT = 4096
@@ -35,12 +36,13 @@ MIN_POLL_INTERVAL_S = 0.1
 MAX_POLL_INTERVAL_S = 3600.0
 
 
-def _private_record_stream(path: str, *, append: bool) -> TextIO:
+def _private_record_stream(path: str, *, append: bool, exclusive: bool = False) -> TextIO:
     """Open one owner-held 0600 recording without following a final symlink.
 
     An existing file is checked before truncation or append, and the opened
     descriptor's device and inode must match that check, so a file swapped in
-    between them cannot receive the recording.
+    between them cannot receive the recording. ``exclusive`` creates a new
+    file or raises FileExistsError, never opening one that is there.
     """
     write_flags = os.O_WRONLY | getattr(os, "O_CLOEXEC", 0) | getattr(
         os, "O_NOFOLLOW", 0
@@ -55,6 +57,8 @@ def _private_record_stream(path: str, *, append: bool) -> TextIO:
             )
             os.fchmod(descriptor, 0o600)
         except FileExistsError:
+            if exclusive:
+                raise
             before = os.lstat(path)
             _require_private_record(before)
             descriptor = os.open(path, write_flags)
@@ -173,13 +177,13 @@ class RingStore:
         return self.ticks[index]
 
     def save(self, path: str) -> int:
-        with _private_record_stream(path, append=False) as f:
-            for tick in self.ticks:
-                f.write(json.dumps(tick, default=str) + "\n")
-        return len(self.ticks)
+        return save_ticks(path, list(self.ticks))
 
     @classmethod
     def load(cls, path: str) -> RingStore:
+        """Every row is an object whose ``t`` is a finite number: the header's clock
+        and the run summary's stamps read it. Other fields of another shape are
+        left to each panel, which draws its own error line."""
         ring = cls()
         with open(path) as f:
             for line_no, line in enumerate(f, 1):
@@ -188,23 +192,66 @@ class RingStore:
                         tick = json.loads(line)
                     except json.JSONDecodeError as exc:
                         raise ValueError(f"{path}:{line_no}: invalid recording JSON: {exc}") from exc
-                    if not isinstance(tick, dict) or "t" not in tick:
-                        raise ValueError(f"{path}:{line_no}: recording row must be an object with `t`")
+                    stamp = tick.get("t") if isinstance(tick, dict) else None
+                    try:
+                        finite = (
+                            not isinstance(stamp, bool)
+                            and isinstance(stamp, (int, float))
+                            and math.isfinite(stamp)
+                        )
+                    except OverflowError:
+                        finite = False
+                    if not finite:
+                        raise ValueError(
+                            f"{path}:{line_no}: recording row must be an object with a numeric `t`")
                     ring.push(tick)
         return ring
 
 
-def _configured_loops(config_path: str | None = None) -> tuple[str, ...]:
-    """Worker endpoints from the same config search path used by the mesh."""
+def save_ticks(path: str, ticks: list) -> int:
+    """Write ``ticks`` (a copy, never the live ring) as one owner-only recording."""
+    with _private_record_stream(path, append=False) as f:
+        for tick in ticks:
+            f.write(json.dumps(tick, default=str) + "\n")
+    return len(ticks)
+
+
+_NEW_NAME_TRIES = 1000
+
+
+def save_new_recording(stem: str, ticks: list) -> tuple[str, int]:
+    """Write ``ticks`` to a file this call creates: ``stem.jsonl``, else ``stem-2.jsonl`` and on.
+
+    A name that exists is never opened, so two saves (two presses, or two
+    dashboards in one folder) never write one file. Returns the name and count.
+    """
+    for number in range(1, _NEW_NAME_TRIES + 1):
+        path = f"{stem}.jsonl" if number == 1 else f"{stem}-{number}.jsonl"
+        try:
+            stream = _private_record_stream(path, append=False, exclusive=True)
+        except FileExistsError:
+            continue
+        with stream as f:
+            for tick in ticks:
+                f.write(json.dumps(tick, default=str) + "\n")
+        return path, len(ticks)
+    raise FileExistsError(f"no free recording name after {_NEW_NAME_TRIES} tries ({stem}.jsonl)")
+
+
+def _configured_loops(config_path: str | None = None) -> tuple[tuple[str, ...], str | None]:
+    """Worker endpoints from the same config search path used by the mesh, and why they could not be read.
+
+    A config named on the command line that cannot be read raises instead.
+    """
     try:
         path = find_config_path(config_path)
         if path is None:
-            return ()
-        return tuple(host.address for host in load_cluster_config(path).hosts)
-    except (ClusterConfigError, OSError):
+            return (), None
+        return tuple(host.address for host in load_cluster_config(path).hosts), None
+    except (ClusterConfigError, OSError) as exc:
         if config_path:
             raise
-        return ()
+        return (), " ".join(str(exc).split()) or type(exc).__name__
 
 
 def _normalize_loop(value) -> str | None:
@@ -226,31 +273,38 @@ def _normalize_loop(value) -> str | None:
     return None
 
 
+def _reported_loops(tele: dict) -> list[object]:
+    """Every row of the driver's reply that can name a Worker address and its state.
+
+    The driver's own passive checks are in ``worker_services``; ``service_rows``
+    drops a block that expired or is still being read.
+    """
+    rows: list[object] = []
+    for block in (tele.get("loops"), tele.get("workers"), service_rows(tele.get("worker_services"))):
+        rows.extend(block if isinstance(block, list) else ())
+    return rows
+
+
 class Poller:
     """One normalized tick per `tick()` call, which never raises."""
 
     def __init__(self, driver: str = "127.0.0.1:8191", loops=None,
-                 config_path: str | None = None):
+                 config_path: str | None = None, interval: float = 1.0):
         self.driver = driver
-        candidates = _configured_loops(config_path) if loops is None else loops
+        self.interval = interval
+        # Why cluster.toml named no Worker, for the header; None when it was read or there is none.
+        self.config_error: str | None = None
+        candidates = loops
+        if candidates is None:
+            candidates, self.config_error = _configured_loops(config_path)
         self.loops = tuple(
             endpoint for value in candidates if (endpoint := _normalize_loop(value)) is not None)
         self._prev_rails: dict = {}
 
     def _loop_addresses(self, tele: dict | None) -> tuple[str, ...]:
         """Merge configured endpoints with any addresses exposed by telemetry."""
-        values: list[object] = list(self.loops)
-        if tele:
-            raw_loops = tele.get("loops")
-            values.extend(raw_loops if isinstance(raw_loops, list) else ())
-            raw_workers = tele.get("workers")
-            values.extend(
-                w.get("address") or w.get("worker_address")
-                for w in (raw_workers if isinstance(raw_workers, list) else ())
-                if isinstance(w, dict)
-            )
         out: list[str] = []
-        for value in values:
+        for value in (*self.loops, *_reported_loops(tele or {})):
             endpoint = _normalize_loop(value)
             if endpoint is not None and endpoint not in out:
                 out.append(endpoint)
@@ -261,13 +315,8 @@ class Poller:
         """Use Worker state reported by the driver; missing state remains unknown."""
         if not isinstance(tele, dict):
             return None
-        candidates: list[object] = []
-        raw_loops = tele.get("loops")
-        candidates.extend(raw_loops if isinstance(raw_loops, list) else ())
-        raw_workers = tele.get("workers")
-        candidates.extend(raw_workers if isinstance(raw_workers, list) else ())
-        for item in candidates:
-            if _normalize_loop(item) != address or not isinstance(item, dict):
+        for item in _reported_loops(tele):
+            if not isinstance(item, dict) or _normalize_loop(item) != address or item.get("health_error"):
                 continue
             for key in ("up", "healthy"):
                 if isinstance(item.get(key), bool):
@@ -276,14 +325,14 @@ class Poller:
 
     def _driver_telemetry(self) -> dict | None:
         try:
-            with urllib.request.urlopen(
+            with loopback_http.urlopen(
                     f"http://{self.driver}/dgxm/telemetry", timeout=2) as r:
                 return json.load(r)
         except Exception:
             return None
 
     def _rail_rates(self, host: str, rails: object, mono: float, read_mono: object = None) -> dict:
-        """GB/s from cumulative byte counters and the previous sample; a first sample reads 0.
+        """GB/s from cumulative byte counters and the previous sample; None is unknown.
 
         ``mono`` is this poller's ``time.monotonic()`` stamp, so a wall-clock step
         between two polls cannot distort the interval. ``read_mono`` is the box's
@@ -292,8 +341,14 @@ class Poller:
         rate uses the interval between the two stamps, so a reading that waited in
         the driver's cache is timed by when it was read. Otherwise it uses this
         poller's clock. The box's wall-clock stamp (``rails_t``) never times a
-        rate, because NTP can step it between two readings."""
-        rates: dict[str, dict[str, float]] = {}
+        rate, because NTP can step it between two readings.
+
+        A stamp equal to the previous one is the same reading, served again from
+        the driver's cache: it keeps its rates and the baseline, so it reads
+        neither 0 nor a burst afterwards. Once that reading is stale by the shared
+        freshness rule, nobody has read the box since and the rate is unknown. A
+        first sample and a counter that went back have no rate either."""
+        rates: dict[str, dict[str, float | None]] = {}
         if not isinstance(rails, dict):
             return rates
         stamp = (float(read_mono) if isinstance(read_mono, (int, float)) and not isinstance(read_mono, bool)
@@ -309,19 +364,23 @@ class Poller:
                 continue
             name = RAIL_ALIASES.get(dev, dev)
             prev = self._prev_rails.get((host, dev))
+            before = prev.get("read_mono") if prev else None
+            if prev and stamp is not None and stamp == before:
+                from ..studio.presentation import freshness  # the command line imports this module at start
+
+                fresh = freshness(prev["m"], mono, interval_s=self.interval) == "fresh"
+                rates[name] = dict(prev["rates"]) if fresh else {"rx_gbs": None, "tx_gbs": None}
+                continue
+            rate: dict[str, float | None] = {"rx_gbs": None, "tx_gbs": None}
             if prev:
-                before = prev.get("read_mono")
                 span = stamp - before if stamp is not None and before is not None and stamp > before else None
                 dt = max(1e-3, mono - prev["m"] if span is None else span)
-                rx_gbs = (rx - prev["rx"]) / dt / 1e9
-                tx_gbs = (tx - prev["tx"]) / dt / 1e9
-                rates[name] = {
-                    "rx_gbs": max(0.0, rx_gbs) if math.isfinite(rx_gbs) else 0.0,
-                    "tx_gbs": max(0.0, tx_gbs) if math.isfinite(tx_gbs) else 0.0,
-                }
-            else:
-                rates[name] = {"rx_gbs": 0.0, "tx_gbs": 0.0}
-            self._prev_rails[(host, dev)] = {"m": mono, "read_mono": stamp, "rx": rx, "tx": tx}
+                for key, moved in (("rx_gbs", rx - prev["rx"]), ("tx_gbs", tx - prev["tx"])):
+                    gbs = moved / dt / 1e9
+                    rate[key] = gbs if moved >= 0 and math.isfinite(gbs) else None
+            rates[name] = rate
+            self._prev_rails[(host, dev)] = {
+                "m": mono, "read_mono": stamp, "rx": rx, "tx": tx, "rates": dict(rate)}
         return rates
 
     @staticmethod

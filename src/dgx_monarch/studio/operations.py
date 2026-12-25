@@ -10,12 +10,13 @@ from typing import Any
 
 from .. import __version__
 from ..cli.probe_certainty import UNKNOWN_EXIT
-from . import operations_lock
+from . import launch, operations_lock
 from .comfy import ComfyClient
 from .contracts import StudioError, digest, identifier, timestamp
 from .driver_service import DriverService
 from .management_consent import consent_plan
 from .management_fields import COMMAND_FIELDS, FIELDS, FIXED_COMMANDS, NO_CONFIG, parse
+from .operation_receipts import cause, drain, printed_lines, refused
 from .operation_reservations import reserve_review
 from .store import Store
 from .threads import blocking
@@ -31,6 +32,8 @@ UPDATE_NEEDS_DRIVER_SERVICE = ("Restart the companion with --driver-service nami
 HTTP_ACTIONS = {"actors.recycle": "/dgxm/recycle", "driver.free": "/free", "consent.apply": "/dgxm/consent"}
 READ_ONLY = frozenset({"version", "status", "doctor", "reap.preview", "gate.inspect", "gate.repair.preview", "top.replay",
                        "diagnostics", "diagnostics.capabilities"})
+# These never open the selected cluster configuration.
+CONFIG_FREE = NO_CONFIG & frozenset(FIELDS) | {"version"}
 # A 4xx from these driver routes means the driver refused and applied nothing.
 REFUSING_ROUTES = frozenset({"actors.recycle", "consent.apply"})
 # A spawned child must import the installed package: -P keeps the working
@@ -101,8 +104,7 @@ def command_arguments(action: str, parameters: dict[str, Any]) -> list[str]:
         args += ["--receipt", absolute_path(parameters["receipt"])]
     if action.startswith("reap."):
         args += ["--grace", str(parameters["grace_s"])]
-    if action.startswith("gate."):
-        args += ["--report-dir", str(Path(parameters["report_dir"]).expanduser()), "--timeout", str(parameters["timeout_s"])]
+    # The gate.* actions never come here: they are typed fields that management.execute runs itself.
     return args
 
 
@@ -143,6 +145,9 @@ class Operations:
 
     def capabilities(self) -> list[dict[str, Any]]:
         rows = []
+        # The companion checked the file at its start; another account may have gained write access since.
+        # doctor.repair waits too: once it has corrected the mode, it runs Doctor on the file's hosts.
+        shared = launch.config_refusal(self.config)
         for action in sorted(set(COMMANDS) | set(HTTP_ACTIONS) | set(DRIVER_ACTIONS) | set(FIELDS)):
             reason = None
             if not reason and action not in READ_ONLY and not self.allow_management:
@@ -151,6 +156,8 @@ class Operations:
                 reason = "No existing owner-managed ComfyUI driver service was selected at companion launch."
             if not reason and (action in COMMANDS or action in FIELDS) and action not in NO_CONFIG | {"version", "setup", "init", "launcher"} and not self.config:
                 reason = "Select an existing cluster configuration when starting the companion."
+            if not reason and shared and (action in COMMANDS or action in FIELDS) and action not in CONFIG_FREE:
+                reason = shared
             if not reason and action == "update" and not self.driver_service:
                 # Only the driver unit names the interpreter and checkout an update must bind.
                 reason = UPDATE_NEEDS_DRIVER_SERVICE
@@ -242,7 +249,7 @@ class Operations:
             except StudioError:
                 raise
             except (OSError, ValueError, RuntimeError) as exc:
-                raise StudioError("operation_plan", "The backend could not prepare a safe management plan; inspect local prerequisites.", 409) from exc
+                raise StudioError("operation_plan", f"The backend could not prepare a safe management plan: {cause(exc)}", 409) from exc
         plan = {"action": action, "parameters": parameters, "config_fingerprint": fingerprint(self.config),
                 "adapter_plan": adapter_plan,
                 "driver_service": self.driver_service, "driver_identity": driver_identity, "version": __version__}
@@ -277,19 +284,43 @@ class Operations:
         value = {**plan, "id": identifier(), "review_id": operation_id, "state": "applying"}
         # The admitted operation holds the operations lock shared until it settles; no await runs in between.
         hold = operations_lock.hold(self.store.directory)
-        created = False
+        handed = False  # True once the task's done callback owns the hold
         try:
             value, created = reserve_review(self.store, request.get("idempotency_key"),
                                             {**request, "operation_id": operation_id}, value)
             if created:
-                task = asyncio.create_task(self.execute(value))
+                try:
+                    task = asyncio.create_task(self.execute(value))
+                except BaseException as exc:
+                    self.store.update("operations", value["id"], {
+                        "state": "failed",
+                        "receipt": {"error": "dispatch_failed", "reason": type(exc).__name__,
+                                    "message": "Operation task could not be scheduled before execution started."},
+                        "completed_at": timestamp(),
+                    })
+                    raise
                 self.tasks.add(task)
                 task.add_done_callback(self.tasks.discard)
                 task.add_done_callback(lambda _task: operations_lock.release(hold))
+                handed = True
         finally:
-            if not created:
+            if not handed:
                 operations_lock.release(hold)
         return value
+
+    def recheck(self, operation: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+        """The refusal of an accepted operation whose authority or inputs changed while it waited for its turn."""
+        action = operation["action"]
+        current = next((row for row in self.capabilities() if row["id"] == action), None)
+        if (not current or not current["available"] or operation["driver_service"] != self.driver_service
+                or (management_write(action, operation.get("parameters")) and not self.allow_management)):
+            reason = current["reason"] if current else None
+            return refused(action, StudioError("operation_unavailable", " ".join(
+                filter(None, ("Operation authority changed after review.", reason))), 409))
+        if fingerprint(self.config) != operation["config_fingerprint"]:
+            return refused(action, StudioError(
+                "config_changed", "Configuration changed while awaiting the operation lock.", 409))
+        return None
 
     async def execute(self, operation: dict[str, Any]) -> None:
         from .management_update import settle
@@ -297,13 +328,10 @@ class Operations:
         async with (asyncio.Lock() if operation["action"].startswith("top.") else self.execution_lock):
             action = operation["action"]
             try:
-                current = next((row for row in self.capabilities() if row["id"] == action), None)
-                if (not current or not current["available"] or operation["driver_service"] != self.driver_service
-                        or (management_write(action, operation.get("parameters")) and not self.allow_management)):
-                    raise StudioError("operation_unavailable", "Operation authority changed after review.", 409)
-                if fingerprint(self.config) != operation["config_fingerprint"]:
-                    raise StudioError("config_changed", "Configuration changed while awaiting the operation lock.", 409)
-                if action in FIELDS:
+                refusal = self.recheck(operation)
+                if refusal is not None:
+                    state, receipt = refusal
+                elif action in FIELDS:
                     state, receipt = await self.management.execute(operation)
                 elif action in DRIVER_ACTIONS:
                     state, receipt = await settle(self.execute_owned(operation))
@@ -324,8 +352,22 @@ class Operations:
                     LOG.exception("Studio operation %s ended with an unexpected error", operation["id"])
                 code = exc.code if isinstance(exc, StudioError) else "operation_io_failed" if expected else "operation_internal_error"
                 retained = self.store.get("operations", operation["id"]).get("receipt", {})
+                # A StudioError's text is written for the operator. Another error's text is cleaned first, and
+                # an unexpected one is in the companion's log.
+                reason = str(exc) if isinstance(exc, StudioError) else cause(exc) if expected else type(exc).__name__
+                detail = driver_detail(getattr(exc, "upstream_detail", None))
                 self.store.update("operations", operation["id"], {"state": "unknown", "receipt": {**retained,
-                    "error": code, "message": "Operation outcome requires reconciliation; automatic retry is disabled."}})
+                    "error": code, "reason": reason, **({"detail": detail} if detail else {}),
+                    "message": "Operation outcome requires reconciliation; automatic retry is disabled."}})
+
+    def host_names(self) -> list[str]:
+        """The host names of the selected configuration in its order; none when it cannot be read."""
+        from ..config import load_cluster_config
+
+        try:
+            return [host.name for host in load_cluster_config(self.config).hosts] if self.config else []
+        except (OSError, ValueError):
+            return []
 
     async def driver_action(self, action: str, parameters: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         body = dict(parameters)
@@ -351,7 +393,8 @@ class Operations:
         action = operation["action"]
         if action in DRIVER_ACTIONS:
             if self.driver_binding is None or not operation.get("driver_identity"):
-                raise StudioError("driver_service_identity", "Review the owner driver service identity first.", 409)
+                return refused(action, StudioError(
+                    "driver_service_identity", "Review the owner driver service identity first.", 409))
             state, receipt = await self.driver_binding.perform(DRIVER_ACTIONS[action], operation["driver_identity"])
         else:
             python = [sys.executable, *CHILD_FLAGS]
@@ -365,33 +408,39 @@ class Operations:
                 argv = [*python, "-m", "dgx_monarch.studio.local_commands", action]
                 if action.startswith("reap."):
                     argv.extend(["--grace", str(operation["parameters"]["grace_s"])])
+            # These two print one JSON report on standard output. A warning that a package prints to
+            # standard error is no part of it; it is read apart, for a run that ends without a report.
+            reports = action in {"status", "doctor"}
+            errors = asyncio.subprocess.PIPE if reports else asyncio.subprocess.STDOUT
             proc = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.DEVNULL,
-                                                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-            retained = bytearray()
-            total = 0
+                                                        stdout=asyncio.subprocess.PIPE, stderr=errors)
             try:
                 self.store.update("operations", operation["id"], {"process_id": proc.pid})
             finally:
                 # Even a failed PID checkpoint cannot abandon the spawned child.
                 try:
-                    if proc.stdout:
-                        while chunk := await proc.stdout.read(8192):
-                            total += len(chunk)
-                            if len(retained) < 262144:
-                                retained.extend(chunk[:262144 - len(retained)])
+                    # Both at once: a child that fills the pipe nobody reads would never end.
+                    printed, complained = await asyncio.gather(
+                        drain(proc.stdout), drain(proc.stderr if reports else None))
                 finally:
                     code = await proc.wait()
+            output, total = printed
             state = exit_state(code)
-            receipt = {"source": "existing_cli", "exit_code": code, "output_bytes": total, "output_retained": False}
+            receipt = {"source": "existing_cli", "exit_code": code, "output_bytes": total}
             from .management_reports import command_report
-            report = command_report(action, bytes(retained))
+            report = command_report(action, output)
             if report is not None:
                 receipt["report"] = report
             if action == "version":
-                receipt.update(version_receipt(bytes(retained)))
+                receipt.update(version_receipt(output))
                 if receipt["version"] is None and state == "succeeded":
                     state = "unknown"
-            if action in {"status", "doctor"} and report is None:
+            if reports and report is None:
                 receipt["report"] = {"state": "unavailable", "reason": "Command did not produce one complete JSON report."}
+            told = report is not None or bool(receipt.get("version"))
+            if not told:  # its own lines are then all that names a host or a cause
+                lines, size = complained if reports else printed
+                receipt["output"] = printed_lines(lines, self.host_names(), total=size)
+            receipt["output_retained"] = not told
         self.store.update("operations", operation["id"], {"receipt": receipt})
         return state, receipt

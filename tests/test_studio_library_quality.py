@@ -1,6 +1,5 @@
 """Regression checks for durable membership, portable references and bounded pages."""
 import io
-import json
 from copy import deepcopy
 
 import pytest
@@ -8,7 +7,7 @@ from PIL import Image
 
 from dgx_monarch.studio import library as library_module
 from dgx_monarch.studio import live_preview
-from dgx_monarch.studio.contracts import StudioError
+from dgx_monarch.studio.contracts import StudioError, browser_json
 from dgx_monarch.studio.library import Library
 from dgx_monarch.studio.store import Store
 
@@ -97,7 +96,7 @@ def test_record_byte_pages_advance_exactly_without_collecting_all_rows(library, 
         identities, offset = [], 0
         while offset is not None:
             page = library.page("workflows", {"limit": "200", "offset": str(offset)})
-            assert len(json.dumps(page).encode()) <= library_module.PAGE_BYTES
+            assert len(browser_json(page["records"])) <= library_module.PAGE_BYTES
             assert page["records"]
             identities.extend(row["id"] for row in page["records"])
             next_offset = page["next_offset"]
@@ -119,6 +118,26 @@ def test_export_refuses_at_budget_without_loading_full_collections(library, monk
 def test_oversized_individual_record_refuses_instead_of_nonadvancing_page(library, monkeypatch):
     library.save("workflows", "large", {"extension": "x" * 2000}, 0)
     monkeypatch.setattr(library_module, "PAGE_BYTES", 1000)
+    with pytest.raises(StudioError, match="record exceeds"):
+        library.page("workflows", {})
+
+
+@pytest.mark.parametrize("text", ["\u00e9", "\u753b", "\U0001f3a8", "\ud800", "x"])
+def test_every_record_a_save_accepts_can_be_listed(library, monkeypatch, text):
+    # The save check and the page must count one record alike, whatever its script.
+    data = {"notes": text * 400}
+    library.save("workflows", "probe", data, 0)
+    window = 2 + len(browser_json(library.store.get("workflows", "probe"))) + 1
+    library.store.db.execute("DELETE FROM objects WHERE id='probe'")
+    monkeypatch.setattr(library_module, "RECORD_WINDOW_BYTES", window)
+    monkeypatch.setattr(library_module, "PAGE_BYTES", window)
+    library.save("workflows", "limit", data, 0)
+    page = library.page("workflows", {})
+    assert [row["data"] for row in page["records"]] == [data] and page["next_offset"] is None
+    # One more byte of text is past both limits.
+    with pytest.raises(StudioError, match="browser window"):
+        library.save("workflows", "limit", {"notes": data["notes"] + "x"}, 1)
+    monkeypatch.setattr(library_module, "PAGE_BYTES", window - 1)
     with pytest.raises(StudioError, match="record exceeds"):
         library.page("workflows", {})
 

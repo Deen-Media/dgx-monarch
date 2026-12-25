@@ -27,8 +27,9 @@ from dgx_monarch import (
     mesh_safety,
     mesh_setup_state,
 )
-from dgx_monarch.cli import doctor, mesh_health_row, probe_certainty
+from dgx_monarch.cli import doctor, mesh_health_row
 from dgx_monarch.config import ClusterConfig, HostConfig
+from test_loopback_http import _server
 
 
 def _troubleshooting_entry(number: int) -> str:
@@ -110,7 +111,7 @@ def test_one_abandoned_sample_is_dirty_and_names_the_count():
     # The panel button clears this one, so the row must not send the operator
     # to a ComfyUI restart for it.
     assert "Reset attached mesh" in health.remedy
-    assert "dgxm restart" in health.remedy
+    assert "if setup still fails, finish or stop every other render on these Workers, then run `dgxm restart`" in health.remedy
 
 
 def test_the_abandoned_count_is_summed_across_ranks_and_pluralized():
@@ -124,6 +125,150 @@ def test_a_blocked_replacement_is_dirty_and_asks_for_a_restart():
     assert (health.state, health.verdict) == ("dirty", "blocked")
     assert "an earlier attached-mesh process stop failed" in health.reason
     assert "restart ComfyUI" in health.remedy
+
+
+@pytest.mark.parametrize("abandoned", [{}, {3: 1}], ids=["no_lease", "abandoned_lease"])
+def test_a_stop_that_timed_out_after_a_death_says_the_next_render_replaces_it(abandoned):
+    """After a mid-render loss doctor printed FAIL "Every attach fails until this
+    clears" and status exited 1, while the next render released the latch on the
+    liveness proof and attached at once (on the pair, 5 of 5). The rows say
+    what the driver does next, doctor warns and status exits 0 for it."""
+    from dgx_monarch import mesh_teardown
+
+    handle = _handle(replacement_blocked="proc stop timed out", abandoned_sample_leases=abandoned)
+    handle._block_cause = mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH
+    block = mesh_health.health_of([handle]).as_dict()
+    assert block["state"] == "dirty" and block["heals_on_next_render"] is True
+    assert block["remedy"].startswith("nothing to do. ") and "Reset" not in block["remedy"]
+    assert mesh_teardown.sentence_for_cause(mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH) in block["remedy"]
+    kind, detail = mesh_health_row.doctor_verdict(block)
+    assert kind == "warn" and "Every attach fails" not in detail
+    assert "nothing to do. The driver checks the worker processes on the next attach" in \
+        mesh_health_row.status_line(block)
+
+
+@pytest.mark.parametrize("answer", ["alive", "unknown"])
+def test_after_a_check_that_found_a_host_holding_them_the_state_blocks_and_every_door_names_it(answer):
+    """Once the render's own check answered alive or unknown and it refused, the row may
+    not say "nothing to do": doctor fails, status exits 1, and the row and both doors'
+    refusals name each host and its answer. The check is the one the next render
+    would reuse, taken just now."""
+    import time
+
+    from dgx_monarch import mesh_liveness, mesh_teardown
+
+    address_a, address_b = "tcp://192.0.2.1:26600", "tcp://192.0.2.2:26600"
+    handle = _handle(replacement_blocked="proc stop timed out")
+    handle._block_cause = mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH
+    handle.config = SimpleNamespace(hosts=(SimpleNamespace(name="a", address=address_a),
+                                           SimpleNamespace(name="b", address=address_b)))
+    handle._liveness_evidence = mesh_liveness.LivenessEvidence(
+        answer, ((address_a, answer), (address_b, "gone")), time.monotonic())
+    block = mesh_health.health_of([handle]).as_dict()
+    assert block["heals_on_next_render"] is False
+    assert mesh_health_row.doctor_verdict(block)[0] == "fail"
+    assert f"answered {answer}" in block["reason"] and ": gone" in block["reason"]
+    assert not block["remedy"].startswith("nothing to do")
+    line = mesh_health_row.status_line(block)
+    assert f"; the last check of its processes answered {answer} (" in line, line
+    assert ".." not in line and "; The" not in line
+    for door in (mesh_teardown.GET_MESH_DOOR, mesh_teardown.ENSURE_LIVE_DOOR):
+        text = mesh_teardown.blocked_refusal(handle, door)
+        assert f"The last check of its processes answered {answer} (" in text, text
+        assert f": {answer}, " in text and text.rstrip(".").endswith(": gone)")
+    handle._liveness_evidence = mesh_liveness.LivenessEvidence(
+        "gone", ((address_a, "gone"), (address_b, "gone")), 0.0)
+    assert mesh_health.health_of([handle]).as_dict()["heals_on_next_render"] is True
+    assert "last check" not in mesh_teardown.blocked_refusal(handle, mesh_teardown.GET_MESH_DOOR)
+
+
+@pytest.mark.parametrize("answer", ["alive", "unknown"])
+def test_a_check_older_than_the_next_renders_reuse_window_is_named_not_obeyed(answer):
+    """A frozen sibling's stop timed out after the death; its last proof read the sibling
+    alive. 46 s later the old actors were gone, yet doctor failed "Every attach fails" and
+    status exited 1, while the next render asked every host again and attached at once.
+    A render reuses an alive or unknown answer only within PROBE_MIN_INTERVAL_S, so the
+    row grades an older one as that render does: it names the answer and its age, and
+    says the next render checks again, never that it heals. Inside the window it still
+    fails."""
+    import time
+
+    from dgx_monarch import mesh_liveness, mesh_teardown
+
+    address_a, address_b = "tcp://192.0.2.1:26600", "tcp://192.0.2.2:26600"
+    handle = _handle(replacement_blocked="proc stop timed out")
+    handle._block_cause = mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH
+    handle.config = SimpleNamespace(hosts=(SimpleNamespace(name="a", address=address_a),
+                                           SimpleNamespace(name="b", address=address_b)))
+    handle._liveness_evidence = mesh_liveness.LivenessEvidence(
+        answer, ((address_a, "gone"), (address_b, answer)), time.monotonic() - 46.0)
+    block = mesh_health.health_of([handle]).as_dict()
+    assert block["heals_on_next_render"] is True
+    assert mesh_health_row.doctor_verdict(block)[0] == "warn"
+    assert f"answered {answer} (" in block["reason"] and "46 s ago" in block["reason"]
+    assert block["remedy"].startswith("the next render checks every host again and "
+                                      "replaces the fleet once the old processes are gone")
+    assert "nothing to do" not in block["remedy"] and "heal" not in block["remedy"]
+    line = mesh_health_row.status_line(block)
+    assert "46 s ago" in line and ".." not in line, line
+    window = mesh_liveness.PROBE_MIN_INTERVAL_S
+    handle._liveness_evidence = mesh_liveness.LivenessEvidence(
+        answer, ((address_a, "gone"), (address_b, answer)), time.monotonic() - window / 4)
+    current = mesh_health.health_of([handle]).as_dict()
+    assert current["heals_on_next_render"] is False
+    assert mesh_health_row.doctor_verdict(current)[0] == "fail"
+    assert " s ago" not in current["reason"]
+
+
+@pytest.mark.parametrize("age", [float("nan"), float("inf"), "unreadable", None])
+def test_a_check_whose_age_cannot_be_read_counts_as_current_and_still_fails(age):
+    """An unknown age is never read as an old one: the row blocks as the render was told."""
+    from dgx_monarch import mesh_teardown
+
+    address_a, address_b = "tcp://192.0.2.1:26600", "tcp://192.0.2.2:26600"
+    handle = _handle(replacement_blocked="proc stop timed out")
+    handle._block_cause = mesh_teardown.TAG_STOP_TIMEOUT_AFTER_DEATH
+    handle.config = SimpleNamespace(hosts=(SimpleNamespace(name="a", address=address_a),
+                                           SimpleNamespace(name="b", address=address_b)))
+    evidence = SimpleNamespace(answer="alive", per_host=((address_a, "gone"), (address_b, "alive")))
+    if age is not None:
+        evidence.age_s = age
+    handle._liveness_evidence = evidence
+    block = mesh_health.health_of([handle]).as_dict()
+    assert block["heals_on_next_render"] is False
+    assert mesh_health_row.doctor_verdict(block)[0] == "fail"
+    assert " s ago" not in block["reason"]
+
+
+@pytest.mark.parametrize("cause", ["stop_timeout_deliberate", "stop_reported_failure", None])
+def test_every_other_blocked_stop_still_fails_doctor(cause):
+    handle = _handle(replacement_blocked="proc stop failed")
+    if cause is not None:
+        handle._block_cause = cause
+    block = mesh_health.health_of([handle]).as_dict()
+    assert block["heals_on_next_render"] is False
+    assert mesh_health_row.doctor_verdict(block)[0] == "fail"
+
+
+def test_a_deliberate_stop_timeout_fails_until_every_loop_restarted_and_a_door_finds_them_gone():
+    """After `dgxm restart` the next render or Reset releases this latch, so the fail words name that,
+    not "until this clears", which read as false once the user had run it."""
+    handle = _handle(replacement_blocked="proc stop failed")
+    handle._block_cause = "stop_timeout_deliberate"
+    block = mesh_health.health_of([handle]).as_dict()
+
+    kind, detail = mesh_health_row.doctor_verdict(block)
+
+    assert kind == "fail"
+    assert ("Every attach fails until every Worker loop has restarted and the next render or Reset "
+            "finds the old processes gone, whatever the Worker service rows say.") in detail
+    assert "until this clears" not in detail
+    other = _handle(replacement_blocked="proc stop failed")
+    other._block_cause = "stop_reported_failure"
+    assert "Every attach fails until this clears," in mesh_health_row.doctor_verdict(
+        mesh_health.health_of([other]).as_dict())[1]
+    del block["attach_fails_until"]  # an older driver's block
+    assert "Every attach fails until this clears," in mesh_health_row.doctor_verdict(block)[1]
 
 
 def test_a_lost_teardown_outcome_is_dirty():
@@ -189,6 +334,83 @@ def test_a_confirmed_stop_reads_as_idle_even_holding_abandoned_leases():
         _handle(teardown_complete=True, abandoned_sample_leases={0: 1})])
     assert (health.state, health.verdict) == ("idle", "completed")
     assert not health.dirty
+
+
+def test_after_a_lost_worker_cleanup_doctor_and_status_read_the_stopped_fleet_as_idle():
+    """The render that lost a Worker abandoned its lease; the cleanup's stop then confirmed.
+
+    The handle stays cached until the next render replaces it. Until then every
+    reader of the block must agree with the driver: idle, nothing to reset.
+    """
+    block = mesh_health.health_of([_handle(
+        teardown_complete=True, defunct=True, abandoned_sample_leases={3: 1})]).as_dict()
+
+    assert (block["state"], block["verdict"], block["abandoned_samples"]) == ("idle", "completed", 1)
+    assert not mesh_evidence.mesh_block_dirty(block)
+    assert mesh_health_row.state_name(block) == "idle"
+    assert mesh_health_row.doctor_verdict(block)[0] == "ok"
+    assert mesh_health_row.status_line(block).startswith("idle")
+
+
+def test_a_poisoned_transport_beside_a_stopped_fleet_still_reads_dirty():
+    block = mesh_health.health_of([_handle(
+        teardown_complete=True, defunct=True, abandoned_sample_leases={3: 1})],
+        poison="actor spawn failed").as_dict()
+    assert mesh_evidence.mesh_block_dirty(block)
+    assert mesh_health_row.doctor_verdict(block)[0] == "fail"
+
+
+def _running_cleanup(release: threading.Event, **overrides):
+    """A defunct handle whose supervision cleanup is still stopping it, as after a lost Worker."""
+    from dgx_monarch import reconcile_running
+
+    thread = threading.Thread(target=release.wait, daemon=True)
+    thread.start()
+    handle = _handle(defunct=True, **overrides)
+    handle._supervision_reconcile_thread = thread
+    reconcile_running.note_started(handle)
+    return handle
+
+
+@pytest.mark.parametrize("abandoned", [{}, {3: 1}])
+def test_while_the_lost_fleets_stop_runs_the_rows_say_busy_and_send_no_one_to_reset(
+        teardown_token, abandoned):
+    release = threading.Event()
+    handle = teardown_token(_running_cleanup(release, abandoned_sample_leases=abandoned))
+    try:
+        health = mesh_health.health_of([handle])
+        block = health.as_dict()
+        assert (health.state, health.dirty) == ("busy", False), block
+        assert "stop" in health.busy_phase and "fleet" in health.busy_phase
+        assert health.remedy == ""
+        assert not mesh_evidence.mesh_block_dirty(block)
+        assert mesh_health_row.doctor_verdict(block)[0] == "ok"
+        assert mesh_health_row.status_line(block).startswith("busy")
+    finally:
+        release.set()
+
+
+def test_a_cleanup_that_sent_no_stop_is_not_worded_as_a_failed_stop():
+    from dgx_monarch import mesh_teardown
+
+    handle = _handle(defunct=True, replacement_blocked="LifecycleBusyError('cannot shutdown')")
+    handle._block_cause = mesh_teardown.TAG_NO_STOP_ISSUED
+    health = mesh_health.health_of([handle])
+
+    assert health.state == "dirty"
+    assert "stop failed" not in health.reason
+    assert "could not send its stop" in health.reason
+    assert health.remedy.endswith(
+        mesh_teardown.sentence_for_cause(mesh_teardown.TAG_NO_STOP_ISSUED))
+
+
+def test_once_the_cleanup_has_ended_without_an_outcome_the_handle_is_dirty_again():
+    release = threading.Event()
+    handle = _running_cleanup(release)
+    release.set()
+    handle._supervision_reconcile_thread.join(5.0)
+    health = mesh_health.health_of([handle])
+    assert (health.state, health.busy_phase) == ("dirty", "")
 
 
 def test_unreadable_lease_maps_never_raise():
@@ -434,6 +656,47 @@ def test_the_stranded_remedy_names_the_answer_the_next_render_actually_gives():
     assert mesh_creation.admission_occupant(runtime, ("key",)) is None
 
 
+@pytest.mark.parametrize("verdict", ["blocked", "unresolved", "unknown"])
+def test_a_stranded_fleet_whose_stop_is_unconfirmed_is_refused_with_its_cause(verdict):
+    """Only a confirmed stop admits a second fleet: these processes may still be running."""
+    from dgx_monarch import mesh_teardown
+
+    stranded = _handle(replacement_blocked="TimeoutError('proc stop did not finish')"
+                       if verdict == "blocked" else None,
+                       defunct=verdict != "blocked")
+    stranded._block_cause = mesh_teardown.TAG_STOP_TIMEOUT_DELIBERATE
+
+    def read(_handle):
+        if verdict == "unknown":
+            raise RuntimeError("mesh lifecycle state kept changing while deciding reuse; retry")
+        return verdict
+
+    runtime = {"_MESHES": {}, "_MESH_PENDING": {("key",): stranded},
+               "_coherent_lifecycle_verdict": read, "MeshAttachError": RuntimeError}
+
+    with pytest.raises(RuntimeError) as refused:
+        mesh_creation.admission_occupant(runtime, ("key",))
+    text = str(refused.value)
+    assert "never published" in text and "unconfirmed" in text
+    assert "Reset cannot reach" in text and "restart ComfyUI" in text
+    if verdict == "blocked":
+        assert mesh_teardown.label_for_cause(mesh_teardown.TAG_STOP_TIMEOUT_DELIBERATE) in text
+
+
+def test_a_stranded_fleet_whose_cleanup_still_runs_is_refused_with_the_wait_not_a_restart():
+    release = threading.Event()
+    stranded = _running_cleanup(release)
+    runtime = {"_MESHES": {}, "_MESH_PENDING": {("key",): stranded},
+               "_coherent_lifecycle_verdict": lambda _handle: "unresolved",
+               "MeshAttachError": RuntimeError}
+    try:
+        with pytest.raises(RuntimeError, match="still stopping") as refused:
+            mesh_creation.admission_occupant(runtime, ("key",))
+        assert "restart ComfyUI" not in str(refused.value)
+    finally:
+        release.set()
+
+
 def test_an_abandoned_creation_does_not_hide_its_stranded_pending_handle():
     """An attempt whose owner exited is not work the operator can wait for.
 
@@ -522,7 +785,7 @@ def test_the_status_row_names_the_abandoned_count_and_the_remedy(monkeypatch, ca
     line = capsys.readouterr().out
     assert line.startswith("  mesh: DIRTY (1 abandoned sample may still own worker-side latent backing")
     assert "Reset attached mesh" in line
-    assert "dgxm restart" in line
+    assert "finish or stop every other render on these Workers, then run `dgxm restart`" in line
     assert "docs/TROUBLESHOOTING.md #65" in line
 
 
@@ -625,18 +888,18 @@ def _driver_at(monkeypatch, *ports):
     """Pin discovery so a test never depends on what this box is running."""
     monkeypatch.setattr(
         mesh_health_row.comfy_ports, "find_comfy_ports",
-        lambda: dict.fromkeys(ports))
+        lambda: {f"127.0.0.1:{port}": None for port in ports})
 
 
 def test_fetch_returns_none_when_nothing_answers(monkeypatch):
     _driver_at(monkeypatch, 8188, 8191)
-    monkeypatch.setattr(mesh_health_row.urllib.request, "urlopen", _fake_urlopen({}))
+    monkeypatch.setattr(mesh_health_row.loopback_http, "urlopen", _fake_urlopen({}))
     assert mesh_health_row.fetch_mesh_block() is None
 
 
 def test_fetch_prefers_the_driver_that_reports_a_dirty_fleet(monkeypatch):
     _driver_at(monkeypatch, 8188, 8191)
-    monkeypatch.setattr(mesh_health_row.urllib.request, "urlopen", _fake_urlopen({
+    monkeypatch.setattr(mesh_health_row.loopback_http, "urlopen", _fake_urlopen({
         "8191": {"mesh": mesh_health.health_of([]).as_dict()},
         "8188": {"mesh": _block(abandoned_sample_leases={0: 1})},
     }))
@@ -664,7 +927,7 @@ def test_fetch_keeps_blocking_fields_in_either_driver_order(monkeypatch, blocker
     peer_payload = {"mesh": peer} if peer is not None else TimeoutError("unreadable")
     for payloads in permutations(({"mesh": blocked}, peer_payload)):
         monkeypatch.setattr(
-            mesh_health_row.urllib.request, "urlopen",
+            mesh_health_row.loopback_http, "urlopen",
             _fake_urlopen(dict(zip(("8188", "8191"), payloads, strict=True))))
         chosen = mesh_health_row.fetch_mesh_block(("localhost:8188", "localhost:8191"))
         assert chosen == blocked
@@ -675,7 +938,7 @@ def test_fetch_keeps_blocking_fields_in_either_driver_order(monkeypatch, blocker
 
 def test_fetch_prefers_a_busy_driver_over_a_quiet_one(monkeypatch):
     _driver_at(monkeypatch, 8188, 8191)
-    monkeypatch.setattr(mesh_health_row.urllib.request, "urlopen", _fake_urlopen({
+    monkeypatch.setattr(mesh_health_row.loopback_http, "urlopen", _fake_urlopen({
         "8191": {"mesh": _block()},
         "8188": {"mesh": _block(setup_cleanup_state=_in_flight())},
     }))
@@ -688,7 +951,7 @@ def test_fetch_finds_a_driver_on_a_port_no_convention_names(monkeypatch):
     # `PORT=8195 scripts/comfy-driver.sh` is a supported launch, and the fixed
     # pair would report the dirty fleet on it as no driver reachable.
     _driver_at(monkeypatch, 8188, 8191, 8195)
-    monkeypatch.setattr(mesh_health_row.urllib.request, "urlopen", _fake_urlopen({
+    monkeypatch.setattr(mesh_health_row.loopback_http, "urlopen", _fake_urlopen({
         "8195": {"mesh": _block(abandoned_sample_leases={0: 1})},
     }))
     block = mesh_health_row.fetch_mesh_block()
@@ -705,10 +968,33 @@ def test_discovery_is_the_same_one_doctors_frontend_row_uses():
 
 def test_fetch_distinguishes_no_driver_from_a_driver_with_no_view(monkeypatch):
     _driver_at(monkeypatch, 8188, 8191)
-    monkeypatch.setattr(mesh_health_row.urllib.request, "urlopen", _fake_urlopen({
+    monkeypatch.setattr(mesh_health_row.loopback_http, "urlopen", _fake_urlopen({
         "8191": {"workers": []},
     }))
     assert mesh_health_row.fetch_mesh_block() == {}
+
+
+def test_a_poll_during_a_slow_refresh_reads_the_mesh_as_it_is_now(monkeypatch):
+    """Status and doctor polls that arrive while a refresh runs read the current mesh row.
+
+    Before any refresh had ended they read no mesh block at all ("no mesh
+    view", exit 75), and after one, the last refresh's row.
+    """
+    from dgx_monarch.nodes import routes
+
+    release = threading.Event()
+    busy = mesh_health.health_of([_running_cleanup(release, abandoned_sample_leases={3: 1})])
+    release.set()
+    monkeypatch.setattr(mesh_health, "mesh_health_snapshot", lambda: busy.as_dict())
+    monkeypatch.setattr(routes, "_TELEMETRY_CACHE", {
+        "t": 0.0, "data": None, "inflight": True, "generation": 0})
+
+    block = routes._telemetry()["mesh"]
+
+    assert block["state"] == "busy"
+    assert mesh_health_row.state_name(block) == "busy"
+    assert mesh_health_row.doctor_verdict(block)[0] == "ok"
+    assert not mesh_health_row.unobserved(block)
 
 
 def test_doctor_prints_the_mesh_row(monkeypatch, capsys):
@@ -731,9 +1017,8 @@ def test_a_dirty_mesh_fails_a_doctor_run_that_is_otherwise_green(monkeypatch, ca
     )
     monkeypatch.setattr(doctor, "_spark_health_rows", lambda _config: [])
     monkeypatch.setattr(doctor.socket, "gethostname", lambda: "driver")
-    monkeypatch.setattr(doctor.socket, "gethostbyname", lambda _name: "10.0.0.1")
+    monkeypatch.setattr(doctor.socket, "gethostbyname", lambda _name: "192.0.2.1")
     monkeypatch.setattr(doctor.shutil, "which", lambda _name: "/usr/bin/rsync")
-    monkeypatch.setattr(doctor, "_tcp_probe", lambda *_a, **_kw: False)
     monkeypatch.setattr(
         doctor, "passive_worker_health",
         lambda *_a, **_kw: {"running": True, "listening": True, "healthy": True},
@@ -749,8 +1034,8 @@ def test_a_dirty_mesh_fails_a_doctor_run_that_is_otherwise_green(monkeypatch, ca
         lambda: _block(abandoned_sample_leases={0: 1}),
     )
     config = ClusterConfig(
-        hosts=(HostConfig(name="worker", address="tcp://10.0.0.2:26600"),),
-        client_bind="tcp://10.0.0.1:0",
+        hosts=(HostConfig(name="worker", address="tcp://192.0.2.2:26600"),),
+        client_bind="tcp://192.0.2.1:0",
         fabric_profile="generic-roce",
         transport_security="trusted_fabric",
         source="test.toml",
@@ -762,58 +1047,10 @@ def test_a_dirty_mesh_fails_a_doctor_run_that_is_otherwise_green(monkeypatch, ca
     assert "1 failures" in output
 
 
-def test_an_unanswered_nccl_master_probe_is_never_printed_as_free(monkeypatch, capsys):
-    """A connect timeout observes nothing about the port.
-
-    `_tcp_probe` returns None on timeout. Printed as `free`, a host that never
-    answered would read as a clean NCCL master port.
-    """
-    torch = types.ModuleType("torch")
-    torch.__version__ = "2.test"
-    torch.cuda = SimpleNamespace(is_available=lambda: True, device_count=lambda: 1)
-    monkeypatch.setitem(sys.modules, "torch", torch)
-    monkeypatch.setattr(importlib.metadata, "version", lambda _name: TORCHMONARCH_PIN)
-    monkeypatch.setattr(
-        doctor, "_frontend_skew_row",
-        lambda: {"status": doctor._OK, "name": "frontend", "detail": "stub"},
-    )
-    monkeypatch.setattr(doctor, "_spark_health_rows", lambda _config: [])
-    monkeypatch.setattr(doctor.socket, "gethostname", lambda: "driver")
-    monkeypatch.setattr(doctor.socket, "gethostbyname", lambda _name: "10.0.0.1")
-    monkeypatch.setattr(doctor.shutil, "which", lambda _name: "/usr/bin/rsync")
-    monkeypatch.setattr(doctor, "_tcp_probe", lambda *_a, **_kw: None)
-    monkeypatch.setattr(
-        doctor, "passive_worker_health",
-        lambda *_a, **_kw: {"running": True, "listening": True, "healthy": True},
-    )
-    monkeypatch.setattr(
-        doctor, "run_on_host",
-        lambda *_a, **_kw: subprocess.CompletedProcess([], 0, (
-            f"torchmonarch={TORCHMONARCH_PIN} torch=2.test comfy=True nccl_proto=unset\n"
-            "fabric_iface=up rdma_active=1\n"), ""),
-    )
-    monkeypatch.setattr(mesh_health_row, "fetch_mesh_block", lambda: _block())
-    config = ClusterConfig(
-        hosts=(HostConfig(name="worker", address="tcp://10.0.0.2:26600"),),
-        client_bind="tcp://10.0.0.1:0",
-        fabric_profile="generic-roce",
-        transport_security="trusted_fabric",
-        source="test.toml",
-    )
-    rows = doctor._doctor_rows(config)
-    output = capsys.readouterr().out
-    assert "nccl master port: unobserved:" in output
-    assert "29500 free" not in output
-    row = next(item for item in rows if item["name"] == "nccl master port")
-    assert probe_certainty.unobserved(row)
-    # Advisory, not gating: a blind port reading does not fail the run.
-    assert row.get("critical") is not True
-
-
 # `dgxm status` exits 0 only for a mesh observed clean, 75 for a view that
 # proves nothing, and 1 for a fault.
 _GREEN_HOST = {"host": "worker", "loop": "running", "port": "open",
-               "address": "10.0.0.2:29500", "mode": "systemd"}
+               "address": "192.0.2.2:29500", "mode": "systemd"}
 
 
 def _status_exit(monkeypatch, block, hosts=(_GREEN_HOST,)):
@@ -841,6 +1078,20 @@ def test_status_exits_zero_only_when_the_mesh_was_observed_and_clean(monkeypatch
     for block in (_block(), {"state": "idle", "verdict": "none"},
                   {"state": "busy", "verdict": "unresolved", "busy_phase": "a load"}):
         assert _status_exit(monkeypatch, block) == 0, block
+    capsys.readouterr()
+
+
+def test_status_fails_on_a_port_another_process_holds_and_on_a_refused_layout(monkeypatch, capsys):
+    """A foreign listener means the Worker cannot serve; no host row at all means status refused."""
+    from dgx_monarch.cli import main as cli
+    from dgx_monarch.config import HostConfig
+
+    assert _status_exit(monkeypatch, _block(), hosts=({**_GREEN_HOST, "port": "foreign"},)) == 1
+    monkeypatch.setattr(cli, "_require_config", lambda _args: ClusterConfig(
+        hosts=(HostConfig("localhost", "tcp://127.0.0.1:26600", ssh_user="someone-else"),)))
+    monkeypatch.setattr(mesh_health_row.lifecycle, "status", lambda _config: [])
+    monkeypatch.setattr(mesh_health_row, "fetch_mesh_block", _block)
+    assert cli.cmd_status(SimpleNamespace(json=False, config=None)) == 1
     capsys.readouterr()
 
 
@@ -888,7 +1139,7 @@ def test_a_driver_that_could_not_be_read_outranks_a_calm_one(monkeypatch):
     """The loaded driver holding a dirty fleet is the one whose telemetry route
     times out; dropping it would let an idle responder answer for it."""
     _driver_at(monkeypatch, 8188, 8191)
-    monkeypatch.setattr(mesh_health_row.urllib.request, "urlopen", _fake_urlopen({
+    monkeypatch.setattr(mesh_health_row.loopback_http, "urlopen", _fake_urlopen({
         "8188": {"mesh": {"state": "idle", "verdict": "none"}},
         "8191": TimeoutError("telemetry timed out"),
     }))
@@ -908,18 +1159,44 @@ def test_a_driver_that_could_not_be_read_outranks_a_calm_one(monkeypatch):
 
     # A refused port is still a non-event: discovery offers 8188 and 8191
     # whether or not anything listens there.
-    monkeypatch.setattr(mesh_health_row.urllib.request, "urlopen", _fake_urlopen({
+    monkeypatch.setattr(mesh_health_row.loopback_http, "urlopen", _fake_urlopen({
         "8191": {"mesh": {"state": "idle", "verdict": "none"}},
     }))
     assert mesh_health_row.fetch_mesh_block() == {"state": "idle", "verdict": "none"}
 
     # The route's own 503 is a driver, not an absence.
-    monkeypatch.setattr(mesh_health_row.urllib.request, "urlopen", _fake_urlopen({
+    monkeypatch.setattr(mesh_health_row.loopback_http, "urlopen", _fake_urlopen({
         "8188": {"mesh": {"state": "idle", "verdict": "none"}},
         "8191": urllib.error.HTTPError("http://x", 503, "busy", {}, None),
     }))
     assert mesh_health_row.state_name(mesh_health_row.fetch_mesh_block()) == (
         "driver-unreadable")
+
+
+def test_a_server_without_the_packs_route_is_no_driver():
+    """A ComfyUI without this pack, or another program on 8188 or 8191, answers 404 for the route.
+
+    Read as an unreadable driver it hid the healthy one's row, and `dgxm status` exited 75 every time.
+    """
+    healthy = {"state": "ok", "verdict": "live", "active_leases": 0}
+    with (_server(404, b"") as (plain, asked), _server(410, b"") as (other, _),
+          _server(200, json.dumps({"mesh": healthy}).encode()) as (driver, _),
+          _server(503, b"") as (busy, _)):
+        for order in ((plain, other, driver), (driver, other, plain)):
+            assert mesh_health_row.state_name(mesh_health_row.fetch_mesh_block(order)) == "ok"
+        assert asked == ["/dgxm/telemetry"] * 2
+        assert mesh_health_row.fetch_mesh_block((plain, other)) is None
+        # A driver that is there and cannot be read still shows.
+        assert mesh_health_row.state_name(
+            mesh_health_row.fetch_mesh_block((plain, busy, driver))) == "driver-unreadable"
+
+
+def test_a_missing_page_behind_a_redirect_says_nothing_about_the_route(monkeypatch):
+    """A login layer can send the route to a page of its own that answers 404."""
+    monkeypatch.setattr(mesh_health_row.loopback_http, "urlopen", _fake_urlopen({
+        "8188": urllib.error.HTTPError("http://127.0.0.1:8188/login", 404, "Not Found", {}, None)}))
+    assert mesh_health_row.state_name(
+        mesh_health_row.fetch_mesh_block(("127.0.0.1:8188",))) == "driver-unreadable"
 
 
 def test_a_driver_that_never_answered_outranks_one_that_answered_blank(monkeypatch):
@@ -930,7 +1207,7 @@ def test_a_driver_that_never_answered_outranks_one_that_answered_blank(monkeypat
     answered.
     """
     _driver_at(monkeypatch, 8188, 8191)
-    monkeypatch.setattr(mesh_health_row.urllib.request, "urlopen", _fake_urlopen({
+    monkeypatch.setattr(mesh_health_row.loopback_http, "urlopen", _fake_urlopen({
         "8188": {"mesh": {}},
         "8191": TimeoutError("telemetry timed out"),
     }))
@@ -938,7 +1215,7 @@ def test_a_driver_that_never_answered_outranks_one_that_answered_blank(monkeypat
         mesh_health_row.fetch_mesh_block()) == "driver-unreadable"
 
     # Reversed ports: the answer must not depend on which was probed first.
-    monkeypatch.setattr(mesh_health_row.urllib.request, "urlopen", _fake_urlopen({
+    monkeypatch.setattr(mesh_health_row.loopback_http, "urlopen", _fake_urlopen({
         "8188": TimeoutError("telemetry timed out"),
         "8191": {"mesh": {}},
     }))
@@ -946,14 +1223,14 @@ def test_a_driver_that_never_answered_outranks_one_that_answered_blank(monkeypat
         mesh_health_row.fetch_mesh_block()) == "driver-unreadable"
 
     # A blind view still outranks any healthy answer, and dirty still wins.
-    monkeypatch.setattr(mesh_health_row.urllib.request, "urlopen", _fake_urlopen({
+    monkeypatch.setattr(mesh_health_row.loopback_http, "urlopen", _fake_urlopen({
         "8188": {"mesh": {"state": "busy", "verdict": "unresolved",
                           "busy_phase": "a load"}},
         "8191": {"mesh": {}},
     }))
     assert mesh_health_row.state_name(
         mesh_health_row.fetch_mesh_block()) == "no-mesh-block"
-    monkeypatch.setattr(mesh_health_row.urllib.request, "urlopen", _fake_urlopen({
+    monkeypatch.setattr(mesh_health_row.loopback_http, "urlopen", _fake_urlopen({
         "8188": TimeoutError("telemetry timed out"),
         "8191": {"mesh": _block(abandoned_sample_leases={0: 1})},
     }))

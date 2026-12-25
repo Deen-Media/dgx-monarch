@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from checkout_dir_helpers import comfy_dir_configured, optional_comfy_dir
 from dgx_monarch.adapters.base import InjectionContext, UnsupportedModelError, usp_options
 from dgx_monarch.adapters.qwen_image21 import (
     QwenImage21Adapter,
@@ -19,6 +20,8 @@ from dgx_monarch.adapters.qwen_image21 import (
     prefix_cache_is_exact,
     validate_reference_count,
 )
+from dgx_monarch.refusal import RefusalClass, parse_leading_refusal_tag
+from rank_exit_helpers import leave
 
 
 def test_native_attention_container_is_taken_but_tensor_path_is_unchanged(monkeypatch):
@@ -68,11 +71,14 @@ def _same(candidate: torch.Tensor, reference: torch.Tensor, tolerance: float) ->
 
 def _comfy_dir() -> Path | None:
     """Return the Comfy checkout the environment names; the ordinary CPU CI job has none."""
-    raw = os.environ.get("COMFY_DIR") or os.environ.get("COMFYUI_DIR")
-    if not raw:
+    path = optional_comfy_dir()
+    if path is None:
         return None
-    path = Path(raw)
-    return path if (path / "comfy" / "options.py").is_file() else None
+    if not (path / "comfy" / "options.py").is_file():
+        if comfy_dir_configured():
+            pytest.fail(f"COMFYUI_DIR or COMFY_DIR names no ComfyUI checkout: {path}")
+        return None
+    return path
 
 
 def _require_pinned_comfy() -> None:
@@ -361,6 +367,7 @@ def _gloo_qwen21_worker(rank, init_file, result_file):
     if rank == 0:
         Path(result_file).write_text(repr(answers))
     dist.destroy_process_group()
+    leave()
 
 
 def test_tiny_pinned_comfy_qwen21_injected_two_rank_gloo_cpu():
@@ -485,6 +492,7 @@ def _gloo_qwen21_cache_worker(rank, init_file, result_file, cache_dtype, agreeme
             tuple(row.tolist()) for row in cohort_trace))
         Path(result_file).write_text(repr(result))
     dist.destroy_process_group()
+    leave()
 
 
 @pytest.mark.parametrize("cache_dtype", ["default", "int8", "int4"])
@@ -592,6 +600,27 @@ def test_usp_rejects_foreign_attention_override_before_sequence_building():
             transformer_options=usp_options({}, object()),
         )
     assert calls == ["build"]
+
+
+def test_usp_refuses_a_latent_with_several_targets_before_sequence_building():
+    # TextEncodeQwenImage21 with targets above 1 makes a latent of (batch, 64, targets, h, w).
+    calls = []
+    fake = types.SimpleNamespace(
+        transformer_blocks=[],
+        reset_prefix_cache=lambda enabled: None,
+        build_sequence=lambda *_args: calls.append("build") or (_ for _ in ()).throw(AssertionError()),
+    )
+    QwenImage21Adapter().inject_usp(
+        fake, InjectionContext(topology_sp=2, usp_attention=types.SimpleNamespace(
+            effective_kernel="TORCH_FLASH")))
+    with pytest.raises(UnsupportedModelError, match=r"this latent holds 3\. Use targets 1 ") as error:
+        fake._forward(torch.empty(1, 64, 3, 2, 2), torch.zeros(1), torch.empty(1, 1, 1),
+                      transformer_options=usp_options({}, object()))
+    assert parse_leading_refusal_tag(str(error.value)).refusal_class is RefusalClass.PHYSICS
+    # test_several_images_in_one_latent_render_as_on_one_gpu holds this against ComfyUI's model.
+    assert str(error.value).endswith(
+        "At a CFG above 1, topology 'cfg2' also takes several images in one latent.")
+    assert calls == []
 
 
 def test_qwen21_signature_does_not_fall_into_legacy_qwen():

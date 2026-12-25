@@ -128,16 +128,15 @@ def test_proto_helpers_keep_their_spelling():
 
 def _cluster() -> ClusterConfig:
     return ClusterConfig(
-        hosts=(HostConfig(name="head", address="tcp://10.0.0.2:26600"),
-               HostConfig(name="worker", address="tcp://10.0.0.3:26600")),
-        client_bind="tcp://10.0.0.1:0", fabric_profile="generic-roce",
+        hosts=(HostConfig(name="head", address="tcp://192.0.2.2:26600"),
+               HostConfig(name="worker", address="tcp://192.0.2.3:26600")),
+        client_bind="tcp://192.0.2.1:0", fabric_profile="generic-roce",
         transport_security="trusted_fabric", source="test.toml")
 
 
 def _run_doctor(monkeypatch, capsys, remote_by_host) -> tuple[bool, str, list[str]]:
-    _stub_driver(monkeypatch, "10.0.0.1")
+    _stub_driver(monkeypatch, "192.0.2.1")
     monkeypatch.setattr(doctor.shutil, "which", lambda _name: "/usr/bin/rsync")
-    monkeypatch.setattr(doctor, "_tcp_probe", lambda *_a, **_kw: False)
     monkeypatch.setattr(doctor, "passive_worker_health",
                         lambda *_a, **_kw: {"running": True, "listening": True, "healthy": True})
     scripts: list[str] = []

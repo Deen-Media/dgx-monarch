@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from dgx_monarch.cli.arguments import build_parser
+from dgx_monarch.studio import inventory
 from dgx_monarch.studio.contracts import TERMINAL_STATES
 from dgx_monarch.studio.inventory import (
     DISCOVERY_HOME,
@@ -76,9 +77,127 @@ def test_checked_in_inventory_matches_live_checkout():
     # only the generated data, never this test.
     nodes = len(json.loads((ROOT / "tests/node_input_contract.json").read_text()))
     workflows = len(list((ROOT / "example_workflows").glob("*.json")))
-    assert actual["counts"]["node"] == actual["baseline_counts"]["nodes"] == nodes
-    assert actual["counts"]["workflow"] == actual["baseline_counts"]["workflows"] == workflows
+    assert actual["counts"]["node"] == nodes
+    assert actual["counts"]["workflow"] == workflows
     validate_inventory(actual)
+
+
+def test_the_baseline_counts_are_the_pinned_baselines_own():
+    """The catalogue names a fixed baseline commit, so the counts it gives for that commit
+    are that commit's, whatever this checkout holds today."""
+    actual = build_inventory(ROOT)
+    assert actual["pinned_baseline"] == inventory.PINNED_BASELINE
+    assert actual["baseline_counts"] == inventory.PINNED_BASELINE_COUNTS == {"nodes": 18, "workflows": 66}
+    assert actual["baseline_counts"] is not inventory.PINNED_BASELINE_COUNTS
+
+
+def _verify_pinned_baseline_counts(
+    repo_root: Path, baseline: str, expected_counts: dict[str, int], *, is_ci: bool,
+) -> None:
+    def git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", "-C", str(repo_root), *args], capture_output=True, text=True, timeout=60, check=False,
+        )
+
+    if git("cat-file", "-e", f"{baseline}^{{commit}}").returncode != 0:
+        if is_ci:
+            pytest.fail(
+                f"CI checkout does not hold pinned baseline commit {baseline}; "
+                "ensure actions/checkout uses fetch-depth: 0"
+            )
+        if not (repo_root / ".git").exists():
+            pytest.skip("this non-git source tree does not hold the pinned baseline commit")
+        shallow = git("rev-parse", "--is-shallow-repository")
+        if shallow.returncode == 0 and shallow.stdout.strip() == "true":
+            pytest.skip("this shallow clone does not hold the pinned baseline commit")
+        if shallow.returncode != 0:
+            pytest.fail(
+                f"git probe failed while checking pinned baseline commit {baseline}: "
+                f"{shallow.stderr.strip() or shallow.stdout.strip()}"
+            )
+        pytest.fail(f"full git checkout does not hold pinned baseline commit {baseline}")
+    graphs = [name for name in git("ls-tree", "-r", "--name-only", baseline, "--",
+                                   "example_workflows").stdout.splitlines()
+              if name.count("/") == 1 and name.endswith(".json")]
+    registered = git("show", f"{baseline}:src/dgx_monarch/nodes/__init__.py").stdout
+    table = registered.split("NODE_CLASS_MAPPINGS = {", 1)[1].split("}", 1)[0]
+    nodes = [line for line in table.splitlines() if line.strip().startswith('"')]
+    assert {"nodes": len(nodes), "workflows": len(graphs)} == expected_counts
+
+
+def test_the_pinned_baseline_counts_match_that_commit_where_git_holds_it():
+    """CI and full clones verify the pinned baseline commit; only local shallow clones skip."""
+    _verify_pinned_baseline_counts(
+        ROOT,
+        inventory.PINNED_BASELINE,
+        inventory.PINNED_BASELINE_COUNTS,
+        is_ci=os.environ.get("GITHUB_ACTIONS") == "true",
+    )
+
+
+def _git_fixture(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+         "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+        check=True, capture_output=True, text=True, timeout=60,
+    ).stdout.strip()
+
+
+def test_pinned_baseline_verification_fails_on_wrong_counts(tmp_path):
+    repo = tmp_path / "fixture"
+    (repo / "example_workflows").mkdir(parents=True)
+    (repo / "src" / "dgx_monarch" / "nodes").mkdir(parents=True)
+    (repo / "example_workflows" / "sample.json").write_text("{}\n", encoding="utf-8")
+    (repo / "src" / "dgx_monarch" / "nodes" / "__init__.py").write_text(
+        'NODE_CLASS_MAPPINGS = {\n    "SampleNode": object,\n}\n', encoding="utf-8",
+    )
+    _git_fixture(repo, "init", "-q")
+    _git_fixture(repo, "add", "-A")
+    _git_fixture(repo, "commit", "-q", "-m", "baseline")
+    baseline = _git_fixture(repo, "rev-parse", "HEAD")
+
+    _verify_pinned_baseline_counts(repo, baseline, {"nodes": 1, "workflows": 1}, is_ci=True)
+    with pytest.raises(AssertionError):
+        _verify_pinned_baseline_counts(repo, baseline, {"nodes": 2, "workflows": 1}, is_ci=True)
+
+
+def test_pinned_baseline_verification_enforces_history_in_ci_full_clones_and_probe_errors(tmp_path):
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    _git_fixture(origin, "init", "-q")
+    _git_fixture(origin, "commit", "--allow-empty", "-q", "-m", "first")
+    _git_fixture(origin, "commit", "--allow-empty", "-q", "-m", "second")
+
+    # Full clone missing the baseline fails in both local and CI modes.
+    for is_ci in (False, True):
+        with pytest.raises(pytest.fail.Exception, match="does not hold pinned baseline commit"):
+            _verify_pinned_baseline_counts(
+                origin, inventory.PINNED_BASELINE, inventory.PINNED_BASELINE_COUNTS, is_ci=is_ci,
+            )
+
+    # Shallow clone missing the baseline skips locally, but fails explicitly under CI.
+    shallow = tmp_path / "shallow"
+    subprocess.run(
+        ["git", "clone", "-q", "--depth", "1", f"file://{origin}", str(shallow)],
+        check=True, capture_output=True, text=True, timeout=60,
+    )
+    with pytest.raises(pytest.skip.Exception, match="shallow clone"):
+        _verify_pinned_baseline_counts(
+            shallow, inventory.PINNED_BASELINE, inventory.PINNED_BASELINE_COUNTS, is_ci=False,
+        )
+    with pytest.raises(pytest.fail.Exception, match="fetch-depth: 0"):
+        _verify_pinned_baseline_counts(
+            shallow, inventory.PINNED_BASELINE, inventory.PINNED_BASELINE_COUNTS, is_ci=True,
+        )
+
+    # A broken git repository probe fails explicitly instead of skipping silently.
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / ".git").write_text("gitdir: /nonexistent/path\n", encoding="utf-8")
+    with pytest.raises(pytest.fail.Exception, match="git probe failed"):
+        _verify_pinned_baseline_counts(
+            broken, inventory.PINNED_BASELINE, inventory.PINNED_BASELINE_COUNTS, is_ci=False,
+        )
 
 
 def test_home_relative_defaults_normalize_the_same_under_any_home(tmp_path):
@@ -314,7 +433,7 @@ def test_job_states_use_the_approved_status_tokens():
     assert contract["job_states"] == {
         "submitting": "rendering", "accepted": "rendering", "queued": "rendering", "running": "rendering",
         "cancel_requested": "degraded", "cancelled": "degraded", "succeeded": "ready",
-        "failed": "blocked", "unknown": "blocked"}
+        "failed": "blocked", "lost": "blocked", "unknown": "blocked"}
     colors = {state: contract["status"][token]["hex"] for state, token in contract["job_states"].items()}
     assert {colors[state] for state in ("queued", "running", "succeeded")} == {"#4ade80"}
     assert colors["cancelled"] == colors["cancel_requested"] == "#facc15"
@@ -365,3 +484,38 @@ def test_memory_and_rail_conversions_and_display_boundary():
     assert freshness(100, 102) == "fresh"
     assert freshness(100, 104) == "stale"
     assert freshness(105, 104) == "unknown"
+
+
+_NUMBER_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight",
+                 "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen")
+
+
+def test_present_tense_counts_in_the_docs_come_from_the_inventory():
+    """README, STUDIO, STUDIO_ACCEPTANCE and DESIGN state today's counts.
+
+    Dated records keep the counts of the bundle they ran on; these sentences
+    describe the checkout, so the generated inventory sets them.
+    """
+    counts = INVENTORY["counts"]
+    cli = [row for row in INVENTORY["rows"] if row["kind"] in ("cli_command", "cli_option")]
+    waived = sum(row["interfaces"]["studio"]["status"] == "not_represented" for row in cli)
+    contract = json.loads((ROOT / "tests/node_input_contract.json").read_text())
+    unique_id = sum(any(name == "unique_id" for name, *_ in node.get("hidden", []))
+                    for node in contract.values())
+
+    def doc(name: str) -> str:
+        return " ".join((ROOT / name).read_text(encoding="utf-8").split())
+
+    readme, studio, acceptance, design = (doc(name) for name in (
+        "README.md", "docs/STUDIO.md", "docs/STUDIO_ACCEPTANCE.md", "docs/DESIGN.md"))
+    assert f"and {counts['workflow']} example workflows" in readme
+    assert f"Choose one of the {counts['workflow']} packaged workflows" in studio
+    assert (f"covers {counts['node']} node schemas, {counts['node_input']} declared inputs, "
+            f"{counts['workflow']} workflows") in acceptance
+    assert (f"map all {counts['panel_action']} panel handlers and {counts['tui_action']} "
+            "TUI bindings") in acceptance
+    assert f"All {counts['workflow']} bundled workflows inspect and compile" in acceptance
+    assert (f"All {len(cli)} CLI command/option rows are mapped: {len(cli) - waived} have "
+            f"explicit") in acceptance
+    assert f"the {waived} rows of `dgxm studio`" in acceptance
+    assert f"{_NUMBER_WORDS[unique_id].capitalize()} of the {counts['node']} nodes" in design

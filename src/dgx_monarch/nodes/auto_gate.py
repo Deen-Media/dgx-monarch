@@ -11,8 +11,14 @@ from __future__ import annotations
 import sys
 from typing import Any, NoReturn
 
-from ..transfer_utils import raise_with_distinct_cause, reconcile_error, safe_call
+from ..driver_exit import DriverExitingError
+from ..transfer_utils import safe_call
+from ..worker_runtime import WorkerRuntimeMismatch
+from . import adaptive_steps, h3_ring_pad
 from . import gate_process_state as _state
+from . import gate_retest as _gate_retest
+from .gate_abort import fsdp_pass_refusal
+from .gate_capacity_stop import CeremonyCapacityStop
 from .gate_fsdp import (
     FsdpGateProofError,
     arm_fsdp_return_guard,
@@ -23,47 +29,38 @@ from .gate_fsdp import (
     token_resolves_fsdp,
     topology_requires_fsdp_proof,
 )
-from .gate_process_state import (  # noqa: F401 - compatibility re-export
-    release_auto_gate_claim,
-    restore_auto_gate_active,
-)
+from .gate_process_state import release_auto_gate_claim, restore_auto_gate_active  # noqa: F401 - re-export
 from .gate_process_verdicts import (  # noqa: F401 - published from here
     process_gate_verdict,
     process_gate_verdict_locked,
     record_process_gate_verdicts,
 )
+from .gate_proof_request import AUTO_GATED_KINDS, proof_request
 from .render_validation import PACKED_TOPOLOGY_REFUSALS
 
 # read-only after import: one reason per automatic-FSDP denial source
 _FSDP_DENIAL_REASONS = {
-    "process-local": "automatic FSDP execution denied by the process-local clean-reload Gate verdict {verdict}",
-    "durable": "automatic FSDP execution denied by the durable clean-reload Gate FAIL",
-    "completed": "automatic FSDP execution denied by the completed clean-reload Gate verdict {verdict}",
-    "cached": "automatic FSDP execution denied by the cached clean-reload Gate verdict {verdict}",
-    "claim": "automatic FSDP clean-reload Gate claim timed out",
+    "process-local": "automatic FSDP execution denied by the process-local clean-reload Gate verdict {verdict} for {subject}",
+    "durable": "automatic FSDP execution denied by the durable clean-reload Gate FAIL for {subject}",
+    "completed": "automatic FSDP execution denied by the completed clean-reload Gate verdict {verdict} for {subject}",
+    "cached": "automatic FSDP execution denied by the cached clean-reload Gate verdict {verdict} for {subject}",
+    "claim": "automatic FSDP clean-reload Gate claim timed out for {subject}",
 }
 
 
-def _deny_automatic_fsdp(source: str, verdict: str | None = None) -> NoReturn:
-    """Raise the typed FSDP denial for one ``_FSDP_DENIAL_REASONS`` source."""
+def _deny_automatic_fsdp(source: str, verdict: str | None = None, model: Any = None) -> NoReturn:
+    """Raise the typed FSDP denial for one ``_FSDP_DENIAL_REASONS`` source, naming the model and preset."""
     template = _FSDP_DENIAL_REASONS.get(source)
     if template is None:
         raise ValueError(
             f"unknown automatic-FSDP denial source {source!r}: add its reason to "
             f"_FSDP_DENIAL_REASONS, which carries {sorted(_FSDP_DENIAL_REASONS)}"
         )
-    reason = template.format(verdict=verdict)
-    if verdict is None:
-        raise FsdpGateProofError(reason)
-    raise FsdpGateProofError(reason, verdict=verdict)
+    reason = template.format(verdict=verdict, subject=_gate_retest.subject(model))  # and what to do next
+    raise fsdp_pass_refusal(reason, **({} if verdict is None else {"verdict": verdict}))
 
 
-def _raise_cleanup_cancellation(primary: BaseException | None, cleanup: BaseException, label: str) -> None:
-    if primary is None:
-        raise cleanup
-    winner, cause = reconcile_error(primary, cleanup, label)
-    if winner is cleanup:
-        raise_with_distinct_cause(winner, cause)
+_raise_cleanup_cancellation = _state.raise_cleanup_cancellation
 
 
 def auto_gate_context(
@@ -71,10 +68,11 @@ def auto_gate_context(
     request_kind: str,
     latent: dict | None = None,
     cfg_value: float | None = None,
+    uncond_model: dict | None = None,
 ) -> tuple[str, tuple[str, ...]] | None:
     if getattr(model.mesh, "auto_gate", "off") != "first_use":
         return None
-    if request_kind not in ("ksampler", "ksampler_advanced"):
+    if request_kind not in AUTO_GATED_KINDS:
         return None
     from ..gate_ledger import GateLedger, comfy_commit
     from .common import (
@@ -88,6 +86,7 @@ def auto_gate_context(
     )
     from .gate import (
         _combo_of,
+        _dual_combo_of,
         _effective_worker_args,
         _ledger_dir,
         gate_capability_context,
@@ -115,7 +114,12 @@ def auto_gate_context(
         resolved_topology = topology_from_preset(
             model.mesh.topology_preset, int(handle.world))
         resolved_attention = resolve_sample_attention(model.mesh.attention, False)
-    lora_risk = bool(model.loras) and effective.get("lora_low_rss") is not False
+    from .gate_dual import skip_reason
+
+    if uncond_model is not None and skip_reason(resolved_topology, effective) is not None:
+        return None  # authorization answers it: stock, or the FSDP refusal
+    stacked = bool(model.loras or (uncond_model or {}).get("loras"))
+    lora_risk = stacked and effective.get("lora_low_rss") is not False
     # Omitted slab_weights means worker-side auto and remains risky.
     slab_risk = effective.get("slab_weights") is not False
     # comfy_managed forces lora_low_rss and slab_weights off, so without this
@@ -141,7 +145,8 @@ def auto_gate_context(
         log.info("identity gate not run for %s: %s", model.unet_name, skip)
         return None
     try:
-        key, artifacts = _combo_of(model)
+        key, artifacts = (_combo_of(model) if uncond_model is None
+                          else _dual_combo_of(model, uncond_model))
         commit = comfy_commit()
         capability_context = gate_capability_context(
             model,
@@ -183,15 +188,15 @@ def auto_gate_context(
                     "identity gate previously FAILED for %s; no ceremony runs, and "
                     "its dispatch renders with the guarded residency levers off for "
                     "that combination in this capability context",
-                    combination_label(model),
+                    combination_label(model, uncond_model),
                 )
         return state, gate_verdict_token(
             key, artifacts.current, commit, capability_context)
-    except FsdpGateProofError:
-        raise
+    except (FsdpGateProofError, WorkerRuntimeMismatch):
+        raise  # two torch builds hold no Gate authority; the user sees which (worker_runtime.py)
     except Exception as exc:
         if fsdp_proof_required:
-            raise FsdpGateProofError(
+            raise fsdp_pass_refusal(
                 "automatic FSDP Gate context/ledger lookup failed",
             ) from exc
         raise
@@ -202,6 +207,7 @@ def auto_gate_required(
     request_kind: str = "ksampler",
     latent: dict | None = None,
     cfg_value: float | None = None,
+    uncond_model: dict | None = None,
 ) -> bool:
     """Whether a normal render must remain sequential for first-use gating."""
     from .common import (
@@ -215,10 +221,10 @@ def auto_gate_required(
     if getattr(_state._AUTO_GATE_ACTIVE, "on", False):
         return False
     try:
-        context = _auto_gate_context(
-            model, request_kind, latent, cfg_value)
-    except FsdpGateProofError:
-        raise
+        context = _auto_gate_context(model, request_kind, latent, cfg_value,
+                                     *(() if uncond_model is None else (uncond_model,)))
+    except (FsdpGateProofError, WorkerRuntimeMismatch, DriverExitingError):
+        raise  # two torch builds hold no Gate authority (worker_runtime.py); an exit is no verdict
     except PACKED_TOPOLOGY_REFUSALS:
         raise
     except Exception as exc:
@@ -233,23 +239,23 @@ def auto_gate_required(
     process_verdict = _process_gate_verdict(token)
     if process_verdict in ("FAIL", "INCONCLUSIVE", "ERROR"):
         if fsdp_proof_required:
-            _deny_automatic_fsdp("process-local", process_verdict)
+            _deny_automatic_fsdp("process-local", process_verdict, model)
         # A cached FAIL runs no ceremony and its quarantine is applied per
         # dispatch at submit, so the pipeline need not drain for it.
         return process_verdict != "FAIL"
     if state == "fail" and fsdp_proof_required:
-        _deny_automatic_fsdp("durable", "FAIL")
+        _deny_automatic_fsdp("durable", "FAIL", model)
     if state in ("pass", "fail", gate_inconclusive.GRANTED_STATE):
         return False
     with _state._AUTO_GATE_CONDITION:
         if token in _state._AUTO_GATE_RUNNING:
             released = _state._AUTO_GATE_CONDITION.wait_for(
                 lambda: token not in _state._AUTO_GATE_RUNNING,
-                timeout=_state._AUTO_GATE_WAIT_S,
+                timeout=_state.auto_gate_wait_s(),
             )
             if not released:
                 if fsdp_proof_required:
-                    _deny_automatic_fsdp("claim")
+                    _deny_automatic_fsdp("claim", None, model)
                 log.error(
                     "auto-gate claim wait timed out; keeping pipeline sequential")
                 return True
@@ -261,7 +267,7 @@ def auto_gate_required(
             fsdp_proof_required
             and cached in ("FAIL", "INCONCLUSIVE", "ERROR")
         ):
-            _deny_automatic_fsdp("completed", cached)
+            _deny_automatic_fsdp("completed", cached, model)
         if cached == "PASS" and state not in ("unknown", "stale"):
             return True
         return cached not in ("PASS", "FAIL")
@@ -289,74 +295,79 @@ def maybe_auto_gate(
     del steps_hint  # request steps are the canonical source below
     if getattr(_state._AUTO_GATE_ACTIVE, "on", False):
         return None
-    if request.get("uncond_model") is not None:
-        return "DUAL_MODEL_STOCK"
+    h3_ring_pad.preflight_for_render(model, request, latent, cfg_value)  # before any proof render
+    adaptive_steps.preflight_for_render(model, request, latent, cfg_value)
+    uncond = request.get("uncond_model")
+    dual = () if uncond is None else (uncond,)  # a dual render proves both slots
     claimed_token: tuple[str, ...] | None = None
-    fsdp_proof_required = fsdp_resolved = False
+    fsdp_proof_required = fsdp_resolved = ceremony_ran = False
     try:
         context = _auto_gate_context(
-            model, request.get("kind", ""), latent, cfg_value)
+            model, request.get("kind", ""), latent, cfg_value, *dual)
         if context is None:
-            return None
+            return "DUAL_MODEL_STOCK" if dual else None
         state, token = context
         fsdp_proof_required, fsdp_resolved = token_requires_fsdp_proof(token), token_resolves_fsdp(token)
         process_verdict = _process_gate_verdict(token)
         if process_verdict in ("FAIL", "INCONCLUSIVE", "ERROR"):
             if fsdp_proof_required:
-                _deny_automatic_fsdp("process-local", process_verdict)
+                _deny_automatic_fsdp("process-local", process_verdict, model)
             return gate_inconclusive.cached_verdict(token, process_verdict)
         if state == "fail" and fsdp_proof_required:
-            _deny_automatic_fsdp("durable", "FAIL")
+            _deny_automatic_fsdp("durable", "FAIL", model)
         if state in ("pass", "fail", gate_inconclusive.GRANTED_STATE):
             return gate_inconclusive.granted_verdict(state)
+        if _gate_retest.fleet_aborts(token) >= _gate_retest.FLEET_ABORT_LIMIT:
+            return _gate_retest.cut_twice(model, uncond, token, fsdp=fsdp_proof_required or fsdp_resolved)
         with _state._AUTO_GATE_CONDITION:
             if token in _state._AUTO_GATE_SESSION:
                 cached = _process_gate_verdict_locked(token)
                 if cached != "PASS" or state in ("unknown", "stale"):
                     if fsdp_proof_required and cached != "PASS":
-                        _deny_automatic_fsdp("cached", str(cached or "ERROR"))
+                        _deny_automatic_fsdp("cached", str(cached or "ERROR"), model)
                     return gate_inconclusive.cached_verdict(token, cached)
             if token in _state._AUTO_GATE_RUNNING:
                 released = _state._AUTO_GATE_CONDITION.wait_for(
                     lambda: token not in _state._AUTO_GATE_RUNNING,
-                    timeout=_state._AUTO_GATE_WAIT_S,
+                    timeout=_state.auto_gate_wait_s(),
                 )
                 if not released:
                     if fsdp_proof_required:
-                        _deny_automatic_fsdp("claim")
-                    log.error(
-                        "auto-gate claim wait timed out; forcing stock residency")
+                        _deny_automatic_fsdp("claim", None, model)
+                    log.error("auto-gate claim wait timed out; forcing stock residency")
                     return "ERROR"
-                completed = _process_gate_verdict_locked(token) or "ERROR"
+                completed = _process_gate_verdict_locked(token)
+                if completed is None and _gate_retest.waited_on_withdrawal(
+                        token, fsdp=fsdp_proof_required or fsdp_resolved, model=model):
+                    return gate_inconclusive.FLEET_FAULT_DISPATCH_VERDICT  # it recorded nothing
+                completed = completed or "ERROR"
                 if fsdp_proof_required and completed != "PASS":
-                    _deny_automatic_fsdp("completed", completed)
+                    _deny_automatic_fsdp("completed", completed, model)
                 return gate_inconclusive.cached_verdict(token, completed)
             claimed_token = token
             _state._AUTO_GATE_RUNNING.add(token)
+            _gate_retest.forget_withdrawal(token)  # its waiters read this ceremony
         from ..first_render import gate_finished, gate_started
-        from .gate import run_identity_ceremony
+        from ..gate_runtime import torch_change
+        from .gate import _ledger_dir, run_identity_ceremony
 
-        light = dict(request)
-        light["steps"] = min(2, int(request.get("steps") or 2))
-        light["advanced"] = {
-            "add_noise": True,
-            "start_at_step": 0,
-            "end_at_step": None,
-            "return_with_leftover_noise": False,
-        }
-        light["kind"] = "ksampler_advanced"
+        built = proof_request(request)
+        if built is None:  # a one-sigma schedule renders nothing to compare
+            return None
+        light, light_steps = built
         gate_was_active = getattr(_state._AUTO_GATE_ACTIVE, "on", False)
         ceremony_result: dict | None = None
         fsdp_return_guard: dict[str, Any] = {}
         try:
-            gate_started(state)  # inside the try whose finally closes it
-            _state._AUTO_GATE_ACTIVE.on = True
+            note = torch_change(_ledger_dir, token) if state == "stale" else None
+            gate_started(state, note, getattr(getattr(model, "mesh", None), "topology_preset", None))
+            _state._AUTO_GATE_ACTIVE.on = ceremony_ran = True
             result = run_identity_ceremony(
                 model,
                 light,
                 dict(latent),
                 float(1.0 if cfg_value is None else cfg_value),
-                light["steps"],
+                light_steps,
                 origin="auto_first_use",
                 _fsdp_return_guard=fsdp_return_guard,
             )
@@ -366,12 +377,9 @@ def maybe_auto_gate(
             if result["verdict"] == "PASS":
                 actual_token = tuple(result.get("_gate_token") or ())
                 current: Any = _auto_gate_context(
-                    model, light["kind"], latent, cfg_value)
-                token_matches = (
-                    actual_token == token
-                    and current is not None
-                    and current[1] == actual_token
-                )
+                    model, light["kind"], latent, cfg_value, *dual)
+                token_matches = (actual_token == token and current is not None
+                                 and current[1] == actual_token)
                 if not token_matches:
                     log.error(
                         "auto-gate artifact/context changed across the ceremony; "
@@ -416,7 +424,7 @@ def maybe_auto_gate(
                 raise process_publish_cancel
             verdict = str(result["verdict"])
             if (fsdp_proof_required or result_is_fsdp) and verdict != "PASS":
-                raise FsdpGateProofError(
+                raise fsdp_pass_refusal(
                     "automatic FSDP execution requires an exact clean-reload "
                     f"Gate PASS (got {verdict})",
                     verdict=verdict,
@@ -426,7 +434,11 @@ def maybe_auto_gate(
             return gate_inconclusive.dispatch_verdict(result)
         finally:
             active_primary = sys.exception()
-            safe_call(gate_finished, ceremony_result)
+            safe_call(gate_finished, ceremony_result,
+                      isinstance(active_primary, CeremonyCapacityStop)
+                      and not (fsdp_proof_required or fsdp_resolved),
+                      _gate_retest.recorded_nothing(active_primary),
+                      _gate_retest.outcome_of(active_primary, fsdp=bool(fsdp_proof_required or fsdp_resolved)))
             if (
                 fsdp_return_guard.get("cleanup_required", False)
                 and not fsdp_return_guard.get("accepted", False)
@@ -446,13 +458,27 @@ def maybe_auto_gate(
                 _raise_cleanup_cancellation(
                     active_primary, active_cleanup_error,
                     "auto-gate active-context restoration was interrupted")
-    except FsdpGateProofError:
-        raise
+    except (FsdpGateProofError, WorkerRuntimeMismatch, DriverExitingError):
+        raise  # two torch builds hold no Gate authority (worker_runtime.py); an exit is no verdict
     except PACKED_TOPOLOGY_REFUSALS:
         raise
+    except CeremonyCapacityStop as stop:
+        if fsdp_proof_required or fsdp_resolved:
+            raise  # FSDP has no stock fallback: the typed refusal answers this render
+        from .gate_quarantine_scope import combination_label
+
+        # The one line the stop logs. The ceremony took no lever and cached no
+        # verdict, so this render dispatches stock (no PASS authorizes more).
+        safe_call(log.warning,
+                  "identity gate skipped for %s, and this render runs on stock "
+                  "residency; the next request of this combination meets the "
+                  "same check: %s", combination_label(model, uncond), stop)
+        return gate_inconclusive.CAPACITY_STOP_DISPATCH_VERDICT
     except Exception as exc:
         from .consent_waiver import ceremony_abort_reason, settle_aborted_ceremony
 
+        if _gate_retest.recorded_nothing(exc) or (not ceremony_ran and _gate_retest.fleet_fault(exc)):
+            return _gate_retest.fleet_dispatch(model, uncond, exc, fsdp=fsdp_proof_required or fsdp_resolved)
         # A refusal that already answered keeps its own class and remedy. The
         # ceremony has settled it and removed its provisional denial, so wrapping
         # it here would replace a typed answer with an untyped abort.

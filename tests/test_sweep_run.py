@@ -5,6 +5,7 @@ not how it is fetched. run.SessionWatch says why a wedged session must end.
 """
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import re
@@ -17,8 +18,14 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
+from benchmark.sweep import driver as sweep_driver  # noqa: E402
 from benchmark.sweep import matrix, run  # noqa: E402
-from benchmark.sweep.driver import SessionWedged, queue_and_wait, waiver_run_ids  # noqa: E402
+from benchmark.sweep.driver import (  # noqa: E402
+    OtherClientWork,
+    SessionWedged,
+    queue_and_wait,
+    waiver_run_ids,
+)
 
 from dgx_monarch import mesh_runtime  # noqa: E402
 from dgx_monarch.accuracy_waiver import STAMPED_RESULT_KEY  # noqa: E402
@@ -34,6 +41,17 @@ ACTIVATION_WALL = ("activation footprint preflight refuses ltx.safetensors: esti
 DRIVER_WALL = ("[dgxm:K] driver-side footprint preflight at the loader node: 61.7 GiB "
                "to place on the driver host, 53.8 GiB usable. Refuses a bf16 checkpoint "
                "at the resident window.")
+
+
+@pytest.fixture(autouse=True)
+def _no_live_driver(monkeypatch):
+    """No request leaves the test, and the queue a session reads before it replaces
+    the fleet is empty until the test says otherwise."""
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("a test reached the network")
+
+    monkeypatch.setattr(sweep_driver, "_open", refuse)
+    monkeypatch.setattr(sweep_driver, "get", lambda url, timeout=60.0: {})
 
 
 class _FakeSampler:
@@ -123,6 +141,34 @@ def test_a_history_transport_error_is_labelled_and_drained_by_the_known_prompt(
     assert leg["outcome"] == "cell-error"
     assert leg["message"] == "poll transport TimeoutError: timed out"
     assert leg["drain"] == "drained" and drained == ["p1"]
+
+
+def test_a_timeout_is_drained_by_the_known_prompt(monkeypatch, tmp_path):
+    monkeypatch.setattr(run, "Sampler", _FakeSampler)
+    monkeypatch.setattr(run, "queue_and_wait", lambda *args, **kwargs: (5.0, None, "timeout", "p1"))
+    drained: list[str] = []
+    monkeypatch.setattr(run, "drain", lambda _driver, prompt_id: drained.append(prompt_id) or "drained")
+    monkeypatch.setattr(run, "frames_for", lambda output_dir, prefix: [])
+
+    leg = run.run_leg(_cell(), {"driver": "http://fake", "comfy_dir": tmp_path}, "client",
+                      "cold", {}, "prefix", 10.0, [""], tmp_path)
+
+    assert leg["outcome"] == "timeout"
+    assert leg["drain"] == "drained" and drained == ["p1"]
+
+
+@pytest.mark.parametrize("blank_id", ["", "  \t"])
+def test_run_leg_does_not_drain_a_blank_prompt_id(monkeypatch, tmp_path, blank_id):
+    monkeypatch.setattr(run, "Sampler", _FakeSampler)
+    monkeypatch.setattr(run, "queue_and_wait", lambda *args, **kwargs: (0.0, None, "timeout", blank_id))
+    drained: list[str] = []
+    monkeypatch.setattr(run, "drain", lambda _driver, prompt_id: drained.append(prompt_id) or "drained")
+    monkeypatch.setattr(run, "frames_for", lambda output_dir, prefix: [])
+
+    leg = run.run_leg(_cell(), {"driver": "http://fake", "comfy_dir": tmp_path}, "client",
+                      "cold", {}, "prefix", 10.0, [""], tmp_path)
+
+    assert leg["outcome"] == "timeout" and "drain" not in leg and "prompt_id" not in leg and drained == []
 
 
 def _cell(**over) -> dict:
@@ -380,8 +426,9 @@ def test_a_cold_leg_that_passed_never_survives_a_waived_leg_that_crashed(
     monkeypatch.setattr(run, "frames_for", lambda output_dir, prefix: [])
     monkeypatch.setattr(run, "wait_for_memory", lambda *args, **kwargs: {"cleared": True})
     monkeypatch.setattr(run, "journal_lines", lambda host, since: [])
-    monkeypatch.setattr(run, "free_cache", lambda driver: "freed")
-    monkeypatch.setattr(run, "grant_pending_consent", lambda driver, cell: {"granted": True})
+    monkeypatch.setattr(run, "free_cache", lambda driver: "idle")
+    monkeypatch.setattr(run, "grant_pending_consent",
+                        lambda driver, cell, *, prompt_id: {"granted": True})
     config = {"driver": "http://fake", "out_dir": out, "comfy_dir": tmp_path,
               "sibling": "", "mem_floor_gib": 0.0, "reference": {"nrms_floor": 0.10}}
     args = type("Args", (), {"timeout_s": 0.0})()
@@ -389,6 +436,50 @@ def test_a_cold_leg_that_passed_never_survives_a_waived_leg_that_crashed(
     assert record["observed"] == "refuse:K" and record["legs"]["waived"]["outcome"] == "crash"
     assert record["verdict"] == "FINDING"
     assert any("the render still crash" in line for line in record["findings"])
+
+
+def test_the_grant_names_the_cold_legs_prompt_and_the_dismissal_the_waived_legs(
+        monkeypatch, tmp_path):
+    # The cold leg refuses class K and its card is granted; the waived leg
+    # refuses class K again and that card is dismissed. Each call is handed the
+    # prompt id of the leg whose refusal raised the card, never the other's.
+    out = tmp_path / "out"
+    (out / "graphs").mkdir(parents=True)
+    (out / "graphs" / "t.json").write_text(json.dumps({}))
+    cell = {"id": "abc123", "template": "t", "session": "cluster", "preset": "ring2",
+            "mode": "cluster", "attention": "TORCH_FLASH", "label": "refuse:K",
+            "waiver": True, "waiver_guards": ["ring_pad"], "levers": {}, "loras": [],
+            "unets": {}, "auto_gate": "first_use", "gpus_per_host": 0, "batch": 1,
+            "batch_toggled": False, "batch_node": "", "capacity_risk": False,
+            "probe": False, "audio": False, "timeout_s": 10,
+            "reference": {"kind": "none", "bar": "reference"}}
+    refused = {"status": {"status_str": "error", "messages": [
+        ["execution_error", {"exception_message": "[dgxm:K] ring pad rows"}]]}}
+    answers = iter([(2.0, refused, "", "cold-prompt"), (3.0, refused, "", "waived-prompt")])
+    calls: list[tuple[str, str]] = []
+
+    def grant(driver, cell, *, prompt_id):
+        calls.append(("grant", prompt_id))
+        return {"granted": True}
+
+    def dismiss(driver, cell, *, prompt_id):
+        calls.append(("dismiss", prompt_id))
+        return {"dismissed": []}
+
+    monkeypatch.setattr(run, "Sampler", _FakeSampler)
+    monkeypatch.setattr(run, "queue_and_wait", lambda *args, **kwargs: next(answers))
+    monkeypatch.setattr(run, "frames_for", lambda output_dir, prefix: [])
+    monkeypatch.setattr(run, "wait_for_memory", lambda *args, **kwargs: {"cleared": True})
+    monkeypatch.setattr(run, "journal_lines", lambda host, since: [])
+    monkeypatch.setattr(run, "free_cache", lambda driver: "idle")
+    monkeypatch.setattr(run, "grant_pending_consent", grant)
+    monkeypatch.setattr(run, "dismiss_pending_consent", dismiss)
+    config = {"driver": "http://fake", "out_dir": out, "comfy_dir": tmp_path,
+              "sibling": "", "mem_floor_gib": 0.0, "reference": {"nrms_floor": 0.10}}
+    record = run.run_cell(cell, config, {}, "client", type("Args", (), {"timeout_s": 0.0})())
+    assert [record["legs"][leg]["prompt_id"] for leg in ("cold", "waived")] == [
+        "cold-prompt", "waived-prompt"]
+    assert calls == [("grant", "cold-prompt"), ("dismiss", "waived-prompt")]
 
 
 def test_the_cache_flag_reads_the_resident_leg_before_the_cold_one():
@@ -497,6 +588,8 @@ def test_a_wedged_session_writes_its_reason_and_exits_non_zero(monkeypatch, tmp_
     # The outer shell restarts the driver and the worker loops on this.
     out = tmp_path / "out"
     (out / "graphs").mkdir(parents=True)
+    # The cell's converted graph, as every derived cell has one.
+    (out / "graphs" / "t.json").write_text(json.dumps({}))
     cell = {"id": "abc123", "template": "t", "session": "cluster", "sampled_out": False,
             "label": "render", "klass": "image", "levers": {}, "preset": "auto",
             "mode": "cluster", "attention": "TORCH_FLASH", "waiver": False,
@@ -517,6 +610,276 @@ def test_a_wedged_session_writes_its_reason_and_exits_non_zero(monkeypatch, tmp_
     summary = json.loads((out / "run_summary_cluster.json").read_text())
     assert "not reusable" in summary["wedged"] and summary["ran"] == 0
     assert summary["runnable"] == 1
+
+
+def _session_config(tmp_path, cells: list[dict]) -> Path:
+    """An out dir holding these cells, and a config that names it."""
+    out = tmp_path / "out"
+    (out / "graphs").mkdir(parents=True)
+    (out / "graphs" / "t.json").write_text(json.dumps({}))
+    (out / "cells.jsonl").write_text("\n".join(json.dumps(cell) for cell in cells) + "\n")
+    config = tmp_path / "sweep.toml"
+    config.write_text(f'out_dir = "{out}"\ncomfy_dir = "{tmp_path}"\n')
+    return config
+
+
+def _quiet_rig(monkeypatch) -> None:
+    """Every rig read a session makes around its cells, answered locally."""
+    monkeypatch.setattr(run, "session_pin", lambda config: {})
+    monkeypatch.setattr(run.SessionWatch, "mesh_block", lambda self: {})
+    monkeypatch.setattr(run, "probe_transport", lambda *args, **kwargs: "cluster")
+    monkeypatch.setattr(run, "Sampler", _FakeSampler)
+    monkeypatch.setattr(run, "frames_for", lambda output_dir, prefix: [])
+    monkeypatch.setattr(run, "wait_for_memory", lambda *args, **kwargs: {"cleared": True})
+    monkeypatch.setattr(run, "journal_lines", lambda host, since: [])
+    monkeypatch.setattr(run, "free_cache", lambda driver: "idle")
+    monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
+
+
+@pytest.mark.parametrize(("state", "drained"), [
+    ("timeout", "still busy"),
+    ("poll transport TimeoutError: timed out", "ConnectionRefusedError: [Errno 111] refused"),
+])
+def test_a_waived_retry_whose_queue_would_not_clear_ends_the_session(
+        monkeypatch, tmp_path, state, drained):
+    # The cold leg refuses the class K its waiver admits, the card is granted,
+    # and the waived retry times out or loses its poll, then will not drain.
+    # Every planned leg ends the session on that; the waived retry must too,
+    # before the next cell's reset queues a clear graph behind the stuck one.
+    base = {"template": "t", "session": "cluster", "sampled_out": False, "klass": "image",
+            "mode": "cluster", "attention": "TORCH_FLASH", "levers": {}, "loras": [],
+            "unets": {}, "auto_gate": "first_use", "gpus_per_host": 0, "batch": 1,
+            "batch_toggled": False, "batch_node": "", "capacity_risk": False,
+            "probe": False, "audio": False, "timeout_s": 10,
+            "reference": {"kind": "none", "bar": "reference"}}
+    waived = {**base, "id": "waive1", "preset": "ring2", "label": "refuse:K",
+              "waiver": True, "waiver_guards": ["ring_pad"]}
+    after = {**base, "id": "after2", "preset": "auto", "label": "render",
+             "waiver": False, "waiver_guards": []}
+    config = _session_config(tmp_path, [waived, after])
+    refused = {"status": {"status_str": "error", "messages": [
+        ["execution_error", {"exception_message": "[dgxm:K] ring pad rows"}]]}}
+    answers = iter([(2.0, refused, "", "p1"), (10.0, None, state, "p2")])
+    queued: list[str] = []
+
+    def queue(driver, graph, client_id, timeout_s):
+        answer = next(answers)
+        queued.append(answer[3])
+        return answer
+
+    _quiet_rig(monkeypatch)
+    monkeypatch.setattr(run, "recycle", lambda driver: "ok")
+    monkeypatch.setattr(run, "queue_and_wait", queue)
+    monkeypatch.setattr(run, "drain", lambda driver, prompt_id: drained)
+    monkeypatch.setattr(run, "grant_pending_consent",
+                        lambda driver, cell, *, prompt_id: {"granted": True})
+    monkeypatch.setattr(run, "reset_fleet", lambda *args, **kwargs: pytest.fail(
+        "a reset queued a clear graph behind a queue that would not clear"))
+    assert run.main(["--config", str(config), "--session", "cluster"]) == 1
+    # Nothing queued after the waived retry: no reset, no next cell.
+    assert queued == ["p1", "p2"]
+    out = tmp_path / "out"
+    summary = json.loads((out / "run_summary_cluster.json").read_text())
+    assert summary["wedged"] == (f"[waive1] waive1 waived: the queue would not clear "
+                                 f"({drained})")
+    assert summary["ran"] == 0
+    # The record is on disk with the leg that wedged, so a resume re-runs it.
+    record = json.loads((out / "cells" / "waive1.json").read_text())
+    assert record["legs"]["waived"]["drain"] == drained
+    assert record["verdict"] == "FINDING" and run.wedged_answer(record)
+    assert not (out / "cells" / "after2.json").exists()
+
+
+@pytest.mark.parametrize(("leg", "busted"), [
+    ("waived", "still busy"),
+    ("resident", "still busy"),
+    ("probe", "still busy"),
+    ("probe", "ConnectionRefusedError: [Errno 111] Connection refused"),
+])
+def test_a_cache_reset_that_leaves_the_queue_busy_ends_the_session(
+        monkeypatch, tmp_path, leg, busted):
+    # free_cache waits for the queue to go idle before a waived, resident or
+    # probe leg. One that is still busy, or that the driver did not answer,
+    # leaves work the next leg would queue behind, the same unsettled queue
+    # an undrained leg leaves. The leg must not be queued.
+    out = tmp_path / "out"
+    (out / "graphs").mkdir(parents=True)
+    (out / "graphs" / "t.json").write_text(json.dumps({}))
+    cell = {"id": "abc123", "template": "t", "session": "cluster", "preset": "uly2",
+            "mode": "cluster", "attention": "TORCH_FLASH", "label": "render",
+            "waiver": False, "waiver_guards": [], "levers": {}, "loras": [],
+            "unets": {}, "auto_gate": "first_use", "gpus_per_host": 0, "batch": 1,
+            "batch_toggled": False, "batch_node": "", "capacity_risk": False,
+            "probe": False, "audio": False, "timeout_s": 10,
+            "reference": {"kind": "none", "bar": "reference"}}
+    rendered = {"status": {"completed": True}}
+    answers = [(2.0, rendered, "", "p-cold"), (2.0, rendered, "", "p-warm")]
+    if leg == "waived":
+        cell.update(label="refuse:K", waiver=True, waiver_guards=["ring_pad"], preset="ring2")
+        answers = [(2.0, {"status": {"status_str": "error", "messages": [
+            ["execution_error", {"exception_message": "[dgxm:K] ring pad rows"}]]}}, "", "p-cold")]
+    elif leg == "resident":
+        cell["reference"] = {"kind": "resident-leg", "preset": "uly2", "bar": "bit-identical"}
+    else:
+        cell["probe"] = True
+        cell["reference"] = {"kind": "cell", "cell": "ref456", "bar": "step-nrms",
+                             "probe_steps": 1}
+    answers.append((2.0, rendered, "", f"p-{leg}"))
+    pending = iter(answers)
+    queued: list[str] = []
+
+    def queue(driver, graph, client_id, timeout_s):
+        answer = next(pending)
+        queued.append(answer[3])
+        return answer
+
+    monkeypatch.setattr(run, "Sampler", _FakeSampler)
+    monkeypatch.setattr(run, "queue_and_wait", queue)
+    monkeypatch.setattr(run, "frames_for", lambda output_dir, prefix: [])
+    monkeypatch.setattr(run, "wait_for_memory", lambda *args, **kwargs: {"cleared": True})
+    monkeypatch.setattr(run, "journal_lines", lambda host, since: [])
+    monkeypatch.setattr(run, "free_cache", lambda driver: busted)
+    monkeypatch.setattr(run, "grant_pending_consent",
+                        lambda driver, cell, *, prompt_id: {"granted": True})
+    config = {"driver": "http://fake", "out_dir": out, "comfy_dir": tmp_path,
+              "sibling": "", "mem_floor_gib": 0.0, "reference": {"nrms_floor": 0.10}}
+    args = type("Args", (), {"timeout_s": 0.0})()
+    with pytest.raises(SessionWedged, match=re.escape(
+            f"abc123 {leg}: the cache reset before this leg did not settle ({busted})")):
+        run.run_cell(cell, config, {}, "client", args)
+    assert f"p-{leg}" not in queued
+    # The record is on disk, says which leg went unqueued, and re-runs on resume.
+    record = json.loads((out / "cells" / "abc123.json").read_text())
+    assert record["cache_bust"] == {leg: busted} and leg not in record["legs"]
+    assert record["verdict"] == "FINDING"
+    assert run.wedged_answer(record) == f"the cache reset before the {leg} leg answered {busted}"
+
+
+def _close_failure(kind: str):
+    """A driver.post whose first recycle answers and whose second fails as named."""
+    import urllib.error
+
+    calls: list[str] = []
+
+    def post(url, body, headers=None, timeout=120.0):
+        calls.append(url)
+        if len(calls) == 1:
+            return {}
+        if kind == "503":
+            raise urllib.error.HTTPError(url, 503, "Service Unavailable", {}, None)
+        if kind == "oserror":
+            raise ConnectionRefusedError(111, "Connection refused")
+        if kind == "html":
+            # A 200 whose body is not JSON: post's json.loads raises.
+            return json.loads("<html>")
+        if kind == "truncated":
+            raise http.client.IncompleteRead(b"")
+        raise urllib.error.HTTPError(url, 429, "Too Many Requests", {"Retry-After": "0"}, None)
+
+    return post, calls
+
+
+@pytest.mark.parametrize(("kind", "answer"), [
+    ("503", "http 503"),
+    ("oserror", "ConnectionRefusedError: [Errno 111] Connection refused"),
+    ("429", "SessionWedged: the recycle stayed rate limited over 3 attempts"),
+    ("html", "JSONDecodeError: Expecting value"),
+    ("truncated", "IncompleteRead: IncompleteRead(0 bytes read)"),
+])
+def test_a_failed_session_close_recycle_is_written_and_exits_non_zero(
+        monkeypatch, tmp_path, kind, answer):
+    # The last cell rendered, and the recycle that releases the mesh before
+    # the operator stops the driver did not answer ok. The cell result stands,
+    # and the session says the fleet may still be live.
+    from benchmark.sweep import driver
+
+    cell = {"id": "aaa111", "template": "t", "session": "cluster", "sampled_out": False,
+            "label": "render", "klass": "image", "levers": {}, "preset": "auto",
+            "mode": "cluster", "attention": "TORCH_FLASH", "waiver": False,
+            "waiver_guards": [], "reference": {"kind": "none", "bar": "reference"}}
+    config = _session_config(tmp_path, [cell])
+    out = tmp_path / "out"
+    post, calls = _close_failure(kind)
+
+    def rendered(cell, config, pin, client_id, args, reset=None, watch=None):
+        record = {"cell": cell, "observed": "render", "verdict": "PASS", "findings": [],
+                  "legs": {"cold": {"outcome": "render"}}}
+        run.write_record(out, cell["id"], record)
+        return record
+
+    _quiet_rig(monkeypatch)
+    monkeypatch.setattr(driver, "post", post)
+    monkeypatch.setattr(driver.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(run, "run_cell", rendered)
+    assert run.main(["--config", str(config), "--session", "cluster"]) == 1
+    assert all(url.endswith("/dgxm/recycle") for url in calls)
+    summary = json.loads((out / "run_summary_cluster.json").read_text())
+    assert summary["close_recycle"].startswith(answer)
+    # The cell's own result is kept apart from the cleanup.
+    assert summary["ran"] == 1 and summary["wedged"] == ""
+    record = json.loads((out / "cells" / "aaa111.json").read_text())
+    assert record["verdict"] == "PASS"
+
+
+def test_an_unreadable_session_open_recycle_is_written_and_the_session_goes_on(
+        monkeypatch, tmp_path):
+    # A non-JSON body at the open recycle used to raise out of main before any
+    # summary was written. It is the open recycle's answer now: kept in the
+    # summary, and the transport probe decides whether the session runs.
+    from benchmark.sweep import driver
+
+    cell = {"id": "aaa111", "template": "t", "session": "cluster", "sampled_out": False,
+            "label": "render", "klass": "image", "levers": {}, "preset": "auto",
+            "mode": "cluster", "attention": "TORCH_FLASH", "waiver": False,
+            "waiver_guards": [], "reference": {"kind": "none", "bar": "reference"}}
+    config = _session_config(tmp_path, [cell])
+    calls: list[str] = []
+
+    def post(url, body, headers=None, timeout=120.0):
+        calls.append(url)
+        return json.loads("<html>") if len(calls) == 1 else {}
+
+    _quiet_rig(monkeypatch)
+    monkeypatch.setattr(driver, "post", post)
+    monkeypatch.setattr(run, "run_cell", lambda *args, **kwargs: {
+        "observed": "render", "verdict": "PASS", "findings": [], "legs": {}})
+    assert run.main(["--config", str(config), "--session", "cluster"]) == 0
+    summary = json.loads((tmp_path / "out" / "run_summary_cluster.json").read_text())
+    assert summary["open_recycle"].startswith("JSONDecodeError: Expecting value")
+    assert summary["close_recycle"] == "ok" and summary["ran"] == 1
+
+
+def _cut_short(*args, **kwargs):
+    """A response that ends before its declared length."""
+    raise http.client.IncompleteRead(b"")
+
+
+@pytest.mark.parametrize(("raised", "answer"), [
+    (lambda *args, **kwargs: json.loads("<html>"), "JSONDecodeError: Expecting value"),
+    (_cut_short, "IncompleteRead: IncompleteRead(0 bytes read)"),
+])
+def test_a_recycle_whose_response_cannot_be_read_answers_it(monkeypatch, raised, answer):
+    # Every reset records recycle's answer, so an unreadable response must be
+    # an answer, not an exception that ends the runner from inside a cell.
+    from benchmark.sweep import driver
+
+    monkeypatch.setattr(driver, "post", raised)
+    assert driver.recycle("http://fake").startswith(answer)
+
+
+def test_a_session_close_recycle_that_answers_ok_keeps_exit_zero(monkeypatch, tmp_path):
+    cell = {"id": "aaa111", "template": "t", "session": "cluster", "sampled_out": False,
+            "label": "render", "klass": "image", "levers": {}, "preset": "auto",
+            "mode": "cluster", "attention": "TORCH_FLASH", "waiver": False,
+            "waiver_guards": [], "reference": {"kind": "none", "bar": "reference"}}
+    config = _session_config(tmp_path, [cell])
+    _quiet_rig(monkeypatch)
+    monkeypatch.setattr(run, "recycle", lambda driver: "ok")
+    monkeypatch.setattr(run, "run_cell", lambda *args, **kwargs: {
+        "observed": "render", "verdict": "PASS", "findings": [], "legs": {}})
+    assert run.main(["--config", str(config), "--session", "cluster"]) == 0
+    summary = json.loads((tmp_path / "out" / "run_summary_cluster.json").read_text())
+    assert summary["close_recycle"] == "ok" and summary["ran"] == 1
 
 
 def _fidelity_cell(**over) -> dict:
@@ -1631,7 +1994,7 @@ def test_the_session_still_replaces_the_fleet_where_the_residue_could_answer(
 
 def test_a_cell_scored_against_a_pinned_reference_names_the_reference(monkeypatch, tmp_path):
     # A uly2 cell of a pinned checkpoint runs exact attention against a
-    # reference that renders the pinned kernel under the waiver
+    # reference that renders the pinned kernel, on one GPU as stock does
     # (matrix.known_wrong_reference). Its line names that reference, not this
     # cell's own kernel, which is no approximation.
     monkeypatch.setattr(run, "compare_outputs", lambda *args, **kwargs: {
@@ -1646,8 +2009,8 @@ def test_a_cell_scored_against_a_pinned_reference_names_the_reference(monkeypatc
     assert record["verdict"] == "PASS" and record["findings"] == []
     line = record["waived_render"]
     assert record["notes"] == [line] and line.startswith(f"{matrix.WAIVED_BAR} 0.07 ")
-    assert "sol_attn:checkpoint_pin" in line and "TORCH_FLASH" not in line
-    assert "this cell and its reference" not in line
+    assert "the reference renders the checkpoint's pinned approximate attention kernel" in line
+    assert "TORCH_FLASH" not in line and "this cell renders" not in line
     # A cfg2 or dp2 cell of the same checkpoint runs the pins too, under its own grant.
     held = _fidelity_cell(probe=True, attention="TORCH_FLASH",
                           waiver_guards=["sol_attn:checkpoint_pin"],
@@ -1655,8 +2018,9 @@ def test_a_cell_scored_against_a_pinned_reference_names_the_reference(monkeypatc
                                      "bar": matrix.WAIVED_BAR, "probe_steps": 1})
     record = {"verdict": "PASS", "findings": [], "notes": []}
     run._fidelity(record, held, tmp_path, 0.10)
-    assert record["verdict"] == "PASS" and "this cell and its reference both render" in \
-        record["waived_render"]
+    line = record["waived_render"]
+    assert record["verdict"] == "PASS" and "sol_attn:checkpoint_pin waiver" in line
+    assert "its one-GPU reference renders it as stock ComfyUI does" in line
 
 
 def test_a_card_no_cell_grants_is_dismissed_so_the_next_grant_finds_one(monkeypatch, tmp_path):
@@ -1670,10 +2034,12 @@ def test_a_card_no_cell_grants_is_dismissed_so_the_next_grant_finds_one(monkeypa
 
     out = tmp_path / "out"
     (out / "graphs").mkdir(parents=True)
-    (out / "graphs" / "t.json").write_text(json.dumps({}))
+    (out / "graphs" / "t.json").write_text(json.dumps(
+        {"4": {"class_type": "UNETLoader", "inputs": {"unet_name": "pinned.safetensors"}}}))
     base = {"template": "t", "session": "cluster", "mode": "cluster",
             "attention": "TORCH_FLASH", "label": "refuse:K", "levers": {}, "loras": [],
-            "unets": {}, "auto_gate": "first_use", "gpus_per_host": 0, "batch": 1,
+            "unets": {"4": "pinned.safetensors"}, "auto_gate": "first_use",
+            "gpus_per_host": 0, "batch": 1,
             "batch_toggled": False, "batch_node": "", "capacity_risk": False,
             "probe": False, "audio": False, "timeout_s": 10,
             "reference": {"kind": "none", "bar": "reference"}}
@@ -1681,23 +2047,34 @@ def test_a_card_no_cell_grants_is_dismissed_so_the_next_grant_finds_one(monkeypa
     waived = {**base, "id": "waive2", "preset": "dp2", "waiver": True,
               "waiver_guards": ["sol_attn:checkpoint_pin"]}
     kind = GUARDS["sol_attn:checkpoint_pin"].consent_kind
-    pending: list[dict] = [{"kind": "capacity", "class": "C", "key": "c0", "id": "pc"}]
+    # Another client's class K card for the same checkpoint, raised by a prompt
+    # of its own, and one that names no prompt: the sweep leaves both.
+    pending: list[dict] = [{"kind": "capacity", "class": "C", "key": "c0", "id": "pc",
+                            "artifact": "pinned.safetensors", "prompt_id": "queue-k-held"},
+                           {"kind": kind, "class": "K", "key": "k-tab", "id": "p-k-tab",
+                            "artifact": "pinned.safetensors", "prompt_id": "another-tab"},
+                           {"kind": kind, "class": "K", "key": "k-old", "id": "p-k-old",
+                            "artifact": "pinned.safetensors"}]
     posted: list[dict] = []
 
     def refused(card: str):
-        # Each cold leg raises its own card, under a memo key of its own.
-        pending.append({"kind": kind, "class": "K", "key": card, "id": f"p-{card}"})
+        # Each cold leg raises its own card, under a memo key of its own, for
+        # the checkpoint the cell loads, and the card names the leg's prompt.
+        pending.append({"kind": kind, "class": "K", "key": card, "id": f"p-{card}",
+                        "artifact": "pinned.safetensors", "prompt_id": f"queue-{card}"})
         return 2.0, {"status": {"status_str": "error", "messages": [
-            ["execution_error", {"exception_message": "[dgxm:K] pinned kernel"}]]}}, "", "p"
+            ["execution_error", {"exception_message": "[dgxm:K] pinned kernel"}]]}}, "", f"queue-{card}"
 
     crashed = (1.0, {"status": {"status_str": "error", "messages": [
-        ["execution_error", {"exception_message": "CUDA error: misaligned"}]]}}, "", "p")
+        ["execution_error", {"exception_message": "CUDA error: misaligned"}]]}}, "", "queue-crash")
     answers = iter([lambda: refused("k-held"), lambda: refused("k-waive"), lambda: crashed])
 
     def post(_url, body, *_args, **_kwargs):
         posted.append(body)
+        held = len(pending)
         pending[:] = [row for row in pending if row["key"] != body["key"]]
-        return {"ok": True}
+        # What consent_routes.handle_action answers a dismissal.
+        return {"ok": True, **({"dismissed": len(pending) < held} if body["action"] == "dismiss" else {})}
 
     monkeypatch.setattr(driver, "get", lambda *_args, **_kwargs: {"pending": list(pending)})
     monkeypatch.setattr(driver, "post", post)
@@ -1706,7 +2083,7 @@ def test_a_card_no_cell_grants_is_dismissed_so_the_next_grant_finds_one(monkeypa
     monkeypatch.setattr(run, "frames_for", lambda output_dir, prefix: [])
     monkeypatch.setattr(run, "wait_for_memory", lambda *args, **kwargs: {"cleared": True})
     monkeypatch.setattr(run, "journal_lines", lambda host, since: [])
-    monkeypatch.setattr(run, "free_cache", lambda driver: "freed")
+    monkeypatch.setattr(run, "free_cache", lambda driver: "idle")
     config = {"driver": "http://fake", "out_dir": out, "comfy_dir": tmp_path,
               "sibling": "", "mem_floor_gib": 0.0, "reference": {"nrms_floor": 0.10}}
     args = type("Args", (), {"timeout_s": 0.0})()
@@ -1715,10 +2092,474 @@ def test_a_card_no_cell_grants_is_dismissed_so_the_next_grant_finds_one(monkeypa
     assert (first["observed"], first["verdict"]) == ("refuse:K", "PASS")
     assert "consent" not in first and first["consent_dismissed"] == {"dismissed": [kind]}
     # Only the class K card goes; a dismissal writes no consent.
-    assert posted == [{"action": "dismiss", "key": "k-held", "id": "p-k-held"}]
-    assert [row["key"] for row in pending] == ["c0"]
+    # The dismissal names the cold leg's own prompt, and only that prompt's card goes.
+    assert posted == [{"action": "dismiss", "key": "k-held", "id": "p-k-held",
+                       "prompt_id": "queue-k-held"}]
+    assert [row["key"] for row in pending] == ["c0", "k-tab", "k-old"]
 
     second = run.run_cell(waived, config, {}, "client", args)
     assert second["consent"]["granted"] is True and second["consent"]["key"] == "k-waive"
-    assert posted[1:] == [{"action": "accept", "key": "k-waive", "id": "p-k-waive"}]
+    assert posted[1:] == [{"action": "accept", "key": "k-waive", "id": "p-k-waive",
+                           "prompt_id": "queue-k-waive"}]
+    assert [row["key"] for row in pending] == ["c0", "k-tab", "k-old"]
     assert "consent_dismissed" not in second
+
+
+GOOD_ROWS = [{"status": "PASS", "family": "flux"}, {"status": "PASS", "family": "krea2"}]
+
+
+@pytest.mark.parametrize("damaged", [b'{"status": "PA', b"[]", b"\xff\xfe{}", b"[" * 100_000],
+                         ids=["cut", "no object", "no text", "too deep"])
+def test_a_damaged_gate_ledger_row_costs_only_itself(tmp_path, capsys, damaged):
+    # What a power cut leaves: a cut row the next append only ends with a
+    # newline. The pack's own reader passes over it, and it stays for good.
+    ledger = tmp_path / "dgxm_gate_ledger.jsonl"
+    first, second = (json.dumps(row).encode() + b"\n" for row in GOOD_ROWS)
+    ledger.write_bytes(first + damaged + b"\n" + second)
+    rows, length = run.ledger_rows_since(ledger, 0)
+    assert rows == GOOD_ROWS and length == ledger.stat().st_size
+    assert "1 damaged row(s) passed over" in capsys.readouterr().out
+    # Rows before the offset are not read, so an old cut row is silent.
+    assert run.ledger_rows_since(ledger, len(first) + len(damaged) + 1) == (GOOD_ROWS[1:], length)
+    assert capsys.readouterr().out == ""
+    assert run.ledger_length(ledger) == length and run.ledger_length(tmp_path / "none") == 0
+
+
+def _plain_cell(**over) -> dict:
+    return {"id": "aaa111", "template": "t", "session": "cluster", "sampled_out": False,
+            "label": "render", "klass": "image", "levers": {}, "preset": "auto",
+            "mode": "cluster", "attention": "TORCH_FLASH", "loras": [], "unets": {},
+            "auto_gate": "first_use", "gpus_per_host": 0, "batch": 1, "batch_toggled": False,
+            "batch_node": "", "capacity_risk": False, "probe": False, "audio": False,
+            "timeout_s": 10, "waiver": False, "waiver_guards": [],
+            "reference": {"kind": "none", "bar": "reference"}, **over}
+
+
+def test_a_session_on_a_damaged_gate_ledger_writes_its_record_and_summary(monkeypatch, tmp_path):
+    config = _session_config(tmp_path, [_plain_cell()])
+    ledger = tmp_path / "output" / "dgxm_gate_ledger.jsonl"
+    ledger.parent.mkdir()
+    ledger.write_bytes(b'{"status": "PA\n')
+    rendered = {"status": {"status_str": "success", "completed": True, "messages": []}}
+
+    def queue(driver, graph, client_id, timeout_s):
+        with ledger.open("ab") as handle:  # the leg's own row, after a cut one
+            handle.write(b'{"st\n' + json.dumps(GOOD_ROWS[0]).encode() + b"\n")
+        return 2.0, rendered, "", "p1"
+
+    _quiet_rig(monkeypatch)
+    monkeypatch.setattr(run, "recycle", lambda driver: "ok")
+    monkeypatch.setattr(run, "queue_and_wait", queue)
+    assert run.main(["--config", str(config), "--session", "cluster"]) == 0
+    out = tmp_path / "out"
+    record = json.loads((out / "cells" / "aaa111.json").read_text())
+    assert record["observed"] == "render" and record["ledger_rows"]
+    assert all(row == GOOD_ROWS[0] for row in record["ledger_rows"])
+    assert json.loads((out / "run_summary_cluster.json").read_text())["ran"] == 1
+
+
+def test_a_cell_run_again_starts_its_memory_files_anew(monkeypatch, tmp_path):
+    # Both attempts of a cell sample under one file name and one leg label, so
+    # a summary of the file used to give the crashed attempt's low point.
+    from benchmark.sweep import memsample
+
+    config = {"driver": "http://fake", "out_dir": tmp_path / "out", "comfy_dir": tmp_path,
+              "sibling": "", "mem_floor_gib": 0.0, "reference": {"nrms_floor": 0.10}}
+    _session_config(tmp_path, [_plain_cell()])
+    args = type("Args", (), {"timeout_s": 0.0})()
+    rendered = {"status": {"status_str": "success", "completed": True, "messages": []}}
+    _quiet_rig(monkeypatch)
+
+    class OneRow(_FakeSampler):
+        available = 0.0
+
+        def __init__(self, hosts, path, label="") -> None:
+            super().__init__(hosts, path, label)
+            with path.open("a") as handle:
+                handle.write(json.dumps({"t": 1.0, "leg": label,
+                                         "head": {"MemAvailable": self.available}}) + "\n")
+
+    monkeypatch.setattr(run, "Sampler", OneRow)
+    monkeypatch.setattr(run, "queue_and_wait", lambda *args, **kwargs: (2.0, rendered, "", "p1"))
+    folder = tmp_path / "out" / "mem"
+    folder.mkdir()
+    (folder / "aaa1112_cold.jsonl").write_text("another cell's\n")
+    for available in (5.0, 60.0, 80.0):
+        OneRow.available = available
+        run.run_cell(_plain_cell(), config, {}, "client", args)
+
+    def low(name: str) -> tuple[int, float]:
+        stats = memsample.summarize((folder / name).read_text().splitlines())
+        return stats["samples"], stats["boxes"]["head"]["MemAvailable"]["min"]
+
+    assert low("aaa111_cold.jsonl") == (1, 80.0)
+    # The attempts before it are kept, numbered in the order they ran.
+    assert low("aaa111_cold.jsonl.earlier1") == (1, 5.0)
+    assert low("aaa111_cold.jsonl.earlier2") == (1, 60.0)
+    assert (folder / "aaa1112_cold.jsonl").read_text() == "another cell's\n"
+
+
+@pytest.mark.parametrize(("text", "code", "recycles"), [
+    ("", 130, 2),
+    ("stopped by a signal; prompt p1: drained", 130, 2),
+    # Another client's work is on the fleet: no recycle under it, as any session.
+    ("stopped by a signal; prompt p1: another client's work is still queued", 3, 1),
+])
+def test_an_interrupted_session_releases_the_fleet_and_writes_its_summary(
+        monkeypatch, tmp_path, text, code, recycles):
+    config = _session_config(tmp_path, [_plain_cell(), _plain_cell(id="bbb222")])
+    asked: list[str] = []
+    ran: list[str] = []
+
+    def stopped(cell, *_args, **_kwargs):
+        ran.append(cell["id"])
+        raise KeyboardInterrupt(*([text] if text else []))
+
+    from benchmark.sweep import driver
+
+    _quiet_rig(monkeypatch)
+    monkeypatch.setattr(driver, "get", lambda url, timeout=60.0: {})  # an empty queue
+    monkeypatch.setattr(run, "recycle", lambda driver: asked.append(driver) or "ok")
+    monkeypatch.setattr(run, "run_cell", stopped)
+    try:
+        ended = run.main(["--config", str(config), "--session", "cluster"])
+    except KeyboardInterrupt:  # let through, it would end the whole test run
+        pytest.fail("the interrupt left the session without its close")
+    assert ended == code
+    summary = json.loads((tmp_path / "out" / "run_summary_cluster.json").read_text())
+    assert ran == ["aaa111"] and summary["ran"] == 0 and len(asked) == recycles
+    assert summary["interrupted"] == (text or "stopped by a signal")
+    assert bool(summary["other_work"]) is (code == 3) and summary["wedged"] == ""
+    assert summary["close_recycle"] == ("ok" if code == 130 else run.CLOSE_LEFT_TO_OTHER_WORK)
+
+
+class _QueueDriver:
+    """A driver as far as its queue goes. A row holds what ComfyUI's /queue answers
+    of a prompt: number, id, graph, the extra data with its client's id, outputs.
+    The ``others`` queue their work once the session has opened on its first fleet."""
+
+    def __init__(self, monkeypatch, *others: str) -> None:
+        from benchmark.sweep import driver
+
+        self.others = [[1, name, {}, {"client_id": "another"}, []] for name in others]
+        self.rows: list[list] = []
+        self.posts: list[tuple[str, dict]] = []
+        self.on_history = self.on_queue = lambda: None
+        self.interrupts = True
+        monkeypatch.setattr(driver, "post", self.post)
+        monkeypatch.setattr(driver, "get", self.get)
+
+    def post(self, url, body, headers=None, timeout=120.0):
+        self.posts.append((url.split("/", 3)[3], body))
+        if url.endswith("/prompt"):
+            self.rows.insert(0, [0, "p1", {}, {"client_id": body["client_id"]}, []])
+        elif url.endswith("/interrupt") and self.interrupts:
+            self.rows = [row for row in self.rows if row[1] != body["prompt_id"]]
+        elif url.endswith("/recycle"):
+            self.rows, self.others = self.rows + self.others, []
+        return {"prompt_id": "p1"}
+
+    def get(self, url, timeout=60.0):
+        if "/history/" in url:
+            self.on_history()
+            return {}
+        self.on_queue()
+        return {"queue_running": self.rows[:1], "queue_pending": self.rows[1:]}
+
+    def recycles(self) -> int:
+        return sum(1 for route, _body in self.posts if route == "dgxm/recycle")
+
+
+def _stop(*_args) -> None:
+    raise KeyboardInterrupt
+
+
+def _stopped_session(tmp_path) -> tuple[int, dict]:
+    config = tmp_path / "sweep.toml"
+    try:
+        code = run.main(["--config", str(config), "--session", "cluster"])
+    except KeyboardInterrupt:  # let through, it would end the whole test run
+        pytest.fail("the interrupt left the session without its close")
+    return code, json.loads((tmp_path / "out" / "run_summary_cluster.json").read_text())
+
+
+@pytest.mark.parametrize("others", [("tab",), ()], ids=["other work", "own prompt only"])
+@pytest.mark.parametrize("moment", ["second signal", "cooldown"])
+def test_a_session_stopped_outside_the_first_drain_still_reads_whose_work_is_queued(
+        monkeypatch, tmp_path, moment, others):
+    # Only the drain of the first signal names another client's work. A signal
+    # that cuts that drain short, or lands where nothing waits on the queue,
+    # used to recycle the fleet under it.
+    _session_config(tmp_path, [_plain_cell()])
+    _quiet_rig(monkeypatch)
+    rig = _QueueDriver(monkeypatch, *others)
+    if moment == "second signal":
+        rig.interrupts = False  # its own prompt is still there, and is not other work
+
+        def second() -> None:
+            rig.on_queue = lambda: None
+            raise KeyboardInterrupt
+
+        def first() -> None:
+            rig.on_queue = second
+            raise KeyboardInterrupt
+
+        rig.on_history = first
+    else:
+        def rendered(*_args, **_kwargs):
+            monkeypatch.setattr(run.time, "sleep", _stop)
+            return {"observed": "render", "verdict": "PASS", "findings": [], "legs": {}}
+
+        monkeypatch.setattr(run, "run_cell", rendered)
+    code, summary = _stopped_session(tmp_path)
+    assert summary["interrupted"] == "stopped by a signal"
+    assert [row[1] for row in rig.rows] == (["p1"] if moment == "second signal" else []) + [*others]
+    if others:
+        assert code == 3 and rig.recycles() == 1  # the open recycle alone
+        assert "another client's work is still queued (1 prompt(s))" in summary["other_work"]
+        assert summary["close_recycle"] == run.CLOSE_LEFT_TO_OTHER_WORK
+    else:
+        assert code == 130 and rig.recycles() == 2
+        assert summary["other_work"] == "" and summary["close_recycle"] == "ok"
+
+
+@pytest.mark.parametrize("others", [("tab",), ()], ids=["other work", "empty queue"])
+@pytest.mark.parametrize("ending", ["every cell ran", "a template was rejected", "the driver wedged"])
+def test_a_session_that_ends_by_itself_leaves_the_fleet_to_queued_work(
+        monkeypatch, tmp_path, ending, others):
+    # Only a stopped session asked whose work is queued. One whose cells all ran
+    # recycled the fleet, and the queued work of another client lost it.
+    rejected, wedged = ending == "a template was rejected", ending == "the driver wedged"
+    _session_config(tmp_path, [_plain_cell()])
+    _quiet_rig(monkeypatch)
+    rig = _QueueDriver(monkeypatch, *others)
+
+    record = {"observed": "render", "verdict": "PASS", "findings": [], "legs": {}}
+    if rejected:
+        record |= {"observed": "graph-rejected", "verdict": "FINDING",
+                   "rejection": json.dumps({"node_errors": {"7": {"class_type": "KSampler"}}})}
+
+    def ran(*_args, **_kwargs) -> dict:
+        if wedged:
+            raise SessionWedged("restart the driver")
+        return record
+
+    monkeypatch.setattr(run, "run_cell", ran)
+    code, summary = _stopped_session(tmp_path)
+    assert summary["ran"] == int(not wedged) and bool(summary["wedged"]) is wedged
+    assert summary["interrupted"] == ""
+    assert summary["rejected_templates"] == (["t"] if rejected else [])
+    if others and not wedged:  # a wedge calls for a driver restart, so it does not ask
+        assert code == run.OTHER_WORK_EXIT and rig.recycles() == 1  # the open recycle alone
+        assert "another client's work is still queued (1 prompt(s))" in summary["other_work"]
+        assert summary["close_recycle"] == run.CLOSE_LEFT_TO_OTHER_WORK
+    else:
+        assert code == int(rejected or wedged) and rig.recycles() == 2
+        assert summary["other_work"] == "" and summary["close_recycle"] == "ok"
+
+
+def _unreadable() -> None:
+    raise ConnectionError("the driver did not answer")
+
+
+def test_a_session_whose_queue_cannot_be_read_still_closes(monkeypatch, tmp_path):
+    # The question must not cost the summary of a session whose cells all ran.
+    _session_config(tmp_path, [_plain_cell()])
+    _quiet_rig(monkeypatch)
+    rig = _QueueDriver(monkeypatch)
+    rig.on_queue = _unreadable
+    monkeypatch.setattr(run, "run_cell", lambda *_args, **_kwargs: {
+        "observed": "render", "verdict": "PASS", "findings": [], "legs": {}})
+    code, summary = _stopped_session(tmp_path)
+    assert code == 0 and summary["close_recycle"] == "ok" and rig.recycles() == 2
+
+
+@pytest.mark.parametrize("lost", ["between cells", "at the close"])
+def test_one_lost_queue_read_does_not_take_the_fleet_from_other_work(monkeypatch, tmp_path, lost):
+    # One read that broke off counted as an empty queue, so the fleet was replaced
+    # under the prompt another client had queued.
+    cells = [_plain_cell(), _plain_cell(id="bbb222", preset="uly2")]
+    _session_config(tmp_path, cells)
+    _quiet_rig(monkeypatch)
+    rig = _QueueDriver(monkeypatch)
+    _stepped_clock(monkeypatch, rig, float("inf"))
+    monkeypatch.setattr(run, "clear_graph", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(run, "queue_and_wait", lambda *_args: (1.0, {}, "", "p1"))
+    ran: list[str] = []
+
+    def once() -> None:
+        rig.on_queue = lambda: None
+        raise ConnectionError("one read broke off")
+
+    def rendered(cell, *_args, **_kwargs):
+        ran.append(cell["id"])
+        if len(ran) == (1 if lost == "between cells" else 2):
+            rig.rows, rig.on_queue = [[1, "tab", {}, {"client_id": "another"}, []]], once
+        return {"observed": "render", "verdict": "PASS", "findings": [], "legs": {}}
+
+    monkeypatch.setattr(run, "run_cell", rendered)
+    code, summary = _stopped_session(tmp_path)
+    assert code == run.OTHER_WORK_EXIT and [row[1] for row in rig.rows] == ["tab"]
+    assert "another client's work is still queued (1 prompt(s))" in summary["other_work"]
+    assert summary["close_recycle"] == run.CLOSE_LEFT_TO_OTHER_WORK
+    # The recycle of the open, and of the reset between the cells where nothing was queued yet.
+    assert (len(ran), rig.recycles()) == ((1, 1) if lost == "between cells" else (2, 2))
+
+
+def _stepped_clock(monkeypatch, rig: _QueueDriver, leaves_after_s: float) -> None:
+    """A clock only sleep moves; the other client's work leaves the queue at that time."""
+    now = [1000.0]
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+        if now[0] - 1000.0 >= leaves_after_s:
+            rig.rows = [row for row in rig.rows if row[3].get("client_id") != "another"]
+
+    monkeypatch.setattr(sweep_driver.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(sweep_driver.time, "sleep", sleep)
+
+
+@pytest.mark.parametrize("finishes", [True, False], ids=["work that finishes", "work that stays"])
+@pytest.mark.parametrize("moment", ["open", "between cells"])
+def test_the_fleet_is_replaced_only_once_no_other_work_is_queued(
+        monkeypatch, tmp_path, moment, finishes):
+    # The recycle of the session open and of a reset between two cells took the
+    # fleet from another client's work, as the close recycle did.
+    cells = [_plain_cell(), _plain_cell(id="bbb222", preset="uly2")]
+    config = _session_config(tmp_path, cells)
+    _quiet_rig(monkeypatch)
+    rig = _QueueDriver(monkeypatch, "tab")
+    if moment == "open":
+        rig.rows, rig.others = rig.others, []
+    _stepped_clock(monkeypatch, rig, 120.0 if finishes else float("inf"))
+    monkeypatch.setattr(run, "clear_graph", lambda *_args, **_kwargs: {})
+    # The clear graph itself runs: that work is behind it in the queue.
+    monkeypatch.setattr(run, "queue_and_wait", lambda *_args: (1.0, {}, "", "p1"))
+    ran: list[str] = []
+    queued_at_recycle: list[int] = []
+    answer = run.recycle
+
+    def recycle(url: str) -> str:
+        queued_at_recycle.append(len(rig.rows))
+        return answer(url)
+
+    def rendered(cell, *_args, **_kwargs):
+        ran.append(cell["id"])
+        # No memory reading, so the next cell replaces the fleet.
+        return {"observed": "render", "verdict": "PASS", "findings": [], "legs": {}}
+
+    monkeypatch.setattr(run, "recycle", recycle)
+    monkeypatch.setattr(run, "run_cell", rendered)
+    code = run.main(["--config", str(config), "--session", "cluster"])
+    summary = json.loads((tmp_path / "out" / "run_summary_cluster.json").read_text())
+    assert queued_at_recycle == [0] * len(queued_at_recycle)
+    if finishes:
+        assert code == 0 and ran == ["aaa111", "bbb222"] and rig.recycles() == 3
+        assert summary["other_work"] == "" and summary["close_recycle"] == "ok"
+    else:
+        assert code == run.OTHER_WORK_EXIT and summary["wedged"] == ""
+        assert "the fleet was not replaced (another client's work" in summary["other_work"]
+        assert ran == ([] if moment == "open" else ["aaa111"])
+        assert rig.recycles() == (0 if moment == "open" else 1)
+
+
+@pytest.mark.parametrize("finishes", [True, False], ids=["work that finishes", "work that stays"])
+def test_a_failed_queue_read_does_not_undo_what_an_earlier_one_found(monkeypatch, finishes):
+    # One failed poll in the wait read as an empty queue, so the fleet was
+    # recycled under the work the poll before it had found.
+    rig = _QueueDriver(monkeypatch)
+    rig.rows = [[1, "tab", {}, {"client_id": "another"}, []]]
+    _stepped_clock(monkeypatch, rig, 120.0 if finishes else float("inf"))
+    reads: list[int] = []
+
+    def answer() -> None:
+        reads.append(len(rig.rows))
+        if len(reads) == 2 or (len(reads) > 1 and not finishes):
+            _unreadable()
+
+    rig.on_queue = answer
+    if finishes:
+        assert run.replace_fleet("http://fake", "client") == "ok" and reads[-1] == 0
+    else:
+        with pytest.raises(OtherClientWork, match=r"another client's work is still queued \(1 prompt"):
+            run.replace_fleet("http://fake", "client")
+    assert len(reads) > 2 and rig.recycles() == int(finishes)
+
+
+def test_a_reset_does_not_wait_for_the_sweeps_own_prompt(monkeypatch):
+    rig = _QueueDriver(monkeypatch)
+    rig.rows = [[0, "p0", {}, {"client_id": "client"}, []]]
+    monkeypatch.setattr(sweep_driver.time, "sleep", lambda seconds: pytest.fail("it waited"))
+    assert run.replace_fleet("http://fake", "client") == "ok" and rig.recycles() == 1
+    # A row that names no client is not the sweep's.
+    rig.rows = [[0, "p0", {}, {}, []], ["odd"]]
+    monkeypatch.setattr(run, "OTHERS_WAIT_S", 0.0)
+    with pytest.raises(OtherClientWork, match=r"another client's work is still queued \(2 prompt"):
+        run.replace_fleet("http://fake", "client")
+    assert rig.recycles() == 1
+
+
+def test_a_plain_kill_during_a_leg_cancels_its_prompt_and_closes_the_session(
+        monkeypatch, tmp_path):
+    import signal
+
+    def callers(*_args) -> None:
+        raise AssertionError("the session left SIGTERM to its caller")
+
+    _session_config(tmp_path, [_plain_cell()])
+    _quiet_rig(monkeypatch)
+    rig = _QueueDriver(monkeypatch)
+    rig.on_history = lambda: signal.raise_signal(signal.SIGTERM)
+    before = signal.signal(signal.SIGTERM, callers)
+    try:
+        code, summary = _stopped_session(tmp_path)
+        assert signal.getsignal(signal.SIGTERM) is callers
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert code == 130 and summary["close_recycle"] == "ok" and rig.recycles() == 2
+    assert summary["interrupted"] == "stopped by a signal; prompt p1: drained"
+    assert ("interrupt", {"prompt_id": "p1"}) in rig.posts and rig.rows == []
+
+
+def test_a_runner_stopped_while_a_leg_renders_cancels_that_prompt(monkeypatch):
+    from benchmark.sweep import driver
+
+    posts: list[tuple[str, dict]] = []
+    queue = {"queue_running": [[0, "p1"]], "queue_pending": []}
+
+    def post(url, body, headers=None, timeout=120.0):
+        posts.append((url.rsplit("/", 1)[1], body))
+        if url.endswith("/interrupt"):
+            queue["queue_running"] = []
+        return {"prompt_id": "p1"}
+
+    def get(url, timeout=60.0):
+        if "/history/" in url:
+            raise KeyboardInterrupt
+        return queue
+
+    monkeypatch.setattr(driver, "post", post)
+    monkeypatch.setattr(driver, "get", get)
+    monkeypatch.setattr(driver.time, "sleep", lambda seconds: None)
+    with pytest.raises(KeyboardInterrupt, match="prompt p1: drained"):
+        queue_and_wait("http://fake", {}, "client", 10.0)
+    # The prompt goes by its id, so a tab's queued work stays.
+    assert posts[1:] and all("p1" in json.dumps(body) for _route, body in posts[1:])
+    assert {"queue", "interrupt"} == {route for route, _body in posts[1:]}
+
+
+def test_a_plain_kill_ends_the_session_as_ctrl_c_does_and_the_old_handler_returns():
+    import signal
+
+    def callers(*_args) -> None:
+        raise AssertionError("the caller's handler ran inside the session")
+
+    before = signal.signal(signal.SIGTERM, callers)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            with run.sigterm_as_interrupt():
+                signal.raise_signal(signal.SIGTERM)
+                pytest.fail("the signal did not end the session")
+        assert signal.getsignal(signal.SIGTERM) is callers
+    finally:
+        signal.signal(signal.SIGTERM, before)

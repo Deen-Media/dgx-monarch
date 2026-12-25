@@ -48,9 +48,11 @@ _LTX_BF16_BYTES = 2
 # SHIPPED: block factor 27, which is 221,184 B and 1.26x the fitted sharded
 # term. Against the measured per-rank non-weight footprint (floor plus
 # activations) the whole charge is 1.18x at M1 and 1.17x at M2. Never borrow
-# the H3 slope here: the H3 block factor at LTX's width, 96 x 4096 x 2 =
-# 786,432 B a row, is 2.7x the measured cost and would refuse shapes this
-# hardware completes.
+# the H3 slope here: when this was fitted the H3 block factor at LTX's width,
+# 96 x 4096 x 2 = 786,432 B a row, was 2.7x the measured cost and would refuse
+# shapes this hardware completes. The H3 refits since moved it on H3's own
+# evidence, to 59 on 2026-10-29 and 12 on 2026-10-31, which gives 98,304 B,
+# 0.34x; the two factors stay fitted apart.
 #
 # VERDICTS this calibration is pinned to (tests/test_ltx25_activation_preflight):
 #   * every measured pass fits, at its own recorded MemAvailable: Config A and
@@ -73,9 +75,57 @@ LTX_SHARDED_AUDIO_ROW_BYTES = _LTX_BLOCK_FACTOR * LTX_AUDIO_DIM * _LTX_BF16_BYTE
 LTX_REPLICATED_VIDEO_ROW_BYTES = 57_344      # 56 KiB
 LTX_REPLICATED_AUDIO_ROW_BYTES = 28_672      # 28 KiB
 
+# A NOISE MASK THAT VARIES INSIDE A FRAME, 2026-12-23. ComfyUI then holds one timestep
+# row a video token instead of one a frame (av_model.py, _prepare_timestep), in widths of
+# a hidden row: 9 of block modulation, 4 of audio-video cross scale and shift, 1 of cross
+# gate, 1 for the output head. Every rank holds those 15 for the whole clip. Under
+# sequence parallelism the AdaLN route also fills a scale and a shift to the whole clip's
+# rows during a call (adapters/ltx_parity.py), and a rank of a padded clip holds its own
+# copy of the first 14. Peak bytes alive in a whole forward of toy models on the CPU, in
+# hidden rows a video row above the same clip without a mask, against this charge:
+#
+#   degree                          1      2      4      2 padded   4 padded
+#   LTX 2.3 and 2.5                 15.0   16.0   17.0   22.0       18.5
+#   LTXV, any mask                  13.0   10.0    9.0   13.0       10.0
+#   LTXV, cross-attention AdaLN     19.0   14.5   12.0   17.5       13.8
+#   charged                         15     17     17     24         20.5
+#
+# So the charge is at or above every reading but one: video-only LTXV with cross-attention
+# AdaLN on one GPU. No memory reading on hardware backs these terms.
+_LTX_HIDDEN_ROW_BYTES = LTX_VIDEO_DIM * _LTX_BF16_BYTES
+LTX_MASK_ROW_BYTES = 15 * _LTX_HIDDEN_ROW_BYTES        # 120 KiB
+LTX_MASK_FILL_ROW_BYTES = 2 * _LTX_HIDDEN_ROW_BYTES    # 16 KiB
+LTX_MASK_PAD_ROW_BYTES = 14 * _LTX_HIDDEN_ROW_BYTES    # 112 KiB, per rank row
+
 # 6.75 GiB, just under the 6.77 measured, so the margin lives in the slope
 # rather than in a term that does not grow with the request. A warm re-render
 # is charged this again while its previous floor is already inside the reading;
 # that double charge is deliberate slack and stays far below the weight term it
-# replaces on the warm path.
+# replaces on the warm path. The part below, of a shared render, is not charged again.
 LTX_RANK_FLOOR_BYTES = 7_247_757_312
+
+# WHERE RANKS SHARE ONE RENDER, by sequence or cfg parallelism, 2026-12-23. The floor was
+# read from a load, and a Worker that shares a render holds more. Records of November 2026
+# on two DGX Sparks, with this release's development builds, text to video on LTX 2.3 FP8
+# and 2.5 INT8 without a LoRA: the most a fresh Worker held beside its weights, its private,
+# shared and GPU memory together, in GiB, against the price without this term:
+#
+#                          Workers   held             priced without
+#   uly2, 512x512x57       8         10.45 to 10.51   7.07
+#   auto, 1280x704x121     42        14.51 to 15.45   8.95
+#   dp2, 1280x704x121      6          8.23 to  8.31   10.40
+#
+# The term holds two things. One is shared memory that the first forward maps for the
+# exchange: 3.4 GiB over the price in the first row, and 4.5 by what the box lost. The
+# other is private memory that a Worker keeps after a load with slab_weights and
+# lora_low_rss at auto: 4.5 to 5.3 GiB in the second row, against 1.8 in the first, where
+# both were off. Its cause is not known. If a later release gives that memory back after a
+# load, read the number again: it should then be near 4.5.
+#
+# 6.75 GiB puts the price at or above all 50 readings of a Worker's own memory in the first
+# two rows. Image to video and guide renders held up to 1.1 GiB more than their price, which
+# the loader's reserve covers. cfg2, two clips in one call and more than two Sparks are
+# estimates: no record reads them. Not covered: a second load in the same Workers, after
+# which a process kept up to 14.5 GiB of private memory. One constant of its own, so a
+# measurement can change it alone; that the floor has the same number is chance.
+LTX_SHARED_RENDER_BYTES = int(6.75 * 2 ** 30)

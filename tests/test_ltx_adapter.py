@@ -30,6 +30,16 @@ from dgx_monarch.adapters.ltx import (
 from fake_model_base_helpers import install_fake_model_base
 
 
+@pytest.fixture(autouse=True)
+def _no_stock_row_parity(monkeypatch):
+    """These fakes carry no ComfyUI block code, so the parity route is stubbed here.
+
+    tests/test_ltx_parity.py covers the route; tests/test_ltx_comfy_exactness.py runs it
+    on real ComfyUI blocks.
+    """
+    monkeypatch.setattr(ltx, "bind_stock_row_parity", lambda model, rows: 0)
+
+
 @pytest.fixture
 def fake_model_base(monkeypatch):
     """A fake comfy.model_base holding only LTXV, LTXAV and an unvetted LTXV
@@ -84,6 +94,14 @@ def test_shard_pe_unknown_arity_refuses_typed(sp):
     sp(2, 0)
     with pytest.raises(UnsupportedModelError, match="rope payload"):
         _shard_pe((torch.zeros(2, 4, 5),))
+
+
+def test_an_unknown_rope_payload_refusal_names_the_one_gpu_run(sp):
+    """'single' is dp on two or more GPUs, where a video of one is refused again."""
+    sp(2, 0)
+    with pytest.raises(UnsupportedModelError) as raised:
+        _shard_pe((torch.zeros(2, 4, 5),) * 4)
+    assert "topology 'single' (mode=local with gpus_per_host=1)" in str(raised.value)
 
 
 def test_shard_pe_split_layout_shards_sequence_dim(sp):
@@ -169,6 +187,23 @@ def test_inject_usp_dispatches_ltxv_self_attention_only():
     assert model._process_transformer_blocks is not _STOCK
 
 
+@pytest.mark.parametrize("model_type", ["ltxv", "ltxav"])
+def test_inject_binds_the_stock_row_parity_route_before_anything_else(monkeypatch, model_type):
+    """A route that cannot bind refuses before any stock method is replaced."""
+    model = _FakeLTXV() if model_type == "ltxv" else _FakeLTXAV()
+
+    def refuse(diffusion_model, rows):
+        assert diffusion_model is model and isinstance(rows, ltx.StockRows)
+        assert model._process_transformer_blocks is _STOCK
+        assert all(block.attn1.forward is _STOCK for block in model.transformer_blocks)
+        raise UnsupportedModelError("route cannot bind")
+
+    monkeypatch.setattr(ltx, "bind_stock_row_parity", refuse)
+    with pytest.raises(UnsupportedModelError, match="route cannot bind"):
+        LTXAdapter().inject_usp(model, InjectionContext(topology_sp=2, usp_attention=object()))
+    assert model._process_transformer_blocks is _STOCK
+
+
 def test_inject_usp_dispatches_ltxav_on_audio_inner_dim():
     model = _FakeLTXAV()
     LTXAdapter().inject_usp(model, InjectionContext(topology_sp=2, usp_attention=object()))
@@ -191,11 +226,11 @@ class _FakeCrossAttention:
         self.heads = heads
         self.dim_head = dim // heads
         self.normed = []
-        self.to_q = torch.nn.Linear(dim, dim)
-        self.to_k = torch.nn.Linear(dim, dim)
-        self.to_v = torch.nn.Linear(dim, dim)
-        self.to_out = torch.nn.Linear(dim, dim)
-        self.to_gate_logits = torch.nn.Linear(dim, heads) if gated else None
+        self.to_q = torch.nn.Linear(dim, dim).requires_grad_(False)
+        self.to_k = torch.nn.Linear(dim, dim).requires_grad_(False)
+        self.to_v = torch.nn.Linear(dim, dim).requires_grad_(False)
+        self.to_out = torch.nn.Linear(dim, dim).requires_grad_(False)
+        self.to_gate_logits = torch.nn.Linear(dim, heads).requires_grad_(False) if gated else None
 
     def q_norm(self, tensor):
         self.normed.append("q")
@@ -206,10 +241,14 @@ class _FakeCrossAttention:
         return tensor
 
 
-def _stub_rope(monkeypatch, apply_rotary_emb):
-    """Stand in for comfy's rope helper at the import the forward makes."""
+def _stub_rope(monkeypatch, apply_rotary_emb, apply_rotary_emb_qk=None):
+    """Stand in for comfy's rope helpers at the import the forward makes.
+
+    Without ``apply_rotary_emb_qk`` the module is a ComfyUI from before the paired helper."""
     model = types.ModuleType("comfy.ldm.lightricks.model")
     model.apply_rotary_emb = apply_rotary_emb
+    if apply_rotary_emb_qk is not None:
+        model.apply_rotary_emb_qk = apply_rotary_emb_qk
     lightricks = types.ModuleType("comfy.ldm.lightricks")
     lightricks.model = model
     ldm = types.ModuleType("comfy.ldm")
@@ -312,6 +351,71 @@ def test_without_the_stg_flag_self_attention_keeps_norms_rope_and_usp(monkeypatc
     assert module.normed == ["q", "k"]
     assert len(roped) == 2
     assert torch.equal(out, _gated_tail(module, module.to_v(x), x))
+
+
+def _rope_recorders():
+    calls = []
+
+    def single(tensor, pe):
+        calls.append(("single", pe))
+        return tensor
+
+    def paired(q, k, pe):
+        calls.append(("paired", pe))
+        return q, k
+
+    return calls, single, paired
+
+
+def _identity_attention(q, k, v, heads, query_bias_groups=None, drop_rows=None,
+                        kv_drop_rows=None):
+    return q  # one output row a query, whatever the key count
+
+
+def test_self_attention_rope_pairs_q_and_k_as_stock_does(monkeypatch):
+    """Stock CrossAttention.forward calls apply_rotary_emb_qk for self-attention."""
+    calls, single, paired = _rope_recorders()
+    _stub_rope(monkeypatch, single, paired)
+    module = _FakeCrossAttention()
+    pe = (torch.zeros(1, 6, 2, 2, 2, 2), True)
+    out = _make_usp_cross_attention(_identity_attention)(
+        module, torch.randn(1, 6, 8), pe=pe, transformer_options={})
+    assert calls == [("paired", pe)]
+    assert out.shape == (1, 6, 8)
+
+
+def test_a_cross_attention_with_its_own_key_payload_rotates_each_alone(monkeypatch):
+    """With k_pe stock rotates q by pe and k by k_pe, one call each."""
+    calls, single, paired = _rope_recorders()
+    _stub_rope(monkeypatch, single, paired)
+    module = _FakeCrossAttention()
+    pe, k_pe = (torch.zeros(1, 6, 2, 2, 2, 2), True), (torch.ones(1, 6, 2, 2, 2, 2), True)
+    _make_usp_cross_attention(_identity_attention, "video", "audio")(
+        module, torch.randn(1, 6, 8), context=torch.randn(1, 6, 8), pe=pe, k_pe=k_pe,
+        transformer_options={})
+    assert calls == [("single", pe), ("single", k_pe)]
+
+
+def test_q_and_k_of_different_shapes_rotate_each_alone(monkeypatch):
+    """Stock pairs only operands of one shape; a cross attention with more keys does not."""
+    calls, single, paired = _rope_recorders()
+    _stub_rope(monkeypatch, single, paired)
+    module = _FakeCrossAttention()
+    pe = (torch.zeros(1, 6, 2, 2, 2, 2), True)
+    _make_usp_cross_attention(_identity_attention, "audio", "video")(
+        module, torch.randn(1, 6, 8), context=torch.randn(1, 9, 8), pe=pe,
+        transformer_options={})
+    assert calls == [("single", pe), ("single", pe)]
+
+
+def test_a_comfy_without_the_paired_helper_rotates_each_alone(monkeypatch):
+    calls, single, _paired = _rope_recorders()
+    _stub_rope(monkeypatch, single)
+    module = _FakeCrossAttention()
+    pe = (torch.zeros(1, 6, 2, 2, 2, 2), True)
+    _make_usp_cross_attention(_identity_attention)(
+        module, torch.randn(1, 6, 8), pe=pe, transformer_options={})
+    assert calls == [("single", pe), ("single", pe)]
 
 
 def test_a_raw_mask_at_the_patched_attention_still_refuses(monkeypatch):
@@ -472,7 +576,8 @@ def _drive_ltxav(monkeypatch, sp, rank, v_ts, a_ts, cross_ts, *,
 
 
 def _values(ts):
-    return ts.data if isinstance(ts, _FakeCompressedTimestep) else ts
+    """The rows a block reads from a timestep, however the rank holds them."""
+    return ts.expand() if isinstance(ts, _FakeCompressedTimestep) else ts
 
 
 @pytest.mark.parametrize("rank", [0, 1])
@@ -501,7 +606,7 @@ def test_ltxav_broadcast_video_timestep_survives_the_shard(monkeypatch, sp, rank
 @pytest.mark.parametrize("rank", [0, 1])
 def test_ltxav_per_token_video_timestep_still_shards(monkeypatch, sp, rank):
     # The i2v/denoise-mask form: one row per token, compressed per frame. Every
-    # rank must keep its own contiguous half.
+    # rank must read its own contiguous half.
     # Frame-constant per-token rows: what comfy compresses losslessly (it keeps
     # the first patch of each frame), so token i carries the value of frame i//2.
     per_token = (torch.arange(_V_TOKENS, dtype=torch.float32) // 2).reshape(1, _V_TOKENS, 1).repeat(1, 1, _FEAT)
@@ -515,6 +620,83 @@ def test_ltxav_per_token_video_timestep_still_shards(monkeypatch, sp, rank):
     assert torch.equal(_values(out[0]), per_token[:, rank * half:(rank + 1) * half, :])
     a_half = _A_TOKENS // 2
     assert torch.equal(out[1], a_per_token[:, rank * a_half:(rank + 1) * a_half, :])
+
+
+@pytest.mark.parametrize("rank", [0, 1])
+def test_a_rank_reads_a_padded_per_frame_timestep_by_its_own_rows(monkeypatch, sp, rank):
+    """Three frames of three rows over two ranks: the split falls inside frame 1 and
+    rank 1's last row is a pad. Each real row still reads its own frame's value, and
+    the rank holds stock's three frame rows, not nine token rows."""
+    _stub_ring(monkeypatch, 1)
+    frames = torch.tensor([10.0, 20.0, 30.0]).reshape(1, 3, 1).repeat(1, 1, _FEAT)
+    v_ts = _FakeCompressedTimestep(frames, 3, per_frame=True)
+
+    out = _drive_ltxav(monkeypatch, sp, rank, v_ts, torch.zeros(1, _A_TOKENS, _FEAT), [],
+                       video_tokens=9)
+
+    rows = _values(out[0])
+    assert rows.shape == (1, 5, _FEAT)
+    want = [[10.0, 10.0, 10.0, 20.0, 20.0], [20.0, 30.0, 30.0, 30.0]][rank]
+    assert rows[0, :len(want), 0].tolist() == want
+    assert out[0].data.untyped_storage().nbytes() == frames.untyped_storage().nbytes()
+
+
+def _tensors(value):
+    """Every tensor reachable from the block loop's arguments."""
+    if torch.is_tensor(value):
+        return [value]
+    if isinstance(value, _FakeCompressedTimestep):
+        return [value.data]
+    if isinstance(value, (list, tuple)):
+        return [tensor for item in value for tensor in _tensors(item)]
+    return []
+
+
+@pytest.mark.parametrize("rank", [0, 1])
+def test_a_padded_stream_leaves_no_second_copy_of_itself_alive(monkeypatch, sp, rank):
+    """9 video and 5 audio rows over two ranks pad to 10 and 6. The padded copy is this
+    adapter's own, so what the block loop holds through its run is one rank's rows of
+    it: the streams, their ropes and a per-token timestep."""
+    _stub_ring(monkeypatch, 1)
+    v_ts = _FakeCompressedTimestep(torch.ones(1, 9, _FEAT), None)  # a spatial noise mask
+
+    _drive_ltxav(monkeypatch, sp, rank, v_ts, torch.ones(1, 5, _FEAT), [],
+                 video_tokens=9, audio_tokens=5)
+
+    seen = _RecordingLTXAV.seen
+    held = _tensors([seen["x"], seen["pe"], seen["timestep"][:3]])
+    assert len(held) == 8
+    for tensor in held:
+        assert tensor.shape[1] in (5, 3)
+        assert tensor.untyped_storage().nbytes() == tensor.numel() * tensor.element_size()
+
+
+@pytest.mark.parametrize("rank", [0, 1])
+def test_a_padded_video_only_stream_leaves_no_second_copy_alive(monkeypatch, sp, rank):
+    """The same for LTXV, whose one timestep tensor carries a row a token under any mask."""
+    _stub_av_model(monkeypatch)
+    _stub_ring(monkeypatch, 1)
+    monkeypatch.setattr(ltx, "sp_gather", lambda t, orig_len, dim=1: t)
+    sp(2, rank)
+    held = []
+
+    class _RecordingLTXV(_FakeLTXV):
+        def _process_transformer_blocks(self, x, context, attention_mask, timestep, pe,
+                                        transformer_options=None, self_attention_mask=None,
+                                        **kwargs):
+            held.extend(_tensors([x, timestep, pe]))
+            return x
+
+    model = _RecordingLTXV()
+    LTXAdapter().inject_usp(model, InjectionContext(topology_sp=2, usp_attention=object()))
+    model._process_transformer_blocks(
+        torch.ones(1, 9, _FEAT), None, None, torch.ones(1, 9, _FEAT),
+        (torch.zeros(1, 9, 1, 1, 2, 2), True), transformer_options={})
+
+    assert len(held) == 3
+    for tensor in held:
+        assert tensor.shape[1] == 5
+        assert tensor.untyped_storage().nbytes() == tensor.numel() * tensor.element_size()
 
 
 @pytest.mark.parametrize("fake", [_FakeLTXV, _FakeLTXAV])
@@ -642,6 +824,19 @@ def test_an_unrecognized_mask_object_refuses_rather_than_being_duck_typed(
                      guide=torch.zeros(1, 1, _V_TOKENS, _V_TOKENS))
 
     assert str(raised.value).startswith("[dgxm:P]")
+
+
+@pytest.mark.parametrize(("ring", "guide"), [
+    pytest.param(2, _guide_mask(_V_TOKENS, 2, 0.7), id="attenuated guide on ring"),
+    pytest.param(1, torch.zeros(1, 1, _V_TOKENS, _V_TOKENS), id="unknown mask"),
+])
+def test_a_mask_refusal_names_the_one_gpu_run(monkeypatch, sp, ring, guide):
+    """An audio and video latent never runs on 'single' above one GPU, where it is dp."""
+    _stub_ring(monkeypatch, ring)
+    with pytest.raises(UnsupportedModelError) as raised:
+        _drive_ltxav(monkeypatch, sp, 0, torch.zeros(1, _V_TOKENS, _FEAT),
+                     torch.zeros(1, _A_TOKENS, _FEAT), None, guide=guide)
+    assert "topology 'single' (mode=local with gpus_per_host=1)" in str(raised.value)
 
 
 def test_the_video_only_model_carries_the_same_guide_bias(monkeypatch, sp):

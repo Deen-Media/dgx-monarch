@@ -8,6 +8,12 @@ import os
 from collections.abc import Mapping
 from typing import Any
 
+
+def normalize_options(options: Mapping[str, Any] | None) -> tuple[tuple[str, str], ...]:
+    """The loader options in a Worker's base key, shared with driver pricing."""
+    return tuple(sorted((str(k), str(v)) for k, v in (options or {}).items()))
+
+
 MODE_STOCK = "stock"
 MODE_SLAB = "slab"
 MODE_COMFY_MANAGED = "comfy_managed"
@@ -23,6 +29,14 @@ WORKER_ARG = "comfy_managed"
 # Published only after successful worker activation.
 ENV_ACTIVE = "DGXM_COMFY_MANAGED"
 TROUBLESHOOTING = 62
+
+# How this residency is left. The Init widget and cluster.toml [worker_args] can
+# each turn it on, and an omitted widget leaves the file's value, so a text that
+# names one alone, or offers either, may change nothing. The running actors keep it until a reset.
+TURN_OFF = (
+    "turn the Init node's comfy_managed widget off, remove comfy_managed from "
+    "cluster.toml if it is there, and reset the attached mesh"
+)
 
 # Default slab reserve when ``uma_reserve_gb`` is absent. The shared
 # ``capacity_floor`` exceeds this default, so this value alone cannot lower
@@ -54,16 +68,17 @@ REPORTABLE_QUARANTINE_LEVERS = ("lora_low_rss", "slab_weights")
 
 # One home for the FSDP refusal text, so the operator meets one sentence for one
 # combination: the driver raises it at the loader node, above the footprint
-# card, and the worker raises it at the load funnel.
+# card, and the worker raises it at the load funnel. It and the next text spell
+# ``TURN_OFF`` out: the refusal checks read a shared text as one literal.
 COMFY_MANAGED_FSDP_REFUSAL = (
     "comfy-managed residency is on for this worker and FSDP is active for this "
     "render. FSDP reshards weights into DTensors after the load while comfy's "
     "DynamicVRAM pages the same weights independently on every rank, and the "
     "two have never run together on this hardware. Nothing was loaded and "
     "nothing was quarantined. What works instead: for FSDP topologies, turn "
-    "the Init node's comfy_managed widget off and restart the Worker service "
-    "(`dgxm restart`), so FSDP's own sharding provides the capacity; or pick "
-    "a topology without FSDP."
+    "the Init node's comfy_managed widget off, remove comfy_managed from "
+    "cluster.toml if it is there, and reset the attached mesh, so FSDP's own "
+    "sharding provides the capacity; or pick a topology without FSDP."
 )
 
 
@@ -89,8 +104,8 @@ COMFY_MANAGED_KNOWN_WRONG_REFUSAL = (
     "to off for this graph. That skips the proof and dispatches on the policy "
     "the graph asked for, and every render is stamped rendered-under-waiver "
     "(docs/TROUBLESHOOTING.md #67 says what auto_gate=off costs). Or turn the "
-    "Init node's comfy_managed widget off and restart the Worker service "
-    "(`dgxm restart`)."
+    "Init node's comfy_managed widget off, remove comfy_managed from "
+    "cluster.toml if it is there, and reset the attached mesh."
 )
 
 
@@ -132,13 +147,26 @@ def active() -> bool:
     return os.environ.get(ENV_ACTIVE) == "1"
 
 
+def slab_request(worker_args: object, default: object = None) -> object:
+    """The ``slab_weights`` value the Worker acts on, ``default`` where unset.
+
+    The Worker turns slab off wherever ``lora_low_rss`` is off
+    (``actor/comfy_bridge._uma_memory_defaults``): baked LoRA mode keeps a
+    whole weight backup that slab would pin. Every driver price reads this.
+    """
+    args = worker_args if isinstance(worker_args, Mapping) else {}
+    if not args.get("lora_low_rss", True):
+        return False
+    return args.get("slab_weights", default)
+
+
 def pricing_value(worker_args: Mapping[str, Any] | None) -> bool | str | None:
     """Return the residency value used by all driver footprint estimators."""
     if requested(worker_args):
         return MODE_COMFY_MANAGED
     if not worker_args:
         return None
-    value = worker_args.get("slab_weights")
+    value = slab_request(worker_args)
     return value if isinstance(value, (bool, str)) else None
 
 

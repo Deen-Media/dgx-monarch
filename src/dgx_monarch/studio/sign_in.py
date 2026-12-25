@@ -11,7 +11,6 @@ import getpass
 import ipaddress
 import os
 import re
-import secrets
 import shutil
 import socket
 import stat
@@ -23,14 +22,24 @@ from pathlib import Path
 from typing import Any, Literal
 
 from .contracts import StudioError
+from .private_file import EntryChanged as EntryChanged
+from .private_file import claim_private, remove_entry, retention_notice
+from .private_file import create_private as create_private
+from .private_file import read_private_entry as read_private_entry
+from .private_file import read_private_file as read_private_file
+from .private_file import replace_private as replace_private
+from .private_file import swap_private as swap_private
+from .private_file import take_aside as take_aside
 
 # The owner token lands here, mode 0600, when stdout is not a terminal.
 OWNER_FILE = "owner-token"
 SIGN_IN_FILE = "sign-in.html"
-# Files the companion keeps in its state directory; --token-file can never name one.
+# Files the companion keeps in its state directory. --token-file can name none of
+# them: in the state directory the token writer takes only OWNER_FILE.
 STATE_FILES = frozenset({"companion.lock", "studio.sqlite3", "studio.sqlite3-wal", "studio.sqlite3-shm",
-                         SIGN_IN_FILE})
-# An existing token file is replaced only when it holds an earlier token, never another secret.
+                         SIGN_IN_FILE, "operations.lock", "token-file.json"})
+# The state directory's own owner-token is replaced only when it holds an earlier
+# token; a path the user names needs the record in studio/token_record.py.
 EARLIER_TOKEN = re.compile(r"[A-Za-z0-9_-]{32,128}\n?")
 LINK = re.compile(r"http://(?:127\.\d{1,3}\.\d{1,3}\.\d{1,3}|\[::1\]):\d{1,5}/#token=[A-Za-z0-9_-]{32,128}")
 
@@ -115,47 +124,9 @@ def sign_in_page(url: str) -> str:
     return _PAGE_HEAD + url + _PAGE_MIDDLE + url + _PAGE_TAIL
 
 
-def read_private_file(path: Path, limit: int) -> tuple[bytes, int] | None:
-    """The bytes and st_mtime_ns of an owner-only regular file of at most limit bytes.
-
-    Opened with O_NOFOLLOW and O_NONBLOCK and checked with fstat on the open
-    descriptor, so a symlink or a FIFO swapped in can neither redirect nor
-    hang the read. Returns None when the file is absent. Raises ValueError for
-    any other shape (a symlink, not a regular file, another owner, group or
-    other mode bits, too large) and OSError when it cannot be read.
-    """
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+def _private_text(path: Path, limit: int, taken: str) -> tuple[str, os.stat_result] | None:
     try:
-        descriptor = os.open(path, flags)
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        if exc.errno == errno.ELOOP:
-            raise ValueError(f"{path} is a symlink") from exc
-        raise
-    try:
-        info = os.fstat(descriptor)
-        if not stat.S_ISREG(info.st_mode):
-            raise ValueError(f"{path} is not a regular file")
-        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
-            raise ValueError(f"{path} is not private to this user")
-        if info.st_size > limit:
-            raise ValueError(f"{path} is larger than {limit} bytes")
-        chunks: list[bytes] = []
-        size = 0
-        while chunk := os.read(descriptor, limit + 1 - size):
-            chunks.append(chunk)
-            size += len(chunk)
-            if size > limit:
-                raise ValueError(f"{path} is larger than {limit} bytes")
-        return b"".join(chunks), info.st_mtime_ns
-    finally:
-        os.close(descriptor)
-
-
-def _private_text(path: Path, limit: int, taken: str) -> tuple[str, int] | None:
-    try:
-        found = read_private_file(path, limit)
+        found = read_private_entry(path, limit)
         if found is None:
             return None
         return found[0].decode("ascii"), found[1]
@@ -174,7 +145,7 @@ def read_sign_in_page(path: Path) -> tuple[str, int] | None:
     match = SIGN_IN_PAGE.fullmatch(found[0])
     if match is None:
         raise StudioError("token_file", SIGN_IN_TAKEN)
-    return match["url"], found[1]
+    return match["url"], found[1].st_mtime_ns
 
 
 def read_token_file(path: Path) -> tuple[str, int] | None:
@@ -188,27 +159,65 @@ def read_token_file(path: Path) -> tuple[str, int] | None:
         return None
     if EARLIER_TOKEN.fullmatch(found[0]) is None:
         raise StudioError("token_file", TOKEN_FILE_TAKEN)
-    return found[0].rstrip("\n"), found[1]
+    return found[0].rstrip("\n"), found[1].st_mtime_ns
+
+
+def _say_cleanup(message: str) -> None:
+    # A closed or broken error stream must not replace the error being unwound.
+    with suppress(Exception):
+        stream = sys.stderr
+        if stream is not None:
+            print(message, file=stream, flush=True)
+
+
+def say_kept(exc: EntryChanged) -> None:
+    """Name, on stderr, a file another program put at a path that was moved aside and could not go back."""
+    if exc.kept is not None:
+        _say_cleanup(f"Studio moved a file it did not write from {exc.path} to {exc.kept} and could not put it back.")
+    if notice := retention_notice(exc):
+        _say_cleanup(notice.strip())
+
+
+def _cleanup_failure(path: Path, error: OSError) -> None:
+    """Report the operating system code without printing arbitrary exception text."""
+    code = errno.errorcode.get(error.errno, "unknown system error") if error.errno is not None else "unknown system error"
+    reason = "Storage fault" if error.errno == errno.EIO else "File operation failed"
+    _say_cleanup(f"{reason} ({code}) during Studio cleanup of {path}.{retention_notice(error)}")
+
+
+def remove_private_file(path: Path, identity: tuple[int, int], content: bytes) -> bool:
+    """Share ownership checks and cleanup diagnostics between shutdown and leftover removal."""
+    try:
+        remove_entry(path, identity, content)
+    except EntryChanged as exc:
+        say_kept(exc)
+        return False
+    except OSError as exc:
+        if not isinstance(exc, FileNotFoundError) or retention_notice(exc):
+            _cleanup_failure(path, exc)
+        return False
+    return True
 
 
 def remove_matching(path: Path, pattern: re.Pattern[str]) -> bool:
     """Remove an owner-only regular file whose whole content matches pattern; True when removed.
 
-    The read checks the open descriptor, and the name must still point at the
-    file that was read, so a file swapped in meanwhile stays.
+    The read checks the open descriptor, and the file read is taken aside
+    (private_file.take_aside) before it is removed, so a file swapped in
+    meanwhile stays. A file another program put there that the take-aside
+    moved and could not put back is named on stderr (``say_kept``), for
+    ``dgxm studio down`` and a start alike.
     """
     try:
-        before = os.lstat(path)
-        found = read_private_file(path, max(_PAGE_LIMIT, _TOKEN_LIMIT))
+        found = read_private_entry(path, max(_PAGE_LIMIT, _TOKEN_LIMIT))
         if found is None or pattern.fullmatch(found[0].decode("utf-8", "replace")) is None:
             return False
-        after = os.lstat(path)
-        if (after.st_dev, after.st_ino) != (before.st_dev, before.st_ino):
-            return False
-        os.unlink(path)
-    except (OSError, ValueError):
+        return remove_private_file(path, (found[1].st_dev, found[1].st_ino), found[0])
+    except OSError as exc:
+        _cleanup_failure(path, exc)
         return False
-    return True
+    except ValueError:
+        return False
 
 
 def write_private_file(path: Path, text: str, state: Path, *, earlier: re.Pattern[str],
@@ -218,13 +227,37 @@ def write_private_file(path: Path, text: str, state: Path, *, earlier: re.Patter
     The directory must exist, belong to this user with mode 0700 and not be a
     symlink. A file already at path is replaced only when it is private and
     fully matches earlier (an earlier launch's file); anything else raises
-    StudioError("token_file", taken). A path naming one of STATE_FILES in the
-    state directory is refused, except the state directory's own sign-in.html
-    when earlier is SIGN_IN_PAGE: that is the companion writing its page. The
-    text is written to an O_EXCL temporary file, fsynced, then renamed over
-    path.
+    StudioError("token_file", taken), and so does a file another program
+    puts at path while this one is written (private_file.swap_private).
+    A FileExistsError outside the destination claim reports an incomplete
+    write without saying who owns the path. In the state directory only
+    OWNER_FILE may be written, and the state
+    directory's own sign-in.html when earlier is SIGN_IN_PAGE: that is the
+    companion writing its page. Every other name there, each of STATE_FILES
+    and any file a later release adds, is refused.
     """
     data = text.encode("ascii")
+    check_target(path, state, page=earlier is SIGN_IN_PAGE)
+    old = _private_text(path, _TOKEN_LIMIT, taken)
+    if old is not None and earlier.fullmatch(old[0]) is None:
+        raise StudioError("token_file", taken)
+    try:
+        if old is None:
+            return claim_private(path, data)
+        return swap_private(path, data, (old[1].st_dev, old[1].st_ino), old[0].encode("ascii"))
+    except FileExistsError as exc:
+        # The destination claim reports EntryChanged. Other operations can
+        # also raise EEXIST, even after the new file became visible.
+        message = "Studio could not confirm the private file write (EEXIST)."
+        raise StudioError("token_file", message + retention_notice(exc)) from exc
+    except EntryChanged as exc:
+        kept = "" if exc.kept is None else f" Studio moved that file to {exc.kept} and could not put it back."
+        cause = exc.collision if old is None and exc.collision is not None else exc
+        raise StudioError("token_file", taken + kept + retention_notice(exc)) from cause
+
+
+def check_target(path: Path, state: Path, *, page: bool = False) -> None:
+    """The directory and state-directory refusals of write_private_file, before anything is written."""
     directory = path.parent
     try:
         info = os.lstat(directory)
@@ -234,30 +267,8 @@ def write_private_file(path: Path, text: str, state: Path, *, earlier: re.Patter
         raise StudioError("token_file", "The owner token file directory must belong to this user with "
                                         "mode 0700 and must not be a symlink.")
     in_state = os.path.realpath(directory) == os.path.realpath(state)
-    own_page = in_state and path.name == SIGN_IN_FILE and earlier is SIGN_IN_PAGE
-    if in_state and path.name in STATE_FILES and not own_page:
+    if in_state and path.name != OWNER_FILE and not (page and path.name == SIGN_IN_FILE):
         raise StudioError("token_file", "The owner token file cannot replace a companion state file.")
-    old = _private_text(path, _TOKEN_LIMIT, taken)
-    if old is not None and earlier.fullmatch(old[0]) is None:
-        raise StudioError("token_file", taken)
-    temporary = directory / f".{path.name}.{secrets.token_hex(8)}.tmp"
-    descriptor = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-    try:
-        try:
-            os.fchmod(descriptor, 0o600)
-            view = memoryview(data)
-            while view:
-                view = view[os.write(descriptor, view):]
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
-        os.replace(temporary, path)
-    except BaseException:
-        with suppress(FileNotFoundError):
-            os.unlink(temporary)
-        raise
-    written = os.lstat(path)
-    return written.st_dev, written.st_ino
 
 
 def bind_listener(host: str, port: int) -> socket.socket:
@@ -322,7 +333,7 @@ def ssh_session_destination(environ: Mapping[str, str]) -> tuple[str, int | None
     """user@address from SSH_CONNECTION's third field, and its fourth field when it is not 22.
 
     None when SSH_CONNECTION is absent or malformed, or the destination fails
-    valid_ssh_destination (sshd can report fe80::1%eth0, which has a zone).
+    valid_ssh_destination (sshd reports a link-local address with its zone, such as %eth0).
     """
     fields = environ.get("SSH_CONNECTION", "").split()
     if len(fields) != 4 or not fields[3].isascii() or not fields[3].isdigit():

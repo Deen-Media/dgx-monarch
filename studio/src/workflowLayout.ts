@@ -1,3 +1,4 @@
+import { showExactJSON, writeBody } from './exactJson.ts';
 import type { Binding, Draft } from './model';
 
 /** Keep visual layout edits and the repair editor on one workflow representation. */
@@ -24,10 +25,10 @@ export function layoutWorkflow(workflow: NonNullable<Draft['workflow']>, binding
       },
     },
   };
-  return { workflow: updated, rawWorkflow: JSON.stringify(updated, null, 2) };
+  return { workflow: updated, rawWorkflow: showExactJSON(updated) };
 }
 
 /** Revalidating the unchanged source must not discard edits in the typed controls. */
 export function unchangedWorkflow(workflow: Draft['workflow'], edited: unknown): boolean {
-  return JSON.stringify(workflow) === JSON.stringify(edited);
+  return writeBody(workflow) === writeBody(edited);
 }

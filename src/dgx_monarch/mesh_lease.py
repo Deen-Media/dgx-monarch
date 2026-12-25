@@ -6,12 +6,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import cancel_landing, sample_drain
 from . import mesh_lease_retirement as _retirement
-from .mesh_lease_retirement import (
-    _RetirementPlan,
-    _safe_error,
-    log,
-)
+from .mesh_lease_retirement import _RetirementPlan, _safe_error, log
+from .mesh_session_finalizer import Delivery, SessionFinalizer
 from .rdma_receiver import ack_timeout_s, validate_ack_responses
 from .transfer_utils import prefer_error, raise_with_distinct_cause, reconcile_error
 from .transfer_utils import safe_note as _safe_note
@@ -24,12 +22,17 @@ class _ReadToken:
         self.lease = lease
         self.key = object()
 
+    def _recover(self) -> None:
+        # The key set is copy-on-write. A caller rearming this token must
+        # still hold a reference to it. Retry only work that remains.
+        _retirement.recover(self.lease, self.key)
+
     def __del__(self) -> None:
         try:
-            self.lease.end_read(self.key)
+            self._recover()
         except BaseException as exc:
             try:
-                self.lease.end_read(self.key)
+                self._recover()
             except BaseException as retry_exc:
                 strongest = prefer_error(
                     exc, retry_exc, "lost read-token cleanup retry failed")
@@ -50,16 +53,21 @@ class SetupBoundFuture:
     _registered: bool = field(default=True, repr=False)
     _enqueue_started: bool = field(default=True, repr=False)
     _registration_target: int | None = field(default=None, repr=False)
+    _registration: tuple[Any, int] | None = field(default=None, init=False, repr=False, compare=False)
     _retirement_plan: _RetirementPlan | None = field(default=None, repr=False)
     _pending_completion: tuple[BaseException | None, list[Any]] | None = field(
         default=None, repr=False)
     _pending_deliberate: bool = field(default=False, repr=False)
+    _cancel_request: cancel_landing._Admission | None = field(default=None, init=False, repr=False, compare=False)
+    _cancel_admission: cancel_landing._Admission | None = field(default=None, init=False, repr=False, compare=False)
+    # One slot. dict.setdefault publishes an exact owner in one operation,
+    # even when a collector cannot safely take the handle lock first.
+    _delivery_claim: dict[None, object] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     @classmethod
     def prepared(cls, handle: Any, generation: int) -> SetupBoundFuture:
         """Create caller-owned authority before an enqueue can have effects."""
-        return cls(None, handle, generation, _registered=False,
-                   _enqueue_started=False)
+        return cls(None, handle, generation, _registered=False, _enqueue_started=False)
 
     @property
     def readers(self) -> int:
@@ -67,15 +75,18 @@ class SetupBoundFuture:
 
     def get(self, timeout: float | None = None) -> Any:
         with self.handle.lock:
-            if self.state != "active" or self.retire_to is not None:
-                terminal = self.retire_to or self.state
+            if terminal := self._terminal_state():
                 raise RuntimeError(f"sample result was already {terminal}")
         result = self.future.get(timeout=timeout)
         with self.handle.lock:
-            if self.state != "active" or self.retire_to is not None:
-                terminal = self.retire_to or self.state
+            if terminal := self._terminal_state():
                 raise RuntimeError(f"sample result became {terminal} while collecting")
         return result
+
+    def _terminal_state(self) -> str | None:
+        if self._retirement_plan is not None:
+            return self._retirement_plan.state
+        return self.retire_to or (self.state if self.state != "active" else None)
 
     def ack_latent(self, setup_generation: int, token: str) -> None:
         """Confirm local drops and read-authority exit for worker retirement."""
@@ -103,14 +114,13 @@ class SetupBoundFuture:
     def has_read_token(self, token: object) -> bool:
         if not isinstance(token, _ReadToken) or token.lease is not self:
             raise RuntimeError("read token does not belong to this sample lease")
-        with self.handle.lock:
+        with _retirement.handle_of(self).lock:
             return token.key in self._reader_tokens
 
     def _begin_read_token(self, token: object) -> None:
         """Publish one idempotent read token under the lease lock."""
-        with self.handle.lock:
-            if self.state != "active" or self.retire_to is not None:
-                terminal = self.retire_to or self.state
+        with _retirement.handle_of(self).lock:
+            if terminal := self._terminal_state():
                 raise RuntimeError(f"cannot read a sample result already {terminal}")
             # Copy-on-write in one atomic store. Owner paths put the _ReadToken in the
             # owner list first; read_authority enters both cleanup scopes first.
@@ -160,41 +170,44 @@ class SetupBoundFuture:
 
     def add_finalizer(self, callback: Any) -> None:
         """Run ``callback`` after terminal state, outside the handle lock."""
-        run_now = drain_pending = False
-        with self.handle.lock:
-            if self.state != "active" and self.retire_to is None:
-                pending = self._pending_completion
-                if pending is None:
-                    run_now = True
-                elif not any(existing is callback for existing in pending[1]):
-                    pending[1].append(callback)
-                    drain_pending = True
+        outer = callback.delivery if type(callback) is SessionFinalizer else None
+        delivery = outer if outer is not None else Delivery()
+        with _retirement.handle_of(self).lock:
+            plan = self._retirement_plan
+            if plan is not None:
+                # The plan owns the callbacks even if only part of the
+                # terminal state is visible. Recovery publishes this list.
+                if not any(existing is callback for existing in plan.finalizers):
+                    plan.finalizers.append(callback)
+            elif self.state != "active" and self.retire_to is None:
+                delivery.terminal(self._pending_completion, callback)
             elif not any(existing is callback for existing in self.finalizers):
                 self.finalizers.append(callback)
-        if run_now:
-            self._run_finalizers([callback])
-        elif drain_pending:
-            self._drain_finalization()
+        if outer is None:
+            delivery.finish(self, callback)
 
     def has_finalizer(self, callback: Any) -> bool:
         """Whether this exact callback is installed or awaiting completion."""
-        with self.handle.lock:
+        with _retirement.handle_of(self).lock:
+            if self._retirement_plan is not None:
+                return any(existing is callback for existing in self._retirement_plan.finalizers)
             if any(existing is callback for existing in self.finalizers):
                 return True
             pending = self._pending_completion
-            return bool(
-                pending is not None
-                and any(existing is callback for existing in pending[1])
-            )
+            return pending is not None and any(existing is callback for existing in pending[1])
 
     def end_read(self, token: object | None = None) -> None:
         """Retire one read token; explicit-token calls are idempotent."""
+        with _retirement.recovery_window(self):
+            self._finish_read(token)
+
+    def _finish_read(self, token: object | None) -> None:
         token_to_end = token.key if isinstance(token, _ReadToken) else token
         first_error: BaseException | None = None
         error_cause: BaseException | None = None
         try:
             if token_to_end is None:
-                with self.handle.lock:
+                with _retirement.handle_of(self).lock:
                     if not self._reader_tokens:
                         raise RuntimeError("sample RDMA read lease underflow")
                     token_to_end = next(iter(self._reader_tokens))
@@ -221,7 +234,7 @@ class SetupBoundFuture:
             raise_with_distinct_cause(first_error, error_cause)
 
     def _end_read_token(self, token: object) -> None:
-        with self.handle.lock:
+        with _retirement.handle_of(self).lock:
             if token in self._reader_tokens:
                 remaining = set(self._reader_tokens)
                 remaining.remove(token)
@@ -237,7 +250,8 @@ class SetupBoundFuture:
         self._retire("abandoned")
 
     def _retire(self, state: str) -> None:
-        return _retirement.retire(self, state)
+        with _retirement.recovery_window(self):
+            _retirement.retire(self, state)
 
     def _retire_and_drain_once(self, state: str) -> None:
         """Commit retirement and complete its durable owner handoff."""
@@ -245,6 +259,8 @@ class SetupBoundFuture:
             self._retire_once(state)
         finally:
             self._drain_finalization()
+        if self._pending_completion is not None and not _retirement.deferring(self):
+            raise RuntimeError("sample lease callback delivery is still pending")
 
     def _retire_once(self, state: str) -> None:
         return _retirement.retire_once(self, state)
@@ -260,17 +276,22 @@ class SetupBoundFuture:
 
     def _register_locked(self) -> None:
         """Count prepared authority before the first enqueue instruction."""
-        if self.state != "active" or self.retire_to is not None:
+        if self._terminal_state() is not None:
             raise RuntimeError("sample authority is already terminal")
         if self._registered:
             raise RuntimeError("sample authority is already registered")
         if self.future is not None:
             raise RuntimeError("prepared sample authority already has a future")
-        if self.generation < 0:
+        if type(self.generation) is not int or self.generation < 0:
             raise RuntimeError("sample authority has an invalid setup generation")
-        leases = self.handle.sample_leases
+        handle, generation = self.handle, self.generation
+        owner = self._delivery_claim.get(None)
+        if isinstance(owner, _retirement._Dispatch) and (handle is not owner.handle or generation != owner.generation):
+            raise RuntimeError("sample registration changed its mesh")
         try:
-            self._registration_target = int(leases.get(self.generation, 0)) + 1
+            target = int(handle.sample_leases.get(generation, 0)) + 1
+            self._registration = handle, generation
+            self._registration_target = target
             self._apply_registration_locked()
         except BaseException as primary:
             try:
@@ -283,22 +304,23 @@ class SetupBoundFuture:
 
     def _apply_registration_locked(self) -> None:
         target = self._registration_target
-        if target is None:
+        if target is None or self._registration is None:
             return
-        self.handle.sample_leases[self.generation] = target
+        handle, generation = self._registration
+        handle.sample_leases[generation] = target
         self._registered = True
         self._registration_target = None
 
     def _mark_enqueue_started_locked(self) -> None:
         if not self._registered:
             raise RuntimeError("sample authority was not registered")
+        if self._terminal_state() is not None:
+            raise RuntimeError("sample authority is already terminal")
         # The endpoint may have accepted work; later failure is abandonment.
         self._enqueue_started = True
 
     def _bind_future_locked(self, future: Any) -> None:
-        if future is None:
-            raise RuntimeError("sample dispatch returned no future")
-        self.future = future
+        _retirement.bind_locked(self, future)
 
     def abandon_after_dispatch(self, primary: BaseException) -> None:
         """Fail closed without letting cleanup replace a dispatch failure."""
@@ -369,21 +391,25 @@ class SampleStallError(RuntimeError):
 
 
 def stall_budget_s() -> float:
-    """The configured stall budget; 0 or negative disables the guard."""
+    """The configured stall budget; 0 or negative disables the guard, inf never stalls."""
+    import math
     import os
 
     raw = os.environ.get(SAMPLE_STALL_ENV)
     if raw is None:
         return SAMPLE_STALL_DEFAULT_S
     try:
-        return float(raw)
+        value = float(raw)
     except ValueError:
+        value = math.nan
+    if math.isnan(value):  # nan compares false both ways: it would stall on the first slice
         log.warning("ignoring non-numeric %s=%r; using the default stall budget", SAMPLE_STALL_ENV, raw)
         return SAMPLE_STALL_DEFAULT_S
+    return value
 
 
 def collect_with_liveness(handle: Any, future: Any, timeout_s: float,
-                          activity_fn: Any = None) -> Any:
+                          activity_fn: Any = None, *, drain_deadline: float | None = None) -> Any:
     """Await a sample future under both the hard timeout and the stall budget.
 
     ``activity_fn`` returns the monotonic stamp of the fleet's last progress
@@ -395,6 +421,8 @@ def collect_with_liveness(handle: Any, future: Any, timeout_s: float,
     from . import mesh_runtime
 
     budget = stall_budget_s()
+    if drain_deadline is not None:
+        return sample_drain.wait(future, timeout_s, activity_fn, drain_deadline, budget, _STALL_SLICE_S)
     if activity_fn is None or budget <= 0:
         return mesh_runtime.get_off_loop(future, timeout_s, "dgxm-await-sample")
     # Measure idle from the later of the last progress message and the start
@@ -428,7 +456,7 @@ def collect_with_liveness(handle: Any, future: Any, timeout_s: float,
 
 
 def collect_sample(handle: Any, future: Any, timeout_s: float,
-                   activity_fn: Any = None) -> list:
+                   activity_fn: Any = None, *, drain_deadline: float | None = None) -> list:
     """Collect a sample and evict an unusable fleet.
 
     A stall uses ``mark_defunct_deliberate`` because no supervision event
@@ -437,7 +465,10 @@ def collect_sample(handle: Any, future: Any, timeout_s: float,
     from . import mesh_helpers
 
     try:
-        value_mesh = collect_with_liveness(handle, future, timeout_s, activity_fn)
+        if drain_deadline is None:
+            value_mesh = collect_with_liveness(handle, future, timeout_s, activity_fn)
+        else:
+            value_mesh = collect_with_liveness(handle, future, timeout_s, activity_fn, drain_deadline=drain_deadline)
     except SampleStallError as exc:
         try:
             mesh_helpers.mark_defunct_deliberate(handle, exc, holding_lock=False)
@@ -445,7 +476,19 @@ def collect_sample(handle: Any, future: Any, timeout_s: float,
             log.warning("stall eviction publication failed: %r", publication_exc)
         raise
     except Exception as exc:
+        from . import worker_box
+
+        worker_box.name(exc, handle)
+        worker_box.warn_lost_once(exc, handle)  # the render's own error waits for the fleet's stop
         mesh_helpers.mark_defunct_preserving_primary(
             handle, exc, holding_lock=False)
         raise
-    return [value for _point, value in value_mesh.items()]
+    from .mesh_rpc import read_values
+
+    try:  # a reply is decoded only as it is read (mesh_rpc.read_values); the fleet is not evicted for it
+        return read_values(value_mesh, "sample")
+    except Exception as exc:
+        from . import worker_box
+
+        worker_box.name(exc, handle)  # the rank mark puts the box ahead, as for a call's error
+        raise

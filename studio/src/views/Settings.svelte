@@ -2,6 +2,7 @@
   import type { Draft } from '../model';
   import { restoreDraft } from '../model';
   import { exportJSON } from '../files';
+  import { readDraftJSON } from '../exactJson';
   import { checkImportFile, checkRequestBody, requestLimit } from '../api';
   import type { Capabilities, ReportError } from '../contracts';
   let {
@@ -25,6 +26,30 @@
     disconnect: () => void;
     fail: ReportError;
   } = $props();
+  /** Export the current draft with exact integers, surfacing refusals through fail. */
+  function exportDraft() {
+    try {
+      exportJSON(draft, 'monarch-draft.json');
+    } catch (error) {
+      fail(error);
+    }
+  }
+  /** Load a draft file; one whose whole number the draft would change is refused by name. */
+  async function importDraftFile(input: { files: ArrayLike<File> | null; value: string }) {
+    try {
+      const file = input.files?.[0];
+      if (!file) return;
+      const limit = requestLimit(capabilities);
+      checkImportFile(file.size, limit, 'Draft file');
+      const imported = restoreDraft(readDraftJSON(await file.text(), 'Draft file'));
+      checkRequestBody({ workflow: imported.workflow }, limit, 'The draft workflow');
+      await onimport(imported);
+    } catch (error) {
+      fail(error);
+    } finally {
+      input.value = '';
+    }
+  }
 </script>
 
 <section class="page-section">
@@ -44,32 +69,20 @@
         max="520"
         step="10"
         bind:value={width}
-      /><label class="check-line"
+      />
+      <p class="muted">
+        Used in windows wider than 1250 px. A narrower window sets the panel's width itself.
+      </p>
+      <label class="check-line"
         ><input type="checkbox" bind:checked={showTelemetry} /> Spark telemetry panel</label
       ><label class="check-line"
         ><input type="checkbox" bind:checked={showConsole} /> Event console</label
-      ><button onclick={() => exportJSON(draft, 'monarch-draft.json')}
-        >Export recoverable draft</button
+      ><button onclick={exportDraft}>Export recoverable draft</button
       ><label class="button import-label"
         >Import draft<input
           type="file"
           accept=".json"
-          onchange={async (e) => {
-            const input = e.currentTarget;
-            try {
-              const file = input.files?.[0];
-              if (!file) return;
-              const limit = requestLimit(capabilities);
-              checkImportFile(file.size, limit, 'Draft file');
-              const imported = restoreDraft(JSON.parse(await file.text()));
-              checkRequestBody({ workflow: imported.workflow }, limit, 'The draft workflow');
-              await onimport(imported);
-            } catch (error) {
-              fail(error);
-            } finally {
-              input.value = '';
-            }
-          }}
+          onchange={(e) => void importDraftFile(e.currentTarget)}
         /></label
       >
     </div>

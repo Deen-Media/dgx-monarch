@@ -5,35 +5,48 @@ import json
 import sys
 from collections import Counter
 
+# Every row that can FAIL has an entry here or in _HOST_CHECKS: a definite failure
+# makes the updater restore the prior release, and "other" would not name its cause.
 _CHECKS = {
     "config permissions": "config_permissions",
     "hostname resolution": "hostname_resolution",
+    "frontend/backend skew": "frontend_skew",
     "torchmonarch": "monarch_pin",
     "torch CUDA": "torch_cuda",
     "torch version match": "torch_version_match",
+    "xfuser": "xfuser_build",
+    "xfuser build match": "xfuser_build_match",
+    "actor NCCL backend": "actor_nccl_backend",
     "NCCL_PROTO": "nccl_protocol",
     "NCCL library": "nccl_library",
     "fabric NCCL_PROTO": "fabric_nccl_protocol",
     "NCCL_P2P_DISABLE": "nccl_peer_access",
+    "worker transport security": "transport_security",
     "client_bind": "client_bind",
     "rsync": "rsync",
     "mesh health": "mesh_health",
+    "Worker host account": "worker_host_account",
     "RDMA rails": "rdma_rails",
     "rdma rails": "rdma_rails",
     "fabric ifaces": "fabric_interfaces",
     "safetensors pread": "safetensors_pread",
+    "sageattention": "sageattention",
     "python dev headers": "python_headers",
+    "INT8 GEMM here": "int8_gemm",
     "orphaned actor procs": "orphaned_actors",
 }
 _HOST_CHECKS = {
     "env": "worker_environment",
     "worker service": "worker_service",
+    "system python": "worker_system_python",
     "fabric": "worker_fabric",
     "NCCL_PROTO": "worker_nccl_protocol",
     "listener generation": "worker_listener_generation",
     "swap": "worker_swap",
     "worker policy": "worker_policy",
     "worker release version": "worker_release_version",
+    "INT8 GEMM": "worker_int8_gemm",
+    "xfuser": "worker_xfuser",
 }
 _UNAVAILABLE = "doctor diagnostics: unavailable"
 

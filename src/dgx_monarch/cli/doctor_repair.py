@@ -14,7 +14,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
 
-from .operator_receipt import OperatorReceiptBuilder, write_receipt
+from .ask import ask, confirmed
+from .operator_receipt import OperatorReceiptBuilder, uncertain_receipt_note, write_receipt
 from .setup_config_lock import SetupConfigLock, SetupConfigLockUnavailable
 
 _PRIVATE_FILE_MODE = 0o600
@@ -22,7 +23,15 @@ _CONFIG_PERMISSION_ACTION = "tighten_config_permissions"
 
 
 class RepairError(RuntimeError):
-    """A repair could not be proven safe or complete."""
+    """A repair could not be proven safe or complete.
+
+    ``applied`` is True once the mode change itself returned: the file may
+    already be private, so the receipt must not say nothing changed.
+    """
+
+    def __init__(self, code: str, *, applied: bool = False) -> None:
+        super().__init__(code)
+        self.applied = applied
 
 
 @dataclass(frozen=True)
@@ -51,7 +60,10 @@ class PermissionRepair:
 
 
 def _regular_config_fd(path: Path) -> tuple[int, os.stat_result]:
-    flags = os.O_RDONLY
+    # O_NONBLOCK lets the open of a named pipe with no writer return at once,
+    # so the type check below refuses it instead of the open waiting for ever.
+    # It changes nothing for a regular file.
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
     if hasattr(os, "O_CLOEXEC"):
         flags |= os.O_CLOEXEC
     if hasattr(os, "O_NOFOLLOW"):
@@ -140,14 +152,25 @@ def apply_config_permission_repair(
         if digest.hexdigest() != plan.config_sha256:
             raise RepairError("config_changed_since_inspection")
         os.fchmod(fd, _PRIVATE_FILE_MODE)
+    except OSError as exc:
+        os.close(fd)
+        raise RepairError("config_permissions_write_failed") from exc
+    except BaseException:
+        os.close(fd)
+        raise
+    # fchmod returned. A readback that shows the prior mode saw the change not
+    # stick; any other failure leaves it applied but unconfirmed.
+    try:
         os.fsync(fd)
         after = os.fstat(fd)
         if (after.st_dev, after.st_ino) != (before.st_dev, before.st_ino):
-            raise RepairError("config_inode_changed_during_repair")
+            raise RepairError("config_permissions_unconfirmed", applied=True)
+        if stat.S_IMODE(after.st_mode) == plan.previous_mode:
+            raise RepairError("config_permissions_not_applied")
         if stat.S_IMODE(after.st_mode) != _PRIVATE_FILE_MODE:
-            raise RepairError("config_permissions_not_confirmed")
+            raise RepairError("config_permissions_unconfirmed", applied=True)
     except OSError as exc:
-        raise RepairError("config_permissions_write_failed") from exc
+        raise RepairError("config_permissions_unconfirmed", applied=True) from exc
     finally:
         os.close(fd)
     return PermissionRepair(
@@ -168,12 +191,23 @@ def manual_only_effects() -> tuple[str, ...]:
     return ("network", "ssh", "package", "service", "process", "mesh", "power")
 
 
+def _receipt_trouble(exc: BaseException) -> str:
+    """Why the receipt is missing: a write that failed after publishing may have left it on disk."""
+    return uncertain_receipt_note(exc) or f"writing the repair receipt failed: {exc}"
+
+
+def _note_uncertain_receipt(exc: BaseException, output: TextIO) -> None:
+    note = uncertain_receipt_note(exc)
+    if note is not None:
+        print(note, file=output)
+
+
 def run_config_permission_repair(
     path: str | os.PathLike[str],
     *,
     assume_yes: bool = False,
     receipt_path: str | os.PathLike[str] | None = None,
-    input_fn: Callable[[str], str] = input,
+    input_fn: Callable[[str], str] = ask,
     output: TextIO,
 ) -> tuple[bool, Path | None]:
     """Inspect, optionally repair, and write a disclosure-safe receipt."""
@@ -198,7 +232,7 @@ def run_config_permission_repair(
         try:
             destination = write_receipt(final, receipt_path)
         except (OSError, ValueError) as exc:
-            print(f"config is already private, but writing the repair receipt failed: {exc}", file=output)
+            print(f"config is already private, but {_receipt_trouble(exc)}", file=output)
             return False, None
         print("config permissions are already owner-only", file=output)
         return True, destination
@@ -208,9 +242,9 @@ def run_config_permission_repair(
         "no services, processes, network, SSH, packages, power or mesh state will change",
         file=output,
     )
-    confirmed = assume_yes or input_fn("apply this reversible filesystem repair? [y/N] ").strip().lower() == "y"
+    agreed = assume_yes or confirmed("apply this reversible filesystem repair? [y/N] ", input_fn)
     try:
-        if not confirmed:
+        if not agreed:
             raise RepairError("repair_not_confirmed")
         config_path = Path(path).expanduser().absolute()
         with SetupConfigLock(config_path):
@@ -225,20 +259,33 @@ def run_config_permission_repair(
         final = receipt.finish("failed", notes=("The safe repair was not applied.",))
         try:
             destination = write_receipt(final, receipt_path)
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
             destination = None
+            _note_uncertain_receipt(exc, output)
         print(f"safe repair stopped: {error}", file=output)
         return False, destination
     except RepairError as exc:
-        receipt.add_step(
-            "tighten_config_permissions", "failed", counts={"changed": 0}, notes=(str(exc),)
-        )
-        final = receipt.finish("failed", notes=("The safe repair was not applied.",))
+        if exc.applied:
+            # fchmod returned, so the mode most likely changed; only its proof failed.
+            receipt.add_step("tighten_config_permissions", "unknown",
+                             counts={"changed": 1}, notes=(str(exc),))
+            final = receipt.finish("partial", notes=(
+                f"The mode change to 0600 ran but was not confirmed; prior mode was "
+                f"{plan.previous_mode:04o}. Run doctor --repair again to inspect it.",))
+            message = (f"safe repair unconfirmed: {exc}; the mode change ran but could not be "
+                       "confirmed, so run `dgxm doctor --repair` again to inspect it")
+        else:
+            receipt.add_step(
+                "tighten_config_permissions", "failed", counts={"changed": 0}, notes=(str(exc),)
+            )
+            final = receipt.finish("failed", notes=("The safe repair was not applied.",))
+            message = f"safe repair stopped: {exc}"
         try:
             destination = write_receipt(final, receipt_path)
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
             destination = None
-        print(f"safe repair stopped: {exc}", file=output)
+            _note_uncertain_receipt(exc, output)
+        print(message, file=output)
         return False, destination
 
     receipt.add_step(
@@ -251,10 +298,7 @@ def run_config_permission_repair(
     try:
         destination = write_receipt(final, receipt_path)
     except (OSError, ValueError) as exc:
-        print(
-            f"config permissions tightened to 0600, but writing the repair receipt failed: {exc}",
-            file=output,
-        )
+        print(f"config permissions tightened to 0600, but {_receipt_trouble(exc)}", file=output)
         return False, None
     print("config permissions tightened to 0600", file=output)
     return True, destination

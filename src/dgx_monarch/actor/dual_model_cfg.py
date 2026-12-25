@@ -24,8 +24,13 @@ neither.
 from __future__ import annotations
 
 import math
+import threading
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from typing import Any
 
 from ..adapters.base import UnsupportedModelError, cfg_rank, cfg_world
+from ..adapters.ring_refusals import refuse_indivisible_ulysses_heads, ulysses_head_counts
 from ..refusal import RefusalClass, refusal
 
 # The guider subclass, built once and held for the proc lifetime so its comfy
@@ -33,6 +38,132 @@ from ..refusal import RefusalClass, refusal
 # (the driver process has no comfy), so the class body waits for the first
 # worker-side build and is never evicted after.
 _SPLIT_GUIDER_CLASS: type | None = None
+# Thread-local active dual-model slot for one load call (ceremony lifetime),
+# restored to its previous value when dual_load_context exits.
+_DUAL_LOAD_STATE = threading.local()
+
+
+@contextmanager
+def dual_load_context(*, slot: str, active: bool) -> Iterator[None]:
+    """Track dual-model slot loading on this thread so adapter refusal knows peer state."""
+    previous = getattr(_DUAL_LOAD_STATE, "slot", None)
+    _DUAL_LOAD_STATE.slot = slot if active else None
+    try:
+        yield
+    finally:
+        _DUAL_LOAD_STATE.slot = previous
+
+
+def _patcher_heads(patcher: Any) -> tuple[int, ...]:
+    model = getattr(patcher, "model", None)
+    diffusion = getattr(model, "diffusion_model", None)
+    return ulysses_head_counts(diffusion if diffusion is not None else model)
+
+
+def _worker_model_path(unet_name: Any) -> str | None:
+    if not isinstance(unet_name, str) or not unet_name:
+        return None
+    try:
+        from .comfy_bridge import resolve_model_path
+
+        resolved = resolve_model_path("diffusion_models", unet_name)
+        if resolved:
+            return str(resolved)
+    except Exception:
+        pass
+    try:
+        import folder_paths
+
+        found = folder_paths.get_full_path("diffusion_models", unet_name)
+        return str(found) if found else None
+    except Exception:
+        return None
+
+
+def preflight_worker_dual_ulysses_headers(worker: Any, request: Mapping[str, Any]) -> None:
+    """Refuse dual-model uly4/uly8 on the Worker before either load when headers prove mismatch."""
+    uncond = request.get("uncond_model")
+    degree = int((getattr(worker, "topology", None) or {}).get("ulysses", 1))
+    if degree < 4 or not isinstance(uncond, Mapping):
+        return
+    from ..nodes.auto_streams import header_ulysses_heads
+
+    cond_spec = request.get("model")
+    cond_name = cond_spec.get("unet_name") if isinstance(cond_spec, Mapping) else None
+    uncond_name = uncond.get("unet_name")
+    cond_path = _worker_model_path(cond_name)
+    uncond_path = _worker_model_path(uncond_name)
+    cond_heads = header_ulysses_heads(cond_path) if cond_path else ()
+    uncond_heads = header_ulysses_heads(uncond_path) if uncond_path else ()
+    cond_label = f"the conditional model {cond_name!r}" if cond_name else "the conditional model"
+    uncond_label = f"the unconditional model {uncond_name!r}" if uncond_name else "the unconditional model"
+    refuse_indivisible_ulysses_heads(
+        degree,
+        ((cond_label, cond_heads), (uncond_label, uncond_heads)),
+    )
+
+
+def _stored_peer(stored: Any, default_label: str) -> tuple[str, tuple[int, ...]]:
+    """Read a resident StoredModel's query heads and checkpoint label."""
+    patcher = getattr(stored, "base_patcher", None)
+    counts = _patcher_heads(patcher) if patcher is not None else ()
+    base_key = getattr(stored, "base_key", None)
+    name = (
+        base_key[0]
+        if isinstance(base_key, tuple) and base_key and isinstance(base_key[0], str) and base_key[0]
+        else None
+    )
+    label = f"{default_label} {name!r}" if name else default_label
+    return label, counts
+
+
+def assert_ulysses_adapter_heads(worker: Any, base_patcher: Any, adapter: Any = None) -> None:
+    """Refuse indivisible dual-model query heads at Worker adapter admission before USP injection."""
+    degree = int((getattr(worker, "topology", None) or {}).get("ulysses", 1))
+    if degree < 4:
+        return
+    slot = getattr(_DUAL_LOAD_STATE, "slot", None)
+    if slot == "single":
+        return
+    counts = _patcher_heads(base_patcher)
+    if slot == "cond":
+        named: tuple[tuple[str, tuple[int, ...]], ...] = (
+            ("the conditional model", counts),
+            ("the unconditional model", ()),
+        )
+    elif slot == "uncond":
+        cond_stored = getattr(getattr(worker, "store", None), "current", None)
+        named = (_stored_peer(cond_stored, "the conditional model"), ("the unconditional model", counts))
+    elif slot == "uncond_eager":
+        named = (("the conditional model", ()), ("the unconditional model", counts))
+    else:
+        if not getattr(adapter, "dual_model_cfg_supported", False):
+            return
+        named = (("the conditional model", counts), ("the unconditional model", ()))
+    refuse_indivisible_ulysses_heads(degree, named)
+
+
+def assert_loaded_ulysses_heads(
+    topology: Mapping[str, Any] | None,
+    request: Mapping[str, Any],
+    patcher: Any,
+    uncond_patcher: Any,
+) -> None:
+    """Refuse indivisible dual-model query heads on loaded models inside readiness before attention."""
+    degree = int((topology or {}).get("ulysses", 1))
+    uncond = request.get("uncond_model")
+    if degree < 4 or not isinstance(uncond, Mapping):
+        return
+    cond_spec = request.get("model")
+    cond_name = cond_spec.get("unet_name") if isinstance(cond_spec, Mapping) else None
+    cond_label = f"the conditional model {cond_name!r}" if cond_name else "the conditional model"
+    uncond_name = uncond.get("unet_name")
+    uncond_label = f"the unconditional model {uncond_name!r}" if uncond_name else "the unconditional model"
+    named: tuple[tuple[str, tuple[int, ...]], ...] = (
+        (cond_label, _patcher_heads(patcher)),
+        (uncond_label, _patcher_heads(uncond_patcher)),
+    )
+    refuse_indivisible_ulysses_heads(degree, named)
 
 
 def _cfg_world_or_one() -> int:

@@ -19,8 +19,9 @@ from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal, TypedDict, cast, overload
 
+from .private_group import others_can_write
 from .sol_install_guard import require_idle
-from .sol_install_inventory import distribution_inventory
+from .sol_install_inventory import distribution_inventory, require_source_commit
 from .sol_install_protected_links import protected_leaf_fingerprint
 from .sol_install_requirements import validate_wheel_requirements
 
@@ -28,7 +29,6 @@ SOL_SHA = "71350faed59a6865173ddfd5a7d4471da4bde328"
 ROOT_NAMES = {"sol-attn", "nvidia-cutlass-dsl", "apache-tvm-ffi"}
 REQUESTS = [f"sol-attn @ git+https://github.com/NVlabs/Sana@{SOL_SHA}#subdirectory=techniques/sparse_backends",
             "nvidia-cutlass-dsl==4.7.0", "apache-tvm-ffi==0.1.14.post1"]
-
 
 
 class PackageChange(TypedDict):
@@ -106,14 +106,16 @@ def scheme_roots() -> set[Path]:
     for root in roots:
         if not root.is_relative_to(prefix):
             raise SolInstallError("installation scheme escapes virtual environment")
+        # A venv made under a 0002 umask is 0775 by the account's private group.
         info = prefix.lstat()
-        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        if info.st_uid != os.geteuid() or others_can_write(info, str(prefix)):
             raise SolInstallError("virtual environment not owned by current user")
         path = prefix
         for part in root.relative_to(prefix).parts:
             path = path / part
             info = path.lstat()
-            if path.is_symlink() or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            if (path.is_symlink() or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+                    or others_can_write(info, str(path))):
                 raise SolInstallError("unsafe virtual environment scheme directory")
     return roots
 
@@ -174,7 +176,9 @@ def private_plan(token: str, create: bool = False) -> Path:
             except FileExistsError:
                 pass
         info = root.lstat()
-        if not stat.S_ISDIR(info.st_mode) or root.is_symlink() or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        # The staging folder itself may be group writable by the account's own private group (private_group).
+        writable = others_can_write(info, str(root)) if part == "sol-install" else bool(info.st_mode & 0o022)
+        if not stat.S_ISDIR(info.st_mode) or root.is_symlink() or info.st_uid != os.geteuid() or writable:
             raise SolInstallError("unsafe staging directory")
     if root.stat().st_mode & 0o077:
         raise SolInstallError("plan staging is not private")
@@ -277,6 +281,16 @@ def wheel_identity(path: Path, protected_paths: Collection[str], replaceable_pat
     name, version, _, _ = parse_wheel_filename(path.name)
     wheel_destinations: set[str] = set()
     with zipfile.ZipFile(path) as archive:
+        # The driver pin's bounds: no link, special or encrypted member, no
+        # repeated path, and a bounded member count and unpacked size.
+        members = archive.infolist()
+        names = [member.filename for member in members]
+        if len(members) > 100_000 or sum(member.file_size for member in members) > 8 * 1024**3:
+            raise SolInstallError("wheel exceeds the member or size bound")
+        if len(set(names)) != len(names) or any(
+                member.flag_bits & 1 or stat.S_IFMT(member.external_attr >> 16) not in (0, stat.S_IFREG, stat.S_IFDIR)
+                for member in members):
+            raise SolInstallError("wheel holds a repeated, link, special or encrypted member")
         metadata_files = [item for item in archive.namelist() if item.endswith(".dist-info/METADATA")]
         if len(metadata_files) != 1:
             raise SolInstallError("wheel metadata ambiguous")
@@ -354,6 +368,7 @@ def plan_host(token: str, allowed: Collection[str]) -> InstallPlan:
     run_pip(["install", "--dry-run", "--report", str(report_path), "--constraint", str(constraints), *REQUESTS])
     changes = validate_plan(json.loads(report_path.read_text()), before, allowed)
     changing = {row["name"] for row in changes}
+    require_source_commit("sol-attn", SOL_SHA, before.keys() - changing)
     preserved, _replaced = preserved_paths(changing, include_replaced=True)
     paths |= preserved
     projected = dict(before)
@@ -426,12 +441,14 @@ def apply_host(token: str, expected: str, allowed: Collection[str]) -> InstallPl
         raise SolInstallError("reviewed plan identity changed")
     if installed() != plan["before"] or protected_state()[0] != plan["protected"]:
         raise SolInstallError("environment changed after planning")
+    changing = {row["name"] for row in plan["changes"]}
+    require_source_commit("sol-attn", SOL_SHA, plan["before"].keys() - changing)
     root = private_plan(token)
     wheels: list[str] = []
     staged_destinations: set[str] = set()
     projected = dict(plan["before"])
     projected.update({row["name"]: row["new"] for row in plan["changes"]})
-    preserved, _replaced = preserved_paths({row["name"] for row in plan["changes"]}, include_replaced=True)
+    preserved, _replaced = preserved_paths(changing, include_replaced=True)
     protected_paths = protected_state()[1] | preserved
     for change, artifact in zip(plan["changes"], plan["artifacts"], strict=True):
         name = artifact["file"]
@@ -478,6 +495,5 @@ def apply_host(token: str, expected: str, allowed: Collection[str]) -> InstallPl
         raise SolInstallError("pip failed; post-attempt readback retained; partial maintenance") from None
     if not all(readback.values()):
         raise SolInstallError("package readback or protected content differs; partial maintenance")
-    verify_requirements({"sol-attn", "nvidia-cutlass-dsl", "apache-tvm-ffi"}
-                        | {row["name"] for row in plan["changes"]})
+    verify_requirements(ROOT_NAMES | changing)
     return cast(InstallPlan, plan)

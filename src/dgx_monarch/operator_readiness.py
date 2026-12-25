@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from typing import Final
 
 from . import operator_actions
-from .mesh_evidence import mesh_block_dirty
+from .mesh_evidence import mesh_block_dirty, mesh_block_hold
 from .mesh_evidence import strict_count as _strict_count
 from .operator_activity import telemetry_presentation as telemetry_presentation
 
@@ -179,9 +179,9 @@ def _mesh_layer(
         malformed = True
         busy_phase = ""
     if mesh_block_dirty(mesh):
-        detail = _safe_override(
-            sanitized_details, "attached_mesh",
-            "The attached mesh is dirty, poisoned, or blocked from safe replacement.")
+        hold = mesh_block_hold(mesh)  # an unfinished pipeline cleanup's hold: the doors' own words
+        detail = _safe_override(sanitized_details, "attached_mesh", f"The attached mesh cannot be used or replaced: {hold}"
+                                if hold else "The attached mesh is dirty, poisoned, or blocked from safe replacement.")
         return _layer("blocked", detail), [operator_actions.recover_mesh()], "blocked"
     # Accept only the combinations mesh_health.MeshHealth publishes, plus any block
     # whose state is unknown. A completed (stopped) handle can keep inert lease

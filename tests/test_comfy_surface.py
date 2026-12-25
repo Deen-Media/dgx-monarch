@@ -27,7 +27,9 @@ from dgx_monarch.comfy_forward_contracts import (
     REBOUND_FORWARD_TOUCHPOINTS,
     REBOUND_METHOD_CONTRACTS,
     REWRITTEN_FORWARD_CALLEE_TOUCHPOINTS,
+    STOCK_FORMS,
     ReboundMethodContract,
+    select_stock_form,
 )
 from dgx_monarch.comfy_rebound_validation import rebound_signature_incompatibility
 from dgx_monarch.comfy_surface import (
@@ -43,6 +45,7 @@ from dgx_monarch.comfy_surface import (
     Touchpoint,
     assert_comfy_surface,
 )
+from dgx_monarch.comfy_touchpoint import StockForm
 
 EXPECTED_MODEL_BASE_TOUCHPOINTS = {
     "Anima",
@@ -70,6 +73,7 @@ EXPECTED_MODEL_BASE_TOUCHPOINTS = {
     "LTXV",
     "Lumina2",
     "MiniMaxH3",
+    "MiniMaxH3Image",
     "MOSSImage",
     "Omnigen2",
     "PiD",
@@ -111,6 +115,12 @@ class _SourceBaseModel:
 
     def process_latent_out(self, latent):
         return latent
+
+    def memory_required(self, input_shape, cond_shapes=None):
+        del input_shape, cond_shapes
+
+    def extra_conds_shapes(self, **kwargs):
+        del kwargs
 
 
 class _SourceBaseModelMissingDiffusion(_SourceBaseModel):
@@ -175,6 +185,8 @@ def _rebound_callable(contract: ReboundMethodContract):
             default=(
                 inspect.Parameter.empty
                 if index < contract.required_positional
+                else {}
+                if contract.attribute == "Kandinsky5._forward" and name == "transformer_options"
                 else None
             ),
         )
@@ -212,7 +224,17 @@ def _touchpoint_callable(touchpoint: Touchpoint):
     contract = REBOUND_CONTRACTS_BY_PATH.get(touchpoint.path)
     if contract is not None:
         return _rebound_callable(contract)
+    if touchpoint.attribute == "SelfAttention._compute_qk":
+        return _projection_callable(touchpoint.positional)
     return _callable(touchpoint.parameters, touchpoint.positional)
+
+
+def _projection_callable(names):
+    result = _callable()
+    result.__signature__ = inspect.Signature([
+        inspect.Parameter(name, inspect.Parameter.POSITIONAL_OR_KEYWORD) for name in names
+    ])
+    return result
 
 
 def _resolve(root: object, attribute: str) -> object:
@@ -246,7 +268,24 @@ def _install(root: object, touchpoint: Touchpoint) -> None:
             current.__signature__ = _touchpoint_callable(touchpoint).__signature__
 
 
-def _fake_surface():
+def _families() -> tuple[str, ...]:
+    return tuple(dict.fromkeys(form.family for form in STOCK_FORMS))
+
+
+def _forms(family: str) -> list[StockForm]:
+    return [form for form in STOCK_FORMS if form.family == family]
+
+
+def _form_names(form: StockForm) -> tuple[Touchpoint, ...]:
+    return (form.marker, *form.touchpoints)
+
+
+def _install_form(modules: dict[str, object], form: StockForm) -> None:
+    for touchpoint in sorted(_form_names(form), key=lambda entry: entry.attribute.count(".")):
+        _install(modules.setdefault(touchpoint.module, _Namespace()), touchpoint)
+
+
+def _fake_surface(forms: tuple[StockForm, ...] | None = None):
     modules = {name: _Namespace() for name in {entry.module for entry in TOUCHPOINTS}}
     # Classes first: a rebound comfy.model_base method (Flux3.extra_conds)
     # installs onto its class, which must stay a class for the isinstance gate.
@@ -254,6 +293,9 @@ def _fake_surface():
         setattr(modules["comfy.model_base"], name, type(name, (), {}))
     for touchpoint in sorted(TOUCHPOINTS, key=lambda entry: entry.attribute.count(".")):
         _install(modules[touchpoint.module], touchpoint)
+    # One stock form per family, the newest unless a test names others.
+    for form in forms if forms is not None else tuple(_forms(family)[-1] for family in _families()):
+        _install_form(modules, form)
 
     quant_ops = modules["comfy.quant_ops"]
     layouts = {
@@ -661,8 +703,11 @@ def test_broad_adapter_subclass_branches_name_their_exact_rebound_targets():
 def test_adapter_bind_sites_and_rebound_contracts_are_a_bijection():
     actual_sites = _adapter_bind_site_keys()
     declared_sites = [site.ast_key for site in ADAPTER_BIND_SITES]
-    assert len(actual_sites) == len(set(actual_sites)) == 49
-    assert len(declared_sites) == len(set(declared_sites)) == 49
+    # 56 since 1.5.0: Wan's and SCAIL's _forward read the video's frame count,
+    # Kandinsky5's feed-forward and the MiniMax H3 block cut where stock cuts, and
+    # Qwen Image 2.1's older prefix cache gets one answer for the ranks of a call.
+    assert len(actual_sites) == len(set(actual_sites)) == 56
+    assert len(declared_sites) == len(set(declared_sites)) == 56
     assert set(actual_sites) == set(declared_sites), (
         "Adapter.bind/self.bind sites differ from ADAPTER_BIND_SITES: "
         f"undeclared={sorted(set(actual_sites) - set(declared_sites))}, "
@@ -670,7 +715,7 @@ def test_adapter_bind_sites_and_rebound_contracts_are_a_bijection():
     )
 
     contract_paths = [contract.path for contract in REBOUND_METHOD_CONTRACTS]
-    assert len(contract_paths) == len(set(contract_paths)) == 43
+    assert len(contract_paths) == len(set(contract_paths)) == 51
     referenced_targets = {
         target for site in ADAPTER_BIND_SITES for target in site.targets
     }
@@ -702,7 +747,7 @@ def test_adapter_bind_sites_and_rebound_contracts_are_a_bijection():
         touchpoint.path for touchpoint in REWRITTEN_FORWARD_CALLEE_TOUCHPOINTS
     }
     assert rebound_paths == set(contract_paths)
-    assert (len(rebound_paths), len(caller_paths), len(callee_paths)) == (43, 2, 19)
+    assert (len(rebound_paths), len(caller_paths), len(callee_paths)) == (51, 4, 30)
     assert rebound_paths.isdisjoint(caller_paths | callee_paths)
 
 
@@ -717,6 +762,67 @@ def test_adapter_bind_scan_rejects_every_undeclared_binder_form(binder: str):
     )
     with pytest.raises(AssertionError, match=r"unsupported adapter \.bind binder"):
         _bind_records_for_tree(Path("synthetic_adapter.py"), tree)
+
+
+def test_kandinsky_accepts_only_the_two_complete_default_lists():
+    contract = REBOUND_CONTRACTS_BY_PATH["comfy.ldm.kandinsky5.model.Kandinsky5._forward"]
+
+    options = {}
+
+    def older(self, x, timestep, context, y, time_dim_replace=None,
+              transformer_options=options, **kwargs):
+        pass
+
+    def newer(self, x, timestep, context=None, y=None, time_dim_replace=None,
+              transformer_options=options, **kwargs):
+        pass
+
+    for form in (older, newer):
+        signature = inspect.signature(form)
+        assert rebound_signature_incompatibility(signature, contract) is None
+        modules, patcher, detection, quantized = _fake_surface()
+        modules["comfy.ldm.kandinsky5.model"].Kandinsky5._forward = form
+        _assert_fake_surface(modules, patcher, detection, quantized)
+        params = list(signature.parameters.values())
+        for i in range(len(params)):
+            removed = signature.replace(parameters=params[:i] + params[i + 1:])
+            assert rebound_signature_incompatibility(removed, contract)
+        for i, default in ((4, False), (5, 0), (6, None), (6, []), (6, {"key": True})):
+            changed = params.copy()
+            changed[i] = params[i].replace(default=default)
+            assert rebound_signature_incompatibility(signature.replace(parameters=changed), contract)
+        swapped = params.copy()
+        swapped[3], swapped[4] = params[4], params[3]
+        assert rebound_signature_incompatibility(signature.replace(parameters=swapped), contract)
+        extra = inspect.Parameter("extra", inspect.Parameter.POSITIONAL_OR_KEYWORD, default=None)
+        assert rebound_signature_incompatibility(
+            signature.replace(parameters=[*params[:-1], extra, params[-1]]), contract)
+    for i, default in ((2, None), (3, inspect.Parameter.empty), (3, 0)):
+        params = list(inspect.signature(newer).parameters.values())
+        params[i] = params[i].replace(default=default)
+        assert rebound_signature_incompatibility(inspect.Signature(params), contract)
+
+
+def test_kandinsky_projection_takes_exactly_five_positional_arguments():
+    modules, patcher, detection, quantized = _fake_surface()
+    attention = modules["comfy.ldm.kandinsky5.model"].SelfAttention
+    prefix = ("self", "x", "freqs", "proj_fn")
+    for last in ("norm", "norm_fn"):
+        attention._compute_qk = _projection_callable((*prefix, last))
+        _assert_fake_surface(modules, patcher, detection, quantized)
+    for wrong in (prefix, (*prefix, "scale"), (*prefix, "norm", "more"),
+                  ("self", "freqs", "x", "proj_fn", "norm")):
+        attention._compute_qk = _projection_callable(wrong)
+        with pytest.raises(RuntimeError, match=r"SelfAttention\._compute_qk"):
+            _assert_fake_surface(modules, patcher, detection, quantized)
+    for wrong_kind in (_callable(positional=(*prefix, "norm")),
+                       _callable(positional=prefix, parameters=("norm",))):
+        attention._compute_qk = wrong_kind
+        with pytest.raises(RuntimeError, match=r"SelfAttention\._compute_qk"):
+            _assert_fake_surface(modules, patcher, detection, quantized)
+    attention._compute_qk = lambda self, x, freqs, proj_fn, norm=None: None
+    with pytest.raises(RuntimeError, match=r"SelfAttention\._compute_qk"):
+        _assert_fake_surface(modules, patcher, detection, quantized)
 
 
 def test_every_declared_replacement_accepts_its_target_stock_call_shapes():
@@ -748,7 +854,8 @@ def test_every_declared_replacement_accepts_its_target_stock_call_shapes():
                             f"shape for {target}: {exc}"
                         )
                 checked.append((key, replacement_name, target))
-    assert len(checked) == len(set(checked)) == 57
+    # + Wan's and SCAIL's _forward, the two cut layers, Qwen Image 2.1's older cache
+    assert len(checked) == len(set(checked)) == 65
 
 
 def test_model_detection_source_anchors_are_executable_and_name_missing_assignment():
@@ -775,17 +882,26 @@ def test_manifest_paths_are_unique_and_non_vacuous():
     assert len(paths) >= 75
     assert set(OPTIONAL_TOUCHPOINTS) == {
         "comfy.model_management.current_loaded_models",
+        "comfy.model_management.LoadedModel.model",
         "comfy.memory_management.aimdo_enabled",
         "comfy.utils.DISABLE_MMAP",
         "comfy.model_patcher.ModelPatcher.model.model_loaded_weight_memory",
         "comfy.model_patcher.ModelPatcher.model.model_lowvram",
         "comfy.model_patcher.ModelPatcher.load_device",
         "comfy.ops.mixed_precision_ops.Linear.input_scale",
+        "comfy_extras.nodes_minimax_h3.MiniMaxH3SigmaShift.execute",
+        "comfy.model_management.cleanup_ephemeral_models",
+        "comfy.ldm.minimax.model.MLP_CHUNK_TOKENS",
+        "comfy.ldm.flux.layers.CHUNK_TOKENS",
+        "comfy.ldm.flux.layers.chunk_tokens",
     }
     assert set(QUANT_ALGORITHM_FORMATS) == RESTORABLE_QUANT_FORMATS
     modules, patcher, detection, quantized = _fake_surface()
+    form_paths = [touchpoint.path for form in STOCK_FORMS for touchpoint in _form_names(form)]
+    assert len(form_paths) == len(set(form_paths)) and not set(form_paths) & set(paths)
     assert _assert_fake_surface(modules, patcher, detection, quantized) == (
         len(TOUCHPOINTS)
+        + sum(len(_form_names(_forms(family)[-1])) for family in _families())
         + len(EXPECTED_MODEL_BASE_TOUCHPOINTS)
         + len(BROAD_ADAPTER_SUBCLASS_CONTRACTS)
         + len(MODEL_PATCHER_INSTANCE_ATTRIBUTES)
@@ -869,6 +985,76 @@ def test_deleting_any_manifest_attribute_names_the_exact_touchpoint(touchpoint: 
     modules, patcher, detection, quantized = _fake_surface()
     _delete(modules[touchpoint.module], touchpoint.attribute)
 
+    with pytest.raises(RuntimeError) as error:
+        _assert_fake_surface(modules, patcher, detection, quantized)
+    assert str(error.value) == f"Comfy touchpoint missing: {touchpoint.path}"
+
+
+def test_the_stock_forms_are_exactly_the_reviewed_set():
+    """A stock form admits one reviewed upstream construction, never a general loosening."""
+    assert {(form.family, form.form): tuple(t.path for t in _form_names(form))
+            for form in STOCK_FORMS} == {
+        ("ideogram4", "indicator"): (
+            "comfy.ldm.ideogram4.model.LLM_TOKEN_INDICATOR",
+            "comfy.ldm.ideogram4.model.OUTPUT_IMAGE_INDICATOR",
+            "comfy.ldm.ideogram4.model.Ideogram4Transformer2DModel._image_position_ids",
+        ),
+        ("ideogram4", "parts"): (
+            "comfy.ldm.ideogram4.model.ASSISTANT_PROMPT_TOKENS",
+            "comfy.ldm.ideogram4.model.IMAGE_POSITION_OFFSET",
+            "comfy.ldm.ideogram4.model.Ideogram4Transformer2DModel._grid_position_ids",
+            "comfy.ldm.ideogram4.model.Ideogram4Transformer2DModel._ref_to_tokens",
+        ),
+    }
+
+
+def test_every_stock_form_name_lives_in_a_module_the_manifest_imports():
+    """The surface reads a form's names from the modules TOUCHPOINTS imported."""
+    imported = {touchpoint.module for touchpoint in TOUCHPOINTS}
+    assert {touchpoint.module for form in STOCK_FORMS for touchpoint in _form_names(form)} <= imported
+
+
+def _with_form(form: StockForm) -> tuple[StockForm, ...]:
+    """``form`` for its family and the newest form of every other."""
+    return tuple(form if family == form.family else _forms(family)[-1] for family in _families())
+
+
+@pytest.mark.parametrize("form", STOCK_FORMS, ids=lambda form: f"{form.family}:{form.form}")
+def test_each_stock_form_alone_passes_and_is_the_one_selected(form: StockForm):
+    modules, patcher, detection, quantized = _fake_surface(_with_form(form))
+    assert select_stock_form(form.family, modules[form.marker.module]) == form.form
+    assert _assert_fake_surface(modules, patcher, detection, quantized) > len(TOUCHPOINTS)
+
+
+@pytest.mark.parametrize("family", _families())
+def test_a_tree_with_no_form_or_two_forms_is_incompatible(family: str):
+    message = (f"Comfy touchpoint incompatible: {family} stock form (exactly one of "
+               + ", ".join(form.marker.path for form in _forms(family)) + " must exist)")
+    modules, patcher, detection, quantized = _fake_surface()
+    newest = _forms(family)[-1]
+    _delete(modules[newest.marker.module], newest.marker.attribute)
+    assert select_stock_form(family, modules[newest.marker.module]) is None
+    with pytest.raises(RuntimeError) as error:
+        _assert_fake_surface(modules, patcher, detection, quantized)
+    assert str(error.value) == message
+    modules, patcher, detection, quantized = _fake_surface()
+    _install_form(modules, _forms(family)[0])
+    assert select_stock_form(family, modules[newest.marker.module]) is None
+    with pytest.raises(RuntimeError) as error:
+        _assert_fake_surface(modules, patcher, detection, quantized)
+    assert str(error.value) == message
+
+
+FORM_CASES = [(form, touchpoint) for form in STOCK_FORMS for touchpoint in form.touchpoints]
+
+
+@pytest.mark.parametrize(("form", "touchpoint"), FORM_CASES,
+                         ids=lambda value: value.path if isinstance(value, Touchpoint) else value.form)
+def test_deleting_any_name_of_the_selected_form_names_the_exact_touchpoint(
+    form: StockForm, touchpoint: Touchpoint,
+):
+    modules, patcher, detection, quantized = _fake_surface(_with_form(form))
+    _delete(modules[touchpoint.module], touchpoint.attribute)
     with pytest.raises(RuntimeError) as error:
         _assert_fake_surface(modules, patcher, detection, quantized)
     assert str(error.value) == f"Comfy touchpoint missing: {touchpoint.path}"
@@ -1021,6 +1207,7 @@ def test_version_tolerant_contracts_are_exactly_the_reviewed_set():
         for contract in REBOUND_METHOD_CONTRACTS
         if contract.optional_trailing
     } == {
+        "comfy.ldm.ideogram4.model.Ideogram4Transformer2DModel._forward": ("ref_latents",),
         "comfy.ldm.minimax.model.MiniMaxH3Model._forward": (
             "denoise_mask", "audio_denoise_mask",
         ),
@@ -1308,6 +1495,30 @@ def test_zero_argument_call_rejects_a_new_required_parameter():
     assert str(error.value) == (
         f"Comfy touchpoint incompatible: {path} (production call shape rejected)"
     )
+
+
+def _calls_with_arguments() -> dict[str, list[str]]:
+    """The package's calls that hand anything on, by the last name of what they call."""
+    package = ADAPTER_SOURCES.parent
+    found: dict[str, list[str]] = {}
+    for source in sorted(package.rglob("*.py")):
+        for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call) and (node.args or node.keywords):
+                name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
+                if name:
+                    found.setdefault(name, []).append(f"{source.relative_to(package)}:{node.lineno}")
+    return found
+
+
+def test_a_touchpoint_declared_without_arguments_is_called_without_any():
+    # The real check binds the declared call to ComfyUI's signature. A declaration that
+    # leaves out a required argument passes on the stand-ins above, whose signatures are
+    # built from it, and fails on every real ComfyUI.
+    bare = {t.attribute.rsplit(".", 1)[-1]: t.path for t in TOUCHPOINTS
+            if t.callable and not t.positional and not t.parameters}
+    calls = _calls_with_arguments()
+    assert len(bare) > 10 and len(calls) > 1000
+    assert {bare[name]: calls[name] for name in bare.keys() & calls.keys()} == {}
 
 
 @pytest.mark.parametrize("class_name", sorted(EXPECTED_MODEL_BASE_TOUCHPOINTS))

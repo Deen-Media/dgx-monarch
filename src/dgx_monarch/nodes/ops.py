@@ -24,13 +24,12 @@ class DGXMonarchStatus:
         payload: dict[str, object] = {"workers": results}
         try:
             from ..gate_audit import trust_rows
+            from ..gate_contexts import latest_by_context
             from ..gate_ledger import GateLedger
             from .gate import _ledger_dir
 
-            entries = trust_rows(GateLedger(_ledger_dir()).entries())
-            latest: dict[object, dict] = {}
-            for e in entries:
-                latest[e.get("key")] = e
+            # Counted per combination and context, where each verdict holds.
+            latest = latest_by_context(trust_rows(GateLedger(_ledger_dir()).entries()))
             counts: dict[str, int] = {}
             for e in latest.values():
                 counts[e.get("verdict", "?")] = counts.get(e.get("verdict", "?"), 0) + 1
@@ -63,7 +62,11 @@ def _free_driver_models(level: str) -> dict:
     before = psutil.virtual_memory().available
     unloaded = False
     if level == "hard":
-        mm.unload_all_models()
+        # The driver's own unload, ComfyUI's /free sequence: where a model left, no
+        # earlier loader charge stands for it, so it also empties that memo.
+        from ..driver_unload import held_models, unload
+
+        unload(mm, held_models(mm))
         unloaded = True
     mm.soft_empty_cache()
     after = psutil.virtual_memory().available
@@ -114,8 +117,13 @@ class DGXMonarchClearVRAM:
     def clear(self, mesh: MeshSpec, level: str = "soft", include_driver: bool = True,
               samples=None):
         from ..telemetry import emit
+        from . import recycle_drain
 
-        handle = ensure_live(mesh.handle)
+        # This node's own fleet has a confirmed stop: a new one would come up
+        # only to be stopped, and ``recycle_detailed`` on the stopped handle
+        # answers that it already is. A stop not confirmed is ``ensure_live``'s to refuse.
+        stopped = level == "recycle" and recycle_drain.nothing_to_stop(mesh.handle)
+        handle = mesh.handle if stopped else ensure_live(mesh.handle)
         if level == "recycle":
             # The typed path checks active sessions and sample-result leases
             # under the lifecycle lock before any destructive action. There is
@@ -127,8 +135,6 @@ class DGXMonarchClearVRAM:
                 # The same drain the /dgxm/recycle route runs: this node stops
                 # the procs through the same call, so without it the driver's
                 # residency memos would credit weights the next fleet lacks.
-                from . import recycle_drain
-
                 recycle_drain.drop_residency_memos()
                 results["recycled"] = outcome.detail
             else:
@@ -138,6 +144,11 @@ class DGXMonarchClearVRAM:
                     raise RuntimeError(
                         "cannot forward samples: Attached-mesh reset did not complete "
                         f"({outcome.status.value}: {outcome.detail})")
+        elif level == "hard":  # every resident model goes, whatever the call answers
+            from . import pending_load_relief
+
+            results = {"workers": pending_load_relief.all_ranks_unload(
+                handle, level, endpoint="clear_vram", timeout_s=300)}
         else:
             results = {"workers": handle.call_all("clear_vram", level, timeout_s=300)}
         if include_driver and (level != "recycle" or outcome.ok):

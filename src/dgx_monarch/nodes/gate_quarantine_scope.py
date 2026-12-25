@@ -11,6 +11,9 @@ artifact bytes.
 """
 from __future__ import annotations
 
+import threading
+from collections.abc import Callable, Iterable
+from types import SimpleNamespace
 from typing import Any
 
 from ..log import get_logger
@@ -29,9 +32,12 @@ _ABSENT = object()
 # Session lifetime, one record per policy dict. A record retires when a
 # different combination takes its levers back. The list is bounded because each
 # record holds its graph's policy dict alive; past the limit the oldest record
-# drops and its graph keeps the quarantine for every combination.
+# gives its graph the levers it asked for, then drops. Its own combination's
+# next render reads the process verdict again and re-decides its quarantine.
+# _LOCK guards the list and every policy dict a record names.
 _RECORDS: list[dict[str, Any]] = []
 _RECORD_LIMIT = 16
+_LOCK = threading.Lock()
 
 
 def measured_abort_guard(cause: BaseException | None) -> str | None:
@@ -77,12 +83,18 @@ def abort_class(cause: BaseException | None) -> str:
         return "an abort of unreadable class"
 
 
-def combination(model: Any) -> str:
-    """This model combination's gate ledger key, or empty when unreadable."""
+def combination(model: Any, uncond: dict | None = None) -> str:
+    """This combination's gate ledger key, the dual key for a dual render, or empty."""
     try:
         from ..gate_ledger import combo_key
 
         loras = getattr(model, "loras", ()) or ()
+        if uncond is not None:  # a dual proof's own key (gate_dual_identity.py)
+            from ..gate_dual_identity import dual_combo_key
+
+            return dual_combo_key({"unet_name": model.unet_name,
+                                   "options": dict(getattr(model, "options", None) or {}),
+                                   "loras": loras}, uncond)
         return combo_key(
             str(model.unet_name), dict(getattr(model, "options", None) or {}),
             [str(entry["name"]) for entry in loras])
@@ -90,10 +102,10 @@ def combination(model: Any) -> str:
         return ""
 
 
-def combination_label(model: Any) -> str:
+def combination_label(model: Any, uncond: dict | None = None) -> str:
     """The combination as the driver log names it: file first, then key."""
     name = str(getattr(model, "unet_name", "") or "an unnamed model")
-    key = combination(model)
+    key = combination(model, uncond)
     return f"{name} (combination {key})" if key else name
 
 
@@ -104,44 +116,81 @@ def _record_for(worker_args: Any) -> dict[str, Any] | None:
     return None
 
 
+def _give_back(record: dict[str, Any]) -> list[str]:
+    """Put back each lever the graph asked for that still reads as the quarantine left it."""
+    worker_args, restored = record["worker_args"], []
+    for lever, value in record["requested"].items():
+        if worker_args.get(lever) is not _OFF:
+            continue  # Somebody set this after the quarantine; leave it.
+        if value is _ABSENT:
+            worker_args.pop(lever, None)
+        else:
+            worker_args[lever] = value
+        restored.append(lever)
+    return restored
+
+
 def write_scoped_quarantine(
     model: Any, levers: dict[str, bool], cause: BaseException | None = None,
+    uncond: dict | None = None,
 ) -> list[str]:
-    """Turn the unproven levers off for one combination, and say whose."""
+    """Turn the unproven levers off for one combination, and say whose.
+
+    ``uncond`` names a dual render's second model: its ceremony proved the
+    pair, so the quarantine belongs to the pair, not to the conditional model.
+    """
     guard = measured_abort_guard(cause)
     if guard is not None:
         log.error(
             "auto-gate could not complete for %s: the class K guard %s refused "
             "inside the ceremony. That guard is measured, so it answers this "
             "combination's accuracy and takes no residency lever from the "
-            "graph", combination_label(model), guard)
+            "graph", combination_label(model, uncond), guard)
         return []
+    from .consent_projection import quarantine_request
+
     worker_args = model.mesh.worker_args
-    changed = [lever for lever in levers if worker_args.get(lever) is not _OFF]
-    requested = {
-        lever: (worker_args[lever] if lever in worker_args else _ABSENT)
-        for lever in changed
-    }
-    # One dict operation is the graph's atomic quarantine publication.  An
-    # asynchronous exception at the Python line boundary therefore cannot
-    # expose one lever disabled while the other remains risky.
-    worker_args.update(**levers)
+    dropped = None
+    with _LOCK:
+        changed = [lever for lever in levers if worker_args.get(lever) is not _OFF]
+        requested = {
+            lever: (worker_args[lever] if lever in worker_args else _ABSENT)
+            for lever in changed
+        }
+        # One dict operation is the graph's atomic quarantine publication.  An
+        # asynchronous exception at the Python line boundary therefore cannot
+        # expose one lever disabled while the other remains risky.
+        worker_args.update(**levers)
+        if changed:
+            quarantine_request(model.mesh, requested, _ABSENT)
+            dropped = _remember(model, worker_args, requested, abort_class(cause), uncond)
     if changed:
-        _remember(model, worker_args, requested)
         log.error(
             "auto-gate could not complete for %s on %s; %s disabled for that "
             "combination for the rest of this session",
-            combination_label(model), abort_class(cause), ", ".join(changed))
+            combination_label(model, uncond), abort_class(cause), ", ".join(changed))
+    if dropped is not None and dropped[1]:
+        log.warning(
+            "the session quarantine for %s was the oldest of %d and gave %s back to its "
+            "graph; that combination's next render reads its process verdict again",
+            dropped[0], _RECORD_LIMIT, ", ".join(sorted(dropped[1])))
     return changed
 
 
-def _remember(model: Any, worker_args: Any, requested: dict[str, Any]) -> None:
-    """Bind this quarantine to the combination whose ceremony aborted."""
+def _remember(model: Any, worker_args: Any, requested: dict[str, Any],
+              cause: str = "an unproved verdict", uncond: dict | None = None,
+              ) -> tuple[str, list[str]] | None:
+    """Bind this quarantine to its combination; return what a dropped record gave back.
+
+    The caller holds ``_LOCK``.
+    """
+    dropped = None
     try:
         record = _record_for(worker_args)
         if record is None:
             if len(_RECORDS) >= _RECORD_LIMIT:
-                del _RECORDS[0]
+                oldest = _RECORDS.pop(0)
+                dropped = (str(oldest.get("label", "a combination")), _give_back(oldest))
             record = {"worker_args": worker_args, "requested": {}}
             _RECORDS.append(record)
         # Keep the first value seen for each lever. A second quarantine on the
@@ -149,36 +198,97 @@ def _remember(model: Any, worker_args: Any, requested: dict[str, Any]) -> None:
         # the next combination a quarantine back instead of the graph's ask.
         for lever, value in requested.items():
             record["requested"].setdefault(lever, value)
-        record["combination"] = combination(model)
+        record["combination"] = combination(model, uncond)
+        record["models"] = {combination(model)} | ({combination(SimpleNamespace(**uncond))} if uncond else set())
+        record["label"], record["cause"] = combination_label(model, uncond), cause
+        # Last, so a record that could not be bound names no file and holds at every loader.
+        record["checkpoints"] = frozenset(
+            {str(model.unet_name)} | ({str(uncond["unet_name"])} if uncond else set()))
     except BaseException as exc:  # An unscoped quarantine is still a quarantine.
         log.warning(
             "an unproven quarantine was not bound to its combination (%r)", exc)
+    return dropped
 
 
-def restore_requested_levers(model: Any) -> list[str]:
+def session_blocker(worker_args: Any) -> str:
+    """Name the session quarantine holding slab residency off in this policy, or "".
+
+    A refusal that cannot offer slab says which ceremony took the levers and
+    what clears them, rather than pointing at an Init widget the operator never
+    set. Empty when the graph itself set slab_weights off, or nothing is known.
+    """
+    try:
+        with _LOCK:
+            record = None if worker_args is None else _record_for(worker_args)
+        if (record is None or "slab_weights" not in record["requested"]
+                or worker_args.get("slab_weights") is not _OFF):
+            return ""
+        return (f"the identity gate for {record.get('label', 'a combination')} could "
+                f"not complete on {record.get('cause', 'an unproved verdict')} earlier "
+                f"in this session and turned {', '.join(sorted(record['requested']))} off "
+                "on this Init node for the rest of the session, and no consent can turn "
+                "them back on; restart ComfyUI to clear it, and the next session prices "
+                "this load with the graph's own settings")
+    except BaseException:  # A refusal's wording never replaces the refusal.
+        return ""
+
+
+def restore_requested_levers(model: Any, uncond: dict | None = None) -> list[str]:
     """Give a different combination the levers the graph asked for.
 
     The aborting combination keeps its quarantine: it is the one thing here
     left unproven, and its own next ceremony re-decides it. Every other
     combination starts from the graph's request, because a ceremony that never
-    looked at those bytes proved nothing about them.
+    looked at those bytes proved nothing about them. A capacity price reads the
+    levers too, so every sampler and the Identity Gate node call this above their
+    price. Two entries that see less have a form of their own: the UNET Loader
+    (``restore_for_load``) and Basic Scheduler (``restore_for_sigmas``).
     """
-    restored: list[str] = []
+    asking = combination(model, uncond)
+    return _restore_unless(
+        getattr(model, "mesh", None), lambda record: record.get("combination") == asking,
+        lambda: combination_label(model, uncond))
+
+
+def restore_for_sigmas(model: Any) -> list[str]:
+    """``restore_requested_levers`` for Basic Scheduler, which sees one model and no pair.
+
+    A dual render's quarantine holds at either of its two models: the sampler
+    behind this node sees both, and asks for the pair.
+    """
+    asking = combination(model)
+    return _restore_unless(
+        getattr(model, "mesh", None), lambda record: asking in record.get("models", ()),
+        lambda: combination_label(model))
+
+
+def restore_for_load(mesh: Any, unet_name: str, covered: Iterable[str] = ()) -> list[str]:
+    """Give the UNET Loader of another checkpoint the levers the graph asked for, above its price.
+
+    The loader refuses before any sampler can call ``restore_requested_levers``,
+    and it sees no LoRA, so it goes by the files: while the graph (``covered``)
+    still loads one the aborted ceremony ran on, the quarantine holds. The same
+    file counts as the same checkpoint here, whatever its weight_dtype or LoRA
+    stack. Another LoRA stack usually keeps its loader's output, and its sampler
+    asks; where the loader runs again, as after a weight_dtype change, it holds.
+    """
+    loads = {unet_name, *covered}
+    return _restore_unless(
+        mesh, lambda record: loads.intersection(record.get("checkpoints") or loads),
+        lambda: f"{unet_name}, at its loader,")
+
+
+def _restore_unless(mesh: Any, holds: Callable[[dict[str, Any]], object],
+                    asking: Callable[[], str]) -> list[str]:
+    """Give this mesh's policy its levers back and drop the record, unless the quarantine ``holds``."""
     try:
-        worker_args: Any = getattr(
-            getattr(model, "mesh", None), "worker_args", None)
-        record = None if worker_args is None else _record_for(worker_args)
-        if record is None or record.get("combination") == combination(model):
-            return []
-        for lever, value in record["requested"].items():
-            if worker_args.get(lever) is not _OFF:
-                continue  # Somebody set this after the quarantine; leave it.
-            if value is _ABSENT:
-                worker_args.pop(lever, None)
-            else:
-                worker_args[lever] = value
-            restored.append(lever)
-        _RECORDS.remove(record)
+        worker_args: Any = getattr(mesh, "worker_args", None)
+        with _LOCK:
+            record = None if worker_args is None else _record_for(worker_args)
+            if record is None or holds(record):
+                return []
+            restored = _give_back(record)
+            _RECORDS.remove(record)
     except BaseException as exc:  # A stale quarantine is the safe direction.
         log.warning("the graph's requested levers were not restored (%r)", exc)
         return []
@@ -186,10 +296,11 @@ def restore_requested_levers(model: Any) -> list[str]:
         log.warning(
             "%s asked for %s, which an earlier combination's aborted ceremony "
             "turned off; restoring them, because that abort proved nothing about this combination",
-            combination_label(model), ", ".join(restored))
+            asking(), ", ".join(restored))
     return restored
 
 
 def reset_quarantine_scope() -> None:
     """Forget every remembered quarantine (driver teardown, tests)."""
-    _RECORDS.clear()
+    with _LOCK:
+        _RECORDS.clear()

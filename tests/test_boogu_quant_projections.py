@@ -13,8 +13,17 @@ tests record the rows each fp8 GEMM call receives, beside each instruct
 Linear's operand and the output. This CPU's fp8 GEMM gives each row the same
 bits at either row count, at this width and at Boogu's 3360 and 13568, so the
 operand and GEMM-row checks, not the output, are what fail without the
-selection. Layouts whose input scale is not a per-tensor
-constant keep the shard. The fixtures come from
+selection.
+
+The other block Linears run on a rank's rows, so the operands after the first
+block and the output equal stock's only under a Linear that gives a row the same
+bits at both row counts, and not every x86 CPU has such a GEMM. So stock and
+ranks both run every unquantized Linear with no GEMM at all
+(`linear_in_single_steps` in tests/gemm_layout_helpers.py). No check is loosened
+or skipped for it.
+
+Layouts whose input scale is not a per-tensor constant keep the shard. The
+fixtures come from
 tests/test_boogu_comfy_exactness.py and skip where ComfyUI is not importable.
 """
 from __future__ import annotations
@@ -29,6 +38,8 @@ import torch
 from dgx_monarch.adapters import boogu_ulysses, chroma_text
 from dgx_monarch.adapters.base import InjectionContext, make_usp_attention
 from dgx_monarch.adapters.boogu import BooguAdapter
+from gemm_layout_helpers import run_linears_in_single_steps
+from rank_thread_helpers import take_torch_thread_count
 from test_boogu_comfy_exactness import (  # noqa: F401  (fixtures re-exported)
     CHANNELS,
     FEATURES,
@@ -160,6 +171,7 @@ def _gemm_spy(monkeypatch, sink):
 def _run(monkeypatch, real, text_rows, grid, refs, batch):
     sdpa = _sdpa(real)
     state = _fp8_state(_dense_state(real))
+    run_linears_in_single_steps(monkeypatch, but_quantized=True)
     x, timesteps, context, ref_latents = _inputs(text_rows, grid, refs, batch)
     x, context = x.to(torch.bfloat16), context.to(torch.bfloat16)
     ref_latents = None if ref_latents is None else [r.to(torch.bfloat16) for r in ref_latents]
@@ -189,6 +201,7 @@ def _run(monkeypatch, real, text_rows, grid, refs, batch):
     replicated: dict[int, list] = {rank: [] for rank in range(WORLD)}
 
     def body(rank):
+        take_torch_thread_count()
         try:
             _LOCAL.rank = rank
             outputs[rank] = models[rank].forward(
@@ -223,8 +236,11 @@ def _by(records, who):
 def test_fp8_instruct_linears_see_every_instruct_row_in_stock_layout(
     monkeypatch, real, text_rows, grid, refs, batch
 ):
-    _expected, _outputs, operands, _gemms, models = _run(
-        monkeypatch, real, text_rows, grid, refs, batch)
+    _operands_are_stock(_run(monkeypatch, real, text_rows, grid, refs, batch), text_rows, grid, refs, batch)
+
+
+def _operands_are_stock(run, text_rows, grid, refs, batch):
+    _expected, _outputs, operands, _gemms, models = run
     # The shipped file's two entry shapes: fp8 with no input_scale, and the
     # same with full_precision_matrix_mult for instruct_to_k and _to_v.
     for model in models:
@@ -259,8 +275,11 @@ def test_fp8_forward_equals_stock_and_each_fp8_gemm_takes_stock_rows(
     """The five instruct Linears without ``full_precision_matrix_mult`` reach
     the fp8 GEMM, at stock's ``batch * text_rows`` rows on every rank; the
     other layers are unquantized here, so no other fp8 GEMM runs."""
-    expected, outputs, _operands, gemms, _models = _run(
-        monkeypatch, real, text_rows, grid, refs, batch)
+    _output_is_stock(_run(monkeypatch, real, text_rows, grid, refs, batch), text_rows, batch)
+
+
+def _output_is_stock(run, text_rows, batch):
+    expected, outputs, _operands, gemms, _models = run
     stock = _by(gemms, "stock")
     assert len(stock) == 5 * 2
     for shape, dtype in stock:
@@ -271,6 +290,22 @@ def test_fp8_forward_equals_stock_and_each_fp8_gemm_takes_stock_rows(
         assert outputs[rank].shape == expected.shape
         assert (outputs[rank].float() - expected.float()).abs().max().item() == 0.0, rank
         assert torch.equal(outputs[rank], expected), rank
+
+
+@pytest.mark.usefixtures("one_thread")
+def test_no_claim_rests_on_this_cpus_unquantized_gemm(monkeypatch, real):
+    """A GEMM that refuses every unquantized call: no Linear of stock or of a rank asks it."""
+    own = torch.nn.functional.linear
+
+    def refused(value, weight, bias=None):
+        assert type(weight).__name__ == "QuantizedTensor", "an unquantized Linear ran this CPU's GEMM"
+        return own(value, weight, bias)
+
+    monkeypatch.setattr(torch.nn.functional, "linear", refused)
+    case = CASES[1]
+    run = _run(monkeypatch, real, *case, 1)
+    _operands_are_stock(run, *case, 1)
+    _output_is_stock(run, case[0], 1)
 
 
 def _entry(fmt, out_features, in_features):

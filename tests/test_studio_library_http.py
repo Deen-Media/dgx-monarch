@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
 from contextlib import asynccontextmanager
 
@@ -118,6 +119,23 @@ def test_library_http_review_revision_idempotency_membership_and_project_filter(
             exported = await request("GET", "/library/export?project_id=project")
             assert exported["records"]["styles"][0]["revision"] == 2
             assert exported["artifact_references"][0]["id"] == "artifact"
+    asyncio.run(scenario())
+
+
+def test_a_record_page_is_sent_in_the_bytes_the_page_counts(tmp_path):
+    notes = "\u00e9\u753b\U0001f3a8" * 200 + "\ud800"
+
+    async def scenario():
+        async with companion(tmp_path) as (_store, browser, headers, request):
+            saved = await request("PUT", "/records/styles/style", json={"revision": 0, "data": {"notes": notes}})
+            response = await browser.get("/api/v1/records/styles", headers=headers)
+            body = await response.read()
+            assert response.status == 200 and response.content_type == "application/json"
+            # Read as a browser reads it: json.loads of the bytes would take a raw lone surrogate.
+            assert json.loads(body.decode("utf-8")) == {"next_offset": None, "records": [saved]}
+            assert saved["data"]["notes"] == notes
+            # 1,800 bytes of UTF-8 text would be 4,806 as escapes.
+            assert len(body) < 2200
     asyncio.run(scenario())
 
 
@@ -238,12 +256,18 @@ def test_library_auxiliary_capacity_is_atomic_and_deduplicates(tmp_path, monkeyp
             assert [row["id"] for row in store.all("projects")] == ["first"]
             assert len(store.all(collection)) == 1 and len(store.all("library_imports")) == 1
             assert store.db.execute("SELECT count(*) FROM requests WHERE key='second'").fetchone()[0] == 0
-            await request("POST", "/library/import/preview", expected=409, json={"library": document("third")})
-            # Exported canonical rows must remain importable at the cap.
+            # Exported canonical rows must remain importable at the cap, in the place they have.
             exported = await request("GET", "/library/export")
             plan = await request("POST", "/library/import/preview", json={"library": exported})
+            assert plan["dropped"] == {"library_metadata": 0, "library_references": 0}
             await request("POST", "/library/import", json=body(plan, "same-content"))
             assert len(store.all(collection)) == 1
+            # A review that shows the older row leaving can be applied.
+            third = await request("POST", "/library/import/preview", json={"library": document("third")})
+            assert third["dropped"] == {"library_metadata": 0, "library_references": 0, collection: 1}
+            receipt = await request("POST", "/library/import", json=body(third, "third"))
+            assert receipt["dropped"] == third["dropped"]
+            assert [row["project_ids"] for row in store.all(collection)] == [["third"]]
     asyncio.run(scenario())
 
 
@@ -260,7 +284,8 @@ def test_library_capacity_bytes_preview_retention_and_receipt_reconciliation(tmp
             assert store.all("library_previews") == [] and store.all("library_metadata") == []
             monkeypatch.setattr(module, "AUXILIARY_BYTES", 10000)
             plan = await request("POST", "/library/import/preview", json={"library": library_document()})
-            await request("POST", "/library/import/preview", expected=409, json={"library": library_document()})
+            waiting = await request("POST", "/library/import/preview", expected=409, json={"library": library_document()})
+            assert "expires ten minutes after it was made" in waiting["error"]["message"]
             body = {"preview_id": plan["id"], "digest": plan["digest"], "confirmed": True, "idempotency_key": "receipt"}
             receipt = await request("POST", "/library/import", json=body)
             # Expired previews can be removed, but successful receipt replay
@@ -270,8 +295,9 @@ def test_library_capacity_bytes_preview_retention_and_receipt_reconciliation(tmp
             document = {"schema_version": "1.0", "records": {"projects": [{"id": "second", "data": {}}]}}
             second = await request("POST", "/library/import/preview", json={"library": document})
             assert [row["id"] for row in store.all("library_previews")] == [second["id"]]
-            await request("POST", "/library/import", expected=409, json={"preview_id": second["id"],
-                          "digest": second["digest"], "confirmed": True, "idempotency_key": "new-receipt"})
+            full = await request("POST", "/library/import", expected=409, json={"preview_id": second["id"],
+                                 "digest": second["digest"], "confirmed": True, "idempotency_key": "new-receipt"})
+            assert "takes no further import" in full["error"]["message"]
             assert {row["id"] for row in store.all("projects")} == {"project"}
             assert await request("POST", "/library/import", json=body) == receipt
             assert len(store.all("library_imports")) == 1

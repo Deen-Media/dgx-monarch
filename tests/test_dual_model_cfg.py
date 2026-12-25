@@ -43,9 +43,13 @@ def _install_fake_comfy(monkeypatch):
 
     def calc_cond_batch(model, conds, x, timestep, model_options):
         records["calc"].append((model, len(conds)))
-        # A batch-1 non-contiguous local prediction, so .contiguous() has real work.
-        base = torch.arange(2, dtype=torch.float32).reshape(2, 1)
-        return [base.t()]  # (1, 2) transpose view: non-contiguous, one forward
+        # A batch-1 local prediction with stride 2 along its last dim, like a
+        # family forward ending in a crop view. A transpose of a (2, 1) tensor
+        # would not do: its (1, 1) strides read as contiguous, and the gather
+        # assertion below would pass with the production .contiguous() gone.
+        local = torch.arange(4, dtype=torch.float32).reshape(1, 4)[:, ::2]
+        assert not local.is_contiguous(), "the fixture must hand over a non-contiguous view"
+        return [local]
 
     def cfg_function(model, cond_pred, uncond_pred, cond_scale, x, timestep,
                      model_options={}, cond=None, uncond=None):  # noqa: B006  mirrors comfy's signature
@@ -273,6 +277,28 @@ def test_residency_selection_refuses_non_dm_family_with_uncond(monkeypatch):
     fam = {"k.sft": "krea2", "k2.sft": "krea2"}
     with pytest.raises(UnsupportedModelError, match="does not run dual-model"):
         _select(monkeypatch, worker, request, fam)
+
+
+@pytest.mark.parametrize("fsdp", [False, True])
+def test_the_sigma_skip_on_the_uncond_rank_follows_the_dm_cfg2_predicate(monkeypatch, fsdp):
+    """compute_sigmas skips the load on cfg rank 1 exactly where dm-cfg2 runs.
+
+    Under cfg2+fsdp the render is not dm-cfg2, so both ranks must load the
+    conditional checkpoint; a rank that skipped it would sit in another residency
+    state than its peer.
+    """
+    from dgx_monarch.actor import sample_protocol
+    from dgx_monarch.actor.worker import GPUWorker
+
+    worker = _dm_worker()
+    worker.topology = dict(worker.topology, fsdp=fsdp)
+    monkeypatch.setattr(sample_protocol, "_sniff_request_family", lambda w, spec: "ideogram4")
+    import dgx_monarch.adapters.base as base
+
+    monkeypatch.setattr(base, "cfg_rank", lambda: 1)
+    skip = GPUWorker._dual_model_cfg2_nonleader(worker, {"unet_name": "cond.sft"})
+    assert skip is sample_protocol._dual_model_cfg2_topology(worker)
+    assert skip is (not fsdp)
 
 
 def test_residency_selection_none_for_batched_cfg_family(monkeypatch):
@@ -661,3 +687,384 @@ def test_run_sample_cancellation_bypasses_the_exchange(monkeypatch):
     with pytest.raises(RenderCancelledError, match="cancelled mid-load"):
         _run(sample_protocol, _dm2_worker(rank=0), _dm2_request())
     assert calls == []  # a cancel never routes through the ready flag
+
+
+class _HeadedModel(torch.nn.Module):
+    def __init__(self, *counts: int):
+        super().__init__()
+        self.blocks = torch.nn.ModuleList()
+        for count in counts:
+            blk = torch.nn.Module()
+            blk.heads = count
+            self.blocks.append(blk)
+
+
+@pytest.mark.parametrize("ulysses,world", [(4, 4), (8, 8)])
+def test_worker_inject_refuses_indivisible_ulysses_heads_before_usp_injection(
+        monkeypatch, ulysses, world):
+    """Worker adapter admission refuses indivisible heads on uly4/uly8 before adapter.inject_usp."""
+    import dgx_monarch.adapters as adapters_pkg
+    from dgx_monarch.actor import (
+        attention_context,
+        partial_load_guard,
+        store_fsdp,
+    )
+    from dgx_monarch.actor import worker as worker_mod
+    from dgx_monarch.adapters import (
+        attention_capability,
+        quant_activation_scale,
+        sol_attention,
+    )
+    from dgx_monarch.refusal import parse_refusal_tag
+
+    injected: list[object] = []
+    adapter = types.SimpleNamespace(
+        family="ideogram4",
+        dual_model_cfg_supported=True,
+        cfg_parallel_supported=False,
+        attention_head_dim=128,
+        inject_usp=lambda dm, ctx: injected.append(dm),
+    )
+    monkeypatch.setattr(store_fsdp, "validate_injection", lambda *a, **k: None)
+    monkeypatch.setattr(partial_load_guard, "install", lambda *a, **k: None)
+    monkeypatch.setattr(worker_mod, "_maybe_compile_dit", lambda *a, **k: None)
+    monkeypatch.setattr(adapters_pkg, "adapter_for", lambda *a, **k: adapter)
+    monkeypatch.setattr(sol_attention, "bind_sol_scope", lambda *a, **k: None)
+    monkeypatch.setattr(attention_capability, "assert_kernel_capability", lambda *a, **k: None)
+    monkeypatch.setattr(attention_context, "injection_context", lambda *a, **k: object())
+    monkeypatch.setattr(quant_activation_scale, "install", lambda *a, **k: None)
+
+    attn = types.SimpleNamespace(bind_capability=lambda *a, **k: None, effective_kernel="TORCH_FLASH")
+
+    def _patcher_with(*heads: int):
+        return types.SimpleNamespace(
+            model=types.SimpleNamespace(diffusion_model=_HeadedModel(*heads)),
+            model_options={},
+        )
+
+    from dgx_monarch.actor import store_detect
+    from dgx_monarch.actor.stored_model import StoredModel
+
+    def _stored(name: str, patcher):
+        return StoredModel(
+            base_key=(name, (), "bf16"),
+            request_key=(name, (), (), "bf16"),
+            base_patcher=patcher,
+            active_patcher=patcher,
+            quant_kind="bf16",
+            precision_evidence=store_detect.LivePrecisionEvidence(quant_kind="bf16", live_dtype_profile="bf16"),
+            family="ideogram4",
+            artifact_identity={"unet": name},
+        )
+
+    cond48 = _patcher_with(48)
+    cond30 = _patcher_with(30)
+    cond15 = _patcher_with(15)
+    uncond30 = _patcher_with(30)
+    uncond48 = _patcher_with(48)
+    cond_unknown = _patcher_with()
+
+    fake_worker = types.SimpleNamespace(
+        topology={"cfg": 1, "ulysses": ulysses, "ring": 1, "dp": 1, "fsdp": False},
+        world=world,
+        _attn=attn,
+        store=types.SimpleNamespace(
+            family_override=None,
+            current=_stored("cond48.safetensors", cond48),
+            uncond=None,
+        ),
+    )
+
+    # Compatible 48-head cond injects cleanly.
+    worker_mod.GPUWorker._inject_for_topology(fake_worker, cond48, "bf16", [], None)
+    assert len(injected) == 1
+
+    # 30-head uncond with real StoredModel 48-head cond resident refuses BEFORE inject_usp, offering uly2 and single.
+    with dual_model_cfg.dual_load_context(slot="uncond", active=True):
+        with pytest.raises(UnsupportedModelError) as exc:
+            worker_mod.GPUWorker._inject_for_topology(fake_worker, uncond30, "bf16", [], None)
+    msg = str(exc.value)
+    assert parse_refusal_tag(msg).refusal_class.value == "P"
+    assert "30 attention heads" in msg and "uly2" in msg and "topology 'single'" in msg
+    assert len(injected) == 1
+
+    # Odd-headed (15) resident cond + 30-head uncond refuses naming BOTH, without promising uly2.
+    fake_worker.store.current = _stored("cond15.safetensors", cond15)
+    with dual_model_cfg.dual_load_context(slot="uncond", active=True):
+        with pytest.raises(UnsupportedModelError) as odd_exc:
+            worker_mod.GPUWorker._inject_for_topology(fake_worker, uncond30, "bf16", [], None)
+    odd_msg = str(odd_exc.value)
+    assert "cond15.safetensors" in odd_msg and "15 attention heads" in odd_msg
+    assert "30 attention heads" in odd_msg and "uly2" not in odd_msg
+
+    # Incompatible resident 30-head cond + compatible 48-head uncond refuses naming cond30, offering uly2 and single.
+    fake_worker.store.current = _stored("cond30.safetensors", cond30)
+    with dual_model_cfg.dual_load_context(slot="uncond", active=True):
+        with pytest.raises(UnsupportedModelError) as rev_res_exc:
+            worker_mod.GPUWorker._inject_for_topology(fake_worker, uncond48, "bf16", [], None)
+    rev_res_msg = str(rev_res_exc.value)
+    assert "cond30.safetensors" in rev_res_msg and "30 attention heads" in rev_res_msg
+    assert "uly2" in rev_res_msg and "topology 'single'" in rev_res_msg
+    assert len(injected) == 1
+
+    # Reversed / unknown peer: cond=30 while uncond pending must NOT promise uly2.
+    with dual_model_cfg.dual_load_context(slot="cond", active=True):
+        with pytest.raises(UnsupportedModelError) as rev_exc:
+            worker_mod.GPUWorker._inject_for_topology(fake_worker, uncond30, "bf16", [], None)
+    rev_msg = str(rev_exc.value)
+    assert "topology 'single'" in rev_msg and "uly2" not in rev_msg
+    assert len(injected) == 1
+
+    # Unknown resident StoredModel cond + 30-head uncond must NOT promise uly2 either.
+    fake_worker.store.current = _stored("unknown.safetensors", cond_unknown)
+    with dual_model_cfg.dual_load_context(slot="uncond", active=True):
+        with pytest.raises(UnsupportedModelError) as unk_exc:
+            worker_mod.GPUWorker._inject_for_topology(fake_worker, uncond30, "bf16", [], None)
+    assert "topology 'single'" in str(unk_exc.value) and "uly2" not in str(unk_exc.value)
+    assert len(injected) == 1
+
+    # Controls: single and uly2 admit 30-head model cleanly.
+    for ctrl_uly, ctrl_world in ((1, 1), (2, 2)):
+        ctrl_worker = types.SimpleNamespace(
+            topology={"cfg": 1, "ulysses": ctrl_uly, "ring": 1, "dp": 1, "fsdp": False},
+            world=ctrl_world, _attn=attn,
+            store=types.SimpleNamespace(family_override=None, current=None),
+        )
+        worker_mod.GPUWorker._inject_for_topology(ctrl_worker, uncond30, "bf16", [], None)
+    assert len(injected) == 2  # uly2 called inject_usp; single has sp==1
+
+
+def test_worker_header_preflight_catches_replaced_second_file_on_uly4_and_uly8(monkeypatch, tmp_path):
+    """Worker pre-load header check refuses a replaced second file before either load."""
+    from dgx_monarch import render_memory_price
+    from dgx_monarch.nodes import auto_streams
+
+    auto_streams._heads_by_identity.cache_clear()
+    cond_path = tmp_path / "cond.safetensors"
+    uncond_path = tmp_path / "uncond.safetensors"
+    cond_path.write_text("48", encoding="utf-8")
+    uncond_path.write_text("48", encoding="utf-8")
+
+    paths = {"cond.safetensors": str(cond_path), "uncond.safetensors": str(uncond_path)}
+    monkeypatch.setattr(dual_model_cfg, "_worker_model_path", lambda name: paths.get(name))
+
+    def fake_loader_config(path):
+        raw = (tmp_path / str(path).rsplit("/", 1)[-1]).read_text(encoding="utf-8").strip()
+        if raw == "unreadable":
+            return None, {}
+        count = int(raw)
+
+        class _Cfg:
+            def get_model(self, _sd, _prefix, device=None):
+                return types.SimpleNamespace(diffusion_model=_HeadedModel(count))
+
+        return _Cfg(), {}
+
+    monkeypatch.setattr(render_memory_price, "loader_config", fake_loader_config)
+    req = {"model": {"unet_name": "cond.safetensors"}, "uncond_model": {"unet_name": "uncond.safetensors"}}
+
+    # Compatible twins pass on uly4 and uly8.
+    for degree in (4, 8):
+        w = types.SimpleNamespace(topology={"ulysses": degree, "ring": 1, "cfg": 1, "dp": 1, "fsdp": False})
+        dual_model_cfg.preflight_worker_dual_ulysses_headers(w, req)
+
+    # Replace uncond file on disk with a 30-head checkpoint.
+    rep = tmp_path / "uncond.new"
+    rep.write_text("30", encoding="utf-8")
+    rep.replace(uncond_path)
+    for degree in (4, 8):
+        w = types.SimpleNamespace(topology={"ulysses": degree, "ring": 1, "cfg": 1, "dp": 1, "fsdp": False})
+        with pytest.raises(UnsupportedModelError, match="30 attention heads"):
+            dual_model_cfg.preflight_worker_dual_ulysses_headers(w, req)
+
+    # Single control passes even with 48 + 30.
+    dual_model_cfg.preflight_worker_dual_ulysses_headers(
+        types.SimpleNamespace(topology={"ulysses": 1, "ring": 1, "cfg": 1, "dp": 1, "fsdp": False}), req)
+
+
+class _BooguLikeModel(torch.nn.Module):
+    """GQA model with 28 query heads and 7 raw KV heads, plus an unsharded 7-head refiner."""
+
+    def __init__(self):
+        super().__init__()
+        self.double_block = torch.nn.Module()
+        self.double_block.num_heads = 28
+        self.double_block.num_kv_heads = 7
+        self.context_refiner = torch.nn.Module()
+        self.context_refiner.heads = 7
+
+
+def test_single_model_boogu_gqa_and_unsharded_modules_admitted_on_uly4(monkeypatch):
+    """Single-model Boogu (28 query, 7 KV, unsharded refiner) is never falsely refused on uly4."""
+    import dgx_monarch.adapters as adapters_pkg
+    from dgx_monarch.actor import attention_context, partial_load_guard, store_fsdp
+    from dgx_monarch.actor import worker as worker_mod
+    from dgx_monarch.adapters import attention_capability, quant_activation_scale, sol_attention
+
+    injected: list[object] = []
+    boogu_adapter = types.SimpleNamespace(
+        family="boogu",
+        dual_model_cfg_supported=False,
+        cfg_parallel_supported=True,
+        attention_head_dim=128,
+        inject_usp=lambda dm, ctx: injected.append(dm),
+    )
+    monkeypatch.setattr(store_fsdp, "validate_injection", lambda *a, **k: None)
+    monkeypatch.setattr(partial_load_guard, "install", lambda *a, **k: None)
+    monkeypatch.setattr(worker_mod, "_maybe_compile_dit", lambda *a, **k: None)
+    monkeypatch.setattr(adapters_pkg, "adapter_for", lambda *a, **k: boogu_adapter)
+    monkeypatch.setattr(sol_attention, "bind_sol_scope", lambda *a, **k: None)
+    monkeypatch.setattr(attention_capability, "assert_kernel_capability", lambda *a, **k: None)
+    monkeypatch.setattr(attention_context, "injection_context", lambda *a, **k: object())
+    monkeypatch.setattr(quant_activation_scale, "install", lambda *a, **k: None)
+
+    attn = types.SimpleNamespace(bind_capability=lambda *a, **k: None, effective_kernel="TORCH_FLASH")
+    patcher = types.SimpleNamespace(
+        model=types.SimpleNamespace(diffusion_model=_BooguLikeModel()),
+        model_options={},
+    )
+    from dgx_monarch.actor import store_detect
+    from dgx_monarch.actor.stored_model import StoredModel
+
+    retained_uncond = StoredModel(
+        base_key=("prior_uncond.safetensors", (), "bf16"),
+        request_key=("prior_uncond.safetensors", (), (), "bf16"),
+        base_patcher=types.SimpleNamespace(
+            model=types.SimpleNamespace(diffusion_model=_HeadedModel(48)),
+            model_options={},
+        ),
+        active_patcher=None,
+        quant_kind="bf16",
+        precision_evidence=store_detect.LivePrecisionEvidence(quant_kind="bf16", live_dtype_profile="bf16"),
+        family="ideogram4",
+        artifact_identity={"unet": "prior_uncond.safetensors"},
+    )
+    worker = types.SimpleNamespace(
+        _setup_key=object(),
+        rank=0,
+        topology={"cfg": 1, "ulysses": 4, "ring": 1, "dp": 1, "fsdp": False},
+        world=4, _attn=attn,
+        store=types.SimpleNamespace(
+            family_override=None, current=None, uncond=retained_uncond, snapshot=lambda: {}),
+        _dual_model_cfg2_nonleader=lambda _spec: False,
+    )
+    worker._inject_for_topology = lambda bp, qk, ls, pe: worker_mod.GPUWorker._inject_for_topology(
+        worker, bp, qk, ls, pe)
+
+    # Retained store.uncond from a prior dual render must NOT falsely refuse unrelated Boogu
+    # on eager load_model, scheduler compute_sigmas, or sample-path single-model load.
+    monkeypatch.setattr(
+        store_fsdp, "ensure",
+        lambda w, _n, _o, _l, *, slot, on_base_loaded, **_k: (on_base_loaded(patcher, "bf16", [], None), (patcher, "load"))[1],
+    )
+    monkeypatch.setattr(worker_mod, "request_artifact_identity", lambda u, ls: {"unet": u})
+    fake_comfy = types.ModuleType("comfy")
+    fake_samplers = types.ModuleType("comfy.samplers")
+    fake_samplers.calculate_sigmas = lambda *_a: torch.linspace(1.0, 0.0, 5)
+    fake_comfy.samplers = fake_samplers
+    monkeypatch.setitem(sys.modules, "comfy", fake_comfy)
+    monkeypatch.setitem(sys.modules, "comfy.samplers", fake_samplers)
+    monkeypatch.setattr(
+        worker_mod, "model_sampling_render_clone",
+        lambda p, _ms: types.SimpleNamespace(get_model_object=lambda _k: object()),
+    )
+
+    worker_mod.GPUWorker._load_model_impl.__wrapped__(worker, "boogu.safetensors")
+    worker_mod.GPUWorker._compute_sigmas_impl(
+        worker, {"unet_name": "boogu.safetensors"}, "normal", 4)
+    with dual_model_cfg.dual_load_context(slot="single", active=True):
+        worker_mod.GPUWorker._inject_for_topology(worker, patcher, "bf16", [], None)
+    dual_model_cfg.assert_loaded_ulysses_heads(
+        worker.topology, {"model": {"unet_name": "boogu.safetensors"}}, patcher, None)
+    assert len(injected) == 3
+
+    # Query-only helper ignores raw 7 KV heads when 28 query heads divide uly4.
+    gqa_only = torch.nn.Module()
+    gqa_only.num_heads = 28
+    gqa_only.num_kv_heads = 7
+    from dgx_monarch.adapters.ring_refusals import ulysses_head_counts
+    assert ulysses_head_counts(gqa_only) == (28,)
+
+
+def test_eager_worker_loads_and_scheduler_do_not_recommend_uly2_for_unknown_dual_peer(monkeypatch):
+    """Eager load_model, load_uncond_model, and compute_sigmas never promise uly2 without peer proof."""
+    import dgx_monarch.adapters as adapters_pkg
+    from dgx_monarch.actor import attention_context, partial_load_guard, store_fsdp
+    from dgx_monarch.actor import worker as worker_mod
+    from dgx_monarch.adapters import attention_capability, quant_activation_scale, sol_attention
+
+    injected: list[object] = []
+    ig4_adapter = types.SimpleNamespace(
+        family="ideogram4",
+        dual_model_cfg_supported=True,
+        cfg_parallel_supported=False,
+        attention_head_dim=256,
+        inject_usp=lambda dm, ctx: injected.append(dm),
+    )
+    monkeypatch.setattr(store_fsdp, "validate_injection", lambda *a, **k: None)
+    monkeypatch.setattr(partial_load_guard, "install", lambda *a, **k: None)
+    monkeypatch.setattr(worker_mod, "_maybe_compile_dit", lambda *a, **k: None)
+    monkeypatch.setattr(adapters_pkg, "adapter_for", lambda *a, **k: ig4_adapter)
+    monkeypatch.setattr(sol_attention, "bind_sol_scope", lambda *a, **k: None)
+    monkeypatch.setattr(attention_capability, "assert_kernel_capability", lambda *a, **k: None)
+    monkeypatch.setattr(attention_context, "injection_context", lambda *a, **k: object())
+    monkeypatch.setattr(quant_activation_scale, "install", lambda *a, **k: None)
+
+    attn = types.SimpleNamespace(bind_capability=lambda *a, **k: None, effective_kernel="TORCH_FLASH")
+    patcher30 = types.SimpleNamespace(
+        model=types.SimpleNamespace(diffusion_model=_HeadedModel(30)),
+        model_options={},
+    )
+
+    def _fake_ensure(worker_obj, _name, _opts, _loras, *, slot, on_base_loaded, **_k):
+        on_base_loaded(patcher30, "bf16", [], None)
+        return patcher30, "load"
+
+    monkeypatch.setattr(store_fsdp, "ensure", _fake_ensure)
+    fake_comfy = types.ModuleType("comfy")
+    fake_samplers = types.ModuleType("comfy.samplers")
+    monkeypatch.setitem(sys.modules, "comfy", fake_comfy)
+    monkeypatch.setitem(sys.modules, "comfy.samplers", fake_samplers)
+
+    from dgx_monarch.actor import store_detect
+    from dgx_monarch.actor.stored_model import StoredModel
+
+    retained48 = StoredModel(
+        base_key=("retained48.safetensors", (), "bf16"),
+        request_key=("retained48.safetensors", (), (), "bf16"),
+        base_patcher=types.SimpleNamespace(
+            model=types.SimpleNamespace(diffusion_model=_HeadedModel(48)),
+            model_options={},
+        ),
+        active_patcher=None,
+        quant_kind="bf16",
+        precision_evidence=store_detect.LivePrecisionEvidence(quant_kind="bf16", live_dtype_profile="bf16"),
+        family="ideogram4",
+        artifact_identity={"unet": "retained48.safetensors"},
+    )
+    worker = types.SimpleNamespace(
+        _setup_key=object(),
+        rank=0,
+        world=4,
+        topology={"cfg": 1, "ulysses": 4, "ring": 1, "dp": 1, "fsdp": False},
+        _attn=attn,
+        store=types.SimpleNamespace(family_override=None, current=retained48, uncond=retained48),
+        _dual_model_cfg2_nonleader=lambda _spec: False,
+    )
+    worker._inject_for_topology = lambda bp, qk, ls, pe: worker_mod.GPUWorker._inject_for_topology(
+        worker, bp, qk, ls, pe)
+
+    # Eager load_model, eager load_uncond_model, and scheduler compute_sigmas all refuse without uly2.
+    with pytest.raises(UnsupportedModelError) as exc_cond:
+        worker_mod.GPUWorker._load_model_impl.__wrapped__(worker, "cond30.safetensors")
+    assert "the conditional model" in str(exc_cond.value) and "uly2" not in str(exc_cond.value)
+
+    with pytest.raises(UnsupportedModelError) as exc_uncond:
+        worker_mod.GPUWorker._load_uncond_model_impl.__wrapped__(worker, "uncond30.safetensors")
+    assert "the unconditional model" in str(exc_uncond.value) and "uly2" not in str(exc_uncond.value)
+
+    with pytest.raises(UnsupportedModelError) as exc_sigma:
+        worker_mod.GPUWorker._compute_sigmas_impl(
+            worker, {"unet_name": "cond30.safetensors"}, "normal", 10)
+    assert "the conditional model" in str(exc_sigma.value) and "uly2" not in str(exc_sigma.value)
+    assert injected == []

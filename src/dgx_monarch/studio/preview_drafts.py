@@ -7,7 +7,7 @@ from typing import Any
 
 from .contracts import StudioError, object_value
 from .drafts import DraftError, apply_styles, validate_value
-from .lora_graph import apply_loras
+from .lora_graph import LORA_NODES, apply_loras
 from .workflows import compile_workflow, inspect_workflow
 
 
@@ -23,8 +23,6 @@ def _styles(request: dict[str, Any], bindings: dict[str, Any], values: dict[str,
     enabled = [style for style in styles if style.get("enabled", True)]
     if any(not isinstance(style.get("id"), str) or not style["id"] for style in enabled):
         raise StudioError("styles", "Every enabled style requires its stable record ID.")
-    if any(style.get("mode", "append") not in {"append", "template"} for style in enabled):
-        raise StudioError("styles", "Unsupported prompt-style transformation mode.")
     if not enabled:
         return {"styles": {"style_order": [], "unexpanded": {}}}
     if not mapping.get("prompt"):
@@ -38,7 +36,11 @@ def _styles(request: dict[str, Any], bindings: dict[str, Any], values: dict[str,
         if role not in text or not binding or not binding["resolved"] or binding["schema"]["type"] != "STRING":
             raise StudioError("style_binding", "Styles require resolved STRING workflow input bindings.")
         canonical_mapping[role] = binding["id"]
-        text[role] = validate_value(values.get(identity, binding["value"]), binding["schema"])
+        # A PrimitiveNode disappears during compilation. Its edit can use
+        # either verified key, independently of the key naming the style.
+        keys = (binding["id"], *binding.get("aliases", []))
+        value = next((values[key] for key in keys if key in values), binding["value"])
+        text[role] = validate_value(value, binding["schema"])
     if len(set(canonical_mapping.values())) != len(canonical_mapping):
         raise StudioError("style_binding", "Positive and negative styles must use distinct input bindings.")
     try:
@@ -68,6 +70,9 @@ def prepare_preview(request: dict[str, Any], schema: dict[str, Any], *,
     # Compile effective edits before checking transformations: invalid imported
     # defaults can be repaired by this draft without changing its source graph.
     prompt = compile_workflow(workflow, schema, values)
+    # Compile first so stale edits still undergo type and alias checks.
+    for key in inspection["inactive"]:
+        values.pop(key, None)
     # Styles read the compiled scalar, including edits supplied through an alias.
     style_bindings = deepcopy(bindings)
     for binding in style_bindings.values():
@@ -87,9 +92,13 @@ def prepare_preview(request: dict[str, Any], schema: dict[str, Any], *,
     transformations.update(loras)
     if request.get("lora_stack"):
         for binding in inspection["bindings"]:
-            nid, name = binding.get("execution_node_id", binding["node_id"]), binding["input_name"]
-            if binding["resolved"] and nid in prompt and name in {"lora_name", "strength_model", "strength_clip"}:
+            node = prompt.get(binding.get("execution_node_id", binding["node_id"]))
+            name = binding["input_name"]
+            # Only a LoRA loader's inputs were rewritten. Another node may
+            # declare an input of the same name, and may leave it out.
+            if (binding["resolved"] and node is not None and node["class_type"] in LORA_NODES
+                    and name in {"lora_name", "strength_model", "strength_clip"} and name in node["inputs"]):
                 for alias in binding.get("aliases", []):
                     values.pop(alias, None)
-                values[binding["id"]] = deepcopy(prompt[nid]["inputs"][name])
+                values[binding["id"]] = deepcopy(node["inputs"][name])
     return prompt, values, transformations

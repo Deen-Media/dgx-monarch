@@ -2,10 +2,10 @@
 import { el } from "./dgx_monarch_ui.js";
 
 const assets = {
-    full: new URL("../brand/monarch.svg", import.meta.url).href,
-    fullDark: new URL("../brand/monarch-dark.svg", import.meta.url).href,
-    small: new URL("../brand/monarch-small.svg", import.meta.url).href,
-    smallDark: new URL("../brand/monarch-small-dark.svg", import.meta.url).href,
+    full: new URL("./brand/monarch.svg", import.meta.url).href,
+    fullDark: new URL("./brand/monarch-dark.svg", import.meta.url).href,
+    small: new URL("./brand/monarch-small.svg", import.meta.url).href,
+    smallDark: new URL("./brand/monarch-small-dark.svg", import.meta.url).href,
 };
 
 export function updateBrand(mark, context) {

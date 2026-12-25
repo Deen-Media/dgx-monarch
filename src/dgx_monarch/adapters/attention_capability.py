@@ -14,6 +14,7 @@ unsupported geometry. See docs/TROUBLESHOOTING.md #98 and docs/VALIDATION.md.
 """
 from __future__ import annotations
 
+import sys
 from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Final
@@ -69,15 +70,18 @@ def kernels_carrying(head_dim: int) -> tuple[str, ...]:
                         if head_dim <= limit))
 
 
-def _kernels_that_carry(head_dim: int) -> str:
-    """The kernel names for the refusal text. The cfg-or-single sentence stays
-    at each raise site as a literal: the ledger walker reads class P
-    messages statically."""
-    admitted = kernels_carrying(head_dim)
-    if not admitted:
-        return "No kernel in this build's table carries that head dimension."
-    return (f"Kernels that carry head dimension {head_dim}: "
-            f"{', '.join(admitted)}. Pick one with the Init node's attention input.")
+def _kernels_that_carry(head_dim: int, refused: str) -> str:
+    """The other kernels to pick, for the refusal text: never ``refused``, nor
+    one whose package this process lacks. FA and FA3, the ones xFuser may not
+    build, have no row in the table. The cfg-or-single sentence stays at each
+    raise site as a literal: the ledger walker reads class P messages
+    statically."""
+    others = [name for name in kernels_carrying(head_dim)
+              if name != refused and missing_package(name) is None]
+    if not others:
+        return f"No other kernel in this build's table carries head dimension {head_dim} on this Worker."
+    return (f"Other kernels that carry head dimension {head_dim} on this Worker: "
+            f"{', '.join(others)}. Pick one with the Init node's attention input.")
 
 
 def effective_kernel(requested: str, family: str, head_dim: int | None) -> str:
@@ -125,11 +129,119 @@ def assert_static_capability(kernel: str, family: str, head_dim: int | None) -> 
         f"{kernel} carries head dimensions up to {limit}, and {family} has "
         f"{head_dim}, so the sharded attention this topology installs would "
         "abort inside the ring instead of rendering. "
-        f"{_kernels_that_carry(head_dim)} Run this workflow "
+        f"{_kernels_that_carry(head_dim, kernel)} Run this workflow "
         "on a cfg or single topology instead (for a batch of one, single needs "
         "mode=local with gpus_per_host=1): neither installs the sharded "
         "attention.",
         troubleshooting=98,
+    ))
+
+
+# Kernels xFuser would not build in this process. Stock 0.8.0 checks for the
+# kernel's package as it builds the attention (hybrid/attn_layer.py
+# `_resolve_attn_type`); 0.7.0 built FA and FA3 without it and failed only where
+# the kernel ran. The check reads packages once, at xFuser's import, so the hold
+# lasts the process. Each value is the build's own error, for the refusal.
+_UNBUILT: dict[str, str] = {}
+_UNBUILT_NEEDS: Final[Mapping[str, str]] = MappingProxyType({
+    "FA": "flash-attn 2.7.0 or newer", "FA3": "FlashAttention-3"})
+
+
+def hold_unbuilt(kernel: str, exc: ImportError):
+    """Hold an FA or FA3 build failure until a render would run the kernel; re-raise any other.
+
+    A cfg, data-parallel or single render never runs the sharded attention, so
+    it sets up and renders as it did on 0.7.0. A render that would run it
+    refuses class P at the capability check before any collective
+    (``assert_kernel_capability``), and the returned stand-in refuses the same
+    way if it is ever called.
+    """
+    if kernel not in _UNBUILT_NEEDS:
+        raise exc
+    # xFuser's reason, not its advice: "Leave attn_type unset" is no choice the Init node offers.
+    _UNBUILT[kernel] = str(exc).split(". ", 1)[0].strip().rstrip(".")[:400] or type(exc).__name__
+    log.warning("attention: xFuser did not build %s here (%s); a render that runs it refuses",
+                kernel, _UNBUILT[kernel])
+
+    def unbuilt(*_args, **_kwargs):
+        raise_if_unbuilt(kernel, None)
+        raise RuntimeError(f"{kernel} stand-in called after its hold cleared")
+
+    return unbuilt
+
+
+# A Sage kernel whose package this Python lacks: xFuser builds it without importing the package,
+# and yunchang checks for it only at the first attention call (yunchang/kernels
+# select_flash_attn_impl), after the model loaded, where one rank raises while its peer waits in
+# the next all-to-all. Read at each check from this process's own import, never from what an
+# earlier configure recorded: the answer is a fact of this process, the same for every dispatch.
+# yunchang tries the import once, so a package installed later changes only a new process.
+_NO_SAGE_PACKAGE = ("the sageattention package did not import in this Worker's Python when this "
+                    "process first tried")
+# After an install, for this package and for the ones xFuser checks once at its import (_UNBUILT).
+_NEW_PROCESS = ("then click Reset attached mesh in the DGX Monarch panel or restart ComfyUI: a running "
+                "Worker process keeps the answer it read first, and only a new one looks again.")
+
+
+def _sage_importable() -> bool:
+    """yunchang's own answer, the import it makes for every Sage kernel, else the package's presence."""
+    try:
+        from yunchang.globals import HAS_SAGE_ATTENTION
+
+        return bool(HAS_SAGE_ATTENTION)
+    except Exception:
+        import importlib.util
+
+        return importlib.util.find_spec("sageattention") is not None
+
+
+def missing_package(kernel: str) -> str | None:
+    """Why this process cannot run ``kernel`` (a Sage kernel without its package), or None."""
+    if kernel.startswith("SAGE") and not _sage_importable():
+        return _NO_SAGE_PACKAGE
+    return None
+
+
+def warn_missing_package(kernel: str) -> None:
+    """Say at configure that a Sage kernel cannot run here; ``raise_if_unbuilt`` refuses where a render would run it.
+
+    A cfg, data-parallel or single render never runs the sharded attention,
+    so it sets up and renders as before; a render that would run it refuses
+    class P before any collective, on every rank (the sample path's
+    readiness exchange, or the guard's vote under FSDP).
+    """
+    reason = missing_package(kernel)
+    if reason is not None:
+        log.warning("attention: %s needs SageAttention, and %s; a render that runs it refuses", kernel, reason)
+
+
+def raise_if_unbuilt(kernel: str, head_dim: int | None) -> None:
+    """Refuse, class P, a kernel xFuser would not build, or a Sage kernel with no package, here."""
+    carry = (_kernels_that_carry(head_dim, kernel) if head_dim is not None
+             else "TORCH_FLASH needs only torch. Pick it with the Init node's attention input.")
+    missing = missing_package(kernel)
+    if missing is not None:
+        raise UnsupportedModelError(refusal(
+            RefusalClass.PHYSICS,
+            f"{kernel} cannot run the sharded attention on this Worker: it needs SageAttention, "
+            f"and {missing} ({sys.executable}), so its first attention call would fail after the "
+            "model loaded. Install sageattention into that Python on every Worker host, "
+            f"{_NEW_PROCESS} {carry} Run this workflow on a cfg or single topology instead (for a "
+            "batch of one, single needs mode=local with gpus_per_host=1): neither installs the "
+            "sharded attention.",
+            troubleshooting=89,
+        ))
+    held = _UNBUILT.get(kernel)
+    if held is None:
+        return
+    raise UnsupportedModelError(refusal(
+        RefusalClass.PHYSICS,
+        f"{kernel} cannot run the sharded attention on this Worker: xFuser builds it only with "
+        f"{_UNBUILT_NEEDS[kernel]} installed, and here it reported: {held}. To use {kernel}, "
+        f"install that into the Python of every Worker host ({sys.executable} here), {_NEW_PROCESS} "
+        f"{carry} Run this workflow on a cfg or single topology instead (for a batch of one, single "
+        "needs mode=local with gpus_per_host=1): neither installs the sharded attention.",
+        troubleshooting=104,
     ))
 
 
@@ -173,6 +285,9 @@ def assert_kernel_capability(kernel: str, family: str, head_dim: int | None,
     if is_sol_kernel(kernel):
         # The sol kernels own this question already, geometry and family both.
         return
+    if kernel in _UNBUILT:
+        _RECORDS[(family, kernel)] = "declined: not built"
+    raise_if_unbuilt(kernel, head_dim)
     assert_static_capability(kernel, family, head_dim)
     if head_dim is None:
         return
@@ -200,7 +315,7 @@ def assert_kernel_capability(kernel: str, family: str, head_dim: int | None,
             f"{PROBE_SEQUENCE} tokens at head dimension {head_dim} in {dtype} "
             f"with no mask, and the kernel raised {type(exc).__name__}. "
             "The sharded attention would have aborted inside the ring after "
-            f"the model loaded. {_kernels_that_carry(head_dim)} Run this "
+            f"the model loaded. {_kernels_that_carry(head_dim, kernel)} Run this "
             "workflow on a cfg or single topology instead (for a batch of one, "
             "single needs mode=local with gpus_per_host=1): neither installs "
             "the sharded attention.",

@@ -16,8 +16,8 @@ import pytest
 from dgx_monarch import attach_trace, mesh_attach, mesh_teardown, worker_proc_id
 from dgx_monarch.cli import listener_generation, worker_health
 
-ADDRESS_A = "tcp://10.0.0.1:26600"
-ADDRESS_B = "tcp://10.0.0.2:26600"
+ADDRESS_A = "tcp://192.0.2.1:26600"
+ADDRESS_B = "tcp://192.0.2.2:26600"
 
 
 def _config(*addresses: str, auto_heal: bool = False):
@@ -26,7 +26,7 @@ def _config(*addresses: str, auto_heal: bool = False):
     return ClusterConfig(
         hosts=tuple(HostConfig(name=f"h{index}", address=address)
                     for index, address in enumerate(addresses, 1)),
-        client_bind="tcp://10.0.0.1:0", auto_heal=auto_heal,
+        client_bind="tcp://192.0.2.1:0", auto_heal=auto_heal,
         transport_security="trusted_fabric")
 
 
@@ -78,11 +78,14 @@ def rig(monkeypatch):
     generations = {"gen": "aaaaaaaaaaaa", "proc_id": "aaaaaaaaaaaa0001"}
 
     def fleet(config, **_kwargs):
+        from dgx_monarch.monarch_capabilities import loaded_version
+
         return {host.address: {"gen": generations["gen"],
                                "loop_pid": "4242", "age_s": "31",
                                "listening": "true", "unit_restarts": "0",
                                "marker": "match",
-                               "proc_id": generations["proc_id"]}
+                               "proc_id": generations["proc_id"],
+                               "monarch": loaded_version()}
                 for host in config.hosts}
 
     monkeypatch.setattr(listener_generation, "fleet", fleet)
@@ -326,8 +329,10 @@ def test_a_generation_that_moved_between_attempts_says_so(rig, monkeypatch):
     readings = iter(["aaaaaaaaaaaa", "bbbbbbbbbbbb"])
 
     def fleet(config, **_kwargs):
+        from dgx_monarch.monarch_capabilities import loaded_version
+
         gen = next(readings)
-        return {host.address: {"gen": gen, "proc_id": gen + "0001"}
+        return {host.address: {"gen": gen, "proc_id": gen + "0001", "monarch": loaded_version()}
                 for host in config.hosts}
 
     monkeypatch.setattr(listener_generation, "fleet", fleet)
@@ -469,7 +474,7 @@ def test_a_session_poisoned_by_an_earlier_attempt_closes_this_one(rig):
 
 def test_a_bind_this_session_cannot_switch_closes_the_sequence(rig):
     runtime = rig.build(["HOSTS"])
-    runtime["_TRANSPORT_BIND"] = "tcp://10.0.0.9:0"
+    runtime["_TRANSPORT_BIND"] = "tcp://192.0.2.9:0"
     with pytest.raises(RuntimeError, match="requires a restart"):
         mesh_attach.attach_cluster(runtime, _config(ADDRESS_A), None)
     close = _one_close(rig.log)

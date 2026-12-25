@@ -25,6 +25,10 @@ MAX_DESCRIPTOR_BYTES = 4096
 # conditions for that load, producing at most one card. Explicit slab
 # residency needs no rescue consent.
 KIND_RESCUE_SLAB = "rescue-slab"
+# The "Old model in the way" card (old_model.py). The driver raises it and its
+# accept clears the attached mesh, so it grants nothing. It is not in the
+# descriptor grammar below: no worker raises it, and no refusal text may.
+KIND_CLEAR_RETRY = "clear-retry"
 
 # A class-K kind is this prefix plus a short name (letters, digits, "-", "_", ".").
 # Any such name parses, so an older driver still parses a newer worker's
@@ -36,6 +40,8 @@ _MAX_GUARD_ID = 48
 # Driver-side headless fallback for slab rescue. Class C and U kinds each have
 # their own variable; every class-K kind shares DGXM_WAIVE_KNOWN_WRONG.
 ENV_SLAB_RESCUE = "DGXM_ALLOW_SLAB_RESCUE"
+# Driver-side headless "Always clear and retry" (consent_kinds, old_model).
+ENV_CLEAR_RETRY = "DGXM_ALLOW_CLEAR_RETRY"
 
 # The card's evidence sentence is fixed by the certificate contract.
 EVIDENCE_BYTE_VERIFIED = (
@@ -87,6 +93,9 @@ class ConsentDescriptor:
     # parses across version skew; a driver that gets none raises no card
     # (consent_observe).
     memo_context: dict[str, Any] = field(default_factory=dict)
+    # Ordered LoRA names from the refusing request, so the driver matches exact
+    # ordered stack artifacts and file identities across quarantine, click, and use.
+    lora_names: list[str] = field(default_factory=list)
 
     def public(self) -> dict[str, Any]:
         return {
@@ -103,6 +112,7 @@ class ConsentDescriptor:
             "evidence": self.evidence,
             "panel_action": self.panel_action,
             "env_fallback": self.env_fallback,
+            **({"lora_names": list(self.lora_names)} if self.lora_names else {}),
         }
 
     def with_enrichment(self, **fields: Any) -> ConsentDescriptor:
@@ -133,7 +143,9 @@ def consent_id(kind: str, file_identity: str, context_fingerprint: str) -> str:
     return hashlib.sha256(raw).hexdigest()[:CONSENT_ID_HEX]
 
 
-def memo_context_fingerprint(*, unet_name: str, weight_dtype: str | None) -> str:
+def memo_context_fingerprint(
+    *, unet_name: str, weight_dtype: str | None, lora_names: tuple[str, ...] | list[str] = (),
+) -> str:
     """Return the worker's narrow residency-context fingerprint.
 
     It excludes topology, latent size, and worker args, as the residency memo
@@ -142,10 +154,10 @@ def memo_context_fingerprint(*, unet_name: str, weight_dtype: str | None) -> str
     driver's ``consent_store.memo_key``; this fingerprint feeds ``consent_id``,
     so a repeated refusal mints the same id.
     """
-    payload = json.dumps(
-        {"unet_name": unet_name, "weight_dtype": weight_dtype or ""},
-        sort_keys=True, separators=(",", ":"), allow_nan=False,
-    )
+    body: dict[str, Any] = {"unet_name": unet_name, "weight_dtype": weight_dtype or ""}
+    if lora_names:
+        body["lora_names"] = [str(name) for name in lora_names]
+    payload = json.dumps(body, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(payload.encode()).hexdigest()[:16]
 
 
@@ -170,7 +182,7 @@ def parse(text: str) -> ConsentDescriptor | None:
     """Parse wrapped refusal text; return ``None`` for every malformed shape."""
     try:
         return _parse(text)
-    except (ValueError, TypeError, AttributeError, UnicodeError):
+    except (ValueError, TypeError, AttributeError, UnicodeError, RecursionError):
         return None
 
 
@@ -186,7 +198,9 @@ def _parse(text: str) -> ConsentDescriptor | None:
         return None
     body = json.loads(payload, object_pairs_hook=_no_duplicate_keys,
                       parse_constant=_no_constants)
-    if not isinstance(body, dict) or body.get("version") != CONSENT_DESCRIPTOR_VERSION:
+    if (not isinstance(body, dict)
+            or type(body.get("version")) is not int
+            or body.get("version") != CONSENT_DESCRIPTOR_VERSION):
         return None
     if not valid_kind(body.get("kind")):
         return None
@@ -204,6 +218,9 @@ def _parse(text: str) -> ConsentDescriptor | None:
             isinstance(key, str) and isinstance(value, str) for key, value in narrow.items()):
         # Drop malformed narrow context; consent_observe then raises no card.
         narrow = {}
+    raw_loras = body.get("lora_names", [])
+    if not isinstance(raw_loras, list) or not all(isinstance(name, str) and name for name in raw_loras):
+        return None
     return ConsentDescriptor(
         version=CONSENT_DESCRIPTOR_VERSION,
         kind=body["kind"],
@@ -214,6 +231,7 @@ def _parse(text: str) -> ConsentDescriptor | None:
         family_hint=hint,
         measured=dict(measured),
         memo_context=dict(narrow),
+        lora_names=list(raw_loras),
         human_reason=body["human_reason"],
         evidence=body["evidence"],
         panel_action=body["panel_action"],

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TypedDict, cast
 
 from ..config import ClusterConfig, HostConfig
-from . import lifecycle
+from . import lifecycle, private_group
 from .lifecycle_lock import lifecycle_lock_source
 from .probe_certainty import UNKNOWN_EXIT
 from .sol_install_guard import PROBE_SOURCE
@@ -42,7 +42,9 @@ MARKER = "DGXM_SOL_INSTALL="
 def host_script(config: ClusterConfig, action: str, token: str, allowed: Collection[str], expected: str = "") -> str:
     payload = Path(__file__).with_name("sol_install_payload.py").read_text()
     payload = payload.replace("from .sol_install_guard import require_idle\n", "")
-    payload = payload.replace("from .sol_install_inventory import distribution_inventory\n", "")
+    payload = payload.replace("from .private_group import others_can_write\n", "")
+    payload += "\n" + private_group.SOURCE
+    payload = payload.replace("from .sol_install_inventory import distribution_inventory, require_source_commit\n", "")
     payload = payload.replace("from .sol_install_protected_links import protected_leaf_fingerprint\n", "")
     links = Path(__file__).with_name("sol_install_protected_links.py").read_text()
     links = links.replace("from __future__ import annotations\n", "")
@@ -159,7 +161,7 @@ def run(config: ClusterConfig | None, *, apply: bool = False, plan: str | None =
             for row in result["plan"]["changes"]:
                 print(f"{host.name}: {row['name']} {row['old'] or '(absent)'} -> {row['new']}")
             if not result["plan"]["changes"]:
-                print(f"{host.name}: requested packages already satisfy the pinned selection.")
+                print(f"{host.name}: requested packages are already installed at the pinned versions.")
     if failed or unknown:
         print(f"Incomplete plan retained as {token}; no package apply attempted.")
         return UNKNOWN_EXIT if unknown else 1

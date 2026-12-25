@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -77,7 +77,7 @@ def test_scan_reports_exact_modules_or_marker_pair_without_values(tmp_path):
     assert "--address" not in encoded
 
 
-@pytest.mark.parametrize("kind", ["environment", "environment_shape", "cmdline", "stat", "oversize"])
+@pytest.mark.parametrize("kind", ["environment", "environment_shape", "stat", "oversize"])
 def test_scan_marks_unreadable_or_malformed_same_uid_process_unknown(tmp_path, monkeypatch, kind):
     process = _proc(tmp_path, 11, b"python\0-m\0dgx_monarch.cli.worker_loop\0")
     _boot_id(tmp_path)
@@ -85,8 +85,6 @@ def test_scan_marks_unreadable_or_malformed_same_uid_process_unknown(tmp_path, m
         monkeypatch.setattr(inspector, "_read", lambda path: (_ for _ in ()).throw(PermissionError()) if path.name == "environ" else path.read_bytes())
     elif kind == "environment_shape":
         (process / "environ").write_bytes(b"DGXM_PYTHONPATH=missing-null")
-    elif kind == "cmdline":
-        (process / "cmdline").write_bytes(b"missing-terminator")
     elif kind == "stat":
         (process / "stat").write_bytes(b"bad")
     else:
@@ -96,6 +94,26 @@ def test_scan_marks_unreadable_or_malformed_same_uid_process_unknown(tmp_path, m
     assert report["unknown_count"] >= 1
     expected_workers = [{"pid": 11, "starttime": 7, "address_hashes": []}] if kind.startswith("environment") else []
     assert report["workers"] == expected_workers
+
+
+def test_a_retitled_command_line_without_its_final_nul_is_read_not_unknown(tmp_path):
+    """A same-account process that rewrote its title must not make the whole report unknown."""
+    _proc(tmp_path, 11, b"my daemon: idle")
+    _proc(tmp_path, 12, b"python\0-m\0dgx_monarch.cli.worker_loop")
+    report = _report(tmp_path)
+    assert report["status"] == "ok" and report["unknown_count"] == 0
+    assert report["workers"] == [{"pid": 12, "starttime": 7, "address_hashes": []}]
+
+
+def test_a_peer_uid_above_two_billion_reads_as_itself():
+    """struct ucred holds an unsigned uid; a signed read would turn it negative."""
+    import struct
+
+    class Connection:
+        def getsockopt(self, *_args):
+            return struct.pack("i2I", 4242, 2**31 + 5, 2**31 + 6)
+
+    assert inspector._peer_uid(Connection()) == 2**31 + 5
 
 
 def test_scan_marks_process_id_reuse_unknown(tmp_path, monkeypatch):
@@ -291,6 +309,46 @@ def test_socket_rejects_missing_eof_and_expires_without_root_skip(tmp_path):
     thread.join(1)
     assert not thread.is_alive()
     assert not path.exists()
+
+
+def test_server_outlives_a_quiet_wait_on_the_oldest_system_python(tmp_path, monkeypatch):
+    """Before Python 3.10 a socket that times out raises ``socket.timeout``, which is an OSError but no TimeoutError."""
+    _boot_id(tmp_path)
+    client, served = socket.socketpair()
+    client.settimeout(10)
+    client.sendall(inspector.TOKEN)
+    client.shutdown(socket.SHUT_WR)
+    waits = []
+    replies = []
+
+    class Python39Timeout(OSError):
+        pass
+
+    class Python39Socket(socket.socket):
+        def accept(self):
+            """Nobody calls, then one client does, then nobody until that client has its answer."""
+            waits.append(self.gettimeout())
+            if len(waits) == 2:
+                return served, ""
+            if len(waits) == 3:
+                replies.append(client.recv(inspector.MAX_REPLY))
+            raise Python39Timeout("timed out")
+
+    python39 = ModuleType("socket")
+    vars(python39).update(vars(socket), socket=Python39Socket, timeout=Python39Timeout)
+    monkeypatch.setattr(inspector, "socket", python39)
+    path = tmp_path / "inspect.sock"
+    try:
+        inspector._serve_socket(
+            os.geteuid(), path, 60, "frozen-source", proc=tmp_path,
+            peer_uid=lambda connection: os.geteuid(), should_stop=lambda: bool(replies),
+        )
+    finally:
+        client.close()
+        served.close()
+    assert json.loads(replies[0])["status"] == "ok"
+    assert len(waits) == 3 and all(waits)
+    assert not os.path.lexists(path)
 
 
 def test_cleanup_socket_does_not_remove_a_replaced_inode(tmp_path):

@@ -16,7 +16,7 @@ brand = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(brand)
 
 
-@pytest.mark.parametrize("path", sorted((ROOT / "web/brand").glob("*.svg")))
+@pytest.mark.parametrize("path", sorted((ROOT / "web/js/brand").glob("*.svg")))
 def test_browser_logos_are_self_contained_and_accessible(path):
     root = ET.fromstring(path.read_text())
     assert root.get("viewBox")

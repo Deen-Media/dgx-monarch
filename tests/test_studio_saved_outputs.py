@@ -1,0 +1,154 @@
+"""Every file a job saved is listed as an output or named on the job."""
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from dgx_monarch.studio.history import page_jobs
+from dgx_monarch.studio.job_artifacts import import_artifacts
+from dgx_monarch.studio.jobs import Jobs
+from dgx_monarch.studio.store import Store
+
+DATED = "%date:yyyy-MM-dd%"
+
+
+@pytest.fixture
+def store(tmp_path):
+    value = Store(tmp_path / "state")
+    yield value
+    value.close()
+
+
+def saved_job(store, state="running"):
+    return store.create("jobs", {"id": "job", "state": state, "prompt_id": "prompt", "created_at": 1,
+                                 "submission": {"effective": {}, "requested": {}, "digest": "digest"}})
+
+
+def listed(store):
+    return {row["filename"]: row for row in store.all("artifacts")}
+
+
+@pytest.mark.parametrize("descriptor", [
+    {"filename": DATED + "_00001_.png"}, {"filename": "a_00001_.png", "subfolder": DATED},
+    {"filename": "16:9_00001_.png", "subfolder": "ratio 16:9/tests"},
+])
+def test_an_output_whose_name_or_folder_holds_a_colon_is_listed(store, descriptor):
+    """ComfyUI's page, not its server, fills in a date token, so a graph sent by Studio saves the token as it is."""
+    saved_job(store)
+    import_artifacts(store, "job", {"9": {"images": [{**descriptor, "type": "output"}]}})
+    [artifact] = store.all("artifacts")
+    assert {key: artifact[key] for key in descriptor} == descriptor
+    assert "skipped_outputs" not in store.get("jobs", "job")
+
+
+@pytest.mark.parametrize(("suffix", "kind"), [("mkv", "video"), ("avif", "image"), ("exr", "image")])
+def test_each_format_comfyui_saves_pictures_and_video_in_is_listed(store, suffix, kind):
+    saved_job(store)
+    import_artifacts(store, "job", {"9": {"images": [{"filename": "v_00001_." + suffix, "type": "output"}]}})
+    assert {name: row["kind"] for name, row in listed(store).items()} == {"v_00001_." + suffix: kind}
+
+
+def test_a_video_reported_under_comfyuis_own_key_is_listed(store):
+    saved_job(store)
+    import_artifacts(store, "job", {"9": {"video": [{"filename": "v.mp4", "type": "output"}]}})
+    assert listed(store)["v.mp4"]["kind"] == "video"
+
+
+def test_an_image_no_browser_draws_is_stored_before_the_others(store, monkeypatch):
+    """The viewer shows the output stored last, so a PNG beside an EXR stays the one it shows."""
+    order = []
+    create = store.create
+    monkeypatch.setattr(store, "create", lambda kind, value: order.append(value.get("filename")) or create(kind, value))
+    saved_job(store)
+    order.clear()
+    import_artifacts(store, "job", {"8": {"images": [{"filename": "a.png"}, {"filename": "b.png"}]},
+                                    "9": {"images": [{"filename": "c.exr"}, {"filename": "d.EXR"}]}})
+    assert order == ["c.exr", "d.EXR", "a.png", "b.png"]
+
+
+def test_a_saved_picture_is_listed_whatever_key_its_node_reports_it_under(store, monkeypatch):
+    """What a node reports as its images is still stored last, so the viewer ends on it."""
+    order = []
+    create = store.create
+    monkeypatch.setattr(store, "create", lambda kind, value: order.append(value.get("filename")) or create(kind, value))
+    saved_job(store)
+    order.clear()
+    result = {"filename": "result.png", "type": "output"}
+    import_artifacts(store, "job", {
+        "8": {"images": [result], "files": [result], "masks": [{"filename": "mask.png", "type": "output"}],
+              # The two sides of a comparison are previews.
+              "a_images": [{"filename": "before.png", "type": "temp"}]},
+        "9": {"result_video": [{"filename": "clip.mp4", "type": "output"}]}})
+    assert order == ["mask.png", "clip.mp4", "result.png"]
+    assert {name: row["kind"] for name, row in listed(store).items()} == {
+        "result.png": "image", "mask.png": "image", "clip.mp4": "video"}
+    assert "skipped_outputs" not in store.get("jobs", "job")
+
+
+def test_a_file_reported_under_two_keys_is_one_unlisted_file(store):
+    saved_job(store)
+    sound = {"filename": "a.flac", "subfolder": "audio", "type": "output"}
+    import_artifacts(store, "job", {"7": {"audio": [sound], "files": [sound]}})
+    assert store.get("jobs", "job")["skipped_outputs"]["count"] == 1
+
+
+def test_a_saved_file_studio_does_not_list_is_named_on_the_job_with_its_reason(store):
+    saved_job(store)
+    import_artifacts(store, "job", {
+        "5": {"images": [{"filename": "kept.png", "type": "output"},
+                         {"filename": "blake3:a.png", "subfolder": "odd", "type": "output"},
+                         {"filename": "drawing.svg", "type": "output"}, "not a file", {"filename": 7}, {"filename": ""}]},
+        # Previews in the temporary store are no saved files.
+        "6": {"audio": [{"filename": "preview.flac", "type": "temp"}], "text": ["words"], "animated": [True]},
+        "7": {"audio": [{"filename": "sound_00001_.flac", "subfolder": "audio", "type": "output"}]},
+    })
+    assert set(listed(store)) == {"kept.png"}
+    skipped = store.get("jobs", "job")["skipped_outputs"]
+    assert skipped["files"] == [
+        {"node_id": "5", "filename": "blake3:a.png", "subfolder": "odd",
+         "reason": "Studio cannot open a file with this name or folder."},
+        {"node_id": "5", "filename": "drawing.svg", "subfolder": "", "reason": "Studio lists images and videos only."},
+        {"node_id": "7", "filename": "sound_00001_.flac", "subfolder": "audio",
+         "reason": "Studio lists images and videos only."}]
+    assert skipped["count"] == 3
+    assert skipped["message"] == ("This job saved 3 files that Studio does not list, the first odd/blake3:a.png. "
+                                  "They are where ComfyUI saved them.")
+    # The page follows a job through its summary, so the record is there too.
+    assert page_jobs(store, {})["items"][0]["skipped_outputs"] == skipped
+
+
+def test_the_record_of_unlisted_files_is_bounded_and_keeps_the_count(store):
+    saved_job(store)
+    files = [{"filename": f"{index}.flac", "subfolder": "a\nb", "type": "output"} for index in range(40)]
+    import_artifacts(store, "job", {"7": {"audio": files}})
+    skipped = store.get("jobs", "job")["skipped_outputs"]
+    assert skipped["count"] == 40 and len(skipped["files"]) == 32
+    assert skipped["files"][0]["subfolder"] == "a b"
+
+
+def test_one_unlisted_file_reads_as_one(store):
+    saved_job(store)
+    import_artifacts(store, "job", {"7": {"latents": [{"filename": "a.latent", "subfolder": "latents", "type": "output"}]}})
+    assert store.get("jobs", "job")["skipped_outputs"]["message"] == (
+        "This job saved a file that Studio does not list: latents/a.latent. It is where ComfyUI saved it.")
+
+
+@pytest.mark.parametrize("state", ["running", "cancelled"])
+def test_a_settled_job_keeps_the_record_beside_its_final_state(store, state):
+    """The driver's history settles the job after its outputs are read, also one that already ended another way."""
+    class History:
+        history_limit = 200
+
+        async def request(self, method, path, data=None):
+            if path != "/history":
+                return {"queue_running": [], "queue_pending": []}
+            return {"prompt": {"prompt": [1, "prompt", {}, {}, []], "status": {
+                "completed": True, "status_str": "success", "messages": []},
+                "outputs": {"7": {"audio": [{"filename": "a.flac", "subfolder": "audio", "type": "output"}]}}}}
+
+    saved_job(store, state=state)
+    asyncio.run(Jobs(store, History()).reconcile())
+    job = store.get("jobs", "job")
+    assert job["state"] == ("succeeded" if state == "running" else state)
+    assert [row["filename"] for row in job["skipped_outputs"]["files"]] == ["a.flac"]

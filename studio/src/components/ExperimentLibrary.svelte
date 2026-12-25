@@ -25,8 +25,12 @@
     busy = $state(false),
     error = $state(''),
     notice = $state('');
+  // The chosen experiment stays listed whatever its project: Library can open one from outside the
+  // active project, and a row that is not listed cannot be loaded.
   const visible = $derived(
-    records.filter((row) => !projectId || recordProjects(row.data).includes(projectId)),
+    records.filter(
+      (row) => row.id === selected || !projectId || recordProjects(row.data).includes(projectId),
+    ),
   );
   const record = $derived(visible.find((row) => row.id === selected));
   async function refresh() {
@@ -36,6 +40,7 @@
   async function run(action: () => Promise<void>) {
     busy = true;
     error = '';
+    notice = '';
     try {
       await action();
     } catch (cause) {

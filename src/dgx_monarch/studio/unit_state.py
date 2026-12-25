@@ -20,13 +20,15 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
 from .contracts import StudioError
-from .driver_service import _direct_command, listen_endpoint, origin_mismatch
+from .driver_service import _direct_command, _others_can_write, listen_endpoint, origin_mismatch
+from .state_clock import FilesBehind
 from .unit import (
     DRIVER_UNIT_NOTE,
     DRIVER_UNIT_ORIGIN,
@@ -41,9 +43,9 @@ UNIT_BUSY = "Another dgxm studio up, down or token --rotate is running; wait for
 BUSY = "Studio is running a management operation; wait for it to finish, or stop the service yourself with systemctl --user stop dgxm-studio.service."
 BUSY_UNKNOWN = "Cannot tell whether Studio is running a management operation; wait, or stop the service yourself with systemctl --user stop dgxm-studio.service."
 # Filled at print time by the service command check and the unit lock's own checks.
+UNIT_LOCK_UNSAFE = "The Studio unit lock must be a regular file you own, in a folder you own that no other account can write, and flock must work there:"
 CHECK_FAILED = "The service command cannot start the companion:"
 CHECK_TIMEOUT = "The service command did not finish its check in 60 seconds; nothing was installed."
-UNIT_LOCK_UNSAFE = "The Studio unit lock must be a regular file you own, in a directory you own that no other account can write:"
 # The store's own refusals (studio/store.py private_directory), for the read-only walk.
 STATE_SYMLINK = "State directories cannot be symlinks."
 STATE_PRIVATE = "State directory must belong to this user with mode 0700."
@@ -52,7 +54,7 @@ ACTIVE_STATES = frozenset({"active", "activating", "reloading", "deactivating"})
 LOCK_FILE = "companion.lock"
 UNIT_LOCK_FILE = "studio-unit.lock"
 _STATUS_PROPERTIES = ("LoadState", "ActiveState", "SubState", "MainPID", "ControlGroup", "FragmentPath",
-                      "ExecMainStartTimestampMonotonic")
+                      "ExecMainStartTimestampMonotonic", "ExecMainStartTimestamp")
 
 # Clocks and kernel trees are read through these names, so a test replaces
 # them without reading the machine's clocks, control groups or processes.
@@ -76,16 +78,20 @@ class UnitStatus:
     control_group: str
     fragment_path: str
     start_monotonic_us: int
+    start_epoch: float | None  # the wall clock at the start, as systemd recorded it, when it can be read
 
 
 def show_unit(properties: Sequence[str], *, unit: str = UNIT_NAME, run: Run | None = None,
               timeout: float = 10.0) -> dict[str, str] | None:
-    """The named properties of a user unit, or ``None`` when the user manager does not answer."""
+    """The named properties of a user unit, or ``None`` when the user manager does not answer.
+
+    systemctl prints a wall-clock time in its own zone, so it gets UTC: ``Sat 2026-01-31 10:00:00 UTC``.
+    """
     run = run or subprocess.run
     try:
         result = run(["systemctl", "--user", "show", "--no-pager", "--property=" + ",".join(properties), "--", unit],
-                     stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
-                     timeout=timeout, check=False)
+                     env={**os.environ, "TZ": "UTC"}, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                     errors="replace", timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if result.returncode != 0:
@@ -116,6 +122,15 @@ def user_manager(*, run: Run | None = None,
     return "ok" if result.returncode == 0 else "absent"
 
 
+def _recorded_epoch(value: str) -> float | None:
+    """The epoch of a wall-clock time from ``show_unit``; ``None`` for no time (empty or ``n/a``) or another form."""
+    try:
+        _weekday, date, clock, zone = value.split()
+        return datetime.fromisoformat(f"{date}T{clock}+00:00").timestamp() if zone == "UTC" else None
+    except ValueError:
+        return None
+
+
 def unit_status(*, run: Run | None = None) -> UnitStatus | None:
     """The Studio unit's state, or ``None`` when the user manager does not answer in 10 seconds."""
     fields = show_unit(_STATUS_PROPERTIES, run=run)
@@ -127,6 +142,7 @@ def unit_status(*, run: Run | None = None) -> UnitStatus | None:
             main_pid=int(fields["MainPID"] or 0), control_group=fields["ControlGroup"],
             fragment_path=fields["FragmentPath"],
             start_monotonic_us=int(fields["ExecMainStartTimestampMonotonic"] or 0),
+            start_epoch=_recorded_epoch(fields["ExecMainStartTimestamp"]),
         )
     except ValueError:
         return None
@@ -137,28 +153,38 @@ def unit_active(status: UnitStatus) -> bool:
     return status.active_state in ACTIVE_STATES
 
 
+def started_at(status: UnitStatus) -> float:
+    """The main process's start in wall time, to compare with its files and its journal lines.
+
+    This is the time systemd recorded, in whole seconds. The time the clocks give now is later than
+    that by every suspend and every forward clock step since the start, so it counts only when it is
+    the earlier one, because the clock was set back after the start, or the only one.
+    """
+    now = status.start_monotonic_us / 1_000_000 + _realtime() - _monotonic()
+    return now if status.start_epoch is None else min(status.start_epoch, now)
+
+
 def _ready(state: Path, status: UnitStatus, *, management: bool, after_monotonic: float | None,
-           previous_token: str | None) -> bool:
+           previous_token: str | None, behind: Callable[[], int]) -> bool:
     from .sign_in import OWNER_FILE, SIGN_IN_FILE, read_sign_in_page, read_token_file
 
     if not unit_active(status) or status.main_pid <= 0 or status.start_monotonic_us <= 0:
         return False
-    start = status.start_monotonic_us / 1_000_000
-    if after_monotonic is not None and start <= after_monotonic:
+    if after_monotonic is not None and status.start_monotonic_us / 1_000_000 <= after_monotonic:
         return False
-    # The main process start in wall time, less one second of slack; a page left
-    # by a crashed process is older, because a restart waits RestartSec=3.
-    floor_ns = int((start + _realtime() - _monotonic() - 1.0) * 1_000_000_000)
+    # The main process start less one second of slack; a page left by a crashed
+    # process is older, because a restart waits RestartSec=3.
+    floor_ns = int((started_at(status) - 1.0) * 1_000_000_000)
     try:
         token = read_token_file(state / OWNER_FILE)
         page = None if management else read_sign_in_page(state / SIGN_IN_FILE)
     except StudioError:
         return False
-    if token is None or token[1] < floor_ns:
+    if token is None or token[0] == previous_token or (page is None and not management):
         return False
-    if previous_token is not None and token[0] == previous_token:
-        return False
-    return management or (page is not None and page[1] >= floor_ns)
+    written = token[1] if page is None else min(token[1], page[1])
+    # The clocks are compared only for a file that reads as too old: a file server may date it behind this host.
+    return written >= floor_ns or written + behind() >= floor_ns
 
 
 def wait_ready(state: Path, *, management: bool, after_monotonic: float | None, previous_token: str | None,
@@ -172,14 +198,14 @@ def wait_ready(state: Path, *, management: bool, after_monotonic: float | None, 
     time like every ``run`` default here, so a test's replacement applies.
     """
     status_fn = status_fn or unit_status
-    deadline = _monotonic() + timeout
+    deadline, behind = _monotonic() + timeout, FilesBehind(state, _realtime)
     while True:
         status = status_fn()
         if status is not None:
             if status.active_state == "failed" or (after_monotonic is not None and status.active_state == "inactive"):
                 return "failed"
             if _ready(state, status, management=management, after_monotonic=after_monotonic,
-                      previous_token=previous_token):
+                      previous_token=previous_token, behind=behind):
                 return "ready"
         if _monotonic() >= deadline:
             return "unknown"
@@ -203,15 +229,18 @@ def _state_directory(state: Path) -> Path | None:
     return path
 
 
-def lock_probe(state: Path) -> Literal["absent", "held", "free"]:
-    """Whether a companion holds the state lock, without creating the lock or following a link."""
+@contextlib.contextmanager
+def _state_lock(state: Path) -> Iterator[Literal["absent", "held", "free"]]:
+    """The state lock's answer; on "free" this process holds the lock until the block ends."""
     directory = _state_directory(state)
     if directory is None:
-        return "absent"
+        yield "absent"
+        return
     try:
         descriptor = os.open(directory / LOCK_FILE, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except FileNotFoundError:
-        return "absent"
+        yield "absent"
+        return
     except OSError as exc:
         raise SystemExit(f"Cannot use the state directory {state}: {exc.strerror or exc}.") from exc
     try:
@@ -220,48 +249,62 @@ def lock_probe(state: Path) -> Literal["absent", "held", "free"]:
             raise SystemExit(STATE_PRIVATE)
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            answer: Literal["held", "free"] = "free"
         except BlockingIOError:
-            return "held"
+            answer = "held"
         except OSError as exc:
             raise SystemExit(f"Cannot use the state directory {state}: {exc.strerror or exc}.") from exc
-        fcntl.flock(descriptor, fcntl.LOCK_UN)
-        return "free"
+        yield answer
     finally:
-        os.close(descriptor)
+        os.close(descriptor)  # closing the descriptor releases the lock
+
+
+def lock_probe(state: Path) -> Literal["absent", "held", "free"]:
+    """Whether a companion holds the state lock, without creating the lock or following a link."""
+    with _state_lock(state) as answer:
+        return answer
 
 
 @contextlib.contextmanager
 def unit_lock() -> Iterator[None]:
-    """Serialize ``up``, ``down`` and ``token --rotate`` for this user; held refuses with ``UNIT_BUSY``."""
-    from .launch import default_state_dir
+    """Serialize ``up``, ``down`` and ``token --rotate``; held refuses with ``UNIT_BUSY``.
 
-    directory = default_state_dir().parent
+    The lock is ``studio-unit.lock`` in the dgx-monarch folder of the config
+    home the unit file lives under, so every shell that names the same unit
+    meets the same lock, whatever its state home. It is a regular file opened
+    read-write, which flock needs on an NFS home; the folder is made 0700 when
+    missing. Any other failure is UNIT_LOCK_UNSAFE with its path and cause.
+    """
+    from .unit import unit_path
+
+    directory = unit_path().parents[2] / "dgx-monarch"
+    path = directory / UNIT_LOCK_FILE
     try:
         make_private_directories(directory)
         parent = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except OSError as exc:
-        raise SystemExit(f"{UNIT_LOCK_UNSAFE} {directory}") from exc
+        raise SystemExit(f"{UNIT_LOCK_UNSAFE} {directory} ({exc.strerror or exc})") from exc
     descriptor = -1
     try:
-        info = os.fstat(parent)
-        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        folder = os.fstat(parent)
+        if folder.st_uid != os.geteuid() or _others_can_write(folder, parent):
             raise SystemExit(f"{UNIT_LOCK_UNSAFE} {directory}")
-        try:
-            descriptor = os.open(UNIT_LOCK_FILE, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
-                                 dir_fd=parent)
-            lock = os.fstat(descriptor)
-            if not stat.S_ISREG(lock.st_mode) or lock.st_uid != os.geteuid():
-                raise SystemExit(f"{UNIT_LOCK_UNSAFE} {directory / UNIT_LOCK_FILE}")
-            os.fchmod(descriptor, 0o600)
-        except OSError as exc:
-            raise SystemExit(f"{UNIT_LOCK_UNSAFE} {directory / UNIT_LOCK_FILE}") from exc
+        descriptor = os.open(UNIT_LOCK_FILE, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=parent)
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or _others_can_write(info, descriptor):
+            raise SystemExit(f"{UNIT_LOCK_UNSAFE} {path}")
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SystemExit(UNIT_BUSY) from None
+        # The name must still be the file locked, or two commands could hold two files.
         final = os.stat(UNIT_LOCK_FILE, dir_fd=parent, follow_symlinks=False)
-        if (final.st_dev, final.st_ino) != (lock.st_dev, lock.st_ino):
-            raise SystemExit(f"{UNIT_LOCK_UNSAFE} {directory / UNIT_LOCK_FILE}")
+        if (final.st_dev, final.st_ino) != (info.st_dev, info.st_ino):
+            raise SystemExit(f"{UNIT_LOCK_UNSAFE} {path}")
+    except OSError as exc:
+        if descriptor >= 0:
+            os.close(descriptor)
+        raise SystemExit(f"{UNIT_LOCK_UNSAFE} {path} ({exc.strerror or exc})") from exc
     except BaseException:
         if descriptor >= 0:
             os.close(descriptor)
@@ -443,23 +486,15 @@ def driver_unit_check(unit: str, origin: str, *, run: Run | None = None) -> tupl
 
 
 def remove_leftovers(state: Path) -> list[Path]:
-    """After ``down``: remove a dead token file and sign-in page, only while no companion holds the lock."""
-    from .sign_in import EARLIER_TOKEN, OWNER_FILE, SIGN_IN_FILE, SIGN_IN_PAGE, remove_matching
+    """After ``down``: remove a dead token file and sign-in page, holding the lock so no companion starts meanwhile."""
+    from . import sign_in
 
-    if lock_probe(state) != "free":
-        return []
     removed: list[Path] = []
-    for name, pattern in ((OWNER_FILE, EARLIER_TOKEN), (SIGN_IN_FILE, SIGN_IN_PAGE)):
-        path = state / name
-        if remove_matching(path, pattern):
-            removed.append(path)
+    with _state_lock(state) as answer:
+        if answer != "free":
+            return []
+        for name, pattern in ((sign_in.OWNER_FILE, sign_in.EARLIER_TOKEN), (sign_in.SIGN_IN_FILE, sign_in.SIGN_IN_PAGE)):
+            path = state / name
+            if sign_in.remove_matching(path, pattern):
+                removed.append(path)
     return removed
-
-
-def specifier_values(environ: Mapping[str, str]) -> tuple[str, str, str]:
-    """``HOME``, ``USER`` and ``XDG_RUNTIME_DIR`` as the user manager fills ``%h``, ``%u`` and ``%t``."""
-    import pwd
-
-    entry = pwd.getpwuid(os.getuid())
-    runtime = environ.get("XDG_RUNTIME_DIR", "") or f"/run/user/{os.getuid()}"
-    return entry.pw_dir, entry.pw_name, runtime

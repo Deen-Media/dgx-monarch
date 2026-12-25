@@ -1,13 +1,15 @@
 """A Worker unit rendered for an earlier policy is stale, not foreign.
 
 Every case runs the generated source probe against a private fake HOME. No
-test here starts systemd, contacts a host, or executes a start or stop script.
+test here starts systemd, contacts a host, or executes a start or stop script;
+restart's preflight meets a fake systemctl (``_quiet_user_manager``).
 """
 from __future__ import annotations
 
 import base64
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from dataclasses import replace
@@ -41,7 +43,7 @@ TOKEN = 'u-123456789abc-0123456789abcdef'  # noqa: S105 - fixture release identi
 NEW_TOKEN = 'u-abcdefabcdef-0011223344556677'  # noqa: S105 - fixture release identifier
 SETUP = 's-0123456789abcdef-1'
 SITE_PACKAGES = '/opt/worker/lib/python3.12/site-packages'
-HOST = HostConfig(name='worker', address='tcp://10.0.0.2:26600')
+HOST = HostConfig(name='worker', address='tcp://192.0.2.2:26600')
 BASE = ClusterConfig(hosts=(HOST,), python_bin=sys.executable, transport_security='trusted_fabric')
 KINDS = ('canonical', 'hardened', 'tokenless', 'setup')
 EDITS = {
@@ -100,13 +102,40 @@ def render(kind: str, config: ClusterConfig = BASE, token: str = TOKEN) -> str:
     return text.replace(suffix(config) + '\n', '\n') if kind == 'tokenless' else text
 
 
+@pytest.fixture(autouse=True)
+def _quiet_user_manager(monkeypatch, tmp_path_factory):
+    """An explicit fake systemctl, ahead of the battery's guard, for every script these tests run.
+
+    Restart's preflight runs the start's own checks, which reload the user
+    manager and ask it about the unit. The fake answers the reload with exit 0
+    and the question as a real manager does: ``loaded`` from the unit file
+    while there is one, else ``not-found`` and no file. The scripts run in a
+    shell the lifecycle lock starts, which inherits PATH but no shell function,
+    so the fake is a file first on PATH.
+    """
+    bindir = tmp_path_factory.mktemp('fake-systemctl')
+    (bindir / 'systemctl').write_text('#!/bin/sh\ncase " $* " in *" show "*)\n'
+                                      '  unit="$HOME/.config/systemd/user/dgxm-worker.service"; load=loaded\n'
+                                      '  [ -f "$unit" ] || { load=not-found; unit=; }\n'
+                                      '  printf "LoadState=%s\\nFragmentPath=%s\\nDropInPaths=\\n" "$load" "$unit";;\n'
+                                      'esac\nexit 0\n')
+    (bindir / 'systemctl').chmod(0o700)
+    monkeypatch.setenv('PATH', f"{bindir}:{os.environ['PATH']}")
+
+
 def run(script: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(['bash', '-s'], input=script, text=True, capture_output=True)
 
 
 def probe_only(_config, _host, script, timeout=60):
-    """Run a read-only probe; refuse to execute anything that drives systemd."""
-    assert 'systemctl' not in script, 'a start or stop script reached the test runner'
+    """Run a read-only probe; refuse to execute anything that starts or stops a Worker.
+
+    Restart's preflight runs the start's own checks, which reload the user
+    manager and ask it about the unit; the fake systemctl on PATH answers
+    them (``_quiet_user_manager``).
+    """
+    for verb in ('start', 'stop', 'restart', 'enable', 'disable'):
+        assert f'systemctl --user {verb} ' not in script, 'a start or stop script reached the test runner'
     return run(script)
 
 
@@ -285,7 +314,21 @@ PROBE_ANSWERS = {
     'lock_wrapper': (1, '', 'Traceback (most recent call last):\n  File "<string>", line 22\nRuntimeError: unsafe lock parent\n',
                      'FAILED_LIFECYCLE_LOCK', 'lifecycle lock wrapper failed'),
     'other_exit': (2, '', '', 'FAILED_SOURCE_PROBE', 'exited without a verdict'),
+    # A clean exit whose last line is not the probe's one word is no verdict;
+    # it never reads as PLAIN.
+    'noise_after_word': (0, 'MANAGED\nsomething else\n', '', 'FAILED_SOURCE_PROBE', 'exited without a verdict'),
+    'banner_only': (0, 'Welcome to the host\n', '', 'FAILED_SOURCE_PROBE', 'exited without a verdict'),
+    'empty_clean_exit': (0, '', '', 'FAILED_SOURCE_PROBE', 'exited without a verdict'),
 }
+
+
+@pytest.mark.parametrize(('stdout', 'kind'), [
+    ('Welcome to the host\nMANAGED\n', 'MANAGED'),
+    ('Last login: today\n\nPLAIN\n', 'PLAIN'),
+])
+def test_a_banner_a_shell_prints_before_the_probe_word_changes_nothing(stdout, kind):
+    """A start-up file may print first; the probe's word is last, and only it decides."""
+    assert lifecycle_managed.probe_kind(subprocess.CompletedProcess([], 0, stdout, '')) == kind
 
 
 @pytest.mark.parametrize('case', sorted(PROBE_ANSWERS))
@@ -389,8 +432,8 @@ def test_restart_refuses_any_definite_probe_failure_before_stopping(monkeypatch,
 def _record_lifecycle(monkeypatch, runner=probe_only) -> list[str]:
     events: list[str] = []
     monkeypatch.setattr(lifecycle, 'run_on_host', runner)
-    monkeypatch.setattr(lifecycle, 'down', lambda _config: events.append('down') or True)
-    monkeypatch.setattr(lifecycle, 'up', lambda _config, *, sync: events.append(f'up:{sync}') or True)
+    monkeypatch.setattr(lifecycle, 'down', lambda _config, **_kwargs: events.append('down') or True)
+    monkeypatch.setattr(lifecycle, 'up', lambda _config, *, sync, **_kwargs: events.append(f'up:{sync}') or True)
     monkeypatch.setattr(lifecycle.time, 'sleep', lambda _seconds: None)
     return events
 
@@ -404,8 +447,11 @@ def test_restart_refuses_a_stale_host_before_stopping_any_worker(installed, monk
     out = capsys.readouterr().out
     assert '  worker: POLICY_STALE: ' in out and POLICY_REMEDY in out
     assert out.rstrip().endswith('restart refused before stopping any Worker service')
+    # The package, when restart copies it, goes out before the stop; the start then copies nothing.
+    # A managed release slot needs no copy, so the sync answers at its source check.
+    monkeypatch.setattr(lifecycle, '_is_local', lambda _host: False)
     assert lifecycle.restart(BASE, sync=sync) is True
-    assert events == ['down', f'up:{sync}']
+    assert events == ['down', 'up:False']
 
 
 def test_restart_refuses_a_foreign_unit_before_stopping_any_worker(installed, monkeypatch, capsys):
@@ -418,15 +464,42 @@ def test_restart_refuses_a_foreign_unit_before_stopping_any_worker(installed, mo
 
 
 @pytest.mark.parametrize('answer', [OSError('no route'), subprocess.TimeoutExpired('ssh', 60), 255])
-def test_an_unanswered_source_probe_keeps_the_existing_restart_order(monkeypatch, answer):
+def test_an_unanswered_source_probe_refuses_the_restart_before_any_stop(monkeypatch, capsys, answer):
+    """A host that gives no answer cannot be stopped either: stopping the rest would leave them down."""
     def runner(_config, _host, _script, timeout=60):
         if isinstance(answer, BaseException):
             raise answer
         return subprocess.CompletedProcess([], answer, '', '')
 
     events = _record_lifecycle(monkeypatch, runner)
-    assert lifecycle.restart(BASE, sync=False) is True
-    assert events == ['down', 'up:False']
+    assert lifecycle.restart(BASE, sync=False) is None
+    assert events == []
+    out = capsys.readouterr().out
+    assert 'could not be stopped either' in out
+    assert out.rstrip().endswith('restart refused before stopping any Worker service')
+
+
+@pytest.mark.parametrize('stop', [None, False])
+def test_a_restart_whose_stop_did_not_finish_everywhere_starts_again_what_it_stopped(monkeypatch, capsys, stop):
+    """The reachable Worker is never left down: only the hosts whose loop stopped start again."""
+    second = HostConfig(name='worker-b', address='tcp://192.0.2.3:26600')
+    config = ClusterConfig(hosts=(HOST, second), python_bin=sys.executable, transport_security='trusted_fabric')
+    started: list[tuple[str, ...]] = []
+
+    def down(_config, *, stopped):
+        stopped.append(HOST)
+        return stop
+
+    monkeypatch.setattr(lifecycle_managed, 'restart_preflight', lambda *_a: True)
+    monkeypatch.setattr(lifecycle, 'restart_preflight', lambda *_a: True)
+    monkeypatch.setattr(lifecycle, 'down', down)
+    monkeypatch.setattr(lifecycle, 'up', lambda _config, *, sync, only=None: started.append(
+        tuple(sorted(only)) if only is not None else ('all',)) or True)
+    monkeypatch.setattr(lifecycle.time, 'sleep', lambda _seconds: None)
+
+    assert lifecycle.restart(config, sync=False) is stop
+    assert started == [(HOST.address,)]
+    assert 'starting again the Worker services it stopped or began to stop (worker)' in capsys.readouterr().out
 
 
 def test_up_refuses_a_stale_host_at_its_source_check(installed, monkeypatch, capsys):
@@ -437,9 +510,12 @@ def test_up_refuses_a_stale_host_at_its_source_check(installed, monkeypatch, cap
     monkeypatch.setattr(lifecycle, '_is_local', lambda _host: False)
     monkeypatch.setattr(lifecycle, 'run_on_host', lambda *args, **kwargs: scripts.append(args[2]) or probe_only(*args))
     assert lifecycle.up(EDITS['latent_on'](BASE)) is False
+    # The start's own checks run before the copy and name the stale policy there.
     assert len(scripts) == 1
-    assert 'worker: FAILED (package sync; not started; see the warning above)' in capsys.readouterr().out
-    assert recorder.lines[0].startswith('worker: POLICY_STALE: ')
+    out = capsys.readouterr().out
+    assert '  worker: POLICY_STALE: ' in out and POLICY_REMEDY in out
+    assert 'worker: nothing was copied, stopped or started there' in out
+    assert recorder.lines == []
 
 
 def test_up_without_sync_prints_the_stale_remedy_from_its_start_guard(installed, monkeypatch, capsys):
@@ -455,7 +531,8 @@ def test_up_without_sync_prints_the_stale_remedy_from_its_start_guard(installed,
     monkeypatch.setattr(lifecycle, 'run_on_host', guard_only)
     assert lifecycle.up(edited, sync=False) is False
     out = capsys.readouterr().out
-    assert 'worker: FAILED (tcp://10.0.0.2:26600, nohup)' in out
+    # The guard stops the start before it chooses systemd or nohup, so neither is named.
+    assert 'worker: FAILED (tcp://192.0.2.2:26600)' in out
     assert '    worker: POLICY_STALE: ' in out and POLICY_REMEDY in out and 'stdout:' not in out
 
 
@@ -492,7 +569,7 @@ def test_doctor_reports_the_policy_row_from_the_host_probe(cluster_rig, capsys, 
     stdout = (f'torchmonarch={TORCHMONARCH_PIN} torch=2.test comfy=True nccl_proto=unset\n'
               f'fabric_iface=up rdma_active=2\ndgxm_worker_policy={verdict_line}\n')
     cluster_rig.setattr(doctor, 'run_on_host', lambda *_a, **_kw: subprocess.CompletedProcess([], 0, stdout, ''))
-    rows = doctor._doctor_rows(_config('tcp://10.0.0.1:26600'))
+    rows = doctor._doctor_rows(_config('tcp://192.0.2.1:26600'))
     capsys.readouterr()
     [row] = [row for row in rows if row['name'] == 'h1 worker policy']
     assert row['status'] == status
@@ -534,7 +611,7 @@ def test_a_same_target_verified_update_runs_the_whole_transaction():
     assert ops.events == [
         'resolve:HEAD', f'repo:{TARGET}', 'activity', f'stage:{TARGET}', f'repo:{TARGET}', 'activity',
         'stop', 'activate', 'start_no_sync', 'doctor', 'cluster_smoke', 'readback', 'commit_driver',
-        'finalize', 'cleanup',
+        'finalize', 'retire', 'cleanup',
     ]
 
 

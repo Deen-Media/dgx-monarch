@@ -17,14 +17,13 @@ from typing import Any, cast
 
 from rich.text import Text
 
-from ..studio.presentation import available_memory_status, format_metric
-from .braille import EVENT_STYLES, bar, braille_rows, segmented_bar
+from ..studio.presentation import format_metric
+from .braille import bar, braille_rows
 from .brand import header_layout, measured_activity, supports_unicode
-from .data import Poller, RingStore, event_time
+from .data import Poller, RingStore, save_new_recording
+from .hosts_panel import hosts_text
 from .presentation import (
     THEMES,
-    breakdown_slab,
-    gpu_summary,
     host_bar_cells,
     known_number,
     last_render_facts,
@@ -40,18 +39,24 @@ from .view_helpers import (
     _marker_lane,
     _redraw_panels,
     _series,
+    event_row,
     gate_chip_style,
+    panel_width,
+    plain_notice,
+    summary_row,
+    worker_detail,
 )
 
-# A panel's round border and `padding: 0 1` take four columns, and the summary
-# line starts with one space.
-_SUMMARY_INSET = 5
 
+def _ledger_line(row: dict) -> str:
+    """One gate ledger row for the `l` notice, with the context `dgxm gate list` names;
+    a missing or null field reads `?`."""
+    def field(key: str, empty: str = "?") -> str:
+        value = row.get(key)
+        return empty if value is None else str(value)
 
-def summary_row(text: str, width: int, *, cap: int = 320) -> str:
-    """Fit a dim summary on one panel row; an ASCII "..." marks a cut, never a wrap."""
-    room = max(3, min(cap, width - _SUMMARY_INSET))
-    return text if len(text) <= room else text[:room - 3] + "..."
+    return (f"{field('verdict'):12s} {field('model')} loras={field('loras')} "
+            f"comfy={field('comfy')} {field('time', '')} [{field('context')}]")
 
 
 class DgxmTopApp:
@@ -96,7 +101,7 @@ class DgxmTopApp:
                              else RingStore(interval=self.interval))
                 self.poller = None if self.replay else Poller(
                     driver=poller_args.get("driver", "127.0.0.1:8191"),
-                    config_path=poller_args.get("config_path"))
+                    config_path=poller_args.get("config_path"), interval=self.interval)
                 self.paused = bool(self.replay)
                 # Update run phases live or reconstruct them through the paused
                 # cursor. Replay starts paused.
@@ -108,6 +113,7 @@ class DgxmTopApp:
                 self._polling = False
                 self._view_generation = 0
                 self._last_poll_error: str | None = None
+                self._saving = False  # one `s` save at a time
 
             @property
             def pal(self):
@@ -117,9 +123,14 @@ class DgxmTopApp:
                 return self.ring.at(self.cursor if self.paused else -1)
 
             def view(self) -> RunStory:
-                """Return run phases through the paused cursor, or the live view when running."""
-                return self.story.view(list(self.ring.ticks),
-                                       self.cursor if self.paused else None)
+                """Return run phases through the paused cursor, or the live view when running.
+
+                Only a paused view folds ticks, so only it copies the ring (up to
+                36,000 ticks, at every redraw).
+                """
+                if not self.paused:
+                    return self.story.view([], None)
+                return self.story.view(list(self.ring.ticks), self.cursor)
 
             def compose(self):
                 yield _Panel(id="header", classes="panel")
@@ -160,8 +171,8 @@ class DgxmTopApp:
                         repr_exc = repr(exc)
                         if repr_exc != self._last_poll_error:
                             self._last_poll_error = repr_exc
-                            self.notify(f"poll failed: {exc}", title="poll error",
-                                        severity="error", timeout=10)
+                            plain_notice(self.notify, f"poll failed: {exc}", title="poll error",
+                                         severity="error", timeout=10)
                         tick = self.poller.unknown_tick(type(exc).__name__)
 
                     self.ring.push(tick)
@@ -169,8 +180,8 @@ class DgxmTopApp:
                         try:
                             await asyncio.to_thread(_append_record, self.record, tick)
                         except OSError as exc:
-                            self.notify(
-                                f"recording stopped: {exc}", title="recording error",
+                            plain_notice(
+                                self.notify, f"recording stopped: {exc}", title="recording error",
                                 severity="error", timeout=10,
                             )
                             self.record = None
@@ -191,6 +202,10 @@ class DgxmTopApp:
             def draw_header(self, tick):
                 pal = self.pal
                 text = Text(" DGX MONARCH ", style="bold")
+                config_error = getattr(self.poller, "config_error", None)
+                if config_error:
+                    text.append(" The cluster config could not be read, so only Workers that the driver reports are shown. "
+                                f"Fix it and start dgxm top again: {config_error} ", style=pal["warn"])
                 if tick is None:
                     text.append("  waiting for first sample…", style="dim")
                     return self.brand_header(text, tick)
@@ -205,8 +220,11 @@ class DgxmTopApp:
                 text.append(time.strftime(" %H:%M:%S ", time.localtime(tick["t"])), style="dim")
                 text.append(f" ComfyUI telemetry {tick.get('comfy') or '?'} ", style="dim")
                 text.append(" driver ", style="dim")
-                text.append("●", style=pal["good"] if tick["driver_up"] else pal["bad"])
-                for loop in tick.get("loops", []):
+                text.append("●", style=pal["good"] if tick.get("driver_up") is True else pal["bad"])
+                loops = tick.get("loops")
+                for loop in loops if isinstance(loops, list) else ():
+                    if not isinstance(loop, dict) or not isinstance(loop.get("addr"), str):
+                        continue  # a replayed row of another shape
                     text.append(f"  {_loop_label(loop['addr'])} ", style="dim")
                     symbol, style = _loop_indicator(loop.get("up"), pal)
                     text.append(symbol, style=style)
@@ -222,102 +240,8 @@ class DgxmTopApp:
                 )
 
             def draw_hosts(self, tick):
-                pal = self.pal
-                if not tick or not tick.get("hosts"):
-                    return Text("no host telemetry yet", style="dim")
-                out = Text()
-                width = host_bar_cells(self.size.width)
-                for i, (host, entry) in enumerate(sorted(tick["hosts"].items())):
-                    stats = entry["stats"]
-                    mem = stats.get("mem_gib", {})
-                    # Five used categories sum to MemTotal - MemAvailable.
-                    # Reclaimable cache and the uncolored free remainder split
-                    # MemAvailable, so colored segments + background = MemTotal.
-                    total = mem.get("MemTotal")
-                    if not known_number(total) or total <= 0 or not known_number(mem.get("MemAvailable")):
-                        if i:
-                            out.append("\n")
-                        out.append(f"{host[-4:]:>5s} memory unknown", style=pal["bad"])
-                        continue
-                    avail = mem["MemAvailable"]
-                    anon = mem.get("AnonPages") or 0
-                    cache = (mem.get("Cached") or 0) + (mem.get("Buffers") or 0)
-                    # None when no Worker reports this host (driver-only or local).
-                    wmeta = tick.get("workers", {}).get(host)
-                    slab_gib = breakdown_slab(stats, wmeta)
-                    if slab_gib is None:
-                        if i:
-                            out.append("\n")
-                        out.append(f"{host[-4:]:>5s} total {format_metric(total, 'GiB')} "
-                                   f"avail {format_metric(avail, 'GiB')} · memory breakdown unknown", style="dim")
-                        if stats.get("gpu"):
-                            out.append("\n      " + gpu_summary(stats), style="dim")
-                        continue
-                    # GB10: CUDA allocations are driver-owned pages outside
-                    # AnonPages; the nvidia-smi per-process sum is models+CUDA.
-                    # Capping each later segment by the used memory left absorbs
-                    # any CUDA mapping AnonPages also counts.
-                    used = max(0.0, total - avail)
-                    gpu_mem = min(stats.get("gpu_proc_gib") or 0, used)
-                    # The zero-copy weight slab keeps model bytes in Shmem
-                    # (memfd), which neither the nvidia-smi per-process sum nor
-                    # AnonPages counts; without this segment a slab-resident
-                    # model shows as "other". Worker telemetry gives its size,
-                    # capped by Shmem and by the used memory left.
-                    wmem = (wmeta or {}).get("memory") or {}
-                    slab = min(slab_gib,
-                               mem.get("Shmem") or 0,
-                               max(0.0, used - gpu_mem))
-                    # The retained allocator pool is part of AnonPages and
-                    # outlives a model unload.
-                    pool = min(stats.get("pool_gib") or 0, anon,
-                               used - gpu_mem - slab)
-                    anon_seg = min(anon - pool, used - gpu_mem - slab - pool)
-                    other = used - gpu_mem - slab - pool - anon_seg
-                    memfree = mem.get("MemFree")
-                    reclaim = (max(0.0, avail - memfree) if memfree is not None
-                               else min(avail, max(0.0, cache - (mem.get("Shmem") or 0))))
-                    if i:
-                        out.append("\n")
-                    out.append(f"{host[-4:]:>5s} ", style=f"bold {pal['accent']}")
-                    out.append("[")
-                    for span, style_key in segmented_bar(
-                            [(gpu_mem, pal["model"]), (slab, pal["slab"]),
-                             (pool, pal["pool"]), (anon_seg, pal["anon"]),
-                             (other, pal["other"]), (reclaim, pal["cache"])], total, width):
-                        out.append(span, style=style_key)
-                    out.append("] ")
-                    out.append(f"used {used:5.1f}/{total:.1f} GiB  avail {format_metric(avail, 'GiB')}",
-                               style=pal["good"] if available_memory_status(avail) == "ready" else pal["warn"])
-                    gpu = stats.get("gpu", {})
-                    if gpu:
-                        out.append("\n      " + gpu_summary(stats), style="dim")
-                    mm = wmem
-                    if mm:
-                        out.append("\n      ")
-                        out.append(f"{mm.get('lora_mode', '?')} ", style=pal["accent"])
-                        fb = mm.get("unbake_file_backed_gib")
-                        if fb is not None:
-                            out.append(f"unbake {fb} GiB file-backed  ", style="dim")
-                        fails = mm.get("swap_verify_failures", 0)
-                        out.append(f"verify✓ fails {fails}",
-                                   style=pal["good"] if not fails else f"bold {pal['bad']}")
-                    out.append("\n      ", style="dim")
-                    out.append("█", style=pal["model"])
-                    out.append(f" gpu {gpu_mem:.1f} GiB (models+CUDA)  ", style="dim")
-                    if slab:
-                        out.append("█", style=pal["slab"])
-                        out.append(f" slab {slab:.1f} GiB (model, zero-copy)  ", style="dim")
-                    out.append("█", style=pal["pool"])
-                    out.append(f" pool {pool:.1f} GiB (retained)  ", style="dim")
-                    out.append("█", style=pal["anon"])
-                    out.append(f" anon {anon_seg:.1f} GiB  ", style="dim")
-                    out.append("█", style=pal["other"])
-                    out.append(f" other {other:.1f} GiB  ", style="dim")
-                    out.append("█", style=pal["cache"])
-                    out.append(f" cache {reclaim:.1f} GiB reclaimable  ", style="dim")
-                    out.append(f"free {max(0.0, avail - reclaim):.1f} GiB", style="dim")
-                return out
+                # The panel's body lives in hosts_panel.py, under the module line cap.
+                return hosts_text(tick, self.pal, host_bar_cells(self.size.width))
 
             def draw_rails(self, tick):
                 pal = self.pal
@@ -359,7 +283,12 @@ class DgxmTopApp:
                 render = tick.get("render") or {}
                 out = Text()
                 counts = (tick.get("ledger") or {}).get("combinations") or {}
-                if render.get("active"):
+                if tick.get("driver_up") is False:
+                    # A poll that missed the driver holds no render state: say so, not "idle".
+                    out.append(" driver unobserved ", style=f"{pal['warn']} reverse")
+                    out.append("  this poll did not reach the driver, so whether a render "
+                               "runs is unknown", style="dim")
+                elif render.get("active"):
                     step = render.get("step")
                     steps = render.get("steps")
                     # Distinguish proof, cross-check, and requested renders.
@@ -395,7 +324,7 @@ class DgxmTopApp:
                         out.append(f" {verdict}:{count}", style=gate_chip_style(pal, verdict))
                 diagnostics = tick.get("diagnostics")
                 if isinstance(diagnostics, dict) and isinstance(diagnostics.get("summary"), str):
-                    out.append("\n " + summary_row(diagnostics["summary"], self.size.width), style="dim")
+                    out.append("\n " + summary_row(diagnostics["summary"], panel_width(self, "render")), style="dim")
                 return out
 
             def draw_story(self, tick):
@@ -405,12 +334,12 @@ class DgxmTopApp:
                 styles = {"head": f"bold {pal['accent']} reverse", "cost": pal["accent"],
                           "good": f"bold {pal['good']}", "warn": pal["warn"], "dim": "dim"}
                 out = Text()
-                if self.story.last_error:
-                    return out.append(
-                        f"run story unavailable ({self.story.last_error})",
-                        style=styles["warn"],
-                    )
-                for text, key in story_spans(self.view().story()):
+                view = self.view()
+                # A paused view reads its own fold, so only its own failure blanks it.
+                error = self.story.view_error if self.paused else self.story.last_error
+                if error:
+                    return out.append(f"run story unavailable ({error})", style=styles["warn"])
+                for text, key in story_spans(view.story()):
                     out.append(text, style=styles.get(key, ""))
                 return out
 
@@ -421,17 +350,12 @@ class DgxmTopApp:
                 events: list = []
                 idx = self.cursor if self.paused else -1
                 for t in list(self.ring.ticks)[: len(self.ring.ticks) + idx + 1][-240:]:
-                    events.extend(t.get("events", []))
-                out = Text()
-                for ev in events[-4:]:
-                    ts = time.strftime("%H:%M:%S", time.localtime(event_time(ev)))
-                    kind = ev.get("kind", "?")
-                    body = "  ".join(f"{k}={v}" for k, v in ev.items()
-                                     if k not in ("t", "kind"))
-                    out.append(f"{ts} ", style="dim")
-                    out.append(f"{kind:<10s}", style=EVENT_STYLES.get(kind, pal["accent"]))
-                    out.append(f" {body}\n", style="")
-                return out or Text("no events yet; render something", style="dim")
+                    found = t.get("events") if isinstance(t, dict) else None
+                    events.extend(ev for ev in (found if isinstance(found, list) else ())
+                                  if isinstance(ev, dict))
+                width = panel_width(self, "ticker")
+                rows = [event_row(event, width, pal["accent"]) for event in events[-4:]]
+                return Text("\n").join(rows) or Text("no events yet; render something", style="dim")
 
             def action_pause(self):
                 if self.replay:
@@ -465,25 +389,42 @@ class DgxmTopApp:
                 self.theme_name = names[(names.index(self.theme_name) + 1) % len(names)]
 
             def action_snapshot(self):
-                path = time.strftime("dgxm-top-%Y%m%d-%H%M%S.jsonl")
-                n = self.ring.save(path)
-                self.notify(f"saved {n} ticks to {path}")
+                # Textual ends the app on an action's exception, and an hour of
+                # ticks is a large write. Copy the ring here and write it from a
+                # worker, so the action returns at once and the dashboard keeps
+                # drawing and taking keys; a failed write is a notice. One save
+                # runs at a time, and each writes a file it creates itself.
+                if self._saving:
+                    plain_notice(self.notify, "a save is still running; this press saved nothing",
+                                 title="save", timeout=5)
+                    return
+                self._saving = True
+                stem = time.strftime("dgxm-top-%Y%m%d-%H%M%S")
+                self.run_worker(self._save_snapshot(stem, list(self.ring.ticks)),
+                                group="snapshot", exit_on_error=False)
+
+            async def _save_snapshot(self, stem: str, ticks: list):
+                try:
+                    path, n = await asyncio.to_thread(save_new_recording, stem, ticks)
+                except (OSError, TypeError, ValueError) as exc:
+                    plain_notice(self.notify, f"recording not saved: {exc}", title="save error",
+                                 severity="error", timeout=10)
+                    return
+                finally:
+                    self._saving = False
+                plain_notice(self.notify, f"saved {n} ticks to {path}")
 
             def action_ledger(self):
                 tick = self.current() or {}
-                rows = (tick.get("ledger") or {}).get("latest") or []
-                body = "\n".join(
-                    f"{e.get('verdict', '?'):12s} {e.get('model', '?')} "
-                    f"loras={e.get('loras', '?')} comfy={e.get('comfy', '?')} {e.get('time', '')}"
-                    for e in rows) or "no gate verdicts recorded"
-                self.notify(body, title="gate ledger", timeout=10)
+                ledger = tick.get("ledger") if isinstance(tick, dict) else None
+                rows = ledger.get("latest") if isinstance(ledger, dict) else None
+                body = "\n".join(_ledger_line(row) for row in (rows if isinstance(rows, list) else [])
+                                 if isinstance(row, dict)) or "no gate verdicts recorded"
+                plain_notice(self.notify, body, title="gate ledger", timeout=10)
 
             def action_workers(self):
-                import json as _json
-
                 tick = self.current() or {}
-                body = _json.dumps(tick.get("workers") or {}, indent=1, default=str)[:1500]
-                self.notify(body or "no worker detail", title="workers", timeout=10)
+                plain_notice(self.notify, worker_detail(tick.get("workers")), title="workers", timeout=10)
 
         return _App()
 

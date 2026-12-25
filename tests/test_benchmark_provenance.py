@@ -105,9 +105,11 @@ def test_rdma_qualifier_admission_rejects_wrong_gate_scope(field, value):
 
 
 def test_rdma_qualifier_source_does_not_invent_managed_copy_git_evidence():
+    from dgx_monarch import TORCHMONARCH_PIN
+
     module = _load_rdmabench()
     facts = {"source_manifest_sha256": "b" * 64, "source_sha": None,
-             "source_mode": "managed_copy", "torchmonarch": "0.7.0"}
+             "source_mode": "managed_copy", "torchmonarch": TORCHMONARCH_PIN}
     result = module.check_source(facts, "a" * 40, "b" * 64)
     assert result["source_sha"] is None
     assert result["commit_binding"] == "manifest_to_driver"
@@ -191,8 +193,9 @@ def test_rdma_qualifier_never_stops_with_receiver_ownership(monkeypatch, pending
     procs = SimpleNamespace(stop=lambda _reason: pytest.fail("unsettled owner stopped"))
     monkeypatch.setattr(factory, "owned_spawned_proc", lambda _handoff, _procs: procs)
     handle = SimpleNamespace(sample_leases=leases, abandoned_sample_leases={})
+    renewals = SimpleNamespace(end=lambda: pytest.fail("a run that holds let its actors go"))
     with pytest.raises(module.QualificationRefused):
-        module.stop_owned(procs, object(), handle, pending, poisoned)
+        module.stop_owned(procs, object(), handle, pending, poisoned, renewals)
 
 
 def test_rdma_qualifier_owned_stop_is_confirmed_once_and_preserves_failure(monkeypatch):
@@ -205,10 +208,12 @@ def test_rdma_qualifier_owned_stop_is_confirmed_once_and_preserves_failure(monke
         raise error
     procs = SimpleNamespace(stop=lambda reason: calls.append(reason) or SimpleNamespace(get=get))
     monkeypatch.setattr(factory, "owned_spawned_proc", lambda _handoff, _procs: procs)
+    renewals = SimpleNamespace(end=lambda: calls.append("renewals ended"))
     with pytest.raises(TimeoutError) as raised:
-        module.stop_owned(procs, object(), SimpleNamespace(sample_leases={}, abandoned_sample_leases={}), 0, False)
+        module.stop_owned(procs, object(), SimpleNamespace(sample_leases={}, abandoned_sample_leases={}),
+                          0, False, renewals)
     assert raised.value is error
-    assert calls == ["CPU return qualification complete", {"timeout": 90}]
+    assert calls == ["renewals ended", "CPU return qualification complete", {"timeout": 90}]
 
 
 def test_matrix_provenance_embeds_hash_and_parsed_content(tmp_path):

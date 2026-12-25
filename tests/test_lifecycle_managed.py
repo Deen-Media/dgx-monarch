@@ -9,7 +9,7 @@ import sys
 import pytest
 
 from dgx_monarch.cli import lifecycle, lifecycle_host, lifecycle_systemd
-from dgx_monarch.cli.lifecycle_managed import managed_source_probe, managed_start_guard
+from dgx_monarch.cli.lifecycle_managed import managed_source_probe, managed_start_guard, probe_kind, probe_refusal
 from dgx_monarch.config import ClusterConfig, HostConfig
 
 TOKEN = 'u-123456789abc-0123456789abcdef'  # noqa: S105 - fixture release identifier
@@ -17,7 +17,7 @@ TOKEN = 'u-123456789abc-0123456789abcdef'  # noqa: S105 - fixture release identi
 
 def layout(tmp_path, monkeypatch, *, absolute=False):
     monkeypatch.setenv('HOME', str(tmp_path))
-    host = HostConfig(name='worker', address='tcp://10.0.0.2:26600')
+    host = HostConfig(name='worker', address='tcp://192.0.2.2:26600')
     config = ClusterConfig(hosts=(host,), python_bin=sys.executable)
     base = tmp_path / '.local/share/dgx-monarch'
     site = base / 'releases' / TOKEN / 'site'
@@ -73,7 +73,11 @@ def test_foreign_layout_refused_before_sync(tmp_path, monkeypatch, damage):
         site.rename(base / 'saved')
         site.symlink_to(base / 'saved')
     result = run(managed_source_probe(config, host))
-    assert result.returncode != 0 and result.stdout.strip() == 'FAILED_SOURCE_LAYOUT'
+    # A refusal names what the operator has to remove before its verdict: the
+    # drop-in, or the link that an uninstall leaves when it removes the unit.
+    found = {'dropin': ['FOUND ~/.config/systemd/user/dgxm-worker.service.d/foreign.conf'],
+             'missing': ['FOUND ~/.local/share/dgx-monarch/src']}.get(damage, [])
+    assert result.returncode != 0 and result.stdout.splitlines() == [*found, 'FAILED_SOURCE_LAYOUT']
     monkeypatch.setattr(lifecycle, '_is_local', lambda host: False)
     monkeypatch.setattr(lifecycle, 'run_on_host', lambda c, h, script, timeout=60: run(script))
     assert lifecycle.sync_package(config, host) is False
@@ -90,16 +94,62 @@ def test_managed_start_uses_installed_slot_not_checkout(tmp_path, monkeypatch):
     assert result.returncode != 0 and 'STARTED' not in result.stdout
 
 
+@pytest.fixture
+def linked_home(tmp_path):
+    """A home whose parent folder is a link, as when /home is a link to a data disk."""
+    (tmp_path / 'disk/user').mkdir(parents=True)
+    (tmp_path / 'home').symlink_to(tmp_path / 'disk')
+    return tmp_path / 'home/user'
+
+
+@pytest.mark.parametrize('absolute', [False, True])
+def test_a_home_below_a_linked_folder_keeps_its_release_slot(linked_home, monkeypatch, absolute):
+    config, host, base, site, _unit = layout(linked_home, monkeypatch, absolute=absolute)
+    assert site.resolve() != site  # the layout under test: only a folder above the home is a link
+    result = run(managed_source_probe(config, host))
+    assert (result.returncode, result.stdout.strip()) == (0, 'MANAGED')
+    started = run(managed_start_guard(config, host, '/unrelated/checkout', allow_stale=True)
+                  + '\nprintf "%s" "$DGXM_START_SOURCE"')
+    assert (started.returncode, started.stdout) == (0, str(base / 'src'))
+
+
+@pytest.mark.parametrize('level', ['.local', '.local/share/dgx-monarch', '.local/share/dgx-monarch/releases',
+                                   f'.local/share/dgx-monarch/releases/{TOKEN}',
+                                   f'.local/share/dgx-monarch/releases/{TOKEN}/site'])
+@pytest.mark.parametrize('above', ['plain', 'linked'])
+def test_a_link_from_the_home_down_is_still_refused(tmp_path, linked_home, monkeypatch, above, level):
+    home = linked_home if above == 'linked' else tmp_path / 'disk/user'
+    config, host, _base, _site, _unit = layout(home, monkeypatch)
+    moved = home / 'moved'
+    (home / level).rename(moved)
+    (home / level).symlink_to(moved)
+    result = run(managed_source_probe(config, host))
+    assert (result.returncode, result.stdout.strip()) == (1, 'FAILED_SOURCE_LAYOUT')
+
+
+def test_a_link_left_without_its_unit_is_named_with_a_true_cause(tmp_path, monkeypatch):
+    """dgxm uninstall removes the unit and leaves the link: the next start has to name the link."""
+    config, host, base, _site, unit = layout(tmp_path, monkeypatch)
+    unit.unlink()
+    result = run(managed_source_probe(config, host))
+    refusal = probe_refusal('worker', probe_kind(result), result)
+    assert 'or the link was left behind when its unit was removed;' in refusal
+    assert refusal.endswith('found: ~/.local/share/dgx-monarch/src (remove or move it, then rerun)')
+    # What the text asks for is enough.
+    (base / 'src').unlink()
+    assert run(managed_source_probe(config, host)).stdout.strip() == 'PLAIN'
+
+
 def test_plain_source_is_still_syncable(tmp_path, monkeypatch):
     monkeypatch.setenv('HOME', str(tmp_path))
-    host = HostConfig(name='worker', address='tcp://10.0.0.2:26600')
+    host = HostConfig(name='worker', address='tcp://192.0.2.2:26600')
     config = ClusterConfig(hosts=(host,), python_bin=sys.executable)
     assert run(managed_source_probe(config, host)).stdout.strip() == 'PLAIN'
 
 
 def test_managed_renderer_needs_no_locality(monkeypatch):
     monkeypatch.setattr(lifecycle_systemd, 'is_local', lambda h: pytest.fail('no lookup'))
-    host = HostConfig(name='worker', address='tcp://10.0.0.2:26600')
+    host = HostConfig(name='worker', address='tcp://192.0.2.2:26600')
     text = lifecycle_systemd.systemd_worker_unit(ClusterConfig(), host, managed_source=True, update_token=TOKEN)
     assert text.startswith(f'# dgxm-update-token={TOKEN}\n')
     assert 'ExecStartPre=' in text
@@ -109,7 +159,7 @@ def test_managed_renderer_needs_no_locality(monkeypatch):
 def test_unknown_locality_never_ssh_falls_back(monkeypatch):
     monkeypatch.setattr(lifecycle, '_is_local', lambda h: None)
     monkeypatch.setattr(lifecycle.subprocess, 'run', lambda *a, **kw: pytest.fail('no transport'))
-    host = HostConfig(name='worker', address='tcp://10.0.0.2:26600')
+    host = HostConfig(name='worker', address='tcp://192.0.2.2:26600')
     with pytest.raises(OSError, match='locality'):
         lifecycle.run_on_host(ClusterConfig(), host, 'echo mutation', require_known_locality=True)
     assert lifecycle.sync_package(ClusterConfig(), host) is None
@@ -117,12 +167,12 @@ def test_unknown_locality_never_ssh_falls_back(monkeypatch):
 
 def test_verified_pair_allows_local_but_refuses_other_user_and_aliases(monkeypatch):
     monkeypatch.setattr(lifecycle_host.socket, 'getaddrinfo', lambda *a: [])
-    local = HostConfig(name='local', address='tcp://10.0.0.1:26600')
-    remote = HostConfig(name='remote', address='tcp://10.0.0.2:26600')
+    local = HostConfig(name='local', address='tcp://192.0.2.1:26600')
+    remote = HostConfig(name='remote', address='tcp://192.0.2.2:26600')
     def probe(host):
         return host.name == 'local'
     assert lifecycle_host.remote_colocation_error((local, remote), probe) is None
-    alias = HostConfig(name='alias', address='tcp://10.0.0.2:26601')
+    alias = HostConfig(name='alias', address='tcp://192.0.2.2:26601')
     assert 'duplicate' in lifecycle_host.remote_colocation_error((remote, alias), probe)
     other = HostConfig(name='local', address=local.address, ssh_user=pwd.getpwuid(os.geteuid()).pw_name + '-other')
     assert 'different SSH user' in lifecycle_host.remote_colocation_error((other, remote), probe)
@@ -164,11 +214,11 @@ def test_setup_slot_is_authenticated(tmp_path, monkeypatch):
 
 
 def test_unknown_aliases_and_multiple_local_hosts_are_refused(monkeypatch):
-    first = HostConfig(name='first', address='tcp://10.0.0.1:26600')
-    second = HostConfig(name='second', address='tcp://10.0.0.2:26600')
+    first = HostConfig(name='first', address='tcp://192.0.2.1:26600')
+    second = HostConfig(name='second', address='tcp://192.0.2.2:26600')
     assert 'definite' in lifecycle_host.remote_colocation_error((first, second), lambda h: None)
     assert 'duplicate' in lifecycle_host.remote_colocation_error((first, second), lambda h: True)
-    monkeypatch.setattr(lifecycle_host.socket, 'getaddrinfo', lambda *a: [(0, 0, 0, '', ('10.2.3.4', 0))])
+    monkeypatch.setattr(lifecycle_host.socket, 'getaddrinfo', lambda *a: [(0, 0, 0, '', ('198.51.100.4', 0))])
     assert 'duplicate' in lifecycle_host.remote_colocation_error((first, second), lambda h: False)
 
 
@@ -185,6 +235,7 @@ def test_ordinary_up_keeps_release_slot(tmp_path, monkeypatch):
         assert 'DGXM_START_SOURCE=' in script
         return subprocess.CompletedProcess([], 0, 'STARTED_SYSTEMD\n', '')
     monkeypatch.setattr(lifecycle, 'run_on_host', runner)
+    monkeypatch.setattr(lifecycle, 'start_check_refusal', lambda *_a, **_k: None)  # the start may go on
     monkeypatch.setattr(lifecycle.actor_sweep, 'report_result', lambda *a: True)
     assert lifecycle.up(config) is True
     assert len(scripts) == 2
@@ -237,7 +288,24 @@ def test_local_setup_external_checkout_remains_usable(tmp_path, monkeypatch):
     assert (package / '__init__.py').read_text() == '# fixture\n'
 
 
-@pytest.mark.parametrize('damage', ['record', 'inode', 'unit', 'link', 'missing', 'symlink_record'])
+def test_local_setup_external_checkout_survives_a_disk_that_got_another_device_number(tmp_path, monkeypatch):
+    """NFS and btrfs number a mount when it is made, so the numbers setup recorded can differ after a reboot."""
+    import json
+
+    config, host, _package, _unit, txn = external_setup_layout(tmp_path, monkeypatch)
+    renumbered = 0
+    for name in ('transaction.json', 'verified.json'):
+        record = json.loads((txn / name).read_text())
+        for key in [key for key in record if key.endswith('_dev')]:
+            record[key] += 1
+            renumbered += 1
+        (txn / name).write_text(json.dumps(record))
+    assert renumbered == 4
+    result = run(managed_source_probe(config, host))
+    assert (result.returncode, result.stdout.strip()) == (0, 'MANAGED')
+
+
+@pytest.mark.parametrize('damage', ['record', 'inode', 'transaction', 'unit', 'link', 'missing', 'symlink_record'])
 def test_local_setup_external_checkout_needs_exact_proof(tmp_path, monkeypatch, damage):
     import json
 
@@ -249,6 +317,11 @@ def test_local_setup_external_checkout_needs_exact_proof(tmp_path, monkeypatch, 
     elif damage == 'inode':
         package.rename(package.with_name('old_package'))
         package.mkdir(mode=0o700)
+    elif damage == 'transaction':
+        old = txn.rename(txn.with_name('old_transaction'))
+        txn.mkdir(mode=0o700)
+        for name in ('transaction.json', 'verified.json'):
+            (old / name).rename(txn / name)
     elif damage == 'unit':
         unit.write_text(unit.read_text().replace('RestartSec=3', 'RestartSec=4'))
     elif damage == 'link':
@@ -287,11 +360,12 @@ def test_managed_ownership_private_primary_group_only(
     import stat
     from types import SimpleNamespace
 
-    host = HostConfig(name='worker', address='tcp://10.0.0.2:26600')
+    host = HostConfig(name='worker', address='tcp://192.0.2.2:26600')
     script = managed_source_probe(ClusterConfig(python_bin=sys.executable), host)
     code = shlex.split(script.partition(' -c ')[2])[0]
     namespace = {}
     exec(compile(code.partition('try: verdict()')[0], '<fixture ownership probe>', 'exec'), namespace)  # noqa: S102 - definitions from our generated probe
+    namespace['has_access_list'] = lambda _where: False  # these fake paths carry no access list
     users = [SimpleNamespace(pw_uid=1000, pw_gid=1000)]
     if other_primary:
         users.append(SimpleNamespace(pw_uid=1001, pw_gid=1000))
@@ -339,7 +413,7 @@ def test_strict_managed_directory_needs_no_group_lookup():
     import stat
     from types import SimpleNamespace
 
-    host = HostConfig(name='worker', address='tcp://10.0.0.2:26600')
+    host = HostConfig(name='worker', address='tcp://192.0.2.2:26600')
     script = managed_source_probe(ClusterConfig(python_bin=sys.executable), host)
     code = shlex.split(script.partition(' -c ')[2])[0]
     namespace = {}

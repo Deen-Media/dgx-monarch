@@ -17,19 +17,26 @@ from pathlib import Path
 
 from dgx_monarch.adapters import ADAPTERS as ADAPTER_CLASSES
 from dgx_monarch.adapters.detect import model_base_touchpoints
+from dgx_monarch.comfy_forward_contracts import STOCK_FORMS
 from dgx_monarch.comfy_surface import TOUCHPOINTS
 
 ADAPTERS = Path(__file__).resolve().parents[1] / "src" / "dgx_monarch" / "adapters"
 
 # Adapter.matches reaches model_base classes through ``getattr(model_base, name)``,
 # where AST cannot see the member. assert_comfy_surface resolves those names at
-# run time from each adapter's class tuples (model_base_touchpoints).
-_MODULES_WITH_DYNAMIC_MEMBER_COVERAGE = frozenset({"comfy.model_base"})
+# run time from each adapter's class tuples (model_base_touchpoints). An adapter
+# that follows a stock form hands the module to select_stock_form, which reads
+# each form's marker with ``hasattr``; assert_comfy_surface resolves the markers
+# and every name of the form a tree holds (STOCK_FORMS).
+_MODULES_WITH_DYNAMIC_MEMBER_COVERAGE = frozenset(
+    {"comfy.model_base", *(form.marker.module for form in STOCK_FORMS)})
 
 
 def _declared() -> frozenset[tuple[str, str]]:
     return frozenset(
         [(touchpoint.module, touchpoint.attribute) for touchpoint in TOUCHPOINTS]
+        + [(touchpoint.module, touchpoint.attribute)
+           for form in STOCK_FORMS for touchpoint in (form.marker, *form.touchpoints)]
         + [
             ("comfy.model_base", name)
             for name in model_base_touchpoints(ADAPTER_CLASSES)
@@ -125,7 +132,9 @@ def test_every_adapter_comfy_import_is_a_declared_touchpoint():
 
             if not isinstance(node, ast.ImportFrom):
                 continue
-            if not node.module or not node.module.startswith("comfy"):
+            # A relative import (``from ..comfy_forward_contracts import``) is this
+            # package's own module, never ComfyUI's.
+            if node.level or not node.module or not node.module.startswith("comfy"):
                 continue
             for alias in node.names:
                 imported = f"{node.module}.{alias.name}"

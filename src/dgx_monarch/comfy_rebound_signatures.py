@@ -86,6 +86,15 @@ def _rebound(
     )
 
 
+# The new text-free variant made context and y optional together on this
+# shared method. Only its two complete default lists are compatible.
+KANDINSKY_CFG = _rebound(
+    "comfy.ldm.kandinsky5.model", "Kandinsky5._forward", ("kandinsky5",),
+    ("cfg-pad",), "self x timestep context y time_dim_replace transformer_options", 5,
+    variadic_keyword="kwargs",
+)
+
+
 # Two paths share another path's implementation today: ChromaRadiance inherits
 # Chroma's forward_orig and SCAIL2 inherits SCAIL's. ChromaRadiance's `_forward`
 # is its own override. Every path stays explicit so a future subclass override
@@ -94,6 +103,11 @@ REBOUND_METHOD_CONTRACTS: tuple[ReboundMethodContract, ...] = (
     _rebound(
         "comfy.ldm.anima.model", "Anima._forward", ("anima",), ("usp",),
         "self x timesteps context fps padding_mask", 4, variadic_keyword="kwargs",
+    ),
+    # Anima's text bind wraps this one as FLUX.3's wraps Flux3.extra_conds.
+    _rebound(
+        "comfy.model_base", "Anima.extra_conds", ("anima",), ("conds",),
+        "self", 1, variadic_keyword="kwargs",
     ),
     _rebound(
         "comfy.ldm.boogu.model", "BooguTransformer2DModel.forward", ("boogu",),
@@ -183,14 +197,14 @@ REBOUND_METHOD_CONTRACTS: tuple[ReboundMethodContract, ...] = (
         ("usp",), "self x timestep context y freqs freqs_text transformer_options", 7,
         variadic_keyword="kwargs",
     ),
-    _rebound(
-        "comfy.ldm.kandinsky5.model", "Kandinsky5._forward", ("kandinsky5",),
-        ("cfg-pad",), "self x timestep context y time_dim_replace transformer_options", 5,
-        variadic_keyword="kwargs",
-    ),
+    KANDINSKY_CFG,
     _rebound(
         "comfy.ldm.kandinsky5.model", "SelfAttention.forward", ("kandinsky5",),
         ("usp-self-attention",), "self x freqs transformer_options", 3,
+    ),
+    _rebound(
+        "comfy.ldm.kandinsky5.model", "FeedForward.forward", ("kandinsky5",),
+        ("usp-feed-forward",), "self x", 2,
     ),
     _rebound(
         "comfy.ldm.krea2.model", "SingleStreamDiT._forward", ("krea2",),
@@ -230,17 +244,32 @@ REBOUND_METHOD_CONTRACTS: tuple[ReboundMethodContract, ...] = (
         variadic_keyword="kwargs",
         optional_trailing=("denoise_mask", "audio_denoise_mask"),
     ),
+    # MiniMax-H3-Image (ComfyUI 0.45.0) takes no mask parameter; a mask lands
+    # in **kwargs and stock ignores it, as the bound forward does.
+    _rebound(
+        "comfy.ldm.minimax.model", "MiniMaxH3ImageModel._forward", ("minimax_h3_image",),
+        ("usp",), "self x timestep context transformer_options minimax_payload", 4,
+        variadic_keyword="kwargs",
+    ),
+    # Both MiniMax H3 models run this block. The bound forward cuts an NVFP4
+    # MLP where stock cuts the whole stream and calls this one otherwise.
+    _rebound(
+        "comfy.ldm.minimax.model", "DiTBlock.forward", ("minimax_h3", "minimax_h3_image"),
+        ("usp-block",), "self x t_emb mod_segments rope_freqs transformer_options attention", 5,
+    ),
     _rebound(
         "comfy.ldm.omnigen.omnigen2", "OmniGen2Transformer2DModel.forward", ("omnigen2",),
         ("usp",),
         "self x timesteps context num_tokens ref_latents attention_mask transformer_options", 5,
         variadic_keyword="kwargs",
     ),
+    # ComfyUI 7f20a415 (0.48.0) added ref_latents for Ideogram 4.6; the bound
+    # forward takes them on that tree, and the older tree never passes them.
     _rebound(
         "comfy.ldm.ideogram4.model", "Ideogram4Transformer2DModel._forward",
         ("ideogram4",), ("usp",),
         "self x timesteps context attention_mask transformer_options", 3,
-        variadic_keyword="kwargs",
+        variadic_keyword="kwargs", optional_trailing=("ref_latents",),
     ),
     _rebound(
         "comfy.ldm.pixeldit.model", "PixDiT_T2I._forward", ("pixeldit_comfy",),
@@ -280,6 +309,12 @@ REBOUND_METHOD_CONTRACTS: tuple[ReboundMethodContract, ...] = (
         "self x timesteps context ref_latents image_slots transformer_options",
         4, variadic_keyword="kwargs", optional_trailing=("prefix_cache",),
     ),
+    # Every topology: the ranks of a call take one answer (adapters/qwen_image21_cache_agreement.py).
+    _rebound(
+        "comfy.ldm.qwen_image21.model", "QwenImage21Transformer2DModel.select_prefix_cache",
+        ("qwen_image21",), ("prefix-cache",),
+        "self key cache_bytes device options", 5,
+    ),
     _rebound(
         "comfy.ldm.wan.model", "WanModel.forward_orig", ("wan",), ("usp",),
         "self x t context clip_fea freqs transformer_options", 4,
@@ -289,6 +324,27 @@ REBOUND_METHOD_CONTRACTS: tuple[ReboundMethodContract, ...] = (
         "comfy.ldm.wan.model", "WanSelfAttention.forward",
         ("wan", "wan_scail", "wan_dancer"), ("usp-self-attention",),
         "self x freqs transformer_options", 3,
+    ),
+    # The video's own latent frame count is read where _forward receives the
+    # latent, before time_dim_concat joins it (adapters/wan_family.video_frames).
+    _rebound(
+        "comfy.ldm.wan.model", "WanModel._forward", ("wan",), ("usp:video-frames",),
+        "self x timestep context clip_fea time_dim_concat transformer_options", 4,
+        variadic_keyword="kwargs",
+    ),
+    _rebound(
+        "comfy.ldm.wan.model", "SCAILWanModel._forward", ("wan_scail",),
+        ("usp:video-frames",),
+        "self x timestep context clip_fea time_dim_concat transformer_options pose_latents "
+        "ref_mask_latents sam_latents",
+        4, variadic_keyword="kwargs",
+    ),
+    _rebound(
+        "comfy.ldm.wan.model", "SCAIL2WanModel._forward", ("wan_scail",),
+        ("usp:video-frames-inherited",),
+        "self x timestep context clip_fea time_dim_concat transformer_options pose_latents "
+        "ref_mask_latents sam_latents",
+        4, variadic_keyword="kwargs",
     ),
     _rebound(
         "comfy.ldm.wan.model", "SCAILWanModel.forward_orig", ("wan_scail",),

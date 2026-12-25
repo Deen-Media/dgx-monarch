@@ -254,7 +254,7 @@ def test_the_tracker_tick_judges_temps_against_its_own_proc_root(tmp_path):
     held = state / f"{_LEDGER}.{beyond}.400.1.tmp"
     held.write_text("{}")
 
-    actor_ledger.tick("tcp://10.0.0.1:26600", loop_pid=100, proc_root=str(proc_root),
+    actor_ledger.tick("tcp://192.0.2.1:26600", loop_pid=100, proc_root=str(proc_root),
                       path=str(state / _LEDGER), now=1000.0)
 
     assert not gone.exists()
@@ -274,7 +274,7 @@ def test_the_pruner_judges_temps_against_its_own_proc_root(tmp_path):
     # One row for a process the synthetic root does not hold, so the pruner
     # has a row to drop and writes.
     ledger["actors"] = [{
-        "pid": 300, "starttime": 1, "address": "tcp://10.0.0.1:26600",
+        "pid": 300, "starttime": 1, "address": "tcp://192.0.2.1:26600",
         "loop_pid": 100, "loop_starttime": 500, "marker": "cmdline",
         "first_seen": 1.0, "last_seen": 2.0, "orphan_since": None,
     }]

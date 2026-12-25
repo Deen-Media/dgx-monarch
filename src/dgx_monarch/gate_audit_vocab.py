@@ -46,12 +46,14 @@ KIND_GUARDS: dict[str, frozenset[str]] = {
         "driver_footprint_preflight",
         "loader_footprint_preflight",
         "partial_load_divergence",
-        # None of the three below is waivable, so no waiver row cites them.
+        # None of the five below is waivable, so no waiver row cites them.
         # They are listed because check_guard must accept every refusal.GUARDS
         # entry under the kind it declares (tests/test_refusal_classes.py).
         "slab_load_preflight",
         "cross_rank_capacity",
         "slab_lora_bake_preflight",
+        "gpu_context_memory",
+        "pair_backup_room",
     }),
     "auto-rescue-standing": frozenset(),
     "waive-preflight:activation_footprint": frozenset({"activation_footprint_preflight"}),
@@ -72,7 +74,7 @@ KIND_GUARD_PREFIXES: dict[str, str] = {
     "waive-known-wrong:sol-attn": "sol_attn",
     "waive-known-wrong:shard-quant": "shard_quant_scale",
 }
-_SCOPE_RE = re.compile(r"^[a-z0-9_]+$")
+_SCOPE_RE = re.compile(r"[a-z0-9_]+")  # fullmatch only: "$" passes a final newline
 
 ACTIONS = frozenset({"grant", "use", "revoke"})
 CONSENT_SOURCES = frozenset({"panel", "env", "auto_rescue", "cli", "studio"})
@@ -105,7 +107,7 @@ CERTIFICATE_WIRE_KEYS = (
 # Opens the tail ``gate_audit_evidence.measured_tag`` appends to a refusal.
 MEASURED_TAG_PREFIX = "[dgxm:measured "
 
-_HEX_RE = re.compile(r"^[0-9a-f]+$")
+_HEX_RE = re.compile(r"[0-9a-f]+")  # fullmatch only, as _SCOPE_RE
 
 
 class GateAuditError(RuntimeError):
@@ -113,11 +115,40 @@ class GateAuditError(RuntimeError):
 
 
 class WaiverNotAuditedError(GateAuditError):
-    """A grant's audit row was not written; the panel refuses that grant.
+    """A grant's audit row was not written, or not durably (the row is in the
+    ledger, but its name may not survive a power cut); the panel refuses that grant.
 
     A standing or environment bypass still applies, and
-    ``audit_non_memo_grant`` logs the failure.
+    ``audit_non_memo_grant`` logs the failure. ``row_in_ledger`` is True when
+    the row is in the ledger and only its directory sync failed.
     """
+
+    def __init__(self, message: str, *, row_in_ledger: bool = False) -> None:
+        super().__init__(message)
+        self.row_in_ledger = row_in_ledger
+
+
+def unsynced_words(row: str, outcome: str = "") -> str:
+    """What a caller says of a row that is in the ledger but whose directory did
+    not sync (``NAME_NOT_DURABLE``): ``row`` names it, ``outcome`` says what was
+    therefore not done."""
+    return (f"{row} is in the identity-gate ledger and readers read it, but the ledger's directory did "
+            f"not sync, so the row may not survive a power cut{outcome}; check the disk that holds the "
+            "ComfyUI output directory")
+
+
+def revoke_row_words(granted: str, *, in_ledger: bool) -> str:
+    """The sentence a revoke that took effect adds when its audit row is not durable.
+
+    ``granted`` names what the ledger may still show as granted. ``in_ledger``:
+    the row is in the ledger and only its directory did not sync
+    (``NAME_NOT_DURABLE``); otherwise it was not written, though a row whose own
+    fsync failed may still be in the file, hence "may"."""
+    if in_ledger:
+        return unsynced_words("Its revoke row") + "."
+    return (f"Its revoke could not be recorded in the identity-gate ledger, so the ledger may still show "
+            f"{granted} as granted. The ComfyUI log says why; check that the ComfyUI output directory is "
+            "there and writable.")
 
 
 def new_consent_id() -> str:
@@ -170,7 +201,7 @@ def check_text(value: object, field: str, *, limit: int | None = None) -> str:
 
 def check_hex(value: object, field: str, length: int) -> str:
     text = check_text(value, field)
-    if len(text) != length or not _HEX_RE.match(text):
+    if len(text) != length or not _HEX_RE.fullmatch(text):
         raise ValueError(f"{field} must be {length} lowercase hex characters")
     return text
 
@@ -195,8 +226,8 @@ def check_guard(kind: str, guard: object) -> str | None:
     prefix = KIND_GUARD_PREFIXES.get(kind)
     if prefix is not None:
         text = check_text(guard, "target_guard")
-        base, _, scope = text.partition(":")
-        if base != prefix or (scope and not _SCOPE_RE.match(scope)):
+        base, colon, scope = text.partition(":")
+        if base != prefix or (colon and not _SCOPE_RE.fullmatch(scope)):
             raise ValueError(
                 f"target_guard for {kind} must be {prefix!r} or {prefix}:<scope>, got {text!r}")
         return text

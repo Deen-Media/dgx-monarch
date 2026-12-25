@@ -58,7 +58,7 @@ def test_every_shipped_tau_parses_to_its_own_value():
 
 
 def test_the_validated_tau_set_ships_empty_and_grants_nothing():
-    """The VALIDATED_ULYSSES_FOLDS shape: an allow-list that admits nobody."""
+    """The VALIDATED_ULYSSES_FOLDS shape: an allow-list; this one admits nobody."""
     assert dict(sol.SOL_VALIDATED_TAUS) == {}
     assert not sol.tau_is_vouched("minimax_h3", 1.0)
     with pytest.raises(TypeError):  # read-only, unlike the plain-dict fold table
@@ -312,6 +312,36 @@ def test_the_outer_surface_refuses_what_the_kernel_cannot_express(kwargs, fragme
     with pytest.raises(UnsupportedModelError) as excinfo:
         guards.CallPreflight(2).surface(*call.values())
     assert fragment in str(excinfo.value)
+
+
+def _effective_or_not(mask):
+    """The shared kernel with sol-attn's own surface check in front of a stand-in kernel."""
+    from dgx_monarch.adapters.base import _make_usp_attention_callable
+
+    ran = []
+
+    def kernel(_group, q, k, v):
+        ran.append(q.shape)
+        return torch.zeros_like(q)
+
+    dispatch = _make_usp_attention_callable(kernel, surface_validator=guards.CallPreflight(2).surface)
+    q = torch.randn(1, 4, 8)
+    dispatch(q, q, q, 2, mask=mask)
+    return ran
+
+
+@pytest.mark.parametrize("mask", [torch.ones(1, 1, 4, 4, dtype=torch.bool), torch.zeros(1, 1, 4, 4)],
+                         ids=["all-true", "all-zero"])
+def test_a_mask_that_hides_nothing_is_dropped_before_the_surface_check(mask):
+    """A mask that changes no logit is dropped exactly, as for every other kernel, so the
+    surface check never calls it effective; an effective one still refuses there."""
+    assert _effective_or_not(mask)
+    hiding = torch.ones(1, 1, 4, 4, dtype=torch.bool)
+    hiding[..., -1] = False
+    with pytest.raises(UnsupportedModelError, match="carries an effective one"):
+        _effective_or_not(hiding)
+    with pytest.raises(UnsupportedModelError, match="carries an effective one"):
+        _effective_or_not(torch.full((1, 1, 4, 4), -1.0))
 
 
 @pytest.mark.parametrize("tensors,fragment", [
@@ -579,6 +609,27 @@ def test_the_driver_refuses_before_dispatch_when_one_rank_lacks_the_package():
     assert "strands its peers" in message
 
 
+def test_the_missing_package_refusal_names_the_python_and_the_reset_that_clears_it():
+    """The answer dates from the Workers' last setup, so an install alone brings the same refusal back."""
+    from dgx_monarch.nodes import render_preflight
+
+    model = types.SimpleNamespace(unet_name="x.safetensors")
+    topo = types.SimpleNamespace(ulysses=2, ring=1)
+    attached = types.SimpleNamespace(worker_capabilities=[
+        {"host": "box-a", "rank": 0, "sol_attn": True}, {"host": "box-b", "rank": 1, "sol_attn": False}])
+    with pytest.raises(UnsupportedModelError) as excinfo:
+        render_preflight.preflight_sol_attention(model, topo, "SOL_ATTN_TAU1.0", attached)
+    message = str(excinfo.value)
+    assert "missing on box-b, as the Workers reported at their last setup" in message
+    install = message.index(guards.SOL_INSTALL_SPEC)
+    assert message.index("the Python that each named box's Worker runs") < install
+    assert install < message.index("then click Reset attached mesh in the DGX Monarch panel or restart ComfyUI")
+    assert "docs/TROUBLESHOOTING.md #84" in message
+    # What either step leaves the driver with: a handle whose Workers have not reported yet.
+    render_preflight.preflight_sol_attention(
+        model, topo, "SOL_ATTN_TAU1.0", types.SimpleNamespace(worker_capabilities=None))
+
+
 def test_the_driver_preflight_ignores_every_other_kernel():
     from dgx_monarch.nodes import render_preflight
 
@@ -700,9 +751,9 @@ def test_the_family_scoped_guard_belongs_to_the_kind():
 
 
 def test_a_render_without_a_grant_refuses_and_offers_the_card(monkeypatch):
-    monkeypatch.setattr(accuracy_waiver, "waived", lambda _guard: False)
+    monkeypatch.setattr(accuracy_waiver, "waived", lambda _guard, **_kw: False)
     with pytest.raises(UnsupportedModelError) as excinfo:
-        sol._assert_waived("minimax_h3")
+        sol._assert_waived("minimax_h3", 1.0)
     message = str(excinfo.value)
     assert "[dgxm:K guard=sol_attn:minimax_h3 waivable=1]" in message
     assert "NOT identity preserving" in message
@@ -713,9 +764,9 @@ def test_a_render_without_a_grant_refuses_and_offers_the_card(monkeypatch):
 def test_a_granted_waiver_lets_the_render_proceed(monkeypatch):
     seen = []
     monkeypatch.setattr(accuracy_waiver, "waived",
-                        lambda guard: seen.append(guard) or True)
-    sol._assert_waived("minimax_h3")
-    assert seen == ["sol_attn:minimax_h3"]
+                        lambda guard, **kw: seen.append((guard, kw.get("kernel"))) or True)
+    sol._assert_waived("minimax_h3", 1.0)
+    assert seen == [("sol_attn:minimax_h3", "widget:sol_attn:tau=1.0")]
 
 
 def test_the_waiver_is_checked_on_every_call_not_once_per_build():
@@ -749,12 +800,14 @@ def test_a_typed_refusal_never_keeps_the_previous_kernel():
 
 
 def test_configure_never_swallows_a_typed_sol_refusal(monkeypatch):
-    """The swallow path keeps the previous kernel; a typed refusal must not.
+    """A typed refusal from a kernel's build reaches the caller unchanged.
 
-    A same-generation kernel that fails to build may keep what is running. A
-    refusal is an answer about this render, and the driver has already stamped
-    its capability context with the kernel it asked for, so keeping flash under
-    a sol name would render one kernel's math under another kernel's vouch.
+    No build failure keeps the previous kernel under the new name: an untyped
+    one refuses class P (attention_dispatch), and a typed refusal passes as it
+    is. A refusal is an answer about this render, and the driver has already
+    stamped its capability context with the kernel it asked for, so keeping
+    flash under a sol name would render one kernel's math under another
+    kernel's vouch. The dispatch in place stays as it was, never relabelled.
     """
     from dgx_monarch.actor import attention_dispatch as dispatch_mod
 
@@ -807,17 +860,22 @@ def test_the_auto_gate_returns_no_ceremony_and_writes_no_row():
 
 
 def test_an_aborted_ceremony_on_this_guard_leaves_both_levers_alone():
-    """Mirrors the class-U rescue exemption: one named guard, read from the tag."""
-    text = (SRC / "nodes/gate_ceremony.py").read_text()
-    assert "is_sol_waiver_refusal(exc)" in text
-    assert "not fsdp_proof_scope and not sol_waiver_abort" in text
+    """Mirrors the class-U rescue exemption: one named guard, read from the tag.
+
+    The residency abort moved to nodes/gate_retest.py for gate_ceremony's line
+    limit; the ceremony hands it every non-FSDP abort."""
+    text = (SRC / "nodes/gate_retest.py").read_text()
+    assert "if is_sol_waiver_refusal(exc):" in text
+    assert text.index("if is_sol_waiver_refusal(exc):") < text.index('runtime["_force_stock_quarantine"]')
+    assert "elif not fsdp_proof_scope:\n            ceremony_error = gate_retest.settle_residency_abort(" in (
+        SRC / "nodes/gate_ceremony.py").read_text()
 
 
 def test_the_abort_exemption_reads_the_tag_not_the_message():
     from dgx_monarch.adapters.base import UnsupportedModelError as Refusal
 
     with pytest.raises(Refusal) as raised:
-        sol._assert_waived("minimax_h3")
+        sol._assert_waived("minimax_h3", 1.0)
     assert sol.is_sol_waiver_refusal(Exception(str(raised.value)))
     # A ring-pad refusal is someone else's guard and claims nothing here.
     from dgx_monarch.adapters import base

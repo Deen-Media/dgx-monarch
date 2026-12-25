@@ -21,6 +21,7 @@
     "cancel_requested": "degraded",
     "cancelled": "degraded",
     "failed": "blocked",
+    "lost": "blocked",
     "queued": "rendering",
     "running": "rendering",
     "submitting": "rendering",

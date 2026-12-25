@@ -70,6 +70,10 @@ def _page(store: Store, kind: str, query: dict[str, Any]) -> dict[str, Any]:
             path = "$.search_text" if key == "q" else "$.model_ids"
             if kind == "jobs":
                 path = "$.submission" if key == "q" else "$.submission.model_identities"
+            if path != "$.search_text":
+                # An object or an array extracts as the JSON text the store wrote, where quotes,
+                # backslashes and letters outside ASCII are escaped, so the value is escaped alike.
+                value = canonical(value)[1:-1]
             clauses.append(f"instr(lower(COALESCE(json_extract(document,'{path}'),'')),lower(?))>0")
             params.append(value)
     direction, op = ("DESC", "<") if order == "newest" else ("ASC", ">")

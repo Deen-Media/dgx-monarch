@@ -67,9 +67,10 @@ test('errorText hides only the not-running refusal and names a refused link', ()
 });
 
 test('sourceText names the setting and the config file the command came from', () => {
+  // The companion names driver_service for both, so with a config the unit may be the option's.
   assert.equal(
     sourceText('driver_service', CONFIG, 'systemctl --user start comfyui-driver.service'),
-    `From the driver_service setting in ${CONFIG}. If it fails, read: journalctl --user -u comfyui-driver.service -n 50`,
+    `From driver_service in ${CONFIG}, or from the --driver-service option this Studio started with. If it fails, read: journalctl --user -u comfyui-driver.service -n 50`,
   );
   // A companion started by hand with --driver-service has no config to name.
   assert.equal(

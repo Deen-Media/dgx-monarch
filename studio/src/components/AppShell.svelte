@@ -5,7 +5,7 @@
   import type { ChangeDraft } from '../contracts';
   import { navigation } from '../navigation';
   import ProjectSelect from './ProjectSelect.svelte';
-  import monarchMark from '../../../web/brand/monarch-small-dark.svg?url&inline';
+  import monarchMark from '../../../web/js/brand/monarch-small-dark.svg?url&inline';
   let {
     connection,
     draft,
@@ -40,7 +40,14 @@
 </script>
 
 <div class="app-shell" class:presentation style:--control-width={`${width}px`}>
-  {#if !presentation}<aside class="nav-rail" aria-label="Primary navigation">
+  {#if !presentation}<!-- A browser leaves a focused button that is partly in view where it is; on a narrow window the bar
+    scrolls sideways, so bring the whole button into view. -->
+    <aside
+      class="nav-rail"
+      aria-label="Primary navigation"
+      onfocusin={(e) =>
+        (e.target as HTMLElement).scrollIntoView({ block: 'nearest', inline: 'nearest' })}
+    >
       <a
         class="brand-mark"
         href="#workspace"
@@ -92,7 +99,7 @@
       {#if !presentation}<div class="context-select">
           <ProjectSelect
             client={connection.client}
-            summaries={connection.snapshot.records.projects ?? []}
+            snapshot={connection.snapshot}
             value={draft.project_id}
             label="Active project"
             compact

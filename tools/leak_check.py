@@ -4,23 +4,28 @@
 The checker reads the working-tree copy of every path ``git ls-files`` lists, so
 uncommitted edits are scanned and untracked files are not. It does not inspect
 index blobs, skip binary files, or print the matched value: CI diagnostics
-identify only the path, line, column, and rule. A second pass reports digests
-of private home paths; ``PATH_DIGEST_RULE`` explains its reach.
+identify only the path, line, column, and rule. The scan includes the bytes
+on disk and gzip streams starting at the file or at a member's output
+boundary. Unreadable streams, more than three layers or more than 1 GiB
+expanded per layer stop the check. A second pass reports
+digests of private home paths; ``PATH_DIGEST_RULE`` explains its reach.
 """
 from __future__ import annotations
 
 import argparse
 import fnmatch
 import hashlib
+import ipaddress
 import os
 import re
 import stat
 import subprocess
 import sys
 import tomllib
-from bisect import bisect_right
-from collections.abc import Sequence
-from dataclasses import dataclass, field
+import zlib
+from bisect import bisect_left
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 
 
@@ -33,6 +38,22 @@ class Rule:
     name: str
     pattern: re.Pattern[bytes]
     description: str
+    # For a rule whose pattern only finds candidates: yields the real matches.
+    decide: Callable[[bytes], Iterator[re.Match[bytes]]] | None = None
+
+    def matches(self, data: bytes) -> Iterator[re.Match[bytes]]:
+        """This rule's matches in ``data``, in order and without overlap."""
+        return self.decide(data) if self.decide else self.pattern.finditer(data)
+
+    def redact(self, data: bytes, replacement: bytes) -> bytes:
+        """``data`` with ``replacement`` in place of every match."""
+        pieces: list[bytes] = []
+        cursor = 0
+        for match in self.matches(data):
+            pieces.extend((data[cursor:match.start()], replacement))
+            cursor = match.end()
+        pieces.append(data[cursor:])
+        return b"".join(pieces)
 
 
 # Rules match the shape of a private identifier, not its value, so the scanner
@@ -64,18 +85,90 @@ _CUSTOM_PRIVATE_KEY_FILENAME = re.compile(
     re.IGNORECASE,
 )
 
-_IPV4_OCTET = rb"(?:25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})"
-_NETWORK_ADDRESS = re.compile(
-    rb"(?<![0-9])(?:"
-    rb"100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\."
-    + _IPV4_OCTET
-    + rb"|192\.168\."
-    + _IPV4_OCTET
-    + rb")"
-    + rb"\."
-    + _IPV4_OCTET
-    + rb"(?![0-9])"
+_PRIVATE_NETWORKS = tuple(
+    ipaddress.ip_network(block)
+    for block in (
+        "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",  # RFC 1918
+        "100.64.0.0/10",  # carrier-grade NAT, Tailscale among its users
+        "169.254.0.0/16", "fe80::/10",  # link-local
+        "fc00::/7",  # IPv6 unique local
+    )
 )
+# A block's own name defines a range and is no machine's address, so code and
+# docs may write these seven exact names. Any other prefix length is reported.
+_BLOCK_NAMES = frozenset(str(network).encode() for network in _PRIVATE_NETWORKS)
+
+_IPV4_OCTET = rb"(?:25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})"
+_IPV4 = _IPV4_OCTET + rb"(?:\." + _IPV4_OCTET + rb"){3}(?![0-9])"
+_HEXTET = rb"[0-9A-Fa-f]{1,4}"
+# Text shaped like an address. ``_is_private_address`` decides whether it is
+# one of a private network. An IPv6 candidate may end in a dotted IPv4 address
+# and may carry a zone. It starts a word, or follows the letter of an escape
+# such as the \n of a quoted log, a terminal colour code or a percent escape.
+# An address written another way, such as the hexadecimal of /proc/net/tcp or
+# with its colons percent-encoded, is no candidate. The first line only saves
+# time: every address opens with at most four digits and a colon or a dot.
+_ADDRESS_CANDIDATE = re.compile(
+    rb"(?=[0-9A-Fa-f]{0,4}[:.])"
+    rb"(?:(?:(?<![0-9A-Za-z_])|(?<=\\[nrt])|(?<=[\[0-9;]m)|(?<=%[0-9A-Fa-f]{2}))(?P<ipv6>"
+    rb"(?:" + _HEXTET + rb":){7}" + _HEXTET
+    + rb"|(?:" + _HEXTET + rb":){6}" + _IPV4
+    + rb"|(?:" + _HEXTET + rb"(?::" + _HEXTET + rb"){0,6})?::(?:(?:" + _HEXTET + rb":){0,5}" + _IPV4
+    + rb"|" + _HEXTET + rb"(?::" + _HEXTET + rb"){0,6})?"
+    + rb")(?![0-9A-Za-z_]|::)(?P<zone>%[0-9A-Za-z_.-]{0,63}[0-9A-Za-z])?"
+    + rb"|(?:(?<![0-9])|(?<=%[0-9A-Fa-f]{2}))(?P<ipv4>" + _IPV4 + rb"))"
+    + rb"(?=(?P<prefix>/[0-9]{1,3}(?![0-9]))?)"
+)
+# What marks four dotted numbers as part of a version: a "v" or another number
+# before them, or a pre-release, development or build part after them. Only a
+# build tag counts after a plus sign: in a URL's query a plus sign is a space.
+_VERSION_BEFORE = re.compile(rb"(?<![0-9A-Za-z_-])(?:[vV]|[vV]?[0-9]{1,4}\.)\Z")
+_VERSION_AFTER = re.compile(rb"(?:a|b|rc|\.dev|\.post|\+cu|\+rocm)[0-9]")
+
+
+def _is_private_address(match: re.Match[bytes]) -> bool:
+    text = match["ipv6"] or match["ipv4"]
+    if not match["zone"] and (text + (match["prefix"] or b"")).lower() in _BLOCK_NAMES:
+        return False
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address
+    if match["ipv4"]:
+        address = ipaddress.IPv4Address(bytes(map(int, text.split(b"."))))
+        # Of the private ranges, only these two open like a version number. A
+        # bare four-part version in them still reads as an address.
+        if address.packed[0] in (10, 172) and (
+            _VERSION_BEFORE.search(match.string[max(0, match.start() - 7):match.start()])
+            or _VERSION_AFTER.match(match.string, match.end())
+        ):
+            return False
+    else:
+        try:
+            parsed = ipaddress.IPv6Address(text.decode("ascii"))
+        except ipaddress.AddressValueError:
+            return False
+        # An IPv4-mapped address is the IPv4 address it carries.
+        address = parsed.ipv4_mapped or parsed
+    return any(address in network for network in _PRIVATE_NETWORKS)
+
+
+def _private_addresses(data: bytes) -> Iterator[re.Match[bytes]]:
+    """Every private address in ``data``, in order and without overlap."""
+    position = 0
+    while match := _ADDRESS_CANDIDATE.search(data, position):
+        if _is_private_address(match):
+            yield match
+            position = match.end()
+        elif match["ipv4"]:
+            position = match.start() + 1
+        else:
+            # An address may follow a line number or a time and its colon, and
+            # the last group may open a dotted IPv4 address. No other part of
+            # a public address is an address of its own.
+            first = match["ipv6"].partition(b":")[0]
+            position = match.start() + (
+                len(first) if first.isdigit() else match["ipv6"].rindex(b":")
+            ) + 1
+
+
 _PEM_PRIVATE_KEY = re.compile(
     b"-----BEGIN "
     + rb"(?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?"
@@ -106,8 +199,9 @@ RULES = (
     ),
     Rule(
         "network-address",
-        _NETWORK_ADDRESS,
-        "IPv4 address in 192.168 or the CGNAT range",
+        _ADDRESS_CANDIDATE,
+        "private, link-local or carrier-grade NAT address",
+        _private_addresses,
     ),
     Rule(
         "machine-hostname",
@@ -131,7 +225,20 @@ RULES = (
     ),
     Rule(
         "github-token",
-        re.compile(rb"ghp_[A-Za-z0-9]{20,}"),
+        # p: personal access, o: OAuth (what `gh auth token` prints), u: user to
+        # server, s: server to server, r: refresh. An installation token (s)
+        # may also be an app id, an underscore and three dotted parts, so that
+        # prefix takes GitHub's own wider pattern first. That pattern alone
+        # also reads a long snake_case name in which a word ends in "ghs"
+        # (`..._weighs_...`) as a token, so the run must hold a digit: a
+        # dotted token does, and a token of the older form that holds none is
+        # letters only, which the second alternative takes. The digit must be
+        # among the run's first 128 characters: a look with no bound read the
+        # rest of a long run again from every prefix in it.
+        re.compile(
+            rb"ghs_(?=[A-Za-z._-]{0,127}[0-9])[A-Za-z0-9._-]{36,}"
+            rb"|gh[pousr]_[A-Za-z0-9]{20,}"
+        ),
         "GitHub credential token",
     ),
     Rule(
@@ -269,10 +376,12 @@ class Finding:
     description: str
     matched: bytes = field(repr=False, compare=False)
     is_filename: bool = False
+    # The line and column count in the text inside a compressed file.
+    uncompressed: bool = False
 
     @property
     def location(self) -> str:
-        marker = " (filename)" if self.is_filename else ""
+        marker = " (filename)" if self.is_filename else " (uncompressed)" if self.uncompressed else ""
         return f"{_display_path(self.path)}:{self.line}:{self.column}{marker}"
 
 
@@ -287,7 +396,7 @@ def _display_path(value: str) -> str:
     raw = os.fsencode(value)
     spans: list[tuple[int, int]] = []
     for rule in RULES:
-        spans.extend((match.start(), match.end()) for match in rule.pattern.finditer(raw))
+        spans.extend((match.start(), match.end()) for match in rule.matches(raw))
     merged: list[tuple[int, int]] = []
     for start, end in sorted(spans):
         if merged and start <= merged[-1][1]:
@@ -459,13 +568,106 @@ def _read_tracked_file(root: Path, relative: str) -> bytes:
         ) from exc
 
 
-def _line_starts(data: bytes) -> list[int]:
-    return [0, *(index + 1 for index, value in enumerate(data) if value == 10)]
+# A gzip member opens with these two bytes and the deflate method byte.
+_GZIP_MAGIC = b"\x1f\x8b\x08"
+# A layer is the text inside a compressed file; that text may be compressed
+# again. Past these limits the file is not read whole, and the check stops.
+MAX_COMPRESSED_LAYERS = 3
+MAX_UNCOMPRESSED_BYTES = 1 << 30
+_SLICE = 4096
+_NOT_ZERO = re.compile(rb"[^\0]")
 
 
-def _line_column(line_starts: list[int], offset: int) -> tuple[int, int]:
-    line_index = bisect_right(line_starts, offset) - 1
-    return line_index + 1, offset - line_starts[line_index] + 1
+def _inflate(
+    relative: str, data: bytes, offset: int, boundaries: list[int], spent: int,
+) -> tuple[bytes, list[int], int]:
+    """Read adjacent gzip members. A separate outer member may hold plain text."""
+    pieces: list[bytes] = []
+    starts = [0]
+    total = 0
+    try:
+        while offset < len(data):
+            member = zlib.decompressobj(wbits=31)
+            # Hand the member one small slice at a time: what it leaves unread
+            # is copied, so handing it the whole rest made the read quadratic
+            # in the number of members.
+            while not member.eof:
+                if offset >= len(data):
+                    raise LeakCheckError(
+                        f"compressed tracked path {_display_path(relative)} ends before its data does"
+                    )
+                piece = data[offset:offset + _SLICE]
+                chunk = member.decompress(piece, MAX_UNCOMPRESSED_BYTES - spent - total + 1)
+                total += len(chunk)
+                if spent + total > MAX_UNCOMPRESSED_BYTES:
+                    raise LeakCheckError(
+                        f"compressed tracked path {_display_path(relative)} holds more than "
+                        f"{MAX_UNCOMPRESSED_BYTES} bytes"
+                    )
+                if chunk:
+                    pieces.append(chunk)
+                offset += len(piece) - len(member.unconsumed_tail) - len(member.unused_data)
+            if total != starts[-1]:
+                starts.append(total)
+            # After zero padding a new gzip member may follow. Plain bytes
+            # can only resume at a boundary in the enclosing stream.
+            following = _NOT_ZERO.search(data, offset)
+            next_byte = following.start() if following else len(data)
+            if next_byte < len(data) and not data.startswith(_GZIP_MAGIC, next_byte):
+                # Padding can touch leading zeros of the next plain member.
+                boundary = bisect_left(boundaries, offset)
+                if boundary < len(boundaries) and boundaries[boundary] <= next_byte:
+                    break
+            offset = next_byte
+    except zlib.error as exc:
+        raise LeakCheckError(
+            f"cannot read compressed tracked path {_display_path(relative)}: {type(exc).__name__}"
+        ) from exc
+    return b"".join(pieces), starts, offset
+
+
+def uncompressed_layers(relative: str, data: bytes) -> list[bytes]:
+    """Join adjacent members for scanning, retaining their starts for nested reads."""
+    layers: list[bytes] = []
+    pending = [(data, [0])]
+    depth = 0
+    while pending:
+        children: list[tuple[bytes, list[int]]] = []
+        spent = 0
+        for content, starts in pending:
+            consumed = 0
+            for start in starts:
+                if start < consumed or not content.startswith(_GZIP_MAGIC, start):
+                    continue
+                if depth == MAX_COMPRESSED_LAYERS:
+                    raise LeakCheckError(
+                        f"compressed tracked path {_display_path(relative)} is nested more than "
+                        f"{MAX_COMPRESSED_LAYERS} deep"
+                    )
+                text, members, consumed = _inflate(relative, content, start, starts, spent)
+                spent += len(text)
+                layers.append(text)
+                children.append((text, members))
+        pending = children
+        depth += 1
+    return layers
+
+
+def _positions(
+    data: bytes, matches: Iterable[re.Match[bytes]],
+) -> Iterator[tuple[re.Match[bytes], int, int]]:
+    """Track one rule's ordered matches without storing an offset per line."""
+    line = 1
+    line_start = previous = 0
+    for match in matches:
+        offset = match.start()
+        # Start at the previous match's first byte so any newline in it counts.
+        newlines = data.count(b"\n", previous, offset)
+        if newlines:
+            line += newlines
+            line_start = data.rfind(b"\n", previous, offset) + 1
+        previous = offset
+        yield match, line, offset - line_start + 1
 
 
 def scan_bytes(
@@ -474,9 +676,8 @@ def scan_bytes(
     """Rule matches in the path and contents, plus any digest in ``digests``."""
     candidates: list[Finding] = []
     path_bytes = os.fsencode(relative)
-    line_starts = _line_starts(data)
     for rule in RULES:
-        for match in rule.pattern.finditer(path_bytes):
+        for match in rule.matches(path_bytes):
             candidates.append(
                 Finding(
                     path=relative,
@@ -488,8 +689,7 @@ def scan_bytes(
                     is_filename=True,
                 )
             )
-        for match in rule.pattern.finditer(data):
-            line, column = _line_column(line_starts, match.start())
+        for match, line, column in _positions(data, rule.matches(data)):
             candidates.append(
                 Finding(
                     path=relative,
@@ -501,10 +701,8 @@ def scan_bytes(
                 )
             )
     if digests:
-        for match in _HEX_DIGEST.finditer(data):
-            if match.group() not in digests:
-                continue
-            line, column = _line_column(line_starts, match.start())
+        known = (m for m in _HEX_DIGEST.finditer(data) if m.group() in digests)
+        for match, line, column in _positions(data, known):
             candidates.append(
                 Finding(
                     path=relative,
@@ -516,6 +714,20 @@ def scan_bytes(
                 )
             )
     return candidates
+
+
+def scan_file(
+    relative: str, data: bytes, digests: frozenset[bytes] = frozenset()
+) -> list[Finding]:
+    """``scan_bytes`` over a tracked file's bytes and over the text inside a gzip file."""
+    findings = scan_bytes(relative, data, digests)
+    for layer in uncompressed_layers(relative, data):
+        findings.extend(
+            replace(finding, uncompressed=True)
+            for finding in scan_bytes(relative, layer, digests)
+            if not finding.is_filename  # the name was scanned with the bytes on disk
+        )
+    return findings
 
 
 def _matches_allowance(finding: Finding, allowance: Allowance) -> bool:
@@ -563,14 +775,24 @@ def scan_repository(root: Path, allowlist_path: Path) -> ScanResult:
     candidates: list[Finding] = []
     for relative in paths:
         candidates.extend(
-            scan_bytes(relative, _read_tracked_file(git_root, relative), digests)
+            scan_file(relative, _read_tracked_file(git_root, relative), digests)
         )
     return ScanResult(_apply_allowlist(candidates, allowances), len(paths))
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="scan tracked working-tree files for private identifiers and credentials"
+        description="scan tracked working-tree files for private identifiers and credentials",
+        epilog=(
+            "The github-token rule finds gh and one of p, o, u, s or r, an underscore and 20 or "
+            "more letters and digits, and also ghs_ and 36 or more letters, digits, dots, dashes "
+            "and underscores with a digit among the first 128. Its known false alarms are names "
+            'in which a word ends in "ghs" and is followed by a digit within 128 characters, or '
+            "by a run of 20 or more letters and digits: rename them. "
+            "The network-address rule reads a bare four-part version number in 10.0.0.0/8 or "
+            "172.16.0.0/12 as an address: write it with a leading v. It also reads four numbers "
+            "run together in SVG path data that way: put a space between them."
+        ),
     )
     parser.add_argument(
         "--root",

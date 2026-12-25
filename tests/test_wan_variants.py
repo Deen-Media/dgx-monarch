@@ -22,10 +22,12 @@ import types
 import pytest
 import torch
 
+from checkout_dir_helpers import optional_comfy_dir
 from dgx_monarch.adapters import base, wan_animate2, wan_variants
 from dgx_monarch.adapters.base import InjectionContext, UnsupportedModelError
 from dgx_monarch.adapters.wan_variants import SCAIL2Adapter, SCAILAdapter, WanDancerAdapter
 from fake_model_base_helpers import install_fake_model_base
+from rank_exit_helpers import leave
 
 
 def _animate2_gloo_worker(rank: int, rendezvous: str) -> None:
@@ -108,6 +110,7 @@ def _animate2_gloo_worker(rank: int, rendezvous: str) -> None:
             wan_animate2.sp_world, wan_animate2.sp_rank = original_world, original_rank
     finally:
         dist.destroy_process_group()
+    leave()
 
 
 def test_wan_animate2_two_rank_gloo_spatial_gather_matches_stock(tmp_path):
@@ -156,9 +159,10 @@ def _animate2_real_comfy_gloo_worker(rank: int, rendezvous: str, comfy_dir: str)
                 num_heads=1, num_layers=1, device="cpu", dtype=torch.float32,
                 operations=ops.disable_weight_init,
             ).eval()
-            for parameter in model.parameters():
-                torch.nn.init.uniform_(parameter, -0.1, 0.1)
-            return model
+            with torch.no_grad():
+                for parameter in model.parameters():
+                    torch.nn.init.uniform_(parameter, -0.1, 0.1)
+            return model.requires_grad_(False)
 
         torch.manual_seed(91)
         stock = tiny_model()
@@ -211,17 +215,19 @@ def _animate2_real_comfy_gloo_worker(rank: int, rendezvous: str, comfy_dir: str)
             wan_animate2.sp_world, wan_animate2.sp_rank = original_world, original_rank
     finally:
         dist.destroy_process_group()
+    leave()
 
 
-@pytest.mark.skipif(not os.path.isdir(os.environ.get("COMFY_DIR", "")),
-                    reason="set COMFY_DIR to an exact ComfyUI checkout for the real-Comfy differential")
 def test_wan_animate2_real_comfy_two_rank_gloo_matches_stock(tmp_path):
     """Native WAN_Animate2 and the adapter agree with Gloo collectives."""
     import torch.multiprocessing as mp
 
+    comfy_dir = optional_comfy_dir()
+    if comfy_dir is None:
+        pytest.skip("set COMFY_DIR or COMFYUI_DIR to an exact ComfyUI checkout for the real-Comfy differential")
     rendezvous = tmp_path / "animate2-real-comfy-gloo"
     mp.spawn(_animate2_real_comfy_gloo_worker,
-             args=(str(rendezvous), os.environ["COMFY_DIR"]), nprocs=2, join=True)
+             args=(str(rendezvous), str(comfy_dir)), nprocs=2, join=True)
     if rendezvous.exists():
         os.unlink(rendezvous)
 
@@ -321,10 +327,10 @@ def test_audio_injector_collapses_to_o_of_v():
     torch.manual_seed(0)
     dim, heads, n = 16, 4, 6
     hd = dim // heads
-    v_proj = torch.nn.Linear(dim, dim)
-    o_proj = torch.nn.Linear(dim, dim)
-    q_proj = torch.nn.Linear(dim, dim)
-    k_proj = torch.nn.Linear(dim, dim)
+    v_proj = torch.nn.Linear(dim, dim).requires_grad_(False)
+    o_proj = torch.nn.Linear(dim, dim).requires_grad_(False)
+    q_proj = torch.nn.Linear(dim, dim).requires_grad_(False)
+    k_proj = torch.nn.Linear(dim, dim).requires_grad_(False)
     audio = torch.randn(1, 1, dim)     # one frame's audio (b=1, 1 token)
     hidden = torch.randn(1, n, dim)    # the frame's n spatial query tokens
 
@@ -651,41 +657,40 @@ def test_variant_keys_detect_as_wan_or_variant():
     assert detect_family_from_keys(wandancer) in ("wan", "wan_dancer")
 
 
-def test_wandancer_per_frame_e0_expansion_arithmetic():
-    """Pin the token-level expansion of per-frame e0 that the dancer forward
-    applies before shard_seq. If e0 stays unexpanded under uly2, each rank
-    stretches the full frame schedule over its local chunk; on 2026-07-28 that gave
-    non-finite sampler output with the audio injector disabled. Expansion runs
-    on the full sequence, so each rank's slice carries global frame ids, as in
-    wan_family's WanAdapter."""
+def test_wandancer_per_frame_e0_expansion_arithmetic(monkeypatch, sp, wan_model_stub):
+    """Each rank reads the global frame of its own tokens, at a render's real sizes.
+
+    If a rank stretched the frame table over its local chunk, it would restart the whole
+    schedule there; on 2026-07-28 that gave non-finite sampler output with the audio
+    injector disabled. The frames come from ComfyUI's own repeat over the full sequence,
+    before the shard, as in wan_family's WanAdapter. tests/test_wan_frame_modulation.py
+    runs both forwards against ComfyUI's; this one needs no ComfyUI."""
     import torch
 
-    frames, tokens_per_frame, world = 9, 1560, 2
-    seq_len = frames * tokens_per_frame
+    from dgx_monarch.adapters.wan_timestep import FrameRows
+
+    def repeat_e(e, x):    # as in comfy/ldm/wan/model.py
+        repeats, short = divmod(x.shape[1], e.shape[1])
+        return e.repeat_interleave(repeats + bool(short), dim=1)[:, :x.shape[1]]
+
+    monkeypatch.setattr(sys.modules["comfy.ldm.wan.model"], "repeat_e", repeat_e, raising=False)
+    frames, per_frame = 9, 1560
     e0 = torch.arange(frames, dtype=torch.float32).view(1, frames, 1, 1)
+    # Whole frames, and a stream whose last frame is cut short.
+    for tokens, step in ((frames * per_frame, per_frame), (frames * per_frame + 5, per_frame + 1)):
+        x = torch.empty(1, tokens, 1, device="meta")
+        half = -(-tokens // 2)
+        for rank in (0, 1):
+            sp(2, rank)
+            # A plain object repeats no frame rows of its own, so it is handed its tokens'.
+            rows, index = FrameRows([object()]).share(e0, x)
+            assert index is None and rows.shape == (1, half, 1, 1)
+            mine = range(rank * half, min((rank + 1) * half, tokens))
+            assert rows.flatten().tolist()[:len(mine)] == [token // step for token in mine]
 
-    tokens_per_e = -(-seq_len // e0.shape[1])
-    if tokens_per_e != tokens_per_frame:
-        pytest.fail("ceil-div must recover tokens-per-frame for divisible grids")
-    expanded = torch.repeat_interleave(e0, tokens_per_e, dim=1)[:, :seq_len]
-    if expanded.shape[1] != seq_len:
-        pytest.fail("expanded e0 must cover every token exactly once")
-
-    half = seq_len // world
-    # Rank 1's local table must carry the global frame ids of its tokens.
-    rank1 = expanded[:, half:]
-    first_global_frame = half // tokens_per_frame
-    if int(rank1[0, 0, 0, 0]) != first_global_frame:
-        pytest.fail("rank slice must see global frame ids, not a restarted schedule")
-    # A non-divisible tail is truncated, never wrapped.
-    ragged = torch.repeat_interleave(e0, -(-(seq_len + 5) // frames), dim=1)[:, :seq_len + 5]
-    if ragged.shape[1] != seq_len + 5 or int(ragged[0, -1, 0, 0]) != frames - 1:
-        pytest.fail("ragged expansion must truncate the last frame, not wrap")
-
-    # Scalar-t models (e0 seq length 1) skip the expansion.
+    # One row for the whole clip is broadcast as it is.
     scalar = torch.zeros(1, 1, 1, 1)
-    if scalar.shape[1] > 1:
-        pytest.fail("scalar e0 must take the broadcast path")
+    assert FrameRows([object()]).share(scalar, x) == (scalar, None)
 
 
 class _PinnedPreference:

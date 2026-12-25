@@ -29,10 +29,11 @@ import time
 from collections import deque
 from typing import Any, cast
 
-from . import telemetry_ceremony, telemetry_steps
+from . import telemetry_ceremony, telemetry_request, telemetry_steps
 from .capacity_memory import read_meminfo, shmem_credited
 from .rails import rail_counters, rail_readings, rail_state  # noqa: F401  # re-exported names
 from .telemetry_events import public_event_tail
+from .telemetry_pool import recent_figure, scan_retained_pool_kb
 
 # Process lifetime, unkeyed, self-evicting: the ring drops its oldest event at 256 and the monotonic
 # sequence beside it never resets, so a reader can tell a dropped event from a quiet one.
@@ -45,10 +46,12 @@ _LEGACY_PROGRESS_TOKEN = object()
 # claim expires rather than label an unrelated later render a first render.
 _CEREMONY_CLAIM_S = 300.0
 # Keys a finished render's summary copies from the tracker: render_submit's start() meta (a preset
-# leaves the auto facts None; reattach and reattach_s name a re-attach inside the render, else None)
-# and the last step time. The sampler wall and mean step join them from note_sample, keyed by render.
+# leaves the auto facts None; reattach and reattach_s name a re-attach inside the render, else None),
+# the last step time and when its request was first heard from. The sampler wall and mean step join
+# them from note_sample, keyed by render.
 _RENDER_FACTS = ("topology", "auto_row", "megapixels", "quant", "attention", "sec_per_step", "family", "cfg",
-                 "keeps_uncond", "evidence_row", "skipped_cfg_row", "batch", "reattach", "reattach_s")
+                 "keeps_uncond", "evidence_row", "skipped_cfg_row", "batch", "pair_differs", "reattach",
+                 "reattach_s", "request_since")
 
 
 def emit(kind: str, **fields) -> None:
@@ -113,6 +116,7 @@ class RenderProgress:
     ) -> object:
         legacy = token is None or token is _LEGACY_PROGRESS_TOKEN
         token = _LEGACY_PROGRESS_TOKEN if legacy else token
+        asked = telemetry_request.since()
         with self._lock:
             previous = self._state
             active_tokens = set(previous.get("_tokens", ()))
@@ -121,11 +125,15 @@ class RenderProgress:
                 legacy_count += 1
             else:
                 active_tokens.add(token)
-            now = time.time()
+            # The wall clock stamps a start or an end; every duration comes from the
+            # monotonic clock, which keeps its pace when the wall clock is set.
+            now, mono = time.time(), time.monotonic()
             # Pipeline submissions can overlap: keep the oldest start for elapsed
             # time and stay active until every paired finish, or the first
             # completion marks a still-running pipeline inactive.
-            started = previous.get("started", now) if previous.get("active") else now
+            started, since, asked = (
+                (previous.get("started", now), previous.get("_since", mono), previous.get("request_since"))
+                if previous.get("active") else (now, mono, asked))
             ident = threading.get_ident()
             windows = previous.get("_ceremony_windows", {})
             claims = dict(previous.get("_ceremony_claim", {}))
@@ -145,7 +153,7 @@ class RenderProgress:
                 # render starts on the same thread after it closes, so exactly
                 # one later start may claim it.
                 claimed_at = claims.pop(ident, None)
-                if claimed_at is not None and now - claimed_at < _CEREMONY_CLAIM_S:
+                if claimed_at is not None and mono - claimed_at < _CEREMONY_CLAIM_S:
                     mine = True
             if mine:
                 bundle_ceremony = True
@@ -159,8 +167,11 @@ class RenderProgress:
                 "step": 0,
                 "steps": int(steps),
                 "started": started,
+                "request_since": asked,  # that oldest start's request (telemetry_request)
+                "_since": since,
                 "last_step_t": now,
-                "_step_marks": telemetry_steps.seeded(previous, token, now),
+                "_last_step_m": mono,
+                "_step_marks": telemetry_steps.seeded(previous, token, mono),
                 # The facts below are this start's; the record publishes a sampler wall only
                 # when note_sample keyed it to this same render.
                 "_facts_key": token,
@@ -177,9 +188,7 @@ class RenderProgress:
                 "_ceremony_legacy": ceremony_legacy,
                 "_bundle_ceremony": bundle_ceremony,
             }
-            last = previous.get("last")
-            if last is not None:
-                state["last"] = last
+            state.update({key: previous[key] for key in ("last", "render_ended_at") if key in previous})
             self._state = state
         return token
 
@@ -196,23 +205,25 @@ class RenderProgress:
             legacy_count = int(state.get("_legacy_count", 0))
             if not tokens and not legacy_count:
                 return
+            now, mono = time.time(), time.monotonic()
             if not state.get("active"):
                 state.update(
                     active=True,
                     active_renders=len(tokens) + legacy_count,
-                    started=time.time(),
+                    started=now,
+                    _since=mono,
                 )
-            now = time.time()
             marks, rate = telemetry_steps.advance(
-                state, _LEGACY_PROGRESS_TOKEN if token is None else token, int(step), now)
+                state, _LEGACY_PROGRESS_TOKEN if token is None else token, int(step), mono)
             state.update({
-                "step": int(step),
-                "steps": int(total) if total else state.get("steps"),
                 "_tokens": frozenset(tokens),
                 "_legacy_count": legacy_count,
             })
+            # A step the render has already passed comes from a data-parallel
+            # leader that is behind the others: it moves neither count nor rate.
             if rate is not None:
-                state.update(sec_per_step=rate, last_step_t=now, _step_marks=marks)
+                state.update(step=int(step), steps=int(total) if total else state.get("steps"),
+                             sec_per_step=rate, last_step_t=now, _last_step_m=mono, _step_marks=marks)
             self._state = state
 
     def note_sample(self, sample_s: float, *, token: object | None = None) -> None:
@@ -228,6 +239,15 @@ class RenderProgress:
             key = telemetry_steps.sample_owner(self._state, token, _LEGACY_PROGRESS_TOKEN)
             if key is not None:
                 self._state = telemetry_steps.pinned(self._state, key, pins)
+
+    def stopped(self, token: object | None = None) -> None:
+        """Say that a live render was cancelled, failed or refused; its ``finish`` still follows.
+
+        Only the last start's facts reach the summary, so only that render's mark counts.
+        """
+        with self._lock:
+            if self._state.get("_facts_key") is (_LEGACY_PROGRESS_TOKEN if token is None else token):
+                self._state = {**self._state, "_facts_stopped": True}
 
     def finish(self, token: object | None = None) -> None:
         with self._lock:
@@ -262,12 +282,11 @@ class RenderProgress:
                 )
             else:
                 now = time.time()
-                last: dict | None
-                if started:
-                    wall_s = round(now - started, 1)
-                    # The summary of the render that just ended, for an idle
-                    # panel. A start with no stamp cannot describe one, so the
-                    # previous summary stays.
+                last: dict | None = self._state.get("last")
+                if started and not self._state.get("_facts_stopped"):
+                    # The summary of the render that just finished, for an idle
+                    # panel. A start with no stamp cannot describe one, and a
+                    # stopped render has no result, so the previous summary stays.
                     # The sampler wall only when it was noted for the render
                     # whose facts follow; an overlapping render's wall stays out.
                     sample_s, mean_step_s = telemetry_steps.sample_for(
@@ -275,8 +294,13 @@ class RenderProgress:
                     last = {
                         "model": self._state.get("model"),
                         "steps": self._state.get("steps"),
-                        "wall_s": wall_s,
+                        "wall_s": round(time.monotonic() - self._state["_since"], 1),
+                        "started_at": started,
                         "ended_at": now,
+                        # When the render before it ended, finished or not; None for this
+                        # process's first. It tells a reader whether this is the render
+                        # that a first-render notice announced, or a later one.
+                        "previous_ended_at": self._state.get("render_ended_at"),
                         # Overlapping renders drain into one record, which
                         # says whether any of them was a ceremony render, not
                         # only the last to finish.
@@ -291,13 +315,13 @@ class RenderProgress:
                         # pins per block and whether they ran.
                         **telemetry_steps.pins_for(self._state, self._state.get("_facts_key")),
                     }
-                else:
-                    wall_s = self._state.get("last_wall_s")
-                    last = self._state.get("last")
                 state = {
                     "active": False,
                     "active_renders": 0,
-                    "last_wall_s": wall_s,
+                    "last_wall_s": last.get("wall_s") if last else None,
+                    # When the newest render ended, finished or not. Later than the
+                    # summary's own end, it says that this render did not finish.
+                    "render_ended_at": now,
                     "_tokens": frozenset(),
                     "_legacy_count": 0,
                     "_ceremony_windows": self._state.get("_ceremony_windows", {}),
@@ -314,7 +338,7 @@ class RenderProgress:
 
     def close_ceremony(self) -> None:
         """Close one window; the outermost close leaves the claim behind."""
-        ident, now = threading.get_ident(), time.time()
+        ident, now = threading.get_ident(), time.monotonic()
         with self._lock:
             self._state = telemetry_ceremony.window_closed(
                 self._state, ident, now, _CEREMONY_CLAIM_S)
@@ -342,16 +366,18 @@ def _meminfo() -> dict[str, float]:
               "Dirty", "Writeback", "Active(anon)", "Inactive(anon)", "Active(file)", "Inactive(file)")
     out = {}
     try:
-        for line in open("/proc/meminfo"):
-            key, _, rest = line.partition(":")
-            if key in fields:
-                out[key] = round(int(rest.split()[0]) / 2**20, 2)  # GiB
+        with open("/proc/meminfo") as fh:
+            for line in fh:
+                key, _, rest = line.partition(":")
+                if key in fields:
+                    out[key] = round(int(rest.split()[0]) / 2**20, 2)  # GiB
     except OSError:
         pass
     return out
 
 
 _NVML = None  # process lifetime, one slot: the imported handle, bound once on first use
+_NVML_LOCK = threading.Lock()
 
 
 def _visible_gpu_selector() -> str:
@@ -364,21 +390,21 @@ def _gpu_stats() -> dict:
     """Read GPU metrics through pynvml, with an nvidia-smi fallback."""
     global _NVML
     if _NVML is None:
-        try:
-            import pynvml
+        with _NVML_LOCK:
+            if _NVML is None:
+                try:
+                    import pynvml
 
-            pynvml.nvmlInit()
-            _NVML = pynvml
-        except Exception:
-            _NVML = False
+                    pynvml.nvmlInit()
+                    _NVML = pynvml
+                except Exception:
+                    _NVML = False
     if _NVML:
         try:
             nvml = cast(Any, _NVML)
             selector = _visible_gpu_selector()
-            if selector.startswith("GPU-"):
-                h = nvml.nvmlDeviceGetHandleByUUID(selector.encode())
-            else:
-                h = nvml.nvmlDeviceGetHandleByIndex(int(selector))
+            h = (nvml.nvmlDeviceGetHandleByUUID(selector.encode()) if selector.startswith("GPU-")
+                 else nvml.nvmlDeviceGetHandleByIndex(int(selector)))
             return {
                 "util_pct": nvml.nvmlDeviceGetUtilizationRates(h).gpu,
                 "clock_mhz": nvml.nvmlDeviceGetClockInfo(h, nvml.NVML_CLOCK_SM),
@@ -388,89 +414,68 @@ def _gpu_stats() -> dict:
         except Exception:
             pass
     try:
-        row = subprocess.run(
+        proc = subprocess.run(
             ["nvidia-smi", "-i", _visible_gpu_selector(),
              "--query-gpu=utilization.gpu,clocks.sm,power.draw,temperature.gpu",
              "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=3).stdout.strip().splitlines()
-        util, clock, power, temp = (v.strip() for v in row[0].split(","))
+            capture_output=True, text=True, timeout=3)
+        if getattr(proc, "returncode", 0) != 0:
+            return {}
+        util, clock, power, temp = (v.strip() for v in proc.stdout.strip().splitlines()[0].split(","))
         return {"util_pct": int(float(util)), "clock_mhz": int(float(clock)),
                 "power_w": float(power), "temp_c": int(float(temp))}
     except Exception:
         return {}
 
 
-# Process lifetime, unkeyed, one slot: a stamped reading refreshed in place
-# every 10 s, a cache and not a record.
-_POOL_CACHE: dict = {"t": 0.0, "gib": 0.0}
+# Process lifetime: the pool figure, when it was read, and "t", when the last scan ended (10 s between scans).
+_POOL_CACHE: dict = {"t": float("-inf"), "gib": None, "read": float("-inf")}
+_POOL_LOCK = threading.Lock()
+_POOL_INFLIGHT = False  # process lifetime: serializes active /proc smaps pool scans
 _POOL_SCAN_BUDGET_S = 0.5
 
 
-def _retained_pool_gib() -> float:
-    """Sum anonymous mappings of at least 4 GiB across CUDA processes.
-
-    The CUDA/aimdo allocator can retain a model-sized staging arena after unload
-    until process exit. Report it separately from other anonymous memory in the
-    TUI. Cache for 10 seconds; load, unload, and restart can change the value.
-    """
-    now = time.time()
-    if now - _POOL_CACHE["t"] < 10.0:
-        return _POOL_CACHE["gib"]
-    total_kb = 0
-    scan_complete = True
-    deadline = time.monotonic() + _POOL_SCAN_BUDGET_S
+def _retained_pool_gib() -> float | None:
+    """The retained pool in GiB (telemetry_pool), or None when the last scan failed or no figure is recent."""
+    global _POOL_INFLIGHT
+    now = time.monotonic()
+    with _POOL_LOCK:
+        if now - _POOL_CACHE["t"] < 10.0 or _POOL_INFLIGHT:
+            return recent_figure(_POOL_CACHE, now)
+        _POOL_INFLIGHT = True
+    found: dict = {"gib": None}
     try:
-        out = subprocess.run(
-            ["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader"],
-            capture_output=True, text=True, timeout=3).stdout
-        # One row per (GPU, process): a multi-GPU process appears once per
-        # GPU, and scanning its smaps twice would count the arena twice.
-        for pid in sorted({p.strip().rstrip(",") for p in out.split()}):
-            if time.monotonic() >= deadline:
-                scan_complete = False
-                break
-            if not pid.isdigit():
-                continue
-            try:
-                anon = False
-                for line in open(f"/proc/{pid}/smaps"):
-                    if time.monotonic() >= deadline:
-                        scan_complete = False
-                        break
-                    if line[0].isdigit() or line[0] in "abcdef":
-                        anon = line.rstrip("\n").endswith(" 0") or line.split()[-1] == "0"
-                    elif line.startswith("Rss:") and anon:
-                        kb = int(line.split()[1])
-                        if kb >= 4 * 1024 * 1024:
-                            total_kb += kb
-            except OSError:
-                continue
-            if not scan_complete:
-                break
+        total_kb = scan_retained_pool_kb(now + _POOL_SCAN_BUDGET_S)
+        if total_kb is not None:
+            found = {"gib": round(total_kb / 2**20, 2), "read": time.monotonic()}
+    except TimeoutError:
+        found = {}  # much mapped memory takes longer than the budget, so the last figure stays while it is recent
     except Exception:
-        scan_complete = False
-    if scan_complete:
-        _POOL_CACHE.update(t=now, gib=round(total_kb / 2**20, 2))
-    else:
-        # A partial walk is not a measurement. Keep the last complete value and
-        # back off for one cache window, so a driver-down TUI poll cannot wedge
-        # behind repeated /proc/*/smaps traversals.
-        _POOL_CACHE["t"] = now
-    return _POOL_CACHE["gib"]
+        pass
+    finally:
+        with _POOL_LOCK:
+            _POOL_INFLIGHT = False
+            _POOL_CACHE.update(found, t=time.monotonic())
+            result = recent_figure(_POOL_CACHE, _POOL_CACHE["t"])
+    return result
 
 
-def _gpu_proc_gib() -> float:
-    """Sum of per-process GPU memory (nvidia-smi). On GB10 these are
-    driver-owned pages that appear in no /proc/meminfo category. Without
-    this number, models render as anonymous 'other' memory in the bars."""
+def _gpu_proc_gib() -> float | None:
+    """Sum of per-process GPU memory (nvidia-smi), or None when it cannot be read.
+
+    On GB10 these are driver-owned pages that appear in no /proc/meminfo
+    category. Without this number, models render as anonymous 'other' memory
+    in the bars, so a failed read must not pass for 0 GiB."""
     try:
-        out = subprocess.run(
+        proc = subprocess.run(
             ["nvidia-smi", "--query-compute-apps=used_memory",
              "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=3).stdout
-        return round(sum(float(v) for v in out.split()) / 1024, 2)
+            capture_output=True, text=True, timeout=3)
+        if getattr(proc, "returncode", 0) != 0:
+            return None
+        return round(sum(float(v) for v in proc.stdout.split()) / 1024, 2)
     except Exception:
-        return 0.0
+        return None
 
 
 def host_stats() -> dict:

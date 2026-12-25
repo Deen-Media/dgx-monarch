@@ -20,6 +20,7 @@ import torch
 from dgx_monarch.adapters import base, chroma_text, mage_flow
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.mage_flow import MageFlowAdapter
+from rank_thread_helpers import take_torch_thread_count
 from test_flux_pad_exclusion import (
     _LOCAL,
     DIM,
@@ -110,6 +111,7 @@ def _drive(harness, text, image, grid, *, pure_ulysses, blocks=2, block_cls=_Mag
     errors: list = [None] * harness.world
 
     def body(rank):
+        take_torch_thread_count()
         try:
             _LOCAL.rank = rank
             outputs[rank] = models[rank]._forward(

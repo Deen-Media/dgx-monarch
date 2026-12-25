@@ -37,13 +37,24 @@ import os
 import struct
 import sys
 import tempfile
+from pathlib import Path
 from types import SimpleNamespace
+
+_TESTS_DIR = str(Path(__file__).resolve().parents[1])
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
+from checkout_dir_helpers import has_comfy_options, optional_comfy_dir, require_comfy_dir  # noqa: E402
 
 
 def _ensure_comfy():
-    comfy_dir = os.path.abspath(os.environ.get("COMFY_DIR", "../ComfyUI"))
-    if os.path.isdir(comfy_dir) and comfy_dir not in sys.path:
-        sys.path.insert(0, comfy_dir)
+    comfy_path = optional_comfy_dir()
+    if comfy_path is not None:
+        comfy_dir = str(comfy_path)
+        if comfy_dir not in sys.path:
+            sys.path.insert(0, comfy_dir)
+    elif not has_comfy_options(None):
+        require_comfy_dir()
     sys.argv = ["slab-hook-canary", "--cpu"]
     import comfy.options
 

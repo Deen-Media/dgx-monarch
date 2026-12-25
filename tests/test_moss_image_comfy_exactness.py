@@ -38,14 +38,15 @@ from __future__ import annotations
 
 import copy
 import inspect
-import os
 import sys
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
 import torch
 
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from dgx_monarch import accuracy_waiver
 from dgx_monarch.adapters import base, cfg_dispatch, moss_image_seams
 from dgx_monarch.adapters.attention_patches import (
@@ -58,11 +59,11 @@ from dgx_monarch.adapters.moss_image_seams import is_identity_block_patch, vet_b
 from dgx_monarch.adapters.stock_attention import default_attention_override
 from dgx_monarch.refusal import RefusalClass, parse_leading_refusal_tag
 from module_location_helpers import from_checkout
+from rank_thread_helpers import take_torch_thread_count
 from test_flux3_comfy_exactness import _plain, _same, _StockKernelHarness
 from test_flux_pad_exclusion import _LOCAL, _install_stubs, _rank
 
 WORLD = 2
-COMFY_DIR = os.path.abspath(os.environ.get("COMFYUI_DIR", os.path.expanduser("~/ComfyUI")))
 DIM, HEADS, FFN, LAYERS, TEXT_DIM, CHANNELS = 256, 2, 512, 3, 64, 128
 VENDOR_TEXT_DIM = 4096   # detection keeps the default text width, so a file must carry it
 
@@ -74,18 +75,22 @@ def _is_comfy_module(name: str) -> bool:
 @pytest.fixture(scope="module")
 def comfy_moss():
     """Import real ComfyUI's MOSS-Image model, then leave sys.modules as found."""
+    configured = comfy_dir_configured()
+    comfy_path = optional_comfy_dir()
+    comfy_dir = str(comfy_path) if comfy_path is not None else None
     preserved = {n: m for n, m in sys.modules.items() if _is_comfy_module(n)}
     for name in preserved:
         sys.modules.pop(name, None)
     path_before = list(sys.path)
     argv_before = sys.argv
-    if os.path.isdir(COMFY_DIR) and COMFY_DIR not in sys.path:
-        sys.path.insert(0, COMFY_DIR)
+    if comfy_dir is not None and comfy_dir not in sys.path:
+        sys.path.insert(0, comfy_dir)
     try:
         sys.argv = ["pytest-moss-image-comfy-exactness", "--cpu"]
         try:
-            options = pytest.importorskip(
-                "comfy.options", reason="no ComfyUI on sys.path (comfy-canary job covers it)")
+            if not configured and not has_comfy_options(comfy_dir):
+                pytest.skip("no ComfyUI on sys.path (comfy-canary job covers it)")
+            import comfy.options as options
             options.enable_args_parsing()
             ops = pytest.importorskip("comfy.ops")
             model = pytest.importorskip(
@@ -100,7 +105,7 @@ def comfy_moss():
         # Classify first, then pop: a namespace package's path re-resolves
         # through its parent in sys.modules while it is being read.
         gone = [name for name, module in list(sys.modules.items())
-                if _is_comfy_module(name) or from_checkout(module, COMFY_DIR)]
+                if _is_comfy_module(name) or (comfy_dir is not None and from_checkout(module, comfy_dir))]
         for name in gone:
             sys.modules.pop(name, None)
         sys.modules.update(preserved)
@@ -113,10 +118,13 @@ def _tiny(comfy, *, fused=True, heads=HEADS, text_dim=TEXT_DIM, seed=0):
         dim=128 * heads, ffn_dim=FFN, num_heads=heads, num_layers=LAYERS, text_dim=text_dim,
         latent_channels=CHANNELS, fused_qkv=fused, operations=comfy.ops.disable_weight_init,
         dtype=torch.float32, device="cpu")
-    # comfy builds state-dict parameters with torch.empty; a real load fills them.
+    # comfy builds state-dict parameters with torch.empty; a real load fills them,
+    # and ComfyUI freezes diffusion weights (comfy/model_base.py BaseModel.__init__:
+    # requires_grad_(False)) so torch does not fold every 3-D Linear input into one GEMM.
     with torch.no_grad():
         for parameter in model.parameters():
             parameter.copy_(torch.randn(parameter.shape, generator=generator) * 0.05)
+    model.requires_grad_(False)
     return model
 
 
@@ -164,6 +172,7 @@ def _sharded(monkeypatch, model, inputs, options, kernel, *, world=WORLD, ring_w
     errors: list = [None] * world
 
     def body(rank):
+        take_torch_thread_count()
         try:
             _LOCAL.rank = rank
             with torch.no_grad():
@@ -173,16 +182,46 @@ def _sharded(monkeypatch, model, inputs, options, kernel, *, world=WORLD, ring_w
             errors[rank] = exc
             harness.fabric.barrier.abort()
 
-    threads = [threading.Thread(target=body, args=(rank,)) for rank in range(world)]
+    threads = [threading.Thread(target=body, args=(rank,), name=f"moss-rank-{rank}") for rank in range(world)]
+    started: list[threading.Thread] = []
+    try:
+        for thread in threads:
+            thread.start()
+            started.append(thread)
+    except BaseException as start_exc:
+        harness.fabric.barrier.abort()
+        cleanup_deadline = time.monotonic() + 5.0
+        for thread in started:
+            thread.join(timeout=max(0.0, cleanup_deadline - time.monotonic()))
+        stuck = [rank for rank, thread in enumerate(started) if thread.is_alive()]
+        if stuck:
+            raise AssertionError(
+                f"MOSS rank thread(s) stayed alive after partial startup failure: {stuck}"
+            ) from start_exc
+        raise
+    deadline = time.monotonic() + 120.0
     for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(timeout=120)
+        thread.join(timeout=max(0.0, deadline - time.monotonic()))
+    live = [rank for rank, thread in enumerate(threads) if thread.is_alive()]
+    if live:
+        harness.fabric.barrier.abort()
+        reap_deadline = time.monotonic() + 5.0
+        for thread in threads:
+            if thread.is_alive():
+                thread.join(timeout=max(0.0, reap_deadline - time.monotonic()))
+        live = [rank for rank, thread in enumerate(threads) if thread.is_alive()]
     # The rank that refused aborted the fabric barrier, so the other rank can
     # end in BrokenBarrierError whichever thread ran first. Raise the refusal
     # (any error that is not the barrier's) so the test sees the cause, not
     # the thread order; only an all-barrier failure raises the barrier error.
     raised = [error for error in errors if error is not None]
+    if live:
+        primary = next((error for error in raised if not isinstance(error, threading.BrokenBarrierError)),
+                       raised[0] if raised else None)
+        msg = f"MOSS rank thread(s) did not finish within 120s: {live}"
+        if primary is not None:
+            raise AssertionError(msg) from primary
+        raise AssertionError(msg)
     for error in raised:
         if not isinstance(error, threading.BrokenBarrierError):
             raise error

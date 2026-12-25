@@ -148,7 +148,7 @@ def test_doctor_reports_the_release_row_for_each_host(cluster_rig, capsys, versi
               "fabric_iface=up rdma_active=2\ndgxm_worker_policy=MANAGED\n"
               f"dgxm_worker_release=SLOT {TOKEN} {version}\n")
     cluster_rig.setattr(doctor, "run_on_host", lambda *_a, **_kw: subprocess.CompletedProcess([], 0, stdout, ""))
-    rows = doctor._doctor_rows(_config("tcp://10.0.0.1:26600"))
+    rows = doctor._doctor_rows(_config("tcp://192.0.2.1:26600"))
     capsys.readouterr()
     [row] = [row for row in rows if row["name"] == "h1 worker release version"]
     assert row["status"] == status
@@ -255,7 +255,7 @@ def test_local_mode_plain_update_probes_no_host(tmp_path, monkeypatch):
     ("PLAIN", "PLAIN", False),
 ])
 def test_pin_warning_sends_only_a_release_slot_to_verify(monkeypatch, capsys, policy, release, in_slot):
-    host = HostConfig(name="spark-b", address="tcp://10.0.0.2:26600")
+    host = HostConfig(name="spark-b", address="tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
     stdout = f"dgxm_worker_policy={policy}\ndgxm_worker_release={release}\n0.0.0rc0\n"
     monkeypatch.setattr(pincheck, "run_on_host", lambda *_a, **_kw: subprocess.CompletedProcess([], 0, stdout, ""))
@@ -290,11 +290,13 @@ def test_kroma_bf16_is_measured_off_the_krea2_cfg2_row_and_the_matrix_says_so():
         _support_matrix_rows,
     )
 
-    # The vendor card allows CFG up to 1.5. A Krea2 BF16 file takes row 15 there;
-    # the Kroma variant read off one GPU on 2026-10-16 and keeps row 12.
-    assert choose_auto_topology("krea2", "bf16", 1.5, 2, cfg_value=1.5).topology.cfg == 2
+    # The vendor card allows CFG up to 1.5. A Krea2 BF16 file takes row 15 there
+    # for a pair whose text rows differ (since 2026-11-24 no other pair); the
+    # Kroma variant read off one GPU on 2026-10-16 and keeps row 12.
+    assert choose_auto_topology("krea2", "bf16", 1.5, 2, cfg_value=1.5,
+                                pair_differs=True).topology.cfg == 2
     kroma = choose_auto_topology("krea2", "bf16", 1.5, 2, cfg_value=1.5,
-                                 variant=_ROW_VARIANT["Kroma"])
+                                 variant=_ROW_VARIANT["Kroma"], pair_differs=True)
     assert kroma.topology.describe() == "uly2" and kroma.rule.row == 12
     assert "Kroma" not in _DISTILLED_CFG1_ROWS
     assert ("Kroma", "cfg2") not in _STARRED_MODE_GRANT

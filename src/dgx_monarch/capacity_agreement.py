@@ -10,79 +10,71 @@ A missing reply is a liveness fault: its type and message must not contain
 that family name, which the remote-error classifier matches as text, and
 neither may a delivery failure's (``WorkerDeliveryError``).
 
-Agreement does not validate price accuracy or replace post-load checks.
+Agreement checks reported arithmetic. Physical memory still needs post-load checks.
 """
 from __future__ import annotations
 
 import time
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from functools import partial
 from typing import Any, NoReturn
 
-from .actor import store_slab_admit
+from . import (
+    box_names,
+    capacity_lora_change,
+    capacity_measurements,
+    capacity_question,
+    capacity_reply,
+    clear_replay,
+    old_model,
+)
+from .actor import stack_read, store_slab_admit, wall_remedy
 from .actor.capacity_quote import (
     RUNG_COMFY_MANAGED,
     VERDICT_REFUSE,
     VERDICT_RESCUE,
     WOULD_LOAD_REUSE,
-    WOULD_LOAD_SWAP,
     RankPrice,
 )
-from .capacity_fit import PROBE_PREFLIGHT_WALL, SlabFit, gib
-from .consent_descriptor import ConsentDescriptor, SlabResidencyRescueOffer
-from .delivery_faults import WorkerDeliveryError
+from .capacity_fit import PROBE_PREFLIGHT_WALL, SlabFit, stock_second_term
+from .capacity_quote_errors import (
+    _NEEDS_EVERY_RANK,
+    _NOTHING_LOADED,
+    NO_ANSWER,
+    FleetQuoteStalledError,
+    FleetQuoteUnavailableError,
+    _unavailable_text,
+    fleet_faults,
+    stuck_reads,
+)
+from .capacity_reply import quote_request as quote_request
+from .consent_descriptor import SlabResidencyRescueOffer
+from .delivery_faults import WorkerDeliveryError as WorkerDeliveryError
 from .gate_audit_evidence import measured_tag
 from .log import get_logger
 from .mesh_safety import StockLoadCapacityError
 from .refusal import PanelAction, RefusalClass, refusal
+from .sigma_price import agree_sigma_load as agree_sigma_load
+from .stock_words import bake_sentences, slab_second_term
 from .transfer_utils import failure_summary, safe_call, safe_note
 
 log = get_logger(__name__)
 
 GUARD = "cross_rank_capacity"
 # The rescue arm raises under the worker stock guard, whose consent is wired.
-# GUARD has no card: no consent makes a refusing rank fit, and one refusing rank refuses the whole fleet.
+# GUARD has no consent card: no consent makes a refusing rank fit. Its one card is a reset (old_model.py).
 RESCUE_GUARD = "stock_load_preflight"
 TROUBLESHOOTING = 93
 
-# One fleet-wide deadline. The off-loop join adds
-# ``mesh_runtime.FUTURE_GET_JOIN_MARGIN_S``; a timed-out await can leave
-# its scratch thread blocked until the future's own deadline.
+# One fleet-wide wait budget. Native calls may outlive their caller.
 CAPACITY_QUOTE_DEADLINE_S = 30.0
 
 _MAX_REASON_CHARS = 320
-_NEEDS_EVERY_RANK = (
-    "this render needs every rank to price the load before any rank allocates"
-)
-_NOTHING_LOADED = (
-    "Nothing was loaded on any rank and the fleet was not torn down. If a rank "
-    "did not answer, click Reset attached mesh in the DGX Monarch panel. Then "
-    "queue again. This refusal is capacity-protective (class C)."
-)
-# Price existing residency without assuming an unload frees it: a stock
-# load retains its arena, while dropping a slab barely changes MemAvailable.
-_AS_HELD = (
-    "This price was taken against what each box already holds: {named}. The "
-    "quote prices the slot as it stands and does not model the drop, so a load "
-    "that would replace a resident is priced with that resident still held."
-)
 
 
 class FleetCapacityError(StockLoadCapacityError):
     """At least one rank priced this load and cannot hold it."""
-
-
-class FleetQuoteUnavailableError(RuntimeError):
-    """The fleet could not be asked, so nothing about the load is known.
-
-    It stays outside the stock-load capacity family: a liveness fault must never
-    be recorded as a capacity verdict.
-    """
-
-
-# What the driver calls its own box when no cluster config names one: a local
-# fleet runs every rank in the driver's process tree, so this is not a guess.
-LOCAL_HOST_NAME = "this box"
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,40 +85,22 @@ class RankAnswer:
     host: str = ""
     quotes: tuple[RankPrice, ...] = ()
     silent: str = ""
+    stalled: bool = False  # silent because its I/O thread is stalled, by its own report
+    failure: BaseException | None = None  # silent because its wait raised this, kept to be read by type
     elapsed_s: float = 0.0
-    # Configured host label for diagnostics when the rank did not reply.
-    configured_host: str = ""
+    # The rank's box in plain words and, on a box of several ranks, its GPU (box_names.py).
+    box: str = ""
+    gpu: int | None = None
+    sigma: object = None
+    stuck_read: str = ""  # the identity of the read that stalls it, when its report names one
 
     def verdicts(self, verdict: str) -> list[RankPrice]:
         return [quote for quote in self.quotes if quote.verdict == verdict]
 
     @property
     def where(self) -> str:
-        """Name the box, and say who named it.
-
-        The rank's own report wins. The config name is the fallback and is
-        marked as one, because a silent rank reported nothing and the card must
-        not present the driver's name as the rank's own report.
-        """
-        if self.host:
-            return f"rank {self.rank} (host {self.host})"
-        if self.configured_host:
-            return f"rank {self.rank} (host {self.configured_host} as configured)"
-        return f"rank {self.rank} (host unnamed)"
-
-
-def _configured_hosts(handle: Any, world: int, gpus: int) -> list[str]:
-    """The driver's name for each rank's box, in rank order.
-
-    Ranks fill hosts in blocks of ``gpus``, the order ``collect`` slices the
-    worker mesh in, so rank ``i`` sits on host ``i // gpus``. No host list is
-    a local fleet, where every rank is the driver's own box.
-    """
-    hosts = tuple(getattr(getattr(handle, "config", None), "hosts", None) or ())
-    if not hosts:
-        return [LOCAL_HOST_NAME] * world
-    return [str(getattr(hosts[index // gpus], "name", "") or "")
-            if index // gpus < len(hosts) else "" for index in range(world)]
+        """The rank in plain words, 'the sibling': the driver names every box."""
+        return box_names.label(self.box or box_names.UNLISTED, self.gpu)
 
 
 def _block(quote: RankPrice) -> dict[str, Any]:
@@ -174,8 +148,8 @@ def _slab_fit(quote: RankPrice) -> SlabFit | None:
     values already measured by the worker.
     """
     block = quote.slab_measured
-    if not quote.use_slab or not isinstance(block, dict):
-        return None
+    if not quote.use_slab or not isinstance(block, dict) or block.get(capacity_lora_change.IN_PLACE):
+        return None  # an in-place change has its own remedy (capacity_lora_change)
     try:
         avail = block["mem_available_bytes"]
         return SlabFit(
@@ -197,6 +171,10 @@ def _pairs(answers: list[RankAnswer], verdict: str) -> list[tuple[RankAnswer, Ra
 def _priced_sentence(answer: RankAnswer, quote: RankPrice, unet_name: str) -> str:
     """The refusing rank's own numbers, formatted rather than re-derived."""
     measured = _block(quote)
+    where = box_names.opening(answer.where)
+    if quote.slot == "uncond":
+        # A dual request supplies the conditional checkpoint as the agreement name.
+        unet_name = "the unconditional slot"
     try:
         needed, weights, avail, headroom = (
             float(measured[key]) for key in
@@ -205,134 +183,107 @@ def _priced_sentence(answer: RankAnswer, quote: RankPrice, unet_name: str) -> st
         text = " ".join(str(quote.reason).split())
         if len(text) > _MAX_REASON_CHARS:
             text = text[:_MAX_REASON_CHARS] + "..."
-        return f"{answer.where} refused: {text}."
+        return f"{where} refused: {text}."
+    if measured.get("stack_read_bytes"):
+        slot = "unconditional" if quote.slot == "uncond" else "conditional"
+        return f"{where} refused the {slot} swap. {box_names.opening(stack_read.words(measured))}."
+    if measured.get(capacity_lora_change.IN_PLACE):
+        return capacity_lora_change.sentence(where, unet_name, measured)
     if measured.get("probe") == PROBE_PREFLIGHT_WALL:
         # Managed and FSDP estimates come from their own capacity checks; neither
         # charges the stock arena, so the sentence names no second term.
         kind = "comfy-managed" if quote.rung == RUNG_COMFY_MANAGED else "sharded"
-        return (f"{answer.where} priced a {kind} load of {unet_name}: the load "
+        return (f"{where} priced a {kind} load of {unet_name}: the load "
                 f"needs {needed} GiB against a {weights} GiB file, and {avail} "
                 f"GiB of unified memory is available, {abs(headroom)} GiB short.")
     if quote.use_slab:
-        floor = gib(int(measured.get("floor_bytes") or 0))
-        lora = gib(int(measured.get("lora_bytes") or 0))
-        # The slab holds the checkpoint's own bytes, so naming the stock arena
-        # here would quote a price this rung never charged.
-        kind = "slab"
-        second_term = f"plus a {floor} GiB floor for the rest of the box"
-        if lora:
-            second_term += f" and {lora} GiB for the LoRA stack's bake"
+        kind, second_term = "slab", slab_second_term(measured)
+    elif measured.get("credit_bytes"):  # the slot's own resident, credited (old_model.py)
+        return (old_model.credited_sentence(where, unet_name, quote, needed, weights, avail, abs(headroom))
+                + bake_sentences(measured, name_the_term=True))
     else:
-        kind, second_term = "stock", "plus the host copy it is placed from"
+        kind, second_term = "stock", stock_second_term(measured)
     return (
-        f"{answer.where} priced a {kind} load of {unet_name}: the load needs "
+        f"{where} priced a {kind} load of {unet_name}: the load needs "
         f"{needed} GiB, a {weights} GiB file {second_term}, and {avail} GiB of "
         f"unified memory is available, {abs(headroom)} GiB short."
-    )
-
-
-def _held_clause(refusing: list[tuple[RankAnswer, RankPrice]]) -> str:
-    """Name the residents the prices were taken over, or say nothing."""
-    named = []
-    for answer, quote in refusing:
-        if quote.would_load not in (WOULD_LOAD_SWAP, WOULD_LOAD_REUSE):
-            continue
-        word = quote.holds_resident.get(quote.slot)
-        if not word:
-            continue
-        named.append(f"{answer.where} holds a {word} resident in the "
-                     f"{quote.slot} slot and this load reads as a "
-                     f"{quote.would_load}")
-    return _AS_HELD.format(named="; ".join(named)) if named else ""
+    ) + ("" if quote.use_slab else bake_sentences(measured))
 
 
 def _log_fleet(answers: list[RankAnswer], outcome: str) -> None:
     # A price logged only on a refusal leaves a fitting fleet
     # indistinguishable from a host where the price made no claim at all.
-    rows = [f"rank {answer.rank}={quote.slot}:{quote.verdict}/{quote.rung}"
+    rows = [f"{answer.where}={quote.slot}:{quote.verdict}/{quote.rung}"
             f"@{_headroom_text(quote)}"
             for answer in answers for quote in answer.quotes]
-    rows += [f"rank {answer.rank}={answer.silent or 'no rows'}"
+    rows += [f"{answer.where}={answer.silent or 'no rows'}"
              for answer in answers if answer.silent or not answer.quotes]
     safe_call(log.info, "cross-rank capacity %s: %s", outcome, ", ".join(rows))
 
 
-def _refuse_unavailable(text: str) -> NoReturn:
+def _refuse_unavailable(text: str, *, faults: tuple[str, ...] = (), silent: Sequence[RankAnswer] = ()) -> NoReturn:
     """The fleet could not be asked, so the load's price is unknown."""
+    if faults:  # the same refusal, typed for an identity check (capacity_quote_errors)
+        raise FleetQuoteStalledError(refusal(
+            RefusalClass.CAPACITY, text, guard=GUARD, waivable=False,
+            troubleshooting=TROUBLESHOOTING), faults=faults, reads=stuck_reads(silent))
     raise FleetQuoteUnavailableError(refusal(
         RefusalClass.CAPACITY, text, guard=GUARD, waivable=False,
         troubleshooting=TROUBLESHOOTING))
 
 
-def decide(answers: list[RankAnswer], world: int, *,
-           unet_name: str = "this checkpoint",
-           deadline_s: float = CAPACITY_QUOTE_DEADLINE_S) -> None:
-    """Evaluate fleet replies and raise on a definite refusal or invalid evidence.
-
-    Check missing replies, incomplete or duplicated rank inventories, and
-    inconsistent checkpoint sizes before capacity verdicts. ``unpriced`` and
-    ``no_claim`` are logged but do not refuse: missing pricing support does not
-    establish that a load cannot fit.
-    """
-    if world < 2:
-        return
+def _require_coverage(answers: list[RankAnswer], world: int, deadline_s: float,
+                      requested: Mapping[str, int] | None, owners: Mapping[str, int] | None) -> None:
     silent = [answer for answer in answers if answer.silent]
     ranks = [answer.rank for answer in answers]
     sizes: dict[str, set[int]] = {}
     for answer in answers:
         for quote in answer.quotes:
-            # Only rows that stated a size are compared. Zero is the absence of
-            # a content-derived value, not a smaller artifact, and a rank that
-            # made no claim or took a rung this release does not price would
-            # otherwise read as a fleet that sees different bytes.
+            # Zero means the probe supplied no size. Only compare stated sizes.
             if quote.checkpoint_bytes > 0:
                 sizes.setdefault(quote.slot, set()).add(int(quote.checkpoint_bytes))
     disagree = {slot: sorted(seen) for slot, seen in sizes.items() if len(seen) > 1}
     if silent or len(answers) != world or len(set(ranks)) != len(ranks) or disagree:
         _log_fleet(answers, "unavailable")
-        _refuse_unavailable(_unavailable_text(
-            answers, silent, world, ranks, disagree, deadline_s))
+        _refuse_unavailable(_unavailable_text(answers, silent, world, disagree, deadline_s),
+                            faults=fleet_faults(answers, silent, world, disagree), silent=silent)
+    if slot_gap := capacity_reply.fleet_slot_problem(answers, requested, owners):
+        _log_fleet(answers, "unavailable")  # before any price: a rank's share is unpriced, so no verdict is whole
+        _refuse_unavailable(f"{_NEEDS_EVERY_RANK}, and {slot_gap}. {capacity_reply.SLOT_GAP_CAUSE} {_NOTHING_LOADED}")
+
+
+def decide(answers: list[RankAnswer], world: int, *,
+           unet_name: str = "this checkpoint", allow_clear: bool = True,
+           deadline_s: float = CAPACITY_QUOTE_DEADLINE_S, keep: frozenset[str] = frozenset(),
+           requested: Mapping[str, int] | None = None, owners: Mapping[str, int] | None = None) -> None:
+    """Evaluate fleet replies and raise on a definite refusal or invalid evidence."""
+    if world < 2:
+        return
+    _require_coverage(answers, world, deadline_s, requested, owners)
     refusing = _pairs(answers, VERDICT_REFUSE)
+    rescuing = _pairs(answers, VERDICT_RESCUE)
+    # Priced with what a load does not replace still held: a clear may make room.
+    short = refusing + rescuing
+    offer = old_model.fleet_offer(short, answers, unet_name, keep) if allow_clear else None
+    if offer is not None and offer.helps:
+        _log_fleet(answers, "refused, old model in the way")
+        from .nodes import old_model_clear
+
+        priced = " ".join(_priced_sentence(a, q, unet_name) for a, q in short)
+        old_model.raise_fleet_refusal(offer, len({a.rank for a, _q in short}), world, priced,
+                                      card=old_model_clear.card_possible(unet_name))
     if refusing:
         _log_fleet(answers, "refused")
-        _refuse_shortfall(refusing, answers, world, unet_name)
-    rescuing = _pairs(answers, VERDICT_RESCUE)
+        _refuse_shortfall(refusing, answers, world, unet_name, offer)
     if rescuing:
         _log_fleet(answers, "rescue offered")
-        _offer_rescue(*rescuing[0])
+        _offer_rescue(*rescuing[0], offer)
     _log_fleet(answers, "admitted")
 
 
-def _unavailable_text(answers: list[RankAnswer], silent: list[RankAnswer],
-                      world: int, ranks: list[int],
-                      disagree: dict[str, list[int]], deadline_s: float) -> str:
-    if silent:
-        named = "; ".join(f"{answer.where} {answer.silent}" for answer in silent)
-        heard = "; ".join(f"rank {answer.rank} answered in {answer.elapsed_s:.2f} s"
-                          for answer in answers if not answer.silent)
-        return (
-            f"{_NEEDS_EVERY_RANK}, and {named} (deadline {deadline_s:.0f} s). "
-            f"{heard or 'No other rank answered either'}. A rank that cannot "
-            "answer a memory question in that time is starved or gone, and "
-            "placing a checkpoint beside it is how a box stops answering at "
-            f"all. {_NOTHING_LOADED}")
-    if disagree:
-        return (
-            "this render needs every rank to price the same bytes, and the "
-            f"ranks report different checkpoint file sizes ({disagree!r}, in "
-            "bytes per slot), so the worker hosts hold different files under "
-            f"the same checkpoint name. {_NOTHING_LOADED} Stage the same "
-            "artifact on every host first.")
-    return (
-        f"{_NEEDS_EVERY_RANK}, and the fleet of {world} returned "
-        f"{len(answers)} answers from ranks {sorted(ranks)}. A rank inventory "
-        "that is short or duplicated cannot say what the leanest box holds. "
-        f"{_NOTHING_LOADED}")
-
-
 def _refuse_shortfall(refusing: list[tuple[RankAnswer, RankPrice]],
-                      answers: list[RankAnswer], world: int,
-                      unet_name: str) -> NoReturn:
+                      answers: list[RankAnswer], world: int, unet_name: str,
+                      offer: old_model.ClearOffer | None = None) -> NoReturn:
     """At least one rank priced the load and cannot hold it."""
     short = {answer.rank for answer, _quote in refusing}
     blocker = next((quote.blocker[1] for _answer, quote in refusing
@@ -344,7 +295,9 @@ def _refuse_shortfall(refusing: list[tuple[RankAnswer, RankPrice]],
         blocker = next((store_slab_admit.rescue_blocker(fit)[1]
                         for fit in (_slab_fit(quote) for _answer, quote in refusing)
                         if fit is not None and fit.applies and not fit.fits), "")
-    held = _held_clause(refusing)
+    blocker = blocker or next(filter(None, (capacity_lora_change.remedy(_block(quote)) or wall_remedy.for_row(quote)
+                                            for _a, quote in refusing)), "")
+    held = old_model.held_clause(refusing, offer)
     fitting = [f"{answer.where} took the {quote.rung} rung" if quote.rung
                else f"{answer.where} made no claim"
                for answer in answers for quote in answer.quotes
@@ -355,7 +308,7 @@ def _refuse_shortfall(refusing: list[tuple[RankAnswer, RankPrice]],
         f"{world} cannot, so nothing was loaded on any rank. "
         + " ".join(_priced_sentence(answer, quote, unet_name)
                    for answer, quote in refusing)
-        + (f" {'; '.join(fitting)}." if fitting else "")
+        + (f" {box_names.opening('; '.join(fitting))}." if fitting else "")
         + " The fleet takes the leanest answer, because the load runs everywhere."
         + (f" {held}" if held else "")
         + (f" What would fit: {blocker}." if blocker else "")
@@ -364,7 +317,8 @@ def _refuse_shortfall(refusing: list[tuple[RankAnswer, RankPrice]],
         guard=GUARD, waivable=False, troubleshooting=TROUBLESHOOTING))
 
 
-def _offer_rescue(answer: RankAnswer, quote: RankPrice) -> NoReturn:
+def _offer_rescue(answer: RankAnswer, quote: RankPrice,
+                  offer: old_model.ClearOffer | None = None) -> NoReturn:
     """Raise the existing offer earlier, with the leanest rank's numbers.
 
     Ranks agree on the rank-invariant half of a descriptor and never on the
@@ -382,6 +336,8 @@ def _offer_rescue(answer: RankAnswer, quote: RankPrice) -> NoReturn:
             f"{answer.where} offered a capacity rescue this driver could not "
             f"read, so the offer cannot be registered. {_NOTHING_LOADED}")
     spec = KIND_SPECS[consent_descriptor.KIND_RESCUE_SLAB]
+    # The rescue arm prices against the same residents the refusal arm does.
+    held = old_model.held_clause([(answer, quote)], offer)
     tail = []
     for build, note in ((lambda: measured_tag(descriptor.measured), "measured numbers"),
                         (lambda: consent_descriptor.encode(descriptor), "descriptor")):
@@ -394,168 +350,207 @@ def _offer_rescue(answer: RankAnswer, quote: RankPrice) -> NoReturn:
         RefusalClass.CAPACITY,
         f"capacity rescue available for {descriptor.unet_name}: "
         f"{descriptor.human_reason} Every rank must hold this checkpoint and "
-        f"{answer.where} is the leanest, so its price governs the fleet. "
-        "Nothing was loaded and nothing was quarantined.",
+        f"{answer.where} is the leanest, so its price governs the fleet."
+        + (f" {held}" if held else "") + " Nothing was loaded and nothing was quarantined.",
         guard=RESCUE_GUARD, waivable=True, troubleshooting=TROUBLESHOOTING,
         panel_action=PanelAction(label=spec.primary_label, env=spec.env_var),
     ) + (("\n" + "\n".join(tail)) if tail else ""))
 
 
-def _descriptor(quote: RankPrice) -> ConsentDescriptor | None:
-    """Rebuild the worker's descriptor from the row that carried it."""
-    public = quote.descriptor
-    if isinstance(public, ConsentDescriptor):
-        return public
-    if not isinstance(public, dict):
-        return None
-    try:
-        return ConsentDescriptor(**public)
-    except (TypeError, ValueError):
-        return None
+_descriptor = capacity_reply.descriptor
 
 
-def _answer_from(rank: int, reply: Any, elapsed: float) -> RankAnswer:
+def _answer_from(rank: int, reply: Any, elapsed: float, *,
+                 slots: Any = None, world: int | None = None, independent: bool = False,
+                 question: capacity_question.Question | None = None) -> RankAnswer:
     if not isinstance(reply, dict):
-        return RankAnswer(rank, silent="returned a reply this driver cannot read",
-                          elapsed_s=elapsed)
+        return RankAnswer(rank, silent="returned a reply this driver cannot read", elapsed_s=elapsed)
     host = str(reply.get("host") or "")
     reported = reply.get("rank")
-    if isinstance(reported, int) and not isinstance(reported, bool) and reported != rank:
-        # The driver knows which rank it sent to and keeps that name: a reply
-        # that renames itself makes one rank's answer stand for another's.
-        return RankAnswer(rank, host, elapsed_s=elapsed,
-                          silent=f"answered as rank {reported}")
+    if reported is not None and type(reported) is not int:
+        return RankAnswer(rank, host, elapsed_s=elapsed, silent="answered with an invalid rank")
+    # Fleet Workers report group rank zero. Keep the physical index on the answer.
+    if type(reported) is int and reported != (0 if independent else rank):
+        message = ("Fleet actor %d answered as rank %d instead of zero" if independent
+                   else "cross-rank capacity: rank %d answered as rank %d")
+        safe_call(log.warning, message, rank, reported)
+        return RankAnswer(rank, host, elapsed_s=elapsed, silent="answered as another rank")
+    if isinstance(reply.get("stalled"), dict):  # a stuck read holds the Worker's I/O thread: it could not price
+        from .actor.worker_io import stalled_words, stuck_read
+        return RankAnswer(rank, host, elapsed_s=elapsed, silent=stalled_words(reply["stalled"]),
+                          stalled=True, stuck_read=stuck_read(reply["stalled"]))
     rows = reply.get("quotes")
     if not isinstance(rows, list) or not rows:
         # ``decide`` counts answers, not rows: an empty inventory priced nothing.
         return RankAnswer(rank, host, silent="returned no quote rows", elapsed_s=elapsed)
     try:
-        quotes = tuple(RankPrice.from_row(row) for row in rows)
-    except (ValueError, TypeError):
+        quotes = capacity_measurements.read_prices(reply, rows, question)
+    except (KeyError, ValueError, TypeError, OverflowError):
         return RankAnswer(rank, host, elapsed_s=elapsed,
                           silent="returned a quote row this driver cannot read")
-    return RankAnswer(rank, host, quotes, elapsed_s=elapsed)
+    problem = capacity_reply.answer_problem(reply, quotes, slots=slots, world=world, reported=reported, host=host)
+    if question and not question.accepts(reply, quotes):
+        problem = "did not price both slots for the current dual bake"
+    if problem:
+        return RankAnswer(rank, host, elapsed_s=elapsed, silent=problem)
+    return RankAnswer(rank, host, quotes, elapsed_s=elapsed, sigma=reply.get("sigma"))
 
 
 def collect(handle: Any, request: dict, world: int, *,
+            actor_indices: tuple[int, ...] | None = None,
+            deadline: float | None = None,
             deadline_s: float = CAPACITY_QUOTE_DEADLINE_S) -> list[RankAnswer]:
-    """Send every rank a quote request and collect replies under one deadline.
+    """Ask the selected actors under one cutoff, preserving physical target order.
 
-    Per-rank futures identify the rank that timed out; an all-rank ValueMesh
-    would report only an aggregate failure. Send all requests before waiting so
-    the total wait is not multiplied by world size. A delivery failure that names
-    a fleet host and this fleet's mesh ends the wait at once (delivery_faults.py,
-    restart_reattach.py).
+    Send all requests before observing them. Read each future once, in parallel
+    with the others, and keep recovery and eviction on this calling thread.
     """
-    from . import delivery_faults, mesh_setup, restart_reattach
+    from math import isfinite
 
+    from . import delivery_faults, driver_exit, mesh_helpers, mesh_setup, quote_wait, reconcile_running
+
+    started = time.monotonic()
+    cutoff = started + deadline_s if isfinite(deadline_s) else started
+    if deadline is not None:
+        cutoff = deadline if type(deadline) in (int, float) and isfinite(deadline) else started
+    driver_exit.refuse_new_call()
     mesh_setup.require_endpoint(handle, "capacity_quote")
+    stamp = capacity_reply.setup_stamp(handle)
+    workers = handle.workers
     gpus = int(getattr(handle, "gpus_per_host", 1) or 1)
-    labels = list(handle.workers.extent.labels)
+    labels = list(workers.extent.labels)
+    independent = bool(handle.setup_key and handle.setup_key[-1] == "fleet")
+    targets = range(world) if actor_indices is None else actor_indices
+    questions = {i: capacity_question.Question.for_rank(handle, request, i) for i in targets}
+    watched = capacity_reply.selected_addresses(delivery_faults.fleet_addresses(handle), gpus, actor_indices)
+    named = box_names.fleet_boxes(handle, world)
 
-    def send(index: int) -> Any:
+    def current() -> bool:
+        return capacity_reply.setup_stamp(handle) == stamp
+
+    futures: dict[int, Any] = {}
+    for index in questions:
+        if not current() or time.monotonic() >= cutoff:
+            break
         coords: dict[str, int] = {"gpus": index % gpus}
         if "hosts" in labels:
             coords["hosts"] = index // gpus
-        return handle.workers.slice(**coords).capacity_quote.call_one(request)
+        actor = workers.slice(**coords)
+        driver_exit.refuse_new_call()
+        if not current() or time.monotonic() >= cutoff:
+            break
+        futures[index] = actor.capacity_quote.call_one(request)
 
-    # Before the sends: a delivery failure may come back before the last one.
-    started = time.monotonic()
-    futures = [(index, send(index)) for index in range(world)]
-    watched = delivery_faults.fleet_addresses(handle)
-    mesh = restart_reattach.watched_mesh(handle) if watched else None
-    answers = []
-    for index, future in futures:
-        asked = time.monotonic()
-        left = deadline_s - (asked - started)
-        if left <= 0.0:
-            answers.append(RankAnswer(index, silent="did not answer in time"))
-            continue
-        try:
-            reply = delivery_faults.await_rank(
-                handle._await_or_evict, future, left, watched=watched, mesh=mesh,
-                since=started, reask=partial(send, index),
-                on_failure=lambda failed: restart_reattach.refuse_undelivered(
-                    handle, failed, time.monotonic() - started, deadline_s))
-        except WorkerDeliveryError:
-            raise
-        except TimeoutError:
-            answers.append(RankAnswer(index, silent="did not answer in time"))
-        except BaseException as exc:
-            # The remote text is not repeated: an actor error stringifies the
-            # whole remote traceback, and no card names another rank's internals.
+    observed = quote_wait.observe(handle, futures, watched, started=started, cutoff=cutoff, current=current)
+    driver_exit.refuse_new_call()
+    answers: list[RankAnswer] = []
+    for index in targets:
+        result = observed.get(index)
+        if not current():
+            answers.append(RankAnswer(index, silent="changed setup during pricing"))
+        elif result is None or isinstance(result.failure, TimeoutError):
+            answers.append(RankAnswer(index, silent=NO_ANSWER))
+        elif result.failure is not None:
+            # Preserve the exception for the classifier. Never echo a remote traceback.
+            exc = result.failure
             answers.append(RankAnswer(
-                index, silent=f"failed to answer ({type(exc).__name__})"))
+                index, silent=f"failed to answer ({type(exc).__name__})", failure=exc))
         else:
-            # Measure this rank's wait, not cumulative collection time: all futures
-            # start together but are read in order.
-            answers.append(_answer_from(index, reply, time.monotonic() - asked))
-    # A silent rank never names its own box, so the driver's own list goes on
-    # every row here rather than at four raise sites.
-    named = _configured_hosts(handle, world, gpus)
-    return [replace(answer, configured_host=named[answer.rank])
+            issue = capacity_reply.group_identity(handle, index, result.reply)
+            if issue:
+                answers.append(RankAnswer(index, silent=issue))
+                continue
+            answers.append(_answer_from(index, result.reply, result.elapsed,
+                                        independent=independent, question=questions[index],
+                                        world=capacity_reply.world_set_up(handle),
+                                        slots=capacity_reply.requested_slots(request)))
+    if not current():
+        answers = [RankAnswer(i, silent="changed setup during pricing") for i in targets]
+    else:
+        # Publish the observed failure without a second get; preserve peer
+        # prices when only handle.defunct changed so decide() keeps fleet faults.
+        published_defunct = False
+        with reconcile_running.caller_does_not_wait():
+            for answer in answers:
+                if isinstance(answer.failure, Exception) and current():
+                    driver_exit.refuse_new_call()
+                    try:
+                        raise answer.failure
+                    except Exception as failure:
+                        mesh_helpers.mark_defunct_preserving_primary(handle, failure)
+                    published_defunct = bool(getattr(handle, "defunct", False))
+        now = capacity_reply.setup_stamp(handle)
+        if now != stamp and not (published_defunct and now[:5] == stamp[:5] and now[6:] == stamp[6:]):
+            answers = [a if a.silent else RankAnswer(a.rank, silent="changed setup during pricing") for a in answers]
+    return [replace(answer, box=named[answer.rank][0], gpu=named[answer.rank][1])
             if answer.rank < len(named) else answer for answer in answers]
 
 
-def quote_request(specs: list[dict], rescue_consent: dict | None = None) -> dict:
-    """The narrow request the endpoint prices, with no latent riding along."""
-    return {
-        "specs": [{"unet_name": spec.get("unet_name"), "options": spec.get("options"),
-                   "loras": spec.get("loras"), "slot": spec.get("slot", "cond")}
-                  for spec in specs],
-        "rescue_consent": rescue_consent,
-    }
-
-
-def agree_sample(handle: Any, request: dict) -> None:
+def agree_sample(handle: Any, request: dict, *, deadline: float | None = None, setup_token: Any = None) -> None:
     """Agree the render's checkpoints before parity and dispatch."""
-    from .actor.worker_authorization import sample_rescue_consent
+    from functools import partial
 
-    model = request.get("model")
-    if not isinstance(model, dict):
-        return
-    specs = [dict(model, slot="cond")]
-    uncond = request.get("uncond_model")
-    if isinstance(uncond, dict):
-        specs.append(dict(uncond, slot="uncond"))
-    agree_or_refuse(
-        handle, quote_request(specs, sample_rescue_consent(request)),
-        unet_name=str(model.get("unet_name") or "this checkpoint"))
+    from . import dual_bake_prequote, mesh_builds
+
+    mesh_builds.refuse_two_builds(handle)
+    mode = request.get("_dgxm_normal_residency_mode") if isinstance(request, Mapping) else None
+    price = (partial(agree_or_refuse, residency_mode=mode) if isinstance(mode, str) else agree_or_refuse)
+    dual_bake_prequote.agree(handle, request, deadline=deadline, setup_token=setup_token, price=price)
 
 
 def agree_load(handle: Any, unet_name: str, options: dict | None,
-               lora_stack: list | None, slot: str) -> None:
+               lora_stack: list | None, slot: str, keep: Any = ()) -> None:
     """Agree one eager loader-node load before any rank allocates."""
+    from . import mesh_builds
+
+    mesh_builds.refuse_two_builds(handle)
     agree_or_refuse(
         handle,
         quote_request([{"unet_name": unet_name, "options": options,
                         "loras": lora_stack, "slot": slot}]),
-        unet_name=unet_name)
+        unet_name=unet_name, keep=frozenset(str(name) for name in keep or ()))
 
 
 def agree_or_refuse(handle: Any, request: dict, *,
                     unet_name: str = "this checkpoint",
-                    deadline_s: float = CAPACITY_QUOTE_DEADLINE_S) -> None:
-    """Agree the load across the fleet, or raise before any rank allocates.
-
-    World 1 is a no op, the way the post-load weight-residency guard already is.
-    A refusal or a timeout evicts nothing and latches nothing: the quote mutates
-    no state, so an unanswered one leaves exactly what an artifact parity
-    failure at the same line leaves.
-    """
+                    deadline: float | None = None, recheck: Callable[[], None] | None = None,
+                    deadline_s: float = CAPACITY_QUOTE_DEADLINE_S,
+                    keep: frozenset[str] = frozenset(),
+                    residency_mode: str | None = None) -> None:
+    """Agree before allocation on multi-rank groups. Only a price that meets a lost Worker evicts (``collect``)."""
     world = int(getattr(handle, "world", 0) or 0)
     if world < 2 or getattr(handle, "workers", None) is None:
         return
-    answers = collect(handle, request, world, deadline_s=deadline_s)
+    if deadline is not None:
+        deadline_s = max(deadline - time.monotonic(), 0.0)  # what the checks that share it left for the price
+    answers = (collect(handle, request, world, deadline_s=deadline_s)
+               if deadline is None else collect(handle, request, world, deadline=deadline))
+    if deadline is None or time.monotonic() < deadline or not any(answer.silent for answer in answers):
+        # At a spent deadline a silent rank is what spent it: ``decide`` names it. No recheck can pass then.
+        if recheck is not None:
+            recheck()
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError("capacity agreement exceeded the shared deadline")
+    with _observe_refusal(handle, residency_mode):
+        decide(answers, world, unet_name=unet_name, deadline_s=deadline_s,
+               allow_clear=clear_replay.supports_request(answers, request, handle),
+               keep=keep | old_model.named_in(request.get("specs")) | old_model.graph_names(),
+               **capacity_reply.slot_terms(handle, request))
+
+
+@contextmanager
+def _observe_refusal(handle: Any, residency_mode: str | None = None) -> Iterator[None]:
+    """Observe once at the driver. An observation failure never replaces a refusal."""
     try:
-        decide(answers, world, unet_name=unet_name, deadline_s=deadline_s)
+        yield
     except BaseException as exc:
-        # The one driver frame that sees this raise, so the rescue arm becomes a
-        # panel card here. Best effort, and it never replaces the refusal.
-        from .consent_observe import observe_refusal
+        if isinstance(exc, old_model.OldModelRefusal):
+            exc.fleet = handle
+        from .consent_observe import observe_for_dispatch
 
         try:
-            observe_refusal(exc)
+            args = getattr(handle, "active_worker_args", None)
+            observe_for_dispatch(exc, args, residency_mode=residency_mode)
         except BaseException as observe_exc:
             safe_note(exc, "cross-rank capacity offer observation failed", observe_exc)
         raise

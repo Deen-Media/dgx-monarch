@@ -1,10 +1,29 @@
 import type { Grid } from './gridState';
+import { readAttempt } from './attemptStorage.ts';
+export { settleAttempt } from './attemptStorage.ts';
 import type { OperationCapability, OperationRecord, OperationRequest } from './contracts';
 
 const object = (value: unknown): value is Record<string, any> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const identity = (value: unknown): value is string => typeof value === 'string' && !!value.trim();
 const review = (value: unknown) => object(value) && identity(value.id) && identity(value.digest);
+
+/** The companion sorts object keys. Compare values without flattening arrays or rounding BigInts. */
+function sameParameters(left: unknown, right: unknown): boolean {
+  const pairs: [unknown, unknown][] = [[left, right]];
+  while (pairs.length) {
+    const [a, b] = pairs.pop()!;
+    if (a === b) continue;
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+    if (Array.isArray(a) !== Array.isArray(b)) return false;
+    if (Object.keys(a).length !== Object.keys(b).length) return false;
+    for (const [name, value] of Object.entries(a)) {
+      if (!Object.hasOwn(b, name)) return false;
+      pairs.push([value, (b as Record<string, unknown>)[name]]);
+    }
+  }
+  return true;
+}
 
 export interface OperationRecovery {
   action: string;
@@ -25,6 +44,7 @@ export function validOperation(value: unknown): value is OperationRecovery {
     review(value.preview) &&
     value.preview.action === value.action &&
     object(value.preview.parameters) &&
+    sameParameters(value.parameters, value.preview.parameters) &&
     typeof value.preview.available === 'boolean' &&
     typeof value.preview.requires_confirmation === 'boolean'
   );
@@ -92,6 +112,8 @@ export interface LibraryPlan {
     incoming: unknown;
   }>;
   repair_list: unknown[];
+  /** Older rows of each kind that leave to make room; absent in a plan an older page saved. */
+  dropped?: Record<string, number>;
 }
 export interface LibraryRecovery {
   plan: LibraryPlan;
@@ -125,11 +147,20 @@ export function validLibrary(value: unknown): value is LibraryRecovery {
 }
 
 /** Unreadable mutation receipts must survive until the user checks durable backend state. */
-export function restoreSession<T>(key: string, validate: (value: unknown) => value is T) {
+export function restoreSession<T>(
+  key: string,
+  validate: (value: unknown) => value is T,
+  /** readExactJSON for a session saved with every digit of a record's whole numbers. */
+  parse: (text: string) => unknown = JSON.parse,
+) {
   try {
-    const raw = sessionStorage.getItem(key);
-    if (raw === null) return { value: null, blocked: false };
-    const value: unknown = JSON.parse(raw);
+    const { raw, warning } =
+      validate === validGrid
+        ? { raw: sessionStorage.getItem(key), warning: undefined }
+        : readAttempt(key);
+    if (raw === null)
+      return warning ? { value: null, blocked: false, warning } : { value: null, blocked: false };
+    const value: unknown = parse(raw);
     if (!validate(value)) throw new Error('Invalid stored request identity.');
     return { value, blocked: false };
   } catch {

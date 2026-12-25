@@ -14,7 +14,8 @@ The seams, in run order:
   3. latent format            process_latent_in/process_latent_out types
   4. empty latent channels    fix_empty_latent_channels reshaping rules
   5. noise                    seed determinism across ranks, NOISE objects
-  6. conditioning wire        the keys a cond dict must survive the wire with
+  6. conditioning wire        the keys a cond dict must survive the wire with,
+                              UltraTex's view grid, masks and views included
   7. guider and sampler       the objects the actors build and unpickle
   8. load path                prefix strip, state-dict conversion, assign
   9. batch cycling            cycle-or-truncate, the rule the dp splitter mirrors
@@ -50,10 +51,12 @@ The seams, in run order:
  23. minimax h3 guide inputs  the pixel and audio input names the loader-side
                               wall prices an anchored guide's encode by
  24. minimax h3 latent mask   the two latent noise-mask parameters the packed
-                              forward takes, and the refusal a set mask meets
- 25. minimax h3 pdd head      the sampler sigma, schedule and flow shifts a
-                              stacked PDD output head blends its row blocks by,
-                              and the places the rebound forward reads them from
+                              forward takes, and a set mask of either kind
+                              reaching its modulation plan
+ 25. minimax h3 pdd head      the sampler sigma, schedule and per-stream grids
+                              (ComfyUI 0.45.0) a stacked PDD output head blends
+                              its row blocks by, and where the rebound forward
+                              reads them from
  26. nvfp4 activation scale   every quantization format classified in the pack's
                               activation-scale table, the whole-tensor fallback
                               nvfp4 alone takes, the per-module scales the
@@ -83,8 +86,9 @@ The seams, in run order:
                               exactly it, and that a matching uuid moves nothing
  33. outside forward modules  which supported families reach a diffusion-model
                               method from extra_conds, and the modules that
-                              method runs, which FSDP has to replicate, or the
-                              method an input refused off one GPU alone reaches
+                              method runs, which FSDP has to replicate, the
+                              method an input refused off one GPU alone reaches,
+                              or a method that reaches no module or parameter
  34. flux family text         the widths flux2 and longcat hand the model, and
                               that no text row either of them reads is masked
  35. cogvideox layout         the key the CogVideoX config is detected from, the
@@ -147,21 +151,155 @@ The seams, in run order:
  44. skip layer guidance simple  the stock node's widgets, and the two
                               single-cond calls with an identity skip it makes
                               inside its window, one call outside or at CFG 1
- 45. lora shape-changing set  the shape test the LoRA shape guard runs, and the
-                              control LoRA that widens video_embedder
+ 45. lora shape-changing set  the shape test the LoRA shape guard runs, the
+                              control LoRA that widens video_embedder, and
+                              convert_lora's trigger key sets in order, each
+                              with the bake price's treatment: whole, or by
+                              its mapped weights for a prefix rename only
  46. dynamic prompt asymmetry  CLIP Text Encode's text declares dynamicPrompts and
-                              Text (Multiline)'s value does not, which the
-                              MOSS-Image layout graph's JSON prompt relies on
+                              Text (Multiline)'s value does not, which the JSON
+                              prompts of the MOSS-Image layout and Ideogram 4
+                              graphs rely on
  47. weight-only linear dispatch  the formats that quantize no activation and
                               the layouts they load as, the 2-D reshape the
                               quantized Linear skips for them, and outside
                               inference mode the INT8 GEMM through mm for a
                               3-D activation whose strides chain, the
                               dequantizing expand for one whose strides do
-                              not, and mm for both behind the pack's wrapper
+                              not, and mm for both behind the pack's wrapper;
+                              each format ComfyUI lists then runs a row of its
+                              own through the wrapper, bit-exact against
+                              stock, and a format the pack lists ahead of a
+                              release must name the ComfyUI commit that adds it
+ 48. minimax h3 context windows  the stock node's widgets and frame map, the
+                              handler its execute puts on a clone and the
+                              static schedule it runs, and one model call per
+                              window on a shorter packed clip whose payload
+                              layout is absent, names another clip, or is the
+                              one the window's guides build, so the sharded
+                              forward never keeps a stale one; before ComfyUI
+                              0.44.0 the node is absent and the seam says so
+ 49. lazy switch              the If/Else and Soft Switch inputs and the branch
+                              check_lazy_status evaluates for a fixed choice,
+                              which the loader-side wall prices and no other
+ 50. pair-scoped text conds   the CONDRegular text Flux (so Chroma) and
+                              Omnigen2 (so Boogu) publish, which never folds
+                              rows that differ, the premise of the pair tag
+                              the Chroma and Boogu cfg2 rows read
+ 51. ltx stock-row parity     the globals LTX's blocks reach the fused AdaLN and
+                              the text cross-attention AdaLN by, every fused
+                              AdaLN and gate call a block makes landing on the
+                              stock-row route, and the paired rope helper the
+                              self-attention calls
+ 52. inference mode branches  every place ComfyUI's source reads or sets
+                              inference mode, reads a tensor's inference flag,
+                              or reads grad mode, by file and function, alias
+                              and string forms included; the adapter bind each
+                              model_base branch needs, and each bind's branch;
+                              and on a tiny real Anima, the 512-row text branch
+                              only inference mode takes and the bind that
+                              takes it off inference mode
+ 53. minimax h3 image forward  the bound MiniMax-H3-Image forward gives stock's
+                              bits at world 1 on text to image and an edit, the
+                              reference time constant and the modality tags
+ 54. minimax h3 image layout   [text | references | target] with the target
+                              last and no audio, extra_conds rounding the latent
+                              to even, no mask cond from _denoise_mask_conds for
+                              one stream, and a mask the stock forward ignores
+ 55. minimax h3 image head     the head depth read off video_out, and stock's
+                              head failing exactly where the grid check refuses
+ 56. minimax h3 image build    the model built from pdd_sigmas and pdd_steps with
+                              no audio stream, under MiniMaxH3Image
+ 57. minimax h3 image sampling  the grid the sampling reads, and KSampler simple at
+                              pdd_steps steps landing on it
+ 58. minimax h3 image conditioning  the edit node's inputs and the payload keys
+                              extra_conds publishes from it
+ 59. minimax h3 image row calls  the three row-keyed calls a block makes, where
+                              the row-check tool reads them
+before ComfyUI 0.45.0 the MiniMax-H3-Image seams say the model is absent
+ 60. copy-free drop            a slot's drop taking only its own records out of
+                              comfy's loaded list with no weight moved, and a
+                              pinned model unloaded and loaded back unchanged
+ 61. whole load condition      load_models_gpu keeping a model whole only with
+                              the reserve free beyond the model and the latent's
+                              estimate, which the INT8 classic bake's price
+                              leans on, and the reserve the price reads back
+ 62. per-node pool reset       the executor emptying the device pool after every
+                              node under DynamicVRAM, which lets the loader charge
+                              a guide encode and the render activations as
+                              alternatives
+ 63. ephemeral model release  the state ComfyUI's sampler loads for one run
+                              and registers, and the executor's release of it
+                              after each node, which the Worker mirrors after
+                              each sample, touching no model a residency
+                              setting keeps
+ 64. minimax h3 packed total  the length one model call packs, text, guides,
+                              references, audio and video, for H3 and
+                              MiniMax-H3-Image, which the driver's ring-pad
+                              check counts to refuse before the load
+ 65. driver spend wraps       the executor's run of Add Guide reaching the
+                              driver's spend price, Load CLIP reaching the
+                              wrapped load, the running prompt's id and
+                              graph, which price a re-queue's encode or load
+                              the loader did not see, and the running task
+                              id that keys what the loader charged
+ 66. adaptive-step samplers   the samplers whose model call count follows the
+                              latent, which the driver refuses under data
+                              parallelism with FSDP, by name, as the SAMPLER
+                              objects ComfyUI builds for them, and as the
+                              KSamplerSelect and SamplerDPMAdaptative nodes
+                              the loader's graph walk reads
+ 67. held encoder mark        the is_clip mark ComfyUI sets on a CLIP's
+                              patcher and keeps on its clones, and a loaded
+                              entry's size, which tell the loader's held
+                              credit a text encoder from any other model
+ 68. cfg pad row stamp        a conditioning's own model_conds kept by
+                              convert_cond and under encode_model_conds, a
+                              one-value CONDRegular repeated and batched with
+                              the text, and an int64 model cond reaching the
+                              diffusion model's forward as a keyword through
+                              calc_cond_batch and BaseModel.apply_model, the
+                              path each entry's pre-pad row count rides on cfg2
+ 69. kandinsky cfg crop       stamped text through the public image and video
+                              forward retains the installed output grid
+ 70. kandinsky projections    sharded attention consumes stock query and key
+                              projections on the local visual rows
+ 71. minimax h3 masked rows   how H3's forward times a latent-masked row:
+                              mask_row_values, the clamp at the condition
+                              time, one moved segment time or a per-row
+                              index for the blocks and the head, and the
+                              outer forward's product with the mask, which
+                              the sharded forward's plan copies
+ 72. pin load base            dual_open.Pin.load_base against real
+                              comfy.sd.load_diffusion_model: cached_patcher_init
+                              contract, checked reopen, and post-close revocation
+ 73. stock row pieces         the layers stock runs in pieces above a row
+                              count, one activation scale a piece, and where
+                              it cuts them, for Kandinsky 5 and MiniMax H3;
+                              and the row limits and fixed cuts in the source
+                              of every sharded family
+ 74. managed node clean-up    what the executor does after each node under
+                              DynamicVRAM, call by call, which a comfy-managed
+                              Worker repeats after each sample
+ 75. extra model folders      the yaml and the output folders ComfyUI's main.py
+                              adds to the model search, which a Worker, whose
+                              start runs no main.py, adds itself
+ 76. flux row pieces          the projections and MLP stock's FLUX blocks run
+                              in pieces with background tokens dropped, and
+                              its one call to normalize and rotate q and k,
+                              which the sharded blocks take from the whole
+                              stream
+ 77. ltx noise mask nodes     the inputs a video latent and a mask pass through
+                              to reach a sampler, the nodes that replace or
+                              drop the mask, and the keys that tell LTX 2.3
+                              from LTXV and name an IC-LoRA's guide reduction,
+                              which the loader's LTX price reads
 
-Runs in the comfy-canary workflow against comfy master, and as a pytest
-wherever comfy is importable (COMFY_DIR overrides the location).
+Runs in the comfy-canary workflow against comfy master and the newest
+release, and as a pytest wherever comfy is importable (COMFYUI_DIR or
+COMFY_DIR overrides the location; default ~/ComfyUI). A broken seam does not
+stop the run: every seam runs, and the run fails at the end naming each
+broken one.
 """
 
 from __future__ import annotations
@@ -171,14 +309,54 @@ import math
 import os
 import pickle
 import sys
+import traceback
 from collections.abc import Callable
 from pathlib import Path
 
+_TESTS_DIR = str(Path(__file__).resolve().parents[1])
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
+from checkout_dir_helpers import has_comfy_options, optional_comfy_dir, require_comfy_dir  # noqa: E402
+
+
+class _SeamSkipped(Exception):
+    """Raised when a seam is skipped on a proven older ComfyUI release."""
+
+
+def _skip_older_comfy(comfy_module, seam: str, missing: str, since: tuple[int, int, int]) -> None:
+    """Skip only on a proven older ComfyUI release; fail on supported or unreadable versions."""
+    _ensure_repo()
+    from comfy_version_helpers import comfy_version
+
+    version = comfy_version(comfy_module)
+    first = ".".join(map(str, since))
+    if version is not None and version < since:
+        ver_text = ".".join(map(str, version))
+        raise _SeamSkipped(f"ComfyUI {ver_text} predates {missing} (ComfyUI {first} added it)")
+    seen = ".".join(map(str, version)) if version is not None else "of no readable version"
+    raise AssertionError(
+        f"{seam}: ComfyUI {seen} lacks {missing}, which every ComfyUI from {first} has"
+    )
+
+
+def _assert_every_pinned_site_ran(expected_sites: set[int], pinned_runs: list, label: str) -> None:
+    """Verify every distinct pinned site actually executed (not merely an aggregate call count)."""
+    missing = expected_sites - set(pinned_runs)
+    assert not missing, (
+        f"attention keyword handoff: stock {label} missed {len(missing)} of "
+        f"{len(expected_sites)} pinned site(s), so the site list has moved"
+    )
+
 
 def _ensure_comfy() -> None:
-    comfy_dir = os.path.abspath(os.environ.get("COMFY_DIR", "../ComfyUI"))
-    if os.path.isdir(comfy_dir) and comfy_dir not in sys.path:
-        sys.path.insert(0, comfy_dir)
+    comfy_path = optional_comfy_dir()
+    if comfy_path is not None:
+        comfy_dir = str(comfy_path)
+        if comfy_dir not in sys.path:
+            sys.path.insert(0, comfy_dir)
+    elif not has_comfy_options(None):
+        require_comfy_dir()
     sys.argv = ["comfy-seam-contracts", "--cpu"]
     import comfy.options
 
@@ -613,6 +791,13 @@ def _assert_conditioning_wire_seam() -> None:
         {"pre_filter_count": 880, "strength": 1.0,
          "pixel_mask": torch.ones(1, 1, 1, 2, 2), "latent_shape": (1, 22, 40)},
     ]
+    # UltraTex Conditioning (ComfyUI 61e524b) adds a list of (row, col) tuples,
+    # a mask dict whose reference list may hold None, and a view list mixing
+    # None and ints. comfy folds a cond pair only when each CONDConstant is
+    # equal by type as well as value, so a tuple that came back a list would
+    # stop a fold one GPU makes (adapters/flux_views.py).
+    view_grid = [(0, 0), (0, 2), (1, 0), (0, 1)]
+    token_masks = {"target": torch.ones(4, 8, 8), "refs": [torch.ones(1, 16, 16), None]}
     extras = {
         "minimax_refs": [torch.zeros(1, 2)],
         "some_scalar": 3,
@@ -620,6 +805,10 @@ def _assert_conditioning_wire_seam() -> None:
         "guide_attention_entries": guide_entries,
         "generated_keyframes": {"tokens_per_frame": 880, "first_latent_frame": 0,
                                 "num_keyframes": 1},
+        "view_grid": view_grid,
+        "token_masks": token_masks,
+        "reference_views": [None, 0],
+        "background_latent": torch.zeros(1, 2, 4, 4),
     }
     conds = [[cross_attn, {"pooled_output": pooled, **extras}]]
 
@@ -646,6 +835,15 @@ def _assert_conditioning_wire_seam() -> None:
     assert wire[0][1]["generated_keyframes"] == extras["generated_keyframes"], (
         "conditioning wire seam: packing changed the generated keyframe record"
     )
+    wired_grid, wired_masks = wire[0][1]["view_grid"], wire[0][1]["token_masks"]
+    assert type(wired_grid) is list and wired_grid == view_grid and all(
+        type(tile) is tuple for tile in wired_grid), (
+        "conditioning wire seam: packing changed UltraTex's view grid of tuples")
+    assert set(wired_masks) == {"target", "refs"} and wired_masks["refs"][1] is None and (
+        torch.equal(wired_masks["target"], token_masks["target"])), (
+        "conditioning wire seam: packing changed UltraTex's token mask dict")
+    assert wire[0][1]["reference_views"] == [None, 0], (
+        "conditioning wire seam: packing changed UltraTex's reference views")
     assert torch.equal(wire[0][0], cross_attn) and torch.equal(
         wire[0][1]["pooled_output"], pooled
     ), "conditioning wire seam: packing changed a cond tensor's values"
@@ -655,7 +853,8 @@ def _assert_conditioning_wire_seam() -> None:
         "conditioning wire seam: comfy no longer binds the entry tensor to cross_attn"
     )
     for key in ("pooled_output", "minimax_refs", "some_scalar",
-                "keyframe_idxs", "guide_attention_entries", "generated_keyframes"):
+                "keyframe_idxs", "guide_attention_entries", "generated_keyframes",
+                "view_grid", "token_masks", "reference_views", "background_latent"):
         assert key in converted[0], (
             f"conditioning wire seam: comfy's cond conversion dropped {key!r}"
         )
@@ -679,6 +878,31 @@ def _assert_conditioning_wire_seam() -> None:
     assert "cross_attn" not in empty[0], (
         "conditioning wire seam: comfy now invents a cross_attn for a text-free cond"
     )
+
+    # The keys adapters/flux_views.py scans are the view inputs stock's Flux
+    # extra_conds reads beyond its long-standing ones. A fourth view input
+    # upstream would otherwise reach an unproven topology with no refusal.
+    import ast
+    import textwrap
+
+    import comfy.ldm.flux.model
+    import comfy.model_base
+
+    from dgx_monarch.adapters.flux_views import VIEW_COND_KEYS
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(comfy.model_base.Flux.extra_conds)))
+    read = {node.args[0].value for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "get" and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "kwargs" and node.args
+            and isinstance(node.args[0], ast.Constant)}
+    known = {"cross_attn", "attention_mask", "attention_mask_img_shape", "guidance",
+             "reference_latents", "reference_latents_method"}
+    views = (set(VIEW_COND_KEYS)
+             if hasattr(comfy.ldm.flux.model.Flux, "preprocess_token_masks") else set())
+    assert read - known == views, (
+        f"conditioning wire seam: Flux.extra_conds reads {sorted(read - known)} beyond the "
+        f"known keys, and adapters/flux_views.py scans {sorted(views)}")
 
 
 def _assert_guider_and_sampler_seam() -> None:
@@ -1239,6 +1463,15 @@ def _assert_cond_dispatch_seam() -> None:
             "so the seam the per-cond dispatch installs on is gone or has moved"
         )
 
+    # ComfyUI runs cond and uncond in one call from 1.5 times its estimate of free memory. The backup
+    # step's ask mirrors that share (actor/lora_partial_load.ASK_SHARE_OF_FULL_ESTIMATE), and the cond
+    # batch agreement pins the reading it is compared with (actor/cond_batch_agreement.py).
+    batching = inspect.getsource(comfy.samplers._calc_cond_batch)
+    assert "cond_shapes=cond_shapes) * 1.5 < free_memory" in batching, (
+        "cond dispatch seam: _calc_cond_batch no longer batches conds where memory_required * 1.5 is under "
+        "free memory, so the backup step's ask (1.5 times ComfyUI's full estimate) no longer mirrors it"
+    )
+
     for name in ("calc_cond_batch", "_calc_cond_batch"):
         parameters = list(inspect.signature(
             getattr(comfy.samplers, name)).parameters)
@@ -1248,18 +1481,90 @@ def _assert_cond_dispatch_seam() -> None:
         )
 
     inner = inspect.getsource(comfy.samplers._calc_cond_batch)
-    allocate = inner.index("out_conds.append(torch.zeros_like(x_in))")
-    assert allocate < inner.index("if cond is not None:"), (
-        "cond dispatch seam: _calc_cond_batch no longer allocates every cond's output "
-        "before testing that cond, so masking a cond index would shorten the returned "
-        "list instead of zeroing one entry"
-    )
+    _assert_cond_output_shape(inner)
     assert "cond_or_uncond.append(o[1])" in inner, (
         "cond dispatch seam: _calc_cond_batch no longer labels a batched chunk with its "
         "own cond index, so masking the list would renumber the labels the model sees"
     )
+    _assert_masked_cond_outputs()
 
     _assert_cond_fold_rule(inner)
+
+
+def _assert_cond_output_shape(inner: str) -> None:
+    """How stock gives every cond index an output: one of two known shapes, and no third.
+
+    Up to ComfyUI 0.47 ``_calc_cond_batch`` appended a zero output for each
+    index before it read that cond. From 2026-12-05 on master (a8c86af0, "Use
+    less memory for cond weights and accumulators") it starts every index at
+    None, allocates an output after the cond's first model call, and fills an
+    index that got no output with zeros at the end. Both return one exact-zero
+    output for a masked index; a third shape fails here so that someone reads
+    it before the dispatch relies on it.
+    """
+    upfront = "out_conds.append(torch.zeros_like(x_in))"
+    deferred = ("out_conds = [None] * len(conds)", "if out_conds[i] is None:",
+                "out_conds[i] = torch.zeros_like(x_in)")
+    if upfront in inner:
+        assert not any(token in inner for token in deferred), (
+            "cond dispatch seam: _calc_cond_batch mixes the up-front and the end-of-call "
+            "output allocation")
+        assert inner.index(upfront) < inner.index("if cond is not None:"), (
+            "cond dispatch seam: _calc_cond_batch no longer allocates every cond's output "
+            "before testing that cond, so masking a cond index would shorten the returned "
+            "list instead of zeroing one entry"
+        )
+        return
+    assert all(token in inner for token in deferred), (
+        "cond dispatch seam: _calc_cond_batch gives each cond index its output in neither "
+        "known shape (zeros appended up front, or None up front and zeros filled in at the "
+        "end), so a masked index may no longer come back as exact zeros")
+    start, fill = inner.index(deferred[0]), inner.index(deferred[1])
+    assert start < inner.index("if cond is not None:") and fill > inner.index(
+        "output = model.apply_model("), (
+        "cond dispatch seam: _calc_cond_batch no longer starts every index at None before it "
+        "reads the conds and fills the empty ones after the model calls")
+
+
+def _assert_masked_cond_outputs() -> None:
+    """Stock's own ``_calc_cond_batch`` on a cond list with one index masked to None.
+
+    This is the call the dispatch makes on each rank: the list keeps its
+    length, the masked index comes back as exact zeros, the kept index as the
+    model's output, and the model sees the kept index's own label.
+    """
+    import comfy.conds
+    import comfy.samplers
+    import torch
+
+    labels: list = []
+
+    class _Patcher:
+        prepare_state = staticmethod(lambda timestep, model_options: None)
+        get_free_memory = staticmethod(lambda device: 1 << 40)
+        apply_hooks = staticmethod(lambda hooks=None: {})
+
+    class _Model:
+        current_patcher = _Patcher()
+
+        def memory_required(self, input_shape, cond_shapes=None):
+            return 0
+
+        def apply_model(self, x, t, transformer_options=None, **_conds):
+            labels.append(list(transformer_options["cond_or_uncond"]))
+            return torch.full_like(x, 3.0)
+
+    x_in = torch.zeros(1, 4, 8, 8)
+    for kept in (0, 1):
+        conds = [[{"uuid": index, "model_conds": {"c_crossattn": comfy.conds.CONDCrossAttn(
+            torch.zeros(1, 7, 16))}}] if index == kept else None for index in range(2)]
+        out = comfy.samplers._calc_cond_batch(_Model(), conds, x_in, torch.zeros(1), {})
+        assert len(out) == 2 and torch.equal(out[1 - kept], torch.zeros_like(x_in)), (
+            f"cond dispatch seam: with cond {1 - kept} masked, _calc_cond_batch returned "
+            f"{len(out)} outputs, and the masked one is not exact zeros")
+        assert torch.equal(out[kept], torch.full_like(x_in, 3.0)) and labels[-1] == [kept], (
+            f"cond dispatch seam: the kept cond {kept} came back changed or ran under the "
+            f"labels {labels[-1]}")
 
 
 def _assert_cond_fold_rule(inner: str) -> None:
@@ -1274,8 +1579,8 @@ def _assert_cond_fold_rule(inner: str) -> None:
     answers that method, which is where the shape rule, the cross-attention
     repeat rule and the constant value rule live. The one input the loop reads
     that is not replicated across ranks is free memory, which decides how many
-    concatenable conds share a call and never whether they can concat, so the
-    contract below pins where it sits.
+    concatenable conds share a call; the dispatch reads it at the leanest rank's
+    figure (``cfg_dispatch.comfy_calls``).
     """
     import inspect
 
@@ -1288,8 +1593,7 @@ def _assert_cond_fold_rule(inner: str) -> None:
                   "get_free_memory"):
         assert token in inner, (
             f"cond dispatch seam: _calc_cond_batch no longer names {token!r}, so the "
-            "fold rule the dispatch mirrors, or the free-memory reading it deliberately "
-            "does not mirror, has moved"
+            "fold rule or the free-memory reading the dispatch mirrors has moved"
         )
 
     equal_size = inspect.getsource(comfy.samplers.cond_equal_size)
@@ -1513,8 +1817,16 @@ def _assert_minimax_h3_audio_carry_seam() -> None:
             return torch.zeros(rows.shape[0], 2, dtype=rows.dtype, device=rows.device)
 
     class FixedHeads(torch.nn.Module):
+        # v0.45.0's head form, which the adapter reads at inject, and a
+        # one-block bank for the grid it builds.
+        video_dim = 4
+
+        def __init__(self):
+            super().__init__()
+            self.video_out = torch.nn.Linear(1, 4)
+
         def forward(self, _hidden, _t_emb, video_seg, audio_seg,
-                    _sigma, _sample_sigmas, _shifts):
+                    _sigma, _sample_sigmas, grids):
             video_rows = video_seg[1] - video_seg[0]
             audio_rows = audio_seg[1] - audio_seg[0]
             return (
@@ -1826,6 +2138,7 @@ def _assert_ltx_stg_passthrough_seam() -> None:
         for parameter in attention.parameters():
             parameter.copy_(torch.randn(
                 parameter.shape, generator=generator, dtype=torch.float32))
+    attention.requires_grad_(False)
     x = torch.randn(1, 3, heads * dim_head, generator=generator)
     context = torch.randn(1, 5, heads * dim_head, generator=generator)
     flag = {"stg_skip_self_attn": True}
@@ -1940,6 +2253,85 @@ def _assert_minimax_h3_guide_layout_seam() -> None:
         )
 
 
+def _assert_minimax_h3_packed_total_seam() -> None:
+    """The length one MiniMax H3 model call packs, against the layout comfy builds.
+
+    nodes/h3_ring_pad.py refuses a padded ring on the driver, before the gate,
+    setup and the load, when a call's packed total does not divide the
+    sequence-parallel degree, and it counts that total with
+    h3_rows.exact_call_total. A count one row off either way would refuse a
+    render that runs, or pass one the Worker then refuses after the load, so
+    every segment kind comfy packs is checked here against
+    PackedLayout.seq_len: text, guide video and audio, image, audio and video
+    references, target audio, an odd latent grid, and MiniMax-H3-Image's text,
+    references and one frame.
+    """
+    import torch
+    from comfy.ldm.minimax.model import PackedLayout
+
+    from dgx_monarch import h3_rows
+
+    def guide(frame, grid, video=None, audio=None):
+        block = {"resolved_frame_index": frame}
+        if video is not None:
+            block["latent"] = torch.zeros(1, 24, video, *grid)
+        if audio is not None:
+            block["audio_latent"] = torch.zeros(1, 32, 2, audio)
+        return block
+
+    refs = (
+        {"kind": "image", "latent_h": 36, "latent_w": 64},
+        {"kind": "image", "latent_h": 35, "latent_w": 63},
+        {"kind": "audio", "ref_audio_t": 7},
+        {"kind": "audio", "ref_audio_t": 0},
+        {"kind": "video", "ref_audio_t": 0, "latent_t": 3, "latent_h": 24, "latent_w": 40},
+        {"kind": "video_audio", "ref_audio_t": 5, "latent_t": 2, "latent_h": 24, "latent_w": 40},
+    )
+    # (text rows, latent frames, latent height, latent width, audio frames)
+    shapes = ((9, 2, 48, 84, 5), (10, 7, 72, 56, 405), (13, 3, 45, 81, 11), (1, 2, 2, 2, 1))
+    for text_len, latent_t, lat_h, lat_w, audio_t in shapes:
+        grid = (lat_h, lat_w)
+        cases = (
+            ("text and target", None, None),
+            ("a still guide", [guide(0, grid, video=1)], None),
+            ("a guide clip with audio", [guide(1, grid, video=3, audio=2)], None),
+            ("an audio-only guide", [guide(2, grid, audio=4)], None),
+            ("every reference kind", None, list(refs)),
+            ("guides and references", [guide(0, grid, video=1), guide(3, grid, video=2, audio=1)],
+             [refs[0], refs[5]]),
+        )
+        for name, keyframes, ref_blocks in cases:
+            stock = PackedLayout(text_len, latent_t, (lat_h + 1) // 2 * 2, (lat_w + 1) // 2 * 2,
+                                 audio_t, keyframes=keyframes, refs=ref_blocks).seq_len
+            extras = {}
+            if keyframes is not None:
+                extras[h3_rows.KEYFRAMES_KEY] = keyframes
+            if ref_blocks is not None:
+                extras[h3_rows.REFS_KEY] = ref_blocks
+            latent = {"samples": _H3Nested(torch.zeros(1, 24, latent_t, lat_h, lat_w),
+                                           torch.zeros(1, 32, 2, audio_t))}
+            geometry = h3_rows.exact_geometry(latent)
+            assert geometry is not None, f"minimax h3 packed total seam: {name} read no grid"
+            counted = h3_rows.exact_call_total(
+                [torch.zeros(1, text_len, 8), extras], geometry)
+            assert counted == stock, (
+                f"minimax h3 packed total seam: {name} at {text_len} text rows and a "
+                f"{latent_t}x{lat_h}x{lat_w} latent packs {stock} rows; the driver's "
+                f"ring-pad check counts {counted}")
+            # MiniMax-H3-Image: extra_conds builds this layout from the noise
+            # shape with no audio and the references only.
+            image = PackedLayout(text_len, 1, (lat_h + 1) // 2 * 2, (lat_w + 1) // 2 * 2, 0,
+                                 refs=ref_blocks).seq_len
+            image_geometry = h3_rows.exact_geometry(
+                {"samples": torch.zeros(1, 16, 1, lat_h, lat_w)}, image=True)
+            assert image_geometry is not None
+            counted = h3_rows.exact_call_total(
+                [torch.zeros(1, text_len, 8), extras], image_geometry, image=True)
+            assert counted == image, (
+                f"minimax h3 packed total seam: MiniMax-H3-Image with {name} packs "
+                f"{image} rows; the driver's ring-pad check counts {counted}")
+
+
 def _assert_minimax_h3_guide_inputs_seam() -> None:
     """The names the loader-side wall prices an anchored guide by.
 
@@ -1954,7 +2346,7 @@ def _assert_minimax_h3_guide_inputs_seam() -> None:
     from comfy_extras.nodes_minimax_h3 import MiniMaxH3AddGuide
 
     from dgx_monarch import h3_activation
-    from dgx_monarch.nodes import loader_graph
+    from dgx_monarch.nodes import guide_order, loader_graph
 
     schema = MiniMaxH3AddGuide.define_schema()
     assert schema.node_id in loader_graph._GUIDE_NODE_CLASSES, (
@@ -1988,10 +2380,10 @@ def _assert_minimax_h3_guide_inputs_seam() -> None:
         if isinstance(section, dict) for name, spec in section.items()
         if isinstance(spec, tuple) and isinstance(spec[0], (list, tuple))
     }
-    assert set(loader_graph._GUIDE_FILE_KEYS) & file_widgets, (
+    assert set(guide_order._GUIDE_FILE_KEYS) & file_widgets, (
         f"minimax h3 guide inputs seam: LoadImage names its file on "
         f"{sorted(file_widgets)}, none of which the wall reads "
-        f"({loader_graph._GUIDE_FILE_KEYS}), so no guide length can be proved"
+        f"({guide_order._GUIDE_FILE_KEYS}), so no guide length can be proved"
     )
 
     # And the wall charges through those names, on the geometry the
@@ -2012,6 +2404,70 @@ def _assert_minimax_h3_guide_inputs_seam() -> None:
         f"bytes for a {width}x{height} guide where the measured probe prices "
         f"{want}"
     )
+
+
+def _assert_pair_scoped_text_conds_seam() -> None:
+    """The premise of the cfg pair tag: rows that differ never fold on one GPU.
+
+    Chroma rows 20 and 19 and Boogu row 79 grant cfg2 only to a prompt pair the
+    sampler tagged as differing in text rows (``dgx_monarch.cfg_pair``). That
+    reading holds because Flux's ``extra_conds``, which Chroma inherits, and
+    Omnigen2's, which Boogu inherits, publish the text as a ``CONDRegular``,
+    which concatenates only at equal shape. A switch to ``CONDCrossAttn``, which
+    folds some unequal lengths, would let a tagged pair fold on one GPU while
+    auto grants cfg2, the defect issue #52 closes. Anima left the scope on
+    2026-11-10: stock pads its text to 512 rows in ``extra_conds``, every Worker
+    now does too, so its rows decide no fold and its cfg2 row was withdrawn; the
+    inference mode branches seam holds that branch.
+    """
+    import comfy.conds
+    import comfy.model_base as mb
+    import torch
+
+    wrap = "out['c_crossattn'] = comfy.conds.CONDRegular(cross_attn)"
+    for klass in (mb.Flux, mb.Omnigen2):
+        assert wrap in inspect.getsource(klass.extra_conds), (
+            f"pair-scoped text conds seam: {klass.__name__}.extra_conds no longer wraps "
+            "the text as a CONDRegular, so rows that differ may fold (cfg_pair)")
+    assert "extra_conds" not in vars(mb.Boogu), (
+        "pair-scoped text conds seam: Boogu overrides extra_conds")
+    assert "super().extra_conds" in inspect.getsource(mb.Chroma.extra_conds), (
+        "pair-scoped text conds seam: Chroma.extra_conds no longer builds on Flux's")
+    short, long, same = (comfy.conds.CONDRegular(torch.zeros(1, rows, 4)) for rows in (5, 7, 5))
+    assert not short.can_concat(long) and short.can_concat(same), (
+        "pair-scoped text conds seam: CONDRegular now concatenates text of different rows")
+
+
+def _assert_lazy_switch_seam() -> None:
+    """The branch the loader-side wall prices behind a switch is the one comfy runs.
+
+    p-h3-image's template feeds its prompt upsampler, an 18 GiB driver model,
+    through If/Else Switch, and with the switch false comfy never loads it
+    (2026-11-05). The wall skips the branch a literal switch does not select
+    (``nodes/graph_live.py``); this seam holds that choice against each
+    switch's own schema and its ``check_lazy_status``.
+    """
+    from comfy_extras import nodes_logic
+
+    from dgx_monarch.nodes import graph_live
+
+    for cls in (nodes_logic.SwitchNode, nodes_logic.SoftSwitchNode):
+        schema = cls.define_schema()
+        assert schema.node_id in graph_live.SWITCH_CLASSES, (
+            f"lazy switch seam: {schema.node_id!r} is not a switch the wall reads")
+        inputs = {item.id: item for item in schema.inputs}
+        assert {"switch", "on_false", "on_true"} <= set(inputs), (
+            f"lazy switch seam: {schema.node_id} inputs are {sorted(inputs)}")
+        assert inputs["on_false"].lazy and inputs["on_true"].lazy, (
+            f"lazy switch seam: {schema.node_id} evaluates both branches")
+        for choice in (True, False):
+            node = {"class_type": schema.node_id,
+                    "inputs": {"switch": choice, "on_false": ["1", 0], "on_true": ["2", 0]}}
+            skipped = graph_live.skipped_branch(node)
+            wanted = cls.check_lazy_status(switch=choice, on_false=None, on_true=None)
+            assert wanted and skipped not in wanted and skipped in ("on_false", "on_true"), (
+                f"lazy switch seam: at switch={choice} comfy evaluates {wanted} and "
+                f"the wall skips {skipped}")
 
 
 class _H3Nested:
@@ -2222,13 +2678,14 @@ def _assert_ltx_guide_bias_layout_seam() -> None:
 def _assert_minimax_h3_latent_mask_seam() -> None:
     """The latent noise-mask parameters comfy ff6c8a8 added to H3's forward.
 
-    Upstream answers a mask by running masked rows at their own timestep, which
-    turns a modulation row into a per-token index tensor. The rebound
-    `_forward` carries one row per packed segment, so the adapter refuses a set
-    mask instead of dropping it. This pins the parameter list to the two shapes
-    the rebound contract admits, holds the outer and inner forwards to the same
-    shape, and drives the real stock outer forward to prove a set mask reaches
-    the rebound inner on either tree while an unset one still renders.
+    Upstream answers a mask by running masked rows at their own timestep. The
+    rebound `_forward` takes both masks by name and plans those times as stock
+    does; the minimax h3 masked rows seam pins stock's arithmetic. This pins
+    the parameter list to the two shapes the rebound contract admits, holds the
+    outer and inner forwards to the same shape, and drives the real stock outer
+    forward to prove a set mask of either kind reaches the rebound inner on
+    either tree and adds its rows' time to the modulation table, while an unset
+    one renders as before.
     """
     import torch
     from comfy.ldm.minimax import model as comfy_h3
@@ -2261,8 +2718,15 @@ def _assert_minimax_h3_latent_mask_seam() -> None:
             return torch.zeros(rows.shape[0], 2, dtype=rows.dtype, device=rows.device)
 
     class FixedHeads(torch.nn.Module):
+        # v0.45.0's head form and a one-block bank, as in the audio carry seam.
+        video_dim = 4
+
+        def __init__(self):
+            super().__init__()
+            self.video_out = torch.nn.Linear(1, 4)
+
         def forward(self, _hidden, _t_emb, video_seg, audio_seg,
-                    _sigma, _sample_sigmas, _shifts):
+                    _sigma, _sample_sigmas, grids):
             return (
                 torch.zeros(video_seg[1] - video_seg[0], 4, dtype=torch.float32),
                 torch.zeros(audio_seg[1] - audio_seg[0], 1, dtype=torch.float32),
@@ -2279,7 +2743,7 @@ def _assert_minimax_h3_latent_mask_seam() -> None:
             self.sigma_shift_video = 12.0
             self.sigma_shift_audio = 3.0
             self.use_adaln_curves = False
-            self.time_embedder = lambda values: values[:, None].repeat(1, 2)
+            self.time_embedder = embed
             self.video_patch_proj = ProjectRows()
             self.audio_patch_proj = ProjectRows()
             self.token_refiner = object()
@@ -2298,6 +2762,13 @@ def _assert_minimax_h3_latent_mask_seam() -> None:
         @staticmethod
         def _cond_audio_rows(_payload, _device):
             return None
+
+    # The time table each call embeds: one entry per distinct modulation time.
+    tables: list[list[float]] = []
+
+    def embed(values):
+        tables.append(values.tolist())
+        return values[:, None].repeat(1, 2)
 
     model = TinyMaskedH3()
     MiniMaxH3Adapter().inject_usp(
@@ -2325,27 +2796,22 @@ def _assert_minimax_h3_latent_mask_seam() -> None:
         }
         arguments = ([video, audio], timestep, context, {})
         unmasked = model.forward(*arguments, minimax_payload=payload)
-        assert len(unmasked) == 2, (
+        assert len(unmasked) == 2 and len(tables) == 1, (
             "minimax h3 latent mask seam: an unset mask no longer renders through the "
             "rebound forward"
         )
-        for name in ("denoise_mask", "audio_denoise_mask"):
-            try:
-                model.forward(
-                    *arguments,
-                    minimax_payload=payload,
-                    **{name: torch.zeros(1, 1, 1, 2, 2, dtype=torch.float32)},
-                )
-            except adapter_module.UnsupportedModelError as exc:
-                assert name in str(exc) and "mode=local" in str(exc), (
-                    f"minimax h3 latent mask seam: the {name} refusal lost its name or "
-                    "its single-GPU remedy"
-                )
-            else:
-                raise AssertionError(
-                    f"minimax h3 latent mask seam: a set {name} reached the sharded "
-                    "modulation plan instead of being refused"
-                )
+        for name, shape in (("denoise_mask", video.shape), ("audio_denoise_mask", audio.shape)):
+            previous = len(tables)
+            masked = model.forward(
+                *arguments,
+                minimax_payload=payload,
+                **{name: torch.zeros(shape, dtype=torch.float32)},
+            )
+            assert len(tables) == previous + 1, f"minimax h3 latent mask seam: expected one new table for {name}"
+            assert len(masked) == 2 and len(tables[-1]) == len(tables[0]) + 1, (
+                f"minimax h3 latent mask seam: a set {name} no longer reaches the rebound "
+                "forward's modulation plan, which runs masked rows at stock's times"
+            )
     finally:
         (
             adapter_module.sp_world,
@@ -2356,28 +2822,32 @@ def _assert_minimax_h3_latent_mask_seam() -> None:
 
 
 def _assert_minimax_h3_pdd_head_seam() -> None:
-    """The sampler schedule comfy 2504e68d made the H3 output head require.
+    """The sampler state ComfyUI 0.45.0's H3 output head blends its blocks by.
 
     A PDD LoRA stacks row blocks into `video_out` and `audio_out`, and the head
-    blends the blocks the step it is taking spans, so `FinalLayer.forward` now
-    takes the current sigma, the sampler's whole sigma table and the two flow
-    shifts. The rebound `_forward` calls that head itself, so it has to hand
-    down the same three values from the same places: the clamped video sigma it
-    already computes, the table off the stock `transformer_options`, and the
-    pair of shift overrides.
+    blends the blocks the step it is taking spans. `FinalLayer.forward` takes
+    the current sigma, the sampler's whole sigma table and, since ComfyUI
+    ede4e5f (v0.45.0), one decreasing sigma grid per stream, which stock's
+    `_forward` builds with `pdd_grid` from the two flow shifts. The rebound
+    `_forward` calls that head itself, so it has to hand down the same three
+    values: the clamped video sigma it already computes, the table off the
+    stock `transformer_options`, and the grids built with stock's arithmetic
+    from the pair of shift overrides (adapters/minimax_h3_packing.head_schedule).
 
     A checkpoint-free head runs on a stock bank and on a stacked one. Both legs
     hold the production adapter against the stock inner forward on the same
     weights, and a hook on the head reads back the three values it was handed,
-    so a wrong sigma fails here even where the block span it picks would not
-    move. Identity shard/gather stand in for world 1 only; packing, schedule
-    mapping and the head itself are the real paths.
+    so a wrong sigma or grid fails here even where the block span it picks would
+    not move. Identity shard/gather stand in for world 1 only; packing, schedule
+    mapping and the head itself are the real paths. The adapter reads the head's
+    form at inject, and this tree's form must be the one it passes.
     """
     import comfy.ops
     import torch
     from comfy.ldm.minimax import model as comfy_h3
 
     from dgx_monarch.adapters import minimax_h3 as adapter_module
+    from dgx_monarch.adapters import minimax_h3_packing as packing
     from dgx_monarch.adapters.base import InjectionContext
     from dgx_monarch.adapters.minimax_h3 import MiniMaxH3Adapter
 
@@ -2405,16 +2875,14 @@ def _assert_minimax_h3_pdd_head_seam() -> None:
                 parameter.copy_(torch.empty(parameter.shape).normal_(
                     0.0, 0.2, generator=generator))
         head.register_forward_pre_hook(lambda _module, args: handed.append(args))
-        return head
+        return head.requires_grad_(False)
+
+    stock_class = comfy_h3.MiniMaxH3Model
 
     def build_model(head):
         class TinyPddH3:
-            forward = comfy_h3.MiniMaxH3Model.forward
-            _forward = comfy_h3.MiniMaxH3Model._forward
-            # ComfyUI 2d6b7328 moved the embed and pack out of the stock _forward
-            # into this helper; bind it where it exists so the stand-in runs both.
-            if hasattr(comfy_h3.MiniMaxH3Model, "_embed_and_pack"):
-                _embed_and_pack = comfy_h3.MiniMaxH3Model._embed_and_pack
+            forward = stock_class.forward
+            _forward = stock_class._forward
 
             def __init__(self):
                 self.blocks = []
@@ -2444,6 +2912,12 @@ def _assert_minimax_h3_pdd_head_seam() -> None:
             def _cond_audio_rows(_payload, _device):
                 return None
 
+        # ComfyUI 2d6b7328 moved the embed and pack out of the stock _forward,
+        # and ede4e5f the time embedding and the block loop; bind each where it
+        # exists so the stand-in runs stock's whole path.
+        for helper in ("_embed_and_pack", "_time_embedding", "_run_blocks"):
+            if hasattr(stock_class, helper):
+                setattr(TinyPddH3, helper, getattr(stock_class, helper))
         return TinyPddH3()
 
     original = (
@@ -2457,21 +2931,38 @@ def _assert_minimax_h3_pdd_head_seam() -> None:
     adapter_module.shard_seq = lambda tensor, dim=1: (tensor, tensor.shape[dim])
     adapter_module.sp_gather = lambda tensor, _orig, dim=1: tensor
     adapter_module.padded_row_indices = lambda _segments: []
-    blended: list[tuple[int, int, int, float]] = []
+    blended: list[tuple[int, int, int, tuple[float, ...]]] = []
     handed: list[tuple[object, ...]] = []
 
-    def recording_pdd_head(head, hidden, n, start, stop, flow_shift):
-        blended.append((n, start, stop, flow_shift))
-        return stock_pdd_head(head, hidden, n, start, stop, flow_shift)
+    def recording_pdd_head(head, hidden, grid, start, stop):
+        blended.append((len(grid) - 1, start, stop, tuple(grid)))
+        return stock_pdd_head(head, hidden, grid, start, stop)
+
+    def stock_grids(blocks, shifts):
+        """What stock's _forward hands a head of `blocks` blocks, and ours must match."""
+        grids = tuple(comfy_h3.pdd_grid(blocks, shift) for shift in shifts)
+        ours = tuple(packing.pdd_grid(blocks, shift, comfy_h3.time_shift_sigma)
+                     for shift in shifts)
+        assert ours == grids, (
+            f"minimax h3 pdd head seam: stock's pdd_grid gives {grids!r} for {blocks} "
+            f"block(s) at shifts {shifts!r}, and the adapter's copy of its arithmetic "
+            f"gives {ours!r}"
+        )
+        return grids
 
     try:
+        form = packing.head_form(build_head(2))
+        assert form == packing.HEAD_GRIDS, (
+            f"minimax h3 pdd head seam: this ComfyUI's FinalLayer.forward takes {form!r} "
+            "where this build's floor, ComfyUI 0.45.0, takes the per-stream grids"
+        )
         video = torch.ones(1, 1, 1, 2, 2, dtype=torch.float32)
         audio = torch.full((1, 1, 2, 1), 10.0, dtype=torch.float32)
         context = torch.zeros(1, 1, 2, dtype=torch.float32)
         timestep = torch.tensor([800.0])
         # Sigma 0.5 is the fixed point of 1 - sigma, where model time and the
         # sampler sigma read alike; 0.8 tells them apart. The step it names
-        # still clamps onto the second block of a two-block bank.
+        # still lands on the second block of a two-block bank.
         table = torch.tensor([1.0, 0.8, 0.4, 0.0], dtype=torch.float32)
 
         def render(model, options):
@@ -2484,18 +2975,18 @@ def _assert_minimax_h3_pdd_head_seam() -> None:
                 },
             )
 
-        def check_handed(shifts):
+        def check_handed(grids):
             """The three values the head read, as the rebound forward handed them.
 
             The block span a stacked head picks saturates over most of the
             schedule, so the span alone cannot tell the video sigma from the
-            audio one or from a constant. Read the arguments instead.
+            audio one or a right grid from a wrong one. Read the arguments.
             """
             assert len(handed) == 1, (
                 f"minimax h3 pdd head seam: the head ran {len(handed)} time(s) in one "
                 "step, so the rebound forward no longer calls it exactly once"
             )
-            sigma, schedule, read_shifts = handed[0][4:]
+            sigma, schedule, read_grids = handed[0][4:]
             assert isinstance(sigma, torch.Tensor) and torch.equal(sigma, torch.tensor(0.8)), (
                 f"minimax h3 pdd head seam: the head read {sigma!r} as this step's sigma "
                 "rather than the clamped video sigma the timestep carries"
@@ -2504,9 +2995,9 @@ def _assert_minimax_h3_pdd_head_seam() -> None:
                 f"minimax h3 pdd head seam: the head read {schedule!r} as the sigma "
                 "schedule rather than the sampler's own table"
             )
-            assert read_shifts == shifts, (
-                f"minimax h3 pdd head seam: the head read shifts {read_shifts!r} rather "
-                f"than {shifts!r} in video, audio order"
+            assert tuple(read_grids) == grids, (
+                f"minimax h3 pdd head seam: the head read grids {read_grids!r} rather "
+                f"than stock's {grids!r} in video, audio order"
             )
 
         for blocks in (1, 2):
@@ -2521,21 +3012,23 @@ def _assert_minimax_h3_pdd_head_seam() -> None:
                 adapted = render(rebound, {"sample_sigmas": table})
             finally:
                 comfy_h3._pdd_head = stock_pdd_head
-            check_handed((12.0, 3.0))
+            grids = stock_grids(blocks, (12.0, 3.0))
+            check_handed(grids)
             stock = render(build_model(head), {"sample_sigmas": table})
             assert torch.equal(adapted[0], stock[0]) and torch.equal(adapted[1], stock[1]), (
                 f"minimax h3 pdd head seam: with {blocks} head row block(s) the rebound "
                 "forward no longer reproduces the stock inner forward on the same weights"
             )
-            expected = [] if blocks == 1 else [(2, 1, 2, 12.0), (2, 1, 2, 3.0)]
+            expected = [] if blocks == 1 else [(2, 1, 2, tuple(grids[0])),
+                                               (2, 1, 2, tuple(grids[1]))]
             assert blended == expected, (
                 f"minimax h3 pdd head seam: {blocks} head row block(s) blended {blended}, "
-                f"expected {expected}; the sigma or the schedule the adapter hands the "
-                "head no longer locates the step it is taking"
+                f"expected {expected}; the sigma, the schedule or the grids the adapter "
+                "hands the head no longer locate the step it is taking"
             )
 
-        # The head reads the two flow shifts per stream, and the overrides the
-        # sigma-shift node writes have to survive the rebound call.
+        # The grids come from the two flow shifts per stream, and the overrides
+        # the sigma-shift node writes have to survive the rebound call.
         stacked = build_model(build_head(2))
         MiniMaxH3Adapter().inject_usp(
             stacked, InjectionContext(topology_sp=1, usp_attention=object()))
@@ -2548,10 +3041,11 @@ def _assert_minimax_h3_pdd_head_seam() -> None:
                              "minimax_h3_sigma_shift_audio": 5.0})
         finally:
             comfy_h3._pdd_head = stock_pdd_head
-        check_handed((8.0, 5.0))
-        assert [row[3] for row in blended] == [8.0, 5.0], (
+        grids = stock_grids(2, (8.0, 5.0))
+        check_handed(grids)
+        assert [row[3] for row in blended] == [tuple(grids[0]), tuple(grids[1])], (
             f"minimax h3 pdd head seam: the head blended {blended}, so the per-stream "
-            "sigma-shift overrides no longer reach it through the rebound forward"
+            "sigma-shift overrides no longer reach its grids through the rebound forward"
         )
 
         # The table belongs to the sampler. A rebound forward that substituted
@@ -3005,7 +3499,8 @@ def _assert_offload_pin_seam() -> None:
         "offload pin seam: a matching patch uuid still moved the model "
         f"({moved}); the stock hot-swap's uuid adoption no longer avoids comfy's reload")
     # A drop detaches through the same unpatch, to that clone's offload device
-    # (actor/resident_ledger.py unload_without_offload).
+    # (actor/resident_ledger.py: unload_dropped for a whole stock load,
+    # unload_without_offload for a slab or a shard build).
     model.to = lambda *args, **kwargs: moved.append(args[0] if args else kwargs.get("device")) or to(*args, **kwargs)
     try:
         again.detach(unpatch_all=True)
@@ -3014,6 +3509,28 @@ def _assert_offload_pin_seam() -> None:
     assert moved == [pinned], (
         f"offload pin seam: detach no longer moves the model to the clone's offload_device ({moved}); "
         "a discarded stock resident may be copied to the host again")
+    # The quantized hot swap's in-place unpatch (actor/store_bake.py
+    # unpatch_in_place) pins a loaded clone's offload device to its load device
+    # and runs ComfyUI's own model_unload on a model it keeps: the detach must
+    # first put every backed-up key back, so the model comes back pristine with
+    # its patch uuid cleared, and ComfyUI's next load applies the new stack.
+    import comfy.model_management as mm
+
+    kept = torch.nn.Linear(8, 8, bias=False)
+    kept.device = cpu
+    pristine = kept.weight.detach().clone()
+    stack = ModelPatcher(kept, cpu, cpu, kept.weight.numel() * kept.weight.element_size()).clone()
+    stack.add_patches({"weight": (torch.ones(8, 8),)}, 1.0)
+    loaded = mm.LoadedModel(stack)
+    loaded.model_load()
+    assert not torch.equal(kept.weight, pristine), (
+        "offload pin seam: a real LoadedModel no longer patches the weight at load")
+    stack.offload_device = stack.load_device
+    loaded.model_unload()
+    assert torch.equal(kept.weight, pristine) and kept.current_weight_patches_uuid is None, (
+        "offload pin seam: a detach with the offload device pinned to the load device no longer "
+        "restores the backed-up keys and clears the patch uuid; the quantized hot swap's in-place "
+        "unpatch (actor/store_bake.py unpatch_in_place) would keep the old stack's weights")
 
 
 def _assert_resident_ledger_seam() -> None:
@@ -3121,6 +3638,306 @@ def _assert_resident_ledger_seam() -> None:
         "with an unbaked LoRA stack on it would silently drop the stack"
     )
 
+def _assert_copy_free_drop_seam() -> None:
+    """A slot's drop detaches its own model and moves no weight (2026-11-11).
+
+    ``actor/resident_ledger.unload_dropped`` takes only the dropped model's
+    records out of comfy's loaded list. It leans on five things comfy does:
+
+    - ``detach(unpatch_all=False)``, the step ``load_models_gpu`` takes when
+      it replaces a clone, moves no weight, so a partly loaded model leaves
+      the list without the host copy ``detach(True)`` makes of its device part;
+    - ``LoadedModel.model_unload()`` with no amount detaches and returns True,
+      and a model pinned to its load device is moved nowhere else by it;
+    - a record still in the list keeps its model exactly as it was;
+    - with smart memory off, as on a Worker, ``free_memory`` unloads every
+      model it is not told to keep, and a pinned one is moved nowhere else by
+      that either, then loads again to the same bytes and the same patch uuid;
+    - comfy prices the next load of a model it unloaded at the model's whole
+      size whether its weights went to the host or stayed pinned on the
+      device, so the pin changes no whole-or-partial load decision.
+    """
+    import types
+    import weakref
+
+    import comfy.model_management as mm
+    import torch
+    from comfy.model_patcher import ModelPatcher
+
+    from dgx_monarch import mesh_safety
+    from dgx_monarch.actor import resident_ledger
+
+    host = torch.device("cpu")
+    device = torch.device("cpu", 0)     # a second name for the CPU stands in for the load device
+
+    def build(seed: int, *, lora: bool = False, partly: bool = False):
+        torch.manual_seed(seed)
+        if partly:
+            # comfy's own layers, which it can leave on the host, and a budget of three
+            # quarters of the model: comfy itself loads part of it and flags the rest.
+            import comfy.ops
+
+            linear = comfy.ops.manual_cast.Linear
+            model = torch.nn.Sequential(*(linear(64, 64, bias=False) for _ in range(3)))
+            with torch.no_grad():
+                for layer in model:
+                    layer.weight.copy_(torch.randn(64, 64))
+        else:
+            model = torch.nn.Sequential(torch.nn.Linear(8, 8, bias=False), torch.nn.Linear(8, 8, bias=False))
+        model.device = host
+        size = sum(weight.numel() * weight.element_size() for weight in model.parameters())
+        patcher = ModelPatcher(model, device, host, size)
+        if lora:
+            patcher.add_patches({"0.weight": (torch.ones(8, 8),)}, 0.5)
+        patcher.partially_load(device, size * 3 // 4 if partly else 1e32)
+        assert model.model_lowvram is partly and (0 < patcher.loaded_size() < size) is partly, (
+            "copy-free drop seam: comfy no longer loads part of a model under a budget below its "
+            f"size (lowvram {model.model_lowvram}, {patcher.loaded_size()} of {size} loaded)")
+        moved: list[str] = []
+        to = model.to
+        model.to = lambda *args, **kwargs: (  # type: ignore[method-assign]
+            moved.append(str(args[0] if args else kwargs.get("device"))) or to(*args, **kwargs))
+        return patcher, model, moved
+
+    def record(patcher):
+        entry = mm.LoadedModel(patcher)
+        entry.real_model = weakref.ref(patcher.model)
+        entry.model_finalizer = weakref.finalize(patcher.model, mm.cleanup_models)
+        entry.model_finalizer.atexit = False
+        return entry
+
+    def stored(patcher):
+        return types.SimpleNamespace(base_patcher=patcher, active_patcher=patcher.clone(), slab=None,
+                                     fsdp_checkpoint_pin=None, residency_rung="stock_fits")
+
+    def weights(model) -> dict:
+        return {key: value.detach().clone() for key, value in model.state_dict().items()}
+
+    saved = (list(mm.current_loaded_models), mm.DISABLE_SMART_MEMORY, mesh_safety.gpu_is_integrated,
+             os.environ.pop(resident_ledger.COPY_FREE_DROP_DISABLE_ENV, None))
+    flushed: list[int] = []
+    soft_empty_cache = mm.soft_empty_cache
+    try:
+        mesh_safety.gpu_is_integrated = lambda: True
+        mm.soft_empty_cache = lambda *args, **kwargs: flushed.append(1)
+
+        # A partly loaded model dropped beside a held, LoRA-patched one.
+        partial, partial_model, partial_moved = build(1, partly=True)
+        partial_at = [layer.weight.data_ptr() for layer in partial_model]
+        kept, kept_model, kept_moved = build(2, lora=True)
+        kept_before, kept_uuid = weights(kept_model), kept_model.current_weight_patches_uuid
+        dropped_slot, kept_slot = stored(partial), stored(kept)
+        gone, stays = record(dropped_slot.active_patcher), record(kept_slot.active_patcher)
+        mm.current_loaded_models[:] = [gone, stays]
+        assert resident_ledger.drop_copies_nothing(dropped_slot, kept_slot), (
+            "copy-free drop seam: the store no longer says this drop copies nothing")
+        assert resident_ledger.unload_dropped(mm, dropped_slot, kept_slot) is True
+        assert mm.current_loaded_models == [stays] and flushed == [1], (
+            "copy-free drop seam: the drop no longer leaves exactly the other slot's record in "
+            f"comfy's loaded list ({len(mm.current_loaded_models)} left) and flushes the cache once")
+        assert partial_moved == [] and partial_at == [layer.weight.data_ptr() for layer in partial_model], (
+            f"copy-free drop seam: detach(unpatch_all=False) now moves a weight ({partial_moved}); a "
+            "partly loaded model's drop would copy its device part to the host again")
+        assert gone.model_finalizer is None and gone.real_model is None
+        assert kept_moved == [] and kept_model.current_weight_patches_uuid == kept_uuid, (
+            f"copy-free drop seam: the drop touched the slot that stays ({kept_moved})")
+        assert all(torch.equal(kept_before[key], value) for key, value in kept_model.state_dict().items()), (
+            "copy-free drop seam: the kept slot's weights changed across the other slot's drop")
+        assert {kept_slot.base_patcher.offload_device, kept_slot.active_patcher.offload_device} == {device}, (
+            "copy-free drop seam: the slot that stays is no longer pinned to its load device")
+
+        # The unload comfy runs at the next load that does not use the kept model.
+        mm.DISABLE_SMART_MEMORY = True
+        unloaded = mm.free_memory(1e30, device)
+        assert unloaded == [stays] and mm.current_loaded_models == [], (
+            "copy-free drop seam: with smart memory off free_memory no longer unloads every model "
+            "it is not told to keep, so the Worker's eviction of an unused slot changed")
+        assert set(kept_moved) <= {str(device)}, (
+            f"copy-free drop seam: a pinned model's unload moved it off its load device ({kept_moved})")
+        twin, twin_model, _twin_moved = build(2, lora=True)
+        twin_entry = record(twin)
+        assert twin_entry.model_unload() is True, (
+            "copy-free drop seam: model_unload() with no amount no longer detaches and returns True")
+        assert twin_model.device == host and kept_model.device == device
+        assert (mm.LoadedModel(kept_slot.active_patcher).model_memory_required(device)
+                == mm.LoadedModel(twin).model_memory_required(device) == kept.model_size()), (
+            "copy-free drop seam: comfy no longer prices the reload of a pinned, unloaded model as it "
+            "prices one whose weights went to the host; the pin could change a whole-or-partial load")
+        mm.load_models_gpu([kept_slot.active_patcher])
+        assert all(torch.equal(kept_before[key], value) for key, value in kept_model.state_dict().items()), (
+            "copy-free drop seam: a pinned model no longer loads back to the bytes it held")
+        assert kept_model.current_weight_patches_uuid == kept_uuid and kept_model.model_lowvram is False
+        assert set(kept_moved) <= {str(device)}
+
+        # A model comfy holds whole: pinned, then comfy's own unload.
+        mm.current_loaded_models[:] = []
+        whole, _whole_model, whole_moved = build(3)
+        whole_slot = stored(whole)
+        only = record(whole_slot.active_patcher)
+        mm.current_loaded_models[:] = [only]
+        assert resident_ledger.unload_dropped(mm, whole_slot, None) is True
+        assert mm.current_loaded_models == [] and set(whole_moved) <= {str(device)}, (
+            f"copy-free drop seam: a whole load's drop moved it off its load device ({whole_moved})")
+    finally:
+        mm.current_loaded_models[:] = saved[0]
+        mm.DISABLE_SMART_MEMORY, mesh_safety.gpu_is_integrated = saved[1], saved[2]
+        mm.soft_empty_cache = soft_empty_cache
+        if saved[3] is not None:
+            os.environ[resident_ledger.COPY_FREE_DROP_DISABLE_ENV] = saved[3]
+
+
+def _assert_cfg_pad_row_stamp_seam() -> None:
+    """The path each cfg2 entry's pre-pad row count rides to the forward.
+
+    ``actor/sampling.equalize_cond_lengths`` stamps every entry of a padded pair
+    with its own row count in the entry's ``model_conds``
+    (``adapters/cfg_pad_rows.stamp``), and the family's cfg-pad forward cuts the
+    pad to it. That needs four stock behaviours: ``convert_cond`` keeps a
+    conditioning's own model_conds, ``encode_model_conds`` merges extra_conds
+    over them rather than replacing them, a one-value ``CONDRegular`` repeats to
+    the latent batch and concatenates across the pair, and ``_apply_model``
+    hands every model cond to the diffusion model as a keyword, keeping an
+    int64 tensor's dtype.
+    """
+    import comfy.conds
+    import comfy.model_base
+    import comfy.sampler_helpers
+    import comfy.samplers
+    import torch
+
+    from dgx_monarch.adapters import cfg_pad_rows
+
+    key = cfg_pad_rows.TEXT_ROWS
+    x_in = torch.zeros(2, 4, 8, 8)
+    pair = [[[torch.randn(1, 10, 6), cfg_pad_rows.stamp({}, 10)]],
+            [[torch.zeros(1, 10, 6), cfg_pad_rows.stamp({}, 6)]]]
+
+    def extra_conds(**params):
+        return {"c_crossattn": comfy.conds.CONDRegular(params["cross_attn"])}
+
+    batched, sides = [], []
+    for side in pair:
+        converted = comfy.sampler_helpers.convert_cond(side)
+        assert key in converted[0]["model_conds"], (
+            "cfg pad row stamp seam: convert_cond no longer keeps a conditioning's own "
+            "model_conds, so the pre-pad row count never reaches the model")
+        encoded = comfy.samplers.encode_model_conds(extra_conds, converted, x_in, "cpu",
+                                                    "positive")
+        assert set(encoded[0]["model_conds"]) == {"c_crossattn", key}, (
+            "cfg pad row stamp seam: encode_model_conds no longer merges extra_conds over "
+            "the conditioning's own model_conds")
+        sides.append(encoded)
+        batched.append(comfy.samplers.get_area_and_mult(encoded[0], x_in, torch.tensor([1.0])))
+    assert comfy.samplers.can_concat_cond(batched[0], batched[1]), (
+        "cfg pad row stamp seam: a stamped, equally padded pair no longer batches")
+    kwargs = comfy.samplers.cond_cat([item.conditioning for item in batched])
+    assert key in kwargs, (
+        "cfg pad row stamp seam: cond_cat no longer keeps a model cond it does not know")
+    assert kwargs[key].tolist() == [10, 10, 6, 6], (
+        f"cfg pad row stamp seam: the batched counts read {kwargs[key].tolist()}, "
+        "not one per latent row in the pair's order")
+    # The cfg split's slice rule (adapters/cfg_parallel._take_slice) then hands
+    # each rank its own rows' counts.
+    from dgx_monarch.adapters.cfg_parallel import _take_slice
+
+    assert [_take_slice(kwargs[key], 4, 2, rank).tolist() for rank in (0, 1)] == [[10, 10], [6, 6]]
+
+    # End to end, as a sampler step runs it: calc_cond_batch batches the pair
+    # (cond_cat) and calls the model's apply_model, here BaseModel's own, whose
+    # executor and _apply_model hand every model cond to the diffusion model as
+    # a keyword. A ComfyUI that drops an unknown model cond in either place
+    # loses the count; the cfg split refuses such a call, and this seam turns
+    # red first.
+    seen: list = []
+
+    class _Sampling:
+        calculate_input = staticmethod(lambda sigma, x: x)
+        timestep = staticmethod(lambda t: t)
+        calculate_denoised = staticmethod(lambda sigma, out, x: out)
+
+    class _Patcher:
+        prepare_state = staticmethod(lambda timestep, model_options: None)
+        get_free_memory = staticmethod(lambda device: 1 << 40)
+        apply_hooks = staticmethod(lambda hooks=None: {})
+        is_dynamic = staticmethod(lambda: False)
+
+    class _Model:
+        model_sampling = _Sampling()
+        current_patcher = _Patcher()
+        apply_model = comfy.model_base.BaseModel.apply_model
+        _apply_model = comfy.model_base.BaseModel._apply_model
+
+        def memory_required(self, input_shape, cond_shapes=None):
+            return 0
+
+        def get_dtype_inference(self):
+            return torch.float16
+
+        def process_timestep(self, t, **_kwargs):
+            return t
+
+        def diffusion_model(self, x, t, context=None, control=None, transformer_options=None,
+                            **model_kwargs):
+            seen.append((list((transformer_options or {}).get("cond_or_uncond", [])),
+                         model_kwargs.get(key)))
+            return x
+
+    comfy.samplers.calc_cond_batch(_Model(), sides, x_in, torch.tensor([1.0]), {})
+    assert len(seen) == 1 and seen[0][1] is not None, (
+        "cfg pad row stamp seam: calc_cond_batch and BaseModel.apply_model no longer hand "
+        f"an unknown model cond to the diffusion model as a keyword (calls: {seen})")
+    order, counts = seen[0]
+    expected = [n for side in order for n in ([10, 10] if side == 0 else [6, 6])]
+    assert counts.dtype == torch.long and counts.tolist() == expected, (
+        f"cfg pad row stamp seam: the counts reached the forward as {counts.dtype} "
+        f"{counts.tolist()} for conditionings {order}, not {expected} as int64")
+    cut, ragged = cfg_pad_rows.trim(torch.zeros(1, 10, 6), torch.tensor([6]), "canary")
+    assert cut.shape[1] == 6 and ragged is None
+
+
+def _assert_held_encoder_mark_seam() -> None:
+    """The loader's held-model credit tells a text encoder by ComfyUI's own mark.
+
+    ``nodes/loader_graph._comfy_held_bytes`` reads a held model's bytes as a text
+    encoder's, credited at its measured resident ratio, only where its patcher
+    carries ``is_clip`` (review of the 1.5.0 promotion); any other held
+    model counts at its size. It leans on ComfyUI: a plain ModelPatcher is not
+    marked, a clone keeps the mark, ``comfy.sd.CLIP`` marks the patcher it
+    builds, and a loaded entry's ``model_memory`` is its patcher's size.
+    """
+    import inspect
+
+    import comfy.model_management as mm
+    import comfy.sd
+    import torch
+    from comfy.model_patcher import ModelPatcher
+
+    from dgx_monarch.nodes import loader_graph
+
+    cpu = torch.device("cpu")
+    encoder = ModelPatcher(torch.nn.Linear(16, 16, bias=False), cpu, cpu)
+    plain = ModelPatcher(torch.nn.Linear(8, 8, bias=False), cpu, cpu)
+    assert encoder.is_clip is False and plain.is_clip is False, (
+        "held encoder mark seam: a ModelPatcher is now marked is_clip from its start")
+    encoder.is_clip = True
+    assert encoder.clone().is_clip is True, (
+        "held encoder mark seam: a clone of a CLIP's patcher no longer keeps its is_clip mark")
+    assert "self.patcher.is_clip = True" in inspect.getsource(comfy.sd.CLIP.__init__), (
+        "held encoder mark seam: comfy.sd.CLIP no longer marks the patcher it builds is_clip")
+    saved = list(mm.current_loaded_models)
+    try:
+        entries = [mm.LoadedModel(encoder), mm.LoadedModel(plain)]
+        assert [entry.model_memory() for entry in entries] == [encoder.model_size(), plain.model_size()], (
+            "held encoder mark seam: LoadedModel.model_memory is no longer the patcher's size")
+        mm.current_loaded_models[:] = entries
+        assert loader_graph._comfy_held_bytes() == (
+            encoder.model_size() + plain.model_size(), encoder.model_size()), (
+            "held encoder mark seam: the loader's held-model read no longer splits ComfyUI's list "
+            "into all held bytes and the marked encoders' share")
+    finally:
+        mm.current_loaded_models[:] = saved
+
+
 def _calls_on_self(source: str, receiver: str | None) -> set:
     """Attribute names called on ``self`` (or on ``self.<receiver>``)."""
     import ast
@@ -3141,17 +3958,34 @@ def _calls_on_self(source: str, receiver: str | None) -> set:
 
 
 def _unet_class_of(model_class) -> object:
-    """The one ``unet_model=`` class a comfy ``model_base`` class builds."""
+    """The one ``unet_model=`` class a comfy ``model_base`` class builds.
+
+    The class is named either at the ``super().__init__`` call or, where the
+    constructor takes ``unet_model`` itself and passes it on (Flux since long
+    before UltraTex, MiniMaxH3 since ComfyUI ede4e5f), as that parameter's
+    default, which the call's bare name resolves to.
+    """
     import ast
     import importlib
     import textwrap
 
-    source = inspect.getsource(model_class.__init__)
-    dotted = [
-        ast.unparse(node.value)
-        for node in ast.walk(ast.parse(textwrap.dedent(source)))
-        if isinstance(node, ast.keyword) and node.arg == "unet_model"
-    ]
+    tree = ast.parse(textwrap.dedent(inspect.getsource(model_class.__init__)))
+    arguments = tree.body[0].args
+    positional = [*arguments.posonlyargs, *arguments.args]
+    defaults = {
+        arg.arg: default
+        for arg, default in zip(positional[len(positional) - len(arguments.defaults):],
+                                arguments.defaults, strict=True)
+    }
+    defaults.update({arg.arg: default for arg, default in zip(
+        arguments.kwonlyargs, arguments.kw_defaults, strict=True) if default is not None})
+    dotted = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.keyword) and node.arg == "unet_model":
+            value = node.value
+            if isinstance(value, ast.Name) and value.id in defaults:
+                value = defaults[value.id]
+            dotted.append(ast.unparse(value))
     assert len(dotted) == 1, (
         f"outside forward modules seam: {model_class.__name__} no longer builds "
         f"its diffusion model from one unet_model class, got {dotted}"
@@ -3282,6 +4116,140 @@ def _assert_class_scoped_outside_forward_row(class_name, paths, methods, flat) -
         "flat census, which replicates them for every family")
 
 
+def _tiny_flux2_layout(unet_class, *, seed: int = 0):
+    """A real comfy Flux diffusion model in FLUX.2's layout at toy width, CPU float32.
+
+    The FLUX.2 constants of comfy's model detection (128 latent channels,
+    patch 1, four 32-wide rotary axes, global modulation, index references)
+    over hidden 256 and two heads, one double and one single block.
+    """
+    import comfy.ops
+    import torch
+
+    generator = torch.Generator().manual_seed(seed)
+    model = unet_class(
+        in_channels=128, out_channels=128, vec_in_dim=None, context_in_dim=64,
+        hidden_size=256, mlp_ratio=3.0, num_heads=2, depth=1, depth_single_blocks=1,
+        axes_dim=[32, 32, 32, 32], theta=2000, patch_size=1, qkv_bias=False,
+        guidance_embed=False, txt_ids_dims=[3], global_modulation=True, mlp_silu_act=True,
+        ops_bias=False, default_ref_method="index", ref_index_scale=10.0,
+        dtype=torch.float32, device="cpu", operations=comfy.ops.disable_weight_init)
+    with torch.no_grad():
+        for parameter in model.parameters():
+            parameter.copy_(torch.randn(parameter.shape, generator=generator) * 0.05)
+    return model
+
+
+def _flux_token_mask_call(model) -> None:
+    """What Flux.extra_conds runs for UltraTex: preprocess_token_masks over six views.
+
+    The target masks drop some tokens of every view, the first reference has a
+    mask and the second none, as UltraTex Conditioning builds them.
+    """
+    import torch
+
+    grid = [(0, 0), (0, 2), (1, 0), (0, 1), (1, 1), (1, 2)]
+    masks = torch.zeros(len(grid), 80, 80)
+    for index in range(len(grid)):
+        masks[index, 16 * (index % 2):16 * (2 + index % 3), 16:48] = 1.0
+    keep = model.preprocess_token_masks(
+        {"target": masks, "refs": [torch.ones(1, 160, 240), None]}, grid, (6, 128, 5, 5),
+        [(1, 128, 10, 15), (1, 128, 5, 5)], torch.zeros(1, 128, 5, 5))
+    assert set(keep) == {"target", "refs", "background"} and keep["refs"][1] is None, (
+        "outside forward modules seam: preprocess_token_masks changed what it returns")
+    assert 0 < keep["target"].numel() < len(grid) * 25, (
+        "outside forward modules seam: the probe's masks no longer drop a target token")
+
+
+# Module-free rows (adapters/fsdp_islands.py) and the tiny real diffusion
+# model plus outside-forward call each is checked against.
+_MODULE_FREE_PROBES: dict = {
+    "Flux": (_tiny_flux2_layout, _flux_token_mask_call),
+}
+
+
+def _assert_module_free_outside_forward_row(class_name, unet_class, methods) -> None:
+    """A module-free row against its method source and a live call.
+
+    The reader collects the module paths each method reads off ``self`` and
+    keeps those that own parameters on a tiny real model. The live call puts a
+    forward pre-hook on every module that owns a parameter and runs under a
+    torch function mode that records every call handed a parameter, attribute
+    reads such as ``.dtype`` aside. All three stay empty: under FSDP2 a
+    parameter outside the forward is a sharded DTensor that nothing gathers.
+    A control call through one Linear first proves the hooks and the mode see
+    a parameter when one is used.
+    """
+    import torch
+    from torch.overrides import TorchFunctionMode
+
+    from dgx_monarch.adapters.fsdp_islands import resolve_module_path
+
+    assert class_name in _MODULE_FREE_PROBES, (
+        f"outside forward modules seam: no tiny real model probes the module-free {class_name} row")
+    build, call = _MODULE_FREE_PROBES[class_name]
+    model = build(unet_class)
+    read = set()
+    for method_name in methods:
+        for path in _self_module_paths(inspect.getsource(getattr(unet_class, method_name))):
+            module = resolve_module_path(model, path)
+            if isinstance(module, torch.nn.Module) and any(True for _ in module.parameters()):
+                read.add(path)
+    parameters = {id(parameter) for parameter in model.parameters()}
+    touched: list = []
+
+    def holds_parameter(value) -> bool:
+        if isinstance(value, torch.Tensor):
+            return id(value) in parameters
+        if isinstance(value, list | tuple):
+            return any(holds_parameter(item) for item in value)
+        if isinstance(value, dict):
+            return any(holds_parameter(item) for item in value.values())
+        return False
+
+    # Attribute reads of a parameter's metadata are free; any other read, a
+    # `.data` or `.weight` read in a helper the call reaches included, counts.
+    metadata = {"shape", "dtype", "device", "ndim", "requires_grad", "layout", "is_cuda", "is_meta"}
+
+    class Watch(TorchFunctionMode):
+        def __torch_function__(self, func, types, args=(), kwargs=None):
+            kwargs = kwargs or {}
+            name = getattr(func, "__name__", repr(func))
+            attr = getattr(getattr(func, "__self__", None), "__name__", None)
+            if (name != "__get__" or attr not in metadata) and holds_parameter((args, kwargs)):
+                touched.append(attr if name == "__get__" else name)
+            return func(*args, **kwargs)
+
+    names = {module: name for name, module in model.named_modules()}
+    ran: set = set()
+    handles = [
+        module.register_forward_pre_hook(lambda m, _args: ran.add(names[m]))
+        for module in names
+        if any(True for _ in module.parameters(recurse=False))
+    ]
+    try:
+        with torch.no_grad(), Watch():
+            model.img_in(torch.zeros(1, model.img_in.in_features))
+        assert ran == {"img_in"} and touched, (
+            "outside forward modules seam: the module-free probe no longer sees a parameter used")
+        ran.clear()
+        touched.clear()
+        with torch.no_grad(), Watch():
+            call(model)
+    finally:
+        for handle in handles:
+            handle.remove()
+    assert not read, (
+        f"outside forward modules seam: {class_name}'s {sorted(methods)} now read "
+        f"{sorted(read)} off the diffusion model, so the module-free row is wrong")
+    assert not ran, (
+        f"outside forward modules seam: {class_name}'s {sorted(methods)} now run "
+        f"{sorted(ran)} outside the forward, which FSDP would have to replicate")
+    assert not touched, (
+        f"outside forward modules seam: {class_name}'s {sorted(methods)} now hand a "
+        f"parameter to {sorted(set(touched))} outside the forward, where FSDP gathers nothing")
+
+
 def _assert_outside_forward_module_seam() -> None:
     """Hold the census of modules a family runs outside its denoise forward.
 
@@ -3306,6 +4274,7 @@ def _assert_outside_forward_module_seam() -> None:
         AUXILIARY_MODULE_ATTRS,
         CLASS_OUTSIDE_FORWARD_MODULE_PATHS,
         FORWARD_PATH_NAME_OWNERS,
+        MODULE_FREE_OUTSIDE_FORWARD_CALLS,
         OUTSIDE_FORWARD_MODULE_ATTRS,
         REFUSED_OUTSIDE_FORWARD_CALLS,
         outside_forward_module_attrs,
@@ -3343,8 +4312,28 @@ def _assert_outside_forward_module_seam() -> None:
             f"row names {sorted(present)} of the methods this tree has")
         if present:
             live_refused.add(class_name)
+    # A module-free row names methods that reach no module and no parameter,
+    # held as the refused rows are: inert on a tree whose model lacks them
+    # (before ComfyUI 61e524b for Flux), and probed live where it has them.
+    live_module_free: set = set()
+    for class_name, methods in MODULE_FREE_OUTSIDE_FORWARD_CALLS.items():
+        assert class_name in supported, (
+            f"outside forward modules seam: the module-free row {class_name} is no longer a "
+            "supported comfy model_base class")
+        assert class_name not in (*OUTSIDE_FORWARD_MODULE_ATTRS, *CLASS_OUTSIDE_FORWARD_MODULE_PATHS,
+                                  *REFUSED_OUTSIDE_FORWARD_CALLS), (
+            f"outside forward modules seam: {class_name} is both module-free and in another table")
+        unet_class = _unet_class_of(getattr(comfy.model_base, class_name))
+        present = {method for method in methods if hasattr(unet_class, method)}
+        assert reaching.get(class_name, set()) == present, (
+            f"outside forward modules seam: {class_name}.extra_conds now calls "
+            f"{sorted(reaching.get(class_name, ()))} on the diffusion model, and the module-free "
+            f"row names {sorted(present)} of the methods this tree has")
+        if present:
+            live_module_free.add(class_name)
+            _assert_module_free_outside_forward_row(class_name, unet_class, present)
     tabled = (set(OUTSIDE_FORWARD_MODULE_ATTRS) | set(CLASS_OUTSIDE_FORWARD_MODULE_PATHS)
-              | live_refused)
+              | live_refused | live_module_free)
     assert set(reaching) == tabled, (
         "outside forward modules seam: the supported families whose extra_conds "
         f"calls a diffusion-model method are {sorted(reaching)}, and the tables "
@@ -3693,10 +4682,16 @@ def _assert_lumina_attention_container_seam() -> None:
     )
 
     import comfy.ldm.modules.attention as attention_module
+    import comfy.options
 
     container_cls = getattr(attention_module, "AttentionTensorContainer", None)
     if container_cls is None:
-        return  # this comfy predates the container seam
+        _skip_older_comfy(
+            comfy.options,
+            "lumina attention container seam",
+            "AttentionTensorContainer",
+            (0, 44, 0),
+        )
 
     import torch
 
@@ -3738,6 +4733,7 @@ def _seeded(module, seed: int):
     with torch.no_grad():
         for parameter in module.parameters():
             parameter.copy_(torch.randn(parameter.shape, generator=generator) * 0.1)
+    module.requires_grad_(False)
     return module
 
 
@@ -3962,7 +4958,6 @@ def _assert_attention_keyword_handoff_seam() -> None:
                       skip_output_reshape=False, **_kwargs):
         # Stands in for comfy-kitchen Sol, which needs a GPU, and is told apart
         # from real attention by its zero output.
-        pinned_runs.append(1)
         if isinstance(q, attention_module.AttentionTensorContainer):
             q, _k, _v = q.take(), k.take(), v.take()
         if skip_reshape and not skip_output_reshape:
@@ -3975,8 +4970,14 @@ def _assert_attention_keyword_handoff_seam() -> None:
             "attention keyword handoff: a native-attention block no longer "
             "carries a ComfyAttention, so the per-block preference has moved"
         )
+        site_id = id(module)
+
+        def site_kernel(q, k, v, heads, *args, **kwargs):
+            pinned_runs.append(site_id)
+            return pinned_kernel(q, k, v, heads, *args, **kwargs)
+
         module.config = {"attention": "comfy_kitchen_sol", "tau": 1.0}
-        module.function = attention_module.wrap_attn(pinned_kernel)
+        module.function = attention_module.wrap_attn(site_kernel)
 
     flash = types.SimpleNamespace(effective_kernel="TORCH_FLASH")
 
@@ -3988,15 +4989,22 @@ def _assert_attention_keyword_handoff_seam() -> None:
     with torch.no_grad():
         for parameter in qwen.parameters():
             parameter.normal_(mean=0.0, std=0.02, generator=generator)
+    qwen.requires_grad_(False)
     q_x = torch.randn(2, 64, 1, 5, generator=generator)
     q_t = torch.tensor([0.25, 0.75])
     q_context = torch.randn(2, 3, 4, generator=generator)
     q_refs = [torch.randn(2, 64, 1, 2, generator=generator)]
     unpinned = qwen._forward(q_x, q_t, q_context, ref_latents=q_refs, image_slots=[1])
-    for block in qwen.transformer_blocks:
-        pin(block.attn.comfy_attention)
+    qwen_sites = [block.attn.comfy_attention for block in qwen.transformer_blocks]
+    expected_qwen = {id(site) for site in qwen_sites}
+    assert len(expected_qwen) == len(qwen_sites), (
+        "attention keyword handoff: duplicate Qwen Image 2.1 site")
+    for site in qwen_sites:
+        pin(site)
+    pinned_runs.clear()
     pinned = qwen._forward(q_x, q_t, q_context, ref_latents=q_refs, image_slots=[1])
-    assert pinned_runs and not torch.equal(pinned, unpinned), (
+    _assert_every_pinned_site_ran(expected_qwen, pinned_runs, "Qwen Image 2.1")
+    assert not torch.equal(pinned, unpinned), (
         "attention keyword handoff: stock Qwen Image 2.1 no longer runs a block's "
         "pinned kernel, so dropping the preference may no longer be needed"
     )
@@ -4035,6 +5043,7 @@ def _assert_attention_keyword_handoff_seam() -> None:
     with torch.no_grad():
         for parameter in wan.parameters():
             parameter.uniform_(-0.1, 0.1, generator=generator)
+    wan.requires_grad_(False)
     w_x = torch.randn(1, 36, 3, 2, 4, generator=generator)
     w_pose = torch.randn(1, 16, 2, 2, 4, generator=generator)
     w_context = torch.randn(1, 4, 4, generator=generator)
@@ -4043,12 +5052,19 @@ def _assert_attention_keyword_handoff_seam() -> None:
         unpinned = wan._forward(w_x, w_t, w_context, pose_latents=w_pose)
         # Self-attention through the pack's native call, cross-attention
         # through the override the forward hands the stock module.
-        for block in wan.blocks:
-            pin(block.self_attn.comfy_attention)
-            pin(block.cross_attn.comfy_attention)
+        wan_sites = [
+            site for block in wan.blocks
+            for site in (block.self_attn.comfy_attention, block.cross_attn.comfy_attention)
+        ]
+        expected_wan = {id(site) for site in wan_sites}
+        assert len(expected_wan) == len(wan_sites), (
+            "attention keyword handoff: duplicate Wan-Animate 2 site")
+        for site in wan_sites:
+            pin(site)
         pinned_runs.clear()
         pinned = wan._forward(w_x, w_t, w_context, pose_latents=w_pose)
-    assert pinned_runs and not torch.equal(pinned, unpinned), (
+    _assert_every_pinned_site_ran(expected_wan, pinned_runs, "Wan-Animate 2")
+    assert not torch.equal(pinned, unpinned), (
         "attention keyword handoff: stock Wan-Animate 2 attention no longer "
         "runs a block's pinned kernel, so dropping the preference may no longer be needed"
     )
@@ -4146,7 +5162,7 @@ def _assert_stock_attention_sites_drop_pins(pin, pinned_runs, operations) -> Non
     from comfy.ldm.lightricks.embeddings_connector import Embeddings1DConnector
     from comfy.ldm.lightricks.model import LTXVModel
     from comfy.ldm.lumina.model import NextDiT
-    from comfy.ldm.minimax.model import TokenRefiner
+    from comfy.ldm.minimax.model import FinalLayer, TokenRefiner
     from comfy.ldm.wan.model import WanModel
     from comfy.ldm.wan.model_wandancer import MusicEncoderLayer
 
@@ -4170,13 +5186,16 @@ def _assert_stock_attention_sites_drop_pins(pin, pinned_runs, operations) -> Non
     def check(name, model, sites, run, adapter, pure_ulysses=False):
         with torch.no_grad():
             unpinned = run()
+            expected_sites = {id(module.comfy_attention) for module in sites}
+            assert len(expected_sites) == len(sites), (
+                f"attention keyword handoff: duplicate site in {name}")
             for module in sites:
                 pin(module.comfy_attention)
             pinned_runs.clear()
             pinned = run()
-            assert len(pinned_runs) >= len(sites) and not torch.equal(pinned, unpinned), (
-                f"attention keyword handoff: stock {name} no longer runs a pinned "
-                "kernel at every site, so the site list has moved")
+            _assert_every_pinned_site_ran(expected_sites, pinned_runs, name)
+            assert not torch.equal(pinned, unpinned), (
+                f"attention keyword handoff: stock {name} pinned output matched unpinned")
             with _OneSpRank():
                 adapter.inject_usp(model, InjectionContext(
                     topology_sp=1, usp_attention=one_rank_attention,
@@ -4297,7 +5316,12 @@ def _assert_stock_attention_sites_drop_pins(pin, pinned_runs, operations) -> Non
     refiner = _seeded(TokenRefiner(2, 16, 2, 8, 32, 1e-6, 1e-6, 1e-6, device="cpu",
                                    dtype=torch.float32, operations=operations), 31)
     text = randn(5, 16)
-    check("MiniMax H3 token refiner", types.SimpleNamespace(blocks=[], token_refiner=refiner),
+    # The adapter reads the installed head's form at inject, so the host
+    # carries a real FinalLayer it never runs.
+    head = FinalLayer(16, 4, 4, 1, 1e-6, dtype=torch.float32, device="cpu",
+                      operations=operations)
+    check("MiniMax H3 token refiner", types.SimpleNamespace(
+        blocks=[], token_refiner=refiner, final_layer=head),
           [block.attn for block in refiner.blocks], lambda: refiner(text),
           MiniMaxH3Adapter())
 
@@ -4342,7 +5366,8 @@ def _assert_attention_pins_detected(operations) -> None:
     pack reads the pins to record them and to ask for the Sol-Attn waiver
     (dgx_monarch/attention_pins.py). It reads ``ComfyAttention.config`` and
     ``function``, names a bound kernel by its function's ``__name__`` and
-    ``tau`` keyword, and finds the module by its attribute name,
+    ``tau`` keyword (spark by Sol's function and its ``spark_topk_ratio``
+    keyword, on a ComfyUI that knows it), and finds the module by its attribute name,
     ``comfy_attention``; each is pinned here. A tiny real Wan 2.1 model loads
     a state dict carrying two config tensors encoded by ComfyUI's own
     ``_save_to_state_dict``, and the detector must report both. A partial
@@ -4381,12 +5406,21 @@ def _assert_attention_pins_detected(operations) -> None:
         bound = getattr(attention_module, name, None)
         assert bound is not None and bound.__name__ == name, (
             f"attention keyword handoff: ComfyUI no longer binds {kernel} as {name}")
-    tau = inspect.signature(attention_module.attention_comfy_kitchen_sol).parameters.get("tau")
+    sol_parameters = inspect.signature(attention_module.attention_comfy_kitchen_sol).parameters
+    tau = sol_parameters.get("tau")
     assert tau is not None and tau.kind is inspect.Parameter.KEYWORD_ONLY, (
         "attention keyword handoff: the Sol binding no longer takes tau by keyword")
     methods = set(re.findall(r'method == "([a-z0-9_]+)"',
                              inspect.getsource(attention_module.ComfyAttention._load_from_state_dict)))
-    assert methods == set(attention_pins.KNOWN_KERNELS), (
+    # ComfyUI 834c9a9f (0.48.0) added spark, bound through Sol's function with
+    # its kept share as a keyword; an older release has neither, and the
+    # detector reads the release's set from that keyword.
+    spark = sol_parameters.get(attention_pins.SPARK_KEYWORD)
+    knows_spark = attention_pins.SPARK in methods
+    assert knows_spark == (spark is not None and spark.kind is inspect.Parameter.KEYWORD_ONLY), (
+        "attention keyword handoff: ComfyAttention's spark method and the Sol binding's "
+        f"{attention_pins.SPARK_KEYWORD} keyword no longer arrive together")
+    assert methods == set(attention_pins.KNOWN_KERNELS) - (set() if knows_spark else {attention_pins.SPARK}), (
         f"attention keyword handoff: ComfyAttention now binds {sorted(methods)}; classify "
         "each kernel in attention_pins (exact or approximate) before this passes")
 
@@ -4395,6 +5429,26 @@ def _assert_attention_pins_detected(operations) -> None:
         module = attention_module.ComfyAttention()
         module.config = config
         return module.state_dict()["config"]
+
+    # A spark pin read back with its kept share, unbound as on this CPU and
+    # bound as ComfyUI binds it where comfy-kitchen runs Sol. Where ComfyUI
+    # ignores the method, the detector reads no pin either.
+    spark_config = encoded([{"attention": attention_pins.SPARK, "keep_percent": 30}])
+    kitchen = attention_module.comfy_kitchen
+    unbound = attention_module.ComfyAttention().with_config(spark_config)
+    saved_available = kitchen.sol_attn_is_available
+    kitchen.sol_attn_is_available = lambda _device: True
+    try:
+        bound = attention_module.ComfyAttention().with_config(spark_config)
+    finally:
+        kitchen.sol_attn_is_available = saved_available
+    read = (attention_pins.block_pin(unbound), attention_pins.block_pin(bound))
+    expected = (attention_pins.BlockPin(attention_pins.SPARK, bound=False, keep=30.0),
+                attention_pins.BlockPin(attention_pins.SPARK, bound=True, keep=30.0))
+    assert read == (expected if knows_spark else (None, None)), (
+        f"attention keyword handoff: the detector read {read} from a spark pin "
+        f"({'known' if knows_spark else 'unknown'} to this ComfyUI)")
+    assert not knows_spark or read[1].label == "comfy_kitchen_spark keep=30%", read[1]
 
     def wan():
         return WanModel(
@@ -4545,11 +5599,16 @@ def _assert_moss_image_pins_dropped(pin, pinned_runs) -> None:
     x, timestep, context = _moss_inputs(seed=39)
     with torch.no_grad():
         unpinned = model._forward(x, timestep, context)
-        for module in (model.layers[0], model.layers[2], model.text_embedder.blocks[1]):
+        moss_sites = (model.layers[0], model.layers[2], model.text_embedder.blocks[1])
+        expected_moss = {id(module.comfy_attention) for module in moss_sites}
+        assert len(expected_moss) == len(moss_sites), (
+            "attention keyword handoff: duplicate MOSS-Image site")
+        for module in moss_sites:
             pin(module.comfy_attention)
         pinned_runs.clear()
         pinned = model._forward(x, timestep, context)
-        assert len(pinned_runs) >= 3 and not torch.equal(pinned, unpinned), (
+        _assert_every_pinned_site_ran(expected_moss, pinned_runs, "MOSS-Image")
+        assert not torch.equal(pinned, unpinned), (
             "attention keyword handoff: stock MOSS-Image no longer runs a block's pinned kernel")
         with _OneSpRank():
             MOSSImageAdapter().inject_usp(model, InjectionContext(
@@ -4655,6 +5714,7 @@ def _tiny_flux3(*, flow_map: bool = False, fused: bool = False, seed: int = 0):
     with torch.no_grad():
         for parameter in model.parameters():
             parameter.copy_(torch.randn(parameter.shape, generator=generator) * 0.05)
+    model.requires_grad_(False)
     return model
 
 
@@ -4749,22 +5809,37 @@ def _assert_flux3_conds_branch_seam() -> None:
         elif torch.is_tensor(value):
             yield value
 
+    stock_flow = conds(flow)
     for model in (base, flow):
         Flux3Adapter().prepare_base_model(model)
         with ThreadPoolExecutor(1) as pool:
             assert not pool.submit(torch.is_inference_mode_enabled).result(), (
                 "flux3 conds branch: a fresh executor thread now inherits inference mode")
             bound = pool.submit(conds, model, False).result()
-        reference = conds(model) if model is base else None
-        if reference is not None:
-            assert set(bound) == set(reference) and all(
-                torch.equal(bound[key].cond, reference[key].cond)
-                for key in ("txt_states", "ref_states")), (
-                "flux3 conds branch: the bound extra_conds off inference mode differs "
-                "from stock's under it")
+        wrapped_inf = conds(model, True)
+        if model is base:
+            for label, actual in (("off inference mode", bound), ("under inference mode", wrapped_inf)):
+                assert set(actual) == set(stock), (
+                    f"flux3 conds branch: bound extra_conds {label} keys {sorted(actual)} "
+                    f"differ from pre-prepare stock keys {sorted(stock)}")
+                assert all(
+                    torch.equal(actual[key].cond, stock[key].cond)
+                    for key in ("txt_states", "ref_states")
+                ), (
+                    f"flux3 conds branch: bound extra_conds {label} differs from saved "
+                    "pre-prepare stock")
+                assert actual["ref_shapes"].cond == stock["ref_shapes"].cond, (
+                    f"flux3 conds branch: bound ref_shapes {label} differs from pre-prepare stock")
         else:
-            assert {"c_crossattn", "ref_latents"} <= set(bound), (
-                "flux3 conds branch: the bind moved the flow map off stock's in-forward branch")
+            for label, actual in (("off inference mode", bound), ("under inference mode", wrapped_inf)):
+                assert set(actual) == set(stock_flow) and {"c_crossattn", "ref_latents"} <= set(actual), (
+                    f"flux3 conds branch: the bind moved the flow map {label} off stock's in-forward branch")
+                assert torch.equal(actual["c_crossattn"].cond, stock_flow["c_crossattn"].cond), (
+                    f"flux3 conds branch: bound flow map c_crossattn {label} differs from pre-prepare stock")
+                assert len(actual["ref_latents"].cond) == len(stock_flow["ref_latents"].cond) and all(
+                    torch.equal(a, b) for a, b in zip(
+                        actual["ref_latents"].cond, stock_flow["ref_latents"].cond, strict=True)), (
+                    f"flux3 conds branch: bound flow map ref_latents {label} differ from pre-prepare stock")
         leaked = [key for key, cond in bound.items()
                   for tensor in walk(getattr(cond, "cond", None)) if tensor.is_inference()]
         assert not leaked, (
@@ -4794,6 +5869,7 @@ def _tiny_moss(*, fused: bool = True, heads: int = 2, text_dim: int = 64, seed: 
     with torch.no_grad():
         for parameter in model.parameters():
             parameter.copy_(torch.randn(parameter.shape, generator=generator) * 0.05)
+    model.requires_grad_(False)
     return model
 
 
@@ -5504,13 +6580,170 @@ def _assert_lora_shape_changing_set_seam() -> None:
         "lora shape-changing set seam: a plain LoRA patch now changes the weight's shape")
     assert comfy.lora.calculate_shape(plain.patches[key], weight, key) == weight.shape, (
         "lora shape-changing set seam: a same-shape diff patch now changes the weight's shape")
+    _assert_convert_lora_triggers()
+
+
+def _module_def(module: object, name: str) -> object | None:
+    """The ``ast.FunctionDef`` of ``module``'s one top-level ``def name``, when the
+    function the module holds under ``name``, in its namespace (what its own code
+    calls) and as its attribute (what a caller outside reads) alike, runs exactly
+    that def's code, compiled again from the module's file, with the module's own
+    globals: no wrapper, other def, swapped code or rebinding. None for anything
+    else."""
+    import ast
+    import types
+
+    function = vars(module).get(name)
+    if not (isinstance(function, types.FunctionType) and getattr(module, name, None) is function
+            and function.__globals__ is vars(module)):
+        return None
+    source = inspect.getsource(module)  # type: ignore[arg-type]
+    defs = [node for node in ast.parse(source).body if getattr(node, "name", None) == name]
+    compiled = [const for const in compile(source, "<module>", "exec", dont_inherit=True).co_consts
+                if isinstance(const, types.CodeType) and const.co_name == name]
+    return defs[0] if defs and isinstance(defs[0], ast.FunctionDef) and compiled == [function.__code__] else None
+
+
+def _plain_function(module: object, name: str) -> object | None:
+    """``_module_def`` for a def of one plain parameter: no decorator, default,
+    annotation, star, keyword-only or positional-only parameter."""
+    node = _module_def(module, name)
+    if node is None:
+        return None
+    arguments = node.args  # type: ignore[attr-defined]
+    if (node.decorator_list or node.returns is not None or arguments.posonlyargs or arguments.vararg
+            or arguments.kwonlyargs or arguments.kwarg or arguments.defaults or len(arguments.args) != 1
+            or arguments.args[0].annotation is not None):
+        return None
+    return node
+
+
+def _without_docstring(body: list) -> list:
+    import ast
+
+    leading = body[:1] and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
+        and isinstance(body[0].value.value, str)
+    return body[1:] if leading else body
+
+
+def _is_name(node: object, name: str) -> bool:
+    import ast
+
+    return isinstance(node, ast.Name) and node.id == name
+
+
+def _comfy_prefix_replace(module: object, func: object) -> bool:
+    """``func`` spells ``comfy.utils.state_dict_prefix_replace``, ``module``'s
+    ``comfy`` is the comfy package, that function runs the def in comfy/utils.py
+    as that file spells it (``_module_def``), and on one sample it moves a key
+    with the prefix to the new prefix and keeps another key, each value the same
+    object. One sample shows no more than that: the check does not pin the def's
+    own text, so a helper that also rewrote a key the sample lacks would pass."""
+    import ast
+
+    if not (isinstance(func, ast.Attribute) and func.attr == "state_dict_prefix_replace"
+            and isinstance(func.value, ast.Attribute) and func.value.attr == "utils"
+            and _is_name(func.value.value, "comfy")):
+        return False
+    package, utils = sys.modules.get("comfy"), sys.modules.get("comfy.utils")
+    if vars(module).get("comfy") is not package or getattr(package, "utils", None) is not utils:
+        return False
+    if _module_def(utils, "state_dict_prefix_replace") is None:
+        return False
+    replace = utils.state_dict_prefix_replace  # type: ignore[union-attr]
+    kept, moved = object(), object()
+    out = replace({"lora_unet__a.weight": moved, "b.weight": kept}, {"lora_unet__": "lora_unet_"})
+    return (isinstance(out, dict) and sorted(out) == ["b.weight", "lora_unet_a.weight"]
+            and out["lora_unet_a.weight"] is moved and out["b.weight"] is kept)
+
+
+def _convert_lora_treatment(module: object, name: str) -> str:
+    """"rename" ONLY for a converter of exactly one form: a plain one-parameter
+    def (``_plain_function``) whose body, past a docstring, is the lone
+    ``return comfy.utils.state_dict_prefix_replace(<that parameter>,
+    {"lora_unet__": "lora_unet_"})`` with no other argument: the one table the
+    Wan Fun converter was validated with, whose rename the ordinary mapping
+    ignores. "whole" for anything else, any other table included, which may
+    turn keys into new patches, so a person reads the new converter."""
+    import ast
+
+    node = _plain_function(module, name)
+    if node is None:
+        return "whole"
+    body = _without_docstring(node.body)
+    call = body[0].value if len(body) == 1 and isinstance(body[0], ast.Return) else None
+    if not (isinstance(call, ast.Call) and len(call.args) == 2 and not call.keywords
+            and _is_name(call.args[0], node.args.args[0].arg) and isinstance(call.args[1], ast.Dict)
+            and _comfy_prefix_replace(module, call.func)):
+        return "whole"
+    table = call.args[1]
+    # A ``**`` entry has no key node and a computed side is no Constant: either reads None.
+    pairs = [(old.value, new.value) if isinstance(old, ast.Constant) and isinstance(new, ast.Constant) else None
+             for old, new in zip(table.keys, table.values, strict=True)]
+    return "rename" if pairs == [("lora_unet__", "lora_unet_")] else "whole"
+
+
+def _assert_convert_lora_triggers() -> None:
+    """convert_lora's trigger key sets, in its order, and how capacity_lora_bake prices each.
+
+    capacity_lora_bake reads a LoRA's keys as load_lora would and skips a bare
+    ``.weight`` or ``.bias`` no adapter reads. A file convert_lora rewrites first
+    can turn such a key into an applied patch, so a set whose converter does more
+    than rename prices whole; one whose converter only renames a prefix the
+    mapping ignores (Wan Fun's) prices by its mapped weights
+    (``_CONVERT_LORA_TRIGGERS``). Each ``if`` of convert_lora must test only
+    ``"<key>" in sd`` terms joined by ``and`` and return one converter called on
+    exactly convert_lora's own ``sd``; its body holds nothing else, past a
+    docstring, but a last ``return sd``, so nothing rebinds ``sd`` before a
+    branch. The sets, their order and each converter's treatment
+    (``_convert_lora_treatment``, which reads "rename" for one exact form and
+    one table only) must equal the repo's, so a new converter or table, or a
+    branch that does anything more, fails here.
+    """
+    import ast
+    import importlib
+
+    from dgx_monarch.capacity_lora_bake import _CONVERT_LORA_TRIGGERS
+
+    module = importlib.import_module("comfy.lora_convert")
+    function = _plain_function(module, "convert_lora")
+    assert function is not None, (
+        "lora convert trigger seam: comfy.lora_convert.convert_lora is no plain one-parameter def of its module")
+    parameter = function.args.args[0].arg  # type: ignore[attr-defined]
+    body = _without_docstring(function.body)  # type: ignore[attr-defined]
+    assert body and isinstance(body[-1], ast.Return) and _is_name(body[-1].value, parameter), (
+        f"lora convert trigger seam: convert_lora does not end by returning {parameter} unchanged")
+    found: list[tuple[frozenset[str], str]] = []
+    for node in body[:-1]:
+        assert isinstance(node, ast.If) and not node.orelse, (
+            f"lora convert trigger seam: convert_lora runs {ast.unparse(node)[:120]!r} beside its key-in-sd branches")
+        terms = node.test.values if isinstance(node.test, ast.BoolOp) and isinstance(node.test.op, ast.And) \
+            else [node.test]
+        keys = []
+        for term in terms:
+            assert (isinstance(term, ast.Compare) and len(term.ops) == 1 and isinstance(term.ops[0], ast.In)
+                    and isinstance(term.left, ast.Constant) and isinstance(term.left.value, str)
+                    and _is_name(term.comparators[0], parameter)), (
+                f"lora convert trigger seam: convert_lora tests {ast.unparse(node.test)!r}, "
+                f"which is no set of key-in-{parameter} terms")
+            keys.append(term.left.value)
+        returned = node.body[0].value if len(node.body) == 1 and isinstance(node.body[0], ast.Return) else None
+        assert (isinstance(returned, ast.Call) and isinstance(returned.func, ast.Name) and not returned.keywords
+                and len(returned.args) == 1 and _is_name(returned.args[0], parameter)), (
+            f"lora convert trigger seam: convert_lora's branch on {sorted(keys)} returns no converter called "
+            f"on {parameter} alone")
+        found.append((frozenset(keys), _convert_lora_treatment(module, returned.func.id)))
+    pinned = [(frozenset(trigger), how) for trigger, how in _CONVERT_LORA_TRIGGERS]
+    assert found == pinned, (
+        f"lora convert trigger seam: convert_lora triggers on {[(sorted(k), how) for k, how in found]}, "
+        f"capacity_lora_bake on {[(sorted(k), how) for k, how in pinned]}")
 
 
 def _assert_dynamic_prompt_asymmetry_seam() -> None:
     """CLIP Text Encode's text runs the browser's dynamic prompt pass; Text (Multiline)'s value does not.
 
-    The MOSS-Image layout template (tools/gen_templates.py) types its JSON layout
-    into a Text (Multiline) node and wires it to CLIP Text Encode's ``text``,
+    The MOSS-Image layout and Ideogram 4 templates (tools/gen_templates.py) type
+    their JSON into a Text (Multiline) node and wire it to CLIP Text Encode's ``text``,
     because the frontend rewrites ``{a|b}`` braces on Queue in a widget that
     declares ``dynamicPrompts``. A connected input runs no such pass, so the JSON
     reaches the encoder byte for byte only while the primitive's widget declares
@@ -5537,6 +6770,208 @@ def _assert_dynamic_prompt_asymmetry_seam() -> None:
         "browser would rewrite the MOSS-Image layout graph's JSON braces on Queue")
 
 
+# comfy-canary.yml sets this to its matrix entry, "master" or "release". Only the
+# release entry changes a check, in the weight-only linear dispatch seam.
+_CANARY_TARGET_ENV = "DGXM_COMFY_CANARY_TARGET"
+
+
+def _comfy_reported_version(quant_ops) -> str | None:
+    """The version this ComfyUI reports for itself: ``__version__`` in the
+    comfyui_version.py at the root of the checkout ``quant_ops`` was imported
+    from, read by ``comfy_checkout_version``. None when that file is missing
+    or sets no plain string."""
+    from dgx_monarch.adapters.int8_linear_layout import comfy_checkout_version
+
+    try:
+        source = inspect.getfile(quant_ops)
+    except TypeError:
+        return None
+    return comfy_checkout_version(Path(source).resolve().parent.parent)
+
+
+def _hold_weight_only_tables(quant_algos, version, target) -> dict[str, str]:
+    """The pack's weight-only format tables against one ComfyUI's ``QUANT_ALGOS``.
+
+    ``version`` is what that ComfyUI reports for itself and ``target`` the
+    canary entry. Returns the formats this ComfyUI lists that quantize no
+    activation, with their layouts. Imports no ComfyUI, so it can be held
+    to fake tables.
+    """
+    from dgx_monarch.adapters import int8_linear_layout
+
+    weight_only = {name: config["comfy_tensor_layout"] for name, config in quant_algos.items()
+                   if config.get("quantize_input", True) is False}
+    copied = dict(int8_linear_layout.WEIGHT_ONLY_FORMATS)
+    ahead = dict(int8_linear_layout.FORMATS_AHEAD_OF_A_RELEASE)
+    first_released = dict(int8_linear_layout.FORMATS_FIRST_RELEASED)
+    unlisted = {name: layout for name, layout in weight_only.items() if copied.get(name) != layout}
+    assert not unlisted, (
+        "weight-only linear dispatch seam: ComfyUI's formats that quantize no activation are "
+        f"now {weight_only}, and adapters/int8_linear_layout.py copies {copied}: it lacks, or "
+        f"holds under another layout, {unlisted}")
+    assert set(ahead) <= set(copied) and all(
+            isinstance(commit, str) and len(commit) == 40 and set(commit) <= set("0123456789abcdef")
+            for commit in ahead.values()), (
+        "weight-only linear dispatch seam: FORMATS_AHEAD_OF_A_RELEASE must name formats of "
+        f"WEIGHT_ONLY_FORMATS, each with the full ComfyUI commit that adds it, got {ahead}")
+    assert set(first_released) <= set(copied) and not set(first_released) & set(ahead) and all(
+            isinstance(release, str) and int8_linear_layout._release(release) is not None
+            for release in first_released.values()), (
+        "weight-only linear dispatch seam: FORMATS_FIRST_RELEASED must name formats of "
+        "WEIGHT_ONLY_FORMATS that FORMATS_AHEAD_OF_A_RELEASE does not, each with the first "
+        f"ComfyUI release, as X.Y.Z, that lists it, got {first_released}")
+    if target == "release":
+        # The newest release: a name it lists is no longer ahead of a release,
+        # and its entry would go on excusing the name on any ComfyUI if ComfyUI
+        # later dropped it. So the entry moves now to FORMATS_FIRST_RELEASED,
+        # which excuses it only on a ComfyUI older than this release.
+        released = sorted(name for name in ahead if name in quant_algos)
+        assert not released, (
+            f"weight-only linear dispatch seam: the newest ComfyUI release ({version or 'its version unread'}) "
+            f"now lists {released}, so move each from FORMATS_AHEAD_OF_A_RELEASE to "
+            "FORMATS_FIRST_RELEASED with this release in adapters/int8_linear_layout.py: an entry "
+            "left in the first list would hide the day ComfyUI removes the format")
+        # No entry may name a release newer than the newest one: a format no
+        # release lists yet belongs on the first list, and an entry naming a
+        # later release would excuse the format's removal on every release
+        # before it. This holds whether or not this release lists the format.
+        # Only a release proves it; a master between releases can report an
+        # older version and already list a format.
+        reported = int8_linear_layout._release(version)
+        assert reported is not None or not first_released, (
+            f"weight-only linear dispatch seam: the version the newest ComfyUI release reports "
+            f"({version!r}) does not read as X.Y.Z, so FORMATS_FIRST_RELEASED "
+            f"({sorted(first_released)}) cannot be held to it: read its comfyui_version.py")
+        late = {name: release for name, release in first_released.items()
+                if reported is not None and int8_linear_layout._release(release) > reported}
+        assert not late, (
+            f"weight-only linear dispatch seam: the newest ComfyUI release reports {version}, and "
+            f"FORMATS_FIRST_RELEASED in adapters/int8_linear_layout.py names a later first release "
+            f"({late}): set each entry to the release that first listed the format, or, if no "
+            "release lists it yet, move it to FORMATS_AHEAD_OF_A_RELEASE")
+    for name in sorted(set(copied) - set(weight_only)):
+        assert name not in quant_algos, (
+            f"weight-only linear dispatch seam: ComfyUI lists {name!r} as {quant_algos[name]}, no "
+            "longer a format that quantizes no activation, and adapters/int8_linear_layout.py "
+            "still wraps it as one")
+        assert int8_linear_layout.absence_excused(name, version), (
+            f"weight-only linear dispatch seam: adapters/int8_linear_layout.py lists {name!r}, "
+            "which this ComfyUI does not know. FORMATS_AHEAD_OF_A_RELEASE does not name the "
+            "ComfyUI commit that adds it, and "
+            + (f"this ComfyUI reports {version}, which FORMATS_FIRST_RELEASED does not place before "
+               "the first release that lists it" if int8_linear_layout._release(version)
+               else f"this ComfyUI's version ({version!r}) does not read as X.Y.Z, which excuses "
+                    "nothing")
+            + ": if ComfyUI dropped the format, drop it from WEIGHT_ONLY_FORMATS")
+        print(f"weight-only linear dispatch seam: this ComfyUI ({version}) does not list {name!r} ("
+              + (f"ComfyUI commit {ahead[name][:9]} adds it" if name in ahead
+                 else f"ComfyUI {first_released[name]} first lists it")
+              + "), so its row does not run here")
+    return weight_only
+
+# How each weight-only format packs a [64, 256] weight for its row: the layout,
+# what ``QuantizedTensor.from_float`` takes, the comfy_quant record beside
+# ``format``, and the packed width in bytes. A format ComfyUI adds has no entry
+# here, and the seam fails until it gets a row of its own.
+_WEIGHT_ONLY_ROWS: dict[str, tuple[str, dict, dict, int]] = {
+    "int8_tensorwise": ("TensorWiseINT8Layout", {"is_weight": True, "per_channel": True}, {}, 256),
+    "convrot_w4a4": ("TensorCoreConvRotW4A4Layout", {}, {}, 128),
+    "w3a8_int8": ("AsymW4A8Int8Layout", {"bits": 3}, {"group_size": 16}, 96),
+    "asym_w4a8_int8": ("AsymW4A8Int8Layout", {"bits": 4}, {"group_size": 16}, 128),
+    "w5a8_int8": ("AsymW4A8Int8Layout", {"bits": 5}, {"group_size": 16}, 160),
+    "w6a8_int8": ("AsymW4A8Int8Layout", {"bits": 6}, {"group_size": 16}, 192),
+}
+
+
+def _weight_only_format_row(name: str, route) -> None:
+    """One weight-only format through ComfyUI's Linear and the pack's wrapper, against stock.
+
+    The weight is packed by comfy-kitchen at this format's width and loaded by
+    ComfyUI's own loader under this format's name, so a row cannot stand in
+    for another format. Outside inference mode, as on a Worker's sampling
+    thread, three 3-D views go through the wrapped Linear: a prefix slice of a
+    batch of two, whose strides do not chain; a transposed view; and the rows
+    ``at_stock_rows`` keeps. Each must reach the layout's ``mm``, never
+    ``expand``, and equal the inference-mode result, stock's own, bit for
+    bit. What the prefix slice does unwrapped depends on the torch build, so
+    the row only reports it. ``route`` runs a Linear and returns its output
+    with the ops ``QuantizedTensor`` dispatched.
+    """
+    import json
+
+    import comfy.ops
+    import torch
+    from comfy.quant_ops import QUANT_ALGOS, QuantizedTensor
+
+    from dgx_monarch.adapters import int8_linear_layout
+    from dgx_monarch.adapters.flux3_adaln_parity import at_stock_rows
+
+    label = f"weight-only linear dispatch seam: {name}"
+    assert name in _WEIGHT_ONLY_ROWS, (
+        f"{label}: ComfyUI lists this format and the seam has no row for it; add one to "
+        "_WEIGHT_ONLY_ROWS, since a shared layout class does not prove a format exact")
+    layout, pack, record, packed_width = _WEIGHT_ONLY_ROWS[name]
+    assert QUANT_ALGOS[name]["comfy_tensor_layout"] == layout, (
+        f"{label}: ComfyUI now loads it as {QUANT_ALGOS[name]['comfy_tensor_layout']}, and "
+        f"the row packs {layout}")
+    generator = torch.Generator().manual_seed(47)
+    width, out_features, rows, stock_rows = 256, 64, 5, 9
+    packed = QuantizedTensor.from_float(
+        (torch.randn(out_features, width, generator=generator) * 0.02).to(torch.bfloat16),
+        layout, **pack)
+    assert tuple(packed._qdata.shape) == (out_features, packed_width), (
+        f"{label}: comfy-kitchen packs a [{out_features}, {width}] weight as "
+        f"{tuple(packed._qdata.shape)}, and this format's row expects {packed_width} bytes a row")
+    params = packed._params
+    state = {"weight": packed._qdata,
+             "comfy_quant": torch.tensor(list(json.dumps({"format": name} | record).encode()),
+                                         dtype=torch.uint8)}
+    if layout == "AsymW4A8Int8Layout":
+        state["weight_s_rel"], state["weight_s_channel"] = params.scale, params.s_channel
+        if params.codebook is not None:
+            state["weight_codebook"] = params.codebook
+    else:
+        state["weight_scale"] = params.scale
+
+    def build():
+        linear = comfy.ops.mixed_precision_ops({}, compute_dtype=torch.bfloat16).Linear(
+            width, out_features, bias=False)
+        linear.load_state_dict({key: value.clone() for key, value in state.items()}, strict=False)
+        assert (linear.quant_format, linear.layout_type) == (name, layout) and isinstance(
+            linear.weight, QuantizedTensor) and tuple(linear.weight._qdata.shape) == (
+                out_features, packed_width), (
+            f"{label}: ComfyUI's loader no longer gives a {layout} QuantizedTensor of "
+            f"{packed_width} bytes a row under this format's name")
+        return linear
+
+    plain, wrapped = build(), build()
+    assert int8_linear_layout.install(wrapped) == 1, (
+        f"{label}: the pack's wrapper does not take a loaded Linear of this format, so "
+        f"adapters/int8_linear_layout.py WEIGHT_ONLY_FORMATS does not list it under {layout}")
+    wide = torch.randn(2, stock_rows, width, generator=generator).to(torch.bfloat16)
+    piece = torch.randn(1, rows, width, generator=generator).to(torch.bfloat16)
+    with torch.no_grad():
+        kept = at_stock_rows(lambda call: call * 1, piece, stock_rows)
+    views = {"a prefix slice of a batch of two": wide[:, :rows],
+             "a transposed view": wide.transpose(1, 2).contiguous().transpose(1, 2),
+             "the rows at_stock_rows keeps": kept}
+    assert not views["a prefix slice of a batch of two"].is_contiguous()
+    for what, view in views.items():
+        with torch.inference_mode():
+            stock, _path = route(plain, view.clone())
+        with torch.no_grad():
+            _out, unwrapped = route(plain, view)
+            out, path = route(wrapped, view)
+        assert "mm" in path and "expand" not in path, (
+            f"{label}: behind the wrapper {what} dispatches {path}")
+        assert out.shape == stock.shape and torch.equal(out, stock), (
+            f"{label}: behind the wrapper {what} no longer equals stock's inference-mode "
+            f"result ({int((out != stock).sum())} of {stock.numel()} values differ)")
+        if what.startswith("a prefix") and "expand" not in unwrapped:
+            print(f"{label}: this torch already folds the unwrapped prefix slice ({unwrapped}); "
+                  "the wrapper has no expand route to close here")
+
+
 def _assert_weight_only_linear_dispatch_seam() -> None:
     """The route ComfyUI's weight-only quantized Linear takes into its kernel.
 
@@ -5556,22 +6991,44 @@ def _assert_weight_only_linear_dispatch_seam() -> None:
     equal to the inference-mode result, stock's own, bit for bit. Whether
     that slice unwrapped still takes ``expand`` depends on the torch build,
     so the seam only reports it.
+
+    The table is held to ComfyUI's from both sides. Every format ComfyUI
+    lists with ``quantize_input`` False must be in the pack's table with
+    ComfyUI's layout. A name the pack lists and this ComfyUI does not must be
+    one this ComfyUI does not know at all, and must be excused: either it is
+    in ``FORMATS_AHEAD_OF_A_RELEASE``, which names the ComfyUI commit that
+    adds it, since the pack follows ComfyUI master and its newest release and
+    a format can reach master first; or it is in ``FORMATS_FIRST_RELEASED``
+    and this ComfyUI reports a version older than the first release that
+    lists it, since a supported ComfyUI can predate a format. A version that
+    cannot be read excuses nothing. A format ComfyUI lists with an activation
+    it now quantizes, or under another layout, fails. On the canary's release
+    entry, which says so in ``DGXM_COMFY_CANARY_TARGET``, a name the first
+    list still carries once the release lists it fails too, naming the entry
+    to move, so that list never outlives its reason; so does any entry of
+    ``FORMATS_FIRST_RELEASED`` that names a release newer than the version
+    the release reports. Nothing else sets that variable,
+    and a run without it checks as master does. The table checks live in
+    ``_hold_weight_only_tables``, which imports no ComfyUI.
+
+    A shared layout class is no proof that a format is exact, so every format
+    this ComfyUI lists then gets a row of its own (``_weight_only_format_row``).
     """
     import json
 
     import comfy.ops
+    import comfy.quant_ops as quant_ops
     import torch
     from comfy.quant_ops import QUANT_ALGOS, QuantizedTensor
 
     from dgx_monarch.adapters import int8_linear_layout
     from dgx_monarch.adapters.flux3_adaln_parity import at_stock_rows
 
-    weight_only = {name: config["comfy_tensor_layout"] for name, config in QUANT_ALGOS.items()
-                   if config.get("quantize_input", True) is False}
-    assert weight_only == dict(int8_linear_layout.WEIGHT_ONLY_FORMATS), (
-        "weight-only linear dispatch seam: ComfyUI's formats that quantize no activation are "
-        f"now {weight_only}, and adapters/int8_linear_layout.py copies "
-        f"{dict(int8_linear_layout.WEIGHT_ONLY_FORMATS)}")
+    weight_only = _hold_weight_only_tables(
+        QUANT_ALGOS, _comfy_reported_version(quant_ops), os.environ.get(_CANARY_TARGET_ENV))
+    assert set(weight_only) <= set(int8_linear_layout.WEIGHT_ONLY_FORMATS), (
+        "weight-only linear dispatch seam: the table check let through a format the pack "
+        f"does not copy: {sorted(set(weight_only) - set(int8_linear_layout.WEIGHT_ONLY_FORMATS))}")
     source = inspect.getsource(comfy.ops.mixed_precision_ops)
     for phrase in ('.get("quantize_input", True)', "if _use_quantized and quantize_input:",
                    "input.reshape(-1, input_shape[-1])",
@@ -5637,11 +7094,2504 @@ def _assert_weight_only_linear_dispatch_seam() -> None:
             if "expand" not in unwrapped:
                 print("weight-only linear dispatch seam: this torch already folds the unwrapped "
                       f"prefix slice ({unwrapped}); the wrapper has no expand route to close here")
+        for name in weight_only:
+            _weight_only_format_row(name, route)
     finally:
         if own:
             QuantizedTensor.__torch_dispatch__ = stock_dispatch
         else:
             del QuantizedTensor.__torch_dispatch__
+
+
+def _minimax_h3_window_calls(handler, wire, *, guides: bool):
+    """Run the stock handler over a packed 107-latent H3 clip; return each model call."""
+    from types import SimpleNamespace
+
+    import comfy.conds
+    import comfy.ldm.minimax.model
+    import comfy.model_base
+    import comfy.utils
+    import torch
+
+    from dgx_monarch import h3_rows
+
+    latent_t, lat_h, lat_w, text_len = 107, 4, 6, 9
+    audio_t = h3_rows.audio_t_for_frames(h3_rows.frames_for_latent_t(latent_t))
+    x_in, shapes = comfy.utils.pack_latents(
+        [torch.zeros(1, 48, latent_t, lat_h, lat_w), torch.zeros(1, 64, 2, audio_t)])
+    keyframes = [{"resolved_frame_index": 0, "latent": torch.zeros(1, 48, 5, lat_h, lat_w)}] if guides else []
+    layout = comfy.ldm.minimax.model.PackedLayout(text_len, latent_t, lat_h, lat_w, audio_t,
+                                                   keyframes=keyframes or None)
+    payload = {"layout": layout, "keyframes": keyframes, "audio_scale": 1.0, "seed": 0}
+    cond = [{"model_conds": {"latent_shapes": comfy.conds.CONDConstant(shapes),
+                             "minimax_payload": comfy.conds.CONDConstant(payload)}}]
+    model = comfy.model_base.MiniMaxH3.__new__(comfy.model_base.MiniMaxH3)
+    torch.nn.Module.__init__(model)
+    model.latent_format = SimpleNamespace(temporal_downscale_ratio=4)
+    calls = []
+
+    def calc_cond_batch(_model, conds, x, _timestep, options):
+        model_conds = conds[0][0]["model_conds"]
+        video, audio = comfy.utils.unpack_latents(x, model_conds["latent_shapes"].cond)
+        calls.append((video.shape[2], audio.shape[-1], model_conds["minimax_payload"].cond,
+                      options["transformer_options"].get("context_window")))
+        return [torch.zeros_like(x)]
+
+    sigmas = torch.tensor([1.0, 0.0])
+    handler.execute(calc_cond_batch, model, [cond], x_in, sigmas[:1],
+                    {"transformer_options": {"sample_sigmas": sigmas}})
+    return calls, (text_len, latent_t, lat_h, lat_w, audio_t)
+
+
+def _assert_minimax_h3_sequential_windows(node, inputs, parameters) -> None:
+    """Master's sequential window sampling (4fecde51, 8624999e; 2026-12-06), as the carrier relies on it.
+
+    The carrier offers ``sequential_steps`` and ``carry_frames`` with stock's
+    defaults and ranges, puts them on the wire only above 0 steps, and refuses
+    them up front on a sharded render (h3_context_windows.py), so pinned here:
+    the two inputs and execute's defaults; at 0 steps the node installs what
+    the release does; stock reads the carry only on the sequential path, which
+    is what lets a 0-step graph drop it; above 0 the sampler wrapper hands the
+    whole run to ``sample_sequential``; and that path holds the carried rows
+    with a denoise mask through ``denoise_mask_conds``, the mask the sharded
+    H3 forward refuses.
+    """
+    import ast
+
+    import comfy.context_windows
+    import comfy.model_patcher
+    import comfy.patcher_extension
+    import torch
+
+    from dgx_monarch import h3_context_windows as windows
+    from dgx_monarch import h3_rows
+
+    for name, bounds in (("sequential_steps", windows.SEQUENTIAL_STEPS),
+                         ("carry_frames", windows.CARRY_FRAMES)):
+        item = inputs[name]
+        assert item.optional is True and (item.default, item.min, item.max, item.step) == (
+            bounds["default"], bounds["min"], bounds.get("max"), bounds.get("step")), (
+            f"minimax h3 context windows seam: {name} is now {item.default} in "
+            f"[{item.min}, {item.max}] by {item.step}, optional {item.optional}")
+        assert parameters[name].default == bounds["default"], (
+            f"minimax h3 context windows seam: execute's {name} defaults to {parameters[name].default}")
+
+    cpu = torch.device("cpu")
+    keys = comfy.patcher_extension.WrappersMP
+
+    def patched(*args, **kwargs):
+        patcher = comfy.model_patcher.ModelPatcher(torch.nn.Module(), load_device=cpu, offload_device=cpu)
+        return node.execute(patcher, 124, 39, "pyramid", *args, **kwargs)[0]
+
+    for freenoise in (True, False):
+        joint = patched(freenoise)
+        assert joint.model_options["context_handler"].sequential_steps == 0 and (
+            "ContextWindows_sampler_sample" in joint.wrappers.get(keys.SAMPLER_SAMPLE, {})) is freenoise, (
+            "minimax h3 context windows seam: at 0 sequential steps the node no longer installs "
+            "what ComfyUI 0.47 does")
+
+    tree = ast.parse(inspect.getsource(comfy.context_windows))
+    readers = set()
+    for klass in (n for n in tree.body if isinstance(n, ast.ClassDef)):
+        for function in (n for n in klass.body if isinstance(n, ast.FunctionDef)):
+            if any(isinstance(n, ast.Attribute) and n.attr == "sequential_carry" for n in ast.walk(function)):
+                readers.add(f"{klass.name}.{function.name}")
+    assert readers == {"IndexListContextHandler.__init__", "IndexListContextHandler._sample_windows"}, (
+        f"minimax h3 context windows seam: the carry is read in {sorted(readers)}, not only on "
+        "the sequential path, so a graph at 0 steps may no longer drop it")
+    assert "model.denoise_mask_conds(sub_mask, sub_shapes)" in inspect.getsource(
+        comfy.context_windows.IndexListContextHandler._sample_windows), (
+        "minimax h3 context windows seam: the sequential windows no longer hold the carry through "
+        "denoise_mask_conds; read whether the sharded refusal still has its reason")
+
+    sequential = patched(False, sequential_steps=3, carry_frames=22)
+    handler = sequential.model_options["context_handler"]
+    assert (handler.sequential_steps, handler.sequential_carry) == (
+        3, h3_rows.latent_t_for_frames(22)), (
+        f"minimax h3 context windows seam: 3 steps and 22 carry frames reached the handler as "
+        f"{handler.sequential_steps} and {handler.sequential_carry}")
+    assert "ContextWindows_sampler_sample" in sequential.wrappers.get(keys.SAMPLER_SAMPLE, {}), (
+        "minimax h3 context windows seam: sequential steps no longer put the sampler wrapper on")
+    seen = []
+    handler.sample_sequential = lambda *args, **kwargs: seen.append("sequential") or "windows"
+
+    def executor(*_args, **_kwargs):
+        seen.append("joint")
+        return "joint"
+
+    out = comfy.context_windows._sampler_sample_wrapper(
+        executor, object(), torch.ones(4), {"model_options": sequential.model_options, "seed": 0}, None,
+        torch.zeros(1))
+    assert (out, seen) == ("windows", ["sequential"]), (
+        f"minimax h3 context windows seam: the sampler wrapper ran {seen} for a sequential handler")
+
+
+def _assert_minimax_h3_context_windows_seam() -> None:
+    """ComfyUI's MiniMax H3 Context Windows node, which the DGX Monarch carrier applies as is.
+
+    The Worker runs the node's own ``execute`` on the render clone
+    (actor/context_windows_render.py), the carrier node copies its widgets, and
+    the sample deadline counts its static schedule (h3_context_windows.py), so
+    all three are a contract. Windows are cut above the forward: each must reach
+    the model as one ordinary call on a shorter packed clip, with the window in
+    the options and a payload whose layout is absent, names another clip, or is
+    the one the window's own guides build. The sharded H3 forward keeps a
+    layout only on an exact signature match and rebuilds it otherwise, so a
+    kept layout must be the rebuilt one.
+    """
+    import comfy.options
+
+    try:
+        import comfy_extras.nodes_context_windows as nodes_context_windows
+    except ModuleNotFoundError as exc:
+        if exc.name in {"comfy_extras", "comfy_extras.nodes_context_windows"}:
+            _skip_older_comfy(
+                comfy.options,
+                "minimax h3 context windows seam",
+                f"MiniMaxH3ContextWindowsNode ({exc.name})",
+                (0, 44, 0),
+            )
+        raise
+    MiniMaxH3ContextWindowsNode = getattr(nodes_context_windows, "MiniMaxH3ContextWindowsNode", None)
+    if MiniMaxH3ContextWindowsNode is None:
+        _skip_older_comfy(
+            comfy.options,
+            "minimax h3 context windows seam",
+            "MiniMaxH3ContextWindowsNode",
+            (0, 44, 0),
+        )
+    import comfy.ldm.minimax.model
+    import comfy.model_patcher
+    import torch
+
+    from dgx_monarch import h3_context_windows as windows
+    from dgx_monarch.actor import context_windows_render
+
+    inputs = {item.id: item for item in MiniMaxH3ContextWindowsNode.define_schema().inputs}
+    joint = ["model", "context_length", "context_overlap", "fuse_method", "freenoise",
+             "split_conds_to_windows"]
+    assert list(inputs) in (joint, [*joint, *windows.SEQUENTIAL_KEYS]), (
+        f"minimax h3 context windows seam: inputs are {list(inputs)}")
+    sequential = len(inputs) > len(joint)
+    parameters = inspect.signature(MiniMaxH3ContextWindowsNode.execute).parameters
+    assert all((name in parameters) is sequential for name in windows.SEQUENTIAL_KEYS), (
+        "minimax h3 context windows seam: the node's schema and execute disagree on the "
+        f"sequential inputs ({list(parameters)})")
+    assert context_windows_render.stock_takes_sequential(MiniMaxH3ContextWindowsNode) is sequential
+    if sequential:
+        _assert_minimax_h3_sequential_windows(MiniMaxH3ContextWindowsNode, inputs, parameters)
+    for name, bounds in (("context_length", windows.CONTEXT_LENGTH), ("context_overlap", windows.CONTEXT_OVERLAP)):
+        item = inputs[name]
+        assert (item.default, item.min, item.max, item.step) == (
+            bounds["default"], bounds["min"], bounds.get("max"), bounds["step"]), (
+            f"minimax h3 context windows seam: {name} is now {item.default} in [{item.min}, {item.max}] "
+            f"by {item.step}")
+    assert tuple(inputs["fuse_method"].options) == windows.FUSE_METHODS, (
+        f"minimax h3 context windows seam: fuse methods are {inputs['fuse_method'].options}")
+    assert (inputs["fuse_method"].default, inputs["freenoise"].default,
+            inputs["split_conds_to_windows"].default) == (
+        windows.FUSE_DEFAULT, windows.FREENOISE_DEFAULT, windows.SPLIT_CONDS_DEFAULT), (
+        "minimax h3 context windows seam: a default moved")
+    assert tuple(comfy.ldm.minimax.model.FRAME_PER_TOKEN) == windows.FRAME_PER_TOKEN, (
+        "minimax h3 context windows seam: the frame map the audio windows follow moved")
+
+    cpu = torch.device("cpu")
+    patcher = comfy.model_patcher.ModelPatcher(torch.nn.Module(), load_device=cpu, offload_device=cpu)
+    wire = windows.normalize_context_windows({
+        "context_length": 124, "context_overlap": 39, "fuse_method": "pyramid", "freenoise": True,
+        "split_conds_to_windows": False})
+    assert wire is not None
+    windowed = MiniMaxH3ContextWindowsNode.execute(patcher, 124, 39, "pyramid", True)[0]
+    assert windowed is not patcher and "context_handler" not in patcher.model_options, (
+        "minimax h3 context windows seam: execute no longer patches a clone")
+    handler = windowed.model_options["context_handler"]
+    assert (handler.context_length, handler.context_overlap, handler.dim) == (
+        *windows.latent_window_settings(wire), 2), (
+        f"minimax h3 context windows seam: the handler is now {handler.context_length}/"
+        f"{handler.context_overlap} on dim {handler.dim}")
+    for latent_t in range(1, 160):
+        assert handler.context_schedule.func(latent_t, handler, {}) == windows.latent_windows(latent_t, wire), (
+            f"minimax h3 context windows seam: the schedule for {latent_t} latents moved")
+
+    for guides in (True, False):
+        calls, (text_len, latent_t, lat_h, lat_w, audio_t) = _minimax_h3_window_calls(handler, wire, guides=guides)
+        expected = windows.latent_windows(latent_t, wire)
+        assert [getattr(call[3], "index_list", None) for call in calls] == expected, (
+            "minimax h3 context windows seam: the model calls no longer follow the windows one each")
+        for (video_t, audio_frames, payload, _window), index in zip(calls, expected, strict=True):
+            assert (video_t, audio_frames) == (len(index), windows.audio_span(index, latent_t, audio_t)), (
+                f"minimax h3 context windows seam: window {index[0]} reached the model as "
+                f"{video_t} video and {audio_frames} audio latents")
+            layout = payload.get("layout")
+            if layout is None or layout.signature != (text_len, video_t, lat_h, lat_w, audio_frames):
+                continue  # the forward rebuilds it from this window's payload
+            fresh = comfy.ldm.minimax.model.PackedLayout(
+                text_len, video_t, lat_h, lat_w, audio_frames,
+                keyframes=payload.get("keyframes") or None, refs=payload.get("refs"))
+            assert layout.segments == fresh.segments and all(
+                torch.equal(getattr(layout, name), getattr(fresh, name))
+                for name in ("position_ids", "img_update", "audio_update")), (
+                f"minimax h3 context windows seam: window {index[0]} carries a layout the sharded forward "
+                "would keep, and it is not the one the window's own guides build")
+
+
+def _assert_ltx_stock_row_parity_seam() -> None:
+    """What the LTX stock-row parity route (adapters/ltx_parity.py) binds in stock's blocks.
+
+    Under sequence parallelism the route launches comfy-kitchen's fused AdaLN at its stream's
+    stock row count and the per-head gate projection at stock's rows, the rank's rows at the front. It reaches
+    the norm through the ``comfy`` global of ``BasicAVTransformerBlock.forward``,
+    ``BasicTransformerBlock.forward`` and ``apply_cross_attention_adaln``, and the text cross
+    attention through the ``apply_cross_attention_adaln`` global. Pinned on a tiny real LTXAV
+    block with gated attention and cross-attention AdaLN: ``unroutable`` finds nothing changed;
+    with a geometry three rows past the block's real rows active, every ``ck.rms_adaln`` call and
+    every gate call the block makes arrives at that stock count, so no call bypasses the route;
+    and ``CrossAttention.forward`` still pairs q and k through ``apply_rotary_emb_qk``, the call
+    the patched self-attention mirrors.
+    """
+    import comfy.ldm.lightricks.av_model as av
+    import comfy.ldm.lightricks.model as ltx_model
+    import comfy.ops
+    import comfy.quant_ops
+    import torch
+
+    from dgx_monarch.adapters import ltx_parity
+    from dgx_monarch.adapters.flux3_adaln_parity import loads_global
+
+    assert hasattr(ltx_model, "apply_rotary_emb_qk") and loads_global(
+        ltx_model.CrossAttention.forward, "apply_rotary_emb_qk"), (
+        "ltx stock-row parity seam: CrossAttention.forward no longer pairs rope through "
+        "apply_rotary_emb_qk")
+    torch.manual_seed(50)
+    v_dim, a_dim, rows, a_rows, extra = 16, 8, 6, 4, 3
+    block = av.BasicAVTransformerBlock(
+        v_dim=v_dim, a_dim=a_dim, v_heads=2, a_heads=1, vd_head=8, ad_head=8,
+        v_context_dim=v_dim, a_context_dim=a_dim, apply_gated_attention=True,
+        cross_attention_adaln=True, dtype=torch.float32, device="cpu",
+        operations=comfy.ops.disable_weight_init)
+    with torch.no_grad():
+        for parameter in block.parameters():
+            torch.nn.init.normal_(parameter, mean=0.0, std=0.05)
+    block.requires_grad_(False)
+    changed = ltx_parity.unroutable([block], ltx_model.apply_cross_attention_adaln)
+    assert not changed, f"ltx stock-row parity seam: {changed} no longer read the routed globals"
+    assert ltx_parity.unroutable(
+        [ltx_model.BasicTransformerBlock(v_dim, 2, 8, context_dim=v_dim, cross_attention_adaln=True,
+                                         dtype=torch.float32, device="cpu",
+                                         operations=comfy.ops.disable_weight_init)],
+        ltx_model.apply_cross_attention_adaln) == [], (
+        "ltx stock-row parity seam: BasicTransformerBlock.forward no longer reads the routed globals")
+
+    seen: dict = {"adaln": [], "gates": []}
+    saved_adaln = comfy.quant_ops.ck.rms_adaln
+    linear_cls = comfy.ops.disable_weight_init.Linear
+    saved_linear = linear_cls.forward
+    gates = {id(getattr(block, name).to_gate_logits): stream
+             for name, stream in ltx_parity.GATE_STREAMS}
+
+    def adaln(x, scale, shift, *args, **kwargs):
+        seen["adaln"].append(x.shape[1])
+        return saved_adaln(x, scale, shift, *args, **kwargs)
+
+    def linear(self, x, *args, **kwargs):
+        if id(self) in gates:
+            seen["gates"].append((gates[id(self)], x.shape[1]))
+        return saved_linear(self, x, *args, **kwargs)
+
+    def rotation(n, heads):
+        angles = torch.rand(1, n, heads, 4)
+        cos, sin = angles.cos(), angles.sin()
+        return (torch.stack((cos, -sin, sin, cos), dim=-1).reshape(1, n, heads, 4, 2, 2), True)
+
+    def emb(width):
+        return torch.randn(1, 1, width) * 0.1
+
+    comfy.quant_ops.ck.rms_adaln, linear_cls.forward = adaln, linear
+    try:
+        state = ltx_parity.StockRows()
+        ltx_parity.bind_stock_row_parity(_one_block_model(block), state)
+        compressed = av.CompressedTimestep
+        streams = {ltx_parity.VIDEO: ltx_parity.ShardRows(rows + extra, rows),
+                   ltx_parity.AUDIO: ltx_parity.ShardRows(a_rows + extra, a_rows)}
+        with torch.no_grad(), state.sharded(streams):
+            block((torch.randn(1, rows, v_dim), torch.randn(1, a_rows, a_dim)),
+                  v_context=torch.randn(1, 3, v_dim), a_context=torch.randn(1, 3, a_dim),
+                  v_timestep=compressed(emb(9 * v_dim), 4), a_timestep=emb(9 * a_dim),
+                  v_pe=rotation(rows, 2), a_pe=rotation(a_rows, 1),
+                  v_cross_pe=rotation(rows, 1), a_cross_pe=rotation(a_rows, 1),
+                  v_cross_scale_shift_timestep=compressed(emb(4 * v_dim), 4),
+                  a_cross_scale_shift_timestep=emb(4 * a_dim),
+                  v_cross_gate_timestep=compressed(emb(v_dim), 4), a_cross_gate_timestep=emb(a_dim),
+                  transformer_options={}, v_prompt_timestep=emb(2 * v_dim),
+                  a_prompt_timestep=emb(2 * a_dim))
+    finally:
+        comfy.quant_ops.ck.rms_adaln, linear_cls.forward = saved_adaln, saved_linear
+    stock_of = {ltx_parity.VIDEO: rows + extra, ltx_parity.AUDIO: a_rows + extra}
+    assert seen["adaln"] and set(seen["adaln"]) <= set(stock_of.values()), (
+        f"ltx stock-row parity seam: a fused AdaLN call bypassed the route ({seen['adaln']})")
+    assert sorted({stream for stream, _ in seen["gates"]}) == [ltx_parity.AUDIO, ltx_parity.VIDEO], (
+        "ltx stock-row parity seam: the block no longer gates both streams")
+    assert all(n == stock_of[stream] for stream, n in seen["gates"]), (
+        f"ltx stock-row parity seam: a gate call bypassed the route ({seen['gates']})")
+
+
+def _one_block_model(block):
+    """A stand-in diffusion model holding one block, as ``bind_stock_row_parity`` reads it."""
+    import types
+
+    return types.SimpleNamespace(transformer_blocks=[block])
+
+
+# --- MiniMax-H3-Image (ComfyUI 0.45.0) -------------------------------------------
+
+_H3I_GRID = [1.0, 0.9675236940383911, 0.8875485062599182, 0.75, 0.5327739119529724,
+             0.23200887441635132, 0.0]
+
+
+def _require_h3_image(seam: str):
+    import comfy.options
+
+    try:
+        import comfy.ldm.minimax.model as h3
+    except ModuleNotFoundError as exc:
+        if exc.name in {"comfy.ldm", "comfy.ldm.minimax", "comfy.ldm.minimax.model"}:
+            _skip_older_comfy(comfy.options, seam, f"MiniMaxH3ImageModel ({exc.name})", (0, 45, 0))
+        raise
+    if not hasattr(h3, "MiniMaxH3ImageModel"):
+        _skip_older_comfy(comfy.options, seam, "MiniMaxH3ImageModel", (0, 45, 0))
+    return h3
+
+
+def _h3_image_tiny(h3, *, grid=_H3I_GRID, pdd_steps=6, layers=2):
+    import comfy.ops
+    import torch
+
+    torch.manual_seed(0)
+    model = h3.MiniMaxH3ImageModel(
+        pdd_sigmas=grid, pdd_steps=pdd_steps, hidden_size=48, num_layers=layers,
+        token_refiner_num_layers=1, num_attention_heads=2, attention_head_dim=24,
+        ffn_hidden_size=64, text_dim=40, time_embed_dim=8, rope_inv_freq_len=4,
+        adaln_curve_grid=1025, dtype=torch.float32, operations=comfy.ops.disable_weight_init)
+    with torch.no_grad():
+        for name, tensor in list(model.named_parameters()) + list(model.named_buffers()):
+            if name.endswith("inv_freq"):
+                tensor.copy_(1.0 / (10000 ** (torch.arange(tensor.numel()) / tensor.numel())))
+            elif "norm" in name and name.endswith("weight"):
+                tensor.copy_(1.0 + 0.1 * torch.randn_like(tensor))
+            else:
+                tensor.copy_(0.2 * torch.randn_like(tensor))
+    return model.requires_grad_(False)
+
+
+def _h3_image_run(h3, model, lat, refs, sigma=0.75, **kwargs):
+    import comfy.model_base
+    import torch
+
+    generator = torch.Generator().manual_seed(3)
+    x = torch.randn(1, 24, 1, *lat, generator=generator)
+    context = torch.randn(1, 9, 40, generator=generator)
+    timestep = torch.tensor([sigma * 1000.0])
+    payload = {"seed": 7, "audio_scale": 1.0}
+    if refs:
+        payload["refs"] = refs
+    payload.update(comfy.model_base.MiniMaxH3._cond_latents(None, refs))
+    payload["layout"] = h3.PackedLayout(9, 1, (lat[0] + 1) // 2 * 2, (lat[1] + 1) // 2 * 2, 0,
+                                        refs=payload.get("refs"))
+    options = {"sample_sigmas": torch.tensor(_H3I_GRID), "sigmas": timestep / 1000.0}
+    with torch.inference_mode():
+        return model.forward(x, timestep, context, options, minimax_payload=payload, **kwargs)
+
+
+def _h3_image_refs(count, lat):
+    import torch
+
+    generator = torch.Generator().manual_seed(11)
+    return [{"kind": "image", "latent_h": lat[0], "latent_w": lat[1],
+             "latent": torch.randn(1, 24, 1, lat[0], lat[1], generator=generator)}
+            for _ in range(count)]
+
+
+def _assert_minimax_h3_image_forward_seam() -> None:
+    """The bound MiniMax-H3-Image forward against stock at world 1 (identity shard and gather).
+
+    The adapter runs stock's own packing and timestep rows and numbers the
+    modulation rows itself (adapters/minimax_h3_packing.py), with the reference
+    time a constant and the modality tags H3's; a change to any of these moves
+    the bits this compares.
+    """
+    h3 = _require_h3_image("minimax h3 image forward")
+    import copy
+
+    import torch
+
+    from dgx_monarch.adapters import minimax_h3_image as adapter
+    from dgx_monarch.adapters.base import InjectionContext
+    from dgx_monarch.adapters.minimax_h3_packing import H3_IMAGE_SEGMENT_KINDS, H3_SEG_MODALITY
+
+    assert h3.VISUAL_COND_TIMESTEP == 0.999, "minimax h3 image forward seam: reference time moved"
+    for kind in H3_IMAGE_SEGMENT_KINDS:
+        assert h3.SEG_TAG[kind] == H3_SEG_MODALITY[kind], f"minimax h3 image forward seam: tag {kind}"
+    source = inspect.getsource(h3.MiniMaxH3ImageModel._forward)
+    for token in ('"ref_img": max(t, VISUAL_COND_TIMESTEP)', "/ 1000.0",
+                  "self._embed_and_pack(x, None,", "(self.pdd_sigmas,)"):
+        assert token in source, f"minimax h3 image forward seam: stock no longer has {token!r}"
+    saved = {name: getattr(adapter, name) for name in
+             ("sp_world", "shard_seq", "sp_gather", "padded_row_indices", "usp_options")}
+    adapter.sp_world = lambda: 1
+    adapter.shard_seq = lambda tensor, dim=1: (tensor, tensor.shape[dim])
+    adapter.sp_gather = lambda tensor, _orig, dim=1: tensor
+    adapter.padded_row_indices = lambda _segments: []
+    adapter.usp_options = lambda options, _attn, drop_rows=None: dict(options)
+    try:
+        # An odd latent pads to the patch; references arrive at even sizes.
+        for lat, count in (((6, 6), 0), ((5, 7), 0), ((6, 4), 1), ((4, 4), 3)):
+            model = _h3_image_tiny(h3)
+            bound = copy.deepcopy(model)
+            adapter.MiniMaxH3ImageAdapter().inject_usp(
+                bound, InjectionContext(topology_sp=1, usp_attention=object()))
+            refs = _h3_image_refs(count, lat)
+            for sigma in (1.0, 0.81, 0.1):
+                stock = _h3_image_run(h3, model, lat, refs, sigma)
+                ours = _h3_image_run(h3, bound, lat, refs, sigma)
+                assert torch.equal(stock, ours), (
+                    f"minimax h3 image forward seam: {lat} with {count} reference(s) at sigma "
+                    f"{sigma} differs from stock")
+    finally:
+        for name, value in saved.items():
+            setattr(adapter, name, value)
+
+
+def _assert_minimax_h3_image_layout_seam() -> None:
+    """The packed order the sharded forward reads, and the mask the image forward never sees."""
+    h3 = _require_h3_image("minimax h3 image layout")
+    import comfy.model_base
+    import torch
+
+    layout = h3.PackedLayout(9, 1, 4, 6, 0, refs=_h3_image_refs(2, (4, 4)))
+    kinds = [kind for _a, _b, kind in layout.segments]
+    assert kinds == ["text", "ref_img", "ref_img", "video"], f"minimax h3 image layout seam: {kinds}"
+    assert layout.segments[-1][1] == layout.seq_len and layout.audio_pos.numel() == 0
+    source = inspect.getsource(comfy.model_base.MiniMaxH3Image.extra_conds)
+    assert "(shape[3] + 1) // 2 * 2" in source and "(shape[4] + 1) // 2 * 2" in source, (
+        "minimax h3 image layout seam: extra_conds no longer rounds the latent to even")
+    assert "denoise_mask" not in inspect.signature(h3.MiniMaxH3ImageModel._forward).parameters
+    mask = torch.zeros(1, 1, 1, 8, 8)
+    # H3's mask cond builder, under one of its two names: private up to ComfyUI
+    # 0.47, public on master from 2026-12-06 (4fecde51), when the sequential
+    # window sampler began to call it. Exactly one is H3's own.
+    names = [name for name in ("_denoise_mask_conds", "denoise_mask_conds")
+             if name in vars(comfy.model_base.MiniMaxH3)]
+    assert len(names) == 1, (
+        f"minimax h3 image layout seam: MiniMaxH3 defines {names} of the two known names of "
+        "its mask cond builder")
+    source = inspect.getsource(comfy.model_base.MiniMaxH3.extra_conds)
+    assert f"out.update(self.{names[0]}(denoise_mask, latent_shapes))" in source, (
+        f"minimax h3 image layout seam: extra_conds no longer merges {names[0]}'s mask conds")
+    # A bare instance: these methods read no state when there is one stream or none.
+    image = object.__new__(comfy.model_base.MiniMaxH3Image)
+    for shapes in (None, [(1, 24, 1, 8, 8)]):
+        # What extra_conds merges into its output for a mask on one stream.
+        assert getattr(image, names[0])(mask, shapes) == {}, (
+            "minimax h3 image layout seam: one image stream now gets a mask cond")
+    model = _h3_image_tiny(h3)
+    plain = _h3_image_run(h3, model, (4, 4), [])
+    masked = _h3_image_run(h3, model, (4, 4), [], denoise_mask=torch.zeros(1, 1, 1, 2, 2))
+    assert torch.equal(plain, masked), "minimax h3 image layout seam: the forward now reads a mask"
+
+
+def _assert_minimax_h3_image_head_seam() -> None:
+    """The head depth the grid check reads, and where stock's head fails on a mismatched grid."""
+    h3 = _require_h3_image("minimax h3 image head")
+    from dgx_monarch.adapters.base import UnsupportedModelError
+    from dgx_monarch.adapters.minimax_h3_packing import assert_image_grid, head_blocks
+
+    for steps, points in ((6, 7), (6, 5), (6, 8), (1, 3)):
+        grid = [1.0 - k / (points - 1) for k in range(points)]
+        model = _h3_image_tiny(h3, grid=grid, pdd_steps=steps, layers=1)
+        assert model.final_layer.pdd_steps == head_blocks(model.final_layer) == steps
+        assert len(model.pdd_sigmas) == points
+        try:
+            assert_image_grid(model.final_layer, model.pdd_sigmas)
+            refused = False
+        except UnsupportedModelError:
+            refused = True
+        try:
+            _h3_image_run(h3, model, (4, 4), [])
+            failed = False
+        except (IndexError, RuntimeError):
+            failed = True
+        assert refused == failed, (
+            f"minimax h3 image head seam: {steps} blocks on {points} points: stock "
+            f"{'fails' if failed else 'renders'}, the grid check {'refuses' if refused else 'passes'}")
+
+
+def _assert_minimax_h3_image_build_seam() -> None:
+    """The model the adapter binds: built from the grid and head depth, with no audio stream."""
+    h3 = _require_h3_image("minimax h3 image build")
+    import comfy.ldm.minimax.sampling
+    import comfy.model_base
+
+    parameters = inspect.signature(h3.MiniMaxH3ImageModel.__init__).parameters
+    assert list(parameters)[1:3] == ["pdd_sigmas", "pdd_steps"], (
+        f"minimax h3 image build seam: the model takes {list(parameters)}")
+    model = _h3_image_tiny(h3, layers=1)
+    assert model.pdd_sigmas == [float(s) for s in _H3I_GRID]
+    assert not hasattr(model, "audio_patch_proj") and model.final_layer.audio_out is None
+    source = inspect.getsource(comfy.model_base.MiniMaxH3Image.__init__)
+    assert "MiniMaxH3ImageModel" in source and "MiniMaxH3ImageModelSampling" in source
+    assert issubclass(comfy.model_base.MiniMaxH3Image, comfy.model_base.MiniMaxH3)
+
+
+def _assert_minimax_h3_image_sampling_seam() -> None:
+    """KSampler simple at the head's depth lands on the grid (the shipped templates' premise)."""
+    _require_h3_image("minimax h3 image sampling")
+    from types import SimpleNamespace
+
+    import comfy.ldm.minimax.sampling
+    import comfy.samplers
+
+    config = SimpleNamespace(unet_config={"pdd_sigmas": _H3I_GRID}, sampling_settings={})
+    sampling = comfy.ldm.minimax.sampling.MiniMaxH3ImageModelSampling(config)
+    sigmas = comfy.samplers.calculate_sigmas(sampling, "simple", 6).tolist()
+    assert len(sigmas) == len(_H3I_GRID), f"minimax h3 image sampling seam: {sigmas}"
+    assert sigmas[0] == 1.0 and sigmas[-1] == 0.0, f"minimax h3 image sampling seam: {sigmas}"
+    worst = max(abs(a - b) for a, b in zip(sigmas, _H3I_GRID, strict=True))
+    assert worst < 1e-3, f"minimax h3 image sampling seam: simple at 6 steps is {worst} off the grid"
+
+
+def _assert_minimax_h3_image_conditioning_seam() -> None:
+    """The edit node's inputs and the payload keys extra_conds publishes from its references."""
+    _require_h3_image("minimax h3 image conditioning")
+    import comfy.model_base
+    import torch
+    from comfy_extras.nodes_minimax_h3 import MiniMaxH3ImageConditioning
+
+    names = [item.id for item in MiniMaxH3ImageConditioning.define_schema().inputs]
+    assert {"clip", "vae", "prompt", "width", "height", "images"} <= set(names), (
+        f"minimax h3 image conditioning seam: the node takes {names}")
+    assert '"minimax_refs"' in inspect.getsource(MiniMaxH3ImageConditioning.execute), (
+        "minimax h3 image conditioning seam: the edit node no longer sets minimax_refs")
+    source = inspect.getsource(comfy.model_base.MiniMaxH3.extra_conds)
+    for token in ('payload["text_token_tags"]', 'payload["refs"]', 'payload["seed"]',
+                  "self._cond_latents(keyframes, refs)"):
+        assert token in source, f"minimax h3 image conditioning seam: {token!r}"
+    refs = _h3_image_refs(2, (4, 4))
+    latents = comfy.model_base.MiniMaxH3._cond_latents(None, refs)["cond_video_latents"]
+    assert len(latents) == 2 and all(torch.equal(a, r["latent"]) for a, r in zip(latents, refs, strict=True))
+
+
+def _assert_minimax_h3_image_row_calls_seam() -> None:
+    """The row-keyed calls tools/h3_image_row_check.py runs at a rank's rows and at stock's."""
+    h3 = _require_h3_image("minimax h3 image row calls")
+    attention = inspect.getsource(h3.Attention.forward)
+    assert "comfy.quant_ops.ck.rms_rope_split_half" in attention, (
+        "minimax h3 image row calls seam: the fused q/k norm and rope moved")
+    assert 'comfy.ops.linear_input_act(self.fc2, self.fc1(x), "swiglu")' in inspect.getsource(
+        h3.MLP.forward), "minimax h3 image row calls seam: the swiglu MLP call moved"
+    assert "operations.Linear" in inspect.getsource(h3.Attention.__init__), (
+        "minimax h3 image row calls seam: the attention projections are no longer comfy Linears")
+# Every place ComfyUI reads or sets torch's inference mode, reads a tensor's
+# inference flag, or reads grad mode, which inference mode turns off and a
+# Worker's sampling thread has on, by file, enclosing function and name. The value says what a
+# Worker meets there; the inference mode branches seam holds the installed
+# tree to this table.
+_INFERENCE_MODE_SITES: dict[tuple[str, str, str], str] = {
+    ("comfy/model_base.py", "Flux3.extra_conds", "is_inference_mode_enabled"):
+        "branch: the flux3 cond bind runs it in inference mode",
+    ("comfy/model_base.py", "Anima.extra_conds", "is_inference_mode_enabled"):
+        "branch: the anima text bind runs it in inference mode",
+    ("comfy/model_base.py", "MOSSImage.extra_conds", "is_inference_mode_enabled"):
+        "branch: the moss_image cond bind runs it in inference mode",
+    ("comfy/ops.py", "_quantized_apply", "is_inference_mode_enabled"):
+        "clones an inference parameter outside inference mode: the same values",
+    ("comfy/utils.py", "set_attr_param", "is_inference_mode_enabled"):
+        "clones an inference tensor outside inference mode: the same values",
+    ("comfy/ops.py", "_quantized_apply", "is_inference"):
+        "the tensor test of that same clone",
+    ("comfy/utils.py", "set_attr_param", "is_inference"):
+        "the tensor test of that same clone",
+    ("comfy/utils.py", "tiled_scale_multidim", "inference_mode"):
+        "enters inference mode itself",
+    ("comfy/k_diffusion/deis.py", "cal_intergrand", "inference_mode"):
+        "leaves inference mode itself, with grad on, as in stock",
+    ("comfy/ldm/mmaudio/vae/autoencoder.py", "AudioAutoencoder.encode_audio", "inference_mode"):
+        "enters inference mode itself",
+    ("comfy_extras/nodes_train.py", "TrainLoraNode.execute", "inference_mode"):
+        "the training node, which no Worker runs",
+    ("comfy/ldm/minimax/vae.py", "Attention.rms_rope", "is_grad_enabled"):
+        "MiniMax H3 VAE: a Worker decodes under inference mode (actor/vae_decode.py)",
+    ("comfy/ldm/depth_anything_3/transform.py", "_sqrt_positive_part", "is_grad_enabled"):
+        "Depth Anything 3 nodes, which no Worker runs",
+}
+# Where stock enters inference mode around a prompt's nodes: one of two known
+# shapes, and the tree must hold exactly one. Up to ComfyUI 0.47
+# PromptExecutor.execute_async entered it around its node loop. On master from
+# 2026-12-08 (17fc6fe5, "Multiple Concurrent Workflows - Part 1") several
+# prompts may share the prompt worker's event loop, so main.prompt_worker enters
+# it around that whole loop, and PromptExecutor.execute, the synchronous entry
+# for other callers, around its own run; execute_async enters it no more.
+_PROMPT_RUN_SITES: dict[str, dict[tuple[str, str, str], str]] = {
+    "release": {
+        ("execution.py", "PromptExecutor.execute_async", "inference_mode"):
+            "stock's prompt run, the mode a Worker's thread lacks",
+    },
+    "master": {
+        ("main.py", "prompt_worker", "inference_mode"):
+            "the prompt worker's event loop, so every prompt's nodes: the mode a Worker's "
+            "thread lacks",
+        ("execution.py", "PromptExecutor.execute", "inference_mode"):
+            "the synchronous prompt run other callers use",
+    },
+}
+_MODE_NAMES = frozenset({"is_inference_mode_enabled", "inference_mode", "is_grad_enabled",
+                         "is_inference"})
+# Directories under the ComfyUI root the scan skips: tests, installed custom
+# node packs, and the data folders, which hold models and media, not code.
+_MODE_SCAN_SKIP = frozenset({"tests", "tests-unit", "custom_nodes", "models", "input", "output",
+                             "user", "temp"})
+
+
+def _inference_mode_sites(root: Path) -> dict[tuple[str, str, str], int]:
+    """Every use of a ``_MODE_NAMES`` name under ``root``, by file and enclosing function.
+
+    Every Python file under the root counts but those in ``_MODE_SCAN_SKIP`` and
+    hidden directories. Any attribute of that name counts, whatever it hangs
+    off (``torch.``, an alias of torch, a tensor), and so does a bare name, the
+    import that brings one in, renamed or not, and a string of that name, as
+    ``getattr(torch, ...)`` takes it, so an aliased or re-exported read is a
+    site too. A read routed through a helper in another package, or through a
+    name built at run time, is not seen.
+    """
+    import ast
+    from collections import Counter
+
+    found: Counter = Counter()
+
+    def visit(node, scope: str, relative: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            inner = scope
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                inner = f"{scope}.{child.name}" if scope else child.name
+            name = None
+            if isinstance(child, ast.Attribute):
+                name = child.attr
+            elif isinstance(child, ast.Name):
+                name = child.id
+            elif isinstance(child, ast.alias):
+                # A renamed import leaves only its new name at each read, so
+                # the import itself is the site.
+                name = child.name
+            elif isinstance(child, ast.Constant) and isinstance(child.value, str):
+                name = child.value
+            if name in _MODE_NAMES:
+                found[(relative, scope or "<module>", name)] += 1
+            visit(child, inner, relative)
+
+    for directory, subdirectories, files in os.walk(root):
+        subdirectories[:] = sorted(
+            name for name in subdirectories
+            if not name.startswith(".")
+            and not (Path(directory) == root and name in _MODE_SCAN_SKIP)
+            and name not in ("tests", "tests-unit"))
+        for file in sorted(files):
+            if file.endswith(".py"):
+                path = Path(directory) / file
+                relative = path.relative_to(root).as_posix()
+                visit(ast.parse(path.read_text(encoding="utf-8-sig"), filename=relative), "",
+                      relative)
+    return dict(found)
+
+
+def _prompt_run_mode_shape(root: Path, found: dict[tuple[str, str, str], int]) -> str:
+    """Which of ``_PROMPT_RUN_SITES``'s shapes the tree holds, and that it encloses the nodes.
+
+    The scan only sees where the mode is named; this reads what each site's
+    ``with torch.inference_mode():`` encloses. Release: the node loop of
+    ``execute_async`` (``stage_node_execution``) sits inside it. Master: the
+    ``asyncio.run(prompt_worker_loop(...))`` of ``main.prompt_worker`` sits
+    inside it, that loop awaits ``e.execute_async`` for each prompt, and
+    ``PromptExecutor.execute`` runs ``asyncio.run(self.execute_async(...))``
+    inside it. Every node then runs on the thread that entered the mode.
+    """
+    import ast
+
+    shapes = [shape for shape, sites in _PROMPT_RUN_SITES.items()
+              if any(site in found for site in sites)]
+    assert len(shapes) == 1, (
+        "inference mode branches seam: the tree enters inference mode around a prompt in "
+        f"{shapes or 'neither'} of the two known shapes {sorted(_PROMPT_RUN_SITES)}")
+    shape = shapes[0]
+
+    def function(path: str, dotted: str):
+        tree = ast.parse((root / path).read_text(encoding="utf-8-sig"), filename=path)
+        node = tree
+        for part in dotted.split("."):
+            node = next(child for child in ast.iter_child_nodes(node)
+                        if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+                        and child.name == part)
+        return node
+
+    def mode_bodies(node) -> list:
+        return [with_node for with_node in ast.walk(node)
+                if isinstance(with_node, ast.With | ast.AsyncWith)
+                and any(isinstance(item.context_expr, ast.Call)
+                        and isinstance(item.context_expr.func, ast.Attribute)
+                        and item.context_expr.func.attr == "inference_mode"
+                        and not item.context_expr.args for item in with_node.items)]
+
+    def calls(node) -> set[str]:
+        return {ast.unparse(call.func) for call in ast.walk(node) if isinstance(call, ast.Call)}
+
+    def run_of(node) -> set[str]:
+        # The callee handed to asyncio.run, by name.
+        return {ast.unparse(call.args[0].func) for call in ast.walk(node)
+                if isinstance(call, ast.Call) and ast.unparse(call.func) == "asyncio.run"
+                and call.args and isinstance(call.args[0], ast.Call)}
+
+    if shape == "release":
+        bodies = mode_bodies(function("execution.py", "PromptExecutor.execute_async"))
+        assert any("execution_list.stage_node_execution" in calls(body) for body in bodies), (
+            "inference mode branches seam: execute_async's inference mode no longer encloses "
+            "its node loop")
+        return shape
+    bodies = mode_bodies(function("main.py", "prompt_worker"))
+    assert any("prompt_worker_loop" in run_of(body) for body in bodies), (
+        "inference mode branches seam: main.prompt_worker's inference mode no longer encloses "
+        "the event loop that runs the prompts")
+    assert "e.execute_async" in calls(function("main.py", "prompt_worker_loop")), (
+        "inference mode branches seam: prompt_worker_loop no longer runs each prompt through "
+        "e.execute_async on its own loop")
+    bodies = mode_bodies(function("execution.py", "PromptExecutor.execute"))
+    assert any("self.execute_async" in run_of(body) for body in bodies), (
+        "inference mode branches seam: PromptExecutor.execute's inference mode no longer "
+        "encloses its run of execute_async")
+    return shape
+
+
+def _tiny_anima_base():
+    """A real model_base.Anima built by ComfyUI's own diffusion-model load: a
+    cosmos DiT at 256 channels and one block, beside the fixed 1024-wide,
+    six-layer llm_adapter stock builds for every file."""
+    import comfy.ops
+    import comfy.sd
+    import torch
+    from comfy.ldm.anima.model import Anima
+
+    model = Anima(max_img_h=240, max_img_w=240, max_frames=128, in_channels=16, out_channels=16,
+                  patch_spatial=2, patch_temporal=1, concat_padding_mask=True, model_channels=256,
+                  num_blocks=1, num_heads=16, crossattn_emb_channels=1024, pos_emb_cls="rope3d",
+                  pos_emb_learnable=True, pos_emb_interpolation="crop", min_fps=1, max_fps=30,
+                  use_adaln_lora=True, adaln_lora_dim=256, rope_h_extrapolation_ratio=4.0,
+                  rope_w_extrapolation_ratio=4.0, rope_t_extrapolation_ratio=1.0,
+                  extra_per_block_abs_pos_emb=False, dtype=torch.float32, device="cpu",
+                  operations=comfy.ops.disable_weight_init)
+    generator = torch.Generator().manual_seed(43)
+    with torch.no_grad():
+        for parameter in model.parameters():
+            parameter.copy_(torch.randn(parameter.shape, generator=generator) * 0.05)
+    return comfy.sd.load_diffusion_model_state_dict(dict(model.state_dict())).model
+
+
+def _assert_inference_mode_branches_seam() -> None:
+    """Every inference-mode, inference-flag and grad-mode site in ComfyUI, and each bind.
+
+    ComfyUI runs a prompt inside ``torch.inference_mode()``
+    (``PromptExecutor.execute_async`` up to 0.47; ``main.prompt_worker``
+    around the whole prompt loop on master, ``_PROMPT_RUN_SITES``); a Worker
+    samples on a thread outside it, with grad mode on. A model method that branches on the mode takes the
+    other branch on a Worker, as ``Anima.extra_conds`` did until 2026-11-10:
+    the raw text and the T5 inputs went to the forward, a pair whose rows
+    differ ran as two batch-1 calls where stock folds it into one, the
+    expected cause of the one-step NRMS 0.028 its one-GPU render read against
+    stock. A branch on a tensor's ``is_inference()`` flag is the same kind:
+    stock's conds are inference tensors and a Worker's are not. Pinned here: (a)
+    the installed tree's sites, walked from source by file, enclosing function
+    and name, equal ``_INFERENCE_MODE_SITES``, so a new or moved branch turns
+    this red before it reaches a render; (b) every ``model_base`` branch sits
+    in an ``extra_conds`` whose class's adapter declares its own
+    ``prepare_base_model`` and binds that method, and every such bind still
+    has its branch; (c) on a tiny real Anima, inference mode alone picks the
+    512-row branch, and the bound call off inference mode equals stock's under
+    it with no inference tensor. PyTorch's own branch, ``aten.linear``
+    decomposing before a quantized layout outside inference mode, has no
+    source line; the weight-only linear dispatch seam holds it.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    import comfy.model_base
+    import torch
+
+    from dgx_monarch.adapters import ADAPTERS
+    from dgx_monarch.adapters.anima import AnimaAdapter
+    from dgx_monarch.comfy_rebound_sites import ADAPTER_BIND_SITES
+
+    # comfy is a namespace package, so the tree's root is read off a module in it.
+    root = Path(comfy.model_base.__file__).resolve().parents[1]
+    found = _inference_mode_sites(root)
+    shape = _prompt_run_mode_shape(root, found)
+    pinned = dict.fromkeys({**_INFERENCE_MODE_SITES, **_PROMPT_RUN_SITES[shape]}, 1)
+    assert found == pinned, (
+        "inference mode branches seam: ComfyUI's mode sites moved; new or changed "
+        f"{sorted(set(found.items()) - set(pinned.items()))}, gone "
+        f"{sorted(set(pinned.items()) - set(found.items()))}")
+
+    branches = sorted(function for (path, function, name) in _INFERENCE_MODE_SITES
+                      if path == "comfy/model_base.py")
+    binds = sorted(target[len("comfy.model_base."):] for site in ADAPTER_BIND_SITES
+                   if site.branch == "conds" for target in site.targets)
+    assert branches == binds, (
+        f"inference mode branches seam: model_base branches {branches} against cond binds {binds}")
+    for function in branches:
+        klass, method = function.split(".")
+        assert method == "extra_conds", (
+            f"inference mode branches seam: {function} is a branch no cond bind models")
+        owners = [adapter for adapter in ADAPTERS if klass in adapter.model_base_classes]
+        assert owners and all("prepare_base_model" in vars(type(adapter)) for adapter in owners), (
+            f"inference mode branches seam: no adapter for {klass} binds its extra_conds")
+        scopes = {site.scope for site in ADAPTER_BIND_SITES
+                  if f"comfy.model_base.{function}" in site.targets}
+        assert scopes == {f"{type(adapter).__name__}.prepare_base_model" for adapter in owners}, (
+            f"inference mode branches seam: {function} is bound from {sorted(scopes)}")
+
+    model = _tiny_anima_base()
+    generator = torch.Generator().manual_seed(47)
+    kwargs = {"cross_attn": torch.randn(1, 14, 1024, generator=generator),
+              "t5xxl_ids": torch.randint(0, 32128, (12,), generator=generator, dtype=torch.int32),
+              "t5xxl_weights": torch.ones(12), "device": torch.device("cpu")}
+    with torch.inference_mode():
+        stock = model.extra_conds(**kwargs)
+
+    def off_mode():
+        with ThreadPoolExecutor(1) as pool:
+            assert not pool.submit(torch.is_inference_mode_enabled).result(), (
+                "inference mode branches seam: a fresh executor thread now inherits inference mode")
+            return pool.submit(lambda: model.extra_conds(**kwargs)).result()
+
+    plain = off_mode()
+    assert set(stock) == {"c_crossattn"} and tuple(stock["c_crossattn"].cond.shape) == (1, 512, 1024), (
+        "inference mode branches seam: Anima no longer preprocesses its text to 512 rows "
+        f"in extra_conds under inference mode ({sorted(stock)})")
+    assert set(plain) == {"c_crossattn", "t5xxl_ids", "t5xxl_weights"}, (
+        f"inference mode branches seam: Anima's branch off inference mode moved ({sorted(plain)})")
+    AnimaAdapter().prepare_base_model(model)
+    bound = off_mode()
+    assert set(bound) == {"c_crossattn"} and torch.equal(
+        bound["c_crossattn"].cond, stock["c_crossattn"].cond), (
+        "inference mode branches seam: the bound Anima extra_conds off inference mode "
+        "differs from stock's under it")
+    assert not bound["c_crossattn"].cond.is_inference(), (
+        "inference mode branches seam: the bound Anima output still holds an inference tensor")
+
+
+def _assert_whole_load_condition_seam() -> None:
+    """ComfyUI places a model whole only with its reserve still free (2026-11-12).
+
+    ``capacity_classic_bake.reserve_keeps_floor`` prices an INT8 ConvRot
+    stack's classic bake by ComfyUI's own rule: ``load_models_gpu`` keeps the
+    weights whole only while the free reading is at least the model, the
+    reserve and the sampler's estimate for the latent, so a whole load starts
+    with the reserve free and the pack's host floor is kept by it. The price
+    leans on seven things comfy does, and one the pack does:
+
+    - a load is budgeted at all only when the process's ``vram_state`` is
+      NORMAL or LOW and no full load is forced (the sampler forces none),
+      and ``lowvram_available`` where comfy still has that flag (c5751c8
+      removed it); in any other state every load goes whole;
+    - the sampler's estimate for the recorded model (Wan-Animate 2: the
+      latent's cells x 2 bytes x 0.01 x dim / 2222 MiB, no conds counted) is
+      6.2 GiB for the recorded clip, the figure its whole load was read
+      against;
+    - the free reading is the pack's own on unified memory (the host's
+      available memory over its actors, plus torch's idle pool);
+    - the requirement is max(minimum_inference_memory(), the sampler's
+      minimum + extra_reserved_memory());
+    - the budget a model is loaded with is the free reading less that, with
+      no floor of its own under it on an NVIDIA device;
+    - a budget under the model's size is a partial load, and one above it a
+      whole load;
+    - ``extra_reserved_memory()`` is EXTRA_RESERVED_VRAM, which a Worker sets
+      from its reserve and the price reads back, and
+      ``minimum_inference_memory()`` is 0.8 GiB above it;
+    - ``prepare_sampling`` hands the load the sampler's single-batch estimate
+      as that minimum.
+    """
+    import comfy.model_management as mm
+    import comfy.sampler_helpers
+    from comfy.model_patcher import ModelPatcher
+
+    from dgx_monarch import capacity_classic_bake as price
+    from dgx_monarch.actor import in_place_fallback
+
+    def squeezed(thing) -> str:
+        return "".join(inspect.getsource(thing).split())
+
+    load = squeezed(inspect.unwrap(mm.load_models_gpu))
+    assert "extra_mem=max(inference_memory,memory_required+extra_reserved_memory())" in load, (
+        "whole load condition seam: load_models_gpu no longer requires the sampler's estimate "
+        "and the reserve together (max(inference_memory, memory_required + extra_reserved_memory()))"
+    )
+    assert ("minimum_memory_required=max(inference_memory,"
+            "minimum_memory_required+extra_reserved_memory())") in load, (
+        "whole load condition seam: load_models_gpu no longer adds the reserve to the minimum "
+        "the sampler hands it, so a whole load no longer starts with the reserve free"
+    )
+    assert "current_free_mem=get_free_memory(torch_dev)+loaded_memory" in load, (
+        "whole load condition seam: the budget is no longer read from get_free_memory, the "
+        "reading a Worker patches to the host's available memory"
+    )
+    assert ("lowvram_model_memory=max(0,(current_free_mem-minimum_memory_required),"
+            "min(current_free_mem*MIN_WEIGHT_MEMORY_RATIO,"
+            "current_free_mem-minimum_inference_memory()))") in load, (
+        "whole load condition seam: the budget a model is loaded with is no longer the free "
+        "reading less the requirement; capacity_classic_bake.reserve_keeps_floor prices by it"
+    )
+    # ComfyUI c5751c8 (2026-11-11, "Remove directml support") deleted ``lowvram_available``, the
+    # flag only DirectML cleared. The gate is the same test with or without it; the form must match
+    # whether the flag exists, so a flag that comes back without gating, or a new term, turns this red.
+    flagged = hasattr(mm, "lowvram_available")
+    gate = (("iflowvram_availableand" if flagged else "if")
+            + "(vram_set_state==VRAMState.LOW_VRAMorvram_set_state==VRAMState.NORMAL_VRAM)"
+            "andnotforce_full_load:loaded_memory=loaded_model.model_loaded_memory()")
+    assert gate in load, (
+        "whole load condition seam: the gate on the budget test changed. It must budget a load "
+        "exactly when the state is LOW or NORMAL and no full load is forced (and, where comfy "
+        "still has the flag, lowvram_available); in any other state every load goes whole at any "
+        f"reading. Expected with lowvram_available {'present' if flagged else 'absent'}: "
+        "in_place_fallback.worker_reserve reads the same names"
+    )
+    assert ("ifis_device_cpu(torch_dev):vram_set_state=VRAMState.DISABLEDelse:"
+            "vram_set_state=vram_state") in load, (
+        "whole load condition seam: a GPU load no longer takes the process's vram_state, the "
+        "state the pack's price reads"
+    )
+    for name in ("vram_state", "VRAMState"):
+        assert hasattr(mm, name), f"whole load condition seam: comfy.model_management.{name} is gone"
+    assert {"NORMAL_VRAM", "LOW_VRAM"} <= set(mm.VRAMState.__members__), (
+        "whole load condition seam: VRAMState lost NORMAL_VRAM or LOW_VRAM"
+    )
+
+    # The sampler's estimate for the recorded model. The 2.3 GiB the exception rests on holds the
+    # sampler's real use over this estimate (6.7 against 6.2 for the shipped template's clip), so a
+    # retuned factor or formula moves the margin without moving any line above.
+    import comfy.model_base
+    import comfy.samplers
+    import comfy.supported_models
+
+    factor = comfy.supported_models.WAN_Animate2({"dim": 5120}).memory_usage_factor
+    assert factor == 5120 / 2222, (
+        "whole load condition seam: Wan-Animate 2's memory_usage_factor is no longer dim / 2222 "
+        f"(now {factor}); the recorded whole load was read against that estimate"
+    )
+    assert "memory_usage_factor_conds" not in inspect.getsource(comfy.model_base.WAN_Animate2.__init__), (
+        "whole load condition seam: Wan-Animate 2 now counts conds in its estimate; the record "
+        "was read with the latent alone"
+    )
+    assert ("return(area*comfy.model_management.dtype_size(dtype)*0.01*self.memory_usage_factor)"
+            "*(1024*1024)") in squeezed(comfy.model_base.BaseModel.memory_required), (
+        "whole load condition seam: BaseModel.memory_required's flash-path formula changed"
+    )
+    from comfy_extras.nodes_wan import WanAnimate2ToVideo
+
+    assert ("latent=torch.zeros([batch_size,16,latent_length+trim_latent,latent_height,"
+            "latent_width]") in squeezed(WanAnimate2ToVideo.execute), (
+        "whole load condition seam: the Wan-Animate 2 node no longer samples the clip's latent "
+        "frames plus the reference's, the shape the recorded estimate was worked from"
+    )
+    # The shipped template: 81 frames at 480x832 is 21 latent frames, and the reference image one more.
+    cells = (21 + 1) * 104 * 60
+    estimate = cells * 2 * 0.01 * factor * 1024 * 1024
+    assert 6.1 * 1024 ** 3 < estimate < 6.25 * 1024 ** 3, (
+        "whole load condition seam: the estimate for the recorded clip is no longer 6.2 GiB"
+    )
+    assert ("minimum_memory_required=model.model.memory_required([noise_shape[0]]+"
+            "list(noise_shape[1:]),cond_shapes=cond_shapes_min)") in squeezed(
+                comfy.sampler_helpers.estimate_memory), (
+        "whole load condition seam: the minimum the sampler hands the load is no longer the "
+        "single-batch estimate"
+    )
+    # The Worker weighs a whole patched load by the same function's first figure, the doubled
+    # batch (actor/lora_partial_load.free_backup_for_sampling), and calls it as comfy does.
+    estimate_source = squeezed(comfy.sampler_helpers.estimate_memory)
+    assert list(inspect.signature(comfy.sampler_helpers.estimate_memory).parameters) == [
+        "model", "noise_shape", "conds"], (
+        "whole load condition seam: estimate_memory no longer takes (model, noise_shape, conds), "
+        "the call lora_partial_load makes"
+    )
+    assert ("memory_required=model.model.memory_required([noise_shape[0]*2]+"
+            "list(noise_shape[1:]),cond_shapes=cond_shapes)") in estimate_source and (
+            "returnmemory_required,minimum_memory_required") in estimate_source, (
+        "whole load condition seam: estimate_memory no longer returns the doubled-batch estimate "
+        "first and the single-batch one second"
+    )
+
+    # The free reading both sides weigh is the pack's own on unified memory.
+    from dgx_monarch.actor import comfy_bridge
+
+    reading = squeezed(comfy_bridge._patch_uma_free_memory)
+    assert ("host_available=psutil.virtual_memory().available//shares" in reading
+            and "mem_free_total=host_available+mem_free_torch" in reading), (
+        "whole load condition seam: the Worker's free reading is no longer the host's available "
+        "memory over its actors plus torch's idle pool; the recorded whole load was read on that"
+    )
+
+    assert "force_full_load=force_full_load" in squeezed(comfy.sampler_helpers._prepare_sampling), (
+        "whole load condition seam: prepare_sampling no longer passes its own force_full_load "
+        "through to the load"
+    )
+    assert ("comfy.sampler_helpers.prepare_sampling(self.model_patcher,noise.shape,self.conds,"
+            "self.model_options)") in squeezed(comfy.samplers.CFGGuider.outer_sample), (
+        "whole load condition seam: the sampler's own prepare_sampling call changed; if it now "
+        "forces a full load, a classic load goes whole at any reading and the reserve rule fails"
+    )
+    module = squeezed(mm)
+    assert "MIN_WEIGHT_MEMORY_RATIO=0.4ifis_nvidia():MIN_WEIGHT_MEMORY_RATIO=0.0" in module, (
+        "whole load condition seam: an NVIDIA device no longer loads with no floor under the "
+        "budget (MIN_WEIGHT_MEMORY_RATIO 0.0), so a model may go whole below the requirement"
+    )
+    partial = squeezed(ModelPatcher.partially_load)
+    assert ("ifself.model.model_loaded_weight_memory+extra_memory>self.model_size():"
+            "full_load=True") in partial, (
+        "whole load condition seam: ModelPatcher.partially_load no longer loads whole exactly "
+        "when its budget passes the model's size"
+    )
+    prepare = squeezed(comfy.sampler_helpers._prepare_sampling)
+    assert ("estimate_memory(" in prepare
+            and "minimum_memory_required=minimum_memory_required" in prepare), (
+        "whole load condition seam: prepare_sampling no longer hands load_models_gpu the "
+        "sampler's own minimum estimate"
+    )
+
+    gib = 1024 ** 3
+    saved = (mm.EXTRA_RESERVED_VRAM, mm.vram_state)
+    try:
+        mm.EXTRA_RESERVED_VRAM = 3 * gib
+        assert mm.extra_reserved_memory() == 3 * gib, (
+            "whole load condition seam: extra_reserved_memory() no longer returns "
+            "EXTRA_RESERVED_VRAM, the knob a Worker's reserve sets"
+        )
+        assert mm.minimum_inference_memory() == 0.8 * gib + 3 * gib, (
+            "whole load condition seam: minimum_inference_memory() is no longer 0.8 GiB above "
+            "the reserve"
+        )
+        for state in mm.VRAMState:  # this CPU run starts DISABLED; a Worker on a GPU runs NORMAL
+            mm.vram_state = state
+            budgeted = state in (mm.VRAMState.NORMAL_VRAM, mm.VRAMState.LOW_VRAM)
+            assert in_place_fallback.worker_reserve() == (3 * gib if budgeted else None), (
+                f"whole load condition seam: in state {state.name} the pack's price reads the "
+                "reserve wrongly; it must read comfy's own figure only where comfy budgets a load"
+            )
+        mm.vram_state = mm.VRAMState.NORMAL_VRAM
+        assert not price.reserve_keeps_floor(in_place_fallback.worker_reserve(), True), (
+            "whole load condition seam: a 3 GiB reserve reads as keeping the 5 GiB floor"
+        )
+        mm.EXTRA_RESERVED_VRAM = 8 * gib
+        assert price.reserve_keeps_floor(in_place_fallback.worker_reserve(), True), (
+            "whole load condition seam: the unified-memory default reserve of 8 GiB no longer "
+            "reads as keeping the floor under a whole load of the recorded model"
+        )
+    finally:
+        mm.EXTRA_RESERVED_VRAM, mm.vram_state = saved
+
+
+def _assert_per_node_pool_reset_seam() -> None:
+    """ComfyUI with DynamicVRAM returns its device pool after every node (issue #187).
+
+    The loader charges a guide encode and the render activations as
+    alternatives only where ComfyUI gives the encode's memory back before any
+    sampler runs (``nodes/guide_order.proved``). That rests on what
+    comfy does: the executor's ``finally`` around each node's
+    ``get_output_data`` calls ``comfy.model_management.reset_cast_buffers()``
+    when ``comfy.memory_management.aimdo_enabled``; ``reset_cast_buffers``
+    ends in ``soft_empty_cache()``; and ``soft_empty_cache`` empties torch's
+    CUDA cache. If any of these goes, the alternative charge would leave the
+    encode's memory unpriced while the Workers sample.
+    """
+    import ast
+    import textwrap
+
+    import comfy.memory_management
+    import comfy.model_management as mm
+
+    from dgx_monarch.nodes import guide_order
+
+    assert isinstance(getattr(comfy.memory_management, "aimdo_enabled", None), bool), (
+        "per-node pool reset seam: comfy.memory_management.aimdo_enabled is gone, so "
+        "guide_order.comfy_returns_pool_after_each_node can no longer read DynamicVRAM")
+    saved = comfy.memory_management.aimdo_enabled
+    try:
+        for flag in (True, False):
+            comfy.memory_management.aimdo_enabled = flag
+            assert guide_order.comfy_returns_pool_after_each_node() is flag, (
+                f"per-node pool reset seam: with aimdo_enabled={flag} the pack reads "
+                f"{not flag}")
+    finally:
+        comfy.memory_management.aimdo_enabled = saved
+
+    soft = "".join(inspect.getsource(inspect.unwrap(mm.soft_empty_cache)).split())
+    assert "torch.cuda.empty_cache()" in soft, (
+        "per-node pool reset seam: soft_empty_cache no longer empties torch's CUDA cache")
+    reset = ast.parse(textwrap.dedent(inspect.getsource(inspect.unwrap(mm.reset_cast_buffers))))
+    function = reset.body[0]
+    assert isinstance(function, ast.FunctionDef), (
+        "per-node pool reset seam: reset_cast_buffers is no longer a plain function")
+    last = function.body[-1]
+    assert (isinstance(last, ast.Expr) and isinstance(last.value, ast.Call)
+            and ast.unparse(last.value.func) == "soft_empty_cache"), (
+        "per-node pool reset seam: reset_cast_buffers no longer ends in soft_empty_cache()")
+
+    executor = Path(mm.__file__).resolve().parents[1] / "execution.py"
+    tree = ast.parse(executor.read_text(encoding="utf-8"))
+    found = False
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Try):
+            continue
+        runs_node = any(isinstance(call, ast.Call) and ast.unparse(call.func) == "get_output_data"
+                        for stmt in node.body for call in ast.walk(stmt))
+        for stmt in node.finalbody:
+            if (runs_node and isinstance(stmt, ast.If)
+                    and ast.unparse(stmt.test) == "comfy.memory_management.aimdo_enabled"
+                    and any(isinstance(call, ast.Call) and ast.unparse(call.func)
+                            == "comfy.model_management.reset_cast_buffers"
+                            for inner in stmt.body for call in ast.walk(inner))):
+                found = True
+    assert found, (
+        "per-node pool reset seam: execution.py no longer calls "
+        "comfy.model_management.reset_cast_buffers() in the finally around a node's "
+        "get_output_data when comfy.memory_management.aimdo_enabled")
+
+
+# Names that load, unload or move a model. Stock's ephemeral release must reach none.
+_MODEL_MOVES = frozenset({
+    "load_models_gpu", "unload_model_and_clones", "free_memory", "unload_all_models",
+    "model_unload", "partially_unload", "partially_unload_ram", "detach", "unpatch_model",
+    "cleanup_models", "cleanup_models_gc", "to_empty", "load", "load_model_gpu",
+})
+
+# Every call ModelState.release makes, on ComfyUI after 0.47.
+_EPHEMERAL_RELEASE_CALLS = frozenset({
+    "SAVED_STATES.get", "SAVED_STATES.pop", "self._prompt_ref", "self._values.write_pending",
+    "self.patcher.attachments.get", "self.patcher.attachments.pop",
+    "self.patcher.discard_writes", "self.patcher.is_dynamic",
+})
+
+
+def _assert_ephemeral_model_release_seam() -> None:
+    """A Worker releases what stock's sampler marked ephemeral, and only that.
+
+    ComfyUI after 0.47 has ``CFGGuider.inner_sample`` load a writable model's
+    state (Qwen Image 2.1's prefix K/V cache) into a fresh, ownerless
+    ``ModelState`` and ``register_ephemeral_model`` it, and its executor calls
+    ``cleanup_ephemeral_models`` in the ``finally`` around each node. A Worker
+    samples outside that executor, so ``comfy_ephemeral.release_ephemeral_models``
+    calls the same clean-up after each sample (``run_sample``). That is safe for
+    the models a residency setting keeps loaded only while the clean-up pops
+    the registered states and calls ``release`` on each, and ``release`` loads,
+    unloads and moves nothing. ComfyUI 0.47.0 and earlier have none of the three
+    names and register nothing, so the Worker's call does nothing there. The
+    seam accepts exactly those two shapes.
+    """
+    import ast
+    import textwrap
+
+    import comfy.model_management as mm
+    import comfy.samplers
+
+    from dgx_monarch.actor import comfy_ephemeral
+
+    names = ("register_ephemeral_model", "cleanup_ephemeral_models", "EPHEMERAL_MODELS")
+    present = {name for name in names if hasattr(mm, name)}
+    executor = (Path(mm.__file__).resolve().parents[1] / "execution.py").read_text(encoding="utf-8")
+    sampler_source = inspect.getsource(comfy.samplers.CFGGuider.inner_sample)
+    if not present:
+        assert "register_ephemeral_model" not in sampler_source, (
+            "ephemeral model release seam: inner_sample registers an ephemeral state on a "
+            "ComfyUI without cleanup_ephemeral_models")
+        assert "cleanup_ephemeral_models" not in executor, (
+            "ephemeral model release seam: execution.py calls cleanup_ephemeral_models, "
+            "which this ComfyUI lacks")
+        comfy_ephemeral.release_ephemeral_models()
+        return
+    assert present == set(names), (
+        f"ephemeral model release seam: a third shape: comfy.model_management has "
+        f"{sorted(present)} of {list(names)}")
+
+    def body(function) -> str:
+        tree = ast.parse(textwrap.dedent(inspect.getsource(inspect.unwrap(function))))
+        statements = tree.body[0].body
+        if (statements and isinstance(statements[0], ast.Expr)
+                and isinstance(statements[0].value, ast.Constant)):
+            statements = statements[1:]
+        return "\n".join(ast.unparse(statement) for statement in statements)
+
+    assert body(mm.register_ephemeral_model) == "EPHEMERAL_MODELS.append(state)", (
+        "ephemeral model release seam: register_ephemeral_model does more than append the state")
+    assert body(mm.cleanup_ephemeral_models) == (
+        "while EPHEMERAL_MODELS:\n    EPHEMERAL_MODELS.pop().release()"), (
+        "ephemeral model release seam: cleanup_ephemeral_models does more than release each "
+        "registered state")
+
+    import comfy.model_patcher
+    import comfy.model_state
+
+    def calls(function) -> set[str]:
+        tree = ast.parse(textwrap.dedent(inspect.getsource(inspect.unwrap(function))))
+        return {ast.unparse(call.func) for call in ast.walk(tree) if isinstance(call, ast.Call)}
+
+    released = calls(comfy.model_state.ModelState.release)
+    assert released == _EPHEMERAL_RELEASE_CALLS, (
+        "ephemeral model release seam: ModelState.release makes other calls now: "
+        f"{sorted(released ^ _EPHEMERAL_RELEASE_CALLS)}")
+    dynamic = comfy.model_patcher.ModelPatcherDynamic
+    reached = {
+        "ModelState.release": released,
+        "_StateValues.write_pending": calls(comfy.model_state._StateValues.write_pending),
+        "_StateValues.read": calls(comfy.model_state._StateValues.read),
+        "_read_tensors": calls(comfy.model_state._read_tensors),
+        "_save_tensors": calls(comfy.model_state._save_tensors),
+        "ModelPatcherDynamic.discard_writes": calls(dynamic.discard_writes),
+        "ModelPatcherDynamic.flush_writes": calls(dynamic.flush_writes),
+        "ModelPatcherDynamic.release_prompt_ref": calls(dynamic.release_prompt_ref),
+    }
+    moves = {where: sorted(name for name in found if name.rsplit(".", 1)[-1] in _MODEL_MOVES)
+             for where, found in reached.items()}
+    assert not any(moves.values()), (
+        f"ephemeral model release seam: the release path now loads, unloads or moves a model: "
+        f"{ {where: names for where, names in moves.items() if names} }")
+
+    sampler = ast.parse(textwrap.dedent(sampler_source))
+    registered = [call for call in ast.walk(sampler) if isinstance(call, ast.Call)
+                  and ast.unparse(call.func) == "comfy.model_management.register_ephemeral_model"]
+    assert len(registered) == 1, (
+        "ephemeral model release seam: inner_sample no longer registers one ephemeral state")
+    built = [node for node in ast.walk(sampler) if isinstance(node, ast.Assign)
+             and ast.unparse(node.value) == "comfy.model_state.ModelState()"]
+    assert built and ast.unparse(registered[0].args[0]) == ast.unparse(built[0].targets[0]), (
+        "ephemeral model release seam: inner_sample registers a state it did not build fresh")
+    owners = [ast.unparse(target) for node in ast.walk(sampler) if isinstance(node, ast.Assign)
+              for target in node.targets if ast.unparse(target).endswith(".owner")]
+    assert not owners, (
+        f"ephemeral model release seam: inner_sample now gives its state an owner ({owners}), "
+        "so its load can reach another model's patcher")
+
+    found = False
+    for node in ast.walk(ast.parse(executor)):
+        if not isinstance(node, ast.Try):
+            continue
+        runs_node = any(isinstance(call, ast.Call) and ast.unparse(call.func) == "get_output_data"
+                        for stmt in node.body for call in ast.walk(stmt))
+        found = found or (runs_node and any(
+            isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+            and ast.unparse(stmt.value.func) == "comfy.model_management.cleanup_ephemeral_models"
+            for stmt in node.finalbody))
+    assert found, (
+        "ephemeral model release seam: execution.py no longer calls "
+        "comfy.model_management.cleanup_ephemeral_models() in the finally around a node's "
+        "get_output_data, which the Worker mirrors")
+
+    class _State:
+        def __init__(self):
+            self.released = 0
+
+        def release(self):
+            self.released += 1
+
+    saved = list(mm.EPHEMERAL_MODELS)
+    state = _State()
+    try:
+        mm.EPHEMERAL_MODELS[:] = []
+        mm.register_ephemeral_model(state)
+        comfy_ephemeral.release_ephemeral_models()
+        assert mm.EPHEMERAL_MODELS == [] and state.released == 1, (
+            "ephemeral model release seam: the Worker's release left the state registered "
+            "or released it more than once")
+    finally:
+        mm.EPHEMERAL_MODELS[:] = saved
+
+
+def _assert_driver_spend_wraps_seam() -> None:
+    """The driver's spend price reaches ComfyUI's own run of the nodes it wraps.
+
+    ``driver_spend_price`` prices a MiniMax H3 guide encode, a reference video
+    encode and a stock loader node's files on the driver where the UNET loader
+    did not charge them: a re-queue whose loader ComfyUI kept, or a node
+    ComfyUI ran first. It replaces the node method on the class objects in
+    ``nodes.NODE_CLASS_MAPPINGS``, and reads the running graph and its id from
+    ComfyUI. Each part rests on ComfyUI:
+
+     1. the executor's per-node call, ``execution.get_output_data``, runs the
+        wrapped method: on Add Guide (v3, ``execute``) refused before the VAE
+        encodes anything when the box is short and run once with room, and on
+        Load CLIP (v1, its ``FUNCTION`` on an instance) refused before it loads;
+     2. Add Guide's ``execute`` is a synchronous classmethod taking positive,
+        latent, frame_idx, vae and image, and the canvas and the 17k+5 cut read as
+        the wrap reads them (the frames the stand-in VAE is handed); each
+        wrapped loader exists, synchronous, with the file inputs the loader
+        charges;
+     3. a second import of a node module leaves the same class, wrapped, in the
+        mapping: Python keeps the module, and ComfyUI fills the mapping once at
+        its start and never reloads a node module in place;
+     4. the executing context carries the prompt and node id; the server keeps
+        its queue as ``PromptServer.instance.prompt_queue``; the prompt worker
+        runs ``item[2]`` under the id ``item[1]``, through ``e.execute`` before
+        0.48.0 or ``await e.execute_async`` from it; a running queue item is
+        (number, prompt id, prompt, ...), read with ``get_current_queue_volatile``;
+        the task id ``PromptQueue.get`` returns keys that item in
+        ``currently_running`` (``_assert_running_task_counter``); and the
+        queue's ``task_counter`` shows a prompt that started beside it
+        (``_assert_overlap_voids_the_key``).
+    """
+    import asyncio
+    import importlib
+
+    import comfy.nested_tensor
+    import execution
+    import nodes
+    import torch
+    from comfy_execution.utils import CurrentNodeContext
+    from comfy_extras import nodes_minimax_h3
+
+    from dgx_monarch import (
+        driver_footprint,
+        driver_spend_price,
+        driver_spend_settings,
+        driver_unload,
+        mesh_safety,
+        vae_decode_relief,
+    )
+    from dgx_monarch.nodes import loader_graph
+
+    gib = 2 ** 30
+    homes = {"MiniMaxH3AddGuide": "comfy_extras.nodes_minimax_h3",
+             "MiniMaxH3ReferenceToVideo": "comfy_extras.nodes_minimax_h3",
+             "TripleCLIPLoader": "comfy_extras.nodes_sd3", "QuadrupleCLIPLoader": "comfy_extras.nodes_hidream",
+             "LTXAVTextEncoderLoader": "comfy_extras.nodes_lt_audio",
+             "ImageOnlyCheckpointLoader": "comfy_extras.nodes_video_model"}
+    added = [name for name in driver_spend_price.WRAPPED_CLASSES if name not in nodes.NODE_CLASS_MAPPINGS]
+    for name in added:  # this process did not run ComfyUI's init_extra_nodes
+        nodes.NODE_CLASS_MAPPINGS[name] = getattr(importlib.import_module(homes.get(name, "nodes")), name)
+    guide = nodes.NODE_CLASS_MAPPINGS[driver_spend_price.GUIDE_CLASS]
+    assert guide is nodes_minimax_h3.MiniMaxH3AddGuide, (
+        "driver spend wraps seam: the mapping's Add Guide is not the node module's class")
+
+    def method_of(cls):
+        execute = cls.__dict__.get("execute")
+        return ("execute", execute) if isinstance(execute, classmethod) else (cls.FUNCTION, cls.__dict__.get(
+            cls.FUNCTION))
+
+    stock = {name: method_of(nodes.NODE_CLASS_MAPPINGS[name]) for name in driver_spend_price.WRAPPED_CLASSES}
+    charged = (loader_graph._TE_NAME_KEYS, tuple(loader_graph._DRIVER_MODEL_KEYS), ("text_encoder",))
+    for name, (attribute, method) in stock.items():
+        function = method.__func__ if isinstance(method, classmethod) else method
+        assert inspect.isfunction(function) and not inspect.iscoroutinefunction(function), (
+            f"driver spend wraps seam: {name}.{attribute} is no longer a synchronous method on its own class")
+        if name in driver_spend_price.LOADER_CLASSES:
+            assert any(parameter.startswith(keys) for keys in charged
+                       for parameter in inspect.signature(function).parameters), (
+                f"driver spend wraps seam: {name} no longer takes a file input the loader charges")
+    assert {"positive", "latent", "frame_idx", "vae", "image"} <= set(
+        inspect.signature(stock[driver_spend_price.GUIDE_CLASS][1].__func__).parameters), (
+        "driver spend wraps seam: Add Guide's execute no longer takes the inputs the wrap reads")
+    encodes: list = []
+
+    class StandInVae:
+        def encode(self, pixels):
+            encodes.append(tuple(pixels.shape))
+            return torch.zeros(1, 24, 1, pixels.shape[1] // 16, pixels.shape[2] // 16)
+
+    reading = {"bytes": 0}
+    patches = (
+        (driver_spend_price, "running_graph", lambda prompt_id: {"2": {}}),
+        (driver_spend_price, "priced_loader", lambda graph: driver_spend_settings.PricedLoader("minimax_h3", {})),
+        (driver_spend_price, "_pool_free_bytes", lambda: 0),
+        (loader_graph, "graph_activation_bytes", lambda graph, sp, family: (11 * gib, "")),
+        (loader_graph, "_artifact_bytes", lambda folders, name: 10 * gib),
+        (mesh_safety, "mem_available_bytes", lambda: reading["bytes"]),
+        (mesh_safety, "gpu_is_integrated", lambda: True),
+        (driver_footprint, "preflight_disabled", lambda: False),
+        (driver_unload, "comfy_model_management", lambda: None),
+        (driver_unload, "busy_reason", lambda handle: ""),
+        (vae_decode_relief, "_serving", lambda: (None, vae_decode_relief.NO_FLEET)),
+    )
+    kept = [(owner, attr, getattr(owner, attr)) for owner, attr, _value in patches]
+    state = dict(driver_spend_price._STATE)
+    try:
+        for owner, attr, value in patches:
+            setattr(owner, attr, value)
+        driver_spend_price._STATE["state"] = driver_spend_price.INSTALLED
+        driver_spend_price.install()
+        for name, (attribute, _method) in stock.items():
+            now = nodes.NODE_CLASS_MAPPINGS[name].__dict__[attribute]
+            assert getattr(now.__func__ if isinstance(now, classmethod) else now, driver_spend_price._KEY, False), (
+                f"driver spend wraps seam: {name}.{attribute} was not wrapped")
+        wrapped = guide.__dict__["execute"]
+        again = importlib.import_module("comfy_extras.nodes_minimax_h3").MiniMaxH3AddGuide
+        assert again is guide and again.__dict__["execute"] is wrapped, (
+            "driver spend wraps seam: a second import left another Add Guide, unwrapped, beside the mapping's")
+
+        # A 5-frame clip at 448x256: its grid at 1/16 of the canvas, 31 latent frames.
+        latent = {"samples": comfy.nested_tensor.NestedTensor(
+            (torch.zeros(1, 24, 31, 16, 28), torch.zeros(1, 32, 2, 121)))}
+        inputs = {"positive": [[[torch.zeros(1, 4, 8), {}]]], "latent": [latent], "frame_idx": [0],
+                  "vae": [StandInVae()], "image": [torch.zeros(5, 64, 64, 3)]}
+        with CurrentNodeContext("seam-prompt", "7"):
+            assert driver_spend_price._context() == ("seam-prompt", "7"), (
+                "driver spend wraps seam: the executing context no longer carries the prompt id")
+            reading["bytes"] = 10 * gib
+            try:
+                asyncio.run(execution.get_output_data("seam-prompt", "7", guide, inputs))
+            except driver_spend_price.DriverSpendCapacityError:
+                pass
+            else:
+                raise AssertionError("driver spend wraps seam: the executor ran Add Guide past the wrap")
+            assert encodes == [], "driver spend wraps seam: the VAE encoded before the wrap refused"
+            reading["bytes"] = 200 * gib
+            asyncio.run(execution.get_output_data("seam-prompt", "7", guide, inputs))
+        assert len(encodes) == 1 and encodes[0][:3] == (driver_spend_price.guide_frames(5), 256, 448), (
+            f"driver spend wraps seam: Add Guide encoded {encodes}, not the "
+            f"{driver_spend_price.guide_frames(5)} frames at 448x256 the wrap prices")
+
+        # A v1 loader through the same per-node call: refused before it reads the file.
+        clip_loader = nodes.NODE_CLASS_MAPPINGS["CLIPLoader"]()
+        reading["bytes"] = 1 * gib
+        with CurrentNodeContext("seam-prompt", "3"):
+            try:
+                asyncio.run(execution.get_output_data(
+                    "seam-prompt", "3", clip_loader, {"clip_name": ["seam.safetensors"], "type": ["stable_diffusion"]}))
+            except driver_spend_price.DriverSpendCapacityError:
+                pass
+            else:
+                raise AssertionError("driver spend wraps seam: the executor ran Load CLIP past the wrap")
+
+        root = Path(execution.__file__).resolve().parent
+        server_source = (root / "server.py").read_text(encoding="utf-8")
+        assert "PromptServer.instance = self" in server_source and "self.prompt_queue = " in server_source, (
+            "driver spend wraps seam: the server no longer keeps its queue as PromptServer.instance.prompt_queue")
+        # Before 0.48.0 the prompt worker calls e.execute(item[2], prompt_id, ...); from 0.48.0
+        # (17fc6fe5) it awaits e.execute_async(item[2], prompt_id, ...) on its own event loop, on
+        # the same thread and after PromptQueue.get files the item as running. Each runs the graph
+        # under that id; any other spelling fails here.
+        main_source = (root / "main.py").read_text(encoding="utf-8")
+        assert "prompt_id = item[1]" in main_source and (
+            "e.execute(item[2], prompt_id" in main_source
+            or "e.execute_async(item[2], prompt_id" in main_source), (
+            "driver spend wraps seam: the prompt worker no longer runs item[2] under the id item[1]")
+
+        class StandInServer:
+            def queue_updated(self):
+                return None
+
+        queue = execution.PromptQueue(StandInServer())
+        graph = {"1": {"class_type": "X", "inputs": {}}}
+        queue.put((0, "seam-prompt", graph, {}, [], {}))
+        _item, task_id = queue.get(timeout=1)
+        running, _queued = queue.get_current_queue_volatile()
+        assert running and running[0][1] == "seam-prompt" and running[0][2] == graph, (
+            "driver spend wraps seam: a running queue item is no longer (number, prompt id, prompt, ...)")
+        _assert_running_task_counter(queue, "seam-prompt", task_id)
+        _assert_overlap_voids_the_key(queue, "seam-prompt", task_id)
+    finally:
+        for owner, attr, value in kept:
+            setattr(owner, attr, value)
+        driver_spend_price._STATE.clear()
+        driver_spend_price._STATE.update(state)
+        for name, (attribute, method) in stock.items():
+            setattr(nodes.NODE_CLASS_MAPPINGS[name], attribute, method)
+        for name in added:
+            nodes.NODE_CLASS_MAPPINGS.pop(name, None)
+
+
+def _assert_running_task_counter(queue: object, prompt_id: str, task_id: object) -> None:
+    """The counter the driver keys a prompt's spend marks by (driver_spend_marks.queue_key).
+
+    ``PromptQueue.get`` hands the executor a task id, from a counter it never
+    reuses, that keys ``currently_running`` with the prompt id at index 1, and
+    the driver reads that id for the prompt. Without it the driver cannot tell
+    two runs of one client prompt id and priority apart, so it prices every
+    spend live: safe, but each guided render is priced twice.
+    """
+    from dgx_monarch import driver_spend_marks
+
+    running = getattr(queue, "currently_running", None)
+    item = running.get(task_id) if isinstance(running, dict) else None
+    assert isinstance(item, (list, tuple)) and len(item) > 2 and item[1] == prompt_id, (
+        "driver spend wraps seam: PromptQueue.get's task id no longer keys currently_running with the "
+        "prompt id at index 1, so the driver prices every spend live (driver_spend_marks.queue_key)")
+    assert driver_spend_marks._running_task(queue, prompt_id) == (task_id, True, task_id + 1), (
+        "driver spend wraps seam: the driver no longer reads the running task id ComfyUI assigned")
+
+
+def _assert_overlap_voids_the_key(queue: object, prompt_id: str, task_id: object) -> None:
+    """A prompt that started beside this one voids its key, while in flight and once ended.
+
+    From 0.48.0 ``--max-concurrent-workflows`` lets a second prompt run while the
+    first waits on an async node. The driver tells by ``task_counter``, which
+    ``PromptQueue.get`` moves one past the task id it hands out. A second prompt
+    that only waits in the queue voids nothing, nor does one that starts after
+    this one ended. Without it a mark outlives what another prompt loads.
+    """
+    from dgx_monarch import driver_spend_marks
+
+    def alone(name: str) -> bool:
+        task = driver_spend_marks._running_task(queue, name)
+        return task is not None and task[1]
+
+    queue.put((1, "seam-second", {"1": {}}, {}, [], {}))
+    assert alone(prompt_id), "driver spend wraps seam: a prompt still queued voids the marks of the one that runs"
+    _item, second = queue.get(timeout=1)
+    assert not alone(prompt_id) and not alone("seam-second"), (
+        "driver spend wraps seam: a prompt that started beside this one leaves its marks standing")
+    queue.task_done(second, {}, None)
+    assert not alone(prompt_id), (
+        "driver spend wraps seam: a prompt that started beside this one and ended leaves its marks standing")
+    queue.task_done(task_id, {}, None)
+    queue.put((2, "seam-third", {"1": {}}, {}, [], {}))
+    queue.get(timeout=1)
+    assert alone("seam-third"), "driver spend wraps seam: a prompt that started after the others ended reads no key"
+
+
+def _assert_adaptive_step_samplers_seam() -> None:
+    """Which samplers make a number of model calls that follows the latent.
+
+    Under data parallelism with FSDP every rank shares each model call while
+    each group samples its own slice, so a sampler whose call count follows
+    its data stalls the fleet, and the driver refuses it there
+    (nodes/adaptive_steps.py). Every sampler ComfyUI registers runs here on a
+    stub denoiser over two latents: the ones whose call counts differ must be
+    exactly the ones the refusal names, and the SAMPLER objects ComfyUI builds
+    for them, SamplerDPMAdaptative's, KSamplerSelect's and a bare KSAMPLER of
+    the solver included, must read as that solver, and no other sampler's
+    object may. The loader's graph walk reads KSamplerSelect's sampler_name
+    input and SamplerDPMAdaptative's node id, so both are pinned too.
+    """
+    import types
+
+    import comfy.k_diffusion.sampling as k_sampling
+    import comfy.model_sampling
+    import comfy.samplers
+    import torch
+    from comfy_extras.nodes_custom_sampler import KSamplerSelect, SamplerDPMAdaptative
+
+    from dgx_monarch.nodes import adaptive_steps
+
+    class Sampling(comfy.model_sampling.EPS, comfy.model_sampling.ModelSamplingDiscrete):
+        pass
+
+    sampling = Sampling()
+    sigmas = torch.tensor([*torch.linspace(14.6, 0.03, 11).tolist(), 0.0])
+    dpm_options = {"order": 3, "rtol": 0.05, "atol": 0.0078, "h_init": 0.05, "pcoeff": 0.0,
+                   "icoeff": 1.0, "dcoeff": 0.0, "accept_safety": 0.81, "eta": 0.0, "s_noise": 1.0}
+
+    # The node schemas first, so a moved input reads as such and not as a crash
+    # further down. The loader's graph walk reads both nodes by id, and
+    # KSamplerSelect by its one sampler_name input.
+    select = KSamplerSelect.define_schema()
+    adaptive_node = SamplerDPMAdaptative.define_schema()
+    select_inputs = [field.id for field in select.inputs]
+    assert (select.node_id, select_inputs) == (adaptive_steps.SAMPLER_SELECT_NODE, ["sampler_name"]), (
+        f"adaptive-step seam: KSamplerSelect is {select.node_id} with inputs {select_inputs}; the "
+        "loader's graph walk reads one sampler_name input on a node named KSamplerSelect")
+    required = sorted(field.id for field in adaptive_node.inputs if not getattr(field, "optional", False))
+    assert adaptive_node.node_id == adaptive_steps.ADAPTIVE_SAMPLER_NODE and set(required) <= set(
+        dpm_options), (
+        f"adaptive-step seam: SamplerDPMAdaptative is {adaptive_node.node_id} and requires {required}; "
+        f"this seam builds it with {sorted(dpm_options)}, and the loader's walk reads its node id")
+
+    def calls(name: str, denoise) -> int:
+        made = [0]
+
+        def model(x, sigma, **extra_args):
+            made[0] += 1
+            denoised = denoise(x)
+            options = extra_args.get("model_options", {})
+            for post in options.get("sampler_post_cfg_function", []):  # the cfg++ samplers
+                denoised = post({"denoised": denoised, "cond_denoised": denoised,
+                                 "uncond_denoised": denoised, "model": None, "sigma": sigma,
+                                 "input": x, "model_options": options, "cond": None,
+                                 "uncond": None, "cond_scale": 1.0})
+            return denoised
+
+        model.inner_model = types.SimpleNamespace(  # type: ignore[attr-defined]
+            inner_model=types.SimpleNamespace(model_sampling=sampling), model_sampling=sampling,
+            model_patcher=types.SimpleNamespace(get_model_object=lambda _name: sampling))
+        sampler = comfy.samplers.sampler_object(name)
+        latent = torch.randn(1, 4, 8, 8, generator=torch.Generator().manual_seed(0)) * 14.6
+        sampler.sampler_function(model, latent, sigmas.clone(),
+                                 extra_args={"model_options": {}, "seed": 0}, callback=None,
+                                 disable=True, **sampler.extra_options)
+        return made[0]
+
+    names = list(comfy.samplers.KSampler.SAMPLERS)
+    counts, undriven = {}, {}
+    for name in names:
+        try:
+            counts[name] = (calls(name, lambda x: x * 0.0),
+                            calls(name, lambda x: torch.sin(x * 3.0) * 2.0))
+        except Exception as exc:  # a sampler the stub cannot drive is a reading, not a crash
+            undriven[name] = f"{type(exc).__name__}: {exc}"[:160]
+    assert not undriven, (
+        f"adaptive-step seam: the stub denoiser cannot drive {sorted(undriven)} ({undriven}); read "
+        "whether each one's model call count follows the latent, then teach the stub its interface "
+        "or name it in nodes/adaptive_steps.ADAPTIVE_STEP_SAMPLERS")
+    following = sorted(name for name, (first, second) in counts.items() if first != second)
+    assert following == sorted(adaptive_steps.ADAPTIVE_STEP_SAMPLERS), (
+        f"adaptive-step seam: the samplers whose call count follows the latent are {following}, "
+        f"the refusal names {list(adaptive_steps.ADAPTIVE_STEP_SAMPLERS)}; calls {counts}")
+    by_name = sorted(name for name in names if adaptive_steps.adaptive_sampler({"sampler_name": name}))
+    assert by_name == following, f"adaptive-step seam: KSampler names read as adaptive {by_name}"
+    by_object = sorted(name for name in names if adaptive_steps.adaptive_sampler(
+        {"sampler_object": comfy.samplers.sampler_object(name)}))
+    assert by_object == following, f"adaptive-step seam: SAMPLER objects read as adaptive {by_object}"
+    node_output = SamplerDPMAdaptative.execute(**dpm_options)
+    custom = getattr(node_output, "result", node_output)[0]
+    assert adaptive_steps.adaptive_sampler({"sampler_object": custom}), (
+        "adaptive-step seam: SamplerDPMAdaptative's SAMPLER no longer reads as the adaptive solver")
+    selected = getattr(KSamplerSelect.execute("dpm_adaptive"), "result", None)
+    assert selected and adaptive_steps.adaptive_sampler({"sampler_object": selected[0]}), (
+        "adaptive-step seam: KSamplerSelect's dpm_adaptive SAMPLER no longer reads as the adaptive solver")
+    bare = comfy.samplers.KSAMPLER(k_sampling.sample_dpm_adaptive)
+    assert adaptive_steps.adaptive_sampler({"sampler_object": bare}), (
+        "adaptive-step seam: a KSAMPLER of sample_dpm_adaptive no longer reads as the adaptive solver")
+
+
+def _tiny_kandinsky():
+    import comfy.ops
+    import comfy.patcher_extension  # Stock's public forward expects this module on comfy.
+    import torch
+    from comfy.ldm.kandinsky5.model import Kandinsky5
+
+    model = Kandinsky5(
+        in_visual_dim=4, out_visual_dim=4, in_text_dim=12, in_text_dim2=10, time_dim=16,
+        model_dim=32, ff_dim=64, visual_embed_dim=16, patch_size=(1, 2, 2),
+        num_text_blocks=1, num_visual_blocks=1, axes_dims=(4, 6, 6),
+        dtype=torch.float32, device="cpu", operations=comfy.ops.disable_weight_init)
+    generator = torch.Generator().manual_seed(5)
+    with torch.no_grad():
+        for parameter in model.parameters():
+            parameter.normal_(std=0.2, generator=generator)
+    model.requires_grad_(False)
+    return model
+
+
+def _assert_kandinsky_cfg_crop_seam() -> None:
+    """A stamped call returns stock's grid, including on releases that keep patch padding."""
+    import torch
+
+    from dgx_monarch.adapters import cfg_pad_rows
+    from dgx_monarch.adapters.kandinsky5 import Kandinsky5Adapter
+
+    generator = torch.Generator().manual_seed(11)
+    with torch.no_grad():
+        for shape in ((1, 4, 5, 7), (1, 4, 3, 5, 7)):
+            model = _tiny_kandinsky()
+            x = torch.randn(shape, generator=generator)
+            t, text, y = torch.ones(1), torch.zeros(1, 5, 12), torch.ones(1, 10)
+            stock = model(x.clone(), t, text, y, transformer_options={})
+            Kandinsky5Adapter().inject_cfg_pad_forward(model)
+            padded = torch.nn.functional.pad(text, (0, 0, 0, 3))
+            actual = model(x.clone(), t, padded, y, transformer_options={},
+                           **{cfg_pad_rows.TEXT_ROWS: torch.tensor([5])})
+            assert stock.ndim == x.ndim, "kandinsky cfg crop: stock rank changed"
+            assert actual.shape == stock.shape, (
+                f"kandinsky cfg crop: got {actual.shape}, expected {stock.shape}")
+            assert torch.equal(actual, stock), "kandinsky cfg crop: trimmed output differs"
+
+
+def _assert_kandinsky_projections_seam() -> None:
+    """The visual attention path uses both stock projection results in order."""
+    import torch
+
+    from dgx_monarch.adapters.base import InjectionContext
+    from dgx_monarch.adapters.kandinsky5 import Kandinsky5Adapter
+
+    model = _tiny_kandinsky()
+    attention = model.visual_transformer_blocks[0].self_attention
+    compute = attention._compute_qk
+    calls = []
+    operands = []
+
+    def project(x, freqs, projection, norm, /):
+        result = compute(x, freqs, projection, norm)
+        calls.append((projection, norm, result.flatten(2).clone()))
+        return result
+
+    def attend(q, k, v, **kwargs):
+        operands.extend((q, k))
+        return v
+
+    attention._compute_qk = project
+    Kandinsky5Adapter().inject_usp(model, InjectionContext(topology_sp=2, usp_attention=attend))
+    with torch.no_grad():
+        freqs = model.rope_encode_3d(1, 4, 4, device="cpu", dtype=torch.float32)
+        attention(torch.ones(1, 4, 32), freqs, transformer_options={})
+    assert len(calls) == 2, f"kandinsky projections: stock helper ran {len(calls)} times"
+    assert calls[0][:2] == (attention.to_query, attention.query_norm), "kandinsky query changed"
+    assert calls[1][:2] == (attention.to_key, attention.key_norm), "kandinsky key changed"
+    assert len(operands) == 2, "kandinsky projections: expected one attention call"
+    for operand, (_, _, expected) in zip(operands, calls, strict=True):
+        assert torch.equal(operand, expected), "kandinsky projections: stock result changed"
+
+
+def _assert_minimax_h3_masked_rows_seam() -> None:
+    """Stock's masked-row times, which the sharded H3 forward's plan copies.
+
+    adapters/minimax_h3_packing.masked_row_times and h3_modulation_plan restate
+    how MiniMaxH3Model._forward runs a latent-masked row: mask_row_values per
+    2x2 patch row, the time ``1 - m * sigma`` clamped at the condition time,
+    one moved segment time when the rows share a level, else a per-row index
+    tensor (rows_to_mod_index) for the blocks and its ``// 3`` for the head,
+    which _mod_row gathers; the outer forward then multiplies by the mask.
+    One text on the release and on master. tests/test_h3_sharded_masked_rows_comfy.py
+    checks the plan against stock's forward. The CPU output comparison
+    requires equal bits at one rank and on aarch64. With multiple ranks
+    elsewhere it allows float32 rounding (rtol and atol of 2e-5).
+    This seam pins the lines the plan copies.
+    """
+    import torch
+    from comfy.ldm.minimax import model as comfy_h3
+
+    def squeezed(thing) -> str:
+        return "".join(inspect.getsource(thing).split())
+
+    inner = squeezed(comfy_h3.MiniMaxH3Model._forward)
+    pins = {
+        "the condition-time clamps": ("t_pin_v=max(t_v,VISUAL_COND_TIMESTEP)t_pin_a=max(t_a,AUDIO_COND_TIMESTEP)"),
+        "the video row times": (
+            "video_rows_t=Noneaudio_rows_t=Noneifdenoise_maskisnotNone:"
+            "m=mask_row_values(denoise_mask[0,0].to(torch.float32),latent_t,lat_h,lat_w)ifmisnotNone:"
+            "rows_t=(1.0-m*sigma_v.to(m.device)).clamp(max=t_pin_v)ifrows_t.unique().numel()==1:"
+            "seg_t[\"video\"]=float(rows_t[0])else:video_rows_t=rows_t"),
+        "the audio row times": (
+            "ifaudio_denoise_maskisnotNone:m=audio_denoise_mask[0,0].to(torch.float32).reshape(-1)ifnotbool((m>=1.0-1e-3).all()):"
+            "sigma_a=1.0-t_arows_t=(1.0-m*sigma_a).clamp(max=t_pin_a)ifrows_t.unique().numel()==1:"
+            "seg_t[\"audio\"]=float(rows_t[0])else:audio_rows_t=rows_t"),
+        "the time table": (
+            "unique_t=sorted({t_v,t_a}|{seg_t[k]for_,_,kinlayout.segments}"
+            "|(set(video_rows_t.unique().tolist())ifvideo_rows_tisnotNoneelseset())"
+            "|(set(audio_rows_t.unique().tolist())ifaudio_rows_tisnotNoneelseset()))"),
+        "the per-row index": (
+            "levels=rows_t.unique()base=torch.tensor([t_row[v]*3+tagforvinlevels.tolist()],"
+            "dtype=torch.long,device=rows_t.device)returnbase[torch.searchsorted(levels,rows_t)]"),
+        "the block segments": (
+            "elifkind==\"video\"andvideo_rows_tisnotNone:"
+            "mod_segments.append((a,b,rows_to_mod_index(video_rows_t,SEG_TAG[kind])))"
+            "elifkind==\"audio\"andaudio_rows_tisnotNone:"
+            "mod_segments.append((a,b,rows_to_mod_index(audio_rows_t,SEG_TAG[kind])))"),
+        "the head rows": (
+            "ifvideo_rows_tisnotNone:video_seg=(va,vb,rows_to_mod_index(video_rows_t,0)//3)"
+            "else:video_seg=(va,vb,t_row[seg_t[\"video\"]])"
+            "ifaudio_rows_tisnotNone:audio_seg=(aa,ab,rows_to_mod_index(audio_rows_t,0)//3)"
+            "else:audio_seg=(aa,ab,t_row[seg_t[\"audio\"]])"),
+    }
+    for what, text in pins.items():
+        assert text in inner, (
+            f"minimax h3 masked rows seam: MiniMaxH3Model._forward changed {what}, which "
+            "adapters/minimax_h3_packing.masked_row_times and h3_modulation_plan copy")
+    outer = squeezed(comfy_h3.MiniMaxH3Model.forward)
+    assert ("ifdenoise_maskisnotNone:out[0]=out[0]*denoise_mask"
+            "ifaudio_denoise_maskisnotNone:out[1]=out[1]*audio_denoise_mask") in outer, (
+        "minimax h3 masked rows seam: the outer forward no longer multiplies the output by "
+        "the mask, which the bound inner forward leaves to it")
+    assert squeezed(comfy_h3._mod_row).endswith("returnvecs[row].to(dtype)"), (
+        "minimax h3 masked rows seam: _mod_row no longer gathers vecs[row], the form a "
+        "per-row index tensor takes in the blocks and the head")
+    # mask_row_values: the largest value per 2x2 patch row of the padded grid,
+    # None when every row generates.
+    mask = torch.ones(2, 3, 3)
+    mask[0, 0, 0], mask[1, 2, 2] = 0.25, 0.0   # a patch's largest value; an edge padded by repeat
+    values = comfy_h3.mask_row_values(mask, 2, 4, 4)
+    assert values is not None and values.tolist() == [1.0] * 7 + [0.0], (
+        "minimax h3 masked rows seam: mask_row_values changed its per-patch reduction or its "
+        "edge padding")
+    mask = torch.ones(2, 3, 3)
+    mask[0, :2, :2] = 0.5
+    values = comfy_h3.mask_row_values(mask, 2, 4, 4)
+    assert values is not None and values.tolist() == [0.5] + [1.0] * 7, (
+        "minimax h3 masked rows seam: mask_row_values no longer keeps a partial patch's value")
+    assert comfy_h3.mask_row_values(torch.ones(1, 2, 2), 1, 2, 2) is None, (
+        "minimax h3 masked rows seam: an all-generate mask no longer reads as no mask")
+
+
+def _assert_pin_load_base_seam() -> None:
+    """Real ComfyUI Pin.load_base against comfy.sd.load_diffusion_model.
+
+    dual_open.Pin.load_base depends on comfy.sd.load_diffusion_model returning a
+    ModelPatcher whose ``cached_patcher_init`` is ``(loader, (path, model_options))``.
+    This seam saves a tiny real Flux3 safetensors checkpoint, loads it through
+    ``Pin.load_base``, verifies the rebound ``pin.reopen`` factory repeats the
+    checked open cleanly, and confirms ``pin.close()`` revokes deferred reopens.
+    """
+    import contextlib
+    import tempfile
+
+    import comfy.memory_management as memory_management
+    import comfy.model_base
+    import comfy.model_patcher
+    import comfy.sd
+    import folder_paths
+    from safetensors.torch import save_file
+
+    from dgx_monarch import gate_artifacts
+    from dgx_monarch.actor import dual_open, pread_backend
+    from dgx_monarch.mesh_safety import ArtifactBindingError
+
+    tiny = _tiny_flux3(seed=19)
+    state = {key.replace("_norm.weight", "_norm.scale"): value.contiguous()
+             for key, value in tiny.state_dict().items()}
+    saved_folders = folder_paths.folder_names_and_paths.get("diffusion_models")
+    had_aimdo = hasattr(memory_management, "aimdo_enabled")
+    saved_aimdo = getattr(memory_management, "aimdo_enabled", None)
+    was_pread = pread_backend.generation() is not None
+
+    def _restore_folders() -> None:
+        if saved_folders is not None:
+            folder_paths.folder_names_and_paths["diffusion_models"] = saved_folders
+        else:
+            folder_paths.folder_names_and_paths.pop("diffusion_models", None)
+
+    def _restore_aimdo() -> None:
+        if had_aimdo:
+            memory_management.aimdo_enabled = saved_aimdo
+        elif hasattr(memory_management, "aimdo_enabled"):
+            delattr(memory_management, "aimdo_enabled")
+
+    with tempfile.TemporaryDirectory(prefix="dgxm-pin-load-base-") as tmpdir, contextlib.ExitStack() as stack:
+        ckpt_path = Path(tmpdir) / "tiny_pin.safetensors"
+        save_file(state, str(ckpt_path))
+        extensions = saved_folders[1] if saved_folders is not None else {".safetensors"}
+        stack.callback(_restore_folders)
+        folder_paths.folder_names_and_paths["diffusion_models"] = ([tmpdir], extensions)
+        stack.callback(_restore_aimdo)
+        memory_management.aimdo_enabled = False
+        if not was_pread:
+            stack.callback(pread_backend._disable_pread_backend)
+            pread_backend._enable_pread_backend()
+        backend = dual_open._backend()
+        assert backend is not None, "pin load base: pread backend unavailable on CPU"
+        signature, stat_key = gate_artifacts.capture_signature(str(ckpt_path))
+        source = dual_open.Source("diffusion_models", "tiny_pin.safetensors", str(ckpt_path), signature, stat_key)
+        handoff: list = []
+        pin = dual_open.Pin(source, backend)
+        pin_open = [True]
+
+        def _close_pin() -> None:
+            if pin_open[0]:
+                pin_open[0] = False
+                pin.close()
+
+        stack.callback(_close_pin)
+        pin.acquire(handoff)
+        model_options: dict = {}
+        base = pin.load_base(comfy.sd.load_diffusion_model, model_options)
+        assert isinstance(base, comfy.model_patcher.ModelPatcher), (
+            "pin load base: load_diffusion_model no longer returns a ModelPatcher")
+        assert type(base.model) is comfy.model_base.Flux3, (
+            f"pin load base: expected Flux3 model, got {type(base.model).__name__}")
+        reopen_fn, reopen_args = base.cached_patcher_init
+        assert reopen_fn == pin.reopen and reopen_args == (comfy.sd.load_diffusion_model, model_options, None), (
+            "pin load base: Pin.load_base did not bind pin.reopen on cached_patcher_init")
+        reopened = reopen_fn(*reopen_args)
+        assert isinstance(reopened, comfy.model_patcher.ModelPatcher), (
+            "pin load base: pin.reopen no longer returns a ModelPatcher")
+        assert reopened.cached_patcher_init == (pin.reopen, (comfy.sd.load_diffusion_model, model_options, None)), (
+            "pin load base: reopened patcher lost pin.reopen cached_patcher_init")
+        _close_pin()
+        revoked = False
+        try:
+            reopen_fn(*reopen_args)
+        except ArtifactBindingError:
+            revoked = True
+        assert revoked, "pin load base: closing Pin did not revoke cached_patcher_init reopen"
+
+
+# Every place the stock code of a sharded family compares a size with a limit, or
+# cuts by a fixed one, by file and enclosing function, and what the sharded
+# forward does there. Above such a limit an NVFP4 layer with no static scale takes
+# one scale a piece, so a new one leaves the ranks with another scale than one GPU
+# until the family's adapter cuts the whole stream there too.
+_ROW_LIMIT_SITES: dict[tuple[str, str], str] = {
+    ("comfy/ldm/kandinsky5/model.py", "FeedForward.forward"):
+        "kandinsky5.py cuts the whole visual stream there",
+    ("comfy/ldm/kandinsky5/model.py", "SelfAttention.forward"):
+        "kandinsky5.py cuts the query and key there (releases through 0.49.3)",
+    ("comfy/ldm/minimax/model.py", "DiTBlock.forward"):
+        "minimax_h3.py cuts the whole packed stream there (0.48.0 and later)",
+    # From 0.47.0, and only when background tokens are dropped.
+    ("comfy/ldm/flux/layers.py", "chunk_tokens"):
+        "the limit the two blocks below read, which flux_pieces.py asks for the whole stream",
+    ("comfy/ldm/flux/layers.py", "DoubleStreamBlock.forward"):
+        "flux_pieces.py cuts the whole image stream there: its q|k|v projection and MLP",
+    ("comfy/ldm/flux/layers.py", "SingleStreamBlock.forward"):
+        "flux_pieces.py cuts the whole joint stream there: both projections",
+    # No layer runs in pieces at these.
+    ("comfy/ldm/kandinsky5/model.py", "Kandinsky5.rope_encode_3d"):
+        "the RoPE scale of a large grid",
+    ("comfy/ldm/wan/model.py", "modulate"): "which kernel the norm runs in",
+    ("comfy/ldm/modules/attention.py", "attention_xformers"): "batch rows, which kernel",
+    ("comfy/ldm/modules/attention.py", "attention_pytorch"): "batch rows of an attention call",
+    ("comfy/ldm/modules/attention.py", "attention3_sage"): "which kernel",
+}
+_ROW_CUTS = frozenset({"split", "chunk", "tensor_split", "range"})
+
+
+def _row_limit_sites(root: Path, modules: set[str]) -> set[tuple[str, str]]:
+    """Where ``modules`` and the comfy.ldm modules they import may cut rows, by
+    file and enclosing function.
+
+    A limit is a number of 1,024 or more, or an upper-case constant. A site
+    orders a value against one (``x.shape[1] > 8192``, ``rows <= LIMIT``), or
+    gives one to split, chunk or tensor_split, or to range as its step. A cut
+    whose size is in a lower-case name (``self.num_chunks``) and is under no such
+    comparison is not seen.
+    """
+    import ast
+
+    def is_limit(node: ast.AST) -> bool:
+        if isinstance(node, ast.Constant):
+            return type(node.value) is int and node.value >= 1024
+        name = node.id if isinstance(node, ast.Name) else getattr(node, "attr", "")
+        return name.isupper() and len(name) > 3
+
+    def has_limit(*nodes: ast.AST) -> bool:
+        return any(is_limit(part) for node in nodes for part in ast.walk(node))
+
+    def cuts(node: ast.AST) -> bool:
+        if isinstance(node, ast.Compare):
+            return (any(isinstance(op, ast.Lt | ast.LtE | ast.Gt | ast.GtE) for op in node.ops)
+                    and has_limit(node.left, *node.comparators))
+        if not isinstance(node, ast.Call):
+            return False
+        name = getattr(node.func, "attr", getattr(node.func, "id", ""))
+        sizes = [*node.args, *(keyword.value for keyword in node.keywords)]
+        return name in _ROW_CUTS and has_limit(*(sizes[2:] if name == "range" else sizes))
+
+    def imported(node: ast.AST, module: str) -> list[str]:
+        if isinstance(node, ast.Import):
+            return [alias.name for alias in node.names]
+        if not isinstance(node, ast.ImportFrom):
+            return []
+        parts = module.split(".")[:-node.level] if node.level else []
+        package = ".".join([*parts, *filter(None, [node.module])])
+        return [package, *(f"{package}.{alias.name}" for alias in node.names)]
+
+    sites: set[tuple[str, str]] = set()
+
+    def visit(node: ast.AST, scope: str, path: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            inner = scope
+            if isinstance(child, ast.FunctionDef | ast.ClassDef):
+                inner = f"{scope}.{child.name}".lstrip(".")
+            elif cuts(child):
+                sites.add((path, scope))
+            visit(child, inner, path)
+
+    waiting, read = sorted(modules), set()
+    while waiting:
+        module = waiting.pop()
+        file = root.joinpath(*module.split(".")).with_suffix(".py")
+        if module in read or not module.startswith("comfy.ldm.") or not file.is_file():
+            continue
+        read.add(module)
+        tree = ast.parse(file.read_text(encoding="utf-8"))
+        visit(tree, "", file.relative_to(root).as_posix())
+        for node in ast.walk(tree):
+            waiting += imported(node, module)
+    return sites
+
+
+def _assert_stock_row_pieces_seam() -> None:
+    """Where stock runs a layer in pieces, which the sharded forwards repeat.
+
+    Above 8,192 rows stock's Kandinsky 5 runs its feed-forward in four pieces
+    (and in every release through 0.49.3 the query and key in two), and stock's
+    MiniMax H3 block, from ComfyUI 0.48.0, its MLP in two. An NVFP4 layer with no
+    static scale takes one a piece, so each rank runs these layers over the same
+    pieces of the whole stream (adapters/scale_rows.stock_pieces). Pinned here: (a) each
+    Linear of a real block sees the rows the adapter's own cut gives, at 8,192
+    rows, one more, and a long clip's, and every other Linear the whole stream;
+    (b) the bound layers, on one rank under the shared scale, see the same rows
+    and return the same bits; (c) the source of every sharded family, and what it
+    imports from comfy.ldm, has no row limit or fixed cut that
+    ``_ROW_LIMIT_SITES`` does not name, in the forms ``_row_limit_sites`` reads.
+    """
+    import comfy.model_base
+    import torch
+    from comfy.ldm.kandinsky5 import model as k5
+
+    from dgx_monarch.adapters import kandinsky5, minimax_h3, scale_rows
+    from dgx_monarch.adapters import quant_activation_scale as shared_scale
+    from dgx_monarch.adapters.base import InjectionContext
+    from dgx_monarch.comfy_rebound_signatures import REBOUND_METHOD_CONTRACTS
+
+    h3 = _require_h3_image("stock row pieces")
+
+    def attend(q, k, v, heads, drop_rows=None):
+        # Stands for the kernel on (B, L, H * D) operands, linear in the rows.
+        return q + v.mean(1, keepdim=True)
+
+    def stock_kernel(q, k, v, heads, **_options):
+        q, k, v = (t if isinstance(t, torch.Tensor) else t.take() for t in (q, k, v))
+        return attend(*(t.transpose(1, 2).flatten(2) for t in (q, k, v)), heads)
+
+    def h3_model():
+        return _h3_image_tiny(h3, layers=1)
+
+    def h3_call(model, rows):
+        rope = h3.rope_rotation_table(
+            model.rope_freqs(torch.zeros(rows, 3), torch.device("cpu")), torch.float32)
+        generator = torch.Generator().manual_seed(rows)
+        x = torch.randn(rows, 48, generator=generator)
+        t_emb = torch.randn(1, 8, generator=generator)
+        return model.blocks[0](x, t_emb, [(0, rows, 0)], rope, transformer_options={})
+
+    def h3_cut(block, name):
+        return minimax_h3._stock_mlp_cut if ".mlp." in name else None
+
+    def k5_call(model, rows):
+        side = math.isqrt(rows) + 1
+        freqs = model.rope_encode_3d(1, 2 * side, 2 * side, device="cpu", dtype=torch.float32)
+        generator = torch.Generator().manual_seed(rows)
+        x, text = (torch.randn(1, n, 32, generator=generator) for n in (rows, 5))
+        return model.visual_transformer_blocks[0](
+            x, text, torch.randn(1, 16, generator=generator), freqs=freqs[:, :rows],
+            transformer_options={})
+
+    def k5_cut(block, name):
+        if ".feed_forward." in name:
+            return kandinsky5._stock_cut(block.feed_forward)
+        if name.endswith((".self_attention.to_query", ".self_attention.to_key")):
+            return kandinsky5._stock_cut(block.self_attention)
+        return None
+
+    def bind_k5(model):
+        kandinsky5.Kandinsky5Adapter().inject_usp(model, InjectionContext(
+            topology_sp=2, usp_attention=attend))
+
+    def rows_seen(model, role, call, rows):
+        seen: dict[str, list[int]] = {}
+        hooks = [module.register_forward_pre_hook(
+                     lambda _module, args, name=name:
+                     seen.setdefault(name, []).append(args[0].shape[-2]))
+                 for name, module in model.named_modules()
+                 if isinstance(module, torch.nn.Linear) and role(name) in ("packed", "visual")]
+        try:
+            with torch.no_grad():
+                out = call(model, rows)
+        finally:
+            for hook in hooks:
+                hook.remove()
+        return out, seen
+
+    cases = (
+        ("MiniMax H3", h3, h3_model, minimax_h3.H3_SCALE_ROLES, "packed", h3_call, h3_cut,
+         minimax_h3.bind_h3_blocks, lambda model: model.blocks[0]),
+        ("Kandinsky 5", k5, _tiny_kandinsky, kandinsky5._SCALE_ROLES, "visual", k5_call, k5_cut,
+         bind_k5, lambda model: model.visual_transformer_blocks[0]),
+    )
+    switch = os.environ.pop(shared_scale.ENABLE_ENV, None)
+    try:
+        for family, module, build, role, stream, call, cut, bind, block_of in cases:
+            kernel = module.optimized_attention
+            module.optimized_attention = stock_kernel
+            try:
+                for rows in (8192, 8193, 120_001):
+                    model = build()
+                    stock, seen = rows_seen(model, role, call, rows)
+                    whole = torch.empty(rows, device="meta")
+                    assert seen, f"stock row pieces seam: {family} ran no Linear on its stream"
+                    for name, counts in seen.items():
+                        rule = cut(block_of(model), name)
+                        want = [rows] if rule is None else [part.numel() for part in rule(whole)]
+                        assert counts == want, (
+                            f"stock row pieces seam: {family} runs {name} on {counts} rows of "
+                            f"{rows}, where the sharded forward expects {want}. An NVFP4 layer "
+                            "takes one activation scale a piece, so the adapter must cut the "
+                            "whole stream where stock does")
+                    model = build()
+                    bind(model)
+                    for part in model.modules():
+                        if isinstance(part, torch.nn.Linear):
+                            part.layout_type = "TensorCoreNVFP4Layout"
+                    shared_scale.install(model, {"ulysses": 2}, family="canary",
+                                         reducers={"sp": lambda value: value})
+                    one_rank = scale_rows.stream((rows, rows), rank=0, world=1)
+                    with scale_rows.real_rows(role, {stream: one_rank}):
+                        ours, ours_seen = rows_seen(model, role, call, rows)
+                    assert ours_seen == seen, (
+                        f"stock row pieces seam: at {rows} rows the bound {family} layers see "
+                        f"{ours_seen} where stock's see {seen}")
+                    assert torch.equal(ours, stock), (
+                        f"stock row pieces seam: at {rows} rows the bound {family} block no "
+                        "longer returns stock's bits")
+            finally:
+                module.optimized_attention = kernel
+    finally:
+        if switch is not None:
+            os.environ[shared_scale.ENABLE_ENV] = switch
+
+    root = Path(comfy.model_base.__file__).resolve().parents[1]
+    found = _row_limit_sites(root, {contract.module for contract in REBOUND_METHOD_CONTRACTS})
+    assert ("comfy/ldm/kandinsky5/model.py", "FeedForward.forward") in found, (
+        "stock row pieces seam: the scan no longer sees stock's known row limit")
+    unknown = sorted(found - set(_ROW_LIMIT_SITES))
+    assert not unknown, (
+        f"stock row pieces seam: ComfyUI has a row limit or a fixed cut in {unknown}. If a "
+        "layer runs in pieces there, the family's adapter must cut the whole stream at the "
+        "same rows (adapters/scale_rows.stock_pieces); then add the place to _ROW_LIMIT_SITES")
+
+
+def _assert_flux_row_pieces_seam() -> None:
+    """Where stock's FLUX blocks run in pieces, which the sharded blocks repeat.
+
+    With background tokens dropped, ComfyUI 0.47.0 and later run the image
+    projection and MLP of a double block, and both projections of a single one,
+    over ``CHUNK_TOKENS`` rows at a time once the stream is longer, and rotate q
+    and k in the call that normalizes them. ``flux_pieces.py`` does the same with
+    the pieces of the whole stream. Pinned here, at 16,384 rows, one more, and a
+    long stream's, on the block layouts of Flux 1 and Flux 2: (a) each Linear of
+    a stock block sees the rows that rule gives, and all of them in one call
+    without the flag; (b) the bound block on one rank sees the same rows,
+    launches the fused norm at the same rows and returns the same bits, with
+    plain weights and under the shared activation scale; (c) the same in float16
+    with weights that overflow it, which stock limits at the end of both blocks,
+    and with an output patch that reads the image rows a double block names. An
+    older ComfyUI cuts nothing, and neither may the bound block.
+    """
+    import copy
+    from contextlib import nullcontext
+
+    import comfy.ops
+    import comfy.quant_ops
+    import torch
+    from comfy.ldm.flux import layers
+
+    from dgx_monarch.adapters import adaln_parity_blocks as parity
+    from dgx_monarch.adapters import quant_activation_scale as shared_scale
+    from dgx_monarch.adapters import scale_rows
+    from dgx_monarch.adapters.flux_family import FLUX_SCALE_ROLES
+
+    kitchen, width, words = comfy.quant_ops.ck, 16, 3
+    limit = getattr(layers, "CHUNK_TOKENS", None)
+
+    def attend(q, k, v, pe=None, mask=None, transformer_options=None, preferred_attention=None):
+        # Stands for the kernel, linear in the rows; it is told whether q and k came rotated.
+        q, k, v = (operand.take() for operand in (q, k, v))
+        out = q * 0.5 + k * 0.25 + v.mean(2, keepdim=True) + (pe is None)
+        return out.transpose(1, 2).flatten(2)
+
+    def model_of(layout):
+        options = {"mlp_ratio": 1.0, "operations": comfy.ops.disable_weight_init,
+                   "dtype": torch.float32, "device": "cpu", **layout}
+        model = torch.nn.Module()
+        model.double_blocks = torch.nn.ModuleList([layers.DoubleStreamBlock(width, 2, **options)])
+        model.single_blocks = torch.nn.ModuleList([layers.SingleStreamBlock(width, 2, **options)])
+        generator = torch.Generator().manual_seed(5)
+        with torch.no_grad():
+            for parameter in model.parameters():
+                parameter.copy_(torch.randn(parameter.shape, generator=generator) * 0.2)
+        return model.requires_grad_(False)
+
+    def overflowing(model):
+        """A float16 copy whose text stream and joint stream pass that type's range."""
+        model = copy.deepcopy(model).half()
+        for last in (model.double_blocks[0].txt_mlp[-1], model.single_blocks[0].linear2):
+            last.weight.mul_(80_000)
+        return model
+
+    def halve_image(attn, extra):
+        # The options of a single block name no image rows here.
+        first, stop = extra.get("img_slice", (0, attn.shape[1]))
+        return torch.cat((attn[:, :first], attn[:, first:stop] * 0.5, attn[:, stop:]), 1)
+
+    def bound_copy(model, shared):
+        model = copy.deepcopy(model)
+        if shared:
+            for part in model.modules():
+                if isinstance(part, torch.nn.Linear):
+                    part.layout_type = "TensorCoreNVFP4Layout"
+            shared_scale.install(model, {"ulysses": 2}, family="canary",
+                                 reducers={"sp": lambda value: value})
+        for block in (*model.double_blocks, *model.single_blocks):
+            assert parity.bind_flux_norm_parity(block), "flux row pieces seam: a block did not bind"
+        return model
+
+    def run(model, rows, given, bound):
+        """The three outputs, the rows each Linear on a stream saw, and the fused norm's."""
+        def scope(**counts):
+            if not bound:
+                return nullcontext()
+            return scale_rows.real_rows(FLUX_SCALE_ROLES, {
+                name: scale_rows.stream((count, count), rank=0, world=1)
+                for name, count in counts.items()})
+
+        def options(**counts):
+            return parity.with_norm_rows(dict(given), **counts) if bound else dict(given)
+
+        generator = torch.Generator().manual_seed(rows)
+        dtype = model.single_blocks[0].linear1.weight.dtype
+        x = torch.randn(1, rows, width, generator=generator).to(dtype)
+        vec = torch.randn(1, width, generator=generator).to(dtype)
+        mods = [layers.ModulationOut(*torch.randn(3, 1, 1, width, generator=generator).to(dtype))
+                for _ in range(5)]
+        turn = layers.EmbedND(width // 2, 10_000, [width // 2])(torch.arange(float(rows)).view(1, rows, 1))
+        (double,), (single,) = model.double_blocks, model.single_blocks
+        seen: dict[str, list[int]] = {}
+        launches: list[int] = []
+
+        def launch(value, *args, **kwargs):
+            launches.append(value.shape[1])
+            return adaln(value, *args, **kwargs)
+
+        hooks = [part.register_forward_pre_hook(
+                     lambda _module, args, name=name: seen.setdefault(name, []).append(args[0].shape[1]))
+                 for name, part in model.named_modules()
+                 if isinstance(part, torch.nn.Linear) and FLUX_SCALE_ROLES(name) is not None]
+        adaln, attention = kitchen.adaln, layers.attention
+        kitchen.adaln, layers.attention = launch, attend
+        try:
+            with torch.no_grad():
+                with scope(image=rows - words, text=words):
+                    img, txt = double(
+                        img=x[:, words:].clone(), txt=x[:, :words].clone(),
+                        vec=vec if double.modulation else (tuple(mods[:2]), tuple(mods[2:4])), pe=turn,
+                        transformer_options=options(img=rows - words, txt=words))
+                with scope(joint=rows):
+                    joint = single(x.clone(), vec=vec if single.modulation else mods[4], pe=turn,
+                                   transformer_options=options(joint=rows))
+        finally:
+            kitchen.adaln, layers.attention = adaln, attention
+            for hook in hooks:
+                hook.remove()
+        return (img, txt, joint), seen, launches
+
+    layouts = {"Flux 1": {}, "Flux 2": {"modulation": False, "mlp_silu_act": True}}
+    switch = os.environ.pop(shared_scale.ENABLE_ENV, None)
+    try:
+        for family, layout in layouts.items():
+            plain, cuts = model_of(layout), {"chunk_tokens": True}
+            for model, rows, given in (
+                    (plain, 16_384, cuts), (plain, 16_385, cuts), (plain, 40_001, cuts), (plain, 40_001, {}),
+                    (overflowing(plain), 40_001,
+                     {**cuts, "patches": {"attn1_output_patch": [halve_image]}})):
+                stock, seen, launches = run(model, rows, given, bound=False)
+                if model is not plain:
+                    assert all((out.abs() == 65_504).any() for out in stock[1:]), (
+                        f"flux row pieces seam: {family}'s blocks no longer end a float16 stream "
+                        "that overflows at 65504, as flux_pieces.py does")
+                streams = {name: {"image": rows - words, "text": words, "joint": rows}[
+                               FLUX_SCALE_ROLES(name)] for name in seen}
+                assert len(set(streams.values())) == 3, (
+                    f"flux row pieces seam: {family}'s blocks ran a stream's Linears nowhere: {streams}")
+                for name, counts in seen.items():
+                    held = streams[name]
+                    cut = ("chunk_tokens" in given and limit is not None and held > limit
+                           and not name.endswith("img_attn.proj"))
+                    want = [part.numel() for part in torch.empty(held, device="meta").split(
+                        limit if cut else held)]
+                    assert counts == want, (
+                        f"flux row pieces seam: {family} runs {name} on {counts} rows of {held}, "
+                        f"where the sharded blocks expect {want}. An NVFP4 layer takes one "
+                        "activation scale a piece, so flux_pieces.py must cut the whole stream "
+                        "where stock does")
+                for shared in (False, True):
+                    ours, ours_seen, ours_launches = run(
+                        bound_copy(model, shared), rows, given, bound=True)
+                    assert (ours_seen, ours_launches) == (seen, launches), (
+                        f"flux row pieces seam: at {rows} rows the bound {family} blocks run "
+                        f"{ours_seen} and the fused norm on {ours_launches} where stock's run "
+                        f"{seen} and {launches}")
+                    assert all(map(torch.equal, ours, stock)), (
+                        f"flux row pieces seam: at {rows} rows the bound {family} blocks no "
+                        "longer return stock's bits")
+    finally:
+        if switch is not None:
+            os.environ[shared_scale.ENABLE_ENV] = switch
+
+
+def _assert_managed_node_cleanup_seam() -> None:
+    """A comfy-managed Worker ends a sample as ComfyUI's executor ends a node.
+
+    Under DynamicVRAM the executor closes the allocation graph and drops the
+    prefetch queues, returns the cast buffers, marks every loaded model's pins
+    inactive and resets the watermarks, in the ``finally`` around each node.
+    ``comfy_ephemeral._release_managed_memory`` makes the same calls. ComfyUI
+    0.45 marks the pins inside ``reset_cast_buffers`` and later releases mark
+    them in the executor; the seam accepts exactly those two shapes, so a step
+    ComfyUI adds is seen here and not as memory a Worker keeps.
+    """
+    import ast
+    import textwrap
+
+    import comfy.model_management as mm
+    import comfy.model_prefetch
+
+    from dgx_monarch.actor import comfy_ephemeral
+
+    pins = 'model.model.dynamic_pins[model.load_device]["active"] = False'
+    loop = ast.unparse(ast.parse(
+        "for model in comfy.model_management.loaded_models():\n"
+        "    if model is not None and model.is_dynamic():\n"
+        f"        {pins}"))
+    calls = ["comfy.model_prefetch.cleanup_prefetch_queues()",
+             "comfy.model_management.reset_cast_buffers()",
+             "comfy_aimdo.model_vbar.vbars_reset_watermark_limits()"]
+
+    executor = ast.parse((Path(mm.__file__).resolve().parents[1] / "execution.py").read_text(encoding="utf-8"))
+    found = [[ast.unparse(step) for step in stmt.body
+              if not (isinstance(step, ast.If) and "comfy_aimdo.control.analyze()" in ast.unparse(step))]
+             for node in ast.walk(executor) if isinstance(node, ast.Try)
+             for stmt in node.finalbody if isinstance(stmt, ast.If)
+             and ast.unparse(stmt.test) == "comfy.memory_management.aimdo_enabled"]
+    assert len(found) == 1, (
+        "managed node clean-up seam: execution.py no longer has one clean-up under "
+        "comfy.memory_management.aimdo_enabled in the finally around a node")
+    reset = "".join(inspect.getsource(inspect.unwrap(mm.reset_cast_buffers)).split())
+    if found[0] == calls:
+        assert 'pin_state["active"]=False' in reset, (
+            "managed node clean-up seam: neither the executor nor reset_cast_buffers marks a "
+            "model's pins inactive after a node")
+    else:
+        assert found[0] == [*calls[:2], loop, calls[2]], (
+            f"managed node clean-up seam: the executor's steps after a node are now {found[0]}")
+
+    worker = ast.parse(textwrap.dedent(inspect.getsource(comfy_ephemeral._release_managed_memory))).body[0]
+    steps = [ast.unparse(step).replace("mm.", "comfy.model_management.") for step in worker.body
+             if isinstance(step, (ast.Expr, ast.For)) and not isinstance(getattr(step, "value", None), ast.Constant)]
+    assert steps == [*calls[:2], loop, calls[2]], (
+        f"managed node clean-up seam: the Worker's steps after a sample are {steps}")
+    for path in ("cleanup_prefetch_queues", "cleanup_malloc_graph"):
+        assert callable(getattr(comfy.model_prefetch, path, None)), (
+            f"managed node clean-up seam: comfy.model_prefetch.{path} is gone")
+
+
+def _assert_extra_model_folders_seam() -> None:
+    """A Worker searches the model folders ComfyUI's ``main.py`` adds.
+
+    ``main.apply_custom_paths`` reads ``extra_model_paths.yaml`` beside
+    ``main.py`` and then adds the model folders under ``output``. A Worker
+    never runs ``main.py``, so ``comfy_start.add_model_folders`` repeats both
+    with the same two functions. The loaders list names from the driver's
+    folders: a folder ComfyUI adds there and a Worker does not is a model the
+    user can pick and every Worker refuses.
+    """
+    import ast
+
+    import comfy.model_management as mm
+
+    from dgx_monarch.actor import comfy_start
+
+    main = ast.parse((Path(mm.__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8"))
+    functions = [node for node in main.body
+                 if isinstance(node, ast.FunctionDef) and node.name == "apply_custom_paths"]
+    assert len(functions) == 1, "extra model folders seam: main.py has no apply_custom_paths"
+    source = ast.unparse(functions[0])
+    assert (f"os.path.join(os.path.dirname(os.path.realpath(__file__)), '{comfy_start.EXTRA_PATHS_FILE}')"
+            in source), "extra model folders seam: main.py reads its yaml from another place"
+    added = [call for call in ast.walk(functions[0]) if isinstance(call, ast.Call)
+             and ast.unparse(call.func) == "folder_paths.add_model_folder_path"]
+    pairs = [tuple(ast.unparse(argument) for argument in call.args) for call in added]
+    assert pairs == [(repr(kind), f"os.path.join(folder_paths.get_output_directory(), {kind!r})")
+                     for kind in comfy_start.OUTPUT_MODEL_FOLDERS], (
+        f"extra model folders seam: main.py now adds {pairs}")
+    assert source.index("load_extra_path_config") < source.index("add_model_folder_path"), (
+        "extra model folders seam: main.py adds the output folders before it reads the yaml")
+
+
+def _assert_ltx_noise_mask_nodes_seam() -> None:
+    """The loader's LTX price finds a noise mask by ComfyUI's own node and input names.
+
+    ``ltx25_noise_mask`` walks from a sampler's latent back to its canvas. A renamed node
+    or input, or a new LTX node that takes a latent and returns one, would end that walk
+    early, and the timestep rows a painted mask makes every rank hold would go uncounted.
+    ``ltx25_cfg_pair`` walks from the CFG guider back to the two texts in the same way, and
+    past a renamed node it would count one clip where a rank holds two.
+    """
+    import nodes
+    import torch
+    from comfy.model_detection import detect_unet_config
+    from comfy_extras import (
+        nodes_custom_sampler,
+        nodes_images,
+        nodes_logic,
+        nodes_lt,
+        nodes_lt_audio,
+        nodes_lt_keyframes,
+        nodes_lt_upsampler,
+        nodes_mask,
+        nodes_post_processing,
+    )
+
+    from dgx_monarch import ltx25_activation, ltx25_cfg_pair, ltx25_noise_mask
+
+    def inputs_of(cls) -> dict:
+        found: dict = {}
+        for section in cls.INPUT_TYPES().values():
+            if isinstance(section, dict):
+                found.update({name: spec[0] if isinstance(spec, tuple) else spec for name, spec in section.items()})
+        return found
+
+    known = dict(nodes.NODE_CLASS_MAPPINGS)
+    ltx_nodes = {}
+    for module in (nodes_custom_sampler, nodes_images, nodes_logic, nodes_lt, nodes_lt_audio,
+                   nodes_lt_keyframes, nodes_lt_upsampler, nodes_mask, nodes_post_processing):
+        for cls in vars(module).values():
+            if inspect.isclass(cls) and cls.__module__ == module.__name__ and "define_schema" in vars(cls):
+                name = cls.define_schema().node_id
+                known[name] = cls
+                if module in (nodes_lt, nodes_lt_keyframes, nodes_lt_upsampler):
+                    ltx_nodes[name] = cls
+
+    for name, latent in ltx25_noise_mask.LTX_LATENT_INPUTS.items():
+        assert name in known, f"ltx noise mask nodes seam: ComfyUI has no {name}"
+        assert inputs_of(known[name]).get(latent) == "LATENT", (
+            f"ltx noise mask nodes seam: {name} takes no latent on {latent!r}, but {inputs_of(known[name])}")
+    for name in ("KSampler", "KSamplerAdvanced", "SamplerCustom", "SamplerCustomAdvanced"):
+        assert inputs_of(known[name]).get("latent_image") == "LATENT", (
+            f"ltx noise mask nodes seam: {name} takes no latent_image")
+    for name, cls in ltx_nodes.items():
+        if "LATENT" in inputs_of(cls).values() and "LATENT" in cls.RETURN_TYPES:
+            assert name in ltx25_noise_mask.LTX_LATENT_INPUTS, (
+                f"ltx noise mask nodes seam: {name} takes a latent and returns one, and the walk does not know it")
+        elif "LATENT" in cls.RETURN_TYPES:
+            assert name in ltx25_activation.LTX_VIDEO_CANVAS_CLASSES, (
+                f"ltx noise mask nodes seam: {name} is a canvas the price misses")
+    for name in ltx25_noise_mask.LTX_EVEN_MASK_SOURCES:
+        assert name in known and not {"MASK", "IMAGE"} & set(inputs_of(known[name]).values()), (
+            f"ltx noise mask nodes seam: {name} no longer makes its plane from numbers alone")
+    for name, prefix in ltx25_noise_mask.LTX_EVEN_MASK_KEEPERS.items():
+        assert name in known and any(key.startswith(prefix) for key in inputs_of(known[name])), (
+            f"ltx noise mask nodes seam: {name} reads no input that starts with {prefix!r}")
+    for name in ltx25_noise_mask._SWITCHES:
+        assert {"switch", "on_true", "on_false"} <= set(inputs_of(known[name])), (
+            f"ltx noise mask nodes seam: {name} has other inputs")
+    for name, wanted in {"SetLatentNoiseMask": {"mask"}, "VAEEncodeForInpaint": {"mask"},
+                         "LTXVImgToVideoInplace": {"bypass"},
+                         "LTXVAddGuide": {"iclora_parameters"}, "LTXVAddLatentGuide": {"guiding_latent"},
+                         "GetICLoRAParameters": {"iclora_model"}, "LoraLoaderModelOnly": {"lora_name"},
+                         "CLIPTextEncode": {"text", "clip"}, "ConditioningZeroOut": {"conditioning"},
+                         "KSamplerSelect": {"sampler_name"}}.items():
+        assert wanted <= set(inputs_of(known[name])), (
+            f"ltx noise mask nodes seam: {name} lacks {wanted}, it has {inputs_of(known[name])}")
+    for name in ltx25_cfg_pair.LTX_PAIR_NODES:
+        taken, returned = inputs_of(known[name]), known[name].RETURN_TYPES
+        assert taken.get("positive") == taken.get("negative") == "CONDITIONING" == returned[0] == returned[1], (
+            f"ltx noise mask nodes seam: {name} no longer takes and returns the prompt and the negative")
+    for name in (*ltx25_cfg_pair.LTX_TEXT_LOADERS, *ltx25_cfg_pair.LTX_CLIP_KEEPERS):
+        assert name in known, f"ltx noise mask nodes seam: ComfyUI has no {name}"
+    # What ends the walk: a set mask and a freeze replace the mask before them, and the upsampler drops it.
+    painted = torch.ones(1, 1, 8, 8)
+    painted[..., :4] = 0
+    latent = {"samples": torch.zeros(1, 128, 2, 4, 4), "noise_mask": painted}
+    frozen = nodes_lt_keyframes.LTXVFreezeLatent.execute(latent).result[0]["noise_mask"]
+    assert bool((frozen == frozen.flatten()[0]).all()), (
+        "ltx noise mask nodes seam: Freeze Latent no longer writes an even mask")
+    replaced = known["SetLatentNoiseMask"]().set_mask(latent, torch.zeros(1, 8, 8))[0]["noise_mask"]
+    assert not replaced.any(), "ltx noise mask nodes seam: SetLatentNoiseMask no longer replaces the mask"
+    assert 'pop("noise_mask"' in inspect.getsource(nodes_lt_upsampler), (
+        "ltx noise mask nodes seam: the latent upsampler no longer drops the mask")
+    assert "audio_adaln_single.linear.weight" in inspect.getsource(detect_unet_config), (
+        "ltx noise mask nodes seam: ComfyUI tells LTX 2.3 from LTXV by another key now")
+    assert "reference_downscale_factor" in inspect.getsource(nodes_lt), (
+        "ltx noise mask nodes seam: an IC-LoRA states its guide's reduction under another key now")
 
 
 SEAMS: tuple[tuple[str, Callable[[], None]], ...] = (
@@ -5692,6 +9642,36 @@ SEAMS: tuple[tuple[str, Callable[[], None]], ...] = (
     ("lora shape-changing set", _assert_lora_shape_changing_set_seam),
     ("dynamic prompt asymmetry", _assert_dynamic_prompt_asymmetry_seam),
     ("weight-only linear dispatch", _assert_weight_only_linear_dispatch_seam),
+    ("minimax h3 context windows", _assert_minimax_h3_context_windows_seam),
+    ("lazy switch", _assert_lazy_switch_seam),
+    ("pair-scoped text conds", _assert_pair_scoped_text_conds_seam),
+    ("ltx stock-row parity", _assert_ltx_stock_row_parity_seam),
+    ("inference mode branches", _assert_inference_mode_branches_seam),
+    ("minimax h3 image forward", _assert_minimax_h3_image_forward_seam),
+    ("minimax h3 image layout", _assert_minimax_h3_image_layout_seam),
+    ("minimax h3 image head", _assert_minimax_h3_image_head_seam),
+    ("minimax h3 image build", _assert_minimax_h3_image_build_seam),
+    ("minimax h3 image sampling", _assert_minimax_h3_image_sampling_seam),
+    ("minimax h3 image conditioning", _assert_minimax_h3_image_conditioning_seam),
+    ("minimax h3 image row calls", _assert_minimax_h3_image_row_calls_seam),
+    ("copy-free drop", _assert_copy_free_drop_seam),
+    ("whole load condition", _assert_whole_load_condition_seam),
+    ("per-node pool reset", _assert_per_node_pool_reset_seam),
+    ("ephemeral model release", _assert_ephemeral_model_release_seam),
+    ("minimax h3 packed total", _assert_minimax_h3_packed_total_seam),
+    ("driver spend wraps", _assert_driver_spend_wraps_seam),
+    ("adaptive-step samplers", _assert_adaptive_step_samplers_seam),
+    ("held encoder mark", _assert_held_encoder_mark_seam),
+    ("cfg pad row stamp", _assert_cfg_pad_row_stamp_seam),
+    ("kandinsky cfg crop", _assert_kandinsky_cfg_crop_seam),
+    ("kandinsky projections", _assert_kandinsky_projections_seam),
+    ("minimax h3 masked rows", _assert_minimax_h3_masked_rows_seam),
+    ("pin load base", _assert_pin_load_base_seam),
+    ("stock row pieces", _assert_stock_row_pieces_seam),
+    ("managed node clean-up", _assert_managed_node_cleanup_seam),
+    ("extra model folders", _assert_extra_model_folders_seam),
+    ("flux row pieces", _assert_flux_row_pieces_seam),
+    ("ltx noise mask nodes", _assert_ltx_noise_mask_nodes_seam),
 )
 
 
@@ -5700,13 +9680,38 @@ def main() -> None:
     _ensure_repo()
     if not SEAMS:
         raise SystemExit("comfy seam contract suite is vacuous")
+    # A broken seam stops nothing: every seam runs, each broken one prints its
+    # traceback where it breaks, and the run ends naming them all, raised
+    # from the first. A seam that broke partway can leave state behind, so
+    # read the first broken seam first: a later one may follow from it.
+    broken: list[tuple[str, Exception]] = []
+    skipped: list[tuple[str, str]] = []
+    passed = 0
     for name, check in SEAMS:
         try:
             check()
+        except _SeamSkipped as exc:
+            skipped.append((name, str(exc)))
+            print(f"seam skipped: {name} ({exc})", flush=True)
+            continue
         except Exception as exc:
-            raise RuntimeError(f"comfy seam contract broken: {name}") from exc
-        print(f"seam ok: {name}")
-    print(f"comfy seam behavioral contracts green: {len(SEAMS)} seams")
+            broken.append((name, exc))
+            print(f"seam BROKEN: {name}", flush=True)
+            traceback.print_exc()
+            sys.stderr.flush()
+            continue
+        passed += 1
+        print(f"seam ok: {name}", flush=True)
+    if broken:
+        names = ", ".join(name for name, _exc in broken)
+        skip_suffix = f", {len(skipped)} skipped" if skipped else ""
+        raise RuntimeError(
+            f"comfy seam contract broken ({len(broken)} of {len(SEAMS)} seams{skip_suffix}): {names}"
+        ) from broken[0][1]
+    if skipped:
+        print(f"comfy seam behavioral contracts green: {passed} passed, {len(skipped)} skipped ({len(SEAMS)} seams)")
+    else:
+        print(f"comfy seam behavioral contracts green: {passed} seams")
 
 
 if __name__ == "__main__":

@@ -120,6 +120,75 @@ def test_replaced_staging_is_removed_even_before_its_review_expires(operations, 
     assert hosts.discards == [("alpha", [old]), ("beta", [old])]
 
 
+def test_staging_made_for_another_host_list_is_never_marked_removed(operations, hosts, monkeypatch):
+    first = review(operations)
+    old = first["adapter_plan"]["token"]
+    expire(operations, first)
+    swapped = ClusterConfig(hosts=(HostConfig("alpha", "tcp://192.0.2.1:26600"),
+                                   HostConfig("gamma", "tcp://192.0.2.3:26600")), python_bin=sys.executable)
+    monkeypatch.setattr(management, "load_cluster_config", lambda path: swapped)
+    second = review(operations)
+    # Only the host list the staging was made on holds it, so the new list is never asked and nothing is marked.
+    assert hosts.discards == [] and "staging_discard" not in operations.store.get("operations", first["id"])
+    assert second["adapter_plan"]["staging_cleanup"] == [{"token": old, "state": "other_hosts", "hosts": []}]
+    expire(operations, second)
+    monkeypatch.setattr(management, "load_cluster_config", lambda path: CLUSTER)
+    third = review(operations)
+    # Back on its own host list, the old staging is removed; the swapped list's own staging waits for its hosts.
+    assert hosts.discards == [("alpha", [old]), ("beta", [old])]
+    assert operations.store.get("operations", first["id"])["staging_discard"]["state"] == "removed"
+    assert [row["state"] for row in third["adapter_plan"]["staging_cleanup"]] == ["removed", "other_hosts"]
+
+
+def test_staging_under_another_ssh_user_on_a_host_of_the_same_name_is_never_marked_removed(operations, hosts,
+                                                                                         monkeypatch):
+    # Staging lives in the SSH user's home: another user on the same host name is another home, never asked.
+    first = review(operations)
+    old = first["adapter_plan"]["token"]
+    expire(operations, first)
+    other_user = ClusterConfig(hosts=(HostConfig("alpha", "tcp://192.0.2.1:26600"),
+                                      HostConfig("beta", "tcp://192.0.2.2:26600", ssh_user="render")),
+                               python_bin=sys.executable)
+    monkeypatch.setattr(management, "load_cluster_config", lambda path: other_user)
+    second = review(operations)
+    assert hosts.discards == [] and "staging_discard" not in operations.store.get("operations", first["id"])
+    assert second["adapter_plan"]["staging_cleanup"] == [{"token": old, "state": "other_hosts", "hosts": []}]
+
+
+SAME_MACHINES = {
+    "interpreter": ClusterConfig(hosts=CLUSTER.hosts, python_bin="/usr/bin/python3"),
+    "worker address": ClusterConfig(hosts=(HostConfig("alpha", "tcp://192.0.2.1:26600"),
+                                           HostConfig("beta", "tcp://192.0.2.9:26600")), python_bin=sys.executable),
+    "host order": ClusterConfig(hosts=tuple(reversed(CLUSTER.hosts)), python_bin=sys.executable),
+}
+
+
+@pytest.mark.parametrize("change", sorted(SAME_MACHINES))
+def test_staging_on_the_same_machines_is_removed_after_another_setting_changed(operations, hosts, monkeypatch,
+                                                                              change):
+    # Staging sits under the SSH user's home on each host, so only the SSH name and user decide who holds it.
+    first = review(operations)
+    old = first["adapter_plan"]["token"]
+    expire(operations, first)
+    monkeypatch.setattr(management, "load_cluster_config", lambda path: SAME_MACHINES[change])
+    second = review(operations)
+    assert sorted(hosts.discards) == [("alpha", [old]), ("beta", [old])]
+    assert second["adapter_plan"]["staging_cleanup"][0]["state"] == "removed"
+    assert operations.store.get("operations", first["id"])["staging_discard"]["state"] == "removed"
+
+
+def test_a_review_without_a_staging_host_record_matches_its_whole_fleet(operations, hosts, monkeypatch):
+    # A review written before staging_hosts was recorded keeps the stricter match it was made with.
+    first = review(operations)
+    plan = {key: value for key, value in first["adapter_plan"].items() if key != "staging_hosts"}
+    operations.store.update("operations", first["id"], {"adapter_plan": plan})
+    expire(operations, first)
+    monkeypatch.setattr(management, "load_cluster_config", lambda path: SAME_MACHINES["interpreter"])
+    second = review(operations)
+    assert hosts.discards == []
+    assert second["adapter_plan"]["staging_cleanup"] == [{"token": plan["token"], "state": "other_hosts", "hosts": []}]
+
+
 def test_an_unknown_removal_is_retried_at_the_next_review(operations, hosts):
     first = review(operations)
     expire(operations, first)
@@ -150,6 +219,43 @@ def test_applied_or_operator_staging_is_never_removed(operations, hosts, monkeyp
     expire(operations, supplied)
     review(operations)
     assert hosts.discards == []
+
+
+@pytest.mark.parametrize("action", ["sol-install", "sol-smoke"])
+def test_a_review_without_idle_maintenance_is_refused_before_it_stages_anything(operations, hosts, action):
+    blocked = operations.preview({"action": action})
+    assert blocked["available"] is False
+    assert "idle-maintenance authority is required" in blocked["reason"] and "idle_maintenance on" in blocked["reason"]
+    assert hosts.calls == [] and hosts.discards == []
+
+
+def test_an_apply_refused_before_any_change_releases_its_staging(operations, hosts):
+    import asyncio
+
+    first = review(operations)
+    token = first["adapter_plan"]["token"]
+    hosts.broken.add(token)
+
+    async def consume():
+        accepted = operations.apply(first["id"], {"digest": first["digest"], "confirmed": True, "idempotency_key": "sol"})
+        await asyncio.gather(*operations.tasks)
+        return operations.store.get("operations", accepted["id"])
+    result = asyncio.run(consume())
+    assert result["state"] == "failed" and "apply" not in {action for _, action, _ in hosts.calls}
+    assert result["receipt"]["refusal"] == {"code": "sol_plan", "message": (
+        "The staged Sol plan could not be read back on host 1 in cluster.toml order (plan changed); no package was applied.")}
+    review(operations)
+    assert hosts.discards == [("alpha", [token]), ("beta", [token])]
+
+
+def test_staging_of_an_apply_that_is_no_longer_listed_is_kept(operations, hosts):
+    """Only the newest operations are read, so an apply can be missing from them while its review still names it."""
+    used, unused = review(operations), review(operations, allow_change=["cuda-python"])
+    operations.store.update("operations", used["id"], {"consumed_by": "an apply that is not listed"})
+    expire(operations, used)
+    expire(operations, unused)
+    documents = management_sol.sol_reviews(operations.store)
+    assert management_sol.abandoned_tokens(documents, timestamp()) == [unused["adapter_plan"]["token"]]
 
 
 def test_incomplete_studio_staging_is_removed_at_the_next_review(operations, hosts, monkeypatch):

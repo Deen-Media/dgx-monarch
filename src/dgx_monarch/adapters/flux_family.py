@@ -22,7 +22,8 @@ from __future__ import annotations
 import torch
 
 from ..log import get_logger
-from ..refusal import RefusalClass, refusal
+from . import scale_rows
+from .adaln_parity_blocks import bind_blocks, bind_flux_norm_parity, with_norm_rows
 from .attention_patches import assert_usp_attention_patches_safe
 from .base import (
     Adapter,
@@ -33,6 +34,7 @@ from .base import (
     sp_rank,
     usp_options,
 )
+from .chroma_cfg_pad import _chroma_cfg_pad_trim
 from .chroma_text import full_row_text_projections
 from .flux_shared import (  # Other adapters import _control_span_overlap from here.
     PAD_FIDELITY_PROBE,
@@ -40,58 +42,26 @@ from .flux_shared import (  # Other adapters import _control_span_overlap from h
     _control_span_overlap,
     _family_drop_rows,
     _family_shard,
+    refuse_effective_mask,
 )
 from .usp_sequence_order import joint_double_options
 
 log = get_logger(__name__)
 
-
-def _chroma_cfg_pad_trim(context: torch.Tensor, attention_mask):
-    """Undo the cfg2 equalizer's trailing text pad and joint-key bias.
-
-    `equalize_cond_lengths` (actor/sampling.py, rule "pad+mask") zero-pads
-    each prompt's context to one length (the longest, aligned so the joint key
-    count is a multiple of 8) and attaches an additive bias over the joint
-    [text, image] keys: 0 on real text rows and every image key, the dtype
-    minimum on pad rows. Each row's bias is a real-then-pad prefix, so its zero
-    count is the row's real length. Trimming context to that length and
-    dropping the bias hands stock's forward exactly the unpadded, maskless
-    tensors a one-GPU call for that cond builds.
-
-    A mask with a nonzero image column, or a text zone that is not a clean
-    prefix, is not this construction (a conditioning that ships its own
-    attention_mask skips the equalizer, sampling.py "already ships its own")
-    and is returned unchanged. A batch whose rows disagree on the real length
-    cannot be trimmed to one shape and is refused.
-    """
-    if attention_mask is None:
-        return context, None
-    text_len = context.shape[1]
-    bias = attention_mask.reshape(attention_mask.shape[0], -1)
-    if bias.shape[-1] < text_len:
-        return context, attention_mask
-    text_zone, image_zone = bias[:, :text_len], bias[:, text_len:]
-    if image_zone.numel() and bool((image_zone != 0).any()):
-        return context, attention_mask
-    real = text_zone == 0
-    lengths = real.sum(dim=1)
-    is_prefix = real == (
-        torch.arange(text_len, device=real.device).unsqueeze(0) < lengths.unsqueeze(1)
-    )
-    if not bool(is_prefix.all()):
-        return context, attention_mask
-    rows = int(lengths[0])
-    if bool((lengths != rows).any()):
-        raise UnsupportedModelError(refusal(
-            RefusalClass.PHYSICS,
-            "chroma: this cfg-parallel rank's batch holds more than one real text "
-            "length after the trailing pad is removed, so no single trim reproduces "
-            "stock's unpadded call for every row. Use one prompt length across the "
-            "image batch, or a non-cfg topology.",
-        ))
-    if rows == text_len:
-        return context, None
-    return context[:, :rows], None
+# Which flux-layout block Linears read which sharded stream (Chroma, Flux,
+# Flux2, LongCat, and Hunyuan's identically named blocks). The img_mod,
+# txt_mod and single-block modulation Linears read the per-batch vector. A
+# header with a gated MLP (Ovis) builds the MLP as gate_proj, up_proj and
+# down_proj in place of its numbered layers (comfy's ``yak_mlp``).
+FLUX_SCALE_ROLES = scale_rows.by_pattern([
+    (r"double_blocks\.\d+\.(img_attn\.(qkv|proj)|img_mlp\.(\d+|gate_proj|up_proj|down_proj))",
+     "image"),
+    (r"double_blocks\.\d+\.(txt_attn\.(qkv|proj)|txt_mlp\.(\d+|gate_proj|up_proj|down_proj))",
+     "text"),
+    (r"single_blocks\.\d+\.(linear1|linear2)", "joint"),
+    # The modulation reads the per-batch vector, never a shard (scale_rows.by_pattern).
+    (r"double_blocks\.\d+\.(img_mod|txt_mod)\.lin|single_blocks\.\d+\.modulation\.lin", None),
+])
 
 
 class ChromaAdapter(Adapter):
@@ -115,13 +85,7 @@ class ChromaAdapter(Adapter):
                              control=None, transformer_options={}, attn_mask=None, **kwargs):
             assert_usp_attention_patches_safe(transformer_options, family)
             if attn_mask is not None and not _mask_is_noop(attn_mask):
-                raise UnsupportedModelError(refusal(
-                    RefusalClass.PHYSICS,
-                    "chroma: this render carries an effective attention mask, which "
-                    "the sharded USP attention kernel cannot apply. Use cfg2 when the "
-                    "graph batches cond and uncond, or a one-GPU local run "
-                    "(mode=local, gpus_per_host=1; docs/MODELS.md).",
-                ))
+                refuse_effective_mask(family)  # the request scan's backstop
 
             from comfy.ldm.flux.layers import timestep_embedding
 
@@ -154,12 +118,15 @@ class ChromaAdapter(Adapter):
             # Each rank contributes [txt_local, img_local] to the gathered
             # sequence, so the pad rows of both segments are named in that
             # order. The set is fixed in the override when it is built.
-            usp_opts = joint_double_options(transformer_options, attn, _family_drop_rows(
+            usp_opts = with_norm_rows(joint_double_options(transformer_options, attn, _family_drop_rows(
                 pad_vouched, [(txt_orig_len, txt.shape[1]), (img_orig_len, img.shape[1])]),
-                ctx, txt.shape[1], img.shape[1])
+                ctx, txt.shape[1], img.shape[1]), txt=txt_orig_len, img=img_orig_len)
             blocks_replace = patches_replace.get("dit", {})
             usp_opts["total_blocks"] = len(self.double_blocks)
             usp_opts["block_type"] = "double"
+            # The same pad rows stay out of the shared nvfp4 activation scale.
+            double_streams = {"text": scale_rows.stream((txt_orig_len, txt.shape[1])),
+                              "image": scale_rows.stream((img_orig_len, img.shape[1]))}
             for i, block in enumerate(self.double_blocks):
                 usp_opts["block_index"] = i
                 if i in self.skip_mmdit:
@@ -168,7 +135,9 @@ class ChromaAdapter(Adapter):
                     self.get_modulations(mod_vectors, "double_img", idx=i),
                     self.get_modulations(mod_vectors, "double_txt", idx=i),
                 )
-                with full_row_text_projections(block, txt_orig_len, img_orig_len, pure_ulysses=pure_ulysses):
+                with full_row_text_projections(block, txt_orig_len, img_orig_len,
+                                               pure_ulysses=pure_ulysses), \
+                        scale_rows.real_rows(FLUX_SCALE_ROLES, double_streams):
                     if ("double_block", i) in blocks_replace:
                         def block_wrap(args, block=block):
                             out_img, out_txt = block(img=args["img"], txt=args["txt"], vec=args["vec"],
@@ -212,30 +181,32 @@ class ChromaAdapter(Adapter):
             # sequence, in an options dict of its own (one dict cannot carry two
             # drop sets). img_slice keeps stock's [txt, img] split of the full
             # stream (chroma/model.py), though the block tensors are shards.
-            single_opts = usp_options(transformer_options, attn, drop_rows=_family_drop_rows(
-                pad_vouched, [(joint_orig_len, img.shape[1])]))
+            single_opts = with_norm_rows(usp_options(transformer_options, attn, drop_rows=_family_drop_rows(
+                pad_vouched, [(joint_orig_len, img.shape[1])])), joint=joint_orig_len)
             single_opts["img_slice"] = [txt_len_full, joint_orig_len]
             single_opts["total_blocks"] = len(self.single_blocks)
             single_opts["block_type"] = "single"
+            joint = scale_rows.stream((joint_orig_len, img.shape[1]))
             for i, block in enumerate(self.single_blocks):
                 single_opts["block_index"] = i
                 if i in self.skip_dit:
                     continue
                 single_mod = self.get_modulations(mod_vectors, "single", idx=i)
-                if ("single_block", i) in blocks_replace:
-                    def block_wrap(args, block=block):
-                        return {"img": block(args["img"], vec=args["vec"], pe=args["pe"],
-                                             attn_mask=args.get("attn_mask"),
-                                             transformer_options=args.get("transformer_options"))}
+                with scale_rows.real_rows(FLUX_SCALE_ROLES, {"joint": joint}):
+                    if ("single_block", i) in blocks_replace:
+                        def block_wrap(args, block=block):
+                            return {"img": block(args["img"], vec=args["vec"], pe=args["pe"],
+                                                 attn_mask=args.get("attn_mask"),
+                                                 transformer_options=args.get("transformer_options"))}
 
-                    out = blocks_replace[("single_block", i)](
-                        {"img": img, "vec": single_mod, "pe": pe_single,
-                         "attn_mask": attn_mask, "transformer_options": single_opts},
-                        {"original_block": block_wrap})
-                    img = out["img"]
-                else:
-                    img = block(img, vec=single_mod, pe=pe_single, attn_mask=attn_mask,
-                                transformer_options=single_opts)
+                        out = blocks_replace[("single_block", i)](
+                            {"img": img, "vec": single_mod, "pe": pe_single,
+                             "attn_mask": attn_mask, "transformer_options": single_opts},
+                            {"original_block": block_wrap})
+                        img = out["img"]
+                    else:
+                        img = block(img, vec=single_mod, pe=pe_single, attn_mask=attn_mask,
+                                    transformer_options=single_opts)
 
                 if control is not None:
                     control_o = control.get("output")
@@ -259,10 +230,10 @@ class ChromaAdapter(Adapter):
             return img
 
         self.bind(diffusion_model, "forward_orig", usp_forward_orig)
-        log.info(
-            "chroma USP injected: %d double + %d single blocks, sp=%d",
-            len(diffusion_model.double_blocks), len(diffusion_model.single_blocks), ctx.topology_sp,
-        )
+        bind_blocks((*diffusion_model.double_blocks, *diffusion_model.single_blocks),
+                    bind_flux_norm_parity, family)
+        log.info("chroma USP injected: %d double + %d single blocks, sp=%d",
+                 len(diffusion_model.double_blocks), len(diffusion_model.single_blocks), ctx.topology_sp)
 
     def inject_cfg_pad_forward(self, diffusion_model) -> None:
         """Remove the CFG equalizer's padding and mask before stock attention.
@@ -303,12 +274,13 @@ class FluxAdapter(Adapter):
     model_base_classes = ("Flux",)
     # The single exact model_base type this adapter (or a subclass) binds.
     exact_model_base = "Flux"
-    # Flux's blocks honor an additive attention mask over the joint keys
-    # (comfy.ldm.flux.math.attention mask kwarg), so asymmetric cfg-parallel
-    # prompts get pad + key mask. On Chroma that mask moved the call to another
-    # SDPA kernel than stock's unmasked one. Distilled dev/schnell
-    # run cfg 1.0 and skip cfg-parallel rows in the auto table anyway.
-    cfg_cond_padding = "pad+mask"
+    # An unequal prompt pair is not padded: each cfg rank runs its own
+    # conditioning (cfg_dispatch), as one GPU does. A pad would need a mask over
+    # the joint keys, which picks another SDPA kernel than stock's unmasked call
+    # and has no columns for the reference latents Flux._forward appends.
+    # Inherited by flux2, whose text positions are row numbers, and by longcat,
+    # whose image positions start at the text's row count.
+    cfg_cond_padding = "none"
     usp_pad_exclusion_probe = PAD_FIDELITY_PROBE   # inherited by flux2, longcat
 
     def matches(self, base_model) -> bool:
@@ -350,17 +322,11 @@ class FluxAdapter(Adapter):
                     f"{family}: reference latents use the 'index_timestep_zero' method, "
                     "which modulates global [start, end) token spans; those spans do not "
                     "survive sequence sharding. Set the reference method (FluxKontext"
-                    "MultiReferenceLatentMethod) to 'offset' or 'index', or run on a cfg2 or single topology."
+                    "MultiReferenceLatentMethod) to 'offset' or 'index', or run on a cfg2 or single "
+                    "topology (mode=local with gpus_per_host=1)."
                 )
             if attn_mask is not None and not _mask_is_noop(attn_mask):
-                # Only this sharded forward refuses: cfg-parallel and single run
-                # the stock forward, which honors the mask (the pad+mask cond
-                # rule this adapter declares).
-                raise UnsupportedModelError(
-                    f"{family}: this render carries an attention mask, which the "
-                    "sharded USP attention kernel cannot apply. Run masked "
-                    "workflows on a cfg2 or single topology (docs/MODELS.md)."
-                )
+                refuse_effective_mask(family)  # the request scan's backstop
             if img.ndim != 3 or txt.ndim != 3:
                 raise ValueError("Input img and txt tensors must have 3 dimensions.")
 
@@ -404,9 +370,9 @@ class FluxAdapter(Adapter):
             else:
                 pe_double = None
             # Pads sit in rank-major [txt_local, img_local]; pure Ulysses restores stock order.
-            usp_opts = joint_double_options(transformer_options, attn, _family_drop_rows(
+            usp_opts = with_norm_rows(joint_double_options(transformer_options, attn, _family_drop_rows(
                 pad_vouched, [(txt_orig_len, txt.shape[1]), (img_orig_len, img.shape[1])]),
-                ctx, txt.shape[1], img.shape[1])
+                ctx, txt.shape[1], img.shape[1]), txt=txt_orig_len, img=img_orig_len)
 
             vec_orig = vec
             if self.params.global_modulation:
@@ -421,23 +387,27 @@ class FluxAdapter(Adapter):
             usp_opts["block_type"] = "double"
             rows = img.shape[1]
             row0 = sp_rank() * rows
+            # The same pad rows stay out of the shared nvfp4 activation scale.
+            double_streams = {"text": scale_rows.stream((txt_orig_len, txt.shape[1])),
+                              "image": scale_rows.stream((img_orig_len, rows))}
             for i, block in enumerate(self.double_blocks):
                 usp_opts["block_index"] = i
-                if ("double_block", i) in blocks_replace:
-                    def block_wrap(args, block=block):
-                        out_img, out_txt = block(img=args["img"], txt=args["txt"], vec=args["vec"],
-                                                 pe=args["pe"], attn_mask=args.get("attn_mask"),
-                                                 transformer_options=args.get("transformer_options"))
-                        return {"img": out_img, "txt": out_txt}
+                with scale_rows.real_rows(FLUX_SCALE_ROLES, double_streams):
+                    if ("double_block", i) in blocks_replace:
+                        def block_wrap(args, block=block):
+                            out_img, out_txt = block(img=args["img"], txt=args["txt"], vec=args["vec"],
+                                                     pe=args["pe"], attn_mask=args.get("attn_mask"),
+                                                     transformer_options=args.get("transformer_options"))
+                            return {"img": out_img, "txt": out_txt}
 
-                    out = blocks_replace[("double_block", i)](
-                        {"img": img, "txt": txt, "vec": vec, "pe": pe_double,
-                         "attn_mask": attn_mask, "transformer_options": usp_opts},
-                        {"original_block": block_wrap})
-                    img, txt = out["img"], out["txt"]
-                else:
-                    img, txt = block(img=img, txt=txt, vec=vec, pe=pe_double,
-                                     attn_mask=attn_mask, transformer_options=usp_opts)
+                        out = blocks_replace[("double_block", i)](
+                            {"img": img, "txt": txt, "vec": vec, "pe": pe_double,
+                             "attn_mask": attn_mask, "transformer_options": usp_opts},
+                            {"original_block": block_wrap})
+                        img, txt = out["img"], out["txt"]
+                    else:
+                        img, txt = block(img=img, txt=txt, vec=vec, pe=pe_double,
+                                         attn_mask=attn_mask, transformer_options=usp_opts)
 
                 if control is not None:  # ControlNet
                     control_i = control.get("input")
@@ -480,29 +450,31 @@ class FluxAdapter(Adapter):
 
             # As in ChromaAdapter: the pads are a tail, in options of their
             # own, and img_slice keeps stock's full-stream [txt, img] split.
-            single_opts = usp_options(transformer_options, attn, drop_rows=_family_drop_rows(
-                pad_vouched, [(joint_orig_len, img.shape[1])]))
+            single_opts = with_norm_rows(usp_options(transformer_options, attn, drop_rows=_family_drop_rows(
+                pad_vouched, [(joint_orig_len, img.shape[1])])), joint=joint_orig_len)
             single_opts["img_slice"] = [txt_len_full, joint_orig_len]
             single_opts["total_blocks"] = len(self.single_blocks)
             single_opts["block_type"] = "single"
             rows = img.shape[1]
             row0 = sp_rank() * rows
+            joint = scale_rows.stream((joint_orig_len, rows))
             for i, block in enumerate(self.single_blocks):
                 single_opts["block_index"] = i
-                if ("single_block", i) in blocks_replace:
-                    def block_wrap(args, block=block):
-                        return {"img": block(args["img"], vec=args["vec"], pe=args["pe"],
-                                             attn_mask=args.get("attn_mask"),
-                                             transformer_options=args.get("transformer_options"))}
+                with scale_rows.real_rows(FLUX_SCALE_ROLES, {"joint": joint}):
+                    if ("single_block", i) in blocks_replace:
+                        def block_wrap(args, block=block):
+                            return {"img": block(args["img"], vec=args["vec"], pe=args["pe"],
+                                                 attn_mask=args.get("attn_mask"),
+                                                 transformer_options=args.get("transformer_options"))}
 
-                    out = blocks_replace[("single_block", i)](
-                        {"img": img, "vec": single_vec, "pe": pe_single,
-                         "attn_mask": attn_mask, "transformer_options": single_opts},
-                        {"original_block": block_wrap})
-                    img = out["img"]
-                else:
-                    img = block(img, vec=single_vec, pe=pe_single, attn_mask=attn_mask,
-                                transformer_options=single_opts)
+                        out = blocks_replace[("single_block", i)](
+                            {"img": img, "vec": single_vec, "pe": pe_single,
+                             "attn_mask": attn_mask, "transformer_options": single_opts},
+                            {"original_block": block_wrap})
+                        img = out["img"]
+                    else:
+                        img = block(img, vec=single_vec, pe=pe_single, attn_mask=attn_mask,
+                                    transformer_options=single_opts)
 
                 if control is not None:  # ControlNet
                     control_o = control.get("output")
@@ -521,25 +493,20 @@ class FluxAdapter(Adapter):
             return img
 
         self.bind(diffusion_model, "forward_orig", usp_forward_orig)
-        log.info(
-            "%s USP injected: %d double + %d single blocks, sp=%d",
-            self.family, len(diffusion_model.double_blocks),
-            len(diffusion_model.single_blocks), ctx.topology_sp,
-        )
+        bind_blocks((*diffusion_model.double_blocks, *diffusion_model.single_blocks),
+                    bind_flux_norm_parity, family)
+        log.info("%s USP injected: %d double + %d single blocks, sp=%d", self.family,
+                 len(diffusion_model.double_blocks), len(diffusion_model.single_blocks), ctx.topology_sp)
 
 
 class Flux2Adapter(FluxAdapter):
     """Flux2 (~32B): the same stock forward. global_modulation and txt_norm
     are per-batch/per-token branches the parent forward mirrors inline. Split
-    out only for the exact-type bind and the cond-padding rule."""
+    out only for the exact-type bind."""
 
     family = "flux2"
     model_base_classes = ("Flux2",)
     exact_model_base = "Flux2"
-    # comfy front-pads a flux2 text cond shorter than 512 tokens to 512
-    # (model_base.Flux2.extra_conds), so cond+uncond concat for cfg-parallel
-    # needs zero-pad only, no key mask.
-    cfg_cond_padding = "pad"
 
 
 class LongCatAdapter(FluxAdapter):
@@ -551,4 +518,3 @@ class LongCatAdapter(FluxAdapter):
     family = "longcat"
     model_base_classes = ("LongCatImage",)
     exact_model_base = "LongCatImage"
-    cfg_cond_padding = "pad+mask"

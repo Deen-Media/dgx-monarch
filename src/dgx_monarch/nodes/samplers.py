@@ -6,11 +6,18 @@ cluster is a node swap, not a rebuild.
 """
 from __future__ import annotations
 
+import math
+import threading
+
 from ..accuracy_waiver import STAMPED_RESULT_KEY
+from ..adapters.flux_views import conditioning_carries_views, request_carries_views
+from ..cfg_pair import text_rows_differ, text_rows_equal
 from ..constants import GUIDER_TYPE, MODEL_TYPE, NODE_CATEGORY
+from ..custom_guidance import check_dual_schedule, forces_negative
 from ..mesh import ensure_live
 from ..sampling_contract import custom_schedule_steps
-from ..topology import topology_from_preset
+from ..topology import PRESETS, topology_from_preset
+from . import cfg_pair_notice, expander_prompt, requeue_price
 from .common import (
     ModelSpec,
     RenderPipeline,
@@ -21,11 +28,19 @@ from .common import (
 )
 from .consent_waiver import validate_inherited_stamps
 from .latent_outputs import clone_latent_samples, is_direct_nested_tensor
-from .render_preflight import krea2_ref_preflight_summary, sampler_latent
+from .reference_preflight import sequence_split_refused
+from .refusal_lead import lead_with_refusal
+from .render_preflight import (
+    CFG_PAIR_DIFFERS_METADATA_KEY,
+    CFG_PAIR_SEQUENCE_REFUSED_METADATA_KEY,
+    krea2_ref_preflight_summary,
+    sampler_latent,
+)
 from .sampler_wire import (  # noqa: F401  # Public samplers API.
     _aggregate_render_outputs,
     _canonical_noise_for_wire,
     _module_source_path,
+    custom_sampler_for_wire,
 )
 
 
@@ -80,15 +95,18 @@ class DGXMonarchKSampler:
                 "latent_image": ("LATENT",),
                 "denoise": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01}),
             },
-            "hidden": {"unique_id": "UNIQUE_ID"},
+            "hidden": {"unique_id": "UNIQUE_ID", "prompt": "PROMPT"},
         }
 
     RETURN_TYPES = ("LATENT",)
     FUNCTION = "sample"
     CATEGORY = NODE_CATEGORY
 
+    @lead_with_refusal
     def sample(self, model: ModelSpec, seed, steps, cfg, sampler_name, scheduler,
-               positive, negative, latent_image, denoise=1.0, unique_id=None):
+               positive, negative, latent_image, denoise=1.0, unique_id=None, prompt=None):
+        expander_prompt.refuse_dead_expander(prompt)
+        requeue_price.price_cached_loader(model, prompt)
         request = {
             "kind": "ksampler",
             "positive": conditioning_for_wire(positive),
@@ -100,9 +118,14 @@ class DGXMonarchKSampler:
             "scheduler": scheduler,
             "denoise": float(denoise),
             "_dgxm_krea2_ref_preflight": krea2_ref_preflight_summary(positive, negative),
+            cfg_pair_notice.REQUEST_KEY: text_rows_equal(positive, negative),
         }
-        out = run_render(model, request, sampler_latent(latent_image, sampler_name),
-                         cfg_value=float(cfg), steps_hint=int(steps))
+        out = run_render(model, request, sampler_latent(
+            latent_image, sampler_name, text_rows_differ(positive, negative),
+            conditioning_carries_views(positive, negative),
+            sequence_split_refused(model, positive, negative),
+            calls={"positive": positive, "negative": negative}, cfg_value=float(cfg)),
+            cfg_value=float(cfg), steps_hint=int(steps))
         out.pop("_dgxm_denoised", None)
         return _sampler_result(out)
 
@@ -131,7 +154,7 @@ class DGXMonarchKSamplerPipeline:
                 "latent_image": ("LATENT",),
                 "denoise": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01}),
             },
-            "hidden": {"unique_id": "UNIQUE_ID"},
+            "hidden": {"unique_id": "UNIQUE_ID", "prompt": "PROMPT"},
         }
 
     RETURN_TYPES = ("LATENT",)
@@ -170,12 +193,19 @@ class DGXMonarchKSamplerPipeline:
                 "DGXMonarchKSamplerPipeline: seeds must be integers in 0..2^64-1")
         return parsed
 
+    @lead_with_refusal
     def sample(self, model: ModelSpec, seeds, steps, cfg, sampler_name, scheduler,
-               positive, negative, latent_image, denoise=1.0, unique_id=None):
+               positive, negative, latent_image, denoise=1.0, unique_id=None, prompt=None):
+        expander_prompt.refuse_dead_expander(prompt)
+        requeue_price.price_cached_loader(model, prompt)
         validate_inherited_stamps(latent_image)
         # Tag once: the first-use check, the first render and every pushed
         # render resolve the same topology from it.
-        latent_image = sampler_latent(latent_image, sampler_name)
+        latent_image = sampler_latent(
+            latent_image, sampler_name, text_rows_differ(positive, negative),
+            conditioning_carries_views(positive, negative),
+            sequence_split_refused(model, positive, negative),
+            calls={"positive": positive, "negative": negative}, cfg_value=float(cfg))
         from .. import adoption_evidence
 
         adoption_evidence.require_inactive_context("DGXMonarchKSamplerPipeline")
@@ -197,11 +227,13 @@ class DGXMonarchKSamplerPipeline:
         except Exception:
             bar = None
         counter = {"n": 0}
+        bar_lock = threading.Lock()
 
         def on_step(_msg):
-            if bar is not None:
-                counter["n"] += 1
-                bar.update_absolute(min(counter["n"], total), total)
+            with bar_lock:
+                counter["n"] = min(counter["n"] + 1, total)
+                if bar is not None:
+                    bar.update_absolute(counter["n"], total)
 
         depth = int(getattr(model.mesh, "pipeline_depth", 1) or 1)
         if not 1 <= depth <= 8:
@@ -218,6 +250,7 @@ class DGXMonarchKSamplerPipeline:
                 "scheduler": scheduler,
                 "denoise": float(denoise),
                 "_dgxm_krea2_ref_preflight": ref_summary,
+                cfg_pair_notice.REQUEST_KEY: text_rows_equal(positive, negative),
             }
 
         # Render the first seed through the normal sequential path when this
@@ -241,9 +274,10 @@ class DGXMonarchKSamplerPipeline:
             if remaining and auto_gate_required(
                     model, "ksampler", latent_image, float(cfg)):
                 depth = 1
-            if bar is not None:
-                counter["n"] = steps
-                bar.update_absolute(counter["n"], total)
+            with bar_lock:
+                counter["n"] = max(counter["n"], min(steps, total))
+                if bar is not None:
+                    bar.update_absolute(counter["n"], total)
 
         pipe = RenderPipeline(depth=depth, on_step=on_step)
         for seed in remaining:
@@ -276,16 +310,19 @@ class DGXMonarchKSamplerAdvanced:
                 "end_at_step": ("INT", {"default": 10000, "min": 0, "max": 10000}),
                 "return_with_leftover_noise": (["disable", "enable"],),
             },
-            "hidden": {"unique_id": "UNIQUE_ID"},
+            "hidden": {"unique_id": "UNIQUE_ID", "prompt": "PROMPT"},
         }
 
     RETURN_TYPES = ("LATENT",)
     FUNCTION = "sample"
     CATEGORY = NODE_CATEGORY
 
+    @lead_with_refusal
     def sample(self, model: ModelSpec, add_noise, noise_seed, steps, cfg, sampler_name, scheduler,
                positive, negative, latent_image, start_at_step, end_at_step,
-               return_with_leftover_noise, unique_id=None):
+               return_with_leftover_noise, unique_id=None, prompt=None):
+        expander_prompt.refuse_dead_expander(prompt)
+        requeue_price.price_cached_loader(model, prompt)
         request = {
             "kind": "ksampler_advanced",
             "positive": conditioning_for_wire(positive),
@@ -303,9 +340,14 @@ class DGXMonarchKSamplerAdvanced:
                 "return_with_leftover_noise": return_with_leftover_noise == "enable",
             },
             "_dgxm_krea2_ref_preflight": krea2_ref_preflight_summary(positive, negative),
+            cfg_pair_notice.REQUEST_KEY: text_rows_equal(positive, negative),
         }
-        out = run_render(model, request, sampler_latent(latent_image, sampler_name),
-                         cfg_value=float(cfg), steps_hint=int(steps))
+        out = run_render(model, request, sampler_latent(
+            latent_image, sampler_name, text_rows_differ(positive, negative),
+            conditioning_carries_views(positive, negative),
+            sequence_split_refused(model, positive, negative),
+            calls={"positive": positive, "negative": negative}, cfg_value=float(cfg)),
+            cfg_value=float(cfg), steps_hint=int(steps))
         out.pop("_dgxm_denoised", None)
         return _sampler_result(out)
 
@@ -331,6 +373,7 @@ class DGXMonarchBasicScheduler:
     FUNCTION = "get_sigmas"
     CATEGORY = NODE_CATEGORY
 
+    @lead_with_refusal
     def get_sigmas(self, model: ModelSpec, scheduler, steps, denoise):
         mesh = model.mesh
         if mesh.topology_preset == "auto":
@@ -339,27 +382,35 @@ class DGXMonarchBasicScheduler:
                 "auto picks one at the first render, after the sigmas are needed. "
                 "Set topology to a preset such as ring2, uly2 or cfg2."
             )
+        from .. import restart_reattach
+        from ..delivery_faults import WorkerDeliveryError
+        from . import gate_quarantine_scope, recycle_drain, sigma_load
         from .abandoned_heal import heal_before_eager_setup
+        from .render_session import active_render_session, mutation_render_session
 
+        sigma_load.validate_inputs(scheduler, steps, denoise)
+        gate_quarantine_scope.restore_for_sigmas(model)
+        inherited = active_render_session() is not None
         handle = heal_before_eager_setup(
             ensure_live(mesh.handle), site="the BasicScheduler", respawn=ensure_live)
-        topo = topology_from_preset(mesh.topology_preset, handle.world)
-        from .. import mesh_setup
-        from .render_session import mutation_render_session
 
-        with mutation_render_session(handle):
-            setup_token = mesh_setup.ensure_request_setup(
-                handle, topo, mesh.attention, mesh.sync_ulysses,
-                mesh.worker_args)
-            results = handle.call_all(
-                "compute_sigmas", model.request_dict(), scheduler, int(steps),
-                float(denoise), timeout_s=1800,
-                **mesh_setup.token_kwargs(setup_token))
-        # Under dm-cfg2 the non-leader rank returns an empty schedule (it holds
-        # no conditional checkpoint), and call_all results are not guaranteed
-        # rank-ordered, so take the first populated schedule rather than [0].
-        populated = [r for r in results if r is not None and r.numel() > 0]
-        return (populated[0] if populated else results[0],)
+        def sigmas_on(handle):
+            topo = topology_from_preset(mesh.topology_preset, handle.world)
+            with mutation_render_session(handle):
+                return (sigma_load.compute(handle, model, topo, scheduler, steps, denoise),)
+
+        def respawn(old):  # what the old fleet held went with its processes
+            recycle_drain.drop_residency_memos()
+            return ensure_live(old)
+
+        try:
+            return sigmas_on(handle)
+        except WorkerDeliveryError as exc:
+            if inherited:
+                raise
+            # Every Worker loop restarted under this mesh (#47): as at the UNET Loader's eager load.
+            fresh = restart_reattach.heal(handle, exc, respawn=respawn).handle
+            return restart_reattach.retry_after_heal(lambda: sigmas_on(fresh), exc)
 
 
 class DGXMonarchSamplerCustom:
@@ -385,7 +436,7 @@ class DGXMonarchSamplerCustom:
                 "sigmas": ("SIGMAS",),
                 "latent_image": ("LATENT",),
             },
-            "hidden": {"unique_id": "UNIQUE_ID"},
+            "hidden": {"unique_id": "UNIQUE_ID", "prompt": "PROMPT"},
         }
 
     RETURN_TYPES = ("LATENT", "LATENT")
@@ -393,24 +444,41 @@ class DGXMonarchSamplerCustom:
     FUNCTION = "sample"
     CATEGORY = NODE_CATEGORY
 
-    def sample(self, noise, guider, sampler, sigmas, latent_image, unique_id=None):
+    @lead_with_refusal
+    def sample(self, noise, guider, sampler, sigmas, latent_image, unique_id=None, prompt=None):
         model: ModelSpec = guider["model"]
-        # A SAMPLER object carries no name, so the render stays untagged and
-        # auto keeps the CFG-1 skip; any inherited tag is dropped.
-        latent = sampler_latent(latent_image, None)
-        wire_noise = _canonical_noise_for_wire(noise)
-        schedule_steps = custom_schedule_steps(sigmas)
-
+        expander_prompt.refuse_dead_expander(prompt)
         request = {
             "kind": "custom",
-            "guider": guider["spec"],
+            "guider": guider.get("spec"),
             "uncond_model": guider.get("uncond_model"),
+            "sampler_object": sampler,
+            "sigmas": sigmas,
+        }
+        preset = getattr(getattr(model, "mesh", None), "topology_preset", "auto")
+        check_dual_schedule(request, int(PRESETS.get(preset, {}).get("cfg", 1)))
+        requeue_price.price_cached_loader(model, prompt, guider.get("uncond_model"))
+        spec = guider["spec"]
+        schedule_steps = custom_schedule_steps(sigmas)
+        sampler = custom_sampler_for_wire(sampler)
+        custom_pass = (schedule_steps > 0 and spec.get("kind") == "cfg"
+                       and math.isclose(float(spec.get("cfg", 0.)), 1.) and forces_negative(sampler))
+        latent = sampler_latent(latent_image, None, bool(guider.get(CFG_PAIR_DIFFERS_METADATA_KEY)),
+                                request_carries_views({"guider": guider["spec"]}),
+                                bool(guider.get(CFG_PAIR_SEQUENCE_REFUSED_METADATA_KEY)),
+                                calls=spec, cfg_value=guider.get("cfg"), custom_pass=custom_pass)
+        wire_noise = _canonical_noise_for_wire(noise)
+
+        request.update({
             "sampler_object": sampler,
             "sigmas": sigmas.detach().cpu(),
             "noise_seed": int(getattr(noise, "seed", 0) or 0),
             "noise_object": wire_noise,
             "_dgxm_krea2_ref_preflight": guider.get("_dgxm_krea2_ref_preflight"),
-        }
+            # Read by the CFG guiders from their own pair; a dual-model guider
+            # runs two models, which one GPU never folds into one call.
+            cfg_pair_notice.REQUEST_KEY: bool(guider.get(cfg_pair_notice.REQUEST_KEY)),
+        })
         steps_hint = max(schedule_steps, 1)
         out = run_render(model, request, latent, cfg_value=guider.get("cfg"), steps_hint=steps_hint)
 

@@ -6,7 +6,6 @@ session, but independent sessions must not share those authorities.
 """
 from __future__ import annotations
 
-import os
 import threading
 import time
 from collections.abc import Iterator
@@ -14,16 +13,14 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-from .error_utils import (
-    prefer_error,
-    raise_with_distinct_cause,
-    reconcile_error,
-)
+from . import env_seconds
+from .dual_bake_lock import session_transition, timed_acquire
+from .error_utils import prefer_error, raise_with_distinct_cause, reconcile_error
 
-_DEFAULT_CLAIM_TIMEOUT_S = max(
-    0.0, float(os.environ.get("DGXM_RENDER_SESSION_TIMEOUT", "10")))
+CLAIM_TIMEOUT_ENV = "DGXM_RENDER_SESSION_TIMEOUT"
+_DEFAULT_CLAIM_TIMEOUT_S = 10.0  # read at use (env_seconds), so a bad value never stops node loading
 _HANDLE_STATE_ATTRIBUTE = "_dgxm_render_session_state"  # handle lifetime: owner state rides the MeshHandle
-_HANDLE_STATE_INIT = threading.Lock()
+_HANDLE_STATE_INIT = threading.RLock()
 
 
 class ConcurrentRenderSessionError(RuntimeError):
@@ -41,7 +38,7 @@ class _HandleSessionState:
         self.owner: object | None = None
 
 
-def _handle_state(handle: Any) -> _HandleSessionState | None:
+def _handle_state(handle: Any, guard: Any = None) -> _HandleSessionState | None:
     """Return owner state for a real handle; a test double gets None and no lock."""
     # Keep the mesh import lazy.
     from .mesh import MeshHandle
@@ -51,45 +48,43 @@ def _handle_state(handle: Any) -> _HandleSessionState | None:
     state = getattr(handle, _HANDLE_STATE_ATTRIBUTE, None)
     if state is not None:
         return state
-    with _HANDLE_STATE_INIT:
+    with guard.hold(_HANDLE_STATE_INIT) if guard else _HANDLE_STATE_INIT:
         state = getattr(handle, _HANDLE_STATE_ATTRIBUTE, None)
         if state is None:
-            state = _HandleSessionState(handle.lock)
-            setattr(handle, _HANDLE_STATE_ATTRIBUTE, state)
+            # A recursive initializer may publish while constructing the Condition.
+            state = vars(handle).setdefault(_HANDLE_STATE_ATTRIBUTE, _HandleSessionState(handle.lock))
+            if state is None:
+                raise ConcurrentRenderSessionError("mesh handle has invalid session state")
     return state
 
 
 def _publish_owner(state: _HandleSessionState, owner: object) -> None:
     """Small injection seam for proving interrupted owner publication."""
+    if state.owner is not None and state.owner is not owner:
+        raise ConcurrentRenderSessionError("render session owner changed during claim")
     state.owner = owner
 
 
 def _claim_owner(state: _HandleSessionState, owner: object,
                  timeout_s: float) -> bool:
-    # Condition.wait_for() only budgets the owner wait *after* its lock has
-    # been acquired. This condition shares MeshHandle.lock, so setup can hold
-    # that acquisition for minutes. Budget the acquisition itself so
-    # RenderSession(timeout_s=...) remains a real bound.
+    def available() -> bool:
+        return state.owner is None or state.owner is owner
+
+    # Acquisition and wait_for share one admission budget. A Condition
+    # reacquires its lock before returning, possibly after the wait expired.
     deadline = time.monotonic() + timeout_s
-    acquired = False
-    try:
-        acquired = state.condition.acquire(timeout=timeout_s)
+    with timed_acquire(state.condition, timeout_s) as acquired:
         if not acquired:
             return False
         remaining = max(0.0, deadline - time.monotonic())
-        available = state.condition.wait_for(
-            lambda: state.owner is None or state.owner is owner,
-            timeout=remaining,
-        )
-        if not available:
+        if timeout_s > 0 and remaining == 0:
+            return False
+        # wait_for(..., 0) can drop the lock and give a contender a second try.
+        ready = available() if timeout_s == 0 else state.condition.wait_for(available, timeout=remaining)
+        if not ready or (timeout_s > 0 and time.monotonic() >= deadline):
             return False
         _publish_owner(state, owner)
         return True
-    finally:
-        # Recover an interrupt after acquisition but before its return assignment.
-        owned = getattr(state.condition, "_is_owned", lambda: False)
-        if acquired or owned():
-            state.condition.release()
 
 
 def _clear_owner(state: _HandleSessionState, owner: object) -> None:
@@ -98,6 +93,13 @@ def _clear_owner(state: _HandleSessionState, owner: object) -> None:
         if state.owner is owner:
             state.owner = None
             state.condition.notify_all()
+
+
+def _require_live(handle: Any, state: _HandleSessionState, guard: Any) -> None:
+    with guard.hold(state.condition) if guard else state.condition:
+        if (getattr(handle, "defunct", False) or getattr(handle, "teardown_complete", False)
+                or getattr(handle, "replacement_blocked", None)):
+            raise RetiredRenderHandleError("mesh retired while claiming a render session")
 
 
 class RenderSession:
@@ -110,22 +112,23 @@ class RenderSession:
 
     def __init__(self, timeout_s: float | None = None):
         self._timeout_s = (
-            _DEFAULT_CLAIM_TIMEOUT_S if timeout_s is None
-            else max(0.0, float(timeout_s))
+            env_seconds.seconds(CLAIM_TIMEOUT_ENV, _DEFAULT_CLAIM_TIMEOUT_S) if timeout_s is None
+            else min(max(0.0, float(timeout_s)), threading.TIMEOUT_MAX)
         )
         self._owner = object()
-        self._state_lock = threading.Lock()
+        self._state_lock = threading.RLock()
+        self._transitioning = False
         self._handle_id: int | None = None
         self._handle_state: _HandleSessionState | None = None
         self._holds: set[object] = set()  # session lifetime: the sample leases this owner still holds
         self._closing = False
 
-    def bind(self, handle: Any) -> None:
-        state = _handle_state(handle)
+    def bind(self, handle: Any, *, guard: Any = None) -> None:
+        state = _handle_state(handle, guard)
         if state is None:
             return
         handle_id = id(handle)
-        with self._state_lock:
+        with session_transition(self, ConcurrentRenderSessionError, guard):
             if self._handle_state is not None:
                 if self._handle_id != handle_id:
                     raise ConcurrentRenderSessionError(
@@ -141,13 +144,7 @@ class RenderSession:
 
                 mesh_setup.require_not_dirty(
                     handle, "continue a render or residency session")
-                with state.condition:
-                    if (getattr(handle, "defunct", False)
-                            or getattr(handle, "teardown_complete", False)
-                            or getattr(handle, "replacement_blocked", None)):
-                        raise RetiredRenderHandleError(
-                            "mesh retired while claiming a render session"
-                        )
+                _require_live(handle, state, guard)
                 return
             claimed = False
             try:
@@ -155,7 +152,10 @@ class RenderSession:
                 self._handle_id = handle_id
                 self._handle_state = state
                 self._closing = False
-                claimed = _claim_owner(state, self._owner, self._timeout_s)
+                if guard:
+                    claimed = guard.claim(state, self._owner, self._timeout_s, _publish_owner)
+                else:
+                    claimed = _claim_owner(state, self._owner, self._timeout_s)
                 if not claimed:
                     raise ConcurrentRenderSessionError(
                         "another render session is active on this mesh handle; "
@@ -167,13 +167,7 @@ class RenderSession:
                 mesh_setup.require_not_dirty(
                     handle, "start a render or residency session")
                 # Supervision can retire a handle after ensure_live but before claim.
-                with state.condition:
-                    if (getattr(handle, "defunct", False)
-                            or getattr(handle, "teardown_complete", False)
-                            or getattr(handle, "replacement_blocked", None)):
-                        raise RetiredRenderHandleError(
-                            "mesh retired while claiming a render session"
-                        )
+                _require_live(handle, state, guard)
                 return
             except BaseException as primary:
                 # Retry a possibly interrupted clear; retain pairing if both fail.
@@ -199,23 +193,23 @@ class RenderSession:
                     raise_with_distinct_cause(winner, primary)
                 raise
 
-    def track(self, future: Any) -> None:
+    def track(self, future: Any, *, guard: Any = None) -> None:
         """Hold this session until a real setup-bound future finalizes."""
         from .mesh_lease import SetupBoundFuture
+        from .mesh_session_finalizer import SessionFinalizer
 
         if not isinstance(future, SetupBoundFuture):
             return
         # A SetupBoundFuture on a lightweight handle is a unit-test double; no
         # real setup/sample/descriptor authority exists to arbitrate.
-        if _handle_state(future.handle) is None:
+        if _handle_state(future.handle, guard) is None:
             return
         hold = object()
 
-        def finalized() -> None:
-            self._finish_hold(hold)
-
+        finalized = SessionFinalizer(self, hold)
+        insertion_started = False
         try:
-            with self._state_lock:
+            with session_transition(self, ConcurrentRenderSessionError, guard):
                 if (self._handle_state is None
                         or self._handle_id != id(future.handle)):
                     raise ConcurrentRenderSessionError(
@@ -223,10 +217,15 @@ class RenderSession:
                 if self._closing:
                     raise ConcurrentRenderSessionError(
                         "cannot add a sample future to a closing render session")
+                # A lost add return still needs pairing. Refusal before this
+                # point must not take either lock again for compensation.
+                insertion_started = True
                 self._holds.add(hold)
-            future.add_finalizer(finalized)
+            finalized.register(future, guard)
             return
         except BaseException as primary:
+            if not insertion_started:
+                raise
             # Registration deduplicates this exact callback identity on retry.
             with self._state_lock:
                 paired = hold in self._holds
@@ -325,7 +324,7 @@ class RenderSession:
             raise
 
     def _close_once(self) -> None:
-        with self._state_lock:
+        with session_transition(self, ConcurrentRenderSessionError):
             self._closing = True
             if not self._holds:
                 self._release_owner_locked()
@@ -411,7 +410,7 @@ def require_mutation_authority(
 
 
 def claim_render_session(
-    handle: Any, owned_session: RenderSession
+    handle: Any, owned_session: RenderSession, *, guard: Any = None
 ) -> tuple[RenderSession, bool]:
     """Bind the active shared session, or the caller-owned candidate.
 
@@ -428,7 +427,10 @@ def claim_render_session(
     owned = session is None
     if session is None:
         session = owned_session
-    session.bind(handle)
+    if guard:
+        session.bind(handle, guard=guard)
+    else:
+        session.bind(handle)
     return session, owned
 
 

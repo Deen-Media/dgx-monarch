@@ -5,6 +5,8 @@ from __future__ import annotations
 import inspect
 from typing import Any
 
+from .cli.private_group import ACCESS_LIST_SOURCE, has_access_list
+
 
 def validate_studio_resources(root: str, require_all: bool = True) -> dict[str, str]:
     """Read literal hashes, without importing or executing candidate Python code.
@@ -40,10 +42,15 @@ def validate_studio_resources(root: str, require_all: bool = True) -> dict[str, 
                     members = {entry.pw_name for entry in pwd.getpwall() if entry.pw_gid == before.st_gid} | set(group.gr_mem)
                 except KeyError as exc:
                     raise RuntimeError("unknown Studio resource group ownership") from exc
-                if members - {owner}:
+                # An access list's mask shows as the group bits: with one, a named entry
+                # may let another account write though the group is private.
+                if members - {owner} or has_access_list(descriptor):
                     raise RuntimeError("Studio resource is writable by another owner")
-            chunks = []
+            chunks, total = [], 0
             while chunk := os.read(descriptor, 1024 * 1024):
+                total += len(chunk)
+                if total > before.st_size:  # it grew: refuse now, never read on
+                    raise RuntimeError("Studio resource changed during validation")
                 chunks.append(chunk)
             after = os.fstat(descriptor)
         finally:
@@ -104,8 +111,12 @@ def validate_studio_resources(root: str, require_all: bool = True) -> dict[str, 
 
 
 def studio_resource_validation_source() -> str:
-    """Embed this fixed validator in isolated scripts, never candidate imports."""
-    return inspect.getsource(validate_studio_resources)
+    """Embed this fixed validator in isolated scripts, never candidate imports.
+
+    The text also defines ``has_access_list`` (cli/private_group), after the
+    validator, which calls it only when it runs.
+    """
+    return inspect.getsource(validate_studio_resources) + "\n\n" + ACCESS_LIST_SOURCE
 
 
 # The manifest rules validate_studio_resources applies, repeated here because that
@@ -114,6 +125,60 @@ _REQUIRED_RESOURCES = frozenset({"studio/data/parity.json", "studio/data/present
                                  "studio/data/workflows.json", "studio/static/index.html"})
 _ASSET_PATH = r"studio/static/assets/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\.(?:js|css)"
 _RESOURCE_LIMIT = 2048
+_RESOURCE_BYTES = 32 * 1024 * 1024  # the strict reader's per-file cap
+_MANIFEST_BYTES = 1024 * 1024  # packaged resource_hashes.py cap before parsing
+
+
+def _capped_read(entry: Any, name: str, limit: int) -> bytes:
+    """Read one packaged file up to ``limit`` bytes, refusing oversize or in-read growth."""
+    import os
+
+    chunks: list[bytes] = []
+    total = 0
+    with entry.open("rb") as handle:
+        fd: int | None = None
+        before: os.stat_result | None = None
+        try:
+            raw_fd = handle.fileno()
+            if isinstance(raw_fd, int):
+                fd = raw_fd
+                before = os.fstat(raw_fd)
+        except (AttributeError, OSError):
+            fd, before = None, None
+        if before is not None and before.st_size > limit:
+            raise RuntimeError(f"{name} is larger than {limit} bytes")
+        while True:
+            step = min(65536, limit - total + 1)
+            chunk = handle.read(step)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > limit:
+                raise RuntimeError(f"{name} is larger than {limit} bytes")
+            if before is not None and total > before.st_size:
+                raise RuntimeError(f"{name} changed during validation")
+            chunks.append(chunk)
+        if fd is not None and before is not None:
+            after = os.fstat(fd)
+            if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns) != (
+                before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns
+            ):
+                raise RuntimeError(f"{name} changed during validation")
+    return b"".join(chunks)
+
+
+def _capped_sha256(entry: Any, name: str) -> str:
+    """Hash one packaged file, refusing it once it passes ``_RESOURCE_BYTES``."""
+    import hashlib
+
+    digest, total = hashlib.sha256(), 0
+    with entry.open("rb") as handle:
+        while chunk := handle.read(min(1024 * 1024, _RESOURCE_BYTES - total + 1)):
+            total += len(chunk)
+            if total > _RESOURCE_BYTES:
+                raise RuntimeError(f"{name} is larger than {_RESOURCE_BYTES} bytes")
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def check_packaged_studio_resources(root: Any = None) -> dict[str, str]:
@@ -126,7 +191,6 @@ def check_packaged_studio_resources(root: Any = None) -> dict[str, str]:
     directory with the same layout.
     """
     import ast
-    import hashlib
     import re
     from importlib.resources import files
 
@@ -134,8 +198,9 @@ def check_packaged_studio_resources(root: Any = None) -> dict[str, str]:
     manifest = package.joinpath("studio", "resource_hashes.py")
     if not manifest.is_file():
         raise RuntimeError("the manifest studio/resource_hashes.py is missing")
+    raw_manifest = _capped_read(manifest, "studio/resource_hashes.py", min(_MANIFEST_BYTES, _RESOURCE_BYTES))
     try:
-        tree = ast.parse(manifest.read_text(encoding="utf-8"), filename="resource_hashes.py")
+        tree = ast.parse(raw_manifest.decode("utf-8"), filename="resource_hashes.py")
     except (SyntaxError, UnicodeError) as exc:
         raise RuntimeError("the manifest is not valid literal Python") from exc
     statements = [node for node in tree.body if not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
@@ -177,7 +242,7 @@ def check_packaged_studio_resources(root: Any = None) -> dict[str, str]:
         problems = [f"missing {name}" for name in missing[:5]] + [f"unexpected {name}" for name in extra[:5]]
         raise RuntimeError("the packaged files differ from the manifest: " + ", ".join(problems))
     changed = sorted(relative for relative in table
-                     if hashlib.sha256(package.joinpath(*relative.split("/")).read_bytes()).hexdigest() != table[relative])
+                     if _capped_sha256(package.joinpath(*relative.split("/")), relative) != table[relative])
     if changed:
         raise RuntimeError("these files differ from their manifest hash: " + ", ".join(changed[:5]))
     return table

@@ -39,17 +39,18 @@ selects a topology for the requested resolution and logs its choice. Without
 ## 2. Only some nodes move to the cluster
 
 DGX Monarch versions of model operations run on the mesh: the diffusion-model
-loader, LoRA loader, samplers, guiders, Model Sampling SD3, Skip Layer
-Guidance, and Basic Scheduler. Templates include the DGX Monarch shift and
-skip nodes where needed; the stock nodes cannot accept a mesh model. The CLIP
-loader, text encodes, empty latent, VAE decode, and save nodes remain in the
-ComfyUI process on both paths and have no cluster variant.
+loader, LoRA loader, samplers, guiders, Model Sampling SD3, Model Sampling
+AuraFlow, Model Sampling Discrete, ModelSamplingMiniMaxH3, MiniMax H3 Context Windows, Qwen Image 2.1
+Cache, Skip Layer Guidance, and Basic Scheduler. Templates include the DGX
+Monarch sampling and skip nodes where needed; the stock nodes cannot accept a mesh model. The
+CLIP loader, text encodes, empty latent, VAE decode, and save nodes remain in
+the ComfyUI process on both paths and have no cluster variant.
 
 On Queue, the driver reports each stock-node replacement by node id and whether
 Init is missing. The advice neither blocks the queue nor edits the graph.
 [TROUBLESHOOTING.md #63](TROUBLESHOOTING.md#63-a-toast-at-queue-time-says-the-workflow-is-missing-dgx-monarch-nodes)
 contains the replacement list, the three nodes with no one-for-one swap, and
-the one swap that carries a condition.
+the two swaps that carry a condition.
 
 ## 3. Open a template instead of building one
 
@@ -81,8 +82,15 @@ in `models/diffusion_models`, `clip_l.safetensors` and
 `dgx-monarch-ltx25-i2v-guide`; take theirs from `dgx-monarch-ltx25-t2v`.
 
 Templates carry placeholder filenames, not model downloads. Put the files in
-place and select them on the loader widgets before you queue. If a family is
-blocked, its Note says so and names the
+place and select them on the loader widgets before you queue. A loader keeps a
+name your ComfyUI does not list, and ComfyUI refuses the prompt until you
+select a file it has. The images, clips and music the input nodes name do come
+with the pack: at start it copies each one ComfyUI's input folder lacks and
+never replaces a file already there (set `DGXM_DEMO_INPUTS=off` to skip this);
+a demo file you delete comes back at the next start unless the switch is off.
+They are drawn shapes, a stick figure and a synthetic music loop, so a template
+opens and runs; load your own images, clips and music for real work. If a
+family is blocked, its Note says so and names the
 [TROUBLESHOOTING.md](TROUBLESHOOTING.md) entry that explains the hold; the Wan
 SCAIL Preview graph includes this warning.
 
@@ -167,13 +175,16 @@ SHA256
 For configured external model folders, hash the resolved files against the same
 values on both hosts. Guided setup's `--artifact` check only accepts files whose
 resolved paths remain inside ComfyUI; external folders and symlinks to them need
-this independent hash check, recorded separately from setup's receipt.
-A missing file can be downloaded to a new temporary file, checked, and
-then placed at its destination. A mismatch requires investigation, not an
-overwrite of the existing model or a new expected hash. Do not use the artifact
-tool's `--capture` option to validate a download: it records whatever bytes are
-present as the expected result. The three expected entries are also maintained
-in [artifacts.toml](../example_workflows/artifacts.toml).
+this independent hash check, recorded separately from setup's receipt. Name
+such folders in `extra_model_paths.yaml` in the ComfyUI folder of each host: a
+Worker reads that file, and not the driver's start flags
+([INSTALL](INSTALL.md)). A missing file can be downloaded to a new temporary
+file, checked, and then placed at its destination. A mismatch requires
+investigation, not an overwrite of the existing model or a new expected hash.
+Do not use the artifact tool's `--capture` option to validate a download: it
+records whatever bytes are present as the expected result. The three expected
+entries are also maintained in
+[artifacts.toml](../example_workflows/artifacts.toml).
 
 ### Workflow settings
 
@@ -321,12 +332,15 @@ do not establish a clean-machine installation.
 ## 5. Account for first-use identity gates
 
 The first render of a model, residency and LoRA combination runs an identity
-check if no current Gate result applies. Expect a wait of several minutes
-before an image appears. Later renders of the same combination reuse the
-stored result and skip that check. A final status other than `PASS`
-does not stop your render: the driver turns unverified memory optimizations (slab
-weights, low-RSS LoRAs) off and renders on the stock path. Under FSDP, which
-has no stock fallback, it refuses instead. [TROUBLESHOOTING.md
+check through a normal DGX Monarch sampler if no current Gate result applies
+(Fleet KSampler reuses an existing compatible `PASS` instead of running the
+check). Expect a wait of several minutes before an image appears. Later renders
+of the same combination reuse the stored result and skip that check. A final
+status other than `PASS` does not stop your render: the driver turns unverified
+memory optimizations (slab weights, low-RSS LoRAs) off and renders on the stock
+path. If a model with no LoRA does not fit that way and you accept the slab
+residency card, slab stays on and the status stays `INCONCLUSIVE`. Under FSDP,
+which has no stock fallback, the render refuses instead. [TROUBLESHOOTING.md
 #61](TROUBLESHOOTING.md#61-the-first-render-took-minutes-and-the-next-one-took-seconds)
 documents latency, notifications, and remediation.
 

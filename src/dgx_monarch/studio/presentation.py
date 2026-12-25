@@ -21,13 +21,13 @@ STATUS_COLORS = {
 }
 # The status token each Studio job state displays with. A job on its way to the
 # driver or running there reads as rendering; a cancel, asked for or done,
-# reads as degraded; a failure, or an outcome the companion cannot confirm,
-# reads as blocked.
+# reads as degraded; a failure, a prompt the driver lost, or an outcome the
+# companion cannot confirm, reads as blocked.
 JOB_STATUS = {
     **dict.fromkeys(("submitting", "accepted", "queued", "running"), "rendering"),
     **dict.fromkeys(("cancel_requested", "cancelled"), "degraded"),
     "succeeded": "ready",
-    **dict.fromkeys(("failed", "unknown"), "blocked"),
+    **dict.fromkeys(("failed", "lost", "unknown"), "blocked"),
 }
 UNITS: dict[str, dict[str, Any]] = {
     "GiB": {"precision": 1, "divisor": 1073741824, "source_unit": "bytes"},

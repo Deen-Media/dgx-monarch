@@ -67,6 +67,16 @@ export interface Job {
   created_at: number;
   updated_at?: number;
   idempotency_key?: string;
+  /** True for a job another ComfyUI client queued, which Studio imported and cannot retry. */
+  external?: boolean;
+  /**
+   * The job's one cancellation. A receipt with `deletion_requested` is a queue deletion on a
+   * driver without the prompt cancel route: it never says whether it removed anything.
+   */
+  cancellation?: {
+    receipt?: { cancelled?: boolean; deletion_requested?: boolean; [key: string]: unknown };
+    [key: string]: unknown;
+  } | null;
   submission: {
     requested?: Partial<Draft>;
     /**
@@ -86,6 +96,8 @@ export interface Job {
   /** The companion's own clock, like `server_time`, when it first saw the job running. */
   running_observed_at?: number | null;
   error?: { code?: string; message?: string; [key: string]: unknown } | null;
+  /** The files the job saved that Studio does not list, with the sentence that says so. */
+  skipped_outputs?: { count: number; message: string; [key: string]: unknown } | null;
   monarch?: {
     schema_version: number;
     event_count: number;
@@ -107,7 +119,8 @@ export interface RuntimeRender {
 }
 export interface Artifact {
   id: string;
-  job_id: string;
+  /** The job that made this output; an upload and a copy Send to edit made have none. */
+  job_id: string | null;
   kind: 'image' | 'video';
   filename: string;
   created_at: number;
@@ -229,6 +242,8 @@ export interface Snapshot {
   artifacts: Artifact[];
   operations: OperationRecord[];
   records: Records;
+  /** How many rows of a kind the lists above leave out; a kind listed in full has no entry. */
+  omitted?: Partial<Record<string, number>>;
   telemetry: Telemetry;
   driver: {
     state?: string;
@@ -254,13 +269,16 @@ export interface Catalog {
   loras?: CatalogLora[];
   object_info?: Record<string, { input?: { required?: Record<string, [unknown, NumberSchema?]> } }>;
 }
+/** Inspect a workflow into the draft; resolves with the notice a newly loaded one set, if any. */
 export type InspectWorkflow = (
   workflow: Workflow,
   name: string,
   preserveValues?: boolean,
   /** The bundled workflow id the select shows once this inspection applies. */
   templateId?: string,
-) => Promise<void>;
+  /** The operation a newly loaded workflow takes when it supports it, in place of the draft's. */
+  operation?: string,
+) => Promise<string | void>;
 export type ChangeDraft = (changes: Partial<Draft>) => void;
 export type ReuseArtifact = (artifact: Artifact, operation?: string) => Promise<void>;
 export type SaveRecord = (

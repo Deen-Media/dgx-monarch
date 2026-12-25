@@ -15,6 +15,10 @@ from dgx_monarch import TORCHMONARCH_PIN
 from dgx_monarch.cli import setup_config_io, setup_probe, setup_probe_script
 from dgx_monarch.config import ClusterConfig, HostConfig
 
+# The setup probe asks the user manager whether it runs and about the Worker
+# unit; these tests get the answer of a machine with none, never this machine's own.
+pytestmark = pytest.mark.usefixtures("no_user_manager")
+
 
 def _payload(*, artifact_hash: str = "a" * 64) -> dict[str, object]:
     return {
@@ -87,8 +91,8 @@ def test_artifact_paths_are_bounded_and_deduplicated():
 
 def test_probe_contacts_exact_candidates_once_and_public_rows_are_sanitized():
     hosts = (
-        HostConfig("secret-spark-a", "tcp://10.20.30.40:26600"),
-        HostConfig("secret-spark-b", "tcp://10.20.30.41:26600"),
+        HostConfig("secret-spark-a", "tcp://198.51.100.40:26600"),
+        HostConfig("secret-spark-b", "tcp://198.51.100.41:26600"),
     )
     config = ClusterConfig(
         hosts=hosts,
@@ -112,17 +116,17 @@ def test_probe_contacts_exact_candidates_once_and_public_rows_are_sanitized():
     assert [probe.ordinal for probe in probes] == [1, 2]
     assert all(probe.reachable for probe in probes)
     public = json.dumps([probe.as_dict() for probe in probes], sort_keys=True)
-    for secret in ("secret-spark", "10.20.30", "/home/operator", "secret stderr"):
+    for secret in ("secret-spark", "198.51.100", "/home/operator", "secret stderr"):
         assert secret not in public
     assert probes[0].model_fingerprint == probes[1].model_fingerprint
 
 
 def test_transport_exception_and_malformed_output_collapse_to_stable_failures():
-    host = HostConfig("secret-node", "tcp://10.0.0.8:26600")
+    host = HostConfig("secret-node", "tcp://192.0.2.8:26600")
     config = ClusterConfig(hosts=(host,))
 
     def unavailable(*_args, **_kwargs):
-        raise OSError("ssh to secret-node at 10.0.0.8 failed")
+        raise OSError("ssh to secret-node at 192.0.2.8 failed")
 
     failed = setup_probe.probe_hosts(config, runner=unavailable)[0]
     assert failed.failure == "transport_unavailable"
@@ -203,6 +207,36 @@ def test_artifact_comparison_requires_every_host_and_exact_size_hash():
     assert same.sha256 == "a" * 64
 
 
+def _with_artifact(ordinal: int = 1, **row) -> setup_probe.HostProbe:
+    raw = _payload()
+    raw["artifacts"] = [{**raw["artifacts"][0], **row}]
+    return setup_probe.parse_probe_output(setup_probe._MARKER + json.dumps(raw), ordinal, 1)
+
+
+def test_an_unreadable_artifact_keeps_every_other_fact_of_its_host():
+    unread = _with_artifact(2, size=None, sha256=None)
+
+    assert unread.failure is None and unread.reachable is True
+    assert unread.torch_version == "2.8.0+cu128" and unread.link_layers == ("Ethernet",)
+    row = setup_probe.compare_artifacts((_with_artifact(), unread), 1)[0]
+    assert (row.state, row.present_hosts, row.distinct_hashes, row.sha256) == ("unreadable", 2, 1, None)
+    blockers, _warnings = setup_config_io.setup_readiness(
+        probes=(_with_artifact(), unread), expected_gpus=(1, 1), artifacts=(row,), fabric_profile="generic-roce",
+        install_service=False, start_workers=False, verify=False, transport_security="trusted_fabric",
+    )
+    assert blockers == ["artifact_1_unreadable"]
+
+    absent = _with_artifact(3, exists=False, regular=False, size=None, sha256=None)
+    assert setup_probe.compare_artifacts((unread, absent), 1)[0].state == "missing"
+
+
+@pytest.mark.parametrize("row", [
+    {"size": None}, {"sha256": None}, {"size": None, "sha256": "not a hash"}, {"exists": False}, {"regular": False},
+])
+def test_an_incoherent_artifact_row_still_refuses_the_reply(row: dict[str, object]):
+    assert _with_artifact(**row).failure == "invalid_response"
+
+
 def test_fabric_recommendation_recognizes_the_validated_dual_spark_cohort():
     probes = tuple(
         setup_probe.parse_probe_output(setup_probe._MARKER + json.dumps(_payload()), ordinal, 1) for ordinal in (1, 2)
@@ -243,6 +277,27 @@ def test_generated_probe_script_executes_and_hashes_only_named_artifact(tmp_path
     assert parsed.comfy_runtime_marker is False
     assert parsed.artifacts[0].size == len(b"selected bytes")
     assert parsed.artifacts[0].sha256 == hashlib.sha256(b"selected bytes").hexdigest()
+
+
+@pytest.mark.parametrize("fault", [
+    ('with candidate.open("rb") as handle:', 'with open(str(candidate) + "/none", "rb") as handle:'),
+    ("if identity(before) != identity(after) or identity(after) != identity(final):", "if True:"),
+], ids=["cannot-open", "changed-while-read"])
+def test_generated_probe_reports_an_artifact_it_could_not_read(tmp_path: Path, fault: tuple[str, str]):
+    comfy = tmp_path / "ComfyUI"
+    comfy.mkdir()
+    (comfy / "selected.bin").write_bytes(b"selected bytes")
+    script = setup_probe.build_probe_script(sys.executable, str(comfy), ("selected.bin",))
+    assert script.count(fault[0]) == 1
+
+    completed = subprocess.run(
+        ["bash", "-s"], input=script.replace(*fault), capture_output=True, text=True, timeout=30,
+    )
+    parsed = setup_probe.parse_probe_output(completed.stdout, 1, 1)
+
+    assert completed.returncode == 0, completed.stderr
+    assert parsed.failure is None and parsed.comfy_exists is True
+    assert setup_probe.compare_artifacts((parsed,), 1)[0].state == "unreadable"
 
 
 def test_generated_probe_ignores_inherited_git_repository_overrides(tmp_path: Path):

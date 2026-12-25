@@ -36,7 +36,7 @@ from dgx_monarch import (
     ltx25_calibration,
     mesh_safety,
 )
-from dgx_monarch.nodes import loader_graph, loader_preflight
+from dgx_monarch.nodes import graph_twins, loader_graph, loader_preflight
 from dgx_monarch.refusal import GUARDS, parse_refusal_tag
 
 _GIB = 2 ** 30
@@ -72,6 +72,7 @@ CONFIG_B = (1920, 1088, 121)
 CONFIG_M2 = (2560, 1440, 121)
 CONFIG_4K = (3840, 2176, 121)
 CONFIG_4K_LONG = (3840, 2176, 361)
+CONFIG_4K_FOUR = (3840, 2176, 329)   # the longest four Sparks take at 112 GiB, by the price alone
 FPS = 24.0
 
 ROWS_A_VIDEO = 8_160        # 16 latent frames x 17 x 30
@@ -295,16 +296,22 @@ def test_the_shipped_row_sum_sits_just_above_the_measured_slope():
             "wants a margin between 1.0 and 1.35")
 
 
-def test_the_h3_slope_is_not_transferable_to_ltx():
-    """Never borrow the H3 slope: h3_calibration's block factor at LTX's width
-    is 2.7x the measured LTX cost and would refuse shapes this rig completes,
-    so the LTX block factor is fitted."""
+def test_the_h3_slope_is_fitted_apart_from_ltx():
+    """Never borrow one family's slope for the other. When LTX was fitted,
+    h3_calibration's block factor at LTX's width was 2.7x the measured LTX
+    cost and would have refused shapes this rig completes. The 2026-10-31 H3
+    refit moved it below LTX's own figure on H3's evidence alone, 12 x 4096 x
+    2 = 98,304 B against the 290,797 B measured, a third of it, so neither
+    stands in for the other: each family keeps the block factor its own series
+    fixed."""
     from dgx_monarch import h3_calibration
 
+    if h3_calibration._H3_BLOCK_FACTOR == ltx25_calibration._LTX_BLOCK_FACTOR:
+        pytest.fail("the two families share a block factor; recheck that each "
+                    "was fitted to its own series before trusting either")
     if (h3_calibration.H3_SHARDED_ROW_BYTES
-            <= 2 * ltx25_calibration.LTX_SHARDED_VIDEO_ROW_BYTES):
-        pytest.fail("the H3 row is no longer far above LTX's; recheck which "
-                    "constant moved before trusting either")
+            == ltx25_calibration.LTX_SHARDED_VIDEO_ROW_BYTES):
+        pytest.fail("the H3 row equals LTX's; one was copied from the other")
 
 
 def test_the_rank_floor_is_the_measured_worker_footprint():
@@ -321,12 +328,13 @@ def test_the_rank_floor_is_the_measured_worker_footprint():
     (CONFIG_B, 16_320, MEASURED_ACT_M1), (CONFIG_M2, 28_800, MEASURED_ACT_M2)])
 def test_the_whole_charge_is_a_modest_margin_over_the_measured_footprint(
         canvas, per_rank, measured):
-    """The loader charges floor + activations, the quantity the series
-    measured, so this ratio is the calibration's safety factor."""
+    """The loader charges floor + activations, the quantity the series measured, so
+    this ratio is the calibration's safety factor. What the loader adds where ranks share
+    one render is no part of that series (tests/test_ltx25_shared_render.py)."""
     rows = _rows(canvas)
     if rows.video_per_rank(2) != per_rank:
         pytest.fail(f"{canvas} is {rows.video_per_rank(2)} rows/rank, not {per_rank}")
-    charged = ltx25_activation.activation_bytes(rows, 2)
+    charged = ltx25_activation.activation_bytes(rows, 2) - ltx25_calibration.LTX_SHARED_RENDER_BYTES
     ratio = charged / (MEASURED_FLOOR + measured)
     if not 1.05 < ratio < 1.30:
         pytest.fail(f"{canvas} charges {charged / _GIB:.1f} GiB against a "
@@ -438,15 +446,16 @@ def test_the_graph_term_reaches_the_settled_window(artifacts):
 
 
 def test_the_sharded_half_falls_with_the_sequence_degree(artifacts):
-    one = _terms(_graph(CONFIG_B), sp=1).activation_bytes
-    two = _terms(_graph(CONFIG_B), sp=2).activation_bytes
+    """The rows, beside what no row count moves. The whole charge need not fall: a Worker
+    that shares a render holds a fixed part more, which a small canvas does not win back."""
+    one, two = (_terms(_graph(CONFIG_B), sp=degree).activation_bytes - ltx25_activation.floor_bytes(degree)
+                for degree in (1, 2))
     if not two < one:
-        pytest.fail("sequence parallelism must reduce the per-rank charge")
-    floor = ltx25_calibration.LTX_RANK_FLOOR_BYTES
+        pytest.fail("sequence parallelism must reduce what a rank's rows cost")
     replicated = (ROWS_B_VIDEO * ltx25_calibration.LTX_REPLICATED_VIDEO_ROW_BYTES
                   + ROWS_AUDIO_121 * ltx25_calibration.LTX_REPLICATED_AUDIO_ROW_BYTES)
-    if two <= floor + replicated:
-        pytest.fail("the replicated terms and the rank floor never divide")
+    if one - replicated != 2 * (two - replicated):
+        pytest.fail("the sharded half divides by the degree, and the replicated terms never do")
 
 
 def test_the_largest_canvas_wins_not_the_sum(artifacts):
@@ -648,6 +657,41 @@ def test_the_shipped_wiring_walks_the_guide_chain_to_its_canvas(artifacts):
         pytest.fail(f"the shipped chain leaves nothing unattributed: {rows}")
 
 
+def test_guides_that_fork_from_one_canvas_charge_the_larger_branch_not_both(artifacts):
+    """Two Add Guide nodes that each take the canvas feed two samplers: each
+    render carries one guide, so the canvas is charged its larger branch. A
+    guide chained behind another still adds to it."""
+    forked = _graph(CONFIG_A, guides=1, guide_frames=17)
+    forked["50"] = {**forked["40"], "inputs": {**forked["40"]["inputs"], "image": ["71", 0]}}
+    forked["71"] = {"class_type": "RepeatImageBatch", "inputs": {"image": ["70", 0], "amount": 1}}
+    rows = ltx25_activation.rows_from_prompt_graph(forked)
+    assert (rows.guides, rows.guide_video) == (1, 3 * GUIDE_ROWS_A), rows
+    forked["51"] = {**forked["40"], "inputs": {**forked["40"]["inputs"], "latent": ["50", 0]}}
+    rows = ltx25_activation.rows_from_prompt_graph(forked)
+    assert (rows.guides, rows.guide_video) == (2, 4 * GUIDE_ROWS_A), rows
+
+
+@pytest.mark.parametrize(("on_a", "on_b", "video", "guides"), [
+    (3, 1, ROWS_A_VIDEO + 3 * GUIDE_ROWS_A, 3),   # the smaller canvas wins by its own chain
+    (1, 3, 8_670 + 3 * GUIDE_ROWS_A, 3),          # the larger canvas wins by its own chain
+    (2, 2, 8_670 + 2 * GUIDE_ROWS_A, 2),
+])
+def test_two_guide_chains_on_separate_canvases_each_charge_their_own_canvas(
+        artifacts, on_a, on_b, video, guides):
+    """Two canvases, each with its own chain of guides, are two renders: each
+    canvas is charged its own chain and the price is the larger total. No
+    canvas takes the other's guides, and the two chains are never summed."""
+    graph = _graph(CONFIG_A, second=(960, 544, 129), guides=on_a)   # 17 latent frames: 8,670 rows
+    upstream = "30"
+    for index in range(on_b):
+        graph[f"6{index}"] = {**graph["40"], "inputs": {**graph["40"]["inputs"],
+                                                        "latent": [upstream, 0]}}
+        upstream = f"6{index}"
+    rows = ltx25_activation.rows_from_prompt_graph(graph)
+    assert (rows.video, rows.guides, rows.guide_video) == (video, guides, guides * GUIDE_ROWS_A), rows
+    assert not rows.unattributed_guides
+
+
 def test_a_guide_off_the_chain_still_charges_the_only_canvas(artifacts):
     """The fallback arm: one canvas leaves no room for ambiguity.
 
@@ -764,26 +808,56 @@ def test_the_activation_term_is_family_scoped(artifacts):
 
 
 def test_the_h3_charge_still_routes_through_the_shared_dispatcher():
-    """One call site, two families: the LTX row must not displace H3's."""
+    """One call site, three families: the LTX row must not displace H3's or MiniMax-H3-Image's."""
     from dgx_monarch import h3_activation
 
     registered = loader_graph._ACTIVATION_FAMILIES
-    if set(registered) != {h3_activation.H3_FAMILY, ltx25_activation.LTX_FAMILY}:
+    if set(registered) != {h3_activation.H3_FAMILY, h3_activation.H3_IMAGE_FAMILY,
+                           ltx25_activation.LTX_FAMILY}:
         pytest.fail(f"unexpected activation registry: {sorted(registered)}")
 
 
 @pytest.mark.parametrize("preset,world,want", [
     ("uly2", 2, 2), ("ring2", 2, 2), ("uly2+fsdp", 2, 2), ("auto", 2, 2),
     ("cfg2", 2, 1), ("dp2", 2, 1), ("single", 2, 1), ("uly2", 1, 1),
+    ("auto", 1, 1), ("uly4", 4, 4), ("ring4", 4, 4), ("uly2", 4, 2),
 ])
 def test_only_a_sequence_degree_divides_the_row_axis(preset, world, want):
-    """cfg and dp give every rank the whole sequence, so they price at one.
-    auto prices at 2, capped at world, because the ltx auto rule is ulysses 2 at
-    every canvas size and the packed path refuses cfg and dp outright."""
+    """cfg and dp give every rank the whole sequence, so they price at one, and a named
+    uly or ring degree prices as named, capped at world."""
     mesh = _Mesh(preset=preset, world=world)
     got = loader_graph.activation_sp_degree(mesh, "ltx")
     if got != want:
         pytest.fail(f"{preset} at world {world} priced at {got}, expected {want}")
+
+
+@pytest.mark.parametrize("world", [1, 2, 3, 4, 5, 6, 8])
+def test_auto_prices_at_the_degree_auto_runs(world):
+    """The auto table names ulysses 2 for ltx, and at batch 1 auto turns every rank that
+    leaves over into sequence degree, so the price reads the topology auto resolves."""
+    from dgx_monarch.topology import choose_auto_topology
+
+    topology = choose_auto_topology("ltx", "bf16", 8.3, world, batch_size=1).topology
+    assert (topology.cfg, topology.dp) == (1, 1)
+    priced = loader_graph.activation_sp_degree(_Mesh(preset="auto", world=world), "ltx")
+    assert priced == topology.sequence_parallel
+
+
+@pytest.mark.parametrize("world,batch", [(4, 2), (6, 3), (8, 4), (8, 8)])
+def test_auto_prices_a_batch_dp_splits_at_the_share_a_rank_samples(world, batch):
+    """A batch that splits keeps dp, and a rank samples its own clips on the row's sequence
+    degree. The whole batch over the world would charge the rows no degree divides for
+    clips the rank never holds."""
+    from dgx_monarch.topology import choose_auto_topology
+
+    topology = choose_auto_topology("ltx", "bf16", 8.3, world, batch_size=batch).topology
+    assert topology.cfg == 1 and topology.dp > 1 and batch % topology.dp == 0
+    priced = _terms(_graph(CONFIG_B, batch=batch, audio_canvas=False),
+                    sp=loader_graph.activation_sp_degree(_Mesh(preset="auto", world=world), "ltx"))
+    share = ltx25_activation.LTXRows(
+        video=ltx25_activation.video_rows(*CONFIG_B, batch // topology.dp), resolved=True)
+    assert priced.activation_bytes == ltx25_activation.activation_bytes(
+        share, topology.sequence_parallel)
 
 
 def test_an_unreadable_mesh_prices_at_one():
@@ -847,6 +921,26 @@ def test_native_4k_at_121_frames_is_not_oversized(monkeypatch, loader_rig):
     if loader_preflight.preflight_loader_footprint(
             _Mesh(), DIT_BF16_NAME, {}, _graph(CONFIG_4K)) is not None:
         pytest.fail("4K at 121 frames must clear the loader unaided")
+
+
+@pytest.mark.parametrize("preset", ["auto", "uly4", "ring4"])
+def test_four_sparks_admit_on_auto_what_they_admit_at_the_degree_auto_runs(
+        monkeypatch, loader_rig, preset):
+    """4K at 329 frames fits at degree 4 and not at degree 2, and auto runs it at 4. No such
+    render is on record: the price for four Sparks is the one fitted on two."""
+    _set_mem(monkeypatch, 112.0)
+    graph = _graph(CONFIG_4K_FOUR, te=TE_INT8_NAME)
+    if loader_preflight.preflight_loader_footprint(
+            _Mesh(preset=preset, world=4), DIT_BF16_NAME, {}, graph) is not None:
+        pytest.fail(f"{preset} at world 4 must clear the loader unaided")
+
+
+def test_four_sparks_still_refuse_that_shape_at_ulysses_two(monkeypatch, loader_rig):
+    _set_mem(monkeypatch, 112.0)
+    message = _refuse(_Mesh(preset="uly2", world=4), DIT_BF16_NAME,
+                      _graph(CONFIG_4K_FOUR, te=TE_INT8_NAME))
+    if f"{_rows(CONFIG_4K_FOUR).video // 2} video rows/rank" not in message:
+        pytest.fail(f"uly2 prices two ranks a sequence: {message}")
 
 
 def test_the_warm_re_render_is_not_charged_for_resident_weights(
@@ -930,7 +1024,7 @@ def test_a_linked_audio_frame_rate_omits_only_the_audio_term():
     assert ltx25_activation.audio_rows(121, 25.0) > 0
 
 
-def test_sequence_degree_prices_ulysses_ring_not_world():
+def test_a_named_degree_prices_as_named_and_auto_at_world():
     class Mesh:
         topology_preset = "uly2+fsdp"
         world = 4
@@ -941,13 +1035,55 @@ def test_sequence_degree_prices_ulysses_ring_not_world():
         topology_preset = "auto"
         world = 4
 
-    assert ltx25_activation.sp_degree_for_mesh(Auto()) == 2
+    assert ltx25_activation.sp_degree_for_mesh(Auto()) == 4
 
     class Ring:
         topology_preset = "ring2"
         world = 2
 
     assert ltx25_activation.sp_degree_for_mesh(Ring()) == 2
+
+
+# --- the INT8 files are the BF16 ones in another precision ----------------
+
+def test_a_refusal_names_the_int8_text_encoder_on_disk(monkeypatch, loader_rig):
+    """LTX 2.5's own file names: the INT8 text encoder ends in "-comfy-int8-convrot", the BF16 one in
+    "-bf16". The whole of that ending is the precision, so the refusal finds the one beside the other."""
+    monkeypatch.setattr(sys.modules["folder_paths"], "get_filename_list", lambda folder: [
+        name for kind, name in PRETEND_SIZE if kind == folder], raising=False)
+
+    def refusal(te: str, gib: int) -> str:
+        loader_preflight.reset_memos()
+        loader_graph.reset_charged_artifacts()  # a load let through counts the driver's models as there already
+        _set_mem(monkeypatch, gib)
+        try:
+            loader_preflight.preflight_loader_footprint(_Mesh(), DIT_BF16_NAME, {}, _graph(CONFIG_B, te=te))
+        except driver_footprint.DriverFootprintCapacityError as exc:
+            return str(exc)
+        return ""
+
+    offered = 0
+    for gib in range(60, 130):
+        if text := refusal(TE_BF16_NAME, gib):
+            named = f"{TE_INT8_NAME} (14.3 GiB) in place of {TE_BF16_NAME}" in text
+            assert named is not bool(refusal(TE_INT8_NAME, gib)), gib
+            offered += named
+    assert offered >= 4  # from 87.2 GiB, which the DiT's own load asks for, to 93, where the BF16 one fits
+
+
+def test_only_files_of_one_model_are_taken_for_twins():
+    """Over every file the manifest lists and the LTX 2.5 files beside them."""
+    dev, distilled = "ltx-2.5-22b-dev-transformer", "ltx-2.5-22b-distilled-transformer"
+    listed = graph_twins.shipped_files()
+    assert {("diffusion_models", DIT_INT8_NAME), ("text_encoders", TE_INT8_NAME)} <= listed
+    assert graph_twins._stem(DIT_INT8_NAME) == distilled == graph_twins._stem(f"{distilled}-bf16.safetensors")
+    assert graph_twins._stem(DIT_BF16_NAME) == dev
+    assert graph_twins._stem(TE_INT8_NAME) == graph_twins._stem(TE_BF16_NAME) == "gemma4-12b-with-proj-ltx-2.5"
+    # No other listed file has one of these stems, and "comfy" before another precision stays in the name:
+    # there it can mean a file converted to ComfyUI's layout, and the one without it does not load.
+    ours = {graph_twins._stem(DIT_INT8_NAME), graph_twins._stem(TE_INT8_NAME)}
+    assert {name for _folder, name in listed if graph_twins._stem(name) in ours} == {DIT_INT8_NAME, TE_INT8_NAME}
+    assert graph_twins._stem("Wan21-14B-SCAIL-preview_comfy_bf16.safetensors") == "Wan21-14B-SCAIL-preview_comfy"
 
 
 # --- the kill switch honors only an explicit on value ---------------------

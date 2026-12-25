@@ -527,9 +527,13 @@ def test_prompt_server_fail_open_survives_exception_and_logger_diagnostics(
     assert server_stub.ensure_prompt_server_stub() is False
 
 
-def test_optional_attention_fallback_survives_hostile_diagnostics(monkeypatch):
+def test_a_failed_attention_switch_refuses_through_hostile_diagnostics(monkeypatch):
+    """A kernel that fails to build refuses (it no longer keeps the old kernel under the new
+    one's record), and an error whose text cannot be read, or a logger that raises, still
+    leaves the typed refusal and the old kernel in place."""
     from dgx_monarch import adapters
     from dgx_monarch.actor import attention_dispatch
+    from dgx_monarch.adapters.base import UnsupportedModelError
 
     dispatch = attention_dispatch._AttentionDispatch()
     def implementation(*_args, **_kwargs):
@@ -544,7 +548,8 @@ def test_optional_attention_fallback_survives_hostile_diagnostics(monkeypatch):
         attention_dispatch.log, "warning",
         lambda *_args: (_ for _ in ()).throw(DiagnosticAbort("logger failed")))
 
-    dispatch.configure("SAGE", True)
+    with pytest.raises(UnsupportedModelError, match="the attention kernel SAGE could not be built"):
+        dispatch.configure("SAGE", True)
 
     assert dispatch._impl is implementation
     assert dispatch._kernel == "TORCH_FLASH"

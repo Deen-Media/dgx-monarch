@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import importlib
 import math
-import os
 import sys
 import types
 from pathlib import Path
@@ -25,6 +24,7 @@ import torch
 import torch.distributed.fsdp
 
 from attention_pin_helpers import Attention, int8
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from dgx_monarch import accuracy_waiver, attention_pins, latent_scale, render_memory_price
 from dgx_monarch.actor import worker_compile
 from dgx_monarch.actor.store_detect import LivePrecisionEvidence, _detect_live_precision
@@ -354,21 +354,22 @@ def test_int8_pins_on_every_block_are_waived_off_sp_and_dropped_on_sp(topology, 
 
 
 # Real comfy, CPU only. Keep it last in the file (see the module docstring).
+# Since ComfyUI 7ab6aa1b, comfy.supported_models reaches comfy.hooks, which imports
+# the checkout's top-level node_helpers, so the fixture hands that back as well.
 def _is_comfy_module(name: str) -> bool:
-    return name in ("folder_paths", "comfy") or name.startswith(("comfy.", "comfy_"))
+    return name in ("folder_paths", "comfy", "node_helpers") or name.startswith(("comfy.", "comfy_"))
 
 
 @pytest.fixture(scope="module")
 def real_comfy():
     """Import real comfy on its CPU path, then undo it (the real_comfy fixture
     of tests/test_auto_latent_downscale.py)."""
-    named = os.environ.get("COMFYUI_DIR") or os.environ.get("COMFY_DIR")
-    comfy_dir = os.path.abspath(named or os.path.expanduser("~/ComfyUI"))
-    if named and not os.path.isdir(comfy_dir):
-        pytest.fail(f"COMFYUI_DIR or COMFY_DIR names no ComfyUI checkout: {comfy_dir}")
+    configured = comfy_dir_configured()
+    comfy_path = optional_comfy_dir()
+    comfy_dir = str(comfy_path) if comfy_path is not None else None
 
     def load(name: str):
-        if named:
+        if configured:
             return importlib.import_module(name)
         return pytest.importorskip(name, reason="no ComfyUI on sys.path")
 
@@ -376,12 +377,14 @@ def real_comfy():
     for name in preserved:
         sys.modules.pop(name, None)
     original_path, original_argv = list(sys.path), sys.argv
-    if os.path.isdir(comfy_dir) and comfy_dir not in sys.path:
+    if comfy_dir is not None and comfy_dir not in sys.path:
         sys.path.insert(0, comfy_dir)
     try:
         sys.argv = ["pytest-moss-image-support", "--cpu"]
         try:
-            load("comfy.options").enable_args_parsing()
+            if not configured and not has_comfy_options(comfy_dir):
+                pytest.skip("no ComfyUI on sys.path")
+            importlib.import_module("comfy.options").enable_args_parsing()
             supported = load("comfy.supported_models")
             latent_formats = load("comfy.latent_formats")
             load("comfy.model_detection")

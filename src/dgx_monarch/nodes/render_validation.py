@@ -9,6 +9,7 @@ from typing import TypeGuard, cast
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
 from ..topology import Topology, topology_from_preset
+from .graph_live import is_link, live_nodes
 from .latent_outputs import is_direct_nested_tensor
 
 log = get_logger(__name__)
@@ -30,14 +31,19 @@ PACKED_TOPOLOGY_REFUSALS = (PackedDataParallelError, PackedCfgParallelError)
 
 # Shared class-P message for loader-time graph checks and render-time
 # tensor checks. An indivisible batch has no consent bypass; both sites
-# must name the same remedy (docs/TROUBLESHOOTING.md #16).
+# must name the same remedy (docs/TROUBLESHOOTING.md #16). Refusals elsewhere
+# send a render to topology 'single', which is dp on two or more GPUs and ends
+# here, so both dp texts name the run that works for any batch.
+_ONE_GPU = ("render on one GPU (topology 'single', Init mode=local with gpus_per_host=1; "
+            "leaving cluster mode needs a ComfyUI restart)")
 INDIVISIBLE_BATCH = (
     "{label} on world {world} preserves its literal model-parallel degree and "
     "therefore leaves dp{dp}, but latent batch {batch} is not divisible by "
     "{dp}. Increase batch to a multiple of {dp} (a batch that VAEEncode turns "
     "into video frames, as in the Kroma upscale graph, stays at 1; see "
     "docs/MODELS.md), choose a preset whose "
-    "ulysses*ring*cfg degree consumes the full world, or use a smaller mesh."
+    "ulysses*ring*cfg degree consumes the full world, use a smaller mesh, or "
+    + _ONE_GPU + "."
 )
 
 
@@ -54,11 +60,16 @@ def _topology_label(model) -> str:
 def indivisible_batch_refusal(preset: object, topo: Topology, batch: int) -> ValueError:
     """The refusal both sites raise, built once and tagged once."""
     return ValueError(refusal(RefusalClass.PHYSICS, INDIVISIBLE_BATCH.format(
-        label=_preset_label(preset), world=topo.world, dp=topo.dp, batch=batch)))
+        label=_preset_label(preset), world=topo.world, dp=topo.dp, batch=batch),
+        troubleshooting=16))
 
 
-def validate_render_topology(model, topo: Topology, latent_samples) -> None:
-    """Reject unusable explicit DP/CFG shapes on the driver before NCCL/setup."""
+def validate_render_topology(model, topo: Topology, latent_samples, request: Mapping | None = None) -> None:
+    """Reject unusable explicit DP/CFG shapes on the driver before NCCL/setup.
+
+    With the render's ``request``, also an adaptive-step sampler under dp with
+    FSDP (``adaptive_steps``), on the world the render runs.
+    """
     if getattr(topo, "cfg", 1) > 1 and is_direct_nested_tensor(
         latent_samples, "input latent samples"
     ):
@@ -67,8 +78,9 @@ def validate_render_topology(model, topo: Topology, latent_samples) -> None:
             f"{_topology_label(model)} on world {topo.world} resolves "
             f"cfg{topo.cfg}; packed multi-modality latents cannot use "
             "cfg-parallel (the cond/uncond batch cannot split across a nested "
-            "audio+video latent). Run CFG > 1 on a sequence topology instead: "
-            "uly2 or ring2 runs the cond and uncond passes on every rank.",
+            "audio+video latent). Run CFG > 1 on a sequence topology whose degree "
+            "is the whole world instead (uly2 on two Sparks, uly4 on four): it "
+            "runs the cond and uncond passes on every rank.",
         ))
     if topo.dp <= 1:
         return
@@ -78,11 +90,17 @@ def validate_render_topology(model, topo: Topology, latent_samples) -> None:
             RefusalClass.PHYSICS,
             f"{topology_label} on world {topo.world} leaves dp{topo.dp}; "
             "packed multi-modality latents cannot be data-parallel. Choose a preset whose ulysses*ring "
-            "degree uses the full world (packed latents cannot use cfg-parallel either), or use a smaller mesh.",
+            "degree uses the full world (packed latents cannot use cfg-parallel either), use a smaller "
+            f"mesh, or {_ONE_GPU}.",
+            troubleshooting=16,
         ))
     batch = int(latent_samples.shape[0])
     if batch % topo.dp:
         raise indivisible_batch_refusal(model.mesh.topology_preset, topo, batch)
+    if request is not None:
+        from .adaptive_steps import refuse
+
+        refuse(request, topo)
 
 
 # ComfyUI's own latent sources whose batch this walk can read from the graph
@@ -140,6 +158,30 @@ NO_LITERAL_BATCH_LATENT_CLASSES = frozenset({
 CENSUSED_LATENT_CLASSES = LITERAL_BATCH_LATENT_CLASSES | NO_LITERAL_BATCH_LATENT_CLASSES
 _LATENT_INPUT_KEY = "latent_image"
 
+# Fleet dispatches one world-one job per GPU, so its batch never splits over DP.
+_FLEET_SAMPLER = "DGXMonarchFleetKSampler"
+# The links that tie a sampler to a loader, by the node that holds them: a
+# sampler's `model` or `guider`, each dgx-monarch node that hands its `model`
+# on, and each MODEL a guider runs. Any other node ends the walk with no claim.
+# A census test holds this table to every registered node that returns a model
+# or a guider. Read-only after import.
+_MODEL_LINK_KEYS = {
+    "DGXMonarchLoraLoader": ("model",),
+    "DGXMonarchSkipLayerGuidance": ("model",),
+    "DGXMonarchMiniMaxH3ContextWindows": ("model",),
+    "DGXMonarchModelSamplingSD3": ("model",),
+    "DGXMonarchModelSamplingMiniMaxH3": ("model",),
+    "DGXMonarchModelSamplingDiscrete": ("model",),
+    "DGXMonarchModelSamplingAuraFlow": ("model",),
+    "DGXMonarchQwenImage21Cache": ("model",),
+    "DGXMonarchBasicGuider": ("model",),
+    "DGXMonarchCFGGuider": ("model",),
+    "DGXMonarchDualModelGuider": ("model", "model_negative"),
+}
+_SAMPLER_MODEL_KEYS = ("model", "guider")
+# Longer than any real chain, and short enough that a cyclic graph ends.
+_MODEL_WALK_LIMIT = 32
+
 
 def _node(prompt: Mapping, node_id: object) -> Mapping | None:
     found = prompt.get(node_id)
@@ -148,24 +190,51 @@ def _node(prompt: Mapping, node_id: object) -> Mapping | None:
     return found if isinstance(found, Mapping) else None
 
 
-def _literal_batches(prompt: object) -> list[int]:
-    """Batch sizes this graph states as literals, in graph order.
+def _reaches_loader(prompt: Mapping, link: object, loader_id: str, depth: int = 0) -> bool:
+    """Whether a MODEL or GUIDER link provably leads back to ``loader_id``."""
+    if depth > _MODEL_WALK_LIMIT or not is_link(link):
+        return False
+    source = cast(list, link)[0]
+    if str(source) == loader_id:
+        return True
+    node = _node(prompt, source)
+    if node is None or not isinstance(node.get("inputs"), Mapping):
+        return False
+    inputs = node["inputs"]
+    keys = _MODEL_LINK_KEYS.get(str(node.get("class_type")), ())
+    return any(_reaches_loader(prompt, inputs.get(key), loader_id, depth + 1) for key in keys)
 
-    Only a dgx-monarch sampler's ``latent_image`` link is followed, and only
-    straight into an allowlisted latent output.  A source with a literal
-    positive ``batch_size`` is priced directly; Qwen Image 2.1 is the one
-    native provider whose pinned schema always emits batch one. Everything
-    else is absent from the result.
+
+def _takes_loader(prompt: Mapping, inputs: Mapping, loader_id: str) -> bool:
+    return any(_reaches_loader(prompt, inputs.get(key), loader_id)
+               for key in _SAMPLER_MODEL_KEYS)
+
+
+def _literal_batches(prompt: object, loader_id: str | None = None) -> list[int]:
+    """Batch sizes this graph states as literals for one loader, in graph order.
+
+    Only a dgx-monarch sampler ComfyUI may run (``graph_live.live_nodes``)
+    whose model or guider provably comes from ``loader_id`` counts, and
+    Fleet never does. Its ``latent_image`` link is
+    followed only straight into an allowlisted latent output. A source with a
+    literal positive ``batch_size`` is priced directly; Qwen Image 2.1 is the
+    one native provider whose pinned schema always emits batch one. Everything
+    else, and every sampler when no loader is named, is absent from the result.
     """
-    if not isinstance(prompt, Mapping):
+    if not isinstance(prompt, Mapping) or loader_id is None:
         return []
     found: list[int] = []
-    for node in prompt.values():
+    live = live_nodes(prompt)   # a sampler ComfyUI never runs splits no batch
+    for key, node in prompt.items():
+        if str(key) not in live:
+            continue
         inputs = node.get("inputs") if isinstance(node, Mapping) else None
         class_type = node.get("class_type") if isinstance(node, Mapping) else None
         if not isinstance(inputs, Mapping) or not isinstance(class_type, str):
             continue
-        if not class_type.startswith("DGXMonarch"):
+        if not class_type.startswith("DGXMonarch") or class_type == _FLEET_SAMPLER:
+            continue
+        if not _takes_loader(prompt, inputs, loader_id):
             continue
         link = inputs.get(_LATENT_INPUT_KEY)
         if not (isinstance(link, (list, tuple)) and len(link) == 2):
@@ -194,13 +263,17 @@ def _literal_batches(prompt: object) -> list[int]:
     return found
 
 
-def preflight_graph_batch_divides_dp(mesh: object, prompt: object) -> None:
+def preflight_graph_batch_divides_dp(mesh: object, prompt: object,
+                                     loader_id: object = None) -> None:
     """Reject a literal batch that cannot divide across explicit DP ranks.
 
     Run before capacity checks: slab rescue cannot repair an indivisible batch.
-    Automatic topology, an unavailable world size, or an unreadable latent chain
-    makes no claim here. ``validate_render_topology`` checks the resolved topology
-    and real tensor again at submission.
+    ``loader_id`` is the calling loader's ComfyUI node id; only samplers that
+    take its model are priced, so a Fleet branch or another loader's branch
+    never refuses this load. Automatic topology, an unavailable world size, an
+    unreadable latent chain or an association the walk cannot prove makes no
+    claim here. ``validate_render_topology`` checks the resolved topology and
+    real tensor again at submission.
     """
     try:
         preset = getattr(mesh, "topology_preset", "auto")
@@ -213,7 +286,7 @@ def preflight_graph_batch_divides_dp(mesh: object, prompt: object) -> None:
         topo = topology_from_preset(preset, world)
         if topo.dp <= 1:
             return
-        batches = _literal_batches(prompt)
+        batches = _literal_batches(prompt, None if loader_id is None else str(loader_id))
     except Exception:  # unreadable evidence answers nothing, here or later
         return
     for batch in batches:
@@ -279,7 +352,7 @@ def _valid_signature(stats: dict) -> bool:
 
 def _finite(stats: dict, projection: list) -> bool:
     try:
-        return all(math.isfinite(value) for value in (
+        return all(value is not None and math.isfinite(value) for value in (
             stats.get("mean"), stats.get("std"), *projection))
     except TypeError:
         return False

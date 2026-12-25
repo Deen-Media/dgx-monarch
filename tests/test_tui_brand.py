@@ -116,6 +116,30 @@ def test_replay_navigation_and_narrow_header(tmp_path, monkeypatch):
     asyncio.run(check())
 
 
+def test_the_header_measures_with_one_console_for_every_frame(monkeypatch):
+    # The header redraws four times a second; a new Console each time costs a
+    # terminal probe per frame.
+    from rich.console import Console
+    from rich.text import Text
+
+    from dgx_monarch.tui import brand
+
+    built = []
+
+    class Counted(Console):
+        def __init__(self, *args, **kwargs):
+            built.append(1)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(brand, "Console", Counted)
+    options = {"width": 120, "frame": 8, "animate": False, "paused": False, "replay": False,
+               "active": False, "mono": True, "unicode": False}
+    first = brand.header_layout(Text("status " * 40), **options)
+    second = brand.header_layout(Text("status " * 40), **options)
+    assert len(built) == 1
+    assert first.plain == second.plain
+
+
 def test_butterfly_has_one_center_axis_and_equal_width_rows():
     from rich.cells import cell_len
 

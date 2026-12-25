@@ -30,6 +30,7 @@ from dgx_monarch import (
     mesh_lease,
     mesh_runtime,
     mesh_safety,
+    mesh_stop,
     mesh_teardown,
 )
 from dgx_monarch.adapters.base import UnsupportedModelError
@@ -39,6 +40,7 @@ from dgx_monarch.mesh import (
     mark_defunct_on_supervision_failure,
 )
 from dgx_monarch.mesh_factory import WorkerSpawnError, spawn_worker_fleet
+from instruction_helpers import is_call, loads_local, stores_local
 
 
 class _Done:
@@ -102,6 +104,8 @@ def test_reconcile_thread_launch_retries_one_shot_start_failure(monkeypatch):
 
     def flaky_thread(*args, **kwargs):
         thread = real_thread(*args, **kwargs)
+        if kwargs.get("name") != "dgxm-reconcile-stop":
+            return thread  # e.g. the proc stop's own wait thread
         actual_start = thread.start
 
         def start():
@@ -150,8 +154,9 @@ def test_supervision_publication_repairs_token_before_defunct_interruption():
     handle._supervision_reconcile_token = None
     handle.interrupt_defunct = True
 
-    def shutdown(*, timeout_s, _reconcile_token):
-        assert timeout_s == 30
+    def shutdown(*, timeout_s, stop_timeout_s, _reconcile_token):
+        # The group teardown keeps its 30 s; the proc stop can follow a host's death.
+        assert (timeout_s, stop_timeout_s) == (mesh_stop.RECONCILE_GROUP_S, mesh_stop.proc_stop_bound_s())
         assert _reconcile_token is handle._supervision_reconcile_token
         handle.teardown_complete = True
 
@@ -345,6 +350,7 @@ def transport_state(isolated_environ):
 def _attach_fakes(monkeypatch):
     from dgx_monarch import monarch_launch
 
+    monkeypatch.setattr(mesh_mod.mesh_attach, "settings_refusal", lambda _config, _bound: None)
     monkeypatch.setattr(monarch_launch, "prepare_driver", lambda _config: None)
     monkeypatch.setattr(mesh_mod, "_detect_comfy_dir", lambda _v: "/fake/comfy")
     monkeypatch.setattr(mesh_mod, "_visible_gpu_count", lambda: 1)
@@ -355,7 +361,8 @@ def _attach_fakes(monkeypatch):
     fake_cluster = types.SimpleNamespace(
         source="/fake/cluster.toml", comfy_dir=None,
         hosts=[types.SimpleNamespace(gpus=1)])
-    monkeypatch.setattr(mesh_mod, "load_cluster_config", lambda _p: fake_cluster)
+    monkeypatch.setattr(mesh_mod, "read_config_bytes", lambda _p: b"")  # no file on disk
+    monkeypatch.setattr(mesh_mod, "load_cluster_config", lambda _p, data=None: fake_cluster)
 
 
 def test_concurrent_local_and_cluster_attach_refuse_typed(transport_state, monkeypatch):
@@ -444,12 +451,30 @@ def test_local_post_transport_failure_still_poisons(transport_state, monkeypatch
         mesh_mod.get_mesh(mode="local", gpus_per_host=1)
 
 
+def test_a_local_failure_after_transport_init_poisons_even_with_its_rollback_confirmed(
+        transport_state, monkeypatch):
+    """Only a cluster rollback Monarch confirmed lifts without a restart (TROUBLESHOOTING entry 69)."""
+    _attach_fakes(monkeypatch)
+
+    def spawn(config, use_cluster, gph, attach, bootstrap, handoff):
+        handoff.failure_latched = True
+        raise WorkerSpawnError(RuntimeError("actor spawn exploded"), None,
+                               local_transport_initialized=True, rollback_confirmed=True)
+
+    monkeypatch.setattr(mesh_mod, "spawn_worker_fleet", spawn)
+    with pytest.raises(MeshAttachError, match="rolled back"):
+        mesh_mod.get_mesh(mode="local", gpus_per_host=1)
+    assert mesh_mod._TRANSPORT_POISON.startswith("actor spawn failed: actor spawn exploded")
+    with pytest.raises(MeshAttachError, match="not reusable"):
+        mesh_mod.get_mesh(mode="local", gpus_per_host=1)
+
+
 def test_active_creator_blocks_other_claims_without_releasing_mode_early(
         transport_state, monkeypatch):
     _attach_fakes(monkeypatch)
     monkeypatch.setattr(
         mesh_mod, "load_cluster_config",
-        lambda path: types.SimpleNamespace(
+        lambda path, data=None: types.SimpleNamespace(
             source=path, comfy_dir=None, hosts=[types.SimpleNamespace(gpus=1)]))
     a_entered, b_entered = threading.Event(), threading.Event()
     release_a, release_b = threading.Event(), threading.Event()
@@ -540,7 +565,7 @@ def test_cluster_attach_is_single_owner_until_its_transport_verdict(
     _attach_fakes(monkeypatch)
     monkeypatch.setattr(
         mesh_mod, "load_cluster_config",
-        lambda path: types.SimpleNamespace(
+        lambda path, data=None: types.SimpleNamespace(
             source=path, comfy_dir=None, hosts=[types.SimpleNamespace(gpus=1)]))
     attach_entered = threading.Event()
     release_attach = threading.Event()
@@ -591,7 +616,7 @@ def test_simultaneous_different_keys_admit_only_one_transport_acquisition(
     _attach_fakes(monkeypatch)
     monkeypatch.setattr(
         mesh_mod, "load_cluster_config",
-        lambda path: types.SimpleNamespace(
+        lambda path, data=None: types.SimpleNamespace(
             source=path, comfy_dir=None, hosts=[types.SimpleNamespace(gpus=1)]))
     ready = threading.Barrier(2)
     attach_entered = threading.Event()
@@ -656,14 +681,14 @@ def test_lost_cluster_attach_return_poisons_before_any_same_mode_retry(
     _attach_fakes(monkeypatch)
     monkeypatch.setattr(
         mesh_mod, "load_cluster_config",
-        lambda path: types.SimpleNamespace(
+        lambda path, data=None: types.SimpleNamespace(
             source=path, comfy_dir=None, hosts=[types.SimpleNamespace(gpus=1)]))
     attach_calls = 0
 
     def attached(_config, _handoff):
         nonlocal attach_calls
         attach_calls += 1
-        mesh_mod._TRANSPORT_BIND = "tcp://10.0.0.1:0"
+        mesh_mod._TRANSPORT_BIND = "tcp://192.0.2.1:0"
         return object()
 
     monkeypatch.setattr(mesh_mod, "_attach_cluster", attached)
@@ -671,15 +696,14 @@ def test_lost_cluster_attach_return_poisons_before_any_same_mode_retry(
     instructions = list(dis.get_instructions(spawn_worker_fleet))
     load_index = next(
         index for index, instruction in enumerate(instructions)
-        if instruction.opname == "LOAD_FAST"
-        and instruction.argval == "attach_cluster"
+        if loads_local(instruction, "attach_cluster")
     )
     call_index = next(
         index for index in range(load_index + 1, len(instructions))
-        if instructions[index].opname == "CALL"
+        if is_call(instructions[index])
     )
     target = instructions[call_index + 1]
-    assert target.opname == "STORE_FAST" and target.argval == "hosts"
+    assert stores_local(target, "hosts")
     interrupted = LostAttachReturn("cluster attach return instruction interrupted")
     monitoring = sys.monitoring
     tool_id = next(index for index in range(6)
@@ -792,11 +816,13 @@ def test_cluster_native_baseexception_preserves_identity_without_extra_work(
                         lambda **_k: False)
     # Each loop's id reading, which the attach dials; no ssh runs.
     from dgx_monarch.cli import listener_generation
+    from dgx_monarch.monarch_capabilities import loaded_version
 
     monkeypatch.setattr(
         listener_generation, "fleet",
         lambda config, **_kwargs: {host.address: {"gen": "aaaaaaaaaaaa",
-                                                  "proc_id": "aaaaaaaaaaaa0001"}
+                                                  "proc_id": "aaaaaaaaaaaa0001",
+                                                  "monarch": loaded_version()}
                                    for host in config.hosts})
 
     class NativeAbort(BaseException):
@@ -832,8 +858,8 @@ def test_cluster_native_baseexception_preserves_identity_without_extra_work(
         lambda _config, exc, _log: restart_calls.append(exc))
     config = types.SimpleNamespace(
         transport_security="trusted_fabric",
-        client_bind="tcp://10.0.0.1:0",
-        hosts=[types.SimpleNamespace(address="tcp://10.0.0.2:26600")],
+        client_bind="tcp://192.0.2.1:0",
+        hosts=[types.SimpleNamespace(address="tcp://192.0.2.2:26600")],
         auto_heal=native_step == "retry_attach",
     )
     handoff = mesh_factory.FleetHandoff()
@@ -842,7 +868,7 @@ def test_cluster_native_baseexception_preserves_identity_without_extra_work(
         mesh_mod._attach_cluster(config, handoff)
 
     assert failure.value is interrupted
-    assert enable_calls == ["tcp://10.0.0.1:0"]
+    assert enable_calls == ["tcp://192.0.2.1:0"]
     assert len(attach_calls) == expected_attach_calls
     assert restart_calls == []
     assert handoff.transport_failure_safe is False
@@ -931,6 +957,20 @@ def test_await_chokepoint_join_budget_outlasts_the_future_deadline(monkeypatch):
     assert future.timeouts == [900]
     assert captured[0][0] > 900
     assert captured[0][1] == "dgxm-await"
+
+
+def test_a_wait_without_end_is_one_the_platform_can_make():
+    """DGXM_SAMPLE_TIMEOUT may be inf. Monarch refuses that as a duration, and
+    Thread.join refuses anything past threading.TIMEOUT_MAX, its margin included."""
+    future = _LoopRefusingFuture("value")
+
+    async def on_loop():
+        return mesh_runtime.get_off_loop(future, float("inf"))
+
+    assert mesh_runtime.get_off_loop(future, float("inf")) == "value"
+    assert asyncio.run(on_loop()) == "value"
+    longest = threading.TIMEOUT_MAX - mesh_runtime.FUTURE_GET_JOIN_MARGIN_S
+    assert future.timeouts == [longest, longest]
 
 
 def test_the_on_loop_scratch_thread_is_a_daemon_whatever_the_caller(monkeypatch):
@@ -1058,7 +1098,7 @@ def test_partial_bring_up_rollback_stop_runs_off_the_loop():
     assert error.original is spawn_failure
     assert error.cleanup is None           # the rollback stop completed
     assert procs.reasons == ["dgx-monarch partial bring-up rollback"]
-    assert stop_future.timeouts == [60]
+    assert stop_future.timeouts == [mesh_stop.cleanup_stop_s()]
     assert stop_future.thread_names == ["dgxm-bringup-rollback"]
 
 
@@ -1067,6 +1107,8 @@ def test_partial_bring_up_rollback_stop_runs_off_the_loop():
 # loop, or the reason it is not a monarch future at all.
 # Duplicate pairs collapse: the pair is pinned, never the call count.
 _OFF_LOOP_BY_CONSTRUCTION = {
+    ("actor/worker_io.py", "_IoThread._run"):
+        "the dgxm-io daemon body, stdlib queue.SimpleQueue.get, never the actor loop",
     ("mesh_recycle.py", "recycle_detailed_impl"):
         "inside recycle()'s dgxm-recycle scratch thread",
     ("mesh.py", "MeshHandle._shutdown_impl"):
@@ -1075,18 +1117,62 @@ _OFF_LOOP_BY_CONSTRUCTION = {
         "reached only through _await_or_evict, already off-loop",
     ("mesh_runtime.py", "get_off_loop"):
         "the seam itself: this get IS the scratch-thread body",
-    ("mesh_teardown.py", "stop_failed_setup_procs.stop_once"):
-        "inside the dgxm-setup-rollback scratch thread",
+    ("mesh_stop.py", "stop_with_reason"):
+        "called only inside the dgxm-recycle, dgxm-shutdown and dgxm-setup-rollback scratch threads",
+    ("mesh_stop.py", "stop_procs.wait"):
+        "the dgxm-proc-stop-wait thread body, started from stop_with_reason inside those threads",
     ("monarch_surface.py", "_probe_future_get_asyncio.probe"):
         "deliberate on-loop pin of monarch's own semantics",
     ("progress.py", "ProgressReceiver.__enter__.pump"):
         "the dedicated dgxm-progress thread",
-    ("transfer.py", "_release_rdma_parts"):
-        "inside the dgxm-latent-read scratch thread",
+    ("transfer_utils.py", "drop_rdma_buffer"):
+        "called only from transfer._release_rdma_parts, inside the dgxm-latent-read scratch thread",
     ("transfer_utils.py", "read_parts_concurrent.read_one"):
         "pool thread under dgxm-latent-read",
     ("rdma_receiver.py", "_read_and_release_owned.drive"):
         "the dgxm-latent-read scratch-thread body",
+    ("actor/dual_bake_receipts.py", "measurement"):
+        "ContextVar read, not a monarch future",
+    ("actor/dual_bake_receipts.py", "prequote"):
+        "ContextVar read, not a monarch future",
+    ("actor/dual_bake_receipts.py", "quote_submission"):
+        "ContextVar read, not a monarch future",
+    ("actor/dual_bake_use.py", "_Use.slot_load"):
+        "ContextVar read, not a monarch future",
+    ("actor/dual_bake_use.py", "require_active"):
+        "ContextVar read, not a monarch future",
+    ("actor/dual_bake_use.py", "require_load"):
+        "ContextVar read, not a monarch future",
+    ("actor/dual_bake_use.py", "require_permission"):
+        "ContextVar read, not a monarch future",
+    ("actor/dual_bake_use.py", "sample"):
+        "ContextVar read, not a monarch future",
+    ("actor/dual_open.py", "Scope.check"):
+        "ContextVar read, not a monarch future",
+    ("actor/dual_open.py", "Scope.check_active"):
+        "ContextVar read, not a monarch future",
+    ("actor/dual_open.py", "current"):
+        "ContextVar read, not a monarch future",
+    ("actor/pread_backend.py", "_enable_pread_backend._pread_safe_open"):
+        "ContextVar read, not a monarch future",
+    ("actor/pread_backend.py", "observed"):
+        "ContextVar read, not a monarch future",
+    ("actor/quote_reader.py", "take_confirmation"):
+        "ContextVar read, not a monarch future",
+    ("actor/stock_open.py", "build_active"):
+        "ContextVar read, not a monarch future",
+    ("actor/stock_open.py", "check_guard"):
+        "ContextVar read, not a monarch future",
+    ("actor/stock_open.py", "guard"):
+        "ContextVar read, not a monarch future",
+    ("actor/stock_open.py", "permitted"):
+        "ContextVar read, not a monarch future",
+    ("dual_bake_wait.py", "_Reservation.refuse_duplicate"):
+        "ContextVar read, not a monarch future",
+    ("dual_bake_wait.py", "active"):
+        "ContextVar read, not a monarch future",
+    ("dual_bake_wait.py", "collect"):
+        "ContextVar read, not a monarch future",
     ("actor/unbake.py", "restore_pristine"):
         "stdlib queue.Queue.get, not a monarch future",
     ("actor/unbake.py", "restore_pristine._take"):
@@ -1099,6 +1185,14 @@ _OFF_LOOP_BY_CONSTRUCTION = {
         "the dedicated dgxm-metrics daemon body, bounded stdlib queue.Queue.get",
     ("adapters/mage_nvfp4_scale.py", "real_input"):
         "ContextVar read, not a monarch future",
+    ("adapters/qwen_image21_cache_agreement.py", "select_alike"):
+        "ContextVar read, not a monarch future",
+    ("adapters/scale_rows.py", "spans"):
+        "ContextVar read, not a monarch future",
+    ("adapters/scale_rows.py", "check_streams_read"):
+        "ContextVar read, not a monarch future",
+    ("adapters/scale_rows.py", "stock_pieces"):
+        "ContextVar and mapping reads, not a monarch future",
     ("adoption_evidence.py", "active_context_wire"):
         "ContextVar read, not a monarch future",
     ("execution_events.py", "native_ack"):
@@ -1125,7 +1219,23 @@ _OFF_LOOP_BY_CONSTRUCTION = {
         "ContextVar read, not a monarch future",
     ("nodes/render_submit.py", "_collect_earlier_results_before_setup_change"):
         "ContextVar read, not a monarch future",
-    ("nodes/render_submit.py", "_reattach_facts"):
+    ("nodes/reattach_retry.py", "reattach_facts"):
+        "ContextVar read, not a monarch future",
+    ("nodes/residency_record.py", "dropped_since_credit"):
+        "ContextVar read, not a monarch future",
+    ("old_model.py", "graph_names"):
+        "ContextVar read, not a monarch future",
+    ("swap_credit.py", "credited"):
+        "ContextVar read, not a monarch future",
+    ("vae_decode_route.py", "_entry_wrapper.decode"):
+        "ContextVar read, not a monarch future",
+    ("vae_decode_route.py", "_tiled_wrapper.tiled_scale_multidim"):
+        "ContextVar read, not a monarch future",
+    ("gate_ledger_io.py", "fsync_directory"):
+        "ContextVar read, not a monarch future",
+    ("nodes/cfg_pair_notice.py", "announce"):
+        "ContextVar read, not a monarch future",
+    ("vae_decode_stock.py", "_active_route_for"):
         "ContextVar read, not a monarch future",
 }
 
@@ -1196,3 +1306,28 @@ def test_every_direct_future_get_is_off_the_event_loop_by_construction():
         f"Queue, mapping) a ledger line. unlisted={sorted(actual - listed)}, "
         f"stale={sorted(listed - actual)}"
     )
+
+
+def test_the_rdma_drop_helper_has_only_the_callers_its_ledger_line_names():
+    """The ledger pins the blocking get inside ``transfer_utils.drop_rdma_buffer``
+    by the helper's own scope, so a new caller of the helper from the event loop
+    would not show there. Its line says the helper is called only from
+    ``transfer._release_rdma_parts``, inside the dgxm-latent-read scratch thread;
+    this row holds every reference to the helper to those two calls."""
+    package_root = pathlib.Path(__file__).resolve().parents[1] / "src" / "dgx_monarch"
+    found: list[tuple[str, str]] = []
+
+    def walk(node: ast.AST, relative: str, scope: tuple[str, ...]) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            scope = (*scope, node.name)
+        name = (node.attr if isinstance(node, ast.Attribute)
+                else node.id if isinstance(node, ast.Name) else None)
+        if name == "drop_rdma_buffer":
+            found.append((relative, ".".join(scope)))
+        for child in ast.iter_child_nodes(node):
+            walk(child, relative, scope)
+
+    for path in sorted(package_root.rglob("*.py")):
+        walk(ast.parse(path.read_text()), path.relative_to(package_root).as_posix(), ())
+    assert found == [("transfer.py", "_release_rdma_parts")] * 2, found
+    assert "transfer._release_rdma_parts" in _OFF_LOOP_BY_CONSTRUCTION[("transfer_utils.py", "drop_rdma_buffer")]

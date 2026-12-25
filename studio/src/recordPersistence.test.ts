@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ApiError, type StudioClient } from './api.ts';
+import { ApiError, StudioClient } from './api.ts';
 import type { RecordData, StoredRecord } from './contracts.ts';
 import {
   persistRecord,
   putRecord,
   RECORD_SAVED_EARLIER,
   RecordSession,
+  removeRecord,
 } from './recordPersistence.ts';
 import { componentFunctions } from './renderHarness.js';
 
@@ -105,10 +106,10 @@ test('a kept identity saved with other content, or any other refusal, is not tre
   assert.notEqual(session.id('presets'), id, 'the used identity starts a new form session');
   const limited = {
     request: async () => {
-      throw new ApiError(409, 'Export or remove records before adding more.', 'record_limit');
+      throw new ApiError(409, 'The library holds 2000 presets records.', 'record_limit');
     },
   } as unknown as StudioClient;
-  await assert.rejects(putRecord(limited, 'presets', { name: 'x' }, 'new'), /Export or remove/);
+  await assert.rejects(putRecord(limited, 'presets', { name: 'x' }, 'new'), /holds 2000/);
   const edited = companion();
   edited.rows.set('r', { id: 'r', revision: 2, data: { name: 'theirs' } });
   await assert.rejects(
@@ -155,4 +156,118 @@ test('ExperimentLibrary keeps one record identity across a retried save', async 
   library.rename('Beta');
   await library.save();
   assert.equal(server.rows.size, 2, 'a confirmed save starts a new form session');
+});
+
+test('putRecord sends and reconciles 9007199254740993 exactly and distinguishes it from 9007199254740992', async () => {
+  const realFetch = globalThis.fetch;
+  const sentBodies: string[] = [];
+  let storedJson = '';
+  let conflictNext = false;
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (init?.method === 'PUT') {
+      sentBodies.push(String(init.body));
+      if (conflictNext) {
+        return new Response(
+          '{"error":{"code":"revision_conflict","message":"A newer version exists."}}',
+          { status: 409 },
+        );
+      }
+      storedJson = `{"id":"wf-big","revision":1,"data":${JSON.stringify(JSON.parse(String(init.body)).data)}}`;
+      // Preserve exact numeric digits in companion reply without JS double rounding.
+      const dataPart = String(init.body)
+        .replace(/^\{"revision":\d+,"data":/, '')
+        .replace(/\}$/, '');
+      storedJson = `{"id":"wf-big","revision":1,"data":${dataPart}}`;
+      return new Response(storedJson, { status: 200 });
+    }
+    return new Response(`{"records":[${storedJson}],"next_offset":null}`, { status: 200 });
+  };
+  try {
+    const client = new StudioClient('tok');
+    const data: RecordData = {
+      name: 'Exact',
+      workflow: { '1': { class_type: 'KSampler', inputs: { seed: 9007199254740993n } } },
+    };
+    const first = await putRecord(client, 'workflows', data, 'wf-big', 0);
+    assert.match(sentBodies[0], /"seed":9007199254740993\b/);
+    assert.equal(
+      (first.record.data.workflow as Record<string, { inputs: { seed: unknown } }>)['1'].inputs
+        .seed,
+      9007199254740993n,
+    );
+    // Retrying the exact same BigInt content after a lost reply reconciles cleanly.
+    conflictNext = true;
+    const replayed = await putRecord(client, 'workflows', data, 'wf-big', 0);
+    assert.equal(replayed.replayed, true);
+    assert.equal(
+      (replayed.record.data.workflow as Record<string, { inputs: { seed: unknown } }>)['1'].inputs
+        .seed,
+      9007199254740993n,
+    );
+    // A differing neighbor seed (9007199254740992 vs 9007199254740993) is refused as saved earlier.
+    await assert.rejects(
+      putRecord(
+        client,
+        'workflows',
+        {
+          name: 'Exact',
+          workflow: { '1': { class_type: 'KSampler', inputs: { seed: 9007199254740992n } } },
+        },
+        'wf-big',
+        0,
+      ),
+      (cause: unknown) => cause instanceof ApiError && cause.code === RECORD_SAVED_EARLIER,
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('a removal names the revision on screen, and one that already happened counts as done', async (t) => {
+  const sent: unknown[][] = [];
+  const answers = [
+    new Response('{"id":"a b","revision":3,"removed":true}'),
+    // The reply to the first try was lost: the record is gone when the button is pressed again.
+    new Response('{"error":{"code":"not_found","message":"Record not found."}}', { status: 404 }),
+  ];
+  t.mock.method(globalThis, 'fetch', async (input: string, options: RequestInit) => {
+    sent.push([input, options.method, options.body]);
+    return answers.shift()!;
+  });
+  const record: StoredRecord = { id: 'a b', revision: 3, data: { name: 'Ink' } };
+  const notices: string[] = [];
+  let refreshed = 0;
+  const remove = (refresh: () => Promise<void>) =>
+    removeRecord(
+      new StudioClient('token'),
+      refresh,
+      (text) => notices.push(text),
+      'styles',
+      record,
+    );
+  await remove(async () => void refreshed++);
+  await remove(async () => {
+    throw new Error('This catalog exceeds the 8 MiB browser limit.');
+  });
+  const request = ['/api/v1/records/styles/a%20b', 'DELETE', '{"revision":3}'];
+  assert.deepEqual(sent, [request, request]);
+  assert.equal(refreshed, 1);
+  assert.equal(notices[0], 'styles record removed.');
+  assert.match(notices[1], /^styles record removed\. The view did not refresh: .*8 MiB/);
+});
+
+test('a refused removal is a failure and refreshes nothing', async () => {
+  for (const code of ['revision_conflict', 'project_in_use']) {
+    const client = {
+      request: async () => {
+        throw new ApiError(409, 'refused', code);
+      },
+    } as unknown as StudioClient;
+    const untouched = () => assert.fail('a refused removal changes nothing');
+    await assert.rejects(
+      removeRecord(client, untouched, untouched, 'projects', { id: 'p', revision: 1, data: {} }),
+      (cause: unknown) => cause instanceof ApiError && cause.code === code,
+    );
+  }
 });

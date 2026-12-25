@@ -6,16 +6,25 @@
 The default path exercises the GPUWorker import surface: ComfyUI loaders and
 samplers, xFuser distributed state, Monarch actors, and dgx-monarch. Set
 ``DGXM_IMPORT_CPU=1`` in CPU-only CI. That mode keeps every other import but
-checks only that xFuser is installed: under a CPU-only torch build, importing
-xFuser raises NotImplementedError from ``xfuser.envs.get_device_version``.
+checks only that xFuser is installed: under a CPU-only torch build, the patched
+0.7.0+dgxm.npuimport1 build raises NotImplementedError from
+``xfuser.envs.get_device_version`` at import.
 """
 import os
 import socket
 import sys
 from importlib.util import find_spec
+from pathlib import Path
 
-_REPO_SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "src")
-for p in (os.path.expanduser(os.environ.get("COMFYUI_DIR", "~/ComfyUI")), _REPO_SRC):
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_REPO_SRC = str(_REPO_ROOT / "src")
+_TESTS_DIR = str(_REPO_ROOT / "tests")
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
+from checkout_dir_helpers import require_comfy_dir  # noqa: E402
+
+for p in (str(require_comfy_dir()), _REPO_SRC):
     if p not in sys.path:
         sys.path.insert(0, p)
 
@@ -42,7 +51,7 @@ else:
     from xfuser_import_surface import load_gpu_surface
 
     load_gpu_surface()
-    xfuser_status = "xfuser distributed and lazy ring import OK"
+    xfuser_status = "xfuser distributed and ring import OK"
 
 from dgx_monarch import TORCHMONARCH_PIN, __version__  # noqa: E402
 from dgx_monarch.actor import GPUWorker  # noqa: F401, E402

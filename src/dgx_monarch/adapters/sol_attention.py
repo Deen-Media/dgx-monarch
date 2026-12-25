@@ -303,15 +303,18 @@ class _Sentinel:
     __slots__ = ()
 
 
-def _assert_waived(family: str) -> None:
-    """Refuse a render under known-wrong math without a stamped waiver.
+def _assert_waived(family: str, tau: float) -> None:
+    """Refuse a render under known-wrong math without a stamped waiver for this exact tau.
 
     Checked on every call so grants and revocations apply per render, and
     ``waived`` fires its ledger record once per dispatch rather than once per
     block. The lever is class K because the kernel is not identity preserving:
     the output is a different composition, not a slightly noisier one.
     """
-    if accuracy_waiver.waived(SOL_WAIVER_GUARDS[family]):
+    from ..attention_pin_scope import widget_sol_scope
+
+    kernel_scope = widget_sol_scope(tau)
+    if accuracy_waiver.waived(SOL_WAIVER_GUARDS[family], kernel=kernel_scope):
         return
     raise UnsupportedModelError(refusal(
         RefusalClass.KNOWN_WRONG,
@@ -327,7 +330,7 @@ def _assert_waived(family: str) -> None:
         waivable=True,
         panel_action=accuracy_waiver.panel_action(SOL_ATTN_H3_GUARD),
         troubleshooting=84,
-    ) + accuracy_waiver.card_tail(SOL_ATTN_H3_GUARD, family_hint=family))
+    ) + accuracy_waiver.card_tail(SOL_ATTN_H3_GUARD, family_hint=family, kernel=kernel_scope))
 
 
 def make_sol_usp_attention(kernel: str, sync_ulysses: bool, *,
@@ -360,7 +363,7 @@ def make_sol_usp_attention(kernel: str, sync_ulysses: bool, *,
     def _run(q, k, v, softmax_scale):
         """The kernel call itself, or its exact stand-in on a dense step."""
         if _waiver_required():  # backstop; the outer guard refuses first
-            _assert_waived(str(scope.family))
+            _assert_waived(str(scope.family), tau)
         guards.validate_bthd(q, k, v, preflight.expected_local_heads())
         sink_tokens = _current_sink(int(q.shape[1]))
         if _SCOPE.dense:
@@ -450,7 +453,7 @@ def make_sol_usp_attention(kernel: str, sync_ulysses: bool, *,
         # the first call. The inner check stays as a backstop and costs a dict
         # lookup: waived() records once per dispatch, not once per call.
         if _waiver_required():
-            _assert_waived(str(scope.family))
+            _assert_waived(str(scope.family), tau)
         # A lost binding must never run another kernel under a sol name. The
         # host decides this, not the request: a foreign override can land on
         # one box and not its sibling, so the raise stays untagged and costs one

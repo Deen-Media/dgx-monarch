@@ -22,7 +22,7 @@ _HASH = re.compile(r"[0-9a-f]{64}\Z")
 _NONCE = re.compile(r"[0-9a-f]{32}\Z")
 _VERSION = re.compile(r"[A-Za-z0-9.+_-]{1,64}\Z")
 MAX_WORKERS = 256
-_ADMIN_REASON = "torchmonarch_0_7_admin_handle_has_no_stop_or_partial_start_recovery_api"
+_ADMIN_REASON = "torchmonarch_0_8_admin_handle_has_no_stop_or_partial_start_recovery_api"
 _FETCH_WINDOW_S, _POLL_INTERVAL_S = 2.0, 0.5
 # Fixed refusal sentences carry no caller data, so the CLI may print them verbatim.
 _DURATION = "capture duration must be between 0.1 and 300 seconds"
@@ -35,12 +35,12 @@ REFUSALS = frozenset({_DURATION, _EVENTS, _BYTES, _DESTINATION, _METADATA})
 
 def capabilities() -> dict[str, Any]:
     """Exact-version support boundary; this function starts nothing."""
-    return {"schema": 1, "torchmonarch": "0.7.0",
+    return {"schema": 1, "torchmonarch": "0.8.0",
             "phase_capture": {"available": True, "scope": "existing_telemetry"},
             "topology_summary": {"available": True, "scope": "reported_worker_ranks"},
             **{name: {"available": False, "reason": _ADMIN_REASON}
                for name in ("attached_admin", "distributed_sql", "owned_process_stacks")},
-            "source": "https://github.com/meta-pytorch/monarch/blob/v0.7.0/python/monarch/_rust_bindings/monarch_hyperactor/host_mesh.pyi#L179"}
+            "source": "https://github.com/meta-pytorch/monarch/blob/v0.8.0/python/monarch/_rust_bindings/monarch_hyperactor/host_mesh.pyi#L229"}
 
 
 def _number(value: object) -> float | None:
@@ -106,6 +106,8 @@ class Capture:
             self._gaps[reason] = self._gaps.get(reason, 0) + 1
 
     def _stream(self, name: str, block: object, identity: dict) -> None:
+        if self._stopped is not None:
+            return  # a bound already met: no later stream adds to it or renames it
         if not isinstance(block, dict) or block.get("available") is not True or block.get("schema") != 1:
             self.gap("collector_missing")
             return
@@ -129,6 +131,18 @@ class Capture:
         if cursor is not None and sequence < cursor:
             self.gap("identity_changed")
             cursor = None
+        # Above the cursor a row is new whatever its date, so a clock set during the capture
+        # drops none. A stream's first rows are dated by their own process's clock, and two
+        # boxes can differ by more than a capture lasts, so the start is read on that clock:
+        # early by the snapshot's age, and wrong only if the clock was set since the start.
+        # Without the snapshot's own time, this clock dates them.
+        observed = _number(block.get("observed_at"))
+        if cursor is not None:
+            began = 0.0
+        elif observed is not None:
+            began = observed - (self.duration_s - self.remaining_s)
+        else:
+            began = self.started_at
         for row in rows[-MAX_RECENT:]:
             if not isinstance(row, dict):
                 self.gap("invalid_event")
@@ -145,7 +159,7 @@ class Capture:
                 self.gap("ring_evicted")
             cursor = seq
             # First observation must not relabel old timings as a new capture.
-            if finished < self.started_at:
+            if finished < began:
                 continue
             event = {"name": row["phase"], "cat": "dgxm", "ph": "X",
                      "ts": (finished - duration) * 1_000_000, "dur": duration * 1_000_000,
@@ -203,7 +217,7 @@ class Capture:
                 value = worker.get(key)
                 if type(value) is int and 0 <= value <= 4096:
                     row[key] = value
-            for key in ("nccl", "setup_cleanup_failed"):
+            for key in ("nccl", "setup_cleanup_failed", "setup_in_progress"):
                 if type(worker.get(key)) is bool:
                     row[key] = worker[key]
             topology.append(row)
@@ -222,7 +236,8 @@ class Capture:
                     "stop_reason": self._stopped or ("deadline" if self.done else "snapshot"),
                     "samples": self._samples, "max_events": self.max_events,
                     "max_bytes": self.max_bytes, "coverage": "best_effort_telemetry_snapshots",
-                    "clock_scope": "per-process durations; cross-host ordering depends on clock synchronization",
+                    "clock_scope": ("per-process durations; cross-host ordering depends on clock "
+                                    "synchronization; a phase that ended just before the start can be included"),
                     "gaps": dict(self._gaps), "identity_coverage": "partial" if missing_identity else "reported",
                     "partial": bool(self._gaps) or self._stopped is not None or missing_identity},
                 "identities": {name: dict(value) for name, value in self._identities.items()},
@@ -273,11 +288,14 @@ def validate_destination(destination: str | Path) -> Path:
     """Refuse an unusable artifact path before any capture time is spent.
 
     ``export`` repeats this check and still creates the file with O_EXCL and
-    O_NOFOLLOW, so a path that appears during the capture is refused too.
+    O_NOFOLLOW, so a path that appears during the capture is refused too. A
+    ``..`` is followed only once no directory of the path as typed is a link.
     """
     try:
-        output = Path(destination).expanduser().absolute()
-        usable = output.parent.resolve() == output.parent and output.parent.is_dir()
+        typed = Path(destination).expanduser().absolute()
+        usable = (typed.parent.is_dir()
+                  and not any(part.is_symlink() for part in (typed.parent, *typed.parent.parents)))
+        output = typed.parent.resolve() / typed.name
     except (OSError, RuntimeError):
         # resolve() raises RuntimeError naming the path for a symlink loop, and
         # expanduser() does for an unknown ~user; the fixed sentence names neither.
@@ -287,6 +305,17 @@ def validate_destination(destination: str | Path) -> Path:
     if os.path.lexists(output):
         raise FileExistsError(errno.EEXIST, "capture output already exists")
     return output
+
+
+def fetch_window(remaining_s: float, slowest_s: float) -> float | None:
+    """The deadline for the next fetch, or ``None`` to sleep out the time left.
+
+    A last window shorter than the slowest fetch so far is slept, not polled: a
+    fetch that slow would lose its race with the deadline and read as a gap.
+    The command line's collect and Studio's diagnostics share this rule.
+    """
+    window = min(_FETCH_WINDOW_S, remaining_s)
+    return None if window < min(slowest_s, _FETCH_WINDOW_S) else window
 
 
 def collect(fetch: Callable[[float], object], *, duration_s: float = 30,
@@ -307,9 +336,9 @@ def collect(fetch: Callable[[float], object], *, duration_s: float = 30,
     slowest = 0.0
     try:
         while not capture.done:
-            window = min(_FETCH_WINDOW_S, capture.remaining_s)
-            if window < min(slowest, _FETCH_WINDOW_S):
-                time.sleep(window)
+            window = fetch_window(capture.remaining_s, slowest)
+            if window is None:
+                time.sleep(capture.remaining_s)
                 continue
             started = time.monotonic()
             try:

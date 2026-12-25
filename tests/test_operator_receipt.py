@@ -88,7 +88,7 @@ def test_builder_rejects_unstable_identity_and_count_fields():
 
 def test_notes_redact_infrastructure_paths_commands_environment_and_secrets():
     unsafe = (
-        "host=worker-01 at 10.20.30.40 and fd00::2; path /home/alice/private/config.toml; "
+        "host=worker-01 at 192.0.2.40 and 2001:db8::2; path /home/alice/private/config.toml; "
         "API_TOKEN=ghp_123456789abcdef; argv=['ssh','worker-01']; "
         "RuntimeError('password=hunter2')"
     )
@@ -96,8 +96,8 @@ def test_notes_redact_infrastructure_paths_commands_environment_and_secrets():
 
     for leaked in (
         "worker-01",
-        "10.20.30.40",
-        "fd00::2",
+        "192.0.2.40",
+        "2001:db8::2",
         "/home/alice",
         "ghp_",
         "ssh",
@@ -131,6 +131,19 @@ def test_notes_distinguish_dotted_identifiers_from_hosts_and_relative_paths():
     assert "[network identity redacted]" in safe
 
 
+@pytest.mark.parametrize("path", [
+    "/home/user/ticks.jsonl", "~/.config/systemd/user/dgxm-worker.service", "/srv/spark-b/zeus.lab/notes.txt",
+    "/home/user/my-runs/cluster.toml",
+])
+def test_notes_redact_a_path_as_one_piece_when_a_part_of_it_reads_as_a_host(path):
+    assert receipt.sanitize_note(f"No such file: '{path}'") == "No such file: '[path redacted]'"
+
+
+def test_notes_keep_no_word_of_an_exception_glued_to_a_path():
+    cleaned = receipt.sanitize_note("/home/user/runs/ValueError(private words)")
+    assert cleaned == "[path redacted][exception redacted]"
+
+
 def test_notes_redact_arbitrary_two_label_private_hosts():
     private_hosts = (
         "zeus.lab", "apollo.cluster", "controller.corp", "render.private",
@@ -141,6 +154,68 @@ def test_notes_redact_arbitrary_two_label_private_hosts():
     for private_host in private_hosts:
         assert private_host not in safe
     assert safe.count("[network identity redacted]") == len(private_hosts)
+
+
+@pytest.mark.parametrize("name", [
+    "anima-base-v1.0.safetensors", "kroma-v0.3.1-turbo-opd.safetensors",
+    "ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors", "model.safetensors.index.json",
+    "m.sft", "m-v1.5.gguf", "m-v1.5.ckpt", "m-v1.5.pth", "m-v1.5.bin",
+    "wan2.2.vae.gguf", "flux.dev.gguf", "sd3.medium.ckpt", "receipt-v1.5.0.json",
+])
+def test_notes_keep_a_file_name_with_several_dots_whole(name):
+    for note in (name, f"{name}: refused", f"The gate refused {name}."):
+        assert receipt.sanitize_note(note) == note
+
+
+@pytest.mark.parametrize("name", [
+    "render.example.internal", "zeus.lab.example.com", "render.spark-b.json", "render.node7.lab.safetensors",
+    "dgx.lab.log", "notes.zeus.md", "tool.zeus.py", "example.pt", "m.zeus.pt", "render.json.example",
+    "zeus.example.com.log", "smoke-zeus.example.com.json", "ip-192-0-2-5.ec2.internal.log", "zeus.lab.bin",
+    "zeus.example.com.2026-12-24.log", "zeus.example.com-2.json",
+])
+def test_notes_redact_a_dotted_name_that_reads_as_a_host_or_holds_an_address(name):
+    assert receipt.sanitize_note(f"{name} failed") == "[network identity redacted] failed"
+
+
+@pytest.mark.parametrize("name, hidden", [("run_192.0.2.5.json", "0.2.5"), ("zeus.lab.log-host", "zeus.lab")])
+def test_notes_do_not_take_part_of_a_longer_word_for_a_file_name(name, hidden):
+    assert hidden not in receipt.sanitize_note(f"{name} failed")
+
+
+@pytest.mark.parametrize("note", [
+    "192.0.2.5: up", "dial 192.0.2.5:8188 refused", "tcp:192.0.2.5:26600", "No route to 192.0.2.5.",
+    "rig-192.0.2.5.json failed", "192.0.2.5.log failed", "Connecting...192.0.2.5: refused", "::ffff:192.0.2.5",
+    "192.0.2.5/24", "192.0.2.5-192.0.2.5", "(192.0.2.5)", "http 192.0.2.5... timed out",
+])
+def test_notes_redact_an_address_whatever_stands_beside_it(note):
+    safe = receipt.sanitize_note(note)
+    assert "192.0.2.5" not in safe and "[network identity redacted]" in safe
+
+
+@pytest.mark.parametrize("address", ["192.0.2.5", "2001:db8::5", "2001:db8:0:0:0:0:0:5"])
+@pytest.mark.parametrize("note", [
+    "{}: up", "dial {}:26600 refused", "dial {}:26600: refused", "tcp:{}:26600", "No route to {}", "No route to {}.",
+    "Connecting...{}: refused", "[{}]:8188, {}, up", "{}.log failed", "{}.2026-12-24", "{}.2026-12-24: x",
+])
+def test_notes_redact_either_kind_of_address_and_keep_what_stands_beside_it(address, note):
+    assert receipt.sanitize_note(note.replace("{}", address)) == note.replace("{}", "[network identity redacted]")
+
+
+@pytest.mark.parametrize("note", ["2001:db8::5%eth0: up", "2001:db8::192.0.2.5: up", "17:44:14:192.0.2.5: up"])
+def test_notes_redact_an_address_with_a_zone_an_ipv4_ending_or_a_time_before_it(note):
+    safe = receipt.sanitize_note(note)
+    assert "db8::5" not in safe and "0.2.5" not in safe and safe.endswith("[network identity redacted]: up")
+
+
+@pytest.mark.parametrize("note", [
+    "aa:bb:cc:dd:ee:ff: a card", "ratio 4:3:2:1", "took 1:02:03: fine", "bound to [::1]:8220",
+    "::1: up", "listens on [::]:8188", "torch::jit: ok",
+    "17:44:14 done", "took 0:03:12.5.", "ratio 16:9", "torch 2.9.1: ok", "driver 580.95.05: ok",
+    "ComfyUI 0.50.0.", "section 1.2.3.4.5: ok", "tag 580.300.20.1: ok", "read 12.5:3.4 GiB", "2026-12-24 17:44:14: up",
+    "driver at 127.0.0.1:8188", "Cannot listen on 127.0.0.1:8220: in use.", "listens on 0.0.0.0:8188",
+])
+def test_notes_keep_times_ratios_and_versions_beside_a_colon_or_a_full_stop(note):
+    assert receipt.sanitize_note(note) == note
 
 
 def test_notes_redact_unenumerated_dotted_namespace_values():
@@ -216,6 +291,193 @@ def test_write_is_private_atomic_and_deterministic(tmp_path: Path):
     assert target.read_text(encoding="ascii") == receipt.canonical_json(_built())
     assert target.stat().st_nlink == 1
     assert not list(target.parent.glob(".*.tmp-*"))
+
+
+@pytest.mark.parametrize("occupied", [False, True])
+def test_a_custom_path_never_changes_the_mode_of_an_existing_folder(tmp_path: Path, occupied: bool):
+    shared = tmp_path / "project"
+    shared.mkdir()
+    shared.chmod(0o750)
+    target = shared / "update.json"
+    if occupied:
+        target.write_text("keep", encoding="utf-8")
+        with pytest.raises(FileExistsError):
+            receipt.write_receipt(_built(), target)
+        assert target.read_text(encoding="utf-8") == "keep"
+    else:
+        receipt.write_receipt(_built(), target)
+        assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert stat.S_IMODE(shared.stat().st_mode) == 0o750
+
+
+def test_a_failed_close_while_walking_the_parents_never_closes_a_descriptor_twice(
+    tmp_path: Path, monkeypatch
+):
+    closed: list[int] = []
+    real_close = os.close
+
+    def close(fd: int) -> None:
+        closed.append(fd)
+        real_close(fd)
+        if len(closed) == 1:
+            raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(receipt.os, "close", close)
+    with pytest.raises(OSError):
+        receipt.write_receipt(_built(), tmp_path / "receipts" / "update.json")
+    assert len(closed) == len(set(closed))
+
+
+def test_the_receipt_preflight_reads_and_creates_nothing(tmp_path: Path):
+    from dgx_monarch.cli.receipt_preflight import check_receipt_destination
+
+    target = tmp_path / "new" / "deeper" / "update.json"
+    assert check_receipt_destination(target) == target
+    assert not (tmp_path / "new").exists()
+    (tmp_path / "taken.json").write_text("keep", encoding="utf-8")
+    with pytest.raises(FileExistsError, match="already exists"):
+        check_receipt_destination(tmp_path / "taken.json")
+    with pytest.raises(ValueError, match="absolute"):
+        check_receipt_destination("relative.json")
+
+
+def test_the_receipt_preflight_refuses_a_folder_it_cannot_create_in(tmp_path: Path):
+    """A part is missing: the deepest folder that exists must let this user create the rest."""
+    from dgx_monarch.cli.receipt_preflight import check_receipt_destination
+
+    locked = tmp_path / "locked"
+    locked.mkdir(mode=0o500)
+    try:
+        with pytest.raises(OSError, match="not writable"):
+            check_receipt_destination(locked / "new" / "update.json")
+    finally:
+        locked.chmod(0o700)
+    assert not (locked / "new").exists()
+
+
+def test_the_receipt_preflight_refuses_another_users_folder(tmp_path: Path, monkeypatch):
+    """The writer needs the receipt's own folder to be this user's; so does the check."""
+    from dgx_monarch.cli import receipt_files
+    from dgx_monarch.cli.receipt_preflight import check_receipt_destination
+
+    folder = tmp_path / "receipts"
+    folder.mkdir(mode=0o700)
+    real_uid = os.geteuid()
+    monkeypatch.setattr(receipt_files.os, "geteuid", lambda: real_uid + 1)
+    with pytest.raises(OSError, match="another user"):
+        check_receipt_destination(folder / "update.json")
+
+
+def test_the_preflight_refuses_an_ancestor_it_can_search_but_not_open(tmp_path: Path):
+    """Publication opens every folder of the path; an unreadable one refuses both, in the same words."""
+    from dgx_monarch.cli.receipt_preflight import check_receipt_destination
+
+    gate = tmp_path / "gate"
+    (gate / "receipts").mkdir(parents=True, mode=0o700)
+    gate.chmod(0o311)
+    try:
+        for check in (check_receipt_destination, lambda path: receipt.write_receipt(_built(), path)):
+            with pytest.raises(OSError, match="cannot be opened") as raised:
+                check(gate / "receipts" / "update.json")
+            assert "symlink" not in str(raised.value)
+    finally:
+        gate.chmod(0o700)
+    assert not (gate / "receipts" / "update.json").exists()
+
+
+def test_a_folder_without_hard_links_still_gets_its_receipt(tmp_path: Path, monkeypatch):
+    """vfat and exFAT refuse link(2): the receipt is then created exclusively, never over a file."""
+    import errno
+
+    def no_links(*_args, **_kwargs):
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(receipt.os, "link", no_links)
+    target = tmp_path / "stick" / "update.json"
+    assert receipt.write_receipt(_built(), target) == target
+    assert target.read_text(encoding="ascii") == receipt.canonical_json(_built())
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert sorted(path.name for path in target.parent.iterdir()) == ["update.json"]
+    with pytest.raises(FileExistsError):
+        receipt.write_receipt(_built(note="a second run"), target)
+    assert target.read_text(encoding="ascii") == receipt.canonical_json(_built())
+    assert sorted(path.name for path in target.parent.iterdir()) == ["update.json"]
+
+
+@pytest.mark.parametrize(("stick_mode", "published"), [(0o755, True), (0o700, False)])
+def test_a_folder_created_on_a_mount_without_permission_bits(tmp_path: Path, monkeypatch, stick_mode, published):
+    """vfat gives a new folder the mount's mode: accepted when no more open than the folder it was made in.
+
+    Simulated as the kernel's vfat and exFAT drivers behave: mkdir takes the
+    mount's mode whatever was asked, and a chmod that mode cannot hold
+    succeeds and changes nothing.
+    """
+    from dgx_monarch.cli import receipt_files
+    from dgx_monarch.cli.receipt_preflight import check_receipt_destination
+
+    stick = tmp_path / "stick"
+    stick.mkdir()
+    stick.chmod(stick_mode)
+    real_mkdir = os.mkdir
+
+    def mount_mode(name, mode=0o777, *, dir_fd=None):
+        real_mkdir(name, mode, dir_fd=dir_fd)
+        os.chmod(name, 0o755, dir_fd=dir_fd)  # noqa: S103  # the mount's mode, whatever was asked
+
+    monkeypatch.setattr(receipt_files.os, "mkdir", mount_mode)
+    monkeypatch.setattr(receipt_files.os, "fchmod", lambda _fd, _mode: None)
+    target = stick / "receipts" / "update.json"
+    assert check_receipt_destination(target) == target
+    if published:
+        assert receipt.write_receipt(_built(), target) == target
+        assert target.read_text(encoding="ascii") == receipt.canonical_json(_built())
+    else:
+        with pytest.raises(OSError, match="unsafe"):
+            receipt.write_receipt(_built(), target)
+
+
+def test_a_file_that_appears_at_the_final_name_is_never_overwritten(tmp_path: Path, monkeypatch):
+    """Another writer takes the name after the absence check: the exclusive create refuses, its file stays."""
+    import errno
+
+    target = tmp_path / "stick" / "update.json"
+    target.parent.mkdir(mode=0o700)
+
+    def another_writer_then_no_links(*_args, **_kwargs):
+        target.write_text("another writer's file", encoding="ascii")
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(receipt.os, "link", another_writer_then_no_links)
+    with pytest.raises(FileExistsError):
+        receipt.write_receipt(_built(), target)
+    assert target.read_text(encoding="ascii") == "another writer's file"
+    assert sorted(path.name for path in target.parent.iterdir()) == ["update.json"]
+
+
+def test_a_failed_exclusive_publication_leaves_nothing(tmp_path: Path, monkeypatch):
+    import errno
+
+    from dgx_monarch.cli import receipt_files
+
+    def no_links(*_args, **_kwargs):
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+
+    real_fsync = os.fsync
+    calls = []
+
+    def full_disk_on_the_final_file(fd):
+        calls.append(fd)
+        if len(calls) == 2:  # the temporary's fsync passes; the final file's fails
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(receipt.os, "link", no_links)
+    monkeypatch.setattr(receipt_files.os, "fsync", full_disk_on_the_final_file)
+    target = tmp_path / "stick" / "update.json"
+    target.parent.mkdir(mode=0o700)
+    with pytest.raises(OSError, match="No space"):
+        receipt.write_receipt(_built(), target)
+    assert list(target.parent.iterdir()) == []
 
 
 def test_write_never_replaces_an_existing_file_or_symlink(tmp_path: Path):
@@ -372,3 +634,46 @@ def test_every_new_receipt_directory_ancestor_is_fsynced(
         for path in (existing, existing / "first", existing / "first" / "second")
     }
     assert required <= synced
+
+
+def test_a_failed_close_on_a_missing_folder_never_closes_a_reused_descriptor(tmp_path, monkeypatch):
+    """The preflight gives the number up before it closes it, as the walk below it does."""
+    import errno
+
+    from dgx_monarch.cli import receipt_files
+    from dgx_monarch.cli.receipt_preflight import check_receipt_destination
+
+    existing = tmp_path / "existing"
+    existing.mkdir(mode=0o700)
+    identity = (existing.stat().st_dev, existing.stat().st_ino)
+    closed_after_reuse: list[int] = []
+    reused: list[int] = []
+    real_close = os.close
+
+    def close_and_reuse(fd: int) -> None:
+        if reused:
+            closed_after_reuse.append(fd)
+        info = os.fstat(fd)
+        real_close(fd)
+        if not reused and (info.st_dev, info.st_ino) == identity:
+            # Another thread takes the freed number, and the close then reports an error.
+            other = os.open(os.devnull, os.O_RDONLY)
+            if other != fd:
+                os.dup2(other, fd)
+                real_close(other)
+            reused.append(fd)
+            raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(receipt_files.os, "close", close_and_reuse)
+    try:
+        with pytest.raises(OSError) as raised:
+            check_receipt_destination(existing / "missing" / "deeper" / "update.json")
+        assert raised.value.errno == errno.EIO
+        assert closed_after_reuse == []
+        assert stat.S_ISCHR(os.fstat(reused[0]).st_mode)
+    finally:
+        for fd in reused:
+            try:
+                real_close(fd)
+            except OSError:
+                pass  # closed twice, which the assertion above reports

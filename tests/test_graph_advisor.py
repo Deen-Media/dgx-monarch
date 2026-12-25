@@ -73,6 +73,20 @@ def test_swap_tables_name_real_registered_nodes():
     assert not set(graph_advisor.SWAPS) & set(graph_advisor.REBUILDS)
 
 
+# Cluster nodes that no stock node turns into. The Uncond loader's stock twin is a
+# second UNETLoader, which the Dual Model Guider's condition names.
+NO_STOCK_TWIN = {
+    "DGXMonarchInit", "DGXMonarchUncondUNETLoader", "DGXMonarchKSamplerPipeline",
+    "DGXMonarchIdentityGate", "DGXMonarchFleetKSampler", "DGXMonarchStatus", "DGXMonarchClearVRAM",
+}
+
+
+def test_every_cluster_node_is_a_swap_or_has_no_stock_twin():
+    """docs/TROUBLESHOOTING.md #63 says the toast lists every stock node with a cluster counterpart."""
+    assert set(NODE_CLASS_MAPPINGS) - NO_STOCK_TWIN == set(graph_advisor.SWAPS.values())
+    assert not NO_STOCK_TWIN & set(graph_advisor.SWAPS.values())
+
+
 def test_init_is_the_only_node_that_makes_a_mesh():
     """The missing-init advisory has no exceptions only while this holds."""
     mesh_sources = sorted(
@@ -139,6 +153,55 @@ def test_the_scheduler_caveat_matches_the_refusal_the_node_actually_raises():
         scheduler.get_sigmas(model, "normal", 2, 1.0)
     assert "explicit topology on the Init node" in (
         graph_advisor.CAVEATS["DGXMonarchBasicScheduler"])
+
+
+def test_the_scheduler_caveat_names_the_pass_an_fsdp_preset_needs():
+    """tests/test_sigma_authorization.py holds the refusal itself."""
+    caveat = graph_advisor.CAVEATS["DGXMonarchBasicScheduler"]
+    for named in ("+fsdp", NODE_DISPLAY_NAME_MAPPINGS["DGXMonarchIdentityGate"],
+                  "after each DGX Monarch or ComfyUI update", "auto_gate=off"):
+        assert named in caveat
+
+
+def test_a_stock_two_model_graph_is_advised_down_to_the_second_loader():
+    """The node classes of ComfyUI's own Ideogram 4 graph. Its CFGOverride has no cluster version."""
+    message = graph_advisor.analyze(graph(
+        ("1", "UNETLoader"), ("2", "UNETLoader"), ("3", "CFGOverride"), ("4", "DualModelGuider"),
+        ("5", "SamplerCustomAdvanced"), ("6", "CLIPLoader"), ("7", "VAEDecode"),
+    ))[0].message
+    assert "#4 DualModelGuider -> Dual Model Guider (DGX Monarch), which takes only" in message
+    second = NODE_DISPLAY_NAME_MAPPINGS["DGXMonarchUncondUNETLoader"]
+    assert f"{second} on its optional model_negative input" in message
+    assert "Leave everything else" not in message
+    assert "CFGOverride" in message and "has to come out" in message
+
+
+def test_the_dual_guider_caveat_matches_what_the_node_refuses():
+    def spec(slot, handle):
+        mesh = types.SimpleNamespace(
+            handle=handle, topology_preset="uly2", attention="TORCH_FLASH", sync_ulysses=True,
+            worker_args={}, pipeline_depth=1, auto_gate="first_use")
+        return types.SimpleNamespace(slot=slot, mesh=mesh, request_dict=lambda: {})
+
+    guider = NODE_CLASS_MAPPINGS["DGXMonarchDualModelGuider"]()
+    fleet = object()
+    # Plain CFG on one model is a normal use, so the advice must not ask for a second loader.
+    alone, = guider.get_guider(spec("cond", fleet), [], 4.0)
+    assert alone["uncond_model"] is None
+    with pytest.raises(ValueError, match="UNCOND loader"):
+        guider.get_guider(spec("cond", fleet), [], 4.0, model_negative=spec("cond", fleet))
+    with pytest.raises(ValueError, match="same DGX Monarch Init"):
+        guider.get_guider(spec("cond", fleet), [], 4.0, model_negative=spec("uncond", object()))
+    caveat = graph_advisor.CAVEATS["DGXMonarchDualModelGuider"]
+    second = NODE_DISPLAY_NAME_MAPPINGS["DGXMonarchUncondUNETLoader"]
+    assert caveat.startswith(f"takes only {second} on its optional model_negative input")
+    assert "one Init node" in caveat
+
+
+def test_a_stock_qwen_cache_is_advised_as_the_monarch_carrier():
+    message = graph_advisor.analyze(graph(
+        ("1", "UNETLoader"), ("2", "QwenImage21Cache"), ("3", "KSampler")))[0].message
+    assert "#2 QwenImage21Cache -> Qwen Image 2.1 Cache (DGX Monarch)" in message
 
 
 def test_a_caveat_only_rides_the_swap_it_belongs_to():
@@ -216,6 +279,22 @@ def test_stock_skip_layer_guidance_is_advised_as_the_monarch_carrier():
     ))
     assert kinds(advisories) == ["leftover_stock"]
     assert ("#3 SkipLayerGuidanceDiTSimple -> Skip Layer Guidance (DGX Monarch)"
+            in advisories[0].message)
+
+
+def test_stock_h3_context_windows_are_advised_as_the_monarch_carrier():
+    """The carrier keeps stock's widget names and order, so the swap keeps every value."""
+    assert graph_advisor.SWAPS["MiniMaxH3ContextWindows"] == "DGXMonarchMiniMaxH3ContextWindows"
+    assert graph_advisor.DISPLAY_NAMES["DGXMonarchMiniMaxH3ContextWindows"] == (
+        "MiniMax H3 Context Windows (DGX Monarch)")
+    advisories = graph_advisor.analyze(graph(
+        ("1", "DGXMonarchInit"),
+        ("2", "DGXMonarchUNETLoader"),
+        ("3", "MiniMaxH3ContextWindows"),
+        ("4", "DGXMonarchKSampler"),
+    ))
+    assert kinds(advisories) == ["leftover_stock"]
+    assert ("#3 MiniMaxH3ContextWindows -> MiniMax H3 Context Windows (DGX Monarch)"
             in advisories[0].message)
 
 
@@ -414,3 +493,5 @@ def test_the_troubleshooting_entry_covers_every_caveat():
         display = graph_advisor.DISPLAY_NAMES[monarch]
         assert display in entry, f"{display}'s condition is undocumented"
     assert "explicit topology on the Init" in entry
+    assert "again after each DGX Monarch or ComfyUI update" in entry
+    assert "`model_negative` input is optional" in entry

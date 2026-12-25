@@ -54,9 +54,10 @@ export function activeTopology(workers) {
     return `Topology ${names[0]}` + (worlds.size === 1 ? ` · world ${[...worlds][0]}` : "");
 }
 
-// Per-rail RX and TX GB/s between two readings, with the math of _rail_rates
-// in src/dgx_monarch/tui/data.py: the byte delta over the elapsed seconds, the
-// elapsed time floored at 1 ms, and a negative or non-finite rate read as 0.
+// Per-rail RX and TX GB/s between two readings: byte delta over elapsed
+// seconds, rejecting nonpositive intervals and counter resets as unknown
+// (null) per presentation.py derived_rate rules, and keeping the 1 ms floor on
+// positive intervals so monotonic samples agree with tui/data.py._rail_rates.
 // `stamp` is the reading's payload stamp (stats.t), `readAt` the box's
 // wall-clock stamp of when it read the counters (stats.rails_t) and `readMono`
 // its monotonic stamp taken at the same instant (stats.rails_m), all in
@@ -65,13 +66,15 @@ export function activeTopology(workers) {
 // that waited in the driver's cache is timed by when it was read. Otherwise the
 // elapsed time is the caller's monotonic clock (the panel passes
 // performance.now(), in milliseconds), as for an older driver. readAt never
-// times a rate, because NTP can step the wall clock between two readings. Two
-// departures, both for the panel: a rail's first sample reads null, which the
-// panel prints as a dash, because 0 would read as an idle rail. And a host
-// whose reading repeats any of the last reading's three stamps (a cached
-// worker row while a render keeps the worker busy) keeps its last rates and
-// its baseline, so the gap never reads as 0 followed by a burst.
-export function createRailRateTracker() {
+// times a rate, because NTP can step the wall clock between two readings. A
+// rail's first sample reads null, which the panel prints as a dash, because 0
+// would read as an idle rail. A host whose reading repeats any of the last
+// reading's three stamps (a cached worker row while a render keeps the worker
+// busy) keeps its last rates and its baseline, so the gap never reads as 0
+// followed by a burst. Once that reading is older than `staleMs`, counted on
+// the caller's clock from the poll that first showed it, nobody has read the
+// box since and its rates read null. dgxm top does all of this too.
+export function createRailRateTracker(staleMs) {
     const hosts = new Map();  // host name -> last reading; replaced per poll
     return {
         update(host, rails, stamp, nowMs, readAt, readMono) {
@@ -81,7 +84,11 @@ export function createRailRateTracker() {
             const mono = finite(readMono);
             if (previous && ((at !== null && at === previous.stamp)
                 || (read !== null && read === previous.read)
-                || (mono !== null && mono === previous.mono))) return previous.rates;
+                || (mono !== null && mono === previous.mono))) {
+                if (nowMs - previous.t <= staleMs) return previous.rates;
+                return Object.fromEntries(Object.keys(previous.rates)
+                    .map((dev) => [dev, { rx_gbs: null, tx_gbs: null }]));
+            }
             const span = previous && mono !== null && previous.mono !== null && mono > previous.mono
                 ? mono - previous.mono : null;
             const counters = new Map();
@@ -97,10 +104,16 @@ export function createRailRateTracker() {
                     rates[dev] = { rx_gbs: null, tx_gbs: null };
                     continue;
                 }
-                const dt = Math.max(1e-3, span === null ? (nowMs - previous.t) / 1000 : span);
+                const dt = span === null ? (nowMs - previous.t) / 1000 : span;
+                if (!Number.isFinite(dt) || dt <= 0) {
+                    rates[dev] = { rx_gbs: null, tx_gbs: null };
+                    continue;
+                }
+                const elapsed = Math.max(dt, 1e-3);
                 const rate = (delta) => {
-                    const gbs = delta / dt / 1e9;
-                    return Number.isFinite(gbs) ? Math.max(0, gbs) : 0;
+                    if (!Number.isFinite(delta) || delta < 0) return null;
+                    const gbs = delta / elapsed / 1e9;
+                    return Number.isFinite(gbs) ? gbs : null;
                 };
                 rates[dev] = { rx_gbs: rate(rx - before.rx), tx_gbs: rate(tx - before.tx) };
             }
@@ -187,26 +200,26 @@ export function railLineParts(rows) {
 
 const byName = ([a], [b]) => (a < b ? -1 : a > b ? 1 : 0);
 
-// One model's pins and what ran: "comfy_kitchen_sol x 40 modules, ran".
+// One model's pins and what it kept: "comfy_kitchen_sol x 40 modules, kept".
 function pinClause(record) {
     if (!isRecord(record) || !isRecord(record.attention_pins)) return "";
     const counts = Object.entries(record.attention_pins)
         .filter(([, n]) => Number.isInteger(n) && n >= 0).sort(byName);
     if (!counts.length) return "";
     const pinned = counts.map(([k, n]) => `${k} x ${n} module${n !== 1 ? "s" : ""}`).join(", ");
-    if (record.attention_pins_ran === true) return `${pinned}, ran`;
+    if (record.attention_pins_ran === true) return `${pinned}, kept`;
     const reasons = isRecord(record.attention_pins_dropped)
         ? Object.entries(record.attention_pins_dropped).filter(([, n]) => Number.isInteger(n)) : [];
     const why = reasons.map(([r]) => r).sort().join(", ");
     const dropped = reasons.reduce((sum, [, n]) => sum + n, 0);
     const total = counts.reduce((sum, [, n]) => sum + n, 0);
     if (!why || dropped >= total) return `${pinned}, dropped${why ? ` (${why})` : ""}`;
-    return `${pinned}, ran on ${total - dropped}, dropped on ${dropped} (${why})`;
+    return `${pinned}, kept on ${total - dropped}, dropped on ${dropped} (${why})`;
 }
 
-// The kernels the model pinned per attention module and whether they ran, the
-// line attention_pins.describe writes: "pinned: comfy_kitchen_sol tau=0.7 x 40
-// modules, ran", or one clause per model when both models of a dual-model
+// The kernels the model pinned per attention module and whether it kept them,
+// the line attention_pins.describe writes: "pinned: comfy_kitchen_sol tau=0.7 x 40
+// modules, kept", or one clause per model when both models of a dual-model
 // cfg2 render pin. Empty when the record carries no pins.
 export function pinnedAttention(last) {
     if (!isRecord(last)) return "";

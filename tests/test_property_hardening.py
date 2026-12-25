@@ -266,7 +266,7 @@ def _conditioning_entries(lengths, batch, width, start):
     negative_lengths=st.lists(st.integers(0, 16), min_size=1, max_size=3),
     batch=st.integers(1, 3),
     width=st.integers(1, 8),
-    rule=st.sampled_from(("pad", "pad+mask", "pad+text-mask")),
+    rule=st.sampled_from(("pad", "pad+mask")),
     none_in_positive=st.booleans(),
 )
 @example(
@@ -301,9 +301,6 @@ def test_equalize_cond_lengths_preserves_prefixes_zero_pads_and_keeps_none(
         # pad+mask aligns the joint text+image key extent to a multiple of 8;
         # the (.., 9, 11) latent below has a 5x6 = 30 token grid.
         longest = -(-(longest + 30) // 8) * 8 - 30
-    elif rule == "pad+text-mask" and len(set(lengths_all)) > 1:
-        # Hunyuan owns its joint mask, so only the text extent is aligned.
-        longest = -(-longest // 8) * 8
 
     out_positive, out_negative = equalize_cond_lengths(
         _PaddingAdapter(rule),

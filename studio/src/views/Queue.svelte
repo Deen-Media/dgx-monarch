@@ -39,7 +39,8 @@
     query = $state(''),
     status = $state(''),
     page = $state(0);
-  let revision = 0;
+  let revision = 0,
+    revealing = 0;
   const active = $derived(jobs.filter(isActive));
   const terminal = $derived(
     history
@@ -67,7 +68,8 @@
       cursor = result.next_cursor;
       if (replace) page = keepPosition ? keptPage(page, history.length) : 0;
     } catch (cause) {
-      fail(cause);
+      // A search that a newer one overtook reports nothing: its failure is not about this list.
+      if (ticket === revision) fail(cause);
     } finally {
       if (ticket === revision) {
         loading = false;
@@ -78,14 +80,17 @@
   }
   /** Select, expand and scroll to the requested row: in place, or pinned when the load lacks it. */
   async function reveal(id: string) {
+    const ticket = ++revealing;
     const place = focusPlace(id, active, terminal);
     if (place) page = place.page ?? page;
     let job = place?.job ?? jobs.find((row) => row.id === id);
     try {
       job ??= await jobSummary(client, id);
     } catch (cause) {
-      return fail(cause);
+      return ticket === revealing ? fail(cause) : undefined;
     }
+    // The row asked for last is the one that opens, whichever read answers last.
+    if (ticket !== revealing) return;
     if (!place) pinned = job;
     selectedJob = job;
     await tick();
@@ -124,7 +129,8 @@
       aria-label="Search job history"
     /><select bind:value={status} aria-label="Filter job history state"
       ><option value="">All history states</option
-      >{#each ['succeeded', 'failed', 'cancelled', 'unknown'] as state}<option>{state}</option
+      >{#each ['succeeded', 'failed', 'cancelled', 'lost', 'unknown'] as state}<option
+          >{state}</option
         >{/each}</select
     ><button disabled={loading} onclick={() => void load(true)}>Refresh history</button>
   </div>

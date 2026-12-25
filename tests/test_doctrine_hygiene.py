@@ -32,7 +32,14 @@ from pathlib import Path
 import pytest
 
 import dgx_monarch
-from dgx_monarch import capacity_agreement, mesh_liveness, mesh_runtime, rdma_ownership, transfer
+from dgx_monarch import (
+    capacity_agreement,
+    mesh_liveness,
+    mesh_runtime,
+    rdma_ownership,
+    sample_deadline,
+    transfer,
+)
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -195,6 +202,12 @@ def _python_units(path: Path):
             yield node.lineno, _flatten(node.value)
 
 
+# Explicitly excluded from evergreen pin-anchor scans:
+# - docs/VALIDATION.md (dated hardware/validation record)
+# - LICENSE-NOTES.md (carries release-history wheel notes alongside license terms;
+#   still scanned by _user_prose() for unwritten PLACEHOLDER markers)
+# - scripts/*.sh and .github/workflows/*.yml (executable commands and runner pins)
+# - torch and xfuser version literals (operational constraints and install pins)
 def _prose_surfaces() -> list[Path]:
     paths = [
         path
@@ -284,6 +297,28 @@ def test_no_pin_anchored_prose_outside_dated_records():
         "version-anchored prose in an evergreen surface; state the fact without "
         "the pin, or move it to a dated record:\n" + "\n".join(unexcused)
     )
+
+
+def _user_prose() -> list[Path]:
+    """The pages a user reads: CHANGELOG, README, LICENSE-NOTES, docs/ and skills/."""
+    return [REPO / "CHANGELOG.md", REPO / "README.md", REPO / "LICENSE-NOTES.md",
+            *sorted((REPO / "docs").rglob("*.md")), *sorted((REPO / "skills").rglob("*.md"))]
+
+
+def test_license_notes_is_covered_by_placeholder_scan_and_excluded_surfaces_stay_explicit():
+    license_notes = REPO / "LICENSE-NOTES.md"
+    assert license_notes in _user_prose()
+    assert license_notes not in _prose_surfaces()
+    assert (REPO / "docs" / "VALIDATION.md") not in _prose_surfaces()
+
+
+def test_no_unwritten_placeholder_reaches_a_user_page():
+    """A sentence marked to be written later must be written before it ships."""
+    found = [f"{path.relative_to(REPO)}:{number}: {line.strip()[:110]}"
+             for path in _user_prose()
+             for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+             if "PLACEHOLDER" in line]
+    assert not found, "write these sentences:\n" + "\n".join(found)
 
 
 @pytest.mark.parametrize(("text", "anchored"), [
@@ -451,6 +486,36 @@ QUOTED_TIMEOUTS: tuple[tuple[Path, str, object, str], ...] = (
      transfer.RDMA_READ_OUTER_MARGIN_S, "{:g}"),
     (TROUBLESHOOTING, "did not answer within {} s",
      capacity_agreement.CAPACITY_QUOTE_DEADLINE_S, "{:g}"),
+    # The sample deadline (#139): its terms, its example log line, the
+    # deadline each measured render gets, and where the cap starts to bind.
+    (TROUBLESHOOTING, "`DGXM_SAMPLE_TIMEOUT` sets the floor, {} s by default",
+     sample_deadline.DEFAULT_FLOOR_S, "{:g}"),
+    (TROUBLESHOOTING, "but is never less than {} s per step",
+     sample_deadline.STEP_FLOOR_S, "{:g}"),
+    (TROUBLESHOOTING, "The allowance is {} s per step at",
+     sample_deadline.ANCHOR_STEP_S, "{:g}"),
+    (TROUBLESHOOTING, "at {} packed rows per rank, the 15 second clip's rows",
+     sample_deadline.ANCHOR_ROWS_PER_RANK, "{:,}"),
+    (TROUBLESHOOTING, "The product is capped at {} s (six hours)",
+     sample_deadline.CEILING_S, "{:g}"),
+    (TROUBLESHOOTING, "Above {} steps the cap binds before the step floor does",
+     sample_deadline.CEILING_S / sample_deadline.STEP_FLOOR_S, "{:g}"),
+    (TROUBLESHOOTING, "INFO {}", sample_deadline.describe(sample_deadline.SampleDeadline(
+        seconds=sample_deadline.deadline_s(
+            20, sample_deadline.ANCHOR_ROWS_PER_RANK, sample_deadline.DEFAULT_FLOOR_S),
+        steps=20, floor_s=sample_deadline.DEFAULT_FLOOR_S, floor_from_env=False,
+        step_s=sample_deadline.step_allowance_s(sample_deadline.ANCHOR_ROWS_PER_RANK),
+        rows=sample_deadline.ANCHOR_ROWS_PER_RANK, ranks=1,
+        rows_per_rank=sample_deadline.ANCHOR_ROWS_PER_RANK, source="minimax_h3")), "{}"),
+    *(
+        (TROUBLESHOOTING, f"| {rows:,} | {sampled} | {{}} min |",
+         sample_deadline.deadline_s(20, rows, sample_deadline.DEFAULT_FLOOR_S) / 60, "{:.0f}")
+        for rows, sampled in ((18_865, "7:31"), (36_895, "22:31"), (54_732, "45:19"),
+                              (73_790, "38:34"), (109_466, "79:33"))
+    ),
+    (TROUBLESHOOTING, "At 20 steps the cap binds from about {} rows per rank",
+     round(sample_deadline.CEILING_S * sample_deadline.ANCHOR_ROWS_PER_RANK
+           / (20 * sample_deadline.ANCHOR_STEP_S), -3), "{:,.0f}"),
 )
 
 
@@ -502,7 +567,9 @@ def test_active_rdma_docs_pin_the_token_ack_and_manual_recycle_contract():
      # monarch reads this budget with humantime, so a real budget can arrive
      # spelled in minutes or hours. Reading bare seconds alone would drop `3m`
      # to the floor and put the 70 s wait back inside monarch's window.
-     ("3m", 190), ("3 min", 190), ("1h", 3610), ("500ms", 70), ("2m30s", 70)],
+     ("3m", 190), ("3 min", 190), ("1h", 3610), ("500ms", 70),
+     # A compound budget is a real one too: 150 s, so the wait is 160 s.
+     ("2m30s", 160), ("1m 30s", 100)],
 )
 def test_the_attach_wait_outlives_the_budget_in_force_not_the_shipped_one(
     monkeypatch, budget, wait,

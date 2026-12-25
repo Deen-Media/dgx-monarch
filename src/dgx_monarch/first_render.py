@@ -10,6 +10,7 @@ broadcast. Every publication is best effort and cannot fail a render.
 """
 from __future__ import annotations
 
+import logging
 import threading
 
 from .log import get_logger
@@ -74,23 +75,28 @@ def reset() -> None:
 def notice(phase: str, message: str, note: str, *,
            once_key: str | None = None, toast: bool = True,
            severity: str = "info", sticky: bool = False,
-           summary: str | None = None) -> bool:
+           summary: str | None = None, level: int = logging.INFO) -> bool:
     """Publish one phase notice without raising into the render.
 
     ``message`` feeds the log and toast; compact ``note`` feeds telemetry.
-    ``severity`` styles the toast, ``sticky`` keeps a long phase visible, and
-    ``summary`` overrides its title. Returns False only for an already-used
-    ``once_key``.
+    ``severity`` styles the toast, ``sticky`` keeps a long phase visible,
+    ``summary`` overrides its title and ``level`` is the log line's. Returns
+    False only for an already-used ``once_key``.
     """
     if not _claim(once_key):
         return False
     # The log is the contract with headless verification, so it stays outside
     # the try blocks that swallow a browser or ring failure.
-    log.info("%s", message)
+    log.log(level, "%s", message)
     try:
-        from .telemetry import emit
+        from . import telemetry_request
+        from .telemetry import emit, render_progress
 
-        emit("notice", phase=phase, note=note)
+        telemetry_request.since()  # its render's record tells a reader which notices are its own
+        # A reader that opens later sees only the newest render. This time tells it whether
+        # an earlier render, finished or not, ended between this notice and the one before it.
+        emit("notice", phase=phase, note=note,
+             render_ended_at=render_progress.snapshot().get("render_ended_at"))
     except Exception:
         pass  # telemetry must never fail the render
     try:
@@ -140,25 +146,34 @@ _GATE_REASON = {
     "inconclusive": "still inconclusive",
 }
 _GATE_STALE = ("stale or not vouched (a model or LoRA file, the dgx-monarch release or "
-               "source, or the residency, worker, attention, cluster or topology "
-               "settings changed; the ComfyUI commit changed or cannot be read; or "
-               "the gate ledger holds a damaged line or a non-PASS row for this "
-               "combination)")
+               "source, the torch or CUDA build, or the residency, worker, attention, "
+               "cluster or topology settings changed; the ComfyUI commit changed or "
+               "cannot be read; or the gate ledger holds a damaged line or a non-PASS "
+               "row for this combination)")
 
 
-def gate_started(state: str) -> None:
-    """Open the identity-check window and announce its additional render steps."""
+def gate_started(state: str, torch_change: str | None = None, preset: str | None = None) -> None:
+    """Open the identity-check window and announce its additional render steps.
+
+    ``torch_change`` (gate_runtime.torch_change) replaces the general list of
+    causes when a PASS differs from this render only in its torch build.
+    ``preset`` names the topology the verdict was read under: the ledger keeps
+    one verdict per topology and residency setting, so a combination can read
+    PASS under one preset and not under another.
+    """
     _CEREMONY.active = True
     _CEREMONY.proofs = 0
     _tell_tracker("open")
+    _CEREMONY.where = where = f" on topology {preset}" if preset else ""
     notice(
         "gate",
-        "auto-gate: this model+stack combination is "
-        f"{_GATE_REASON.get(state, _GATE_STALE)}, so the identity gate runs "
-        "once now: 2-4 short proof renders (3 or 4 under slab residency), then "
+        f"auto-gate: this model+stack combination{where} is "
+        f"{torch_change or _GATE_REASON.get(state, _GATE_STALE)}, so the identity gate runs "
+        "once now: 2-4 short proof renders (3 or 4 under slab residency; none on a "
+        "graph with no LoRA stack whose model takes no slab residency), then "
         "your render. Later renders of this combination skip the gate. To turn "
         "the gate off, set auto_gate=off on the Init node",
-        "identity gate running (2-4 proof renders)",
+        "identity gate running (up to 4 proof renders)",
         sticky=True,
     )
 
@@ -205,14 +220,77 @@ _GATE_DONE_DENIED = ("The optimized residency paths stay off for this "
                      "falls back to stock residency or is refused, and "
                      "docs/TROUBLESHOOTING.md #61 explains a verdict other "
                      "than PASS")
+# The one non-PASS a consent answers (nodes/gate_inconclusive, "capacity_rescue").
+_GATE_DONE_RESCUED = ("Stock residency cannot load this checkpoint, so there is "
+                      "no stock reference, and a capacity-rescue consent is "
+                      "active: your render runs on slab residency, byte-verified "
+                      "but with no accuracy verdict (docs/TROUBLESHOOTING.md #5)")
 
 
-def gate_finished(result: dict | None) -> None:
-    """Close the identity-check window and report elapsed time without raising."""
+# nodes/gate_inconclusive.BASIS_KEY, spelled here so this leaf imports no node
+# module; tests/test_gate_nothing_to_gate.py holds the two equal.
+NO_MATERIAL_BASIS_KEY = "no_material_basis"
+
+
+def gate_finished(result: dict | None, capacity_stop: bool = False,
+                  fleet_fault: bool = False,
+                  fleet_outcome: dict[str, bool] | None = None) -> None:
+    """Close the identity-check window and report elapsed time without raising.
+
+    ``capacity_stop`` marks a ceremony that ran no proof render because the
+    request cannot fit the path it would prove; its render runs stock.
+    ``fleet_fault`` marks one a fault of the Worker fleet stopped: it recorded
+    nothing and took no lever (nodes/gate_retest.py).
+    """
     proofs = int(getattr(_CEREMONY, "proofs", 0))
-    _CEREMONY.active = False
-    _CEREMONY.proofs = 0
+    where = str(getattr(_CEREMONY, "where", "") or "")  # the preset the verdict holds for
+    _CEREMONY.active, _CEREMONY.proofs, _CEREMONY.where = False, 0, ""
     _tell_tracker("close")
+    if not isinstance(result, dict) and fleet_fault:
+        denial_stands = bool((fleet_outcome or {}).get("denial_stands", False))
+        capped = bool((fleet_outcome or {}).get("capped", False))
+        fsdp = bool((fleet_outcome or {}).get("fsdp", False))
+        verdict_part = (
+            "The ledger could not confirm its retest withdrawal, and it changed no residency setting"
+            if denial_stands
+            else "It recorded no verdict and changed no residency setting"
+        )
+        render_part = (
+            "under FSDP there is no stock fallback, so this render surfaces the fault"
+            if fsdp
+            else "your render follows the gate ledger as it stood"
+        )
+        next_part = (
+            "automatic checks are now paused for this combination until you run the Identity Gate node"
+            if capped
+            else "the next render of this combination checks again"
+        )
+        note_text = (
+            "gate stopped by a Worker fault, withdrawal unconfirmed"
+            if denial_stands
+            else "gate stopped by a Worker fault, automatic checks paused"
+            if capped
+            else "gate stopped by a Worker fault, nothing recorded"
+        )
+        notice(
+            "gate_done",
+            f"auto-gate: the identity gate stopped on a fault of the Worker fleet, not on "
+            f"your model. {verdict_part}; {render_part}, and {next_part}. The driver log names the fault",
+            note_text,
+            severity="warn",
+        )
+        return
+    if not isinstance(result, dict) and capacity_stop:
+        notice(
+            "gate_done",
+            "auto-gate: the identity gate ran no proof render, because this "
+            "request cannot fit the residency path it would prove. Your render "
+            "runs on stock residency, and the next render of this combination "
+            "checks again. The driver log has the refusal",
+            "gate skipped for capacity, stock residency",
+            severity="warn",
+        )
+        return
     if not isinstance(result, dict):
         # With no verdict, the caller decides stock fallback or refusal. The
         # notice names both and leaves failure detail in the driver log.
@@ -226,6 +304,19 @@ def gate_finished(result: dict | None) -> None:
             severity="warn",
         )
         return
+    if result.get(NO_MATERIAL_BASIS_KEY) is not None:
+        # The Workers stamped nothing to compare with no proof render around it
+        # (nodes/gate_nothing_to_gate.py).
+        notice(
+            "gate_done",
+            "auto-gate: the identity gate ran no proof render: this graph has no LoRA "
+            "stack and the Workers hold its model without slab residency, so there is "
+            "nothing to compare. INCONCLUSIVE (nothing to gate) is recorded; your "
+            "render runs on stock residency and starts now, and later renders of this "
+            "combination skip the gate",
+            "gate: nothing to compare, no proof render",
+        )
+        return
     verdict = str(result.get("verdict") or "?")
     wall = result.get("wall_s")
     spent = (f" in {float(wall):.1f}s"
@@ -233,11 +324,14 @@ def gate_finished(result: dict | None) -> None:
              else "")
     counted = f" over {proofs} proof renders" if proofs else ""
     passed = verdict == "PASS"
+    rescued = not passed and bool(result.get("capacity_rescue"))
     notice(
         "gate_done",
-        f"auto-gate: identity gate {verdict}{spent}{counted}. "
-        + (_GATE_DONE_VOUCHED if passed else _GATE_DONE_DENIED),
+        f"auto-gate: identity gate {verdict}{where}{spent}{counted}. "
+        + (_GATE_DONE_VOUCHED if passed
+           else _GATE_DONE_RESCUED if rescued else _GATE_DONE_DENIED),
         (f"gate {verdict}{spent}, render starting" if passed
+         else f"gate {verdict}{spent}, slab residency under consent" if rescued
          else f"gate {verdict}{spent}, optimized residency off"),
         severity="info" if passed else "warn",
     )

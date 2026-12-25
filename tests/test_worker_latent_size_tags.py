@@ -17,13 +17,13 @@ the comfy-canary workflow runs them against ComfyUI master.
 """
 from __future__ import annotations
 
-import os
 import sys
 import types
 
 import pytest
 import torch
 
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from dgx_monarch.actor import sampling
 from dgx_monarch.nodes import render_preflight, render_result
 from dgx_monarch.sampling_contract import (
@@ -32,6 +32,7 @@ from dgx_monarch.sampling_contract import (
     latent_size_tags,
     latent_without_size_tags,
 )
+from dp_noise_helpers import add_noise_modules
 from module_location_helpers import from_checkout
 
 SPATIAL, TEMPORAL = LATENT_SIZE_TAG_KEYS
@@ -141,6 +142,7 @@ def stub_comfy(monkeypatch):
                          ("comfy.samplers", samplers_mod),
                          ("comfy.nested_tensor", nested_mod)):
         monkeypatch.setitem(sys.modules, name, module)
+    add_noise_modules(monkeypatch, comfy_mod)
     return rec
 
 
@@ -282,6 +284,23 @@ def test_cfg_pad_equalizer_reads_the_grid_the_sampler_will_run(stub_comfy, monke
     assert request["latent"][SPATIAL] == 8
 
 
+@pytest.mark.parametrize("shares", [True, False])
+@pytest.mark.parametrize("kind", ["ksampler", "custom"])
+def test_a_list_of_prompts_is_not_padded_for_a_file_that_shares_a_scale(stub_comfy, monkeypatch, kind, shares):
+    """Two prompts and one negative stay ComfyUI's own calls where NVFP4 layers share a scale over
+    the ranks (cfg_scale_calls.keeps_own_calls); every other file gets the pad."""
+    from dgx_monarch.adapters import cfg_scale_calls
+
+    monkeypatch.setattr(cfg_scale_calls, "shares_scale", lambda _model: shares)
+    latent = {"samples": torch.zeros(1, 128, 4, 4)}
+    sides = {"positive": _cond() + _cond(), "negative": _cond()}
+    model = {"unet_name": "model.safetensors"}
+    request = (_ksampler_request(latent, kind=kind, model=model, **sides) if kind == "ksampler" else
+               _custom_request(latent, kind=kind, model=model, guider={"kind": "cfg", "cfg": 3.0, **sides}))
+    padded = _run_sample_for_equalize(monkeypatch, request, FORMAT_16X)
+    assert len(padded) == (0 if shares else 1)
+
+
 def test_driver_output_drops_the_tags_and_the_request_keeps_them(monkeypatch):
     latent = {"samples": torch.zeros(1, 4, 8, 8), SPATIAL: 8, TEMPORAL: 4,
               "batch_index": [0], "noise_mask": torch.ones(1, 1, 8, 8),
@@ -323,21 +342,24 @@ def real_comfy():
     importable" does not inherit a real package. comfy.cli_args parses argv on
     import, so ``--cpu`` is forced.
     """
+    configured = comfy_dir_configured()
+    comfy_path = optional_comfy_dir()
+    comfy_dir = str(comfy_path) if comfy_path is not None else None
     preserved_modules = {
         name: module for name, module in sys.modules.items() if _is_comfy_module(name)
     }
     for name in preserved_modules:
         sys.modules.pop(name, None)
     original_path = list(sys.path)
-    comfy_dir = os.path.abspath(os.environ.get("COMFYUI_DIR", os.path.expanduser("~/ComfyUI")))
-    if os.path.isdir(comfy_dir) and comfy_dir not in sys.path:
+    if comfy_dir is not None and comfy_dir not in sys.path:
         sys.path.insert(0, comfy_dir)
     original_argv = sys.argv
     try:
         sys.argv = ["pytest-worker-latent-size-tags", "--cpu"]
         try:
-            options = pytest.importorskip(
-                "comfy.options", reason="no ComfyUI on sys.path (comfy-canary job covers it)")
+            if not configured and not has_comfy_options(comfy_dir):
+                pytest.skip("no ComfyUI on sys.path (comfy-canary job covers it)")
+            import comfy.options as options
             options.enable_args_parsing()
             comfy_sample = pytest.importorskip("comfy.sample")
             latent_formats = pytest.importorskip("comfy.latent_formats")
@@ -349,7 +371,7 @@ def real_comfy():
         # Classify first, then pop: a namespace package's path re-resolves
         # through its parent in sys.modules while it is being read.
         gone = [name for name, module in list(sys.modules.items())
-                if _is_comfy_module(name) or _from_checkout(module, comfy_dir)]
+                if _is_comfy_module(name) or (comfy_dir is not None and _from_checkout(module, comfy_dir))]
         for name in gone:
             sys.modules.pop(name, None)
         sys.modules.update(preserved_modules)

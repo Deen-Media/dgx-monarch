@@ -9,6 +9,8 @@ import struct
 import threading
 from types import SimpleNamespace
 
+import pytest
+
 # Large enough to pass the 1 MiB checkpoint floor.
 BIG = b"A" * (2 << 20)
 BIGGER = b"B" * (3 << 20)
@@ -343,6 +345,29 @@ def test_an_unparseable_memo_warns_before_it_starts_fresh(tmp_path):
     assert warnings and "does not parse" in warnings[0][0]
     assert warnings[0][2] == len(b"{not json at all")
     assert json.loads(memo_path.read_text()) == {_key(60_000_000_000): "flux2"}
+
+
+@pytest.mark.parametrize("damaged", ["memo", "index"])
+def test_a_memo_or_index_that_is_not_text_warns_and_never_fails_the_load(tmp_path, damaged):
+    """Bytes that are not UTF-8 are damage like any other: the load goes on and its row is kept."""
+    from dgx_monarch.actor import store_family
+
+    raw = b'{"k": "\xff\xfe"}'
+    warnings = []
+    log = SimpleNamespace(warning=lambda fmt, *a: warnings.append(fmt % a),
+                          info=lambda *a, **k: None)
+    model = _safetensors(tmp_path / "m.safetensors")
+    write, read, memo_path = _memo_calls(tmp_path, logger=log)
+    index_path = store_family._digest_index_path(memo_path)
+    with open(memo_path if damaged == "memo" else index_path, "wb") as f:
+        f.write(raw)
+    write(model, "flux2", "the-key")
+
+    assert len(warnings) == 1 and "does not parse" in warnings[0]
+    assert f"({len(raw)} bytes" in warnings[0]
+    assert json.loads(open(memo_path).read()) == {"the-key": "flux2"}
+    assert json.loads(open(index_path).read()) == {store_family.header_digest(str(model)): "flux2"}
+    assert read(model, "the-key") == "flux2"
 
 
 def test_an_empty_or_missing_memo_is_not_a_loss_and_says_nothing(tmp_path):
@@ -728,3 +753,47 @@ def test_a_moved_ctime_costs_the_shipped_memo_no_row(tmp_path, monkeypatch):
     memo = json.loads(memo_path.read_text())
     assert len(memo) == len(before) == 1
     assert list(memo) != list(before)
+
+
+def test_a_file_replaced_after_the_load_read_it_inherits_no_family(tmp_path, monkeypatch):
+    """The load stats the file before ComfyUI opens it; a replacement after that files nothing."""
+    from dgx_monarch.actor import model_store as ms2
+    from dgx_monarch.actor import store_family
+
+    memo_path = tmp_path / "family_memo.json"
+    monkeypatch.setattr(ms2, "_FAMILY_MEMO_PATH", str(memo_path))
+    model = _safetensors(tmp_path / "krea2.safetensors")
+    loaded = store_family.identity_or_none(str(model))
+
+    replacement = _safetensors(tmp_path / "other.safetensors", tensor_name="other")
+    os.replace(replacement, model)  # an atomic replace between the stability check and the memo
+    with store_family.loaded_as(str(model), loaded):
+        ms2.memoize_family(str(model), "krea2")
+    assert not memo_path.exists() or json.loads(memo_path.read_text()) == {}
+    assert ms2.memoized_family(str(model)) is None
+
+    with store_family.loaded_as(str(model), store_family.identity_or_none(str(model))):
+        ms2.memoize_family(str(model), "flux2")
+    assert ms2.memoized_family(str(model)) == "flux2"
+
+
+def test_a_file_replaced_during_the_header_read_files_no_digest(tmp_path):
+    """The digest row is written only when the file kept the memo row's identity across the read."""
+    from dgx_monarch.actor import store_family
+
+    memo_path = str(tmp_path / "family_memo.json")
+    model = _safetensors(tmp_path / "krea2.safetensors")
+    store_family._memoize_digest(str(model), "krea2", memo_path=memo_path, limit=8,
+                                 logger=SimpleNamespace(warning=lambda *a, **k: None),
+                                 unchanged=lambda: False)
+    assert not os.path.exists(store_family._digest_index_path(memo_path))
+
+
+def test_the_load_memoizes_under_the_identity_it_read_before_comfy_opened_the_file():
+    """Read from the source: the identity is taken before any read and bound around the one memo call."""
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "src" / "dgx_monarch" / "actor" / "store_load.py").read_text()
+    taken = source.index("loaded_identity = store_family.identity_or_none(path, _file_identity)")
+    assert taken < source.index("_detect_checkpoint_kind(path, quant_kind)")
+    assert "with store_family.loaded_as(path, loaded_identity):\n                memoize_family(path, family)" in source

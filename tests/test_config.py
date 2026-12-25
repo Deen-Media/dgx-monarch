@@ -49,12 +49,12 @@ def test_fabric_override(tmp_path: Path):
     path.write_text(
         """
 [cluster]
-client_bind = "tcp://10.0.0.1:0"
+client_bind = "tcp://192.0.2.1:0"
 fabric_profile = "generic-roce"
 
 [[hosts]]
 name = "n1"
-address = "tcp://10.0.0.1:26600"
+address = "tcp://192.0.2.1:26600"
 
 [fabric.generic-roce]
 NCCL_SOCKET_IFNAME = "eth7"
@@ -69,9 +69,9 @@ NCCL_SOCKET_IFNAME = "eth7"
 def test_fabric_boolean_overrides_use_native_environment_spellings(tmp_path: Path):
     path = tmp_path / "cluster.toml"
     path.write_text(
-        '[cluster]\nclient_bind = "tcp://10.0.0.1:0"\n'
+        '[cluster]\nclient_bind = "tcp://192.0.2.1:0"\n'
         'fabric_profile = "custom"\n\n'
-        '[[hosts]]\nname = "n1"\naddress = "tcp://10.0.0.1:26600"\n\n'
+        '[[hosts]]\nname = "n1"\naddress = "tcp://192.0.2.1:26600"\n\n'
         '[fabric.custom]\nNCCL_IB_DISABLE = true\nUCX_MEMTYPE_CACHE = false\n'
     )
 
@@ -86,15 +86,15 @@ def test_master_addr_derived_from_first_host(tmp_path: Path):
     path.write_text(
         """
 [cluster]
-client_bind = "tcp://10.0.0.1:0"
+client_bind = "tcp://192.0.2.1:0"
 
 [[hosts]]
 name = "n1"
-address = "tcp://10.0.0.9:26600"
+address = "tcp://192.0.2.9:26600"
 """
     )
     config = load_cluster_config(path)
-    assert config.resolved_master_addr() == "10.0.0.9"
+    assert config.resolved_master_addr() == "192.0.2.9"
 
 
 def test_local_config_is_zero_setup(monkeypatch):
@@ -111,8 +111,8 @@ def test_local_config_carries_worker_args(tmp_path: Path, monkeypatch):
     # zero-copy instead of exercising the pinned-staging refusal it set up.
     path = tmp_path / "cluster.toml"
     path.write_text(
-        '[cluster]\nclient_bind = "tcp://10.0.0.1:0"\n\n'
-        '[[hosts]]\nname = "n1"\naddress = "tcp://10.0.0.1:26600"\n\n'
+        '[cluster]\nclient_bind = "tcp://192.0.2.1:0"\n\n'
+        '[[hosts]]\nname = "n1"\naddress = "tcp://192.0.2.1:26600"\n\n'
         "[worker_args]\ndisable_pinned_memory = false\nreserve_vram_gb = 3.0\n"
     )
     monkeypatch.setenv("DGXM_CLUSTER_TOML", str(path))
@@ -144,7 +144,7 @@ def test_local_config_takes_no_worker_args_when_the_table_is_absent(
     tmp_path: Path, monkeypatch,
 ):
     path = tmp_path / "cluster.toml"
-    path.write_text('[cluster]\nclient_bind = "tcp://10.0.0.1:0"\n')
+    path.write_text('[cluster]\nclient_bind = "tcp://192.0.2.1:0"\n')
     monkeypatch.setenv("DGXM_CLUSTER_TOML", str(path))
 
     assert local_config().worker_args == {}
@@ -170,6 +170,79 @@ def test_local_config_refuses_invalid_toml(tmp_path: Path, monkeypatch):
         local_config()
 
 
+def test_local_config_refuses_a_selected_config_it_cannot_read(tmp_path: Path, monkeypatch):
+    """A named file that exists but cannot be read is an error, as in cluster mode, never default settings."""
+    path = tmp_path / "cluster.toml"
+    path.write_text("[worker_args]\nlora_low_rss = false\n")
+
+    def unreadable(self, *_args, **_kwargs):
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "open", unreadable)
+    with pytest.raises(ClusterConfigError, match=r"cluster\.toml: cannot be read \(Permission denied\)"):
+        local_config(path)
+    monkeypatch.undo()
+    with pytest.raises(ClusterConfigError, match="cannot be read"):
+        local_config(tmp_path)  # a directory where the file should be
+    assert local_config(path).worker_args["lora_low_rss"] is False
+
+
+def _load_from_bytes(path: Path):
+    return load_cluster_config(path, data=path.read_bytes())
+
+
+@pytest.mark.parametrize("read", [load_cluster_config, _load_from_bytes, local_config],
+                         ids=["cluster", "cluster-bytes", "local"])
+def test_a_config_that_is_not_utf8_names_the_file(tmp_path: Path, read):
+    """One accented letter saved as Latin-1, in a comment: the bare codec error named no file."""
+    path = tmp_path / "cluster.toml"
+    path.write_bytes(b"# caf\xe9\n[worker_args]\nlora_low_rss = false\n")
+    with pytest.raises(ClusterConfigError, match=r"cluster\.toml: invalid TOML: 'utf-8' codec can't decode"):
+        read(path)
+
+
+def _permission_denied(self, *_args, **_kwargs):
+    raise PermissionError(13, "Permission denied", str(self))
+
+
+def test_cluster_config_refuses_a_file_it_cannot_read(tmp_path: Path, monkeypatch):
+    path = tmp_path / "cluster.toml"
+    path.write_text('[[hosts]]\nname = "192.0.2.11"\n')
+    monkeypatch.setattr(Path, "open", _permission_denied)
+    with pytest.raises(ClusterConfigError, match=r"cluster\.toml: cannot be read \(Permission denied\)"):
+        load_cluster_config(path)
+    monkeypatch.undo()
+    assert load_cluster_config(path).hosts[0].name == "192.0.2.11"
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["named", "searched"])
+def test_a_config_under_a_folder_it_cannot_enter_names_the_file(tmp_path: Path, monkeypatch, named):
+    """The search never skips it either: the next file is not the one the operator chose."""
+    path = tmp_path / "cluster.toml"
+    monkeypatch.setenv("DGXM_CLUSTER_TOML", str(path))
+    monkeypatch.setattr(Path, "stat", _permission_denied)
+    with pytest.raises(ClusterConfigError, match=r"cluster\.toml: cannot be read \(Permission denied\)"):
+        find_config_path(str(path) if named else None)
+
+
+def test_the_command_line_tool_prints_a_config_fault_without_a_traceback(tmp_path: Path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from dgx_monarch.cli import main
+
+    path = tmp_path / "cluster.toml"
+    path.write_bytes(b"# caf\xe9\n")
+    with pytest.raises(SystemExit) as stopped:
+        main._load_config(SimpleNamespace(config=str(path)))
+    assert stopped.value.code == 2
+    assert f"error: {path}: invalid TOML" in capsys.readouterr().err
+    monkeypatch.setattr(Path, "open", _permission_denied)
+    with pytest.raises(SystemExit) as stopped:
+        main._load_config(SimpleNamespace(config=str(path)))
+    assert stopped.value.code == 2
+    assert f"error: {path}: cannot be read" in capsys.readouterr().err
+
+
 def test_all_profiles_free_of_proto_ll():
     for name, env in FABRIC_PROFILES.items():
         assert env.get("NCCL_PROTO", "").upper() != "LL", name
@@ -183,127 +256,127 @@ def test_all_profiles_free_of_proto_ll():
     [
         pytest.param(
             # DESIGN §5.1: worker binds are explicit fabric IPs, never hostnames.
-            '[cluster]\nclient_bind = "tcp://10.0.0.1:0"\n\n[[hosts]]\nname = "sparkb"\n',
+            '[cluster]\nclient_bind = "tcp://192.0.2.1:0"\n\n[[hosts]]\nname = "sparkb"\n',
             "address",
             id="hostname-derived-address-is-refused",
         ),
         pytest.param(
             '[cluster]\nfabric_profile = "dgx_spark_pair"\n\n'
-            '[[hosts]]\nname = "10.0.0.9"\n',
+            '[[hosts]]\nname = "192.0.2.9"\n',
             "fabric_profile",
             id="unknown-fabric-profile-without-table-is-refused",
         ),
         pytest.param(
-            '[cluster]\nclient_bind = "tcp://10.0.0.1:0"\n\n'
-            '[[hosts]]\nname = "n1"\naddress = "tcp://10.0.0.1:26600"\n\n'
-            '[[hosts]]\nname = "n2"\naddress = "tcp://10.0.0.2:26600"\n',
+            '[cluster]\nclient_bind = "tcp://192.0.2.1:0"\n\n'
+            '[[hosts]]\nname = "n1"\naddress = "tcp://192.0.2.1:26600"\n\n'
+            '[[hosts]]\nname = "n2"\naddress = "tcp://192.0.2.2:26600"\n',
             r"single-node.*2 hosts",
             id="multi-host-config-refuses-single-node-fabric-default",
         ),
         pytest.param(
-            '[[hosts]]\naddress = "tcp://10.0.0.9:26600"\n',
+            '[[hosts]]\naddress = "tcp://192.0.2.9:26600"\n',
             "name",
             id="missing-name-is-refused",
         ),
         pytest.param(
             # The loopback trap: an explicit but hostname-based worker address
             # must be rejected at parse, not stored verbatim.
-            '[cluster]\nclient_bind = "tcp://10.0.0.1:0"\n\n'
+            '[cluster]\nclient_bind = "tcp://192.0.2.1:0"\n\n'
             '[[hosts]]\nname = "sparkb"\naddress = "tcp://sparkb:26600"\n',
             "fabric IP",
             id="explicit-hostname-address-is-refused",
         ),
         pytest.param(
-            '[cluster]\nclient_bind = "tcp://myhost:0"\n\n[[hosts]]\nname = "10.0.0.9"\n',
+            '[cluster]\nclient_bind = "tcp://myhost:0"\n\n[[hosts]]\nname = "192.0.2.9"\n',
             "client_bind",
             id="hostname-client-bind-is-refused",
         ),
         pytest.param(
-            '[cluster]\nclient_bind = "udp://10.0.0.1:0"\n\n[[hosts]]\nname = "10.0.0.9"\n',
+            '[cluster]\nclient_bind = "udp://192.0.2.1:0"\n\n[[hosts]]\nname = "192.0.2.9"\n',
             "tcp://",
             id="non-tcp-bind-is-refused",
         ),
         pytest.param(
-            '[cluster]\nclient_bind = "tcp://10.0.0.1"\n\n[[hosts]]\nname = "10.0.0.9"\n',
+            '[cluster]\nclient_bind = "tcp://192.0.2.1"\n\n[[hosts]]\nname = "192.0.2.9"\n',
             "port",
             id="portless-bind-is-refused",
         ),
         pytest.param(
-            '[cluster]\nclient_bind = "tcp://10.0.0.1:0"\n',
+            '[cluster]\nclient_bind = "tcp://192.0.2.1:0"\n',
             "hosts",
             id="empty-hosts-is-refused",
         ),
         pytest.param(
-            '[[hosts]]\nname = "n1"\naddress = "tcp://10.0.0.9:0"\n',
+            '[[hosts]]\nname = "n1"\naddress = "tcp://192.0.2.9:0"\n',
             "nonzero",
             id="worker-port-must-be-nonzero",
         ),
         pytest.param(
-            '[[hosts]]\nname = "n1"\naddress = "tcp://user@10.0.0.9:26600"\n',
+            '[[hosts]]\nname = "n1"\naddress = "tcp://user@192.0.2.9:26600"\n',
             "user-info",
             id="tcp-bind-rejects-user-info",
         ),
         pytest.param(
-            '[cluster]\ntransport_security = "tls"\n\n[[hosts]]\nname = "10.0.0.9"\n',
+            '[cluster]\ntransport_security = "tls"\n\n[[hosts]]\nname = "192.0.2.9"\n',
             "trusted_fabric",
             id="transport-security-enum-is-validated",
         ),
         pytest.param(
-            '[cluster]\nclient_bind = "tcp://10.0.0.1:0"\n\n'
-            '[[hosts]]\nname = "n1"\naddress = "tcp://10.0.0.9:26600"\ngpus = 0\n',
+            '[cluster]\nclient_bind = "tcp://192.0.2.1:0"\n\n'
+            '[[hosts]]\nname = "n1"\naddress = "tcp://192.0.2.9:26600"\ngpus = 0\n',
             "positive integer",
             id="gpu-count-must-be-a-positive-integer-0",
         ),
         pytest.param(
-            '[cluster]\nclient_bind = "tcp://10.0.0.1:0"\n\n'
-            '[[hosts]]\nname = "n1"\naddress = "tcp://10.0.0.9:26600"\ngpus = -1\n',
+            '[cluster]\nclient_bind = "tcp://192.0.2.1:0"\n\n'
+            '[[hosts]]\nname = "n1"\naddress = "tcp://192.0.2.9:26600"\ngpus = -1\n',
             "positive integer",
             id="gpu-count-must-be-a-positive-integer-negative",
         ),
         pytest.param(
-            '[cluster]\nclient_bind = "tcp://10.0.0.1:0"\n\n'
-            '[[hosts]]\nname = "n1"\naddress = "tcp://10.0.0.9:26600"\ngpus = true\n',
+            '[cluster]\nclient_bind = "tcp://192.0.2.1:0"\n\n'
+            '[[hosts]]\nname = "n1"\naddress = "tcp://192.0.2.9:26600"\ngpus = true\n',
             "positive integer",
             id="gpu-count-must-be-a-positive-integer-true",
         ),
         pytest.param(
-            '[cluster]\nclient_bind = "tcp://10.0.0.1:0"\n\n'
-            '[[hosts]]\nname = "n1"\naddress = "tcp://10.0.0.9:26600"\ngpus = "2"\n',
+            '[cluster]\nclient_bind = "tcp://192.0.2.1:0"\n\n'
+            '[[hosts]]\nname = "n1"\naddress = "tcp://192.0.2.9:26600"\ngpus = "2"\n',
             "positive integer",
             id="gpu-count-must-be-a-positive-integer-quoted-2",
         ),
         pytest.param(
-            '[[hosts]]\nname = "n1"\naddress = "tcp://10.0.0.9:26600/path"\n',
+            '[[hosts]]\nname = "n1"\naddress = "tcp://192.0.2.9:26600/path"\n',
             "host and port",
             id="tcp-bind-rejects-non-endpoint-components-path",
         ),
         pytest.param(
-            '[[hosts]]\nname = "n1"\naddress = "tcp://10.0.0.9:26600?query=1"\n',
+            '[[hosts]]\nname = "n1"\naddress = "tcp://192.0.2.9:26600?query=1"\n',
             "host and port",
             id="tcp-bind-rejects-non-endpoint-components-query",
         ),
         pytest.param(
-            '[[hosts]]\nname = "n1"\naddress = "tcp://10.0.0.9:26600#fragment"\n',
+            '[[hosts]]\nname = "n1"\naddress = "tcp://192.0.2.9:26600#fragment"\n',
             "host and port",
             id="tcp-bind-rejects-non-endpoint-components-fragment",
         ),
         pytest.param(
-            '[cluster]\nnccl_master_port = 0\n\n[[hosts]]\nname = "10.0.0.9"\n',
+            '[cluster]\nnccl_master_port = 0\n\n[[hosts]]\nname = "192.0.2.9"\n',
             "nccl_master_port",
             id="master-port-type-and-range-are-validated-0",
         ),
         pytest.param(
-            '[cluster]\nnccl_master_port = 65536\n\n[[hosts]]\nname = "10.0.0.9"\n',
+            '[cluster]\nnccl_master_port = 65536\n\n[[hosts]]\nname = "192.0.2.9"\n',
             "nccl_master_port",
             id="master-port-type-and-range-are-validated-65536",
         ),
         pytest.param(
-            '[cluster]\nnccl_master_port = true\n\n[[hosts]]\nname = "10.0.0.9"\n',
+            '[cluster]\nnccl_master_port = true\n\n[[hosts]]\nname = "192.0.2.9"\n',
             "nccl_master_port",
             id="master-port-type-and-range-are-validated-true",
         ),
         pytest.param(
-            '[cluster]\nnccl_master_port = "29777"\n\n[[hosts]]\nname = "10.0.0.9"\n',
+            '[cluster]\nnccl_master_port = "29777"\n\n[[hosts]]\nname = "192.0.2.9"\n',
             "nccl_master_port",
             id="master-port-type-and-range-are-validated-quoted-29777",
         ),
@@ -329,13 +402,13 @@ def test_all_profiles_free_of_proto_ll():
         ),
         pytest.param(
             '[cluster]\nclient_bind = "tcp://0.0.0.0:0"\n\n'
-            '[[hosts]]\nname = "worker"\naddress = "tcp://10.0.0.2:26600"\n',
+            '[[hosts]]\nname = "worker"\naddress = "tcp://192.0.2.2:26600"\n',
             "unicast",
             id="unspecified-and-multicast-client-binds-are-rejected-unspecified-ipv4",
         ),
         pytest.param(
             '[cluster]\nclient_bind = "tcp://[ff02::1]:0"\n\n'
-            '[[hosts]]\nname = "worker"\naddress = "tcp://10.0.0.2:26600"\n',
+            '[[hosts]]\nname = "worker"\naddress = "tcp://192.0.2.2:26600"\n',
             "unicast",
             id="unspecified-and-multicast-client-binds-are-rejected-multicast-ipv6",
         ),
@@ -364,19 +437,19 @@ def test_all_profiles_free_of_proto_ll():
         ),
         pytest.param(
             '[cluster]\nclient_bind = "tcp://[::ffff:0.0.0.0]:0"\n\n'
-            '[[hosts]]\nname = "worker"\naddress = "tcp://10.0.0.2:26600"\n',
+            '[[hosts]]\nname = "worker"\naddress = "tcp://192.0.2.2:26600"\n',
             "IPv4-mapped",
             id="ipv4-mapped-client-binds-are-rejected-unspecified",
         ),
         pytest.param(
             '[cluster]\nclient_bind = "tcp://[::ffff:127.0.0.1]:0"\n\n'
-            '[[hosts]]\nname = "worker"\naddress = "tcp://10.0.0.2:26600"\n',
+            '[[hosts]]\nname = "worker"\naddress = "tcp://192.0.2.2:26600"\n',
             "IPv4-mapped",
             id="ipv4-mapped-client-binds-are-rejected-loopback",
         ),
         pytest.param(
             '[cluster]\nclient_bind = "tcp://[::ffff:224.0.0.1]:0"\n\n'
-            '[[hosts]]\nname = "worker"\naddress = "tcp://10.0.0.2:26600"\n',
+            '[[hosts]]\nname = "worker"\naddress = "tcp://192.0.2.2:26600"\n',
             "IPv4-mapped",
             id="ipv4-mapped-client-binds-are-rejected-multicast",
         ),
@@ -391,18 +464,18 @@ def test_cluster_toml_refusals(tmp_path: Path, toml: str, fragment: str):
 
 def test_literal_ip_name_may_default_the_address(tmp_path: Path):
     path = tmp_path / "cluster.toml"
-    path.write_text('[cluster]\nclient_bind = "tcp://10.0.0.1:0"\n\n[[hosts]]\nname = "10.0.0.9"\n')
+    path.write_text('[cluster]\nclient_bind = "tcp://192.0.2.1:0"\n\n[[hosts]]\nname = "192.0.2.9"\n')
     config = load_cluster_config(path)
-    assert config.hosts[0].address == "tcp://10.0.0.9:26600"
+    assert config.hosts[0].address == "tcp://192.0.2.9:26600"
 
 
 def test_multi_host_config_accepts_explicit_network_fabric(tmp_path: Path):
     path = tmp_path / "cluster.toml"
     path.write_text(
-        '[cluster]\nclient_bind = "tcp://10.0.0.1:0"\n'
+        '[cluster]\nclient_bind = "tcp://192.0.2.1:0"\n'
         'fabric_profile = "generic-roce"\n\n'
-        '[[hosts]]\nname = "n1"\naddress = "tcp://10.0.0.1:26600"\n\n'
-        '[[hosts]]\nname = "n2"\naddress = "tcp://10.0.0.2:26600"\n'
+        '[[hosts]]\nname = "n1"\naddress = "tcp://192.0.2.1:26600"\n\n'
+        '[[hosts]]\nname = "n2"\naddress = "tcp://192.0.2.2:26600"\n'
     )
 
     assert load_cluster_config(path).fabric_profile == "generic-roce"
@@ -411,16 +484,16 @@ def test_multi_host_config_accepts_explicit_network_fabric(tmp_path: Path):
 def test_renderer_refuses_single_node_fabric_for_multiple_hosts():
     with pytest.raises(ClusterConfigError, match=r"single-node.*2 hosts"):
         render_cluster_toml(
-            hosts=[("n1", "10.0.0.1", 1), ("n2", "10.0.0.2", 1)],
-            client_ip="10.0.0.1",
+            hosts=[("n1", "192.0.2.1", 1), ("n2", "192.0.2.2", 1)],
+            client_ip="192.0.2.1",
             fabric_profile="single-node",
-            master_addr="10.0.0.1",
+            master_addr="192.0.2.1",
         )
 
 
 def test_bare_hosts_table_is_refused(tmp_path: Path):
     path = tmp_path / "cluster.toml"
-    path.write_text('[hosts]\nname = "10.0.0.9"\n')
+    path.write_text('[hosts]\nname = "192.0.2.9"\n')
     with pytest.raises(ClusterConfigError):
         load_cluster_config(path)
 
@@ -433,12 +506,12 @@ def test_explicit_missing_config_path_raises():
 def test_valid_explicit_binds_accepted(tmp_path: Path):
     path = tmp_path / "cluster.toml"
     path.write_text(
-        '[cluster]\nclient_bind = "tcp://10.0.0.1:0"\n\n'
-        '[[hosts]]\nname = "sparkb"\naddress = "tcp://10.0.0.9:26600"\n'
+        '[cluster]\nclient_bind = "tcp://192.0.2.1:0"\n\n'
+        '[[hosts]]\nname = "sparkb"\naddress = "tcp://192.0.2.9:26600"\n'
     )
     config = load_cluster_config(path)
-    assert config.hosts[0].address == "tcp://10.0.0.9:26600"
-    assert config.client_bind == "tcp://10.0.0.1:0"
+    assert config.hosts[0].address == "tcp://192.0.2.9:26600"
+    assert config.client_bind == "tcp://192.0.2.1:0"
 
 
 def test_ipv6_endpoints_are_bracketed_and_canonical(tmp_path: Path):
@@ -454,7 +527,7 @@ def test_ipv6_endpoints_are_bracketed_and_canonical(tmp_path: Path):
     assert format_tcp_address("2001:db8::3", 42) == "tcp://[2001:db8::3]:42"
 
 
-@pytest.mark.parametrize("host", [True, False, 1, 42, b"10.0.0.1", None])
+@pytest.mark.parametrize("host", [True, False, 1, 42, b"192.0.2.1", None])
 def test_format_tcp_address_rejects_every_non_string_host(host):
     with pytest.raises(ValueError, match="TCP host must be a string literal IP address"):
         format_tcp_address(host, 42)
@@ -463,26 +536,26 @@ def test_format_tcp_address_rejects_every_non_string_host(host):
 def test_render_ipv6_round_trip(tmp_path: Path):
     path = tmp_path / "cluster.toml"
     path.write_text(render_cluster_toml(
-        hosts=[("node", "fd00::2", 1)],
-        client_ip="fd00::1",
+        hosts=[("node", "2001:db8::2", 1)],
+        client_ip="2001:db8::1",
         fabric_profile="generic-ib",
-        master_addr="fd00::1",
+        master_addr="2001:db8::1",
     ))
     config = load_cluster_config(path)
-    assert config.client_bind == "tcp://[fd00::1]:0"
-    assert config.hosts[0].address == "tcp://[fd00::2]:26600"
+    assert config.client_bind == "tcp://[2001:db8::1]:0"
+    assert config.hosts[0].address == "tcp://[2001:db8::2]:26600"
 
 
 @pytest.mark.parametrize("mapped", ["::ffff:0.0.0.0", "::ffff:224.0.0.1", "::ffff:192.0.2.1"])
 def test_master_addr_rejects_every_ipv4_mapped_ipv6_spelling(tmp_path: Path, mapped: str):
     path = tmp_path / "cluster.toml"
     path.write_text(
-        f'[cluster]\nnccl_master_addr = "{mapped}"\n\n[[hosts]]\nname = "10.0.0.9"\n')
+        f'[cluster]\nnccl_master_addr = "{mapped}"\n\n[[hosts]]\nname = "192.0.2.9"\n')
     with pytest.raises(ClusterConfigError, match="IPv4-mapped"):
         load_cluster_config(path)
     with pytest.raises(ClusterConfigError, match="IPv4-mapped"):
         render_cluster_toml(
-            hosts=[("node", "10.0.0.2", 1)], client_ip="10.0.0.1",
+            hosts=[("node", "192.0.2.2", 1)], client_ip="192.0.2.1",
             fabric_profile="generic-roce", master_addr=mapped)
 
 
@@ -501,10 +574,10 @@ def test_render_invalid_ips_raise_contextual_config_error(
     field: str, invalid: str, overrides: dict,
 ):
     args = {
-        "hosts": [("node", "10.0.0.2", 1)],
-        "client_ip": "10.0.0.1",
+        "hosts": [("node", "192.0.2.2", 1)],
+        "client_ip": "192.0.2.1",
         "fabric_profile": "generic-roce",
-        "master_addr": "10.0.0.1",
+        "master_addr": "192.0.2.1",
     }
     args.update(overrides)
     with pytest.raises(ClusterConfigError) as raised:
@@ -515,9 +588,71 @@ def test_render_invalid_ips_raise_contextual_config_error(
 
 def test_render_does_not_claim_network_isolation_by_default():
     text = render_cluster_toml(
-        hosts=[("node", "10.0.0.2", 1)],
-        client_ip="10.0.0.1",
+        hosts=[("node", "192.0.2.2", 1)],
+        client_ip="192.0.2.1",
         fabric_profile="generic-roce",
-        master_addr="10.0.0.1",
+        master_addr="192.0.2.1",
     )
     assert 'transport_security = ""' in text
+
+
+@pytest.mark.parametrize("field,overrides", [
+    ("client_ip", {"client_ip": "::ffff:192.0.2.11"}),
+    ("host 'spark-b' address", {"hosts": [("spark-a", "192.0.2.11", 1), ("spark-b", "::ffff:192.0.2.12", 1)]}),
+])
+def test_setup_never_writes_a_config_its_loader_refuses(tmp_path: Path, field: str, overrides: dict):
+    """The renderer refuses the IPv4-mapped spelling wherever the loader does, naming the cure."""
+    args = {"hosts": [("spark-a", "192.0.2.11", 1), ("spark-b", "192.0.2.12", 1)],
+            "client_ip": "192.0.2.11", "fabric_profile": "dgx-spark-pair", "master_addr": "192.0.2.11"}
+    args.update(overrides)
+    with pytest.raises(ClusterConfigError, match="IPv4-mapped") as raised:
+        render_cluster_toml(**args)
+    assert field in str(raised.value) and "write the IPv4 address itself" in str(raised.value)
+
+
+@pytest.mark.parametrize("second,fragment", [
+    ('name = "spark-b"\naddress = "tcp://192.0.2.11:26600"', "192.0.2.11 for two hosts"),
+    ('name = "spark-b"\naddress = "tcp://192.0.2.11:26601"', "192.0.2.11 for two hosts"),
+    ('name = "spark-a"\naddress = "tcp://192.0.2.12:26600"', "'spark-a' for two hosts"),
+])
+def test_two_hosts_that_name_one_box_are_refused(tmp_path: Path, second: str, fragment: str):
+    """A box runs one Worker service: two [[hosts]] with one address or one ssh name are a typo."""
+    path = tmp_path / "cluster.toml"
+    path.write_text('[cluster]\nfabric_profile = "dgx-spark-pair"\n\n'
+                    '[[hosts]]\nname = "spark-a"\naddress = "tcp://192.0.2.11:26600"\n\n'
+                    f'[[hosts]]\n{second}\n')
+    with pytest.raises(ClusterConfigError, match=fragment):
+        load_cluster_config(path)
+    with pytest.raises(ClusterConfigError, match="for two hosts"):
+        render_cluster_toml(
+            hosts=[("spark-a", "192.0.2.11", 1), ("spark-a" if "spark-a" in second else "spark-b",
+                                                  "192.0.2.12" if "spark-a" in second else "192.0.2.11", 1)],
+            client_ip="192.0.2.11", fabric_profile="dgx-spark-pair", master_addr="192.0.2.11")
+
+
+def test_one_ipv6_address_spelled_two_ways_is_one_box(tmp_path: Path):
+    """The loader compares addresses as the setup does, compressed, not as written."""
+    path = tmp_path / "cluster.toml"
+    path.write_text('[cluster]\nfabric_profile = "dgx-spark-pair"\n\n'
+                    '[[hosts]]\nname = "spark-a"\naddress = "tcp://[2001:db8::11]:26600"\n\n'
+                    '[[hosts]]\nname = "spark-b"\naddress = "tcp://[2001:db8:0:0::11]:26600"\n')
+    with pytest.raises(ClusterConfigError, match="2001:db8::11 for two hosts"):
+        load_cluster_config(path)
+
+
+@pytest.mark.parametrize("key,value,fragment", [
+    ("UCX_STATS_DEST", '"file:/var/tmp/x"', "may load code or write an arbitrary path"),
+    ("UCX_MEMTRACK_DEST", '"file:/var/tmp/y"', "may load code or write an arbitrary path"),
+    ("UCX_GDB_COMMAND", '"/bin/sh"', "may load code or write an arbitrary path"),
+    ("NCCL_SOCKET_NTHREADS", "nan", "must be a finite number"),
+    ("NCCL_BUFFSIZE", "inf", "must be a finite number"),
+    ("NCCL_BUFFSIZE", "-inf", "must be a finite number"),
+])
+def test_a_fabric_override_that_writes_files_or_is_not_a_number_is_refused(
+        tmp_path: Path, key: str, value: str, fragment: str):
+    path = tmp_path / "cluster.toml"
+    path.write_text('[cluster]\nfabric_profile = "generic-roce"\n\n'
+                    '[[hosts]]\nname = "n1"\naddress = "tcp://192.0.2.1:26600"\n\n'
+                    f'[fabric.generic-roce]\n{key} = {value}\n')
+    with pytest.raises(ClusterConfigError, match=fragment):
+        load_cluster_config(path)

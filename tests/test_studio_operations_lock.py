@@ -27,7 +27,7 @@ from dgx_monarch.studio.store import Store
 STATUS = unit_state.UnitStatus(load_state="loaded", active_state="active", sub_state="running", main_pid=4242,
                                control_group="/user.slice/app.slice/dgxm-studio.service",
                                fragment_path="/home/user/.config/systemd/user/dgxm-studio.service",
-                               start_monotonic_us=1_000_000)
+                               start_monotonic_us=1_000_000, start_epoch=1_700_000_001.0)
 
 
 @pytest.fixture
@@ -147,6 +147,27 @@ def test_an_apply_that_is_refused_or_replayed_returns_its_hold(tmp_path: Path, c
         with pytest.raises(StudioError, match="already dispatched"):
             operations.apply(review["id"], {**request, "idempotency_key": "second"})
         assert not operations.tasks and _refusal(store.directory) is None
+        store.close()
+
+    asyncio.run(scenario())
+
+
+def test_an_apply_whose_task_never_starts_returns_its_hold(tmp_path: Path, cgroup: list[Any],
+                                                           monkeypatch: pytest.MonkeyPatch):
+    # create_task raises only on a closed loop; the hold must not wait for the process to end.
+    async def scenario() -> None:
+        store = Store(tmp_path / "state")
+        operations = Operations(store, object(), allow_management=True)
+        review, request = _review(operations)
+
+        def closed(coroutine: Any) -> None:
+            coroutine.close()
+            raise RuntimeError("the event loop is closed")
+
+        monkeypatch.setattr(asyncio, "create_task", closed)
+        with pytest.raises(RuntimeError, match="closed"):
+            operations.apply(review["id"], request)
+        assert _refusal(store.directory) is None
         store.close()
 
     asyncio.run(scenario())

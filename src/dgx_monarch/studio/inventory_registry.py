@@ -50,13 +50,17 @@ PANEL = {
         "consent.apply", "Accepts one pending consent card by its exact key and id."),
     "panel.action.dgx_monarch_consent.again.onclick": route(
         "POST", "/api/v1/jobs/{id}/{action}",
-        "The retry action resubmits a Studio job that settled failed or cancelled; the panel queues the graph open in its own tab."),
+        "The retry action resubmits a Studio job that settled failed, cancelled or lost; the panel queues the graph open in its own tab."),
     "panel.action.dgx_monarch_consent.dismiss.onclick": waiver(
         "Studio has no control to dismiss a pending consent card; dismiss it in the ComfyUI panel."),
     "panel.action.dgx_monarch_consent.revoke.onclick": waiver(
         "Studio has no control to revoke an accepted consent; revoke it in the ComfyUI panel."),
     "panel.action.dgx_monarch_consent.box.onchange": waiver(
-        "Studio has no control for the automatic rescue setting (auto_rescue); change it in the ComfyUI panel."),
+        "Studio has no control for the automatic rescue setting (auto_rescue) or for Always clear "
+        "and retry (auto_clear); change them in the ComfyUI panel."),
+    "panel.action.dgx_monarch_consent.always.onchange": waiver(
+        "Studio has no control for the Old model in the way card's Always clear and retry box; "
+        "tick it on the card in the ComfyUI panel."),
 }
 
 TUI = {

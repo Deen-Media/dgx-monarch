@@ -15,7 +15,6 @@ skips where ComfyUI is not importable.
 from __future__ import annotations
 
 import json
-import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,6 +22,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import H3_RELEASE, SLG_RELEASE, skip_or_fail
 from dgx_monarch.actor import guidance_render
 from dgx_monarch.adapters.base import UnsupportedModelError
 from dgx_monarch.nodes import model_patch_preflight as preflight
@@ -31,7 +32,6 @@ from dgx_monarch.nodes.skip_layer_guidance import DGXMonarchSkipLayerGuidance
 from module_location_helpers import from_checkout
 
 REPO = Path(__file__).resolve().parents[1]
-COMFY_DIR = os.path.abspath(os.environ.get("COMFYUI_DIR", os.path.expanduser("~/ComfyUI")))
 TEMPLATE = {"double_layers": "", "single_layers": "22", "start_percent": 0.0, "end_percent": 1.0}
 
 
@@ -42,38 +42,46 @@ def _is_comfy_module(name: str) -> bool:
 @pytest.fixture(scope="module")
 def comfy():
     """Import real ComfyUI, then leave sys.modules as found."""
+    configured = comfy_dir_configured()
+    comfy_path = optional_comfy_dir()
+    comfy_dir = str(comfy_path) if comfy_path is not None else None
     preserved = {n: m for n, m in sys.modules.items() if _is_comfy_module(n)}
     for name in preserved:
         sys.modules.pop(name, None)
     path_before = list(sys.path)
     argv_before = sys.argv
-    if os.path.isdir(COMFY_DIR) and COMFY_DIR not in sys.path:
-        sys.path.insert(0, COMFY_DIR)
+    if comfy_dir is not None and comfy_dir not in sys.path:
+        sys.path.insert(0, comfy_dir)
     try:
         sys.argv = ["pytest-skip-layer-guidance-comfy", "--cpu"]
         try:
-            options = pytest.importorskip(
-                "comfy.options", reason="no ComfyUI on sys.path (comfy-canary job covers it)")
+            if not configured and not has_comfy_options(comfy_path):
+                pytest.skip("no ComfyUI on sys.path (comfy-canary job covers it)")
+            import comfy.options as options
             options.enable_args_parsing()
-            model_patcher = pytest.importorskip("comfy.model_patcher")
+            import comfy.model_patcher as model_patcher
             try:
                 # Gated on comfy.* above: tests/test_release_surfaces.py
                 # admits only comfy.* import gates outside the dev extra.
                 import comfy_extras.nodes_slg as slg
-            except ImportError:
-                pytest.skip("this ComfyUI has no Skip Layer Guidance node")
+            except ModuleNotFoundError as exc:
+                if exc.name in {"comfy_extras", "comfy_extras.nodes_slg"}:
+                    skip_or_fail(options, f"Skip Layer Guidance ({exc.name})", since=SLG_RELEASE)
+                raise
+            if not hasattr(slg, "SkipLayerGuidanceDiTSimple"):
+                skip_or_fail(options, "nodes_slg.SkipLayerGuidanceDiTSimple", since=SLG_RELEASE)
             import comfy.model_sampling
             import comfy.samplers
             import comfy.supported_models
             import folder_paths
         finally:
             sys.argv = argv_before
-        yield SimpleNamespace(slg=slg, model_patcher=model_patcher,
+        yield SimpleNamespace(slg=slg, model_patcher=model_patcher, options=options,
                               model_sampling=comfy.model_sampling, samplers=comfy.samplers,
                               supported_models=comfy.supported_models, folder_paths=folder_paths)
     finally:
         gone = [name for name, module in list(sys.modules.items())
-                if _is_comfy_module(name) or from_checkout(module, COMFY_DIR)]
+                if _is_comfy_module(name) or (comfy_dir is not None and from_checkout(module, comfy_dir))]
         for name in gone:
             sys.modules.pop(name, None)
         sys.modules.update(preserved)
@@ -201,6 +209,7 @@ def _sd3_model(unet_name: str) -> ModelSpec:
 
 @pytest.mark.parametrize("config_name, refuses", [
     ("MOSSImage", True),
+    ("Boogu", True),
     ("Krea2", True),
     ("QwenImage", True),
     ("WAN21_T2V", False),
@@ -210,7 +219,7 @@ def _sd3_model(unet_name: str) -> ModelSpec:
 def test_the_shift_guard_reads_comfyuis_real_config(comfy, monkeypatch, config_name, refuses):
     config_class = getattr(comfy.supported_models, config_name, None)
     if config_class is None:
-        pytest.skip(f"this ComfyUI has no {config_name} config")
+        skip_or_fail(comfy.options, f"supported_models.{config_name}", since=H3_RELEASE)
     config = config_class({})
     monkeypatch.setattr(comfy.folder_paths, "get_full_path", lambda _kind, name: f"/home/user/{name}")
     monkeypatch.setattr("dgx_monarch.render_memory_price.detect_comfy_model_config", lambda _path: config)

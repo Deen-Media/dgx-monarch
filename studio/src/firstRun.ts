@@ -39,8 +39,9 @@ export function sourceText(
 ): string {
   if (source === 'driver_service') {
     const unit = (command ?? '').split(' ').pop();
+    // The companion does not say which of the two named the unit when it started with both.
     const from = config
-      ? `From the driver_service setting in ${config}.`
+      ? `From driver_service in ${config}, or from the --driver-service option this Studio started with.`
       : 'From the --driver-service option this Studio started with.';
     return `${from} If it fails, read: journalctl --user -u ${unit} -n 50`;
   }

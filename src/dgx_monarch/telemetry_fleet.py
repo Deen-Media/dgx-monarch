@@ -11,6 +11,7 @@ render.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import math
 import threading
 import time
@@ -47,13 +48,15 @@ def prompt_digest(text: object) -> str | None:
 
 
 def box_label(rank: object, gpus_per_host: object, host: object) -> str | None:
-    """Name the machine a rank sits on, short enough for a sidebar row.
+    """Name the machine a rank sits on when the wave has no plain names.
 
-    Box ``rank // gpus_per_host``, the arithmetic capacity_agreement.collect
-    builds its own coordinates from, so the number is the driver's and not one
-    the reply chose. With no usable gpus_per_host the host's first label stands
-    in. Neither path returns a full address; the host that answered rides the
-    row in its own field.
+    A wave opened from a handle names each box the way refusals do ("the
+    head", "the sibling", ``open_wave_for``); this is the fallback for one
+    opened without them. Box ``rank // gpus_per_host``, the arithmetic
+    capacity_agreement.collect builds its own coordinates from, so the number
+    is the driver's and not one the reply chose. With no usable gpus_per_host
+    the host's first label stands in. Neither path returns a full address; the
+    host that answered rides the row in its own field.
     """
     index = box_index(rank, gpus_per_host)
     if index is not None:
@@ -61,6 +64,22 @@ def box_label(rank: object, gpus_per_host: object, host: object) -> str | None:
     if isinstance(host, str) and host.strip():
         return host.strip().split(".", 1)[0][:_LABEL_CHARS]
     return None
+
+
+def _plain(labels: object) -> tuple[str, ...]:
+    """The plain names a wave was opened with, or none."""
+    if not isinstance(labels, (list, tuple)):
+        return ()
+    return tuple(str(label)[:_HOST_CHARS] for label in labels)
+
+
+def _box(wave: dict, rank: object, host: object) -> str | None:
+    """A row's box: its plain name when the wave has one, else ``box_label``."""
+    index = _whole(rank)
+    labels = wave.get("labels") or ()
+    if index is not None and 0 <= index < len(labels):
+        return labels[index]
+    return box_label(rank, wave["gpus_per_host"], host)
 
 
 def box_index(rank: object, gpus_per_host: object) -> int | None:
@@ -82,6 +101,20 @@ def host_names(config: object) -> tuple[str, ...]:
         name = getattr(host, "name", None)
         names.append(name if isinstance(name, str) else "")
     return tuple(names)
+
+
+def _normalize_host(name: object) -> tuple[str, bool]:
+    """Return ``(normalized, is_ip)`` for a hostname or literal address."""
+    if not isinstance(name, str):
+        return "", False
+    raw = name.strip().rstrip(".").lower()
+    if not raw:
+        return "", False
+    candidate = raw[1:-1] if raw.startswith("[") and raw.endswith("]") else raw
+    try:
+        return str(ipaddress.ip_address(candidate)), True
+    except ValueError:
+        return raw, False
 
 
 def named_box(hosts: tuple[str, ...], host: object) -> int | None:
@@ -106,6 +139,33 @@ def _short(name: object) -> str:
     if not isinstance(name, str):
         return ""
     return name.strip().split(".", 1)[0].lower()
+
+
+def display_named_box(hosts: tuple[str, ...], host: object) -> int | None:
+    """Display-only host match for Fleet timeline rows.
+
+    Prefer an exact normalized hostname or IP address match. Fall back to a
+    short hostname only when neither side is an IP address, at least one side
+    is unqualified, and the short name identifies exactly one configured box.
+    Unknown or ambiguous identities stay quiet.
+    """
+    target, target_is_ip = _normalize_host(host)
+    if not target:
+        return None
+    normalized = [_normalize_host(name) for name in hosts]
+    exact = [index for index, (norm, _) in enumerate(normalized) if norm == target]
+    if exact:
+        return exact[0] if len(exact) == 1 else None
+    if target_is_ip:
+        return None
+    short_target = target.split(".", 1)[0]
+    target_bare = "." not in target
+    short_matches = [
+        index for index, (norm, is_ip) in enumerate(normalized)
+        if norm and not is_ip and norm.split(".", 1)[0] == short_target
+        and (target_bare or "." not in norm)
+    ]
+    return short_matches[0] if len(short_matches) == 1 else None
 
 
 def _whole(value: object) -> int | None:
@@ -157,12 +217,13 @@ class FleetJobs:
         self._wave: dict | None = None
 
     def open_wave(self, jobs: object, gpus_per_host: object,
-                  config: object = None) -> None:
+                  config: object = None, labels: object = None) -> None:
         """Start the record for a new wave and forget the previous one.
 
         ``config`` is this driver's own cluster config, read for its host
         names alone, so a row can say when a reply named a box the driver did
-        not send that job to.
+        not send that job to. ``labels`` names each rank's box in plain words,
+        in rank order (``box_names.fleet_labels``).
         """
         wave: dict | None
         try:
@@ -173,6 +234,7 @@ class FleetJobs:
                 "count": len(rows),
                 "gpus_per_host": gpus_per_host,
                 "hosts": host_names(config),
+                "labels": _plain(labels),
                 "digests": [
                     prompt_digest(job.get("text")) if isinstance(job, Mapping) else None
                     for job in rows
@@ -226,7 +288,7 @@ class FleetJobs:
             "prompt": wave["digests"][index],
             "host": None,
             "rank": submitted,
-            "box": box_label(submitted, wave["gpus_per_host"], None),
+            "box": _box(wave, submitted, None),
             "wall_s": None,
             "started_s": _elapsed(wave),
             "ended_s": None,
@@ -255,7 +317,7 @@ class FleetJobs:
             "prompt": wave["digests"][index],
             "host": host,
             "rank": submitted,
-            "box": box_label(submitted, wave["gpus_per_host"], host),
+            "box": _box(wave, submitted, host),
             "wall_s": _wall_s(answer.get("sample_s")),
             "started_s": row["started_s"] if row is not None else None,
             "ended_s": _elapsed(wave),
@@ -263,7 +325,7 @@ class FleetJobs:
         # Fleet workers report rank 0 in their own world-1 mesh. Keep the driver's
         # cluster-wide rank and compare only the reply's host with the intended
         # box; comparing ranks would flag healthy jobs on every other box.
-        answered = named_box(wave["hosts"], host)
+        answered = display_named_box(wave["hosts"], host)
         expected = box_index(submitted, wave["gpus_per_host"])
         if answered is not None and expected is not None and answered != expected:
             job["host_reported"] = host
@@ -297,9 +359,20 @@ fleet_jobs = FleetJobs()
 
 
 def open_wave_for(jobs: object, handle: object) -> None:
-    """Start a wave's record: the ledger reads the handle, the node does not."""
+    """Start a wave's record: the ledger reads the handle, the node does not.
+
+    The rows name each box the way refusals do, worked out once per wave
+    here and never per job, since naming the head can resolve a host name.
+    """
+    labels = None
+    try:
+        from . import box_names
+
+        labels = box_names.fleet_labels(handle, int(getattr(handle, "world", 0) or 0))
+    except Exception as exc:
+        log.debug("fleet job ledger could not name the boxes (%r)", exc)
     fleet_jobs.open_wave(jobs, getattr(handle, "gpus_per_host", 0),
-                         getattr(handle, "config", None))
+                         getattr(handle, "config", None), labels=labels)
 
 
 def with_fleet(render: object) -> object:

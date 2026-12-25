@@ -31,7 +31,6 @@ ComfyUI is not importable.
 """
 from __future__ import annotations
 
-import os
 import sys
 import threading
 import types
@@ -40,9 +39,11 @@ import pytest
 import torch
 
 import test_flux_pad_exclusion as harness_module
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from dgx_monarch.adapters import base, chroma_text, lens
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.lens import LensAdapter
+from rank_thread_helpers import take_torch_thread_count
 
 WORLD = 2
 HEADS = 4
@@ -58,19 +59,22 @@ def _is_comfy_module(name: str) -> bool:
 @pytest.fixture(scope="module")
 def comfy_lens():
     """Import real `comfy.ops` and `comfy.ldm.lens.model`, then undo it."""
+    configured = comfy_dir_configured()
+    comfy_path = optional_comfy_dir()
+    comfy_dir = str(comfy_path) if comfy_path is not None else None
     preserved = {n: m for n, m in sys.modules.items() if _is_comfy_module(n)}
     for name in preserved:
         sys.modules.pop(name, None)
     original_path = list(sys.path)
-    comfy_dir = os.path.abspath(os.environ.get("COMFYUI_DIR", os.path.expanduser("~/ComfyUI")))
-    if os.path.isdir(comfy_dir) and comfy_dir not in sys.path:
+    if comfy_dir is not None and comfy_dir not in sys.path:
         sys.path.insert(0, comfy_dir)
     original_argv = sys.argv
     try:
         sys.argv = ["pytest-lens-comfy-exactness", "--cpu", "--use-pytorch-cross-attention"]
         try:
-            options = pytest.importorskip(
-                "comfy.options", reason="no ComfyUI on sys.path (comfy-canary job covers it)")
+            if not configured and not has_comfy_options(comfy_dir):
+                pytest.skip("no ComfyUI on sys.path (comfy-canary job covers it)")
+            import comfy.options as options
             options.enable_args_parsing()
             ops = pytest.importorskip("comfy.ops")
             attention = pytest.importorskip("comfy.ldm.modules.attention")
@@ -140,6 +144,9 @@ def _build(ops, lens_model, state=None):
                 parameter.copy_(0.3 * torch.randn(parameter.shape, generator=generator))
     else:
         model.load_state_dict(state)
+    # ComfyUI freezes diffusion weights (comfy/model_base.py BaseModel.__init__:
+    # requires_grad_(False)) so torch does not fold every 3-D Linear input into one GEMM.
+    model.requires_grad_(False)
     return model
 
 
@@ -261,6 +268,7 @@ def _sharded(monkeypatch, ops, lens_model, stock, inputs, *, pure_ulysses):
     errors: list = [None] * WORLD
 
     def body(rank):
+        take_torch_thread_count()
         try:
             harness_module._LOCAL.rank = _WHO.who = rank
             with torch.no_grad():

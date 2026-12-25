@@ -8,12 +8,12 @@
    "id": 1,
    "type": "DGXMonarchInit",
    "pos": [
-    80,
+    680,
     80
    ],
    "size": [
     315,
-    448
+    466
    ],
    "flags": {},
    "order": 0,
@@ -77,11 +77,11 @@
    "id": 2,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    420,
+    1020,
     80
    ],
    "size": [
-    315,
+    326,
     118
    ],
    "flags": {},
@@ -120,8 +120,8 @@
    "id": 3,
    "type": "DualCLIPLoader",
    "pos": [
-    80,
-    460
+    680,
+    984
    ],
    "size": [
     315,
@@ -155,12 +155,12 @@
    "id": 4,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    460
+    1020,
+    984
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 3,
@@ -194,8 +194,8 @@
    "id": 5,
    "type": "ConditioningZeroOut",
    "pos": [
-    760,
-    460
+    1371,
+    984
    ],
    "size": [
     315,
@@ -230,8 +230,8 @@
    "id": 6,
    "type": "EmptySD3LatentImage",
    "pos": [
-    420,
-    650
+    1020,
+    1174
    ],
    "size": [
     315,
@@ -264,8 +264,8 @@
    "id": 7,
    "type": "VAELoader",
    "pos": [
-    1100,
-    650
+    1711,
+    1174
    ],
    "size": [
     315,
@@ -297,11 +297,11 @@
    "type": "Note",
    "pos": [
     80,
-    270
+    80
    ],
    "size": [
-    315,
-    80
+    560,
+    197
    ],
    "flags": {},
    "order": 7,
@@ -312,7 +312,7 @@
     "Node name for S&R": "Note"
    },
    "widgets_values": [
-    "The Identity Gate renders your workflow twice, once through swap-produced weights and once through a fresh stock load, and reports PASS or FAIL with the bit-level latent difference. 2 steps are as conclusive as 20. You rarely need this node: the first render of a new combination runs the gate on its own. This node is the on-demand and CI form; strict=true raises on any verdict but PASS."
+    "The Identity Gate renders your workflow from a fresh load, nudges the first LoRA's strength and swaps it back, renders again on the same mesh and topology, and reports PASS or FAIL with the largest latent difference; with slab residency on, it also renders once with slab off. Each proof render runs the steps widget's count, 2 here, as the automatic gate does. A PASS means these renders matched bit for bit: a finite check of what ran, not a proof for every prompt, size or step count. You rarely need this node, because the first render of a new combination runs the gate on its own, through any DGX Monarch sampler. It is the CI form: strict=true raises on any verdict but PASS."
    ],
    "title": "DGX Monarch | Identity Gate: prove your stack swaps exactly"
   },
@@ -320,7 +320,7 @@
    "id": 9,
    "type": "DGXMonarchLoraLoader",
    "pos": [
-    760,
+    1371,
     80
    ],
    "size": [
@@ -363,8 +363,8 @@
    "id": 10,
    "type": "DGXMonarchIdentityGate",
    "pos": [
-    1100,
-    270
+    1711,
+    596
    ],
    "size": [
     315,
@@ -439,8 +439,8 @@
    "id": 11,
    "type": "VAEDecode",
    "pos": [
-    1440,
-    270
+    2051,
+    596
    ],
    "size": [
     315,
@@ -480,12 +480,12 @@
    "id": 12,
    "type": "SaveImage",
    "pos": [
-    1780,
-    270
+    2391,
+    596
    ],
    "size": [
     315,
-    96
+    282
    ],
    "flags": {},
    "order": 11,

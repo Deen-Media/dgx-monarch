@@ -101,6 +101,17 @@ def test_undeclared_inputs_pass_through_unvalidated(info):
         compile_workflow(prompt, info)
 
 
+@pytest.mark.parametrize("value", ["text", 3, 0.5, False])
+def test_an_untyped_input_takes_a_plain_value_as_comfyui_allows(info, value):
+    # A subgraph input can feed a widget and such a socket with one value.
+    prompt = {"1": node("ComfySwitchNode", switch=True, on_true=value), "2": node("PreviewAny", source=value),
+              "3": node("PreviewAny", source=["1", 0])}
+    assert compile_workflow(copy.deepcopy(prompt), info) == prompt
+    prompt["2"]["inputs"]["source"] = {"not": "plain"}
+    with pytest.raises(WorkflowError, match="No typed adapter"):
+        compile_workflow(prompt, info)
+
+
 def test_list_typed_outputs_feed_combos_as_comfyui_allows(info):
     config = node("KSampler Config (rgthree)", steps_total=30, refiner_step=24, cfg=8.0,
                   sampler_name="euler", scheduler="normal")
@@ -148,11 +159,14 @@ def test_dynamic_combo_inputs_are_finalized_from_the_prompt(info):
     bare = copy.deepcopy(prompt)
     bare["2"]["inputs"] = {"video": ["1", 0], "filename_prefix": "clip", "format": "mp4"}
     assert compile_workflow(copy.deepcopy(bare), info) == bare
-    for name, value, message in (("format.codec.encoding.crf", 99.0, "Value violates max=51.0"),
-                                 ("format", "mov", "Value is not an available choice")):
+    # A format no ComfyUI offers is refused by name. ComfyUI 0.45.0 offers mov, whose codec
+    # choices hold no h264, so the child is refused there in turn.
+    for name, value, message in (("format.codec.encoding.crf", 99.0, "2.format.codec.encoding.crf: Value violates max=51.0"),
+                                 ("format", "avi", "2.format: Value is not an available choice"),
+                                 ("format", "mov", "2.format.codec: Value is not an available choice")):
         broken = copy.deepcopy(prompt)
         broken["2"]["inputs"][name] = value
-        with pytest.raises(WorkflowError, match=re.escape(f"2.{name}: {message}")):
+        with pytest.raises(WorkflowError, match=re.escape(message)):
             compile_workflow(broken, info)
 
 

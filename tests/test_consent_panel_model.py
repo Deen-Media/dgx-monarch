@@ -123,6 +123,26 @@ def test_an_accepted_row_hides_only_the_card_it_accepted():
     assert new_id["rows"][0]["card"]["id"] == "p-new"
 
 
+def test_a_reason_stands_alone_only_while_no_card_or_grant_holds_its_key():
+    """A refused accept's reason takes the place of the card the driver withdrew.
+
+    A card or an active row under the key shows the text itself, and a standing
+    toggle ("#...") shows it under its own box, so none is listed twice.
+    """
+    busy = {CARD["key"]: {"error": "Could not allow: the checkpoint changed"},
+            "#auto_rescue": {"error": "Could not save the setting: disk full"}}
+    withdrawn, standing, granted = _run_model([
+        {"state": {"payload": payload}, "ui": {"now": 1000, "busy": busy}} for payload in (
+            {"pending": [], "active": []}, {"pending": [CARD], "active": []},
+            {"pending": [], "active": [{"key": CARD["key"], "id": "c-1"}]})
+    ])
+    assert withdrawn["rows"] == [{"type": "refused", "key": CARD["key"],
+                                  "detail": "Could not allow: the checkpoint changed"}]
+    assert withdrawn["badge"] == 0
+    assert [row["type"] for row in standing["rows"]] == ["card"]
+    assert [row["type"] for row in granted["rows"]] == ["empty"]
+
+
 def test_a_malformed_card_or_active_row_is_dropped_not_rendered():
     (only_good,) = _run_model([
         {"state": {"payload": {"pending": [
@@ -171,14 +191,23 @@ def test_a_busy_card_reports_its_local_progress_label():
 
 def test_proto_named_card_is_an_ordinary_own_busy_key():
     proto_card = {**CARD, "id": "p-proto", "key": "__proto__"}
-    (busy,) = _run_model([
+    proto_active = {
+        "key": "__proto__", "id": "c-proto", "kind": "rescue-slab",
+        "class": "C", "artifact": "a.safetensors", "stale": False,
+    }
+    (busy, active_busy) = _run_model([
         {"state": {"payload": {"pending": [proto_card], "active": []}},
          "ui": {"now": 1000,
                 "busy": {"__proto__": {"busy": True, "label": "allowing"}}}},
+        {"state": {"payload": {"pending": [], "active": [proto_active]}},
+         "ui": {"now": 1000,
+                "busy": {"__proto__": {"busy": True, "label": "revoking"}}}},
     ])
     assert busy["rows"][0]["key"] == "__proto__"
     assert busy["rows"][0]["busy"] is True
     assert busy["rows"][0]["label"] == "allowing"
+    assert active_busy["active"][0]["key"] == "__proto__"
+    assert active_busy["active"][0]["busy"] is True
 
 
 def test_two_accuracy_waivers_on_one_checkpoint_are_told_apart_by_their_context():
@@ -224,3 +253,118 @@ def test_a_live_accuracy_waiver_is_counted_so_the_panel_can_stop_whispering():
     assert none["accuracyActive"] == 0
     assert one["accuracyActive"] == 1
     assert gone["accuracyActive"] == 0
+
+
+def test_always_clear_and_retry_reports_its_effective_state():
+    stored, forced, busy = _run_model([
+        {"state": {"payload": {"pending": [], "active": [], "auto_clear": True}},
+         "ui": {"now": 1000}},
+        {"state": {"payload": {"pending": [], "active": [], "auto_clear": False,
+                               "auto_clear_env": True}},
+         "ui": {"now": 1000}},
+        {"state": {"payload": {"pending": [], "active": []}},
+         "ui": {"now": 1000, "busy": {"#auto_clear": {"busy": True}}}},
+    ])
+    assert stored["autoClear"] is True and stored["autoClearEnv"] is False
+    assert forced["autoClear"] is True and forced["autoClearEnv"] is True
+    assert busy["autoClear"] is False and busy["autoClearBusy"] is True
+    assert stored["autoRescue"] is False
+
+
+
+def _signatures(fixtures: list[dict]) -> list[str]:
+    node = shutil.which("node")
+    if node is None:  # pragma: no cover - environment dependent
+        pytest.skip("node not installed; JS model check skipped")
+    driver = (
+        f"import {{ consentPanelModel, consentSignature }} from {json.dumps(MODEL.as_uri())};\n"
+        f"const fixtures = JSON.parse({json.dumps(json.dumps(fixtures))});\n"
+        "const out = fixtures.map((f) => consentSignature(consentPanelModel(f.state, f.ui), f.ui.busy));\n"
+        "process.stdout.write(JSON.stringify(out));\n"
+    )
+    result = subprocess.run([node, "--input-type=module", "-e", driver],
+                            capture_output=True, text=True, timeout=60, check=False)
+    if result.returncode != 0:  # pragma: no cover - surfaced only on a real break
+        raise AssertionError(f"node driver failed: {result.stderr.strip()}")
+    return json.loads(result.stdout)
+
+
+def test_the_render_signature_follows_server_ids_and_holds_still_when_nothing_changed():
+    """Review F5: a card or grant replaced under the same key and count must re-render."""
+    active = {"key": "k-1", "id": "c-1", "kind": "rescue-slab", "artifact": "a.safetensors",
+              "consent_source": "panel", "stale": False}
+
+    def state(card, grant):
+        return {"state": {"payload": {"pending": [card], "active": [grant]}}, "ui": {"now": 1000, "busy": {}}}
+    base, again, new_card, new_grant, new_text = _signatures([
+        state(CARD, active),
+        state(dict(CARD), dict(active)),
+        state({**CARD, "id": "p-1f2e3d4c5b6a"}, active),
+        state(CARD, {**active, "id": "c-2", "consent_source": "auto"}),
+        state({**CARD, "numbers": "needs 70.1 GiB, 44.2 GiB available"}, active),
+    ])
+    assert again == base
+    assert len({base, new_card, new_grant, new_text}) == 4
+
+
+def test_a_notice_whose_row_is_gone_is_listed_apart_and_redraws_the_panel():
+    """A revoke's notice is listed on its own once its row is gone, never while a
+    card or grant under that key is served, and never for a toggle key."""
+    grant = {"key": "k-1", "id": "c-2", "kind": "rescue-slab", "artifact": "a.safetensors", "stale": False}
+    busy = {"k-1": {"notice": "The consent is revoked."}, "#auto_rescue": {"notice": "The toggle is off."}}
+
+    def state(active, notes):
+        return {"state": {"payload": {"pending": [], "active": active}}, "ui": {"now": 1000, "busy": notes}}
+    gone, served, card = _run_model([
+        state([], busy), state([grant], busy),
+        {"state": {"payload": {"pending": [{**CARD, "key": "k-1"}], "active": []}}, "ui": {"now": 1000, "busy": busy}},
+    ])
+    assert gone["notices"] == [{"key": "k-1", "text": "The consent is revoked."}]
+    assert served["notices"] == [] and card["notices"] == []
+    quiet, noted, toggled = _signatures([state([], {}), state([], {"k-1": busy["k-1"]}),
+                                         state([], {"#auto_rescue": busy["#auto_rescue"]})])
+    assert len({quiet, noted, toggled}) == 3
+
+
+def test_memo_problem_surfaces_diagnostic_unknown_state_and_changes_signature():
+    denied = "Could not read consent memo: PermissionError: [Errno 13] Permission denied"
+    corrupt = "Could not read consent memo: JSONDecodeError: Expecting value"
+    base_payload = {"pending": [], "active": [], "auto_rescue": False, "auto_clear": False}
+    denied_payload = {**base_payload, "memo_problem": denied, "auto_rescue_env": True}
+    corrupt_payload = {**base_payload, "memo_problem": corrupt, "auto_clear_env": True}
+    m_base, m_denied, m_corrupt = _run_model([
+        {"state": {"payload": base_payload}, "ui": {"now": 1000}},
+        {"state": {"payload": denied_payload}, "ui": {"now": 1000}},
+        {"state": {"payload": corrupt_payload}, "ui": {"now": 1000}},
+    ])
+    assert m_base["memoProblem"] is None and m_base["storedStateUnknown"] is False
+    assert m_denied["memoProblem"] == denied and m_denied["storedStateUnknown"] is True
+    assert m_denied["autoRescue"] is True and m_denied["autoRescueEnv"] is True
+    assert m_denied["autoClear"] is False and m_denied["autoClearEnv"] is False
+    assert m_corrupt["memoProblem"] == corrupt and m_corrupt["storedStateUnknown"] is True
+    assert m_corrupt["autoClear"] is True and m_corrupt["autoClearEnv"] is True
+    s_base, s_denied, s_corrupt = _signatures([
+        {"state": {"payload": base_payload}, "ui": {"now": 1000, "busy": {}}},
+        {"state": {"payload": denied_payload}, "ui": {"now": 1000, "busy": {}}},
+        {"state": {"payload": corrupt_payload}, "ui": {"now": 1000, "busy": {}}},
+    ])
+    assert len({s_base, s_denied, s_corrupt}) == 3
+
+
+def test_malformed_pending_cards_emit_a_warning_row_and_count():
+    (mixed, only_bad) = _run_model([
+        {"state": {"payload": {"pending": [
+            {"id": "p-1", "key": "k-1"},
+            None,
+            CARD,
+        ], "active": []}}, "ui": {"now": 1000}},
+        {"state": {"payload": {"pending": [{"key": "k-bad"}], "active": []}}, "ui": {"now": 1000}},
+    ])
+    assert mixed["badge"] == 1
+    assert mixed["malformedPending"] == 2
+    assert [row["type"] for row in mixed["rows"]] == ["card", "malformed"]
+    assert "2 malformed consent cards omitted" in mixed["rows"][1]["detail"]
+    assert only_bad["badge"] == 0
+    assert only_bad["malformedPending"] == 1
+    assert [row["type"] for row in only_bad["rows"]] == ["malformed"]
+    assert "1 malformed consent card omitted" in only_bad["rows"][0]["detail"]

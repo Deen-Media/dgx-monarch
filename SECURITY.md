@@ -78,7 +78,13 @@ missing, changed, or replaced-and-restored marker (an ABA mismatch) also
 blocks mutation, and a verified update starts an existing
 systemd Worker unit only if it carries the canonical generation-invalidating
 `ExecStartPre`. After a positively confirmed target start, a verified update
-may stop that confirmed Worker-service generation once to contain the updated workers. It never issues a second stop. [INSTALL.md](docs/INSTALL.md#updating) describes the marker, fence,
+may stop that confirmed Worker-service generation once to contain the updated
+Workers when a later step ends unknown, throws or is interrupted. It then
+neither restores nor starts the prior release, and never sends that generation
+a second stop. When the target start or a later check definitely fails instead,
+the update confirms that the new Workers stopped, restores the prior release
+and starts it, and stops the services once more only if that prior start
+definitely fails. [INSTALL.md](docs/INSTALL.md#updating) describes the marker, fence,
 readback, and settlement mechanics behind those rules.
 
 `dgxm update --verify` fetches and resolves an operator-selected ref to an exact
@@ -130,9 +136,9 @@ certificate/CA plumbing, so peer authentication is unavailable through
 dgx-monarch. This limitation applies to the APIs dgx-monarch uses.
 Torchmonarch also has environment-configured TLS support in its channel layer,
 but dgx-monarch does not use or manage it. The two call sites are
-[`mesh_runtime.py:168-169`](src/dgx_monarch/mesh_runtime.py#L168-L169 "anchor:attach_once")
+[`mesh_runtime.py:217-218`](src/dgx_monarch/mesh_runtime.py#L217-L218 "anchor:attach_once")
 and
-[`worker_loop.py:83-94`](src/dgx_monarch/cli/worker_loop.py#L83-L94 "anchor:main").
+[`worker_loop.py:97-100`](src/dgx_monarch/cli/worker_loop.py#L97-L100 "anchor:main").
 `docs/VALIDATION.md` records the dependency versions tested for this limitation.
 Each Worker start serves a new Monarch proc id, which the driver reads and
 dials so it can find a restarted Worker. Doctor and the attach trace print it.

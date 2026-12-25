@@ -5,6 +5,7 @@ import ipaddress
 import math
 import re
 import socket
+from collections.abc import Mapping
 from itertools import pairwise
 from pathlib import Path
 from typing import Literal, TypedDict, cast
@@ -97,6 +98,18 @@ class WorkerArgs(TypedDict, total=False):
     swap_verify: int
     fsdp_prefetch_depth: int
     safetensors_backend: Literal["pread", "mmap"]
+    # The kernel for comfy-kitchen's INT8 ConvRot GEMM inside the actors;
+    # absent means "triton". The driver reads DGXM_INT8_GEMM instead
+    # (kernels/int8_gemm.py).
+    int8_gemm: Literal["triton", "cutlass"]
+    # Whether the actors' DiT builds pass comfy's fp8_optimizations: "auto"
+    # follows the loader's weight_dtype, "on" is the actors' form of ComfyUI's
+    # --fast fp8_matrix_mult, "off" never passes it (fp8_compute.py).
+    fp8_matrix_mult: Literal["auto", "on", "off"]
+    # Worker-assisted VAE decode (vae_decode_route.py); absent means "off".
+    # The driver alone reads it: DRIVER_ONLY_KEYS keeps it out of the actors'
+    # policy and the Gate's contexts, since a decode changes no DiT math.
+    worker_vae_decode: Literal["off", "auto"]
 
 
 _BOOL_KEYS = frozenset({
@@ -106,7 +119,17 @@ _BOOL_KEYS = frozenset({
 })
 _FLOAT_LIMITS = {"reserve_vram_gb": (0.0, 1024.0), "uma_reserve_gb": (0.0, 1024.0)}
 _KEYS = frozenset({*_BOOL_KEYS, *_FLOAT_LIMITS, "slab_weights", "swap_verify",
-                   "safetensors_backend", "fsdp_prefetch_depth"})
+                   "safetensors_backend", "fsdp_prefetch_depth", "int8_gemm",
+                   "fp8_matrix_mult", "worker_vae_decode"})
+# Keys only the driver reads. They never reach an actor, so they stay out of
+# the published worker policy, its key and every Gate capability context
+# (actor_worker_args), and out of the trust fingerprint (monarch_policy_io).
+DRIVER_ONLY_KEYS = frozenset({"worker_vae_decode"})
+
+
+def actor_worker_args(values: Mapping[str, object] | None) -> dict[str, object]:
+    """The config policy an actor takes: every key but the driver-only ones."""
+    return {key: value for key, value in (values or {}).items() if key not in DRIVER_ONLY_KEYS}
 
 
 def validate_worker_args(values: object, *, context: str = "worker_args",
@@ -165,6 +188,18 @@ def validate_worker_args(values: object, *, context: str = "worker_args",
             if value not in ("pread", "mmap"):
                 raise ClusterConfigError(f'{field} must be "pread" or "mmap" (got {value!r})')
             out[key] = value
+        elif key == "int8_gemm":
+            if value not in ("triton", "cutlass"):
+                raise ClusterConfigError(f'{field} must be "triton" or "cutlass" (got {value!r})')
+            out[key] = value
+        elif key == "fp8_matrix_mult":
+            if value not in ("auto", "on", "off"):
+                raise ClusterConfigError(f'{field} must be "auto", "on" or "off" (got {value!r})')
+            out[key] = value
+        elif key == "worker_vae_decode":
+            if value not in ("off", "auto"):
+                raise ClusterConfigError(f'{field} must be "off" or "auto" (got {value!r})')
+            out[key] = value
     # Cross-key rule, so a cluster.toml cannot set a combination the Init node
     # refuses. comfy-managed residency forces both levers off inside the
     # worker; a config that also asked for either would be silently overruled.
@@ -184,7 +219,9 @@ def validate_worker_args(values: object, *, context: str = "worker_args",
 
 
 _FABRIC_KEY = re.compile(r"(?:NCCL|GLOO|UCX)_[A-Z0-9_]+\Z")
-_DANGEROUS_FABRIC_TOKENS = frozenset({"FILE", "PLUGIN"})
+# FILE and DEST name a path the library writes (NCCL_DEBUG_FILE, UCX_STATS_DEST
+# "file:..."), PLUGIN a library it loads, COMMAND a program it runs (UCX_GDB_COMMAND).
+_DANGEROUS_FABRIC_TOKENS = frozenset({"FILE", "DEST", "PLUGIN", "COMMAND"})
 
 
 def _dangerous_fabric_key(key: str) -> bool:
@@ -219,6 +256,8 @@ def validate_fabric_env(values: object, profile: str, path: Path | None = None) 
                 "arbitrary path and is not permitted")
         if not isinstance(value, (str, int, float, bool)):
             raise ClusterConfigError(f"{location} {key} must be a scalar value")
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ClusterConfigError(f"{location} {key} must be a finite number (got {value!r})")
         rendered = "1" if value is True else "0" if value is False else str(value)
         if len(rendered) > 4096 or any(ord(ch) < 32 or ord(ch) == 127 for ch in rendered):
             raise ClusterConfigError(
@@ -300,10 +339,14 @@ DEFAULT_STUDIO_DRIVER = "http://127.0.0.1:8188"
 DEFAULT_STUDIO_PORT = 8220
 # A systemd user service by exact name; used with fullmatch.
 DRIVER_UNIT_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]*\.service")
+# The Worker units the product installs, by exact name: every release has written this one. A
+# driver unit's name is the user's to choose, so "worker" elsewhere in it names no Worker.
+WORKER_UNITS = frozenset({"dgxm-worker.service"})
 _ORIGIN_LIMIT = 2048
 _COMMAND_LIMIT = 512
 _DRIVER_SHAPE = ("studio.driver must be an http or https origin with a host and no user, path, query, "
                  "fragment or zone")
+_DRIVER_PORT = "studio.driver names port 0, which no driver listens on; use the port ComfyUI serves"
 _DRIVER_LISTEN = ("studio.driver names a listen address; use the address a client connects to, "
                   "such as http://127.0.0.1:8191")
 _DRIVER_LOCAL = ("studio.driver must name this computer (127.0.0.1, [::1] or localhost); "
@@ -362,7 +405,7 @@ def validate_driver_origin(value: str, *, local_only: bool) -> str:
 
     The rules of the [studio] driver key: at most 2048 printable characters,
     http or https, a host, no user, password, path other than an empty one or
-    "/", query or fragment, a port urlsplit can parse, no "%" anywhere (no IPv6
+    "/", query or fragment, a port urlsplit can parse and not 0, no "%" anywhere (no IPv6
     zone), no listen-everywhere address, and the value must equal
     canonical_driver_origin(value), so "http://127.0.0.1:8191/" is refused with
     the slashless form named. With local_only the host must also be a
@@ -377,9 +420,11 @@ def validate_driver_origin(value: str, *, local_only: bool) -> str:
         raise ValueError(_DRIVER_SHAPE)
     try:
         parsed = urlsplit(value)
-        _ = parsed.port  # urlsplit checks the port only when it is read
+        port = parsed.port  # urlsplit checks the port only when it is read
     except ValueError as exc:
         raise ValueError(_DRIVER_SHAPE) from exc
+    if port == 0:
+        raise ValueError(_DRIVER_PORT)
     host = parsed.hostname or ""
     if (parsed.scheme not in {"http", "https"} or not host or "@" in parsed.netloc
             or parsed.path not in {"", "/"} or parsed.query or parsed.fragment):
@@ -416,7 +461,7 @@ def validate_studio_table(values: object, path: Path) -> StudioTable:
         if not isinstance(unit, str) or not DRIVER_UNIT_PATTERN.fullmatch(unit):
             raise ClusterConfigError(
                 f"{path}: studio.driver_service must name a systemd user service, such as comfyui.service")
-        if "worker" in unit.lower():
+        if unit in WORKER_UNITS:
             raise ClusterConfigError(f"{path}: studio.driver_service must not name a Worker unit")
         if unit == "dgxm-studio.service":
             raise ClusterConfigError(f"{path}: studio.driver_service must not name dgxm-studio.service")

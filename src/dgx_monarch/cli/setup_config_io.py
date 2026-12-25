@@ -16,6 +16,7 @@ from .. import TORCHMONARCH_PIN
 from ..config import FABRIC_PROFILES, ClusterConfig, load_cluster_config, render_cluster_toml
 from ..constants import DEFAULT_NCCL_MASTER_PORT, DEFAULT_WORKER_PORT
 from ..operator_profiles import ProfileResolution
+from .ask import confirmed
 from .setup_config_fd import close_preserving, read_bounded, unlink_preserving, write_all
 from .setup_config_parent import prepare_config_parent, validate_real_parent
 from .setup_config_types import ConfigMutation as ConfigMutation
@@ -36,19 +37,7 @@ _MIN_PYTHON = (3, 11)
 
 
 def confirm_setup(prompt: str) -> bool:
-    return input(prompt).strip().lower() == "y"
-
-
-def publish_receipt(
-    writer: Callable[..., Path], receipt: Mapping[str, object], path: Path | None, *, required: bool
-) -> bool:
-    if path is None and not required:
-        return False
-    try:
-        writer(receipt, path)
-        return True
-    except Exception:
-        return False
+    return confirmed(prompt)
 
 
 def request_binding(payload: Mapping[str, object]) -> str:
@@ -294,7 +283,7 @@ def apply_config(
     target = Path(path).expanduser().absolute()
     if target != expected.path:
         raise ValueError("setup plan and apply target differ")
-    prepare_config_parent(target.parent)
+    prepare_config_parent(target.parent, private_group_ok=True)
     current = read_snapshot(target)
     if (current.existed, current.digest, current.mode, current.identity) != (
         expected.existed,

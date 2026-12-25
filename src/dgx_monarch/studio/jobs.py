@@ -23,7 +23,9 @@ from .contracts import (
     object_value,
     timestamp,
 )
+from .embedded_workflow import ran_workflow
 from .job_observations import model_identities, observation, prompt_ended, requested_topology
+from .library_values import optional_project_id, require_projects
 from .preview_drafts import prepare_preview
 from .reconcile import job_for_prompt, reconcile_cycle
 from .runtime_observations import RuntimeObservations
@@ -37,27 +39,57 @@ from .submission_guard import (
     upload_view,
 )
 from .threads import blocking
+from .widget_values import is_link
 from .workflows import node_inputs
 
 LOG = logging.getLogger(__name__)
 TELEMETRY_FRESH_SECONDS = 30
 # Review-only preview fields that a submitted job's frozen snapshot leaves out.
 SNAPSHOT_OMITTED = frozenset({"id", "created_at", "expires_at", "errors", "warnings"})
-# A review checks values against the driver's inputs only; the review dialog shows this text.
-BACKEND_CHECKS_WARNING = ("Studio checked these values against the inputs the driver reports. The backend checks "
-                          "memory, topology, identity and consent when the job runs and can still refuse it then.")
+# Seconds a preview stays submittable. Submit checks the node definitions and each chosen file
+# against the live driver whatever the age, so this only bounds how old the frozen runtime
+# observation can be when the job is accepted, and lets the sweep delete unused previews.
+PREVIEW_SECONDS = 600
 
 
-def _random_seed(schema: dict[str, Any]) -> int:
-    """Sample the installed range that browser JSON can round-trip exactly."""
-    bounds = [schema.get("min", 0), schema.get("max", 2**64 - 1)]
+def _random_seed(*schemas: dict[str, Any]) -> int:
+    """Sample the installed range, shared by every input the seed reaches, that browser JSON can round-trip exactly."""
+    bounds = [schema.get(name, default) for name, default in (("min", 0), ("max", 2**64 - 1)) for schema in schemas]
     if any(type(bound) not in (int, float) or (type(bound) is float and not math.isfinite(bound)) for bound in bounds):
         raise StudioError("seed_bounds", "Random seeds require finite numeric bounds in the installed input schema.")
     safe_integer = 2**53 - 1
-    low, high = max(math.ceil(bounds[0]), -safe_integer), min(math.floor(bounds[1]), safe_integer)
+    low = max(-safe_integer, *(math.ceil(bound) for bound in bounds[:len(schemas)]))
+    high = min(safe_integer, *(math.floor(bound) for bound in bounds[len(schemas):]))
     if low > high:
         raise StudioError("seed_bounds", "The installed seed input has no integer range that browser JSON can represent exactly.")
     return low + secrets.randbelow(high - low + 1)
+
+
+def _seed_inputs(prompt: dict[str, Any], schema: dict[str, Any]) -> dict[tuple[str, str], list[dict[str, Any]]]:
+    """Each integer input that holds a seed of this prompt, with the schemas its value must fit.
+
+    A `seed` or `noise_seed` input that another node feeds takes its seed from there. When that node
+    has one integer of its own that ComfyUI's page can change after each run, as ComfyUI's Int node
+    has, and feeds nothing but seed inputs, that integer is the seed, one for every input it feeds.
+    """
+    integers = {node_id: {name: field for name, field, _ in node_inputs(schema[node["class_type"]])
+                          if field["type"] == "INT"} for node_id, node in prompt.items()}
+    found: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    fed: dict[str, list[dict[str, Any] | None]] = {}
+    for node_id, node in prompt.items():
+        for name, value in node["inputs"].items():
+            field = integers[node_id].get(name) if name in {"seed", "noise_seed"} else None
+            if is_link(value):
+                fed.setdefault(value[0], []).append(field)
+            elif field is not None and type(value) is int:
+                found[node_id, name] = [field]
+    for source, readers in fed.items():
+        own = [(name, field) for name, field in integers[source].items() if field.get("control_after_generate")]
+        if len(own) == 1 and all(field is not None for field in readers):
+            name, field = own[0]
+            if type(prompt[source]["inputs"].get(name)) is int:
+                found[source, name] = [field, *(reader for reader in readers if reader is not None)]
+    return found
 
 
 def fault_code(exc: BaseException) -> str:
@@ -83,9 +115,14 @@ class Jobs:
         self.observation_lock = asyncio.Lock()
         self.history_cursor = 0
         self.runtime_events = RuntimeObservations(store, client)
+        # One dispatch at a time writes its workflow and sends its prompt: ComfyUI numbers a prompt once it has read
+        # all of it, so a small one sent beside a large one would pass it. A retry reads the runtime before it waits
+        # here, so a new job may still go ahead of a retry.
+        self.workflow_lock = asyncio.Lock()
         # Jobs whose cancellation request is on its way to the driver.
         self.cancel_dispatches: set[str] = set()
-        self.scoped_cancel_unavailable = False
+        # The monotonic time of the last answer that the prompt cancel route is missing; cancellation asks again after a pause.
+        self.scoped_cancel_missing_since: float | None = None
         self.events_fault: dict[str, Any] | None = None
         # The watcher sets this when the driver reports that a prompt ended, so
         # the observer settles it from history without waiting out its pause.
@@ -106,7 +143,8 @@ class Jobs:
         self.telemetry = {**self.telemetry, "state": "stale" if self.telemetry else "unavailable"}
 
     def _backoff(self, failures: int) -> float:
-        return min(self.backoff_limit, self.backoff_base * 2 ** max(failures - 1, 0))
+        # The exponent is capped first: past about 1,024 failures 2 ** n no longer fits a float.
+        return min(self.backoff_limit, self.backoff_base * 2 ** min(max(failures - 1, 0), 32))
 
     async def catalog(self) -> dict[str, Any]:
         self.schema = object_value(await self.client.request("GET", "/object_info"), "object_info")
@@ -170,17 +208,18 @@ class Jobs:
         if policy not in {"fixed", "random"}:
             raise StudioError("seed_policy", "Seed policy must be fixed or random.")
         seeds: dict[str, int] = {}
-        for node_id, node in prompt.items():
-            fields = {name: field for name, field, _ in node_inputs(schema[node["class_type"]])}
-            for name in ("seed", "noise_seed"):
-                if type(node["inputs"].get(name)) is int and fields.get(name, {}).get("type") == "INT":
-                    if policy == "random":
-                        node["inputs"][name] = _random_seed(fields[name])
-                    seeds[f"{node_id}.{name}"] = node["inputs"][name]
+        for (node_id, name), fields in _seed_inputs(prompt, schema).items():
+            inputs = prompt[node_id]["inputs"]
+            if policy == "random":
+                inputs[name] = _random_seed(*fields)
+            seeds[f"{node_id}.{name}"] = inputs[name]
         effective["seeds"] = seeds
         operation = request.get("operation", "workflow")
         if operation not in {"image", "video", "edit", "upscale", "workflow", "fleet"}:
             raise StudioError("operation", "Unknown generation operation.")
+        project = optional_project_id(request.get("project_id"))
+        # A saved preset, an older output or another tab can bring back a project removed since.
+        require_projects(self.store, [project] if project else [])
         # The whole-schema digest stays as provenance; review freshness binds
         # to the identity of the classes this prompt uses.
         snapshot = {"requested": deepcopy(request), "effective": effective, "prompt": prompt, "workflow": deepcopy(workflow),
@@ -190,11 +229,13 @@ class Jobs:
                     "versions": {"dgx_monarch": __version__, "driver": runtime.get("reported", {}).get("comfyui_version", "unknown")},
                     "runtime_observation": deepcopy(runtime), "model_identities": model_identities(prompt),
                     "requested_topology": requested_topology(prompt),
-                    "project_id": request.get("project_id"), "parent_artifact_ids": request.get("parent_artifact_ids", []),
+                    "project_id": project,
+                    "parent_artifact_ids": request.get("parent_artifact_ids", []),
                     "model_fingerprints": "unavailable", "effective_topology": "pending_backend_admission"}
+        # A warning asks a person to decide before the job runs. A review raises none yet, so
+        # Generate submits at once; the checks that run at dispatch are not warnings.
         value = {"id": identifier(), "digest": digest(snapshot), **snapshot, "created_at": timestamp(),
-                 "expires_at": timestamp() + 600, "errors": [],
-                 "warnings": [BACKEND_CHECKS_WARNING]}
+                 "expires_at": timestamp() + PREVIEW_SECONDS, "errors": [], "warnings": []}
         if len(canonical(value).encode()) > MAX_BODY_BYTES:
             raise StudioError("preview_limit", "Expanded submission preview exceeds the 4 MiB JSON budget.", 413)
         return self.store.create("previews", value) if persist else value
@@ -261,15 +302,23 @@ class Jobs:
             self.store.update("jobs", job["id"], {"client_prompt_id": client_prompt_id})
         if job.get("retry_of"):
             self.store.update("jobs", job["id"], {"retry_runtime": await self.retry_runtime(snapshot.get("prompt"), runtime)})
-        try:
-            result = await self.client.request("POST", "/prompt", {
-                "prompt": snapshot["prompt"], "prompt_id": client_prompt_id, "client_id": self.store.client_id,
-                "extra_data": {"studio": {"job_id": job["id"], "digest": snapshot["digest"]},
-                               "extra_pnginfo": {"workflow": snapshot["workflow"]}},
-            })
-        except StudioError as exc:
-            self._refused(job, exc)
-            return
+        extra: dict[str, Any] = {"studio": {"job_id": job["id"], "digest": snapshot["digest"]}}
+        # Setting what ran in a graph with many copies of a subgraph takes seconds, so it runs on a thread.
+        async with self.workflow_lock:
+            workflow = await blocking(ran_workflow, snapshot, self.upload_view(snapshot["prompt"], self.schema))
+            if workflow is not None:
+                extra["extra_pnginfo"] = {"workflow": workflow}
+            else:
+                # Without the key, a node that can do without a workflow sees that there is none. The
+                # driver's record still holds the source graph, for a companion that lost its own.
+                extra["studio"]["workflow"] = snapshot["workflow"]
+            try:
+                result = await self.client.request("POST", "/prompt", {
+                    "prompt": snapshot["prompt"], "prompt_id": client_prompt_id, "client_id": self.store.client_id,
+                    "extra_data": extra})
+            except StudioError as exc:
+                self._refused(job, exc)
+                return
         try:
             self._accepted(job, result)
         except StudioError as exc:
@@ -384,8 +433,8 @@ class Jobs:
         if existing is not None:
             return existing
         old = self.store.get("jobs", job_id)
-        if request.get("confirmed") is not True or old["state"] not in {"failed", "cancelled"}:
-            raise StudioError("retry_scope", "Only a confirmed failed or cancelled graph task may be retried.", 409)
+        if request.get("confirmed") is not True or old["state"] not in {"failed", "cancelled", "lost"}:
+            raise StudioError("retry_scope", "Only a confirmed failed, cancelled or lost graph task may be retried.", 409)
         if old.get("external"):
             raise StudioError("retry_provenance", "Reuse and review the imported workflow before resubmitting.", 409)
         self.revalidate(old["submission"])

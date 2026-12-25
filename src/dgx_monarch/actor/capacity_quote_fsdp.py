@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .. import capacity_fit
+from .. import capacity_fit, capacity_lora_change
 from ..capacity_fit import preflight_wall_measured
 from ..mesh_safety import StockLoadCapacityError
 from ..refusal import untagged
@@ -24,7 +24,7 @@ from .capacity_quote import (
 
 
 def fsdp_rung(path: str, unet_name: str, model_options: dict, world: int | None,
-              size: int, charged: int, context: dict[str, Any]) -> RankPrice:
+              size: int, charged: int, context: dict[str, Any], change: int | None = None) -> RankPrice:
     """The one rung whose check raises instead of returning.
 
     The adapter module has no top-level torch import and the check reads only
@@ -32,9 +32,12 @@ def fsdp_rung(path: str, unet_name: str, model_options: dict, world: int | None,
     holds. An import that fails anyway is ``no_claim``: a rank that cannot
     answer must not veto one that can. The adapter prices one checkpoint against
     the whole box, so the bytes an earlier slot took are subtracted here rather
-    than passed into a guard both walls share.
+    than passed into a guard both walls share. ``change`` is what a LoRA change
+    on the shard this rank holds needs beside the floor
+    (``capacity_lora_change.change_bytes``): no shard is built for it, so the
+    adapter's check of a build is not asked.
     """
-    common = dict(context, rung=RUNG_STOCK_FITS, checkpoint_bytes=size)
+    common: dict[str, Any] = dict(context, rung=RUNG_STOCK_FITS, checkpoint_bytes=size)
     try:
         from ..adapters import fsdp as adapter
     except Exception as exc:
@@ -52,12 +55,25 @@ def fsdp_rung(path: str, unet_name: str, model_options: dict, world: int | None,
         checkpoint_kind = None
     avail = adapter.mem_available_bytes()
     required = capacity_fit.fsdp_required_bytes(size, world, checkpoint_kind)
+    if (change is not None and avail is not None and model_options.get("dtype") is None
+            and adapter.gpu_is_integrated()):
+        block = capacity_lora_change.in_place_block(
+            preflight_wall_measured(size, avail - charged, required, required <= avail - charged),
+            change, capacity_fit.ABSOLUTE_HOST_FLOOR_BYTES)
+        if block is not None:
+            return RankPrice(VERDICT_FITS if block["fits"] else VERDICT_REFUSE, priced=True, measured=block,
+                             reason="the LoRA change is made in place on the shard this rank holds", **common)
     try:
         adapter.fsdp_load_capacity_check(
             path, unet_name, model_options, world=world,
             checkpoint_kind=checkpoint_kind)
     except StockLoadCapacityError as exc:
         # The adapter owns the sentence; the tag comes off (a mid-card tag names no boundary).
+        # It read memory for itself, so the block takes the lower of the reading above and one
+        # made now: memory that fell in between then shows in the figures beside the sentence.
+        now = adapter.mem_available_bytes()
+        if avail is not None and now is not None:
+            avail = min(avail, now)
         return RankPrice(VERDICT_REFUSE, priced=True, reason=untagged(str(exc)), **common,
                          measured=(preflight_wall_measured(size, avail - charged, required, False)
                                    if avail is not None else None))

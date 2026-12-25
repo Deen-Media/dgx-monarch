@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseExactJSON } from './exactJson.ts';
+import { parseExactJSON, readExactJSON } from './exactJson.ts';
 import {
   StudioClient,
   ApiError,
   checkImportFile,
   checkRequestBody,
   requestLimit,
+  statusMessage,
   DEFAULT_REQUEST_BYTES,
 } from './api.ts';
 const realFetch = globalThis.fetch;
@@ -77,6 +78,27 @@ test('backend refusals remain errors with their authoritative message', async ()
       (e: unknown) =>
         e instanceof ApiError && e.status === 409 && e.message === 'Configuration changed',
     );
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+test('a refused media read gives the reason the companion sent', async () => {
+  const text = 'Media exceeds the 64 MiB display budget.';
+  const answers = [
+    new Response(JSON.stringify({ error: { code: 'media_limit', message: text } }), {
+      status: 413,
+    }),
+    new Response('<html>bad gateway</html>', { status: 502 }),
+  ];
+  globalThis.fetch = async () => answers.shift()!;
+  const client = new StudioClient('test-token');
+  try {
+    await assert.rejects(
+      client.media('output'),
+      (e: unknown) =>
+        e instanceof ApiError && e.status === 413 && e.code === 'media_limit' && e.message === text,
+    );
+    await assert.rejects(client.thumbnail('output'), { status: 502, message: statusMessage(502) });
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -211,4 +233,80 @@ test('the import limit comes from the published request ceiling', () => {
   );
   // The limit counts encoded bytes, not characters.
   assert.throws(() => checkRequestBody({ text: 'é'.repeat(600) }, 1024, 'W'), /needs a/);
+});
+
+test('StudioClient sends BigInt payloads as exact numeric literals and reads exact replies', async () => {
+  let sent = '';
+  globalThis.fetch = async (_input, options) => {
+    sent = String(options?.body ?? '');
+    return new Response(sent, { status: 200 });
+  };
+  try {
+    const reply = await new StudioClient('tok').request<{
+      workflow: { '1': { inputs: { seed: unknown } } };
+    }>(
+      '/workflows/inspect',
+      { workflow: { '1': { inputs: { seed: 9007199254740993n } } } },
+      'POST',
+      readExactJSON,
+    );
+    assert.equal(sent, '{"workflow":{"1":{"inputs":{"seed":9007199254740993}}}}');
+    assert.equal(reply.workflow['1'].inputs.seed, 9007199254740993n);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+/** A companion that answers when the test says, and a browser that drops an aborted request. */
+function slowCompanion(t: import('node:test').TestContext) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let answer!: (text: string) => void;
+  t.mock.method(
+    globalThis,
+    'fetch',
+    (_input: string, { signal }: RequestInit) =>
+      new Promise<Response>((resolve, reject) => {
+        answer = (text) => resolve(new Response(text));
+        signal!.addEventListener('abort', () => reject(signal!.reason));
+      }),
+  );
+  return { client: new StudioClient('test-token'), answer: (text: string) => answer(text) };
+}
+
+test('an ordinary request ends after 20 seconds and says so in plain words', async (t) => {
+  const { client } = slowCompanion(t);
+  const ended = assert.rejects(client.request('/jobs/j'), {
+    message: 'The companion did not answer within 20 seconds. It may still finish this request.',
+  });
+  t.mock.timers.tick(20_000);
+  await ended;
+});
+
+test('a request without a limit waits for a review that takes minutes', async (t) => {
+  const { client, answer } = slowCompanion(t);
+  let settled = false;
+  const review = client
+    .request('/operations/preview', { action: 'setup' }, 'POST', JSON.parse, 0)
+    .finally(() => (settled = true));
+  t.mock.timers.tick(30 * 60_000);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false);
+  answer('{"id":"plan"}');
+  assert.deepEqual(await review, { id: 'plan' });
+});
+
+test('a refusal keeps its own words when it arrives as the time runs out', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(globalThis, 'fetch', async () => ({
+    ok: false,
+    status: 409,
+    text: async () => {
+      t.mock.timers.tick(20_000);
+      return '{"error":{"code":"stale_operation","message":"Configuration changed"}}';
+    },
+  }));
+  await assert.rejects(new StudioClient('test-token').request('/jobs/j'), {
+    message: 'Configuration changed',
+    code: 'stale_operation',
+  });
 });

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 from dataclasses import asdict
@@ -65,6 +66,8 @@ def test_existing_loader_runs_frozen_source_and_refuses_tampering(tmp_path, monk
 
 def test_binding_preserves_original_venv_executable(tmp_path, monkeypatch):
     source_fixture(tmp_path, monkeypatch)
+    base_home = tmp_path / "reviewed-base/bin"
+    base_home.mkdir(parents=True)
     venv = tmp_path / "venv/bin"
     venv.mkdir(parents=True)
     executable = venv / "python"
@@ -73,10 +76,36 @@ def test_binding_preserves_original_venv_executable(tmp_path, monkeypatch):
     assert identity["executable"] == str(executable)
     assert identity["resolved"] == str(Path(controller.sys.executable).resolve())
     config = venv.parent / "pyvenv.cfg"
-    config.write_text("home = /reviewed/python")
+    config.write_text(f"home = {base_home}\n")
     config.chmod(0o644)
     changed = controller.binding({"config": {"executable": str(executable)}})
     assert changed != identity and changed["environment"][1]["sha256"]
+    assert changed["environment"][1]["paths"] == [{"key": "home", "resolved": str(base_home.resolve())}]
+
+
+def test_binding_follows_a_linked_folder_that_the_venv_names_again(tmp_path, monkeypatch):
+    """The data folder is a link, and the venv's own python link and home key go through that link too."""
+    source_fixture(tmp_path, monkeypatch)
+    disk, home = tmp_path / "disk", tmp_path / "home"
+    for folder in (disk / "base/bin", disk / "venv/bin", home):
+        folder.mkdir(parents=True)
+    interpreter = disk / "base/bin/python3.12"
+    interpreter.write_text("synthetic interpreter identity; never executed")
+    interpreter.chmod(0o755)
+    linked = home / "ai"
+    linked.symlink_to(disk)
+    (disk / "venv/bin/python").symlink_to(linked / "base/bin/python3.12")
+    (disk / "venv/pyvenv.cfg").write_text(f"home = {linked / 'base/bin'}\n")
+    (disk / "venv/pyvenv.cfg").chmod(0o644)
+    executable = linked / "venv/bin/python"
+    assert executable.resolve() == interpreter.resolve()  # the kernel's own answer
+    found = controller.binding({"config": {"executable": str(executable)}})
+    assert found["resolved"] == str(interpreter.resolve())
+    assert found["environment"][1]["paths"] == [{"key": "home", "resolved": str((disk / "base/bin").resolve())}]
+    # A folder link that leads back into itself never ends, and still refuses.
+    (home / "loop").symlink_to(home / "loop/again")
+    with pytest.raises(StudioError, match="owner-controlled Python interpreter"):
+        controller.binding({"config": {"executable": str(home / "loop/venv/bin/python")}})
 
 
 @pytest.mark.parametrize(("mode", "members", "trusted"), [
@@ -85,13 +114,19 @@ def test_binding_applies_checkout_trust_rule_to_default_umask_venv(tmp_path, mon
     from dgx_monarch.studio import management_update
 
     source_fixture(tmp_path, monkeypatch)
+    base_home = tmp_path / "reviewed-base/bin"
+    base_home.mkdir(parents=True)
+    (tmp_path / "reviewed-base").chmod(0o755)
+    base_home.chmod(0o755)
     venv = tmp_path / "default-umask-venv"
     (venv / "bin").mkdir(parents=True)
+    venv.chmod(0o755)
+    (venv / "bin").chmod(0o755)
     executable = venv / "bin/python"
     executable.write_text("synthetic interpreter identity; never executed")
     executable.chmod(0o755)
     config = venv / "pyvenv.cfg"
-    config.write_text("home = /reviewed/python")
+    config.write_text(f"home = {base_home}\n")
     config.chmod(mode)
     owner = SimpleNamespace(pw_name="owner", pw_gid=config.stat().st_gid)
     monkeypatch.setattr(management_update.pwd, "getpwuid", lambda uid: owner)
@@ -100,7 +135,11 @@ def test_binding_applies_checkout_trust_rule_to_default_umask_venv(tmp_path, mon
     driver = {"config": {"executable": str(executable)}}
     if trusted:
         identity = controller.binding(driver)
-        assert identity["environment"][1] == {"path": str(config), "sha256": controller.config_digest(config)}
+        assert identity["environment"][1] == {
+            "path": str(config),
+            "sha256": controller.config_digest(config),
+            "paths": [{"key": "home", "resolved": str(base_home.resolve())}],
+        }
     else:
         with pytest.raises(StudioError, match="not owner-controlled"):
             controller.binding(driver)
@@ -127,10 +166,14 @@ def test_binding_refuses_interpreter_writable_by_another_account(tmp_path, monke
 
 def test_controller_runs_exact_interpreter_retains_result_until_checkpoint(tmp_path, monkeypatch):
     config, reviewed = source_fixture(tmp_path, monkeypatch)
+    venv_python = tmp_path / "reviewed/comfy-venv/bin/python"
+    venv_python.parent.mkdir(parents=True)
+    venv_python.write_text("synthetic interpreter identity; never executed")
+    venv_python.chmod(0o755)
+    reviewed["controller"] = controller.binding({"config": {"executable": str(venv_python)}})
     with UpdateLock(tmp_path, state_root=tmp_path / "locks") as lock:
         prepared = controller.prepare(tmp_path / "state", config, tmp_path, reviewed, "localhost:8188", False, lock.fileno())
         root = Path(prepared["path"])
-        prepared["executable"] = "/reviewed/comfy-venv/bin/python"
         observed = {}
         class FakeProcess:
             pid = 1234
@@ -144,7 +187,7 @@ def test_controller_runs_exact_interpreter_retains_result_until_checkpoint(tmp_p
         monkeypatch.setattr(controller.subprocess, "Popen", popen)
         result = controller.run(prepared)
         assert result.succeeded and result.receipt == {"retained": True}
-        assert observed["argv"][0] == "/reviewed/comfy-venv/bin/python"
+        assert observed["argv"][0] == str(venv_python)
         assert observed["kwargs"]["pass_fds"] == (lock.fileno(),)
         assert os.fstat(lock.fileno()).st_size == 0
         assert observed["kwargs"]["start_new_session"] is True
@@ -174,6 +217,173 @@ def test_controller_receipt_failure_still_waits_for_child(tmp_path, monkeypatch)
     assert calls == ["settled"] and Path(prepared["path"]).exists()
 
 
+def test_binding_and_run_refuse_writable_pyvenv_parents_untrusted_symlink_and_post_prepare_drift(tmp_path, monkeypatch):
+    """Interpreter verification walks ancestors/symlinks strictly and re-checks before Popen."""
+    config, reviewed = source_fixture(tmp_path, monkeypatch)
+    base = tmp_path / "anc" / "venv" / "bin"
+    base.mkdir(parents=True)
+    real_py = tmp_path / "real-python"
+    real_py.write_text("synthetic interpreter")
+    real_py.chmod(0o755)
+    link_py = base / "python"
+    link_py.symlink_to(real_py)
+    driver = {"config": {"executable": str(link_py)}}
+
+    # Baseline trusted path succeeds.
+    bound = controller.binding(driver)
+    assert bound["resolved"] == str(real_py)
+
+    # 1. Writable pyvenv.cfg parents (bin or venv) refuse even with sticky bit set.
+    for target_dir in (base, base.parent):
+        for bad_mode in (0o777, 0o1777):
+            target_dir.chmod(bad_mode)
+            try:
+                with pytest.raises(StudioError, match="owner-controlled Python interpreter") as err:
+                    controller.binding(driver)
+                assert err.value.code == "update_interpreter"
+            finally:
+                target_dir.chmod(0o755)
+
+    # 2. Non-sticky world-writable higher ancestor refuses.
+    anc_dir = tmp_path / "anc"
+    anc_dir.chmod(0o777)
+    try:
+        with pytest.raises(StudioError, match="owner-controlled Python interpreter"):
+            controller.binding(driver)
+    finally:
+        anc_dir.chmod(0o755)
+
+    # 3. Symlink owned by another user refuses.
+    orig_lstat = Path.lstat
+
+    def _foreign_link_lstat(self: Path):
+        st = orig_lstat(self)
+        if self == link_py:
+            return os.stat_result((
+                st.st_mode, st.st_ino, st.st_dev, st.st_nlink, 65534, st.st_gid,
+                st.st_size, st.st_atime, st.st_mtime, st.st_ctime,
+            ))
+        return st
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "lstat", _foreign_link_lstat)
+        with pytest.raises(StudioError, match="owner-controlled Python interpreter"):
+            controller.binding(driver)
+
+    # 4. Post-prepare drift (new pyvenv.cfg or swapped interpreter) refuses inside run() before Popen.
+    other_home = tmp_path / "other-base" / "bin"
+    other_home.mkdir(parents=True)
+    reviewed["controller"] = controller.binding(driver)
+    prepared = controller.prepare(tmp_path / "state", config, tmp_path, reviewed, "localhost:8188", False, 123)
+    spawned: list[object] = []
+    monkeypatch.setattr(controller.subprocess, "Popen", lambda *a, **kw: spawned.append(a))
+
+    cfg = base.parent / "pyvenv.cfg"
+    cfg.write_text(f"home = {other_home}\n")
+    cfg.chmod(0o644)
+    with pytest.raises(StudioError, match="changed after review") as drift_err:
+        controller.run(prepared)
+    assert drift_err.value.code == "update_changed"
+    assert spawned == []
+
+    # 5. pyvenv.cfg with untrusted/writable/relative home, symlinked config, or concurrent mutation refuses.
+    bad_home = tmp_path / "writable-base" / "bin"
+    bad_home.mkdir(parents=True)
+    bad_home.chmod(0o777)
+    try:
+        cfg.write_text(f"home = {bad_home}\n")
+        with pytest.raises(StudioError, match="not owner-controlled"):
+            controller.binding(driver)
+    finally:
+        bad_home.chmod(0o755)
+
+    cfg.write_text("home = relative/bin\n")
+    with pytest.raises(StudioError, match="invalid path"):
+        controller.binding(driver)
+
+    cfg.write_text(f"home = {other_home.parent}/./bin\n")
+    with pytest.raises(StudioError, match="invalid path"):
+        controller.binding(driver)
+
+    cfg.unlink()
+    real_cfg = tmp_path / "target-pyvenv.cfg"
+    real_cfg.write_text(f"home = {other_home}\n")
+    real_cfg.chmod(0o644)
+    cfg.symlink_to(real_cfg)
+    with pytest.raises(StudioError, match="not owner-controlled"):
+        controller.binding(driver)
+    cfg.unlink()
+
+    cfg.write_text(f"home = {other_home}\n")
+    cfg.chmod(0o644)
+    from dgx_monarch.studio import interpreter_trust
+
+    orig_os_read = interpreter_trust.os.read
+
+    def _mutate_during_read(fd: int, size: int) -> bytes:
+        chunk = orig_os_read(fd, size)
+        if chunk and cfg.exists():
+            cfg.write_text(f"home = {other_home}\n# mutated\n")
+        return chunk
+
+    with monkeypatch.context() as mp:
+        mp.setattr(interpreter_trust.os, "read", _mutate_during_read)
+        with pytest.raises(StudioError, match="changed while reading"):
+            controller.binding(driver)
+    cfg.unlink()
+
+    # 6. Root-owned sticky higher ancestor requires exact 0o1777 (0o1775 refuses) and symlink cycles refuse.
+    import stat as _stat
+
+    from dgx_monarch.studio import management_update
+
+    orig_fstat = interpreter_trust.os.fstat
+    anc_ino = anc_dir.stat().st_ino
+    shared_gid = 65500
+
+    def _root_sticky_fstat(fd: int, mode: int):
+        st = orig_fstat(fd)
+        if st.st_ino == anc_ino:
+            return os.stat_result((
+                _stat.S_IFDIR | mode, st.st_ino, st.st_dev, st.st_nlink, 0, shared_gid,
+                st.st_size, st.st_atime, st.st_mtime, st.st_ctime,
+            ))
+        return st
+
+    orig_getgrgid = management_update.grp.getgrgid
+
+    def _shared_group(gid: int):
+        if gid == shared_gid:
+            return SimpleNamespace(gr_mem=["other-owner"])
+        return orig_getgrgid(gid)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(management_update.grp, "getgrgid", _shared_group)
+        mp.setattr(interpreter_trust.os, "fstat", lambda fd: _root_sticky_fstat(fd, 0o1775))
+        with pytest.raises(StudioError, match="owner-controlled Python interpreter"):
+            controller.binding(driver)
+    with monkeypatch.context() as mp:
+        mp.setattr(management_update.grp, "getgrgid", _shared_group)
+        mp.setattr(interpreter_trust.os, "fstat", lambda fd: _root_sticky_fstat(fd, 0o1777))
+        assert controller.binding(driver)["resolved"] == str(real_py)
+
+    cyc_a = base / "cyc_a"
+    cyc_b = base / "cyc_b"
+    cyc_a.symlink_to(cyc_b)
+    cyc_b.symlink_to(cyc_a)
+    with pytest.raises(StudioError, match="owner-controlled Python interpreter"):
+        controller.binding({"config": {"executable": str(cyc_a)}})
+
+    alt_py = tmp_path / "alt-python"
+    alt_py.write_text("replaced interpreter")
+    alt_py.chmod(0o755)
+    os.replace(alt_py, real_py)
+    with pytest.raises(StudioError, match="changed after review") as swap_err:
+        controller.run(prepared)
+    assert swap_err.value.code == "update_changed"
+    assert spawned == []
+
+
 def test_changed_controller_source_refuses_preparation(tmp_path, monkeypatch):
     config, reviewed = source_fixture(tmp_path, monkeypatch)
     reviewed["controller"]["source_manifest"] = "0" * 64
@@ -181,7 +391,7 @@ def test_changed_controller_source_refuses_preparation(tmp_path, monkeypatch):
         controller.prepare(tmp_path / "state", config, tmp_path, reviewed, "localhost:8188", False, 123)
 
 
-@pytest.mark.parametrize("drift", [None, "config", "controller", "checkout", "prior", "driver_link"])
+@pytest.mark.parametrize("drift", [None, "config", "controller", "checkout", "prior", "driver_link", "receipt"])
 def test_child_rechecks_review_before_typed_backend(tmp_path, monkeypatch, drift):
     from dgx_monarch import config as config_module
     from dgx_monarch.cli import update_command, update_inspect, update_transaction
@@ -191,8 +401,11 @@ def test_child_rechecks_review_before_typed_backend(tmp_path, monkeypatch, drift
     config, reviewed = source_fixture(tmp_path, monkeypatch)
     metadata = ReleaseMetadata("a" * 40, "1", "0.6.0", "b" * 64, "c" * 64)
     identity, bound = driver_fixture(tmp_path, tmp_path)
+    receipts = tmp_path / "receipts"
+    receipts.mkdir(mode=0o700)
     reviewed.update(mode="verified", checkout={"exact": "checkout"}, prior_release=asdict(metadata),
-                    release={"target_sha": "d" * 40}, driver_identity=identity, driver_checkout=bound)
+                    release={"target_sha": "d" * 40}, driver_identity=identity, driver_checkout=bound,
+                    receipt_path=str(receipts / "update.json"))
     calls, hosts = [], []
     backend = SimpleNamespace(repo_snapshot=lambda target: RepoSnapshot("a" * 40, drift != "prior", True),
                               resolve_target=lambda target: calls.append("resolve") or target)
@@ -221,6 +434,9 @@ def test_child_rechecks_review_before_typed_backend(tmp_path, monkeypatch, drift
             link = Path(bound["link"])
             link.unlink()
             link.symlink_to(tmp_path / "state")
+        if drift == "receipt":
+            # Taken after Studio's own check and before the child runs.
+            (receipts / "update.json").write_text("another receipt\n")
         if drift:
             # Admission only reads, so its refusal is retained as a definite no-change settlement.
             assert controller.child(root, manifest) == 2
@@ -228,6 +444,9 @@ def test_child_rechecks_review_before_typed_backend(tmp_path, monkeypatch, drift
             assert calls == [] and settled["code"] == "controller_refused"
             assert settled["receipt"]["mutation_started"] is False and settled["receipt"]["refusal"]
             assert controller.settlement("verified", UpdateResult(**settled)) == "refused"
+            if drift == "receipt":
+                assert settled["receipt"]["refusal"] == "update_receipt"
+                assert (receipts / "update.json").read_text() == "another receipt\n"
         else:
             assert controller.child(root, manifest) == 0
             assert calls == ["resolve", "update"]
@@ -235,6 +454,94 @@ def test_child_rechecks_review_before_typed_backend(tmp_path, monkeypatch, drift
             # The reviewed request named a host, but Studio stopped and rechecked
             # the bound driver, so the verified activity guard gets none.
             assert hosts == [None]
+
+
+@pytest.mark.parametrize("published", ["written", "FileExistsError", "PermissionError", "KeyboardInterrupt"])
+def test_child_keeps_the_settlement_before_it_publishes_the_receipt(tmp_path, monkeypatch, published):
+    """A receipt path taken after the last check cannot turn a finished update into an unknown one."""
+    from dgx_monarch.cli import operator_receipt, update_transaction
+
+    monkeypatch.setattr(controller.signal, "signal", lambda *args: None)
+    destination = tmp_path / "receipts" / "update.json"
+    reviewed = {"mode": "verified", "release": {"target_sha": "a" * 40}, "receipt_path": str(destination)}
+    monkeypatch.setattr(controller, "_admit", lambda request, review: (tmp_path, "config", object()))
+    finished = {"status": "succeeded", "steps": steps("worker_stop", "driver_commit")}
+    monkeypatch.setattr(update_transaction, "execute_verified_update",
+                        lambda request, proxy: UpdateResult(0, "updated", "verified update completed", finished))
+    order = []
+
+    def write_receipt(receipt, path=None, **kwargs):
+        order.append(("receipt", (root / "result.json").exists()))
+        if published == "written":
+            return Path(path)
+        raise {"FileExistsError": FileExistsError, "PermissionError": PermissionError,
+               "KeyboardInterrupt": KeyboardInterrupt}[published]("receipt not written")
+    monkeypatch.setattr(operator_receipt, "write_receipt", write_receipt)
+    root = tmp_path / "controller"
+    root.mkdir(mode=0o700)
+    assert controller.child(root, {"request": {"reviewed": reviewed}}) == 0
+    # The settlement was on disk before the publication began.
+    assert order == [("receipt", True)]
+    settled = controller.settled_result(root, 0)
+    assert settled.code == "updated" and controller.settlement("verified", settled) == "succeeded"
+    record = controller.receipt_publication({"path": str(root)}, str(destination))
+    if published == "written":
+        assert record == {"state": "published", "path": str(destination)}
+    elif published == "KeyboardInterrupt":
+        assert record == {"state": "unknown", "path": str(destination), "reason": published}
+    else:
+        assert record == {"state": "failed", "path": str(destination), "reason": published}
+
+
+def test_a_log_that_takes_no_more_lines_cannot_change_the_outcome(tmp_path, monkeypatch):
+    """The child prints to a log file, and a full disk must not turn a restored update into an unknown one."""
+    from dgx_monarch.cli import update_transaction
+
+    def execute(request, proxy):
+        for line in range(3):
+            print(f"compensation line {line}", file=sys.stderr, flush=True)
+        return UpdateResult(1, "activation_failed", "restored", {"status": "failed", "steps": steps("worker_stop")})
+
+    monkeypatch.setattr(controller.signal, "signal", lambda *args: None)
+    monkeypatch.setattr(controller, "_admit", lambda request, review: (tmp_path, "config", object()))
+    monkeypatch.setattr(update_transaction, "execute_verified_update", execute)
+    full = os.fdopen(os.open("/dev/full", os.O_WRONLY), "w", buffering=1)
+    monkeypatch.setattr(sys, "stderr", full)
+    monkeypatch.setattr(sys, "stdout", full)
+    try:
+        assert controller.child(tmp_path, {"request": {"reviewed": {
+            "mode": "verified", "release": {"target_sha": "a" * 40}}}}) == 1
+    finally:
+        with pytest.raises(OSError, match="space"):
+            full.close()
+    settled = controller.settled_result(tmp_path, 1)
+    assert settled.code == "activation_failed" and controller.settlement("verified", settled) == "settled_after_change"
+
+
+def test_a_missing_or_unreadable_publication_record_is_unknown_never_not_written(tmp_path):
+    # The child may end after the file was written and before its record was.
+    root = tmp_path / "controller"
+    root.mkdir(mode=0o700)
+    prepared = {"path": str(root)}
+    unknown = {"state": "unknown", "path": "/receipts/update.json"}
+    assert controller.receipt_publication(prepared, None) is None
+    assert controller.receipt_publication(prepared, "/receipts/update.json") == unknown
+    assert controller.receipt_publication({"private": "controller"}, "/receipts/update.json") == unknown
+    for written in ("{", json.dumps({"state": "maybe"}), json.dumps({"state": "failed", "reason": 7})):
+        (root / controller.PUBLICATION_NAME).write_text(written)
+        assert controller.receipt_publication(prepared, "/receipts/update.json") == unknown
+        (root / controller.PUBLICATION_NAME).unlink()
+
+
+def test_legacy_refusal_after_its_fetch_never_says_nothing_was_fetched(monkeypatch):
+    from dgx_monarch.cli import legacy_update
+
+    # The reviewed-candidate check returns 2 after the fetch moved remote-tracking refs.
+    monkeypatch.setattr(legacy_update, "_run_locked", lambda *args, **kwargs: 2)
+    reviewed = {"legacy_candidate": ["a" * 40, "b" * 40], "release": {"target_sha": "a" * 40, "source_manifest": "c" * 64}}
+    result = controller._legacy({"driver_host": None}, reviewed, Path("/checkout"), "config")
+    assert result.code == "legacy_refused" and "fetch" not in result.message
+    assert "checkout, packages and Workers" in result.message
 
 
 @pytest.mark.parametrize("mode", ["legacy", "verified"])
@@ -341,10 +648,13 @@ def test_real_child_process_stderr_reaches_the_bounded_receipt(tmp_path, monkeyp
         "    settled = {'exit_code': 2, 'code': 'legacy_refused', 'message': 'refused', 'receipt': {'mode': 'legacy'}}\n"
         "    (root / 'result.json').write_text(json.dumps(settled))\n"
         "    return 2\n")
-    reviewed["controller"] = controller.binding(None)
+    # Wrap sys.executable under tmp_path so the test does not depend on host /opt directory modes.
+    wrapper = tmp_path / "run-python"
+    wrapper.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} \"$@\"\n")
+    wrapper.chmod(0o755)
+    reviewed["controller"] = controller.binding({"config": {"executable": str(wrapper)}})
     with UpdateLock(tmp_path, state_root=tmp_path / "locks") as lock:
         prepared = controller.prepare(tmp_path / "state", config, tmp_path, reviewed, None, False, lock.fileno())
-        prepared["executable"] = sys.executable
         result = controller.run(prepared)
     assert result.exit_code == 2 and controller.settlement("legacy", result) == "refused"
     assert controller.stderr_tail(prepared) == ["refusing to update (release_slot_worker). Nothing was fetched or changed."]

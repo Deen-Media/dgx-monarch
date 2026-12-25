@@ -56,8 +56,7 @@ def _assert_comfy_managed_supported(worker, args, kwargs) -> None:
             "and comfy's ModelPatcherDynamic replaces exactly the patch, unpatch, load "
             "and backup methods that path depends on. No LoRA render has been proven "
             "under it on this hardware. Nothing was loaded and nothing was quarantined. "
-            "What works instead: turn the Init node's comfy_managed widget off for "
-            "graphs that use LoRAs and restart the Worker service (`dgxm restart`), "
+            f"What works instead: for graphs that use LoRAs, {residency_mode.TURN_OFF}, "
             "which gives this box "
             "slab residency and the low-RSS lazy un-bake again, or render this graph "
             "without a LoRA stack.",
@@ -77,20 +76,36 @@ def ensure(worker, *args, **kwargs):
     model. Rescue consent identifies the sample dispatch; other load paths
     disarm waivers so grants cannot survive thread reuse.
     """
-    _assert_artifact_runnable(args, kwargs)
-    from .. import accuracy_waiver
+    from . import dual_bake_use, fsdp_load_plan, in_place_fallback
 
-    _assert_comfy_managed_supported(worker, args, kwargs)
-    if kwargs.get("slot", "cond") == "cond":
-        accuracy_waiver.bind_model(
-            args[0] if args else kwargs.get("unet_name", ""),
-            args[1] if len(args) > 1 else kwargs.get("options"),
-            args[2] if len(args) > 2 else kwargs.get("lora_stack"),
-            getattr(worker, "topology", {}), getattr(worker, "world", 0),
-            dispatch="rescue_consent" in kwargs)
-    if active(worker):
-        kwargs["fsdp_launch"] = True
-    return worker.store.ensure(*args, **kwargs)
+    is_fsdp = active(worker)
+    with fsdp_load_plan.coordinator_scope(is_fsdp):
+        sample_request = kwargs.pop("sample_request", None)
+        dual_bake_use.require_load(
+            worker, sample_request,
+            slot=args[3] if len(args) > 3 else kwargs.get("slot", "cond"),
+            unet_name=args[0] if args else kwargs.get("unet_name", ""),
+            options=args[1] if len(args) > 1 else kwargs.get("options"),
+            loras=args[2] if len(args) > 2 else kwargs.get("lora_stack"),
+        )
+        _assert_artifact_runnable(args, kwargs)
+        from .. import accuracy_waiver
+
+        _assert_comfy_managed_supported(worker, args, kwargs)
+        if kwargs.get("slot", "cond") == "cond":
+            accuracy_waiver.bind_model(
+                args[0] if args else kwargs.get("unet_name", ""),
+                args[1] if len(args) > 1 else kwargs.get("options"),
+                args[2] if len(args) > 2 else kwargs.get("lora_stack"),
+                getattr(worker, "topology", {}), getattr(worker, "world", 0),
+                dispatch="rescue_consent" in kwargs)
+        if is_fsdp:
+            kwargs["fsdp_launch"] = True
+        # A sample dispatch hands over its request, which may carry the driver's permission to bake
+        # a classic stack in place (actor/in_place_fallback.py). It holds for this load alone, and
+        # every other caller (a loader node, a gate ceremony) loads with none.
+        with in_place_fallback.permission(sample_request):
+            return worker.store.ensure(*args, **kwargs)
 
 
 def validate_injection(

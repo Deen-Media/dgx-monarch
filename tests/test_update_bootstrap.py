@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import signal
+import stat
 import subprocess
 import sys
 from unittest.mock import Mock
@@ -47,6 +49,21 @@ def test_snapshot_late_import_survives_original_checkout_change(tmp_path):
     assert not list(snapshot.rglob("*.pyc"))
 
 
+def test_a_home_with_the_set_group_id_bit_is_accepted_by_the_snapshot_and_its_loader(tmp_path):
+    """The folders made below such a home have that bit too, which gives nobody access."""
+    home = tmp_path / "home"
+    home.mkdir()
+    os.chmod(home, 0o2755)  # noqa: S103 - the home under test
+    probe = home / "probe"
+    probe.mkdir()
+    if not probe.stat().st_mode & stat.S_ISGID:
+        pytest.skip("this file system does not pass the set-group-ID bit on")
+    snapshot, digest = bootstrap._snapshot(source_tree(tmp_path), home / "private", {"repo": "/original"})
+    assert stat.S_IMODE(snapshot.stat().st_mode) == 0o2700
+    result = run_snapshot(snapshot, digest)
+    assert result.returncode == 0, result.stderr
+
+
 @pytest.mark.parametrize("mutation", ["source", "manifest", "extra", "symlink"])
 def test_loader_refuses_changed_inventory_before_import(tmp_path, mutation):
     source = source_tree(tmp_path)
@@ -65,14 +82,28 @@ def test_loader_refuses_changed_inventory_before_import(tmp_path, mutation):
     assert run_snapshot(snapshot, digest).returncode != 0
 
 
-@pytest.mark.parametrize("kind", ["symlink", "public"])
+def test_a_parent_folder_with_the_setgid_bit_does_not_stop_the_update(tmp_path):
+    """A folder made below such a parent takes the bit too (02700), which gives nobody access."""
+    parent = tmp_path / "shared"
+    parent.mkdir()
+    parent.chmod(0o2700)
+    snapshot, digest = bootstrap._snapshot(source_tree(tmp_path), parent / "state" / "private", {"repo": "/original"})
+    if not snapshot.stat().st_mode & 0o2000:
+        pytest.skip("this file system does not pass the setgid bit on")
+    result = run_snapshot(snapshot, digest)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["original", "/original"]
+
+
+@pytest.mark.parametrize("kind", ["symlink", "public", "public below setgid"])
 def test_snapshot_refuses_unsafe_root(tmp_path, kind):
     source = source_tree(tmp_path)
     root = tmp_path / "private"
     if kind == "symlink":
         root.symlink_to(tmp_path, target_is_directory=True)
     else:
-        root.mkdir(mode=0o755)
+        root.mkdir()
+        root.chmod(0o755 if kind == "public" else 0o2750)  # mkdir's mode is cut by the umask; chmod's is not
     with pytest.raises(ValueError):
         bootstrap._snapshot(source, root, {})
 
@@ -166,6 +197,69 @@ def test_child_locks_original_repo_and_publishes_settlement(tmp_path, monkeypatc
     assert serialized.call_args.kwargs["receipt_path"] == str(tmp_path / "receipt.json")
     assert create_ops.call_args.args == (repo, config)
     assert json.loads((snapshot / "settled.json").read_text()) == {"exit_code": 0}
+
+
+def test_an_occupied_receipt_is_refused_before_source_or_subprocess(tmp_path, monkeypatch):
+    from dgx_monarch.config import ClusterConfig
+    config_path = tmp_path / "cluster.toml"
+    config_path.write_text("")
+    config = ClusterConfig(source=str(config_path))
+    monkeypatch.setattr(bootstrap, "load_cluster_config", lambda path: config)
+    monkeypatch.setattr(bootstrap, "dgx_source_manifest_sha256", lambda path: "a" * 64)
+    snapshot = Mock(return_value=(tmp_path / "controller", "b" * 64))
+    spawn = Mock()
+    monkeypatch.setattr(bootstrap, "_snapshot", snapshot)
+    monkeypatch.setattr(bootstrap.subprocess, "Popen", spawn)
+    occupied = tmp_path / "receipts" / "update.json"
+    occupied.parent.mkdir(mode=0o700)
+    occupied.write_text("an earlier receipt")
+    assert bootstrap.launch_verified_update(
+        config, repo=tmp_path, target_ref="origin/master", assume_yes=True,
+        driver_host=None, receipt_path=occupied,
+    ) == 2
+    snapshot.assert_not_called()
+    spawn.assert_not_called()
+    assert occupied.read_text() == "an earlier receipt"
+
+
+@pytest.mark.parametrize("result", [0, 1])
+def test_a_process_record_that_cannot_be_written_keeps_the_childs_result(
+    tmp_path, monkeypatch, capsys, result
+):
+    from dgx_monarch.config import ClusterConfig
+    config_path = tmp_path / "cluster.toml"
+    config_path.write_text("")
+    config = ClusterConfig(source=str(config_path))
+    monkeypatch.setattr(bootstrap, "load_cluster_config", lambda path: config)
+    monkeypatch.setattr(bootstrap, "dgx_source_manifest_sha256", lambda path: "a" * 64)
+    snapshot = tmp_path / "controller"
+    snapshot.mkdir()
+    monkeypatch.setattr(bootstrap, "_snapshot", lambda source, root, request: (snapshot, "b" * 64))
+    process = Mock(pid=42)
+    waited = []
+
+    def wait(timeout=None):
+        waited.append(timeout)
+        (snapshot / "settled.json").write_text(json.dumps({"exit_code": result}))
+        return result
+
+    process.wait.side_effect = wait
+    monkeypatch.setattr(bootstrap.subprocess, "Popen", Mock(return_value=process))
+    write = bootstrap._write_private
+
+    def full_disk(path, payload):
+        if path.name == "process.json":
+            raise OSError(28, "No space left on device")
+        return write(path, payload)
+
+    monkeypatch.setattr(bootstrap, "_write_private", full_disk)
+    assert bootstrap.launch_verified_update(
+        config, repo=tmp_path, target_ref="origin/master", assume_yes=True,
+        driver_host=None, receipt_path=None,
+    ) == result
+    assert waited == [None]
+    err = capsys.readouterr().err
+    assert "refused" not in err and "process record" in err
 
 
 @pytest.mark.parametrize("result", [0, 1, 130])

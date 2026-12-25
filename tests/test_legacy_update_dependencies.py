@@ -146,6 +146,31 @@ def test_plain_update_admission_precedes_pin_and_service_changes(monkeypatch, tm
         assert "worker_pin" in events
 
 
+@pytest.mark.parametrize("ended", [75, -9, 1, 0], ids=["unknown", "killed", "failed", "done"])
+@pytest.mark.parametrize("verb", ["restart", "doctor"])
+def test_plain_update_says_when_its_restart_or_doctor_is_not_confirmed(monkeypatch, tmp_path, capsys, verb, ended):
+    """The exit stays 1: here 75 would say that nothing was changed, which Studio shows as a refusal."""
+    (tmp_path / "pyproject.toml").write_text('[project]\ndependencies=["torchmonarch==0.7.0"]\n')
+    config = ClusterConfig(hosts=[HostConfig("worker", "tcp://192.0.2.1:26600")])
+    monkeypatch.setattr(legacy_update, "dependency_preflight", lambda *_args: True)
+    monkeypatch.setattr(legacy_update, "release_slot_hosts", lambda _config: ([], []))
+    monkeypatch.setattr(importlib.metadata, "version", lambda _name: "0.7.0")
+    monkeypatch.setattr(legacy_update.lifecycle, "ensure_torchmonarch_pin", lambda *_args: True)
+    ran = []
+
+    def run(argv, **_kwargs):
+        ran.append(argv[-1])
+        return subprocess.CompletedProcess(argv, ended if argv[-1] == verb else 0)
+    monkeypatch.setattr(legacy_update.subprocess, "run", run)
+    result = legacy_update._run_locked(SimpleNamespace(host=None), repo=tmp_path,
+        load_config=lambda _args: config, driver_probe=lambda _host: (None, True))
+    assert result == (1 if ended else 0)
+    assert ran[-1] == (verb if ended else "doctor")
+    said = (f"the update is installed, but its {verb} is not confirmed; read `dgxm status` before you run the "
+            "update again\n")
+    assert capsys.readouterr().err == (said if ended in (75, -9) else "")
+
+
 def test_verified_checker_uses_same_local_safe_details(monkeypatch, capsys):
     def run(*_args, **_kwargs):
         return subprocess.CompletedProcess([], 1, '["xxhash: missing"]', "private")

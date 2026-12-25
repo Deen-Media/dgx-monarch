@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from importlib.util import find_spec
 from pathlib import Path
 
+from ..cli.private_group import make_private_directories
 from ..runtime_provenance import SOURCE_ONLY_PYCACHE_PREFIX
 from .driver_service import _others_can_write
 
@@ -88,7 +89,7 @@ def _owner_problem(path: Path) -> Path | None:
             info = _stat(entry)
         except OSError:
             return entry
-        if info.st_uid not in {0, uid} or _others_can_write(info):
+        if info.st_uid not in {0, uid} or _others_can_write(info, entry):
             return entry
     return None
 
@@ -137,20 +138,6 @@ def unit_runtime(environ: Mapping[str, str] = os.environ) -> UnitRuntime:
     return runtime
 
 
-def make_private_directories(path: Path) -> None:
-    """Create each missing directory down to ``path`` with mode 0700."""
-    missing: list[Path] = []
-    probe = path
-    while not os.path.lexists(probe) and probe != probe.parent:
-        missing.append(probe)
-        probe = probe.parent
-    for entry in reversed(missing):
-        try:
-            os.mkdir(entry, 0o700)
-        except FileExistsError:
-            pass
-
-
 def check_unit_directory(path: Path, *, create: bool) -> None:
     """The systemd user directory is a real directory of this user with no group or other write bit."""
     if create:
@@ -166,7 +153,7 @@ def check_unit_directory(path: Path, *, create: bool) -> None:
         return
     except OSError as exc:
         raise SystemExit(UNIT_DIR_UNSAFE) from exc
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or _others_can_write(info, path):
         raise SystemExit(UNIT_DIR_UNSAFE)
 
 
@@ -180,6 +167,15 @@ def unit_environment(runtime: UnitRuntime) -> list[str]:
 def service_command(runtime: UnitRuntime) -> list[str]:
     """The isolated interpreter call the unit runs, before the companion's own options."""
     return [str(runtime.interpreter), "-S", "-P", "-s", "-B", "-m", "dgx_monarch.studio"]
+
+
+def specifier_values(environ: Mapping[str, str]) -> tuple[str, str, str]:
+    """``HOME``, ``USER`` and ``XDG_RUNTIME_DIR`` as the user manager fills ``%h``, ``%u`` and ``%t``."""
+    import pwd
+
+    entry = pwd.getpwuid(os.getuid())
+    runtime = environ.get("XDG_RUNTIME_DIR", "") or f"/run/user/{os.getuid()}"
+    return entry.pw_dir, entry.pw_name, runtime
 
 
 def preflight_environment(runtime: UnitRuntime, *, home: str, user: str, runtime_dir: str) -> dict[str, str]:

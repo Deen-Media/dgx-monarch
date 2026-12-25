@@ -80,9 +80,12 @@ def scored_latent(candidate, latent_batch: int, cfg: float) -> tuple[torch.Tenso
     with ``sampling_function`` ordering the pair cond first, uncond second).
     A leg that hands this harness the pair unreduced would otherwise score its
     cond rows against a combined reference, which is a wrong number even where
-    the shapes let it through. At cfg 1.0 the combination is the cond leg
-    exactly, the rows a cfg++ leg at cfg 1.0 would score unreduced, so one rule
-    covers both.
+    the shapes let it through. At cfg 1.0 the combination equals the cond leg
+    in exact arithmetic, but not in floating point: a cfg++ sampler computes
+    the uncond leg even at cfg 1.0, ComfyUI's ``cfg_function`` still subtracts
+    and re-adds it, and the latent the sampler keeps carries that rounding in
+    its last bits. So the scorer computes the same expression at every cfg,
+    1.0 included, and matches what stock keeps bit for bit.
 
     A latent whose batch is already the batch the case asked for passes through
     untouched. That is every dp reference cell: it renders batch dp and the

@@ -1,6 +1,10 @@
+import { writeBody } from './exactJson.ts';
+
 export const API_VERSION = '1';
 /** The companion's request ceiling when its capabilities do not publish one. */
 export const DEFAULT_REQUEST_BYTES = 4 * 1024 * 1024;
+/** How long the page waits for an ordinary answer. The companion's own work is not stopped by it. */
+export const REQUEST_LIMIT_MS = 20_000;
 export class ApiError extends Error {
   status: number;
   code?: string;
@@ -29,15 +33,20 @@ export class StudioClient {
   constructor(token: string) {
     this.token = token;
   }
-  /** `parse` reads the response text; readExactJSON keeps whole numbers above 2**53 - 1 exact. */
+  /**
+   * `parse` reads the response text; readExactJSON keeps whole numbers above 2**53 - 1 exact.
+   * `limit` is how long to wait in milliseconds. 0 waits until the companion answers: for a
+   * review whose work can take minutes, since only a plan the page received can be applied.
+   */
   async request<T = any>(
     path: string,
     body?: unknown,
     method?: string,
     parse: (text: string) => unknown = JSON.parse,
+    limit = REQUEST_LIMIT_MS,
   ): Promise<T> {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 20000);
+    const timeout = limit > 0 ? setTimeout(() => controller.abort(), limit) : undefined;
     try {
       const response = await fetch(`/api/v1${path}`, {
         method: method ?? (body === undefined ? 'GET' : 'POST'),
@@ -46,7 +55,8 @@ export class StudioClient {
           'X-DGXM-Schema': `${API_VERSION}.0`,
           ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
         },
-        body: body === undefined ? undefined : JSON.stringify(body),
+        // A record read exactly holds BigInts, which writeBody sends with every digit.
+        body: body === undefined ? undefined : writeBody(body),
         signal: controller.signal,
         credentials: 'same-origin',
         cache: 'no-store',
@@ -54,6 +64,13 @@ export class StudioClient {
       const text = await response.text();
       if (!response.ok) throw refusal(response.status, readable(text));
       return parse(text) as T;
+    } catch (cause) {
+      if (!controller.signal.aborted || cause instanceof ApiError) throw cause;
+      // The browser's own words name an aborted operation, which nobody aborted.
+      throw new Error(
+        `The companion did not answer within ${limit / 1000} seconds. It may still finish this request.`,
+        { cause },
+      );
     } finally {
       clearTimeout(timeout);
     }
@@ -70,7 +87,7 @@ export class StudioClient {
         signal,
       },
     );
-    if (!response.ok) throw new ApiError(response.status, `Media unavailable (${response.status})`);
+    if (!response.ok) throw refusal(response.status, readable(await response.text()));
     const limit = thumbnail ? 512 * 1024 : 64 * 1024 * 1024;
     const size = Number(response.headers.get('Content-Length') ?? 0);
     if (size > limit) {
@@ -99,10 +116,23 @@ export class StudioClient {
       }
       chunks.push(value as Uint8Array<ArrayBuffer>);
     }
-    return new Blob(chunks, {
-      type: response.headers.get('Content-Type') ?? 'application/octet-stream',
-    });
+    return new Blob(chunks, { type: mediaType(response.headers.get('Content-Type')) });
   }
+}
+
+/** The types the page shows: named raster images, and the video and audio families. */
+const MEDIA =
+  /^(image\/(png|jpeg|webp|gif|avif|bmp|tiff|apng)|(video|audio)\/[a-z0-9][a-z0-9.+-]*)$/;
+
+/**
+ * The type a media Blob is given. The companion names it from the file's name; anything outside
+ * the closed list above, such as HTML or SVG, which a browser would open as a document that can
+ * run script, becomes plain bytes: a raster picture or a video is still shown by an image or
+ * video element, and the file is still downloadable.
+ */
+export function mediaType(header: string | null | undefined): string {
+  const type = (header ?? '').split(';')[0].trim().toLowerCase();
+  return MEDIA.test(type) ? type : 'application/octet-stream';
 }
 
 /** Say what an HTTP status means when the refusal carries no readable message. */
@@ -160,7 +190,7 @@ export function checkImportFile(size: number, limit: number, label: string) {
 
 /** Refuse a request body the companion would refuse with HTTP 413. */
 export function checkRequestBody(body: unknown, limit: number, label: string) {
-  const size = new TextEncoder().encode(JSON.stringify(body)).length;
+  const size = new TextEncoder().encode(writeBody(body)).length;
   if (size > limit)
     throw new Error(
       `${label} needs a ${mib(size)} request; the companion accepts requests up to ${mib(limit)}.`,

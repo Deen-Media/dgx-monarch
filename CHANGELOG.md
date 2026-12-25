@@ -2,11 +2,212 @@
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-11-13
+
+**Upgrading from 1.4.0.** Follow [INSTALL](docs/INSTALL.md#upgrading-from-140) in its order: the first update runs
+the 1.4.0 updater. Before it, install `nvidia-ml-py` for the driver and every
+Worker, check that `sageattention` loads or is absent, and move unit drop-ins
+away: `dgxm up` and `dgxm restart` now refuse a Worker unit that has a drop-in,
+or another file, such as a renamed copy, in a drop-in folder ([#90](docs/TROUBLESHOOTING.md#90-install-service-or-uninstall-refuses-an-existing-worker-unit)). Release
+slots take only `dgxm update --verify` ([#118](docs/TROUBLESHOOTING.md#118-workers-in-release-slots-still-run-the-previous-version-after-a-plain-update)). Bring every host to one ComfyUI
+commit, 0.45.0 or newer, and restart ComfyUI. Every combination runs its
+first-use Gate again ([#114](docs/TROUBLESHOOTING.md#114-every-combination-runs-its-first-use-gate-again-after-an-update)). A Sol-Attn waiver granted on 1.4.0, and any
+consent granted there for a render with a LoRA, are asked for once more. Add the
+new `[worker_args]` keys `int8_gemm`, `fp8_matrix_mult` and `worker_vae_decode`
+only when every checkout runs this release. Numbers such as #90 link to
+[TROUBLESHOOTING](docs/TROUBLESHOOTING.md).
+
 ### Everyday use
 
-- Studio's artifacts route lists outputs with equal creation times most
-  recently stored first, as the snapshot does, so the viewer shows a finished
-  job's last output even when the snapshot leaves it out ([Studio](docs/STUDIO.md#workspace-controls-and-media)).
+- [Studio](docs/STUDIO.md#working-with-workflows) is a supported interface now. Generate checks and starts a job in one
+  action and names the field that blocks it; Grids, Fleet and Operations sit
+  under Utilities. New are a Duration control for MiniMax H3 and LTX, Remove in
+  Library and video previews. When a picture or a video cannot be shown, the
+  viewer and the Gallery's download say why. Large whole numbers keep every
+  digit, and Studio refuses one that the browser would round.
+- Four new templates make 75: MiniMax-H3-Image (two), p-h3-image and Wan 2.2
+  TI2V 5B. The MiniMax-H3-Image prompt expander ships off; turned on, it refuses
+  an empty task prompt or one without `{input text}` ([#153](docs/TROUBLESHOOTING.md#153-a-render-refuses-because-the-prompt-expander-is-on-with-an-empty-task-prompt)). The pack copies
+  missing demo inputs into ComfyUI's input folder unless `DGXM_DEMO_INPUTS=off`,
+  and several template notes are corrected. The download address of the Z-Image
+  DCT model in `example_workflows/artifacts.toml` works again; the file is the
+  same.
+- DGX Monarch nodes keep the name of a model or option that this ComfyUI lacks,
+  and ComfyUI refuses the prompt until you choose another. Refusals start in
+  plain words and offer steps that help. The new Old model in the way card has
+  Clear and retry, with an Always box and `DGXM_ALLOW_CLEAR_RETRY=1` ([#53](docs/TROUBLESHOOTING.md#53-a-render-failed-and-the-panel-is-asking-for-one-click)). A
+  cancelled render no longer shows as finished, and many smaller faults of
+  Studio, the panel and `dgxm top` are fixed.
+- Studio's gate inspection, receipts and command output now show a model file
+  name with several dots, such as `anima-base-v1.0.safetensors`, which they hid
+  as "[network identity redacted]". They now also hide a host's address, IPv4 or
+  IPv6, that has a colon, a port or a full stop after it. The inspection also
+  shows models in a subfolder, names that end in `.sft`, `.gguf`, `.ckpt`,
+  `.pt`, `.pth` or `.bin`, refusal classes, empty fields and the dgx-monarch
+  version of a row.
+
+### Installation and updates
+
+- torchmonarch moves to 0.8.0, and `scripts/setup_env.sh` installs torch 2.15.0
+  ([#143](docs/TROUBLESHOOTING.md#143-under-torch-215-an-actor-dies-when-it-builds-its-first-process-group)). Stock xFuser 0.8.0 replaces the patched build, which still runs;
+  move every host to it after the first update, not before. Worker setup refuses
+  any other build ([#104](docs/TROUBLESHOOTING.md#104-worker-setup-refuses-the-installed-xfuser-or-doctor-warns-about-it)).
+- The INT8 kernel needs the Python headers on every host ([#138](docs/TROUBLESHOOTING.md#138-the-log-shows-an-int8-gemm-warning-and-int8-renders-run-stock-cutlass)). A driver you
+  start your own way needs `MIMALLOC_PURGE_DELAY=0` ([#146](docs/TROUBLESHOOTING.md#146-a-worker-keeps-a-dropped-models-host-memory-and-the-next-load-is-priced-short)).
+- Verified updates switch one host at a time, restore after a lost ssh session
+  and name the cause when they stop ([#155](docs/TROUBLESHOOTING.md#155-a-verified-update-refuses-foreign-distribution-inventory-is-ambiguous)). Plain update refuses when it
+  cannot tell whether a ComfyUI runs ([#70](docs/TROUBLESHOOTING.md#70-dgxm-update-gate-or-top-misses-a-comfyui-driver-on-a-custom-port)). `dgxm setup` names the real cause
+  before it installs, and a blocked dry run exits 0 with `ready` false.
+  `dgxm sol-install` refuses a sol-attn built from another commit until you
+  uninstall it ([#84](docs/TROUBLESHOOTING.md#84-a-sol-attn-render-refuses-with-a-waiver-card-or-stalls-on-its-first-call)). Many smaller faults of update, setup and uninstall are
+  fixed.
+
+### Compatibility and verification
+
+Existing nodes and inputs stay compatible, and Gate protocol 14 stays. A PASS
+now names the torch, CUDA and xFuser builds and the ComfyUI commit, so a change
+of any of them runs the Gate again. Workers on two dgx-monarch builds refuse to
+render ([#8](docs/TROUBLESHOOTING.md#8-version-skew-between-hosts)). Sampler Custom and two-model renders run the Gate too ([#61](docs/TROUBLESHOOTING.md#61-the-first-render-took-minutes-and-the-next-one-took-seconds)); a
+graph with nothing to compare skips its proof renders ([#66](docs/TROUBLESHOOTING.md#66-the-gate-says-inconclusive-on-a-graph-with-no-lora)). [VALIDATION](docs/VALIDATION.md)
+holds the dated hardware records.
+
+### Rendering
+
+- **The same seed can give another picture once**: with a LoRA, on Anima, on
+  Ulysses, ring, cfg2 or data parallelism in some cases, where `auto` now picks
+  another layout, and with some NVFP4 files. Steps 14, 19 and 26 of [INSTALL](docs/INSTALL.md#upgrading-from-140) list every
+  case.
+- Add [MiniMax-H3-Image](docs/MODELS.md#model-minimax-h3-image), p-h3-image with its node ModelSamplingMiniMaxH3 (DGX
+  Monarch) ([#144](docs/TROUBLESHOOTING.md#144-a-p-h3-image-render-or-modelsamplingminimaxh3-dgx-monarch-refuses)), UltraTex LoRAs for FLUX.2 Klein 9B ([#148](docs/TROUBLESHOOTING.md#148-a-render-with-ultratex-conditioning-refuses-on-cfg2-dp2-ring-or-a-wider-mesh)), Ideogram 4 and
+  4.6 on ComfyUI 0.48.0 or newer, and MiniMax H3 Context Windows (DGX Monarch)
+  for long clips ([#142](docs/TROUBLESHOOTING.md#142-a-render-with-minimax-h3-context-windows-dgx-monarch-refuses)); latent noise masks work on MiniMax H3.
+- Both CogVideoX 1.5 templates rendered noise, on 1.4.0 too: ComfyUI's ordinary
+  samplers do not fit the sampling class it gives this model. The new node Model
+  Sampling Discrete (DGX Monarch), which is ComfyUI's ModelSamplingDiscrete for
+  the Workers, sets the right one, and the templates use it. Without it a DGX
+  Monarch render with an ordinary sampler refuses and names the node, so open the
+  template again or add the node to your own graph ([#160](docs/TROUBLESHOOTING.md#160-a-cogvideox-render-is-noise-or-refuses-for-want-of-model-sampling-discrete-dgx-monarch)). The text
+  to video template now renders at 1360x768 instead of 720x480 and takes longer.
+- The CogVideoX 1.5 image to video template now gives the model its start image
+  at the strength that the vendor's configuration sets; before, and in ComfyUI
+  alone, it was about 2 times too weak. A graph of your own keeps the weak start
+  image until you open the template again or rewire it ([#160](docs/TROUBLESHOOTING.md#160-a-cogvideox-render-is-noise-or-refuses-for-want-of-model-sampling-discrete-dgx-monarch)).
+- The Chroma template now sets shift 1, as the creator's ComfyUI workflow does; it
+  ran at ComfyUI's default, about 3.16. Its picture changes with the same seed.
+  The new node Model Sampling AuraFlow (DGX Monarch), which is ComfyUI's
+  ModelSamplingAuraFlow for the Workers, sets it. A graph of your own keeps its
+  shift.
+- The prompt of the Wan Bernini-R template now starts with the fixed task sentence
+  of ComfyUI's own graphs, so its picture changes with the same seed. Put that
+  sentence in front of your own prompts too.
+- With comfy-kitchen 0.2.37, 0.2.40 or 0.2.41, INT8 ConvRot files run a Triton
+  kernel by default, with identical output; MiniMax H3 and Wan-Animate 2 ran 16
+  to 25 percent faster in the [comparison of 2026-10-28 and 29](docs/VALIDATION.md#int8-gemm-kernel-comparison-2026-10-28-and-29).
+  `int8_gemm = "cutlass"` with `DGXM_INT8_GEMM=cutlass` turns it off ([#138](docs/TROUBLESHOOTING.md#138-the-log-shows-an-int8-gemm-warning-and-int8-renders-run-stock-cutlass)).
+- `worker_vae_decode = "auto"` splits a video's VAE decode over the Workers; it
+  is off by default, and a decode splits on Python 3.11, 3.12, 3.13 and 3.14 only ([#140](docs/TROUBLESHOOTING.md#140-a-vae-decode-did-not-split-over-the-workers)).
+  Leave `fp8_matrix_mult` alone on GB10, where `"on"` renders plain FP8 files as
+  noise ([#141](docs/TROUBLESHOOTING.md#141-fp8-renders-run-no-faster-than-bf16)).
+- One Spark now takes a MiniMax H3 clip of 362 frames at 1344x768; short clips
+  are priced higher ([#56](docs/TROUBLESHOOTING.md#56-minimax-h3-render-refused-activation-footprint-preflight)). Before a memory refusal the driver unloads its
+  models and the Workers free their caches ([#93](docs/TROUBLESHOOTING.md#93-a-multi-rank-render-refuses-before-any-rank-loads-and-names-a-box)), and a capacity consent keeps
+  slab residency ([#5](docs/TROUBLESHOOTING.md#5-loads-fail--oom-on-uma-boxes-dgx-spark-etc)).
+- A queue that 1.4.0 admitted can refuse, because more is priced: all the driver
+  still has to load; a model that Sparks sharing a render have yet to load (Krea
+  2 FP8 at 1024x1024 needs 26.9 GiB free); and 6.75 GiB more for LTX on each
+  such Spark ([#52](docs/TROUBLESHOOTING.md#52-driver-side-footprint-preflight-refused-a-render), [#79](docs/TROUBLESHOOTING.md#79-a-cross-spark-render-refuses-because-the-ranks-disagree-about-weight-residency), [#82](docs/TROUBLESHOOTING.md#82-a-minimax-h3-guide-refuses-at-the-loader-node-for-its-encode)). A Spark's driver counts MemAvailable less
+  7.6 GiB as free ([#12](docs/TROUBLESHOOTING.md#12-bf16--large-model-load-hangs-at-0-mb-usable-uma)).
+- A LoRA change is priced as a swap: on Wan-Animate 2 a new strength needs about
+  8.7 GiB where it needed 38.6 GiB. With `lora_low_rss` off, a load is priced
+  with its bake. A pair where a Spark is still short then refuses before its
+  first step, with `pair_backup_room` ([#12](docs/TROUBLESHOOTING.md#12-bf16--large-model-load-hangs-at-0-mb-usable-uma)).
+- The sample deadline grows with the work, up to six hours, for MiniMax H3, Wan
+  SCAIL, SCAIL-2 and Wan-Animate 2; `DGXM_SAMPLE_TIMEOUT` is its floor ([#139](docs/TROUBLESHOOTING.md#139-a-long-render-fails-with-timeouterror-when-the-sample-deadline-passes)).
+  `compile_dit` keeps slab on families it leaves eager, and its cache across
+  reboots ([#14](docs/TROUBLESHOOTING.md#14-first-render-pauses-9-s-with-compile_dit-on)). Cancel stops every Worker at one step, and the fleet and its
+  loaded models stay for the next render.
+- On two Sparks `auto` takes Ulysses on Chroma, Krea 2, Qwen-Image and Boogu for
+  prompt pairs that 1.4.0 ran on cfg2 or refused there: a prompt and a negative
+  of the same length, several prompts on a side, or a ControlNet, an area, a
+  mask, a hook or a timestep range on either side. cfg2 was measured equal to
+  one GPU there only on plain pairs of different length. Step 19 of [INSTALL](docs/INSTALL.md#upgrading-from-140) names the files and sizes.
+- cfg2 runs more lists of prompts ([#97](docs/TROUBLESHOOTING.md#97-a-cfg2-render-refuses-saying-the-model-call-does-not-split)). `auto` renders Radiance pairs that
+  1.4.0 refused, and on four Sparks takes `uly4` for MiniMax H3 and for odd
+  batches of most families ([#49](docs/TROUBLESHOOTING.md#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence)). On one GPU a checkpoint's own attention pins
+  run without a waiver ([#117](docs/TROUBLESHOOTING.md#117-a-render-refuses-because-the-checkpoint-or-a-lora-pins-an-attention-kernel)).
+- New refusals: a padded ring on CogVideoX, Wan, Anima, Kandinsky 5, Qwen-Image,
+  Hunyuan, Boogu, Ernie-Image and Ideogram 4, until you grant its waiver;
+  `dpm_adaptive` on `+fsdp` with data parallelism ([#156](docs/TROUBLESHOOTING.md#156-dpm_adaptive-refuses-under-a-data-parallel-layout-with-fsdp)); a forced
+  `family_adapter` that does not fit ([#154](docs/TROUBLESHOOTING.md#154-a-forced-family_adapter-refuses-a-model-its-adapter-does-not-take-under-auto)); an unreadable header ([#152](docs/TROUBLESHOOTING.md#152-a-render-refuses-because-the-header-gate-could-not-read-the-checkpoints-header));
+  ComfyUI's `spark` kernel on cfg2 and dp2, and on one GPU where a LoRA sets it
+  ([#117](docs/TROUBLESHOOTING.md#117-a-render-refuses-because-the-checkpoint-or-a-lora-pins-an-attention-kernel)); a Gate ledger file that is itself a link ([#5](docs/TROUBLESHOOTING.md#5-loads-fail--oom-on-uma-boxes-dgx-spark-etc)); several Qwen Image
+  2.1 targets on Ulysses; and attention masks, patches and hooks that a split
+  layout cannot apply.
+- Fixed: LoRA keys that ComfyUI renames, on `+fsdp`; Qwen Image 2.1 on cfg2 with
+  its cache on `auto` ([#134](docs/TROUBLESHOOTING.md#134-a-qwen-image-21-ulysses-render-with-the-cache-device-auto-refuses-on-comfyui-503d785f0-or-later)); a damaged consent memo, which mends itself
+  ([#157](docs/TROUBLESHOOTING.md#157-a-consent-click-says-the-consent-memo-could-not-be-read-or-every-consent-is-gone)); slab residency on a Python without `os.memfd_create`, such as uv's
+  builds (where the system refuses that call, a reset alone does not help: set
+  `slab_weights` to off first, [#22](docs/TROUBLESHOOTING.md#22-a-previous-model-load-could-not-be-cleaned-up--model-reuse-is-blocked)); and many smaller faults of the memory
+  checks, LoRA changes, Worker recovery and the Gate.
+
+### Operations
+
+- A ComfyUI that stays up reaches a Worker again after up to a day ([#2](docs/TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach)). A
+  lost Worker is named in plain words, and the next render starts a new fleet
+  without a ComfyUI restart ([#4](docs/TROUBLESHOOTING.md#4-supervisionerror--process-exited-with-non-zero-code), [#69](docs/TROUBLESHOOTING.md#69-worker-bring-up-is-interrupted-during-spawn-rollback-or-client-lease-startup)). If the Worker service
+  of one host alone restarts between two renders, the next KSampler render refuses
+  and names `dgxm restart`, which clears it ([#2](docs/TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach)). A capacity quote does not wait
+  for the stop of a broken fleet.
+- Closing ComfyUI normally stops the actors without an error in the log. After
+  SIGTERM, as `systemctl stop` sends it, or a kill, they stay until their lease
+  ends. Queued renders print nothing, except one refusal if the process is still
+  alive 30 s after a waiting render started ([#51](docs/TROUBLESHOOTING.md#51-a-worker-actor-outlives-its-client-and-holds-tens-of-gib)). `auto_heal` restarts
+  Workers only when no host has a live actor ([#1](docs/TROUBLESHOOTING.md#1-attach-fails-with-mesh_attach_config_timeout)).
+- `dgxm up`, `down`, `restart`, `install-service` and `uninstall` exit 75 when a
+  host did not confirm, and touch only Workers of your own account ([#76](docs/TROUBLESHOOTING.md#76-an-operator-workflow-refuses-reports-unknown-or-leaves-worker-services-stopped)).
+  `dgxm restart` checks every host before it stops one. It still ends every
+  render on these Workers, so finish them first.
+- A mesh build refuses `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` and its metrics and
+  traces twins, Monarch stop limits above 90 s together, and a changed
+  `HYPERACTOR_CHANNEL_RECONNECT_TIMEOUT` ([#119](docs/TROUBLESHOOTING.md#119-a-mesh-build-or-worker-start-refuses-on-an-ambient-environment-variable)). Config loading refuses
+  duplicate hosts and `[fabric.*]` keys that write files or run programs.
+- Worker switches go into [`worker.env`](docs/CLUSTER.md#setting-a-worker-side-variable). Workers read `extra_model_paths.yaml`
+  ([#158](docs/TROUBLESHOOTING.md#158-was-not-found-here-for-a-model-the-driver-lists-or-a-worker-that-cannot-read-extra_model_pathsyaml)). Occupancy metrics are gauges, GPU and actor series carry
+  `worker_index`, and `--host` takes `HOST:PORT` only.
+- Doctor adds rows for xFuser, the INT8 and FP8 kernels, NCCL, the driver's
+  memory reading, the VAE decode and the Worker account. A Worker service it
+  cannot judge reads unobserved and exits 75. Studio's service refuses a unit it
+  did not write ([#132](docs/TROUBLESHOOTING.md#132-dgxm-studio-up-refuses-or-the-always-on-studio-does-not-start)), and `dgxm-studio --config` a cluster.toml that is a
+  link or that another account can write ([#123](docs/TROUBLESHOOTING.md#123-studio-refuses-to-start-or-refuses-the-browsers-host-origin-or-token)). A Studio update refuses while
+  ComfyUI's queue holds a prompt or does not answer ([#124](docs/TROUBLESHOOTING.md#124-studio-refuses-a-submission-retry-upload-cancellation-operation-or-update)). Many smaller
+  faults of these commands are fixed.
+
+### Development
+
+- CONTRIBUTING says what a report from more than two Sparks must carry,
+  `scripts/test_cpu.sh` runs CI's gate checks first, and CI uses torch 2.15.0.
+
+### Limits
+
+- Native latent RDMA stays off by default. Not yet run on hardware: stock xFuser
+  0.8.0, the update from 1.4.0, the corrected CogVideoX 1.5 templates, the
+  Chroma template at shift 1, and every change after the last development build
+  that ran, on 2026-12-15, which CPU tests hold. All templates last ran on the
+  build of 2026-11-15. Not tested: a card with its own memory, a fresh ARM64
+  pair and four machines. [VALIDATION](docs/VALIDATION.md) has the details.
+- Not compared with one GPU on this build: the changed pictures of padded Wan,
+  Anima and Kandinsky 5 renders, of cfg2, of data parallelism and of most NVFP4
+  files; Ideogram 4 and 4.6 on ComfyUI 0.48.0; masked MiniMax H3; and
+  `sequential_steps`. Earlier builds were compared for the VAE decode split and
+  for cfg2 on Krea2, Qwen-Image and Lens.
+- ComfyUI 0.47.0 to 0.50.0 pin later comfy-kitchen releases, where INT8 files
+  run CUTLASS with a WARNING instead of the new kernel. MOSS-Image INT8 files
+  refuse a LoRA ([#129](docs/TROUBLESHOOTING.md#129-a-moss-image-int8-grouped-int8-or-convrot-w4a4-render-with-a-lora-refuses-on-every-topology)), and its
+  grouped INT8 and ConvRot W4A4 files refuse a split layout.
+- Under data parallelism `dpm_adaptive`, custom samplers with their own noise
+  code and NVFP4 files with no static input scale can still differ from one GPU
+  ([#159](docs/TROUBLESHOOTING.md#159-a-data-parallel-render-of-an-earlier-seed-gives-another-picture-after-the-update)). With `--max-concurrent-workflows` above 1, a prompt that fits alone
+  can be refused. On a card with its own memory `slab_weights` stays off.
 
 ## [1.4.0] - 2026-10-28
 
@@ -118,6 +319,9 @@ and `[studio]` tables and your `[worker_args]` keys, so stop adding them back
   identity, once per snapshot while it may still change and once after it has
   ended, so its status line, failure text and Open Queue link stay, and the
   link makes Queue read the job by its identity and pin its row.
+- Studio's artifacts route lists outputs with equal creation times most
+  recently stored first, as the snapshot does, so the viewer shows a finished
+  job's last output even when the snapshot leaves it out ([Studio](docs/STUDIO.md#workspace-controls-and-media)).
 
 ### Installation and updates
 
@@ -353,7 +557,7 @@ then `dgxm restart`, with no failure event ([Studio acceptance](docs/STUDIO_ACCE
   against stock on uly2.
   dgx-monarch bakes as stock's classic loader does, which with DynamicVRAM off
   renders the pair about 1.0 NRMS from stock's default, so the message names
-  that default loader ([TROUBLESHOOTING #129](docs/TROUBLESHOOTING.md#129-a-moss-image-int8-render-with-a-lora-refuses-on-every-topology)). The quantization refusal says why
+  that default loader ([TROUBLESHOOTING #129](docs/TROUBLESHOOTING.md#129-a-moss-image-int8-grouped-int8-or-convrot-w4a4-render-with-a-lora-refuses-on-every-topology)). The quantization refusal says why
   INT8 ConvRot is admitted under sequence parallelism.
 - The `moss_image` adapter follows ComfyUI master's MOSS-Image forward of
   2026-10-22 (commit 60aade0bb) and keeps d52a7a5ef supported; in CPU tests the

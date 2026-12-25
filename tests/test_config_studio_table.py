@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import tomllib
 from dataclasses import asdict
 from pathlib import Path
@@ -24,6 +25,7 @@ from dgx_monarch.monarch_policy_io import trust_config_fingerprint
 REPO = Path(__file__).resolve().parents[1]
 PATH = Path("/home/user/.config/dgx-monarch/cluster.toml")
 CLUSTER = '[cluster]\nclient_bind = "tcp://192.0.2.11:0"\n[[hosts]]\nname = "192.0.2.11"\n'
+LINK_LOCAL = ipaddress.ip_network("fe80::/10")[1]  # the kind of address that carries a zone
 SHAPE = ("studio.driver must be an http or https origin with a host and no user, path, query, "
          "fragment or zone")
 LISTEN = ("studio.driver names a listen address; use the address a client connects to, "
@@ -76,8 +78,8 @@ def test_a_non_table_studio_value_is_refused(value):
     ("http://127.0.0.1:8188\x7f", "studio.driver must not contain control characters"),
     ("", "studio.driver must be a non-empty string"),
     ("http://127.0.0.1:8188" + "a" * 2028, SHAPE),
-    ("http://[fe80::1%25eth0]:8188", SHAPE),
-    ("http://[fe80::1%eth0]:8188", SHAPE),
+    (f"http://[{LINK_LOCAL}%25eth0]:8188", SHAPE),
+    (f"http://[{LINK_LOCAL}%eth0]:8188", SHAPE),
     ("http://127.0.0.1:8188%2F", SHAPE),
     ("http://local host:8188", SHAPE),
     ("http://café:8188", SHAPE),
@@ -86,6 +88,16 @@ def test_driver_must_be_an_origin(value, message):
     assert _refusal({"driver": value}) == f"{PATH}: {message}"
     with pytest.raises(ValueError) as raised:
         validate_driver_origin(value, local_only=False)
+    assert str(raised.value) == message
+
+
+@pytest.mark.parametrize("value", ["http://127.0.0.1:0", "https://[::1]:0", "http://localhost:00"])
+def test_a_driver_on_port_zero_is_refused(value):
+    """No server listens on port 0; a typed 0 would fail later as a connection error."""
+    message = "studio.driver names port 0, which no driver listens on; use the port ComfyUI serves"
+    assert _refusal({"driver": value}) == f"{PATH}: {message}"
+    with pytest.raises(ValueError) as raised:
+        validate_driver_origin(value, local_only=True)
     assert str(raised.value) == message
 
 
@@ -170,7 +182,6 @@ def test_port_range_accepts_its_ends(port):
     ("", "must name a systemd user service, such as comfyui.service"),
     (42, "must name a systemd user service, such as comfyui.service"),
     ("dgxm-worker.service", "must not name a Worker unit"),
-    ("ComfyWORKER.service", "must not name a Worker unit"),
     ("dgxm-studio.service", "must not name dgxm-studio.service"),
 ])
 def test_driver_service_name_rules(unit, message):
@@ -178,10 +189,19 @@ def test_driver_service_name_rules(unit, message):
 
 
 # A template instance, joined at run time so the leak check does not read it as an email address.
+# "worker" in a name the user chose is no Worker unit; only the unit the product installs is.
 @pytest.mark.parametrize("unit", ["comfyui.service", "comfyui-driver.service", "@".join(("comfyui", "8191.service")),
-                                  "a_b.c.service"])
+                                  "a_b.c.service", "ComfyWORKER.service", "comfyui-worker.service",
+                                  "DGXM-WORKER.service"])
 def test_driver_service_names_that_pass(unit):
     assert validate_studio_table({"driver_service": unit}, PATH)["driver_service"] == unit
+
+
+def test_the_refused_worker_units_are_the_ones_the_product_installs():
+    from dgx_monarch.cli import lifecycle_systemd, worker_health
+    from dgx_monarch.config_schema import WORKER_UNITS
+
+    assert {lifecycle_systemd.UNIT_NAME, worker_health._UNIT_NAME} == WORKER_UNITS
 
 
 def test_driver_service_validation_shares_the_unit_pattern():
@@ -194,6 +214,8 @@ def test_driver_service_validation_shares_the_unit_pattern():
         driver_service.validate_unit_name("comfyui")
     with pytest.raises(StudioError, match="Worker services cannot be selected"):
         driver_service.validate_unit_name("dgxm-worker.service")
+    for chosen in ("comfyui-worker.service", "ComfyWORKER.service"):
+        driver_service.validate_unit_name(chosen)
 
 
 @pytest.mark.parametrize("command", [

@@ -1032,3 +1032,114 @@ def test_the_terminal_row_does_not_itself_deny_the_next_attempt(
     # abort left no claim behind and leaks nothing into the next test.
     assert gate_process_state._AUTO_GATE_RUNNING == set()
     assert gate_process_state._AUTO_GATE_SESSION == {}
+
+
+def test_under_fsdp_a_lora_proof_asks_for_no_slab_path_the_worker_never_takes(
+        monkeypatch, tmp_path):
+    """FSDP turns slab residency off on the Worker (worker_env.slab_mode_effective),
+    so a LoRA proof on a vouched family under auto must not expect slab: with the
+    swaps lazy on the shards, the proof is conclusive and needs no fresh retry."""
+    from types import SimpleNamespace as NS
+
+    from dgx_monarch.nodes import slab_proof
+
+    handle = NS(world=2, setup_generation=4,
+                call_all=lambda *_args, **_kwargs: pytest.fail("no slab retry under FSDP"))
+    rows = [{"rank": rank, "world": 2, "setup_generation": 4, "conclusive": True,
+             "family": "krea2", "slab_active": False, "transitions": {}} for rank in range(2)]
+
+    def render(*_args, **_kwargs):
+        pytest.fail("no fresh proof render under FSDP")
+
+    proof = slab_proof.establish(
+        NS(), {"unet_name": "m.safetensors", "loras": []}, {}, {}, {}, {}, 1.0, 2,
+        handle, {}, {"samples": None}, rows, render, fsdp=True)
+    assert (proof.expected, proof.conclusive, proof.error) == (False, True, None)
+
+
+def test_an_fsdp_lora_proof_passes_on_the_context_every_later_session_asks_for(
+        monkeypatch, tmp_path):
+    """Under uly2+fsdp with a LoRA and the default Init, the ceremony ended
+    INCONCLUSIVE in every session ("slab residency was requested but not
+    exercised"), turned slab_weights off for the session and earned its PASS only
+    under that quarantined context, which no new session asks for: session 1 was
+    refused, session 2 let through, the same ceremony again each time. Now the
+    proof passes on the graph's own context, and a fresh session reads that PASS
+    and runs no ceremony."""
+    import torch
+
+    from gate_orchestration_helpers import _cross_mode_rig, _run
+
+    handle, ledger, model = _cross_mode_rig(
+        monkeypatch, tmp_path, [torch.zeros(1) for _ in range(3)], {},
+        [{"conclusive": True, "family": "krea2", "slab_active": False,
+          "transitions": {"load": "load", "nudge": "hot-swap", "back": "hot-swap"}}] * 2)
+    handle.world = model.mesh.world = 2
+    model.mesh.topology_preset = "uly2+fsdp"
+    model.mesh.attention = "SDPA"
+    model.mesh.sync_ulysses = True
+    monkeypatch.setattr(gate_ledger, "comfy_commit", lambda: "known")
+
+    result = _run(model)
+
+    assert result["verdict"] == "PASS", result["inconclusive_reasons"]
+    assert "slab_weights" not in model.mesh.worker_args  # no session quarantine
+    exercised = next(record for record in ledger.records if record[3] == "PASS")
+    assert "slab_weights" not in exercised[5]["worker_args"]  # the graph's own context
+    durable = gate_ledger.GateLedger(str(tmp_path / "durable"))
+    for key, artifacts, commit, verdict, detail, context in ledger.records:
+        durable.record(key, artifacts, commit, verdict, detail, context)
+    assert durable.lookup(exercised[0], exercised[1], "known", exercised[5]) == "pass"
+
+
+def test_under_fsdp_a_rank_that_reports_slab_is_a_policy_mismatch():
+    """The Worker turns slab off under FSDP, so a rank reporting it disagrees about
+    the topology, and its slab was never compared with stock: no PASS from it."""
+    from types import SimpleNamespace as NS
+
+    from dgx_monarch.nodes import slab_proof
+
+    handle = NS(world=2, setup_generation=4,
+                call_all=lambda *_args, **_kwargs: pytest.fail("no slab retry under FSDP"))
+    rows = [{"rank": rank, "world": 2, "setup_generation": 4, "conclusive": True,
+             "family": "krea2", "slab_active": rank == 1, "transitions": {}}
+            for rank in range(2)]
+    proof = slab_proof.establish(
+        NS(), {"unet_name": "m.safetensors", "loras": []}, {}, {}, {}, {}, 1.0, 2,
+        handle, {}, {"samples": None}, rows, lambda *_a, **_k: pytest.fail("no render"),
+        fsdp=True)
+    assert proof.conclusive is False
+    assert proof.error == "slab residency was active under FSDP, where the Worker turns it off"
+
+
+@pytest.mark.parametrize("preset", ["uly2+fsdp", "uly2"])
+def test_a_pass_vouches_for_exactly_the_storage_path_its_check_exercised(
+        monkeypatch, tmp_path, preset):
+    """Under a sharded topology the check runs neither Fleet's world-1 path (slab
+    and lazy swaps on a whole model) nor an explicit-on slab sibling, so it neither
+    revokes nor vouches for them: only its own context gets the RETESTING row and
+    the PASS. Without FSDP the same check covers Fleet's per-rank path, as before."""
+    import torch
+
+    from gate_orchestration_helpers import _cross_mode_rig, _run
+
+    handle, ledger, model = _cross_mode_rig(
+        monkeypatch, tmp_path, [torch.zeros(1) for _ in range(3)], {},
+        [{"conclusive": True, "family": "unvouched", "slab_active": False,
+          "transitions": {"load": "load", "nudge": "hot-swap", "back": "hot-swap"}}] * 2)
+    handle.world = model.mesh.world = 2
+    model.mesh.topology_preset = preset
+    model.mesh.attention = "SDPA"
+    model.mesh.sync_ulysses = True
+    monkeypatch.setattr(gate_ledger, "comfy_commit", lambda: "known")
+
+    result = _run(model)
+
+    assert result["verdict"] == "PASS", result["inconclusive_reasons"]
+    fleet = [context.get("capability") for *_row, context in ledger.records]
+    (retest,) = ledger.retests
+    blocked = [context.get("capability") for context in retest[3]]
+    if preset == "uly2+fsdp":
+        assert fleet == [None] and blocked == [None]  # its own context, nothing wider
+    else:
+        assert "fleet_per_rank_residency" in fleet and "fleet_per_rank_residency" in blocked

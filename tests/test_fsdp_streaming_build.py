@@ -104,6 +104,32 @@ def test_assign_window_restores_the_original_loader(fake_comfy_model_base):
     assert fake_comfy_model_base.BaseModel.load_model_weights is original
 
 
+def test_a_failed_assign_window_leaves_the_pack_reader_in_place(monkeypatch):
+    """The FSDP load enters both windows inside one stack: a failed second entry
+    unwinds the mmap window at once, even while the caller still holds the error."""
+    import safetensors
+
+    from dgx_monarch.actor import store_load
+
+    stock = safetensors.safe_open
+
+    def pack_reader(*args, **kwargs):
+        return stock(*args, **kwargs)
+
+    pack_reader._dgxm_pread = True
+    pack_reader._dgxm_orig = stock
+    monkeypatch.setattr(safetensors, "safe_open", pack_reader)
+    module = types.ModuleType("comfy.model_base")
+    module.BaseModel = type("BaseModel", (), {})  # a ComfyUI without load_model_weights
+    monkeypatch.setitem(sys.modules, "comfy", types.ModuleType("comfy"))
+    monkeypatch.setitem(sys.modules, "comfy.model_base", module)
+    with pytest.raises(AttributeError) as kept:
+        with store_load.fsdp_load_window():
+            pass
+    assert safetensors.safe_open is pack_reader
+    assert kept.value is not None
+
+
 def test_recast_reports_count_and_bytes():
     dm = _WanShaped()
     constructed = fsdp_streaming.constructed_dtypes(dm)
@@ -111,6 +137,43 @@ def test_recast_reports_count_and_bytes():
     count, nbytes = fsdp_streaming.recast_to_constructed(dm, constructed)
     assert (count, nbytes) == (1, 4)
     assert dm.patch_embedding.weight.dtype == torch.float32
+
+
+class _SharedBuffer(torch.nn.Module):
+    """One fp32 buffer registered under two names, the way a model can share a table."""
+
+    def __init__(self):
+        super().__init__()
+        shared = torch.zeros(8, dtype=torch.float32)
+        self.register_buffer("a", shared)
+        self.register_buffer("b", shared)
+
+
+@pytest.mark.parametrize("one_file_tensor", [False, True])
+def test_a_buffer_under_two_names_takes_its_constructed_dtype_under_both(one_file_tensor):
+    """The copying load keeps both names fp32; the assigned load must too.
+
+    The default walks name a shared buffer once, so the second name kept the
+    file's bf16 whether the file gave each name its own tensor or one tensor
+    under both. One tensor under both names also stays one tensor.
+    """
+    module = _SharedBuffer()
+    constructed = fsdp_streaming.constructed_dtypes(module)
+    loaded = torch.ones(8, dtype=torch.bfloat16)
+    state = {"a": loaded, "b": loaded if one_file_tensor else loaded.clone()}
+    module.load_state_dict(state, assign=True)
+    count, nbytes = fsdp_streaming.recast_to_constructed(module, constructed)
+    assert (module.a.dtype, module.b.dtype) == (torch.float32, torch.float32)
+    assert (module.a is module.b) == one_file_tensor
+    assert (count, nbytes) == ((1, 32) if one_file_tensor else (2, 64))
+
+
+def test_the_recast_log_counts_a_buffer_at_its_new_dtype():
+    module = torch.nn.Module()
+    module.register_buffer("only", torch.zeros(8, dtype=torch.float32))
+    constructed = fsdp_streaming.constructed_dtypes(module)
+    module.load_state_dict({"only": torch.ones(8, dtype=torch.bfloat16)}, assign=True)
+    assert fsdp_streaming.recast_to_constructed(module, constructed) == (1, 8 * 4)
 
 
 @pytest.mark.parametrize(("world", "expected"), [

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import os
 import threading
@@ -15,6 +16,7 @@ from dgx_monarch.config import find_config_path
 from dgx_monarch.config_schema import ClusterConfigError
 from dgx_monarch.studio import driver_service, launch
 
+LINK_LOCAL = ipaddress.ip_network("fe80::/10")[1]  # the kind of address that carries a zone
 CLUSTER = '[cluster]\nclient_bind = "tcp://192.0.2.11:0"\n[[hosts]]\nname = "192.0.2.11"\n'
 STUDIO = ('[studio]\ndriver = "http://127.0.0.1:8191"\nport = 8221\n'
           'driver_service = "comfyui-driver.service"\ndriver_command = "bash /home/user/start-comfyui.sh"\n')
@@ -85,6 +87,17 @@ def test_an_explicit_missing_config_is_refused_as_every_dgxm_command_does(places
         find_config_path("missing.toml")
 
 
+@pytest.mark.parametrize("explicit", ["cluster.toml", None])
+def test_a_config_under_a_folder_it_cannot_enter_is_named(places, monkeypatch, explicit):
+    def denied(self, *_args, **_kwargs):
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "stat", denied)
+    for find in (launch.find_studio_config, find_config_path):
+        with pytest.raises(ClusterConfigError, match=r"cluster\.toml: cannot be read \(Permission denied\)"):
+            find(explicit)
+
+
 def test_read_studio_config_defaults_without_a_file_or_a_table(places):
     defaults = {"driver": None, "port": 8220, "driver_service": None, "driver_command": None}
     assert launch.read_studio_config(None) == defaults
@@ -95,6 +108,22 @@ def test_read_studio_config_returns_the_table(places):
     assert launch.read_studio_config(_private(places.user, CLUSTER + STUDIO)) == {
         "driver": "http://127.0.0.1:8191", "port": 8221, "driver_service": "comfyui-driver.service",
         "driver_command": "bash /home/user/start-comfyui.sh"}
+
+
+def test_the_table_and_the_hosts_come_from_one_read_of_the_file(places, monkeypatch):
+    # A save at the instant Studio starts replaces the file after the checked read; nothing reads it again.
+    path = _private(places.user, CLUSTER + STUDIO)
+    first_read = launch._read_private_config
+
+    def read_then_replaced(file):
+        data = first_read(file)
+        _private(path, '[cluster]\nclient_bind = "tcp://192.0.2.11:0"\n[[hosts]]\nname = ""\n[studio]\nport = 8299\n')
+        return data
+
+    monkeypatch.setattr(launch, "_read_private_config", read_then_replaced)
+    named: set[str] = set()
+    assert launch.read_studio_config(path, named=named)["port"] == 8221
+    assert named == {"driver", "port", "driver_service", "driver_command"}
 
 
 def test_a_file_without_hosts_gives_the_note_and_no_exit(places):
@@ -240,7 +269,7 @@ def test_driver_override_skips_only_the_loopback_rule(places):
     for value, message in (
             ("http://192.0.2.10:8188/", "studio.driver must be written as 'http://192.0.2.10:8188'"),
             ("http://0.0.0.0:8188", "studio.driver names a listen address"),
-            ("http://[fe80::1%25eth0]:8188", "with a host and no user, path, query, fragment or zone")):
+            (f"http://[{LINK_LOCAL}%25eth0]:8188", "with a host and no user, path, query, fragment or zone")):
         with pytest.raises(ValueError) as raised:
             launch.resolve_settings(_args(driver=value), None, None, table)
         assert message in str(raised.value)
@@ -384,4 +413,5 @@ def test_launch_imports_no_optional_dependency():
     assert result.returncode == 0, result.stderr
     assert set(json.loads(result.stdout)) <= {
         "dgx_monarch.studio.launch", "dgx_monarch.studio.sign_in", "dgx_monarch.studio.driver_service",
-        "dgx_monarch.studio.contracts"}
+        "dgx_monarch.studio.contracts", "dgx_monarch.studio.private_file",
+        "dgx_monarch.studio.interpreter_trust"}

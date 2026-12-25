@@ -19,7 +19,7 @@ from dgx_monarch.cli.advertised_address import (
 )
 from dgx_monarch.config import ClusterConfig, HostConfig
 
-FABRIC = ClusterConfig(client_bind="tcp://10.0.0.1:0")
+FABRIC = ClusterConfig(client_bind="tcp://192.0.2.1:0")
 _REMOTE_OK = (
     f"torchmonarch={TORCHMONARCH_PIN} torch=2.test comfy=True nccl_proto=unset\n"
     "fabric_iface=up rdma_active=1\n"
@@ -50,7 +50,7 @@ def _stub_driver(monkeypatch, resolved):
 def test_configured_fabric_bind_clears_the_loopback_warning():
     ok, detail = hostname_row("driver", "127.0.1.1", FABRIC)
     assert ok
-    assert "client_bind pins 10.0.0.1" in detail
+    assert "client_bind pins 192.0.2.1" in detail
     assert "never resolves the hostname" in detail
     assert "127.0.1.1 (loopback)" in detail
 
@@ -88,7 +88,7 @@ def test_a_mapped_loopback_resolution_reads_as_loopback():
 
 
 def test_a_plain_fabric_bind_is_still_the_remediation():
-    assert pinned_fabric_ip(FABRIC) == "10.0.0.1"
+    assert pinned_fabric_ip(FABRIC) == "192.0.2.1"
     assert pinned_fabric_ip(ClusterConfig(client_bind="tcp://[2001:db8::2]:0")) == "2001:db8::2"
 
 
@@ -100,7 +100,7 @@ def test_an_unparseable_bind_does_not_count_as_the_remediation():
 
 def test_a_routable_hostname_keeps_the_plain_ok_row():
     for config in (None, FABRIC):
-        assert hostname_row("driver", "10.0.0.1", config) == (True, "driver -> 10.0.0.1")
+        assert hostname_row("driver", "192.0.2.1", config) == (True, "driver -> 192.0.2.1")
 
 
 def test_ipv6_loopback_is_classified_as_loopback():
@@ -129,7 +129,7 @@ def test_a_failed_lookup_is_cleared_by_the_same_evidence():
     ok, detail = unresolved_row(FABRIC, OSError("no such host"))
     assert ok
     assert "hostname does not resolve (OSError('no such host'))" in detail
-    assert "client_bind pins 10.0.0.1" in detail
+    assert "client_bind pins 192.0.2.1" in detail
 
 
 def test_a_failed_lookup_without_a_bind_still_warns():
@@ -141,7 +141,7 @@ def test_a_failed_lookup_without_a_bind_still_warns():
 
 
 def test_doctor_clears_the_row_when_the_lookup_raises_under_a_bind(monkeypatch, capsys):
-    _stub_driver(monkeypatch, "10.0.0.1")
+    _stub_driver(monkeypatch, "192.0.2.1")
 
     def _boom(_name):
         raise OSError("no such host")
@@ -155,7 +155,7 @@ def test_doctor_clears_the_row_when_the_lookup_raises_under_a_bind(monkeypatch, 
 
 
 def test_doctor_still_warns_when_the_lookup_raises_unconfigured(monkeypatch, capsys):
-    _stub_driver(monkeypatch, "10.0.0.1")
+    _stub_driver(monkeypatch, "192.0.2.1")
 
     def _boom(_name):
         raise OSError("no such host")
@@ -172,7 +172,6 @@ def test_one_report_never_contradicts_itself_about_the_bind(monkeypatch, capsys)
     section so both rows print, and hold them to the same answer."""
     _stub_driver(monkeypatch, "127.0.1.1")
     monkeypatch.setattr(doctor.shutil, "which", lambda _name: "/usr/bin/rsync")
-    monkeypatch.setattr(doctor, "_tcp_probe", lambda *_a, **_kw: False)
     monkeypatch.setattr(
         doctor, "passive_worker_health",
         lambda *_a, **_kw: {"running": True, "listening": True, "healthy": True},
@@ -182,22 +181,21 @@ def test_one_report_never_contradicts_itself_about_the_bind(monkeypatch, capsys)
         lambda *_a, **_kw: subprocess.CompletedProcess([], 0, _REMOTE_OK, ""),
     )
     doctor.run_doctor(ClusterConfig(
-        hosts=(HostConfig(name="worker", address="tcp://10.0.0.2:26600"),),
-        client_bind="tcp://10.0.0.1:0",
+        hosts=(HostConfig(name="worker", address="tcp://192.0.2.2:26600"),),
+        client_bind="tcp://192.0.2.1:0",
         fabric_profile="generic-roce",
         transport_security="trusted_fabric",
         source="test.toml",
     ))
     output = capsys.readouterr().out
     assert "  [ ok ] hostname resolution: driver -> 127.0.1.1 (loopback)" in output
-    assert "  [ ok ] client_bind: tcp://10.0.0.1:0" in output
+    assert "  [ ok ] client_bind: tcp://192.0.2.1:0" in output
     assert "  [WARN] hostname resolution" not in output
 
 
 def test_cross_host_torch_version_skew_fails_doctor(monkeypatch, capsys):
-    _stub_driver(monkeypatch, "10.0.0.1")
+    _stub_driver(monkeypatch, "192.0.2.1")
     monkeypatch.setattr(doctor.shutil, "which", lambda _name: "/usr/bin/rsync")
-    monkeypatch.setattr(doctor, "_tcp_probe", lambda *_a, **_kw: False)
     monkeypatch.setattr(
         doctor, "passive_worker_health",
         lambda *_a, **_kw: {"running": True, "listening": True, "healthy": True},
@@ -208,8 +206,8 @@ def test_cross_host_torch_version_skew_fails_doctor(monkeypatch, capsys):
         lambda *_a, **_kw: subprocess.CompletedProcess([], 0, remote, ""),
     )
     config = ClusterConfig(
-        hosts=(HostConfig(name="worker", address="tcp://10.0.0.2:26600"),),
-        client_bind="tcp://10.0.0.1:0",
+        hosts=(HostConfig(name="worker", address="tcp://192.0.2.2:26600"),),
+        client_bind="tcp://192.0.2.1:0",
         fabric_profile="generic-roce",
         transport_security="trusted_fabric",
         source="test.toml",

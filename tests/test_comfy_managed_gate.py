@@ -206,6 +206,9 @@ def test_fleet_refuses_a_rung_it_cannot_downgrade(monkeypatch):
     text = str(excinfo.value)
     assert _tag(text).refusal_class is RefusalClass.PHYSICS
     assert "docs/TROUBLESHOOTING.md #62" in text
+    assert "single-model" in text
+    assert "resolving without FSDP" in text
+    assert "comfy_managed" in text and "Reset attached mesh" in text
     assert "instead" in text
     assert "unknown" in text
 

@@ -39,6 +39,27 @@ def test_api_layout_edits_preserve_bindings_and_strip_execution_metadata(tmp_pat
     assert workflow == original
 
 
+def test_the_workflow_catalog_is_the_one_studio_started_with(tmp_path, monkeypatch):
+    # An update that replaces the packaged catalog under a running Studio must not hand the new
+    # release's templates to the page the old release served.
+    from dgx_monarch.studio import server as server_module
+
+    root = tmp_path / "package"
+    (root / "data").mkdir(parents=True)
+    catalog = root / "data" / "workflows.json"
+    catalog.write_text(json.dumps({"workflows": [{"name": "started"}]}))
+    monkeypatch.setattr(server_module, "files", lambda _package: root)
+
+    async def scenario():
+        async with companion(tmp_path, monkeypatch) as system:
+            first = await system.request("GET", "/workflows")
+            catalog.write_text(json.dumps({"workflows": [{"name": "updated"}]}))
+            return first, await system.request("GET", "/workflows")
+
+    first, after = asyncio.run(scenario())
+    assert first == after == {"workflows": [{"name": "started"}]}
+
+
 def test_existing_api_node_named_extra_remains_executable():
     workflow = {"extra": {"class_type": "Text", "inputs": {"text": "cat"}}}
     assert is_api_prompt(workflow)

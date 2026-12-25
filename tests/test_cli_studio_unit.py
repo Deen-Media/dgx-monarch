@@ -8,6 +8,7 @@ Nothing here imports aiohttp or Pillow.
 """
 from __future__ import annotations
 
+import errno
 import fcntl
 import os
 import shlex
@@ -133,9 +134,10 @@ class Clock:
 
     def __init__(self, monkeypatch, start: float = 1000.0):
         self.now = start
+        self.moved = 0.0  # how far the wall clock left the monotonic one: a suspend, or a clock step
         self.hooks: list = []
         monkeypatch.setattr(unit_state, "_monotonic", lambda: self.now)
-        monkeypatch.setattr(unit_state, "_realtime", lambda: 1_700_000_000.0 + self.now)
+        monkeypatch.setattr(unit_state, "_realtime", lambda: 1_700_000_000.0 + self.now + self.moved)
         monkeypatch.setattr(unit_state, "_sleep", self.sleep)
 
     def sleep(self, seconds: float) -> None:
@@ -151,7 +153,8 @@ class Clock:
 def status(active: str = "active", *, pid: int = 4242, start: float = 1000.5,
            group: str = "/user.slice/user-1000.slice/app.slice/dgxm-studio.service"):
     return unit_state.UnitStatus(load_state="loaded", active_state=active, sub_state="running", main_pid=pid,
-                                 control_group=group, fragment_path="", start_monotonic_us=int(start * 1_000_000))
+                                 control_group=group, fragment_path="", start_monotonic_us=int(start * 1_000_000),
+                                 start_epoch=1_700_000_000.0 + start)
 
 
 def write_private(path: Path, text: str, *, wall_ns: int | None = None) -> None:
@@ -284,9 +287,9 @@ def test_unit_environment_carries_the_runtime_directory():
     import pwd
 
     entry = pwd.getpwuid(os.getuid())
-    assert unit_state.specifier_values({"XDG_RUNTIME_DIR": "/run/user/4242"}) == (
+    assert unit_paths.specifier_values({"XDG_RUNTIME_DIR": "/run/user/4242"}) == (
         entry.pw_dir, entry.pw_name, "/run/user/4242")
-    assert unit_state.specifier_values({})[2] == f"/run/user/{os.getuid()}"
+    assert unit_paths.specifier_values({})[2] == f"/run/user/{os.getuid()}"
 
 
 def test_check_preflight_outcomes():
@@ -434,6 +437,8 @@ def test_unit_directory_check_refuses_an_unsafe_systemd_user_directory(tmp_path,
         assert stat.S_IMODE(path.stat().st_mode) == 0o700
     units.chmod(0o755)
     unit_paths.check_unit_directory(units, create=False)
+    # Group write counts when the group holds another account (a private group is the next test's case).
+    private_group(monkeypatch, units, "another-user")
     for mode in (0o775, 0o757):
         units.chmod(mode)
         with pytest.raises(SystemExit, match="must be a directory you own"):
@@ -667,33 +672,125 @@ def test_down_primitives_remove_only_what_dgxm_wrote(home, tmp_path):
     assert (state / sign_in.OWNER_FILE).exists() and (state / sign_in.SIGN_IN_FILE).exists()
 
 
+def test_leftover_sign_in_files_are_removed_while_the_lock_is_held(tmp_path, monkeypatch):
+    # A companion that starts in between must wait for the lock, so its fresh files are never the ones removed.
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    write_token_and_page(state, FIRST, Clock.wall_ns(1000))
+    (state / "companion.lock").write_text("")
+    held = []
+    remove = sign_in.remove_matching
+
+    def removing(path, pattern):
+        probe = os.open(state / "companion.lock", os.O_RDWR)
+        try:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held.append(False)
+        except BlockingIOError:
+            held.append(True)
+        finally:
+            os.close(probe)
+        return remove(path, pattern)
+
+    monkeypatch.setattr(sign_in, "remove_matching", removing)
+    assert unit_state.remove_leftovers(state) == [state / sign_in.OWNER_FILE, state / sign_in.SIGN_IN_FILE]
+    assert held == [True, True] and unit_state.lock_probe(state) == "free"
+
+
 # Locks, the busy check and the lock probe
 
 
-def test_unit_lock_refuses_while_held(home):
-    lock = home.root / "state" / "dgx-monarch" / "studio-unit.lock"
+def test_unit_lock_is_one_read_write_file_under_the_unit_s_config_home_whatever_the_state_home(home, monkeypatch):
+    lock = home.root / "config" / "dgx-monarch" / "studio-unit.lock"
+    locked = []
+    real_flock = unit_state.fcntl.flock
+
+    def flock(descriptor, operation):
+        locked.append((os.fstat(descriptor), fcntl.fcntl(descriptor, fcntl.F_GETFL) & os.O_ACCMODE))
+        return real_flock(descriptor, operation)
+
+    monkeypatch.setattr(unit_state.fcntl, "flock", flock)
     with unit_state.unit_lock():
-        assert stat.S_IMODE(lock.stat().st_mode) == 0o600
-        assert stat.S_IMODE(lock.parent.stat().st_mode) == 0o700
+        # flock on an NFS home needs a regular file opened for writing, never a directory.
+        info, mode = locked[0]
+        assert stat.S_ISREG(info.st_mode) and mode == os.O_RDWR and (info.st_dev, info.st_ino) == (
+            lock.stat().st_dev, lock.stat().st_ino)
+        assert stat.S_IMODE(lock.stat().st_mode) == 0o600 and stat.S_IMODE(lock.parent.stat().st_mode) == 0o700
+        # Another shell with another state home names the same unit file, so it meets the same lock.
+        monkeypatch.setenv("XDG_STATE_HOME", str(home.root / "other-state"))
         with pytest.raises(SystemExit) as refused, unit_state.unit_lock():
             pass
         assert str(refused.value) == unit_state.UNIT_BUSY
     with unit_state.unit_lock():
         pass  # released on exit
-    target = home.root / "target"
+    # Nothing lands beside the unit or under either state home.
+    assert not home.units.exists()
+    assert not (home.root / "state").exists() and not (home.root / "other-state").exists()
+
+
+def test_a_lock_that_flock_cannot_take_is_a_refusal_with_its_cause(home, monkeypatch):
+    def no_locks(descriptor, operation):
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    monkeypatch.setattr(unit_state.fcntl, "flock", no_locks)
+    with pytest.raises(SystemExit) as refused, unit_state.unit_lock():
+        pass
+    lock = home.root / "config" / "dgx-monarch" / "studio-unit.lock"
+    assert str(refused.value) == f"{unit_state.UNIT_LOCK_UNSAFE} {lock} (No locks available)"
+
+
+def test_unit_lock_refuses_a_lock_another_account_can_change(home, tmp_path):
+    folder = home.root / "config" / "dgx-monarch"
+    unit_paths.make_private_directories(folder)
+    target = tmp_path / "elsewhere"
     target.write_text("keep\n")
-    lock.unlink()
-    lock.symlink_to(target)
+    (folder / "studio-unit.lock").symlink_to(target)
     with pytest.raises(SystemExit, match=r"^The Studio unit lock must be"), unit_state.unit_lock():
         pass
     assert target.read_text() == "keep\n"
-    lock.unlink()
-    lock.parent.chmod(0o777)
+    (folder / "studio-unit.lock").unlink()
+    folder.chmod(0o777)
     try:
-        with pytest.raises(SystemExit, match=r"^The Studio unit lock must be"), unit_state.unit_lock():
+        with pytest.raises(SystemExit) as refused, unit_state.unit_lock():
             pass
+        assert str(refused.value) == f"{unit_state.UNIT_LOCK_UNSAFE} {folder}"
     finally:
-        lock.parent.chmod(0o700)
+        folder.chmod(0o700)
+
+
+def private_group(monkeypatch, path, *members):
+    """The group of path, holding only this user unless members names others."""
+    import pwd
+
+    owner = pwd.getpwuid(os.getuid()).pw_name
+    group_id = path.stat().st_gid
+    monkeypatch.setattr(driver_service.pwd, "getpwall", lambda: [SimpleNamespace(pw_name=owner, pw_gid=group_id)])
+    monkeypatch.setattr(driver_service.grp, "getgrgid", lambda gid: SimpleNamespace(gr_mem=[owner, *members]))
+
+
+@pytest.mark.parametrize("others", [(), ("another-user",)])
+def test_unit_checks_take_a_private_group_directory_as_the_rest_of_studio_does(home, monkeypatch, others):
+    # umask 002 makes a directory 0775 for a group of only its owner: no other account can write it.
+    unit_paths.make_private_directories(home.units)
+    home.units.chmod(0o775)
+    folder = home.root / "config" / "dgx-monarch"
+    unit_paths.make_private_directories(folder)
+    folder.chmod(0o775)
+    private_group(monkeypatch, home.units, *others)
+    text = unit.render_unit(settings(), RUNTIME, source_digest=DIGEST)
+    if others:
+        with pytest.raises(SystemExit) as refused, unit_state.unit_lock():
+            pass
+        assert str(refused.value) == f"{unit_state.UNIT_LOCK_UNSAFE} {folder}"
+        for check in (lambda: unit_paths.check_unit_directory(home.units, create=False), lambda: unit.publish_unit(text)):
+            with pytest.raises(SystemExit) as refused:
+                check()
+            assert str(refused.value) == unit_paths.UNIT_DIR_UNSAFE
+        assert not home.unit.exists()
+        return
+    with unit_state.unit_lock():
+        unit_paths.check_unit_directory(home.units, create=False)
+        assert unit.publish_unit(text) == "wrote" and home.unit.read_text() == text
 
 
 def test_busy_check(tmp_path, monkeypatch):
@@ -821,6 +918,115 @@ def test_wait_ready_needs_a_file_newer_than_the_main_process_start(tmp_path, mon
                                  timeout=0.5, status_fn=lambda: status(start=1050.5)) == "unknown"
 
 
+# What systemctl shows for a main process that started at monotonic 1000.5 seconds.
+SHOWN = ("LoadState=loaded\nActiveState=active\nSubState=running\nMainPID=4242\nControlGroup=/app.slice/x\n"
+         "FragmentPath=/home/user/.config/systemd/user/dgxm-studio.service\n"
+         "ExecMainStartTimestampMonotonic=1000500000\nExecMainStartTimestamp=Tue 2023-11-14 22:30:00 UTC\n")
+
+
+@pytest.mark.parametrize(("moved_before_the_files", "moved_after_the_files"), [
+    (0.0, 0.0), (0.0, 3.1), (0.0, 600.0), (0.0, -600.0), (600.0, 0.0), (600.0, 600.0), (-600.0, 0.0), (-600.0, -600.0),
+])
+def test_a_suspend_or_a_clock_step_does_not_age_the_files_of_the_running_process(
+        tmp_path, monkeypatch, moved_before_the_files, moved_after_the_files):
+    clock = Clock(monkeypatch)
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    clock.moved = moved_before_the_files
+    write_token_and_page(state, FIRST, Clock.wall_ns(1002.5 + clock.moved))
+    clock.now, clock.moved = 5000.0, clock.moved + moved_after_the_files
+
+    def wait(management=False):
+        return unit_state.wait_ready(
+            state, management=management, after_monotonic=None, previous_token=None, timeout=0.5,
+            status_fn=lambda: unit_state.unit_status(run=lambda argv, **kwargs: completed(SHOWN)))
+
+    assert wait() == "ready" and wait(management=True) == "ready"
+
+
+@pytest.mark.parametrize("moved", [0.0, 600.0])
+def test_a_page_older_than_the_recorded_start_stays_stale_after_a_suspend(tmp_path, monkeypatch, moved):
+    clock = Clock(monkeypatch)
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    write_token_and_page(state, FIRST, Clock.wall_ns(997.5))
+    clock.now, clock.moved = 5000.0, moved
+    assert unit_state.wait_ready(
+        state, management=False, after_monotonic=None, previous_token=None, timeout=0.5,
+        status_fn=lambda: unit_state.unit_status(run=lambda argv, **kwargs: completed(SHOWN))) == "unknown"
+
+
+@pytest.mark.parametrize("printed", ["", "n/a", "Tue 2023-11-14 17:30:00 EST", "Wed 2023-11-15 07:30:00 JST",
+                                     "Tue 2023-11-14 22:30:00", "--- XXXX-XX-XX XX:XX:XX", "@1700001000"])
+def test_a_start_time_that_cannot_be_read_leaves_the_clocks_time(tmp_path, monkeypatch, printed):
+    """Another form of the wall-clock time is still an answer, and no other zone's time is taken for UTC."""
+    clock = Clock(monkeypatch)
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    shown = SHOWN.replace("Tue 2023-11-14 22:30:00 UTC", printed)
+
+    def read():
+        return unit_state.unit_status(run=lambda argv, **kwargs: completed(shown))
+
+    clock.now = 5000.0
+    assert read().start_epoch is None and unit_state.started_at(read()) == pytest.approx(1_700_001_000.5)
+    for written, outcome in ((1002.5, "ready"), (997.5, "unknown")):
+        write_token_and_page(state, FIRST, Clock.wall_ns(written))
+        assert unit_state.wait_ready(state, management=False, after_monotonic=None, previous_token=None,
+                                     timeout=0.5, status_fn=read) == outcome
+
+
+def file_server(monkeypatch, clock, behind: float):
+    """Every file synced to the state directory from now on gets the server's time, ``behind`` seconds before this host's."""
+    synced = []
+    real = os.fsync
+
+    def fsync(descriptor):
+        real(descriptor)
+        synced.append(descriptor)
+        stamp = Clock.wall_ns(clock.now + clock.moved - behind)
+        os.utime(descriptor, ns=(stamp, stamp))
+    monkeypatch.setattr(os, "fsync", fsync)
+    return synced
+
+
+@pytest.mark.parametrize(("behind", "written", "outcome"), [
+    (10.0, 1002.5, "ready"),   # by the running process, dated 992.5 for a start at 1000.5
+    (10.0, 997.5, "unknown"),  # by a process that ended before the start
+    (0.0, 997.5, "unknown"), (-30.0, 1002.5, "ready"),
+])
+def test_a_file_server_whose_clock_is_behind_does_not_age_the_running_process_files(
+        tmp_path, monkeypatch, behind, written, outcome):
+    clock = Clock(monkeypatch)
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    write_token_and_page(state, FIRST, Clock.wall_ns(written - behind))
+    clock.now = 5000.0
+    synced = file_server(monkeypatch, clock, behind)
+    for management in (False, True):
+        assert unit_state.wait_ready(state, management=management, after_monotonic=None, previous_token=None,
+                                     timeout=2.0, status_fn=lambda: status(start=1000.5)) == outcome
+    # The measuring file is gone, and there was at most one for each wait, none for files that read as new.
+    assert sorted(path.name for path in state.iterdir()) == sorted([sign_in.OWNER_FILE, sign_in.SIGN_IN_FILE])
+    assert len(synced) == (0 if written - behind >= 999.5 else 2)
+
+
+def test_a_state_directory_that_takes_no_file_leaves_the_clocks_compared_as_they_are(tmp_path, monkeypatch):
+    import tempfile
+
+    clock = Clock(monkeypatch)
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    write_token_and_page(state, FIRST, Clock.wall_ns(990.0))
+    clock.now = 5000.0
+
+    def full(**kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(tempfile, "TemporaryFile", full)
+    assert unit_state.wait_ready(state, management=False, after_monotonic=None, previous_token=None, timeout=0.5,
+                                 status_fn=lambda: status(start=1000.5)) == "unknown"
+
+
 def test_wait_ready_reports_failed_and_unknown(tmp_path, monkeypatch):
     clock = Clock(monkeypatch)
     state = tmp_path / "state"
@@ -935,6 +1141,34 @@ def exec_start(executable: str, *argv: str) -> str:
             "pid=0 ; code=(null) ; status=0/0 }")
 
 
+@pytest.mark.parametrize("argv", [
+    ["/home/worker/venv/bin/python", "/home/worker/ComfyUI/main.py"],
+    ["/srv/Worker-node/venv/bin/python3", "-u", "/srv/Worker-node/ComfyUI/main.py", "--port", "8191"],
+    ["/home/user/venv/bin/python", "/home/user/ComfyUI/main.py", "--output-directory", "/data/worker_outputs"],
+])
+def test_worker_in_a_path_or_an_argument_still_names_a_driver(argv):
+    # Only the Worker service's own command is a Worker; the word in an account, a folder or
+    # an output directory is not.
+    assert driver_service._direct_command(exec_start(*argv))[2] == argv
+    run = lambda command, **kwargs: completed(  # noqa: E731
+        "LoadState=loaded\nActiveState=inactive\n" if "--property=LoadState,ActiveState" in command
+        else f"ExecStart={exec_start(*argv)}\n")
+    port = argv[argv.index("--port") + 1] if "--port" in argv else "8188"
+    assert unit_state.driver_unit_check("comfyui-driver.service", f"http://127.0.0.1:{port}", run=run) == (
+        "ok", "", "inactive")
+
+
+@pytest.mark.parametrize("argv", [
+    ["/home/user/venv/bin/python", "-m", "dgx_monarch.cli.worker_loop", "--address", "192.0.2.10"],
+    ["/home/user/venv/bin/python3", "-S", "-P", "-s", "-B", "-m", "dgx_monarch.cli.worker_loop",
+     "--address", "192.0.2.10"],
+    ["/home/user/venv/bin/python", "/home/user/ComfyUI/main.py", "-m", "dgx_monarch.cli.worker_loop"],
+])
+def test_the_worker_service_command_is_refused_as_a_worker(argv):
+    with pytest.raises(driver_service.StudioError, match="A Worker command cannot be selected"):
+        driver_service._direct_command(exec_start(*argv))
+
+
 def test_driver_unit_check_outcomes():
     calls = []
     python = "/home/user/venv/bin/python"
@@ -985,10 +1219,17 @@ def test_driver_unit_check_outcomes():
         "no_answer", unit.NO_ANSWER, None)
 
 
-def test_driver_inspect_ignores_reverse_dependencies(tmp_path, monkeypatch):
-    """A driver unit the Studio unit wants gains WantedBy= and Before=; the adapter never reads them."""
+@pytest.mark.parametrize("folder", ["", "worker", "Spark-Worker-2"])
+def test_driver_inspect_ignores_the_wanted_by_and_before_the_studio_unit_gives_it(tmp_path, monkeypatch, folder):
+    """A driver unit the Studio unit wants gains WantedBy= and Before=; the adapter never reads those two.
+
+    The tree also sits under a folder whose name holds "worker", as an account or a checkout's
+    folder may: a word in a path makes no Worker.
+    """
     from dgx_monarch.studio.driver_service import _MARKERS, _PROPERTIES, DriverService
 
+    tmp_path = tmp_path / folder if folder else tmp_path
+    tmp_path.mkdir(exist_ok=True)
     unit_root = tmp_path / "units"
     unit_root.mkdir()
     driver_unit = unit_root / "comfyui-driver.service"
@@ -1003,7 +1244,7 @@ def test_driver_inspect_ignores_reverse_dependencies(tmp_path, monkeypatch):
     executable.write_bytes(b"fake executable never invoked")
     executable.chmod(0o755)
     service = DriverService(driver_unit.name, origin="http://127.0.0.1:8191")
-    service.owner_root = unit_root
+    service.owner_roots = (unit_root,)
     argv = [str(executable), str(source_root / "main.py"), "--listen", "127.0.0.1", "--port", "8191"]
     fields = dict.fromkeys(_PROPERTIES, "")
     fields.update(Id=driver_unit.name, LoadState="loaded", Transient="no", NeedDaemonReload="no",
@@ -1043,14 +1284,20 @@ def test_user_manager_status_journal_and_linger_keep_no_answer_apart(monkeypatch
         raise subprocess.TimeoutExpired(argv, 10)
 
     assert unit_state.user_manager(run=slow, which=which) == "no_answer"
-    shown = ("LoadState=loaded\nActiveState=active\nSubState=running\nMainPID=4242\nControlGroup=/app.slice/x\n"
-             "FragmentPath=/home/user/.config/systemd/user/dgxm-studio.service\n"
-             "ExecMainStartTimestampMonotonic=1000500000\n")
+    shown = SHOWN
     found = unit_state.unit_status(run=run_with(shown))
     assert found == unit_state.UnitStatus("loaded", "active", "running", 4242, "/app.slice/x",
-                                          "/home/user/.config/systemd/user/dgxm-studio.service", 1000500000)
+                                          "/home/user/.config/systemd/user/dgxm-studio.service", 1000500000,
+                                          1_700_001_000.0)
     assert unit_state.unit_active(found)
     assert calls[-1][0][-2:] == ["--", "dgxm-studio.service"] and calls[-1][1]["timeout"] == 10
+    # systemctl prints times in the zone of its own environment; no option gives UTC on every systemd.
+    assert calls[-1][1]["env"] == {**os.environ, "TZ": "UTC"}
+    # A unit that never started has neither time.
+    for no_time in ("", "n/a"):
+        never = shown.replace("Monotonic=1000500000", "Monotonic=0").replace("Tue 2023-11-14 22:30:00 UTC", no_time)
+        idle = unit_state.unit_status(run=run_with(never))
+        assert (idle.load_state, idle.start_monotonic_us, idle.start_epoch) == ("loaded", 0, None)
     for active, expected in (("activating", True), ("reloading", True), ("deactivating", True),
                              ("inactive", False), ("failed", False)):
         assert unit_state.unit_active(status(active)) is expected

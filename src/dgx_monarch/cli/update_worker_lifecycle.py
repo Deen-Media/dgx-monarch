@@ -7,6 +7,7 @@ from typing import Any
 from ..config import ClusterConfig
 from . import lifecycle
 from .lifecycle_generation import validate_generation
+from .lifecycle_scripts import UPDATE_START_RUN_TIMEOUT_S
 from .probe_certainty import UNKNOWN_EXIT
 from .update_types import Certainty, OperationResult, StagedRelease
 
@@ -58,6 +59,11 @@ def start_target_main(config_path: str, generation: str | None) -> int:
     if result is True:
         return 0
     return LIFECYCLE_UNKNOWN_EXIT if result is None else 1
+
+
+def start_child_timeout_s(hosts: int) -> int:
+    """How long the child that starts the Workers may run: each host's own limit in turn, and a minute for the rest."""
+    return max(180, (hosts + 1) * UPDATE_START_RUN_TIMEOUT_S)
 
 
 def start_script() -> str:

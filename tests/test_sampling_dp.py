@@ -7,6 +7,7 @@ import pytest
 import torch
 
 from dgx_monarch.actor import sampling
+from dp_noise_helpers import add_noise_modules
 
 
 class LyingTensor(torch.Tensor):
@@ -94,15 +95,14 @@ def comfy_sampling_stubs(monkeypatch):
     nested_mod.NestedTensor = NestedTensor
     comfy_mod = types.ModuleType("comfy")
     comfy_mod.__path__ = []
-    comfy_mod.sample = sample_mod
-    comfy_mod.samplers = samplers_mod
-    comfy_mod.utils = utils_mod
-    comfy_mod.nested_tensor = nested_mod
+    comfy_mod.sample, comfy_mod.samplers = sample_mod, samplers_mod
+    comfy_mod.utils, comfy_mod.nested_tensor = utils_mod, nested_mod
     monkeypatch.setitem(sys.modules, "comfy", comfy_mod)
     monkeypatch.setitem(sys.modules, "comfy.sample", sample_mod)
     monkeypatch.setitem(sys.modules, "comfy.samplers", samplers_mod)
     monkeypatch.setitem(sys.modules, "comfy.utils", utils_mod)
     monkeypatch.setitem(sys.modules, "comfy.nested_tensor", nested_mod)
+    add_noise_modules(monkeypatch, comfy_mod)
     return captured
 
 

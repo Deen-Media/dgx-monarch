@@ -67,7 +67,17 @@ published a full four-node matrix, reported and not reproduced here
 ([community results](BENCHMARKS.md#community-four-node-results-2026-10-27)).
 In short, uly2+cfg2 ran fastest for models that use CFG and uly4 for MiniMax
 H3 and LTX. `auto` refused many rows and beat the explicit layouts only on
-Ideogram4, so they advise against it at world 4. Small or fast models gained
+Ideogram4, so they advise against it at world 4. Since 1.5.0 `auto` takes uly4
+for MiniMax H3 at world 4, on community reports: their passing one-step
+checks and a later report of a latent identical to a pair's `uly2` (issue
+#188), not on runs of this project's own. It also takes uly4 at world 4,
+at any odd batch, for a render of one model whose split stream would pad, where ring would refuse
+it, on the families whose heads split four ways; a dual-model guider keeps
+uly2+ring2, since, where the route has no cfg split, it runs a second file on
+every rank, whose heads the driver does not read, and the proof covers one
+model's forward. The fold is proved on CPU and
+has not run on four machines
+([MODELS.md](MODELS.md#checking-the-four-spark-uly4-fold)). Small or fast models gained
 nothing. On Wan SCAIL2, every four-Spark layout but uly4 failed the one-step
 quality check, with no warning.
 
@@ -95,10 +105,13 @@ Spark may not make those images faster. Fleet does nothing useful on one GPU.
 **Do I have to rebuild my workflows?**
 No. Drop in **DGX Monarch Init**. Only a few nodes have a cluster version: the
 diffusion-model loader, the LoRA loader, the samplers and guiders, Model
-Sampling SD3, Skip Layer Guidance, and Basic Scheduler. CLIP, text encode,
-empty latent, VAE decode, and save stay in normal ComfyUI
+Sampling SD3, Model Sampling AuraFlow, Model Sampling Discrete,
+ModelSamplingMiniMaxH3, MiniMax H3 Context Windows, Qwen Image 2.1 Cache, Skip Layer Guidance, and Basic
+Scheduler. CLIP, text encode, empty latent, VAE decode, and save stay in normal
+ComfyUI
 ([QUICKSTART.md](QUICKSTART.md)). When you hit Queue it tells you which stock
-nodes to swap. It does not edit the graph for you. The list is [TROUBLESHOOTING.md #63](TROUBLESHOOTING.md#63-a-toast-at-queue-time-says-the-workflow-is-missing-dgx-monarch-nodes).
+nodes to swap. It does not edit the graph for you. The list is
+[TROUBLESHOOTING.md #63](TROUBLESHOOTING.md#63-a-toast-at-queue-time-says-the-workflow-is-missing-dgx-monarch-nodes).
 
 **Can I keep my other custom node packs?** Yes, as long as they are not also
 wrapping the DiT forward. If two packs patch the same attention, they can
@@ -188,13 +201,17 @@ comparison. [VALIDATION.md](VALIDATION.md) records exact matches or the measured
 difference, including NRMS where applicable.
 
 **What is the identity gate?**
-The first time you run a new model and LoRA combination, it compares reference renders
-and stores the result. A `PASS` unlocks the optimized residency, and later
-renders reuse that verdict. Anything else keeps that residency off and renders
-through the stock path where a fallback is allowed
-([TROUBLESHOOTING.md #66](TROUBLESHOOTING.md#66-the-gate-says-inconclusive-on-a-graph-with-no-lora)). Terms are in
-[CONCEPTS.md](CONCEPTS.md). If the first render is slow, or the check will not
-finish: [TROUBLESHOOTING.md #61](TROUBLESHOOTING.md#61-the-first-render-took-minutes-and-the-next-one-took-seconds).
+The first time you run a new model and LoRA combination on a normal DGX Monarch
+sampler, it compares reference renders and stores the result. A `PASS` unlocks
+the optimized residency, and later renders reuse that verdict. Anything else
+keeps that residency off and renders through the stock path where a fallback is
+allowed
+([TROUBLESHOOTING.md #66](TROUBLESHOOTING.md#66-the-gate-says-inconclusive-on-a-graph-with-no-lora)).
+The exception is a model with no LoRA that does not fit fully loaded: when you
+accept the slab residency card, that residency stays on and the verdict stays
+`INCONCLUSIVE` ([CONCEPTS.md](CONCEPTS.md), Auto-gating). If the first render is
+slow, or the check will not finish:
+[TROUBLESHOOTING.md #61](TROUBLESHOOTING.md#61-the-first-render-took-minutes-and-the-next-one-took-seconds).
 
 **Does Fleet run that check?**
 No. Fleet uses stock residency unless the exact model combination and
@@ -245,7 +262,9 @@ errors and the render ignores them; use a converted release. Row by row:
 **I have a finetune or a merge.** Init has a `family_adapter` widget for the
 case where the file header does not say what the model is. Naming the child
 family for a finetune of that child is what works; naming a parent family for
-a child model is refused, because it would compute the wrong math. A named
+a child model is refused, because it would compute the wrong math, and so is
+naming a family for another upstream model its adapter does not take, such as
+a Wan VACE file under `wan`. A named
 family declares the file's family; it neither inherits the support row's
 evidence nor enables automatic slab residency. [MODELS.md](MODELS.md) has the
 rules.
@@ -267,7 +286,17 @@ measured loader numbers are in [VALIDATION.md](VALIDATION.md).
 It retires the actor processes and the models they were holding, and the next
 render spawns fresh ones. Worker services stay up. Use it when you want that
 memory back for an LLM. It refuses while a render or a sample-result lease is
-still active, and the panel asks you to retry after the work finishes.
+still active, and the panel asks you to retry after the work finishes. When
+graphs in one session name two cluster files, two fleets are attached and each
+holds its models. One Reset stops the fleet that the panel's mesh state and
+Worker rows describe: the one with the problem, or the one attached last when
+both read alike. The button then reads "another stays attached", and a second
+Reset stops that one. If the driver recently sent a cancellation for every
+active sample, Reset can wait up to 15 seconds for their leases to retire. It
+can mention the cancellation for up to two minutes. A new render without its
+own cancellation gets the ordinary active-work refusal. A message about
+cancellation describes what the driver sent. It cannot tell you whether a
+Worker has finished stopping.
 
 ## Install and first hour
 
@@ -312,24 +341,30 @@ it through port forwarding without those protections.
 
 **License?**
 Apache-2.0 for this repo. ComfyUI is the GPL-3.0 host, xDiT and xfuser are Apache-2.0,
-Monarch is BSD-3-Clause, each installed separately. The tree vendors no
-third-party source. Two kinds of shipped file do carry third-party material:
-the wordmarks hold DejaVu glyph outlines, and the compiled Studio bundle holds
-the MIT-licensed Svelte runtime with small Vite, clsx and esm-env helpers.
-Their notices are in [THIRD-PARTY-NOTICES.txt](../THIRD-PARTY-NOTICES.txt), and
+Monarch is BSD-3-Clause, each installed separately. The tree vendors one
+third-party source file: the MIT-licensed INT8 GEMM kernel from kan11's
+gb10-comfyui-tuning, in `src/dgx_monarch/kernels/int8_gemm_triton.py`. Two
+other kinds of shipped file carry third-party material: the wordmarks hold
+DejaVu glyph outlines, and the compiled Studio bundle holds the MIT-licensed
+Svelte runtime with small Vite, clsx and esm-env helpers. Their notices are in
+[THIRD-PARTY-NOTICES.txt](../THIRD-PARTY-NOTICES.txt), and
 [LICENSE-NOTES.md](../LICENSE-NOTES.md) lists every dependency.
 
 ## When it breaks
 
 **One Spark died mid-render.**
-Once the box is back, close ComfyUI, run `dgxm restart` so both Worker
+Once the box is back, close ComfyUI, finish or stop every other render on these
+Workers, then run `dgxm restart` so both Worker
 services restart together, and start ComfyUI again ([TROUBLESHOOTING.md #2](TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach)).
-A ComfyUI process attaches again on its own only to a Worker service that came
-back within Monarch's 30 s message delivery timeout, since each start serves a
-new id (checked on the pair on 2026-10-15). A sampler render after both
-services restarted now attaches again within that render, with no Reset
-click (CPU-tested; its pair recheck is pending). A box that was down longer leaves
-the driver's channel to it closed. A dead actor process retires the
+A ComfyUI process attaches again on its own to a Worker service that came
+back within a day, since each start serves a new id and the driver's channel
+keeps reconnecting that long (checked on the pair for outages of 15 to 150 s;
+longer ones on CPU only). A sampler render after both services restarted now
+attaches again within that render, with no Reset click, and a pipelined or
+Identity Gate render refuses once with "queue again", after which the next
+render attaches (checked on the pair for a sampler and a pipelined render, on
+CPU only for Identity Gate). A box that was down longer than a
+day leaves the driver's channel to it closed. A dead actor process retires the
 whole attached mesh, and its error names the endpoint and host
 ([TROUBLESHOOTING.md #4](TROUBLESHOOTING.md#4-supervisionerror--process-exited-with-non-zero-code)). A worker exception is different: it comes back to the
 caller and leaves its actor alive.
@@ -337,7 +372,8 @@ caller and leaves its actor alive.
 **I hit Stop in ComfyUI.**
 It stops at a denoise-step boundary, not mid-kernel, and a pipeline abort
 cancels the whole queued window first. If a GPU kernel still has not come back
-after the abort deadline, close ComfyUI, then run `dgxm restart`
+after the abort deadline, close ComfyUI, finish or stop every other render on
+these Workers, then run `dgxm restart`
 ([TROUBLESHOOTING.md #2](TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach)).
 
 **It said it refused. Did it crash?**

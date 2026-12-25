@@ -76,8 +76,9 @@ def _request_process_report(source_sha):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         connection.settimeout(10)
         connection.connect(str(path))
-        credentials = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
-        if struct.unpack("3i", credentials)[1] != 0:
+        # struct ucred is a signed pid and unsigned uid and gid.
+        credentials = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("i2I"))
+        if struct.unpack("i2I", credentials)[1] != 0:
             raise ValueError("inspection peer is not root")
         connection.sendall(b"dgxm-process-inspection-v1\n")
         connection.shutdown(socket.SHUT_WR)
@@ -115,6 +116,40 @@ def _privileged_process_facts(source_sha, address="", pid=0):
     return (True if selected else None if unknown else False,
             True if actors else None if unknown else False,
             True if workers else None if unknown else False)
+
+
+def _proc_identity_bytes(entry, name):
+    # The callers skip a FileNotFoundError as a process that is gone and count
+    # any other OSError as unknown, so only a process that is gone may raise the first.
+    try:
+        raw = (entry / name).read_bytes()
+        if raw.strip(b"\0"):
+            return raw
+        tail = (entry / "stat").read_text(errors="replace").rpartition(")")[2].split()
+        if not tail:
+            raise OSError("incomplete process status")
+        if tail[0] != "Z":
+            return raw
+        tasks = sorted((entry / "task").iterdir(), key=lambda p: p.name)
+    except (FileNotFoundError, ProcessLookupError) as exc:
+        entry.stat()
+        raise OSError("incomplete process identity") from exc
+    tasks = [task for task in tasks if task.name.isdigit() and task.name != entry.name]
+    for task in tasks:
+        try:
+            value = (task / name).read_bytes()
+        except FileNotFoundError:
+            continue
+        if value and value.strip(b"\0"):
+            return value
+    if tasks:
+        raise OSError("unreadable zombie thread group")
+    return raw
+
+
+def proc_identity_reader_source() -> str:
+    """Return standalone procfs reader source that falls back to sibling threads on zombie leaders."""
+    return inspect.getsource(_proc_identity_bytes)
 
 
 def privileged_process_source(enabled: bool) -> str:

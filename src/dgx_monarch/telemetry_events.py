@@ -16,17 +16,19 @@ _PUBLIC_EVENT_FIELDS = {
     "gate": ("verdict", "origin", "run_id", "model", "loras", "max_diff"),
     "latch_release": ("cause", "hosts", "report"),
     "load": ("model", "quant", "total_s"),
-    "notice": ("phase", "note"),
+    "notice": ("phase", "note", "render_ended_at"),
     "quarantine": ("model", "lever", "origin"),
     "restart_reattach": ("outcome", "verdict", "moved", "teardown", "wall_s"),
     "swap": ("model", "from", "to", "total_s"),
     "uma_reserve_breach": ("available_gib", "reserve_gib"),
+    "vae_decode": ("family", "entry", "split", "ranks", "units", "local", "fallback", "seconds", "reason",
+                   "budget_waits"),
     "verify": ("checked", "of"),
 }
 
 
-def _event_scalar(value: object) -> object | None:
-    """Bound one browser/TUI event value to a strict JSON scalar or short list."""
+def _event_scalar(value: object, *, _allow_sequence: bool = True) -> object | None:
+    """Bound one browser/TUI event value to a strict JSON scalar or short flat list."""
     if value is None or isinstance(value, bool):
         return value
     if isinstance(value, int):
@@ -35,13 +37,12 @@ def _event_scalar(value: object) -> object | None:
         return value if math.isfinite(value) else None
     if isinstance(value, str):
         return value[:_MAX_EVENT_TEXT]
-    if isinstance(value, (list, tuple)):
+    if _allow_sequence and isinstance(value, (list, tuple)):
         out = []
         for item in value[:_MAX_EVENT_ITEMS]:
-            scalar = _event_scalar(item)
-            if isinstance(scalar, (dict, list, tuple)):
+            if isinstance(item, (dict, list, tuple, set, frozenset)):
                 continue
-            out.append(scalar)
+            out.append(_event_scalar(item, _allow_sequence=False))
         return out
     return f"<{type(value).__name__}>"
 

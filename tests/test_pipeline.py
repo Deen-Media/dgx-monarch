@@ -1003,20 +1003,217 @@ def test_pipeline_push_runs_activation_preflight(monkeypatch):
         pytest.fail(f"expected exactly one preflight call, saw {len(calls)}")
 
 
-def test_pipeline_collect_stamps_residency_memo(monkeypatch):
-    """A render completed through the pipeline stamps the residency memo as
-    run_render does, so a warm re-submit is not charged again for resident weights."""
+@pytest.mark.parametrize(("depth", "in_flight"), [(1, [0, 0, 0, 0]), (2, [0, 1, 1, 1]), (3, [0, 1, 2, 2])])
+def test_each_push_collects_down_to_the_depth_before_it_prices(monkeypatch, depth, in_flight):
+    """At depth 1 the seeds run in sequence, so no render may be in flight while the next one is priced:
+    the price could then neither unload the driver's models nor trim the Workers' caches."""
     import dgx_monarch.nodes.render_preflight as render_preflight
 
-    state = _State()
-    monkeypatch.setattr(common, "submit_render", _fake_submit(state))
-    monkeypatch.setattr(render_preflight, "_LAST_RENDERED_UNET", None)
-    model = SimpleNamespace(unet_name="scail.safetensors", mesh=None)
+    monkeypatch.setattr(common, "submit_render", _fake_submit(_State()))
+    pipe = RenderPipeline(depth=depth)
+    seen = []
+    monkeypatch.setattr(render_preflight, "activation_footprint_preflight_for_request",
+                        lambda *_args: seen.append(len(pipe._inflight)))
+    for _ in in_flight:
+        pipe.push(None, {"kind": "ksampler"}, {"samples": None}, 4.5, 10)
+    pipe.drain()
+    assert seen == in_flight
+
+
+@pytest.mark.parametrize("path", ["sequential", "pipelined"])
+def test_a_render_is_priced_with_the_levers_the_graph_asked_for(monkeypatch, path):
+    """Another combination's aborted check turned slab off; the price of this one read it so."""
+    import dgx_monarch.nodes.render_preflight as render_preflight
+    from dgx_monarch.nodes import gate_identity, gate_quarantine_scope
+
+    monkeypatch.setattr(gate_quarantine_scope, "_RECORDS", [])
+    mesh = SimpleNamespace(worker_args={"slab_weights": True}, handle=None, topology_preset="auto")
+    gate_identity.quarantine_unproven_paths(
+        SimpleNamespace(mesh=mesh, unet_name="a.safetensors", options={}, loras=()), RuntimeError("cancelled"))
+    assert mesh.worker_args["slab_weights"] is False
+
+    class Priced(Exception):
+        pass
+
+    def price(model, *_args):
+        raise Priced(model.mesh.worker_args.get("slab_weights"))
+
+    monkeypatch.setattr(render_preflight, "activation_footprint_preflight_for_request", price)
+    model = SimpleNamespace(mesh=mesh, unet_name="b.safetensors", options={}, loras=())
+    with pytest.raises(Priced, match="True"):
+        if path == "sequential":
+            common.run_render(model, {"kind": "ksampler"}, {"samples": None}, 1.0, 2)
+        else:
+            RenderPipeline(depth=1).push(model, {"kind": "ksampler"}, {"samples": None}, 1.0, 2)
+
+
+def test_overlapping_pipelined_dispatches_each_settle_only_their_own_slots(monkeypatch):
+    """Two pushes in one prompt, both out at once: the first dispatch names
+    cond A and uncond X, the second cond B. The first's collection settles only
+    the slot it still owns (uncond X), and the second's failure leaves cond in
+    doubt between A and B. The PendingRender is the real one; the submit writes
+    the residency record as render_submit does at the dispatch."""
+    from dgx_monarch import mesh_setup, telemetry
+    from dgx_monarch.nodes import residency_record
+    from dgx_monarch.nodes.pending import PendingRender
+
+    residency_record.reset()
+    monkeypatch.setattr(mesh_setup, "release_sample", lambda _future: None)
+    monkeypatch.setattr(mesh_setup, "abandon_sample", lambda _future: None)
+    monkeypatch.setattr(telemetry.render_progress, "finish", lambda *_a: None)
+    outcomes = iter([[], RuntimeError("the second render failed")])
+
+    def collect(*_a, **_k):
+        outcome = next(outcomes)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    def submit(_model, request, _latent, _cfg, _steps, seq=0, depth=1,
+               progress_on_step=None, handoff=None):
+        pending = PendingRender(
+            SimpleNamespace(collect_sample=collect), object(),
+            SimpleNamespace(__exit__=lambda *_a: None), None, {}, 1.0, f"render{seq}",
+            lambda *_a: {"seq": seq, "samples": seq})
+        pending.residency = residency_record.dispatched(
+            residency_record.render_slots(request, None))
+        if handoff is not None:
+            handoff.publish(pending)
+        return pending
+
+    monkeypatch.setattr(common, "submit_render", submit)
+    model = SimpleNamespace(unet_name="a.safetensors", mesh=None)
     monkeypatch.setattr(common, "model_for_request", lambda m, _r: m)
     monkeypatch.setattr(common, "_bind_packed_render_model", lambda m, _l, _c: (m, None))
+    monkeypatch.setattr(common, "_restore_requested_levers", lambda *_a: None)
     monkeypatch.setattr(common, "auto_gate_required", lambda *_a: False)
-    pipe = RenderPipeline(depth=1)
-    pipe.push(model, {"kind": "ksampler"}, {"samples": None}, 4.5, 10)
-    pipe.drain()
-    if render_preflight._LAST_RENDERED_UNET != "scail.safetensors":
-        pytest.fail("pipeline completion must stamp the residency memo")
+    pipe = RenderPipeline(depth=2)
+    pipe.push(model, {"kind": "ksampler", "model": {"unet_name": "a.safetensors"},
+                      "uncond_model": {"unet_name": "x.safetensors"}}, {"samples": None}, 4.5, 10)
+    pipe.push(model, {"kind": "ksampler", "model": {"unet_name": "b.safetensors"}},
+              {"samples": None}, 4.5, 10)
+    assert residency_record.held("b.safetensors") and residency_record.held("x.safetensors", "uncond")
+    with pytest.raises(RuntimeError, match="the second render failed"):
+        pipe.drain()
+    assert residency_record._SLOTS["uncond"].token is None   # settled by the first collection
+    assert residency_record.held("x.safetensors", "uncond")
+    cond = residency_record._SLOTS["cond"]
+    assert (cond.state, cond.names) == (
+        residency_record.MAY_HOLD, frozenset({"a.safetensors", "b.safetensors"}))
+    residency_record.reset()
+
+
+def test_pipeline_sampler_serializes_concurrent_progress_bar_updates(monkeypatch):
+    import sys
+    import threading
+    import types
+
+    from dgx_monarch.nodes import samplers
+
+    updates: list[tuple[int, int]] = []
+    in_update = False
+    overlapped = False
+    contended = False
+    check_lock = threading.Lock()
+    first_entered = threading.Event()
+    second_contended = threading.Event()
+    first_call_done = False
+
+    real_lock = threading.Lock
+
+    class _ContentionLock:
+        def __init__(self):
+            self._inner = real_lock()
+
+        def __enter__(self):
+            nonlocal contended
+            if not self._inner.acquire(blocking=False):
+                contended = True
+                second_contended.set()
+                self._inner.acquire()
+            return self
+
+        def __exit__(self, *_a):
+            self._inner.release()
+
+    class _CheckingBar:
+        def __init__(self, total):
+            self.total = total
+
+        def update_absolute(self, value, total):
+            nonlocal in_update, overlapped, first_call_done
+            hold_first = False
+            with check_lock:
+                if in_update:
+                    overlapped = True
+                    second_contended.set()
+                in_update = True
+                if not first_call_done and value > 4:
+                    first_call_done = True
+                    hold_first = True
+            try:
+                if hold_first:
+                    first_entered.set()
+                    # Block deterministically until sibling either contends on bar_lock or overlaps.
+                    assert second_contended.wait(timeout=2.0)
+                updates.append((value, total))
+            finally:
+                with check_lock:
+                    in_update = False
+
+    from dgx_monarch import adoption_evidence
+
+    monkeypatch.setattr(samplers, "threading", types.SimpleNamespace(Lock=_ContentionLock))
+    monkeypatch.setitem(sys.modules, "comfy.utils", types.SimpleNamespace(ProgressBar=_CheckingBar))
+    monkeypatch.setattr(adoption_evidence, "require_inactive_context", lambda *_a: None)
+    monkeypatch.setattr(samplers, "conditioning_for_wire", lambda c: c)
+    monkeypatch.setattr(samplers, "krea2_ref_preflight_summary", lambda *_a: None)
+    monkeypatch.setattr(samplers, "text_rows_equal", lambda *_a: False)
+    monkeypatch.setattr(samplers, "_restore_requested_levers", lambda *_a: None)
+    monkeypatch.setattr(samplers, "_aggregate_render_outputs", lambda outs, _label: {"samples": outs})
+    monkeypatch.setattr(samplers, "_sampler_result", lambda batched: (batched,))
+
+    gate_calls = [True, False]
+    monkeypatch.setattr(samplers, "auto_gate_required", lambda *_a: gate_calls.pop(0) if gate_calls else False)
+    monkeypatch.setattr(samplers, "run_render", lambda *_a, **_k: {"samples": "seed0"})
+
+    captured_on_step: list = []
+
+    class _FakePipe:
+        def __init__(self, depth, on_step):
+            self.depth = depth
+            self.on_step = on_step
+            self.pushed = []
+            captured_on_step.append(on_step)
+
+        def push(self, _model, request, *_a, **_k):
+            self.pushed.append(request["noise_seed"])
+
+        def drain(self):
+            def worker(idx):
+                if idx == 1:
+                    assert first_entered.wait(timeout=2.0)
+                for _ in range(4):
+                    self.on_step({"step": 1, "total": 4})
+
+            threads = [threading.Thread(target=worker, args=(i,)) for i in range(len(self.pushed))]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=5.0)
+            return [{"samples": f"seed{s}"} for s in self.pushed]
+
+    monkeypatch.setattr(samplers, "RenderPipeline", _FakePipe)
+    model = SimpleNamespace(mesh=SimpleNamespace(pipeline_depth=2))
+    samplers.DGXMonarchKSamplerPipeline().sample(
+        model=model, seeds="1,2,3", steps=4, cfg=4.0, sampler_name="euler",
+        scheduler="normal", positive=[], negative=[], latent_image={"samples": "lat"}, denoise=1.0,
+    )
+    assert contended is True
+    assert overlapped is False
+    values = [v for v, _ in updates]
+    assert values == sorted(values)
+    assert values[0] == 4
+    assert values[-1] == 12
+    assert all(total == 12 for _, total in updates)
+    assert len(updates) == 9  # 1 sequential seed + 8 concurrent steps (2 seeds * 4 steps)

@@ -3,7 +3,16 @@ from __future__ import annotations
 
 from typing import Any
 
-from .contracts import StudioError
+from .contracts import StudioError, finite
+
+# A hung gate run holds Studio's execution and operations locks for as long as
+# its timeout. One day is many times the longest gated render on record (a
+# one-rank 362-frame render: 3990.7 s, then 637.4 s of gate proof renders,
+# VALIDATION.md) and still frees the locks.
+GATE_TIMEOUT_MAX = 86400
+# A reap spares actors orphaned for less than its grace. A day is far past any
+# grace a sweep needs; a larger number would only make the reap spare everything.
+REAP_GRACE_MAX = 86400
 
 
 def field(name: str, kind: str = "STRING", **values: Any) -> dict[str, Any]:
@@ -47,15 +56,17 @@ FIELDS = {
                     field("max_events", "INT", default=4096, min=1, max=20000),
                     field("max_bytes", "INT", default=1048576, min=65536, max=8388608), field("output")],
     "diagnostics.capabilities": [],
-    "gate.last": [field("report_dir", default="~/ComfyUI/output"), field("timeout_s", "INT", default=1800, min=1)],
+    "gate.last": [field("report_dir", default="~/ComfyUI/output"),
+                  field("timeout_s", "INT", default=1800, min=1, max=GATE_TIMEOUT_MAX)],
 }
 COMMAND_FIELDS = {
     "doctor.repair": [field("receipt")],
     "workers.up": [field("no_sync", "BOOLEAN", default=False)],
     "workers.restart": [field("no_sync", "BOOLEAN", default=False)],
-    "reap.preview": [field("grace_s", "FLOAT", default=0.0, min=0)],
-    "reap.apply": [field("grace_s", "FLOAT", default=0.0, min=0)],
-    **{action: [field("report_dir", default="~/ComfyUI/output"), field("timeout_s", "INT", default=1800, min=1)]
+    "reap.preview": [field("grace_s", "FLOAT", default=0.0, min=0, max=REAP_GRACE_MAX)],
+    "reap.apply": [field("grace_s", "FLOAT", default=0.0, min=0, max=REAP_GRACE_MAX)],
+    **{action: [field("report_dir", default="~/ComfyUI/output"),
+                field("timeout_s", "INT", default=1800, min=1, max=GATE_TIMEOUT_MAX)]
        for action in ("gate.inspect", "gate.repair.preview", "gate.repair.apply")},
 }
 FIELDS.update({action: COMMAND_FIELDS[action] for action in ("gate.inspect", "gate.repair.preview", "gate.repair.apply")})
@@ -81,7 +92,7 @@ def parse(action: str, values: dict[str, Any]) -> dict[str, Any]:
             valid = type(value) is bool
         elif kind in {"INT", "FLOAT"}:
             valid = (type(value) is int if kind == "INT" else type(value) in {int, float})
-            valid = valid and math.isfinite(value) and entry.get("min", -math.inf) <= value <= entry.get("max", math.inf)
+            valid = valid and finite(value) and entry.get("min", -math.inf) <= value <= entry.get("max", math.inf)
         elif kind == "STRINGS":
             valid = isinstance(value, list) and len(value) <= 64 and all(isinstance(v, str) and len(v) <= 512 for v in value)
         elif kind == "HOSTS":

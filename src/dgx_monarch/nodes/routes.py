@@ -30,10 +30,15 @@ docs/THREAT_MODEL.md lists every route above.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import importlib
+import sys
 import threading
 import time
 from collections.abc import Mapping
 
+from .. import mesh_health, mesh_runtime, reconcile_running
+from ..constants import RECYCLE_HTTP_DEADLINE_S
 from ..log import get_logger
 from . import recycle_guard
 from .action_security import _action_request_allowed, _recycle_request_allowed
@@ -46,8 +51,8 @@ log = get_logger(__name__)
 
 # Both caches: process lifetime, unkeyed, one slot each, refreshed in place
 # past _CACHE_TTL_S and holding last-observed facts meanwhile. A failed
-# telemetry refresh marks readiness unknown. A failed worker poll serves the
-# last good rows, or a status_error row (read as unknown) when there are none.
+# telemetry refresh marks readiness unknown. A failed worker poll serves this
+# fleet's last good rows, or a status_error row (read as unknown) with none.
 # Each slot's "t" is a time.monotonic() stamp, so a wall-clock step cannot
 # stretch or cut the TTL. The 0.0 start and reset value reads as expired,
 # because the Linux monotonic clock counts from boot. The "t" inside a
@@ -68,8 +73,8 @@ _TELEMETRY_CACHE_LOCK = threading.Lock()
 _TELEMETRY_TIMEOUT_S = 30.0
 # POST /dgxm/recycle: recycle_detailed() bounds the sequential group teardown
 # and ProcMesh stop at 180 s. The other 80 s keep this HTTP deadline from
-# racing a slow but legitimate internal resolution.
-_RECYCLE_TIMEOUT_S = 260.0
+# racing a slow but legitimate internal resolution. Studio reads the same value.
+_RECYCLE_TIMEOUT_S = RECYCLE_HTTP_DEADLINE_S
 _RECYCLE_MIN_INTERVAL_S = 1.0
 _RECYCLE_RATE_LOCK = threading.Lock()
 # Process lifetime, one global write gate: reset ownership is driver-wide.
@@ -173,12 +178,10 @@ def _log_refresh_failure(exc: BaseException) -> None:
 def _workers() -> list:
     """Worker status with a single-flight, last-good-wins cache.
 
-    The telemetry and metrics routes run on the thread pool, so polls overlap
-    (panel, dgxm top, scrapers). At most one refresh is in flight; the others
-    serve the cached snapshot. A failed refresh never overwrites a good
-    snapshot: it only bumps the timestamp, so retries back off for one TTL."""
-    from ..mesh import _MESHES  # driver-local registry; read-only peek
-
+    Polls overlap on the thread pool (panel, dgxm top, scrapers). At most one refresh
+    is in flight; the others serve the cached snapshot. A failed refresh never overwrites
+    a good snapshot: it only bumps the timestamp, so retries back off for one TTL."""
+    mesh_mod = sys.modules.get("dgx_monarch.mesh") or importlib.import_module("dgx_monarch.mesh")
     with _CACHE_LOCK:
         if time.monotonic() - _CACHE["t"] < _CACHE_TTL_S or _CACHE["inflight"]:
             return _CACHE["workers"]
@@ -188,9 +191,16 @@ def _workers() -> list:
     results: list = []
     ok = True
     try:
-        handle = next(iter(_MESHES.values()), None)
+        with getattr(mesh_mod, "_MESH_LOCK", None) or contextlib.nullcontext():
+            attached = list(mesh_mod._MESHES.values())
+        handle = mesh_health.reported_handle(attached)  # the fleet the mesh row describes
+        fleet = mesh_runtime.fleet_key(handle)
+        with _CACHE_LOCK:  # one fleet's rows never stand for another's
+            _CACHE.update(fleet=fleet, workers=_CACHE["workers"] if _CACHE.get("fleet", fleet) == fleet else [])
         if handle is not None and getattr(handle, "setup_key", None) is not None:
-            results = handle.call_all("status", timeout_s=10)
+            # A poll that meets a dead fleet sets off its cleanup and returns at once.
+            with reconcile_running.caller_does_not_wait():
+                results = handle.call_all("status", timeout_s=10)
     except Exception as exc:
         ok = False
         _log_refresh_failure(exc)
@@ -218,20 +228,11 @@ def _ledger_summary() -> dict:
     try:
         import folder_paths
 
-        from ..gate_audit import audit_rows, trust_rows
+        from ..gate_contexts import ledger_summary
         from ..gate_ledger import GateLedger
 
-        entries = GateLedger(folder_paths.get_output_directory()).entries()
-        # Audit rows (waivers, capacity certificates) are evidence, never
-        # verdicts. Counting them here would show WAIVER as a gate verdict in
-        # the panel, and `dgxm top` reads the same field.
-        latest: dict = {e.get("key"): e for e in trust_rows(entries)}
-        counts: dict = {}
-        for e in latest.values():
-            counts[e.get("verdict", "?")] = counts.get(e.get("verdict", "?"), 0) + 1
-        waivers = {e.get("key"): e for e in audit_rows(entries)}
-        return {"combinations": counts, "waivers": len(waivers),
-                "latest": sorted(latest.values(), key=lambda e: e.get("time", ""))[-8:]}
+        # Verdicts per combination and context; audit rows count apart (gate_contexts).
+        return ledger_summary(GateLedger(folder_paths.get_output_directory()).entries())
     except Exception:
         return {}
 
@@ -244,9 +245,18 @@ def _with_readiness(snapshot: dict) -> dict:
 
 
 def _stale_snapshot(cached: object, marker: str) -> dict:
+    """The last payload, marked, with the mesh row read now: no handle lock, never a wait on a stop.
+
+    A poll that arrives while a refresh is in flight, or after one failed,
+    must still see the mesh as it is, or `dgxm status` and `doctor` read an old
+    row, or none at all before the first refresh ends.
+    """
+    from ..mesh_health import mesh_health_snapshot
+
     snapshot = dict(cached) if isinstance(cached, dict) else {
         "t": time.time(), "workers": []}
     snapshot["telemetry_error"] = marker
+    snapshot["mesh"] = mesh_health_snapshot()
     return _with_readiness(snapshot)
 
 
@@ -259,23 +269,28 @@ def _telemetry_uncached() -> dict:
         runtime_diagnostics,
         telemetry,
         telemetry_fleet,
+        vae_decode_telemetry,
     )
     from ..gate_ledger import comfy_commit
     from ..mesh_health import mesh_health_snapshot
     from ..monarch_capabilities import diagnostic_identity
     from ..service_observations import services
 
-    workers, status_poll = _worker_snapshot()
-    for worker in workers if isinstance(workers, list) else ():
-        if isinstance(worker, dict) and "events" in worker:
-            worker["events"] = telemetry.public_event_tail(worker.get("events"), 32)
+    raw_workers, status_poll = _worker_snapshot()
+    workers = [
+        ({**worker, "events": telemetry.public_event_tail(worker.get("events"), 32)}
+         if isinstance(worker, dict) and "events" in worker
+         else (dict(worker) if isinstance(worker, dict) else worker))
+        for worker in (raw_workers if isinstance(raw_workers, list) else ())
+    ]
     snapshot = {
         "t": time.time(),
         "comfy": comfy_commit(),
         "driver_host": telemetry.host_stats(),
-        # The Fleet block sits inside the render block it belongs to, so every
-        # reader of `render` gets the per-job rows without a second key.
-        "render": telemetry_fleet.with_fleet(telemetry.render_progress.snapshot()),
+        # The Fleet block and the last VAE decode sit inside the render block
+        # they belong to, so every reader of `render` gets them without a second key.
+        "render": vae_decode_telemetry.with_vae_decode(
+            telemetry_fleet.with_fleet(telemetry.render_progress.snapshot())),
         "events": telemetry.events_tail(64),
         "diagnostics": runtime_diagnostics.snapshot(),
         "return_ownership": return_diagnostics.driver_snapshot(),
@@ -336,6 +351,25 @@ def _telemetry() -> dict:
         return fresh
 
 
+def _with_driver_rules(payload: dict) -> dict:
+    """``payload`` with what this process's driver-only rules are doing now, for doctor's row.
+
+    Read on every request and never cached. The rest of a payload can be the
+    last good answer of a refresh that failed or is still running (it then
+    carries ``telemetry_error``), or up to a second old; a rule that has since
+    stepped aside must not be reported as on.
+    """
+    from .. import vae_decode_relief, vae_encode_item
+
+    return {**payload, "driver_rules": {"vae_encode_item": vae_encode_item.state(),
+                                        "vae_decode_relief": vae_decode_relief.state()}}
+
+
+def _telemetry_payload() -> dict:
+    """What ``/dgxm/telemetry`` answers: the cached snapshot with the live driver rules."""
+    return _with_driver_rules(_telemetry())
+
+
 async def _await_bounded(fn, timeout_s: float):
     """Run a blocking function off-loop under an HTTP response deadline.
 
@@ -367,11 +401,13 @@ def register() -> None:
     @app.routes.get("/dgxm/telemetry")
     async def dgxm_telemetry(_request):
         try:
-            data = await _await_bounded(_telemetry, _TELEMETRY_TIMEOUT_S)
+            data = await _await_bounded(_telemetry_payload, _TELEMETRY_TIMEOUT_S)
         except TimeoutError:
-            return web.json_response(
-                {"t": time.time(), "workers": [], "telemetry_error": "TimeoutError"},
-                status=503)
+            from ..mesh_health import mesh_health_snapshot  # lock-free: the mesh row stays readable
+
+            return web.json_response(_with_driver_rules(
+                {"t": time.time(), "workers": [], "telemetry_error": "TimeoutError",
+                 "mesh": mesh_health_snapshot()}), status=503)
         return web.json_response(_json_payload(data))
 
     @app.routes.post("/dgxm/recycle")
@@ -381,47 +417,24 @@ def register() -> None:
         Persistent worker services keep running; blocking work stays off-loop.
         The checks below are CSRF controls, not user authentication.
         """
-        from ..mesh import _MESH_LOCK, _MESHES
-
         allowed, detail = _recycle_request_allowed(request.headers, request.scheme)
         if not allowed:
+            log.warning("%s", detail)  # the reply's own words
             raise web.HTTPForbidden(text=detail)
         if not _begin_recycle_request():
+            detail = "another attached-mesh reset is active or just settled; wait before retrying"
+            log.warning("%s", detail)  # the reply's own words
             return web.json_response(
-                {
-                    "ok": False,
-                    "status": "rate_limited",
-                    "retryable": True,
-                    "detail": "another attached-mesh reset is active or just settled; wait before retrying",
-                },
+                {"ok": False, "status": "rate_limited", "retryable": True, "detail": detail},
                 status=429,
                 headers={"Retry-After": str(int(_RECYCLE_MIN_INTERVAL_S))},
             )
 
         def _do():
-            with _MESH_LOCK:  # snapshot under lock; recycle is idempotent anyway
-                handle = next(iter(_MESHES.values()), None)
-            if handle is None:
-                return ({
-                    "ok": False,
-                    "status": "no_live_mesh",
-                    "retryable": False,
-                    "detail": "no attached mesh to reset; worker services are unchanged",
-                }, 200)
+            # The teardown the card's Clear and retry shares (recycle_drain.py).
+            from . import recycle_drain
 
-            # Do not issue a clear_vram RPC first. recycle_detailed() takes the
-            # lifecycle lock and rejects active render/result leases before any
-            # destructive mesh action. Actor exit itself returns both loaded
-            # models and the retained allocator pool to the OS.
-            outcome = handle.recycle_detailed()
-            if outcome.ok:
-                # Proc exit invalidates worker-residency credits. Drain loader and render
-                # memos together before a new fleet can inherit them.
-                from . import recycle_drain
-
-                recycle_drain.drop_residency_memos()
-            status = 200 if outcome.ok else (409 if outcome.retryable else 503)
-            return outcome.as_dict(), status
+            return recycle_drain.recycle_attached_mesh()
 
         try:
             result, status = await _await_recycle_bounded(_do, _RECYCLE_TIMEOUT_S)

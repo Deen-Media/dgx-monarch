@@ -1,4 +1,4 @@
-"""Export logo variants from web/brand/monarch.svg.
+"""Export logo variants from web/js/brand/monarch.svg.
 
 The master SVG is editable artwork. Browser, README, desktop and card assets
 share its paths; only colors, stroke widths and the wordmark layout vary.
@@ -16,7 +16,7 @@ from fontTools.ttLib import TTFont
 from PIL import Image, ImageChops, ImageStat
 
 ROOT = Path(__file__).resolve().parents[1]
-MASTER = ROOT / "web/brand/monarch.svg"
+MASTER = ROOT / "web/js/brand/monarch.svg"
 NS = "http://www.w3.org/2000/svg"
 ET.register_namespace("", NS)
 INK = "#111318"
@@ -112,7 +112,7 @@ def outputs() -> dict[Path, bytes]:
         ("monarch-small", {"small": True}),
         ("monarch-small-dark", {"small": True, "dark": True}),
     ):
-        result[ROOT / f"web/brand/{name}.svg"] = svg(logo(**options))
+        result[ROOT / f"web/js/brand/{name}.svg"] = svg(logo(**options))
     result[ROOT / "docs/media/monarch-wordmark.svg"] = wordmark(dark=False)
     result[ROOT / "docs/media/monarch-wordmark-dark.svg"] = wordmark(dark=True)
     desktop = ET.Element(f"{{{NS}}}svg", {

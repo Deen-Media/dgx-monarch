@@ -13,7 +13,12 @@ from ..cli.gate_last import identity_gate, latest_entry, source_graph
 from .contracts import StudioError, digest
 from .management_config import absolute
 from .submission_guard import referenced_uploads, upload_view
+from .threads import blocking
 from .workflows import compile_workflow
+
+# Seams for a test's clock; production reads the real ones.
+_clock = time.monotonic
+_sleep = asyncio.sleep
 
 
 def diagnostics_plan(parameters: dict[str, Any]) -> dict[str, Any]:
@@ -26,21 +31,31 @@ def diagnostics_plan(parameters: dict[str, Any]) -> dict[str, Any]:
 
 async def diagnostics(client: Any, parameters: dict[str, Any], checkpoint: Callable[[dict], None]) -> tuple[str, dict]:
     capture = diagnostic_session.Capture(**{key: parameters[key] for key in ("duration_s", "max_events", "max_bytes")})
+    slowest = 0.0
     try:
         while not capture.done:
+            # The command line's tail rule: a fetch the time left cannot hold is not started,
+            # so a healthy capture does not end on a lost race and read as partial.
+            window = diagnostic_session.fetch_window(capture.remaining_s, slowest)
+            if window is None:
+                await _sleep(capture.remaining_s)
+                continue
+            started = _clock()
             try:
-                async with asyncio.timeout(min(2.0, capture.remaining_s)):
+                async with asyncio.timeout(window):
                     capture.ingest(await client.request("GET", "/dgxm/telemetry"))
             except (StudioError, TimeoutError):
                 capture.gap("fetch_failed")
+            slowest = max(slowest, _clock() - started)
             if not capture.done:
-                await asyncio.sleep(min(0.5, capture.remaining_s))
+                await _sleep(min(0.5, capture.remaining_s))
     except asyncio.CancelledError:
         capture.gap("interrupted")
         raise
     finally:
         checkpoint({"source": "diagnostic_session", "report": capture.report()})
-    output = capture.export(absolute(parameters["output"])) if parameters["output"] else None
+    # The capture file is written off the event loop, so Studio keeps answering while it is.
+    output = await blocking(capture.export, absolute(parameters["output"])) if parameters["output"] else None
     report = capture.report()
     return ("unknown" if report["capture"]["partial"] else "succeeded",
             {"source": "diagnostic_session", "report": report, "output": str(output) if output else None})

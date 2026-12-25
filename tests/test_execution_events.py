@@ -209,7 +209,7 @@ def test_real_fleet_collection_emits_each_settled_item_once(journal, monkeypatch
     from dgx_monarch.nodes import fleet
     from dgx_monarch.nodes.fleet_cleanup import _FleetPending
     journal.read()
-    items = [_FleetPending(index, object(), object(), render_id=f"r{index}", rank=index,
+    items = [_FleetPending(index, object(), SimpleNamespace(), render_id=f"r{index}", rank=index,
                            _execution_scope=events.Scope("p", "n", 0, f"r{index}", index)) for index in range(2)]
     monkeypatch.setattr(fleet, "read_latent_result", lambda *_args: "validated-latent")
     monkeypatch.setattr(fleet, "_retire_fleet_audit", lambda *_args: None)
@@ -222,3 +222,98 @@ def test_real_fleet_collection_emits_each_settled_item_once(journal, monkeypatch
     assert results == ["validated-latent", "validated-latent"]
     completed = [row for row in journal.read()["events"] if row["kind"] == "fleet_item_completed"]
     assert [(row["render_id"], row["fleet_index"]) for row in completed] == [("r0", 0), ("r1", 1)]
+
+
+def test_execution_events_route_runs_journal_read_off_event_loop(journal, monkeypatch):
+    import asyncio
+
+    from dgx_monarch.nodes import execution_event_routes
+
+    handlers: dict = {}
+
+    class _Routes:
+        def get(self, path):
+            def deco(fn):
+                handlers[path] = fn
+                return fn
+            return deco
+
+    class _Web:
+        @staticmethod
+        def json_response(payload, status=200):
+            return status, payload
+
+    execution_event_routes.register(SimpleNamespace(routes=_Routes()), _Web)
+    handler = handlers["/dgxm/execution-events"]
+
+    entered = threading.Event()
+    release = threading.Event()
+    released_in_time: list[bool] = []
+    real_read = journal.read
+
+    def blocking_read(after=0, producer=None):
+        entered.set()
+        ok = release.wait(timeout=1.0)
+        released_in_time.append(ok)
+        assert ok, "journal read blocked the event loop until timeout"
+        return real_read(after, producer)
+
+    monkeypatch.setattr(execution_event_routes, "journal", SimpleNamespace(read=blocking_read))
+    journal.read()
+    # Emit 130 events (> 128 per-page cap) to exercise real multi-page pagination.
+    for idx in range(1, 131):
+        events.emit(events.Scope("p", "n", None, "r"), "worker_results", value=idx)
+
+    async def exercise():
+        req = SimpleNamespace(query={"after": "0", "producer": "old-prod"})
+        task = asyncio.create_task(handler(req))
+        while not entered.is_set():
+            await asyncio.sleep(0.005)
+        # Another coroutine on the same event loop must make progress while read is blocked.
+        progressed = False
+
+        async def peer():
+            nonlocal progressed
+            await asyncio.sleep(0)
+            progressed = True
+
+        await peer()
+        assert progressed is True
+        release.set()
+        status, body = await task
+        assert released_in_time == [True]
+        assert status == 200
+        assert body["producer_changed"] is True
+        assert body["more"] is True
+        assert body["next_sequence"] == 128
+        assert [row["sequence"] for row in body["events"]] == list(range(1, 129))
+        prod = body["producer_id"]
+
+        # Next page uses returned next_sequence with matching producer to drain the remainder.
+        status2, body2 = await handler(
+            SimpleNamespace(query={"after": str(body["next_sequence"]), "producer": prod}))
+        assert status2 == 200
+        assert body2["producer_changed"] is False
+        assert body2["more"] is False
+        assert body2["next_sequence"] == 130
+        assert [row["sequence"] for row in body2["events"]] == [129, 130]
+
+        # Invalid cursor returns 400.
+        bad_status, _ = await handler(SimpleNamespace(query={"after": "nope"}))
+        assert bad_status == 400
+
+        # A read exceeding the bounded deadline returns 503.
+        stall = threading.Event()
+        monkeypatch.setattr(execution_event_routes, "_READ_TIMEOUT_S", 0.03)
+        monkeypatch.setattr(
+            execution_event_routes, "journal",
+            SimpleNamespace(read=lambda *_a: (stall.wait(timeout=2.0), {"events": []})[1]),
+        )
+        try:
+            to_status, to_body = await handler(SimpleNamespace(query={"after": "0"}))
+            assert to_status == 503
+            assert "timed out" in to_body["error"]
+        finally:
+            stall.set()
+
+    asyncio.run(exercise())

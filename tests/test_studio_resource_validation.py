@@ -119,6 +119,136 @@ def test_packaged_check_refuses_every_drift_by_name(package, kind, message):
         check_packaged_studio_resources(package)
 
 
+def test_a_resource_that_grows_while_it_is_read_is_refused_at_once(package, monkeypatch):
+    """The read stops at the size fstat gave, not after reading whatever comes."""
+    real_read, calls = os.read, []
+
+    def growing(descriptor, size):
+        calls.append(size)
+        return b"x" * size if len(calls) <= 40 else real_read(descriptor, size)
+
+    monkeypatch.setattr(os, "read", growing)
+    with pytest.raises(RuntimeError, match="changed during validation"):
+        validate_studio_resources(str(package))
+    assert len(calls) <= 2
+
+
+def test_packaged_check_reads_no_resource_past_its_cap(package, monkeypatch):
+    import dgx_monarch.studio_resource_validation as validation
+
+    monkeypatch.setattr(validation, "_RESOURCE_BYTES", 16)
+    with pytest.raises(RuntimeError, match="larger than 16 bytes"):
+        check_packaged_studio_resources(package)
+
+
+def test_packaged_check_caps_manifest_before_parse_and_stops_on_growth(package, monkeypatch):
+    import ast
+
+    import dgx_monarch.studio_resource_validation as validation
+
+    parsed: list[str] = []
+    real_parse = ast.parse
+
+    def spy_parse(source, *args, **kwargs):
+        parsed.append(source)
+        return real_parse(source, *args, **kwargs)
+
+    monkeypatch.setattr(ast, "parse", spy_parse)
+
+    # 1. Oversized manifest on disk is refused before ast.parse runs.
+    monkeypatch.setattr(validation, "_MANIFEST_BYTES", 32)
+    with pytest.raises(RuntimeError, match=re.escape("studio/resource_hashes.py is larger than 32 bytes")):
+        check_packaged_studio_resources(package)
+    assert not parsed
+
+    # 2. A Traversable manifest stream that keeps growing stops at the cap without parsing.
+    monkeypatch.setattr(validation, "_MANIFEST_BYTES", 64)
+    reads: list[int] = []
+
+    class GrowingStream:
+        def read(self, size: int = -1) -> bytes:
+            reads.append(size)
+            return b"#" * (size if size > 0 else 65536)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+    class GrowingManifest:
+        def is_file(self) -> bool:
+            return True
+
+        def open(self, mode: str = "rb"):
+            assert mode == "rb"
+            return GrowingStream()
+
+    class FakeRoot:
+        def joinpath(self, *parts: str):
+            if parts == ("studio", "resource_hashes.py"):
+                return GrowingManifest()
+            return package.joinpath(*parts)
+
+    with pytest.raises(RuntimeError, match=re.escape("studio/resource_hashes.py is larger than 64 bytes")):
+        check_packaged_studio_resources(FakeRoot())
+    assert not parsed
+    assert len(reads) <= 2 and all(0 < size <= 65 for size in reads)
+
+    # 3. A real manifest file that grows beyond its initial fstat size during read is refused before parse.
+    monkeypatch.setattr(validation, "_MANIFEST_BYTES", 1024 * 1024)
+    manifest_path = package / "studio/resource_hashes.py"
+    original_manifest = manifest_path.read_bytes()
+    real_open = Path.open
+    grew = False
+
+    class GrowingFileHandle:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def fileno(self) -> int:
+            return self._inner.fileno()
+
+        def read(self, size: int = -1) -> bytes:
+            nonlocal grew
+            data = self._inner.read(size)
+            if not grew:
+                grew = True
+                with real_open(manifest_path, "ab") as appender:
+                    appender.write(b"\n# grew-during-read\n")
+            return data
+
+        def __enter__(self):
+            self._inner.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self._inner.__exit__(*exc)
+
+    def patched_open(self, mode="r", *args, **kwargs):
+        handle = real_open(self, mode, *args, **kwargs)
+        if self == manifest_path and mode == "rb":
+            return GrowingFileHandle(handle)
+        return handle
+
+    monkeypatch.setattr(Path, "open", patched_open)
+    try:
+        with pytest.raises(RuntimeError, match=re.escape("studio/resource_hashes.py changed during validation")):
+            check_packaged_studio_resources(package)
+        assert not parsed
+    finally:
+        monkeypatch.setattr(Path, "open", real_open)
+        manifest_path.write_bytes(original_manifest)
+
+    # 4. A non-manifest resource still hits _RESOURCE_BYTES after the manifest parses cleanly.
+    monkeypatch.setattr(validation, "_MANIFEST_BYTES", 1024 * 1024)
+    monkeypatch.setattr(validation, "_RESOURCE_BYTES", 2048)
+    assert len(original_manifest) < 2048
+    with pytest.raises(RuntimeError, match=r"studio/(?:data|static)/.*larger than 2048 bytes"):
+        check_packaged_studio_resources(package)
+    assert len(parsed) == 1
+
+
 def test_packaged_check_never_executes_the_manifest(package, tmp_path):
     sentinel = tmp_path / "executed"
     (package / "studio/resource_hashes.py").write_text(f"RESOURCE_SHA256 = __import__('pathlib').Path({str(sentinel)!r}).touch()\n")

@@ -6,6 +6,8 @@ import os
 import threading
 from collections.abc import Iterable
 
+from .safetensors_header import open_regular_file
+
 _ARTIFACT_CACHE: dict[tuple, str] = {}
 _ARTIFACT_CACHE_LOCK = threading.Lock()
 _ARTIFACT_CACHE_LIMIT = 128
@@ -17,6 +19,35 @@ def _artifact_stat_key(path: str, stat: os.stat_result) -> tuple:
         os.path.realpath(path), stat.st_dev, stat.st_ino, stat.st_size,
         stat.st_mtime_ns, stat.st_ctime_ns,
     )
+
+
+def opened_stat_keys(paths: Iterable[str | None]) -> tuple:
+    """Each file's stat key as a load is about to open it; None for a file it cannot stat.
+
+    A resident keeps these (actor/stored_model.py), so resident-adoption evidence
+    binds the file it hashes to the one the load opened by identity, not by clock.
+    """
+    keys: list[tuple | None] = []
+    for path in paths:
+        try:
+            keys.append(None if path is None else _artifact_stat_key(path, os.stat(path)))
+        except (OSError, TypeError, ValueError):
+            keys.append(None)
+    return tuple(keys)
+
+
+def stable_stat_record(value: os.stat_result) -> dict[str, int]:
+    """The stat fields that must not move while a file is hashed (adoption_evidence)."""
+    return {
+        "dev": int(value.st_dev),
+        "ino": int(value.st_ino),
+        "mode": int(value.st_mode),
+        "nlink": int(value.st_nlink),
+        "uid": int(value.st_uid),
+        "size": int(value.st_size),
+        "mtime_ns": int(value.st_mtime_ns),
+        "ctime_ns": int(value.st_ctime_ns),
+    }
 
 
 def _sample_offsets(size: int) -> tuple[int, int, int]:
@@ -76,12 +107,17 @@ def refuse_unresolved(labelled: Iterable[tuple[str, str]]) -> None:
 
 def artifact_signature(path: str) -> str:
     """Return a stable start/middle/end fingerprint with at most 3 MiB I/O."""
+    return capture_signature(path)[0]
+
+
+def capture_signature(path: str) -> tuple[str, tuple | None]:
+    """Return the bounded signature and its checked local descriptor identity together."""
     for _attempt in range(2):
         fd = None
         offsets: tuple[int, ...] = ()
         size = 0
         try:
-            fd = os.open(path, os.O_RDONLY)
+            fd = open_regular_file(path)  # a FIFO reads "unreadable", never blocks
             before = os.fstat(fd)
             size = before.st_size
             key = _artifact_stat_key(path, before)
@@ -94,7 +130,7 @@ def artifact_signature(path: str) -> str:
                 after_path = os.stat(path)
                 if (_artifact_stat_key(path, after_fd) == key
                         and _artifact_stat_key(path, after_path) == key):
-                    return cached
+                    return cached, key
                 continue
 
             offsets = _sample_offsets(size)
@@ -112,8 +148,11 @@ def artifact_signature(path: str) -> str:
 
             after_fd = os.fstat(fd)
             after_path = os.stat(path)
+            if (_artifact_stat_key(path, after_fd) != key
+                    or _artifact_stat_key(path, after_path) != key):
+                continue
         except OSError:
-            return "unreadable"
+            return "unreadable", None
         finally:
             if fd is not None:
                 _advise_sampled_ranges_dontneed(fd, offsets, size)
@@ -121,14 +160,11 @@ def artifact_signature(path: str) -> str:
                     os.close(fd)
                 except OSError:
                     pass
-        if (_artifact_stat_key(path, after_fd) != key
-                or _artifact_stat_key(path, after_path) != key):
-            continue
 
         value = digest.hexdigest()[:24]
         with _ARTIFACT_CACHE_LOCK:
             _ARTIFACT_CACHE[key] = value
             while len(_ARTIFACT_CACHE) > _ARTIFACT_CACHE_LIMIT:
                 _ARTIFACT_CACHE.pop(next(iter(_ARTIFACT_CACHE)))
-        return value
-    return "unstable"
+        return value, key
+    return "unstable", None

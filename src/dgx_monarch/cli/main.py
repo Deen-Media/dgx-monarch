@@ -5,6 +5,7 @@ stage: install, then setup, then doctor.
 """
 from __future__ import annotations
 
+import math
 import sys
 from pathlib import Path
 
@@ -25,15 +26,23 @@ from . import (
     legacy_init,
     legacy_update,
     lifecycle,
+    loopback_http,
     mesh_health_row,
     pincheck,
     probe_certainty,
 )
 from . import doctor as doctor_mod
+from .ask import ask
 from .config_removal import remove_exact_config
 from .setup_config_io import read_snapshot
 from .setup_config_lock import SetupConfigLock, SetupConfigLockUnavailable
 from .update_types import DEFAULT_TARGET
+
+# A day: many times the longest gated render on record, and far past any grace
+# a sweep needs. A larger value would only hold the gate's wait, or make a reap
+# spare everything. Studio bounds the same two fields at the same day.
+GATE_TIMEOUT_MAX_S = 86400
+REAP_GRACE_MAX_S = 86400
 
 
 def _load_config(args) -> ClusterConfig | None:
@@ -70,6 +79,9 @@ def cmd_version(_args) -> int:
 def cmd_diagnostics(args) -> int:
     from .diagnostics_command import run
 
+    # The same HOST:PORT rule as gate, top and update, port included.
+    if getattr(args, "host", None) is not None and not _host_ok(args.host):
+        return 2
     return run(args, resolve_host=_resolve_driver_host)
 
 
@@ -108,17 +120,22 @@ def cmd_setup(args) -> int:
     return run(args)
 
 
+def _lifecycle_exit(result: bool | None) -> int:
+    """The exit code of a Worker operation; None, an unconfirmed outcome, is never a plain failure."""
+    return 0 if result is True else (probe_certainty.UNKNOWN_EXIT if result is None else 1)
+
+
 def cmd_up(args) -> int:
     config = _require_config(args)
     # Run the start refusals that need no host before the pin probe, which reaches every host.
     if not lifecycle.start_preflight(config):
         return 1
     pincheck.warn_on_pin_mismatch(config, TORCHMONARCH_PIN)
-    return 0 if lifecycle.up(config, sync=not args.no_sync) else 1
+    return _lifecycle_exit(lifecycle.up(config, sync=not args.no_sync))
 
 
 def cmd_down(args) -> int:
-    return 0 if lifecycle.down(_require_config(args)) else 1
+    return _lifecycle_exit(lifecycle.down(_require_config(args)))
 
 
 def cmd_restart(args) -> int:
@@ -126,7 +143,7 @@ def cmd_restart(args) -> int:
     if not lifecycle.start_preflight(config):
         return 1
     pincheck.warn_on_pin_mismatch(config, TORCHMONARCH_PIN)
-    return 0 if lifecycle.restart(config, sync=not args.no_sync) else 1
+    return _lifecycle_exit(lifecycle.restart(config, sync=not args.no_sync))
 
 
 def cmd_reap(args) -> int:
@@ -136,17 +153,22 @@ def cmd_reap(args) -> int:
     ComfyUI process itself, so it has no hosts for `down` or `up` to iterate
     and this is its only sweep.
     """
+    if not (math.isfinite(args.grace) and 0 <= args.grace <= REAP_GRACE_MAX_S):
+        print(f"error: --grace must be between 0 and {REAP_GRACE_MAX_S} seconds (a day)",
+              file=sys.stderr)
+        return 2
     ok = actor_sweep.reap_command(
         _load_config(args), dry_run=args.dry_run, grace_s=args.grace)
     return 0 if ok else 1
 
 
 def cmd_status(args) -> int:
-    rows, mesh_block = mesh_health_row.status_report(
-        _require_config(args), as_json=args.json
-    )
-    bad = [r for r in rows if r["loop"] == "stopped" or r["port"] == "closed"]
-    if bad or mesh_health_row.doctor_verdict(mesh_block)[0] == "fail":
+    config = _require_config(args)
+    rows, mesh_block = mesh_health_row.status_report(config, as_json=args.json)
+    # A port another process holds is a Worker that cannot serve, and no row
+    # at all for a configured host is a refused status (another account's entry).
+    bad = [r for r in rows if r["loop"] == "stopped" or r["port"] in ("closed", "foreign")]
+    if bad or (config.hosts and not rows) or mesh_health_row.doctor_verdict(mesh_block)[0] == "fail":
         return 1
     # Exit 0 requires an observed, healthy mesh. Missing ComfyUI or unreadable
     # loop/port state gets a separate unknown code, not a stopped or failed verdict.
@@ -160,27 +182,24 @@ def _cmd_gate_impl(args) -> int:
     pull it from /history, swap the sampler for the Identity Gate node in the
     API copy, queue, and report the verdict."""
     import json
-    import time
     import urllib.request
     import uuid
 
-    action = getattr(
-        args,
-        "gate_action",
-        "list" if getattr(args, "list", False) else "last",
-    )
+    action = getattr(args, "gate_action", "list" if getattr(args, "list", False) else "last")
     if action == "list":  # disk-only: no driver, no probe
         from ..gate_audit import trust_rows
+        from ..gate_contexts import context_label, latest_by_context
         from ..gate_ledger import GateLedger
 
-        entries = trust_rows(GateLedger(args.report_dir).entries())
-        latest = {e.get("key"): e for e in entries}
+        # One line per combination and context: a verdict holds in the context it was read in.
+        latest = latest_by_context(trust_rows(GateLedger(args.report_dir).entries()))
         if not latest:
             print(f"no gate verdicts recorded yet ({args.report_dir})")
             return 0
-        for e in latest.values():
+        for (_key, context), e in latest.items():
             print(f"{e.get('verdict', '?'):12s} {e.get('model', '?'):45s} "
-                  f"loras={e.get('loras', '?')} comfy={e.get('comfy', '?')} {e.get('time', '')}")
+                  f"loras={e.get('loras', '?')} comfy={e.get('comfy', '?')} {e.get('time', '')} "
+                  f"[{context_label(context)}]")
         return 0
 
     if getattr(args, "apply", False) and action != "repair":
@@ -192,10 +211,13 @@ def _cmd_gate_impl(args) -> int:
         return gate_repair.repair(
             args.report_dir, apply=getattr(args, "apply", False))
 
+    def fetch(target, timeout: float, whole: float = args.timeout):
+        # ``timeout`` ends a silent driver, ``whole`` a reply in slow pieces.
+        return loopback_http.read_json(target, timeout=timeout, whole=max(timeout, whole))
+
     args.host = _resolve_driver_host(args.host)
     base = f"http://{args.host}"
-    newest = gate_last.latest_entry(
-        json.load(urllib.request.urlopen(f"{base}/history?max_items=1", timeout=15)))
+    newest = gate_last.latest_entry(fetch(f"{base}/history?max_items=1", 15))
     if newest is None:
         print("nothing in ComfyUI history; render your workflow once, then re-run")
         return 2
@@ -207,18 +229,13 @@ def _cmd_gate_impl(args) -> int:
     _, prompt = built
     req = urllib.request.Request(f"{base}/prompt", data=json.dumps({"prompt": prompt}).encode(),
                                  headers={"Content-Type": "application/json"})
-    pid = json.load(urllib.request.urlopen(req, timeout=60))["prompt_id"]
+    pid = fetch(req, 60)["prompt_id"]
     print(f"gating the last prompt (id {pid}) ...")
-    deadline = time.time() + args.timeout
-    while time.time() < deadline:
-        h = json.load(urllib.request.urlopen(f"{base}/history/{pid}", timeout=15))
-        if h:
-            ok = h[pid].get("status", {}).get("status_str") == "success"
-            break
-        time.sleep(3)
-    else:
+    h = gate_last.wait_for_run(lambda left: fetch(f"{base}/history/{pid}", min(15.0, left), left), args.timeout)
+    if h is None:
         print("gate timed out; check the driver log, or raise --timeout")
         return 2
+    ok = h[pid].get("status", {}).get("status_str") == "success"
     report = _find_gate_report(args.report_dir, run_id)
     if not ok or report is None:
         print("gate run failed; check the driver log")
@@ -232,15 +249,20 @@ def _cmd_gate_impl(args) -> int:
 def cmd_gate(args) -> int:
     """Run `dgxm gate`; a driver or network failure, or a JSON, key, type or value
     error in a response, prints one error and returns 2."""
+    import http.client
     import json
     import urllib.error
 
-    if args.timeout <= 0:
-        print("error: --timeout must be greater than zero", file=sys.stderr)
+    if not 1 <= args.timeout <= GATE_TIMEOUT_MAX_S:
+        print(f"error: --timeout must be between 1 and {GATE_TIMEOUT_MAX_S} seconds (a day)",
+              file=sys.stderr)
+        return 2
+    if args.host is not None and not _host_ok(args.host):
         return 2
     try:
         return _cmd_gate_impl(args)
-    except (OSError, urllib.error.URLError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+    except (OSError, urllib.error.URLError, http.client.HTTPException, json.JSONDecodeError,
+            KeyError, TypeError, ValueError) as exc:
         print(f"gate could not reach ComfyUI, or could not read its response or the gate ledger: {exc}",
               file=sys.stderr)
         return 2
@@ -251,29 +273,41 @@ _find_gate_report = gate_last.find_gate_report
 _prompt_input = gate_last.prompt_input
 
 
+def _host_ok(host: str) -> bool:
+    """Print the refusal and return False for an explicit --host that is not HOST:PORT."""
+    try:
+        comfy_ports.checked_host(host)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return False
+    return True
+
+
 def _resolve_driver_host(host: str | None) -> str:
     """Return an explicit host as given; otherwise ask the shared schema-confirming local-driver probe."""
-    if host:
-        return host
-    return comfy_ports.resolve_driver_host(host, doctor_mod._find_comfy_ports())
+    return host or comfy_ports.resolve_driver_host(None, doctor_mod._find_comfy_ports())
 
 
 def _driver_probe(host: str | None = None) -> tuple[str | None, bool]:
     """The driver that has this node pack loaded, and True when a driver confirmed or every candidate answered.
 
-    An explicit host is checked first, but never suppresses local discovery:
-    otherwise ``dgxm update --host <stopped-instance>`` could miss a different
-    live driver that will retain the old modules. The second value keeps a
-    probe that never answered apart from one that answered "no driver", which
-    is the difference between an idle box and an unknown one.
+    An explicit host is checked first, but never suppresses local discovery: otherwise ``dgxm update
+    --host <stopped-instance>`` could miss a different live driver that will retain the old modules.
+    The second value keeps a box whose probe never answered apart from an idle one.
     """
-    return comfy_ports.driver_probe(host, doctor_mod._find_comfy_ports())
+    addresses = doctor_mod._find_comfy_ports()
+    if not host and (gap := comfy_ports.scan_gap(addresses)):
+        print(f"note: {gap}, so this check can miss a ComfyUI that uses another port than 8188 or 8191. "
+              "Run this again with --host and the address it uses, whether it runs or is stopped", file=sys.stderr)
+    return comfy_ports.driver_probe(host, addresses)
 
 
 def cmd_top(args) -> int:
     """Live cluster dashboard (read-only; HTTP + sysfs, never a mesh client)."""
     if not poll_interval_is_valid(args.interval):
         print("error: --interval must be between 0.1 and 3600 seconds", file=sys.stderr)
+        return 2
+    if args.host is not None and not _host_ok(args.host):
         return 2
     try:
         from ..tui.app import run
@@ -296,10 +330,13 @@ def cmd_top(args) -> int:
 
 
 def cmd_install_service(args) -> int:
-    return 0 if lifecycle.install_systemd(_require_config(args)) else 1
+    return _lifecycle_exit(lifecycle.install_systemd(_require_config(args)))
 
 
 def cmd_update(args) -> int:
+    # The same HOST:PORT as gate and top; checked before any config or host is touched.
+    if getattr(args, "host", None) is not None and not _host_ok(args.host):
+        return 2
     if getattr(args, "verify", False):
         from .update_command import run_verified_update
 
@@ -331,7 +368,7 @@ def cmd_uninstall(args) -> int:
             return 1
     config = _load_config(args)
     acted = config is not None and bool(config.hosts)
-    ok = True
+    ok: bool | None = True
     if config is not None and config.hosts and config.source:
         source = Path(config.source).expanduser().absolute()
         try:
@@ -354,28 +391,43 @@ def cmd_uninstall(args) -> int:
     elif ok:
         print("worker services and units removed. The node pack, venvs and models were left alone;")
         print("remove the custom_nodes/dgx-monarch checkout to finish uninstalling.")
+    elif ok is None:
+        print(
+            "uninstall outcome unknown: a host did not answer or did not confirm its Worker stop or unit "
+            "removal, so the config was kept; review the lines above, then run dgxm uninstall again once that "
+            "host answers.",
+            file=sys.stderr,
+        )
     else:
         print(
             "uninstall incomplete: a worker service, unit or the config file could not be removed; "
             "review the errors above and retry.",
             file=sys.stderr,
         )
-    return 0 if ok else 1
+    return _lifecycle_exit(ok)
 
 
-def _uninstall_cluster(config, source, snapshot) -> bool:
-    """Refuse a foreign unit first, then remove services and the bound config.
+def _uninstall_cluster(config, source, snapshot) -> bool | None:
+    """Refuse on every host first, then remove services and the bound config.
 
-    The ownership refusal has to come before `down`, or the worker is already
-    stopped and the generation record already cleared when it fires.
+    The check of the units has to come before `down`, or a worker is already
+    stopped and its generation record already cleared when it refuses. None means
+    a host did not answer that check, or a stop or a removal was not confirmed.
     """
-    if not lifecycle.units_are_removable(config):
-        return False
-    if lifecycle.down(config) is not True:
-        return False
+    removable = lifecycle.units_are_removable(config)
+    if removable is not True:
+        return removable
+    stopped = lifecycle.down(config)
+    if stopped is not True:
+        return stopped
     ok = lifecycle.uninstall_systemd(config)
     if ok and source is not None and snapshot is not None:
-        if input(f"remove {source}? [y/N] ").strip().lower() == "y" and not remove_exact_config(snapshot):
+        try:
+            answer = ask(f"remove {source}? [y/N] ")
+        except EOFError:
+            print(f"\n{source} was kept: no answer could be read")
+            return ok
+        if answer.strip().lower() == "y" and not remove_exact_config(snapshot):
             print("could not remove the config: it changed after it was read, or its removal failed "
                   "or could not be verified", file=sys.stderr)
             return False
@@ -433,7 +485,13 @@ def main(argv: list[str] | None = None) -> int:
         "studio": cmd_studio,
     })
     args = parser.parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except KeyboardInterrupt:
+        print("\ninterrupted before it finished; if it was changing something, its last step may be half done, "
+              "and dgxm status shows which Workers run", file=sys.stderr)
+        sys.excepthook = lambda *_error: None  # no stack; Python still ends by SIGINT, which callers look for
+        raise
 
 
 if __name__ == "__main__":

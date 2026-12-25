@@ -136,6 +136,11 @@ def _latch_or_retire_failed_cleanup(
             break
     retired = False
     if not latched:
+        # A fleet retired here holds no model the next render may credit: its
+        # checks run before ensure_live starts the replacement. Never raises.
+        from .. import residency_doors
+
+        residency_doors.announce(residency_doors.UNLOADED, handle)
         for attempt in range(2):
             try:
                 handle.defunct = True
@@ -214,7 +219,10 @@ def cleanup_aborted_fsdp_proof(
             safe_note(primary, "FSDP Gate cleanup logging failed", log_exc)
         return False
     try:
-        responses = handle.call_all("unload", timeout_s=timeout_s)
+        from . import pending_load_relief
+
+        # Nothing placed survives this cleanup, and nothing is credited where it raises.
+        responses = pending_load_relief.all_ranks_unload(handle, timeout_s=timeout_s)
         world = getattr(handle, "world", None)
         if (
             type(world) is not int
@@ -357,6 +365,10 @@ def establish(raw_cycle: list, handle) -> FsdpReloadProof:
         or any(value != families[0] for value in families)
     ):
         reasons.add("FSDP reload cycle family evidence is missing or drifted")
+    # Every rank loads one verified file, so one checkpoint kind on every rank.
+    kinds = [row.get("quant") for row in cycle]
+    if not kinds or any(type(value) is not str or value != kinds[0] for value in kinds):
+        reasons.add("FSDP reload cycle checkpoint kind is missing or drifted across ranks")
 
     profiles = [row.get("live_dtype_profile") for row in cycle]
     if (
@@ -435,6 +447,8 @@ def establish(raw_cycle: list, handle) -> FsdpReloadProof:
             reasons.add(
                 "FSDP reload cycle lacks a freshly loaded, ready shard set of an admitted checkpoint kind"
             )
+        if baseline_quant != quant:  # one file, so one kind; the profile check below reads quant
+            reasons.add("FSDP baseline and reload name different checkpoint kinds")
         count = row.get("auxiliary_parameter_count")
         size = row.get("auxiliary_parameter_bytes")
         baseline_count = row.get("baseline_auxiliary_parameter_count")

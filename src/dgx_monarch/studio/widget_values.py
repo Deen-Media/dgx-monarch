@@ -15,6 +15,7 @@ import copy
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from .. import stock_widget_drift
 from .workflows import SCALAR_TYPES, WorkflowError
 
 DYNAMIC_COMBO = "COMFY_DYNAMICCOMBO_V3"
@@ -22,6 +23,7 @@ AUTOGROW = "COMFY_AUTOGROW_V3"
 MATCH_TYPE = "COMFY_MATCHTYPE_V3"
 ANY_TYPE = "*"
 CONTROL_VALUES = frozenset({"fixed", "increment", "decrement", "randomize"})
+_COMBO_CONTROL_VALUES = CONTROL_VALUES | {"increment-wrap"}
 _UNSUPPORTED_DYNAMIC = frozenset({"COMFY_DYNAMICSLOT_V3", "COMFY_DYNAMICGROUP_V3"})
 _MAX_DEPTH = 32
 MISSING: Any = object()
@@ -207,6 +209,34 @@ def _is_widget(spec: Any) -> bool:
     return schema["type"] in SCALAR_TYPES and not _options(spec).get("forceInput")
 
 
+def _is_combo(spec: Any) -> bool:
+    return (isinstance(spec[0], list) or spec[0] == "COMBO") and not _options(spec).get("multiselect")
+
+
+def _after_control(saved: list[Any], position: int, *, combo: bool) -> int:
+    """Return the slot after a widget's UI-only control, or ``position`` when none is saved there.
+
+    The frontend adds the control after the value. A combo's control also offers
+    increment-wrap, and a text that filters its choices follows it.
+    """
+    if position < len(saved) and isinstance(saved[position], str):
+        if saved[position] in (_COMBO_CONTROL_VALUES if combo else CONTROL_VALUES):
+            position += 1
+            if combo and position < len(saved) and isinstance(saved[position], str):
+                position += 1
+    return position
+
+
+def saved_primitive(node: Mapping[str, Any]) -> Any:
+    """Return a PrimitiveNode's saved value; only its control and a combo's filter may follow it."""
+    saved = node.get("widgets_values", [])
+    if not isinstance(saved, list) or not saved:
+        raise WorkflowError("Unsupported primitive serialization")
+    if _after_control(saved, 1, combo=True) != len(saved):
+        raise WorkflowError("Custom primitive widgets require an explicit adapter")
+    return saved[0]
+
+
 def _has_upload(info: Mapping[str, Any]) -> bool:
     return any(key.endswith("_upload") and value for spec in info.get("input", {}).get("required", {}).values()
                if isinstance(spec, (list, tuple)) for key, value in _options(spec).items())
@@ -240,20 +270,38 @@ def layout_values(node: Mapping[str, Any], info: Mapping[str, Any], *, api: bool
             result[name] = copy.deepcopy(serialized[position])
             position += 1
             # Core seed widgets add a UI-only control after their number.
-            has_control = _options(spec).get("control_after_generate", name.rsplit(".", 1)[-1] in {"seed", "noise_seed"})
-            if has_control and position < len(serialized) and isinstance(serialized[position], str):
-                if serialized[position] in CONTROL_VALUES:
-                    position += 1
+            if _options(spec).get("control_after_generate", name.rsplit(".", 1)[-1] in {"seed", "noise_seed"}):
+                position = _after_control(serialized, position, combo=_is_combo(spec))
             if spec[0] == DYNAMIC_COMBO:
                 position = walk(_option_inputs(name, spec, result[name]), position, depth + 1)
         return position
 
-    position = walk(declared_specs(info), 0, 0)
+    fields = declared_specs(info)
+    position = walk(fields, 0, 0)
+    node_class = str(node.get("type", ""))
+    absent = stock_widget_drift.missing(node_class, [name for name, spec, _ in fields if _is_widget(spec)])
+    if position < len(serialized) and absent:
+        # Master-shaped values on a ComfyUI without a newer stock widget: read
+        # them in master's order and drop that widget at its template value
+        # (dgx_monarch/stock_widget_drift.py).
+        result.clear()
+        position = walk(_with_newer(fields, node_class, absent), 0, 0)
+        for name, value in absent.items():
+            held = result.pop(name, value)
+            if held != value:
+                raise WorkflowError(f"{name} holds {held!r}, and this ComfyUI's {node_class} has no such widget")
     # The frontend appends upload helper widgets after every declared widget; their
     # slots carry any value or none and never reach the prompt.
     if position != len(serialized) and not _has_upload(info):
         raise WorkflowError("Widget serialization has unsupported extra values; explicit widget adapter required")
     return result
+
+
+def _with_newer(fields: list[Field], node_class: str, absent: Mapping[str, Any]) -> list[Field]:
+    """``fields`` with a one-choice combo slot for each absent newer widget, after its anchor."""
+    by_name = {field[0]: field for field in fields}
+    order = stock_widget_drift.with_newer(node_class, list(by_name))
+    return [by_name.get(name) or (name, [[absent[name]], {"default": absent[name]}], False) for name in order]
 
 
 def is_link(value: Any) -> bool:

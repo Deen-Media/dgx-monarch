@@ -6,21 +6,25 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Any
 
+from .. import driver_exit
 from ..fsdp_proof_scope import topology_resolves_fsdp
 from ..gate_ledger import ArtifactSetSignature, gate_verdict_token
 from ..log import get_logger
 from ..mesh_safety import FLEET_RESIDENCY_CAPABILITY, physical_capability_context
 from ..transfer_utils import safe_call
+from ..worker_runtime import WorkerRuntimeMismatch
 
 # Both re-exported for nodes/gate_verdict, which reads them at call time as
 # runtime["_gate_identity"].<name> through the nodes/gate namespace.
 from .consent_rescue import revoke_consents_after_gate_fail as revoke_consents_after_gate_fail
+from .gate_abort import fsdp_pass_refusal
 from .gate_fsdp import (
     FSDP_PROOF_SCOPE,
     FsdpGateProofError,
     topology_requires_fsdp_proof,
 )
 from .gate_inconclusive import record_inconclusive as record_inconclusive
+from .gate_slab_siblings import equivalent_slab_mode_contexts as equivalent_slab_mode_contexts
 from .gate_tensor_guard import transaction_tensor_fingerprint
 
 log = get_logger(__name__)
@@ -162,6 +166,7 @@ def gate_capability_context(
         "world": physical["physical_world"],
         "hosts": physical["hosts"],
         "gpus_per_host": physical["gpus_per_host"],
+        "runtime": physical["runtime"],
         "topology_preset": str(getattr(model.mesh, "topology_preset", "unknown")),
         "attention": str(getattr(model.mesh, "attention", "unknown")),
         "sync_ulysses": bool(getattr(model.mesh, "sync_ulysses", True)),
@@ -202,7 +207,7 @@ def fleet_residency_capability_context(
     }
 
 
-def quarantine_unproven_paths(model, cause: BaseException | None = None) -> None:
+def quarantine_unproven_paths(model, cause: BaseException | None = None, uncond: dict | None = None) -> None:
     """Disable residency optimizations that lack a completed identity proof.
 
     ``unproven_quarantine_levers`` preserves two supported exceptions: a LoRA-free
@@ -213,15 +218,18 @@ def quarantine_unproven_paths(model, cause: BaseException | None = None) -> None
 
     ``gate_quarantine_scope`` interprets ``cause``: a class-K accuracy refusal
     changes no residency setting; other aborts affect only their own combination.
+    Once the driver is exiting nothing is quarantined: its exit proves nothing (driver_exit).
     """
+    if driver_exit.exiting():
+        return
     from .consent_rescue import unproven_quarantine_levers
     from .gate_quarantine_scope import write_scoped_quarantine
 
-    write_scoped_quarantine(model, unproven_quarantine_levers(model), cause)
+    write_scoped_quarantine(model, unproven_quarantine_levers(model), cause, uncond)
 
 
 def force_stock_quarantine(model, handle, timeout_s: float = 600.0,
-                           cause: BaseException | None = None) -> list:
+                           cause: BaseException | None = None, uncond: dict | None = None) -> list:
     """Publish both graph levers off and push that complete policy fail-closed.
 
     A measured class K abort keeps every lever the graph asked for, so there
@@ -229,10 +237,12 @@ def force_stock_quarantine(model, handle, timeout_s: float = 600.0,
     failure (#47) writes the quarantine but pushes nothing: the actors are
     gone, and a stale mesh refuses every price until it is replaced.
     """
+    if driver_exit.exiting():  # nothing written or pushed (quarantine_unproven_paths)
+        return []
     from ..delivery_faults import WorkerDeliveryError
     from .gate_quarantine_scope import measured_abort_guard
 
-    quarantine_unproven_paths(model, cause)
+    quarantine_unproven_paths(model, cause, uncond)
     if measured_abort_guard(cause) is not None or isinstance(cause, WorkerDeliveryError):
         return []
     from ..mesh import MeshHandle
@@ -246,9 +256,7 @@ def force_stock_quarantine(model, handle, timeout_s: float = 600.0,
             handle.active_worker_args = {}
         return []
     try:
-        return apply_worker_policy(
-            handle, resolve_effective_worker_args(model, handle),
-            timeout_s=timeout_s)
+        return apply_worker_policy(handle, resolve_effective_worker_args(model, handle), timeout_s=timeout_s)
     except BaseException as exc:
         # A failed or interrupted quarantine push must never release the
         # ceremony owner with risky worker residency still authorized.
@@ -278,16 +286,19 @@ def model_with_worker_overrides(
 
 
 def model_for_request(model, request: dict):
-    """Use a stock-policy clone for dual-model requests, without graph mutation."""
-    if model is None or request.get("uncond_model") is None:
+    """Use a stock-policy clone for a dual-model request with auto_gate off.
+
+    Under first_use, authorization decides: a dual PASS, stock, or the FSDP refusal.
+    """
+    if (model is None or request.get("uncond_model") is None
+            or getattr(model.mesh, "auto_gate", "off") == "first_use"):
         return model
     worker_args = model.mesh.worker_args
     if (worker_args.get("lora_low_rss") is False
             and worker_args.get("slab_weights") is False):
         return model
     log.warning("dual-model request: forcing stock residency for both model slots")
-    return model_with_worker_overrides(
-        model, {"lora_low_rss": False, "slab_weights": False})
+    return model_with_worker_overrides(model, {"lora_low_rss": False, "slab_weights": False})
 
 
 def capture(model, uncond_model_request: dict | None = None) -> tuple[
@@ -304,15 +315,13 @@ def capture(model, uncond_model_request: dict | None = None) -> tuple[
         "loras": [dict(entry) for entry in model.loras],
     }
     model_request = copy.deepcopy(raw_request)
-    identity = request_artifact_identity(
-        model_request["unet_name"], model_request.get("loras"))
     uncond_request = copy.deepcopy(uncond_model_request)
+    identity = request_artifact_identity(model_request["unet_name"], model_request.get("loras"))
     artifact_sets = [identity]
     if uncond_request is not None:
         artifact_sets.append(request_artifact_identity(
             uncond_request["unet_name"], uncond_request.get("loras")))
-    artifacts = artifact_set_signature(
-        item["signature"] for item in identity["artifacts"])
+    artifacts = artifact_set_signature(item["signature"] for item in identity["artifacts"])
     if artifacts.current != identity["digest"]:
         raise RuntimeError("identity-gate artifact snapshot is inconsistent")
     key = request_combo_key(model_request)
@@ -322,6 +331,11 @@ def capture(model, uncond_model_request: dict | None = None) -> tuple[
         "uncond_model_request": copy.deepcopy(uncond_request),
         "artifact_sets": copy.deepcopy(artifact_sets),
     }
+    if uncond_request is not None:  # a dual proof's rows bind both slots
+        from ..gate_dual_identity import dual_artifact_signature, dual_combo_key
+
+        key = dual_combo_key(model_request, uncond_request)
+        artifacts = dual_artifact_signature(artifact_sets)
     return model_request, key, identity, artifacts, binding
 
 
@@ -345,34 +359,24 @@ def authorize_normal_render(
     carries the exact detailed artifact and capability snapshot so driver and
     worker preflight can reject any later byte, policy, or model drift.
     """
+    from ..mesh_safety import fleet_policy_is_risky
+    from .consent_projection import withdraw_stale_projection
+
+    withdraw_stale_projection(model)
     requested = dict(model.mesh.worker_args)
     model_request = copy.deepcopy(model.request_dict())
-    effective = resolve_effective_worker_args(
-        model, handle, requested_worker_args=requested)
-    from ..mesh_safety import fleet_policy_is_risky
-
+    effective = resolve_effective_worker_args(model, handle, requested_worker_args=requested)
     fsdp_proof_required = topology_requires_fsdp_proof(resolved_topology, model_request.get("loras"))
     fsdp_lora = topology_resolves_fsdp(resolved_topology) and not fsdp_proof_required
 
-    # A Gate ceremony proves exactly one model, so a dual-model render dispatches with
-    # both residency levers off, or refuses under automatic FSDP. Never let a primary-only
-    # PASS grant its second slot, even when the caller skipped model_for_request.
     if uncond_model_request is not None:
-        if (
-            (fsdp_proof_required or fsdp_lora)
-            and not gate_active
-            and getattr(model.mesh, "auto_gate", "off") == "first_use"
-        ):
-            raise FsdpGateProofError(
-                "automatic FSDP execution is unavailable for a dual-model "
-                "request because the clean-reload Gate proves one model only"
-            )
-        return NormalRenderAuthorization(
-            {**requested, "slab_weights": False, "lora_low_rss": False},
-            model_request,
-            None,
-            "stock",
-        )
+        from .gate_dual import authorize_dual
+
+        return authorize_dual(
+            model, handle, uncond_model_request, requested=requested,
+            model_request=model_request, effective=effective, gate_active=gate_active,
+            session_verdict=session_verdict, resolved_topology=resolved_topology,
+            resolved_attention=resolved_attention)
 
     if ((not fleet_policy_is_risky(model_request, effective)
             and not fsdp_proof_required)
@@ -446,10 +450,11 @@ def authorize_normal_render(
                 if state == "fail"
                 else "INCONCLUSIVE"
             )
-            raise FsdpGateProofError(
-                "automatic FSDP execution requires an exact "
-                f"{'first-use' if fsdp_lora else 'clean-reload'} Gate PASS (ledger={state}, "
-                f"process={process_verdict})" + (
+            raise fsdp_pass_refusal(  # typed, naming the verdict that stands and its context
+                f"automatic FSDP execution of {model_request.get('unet_name')} on topology "
+                f"{getattr(model.mesh, 'topology_preset', 'unknown')} requires an exact "
+                f"{'first-use' if fsdp_lora else 'clean-reload'} Gate PASS for this combination in "
+                f"this context, and none stands (ledger={state}, process={process_verdict})" + (
                     "; LoRA on FSDP shards has no stock residency to fall back to, so the "
                     "render is refused rather than dispatched with lora_low_rss off" if fsdp_lora else ""),
                 verdict=refusal_verdict,
@@ -459,13 +464,13 @@ def authorize_normal_render(
             model, requested, model_request, identity, key, context, lookup, token, process_verdict)
         if consented is not None:
             return consented
-    except FsdpGateProofError:
+    except (FsdpGateProofError, WorkerRuntimeMismatch):
         raise
     except Exception as exc:
         if fsdp_proof_required or fsdp_lora:
-            raise FsdpGateProofError(
+            raise fsdp_pass_refusal(
                 "automatic FSDP Gate authorization could not prove the exact "
-                "clean-reload capability",
+                f"clean-reload capability ({type(exc).__name__})",
             ) from exc
         safe_call(
             log.error,
@@ -516,65 +521,3 @@ def temporary_worker_policy(handle, original: dict, overrides: dict):
                 log.error, "temporary worker policy restore failed: %r", restore_exc)
             if not body_failed:
                 raise
-
-
-def equivalent_slab_mode_contexts(model, handle, slab_proof, verdict, cross_mode,
-                                  effective_worker_args: dict,
-                                  resolved_topology: Any = None,
-                                  resolved_attention: str | None = None) -> list[dict]:
-    """The explicit-on sibling context an auto-mode slab PASS also covers.
-
-    One direction only, auto to on. A ceremony whose effective policy was not
-    explicit True, and whose workers all reported slab residency in a vouched
-    family, has already run what explicit True resolves to on these workers:
-    ``worker_env.slab_mode_effective`` (FSDP) and ``capacity_quote.price``
-    (compile) gate True as they gate auto, and this context binds both. The
-    reverse is never stamped: an omitted key resolves per hardware (integrated
-    worker defaults inject "auto"; discrete leaves it absent, which is stock),
-    so an explicit-on ceremony proves nothing about the sibling's residency.
-    Stamp only on worker-reported state plus a passed cross-residency leg,
-    never on a driver-side prediction.
-
-    Revocation is bounded the same way. A FAIL reaches the sibling only when
-    the cross-residency leg itself diverged, because that leg is the only part
-    of the ceremony slab residency ran. A swap-lineage FAIL with no failing
-    cross leg says nothing about a sibling it never rendered.
-    """
-    effective = dict(effective_worker_args)
-    if effective.get("slab_weights") is True:
-        return []  # on -> auto is hardware-dependent; never stamped
-    if verdict == "PASS":
-        from ..actor.model_store import SLAB_VOUCHED_FAMILIES
-
-        if (not slab_proof.active
-                or not (cross_mode and cross_mode.get("verdict") == "PASS")
-                or slab_proof.family not in SLAB_VOUCHED_FAMILIES):
-            return []
-    elif verdict == "FAIL" and not (cross_mode and cross_mode.get("verdict") == "FAIL"):
-        # A lazy-swap-only FAIL never exercised slab residency. A ledger FAIL
-        # is sticky for these artifact bytes and terminal for the automatic
-        # path, so stamping it here would convert "untested" into "proven
-        # broken" and force both residency levers off for good. The preflight
-        # RETESTING rows already deny both siblings and read back as a retest,
-        # which keeps the untested capability denied and recoverable.
-        return []
-    # What reaches here revokes the deterministic explicit-on sibling: a
-    # diverged cross-residency leg, or an INCONCLUSIVE/ERROR that reads back
-    # as a retest, even when this ceremony could not rediscover the earlier
-    # PASS's family/residency facts. Negative evidence never grants
-    # equivalence. The retest is the whole revocation: the session cache
-    # carries no denial for the sibling of a no-material ceremony, since that
-    # ceremony never ran slab residency (gate_inconclusive.session_denial_tokens).
-    from .gate import fleet_residency_capability_context, gate_capability_context
-
-    variant = {**effective, "slab_weights": True}
-    return [
-        gate_capability_context(
-            model,
-            handle,
-            effective_worker_args=variant,
-            resolved_topology=resolved_topology,
-            resolved_attention=resolved_attention,
-        ),
-        fleet_residency_capability_context(model, handle, effective_worker_args=variant),
-    ]

@@ -53,8 +53,14 @@ SWAPS: dict[str, str] = {
     "BasicScheduler": "DGXMonarchBasicScheduler",
     "BasicGuider": "DGXMonarchBasicGuider",
     "CFGGuider": "DGXMonarchCFGGuider",
+    "DualModelGuider": "DGXMonarchDualModelGuider",
     "ModelSamplingSD3": "DGXMonarchModelSamplingSD3",
+    "ModelSamplingDiscrete": "DGXMonarchModelSamplingDiscrete",
+    "ModelSamplingAuraFlow": "DGXMonarchModelSamplingAuraFlow",
     "SkipLayerGuidanceDiTSimple": "DGXMonarchSkipLayerGuidance",
+    "MiniMaxH3ContextWindows": "DGXMonarchMiniMaxH3ContextWindows",
+    "MiniMaxH3SigmaShift": "DGXMonarchModelSamplingMiniMaxH3",
+    "QwenImage21Cache": "DGXMonarchQwenImage21Cache",
 }
 
 DISPLAY_NAMES: dict[str, str] = {
@@ -62,13 +68,19 @@ DISPLAY_NAMES: dict[str, str] = {
     "DGXMonarchUNETLoader": "Load Diffusion Model (DGX Monarch)",
     "DGXMonarchLoraLoader": "Load LoRA (DGX Monarch)",
     "DGXMonarchModelSamplingSD3": "Model Sampling SD3 (DGX Monarch)",
+    "DGXMonarchModelSamplingDiscrete": "Model Sampling Discrete (DGX Monarch)",
+    "DGXMonarchModelSamplingAuraFlow": "Model Sampling AuraFlow (DGX Monarch)",
     "DGXMonarchSkipLayerGuidance": "Skip Layer Guidance (DGX Monarch)",
+    "DGXMonarchMiniMaxH3ContextWindows": "MiniMax H3 Context Windows (DGX Monarch)",
+    "DGXMonarchModelSamplingMiniMaxH3": "ModelSamplingMiniMaxH3 (DGX Monarch)",
     "DGXMonarchKSampler": "KSampler (DGX Monarch)",
     "DGXMonarchKSamplerAdvanced": "KSampler Advanced (DGX Monarch)",
     "DGXMonarchSamplerCustom": "Sampler Custom (DGX Monarch)",
     "DGXMonarchBasicScheduler": "Basic Scheduler (DGX Monarch)",
     "DGXMonarchBasicGuider": "Basic Guider (DGX Monarch)",
     "DGXMonarchCFGGuider": "CFG Guider (DGX Monarch)",
+    "DGXMonarchDualModelGuider": "Dual Model Guider (DGX Monarch)",
+    "DGXMonarchQwenImage21Cache": "Qwen Image 2.1 Cache (DGX Monarch)",
 }
 
 # Stock classes with no one-for-one Monarch node. The value completes the
@@ -91,11 +103,22 @@ REBUILDS: dict[str, str] = {
 # Conditions required by suggested Monarch nodes. Each value completes
 # the sentence "<Display> ...".
 CAVEATS: dict[str, str] = {
-    # Raise site: nodes/samplers.py DGXMonarchBasicScheduler.get_sigmas.
+    # Raise sites: nodes/samplers.py DGXMonarchBasicScheduler.get_sigmas, and
+    # nodes/gate_identity.py authorize_normal_render for the +fsdp presets.
     "DGXMonarchBasicScheduler": (
         "needs an explicit topology on the Init node (pick ring2, uly2 or "
         "cfg2: auto resolves at the first render, after the sigmas are "
-        "already needed, and the node refuses)"
+        "already needed, and the node refuses), and on a +fsdp preset a PASS "
+        "from Identity Gate (DGX Monarch) before the first render of a model "
+        "and LoRA stack and after each DGX Monarch or ComfyUI update, or "
+        "auto_gate=off"
+    ),
+    # Raise sites: nodes/guiders.py DGXMonarchDualModelGuider.get_guider. The
+    # input stays open for plain CFG on one model, so no second loader is asked for.
+    "DGXMonarchDualModelGuider": (
+        "takes only Load Unconditional Diffusion Model (DGX Monarch) on its "
+        "optional model_negative input, not Load Diffusion Model (DGX "
+        "Monarch), with both loaders on one Init node"
     ),
 }
 
@@ -184,8 +207,10 @@ def _stock_only(swappable: list[tuple[str, str]]) -> Advisory:
             "DGX Monarch: this workflow has no DGX Monarch nodes, so it renders on "
             "the driver box alone and the rest of the cluster stays idle. To run it "
             f"on the cluster, add the {DISPLAY_NAMES[INIT_CLASS]} node and swap: "
-            f"{_listed(lines)}. Leave everything else (CLIP, VAE, latents and save) as "
-            f"it is ({_POINTER})."
+            f"{_listed(lines)}. Leave the CLIP, VAE, text, latent and save nodes as "
+            "they are. Any other stock node on the model line, such as "
+            "CFGOverride, has no DGX Monarch version and cannot take the "
+            f"cluster model, so it has to come out ({_POINTER})."
         ),
         note=f"stock workflow: {len(lines)} nodes to swap for the cluster",
         fingerprint=_fingerprint("stock_only", swappable),

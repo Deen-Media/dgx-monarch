@@ -1,4 +1,6 @@
 import { DRIVER_NOT_RUNNING } from './firstRun.ts';
+import { writeBody } from './exactJson.ts';
+import { bindingIndex, workflowGraph } from './workflowGraph.ts';
 
 export interface Binding {
   id: string;
@@ -7,6 +9,10 @@ export interface Binding {
   name?: string;
   input_name?: string;
   node_id?: string;
+  /** The graph that holds the node: the root graph's id, or a subgraph definition's. */
+  graph_id?: string;
+  /** The subgraph instance node ids from the root graph down to the node; empty at the root. */
+  instance_path?: string[];
   /** The compiled prompt node that receives this input; a subgraph instance gives it its own id. */
   execution_node_id?: string;
   type?: string;
@@ -35,6 +41,10 @@ export interface Binding {
     dynamic?: boolean;
     /** Text the driver draws as a multi-line box, such as a prompt. */
     multiline?: boolean;
+    /** Text whose {a|b} choices and comments ComfyUI's page resolves when it queues. */
+    dynamicPrompts?: boolean;
+    /** A number ComfyUI's page can change after each run; the schema names the first setting. */
+    control_after_generate?: unknown;
   };
   required?: boolean;
   validation?: {
@@ -90,6 +100,15 @@ export const emptyDraft = (): Draft => ({
   seed_policy: 'random',
   parent_artifact_ids: [],
 });
+/**
+ * What a newly loaded workflow starts with in place of the draft fields that name the previous
+ * graph's inputs or nodes: its values, the inputs styles write to and the LoRA insertion targets.
+ * Each key is present, so the change clears the field when it merges into the draft. Styles, the
+ * LoRA stack, the project and the seed policy name no graph input, so they stay with the user.
+ */
+export function freshGraphFields(): Pick<Draft, 'values' | 'style_bindings' | 'lora_insertion'> {
+  return { values: {}, style_bindings: undefined, lora_insertion: undefined };
+}
 /** The companion's policy for a request that names none, so a saved record keeps its meaning. */
 const RECORDED_SEED_POLICY = 'fixed';
 export function fieldLabel(b: Binding) {
@@ -100,6 +119,59 @@ export function bindingType(b: Binding) {
 }
 export function bindingOptions(b: Binding): unknown[] {
   return b.schema?.choices ?? b.options ?? b.enum ?? b.validation?.options ?? [];
+}
+// The text a browser shows in an option collapses ASCII whitespace.
+const optionName = (text: string) => text.replace(/[\t\n\f\r ]+/g, ' ').replace(/^ | $/g, '');
+
+/** Keep ordinary choices unchanged. DOM keys distinguish the rows. Display
+ * names distinguish their values, even when a literal looks like a type hint.
+ */
+export function fieldChoices(options: unknown[]) {
+  const used = new Set<string>();
+  const repeated = new Set<string>();
+  const names = new Set(['Choose an available value']);
+  const ambiguous = new Set<string>();
+  for (const option of options) {
+    const text = String(option);
+    if (used.has(text)) repeated.add(text);
+    used.add(text);
+    const name = optionName(text);
+    if (names.has(name)) ambiguous.add(name);
+    names.add(name);
+  }
+  let index = 0;
+  function unused() {
+    let key: string;
+    do {
+      key = '__unavailable__' + (index || '');
+      index++;
+    } while (used.has(key));
+    return key;
+  }
+  const placeholder = unused();
+  // Reserve all literal names first. Each stem visits each suffix at most
+  // once, even if the list already contains a long run of numbered names.
+  const labels = new Map<unknown, string>();
+  const next = new Map<string, number>();
+  function labelFor(option: unknown, text: string) {
+    const name = optionName(text);
+    if (!ambiguous.has(name)) return text;
+    const known = labels.get(option);
+    if (known !== undefined) return known;
+    const stem = (name ? name + ' ' : '') + '(' + typeof option + ')';
+    let label = stem;
+    let suffix = next.get(stem) ?? 2;
+    while (names.has(label)) label = stem + ' (' + suffix++ + ')';
+    next.set(stem, suffix);
+    names.add(label);
+    labels.set(option, label);
+    return label;
+  }
+  const rows = options.map((option) => {
+    const text = String(option);
+    return { key: repeated.has(text) ? unused() : text, option, label: labelFor(option, text) };
+  });
+  return { placeholder, rows };
 }
 export function bindingError(b: Binding, value: unknown): string | null {
   if (b.resolved === false)
@@ -113,6 +185,10 @@ export function bindingError(b: Binding, value: unknown): string | null {
     return 'A value is required.';
   const type = bindingType(b);
   if (['INT', 'INTEGER', 'FLOAT', 'NUMBER'].includes(type)) {
+    if (typeof value === 'bigint')
+      return ['INT', 'INTEGER'].includes(type)
+        ? 'Enter a whole number within the browser safe integer range.'
+        : 'Enter a finite number.';
     if (typeof value !== 'number' || !Number.isFinite(value)) return 'Enter a finite number.';
     if (['INT', 'INTEGER'].includes(type) && !Number.isSafeInteger(value))
       return 'Enter a whole number within the browser safe integer range.';
@@ -155,7 +231,7 @@ export function displayUnknown(value: unknown): string {
   return value === undefined || value === null
     ? 'Unknown'
     : typeof value === 'object'
-      ? JSON.stringify(value)
+      ? writeBody(value)
       : String(value);
 }
 export function restoreDraft(value: unknown): Draft {
@@ -218,13 +294,37 @@ export function restoreDraft(value: unknown): Draft {
   };
 }
 
+const isSeedInput = (b: Binding | undefined): boolean =>
+  !!b && bindingType(b) === 'INT' && ['seed', 'noise_seed'].includes(b.input_name ?? '');
+
 /** An integer seed input, which the Random policy replaces at review as the companion does. */
 export function isSeedBinding(b: Binding): boolean {
-  return (
-    b.resolved !== false &&
-    bindingType(b) === 'INT' &&
-    ['seed', 'noise_seed'].includes(b.input_name ?? '')
-  );
+  return b.resolved !== false && isSeedInput(b);
+}
+
+/**
+ * The fields whose value the Random policy replaces, by the companion's rule: each seed input, and
+ * for a node that feeds seed inputs and nothing else, its one integer that ComfyUI's page can
+ * change after each run. ComfyUI's Int node and a primitive are such nodes.
+ */
+export function seedFields(workflow: Draft['workflow'], bindings: Binding[]): Binding[] {
+  const { nodes, byKey, limited } = workflowGraph(workflow);
+  const inputs = bindingIndex(bindings);
+  const onlySeeds = new Map<string, boolean>();
+  // A graph read in part may leave out what else a node feeds, so there only the inputs count.
+  for (const node of limited ? [] : nodes)
+    for (const [name, source] of node.sources) {
+      const seed = isSeedInput(inputs(node).get(name));
+      if (source) onlySeeds.set(source.key, seed && onlySeeds.get(source.key) !== false);
+    }
+  const feeding = [...onlySeeds].flatMap(([key, only]) => {
+    const node = only ? byKey.get(key) : undefined;
+    const own = [...(node ? inputs(node).values() : [])].filter(
+      (b) => bindingType(b) === 'INT' && !!b.schema?.control_after_generate,
+    );
+    return own.length === 1 && own[0].resolved !== false ? own : [];
+  });
+  return [...new Set([...bindings.filter(isSeedBinding), ...feeding])];
 }
 
 /**
@@ -241,7 +341,7 @@ export function seedChange(
   const recorded = Object.entries(seeds);
   if (!draft.workflow) return { error: 'Load a workflow before using a recorded seed.' };
   if (!recorded.length) return { error: 'This output has no recorded seed.' };
-  const fields = bindings.filter(isSeedBinding);
+  const fields = seedFields(draft.workflow, bindings);
   const byKey = new Map(
     fields.map((b) => [`${b.execution_node_id ?? b.node_id}.${b.input_name}`, b]),
   );

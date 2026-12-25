@@ -29,7 +29,7 @@ from dgx_monarch import (
 from dgx_monarch import mesh as mesh_mod
 from dgx_monarch.cli import listener_generation
 
-ADDRESS = "tcp://10.0.0.2:26600"
+ADDRESS = "tcp://192.0.2.2:26600"
 OLD_ID, NEW_ID = "aaaaaaaaaaaa0001", "bbbbbbbbbbbb0002"
 SOURCE = "/fake/cluster.toml"
 
@@ -64,12 +64,13 @@ def driver(isolated_environ, monkeypatch):
     monkeypatch.setattr(attach_trace, "_LAST_SEEN", {})
 
     config = ClusterConfig(
-        hosts=(HostConfig(name="h1", address=ADDRESS),), client_bind="tcp://10.0.0.1:0",
+        hosts=(HostConfig(name="h1", address=ADDRESS),), client_bind="tcp://192.0.2.1:0",
         auto_heal=False, transport_security="trusted_fabric", source=SOURCE)
     monkeypatch.setattr(monarch_launch, "prepare_driver", lambda _config: None)
     monkeypatch.setattr(mesh_mod, "_detect_comfy_dir", lambda _value: "/fake/comfy")
     monkeypatch.setattr(mesh_mod, "find_config_path", lambda path: path or None)
-    monkeypatch.setattr(mesh_mod, "load_cluster_config", lambda _path: config)
+    monkeypatch.setattr(mesh_mod, "read_config_bytes", lambda _path: b"")  # no file on disk
+    monkeypatch.setattr(mesh_mod, "load_cluster_config", lambda _path, data=None: config)
     monkeypatch.setattr(mesh_helpers, "start_client_lease", lambda: True)
     monkeypatch.setattr(monarch_actor, "enable_transport", lambda *_a, **_k: None)
 
@@ -79,7 +80,10 @@ def driver(isolated_environ, monkeypatch):
         return attach(config, handoff), _StopTimesOut(), object(), True
 
     def fleet(config, **_kwargs):
-        return {host.address: {"gen": state.proc_id[:12], "proc_id": state.proc_id}
+        from dgx_monarch.monarch_capabilities import loaded_version
+
+        return {host.address: {"gen": state.proc_id[:12], "proc_id": state.proc_id,
+                               "monarch": loaded_version()}
                 for host in config.hosts}
 
     def attach_once(dial):

@@ -15,8 +15,9 @@ import socket
 import sqlite3
 import subprocess
 from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -24,7 +25,7 @@ import pytest
 from dgx_monarch import runtime_provenance
 from dgx_monarch.cli import arguments, comfy_ports, probe_certainty, studio_command
 from dgx_monarch.cli import main as cli_main
-from dgx_monarch.studio import launch, sign_in, unit, unit_paths, unit_state
+from dgx_monarch.studio import launch, sign_in, state_clock, unit, unit_paths, unit_state
 
 TOKEN = "A" * 21 + "_" + "b" * 21  # 43 characters, the shape of secrets.token_urlsafe(32)
 NEW_TOKEN = "C" * 21 + "-" + "d" * 21
@@ -33,13 +34,19 @@ EPOCH = 1_800_000_000.0  # the fake wall clock minus the fake monotonic clock
 DRIVER = "http://127.0.0.1:8191"
 DEFAULT = "http://127.0.0.1:8188"
 DRIVER_UNIT = "comfyui-driver.service"
-HOSTS = '[cluster]\nclient_bind = "tcp://10.0.0.1:0"\n\n[[hosts]]\nname = "n1"\naddress = "tcp://10.0.0.1:26600"\n'
+HOSTS = '[cluster]\nclient_bind = "tcp://192.0.2.1:0"\n\n[[hosts]]\nname = "n1"\naddress = "tcp://192.0.2.1:26600"\n'
 PYTHON = "/home/user/venv/bin/python"
 DIRECT = ("{{ path={python} ; argv[]={python} /home/user/ComfyUI/main.py --listen 127.0.0.1 --port {port} ; "
           "ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }}")
 WRAPPER = ("{ path=/usr/bin/bash ; argv[]=/usr/bin/bash /home/user/start-comfyui.sh ; ignore_errors=no ; "
            "start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }")
 REAL_UNIT_RUNTIME = unit_paths.unit_runtime
+
+
+def _stamp(epoch: float, environment: Mapping[str, str]) -> str:
+    """A wall-clock time as ``systemctl show`` prints it: whole seconds, in the zone of its own environment."""
+    zone = UTC if environment.get("TZ") == "UTC" else timezone(timedelta(hours=-7), "MST")
+    return f"{datetime.fromtimestamp(epoch, zone):%a %Y-%m-%d %H:%M:%S %Z}"
 
 
 @dataclass
@@ -77,8 +84,10 @@ class Rig:
         monkeypatch.chdir(self.cwd)
         self.state = self.home / ".local" / "state" / "dgx-monarch" / "studio"
         self.unit_path = self.home / ".config" / "systemd" / "user" / unit.UNIT_NAME
-        self.load, self.active, self.pid, self.start_us = "not-found", "inactive", 0, 0
+        self.load, self.active, self.pid, self.start_us, self.start_epoch = "not-found", "inactive", 0, 0, 0.0
         self.answers = True        # False: systemctl show times out
+        self.no_time = ""          # how systemctl show prints a time that is not set; systemd 249 prints n/a
+        self.loaded: dict[str, str] = {}  # what the user manager reports beyond the unit file dgxm wrote
         self.start = "ok"          # what a restart does: ok, fail or hang
         self.stops = True          # False: disable --now exits 0 but the unit stays active
         self.driver: dict[str, str] | None = None
@@ -91,6 +100,7 @@ class Rig:
         self.port_busy = False
         self.terminal = True
         self.now = 1000.0
+        self.moved = 0.0  # how far the wall clock left the monotonic one: a suspend, or a clock step
         self.later: list[tuple[float, Callable[[], None]]] = []
         self.calls: list[list[str]] = []
         self.fails: dict[str, tuple[int, str]] = {}  # systemctl verb: its exit code and stderr
@@ -104,8 +114,9 @@ class Rig:
         monkeypatch.setattr(studio_command, "_popen", self.popen)
         monkeypatch.setattr(sign_in, "terminal_stdout", lambda: self.terminal)
         monkeypatch.setattr(unit_state, "_monotonic", lambda: self.now)
-        monkeypatch.setattr(unit_state, "_realtime", lambda: self.now + EPOCH)
+        monkeypatch.setattr(unit_state, "_realtime", lambda: self.now + EPOCH + self.moved)
         monkeypatch.setattr(unit_state, "_sleep", self.sleep)
+        monkeypatch.setattr(state_clock, "written_ns", lambda directory: int((self.now + EPOCH + self.moved) * 1e9))
         monkeypatch.setattr(unit_state, "busy_processes", lambda status: self.busy)
         monkeypatch.setattr(unit_state, "port_in_use", lambda port: self.port_busy)
         monkeypatch.setattr(unit_state, "user_manager", lambda **_kw: "ok")
@@ -150,7 +161,7 @@ class Rig:
             os.write(descriptor, text.encode())
         finally:
             os.close(descriptor)
-        stamp = int(((self.now if at is None else at) + EPOCH) * 1e9)
+        stamp = int(((self.now if at is None else at) + EPOCH + self.moved) * 1e9)
         os.utime(path, ns=(stamp, stamp))
 
     def serve(self, token: str = TOKEN, *, state: Path | None = None, port: int = 8220, management: bool = False,
@@ -195,7 +206,11 @@ class Rig:
         self.unit_path.chmod(0o600)
         self.load, self.active = "loaded", active
         if active in unit_state.ACTIVE_STATES:
-            self.pid, self.start_us = 4242, int((self.now if started is None else started) * 1e6)
+            self.pid = 4242
+            self._main_started(self.now if started is None else started)
+
+    def _main_started(self, at: float) -> None:
+        self.start_us, self.start_epoch = int(at * 1e6), at + EPOCH + self.moved
 
     def hold_lock(self, state: Path | None = None) -> None:
         """A companion in another terminal: its state lock, held until release()."""
@@ -222,20 +237,23 @@ class Rig:
         self.opened.append(list(argv))
         return _Opened()
 
-    def _studio_properties(self) -> dict[str, str]:
+    def _studio_properties(self, environment: Mapping[str, str]) -> dict[str, str]:
         running = self.active in unit_state.ACTIVE_STATES
         return {"LoadState": self.load, "ActiveState": self.active, "SubState": "running" if running else "dead",
                 "MainPID": str(self.pid if running else 0),
                 "ControlGroup": "/user.slice/app.slice/dgxm-studio.service",
                 "FragmentPath": str(self.unit_path) if self.load == "loaded" else "",
-                "ExecMainStartTimestampMonotonic": str(self.start_us), "DropInPaths": "", "NeedDaemonReload": "no"}
+                "ExecMainStartTimestampMonotonic": str(self.start_us),
+                "ExecMainStartTimestamp": _stamp(self.start_epoch, environment) if self.start_us else self.no_time,
+                "DropInPaths": "", "NeedDaemonReload": "no", **self.loaded}
 
     def _restart(self) -> None:
         if self.start == "fail":
             self.active, self.pid = "failed", 0
             return
         self.now += 0.5
-        self.active, self.pid, self.start_us = "active", 4243, int(self.now * 1e6)
+        self.active, self.pid = "active", 4243
+        self._main_started(self.now)
         installed = unit.unit_settings(self.unit_path.read_text())
         if self.driver is not None and self.driver_starts and installed.get("driver-service"):
             self.driver["ActiveState"] = "active"
@@ -243,7 +261,8 @@ class Rig:
             self.serve(NEW_TOKEN, state=Path(installed["state"]), port=int(installed["port"]),
                        management=installed["management"] == "yes")
 
-    def run(self, argv: list[str], **_options: object) -> subprocess.CompletedProcess[str]:
+    def run(self, argv: list[str], *, env: Mapping[str, str] | None = None,
+            **_options: object) -> subprocess.CompletedProcess[str]:
         self.calls.append(list(argv))
         out, code = "", 0
         if argv[:2] == ["systemctl", "--user"]:
@@ -255,7 +274,7 @@ class Rig:
                     raise subprocess.TimeoutExpired(argv, 10)
                 names = argv[argv.index("--no-pager") + 1].split("=", 1)[1].split(",")
                 target = argv[-1]
-                values = (self._studio_properties() if target == unit.UNIT_NAME else self.driver
+                values = (self._studio_properties(env or os.environ) if target == unit.UNIT_NAME else self.driver
                           if self.driver is not None and target == DRIVER_UNIT
                           else {"LoadState": "not-found", "ActiveState": "inactive"})
                 # systemd 255 prints no ExecStart= at all for a unit it could not load.
@@ -627,6 +646,30 @@ def test_open_reports_a_failed_unit_with_its_journal(rig: Rig):
     assert result.err.splitlines() == [unit.START_FAILED, *rig.journal]
 
 
+@pytest.mark.parametrize("moved", [600.0, -600.0], ids=["suspend_or_set_forward", "set_back"])
+def test_the_running_studio_opens_after_its_clocks_moved(rig: Rig, moved: float):
+    rig.install()
+    rig.serve(at=rig.now + 2.0)
+    rig.now, rig.moved = rig.now + 60.0, moved
+    link = "  " + sign_in.sign_in_link("127.0.0.1", 8220, TOKEN)
+    for words in (["studio"], ["studio", "open"]):
+        result = rig.cli(*words)
+        assert result.code == 0 and link in result.out.splitlines(), result.text
+    result = rig.cli("studio", "token", "--value")
+    assert result.code == 0 and result.out.splitlines()[1] == f"Owner token: {TOKEN}"
+    assert rig.now == 1060.0  # nothing waited
+
+
+@pytest.mark.parametrize(("moved", "since"), [(0.0, 1000.0), (600.0, 1000.0), (-600.0, 400.0)],
+                         ids=["still", "suspend_or_set_forward", "set_back"])
+def test_the_journal_of_a_failed_start_is_read_from_that_start(rig: Rig, moved: float, since: float):
+    rig.install()
+    rig.active, rig.now, rig.moved = "failed", rig.now + 60.0, moved
+    assert rig.cli("studio", "open").err.splitlines() == [unit.START_FAILED, *rig.journal]
+    (read,) = [call for call in rig.calls if call[0] == "journalctl"]
+    assert read[read.index("--since") + 1] == f"@{int(since + EPOCH)}"
+
+
 def test_open_drift_note_names_the_fields_that_differ(rig: Rig):
     config = rig.config()
     rig.install(rig.settings(config), driver="http://127.0.0.1:8188", interpreter="/home/user/old/bin/python")
@@ -735,6 +778,9 @@ def test_rotate_times_out_as_unknown(rig: Rig):
 
 @pytest.mark.parametrize("argv", [[], ["--no-open"], ["open"], ["token"], ["token", "--rotate"], ["up"],
                                   ["tunnel"], ["down"]])
+# The tunnel reads the Studio unit's state with systemctl itself, past the rig's
+# runner; it gets the answer of a machine with no user manager, as on CI.
+@pytest.mark.usefixtures("no_user_manager")
 def test_no_studio_command_output_holds_the_token_without_a_terminal(rig: Rig, argv: list[str]):
     config = rig.config()
     rig.install(rig.settings(config))

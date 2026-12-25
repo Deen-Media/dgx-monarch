@@ -79,6 +79,9 @@ def graph_index(workflow: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
         prompt_nodes = api_prompt_nodes(workflow)
         if any(not isinstance(node["class_type"], str) for node in prompt_nodes.values()):
             raise WorkflowError("API node class_type must be a string")
+        for nid, node in prompt_nodes.items():
+            if not isinstance(node.get("inputs", {}), dict):
+                raise WorkflowError(f"Node {nid} inputs must be an object")
         nodes = {str(nid): {**node, "id": str(nid), "type": node["class_type"]}
                  for nid, node in prompt_nodes.items()}
         graphs["root"] = {"graph": {}, "nodes": nodes}
@@ -117,16 +120,6 @@ def node_fields(node: Mapping[str, Any], info: Mapping[str, Any], values: Mappin
     return [(name, field_schema(name, spec), required)
             for name, spec, required in resolve_inputs(info, live, edit or (lambda _name: MISSING),
                                                        fill_defaults=not api)]
-
-
-def _edit_lookup(edits: Mapping[str, Any], gid: str, nid: str) -> Callable[[str], Any]:
-    """Read one node's draft edits by input name, as compile reads them."""
-    from .widget_values import MISSING
-
-    def edit(name: str) -> Any:
-        key = binding_id(gid, nid, name)
-        return copy.deepcopy(edits[key]) if key in edits else MISSING
-    return edit
 
 
 def _resolve(identity: Any, name: str | None, graphs: Mapping[str, Any]) -> tuple[str, str, str | None]:
@@ -208,66 +201,36 @@ def _primitive_definition(nid: str, graph: Mapping[str, Any], info: Mapping[str,
     return {"input": {"required": {"value": [combined.pop("choices") if kind == "COMBO" else kind, combined]}}}
 
 
+def _editable(bindings: list[dict[str, Any]], inactive: list[str]) -> set[str]:
+    """Binding IDs a draft may edit: resolved inputs, their legacy aliases and inputs an edited choice dropped."""
+    editable = {key for item in bindings if item["resolved"] for key in (item["id"], *item.get("aliases", []))}
+    editable.update(inactive)
+    return editable
+
+
 def inspect_workflow(workflow: Mapping[str, Any], object_info: Mapping[str, Any] | None = None,
                      edits: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Inspect all typed inputs, preserving unresolved App Mode selections.
 
     ``edits`` are draft values by binding ID. A dynamic choice they change lists
     the child inputs of the edited choice; ``inactive`` names the saved choice's
-    children that the edits leave out. Subgraph instances keep their saved
-    choices' children.
+    children that the edits leave out. Each subgraph instance starts from
+    its own promoted or saved choice. ``errors`` validate the graph with edits
+    that compile accepts, so an edit that repairs a saved value clears its error. Edits to
+    inputs the bindings do not list, such as a connected input, are left out
+    rather than reported.
     """
     if not isinstance(workflow, dict):
         raise WorkflowError("Workflow must be an object")
+    from .instance_bindings import inspect_bindings, select_binding
+
     info = object_info or {}
     graphs = graph_index(workflow)
     api = is_api_prompt(workflow)
-    edited = dict(edits or {}) if api or len(graphs) == 1 else {}
-    bindings: list[dict[str, Any]] = []
-    inactive: list[str] = []
     errors: list[str] = []
-    for gid, graph in graphs.items():
-        for nid, node in graph["nodes"].items():
-            definition = info.get(node.get("type"), {})
-            if node.get("type") == "PrimitiveNode" and not api:
-                try:
-                    definition = _primitive_definition(nid, graph, info)
-                except WorkflowError as exc:
-                    errors.append(f"{gid}:{nid}: {exc}")
-            if not definition:
-                continue
-            try:
-                values = widget_values(node, definition, api=api)
-                fields = node_fields(node, definition, values, api=api, edit=_edit_lookup(edited, gid, nid))
-                if edited:
-                    names = {name for name, _, _ in fields}
-                    inactive += [binding_id(gid, nid, name) for name, schema, _ in node_fields(
-                        node, definition, values, api=api) if name not in names and schema["type"] in SCALAR_TYPES]
-            except WorkflowError as exc:
-                errors.append(f"{gid}:{nid}: {exc}")
-                continue
-            linked = {field.get("name") for field in node.get("inputs", [])
-                      if isinstance(field, dict) and field.get("link") is not None} if not api else set()
-            for name, schema, required in fields:
-                if schema["type"] not in SCALAR_TYPES:
-                    continue
-                value = values.get(name, schema.get("default"))
-                is_link = name in linked or (api and isinstance(value, list))
-                bindings.append({"id": binding_id(gid, nid, name), "source_identity": None,
-                                 "graph_id": gid, "node_id": nid, "input_name": name, "label": name,
-                                 "order": len(bindings), "prominent": False, "config": {}, "schema": schema,
-                                 "value": value, "required": required, "resolved": not is_link,
-                                 "reason": "Input is connected; edit its source instead" if is_link else None})
-    if not api and len(graphs) > 1:
-        try:
-            from .instance_bindings import project_bindings
-            bindings = project_bindings(workflow, dict(info), bindings)
-        except WorkflowError as exc:
-            errors.append(str(exc))
-    else:
-        for binding in bindings:
-            binding.update(instance_path=[], execution_node_id=binding["node_id"], aliases=[])
-    lookup = {binding["id"]: binding for binding in bindings}
+    bindings, inactive, dropped_paths = inspect_bindings(workflow, info, graphs, edits or {}, api, errors)
+    lookup = {key: binding for binding in bindings for key in (binding["id"], *binding["aliases"])}
+    inactive_keys = set(inactive)
     extra = workflow.get("extra", {})
     if not isinstance(extra, dict):
         raise WorkflowError("Workflow extra metadata must be an object")
@@ -285,19 +248,31 @@ def inspect_workflow(workflow: Mapping[str, Any], object_info: Mapping[str, Any]
         config = copy.deepcopy(entry[2]) if isinstance(entry, (list, tuple)) and len(entry) > 2 else {}
         unresolved_id = "unresolved:" + hashlib.sha256(json.dumps([identity, name], sort_keys=True).encode()).hexdigest()[:16]
         try:
-            if identity is None or not isinstance(name, str):
-                raise WorkflowError("App Mode input must be [identity, widgetName, optional configuration]")
-            if isinstance(identity, str) and identity in lookup:
-                key, resolved_name = identity, lookup[identity]["input_name"]
-            else:
-                gid, nid, resolved_name = _resolve(identity, name, graphs)
-                key = binding_id(gid, nid, str(resolved_name))
-            key = overrides.get(key, overrides.get(unresolved_id, {})).get("target", key)
-            if key in inactive:
+            # A stored repair names the exact destination even when its original
+            # node is gone. Never substitute a sibling via the old source path.
+            repair = overrides.get(unresolved_id, {})
+            resolved_name: str | None = name
+            if "target" not in repair:
+                if identity is None or not isinstance(name, str):
+                    raise WorkflowError("App Mode input must be [identity, widgetName, optional configuration]")
+                if isinstance(identity, str) and (identity in inactive_keys or identity in lookup):
+                    key = identity
+                else:
+                    gid, nid, resolved_name = _resolve(identity, name, graphs)
+                    key = binding_id(gid, nid, str(resolved_name))
+                repair = overrides.get(key, {})
+            if "target" in repair:
+                key = repair["target"]
+            elif dropped_paths:
+                path = tuple(unquote(part) for part in str(identity).split(":"))
+                if (*path, str(resolved_name)) in dropped_paths:
+                    continue
+            if not isinstance(key, str):
+                raise WorkflowError("App Mode binding target must be a string")
+            if key in inactive_keys:
                 continue  # An edited choice dropped this input; the App Mode entry returns with it.
             selected_binding = lookup.get(key)
-            if selected_binding is None and not api and len(graphs) > 1:
-                from .instance_bindings import select_binding
+            if selected_binding is None and "target" not in repair and not api and len(graphs) > 1:
                 selected_binding = select_binding(identity, str(resolved_name), bindings, key)
             if selected_binding is None:
                 raise WorkflowError("Widget missing, custom, or unsupported by object_info")
@@ -305,10 +280,6 @@ def inspect_workflow(workflow: Mapping[str, Any], object_info: Mapping[str, Any]
                 raise WorkflowError(selected_binding["reason"])
             selected_binding.update(source_identity=identity, prominent=True, order=index, config=config)
         except WorkflowError as exc:
-            target = overrides.get(unresolved_id, {}).get("target")
-            if target in lookup and lookup[target]["resolved"]:
-                lookup[target].update(source_identity=identity, prominent=True, order=index, config=config)
-                continue
             errors.append(f"App Mode input {index}: {exc}")
             bindings.append({"id": unresolved_id, "source_identity": identity, "graph_id": None,
                              "node_id": None, "input_name": name, "label": name or "Unresolved input",
@@ -332,7 +303,9 @@ def inspect_workflow(workflow: Mapping[str, Any], object_info: Mapping[str, Any]
     if not errors:
         try:
             from .workflow_compile import compile_graph
-            prompt = compile_graph(workflow, info, {})
+            editable = _editable(bindings, inactive)
+            prompt = compile_graph(workflow, info, {key: value for key, value in (edits or {}).items()
+                                                    if key in editable})
         except WorkflowError as exc:
             errors.append(str(exc))
     return {"adapter_version": ADAPTER_VERSION, "workflow": copy.deepcopy(workflow),
@@ -345,24 +318,28 @@ def inspect_workflow(workflow: Mapping[str, Any], object_info: Mapping[str, Any]
 
 def compile_workflow(workflow: Mapping[str, Any], object_info: Mapping[str, Any],
                      values: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    from .workflow_compile import compile_graph
-    # Edits that change a dynamic choice make its new children editable. An edit
-    # to a child the change dropped stays accepted, and compile ignores it.
+    # Inspection checks edits to dropped children against their saved schemas.
     inspection = inspect_workflow(workflow, object_info, values)
+    if (inspection["errors"] and not inspection["errors"][0].startswith("App Mode ")
+            and not any(item["graph_id"] is not None for item in inspection["bindings"])):
+        raise WorkflowError(inspection["errors"][0])
     # Compilation validates the resulting values. Existing invalid defaults may be
     # repaired by explicit edits; unresolved selected identities cannot be skipped.
     unresolved = [item for item in inspection["bindings"]
                   if not item["resolved"] and (item.get("requires_resolution") or item["prominent"])]
     if unresolved or any(not item["resolved"] for item in inspection["outputs"]):
         raise WorkflowError("Resolve App Mode bindings before submission")
-    editable = {key for item in inspection["bindings"] if item["resolved"] for key in (item["id"], *item.get("aliases", []))}
-    editable.update(inspection["inactive"])
+    editable = _editable(inspection["bindings"], inspection["inactive"])
     if any(key not in editable and any(row.get("definition_binding_id") == key for row in inspection["bindings"])
            for key in (values or {})):
         raise WorkflowError("Shared subgraph binding is ambiguous; choose a specific instance")
     if set(values or {}) - editable:
         raise WorkflowError("Unknown, connected, or unresolved input binding")
-    return compile_graph(workflow, object_info, values or {})
+    # Every submitted key survived inspection's editable filter. Reuse that
+    # compilation so source-only validation cannot be lost on a second pass.
+    if inspection["errors"]:
+        raise WorkflowError(inspection["errors"][0])
+    return inspection["prompt"]
 
 
 def export_workflow(record: Mapping[str, Any]) -> dict[str, Any]:

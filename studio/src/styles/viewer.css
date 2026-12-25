@@ -219,12 +219,13 @@
   max-height: 100%;
   object-fit: contain;
 }
+/* A zoomed image narrower or shorter than the viewport stays centered, as in Fit, so a wheel step
+   from Fit does not jump; the stage grows with a larger image, so panning reaches every edge. */
 .actual .media-stage {
   width: max-content;
   height: max-content;
   min-width: 100%;
   min-height: 100%;
-  justify-content: flex-start;
 }
 .actual .media-stage img,
 .actual .media-stage video {
@@ -369,6 +370,10 @@
   border-color: #668b32 !important;
 }
 .recent-list > .muted {
+  font-size: 10px;
+}
+.recent-strip > .muted {
+  margin: 10px 0 0;
   font-size: 10px;
 }
 .telemetry-panel {

@@ -186,12 +186,11 @@ def test_root_adapter_alone_rejects_subclasses(model_base):
 
 
 def test_cfg_cond_padding_declarations():
-    # The cfg pad rules (docs/ADAPTERS.md, What an adapter provides): flux and
-    # longcat honor an additive key mask (pad+mask); comfy front-pads flux2
-    # conds to 512, so zero-pad suffices.
-    assert FluxAdapter.cfg_cond_padding == "pad+mask"
-    assert Flux2Adapter.cfg_cond_padding == "pad"
-    assert LongCatAdapter.cfg_cond_padding == "pad+mask"
+    # No pad on any of the three: an unequal pair runs one conditioning a rank,
+    # as one GPU does (tests/test_cfg2_unequal_pairs_comfy.py shows what a pad
+    # row costs each of them).
+    for cls in (FluxAdapter, Flux2Adapter, LongCatAdapter):
+        assert cls.cfg_cond_padding == "none", cls.__name__
     assert (FluxAdapter.family, Flux2Adapter.family, LongCatAdapter.family) == ("flux", "flux2", "longcat")
 
 

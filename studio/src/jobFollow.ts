@@ -1,4 +1,5 @@
-import type { Artifact, Job } from './contracts';
+import type { Artifact, Job, WorkflowEntry } from './contracts';
+import { isInFlightJob } from './jobActions.ts';
 import { isActive } from './queueRows.ts';
 
 /** The job the output viewer follows. */
@@ -20,7 +21,7 @@ export const NO_FOLLOW: Follow = {
   picked: false,
   lookups: 0,
 };
-export const ENDED_STATES = ['succeeded', 'failed', 'cancelled'];
+export const ENDED_STATES = ['succeeded', 'failed', 'cancelled', 'lost'];
 /** How many times the artifacts route is asked for an output the snapshot left out. */
 export const OUTPUT_LOOKUPS = 3;
 
@@ -145,6 +146,74 @@ export function applyLookup(
   const show = items ? finalOutput(jobId, items) : null;
   const lookups = follow.lookups + 1;
   return { follow: { ...follow, lookups, settled: !!show || lookups >= OUTPUT_LOOKUPS }, show };
+}
+
+/**
+ * Whether `next` begins to follow a job in flight that `previous` did not follow. The viewer
+ * then stops showing the earlier result and shows that job until its output lands. A job that
+ * ended, or whose outcome is unknown, is no new generation and leaves the viewer as it is.
+ */
+export function beginsRun(previous: Follow, next: Follow, jobs: readonly Job[]): boolean {
+  if (!next.id || next.id === previous.id) return false;
+  const job = jobs.find((item) => item.id === next.id);
+  return !!job && isInFlightJob(job);
+}
+
+/** A job's workflow: the packaged workflow's title when its name matches one, else that name. */
+export function jobWorkflow(job: Job, workflows: readonly WorkflowEntry[]): string {
+  const name = job.submission?.requested?.workflowName;
+  if (typeof name !== 'string' || !name) return '';
+  const entry = workflows.find((item) => item.name === name);
+  return entry ? entry.title || entry.name : name;
+}
+
+/**
+ * What the viewer shows in place of an output while it follows a job with no result shown. A job
+ * that ended can have an output all the same, as after a saved session cleared the choice, so
+ * `listed` says whether the snapshot holds one.
+ */
+export function pendingView(job: {
+  state: string;
+  workflow?: string;
+  skipped?: string;
+  listed?: boolean;
+}): {
+  title: string;
+  tag: string;
+  heading: string;
+  note: string;
+} {
+  const title = job.workflow || 'Unnamed workflow';
+  if (isInFlightJob(job))
+    return {
+      title,
+      tag: 'No output yet',
+      heading: 'Waiting for the new output',
+      note: 'It appears here when the job finishes. Recent Outputs keeps the earlier results.',
+    };
+  if (job.listed)
+    return {
+      title,
+      tag: 'Not shown',
+      heading: 'This job has an output',
+      note: 'Choose it in Recent Outputs or Gallery to show it here.',
+    };
+  const earlier = 'Choose an earlier result in Recent Outputs.';
+  // The snapshot holds the newest outputs only, so a missing one is not proof that there is none.
+  // A job that saved a file Studio does not list has an output, also when it failed afterwards.
+  if (job.state === 'succeeded' || job.skipped)
+    return {
+      title,
+      tag: 'Not listed',
+      heading: 'No image or video to show',
+      note: `${job.skipped || 'Recent Outputs holds no image or video from this job. Gallery may still list one, and a file of another kind is where ComfyUI saved it.'} ${earlier}`,
+    };
+  return {
+    title,
+    tag: 'No output',
+    heading: 'No new output',
+    note: `This job has no output to show. ${earlier}`,
+  };
 }
 
 export function sameFollow(left: Follow, right: Follow): boolean {

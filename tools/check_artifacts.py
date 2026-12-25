@@ -71,7 +71,9 @@ HEADER = """\
 # Model files required by the public workflows and generated test fixtures.
 #
 # Model files only. A template also names a demo image, video or audio clip
-# for its input nodes; those are not model files and take no row here.
+# for its input nodes; those are not model files and take no row here. The
+# pack ships them in example_workflows/input and copies the ones ComfyUI's
+# input folder lacks at import (src/dgx_monarch/demo_inputs.py).
 #
 # One [[artifact]] row per distinct file. `dest` is the models subfolder the
 # loader resolves the name against, `url` the vendor or repack address the
@@ -184,7 +186,7 @@ def validate_row(row: dict, where: str) -> list[str]:
         problems.append(f"{where}: file must be a bare filename, got {name!r}")
     elif name in {".", ".."} or name.startswith("."):
         problems.append(f"{where}: file {name!r} starts with a dot; rename it in the template and sync")
-    if row["dest"] not in DESTS:
+    if not isinstance(row["dest"], str) or row["dest"] not in DESTS:
         problems.append(f"{where}: dest {row['dest']!r} is not one of {sorted(DESTS)}")
     url = row["url"]
     if not isinstance(url, str) or (url and not url.startswith("https://")):
@@ -265,8 +267,10 @@ def validate_manifest(rows: list[dict], templates: dict[str, list[str]],
             problems.append(f"template {name!r} names {ref!r} in a loader but not in its [templates] list")
         for ref in sorted(set(listed) - set(wanted[name])):
             problems.append(f"template {name!r} lists {ref!r}, which none of its loaders names")
+    # A list this pack has no template for is already a problem above; an entry
+    # of it that is not text names no row.
     used = {ref for listed in templates.values() if isinstance(listed, list)
-            for ref in listed}
+            for ref in listed if isinstance(ref, str)}
     for ref in sorted(refs - used):
         problems.append(f"artifact row {ref} is named by no template")
     return problems
@@ -426,10 +430,24 @@ def main(argv: list[str] | None = None) -> int:
         args.manifest.write_text(render(rows, wanted), encoding="utf-8")
         print(f"wrote {args.manifest} ({len(rows)} artifacts, "
               f"{len(wanted)} templates)")
+        if not (args.pending or args.strict):
+            return 0
+        pending = report_pending(rows)
+        if pending:
+            print(f"pending: {len(pending)} rows still need a url, a size or a "
+                  "sha256" + ("" if args.pending else " (--pending names them)"))
+            if args.pending:
+                print("  " + "\n  ".join(pending))
+            if args.strict:
+                print("--strict: a pending row is a failure", file=sys.stderr)
+                return 1
         return 0
 
     problems.extend(validate_manifest(rows, templates, wanted))
-    if not problems and render(rows, templates) != args.manifest.read_text(
+    # Rendered from the templates' own lists, as --sync writes them: the
+    # manifest's lists in another order, or with an entry twice, are not the
+    # generated form, and rendering the file from itself would pass them.
+    if not problems and render(rows, wanted) != args.manifest.read_text(
             encoding="utf-8"):
         problems.append(f"{args.manifest} is not in generated form; run "
                         "tools/check_artifacts.py --sync")

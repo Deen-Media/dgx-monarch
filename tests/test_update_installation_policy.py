@@ -197,7 +197,7 @@ def test_capture_binds_live_argv_to_its_own_unit_across_a_policy_rerender(captur
     assert install.recognized_unit(new, host, row)
     assert run(rendered, argv(new))["sha256"] == hashlib.sha256(rendered.encode()).hexdigest()
     for unit, command in ((rendered, argv(old)), (stale, argv(new))):
-        with pytest.raises(ValueError, match="Worker command"):
+        with pytest.raises(remote.NotReady, match="Worker command"):
             run(unit, command)
 
 
@@ -207,13 +207,14 @@ def test_snapshot_preserves_children_and_cgroup_refusals(capture):
     unit = systemd_worker_unit(config, host, managed_source=True)
     argv = [sys.executable, "-m", "dgx_monarch.cli.worker_loop", "--address", host.address, *worker_policy_args(config, host)]
     (group / "cgroup.procs").write_text("123\n124\n")
-    with pytest.raises(ValueError, match="cgroup contains"):
+    # NotReady, as each may be gone at the next read: a restore waits for that.
+    with pytest.raises(remote.NotReady, match="cgroup contains"):
         run(unit, argv)
     (group / "cgroup.procs").write_text("123\n")
     task = proc / "task/123"
     task.mkdir()
     (task / "children").write_text("124")
-    with pytest.raises(ValueError, match="child actors"):
+    with pytest.raises(remote.NotReady, match="child actors"):
         run(unit, argv)
 
 
@@ -229,7 +230,7 @@ def test_snapshot_refuses_unit_change_during_capture(capture, monkeypatch):
         calls += 1
         return read(path) + (b"# changed\n" if calls > 1 else b"")
     monkeypatch.setattr(remote, "read", changing)
-    with pytest.raises(ValueError, match="changed during capture"):
+    with pytest.raises(remote.NotReady, match="changed during capture"):
         run(unit, argv)
 
 

@@ -228,7 +228,8 @@ def test_a_forced_stock_policy_leaves_resident_eviction_to_the_setters(monkeypat
         worker, {"slab_weights": False, "lora_low_rss": False})
 
     assert store.events == ["release"]
-    assert result == {"lora_low_rss": False, "slab_weights": False}
+    # The two modes as before, and the slots this apply dropped: none here.
+    assert result == {"lora_low_rss": False, "slab_weights": False, "dropped_slots": []}
 
 
 def test_a_compile_policy_change_still_evicts_every_resident(monkeypatch):
@@ -276,13 +277,15 @@ def test_a_shared_activation_scale_change_evicts_every_resident(monkeypatch):
     # Removing the key restores the default, which is a change and evicts.
     store.events.clear()
     worker_env.apply_worker_args_impl(worker, {})
-    assert "DGXM_SHARED_ACT_SCALE" not in os.environ
+    assert os.environ["DGXM_SHARED_ACT_SCALE"] == "1"
     assert store.events == ["unload_all"]
 
 
-def test_an_absent_shared_activation_scale_key_leaves_a_hand_set_variable(
+def test_an_absent_shared_activation_scale_key_overrides_a_hand_set_variable(
         monkeypatch):
-    """The bare variable is a single-box aid; an omitted key must not pop it."""
+    """The switch decides whether a rank issues a collective, so a Worker never
+    reads its own environment for it: an omitted key reads on, whatever one box
+    exported by hand, and the change evicts the resident built under it."""
     from dgx_monarch.actor import comfy_bridge
 
     monkeypatch.setattr(comfy_bridge, "_CUSTOM_NODES_DISABLED", None, raising=False)
@@ -295,8 +298,8 @@ def test_an_absent_shared_activation_scale_key_leaves_a_hand_set_variable(
 
     worker_env.apply_worker_args_impl(worker, {"lora_low_rss": False})
 
-    assert os.environ["DGXM_SHARED_ACT_SCALE"] == "0"
-    assert store.events == ["release"]
+    assert os.environ["DGXM_SHARED_ACT_SCALE"] == "1"
+    assert store.events == ["unload_all"]
 
 
 def test_a_family_override_change_evicts_every_resident(monkeypatch):
@@ -372,3 +375,29 @@ def test_setup_hands_the_store_the_reserve_the_operator_configured(monkeypatch):
     assert worker.uma_reserve_gb == 10.0
     assert store.uma_reserve_gb == 10.0
 
+
+
+def test_a_new_setup_takes_the_defaults_its_policy_leaves_out(monkeypatch):
+    """A second mesh on a live Worker process does not inherit the first one's settings."""
+    from dgx_monarch.actor import comfy_bridge
+    from dgx_monarch.adapters import quant_activation_scale
+
+    class Settled(Exception):
+        pass
+
+    def stop(_args):  # the first step after the plain assignments
+        raise Settled
+
+    monkeypatch.setattr(worker_env, "ensure_comfy", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(comfy_bridge, "_uma_memory_defaults", lambda args: dict(args))
+    monkeypatch.setattr(worker_env.fp8_compute, "configure_from_worker_args", lambda _args: False)
+    monkeypatch.setattr(quant_activation_scale, "env_from_worker_args", stop)
+    store = SimpleNamespace(family_override=None, swap_verify=7, uma_reserve_gb=30.0,
+                            set_lora_mode=lambda *_args: None, set_slab_mode=lambda *_args: None)
+    worker = SimpleNamespace(_setup_key=None, _setup_cleanup_failed=False, topology={}, store=store,
+                             uma_reserve_gb=30.0, fsdp_prefetch_depth=3,
+                             _slab_mode_effective=lambda *_args: False)
+    with pytest.raises(Settled):
+        worker_env.setup_impl(worker, _replacement_env())
+    assert (store.swap_verify, store.uma_reserve_gb, worker.uma_reserve_gb, worker.fsdp_prefetch_depth) == (
+        2, 0.0, 0.0, 1)

@@ -1,19 +1,19 @@
 {
  "id": "cogvideox-image-to-video",
  "revision": 0,
- "last_node_id": 14,
- "last_link_id": 15,
+ "last_node_id": 17,
+ "last_link_id": 18,
  "nodes": [
   {
    "id": 1,
    "type": "DGXMonarchInit",
    "pos": [
-    80,
+    680,
     80
    ],
    "size": [
     315,
-    448
+    466
    ],
    "flags": {},
    "order": 0,
@@ -78,11 +78,11 @@
    "type": "Note",
    "pos": [
     80,
-    270
+    80
    ],
    "size": [
-    315,
-    80
+    560,
+    707
    ],
    "flags": {},
    "order": 1,
@@ -93,7 +93,7 @@
     "Node name for S&R": "Note"
    },
    "widgets_values": [
-    "CogVideoX image to video at 1360x768, 45 frames (about 5.6 s at 8 fps), 50 steps at cfg 6.0. Point Load Image at your own first frame; the shipped filename is a placeholder, and Image Scale puts it on the latent canvas before the VAE sees it. Comfy ships no CogVideoX image node, so the bridge is the stock Instruct Pix To Pix Conditioning node: it encodes that one frame into both conditionings as the concat latent, and the model zero pads it to the length of the clip, as the vendor pipeline does. Its LATENT output stays unwired because it is one frame of zeros; Empty Hunyuan Latent Video builds the real canvas. An unwired image turns the render into text to video without an error. The 1.5 image to video card asks for the short side at 768 and the long side between 768 and 1360 and divisible by 16, and the latent frame count must be even because 1.5 patches two latent frames at once, so 45 frames is safe where the vendor's 81 is not; 77 and 80 are the longer safe lengths. This family pads every conditioning to a fixed 226 tokens, so cfg2 runs, but the auto table has no cfg2 row for it and picks uly2 at every resolution; for the CFG split, set the Init topology to cfg2 by hand. A CogVideoX 1.0-layout LoRA skips every key on a 1.5 checkpoint and raises no error, and the 1.0 files sit beside the 1.5 one under nearly the same name. The ComfyUI-layout BF16 I2V auto/Ulysses path is HW-scoped: cold and warm 45-frame renders completed, and the decoded one-step probe read NRMS 0.015932 against its local reference. Diffusers-layout loading and inpaint are not covered. VAE Decode returns an image batch; Save Image writes numbered frames. For a video file, use the stock Create Video and Save Video nodes. The first render of a new model runs the identity gate, comparing the mesh with a stock single-GPU load before producing pixels. Allow a few minutes for proof renders. Later renders of the same combination skip the gate. Expects CogVideoX_1_5_5b_I2V_bf16.safetensors in models/diffusion_models, t5xxl_fp16.safetensors in models/text_encoders, and cogvideox_vae_bf16.safetensors in models/vae. The checkpoint must be in the ComfyUI layout: the diffusers-layout file of the same name on Kijai/CogVideoX-comfy does not load, and docs/TROUBLESHOOTING.md #102 gives the key rename that converts it. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
+    "CogVideoX image to video at 1360x768, 45 frames (about 2.8 s at 16 fps), 50 steps at cfg 6.0. Keep Model Sampling Discrete (DGX Monarch) between the loader and the sampler, at v_prediction with zsnr on: without it a KSampler renders noise on this family, in ComfyUI on one GPU too (docs/TROUBLESHOOTING.md #160). With it, euler on the simple scheduler takes the steps of the scheduler that the 1.5 checkpoints ship, and 50 steps at cfg 6.0 are the model card's. Point Load Image at your own first frame; the shipped filename is a placeholder, and Image Scale puts it on the latent canvas before the VAE sees it. Comfy ships no CogVideoX image node, so the bridge is VAE Encode, LatentMultiply and the stock Hunyuan Latent Refiner, which only puts that one encoded frame into both conditionings as the concat latent; the model zero pads it to the length of the clip, as the vendor pipeline does. This model ignores the refiner's noise_augmentation, and its LATENT output stays unwired: Empty Hunyuan Latent Video builds the real canvas. LatentMultiply is at 2.04 because the 1.5 image to video weights were trained on a start image divided by the VAE's scale factor 0.7, and ComfyUI multiplies by it. Set it to 1.0 for CogVideoX 1.0 image to video or Fun inpaint weights (docs/TROUBLESHOOTING.md #160). An unwired image turns the render into text to video without an error. The 1.5 image to video card asks for the short side at 768 and the long side between 768 and 1360 and divisible by 16, and the latent frame count must be even because 1.5 patches two latent frames at once, so 45 frames is safe where the vendor's 81 is not; 53, 61, 69, 77 and 85 are the longer safe lengths. The length box moves in steps of 4, and the steps between those give an odd count. This family pads every conditioning to a fixed 226 tokens, so cfg2 runs, but the auto table has no cfg2 row for it and picks uly2 at every resolution; for the CFG split, set the Init topology to cfg2 by hand. A CogVideoX 1.0-layout LoRA skips every key on a 1.5 checkpoint and raises no error, and the 1.0 files sit beside the 1.5 one under nearly the same name. The ComfyUI-layout BF16 I2V auto/Ulysses path is HW-scoped: cold and warm 45-frame renders completed, and the decoded one-step probe read NRMS 0.015932 against its local reference; both predate the sampling node here, so they show equal results and not a good picture. Diffusers-layout loading and inpaint are not covered. VAE Decode returns an image batch; Save Image writes numbered frames. For a video file, use the stock Create Video and Save Video nodes. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. Expects CogVideoX_1_5_5b_I2V_bf16.safetensors in models/diffusion_models, t5xxl_fp16.safetensors in models/text_encoders, and cogvideox_vae_bf16.safetensors in models/vae. The checkpoint must be in the ComfyUI layout: the diffusers-layout file of the same name on Kijai/CogVideoX-comfy does not load, and docs/TROUBLESHOOTING.md #102 gives the key rename that converts it. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
    ],
    "title": "DGX Monarch | CogVideoX image to video"
   },
@@ -101,11 +101,11 @@
    "id": 3,
    "type": "DGXMonarchUNETLoader",
    "pos": [
-    420,
+    1020,
     80
    ],
    "size": [
-    315,
+    326,
     118
    ],
    "flags": {},
@@ -124,7 +124,7 @@
      "type": "DGXM_MODEL",
      "slot_index": 0,
      "links": [
-      9
+      2
      ]
     }
    ],
@@ -142,17 +142,60 @@
   },
   {
    "id": 4,
+   "type": "DGXMonarchModelSamplingDiscrete",
+   "pos": [
+    1371,
+    80
+   ],
+   "size": [
+    351,
+    118
+   ],
+   "flags": {},
+   "order": 3,
+   "mode": 0,
+   "inputs": [
+    {
+     "name": "model",
+     "type": "DGXM_MODEL",
+     "link": 2
+    }
+   ],
+   "outputs": [
+    {
+     "name": "model",
+     "type": "DGXM_MODEL",
+     "slot_index": 0,
+     "links": [
+      12
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "DGXMonarchModelSamplingDiscrete"
+   },
+   "widgets_values": [
+    "v_prediction",
+    true
+   ],
+   "dgxm_widgets": {
+    "sampling": "v_prediction",
+    "zsnr": true
+   }
+  },
+  {
+   "id": 5,
    "type": "CLIPLoader",
    "pos": [
-    80,
-    460
+    680,
+    940
    ],
    "size": [
     315,
     118
    ],
    "flags": {},
-   "order": 3,
+   "order": 4,
    "mode": 0,
    "inputs": [],
    "outputs": [
@@ -161,8 +204,8 @@
      "type": "CLIP",
      "slot_index": 0,
      "links": [
-      2,
-      3
+      3,
+      4
      ]
     }
    ],
@@ -176,53 +219,15 @@
    ]
   },
   {
-   "id": 5,
-   "type": "CLIPTextEncode",
-   "pos": [
-    420,
-    460
-   ],
-   "size": [
-    315,
-    96
-   ],
-   "flags": {},
-   "order": 4,
-   "mode": 0,
-   "inputs": [
-    {
-     "name": "clip",
-     "type": "CLIP",
-     "link": 2
-    }
-   ],
-   "outputs": [
-    {
-     "name": "CONDITIONING",
-     "type": "CONDITIONING",
-     "slot_index": 0,
-     "links": [
-      5
-     ]
-    }
-   ],
-   "properties": {
-    "Node name for S&R": "CLIPTextEncode"
-   },
-   "widgets_values": [
-    "A weathered wooden sailboat drifts across a calm turquoise bay in the late afternoon. The single sail fills slowly as a light breeze crosses the water and the hull rocks with an even, unhurried rhythm. Sunlight scatters into bright moving ripples along the surface, and a thin trail of white foam widens behind the stern. The camera holds a steady wide shot and drifts almost imperceptibly to the right, keeping the boat just off center. Distant green headlands soften into a warm haze, seabirds glide in slow arcs overhead, and the whole scene keeps a quiet, cinematic calm."
-   ]
-  },
-  {
    "id": 6,
    "type": "CLIPTextEncode",
    "pos": [
-    420,
-    650
+    1020,
+    940
    ],
    "size": [
     315,
-    96
+    110
    ],
    "flags": {},
    "order": 5,
@@ -240,7 +245,45 @@
      "type": "CONDITIONING",
      "slot_index": 0,
      "links": [
-      6
+      9
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "CLIPTextEncode"
+   },
+   "widgets_values": [
+    "A weathered wooden sailboat drifts across a calm turquoise bay in the late afternoon. The single sail fills slowly as a light breeze crosses the water and the hull rocks with an even, unhurried rhythm. Sunlight scatters into bright moving ripples along the surface, and a thin trail of white foam widens behind the stern. The camera holds a steady wide shot and drifts almost imperceptibly to the right, keeping the boat just off center. Distant green headlands soften into a warm haze, seabirds glide in slow arcs overhead, and the whole scene keeps a quiet, cinematic calm."
+   ]
+  },
+  {
+   "id": 7,
+   "type": "CLIPTextEncode",
+   "pos": [
+    1020,
+    1174
+   ],
+   "size": [
+    315,
+    110
+   ],
+   "flags": {},
+   "order": 6,
+   "mode": 0,
+   "inputs": [
+    {
+     "name": "clip",
+     "type": "CLIP",
+     "link": 4
+    }
+   ],
+   "outputs": [
+    {
+     "name": "CONDITIONING",
+     "type": "CONDITIONING",
+     "slot_index": 0,
+     "links": [
+      10
      ]
     }
    ],
@@ -252,18 +295,18 @@
    ]
   },
   {
-   "id": 7,
+   "id": 8,
    "type": "VAELoader",
    "pos": [
-    80,
-    840
+    680,
+    1364
    ],
    "size": [
     315,
     80
    ],
    "flags": {},
-   "order": 6,
+   "order": 7,
    "mode": 0,
    "inputs": [],
    "outputs": [
@@ -273,7 +316,7 @@
      "slot_index": 0,
      "links": [
       7,
-      14
+      17
      ]
     }
    ],
@@ -285,18 +328,18 @@
    ]
   },
   {
-   "id": 8,
+   "id": 9,
    "type": "LoadImage",
    "pos": [
-    80,
-    1030
+    680,
+    1554
    ],
    "size": [
     315,
-    118
+    326
    ],
    "flags": {},
-   "order": 7,
+   "order": 8,
    "mode": 0,
    "inputs": [],
    "outputs": [
@@ -305,7 +348,7 @@
      "type": "IMAGE",
      "slot_index": 0,
      "links": [
-      4
+      5
      ]
     },
     {
@@ -324,24 +367,24 @@
    ]
   },
   {
-   "id": 9,
+   "id": 10,
    "type": "ImageScale",
    "pos": [
-    420,
-    1030
+    1020,
+    1554
    ],
    "size": [
     315,
     162
    ],
    "flags": {},
-   "order": 8,
+   "order": 9,
    "mode": 0,
    "inputs": [
     {
      "name": "image",
      "type": "IMAGE",
-     "link": 4
+     "link": 5
     }
    ],
    "outputs": [
@@ -350,7 +393,7 @@
      "type": "IMAGE",
      "slot_index": 0,
      "links": [
-      8
+      6
      ]
     }
    ],
@@ -365,39 +408,113 @@
    ]
   },
   {
-   "id": 10,
-   "type": "InstructPixToPixConditioning",
+   "id": 11,
+   "type": "VAEEncode",
    "pos": [
-    760,
-    460
+    1371,
+    1554
    ],
    "size": [
     315,
-    184
+    96
    ],
    "flags": {},
-   "order": 9,
+   "order": 10,
    "mode": 0,
    "inputs": [
     {
-     "name": "positive",
-     "type": "CONDITIONING",
-     "link": 5
-    },
-    {
-     "name": "negative",
-     "type": "CONDITIONING",
+     "name": "pixels",
+     "type": "IMAGE",
      "link": 6
     },
     {
      "name": "vae",
      "type": "VAE",
      "link": 7
+    }
+   ],
+   "outputs": [
+    {
+     "name": "LATENT",
+     "type": "LATENT",
+     "slot_index": 0,
+     "links": [
+      8
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "VAEEncode"
+   },
+   "widgets_values": []
+  },
+  {
+   "id": 12,
+   "type": "LatentMultiply",
+   "pos": [
+    1371,
+    1930
+   ],
+   "size": [
+    315,
+    96
+   ],
+   "flags": {},
+   "order": 11,
+   "mode": 0,
+   "inputs": [
+    {
+     "name": "samples",
+     "type": "LATENT",
+     "link": 8
+    }
+   ],
+   "outputs": [
+    {
+     "name": "LATENT",
+     "type": "LATENT",
+     "slot_index": 0,
+     "links": [
+      11
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "LatentMultiply"
+   },
+   "widgets_values": [
+    2.04
+   ]
+  },
+  {
+   "id": 13,
+   "type": "HunyuanRefinerLatent",
+   "pos": [
+    1371,
+    940
+   ],
+   "size": [
+    315,
+    184
+   ],
+   "flags": {},
+   "order": 12,
+   "mode": 0,
+   "inputs": [
+    {
+     "name": "positive",
+     "type": "CONDITIONING",
+     "link": 9
     },
     {
-     "name": "pixels",
-     "type": "IMAGE",
-     "link": 8
+     "name": "negative",
+     "type": "CONDITIONING",
+     "link": 10
+    },
+    {
+     "name": "latent",
+     "type": "LATENT",
+     "link": 11
     }
    ],
    "outputs": [
@@ -406,7 +523,7 @@
      "type": "CONDITIONING",
      "slot_index": 0,
      "links": [
-      10
+      13
      ]
     },
     {
@@ -414,7 +531,7 @@
      "type": "CONDITIONING",
      "slot_index": 1,
      "links": [
-      11
+      14
      ]
     },
     {
@@ -425,23 +542,25 @@
     }
    ],
    "properties": {
-    "Node name for S&R": "InstructPixToPixConditioning"
+    "Node name for S&R": "HunyuanRefinerLatent"
    },
-   "widgets_values": []
+   "widgets_values": [
+    0.0
+   ]
   },
   {
-   "id": 11,
+   "id": 14,
    "type": "EmptyHunyuanLatentVideo",
    "pos": [
-    760,
-    840
+    1371,
+    1364
    ],
    "size": [
     315,
     140
    ],
    "flags": {},
-   "order": 10,
+   "order": 13,
    "mode": 0,
    "inputs": [],
    "outputs": [
@@ -450,7 +569,7 @@
      "type": "LATENT",
      "slot_index": 0,
      "links": [
-      12
+      15
      ]
     }
    ],
@@ -465,39 +584,39 @@
    ]
   },
   {
-   "id": 12,
+   "id": 15,
    "type": "DGXMonarchKSampler",
    "pos": [
-    1100,
-    270
+    1747,
+    596
    ],
    "size": [
     315,
     294
    ],
    "flags": {},
-   "order": 11,
+   "order": 14,
    "mode": 0,
    "inputs": [
     {
      "name": "model",
      "type": "DGXM_MODEL",
-     "link": 9
+     "link": 12
     },
     {
      "name": "positive",
      "type": "CONDITIONING",
-     "link": 10
+     "link": 13
     },
     {
      "name": "negative",
      "type": "CONDITIONING",
-     "link": 11
+     "link": 14
     },
     {
      "name": "latent_image",
      "type": "LATENT",
-     "link": 12
+     "link": 15
     }
    ],
    "outputs": [
@@ -506,7 +625,7 @@
      "type": "LATENT",
      "slot_index": 0,
      "links": [
-      13
+      16
      ]
     }
    ],
@@ -533,29 +652,29 @@
    }
   },
   {
-   "id": 13,
+   "id": 16,
    "type": "VAEDecodeTiled",
    "pos": [
-    1440,
-    270
+    2087,
+    596
    ],
    "size": [
     315,
     184
    ],
    "flags": {},
-   "order": 12,
+   "order": 15,
    "mode": 0,
    "inputs": [
     {
      "name": "samples",
      "type": "LATENT",
-     "link": 13
+     "link": 16
     },
     {
      "name": "vae",
      "type": "VAE",
-     "link": 14
+     "link": 17
     }
    ],
    "outputs": [
@@ -564,7 +683,7 @@
      "type": "IMAGE",
      "slot_index": 0,
      "links": [
-      15
+      18
      ]
     }
    ],
@@ -579,24 +698,24 @@
    ]
   },
   {
-   "id": 14,
+   "id": 17,
    "type": "SaveImage",
    "pos": [
-    1780,
-    270
+    2427,
+    596
    ],
    "size": [
     315,
-    96
+    282
    ],
    "flags": {},
-   "order": 13,
+   "order": 16,
    "mode": 0,
    "inputs": [
     {
      "name": "images",
      "type": "IMAGE",
-     "link": 15
+     "link": 18
     }
    ],
    "outputs": [
@@ -626,113 +745,137 @@
   ],
   [
    2,
-   4,
-   0,
-   5,
-   0,
-   "CLIP"
-  ],
-  [
-   3,
-   4,
-   0,
-   6,
-   0,
-   "CLIP"
-  ],
-  [
-   4,
-   8,
-   0,
-   9,
-   0,
-   "IMAGE"
-  ],
-  [
-   5,
-   5,
-   0,
-   10,
-   0,
-   "CONDITIONING"
-  ],
-  [
-   6,
-   6,
-   0,
-   10,
-   1,
-   "CONDITIONING"
-  ],
-  [
-   7,
-   7,
-   0,
-   10,
-   2,
-   "VAE"
-  ],
-  [
-   8,
-   9,
-   0,
-   10,
-   3,
-   "IMAGE"
-  ],
-  [
-   9,
    3,
    0,
-   12,
+   4,
    0,
    "DGXM_MODEL"
   ],
   [
-   10,
-   10,
-   0,
-   12,
-   1,
-   "CONDITIONING"
-  ],
-  [
-   11,
-   10,
-   1,
-   12,
-   2,
-   "CONDITIONING"
-  ],
-  [
-   12,
-   11,
-   0,
-   12,
    3,
-   "LATENT"
+   5,
+   0,
+   6,
+   0,
+   "CLIP"
   ],
   [
-   13,
-   12,
+   4,
+   5,
    0,
-   13,
-   0,
-   "LATENT"
-  ],
-  [
-   14,
    7,
    0,
-   13,
+   "CLIP"
+  ],
+  [
+   5,
+   9,
+   0,
+   10,
+   0,
+   "IMAGE"
+  ],
+  [
+   6,
+   10,
+   0,
+   11,
+   0,
+   "IMAGE"
+  ],
+  [
+   7,
+   8,
+   0,
+   11,
    1,
    "VAE"
   ],
   [
-   15,
+   8,
+   11,
+   0,
+   12,
+   0,
+   "LATENT"
+  ],
+  [
+   9,
+   6,
+   0,
    13,
    0,
+   "CONDITIONING"
+  ],
+  [
+   10,
+   7,
+   0,
+   13,
+   1,
+   "CONDITIONING"
+  ],
+  [
+   11,
+   12,
+   0,
+   13,
+   2,
+   "LATENT"
+  ],
+  [
+   12,
+   4,
+   0,
+   15,
+   0,
+   "DGXM_MODEL"
+  ],
+  [
+   13,
+   13,
+   0,
+   15,
+   1,
+   "CONDITIONING"
+  ],
+  [
    14,
+   13,
+   1,
+   15,
+   2,
+   "CONDITIONING"
+  ],
+  [
+   15,
+   14,
+   0,
+   15,
+   3,
+   "LATENT"
+  ],
+  [
+   16,
+   15,
+   0,
+   16,
+   0,
+   "LATENT"
+  ],
+  [
+   17,
+   8,
+   0,
+   16,
+   1,
+   "VAE"
+  ],
+  [
+   18,
+   16,
+   0,
+   17,
    0,
    "IMAGE"
   ]
@@ -743,51 +886,51 @@
   "linearData": {
    "inputs": [
     [
-     5,
-     "text"
-    ],
-    [
      6,
      "text"
     ],
     [
-     12,
+     7,
+     "text"
+    ],
+    [
+     15,
      "seed"
     ],
     [
-     9,
+     10,
      "width"
     ],
     [
-     9,
+     10,
      "height"
     ],
     [
-     11,
+     14,
      "width"
     ],
     [
-     11,
+     14,
      "height"
     ],
     [
-     12,
+     15,
      "steps"
     ],
     [
-     12,
+     15,
      "cfg"
     ],
     [
-     12,
+     15,
      "sampler_name"
     ],
     [
-     12,
+     15,
      "scheduler"
     ],
     [
-     8,
+     9,
      "image"
     ],
     [
@@ -796,7 +939,7 @@
     ]
    ],
    "outputs": [
-    14
+    17
    ]
   }
  },

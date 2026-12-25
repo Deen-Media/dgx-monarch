@@ -31,12 +31,20 @@ import {
 import { button, el } from "./dgx_monarch_ui.js";
 import { brandHeader, brandMark, updateBrand } from "./dgx_monarch_brand.js";
 
-import { MEMORY, STATUS, formatMetric, availableMemoryStatus, slabReading } from "./dgx_monarch_presentation.js";
+import { MEMORY, PRESENTATION, STATUS, formatMetric, availableMemoryStatus, slabReading } from "./dgx_monarch_presentation.js";
 
 const POLL_MS = 2500;
+// The age at which a reading served again is stale: the rule dgxm top uses, for this panel's polls.
+const STALE_MS = Math.max(PRESENTATION.freshness.stale_after_intervals * POLL_MS,
+    PRESENTATION.freshness.minimum_stale_s * 1000);
 let refreshInFlight = false;
+let refreshPending = false;
+let refreshPendingForce = false;
+let activeRoot = null;
+let sidebarManaged = false;
+let visibilityBound = false;
 // Page lifetime: the last rail byte counters per host, for the GB/s between polls.
-const railRates = createRailRateTracker();
+const railRates = createRailRateTracker(STALE_MS);
 const actionState = {
     free: { busy: false, label: "Free driver memory" },
     recycle: { busy: false, label: "Reset attached mesh" },
@@ -77,8 +85,10 @@ function hostCard(name, stats, meta, rates) {
     const available = stats.mem_gib?.MemAvailable;
     // A missing slab_gib is a known zero unless the Worker report could hide
     // a slab (slabReading holds the shared rule); a null meta means no Worker.
+    // An unknown pool leaves the bar: the anonymous segment then holds it.
     const breakdownKnown = memoryKnown && [stats.mem_gib?.AnonPages, stats.mem_gib?.Shmem,
-        stats.gpu_proc_gib, stats.pool_gib].every(Number.isFinite) && slabReading(meta) !== null;
+        stats.gpu_proc_gib].every(Number.isFinite) && slabReading(meta) !== null;
+    const poolKnown = Number.isFinite(stats.pool_gib);
     const title = el("div", "font-weight:600;display:flex;justify-content:space-between;");
     title.appendChild(el("span", "", name));
     title.appendChild(el("span", `font-weight:400;color:${STATUS[availableMemoryStatus(available)]};`,
@@ -93,10 +103,10 @@ function hostCard(name, stats, meta, rates) {
     const legend = el("div", "font-size:11px;opacity:.75;");
     legendItem(legend, MEMORY.gpu, `gpu ${gpuMem.toFixed(1)} GiB (models+CUDA)`);
     legendItem(legend, MEMORY.slab, `slab ${slab.toFixed(1)} GiB`);
-    legendItem(legend, MEMORY.pool, `pool ${pool.toFixed(1)} GiB`,
+    legendItem(legend, MEMORY.pool, `pool ${poolKnown ? `${pool.toFixed(1)} GiB` : "unknown"}`,
         "Retained allocator pool: the load-staging high-water mark, kept after model unload. It returns " +
         "to the OS only when its process exits; the Reset attached mesh button ends worker actor processes.");
-    legendItem(legend, MEMORY.anonymous, `anon ${anonSeg.toFixed(1)} GiB`);
+    legendItem(legend, MEMORY.anonymous, `anon ${anonSeg.toFixed(1)} GiB${poolKnown ? "" : " (with any pool)"}`);
     legendItem(legend, MEMORY.other, `other ${other.toFixed(1)} GiB`);
     legendItem(legend, MEMORY.cache, `cache ${reclaim.toFixed(1)} GiB reclaimable`);
     legend.appendChild(el("span", "opacity:.6;", `□ free ${free.toFixed(1)} GiB`));
@@ -119,14 +129,17 @@ function hostCard(name, stats, meta, rates) {
         }
         card.appendChild(line);
     }
-    if (mm) {
-        const fails = mm.swap_verify_failures || 0;
+    // A Worker that holds no model sends neither field, and counted no failure.
+    const fails = mm?.swap_verify_failures ?? null;
+    if (fails !== null || (mm?.lora_mode ?? null) !== null) {
+        const counted = Number.isFinite(fails);
         const line = el("div", "font-size:11px;margin-top:2px;");
         line.appendChild(document.createTextNode(`${mm.lora_mode || ""}` +
             (mm.unbake_file_backed_gib != null
                 ? ` · unbake ${mm.unbake_file_backed_gib} GiB file-backed` : "") +
             " · verify fails "));
-        line.appendChild(el("span", `color:${fails ? STATUS.blocked : STATUS.ready};`, String(fails)));
+        line.appendChild(el("span", counted ? `color:${fails ? STATUS.blocked : STATUS.ready};` : "opacity:.7;",
+            counted ? String(fails) : "unknown"));
         card.appendChild(line);
     }
     return card;
@@ -219,7 +232,7 @@ function renderDetails(ledger, fleet) {
     const summary = Object.entries(combos).map(([verdict, n]) => `${verdict}:${n}`).join(" ");
     detailsLedger.textContent =
         `gate ledger: ${summary || "no combinations recorded"}` +
-        ` · waivers:${ledger?.waivers || 0}`;
+        ` · audit records:${ledger?.waivers || 0}`;
     return detailsZone;
 }
 
@@ -274,16 +287,40 @@ function replaceWithUnknown(root, zones) {
     root.replaceChildren(down);
 }
 
-async function refresh(root) {
-    if (refreshInFlight) return;
+function mountZonesPlaceholder(root, zones) {
+    const frag = document.createDocumentFragment();
+    frag.appendChild(brandHeader(root));
+    frag.appendChild(zones.pending);
+    frag.appendChild(zones.active);
+    root.replaceChildren(frag);
+}
+
+async function refresh(root, options) {
+    if (!root || root !== activeRoot) return;
+    if (!(options && options.force) && typeof document !== "undefined" && document.hidden === true) return;
+    if (refreshInFlight) {
+        refreshPending = true;
+        if (options && options.force) refreshPendingForce = true;
+        return;
+    }
     refreshInFlight = true;
     const zones = consentZones();
     try {
         await refreshOnce(root, zones);
     } catch (e) {
-        replaceWithUnknown(root, zones);
+        if (root === activeRoot) replaceWithUnknown(root, zones);
     } finally {
         refreshInFlight = false;
+        if (refreshPending && activeRoot) {
+            const nextRoot = activeRoot;
+            const nextForce = refreshPendingForce;
+            refreshPending = false;
+            refreshPendingForce = false;
+            refresh(nextRoot, nextForce ? { force: true } : undefined);
+        } else if (!activeRoot) {
+            refreshPending = false;
+            refreshPendingForce = false;
+        }
     }
 }
 
@@ -292,6 +329,7 @@ async function refreshOnce(root, zones) {
         "/dgxm/telemetry", { signal: AbortSignal.timeout(5000) });
     if (!resp.ok) throw new Error(`telemetry HTTP ${resp.status}`);
     const t = await resp.json();
+    if (sidebarManaged && root !== activeRoot) return;
     const frag = document.createDocumentFragment();
 
     frag.appendChild(brandHeader(root));
@@ -371,9 +409,11 @@ async function refreshOnce(root, zones) {
             g.appendChild(el("span", `color:${color};`, `${verdict}:${count}`));
             g.appendChild(document.createTextNode(" "));
         }
-        // Waiver rows have their own ledger key namespace, so they are counted
-        // beside the verdict chips, never inside one.
-        if (waivers) g.appendChild(el("span", "color:#fb923c;", `waivers:${waivers}`));
+        // Audit rows (waivers, capacity certificates) have their own ledger key
+        // namespace, so they are counted beside the verdict chips, never inside
+        // one. The count is of distinct audit keys, revoked ones included, so it
+        // reads "audit records", not waivers in force.
+        if (waivers) g.appendChild(el("span", "color:#fb923c;", `audit records:${waivers}`));
         frag.appendChild(g);
     }
 
@@ -383,7 +423,8 @@ async function refreshOnce(root, zones) {
         const box = el("div", "font-size:11px;opacity:.8;margin:6px 0;");
         for (const ev of events) {
             const when = new Date(ev.t * 1000).toLocaleTimeString();
-            const body = Object.entries(ev).filter(([k]) => !["t", "kind"].includes(k))
+            // render_ended_at is a clock time for the run summary of dgxm top, not a row to read.
+            const body = Object.entries(ev).filter(([k]) => !["t", "kind", "render_ended_at"].includes(k))
                 .map(([k, v]) => `${k}=${v}`).join(" ");
             box.appendChild(el("div", ev.kind === "quarantine" || ev.kind === "audit_fail" ||
                 ev.kind === "uma_reserve_breach"
@@ -420,9 +461,10 @@ async function refreshOnce(root, zones) {
             actionState.free.label = "free failed";
         }
         freeBtn.textContent = actionState.free.label;
+        if (activeRoot) refresh(activeRoot, { force: true });
         setTimeout(() => {
             actionState.free = { busy: false, label: "Free driver memory" };
-            refresh(root);
+            if (activeRoot) refresh(activeRoot, { force: true });
         }, 2000);
     };
     actions.appendChild(freeBtn);
@@ -455,7 +497,8 @@ async function refreshOnce(root, zones) {
             });
             const body = await r.json().catch(() => ({}));
             if (r.ok && body.ok) {
-                actionState.recycle.label = "mesh reset ✓";
+                actionState.recycle.label = body.others_attached
+                    ? "mesh reset ✓; another stays attached" : "mesh reset ✓";
             } else if (r.status === 409 && body.retryable &&
                        body.status === "active_work") {
                 actionState.recycle.label = "render session active; wait";
@@ -469,6 +512,8 @@ async function refreshOnce(root, zones) {
                 actionState.recycle.label = "mesh outcome unknown; inspect";
             } else if (r.ok && body.status === "no_live_mesh") {
                 actionState.recycle.label = "no attached mesh";
+            } else if (r.ok && body.status === "poisoned") {
+                actionState.recycle.label = "session poisoned; see the mesh row";
             } else if (r.status === 429 && body.status === "rate_limited") {
                 actionState.recycle.label = "reset already active; wait";
             } else if (r.ok) {
@@ -486,17 +531,19 @@ async function refreshOnce(root, zones) {
         recycleBtn.textContent = actionState.recycle.label;
         // A poll during the POST may have replaced this button with a disabled
         // copy. Redraw once now so the visible button shows the outcome.
-        refresh(root);
+        if (activeRoot) refresh(activeRoot, { force: true });
     };
     actions.appendChild(recycleBtn);
     frag.appendChild(actions);
 
+    if (sidebarManaged && root !== activeRoot) return;
     root.replaceChildren(frag);
 }
 
 let decorateTimer = null;
 
 function decorateTabButton() {
+    if (typeof document !== "undefined" && document.hidden === true) return;
     // Replace the tab button's contents while preserving its listeners and
     // aria-label tooltip. Reapply after theme or tab redraws; the selector
     // limits updates to this tab's buttons.
@@ -549,6 +596,14 @@ app.registerExtension({
             setTimeout(decorateTabButton, 250);
             decorateTimer = setInterval(decorateTabButton, 2000);
         }
+        if (!visibilityBound && typeof document !== "undefined" && typeof document.addEventListener === "function") {
+            visibilityBound = true;
+            document.addEventListener("visibilitychange", () => {
+                if (document.hidden) return;
+                decorateTabButton();
+                if (activeRoot) refresh(activeRoot, { force: true });
+            });
+        }
         // The consent poll also runs for the app's lifetime: the user who most
         // needs the badge and the toast has the panel closed. The call is
         // idempotent, so the consent module's own setup() may have started it.
@@ -568,12 +623,18 @@ app.registerExtension({
                 // own would otherwise use the frontend default, which is larger
                 // than every sized block around it.
                 const root = el("div", "padding:8px;font-family:inherit;font-size:12px;");
+                sidebarManaged = true;
+                activeRoot = root;
                 container.appendChild(root);
-                refresh(root);
+                mountZonesPlaceholder(root, consentZones());
+                refresh(root, { force: true });
                 if (timer) clearInterval(timer);
                 timer = setInterval(() => refresh(root), POLL_MS);
             },
             destroy: () => {
+                activeRoot = null;
+                refreshPending = false;
+                refreshPendingForce = false;
                 if (timer) clearInterval(timer);
                 timer = null;
             },

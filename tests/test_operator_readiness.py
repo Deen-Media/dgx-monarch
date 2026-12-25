@@ -244,6 +244,26 @@ def test_completed_mesh_may_be_idle_with_inert_lease_bookkeeping():
     assert report["lifecycle"]["attached_mesh"]["state"] == "idle"
 
 
+def test_a_stopped_fleet_whose_render_abandoned_its_lease_is_idle_not_blocked():
+    """The ordinary lost-Worker path: the render abandoned its lease, the cleanup's stop confirmed."""
+    report = _telemetry(mesh={
+        "state": "idle", "verdict": "completed", "active_leases": 0,
+        "abandoned_samples": 1,
+    })
+    assert report["overall"] == "ready"
+    assert report["lifecycle"]["attached_mesh"]["state"] == "idle"
+    assert "recover-attached-mesh" not in _action_ids(report)
+
+
+def test_the_lost_fleets_running_stop_reads_busy_not_blocked():
+    report = _telemetry(mesh={
+        "state": "busy", "verdict": "unresolved", "active_leases": 0,
+        "abandoned_samples": 1, "busy_phase": "the stop of the previous Worker fleet",
+    })
+    assert report["lifecycle"]["attached_mesh"]["state"] != "blocked"
+    assert "recover-attached-mesh" not in _action_ids(report)
+
+
 def test_telemetry_error_is_not_echoed_and_forces_unknown():
     private_detail = "/home/operator?credential=private-value"
     report = _telemetry(telemetry_error=private_detail)
@@ -329,7 +349,7 @@ def test_doctor_rows_are_not_mutated_and_all_green_is_ready():
 def test_doctor_no_driver_compatibility_ok_does_not_claim_mesh_readiness():
     report = readiness.readiness_from_doctor_rows([
         {"status": "ok", "name": "mesh health", "detail":
-         "no driver reachable; start ComfyUI and re-run doctor for the mesh view"},
+         "no driver reachable; start ComfyUI with this pack and re-run doctor for the mesh view"},
     ])
 
     # The row stays OK, so doctor's exit status does not change, but a missing
@@ -436,7 +456,7 @@ def test_a_doctor_overall_never_outranks_the_layers_it_publishes():
     overall also folds in its worker and mesh layers, as every projection here does."""
     for detail, expected in (
         ("attached mesh ready, 0 active leases", "ready"),
-        ("no driver reachable; start ComfyUI and re-run doctor for the mesh view",
+        ("no driver reachable; start ComfyUI with this pack and re-run doctor for the mesh view",
          "unknown"),
         ("this dgxm does not know the mesh state 'quiescing'", "unknown"),
     ):
@@ -457,7 +477,7 @@ def test_a_doctor_overall_never_outranks_the_layers_it_publishes():
 def test_an_unknown_worker_layer_also_refuses_a_ready_doctor_overall():
     report = readiness.readiness_from_doctor_rows([
         {"status": "warn", "name": "w1 worker service",
-         "detail": "10.0.0.2:29500 process=unknown listener=unknown",
+         "detail": "192.0.2.2:29500 process=unknown listener=unknown",
          "reason": "unobserved"},
         {"status": "ok", "name": "mesh health",
          "detail": "attached mesh ready, 0 active leases"},

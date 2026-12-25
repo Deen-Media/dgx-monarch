@@ -34,10 +34,11 @@ def advance(state: dict, key: object, step: int, now: float) -> tuple[dict, floa
 
     The seconds are None, and the marks unchanged, when the step does not pass
     the render's mark. A render with no mark is timed from the last step that
-    counted, as the tracker did before it kept marks.
+    counted, as the tracker did before it kept marks. ``now`` and every mark are
+    monotonic times, so a wall clock set during a render changes no step time.
     """
     marks = state.get("_step_marks", {})
-    done, since = marks.get(key, (0, state.get("last_step_t", now)))
+    done, since = marks.get(key, (0, state.get("_last_step_m", now)))
     if step <= done:
         return marks, None
     return {**marks, key: (step, now)}, round(now - since, 3)

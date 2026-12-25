@@ -39,11 +39,13 @@
 #
 # Resolution. These legs run at one square size, 640x640, the decode size of
 # that proof graph, instead of pad_fidelity_matrix.toml's odd/even pair
-# (1536/1448). Wan pads a sequence that does not divide the SP degree with an
-# aligned zero pad and trims the gathered output
-# (src/dgx_monarch/adapters/wan_family.py module docstring). It has no
-# excluded-pad path (no padded_row_indices or drop_rows wiring) whose odd/even
-# boundary needs a leg of its own.
+# (1536/1448). One latent frame at that size is 40 x 40 = 1600 rows, which
+# divide two, so no case here pads. Wan does pad a sequence that does not divide
+# the SP degree: pure Ulysses leaves the pad rows out of attention, and ring
+# refuses them (src/dgx_monarch/adapters/wan_family.py module docstring). This
+# matrix does not exercise that path, so it proves nothing about an odd length;
+# a case for one is still to be run on the pair (docs/MODELS.md, "Padding rows on
+# split layouts").
 
 [defaults]
 steps = 1

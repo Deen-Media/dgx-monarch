@@ -23,8 +23,10 @@ import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from . import __version__, runtime_provenance
+from . import __version__, gate_ledger_io, gate_ledger_path, gate_ledger_withdrawal, runtime_provenance
 from .gate_artifacts import artifact_signature as artifact_signature
+from .gate_ledger_view import GateLedgerView as GateLedgerView
+from .gate_ledger_view import evaluate as _evaluate
 from .log import get_logger
 from .runtime_identity import comfy_checkout_root
 
@@ -61,13 +63,16 @@ def _canonical_capability_context(context: dict) -> str:
 
 
 def gate_verdict_token(
-    key: str, artifact_digest: str, commit: str, capability_context: dict
+    key: str, artifact_digest: str, commit: str, capability_context: dict,
+    *, view: GateLedgerView | None = None,
 ) -> tuple[str, ...]:
     """Canonical process-local token for one exact Gate capability."""
     return (
         key, artifact_digest, commit,
-        _canonical_capability_context(capability_context), runtime_provenance.cached_dgx_source_manifest_sha256(),
-        str(GATE_PROTOCOL_VERSION), str(__version__))
+        _canonical_capability_context(capability_context),
+        view.source if view is not None else runtime_provenance.cached_dgx_source_manifest_sha256(),
+        str(view.protocol if view is not None else GATE_PROTOCOL_VERSION),
+        str(view.version if view is not None else __version__))
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,22 +130,12 @@ def artifact_set_signature(signatures: Iterable[str]) -> ArtifactSetSignature:
 
 
 def comfy_commit() -> str:
-    """Best-effort commit of the ComfyUI code checkout (no subprocess: read .git directly)."""
+    """The ComfyUI commit this process loaded (``pin_comfy_commit``), else its checkout's commit now.
+
+    A clone, a linked worktree and a submodule all read (.git, no subprocess); anything else is "unknown".
+    """
     try:
-        git = os.path.join(comfy_checkout_root(), ".git")
-        head = open(os.path.join(git, "HEAD")).read().strip()
-        if head.startswith("ref: "):
-            ref = head[5:]
-            ref_path = os.path.join(git, ref)
-            if os.path.exists(ref_path):
-                return open(ref_path).read().strip()[:12]
-            packed = os.path.join(git, "packed-refs")
-            if os.path.exists(packed):
-                for line in open(packed):
-                    if line.strip().endswith(ref):
-                        return line.split()[0][:12]
-            return "unknown"
-        return head[:12]
+        return _LOADED_COMFY[0] if _LOADED_COMFY else gate_ledger_io.comfy_commit_at(str(comfy_checkout_root()))
     except Exception:
         return "unknown"
 
@@ -155,7 +150,7 @@ class GateLedger:
     """Append-only verdict log with last-writer-wins lookup semantics."""
 
     def __init__(self, directory: str):
-        self.path = os.path.join(directory, LEDGER_NAME)
+        self.path = os.path.join(gate_ledger_path.real_directory(directory), LEDGER_NAME)
 
     @staticmethod
     def _valid_entry_schema(entry: object) -> bool:
@@ -199,38 +194,40 @@ class GateLedger:
         entries: list[tuple[int, dict]] = []
         last_damage_line = 0
         try:
-            with open(self.path, "rb") as f:
-                for line_number, line in enumerate(f, 1):
-                    if not line.strip():
-                        continue
-                    try:
-                        # Decode inside the line-local refusal boundary. Text-mode
-                        # iteration decodes ahead of this try and lets one invalid
-                        # UTF-8 byte erase every intact verdict in the file.
-                        entry = json.loads(line.decode("utf-8"))
-                    except (TypeError, ValueError, RecursionError):
-                        last_damage_line = line_number
-                        log.warning(
-                            "gate ledger %s has a damaged record on line %d; "
-                            "preserving the remaining intact history",
-                            self.path, line_number,
-                        )
-                        continue
-                    if not self._valid_entry_schema(entry):
-                        last_damage_line = line_number
-                        log.warning(
-                            "gate ledger %s has an invalid record schema on line %d; "
-                            "preserving the remaining intact history",
-                            self.path, line_number,
-                        )
-                        continue
-                    entries.append((line_number, entry))
+            # Read under the shared lock: a live writer's row is never seen half written.
+            lines = gate_ledger_io.read_lines(self.path)
         except FileNotFoundError:
             return [], 0
         except OSError as exc:
             raise GateLedgerReadError(
-                f"could not read identity-gate ledger {self.path!r}") from exc
-        return entries, last_damage_line
+                f"could not read identity-gate ledger {self.path!r}: {exc}") from exc
+        for line_number, line in enumerate(lines, 1):
+            if not line.strip():
+                continue
+            try:
+                # Decode inside the line-local refusal boundary. Text-mode
+                # iteration decodes ahead of this try and lets one invalid
+                # UTF-8 byte erase every intact verdict in the file.
+                entry = json.loads(line.decode("utf-8"))
+            except (TypeError, ValueError, RecursionError):
+                last_damage_line = line_number
+                _tell_damage(
+                    "gate ledger %s has a damaged record on line %d; "
+                    "preserving the remaining intact history",
+                    self.path, line_number, line,
+                )
+                continue
+            if not self._valid_entry_schema(entry):
+                last_damage_line = line_number
+                _tell_damage(
+                    "gate ledger %s has an invalid record schema on line %d; "
+                    "preserving the remaining intact history",
+                    self.path, line_number, line,
+                )
+                continue
+            entries.append((line_number, entry))
+        # A retest a fleet fault withdrew reads as if it never ran (gate_ledger_withdrawal).
+        return gate_ledger_withdrawal.drop_withdrawn(entries), last_damage_line
 
     def entries(self) -> list[dict]:
         """Public non-authoritative view of intact, structurally valid rows."""
@@ -268,78 +265,11 @@ class GateLedger:
         ``context=None`` retains legacy diagnostic lookup. Runtime trust callers
         provide a context, so historical context-free PASS rows read stale.
         """
-        entries, last_damage_line = self.entries_with_integrity()
-        key_entries = [
-            (line, entry) for line, entry in entries if entry.get("key") == key
-        ]
-        if not key_entries:
-            # No intact target row can grant; preserve the canonical state for
-            # reproof while the integrity bit prevents a process PASS from
-            # bridging unscoped damage.
-            return GateLedgerLookup("unknown", None, not bool(last_damage_line))
-        wanted_context = self._context_value(context)
-        artifact_entries = [
-            (line, entry) for line, entry in key_entries
-            if self._artifact_matches(entry, artifacts)
-        ]
-        # Last writer wins for this *artifact identity*, not merely this model
-        # name/options combination.  A -> B -> A must recover A's quarantine
-        # rather than treating B's newer record as proof that A is unknown.
-        if wanted_context is None:
-            latest_pair = artifact_entries[-1] if artifact_entries else None
-        else:
-            latest_pair = next((
-                (line, entry) for line, entry in reversed(artifact_entries)
-                if entry.get("gate_protocol") == GATE_PROTOCOL_VERSION
-                and entry.get("dgx_monarch") == __version__
-                and (
-                    entry.get("capability_context") == wanted_context
-                    or (
-                        entry.get("verdict") == "RETESTING"
-                        and wanted_context in entry.get("blocked_contexts", ())
-                    )
-                )
-            ), None)
-        if latest_pair is None:
-            return GateLedgerLookup("stale", None, not bool(last_damage_line))
-        latest_line, latest = latest_pair
-        verdict = latest.get("verdict")
-        if wanted_context is not None and verdict in ("PASS", "INCONCLUSIVE", "RETESTING"):
-            current_source = runtime_provenance.cached_dgx_source_manifest_sha256()
-            if latest.get("dgx_source") != current_source:
-                prior_boundary = next((pair for pair in reversed(artifact_entries)
-                    if pair[1].get("gate_protocol") == GATE_PROTOCOL_VERSION
-                    and pair[1].get("dgx_monarch") == __version__
-                    and pair[1].get("capability_context") == wanted_context
-                    and (pair[1].get("verdict") == "FAIL" or (
-                        pair[1].get("verdict") in ("PASS", "INCONCLUSIVE", "RETESTING")
-                        and pair[1].get("dgx_source") == current_source))), None)
-                if (prior_boundary is not None
-                        and prior_boundary[1].get("verdict") == "FAIL"):
-                    return GateLedgerLookup(
-                        "fail", prior_boundary[1], last_damage_line <= prior_boundary[0])
-                return GateLedgerLookup("stale", latest, False)
-        session_pass_safe = last_damage_line <= latest_line
-        recorded_commit = latest.get("comfy", "unknown")
-        # FAIL is a safety quarantine, not a trust grant. Keep it sticky for
-        # the same artifact bytes even when the Comfy commit is unknown or has
-        # moved; an explicit identity ceremony can re-test and overwrite it.
-        if verdict == "FAIL":
-            return GateLedgerLookup("fail", latest, session_pass_safe)
-        if verdict == "RETESTING":
-            return GateLedgerLookup("inconclusive", latest, session_pass_safe)
-        # Only positive authority is vulnerable to a concealed newer row.
-        # Parseable negative evidence stays a denial, while a later exact row
-        # (its line is newer than the damage) heals the ledger.
-        if verdict == "PASS" and last_damage_line > latest_line:
-            return GateLedgerLookup("error", latest, False)
-        if commit == "unknown" or recorded_commit == "unknown" or recorded_commit != commit:
-            return GateLedgerLookup("stale", latest, session_pass_safe)
-        if verdict == "PASS":
-            return GateLedgerLookup("pass", latest, session_pass_safe)
-        if verdict == "INCONCLUSIVE":
-            return GateLedgerLookup("inconclusive", latest, session_pass_safe)
-        return GateLedgerLookup("unknown", latest, session_pass_safe)
+        entries, damage = self.entries_with_integrity()
+        return _evaluate(
+            entries, damage, key, artifacts, commit, context,
+            protocol=GATE_PROTOCOL_VERSION, version=__version__,
+            source=runtime_provenance.cached_dgx_source_manifest_sha256)
 
     def lookup_with_entry(self, key: str, artifacts: str | ArtifactSetSignature,
                           commit: str, context: dict | str | None = None,
@@ -406,81 +336,27 @@ class GateLedger:
         return entry
 
     def _append(self, entry: dict, *, strict_lock: bool) -> None:
-        directory = os.path.dirname(self.path)
-        os.makedirs(directory, exist_ok=True)
-        fresh = not os.path.exists(self.path)
-        with open(self.path, "a+b") as f:
-            # One advisory lock covers the complete JSONL record across
-            # ComfyUI processes sharing an output directory. A trust-critical
-            # RETESTING transaction refuses to proceed without that lock.
-            locked = False
-            try:
-                import fcntl
-
-                try:
-                    fcntl.flock(f.fileno(), fcntl.LOCK_EX)
-                    locked = True
-                except OSError:
-                    if strict_lock:
-                        raise
-            except ImportError as exc:
-                # Windows has no fcntl; non-strict records retain O_APPEND plus
-                # one write as the best available local-file primitive there.
-                if strict_lock:
-                    raise OSError(
-                        "identity-gate retest requires advisory file locking"
-                    ) from exc
-            try:
-                # If a prior process died mid-record, terminate that damaged
-                # line before appending. Otherwise the next valid JSON object
-                # would be glued to the torn tail and readers would lose both.
-                f.seek(0, os.SEEK_END)
-                if f.tell():
-                    f.seek(-1, os.SEEK_END)
-                    if f.read(1) != b"\n":
-                        f.write(b"\n")
-                payload = (json.dumps(entry, separators=(",", ":")) + "\n").encode()
-                f.write(payload)
-                f.flush()
-                os.fsync(f.fileno())
-            finally:
-                if locked:
-                    try:
-                        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
-                    except OSError:
-                        pass
-        if fresh:
-            # The file's bytes are on disk, but a new file's name is only in the
-            # parent's page cache, and a power cut there takes the whole ledger.
-            # The consent memo syncs its parent, and consent_routes writes this
-            # audit row before that memo, so without this sync a crash could
-            # keep the memo and lose the row. Later appends need no sync: the
-            # name is already durable.
-            self._fsync_directory(directory)
-
-    @staticmethod
-    def _fsync_directory(directory: str) -> None:
-        """Persist the new ledger name, or leave the row durable without it."""
-        flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
-        try:
-            directory_fd = os.open(directory or ".", flags)
-        except OSError as exc:
-            log.debug("ledger directory not syncable: %r", exc)
-            return
-        try:
-            os.fsync(directory_fd)
-        except OSError as exc:
-            log.debug("ledger directory sync failed: %r", exc)
-        finally:
-            os.close(directory_fd)
+        """One durable row, or OSError (``gate_ledger_io.append_row``)."""
+        gate_ledger_io.append_row(self.path, entry, strict_lock=strict_lock)
 
     def record(self, key: str, artifacts: str | ArtifactSetSignature, commit: str, verdict: str,
-               detail: dict | None = None, context: dict | str | None = None) -> bool:
+               detail: dict | None = None, context: dict | str | None = None) -> bool | str:
+        """Append one row; True when durable, False when the append failed.
+
+        ``NAME_NOT_DURABLE`` (truthy) when the row is written and only the directory
+        sync after it failed: readers read it, and a power cut could still lose it.
+        False most often means no row, but a row whose own fsync failed may be in the
+        file, where a new reader reads it. An audit row grants only on True (``gate_audit``)."""
         entry = self._entry(key, artifacts, commit, verdict, detail, context)
         try:
             self._append(entry, strict_lock=False)
-        except OSError as exc:
-            log.warning("gate ledger not writable (%r); verdicts will not persist", exc)
+        except gate_ledger_io.NameNotDurable as exc:
+            log.warning("gate ledger row written, but the ledger's directory did not sync (%r): "
+                        "the row is in the ledger and readers read it, though a power cut "
+                        "could lose it", exc)
+            return gate_ledger_withdrawal.NAME_NOT_DURABLE
+        except (OSError, TypeError, ValueError, RecursionError) as exc:
+            log.warning("gate ledger not writable (%r); verdicts will not persist in %s", exc, self.path)
             return False
         return True
 
@@ -520,7 +396,72 @@ class GateLedger:
             self._append(entry, strict_lock=True)
         except (OSError, RuntimeError, TypeError, ValueError, RecursionError) as exc:
             raise GateLedgerWriteError(
-                f"could not durably begin identity-gate retest in {self.path!r}"
+                f"could not durably begin identity-gate retest in {self.path!r}: {exc}"
             ) from exc
 
+    def withdraw_retest(self, key: str, artifacts: str | ArtifactSetSignature, commit: str,
+                        contexts: Iterable[dict | str], retest_id: str, detail: dict) -> bool | str:
+        """Withdraw one retest a fleet fault cut short; False when the append failed.
+
+        The row repeats the retest's identity as ``begin_retest_required`` wrote
+        it in this process, so a reader pairs the two (``gate_ledger_withdrawal``);
+        without the row the retest's denial stands. ``NAME_NOT_DURABLE`` (truthy)
+        when the row is written and only the directory sync after it failed:
+        readers read the withdrawal, and a power cut could still lose it. False
+        most often means no row, but one whose own fsync failed may still be read.
+        """
+        try:
+            retest = {"key": key, "comfy": commit, gate_ledger_withdrawal.RETEST_ID: retest_id,
+                      "artifacts": getattr(artifacts, "current", artifacts),
+                      "blocked_contexts": list(dict.fromkeys(
+                          self._context_value(context) for context in contexts)),
+                      "gate_protocol": GATE_PROTOCOL_VERSION, "dgx_monarch": __version__,
+                      "dgx_source": runtime_provenance.cached_dgx_source_manifest_sha256()}
+            self._append(gate_ledger_withdrawal.withdrawal_row(
+                retest, detail, time.strftime("%Y-%m-%d %H:%M:%S")), strict_lock=True)
+        except gate_ledger_io.NameNotDurable as exc:
+            log.warning(
+                "identity-gate retest withdrawn, but the ledger's directory did not sync (%r): "
+                "the withdrawal row is in the ledger, so a reader reads the verdicts from "
+                "before the retest; a power cut could lose the row, and the retest's denial "
+                "would then be what a reader reads", exc)
+            return gate_ledger_withdrawal.NAME_NOT_DURABLE
+        except (OSError, RuntimeError, TypeError, ValueError, RecursionError) as exc:
+            log.warning("identity-gate retest was not withdrawn (%r); its denial stands in %s", exc, self.path)
+            return False
+        return True
+
     _entries, _scan_entries = entries, entries_with_integrity
+
+
+# What a process keeps until it ends.
+# The ComfyUI commit it loaded (pin_comfy_commit); empty where it loaded none.
+_LOADED_COMFY: list[str] = []
+# The damaged ledger lines it has logged: the file, the line's number and a digest of its bytes.
+_DAMAGE_TOLD: set[tuple[str, int, bytes]] = set()
+
+
+def pin_comfy_commit() -> None:
+    """Keep the checkout's commit as the one this process loaded; only the first call reads it.
+
+    A checkout pulled under a running process leaves the code it runs as it was, so a
+    commit read later would name code that never ran, in the check between hosts and in
+    a Gate row. The driver (the root ``__init__.py``) calls this when ComfyUI loads the
+    pack, and a Worker's bootstrap before the packs and the model code. A reading of
+    "unknown" is kept too: a later one cannot name the code already loaded. A process
+    that has not imported ComfyUI's ``folder_paths``, such as a test run, keeps nothing,
+    and this imports nothing. It never raises.
+    """
+    import sys
+
+    if not _LOADED_COMFY and "folder_paths" in sys.modules:
+        _LOADED_COMFY.append(comfy_commit())
+
+
+def _tell_damage(message: str, path: str, line_number: int, line: bytes) -> None:
+    """Log one damaged line once a process: it stays in the file, and telemetry reads the file every poll."""
+    # The next append ends a torn last line with a newline, which makes no new damage.
+    told = (path, line_number, hashlib.sha256(line.rstrip(b"\r\n")).digest())
+    if told not in _DAMAGE_TOLD:
+        _DAMAGE_TOLD.add(told)
+        log.warning(message, path, line_number)

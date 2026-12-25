@@ -146,6 +146,46 @@ def test_two_gpus_on_one_box_put_both_of_its_ranks_under_one_label():
     ]
 
 
+def _handle(names, *, world, gpus_per_host=1, owns_hosts=True):
+    import types
+
+    return types.SimpleNamespace(world=world, gpus_per_host=gpus_per_host, owns_hosts=owns_hosts,
+                                 config=None if names is None else _Config(names))
+
+
+def test_a_wave_names_each_box_the_way_a_refusal_does(monkeypatch):
+    """A Fleet user reads the row beside the refusal, so both say the head and
+    the sibling; the row keeps the answering host after it, which ties the
+    plain name to the memory card's host."""
+    from dgx_monarch import driver_footprint
+
+    looked_up = []
+
+    def is_head(name):
+        looked_up.append(name)
+        return name == "worker-a"
+
+    monkeypatch.setattr(driver_footprint, "host_is_local", is_head)
+    monkeypatch.setattr(telemetry_fleet, "fleet_jobs", telemetry_fleet.FleetJobs())
+    telemetry_fleet.open_wave_for([{"seed": 0}, {"seed": 1}, {"seed": 2}],
+                                  _handle(["worker-a", "worker-b"], world=2))
+    names_resolved = len(looked_up)
+    for job in range(3):
+        telemetry_fleet.fleet_jobs.start_job(job, job % 2)
+    telemetry_fleet.fleet_jobs.record_job(1, 1, {"host": "worker-b", "sample_s": 1.0})
+    jobs = telemetry_fleet.fleet_jobs.snapshot()["jobs"]
+    assert [row["box"] for row in jobs] == ["the head", "the sibling", "the head"]
+    assert jobs[1]["host"] == "worker-b"
+    assert len(looked_up) == names_resolved, "the names are worked out once per wave, never per job"
+
+
+def test_a_local_fleet_wave_reads_this_box(monkeypatch):
+    monkeypatch.setattr(telemetry_fleet, "fleet_jobs", telemetry_fleet.FleetJobs())
+    telemetry_fleet.open_wave_for([{"seed": 0}], _handle(None, world=1, owns_hosts=False))
+    telemetry_fleet.fleet_jobs.start_job(0, 0)
+    assert telemetry_fleet.fleet_jobs.snapshot()["jobs"][0]["box"] == "this box"
+
+
 def test_a_box_label_falls_back_to_a_short_name_and_never_an_address():
     # With no usable rank or gpus_per_host there is no arithmetic to do, so the
     # host's own first label stands in. Nothing on either path prints a full address.
@@ -595,3 +635,45 @@ def test_a_row_missing_every_field_still_draws_something():
     assert view["rows"][1]["label"].startswith("job 5")
     # A missing host leaves the row short, never the word undefined in it.
     assert all("undefined" not in row["label"] for row in view["rows"])
+
+
+def test_display_named_box_prefers_exact_names_and_addresses_and_keeps_capacity_named_box():
+    from types import SimpleNamespace
+
+    hosts_fqdn = ("spark-a.east.example", "spark-a.west.example", "spark-b.east.example")
+    # Exact dotted FQDN matches unambiguously even with shared prefix.
+    assert telemetry_fleet.display_named_box(hosts_fqdn, "spark-a.west.example") == 1
+    assert telemetry_fleet.display_named_box(hosts_fqdn, "SPARK-A.EAST.EXAMPLE.") == 0
+    # Shared bare prefix is ambiguous across two FQDNs, so it stays quiet (None).
+    assert telemetry_fleet.display_named_box(hosts_fqdn, "spark-a") is None
+    # Unique bare prefix matches its single FQDN.
+    assert telemetry_fleet.display_named_box(hosts_fqdn, "spark-b") == 2
+    # Distinct domain FQDN never aliases onto a different domain sharing the short label.
+    assert telemetry_fleet.display_named_box(("spark-b.east.example",), "spark-b.west.example") is None
+    # FQDN matches unique bare config entry.
+    assert telemetry_fleet.display_named_box(("spark-a", "spark-b"), "spark-b.east.example") == 1
+
+    # Literal IPv4 and IPv6 addresses match only exact canonical addresses, never by prefix.
+    hosts_ip = ("192.0.2.1", "192.0.2.2", "[2001:db8::1]")
+    assert telemetry_fleet.display_named_box(hosts_ip, "192.0.2.2") == 1
+    assert telemetry_fleet.display_named_box(hosts_ip, "192.0.2.9") is None
+    assert telemetry_fleet.display_named_box(hosts_ip, "192") is None
+    assert telemetry_fleet.display_named_box(hosts_ip, "2001:db8:0:0::1") == 2
+    assert telemetry_fleet.display_named_box(hosts_ip, "2001:db8::2") is None
+    assert telemetry_fleet.display_named_box(hosts_ip, "unknown-host") is None
+
+    # FleetJobs._append marks genuine cross-box mismatches and stays quiet on ambiguous prefixes.
+    cfg = SimpleNamespace(hosts=(
+        SimpleNamespace(name="spark-a.east.example"),
+        SimpleNamespace(name="spark-a.west.example"),
+    ))
+    ledger = telemetry_fleet.FleetJobs()
+    ledger.open_wave([{"text": "p0"}, {"text": "p1"}], gpus_per_host=1, config=cfg)
+    ledger.record_job(0, 0, {"host": "spark-a.west.example", "sample_s": 0.5})
+    ledger.record_job(1, 1, {"host": "spark-a", "sample_s": 0.5})
+    rows = ledger.snapshot()["jobs"]
+    assert rows[0]["host_reported"] == "spark-a.west.example"
+    assert "host_reported" not in rows[1]
+
+    # Capacity-authority named_box preserves its existing short-label contradiction behavior.
+    assert telemetry_fleet.named_box(("a.east", "b"), "a.west") == 0

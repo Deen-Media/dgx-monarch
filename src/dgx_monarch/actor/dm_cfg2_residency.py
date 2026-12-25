@@ -12,7 +12,8 @@ same exchange through ``rank_readiness``.
 """
 from __future__ import annotations
 
-from typing import NoReturn
+from collections.abc import Callable
+from typing import Any, NoReturn
 
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
@@ -72,10 +73,31 @@ def not_ready(local_error: Exception) -> NoReturn:
     # Best effort, for the reason rank_readiness.not_ready spells out: the box
     # that just ran short is the one whose exchange can fail to allocate, and
     # the typed cause has to outlive the flag.
-    try:
-        rank_readiness.exchange_ready(False)
-    except Exception as exc:
-        log.warning(
-            "readiness flag not crossed (%r); the peer will wait on the group "
-            "timeout", exc)
+    rank_readiness.cross_not_ready(log)
     raise local_error
+
+
+def priced_specs(worker: Any, specs: list[dict], slot_of: Callable[[dict], str]) -> list[dict]:
+    """The specs this rank prices in a capacity quote (``worker_capacity.quote``).
+
+    Under dm-cfg2 a rank holds one checkpoint, so it prices one. Charging both
+    slots on both ranks would spend a budget no rank spends and refuse a shape
+    that runs today. Outside that topology every rank holds every slot and the
+    list is unchanged.
+    """
+    from . import capacity_quote
+    from .sample_protocol import _dual_model_cfg2_topology
+
+    if len(specs) < 2 or not _dual_model_cfg2_topology(worker):
+        return specs
+    rank: Any
+    try:
+        from ..adapters.base import cfg_rank
+
+        rank = cfg_rank()
+    except Exception:
+        rank = getattr(worker, "rank", None)
+    if not isinstance(rank, int):
+        return specs
+    mine = capacity_quote.SLOT_COND if rank == 0 else capacity_quote.SLOT_UNCOND
+    return [spec for spec in specs if slot_of(spec) == mine] or specs

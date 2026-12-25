@@ -1,6 +1,6 @@
 """The cross-rank partial-load guard: exchange first, then every rank refuses.
 
-The hazard, measured on hardware 2026-08-12 (leg L9c of out/ltx25_ladder): a
+The hazard, measured on hardware 2026-08-12 (out/ltx25_ladder): a
 bf16 DiT with a baked LoRA stack under forced-stock residency put one box of
 the pair into ComfyUI's partial-load regime while the other full-loaded, and
 the two ranks then computed different weights. The cross-rank latent canary
@@ -14,11 +14,15 @@ rank is left alone inside a collective.
 """
 from __future__ import annotations
 
+import importlib
 import sys
 from pathlib import Path
 
 import pytest
 import torch
+
+from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from real_comfy_helpers import restore_comfy_modules, snapshot_comfy_parents
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
@@ -82,6 +86,34 @@ def test_every_rank_full_loaded_passes_through(monkeypatch):
     fleet.install(monkeypatch)
     assert _run_every_rank(fleet) == [None, None]
     assert fleet.reduced == 2, "both ranks must reach the exchange, not just the deciding one"
+
+
+@pytest.mark.parametrize("managed", [False, True])
+def test_the_journal_line_claims_a_full_load_only_where_comfyui_reports_one(monkeypatch, caplog, managed):
+    """A dynamic patcher never sets ``model_lowvram``, so under comfy-managed residency the line
+    said ``full_load=True`` for a rank that streamed its weights. The exchange itself is unchanged."""
+    from dgx_monarch import residency_mode
+
+    monkeypatch.setattr(residency_mode, "active", lambda: managed)
+    fleet = _FakeFleet([True, True])
+    fleet.install(monkeypatch)
+    with caplog.at_level("INFO"):
+        assert _run_every_rank(fleet) == [None, None]
+    assert fleet.reduced == 2
+    lines = [record.getMessage() for record in caplog.records if "partial-load guard" in record.getMessage()]
+    assert len(lines) == 2
+    for line in lines:
+        assert ("full_load=" in line) is not managed
+        assert ("reports no partial load" in line) is managed
+        assert "world=2" in line
+
+    # A classic patcher that does report a partial load is still named, and still refused.
+    caplog.clear()
+    fleet = _FakeFleet([True, False])
+    fleet.install(monkeypatch)
+    with caplog.at_level("INFO"):
+        assert all(isinstance(raised, guard.PartialLoadDivergenceError) for raised in _run_every_rank(fleet))
+    assert sum("full_load=False" in record.getMessage() for record in caplog.records) == 1
 
 
 def test_one_partial_rank_refuses_on_every_rank(monkeypatch):
@@ -179,6 +211,88 @@ def test_the_exchange_reduces_one_int32_element_with_MIN(monkeypatch):
     assert seen["value"] == 1, "a full-loaded rank must contribute 1, not its own verdict"
     assert seen["op"] is dist.ReduceOp.MIN
     assert seen["group"] is None, "the default group is the one every rank is already in"
+
+
+class _PrepareFleet:
+    """Two ranks through the real PREPARE_SAMPLING guard; one rank's preparation may raise.
+
+    ``all_reduce`` MIN-reduces element by element over what both ranks sent,
+    as NCCL does, so each rank's ``check`` or failed vote sees the fleet's answer.
+    """
+
+    def __init__(self, monkeypatch, failing: int | None) -> None:
+        import torch.distributed as dist
+
+        self.failing, self.sent, self.rank = failing, {}, 0
+        monkeypatch.setattr(dist, "is_available", lambda: True)
+        monkeypatch.setattr(dist, "is_initialized", lambda: True)
+        monkeypatch.setattr(dist, "get_world_size", lambda *a, **k: 2)
+        monkeypatch.setattr(dist, "get_backend", lambda *a, **k: "gloo")
+        monkeypatch.setattr(dist, "get_rank", lambda *a, **k: self.rank)
+        monkeypatch.setattr(guard, "_all_ranks_texts", lambda text: [text, text])
+
+        def all_reduce(tensor, op=None, group=None, async_op=False):
+            self.sent[self.rank] = [int(value) for value in tensor.tolist()]
+            other = self.sent.get(1 - self.rank) or self.answer_of(1 - self.rank, len(self.sent[self.rank]))
+            tensor.copy_(torch.minimum(tensor, torch.tensor(other, dtype=tensor.dtype)))
+
+        monkeypatch.setattr(dist, "all_reduce", all_reduce)
+
+    def answer_of(self, rank: int, count: int) -> list[int]:
+        """What the peer sends, for a rank that runs after this one."""
+        first = guard.PREPARE_FAILED if rank == self.failing else 1
+        return [first] + [1 << 30] * (count - 1)
+
+    def run(self, whole_model: bool) -> list[BaseException | None]:
+        wrapper = guard.make_prepare_sampling_guard(whole_model=whole_model)
+        outcomes: list[BaseException | None] = []
+        for rank in (0, 1):
+            self.rank = rank
+
+            def prepare(*_args, _rank=rank, **_kwargs):
+                if _rank == self.failing:
+                    raise MemoryError("comfy could not place the model on this box")
+                return (_FakeBaseModel(lowvram=False), [], [])
+
+            try:
+                wrapper(prepare, object(), (1, 4, 8, 8), {"positive": []})
+                outcomes.append(None)
+            except BaseException as exc:  # the test asserts on each rank's outcome
+                outcomes.append(exc)
+        return outcomes
+
+
+@pytest.mark.parametrize("whole_model", [True, False], ids=["whole-model", "fsdp"])
+def test_a_rank_whose_preparation_fails_still_votes_so_its_peer_refuses(monkeypatch, whole_model):
+    """The failing rank re-raises its own cause; the healthy rank refuses at once, never waits."""
+    from dgx_monarch.actor import backup_agreement, rank_readiness
+
+    monkeypatch.setattr(backup_agreement, "vote", lambda *_a: backup_agreement.Vote(rank=0))
+    fleet = _PrepareFleet(monkeypatch, failing=1)
+    healthy, failed = fleet.run(whole_model)
+    assert isinstance(failed, MemoryError)
+    assert isinstance(healthy, rank_readiness.PeerLoadFailureError)
+    assert "a peer rank failed before sampling" in str(healthy)
+    assert parse_leading_refusal_tag(str(healthy)).refusal_class is RefusalClass.PHYSICS
+    # The failing rank sent its peer's count: six integers where the backup agreement rides, one where not.
+    assert len(fleet.sent[1]) == len(fleet.sent[0]) == (6 if whole_model else 1)
+    assert fleet.sent[1][0] == guard.PREPARE_FAILED
+
+
+def test_a_failed_preparation_on_one_rank_alone_crosses_nothing(monkeypatch):
+    import torch.distributed as dist
+
+    monkeypatch.setattr(dist, "is_initialized", lambda: False)
+    crossed: list = []
+    monkeypatch.setattr(guard, "_all_ranks_min", lambda values: crossed.append(values) or values)
+    wrapper = guard.make_prepare_sampling_guard(whole_model=True)
+
+    def prepare(*_args, **_kwargs):
+        raise MemoryError("short")
+
+    with pytest.raises(MemoryError):
+        wrapper(prepare, object(), (1, 4), {})
+    assert crossed == []
 
 
 def test_local_full_load_reads_comfys_own_flag():
@@ -292,27 +406,47 @@ def test_the_wrapper_refuses_after_a_partial_load(monkeypatch):
 
 
 def test_install_is_world_gated_and_idempotent(monkeypatch):
-    pe = pytest.importorskip(
-        "comfy.patcher_extension", reason="no ComfyUI on sys.path (canary job covers it)")
+    before = dict(sys.modules)
+    parent_attrs = snapshot_comfy_parents(before)
+    path_before = list(sys.path)
+    comfy_dir: str | None = None
+    try:
+        configured = comfy_dir_configured()
+        comfy_path = optional_comfy_dir()
+        comfy_dir = str(comfy_path) if comfy_path is not None else None
+        if comfy_dir is not None and comfy_dir not in sys.path:
+            sys.path.insert(0, comfy_dir)
+        if not configured and not has_comfy_options(comfy_dir) and "comfy.patcher_extension" not in sys.modules:
+            pytest.skip("no ComfyUI on sys.path (canary job covers it)")
+        pe = (
+            importlib.import_module("comfy.patcher_extension")
+            if configured
+            else pytest.importorskip(
+                "comfy.patcher_extension",
+                reason="no ComfyUI on sys.path (canary job covers it)",
+            )
+        )
 
-    class _Patcher:
-        def __init__(self):
-            self.model_options: dict = {}
+        class _Patcher:
+            def __init__(self):
+                self.model_options: dict = {}
 
-    def installed(patcher):
-        return pe.get_wrappers_with_key(
-            pe.WrappersMP.PREPARE_SAMPLING, guard.WRAPPER_KEY,
-            patcher.model_options, is_model_options=True)
+        def installed(patcher):
+            return pe.get_wrappers_with_key(
+                pe.WrappersMP.PREPARE_SAMPLING, guard.WRAPPER_KEY,
+                patcher.model_options, is_model_options=True)
 
-    solo = _Patcher()
-    guard.install(solo, 1)
-    guard.install(solo, None)
-    assert installed(solo) == [], "world 1 has nothing to disagree about"
+        solo = _Patcher()
+        guard.install(solo, 1)
+        guard.install(solo, None)
+        assert installed(solo) == [], "world 1 has nothing to disagree about"
 
-    pair = _Patcher()
-    guard.install(pair, 2)
-    assert len(installed(pair)) == 1
-    # comfy appends under one key, so without the check a re-injection across a
-    # residency respelling would add a second exchange to every sample.
-    guard.install(pair, 2)
-    assert len(installed(pair)) == 1
+        pair = _Patcher()
+        guard.install(pair, 2)
+        assert len(installed(pair)) == 1
+        # comfy appends under one key, so without the check a re-injection across a
+        # residency respelling would add a second exchange to every sample.
+        guard.install(pair, 2)
+        assert len(installed(pair)) == 1
+    finally:
+        restore_comfy_modules(before, path_before, comfy_dir, parent_attrs=parent_attrs)

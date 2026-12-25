@@ -165,7 +165,8 @@ def _build_class():
                 if func in (aten.view.default, aten.reshape.default, aten._unsafe_view.default):
                     return qt._view(args[1])
                 if func is aten.as_strided.default:
-                    return qt._as_strided(args[1], args[2])
+                    return qt._as_strided(args[1], args[2],
+                                          args[3] if len(args) > 3 else kwargs.get("storage_offset"))
                 if func is aten.record_stream.default:
                     qt._qdata.record_stream(args[1])
                     for field in dataclasses.fields(qt._params):
@@ -196,12 +197,24 @@ def _build_class():
                 raise RuntimeError("FSDP quantized shard: only dim-0 chunking is supported")
             rows = self._rows()
             if func is aten.chunk.default:
-                chunk = math.ceil(rows / int(args[1]))
+                count = int(args[1])
+                if count < 1:
+                    raise RuntimeError(f"FSDP quantized shard: chunk count {count} is not a "
+                                       "positive number of chunks")
+                chunk = math.ceil(rows / count)
             else:
                 size = args[1]
                 if isinstance(size, (list, tuple)):
                     raise RuntimeError("FSDP quantized shard: uneven split lists are not supported")
                 chunk = int(size)
+                # The loop below advances by the size, so one below 1 would never end.
+                # torch takes 0 only where there are no rows, and then so does this.
+                least = 1 if rows else 0
+                if chunk < least:
+                    raise RuntimeError(f"FSDP quantized shard: split size {chunk} cannot split "
+                                       f"{rows} rows; it must be {least} or more")
+            if not rows:  # torch answers one piece of no rows, at any size it accepts
+                return [self._slice_rows(0, 0)]
             out = []
             start = 0
             while start < rows:
@@ -212,13 +225,23 @@ def _build_class():
 
         def _narrow(self, func, args, kwargs):
             if func is aten.narrow.default:
+                # torch 2.15 turns every narrow into a checked slice before it
+                # gets here; a build that hands narrow over as it was called
+                # gets torch's own reading: a negative start counts from the end.
                 dim, start, length = int(args[1]), int(args[2]), int(args[3])
-                stop = start + length
+                rows = self._rows()
+                first = start + rows if start < 0 else start
+                if not 0 <= first <= rows or length < 0 or first + length > rows:
+                    raise RuntimeError(f"FSDP quantized shard: narrow from start {start} and "
+                                       f"length {length} does not fit {rows} rows")
+                start, stop = first, first + length
             else:
                 dim = int(args[1]) if len(args) > 1 else 0
                 start = int(args[2]) if len(args) > 2 and args[2] is not None else 0
                 stop = int(args[3]) if len(args) > 3 and args[3] is not None else self._rows()
                 stop = min(stop, self._rows())
+                if (int(args[4]) if len(args) > 4 and args[4] is not None else 1) != 1:
+                    raise RuntimeError("FSDP quantized shard: only a slice of step 1 is supported")
             if dim not in (0, -self._qdata.ndim):
                 raise RuntimeError("FSDP quantized shard: only dim-0 views are supported")
             return self._slice_rows(start, stop)
@@ -244,18 +267,27 @@ def _build_class():
             shape = tuple(int(s) for s in shape)
             if shape == tuple(self._qdata.shape):
                 return self._with(self._qdata)  # a view op must return a new object
-            if shape == (-1,) or len(shape) == 1:
+            if shape in ((-1,), (self._qdata.numel(),)):
                 # FSDP2 flattens the padded buffer for bookkeeping only; the
                 # flattened view is never handed to a kernel.
                 return self._with(self._qdata.reshape(-1))
             raise RuntimeError(
                 f"FSDP quantized shard: view to {shape} is not a row view")
 
-        def _as_strided(self, size, stride):
+        def _as_strided(self, size, stride, offset=None):
             size = tuple(int(s) for s in size)
             if size != tuple(self._qdata.shape):
                 raise UnsupportedModelError(
                     "FSDP quantized shard: as_strided must keep the gathered shape")
+            # A size-1 dimension's stride addresses nothing, so only the others count.
+            if len(stride) != len(size) or any(
+                    int(want) != have for want, have, n
+                    in zip(stride, self._qdata.stride(), size, strict=True) if n > 1):
+                raise UnsupportedModelError(
+                    "FSDP quantized shard: as_strided must keep the bytes' own strides")
+            if offset is not None and int(offset) != self._qdata.storage_offset():
+                raise UnsupportedModelError(
+                    "FSDP quantized shard: as_strided must keep the bytes' own storage offset")
             return self._with(self._qdata)  # same storage, new wrapper object
 
         def _to(self, args, kwargs, *, copy: bool):

@@ -39,9 +39,39 @@ bash scripts/comfy-driver.sh \
 The launcher owns `--listen`, `--port`, `--auto-launch`, and
 `--disable-auto-launch`. Supply its `--listen`, `--port`, `--no-browser`, and
 `--log` options instead; `--log` appends the visible output to an absolute path
-while leaving the terminal attached. The launcher refuses ComfyUI's TLS flags,
+while leaving the terminal attached. The log path may not be a symlink, even
+one that points at nothing. After Ctrl-C the log writer can keep copying
+shutdown output while both the log and the original stdout remain writable.
+The launcher refuses ComfyUI's TLS flags,
 because its confirmation probe speaks plain HTTP. `EXTRA_ARGS` accepts a list
-split on whitespace; pass real arguments when a value contains spaces.
+split on whitespace, newlines included; pass real arguments when a value
+contains spaces. A carriage return in it is refused.
+
+## FP8 compute flag
+
+The flag is not recommended on GB10. On 2026-10-31 the FP8 matmul path it
+selects rendered a plain FP8 checkpoint as noise there, in the driver and in
+the actors alike ([VALIDATION](../docs/VALIDATION.md#fp8-compute-paths)), so
+the launcher leaves it out.
+
+`--fast fp8_matrix_mult` after `--` gives the models this ComfyUI process
+builds, such as a stock graph's, ComfyUI's FP8 matmul path for plain FP8
+checkpoints. It does not reach the DGX Monarch actors, which start ComfyUI
+without its arguments: `[worker_args] fp8_matrix_mult` in cluster.toml is
+their switch ([MODELS.md](../docs/MODELS.md#fp8-compute-paths)). Name the
+feature: `--fast` alone turns on every ComfyUI performance feature, and
+autotune among them keeps ComfyUI's asynchronous allocator off. Pass
+`--fast fp8_matrix_mult` only to measure the path:
+
+```bash
+bash scripts/comfy-driver.sh \
+  --comfy-dir /opt/ComfyUI \
+  --python /opt/ComfyUI/.venv/bin/python \
+  -- --fast fp8_matrix_mult
+```
+
+The launcher never passes `--bf16-unet`, which upcasts FP8 weights to BF16 at
+load so that no FP8 path runs. Keep it out of any wrapper used to measure one.
 
 ## Optional dashboard alongside ComfyUI
 
@@ -110,11 +140,69 @@ interface for Worker-service lifecycle and setup.
 ## Developer environment helper
 
 `scripts/setup_env.sh` is a developer-lab helper, not the portable installer.
-It creates or changes `~/monarch-env`, assumes `~/ComfyUI`, selects a fixed
-Torch/CUDA build, and for a ComfyUI before v0.38.0, which still needs
-torchaudio, can copy it from a donor environment. Its rerun can change
-packages already installed there. Do not run it against a user's
-working environment as part of agent onboarding.
+It creates or changes `~/monarch-env`, assumes `~/ComfyUI` and requests
+`torch==2.15.0` from the cu132 index. An installed 2.15.0 with a different
+local build can already satisfy pip. The helper does not verify the CUDA
+build. Both CI unit jobs separately assert `2.15.0+cu132` and CUDA 13.2.
+
+When the helper replaces torch, the torch step itself upgrades no companion of
+torch (pip does install the versions of triton and the CUDA libraries that
+the new torch names). The helper reports conflicting torchvision and
+torchaudio requirements and any sageattention module it finds. These checks
+cannot identify the torch used at build time. With `--comfy`, the ComfyUI
+requirements step that follows may replace a torchvision pinned to the old
+torch, and the donor step may replace torchaudio. So the helper reads the
+environment again when it ends and prints the note as it then stands as the
+last lines on stderr: act on that one. Only one line can follow it, naming a
+temporary folder the helper could not remove and the box it is on. A folder
+it cannot remove, or a stderr that takes no note, does not change the exit
+status: a step that failed keeps its own, and a run that went well goes on.
+The torch replacement and constraint cleanup notes name their box, since
+`--worker` shows both boxes' output. The helper reads torch requirements from package records
+and checks the installed torch distribution version, including its
+local build, with `packaging` or the copy in pip. It skips direct references,
+marked requirements and malformed lines while checking the other lines in
+the record. If neither parser supports modern version rules, or if the
+installed version is missing, invalid or disagrees with the target release,
+the note says the check did not run. It installs nothing for this check.
+A companion whose record accepts both torches is not named, so an
+import check after the run is still worth it. For a torchvision conflict,
+choose a build compatible with the installed torch and its CUDA build.
+Moving to an older torch can require an older torchvision.
+
+With `--comfy`, a ComfyUI version that no longer needs torchaudio can
+run without it. An installed torchaudio that fails to import still stops
+setup in that case because Transformers can try to load it. A namespace
+package alone also fails the check. Repair the installation or remove it
+if optional. Use pip to uninstall only if it manages that installation
+and has a complete `RECORD`.
+
+When ComfyUI needs torchaudio and the local import fails, the helper can
+copy it from `DGXM_TORCHAUDIO_DONOR`. Use separate, trusted environments
+and keep them idle during the copy. The helper asks each interpreter for
+its package directory. An alias for a separate environment works. The
+fallback requires readable, disjoint package directories and refuses links
+inside the package and metadata trees. The donor must have a regular
+`torchaudio/__init__.py` file. The helper checks the distribution name and
+version in each matching `dist-info` directory against its directory name.
+
+This workaround stages and replaces only `torchaudio` and its matching
+`dist-info` directories. Other wheel contents such as `torio` stay in
+place. If the donor's `RECORD` lists files outside the copy, the helper
+omits those entries from the copied record and prints a notice. A donor
+without a `dist-info` directory gets a separate notice. Check compatibility
+before use. The helper checks that the copy imports, which does not test
+every resource. If this run replaced torch and the final check reads a
+conflicting requirement for a copy that imported, it reports both facts.
+If a directory move fails or is interrupted, the helper tries to restore
+the old package and metadata together. If it cannot confirm restoration,
+it leaves the staging directory and prints its location for recovery.
+Check both that location and the package directory before retrying. Once
+the replacement is complete, a cleanup interruption or failed import
+leaves the new copy installed. A failed import stops setup. Recovery covers
+only these moves in an idle environment. It cannot protect against a
+process killed without cleanup or undo earlier installation steps.
+Do not use this helper for agent onboarding.
 
 Use [INSTALL.md](../docs/INSTALL.md) for dependency installation and
 [the setup skill](../skills/dgx-monarch/SKILL.md) for discovery, approved
@@ -123,12 +211,37 @@ separate reviewed prerequisite plan.
 
 ## CPU test wrapper
 
-`bash scripts/test_cpu.sh` runs `pytest tests/ -q --durations=25` from the
+`bash scripts/test_cpu.sh` first runs the gate checks CI's lint-and-unit job
+runs beside the suite: the protected test inventory, the refusal ledger, the
+TRUST citations, the leak check, ruff, mypy, compileall, the template,
+brand-asset, card and artifact checks, the source archive census, shell
+syntax and shellcheck, and the browser assets. Every gate runs even after one
+fails, and one line counts them. A gate is skipped and named when CairoSVG,
+the build module, a Git checkout, shellcheck or node is missing here; any
+other missing tool fails its gate. The census builds the source archive from
+a copy of the tracked files and holds it to that list, as CI does, so run
+`git add` on a new file first. No gate writes a tracked file: each tool runs
+in its check mode, which compares in memory, the refusal ledger's among them
+(`tests/test_refusal_classes.py --check`, the command CI runs), so an
+interrupt or a second run in the same checkout cannot leave one rewritten.
+The gates keep their scratch files and compileall's caches in one temporary
+folder outside the checkout and remove it at exit; ruff and mypy keep their
+own ignored caches in the checkout, as they do when run by hand.
+
+A green run covers those gates and the suite. It does not promise a green CI
+run: `tests/test_cpu_gates.py` names the CI steps that cannot run here and
+why, and CI's tools can be other versions than yours. The gates take under
+two minutes; `DGXM_SKIP_GATES=1` skips
+them, and CI skips them because it runs each as its own step. The wrapper then runs `pytest tests/ -q --durations=25` from the
 checkout root with this checkout's `src` first on `PYTHONPATH`,
-`HYPOTHESIS_PROFILE=ci`, and OMP and MKL at one thread unless already set. It
-prints the total time and the 25 slowest tests, and exits with pytest's
-status. `DGXM_TEST_PYTHON` selects the interpreter. The default is `python`,
-which some systems lack, so set it or activate the environment first.
+`HYPOTHESIS_PROFILE=ci`, and OMP and MKL at one thread unless already set.
+It preserves the caller's umask and passes whether `PYTHONDONTWRITEBYTECODE` is
+unset or `1`. Both CI unit jobs (`lint-and-unit` on x64 and
+`lint-and-unit-arm64` on ARM64) invoke this wrapper after checking out full Git
+history (`fetch-depth: 0`). It prints the total time and the 25 slowest tests,
+and exits non-zero when a gate or pytest failed. `DGXM_TEST_PYTHON` selects the
+interpreter. The default is `python`, which some systems lack, so set it or
+activate the environment first.
 
 Extra arguments are added to `pytest tests/`. Options such as `-k` or
 `--ignore` narrow the run, but a test file path does not, because `tests/` is

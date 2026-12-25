@@ -46,6 +46,8 @@ EVIDENCE_ANCHORS = {
     "evidence-wan-2-1-t2v",
     "evidence-wan-2-2-t2v-high-low",
     "evidence-wan-2-2-i2v",
+    "evidence-wan-2-2-ti2v-5b",
+    "evidence-p-h3-image",
     "evidence-wan-2-1-i2v",
     "evidence-wan-flowrvs",
     "evidence-wan-bernini-r",
@@ -129,3 +131,122 @@ def test_workflow_notes_do_not_cite_private_tickets():
             if node.get("type") == "Note":
                 for text in node.get("widgets_values", []):
                     assert not re.search(r"\b(?:issue|PR)\s*#?\d+", str(text)), path.name
+
+
+def test_adapters_guide_example_class_body_executes_without_type_error(tmp_path):
+    import importlib.util
+
+    adapters_doc = (REPO / "docs" / "ADAPTERS.md").read_text(encoding="utf-8")
+    match = re.search(r"```python\n(class MyFamilyAdapter\(Adapter\):.*?)```", adapters_doc, flags=re.S)
+    assert match, "MyFamilyAdapter example block missing from docs/ADAPTERS.md"
+    snippet = tmp_path / "adapter_doc_example.py"
+    snippet.write_text("class Adapter:\n    pass\n\n" + match.group(1), encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("adapter_doc_example", snippet)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    example = module.MyFamilyAdapter
+    assert isinstance(example.cfg_cond_padding, str)
+    assert isinstance(example.cfg_split_seam, str)
+    assert example.cfg_batch_constant is None or isinstance(example.cfg_batch_constant, str)
+
+
+def test_security_fabric_anchors_point_to_actual_trust_all_connections_calls():
+    security = (REPO / "SECURITY.md").read_text(encoding="utf-8")
+    matches = re.findall(
+        r"`(?:mesh_runtime|worker_loop)\.py:(\d+)-(\d+)`\]\((src/dgx_monarch/[^)#]+)#L(\d+)-L(\d+)",
+        security,
+    )
+    assert len(matches) == 2, matches
+    for start_s, end_s, rel_path, link_start, link_end in matches:
+        assert (start_s, end_s) == (link_start, link_end)
+        lines = (REPO / rel_path).read_text(encoding="utf-8").splitlines()
+        cited = "\n".join(lines[int(start_s) - 1 : int(end_s)])
+        assert 'ca="trust_all_connections"' in cited, (rel_path, start_s, end_s, cited)
+
+
+def test_larger_cluster_issue_template_allows_presample_refusal_path():
+    yaml = pytest.importorskip("yaml")
+    template = yaml.safe_load(
+        (REPO / ".github" / "ISSUE_TEMPLATE" / "larger-cluster-report.yml").read_text(encoding="utf-8")
+    )
+    fields = {item["id"]: item for item in template["body"] if "id" in item}
+    for field_id in ("hashes", "identity", "shapes"):
+        desc = fields[field_id]["attributes"]["description"]
+        assert "refused before sampling" in desc, field_id
+    first_box = fields["attestations"]["attributes"]["options"][0]["label"]
+    assert "validated" in first_box and "refused before sampling" in first_box
+
+
+def test_canary_unpinned_inputs_documented_in_workflow_and_design():
+    workflow = (REPO / ".github" / "workflows" / "comfy-canary.yml").read_text(encoding="utf-8")
+    design = (REPO / "docs" / "DESIGN.md").read_text(encoding="utf-8")
+    phrase = "or in torch and ComfyUI's requirements, which the job installs unpinned"
+    for text in (workflow, design):
+        assert phrase in " ".join(text.replace("#", " ").split())
+
+
+# The HTML the documents use on purpose. GitHub drops any other tag without a
+# trace, so `<name>` outside code marks leaves a hole in the sentence. One that
+# has no attribute and that the document never closes is a placeholder as well.
+SHOWN_TAGS = {"a", "b", "br", "details", "div", "em", "hr", "i", "img", "kbd", "p", "picture", "source",
+              "span", "strong", "sub", "summary", "sup", "table", "tbody", "td", "th", "thead", "tr"}
+TAGS_WITH_ATTRIBUTES = {"a", "img", "source"}
+PUBLISHED_DOCUMENTS = ("*.md", ".github/*.md", "docs/**/*.md", "scripts/*.md", "skills/**/*.md",
+                       "studio/*.md", "studio/tests/*.md")
+
+
+def _hidden_placeholders(text: str) -> list[tuple[int, str]]:
+    """Each placeholder in angle brackets that a reader of the rendered document does not see, with its line."""
+    from markdown_it import MarkdownIt
+
+    lines, hidden = text.splitlines(keepends=True), []
+    closed = {"br", "hr", *re.findall(r"</([a-z]+)>", text)}
+    for block in MarkdownIt("commonmark").enable("table").enable("strikethrough").parse(text):
+        found = []
+        for token in [block] if block.type == "html_block" else block.children or []:
+            if token.type in ("html_block", "html_inline"):
+                shown = re.sub(r"<!--.*?-->", "", token.content, flags=re.S)
+                for tag, closes, name, rest in re.findall(r"(<(/?)([A-Za-z][A-Za-z0-9-]*)([^>]*)>)", shown):
+                    bare = not closes and "=" not in rest and (name in TAGS_WITH_ATTRIBUTES or name not in closed)
+                    if name.lower() not in SHOWN_TAGS or bare:
+                        found.append(tag)
+            elif token.type == "link_open" and token.info == "auto":
+                if not re.match(r"(?:https?|mailto):", str(token.attrs["href"])):
+                    found.append(f"<{token.attrs['href']}>")
+        first, last = block.map or (0, 0)
+        # Blanked code marks, so that a line number is never that of a copy inside them.
+        source = re.sub(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", lambda code: re.sub(r"[^\n]", " ", code[0]),
+                        "".join(lines[first:last]), flags=re.S)
+        at = 0
+        for tag in found:
+            at = max(at, source.find(tag.split("\n")[0], at))
+            hidden.append((first + source.count("\n", 0, at) + 1, tag))
+            at += 1
+    return hidden
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("The model (<name>) holds <N> GiB.", [(1, "<name>"), (1, "<N>")]),
+    ('It says "the old model\n(<name>) on\n<host name>".', [(2, "<name>"), (3, "<host name>")]),
+    ("Model <a1>,\n`model <a1>` or\nmodel <a1>.", [(1, "<a1>"), (3, "<a1>")]),
+    ("| a |\n|---|\n| refuse:<class> |", [(3, "<class>")]),
+    ("<details>\n<summary>Run <id></summary>\n</details>", [(2, "<id>")]),
+    ("Read it from <source>.", [(1, "<source>")]),
+    ("It ends with exit <code>.", [(1, "<code>")]),
+    ("A <summary> of\n<table name>, <p> of <i>.", [(1, "<summary>"), (2, "<table name>"), (2, "<p>"), (2, "<i>")]),
+    ("Dial <tcp:port>.", [(1, "<tcp:port>")]),
+    ("`<name>`, `it says\n<name>`, &lt;name>, \\<name> and a <b>word</b><br>", []),
+    ("```\nrun <name>\n```\n\n    run <name>\n\n<!-- <name> -->", []),
+    ("<https://example.com/a>, 1 < 2 > 0, <-, <a id=\"x\"></a> and <img src=\"x\">", []),
+])
+def test_the_placeholder_check_finds_what_a_reader_cannot_see(text, expected):
+    assert _hidden_placeholders(text) == expected
+
+
+def test_no_published_document_hides_a_placeholder():
+    documents = sorted({path for pattern in PUBLISHED_DOCUMENTS for path in REPO.glob(pattern)})
+    assert REPO / "docs/TROUBLESHOOTING.md" in documents
+    hidden = [f"{path.relative_to(REPO).as_posix()}:{line}: {tag}"
+              for path in documents for line, tag in _hidden_placeholders(path.read_text(encoding="utf-8"))]
+    assert not hidden, "write each in code marks, or with &lt; for <:\n" + "\n".join(hidden)

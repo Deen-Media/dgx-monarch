@@ -260,6 +260,20 @@ def test_coherent_legacy_mesh_states_keep_their_conservative_meaning():
         "ready", "degraded", "degraded", "ready"]
 
 
+def test_legacy_view_reads_abandoned_samples_as_the_driver_does():
+    """A stopped fleet and the cleanup's own stop do not block; any other abandoned sample does."""
+    base = {"workers": [{"healthy": True}], "render": {"active": False}}
+    stopped, stopping, live = _run_model([
+        {**base, "mesh": {"state": "idle", "verdict": "completed", "abandoned_samples": 1}},
+        {**base, "mesh": {"state": "busy", "verdict": "unresolved", "abandoned_samples": 1,
+                           "busy_phase": "the stop of the previous Worker fleet"}},
+        {**base, "mesh": {"state": "ok", "verdict": "live", "abandoned_samples": 1}},
+    ])
+    assert stopped["rows"][1]["state"] == "idle"
+    assert stopping["rows"][1]["state"] == "active"
+    assert live["rows"][1]["state"] == "blocked"
+
+
 # --- topology and rail lines (web/js/dgx_monarch_fabric_model.js) ----------
 
 FABRIC = Path(__file__).parents[1] / "web/js/dgx_monarch_fabric_model.js"
@@ -339,29 +353,49 @@ def test_rail_rates_use_the_tui_math_on_a_monotonic_clock():
         const tracker = fabric.createRailRateTracker();
         const first = tracker.update("a", {r0: {rx_bytes: 1e9, tx_bytes: 4e9}}, 100, 1000);
         const second = tracker.update("a", {r0: {rx_bytes: 6e9, tx_bytes: 2e9}}, 102.5, 3500);
-        out = {first, second};
+        const recovered = tracker.update("a", {r0: {rx_bytes: 6e9, tx_bytes: 2e9}}, 104.5, 5500);
+        const resetLine = fabric.railLineParts(fabric.railRows(second, null));
+        const idleLine = fabric.railLineParts(fabric.railRows(recovered, null));
+        out = {first, second, recovered, resetLine, idleLine};
     """)
     # A first sample has no interval yet; a counter that went backwards
-    # (a reset) reads 0, never a negative rate.
+    # (a reset) reads unknown (null -> "-") per presentation contract, never 0 or negative.
+    # The next fresh reading with unchanged TX recovers to genuine idle zero.
     assert out["first"] == {"r0": {"rx_gbs": None, "tx_gbs": None}}
-    assert out["second"] == {"r0": {"rx_gbs": 2.0, "tx_gbs": 0}}
+    assert out["second"] == {"r0": {"rx_gbs": 2.0, "tx_gbs": None}}
+    assert out["recovered"] == {"r0": {"rx_gbs": 0, "tx_gbs": 0}}
+    assert out["resetLine"] == [{"text": "rails r0 rx 2.00 tx - GB/s", "alert": False}]
+    assert out["idleLine"] == [{"text": "rails r0 rx 0.00 tx 0.00 GB/s", "alert": False}]
 
 
-def test_rail_rates_floor_the_interval_and_keep_hosts_and_rails_apart():
+def test_rail_rates_treat_nonpositive_intervals_as_unknown_and_keep_hosts_and_rails_apart():
+    from dgx_monarch.studio.presentation import presentation_contract
+
     out = _run_fabric("""
         const tracker = fabric.createRailRateTracker();
         tracker.update("a", {r0: {rx_bytes: 0, tx_bytes: 0}}, 1, 1000);
         tracker.update("b", {r0: {rx_bytes: 5e9, tx_bytes: 5e9}}, 1, 1000);
         const sameInstant = tracker.update("a", {r0: {rx_bytes: 1e6, tx_bytes: 0},
                                                  r1: {rx_bytes: 9, tx_bytes: 9}}, 2, 1000);
+        const backwards = tracker.update("a", {r0: {rx_bytes: 2e6, tx_bytes: 0}}, 3, 900);
         const other = tracker.update("b", {r0: {rx_bytes: 6e9, tx_bytes: 5e9}}, 2, 2000);
-        out = {sameInstant, other};
+        out = {sameInstant, backwards, other};
     """)
-    # dt floors at 1 ms: 1e6 bytes over 1e-3 s is 1 GB/s. A new rail starts
-    # without a rate, and host b's counters never mix with host a's.
+    # A fresh nonpositive interval reads unknown rather than clamping dt to 1 ms.
+    # A new rail starts without a rate, and host b's counters never mix with host a's.
+    rail_contract = presentation_contract()["rail_rate"]
+    assert rail_contract["counter_reset"] == "unknown"
+    assert rail_contract["nonpositive_interval"] == "unknown"
     assert out["sameInstant"] == {
-        "r0": {"rx_gbs": 1.0, "tx_gbs": 0}, "r1": {"rx_gbs": None, "tx_gbs": None}}
+        "r0": {"rx_gbs": None, "tx_gbs": None}, "r1": {"rx_gbs": None, "tx_gbs": None}}
+    assert out["backwards"] == {"r0": {"rx_gbs": None, "tx_gbs": None}}
     assert out["other"] == {"r0": {"rx_gbs": 1.0, "tx_gbs": 0}}
+    subms = _run_fabric("""
+        const tracker = fabric.createRailRateTracker();
+        tracker.update("a", {r0: {rx_bytes: 0, tx_bytes: 0}}, 1, 1000);
+        out = tracker.update("a", {r0: {rx_bytes: 1e6, tx_bytes: 0}}, 2, 1000.5);
+    """)
+    assert subms == {"r0": {"rx_gbs": 1.0, "tx_gbs": 0}}
 
 
 def test_a_repeated_reading_keeps_its_rates_instead_of_reading_idle():
@@ -369,7 +403,7 @@ def test_a_repeated_reading_keeps_its_rates_instead_of_reading_idle():
     # the same stamp and counters on several polls. That gap must not read 0,
     # and the next fresh row is measured from the last fresh one.
     out = _run_fabric("""
-        const tracker = fabric.createRailRateTracker();
+        const tracker = fabric.createRailRateTracker(2500);
         tracker.update("a", {r0: {rx_bytes: 0, tx_bytes: 0}}, 10, 0);
         const fresh = tracker.update("a", {r0: {rx_bytes: 2e9, tx_bytes: 2e9}}, 11, 1000);
         const cached = tracker.update("a", {r0: {rx_bytes: 2e9, tx_bytes: 2e9}}, 11, 3500);
@@ -392,7 +426,7 @@ def test_rail_rates_use_the_boxs_read_stamps_when_both_readings_carry_one():
     # move forward, the panel's clock applies, as for an older driver. The
     # wall-clock stamps (the fifth argument) jump about and never time a rate.
     out = _run_fabric("""
-        const tracker = fabric.createRailRateTracker();
+        const tracker = fabric.createRailRateTracker(2500);
         const r = (rx) => ({r0: {rx_bytes: rx, tx_bytes: 0}});
         tracker.update("a", r(0), 1, 0, 1000, 50);
         const stamped = tracker.update("a", r(5e9), 2, 4000, 4602.5, 52.5);
@@ -596,16 +630,16 @@ def test_the_last_render_line_names_pinned_attention_as_the_driver_describes_it(
     ]
     out = _run_fabric(f"out = {json.dumps(records)}.map(fabric.pinnedAttention);")
     assert out == [describe(record) for record in records]
-    assert out[0] == "pinned: comfy_kitchen_sol tau=0.7 x 40 modules, ran"
+    assert out[0] == "pinned: comfy_kitchen_sol tau=0.7 x 40 modules, kept"
     assert out[3] == ""
-    assert out[4] == ("pinned: cond model: comfy_kitchen_sol tau=0.7 x 20 modules, ran; "
+    assert out[4] == ("pinned: cond model: comfy_kitchen_sol tau=0.7 x 20 modules, kept; "
                       "uncond model: comfy_kitchen_sol tau=0.7 x 10 modules, dropped "
                       "(kernel unavailable on this host)")
-    assert out[5] == "pinned: comfy_kitchen_int8 x 3 modules, ran"
+    assert out[5] == "pinned: comfy_kitchen_int8 x 3 modules, kept"
     line = _run_fabric(
         "out = fabric.lastRenderFacts({topology: 'cfg2', auto_row: 4, sec_per_step: 1.5, "
         f"...{json.dumps(records[0])}}});")
-    assert line == "cfg2 · auto row 4 · 1.5s/it · pinned: comfy_kitchen_sol tau=0.7 x 40 modules, ran"
+    assert line == "cfg2 · auto row 4 · 1.5s/it · pinned: comfy_kitchen_sol tau=0.7 x 40 modules, kept"
 
 
 def test_the_panel_rates_equal_dgxm_tops_for_the_same_two_readings():
@@ -625,8 +659,10 @@ def test_the_panel_rates_equal_dgxm_tops_for_the_same_two_readings():
         "out = samples.map(([at, rails]) => tracker.update('box', rails, at, at * 1000)).at(-1);")
     aliases = {"rocep1s0f0": "f0", "roceP2p1s0f0": "P2p"}
     assert set(tui) == {aliases[dev] for dev in panel}
-    for dev, rate in panel.items():
-        assert rate == pytest.approx(tui[aliases[dev]])
+    # A counter reset (1_000 -> 500) reads unknown (None) in both, per the presentation contract.
+    assert panel["rocep1s0f0"]["rx_gbs"] == pytest.approx(tui["f0"]["rx_gbs"])
+    assert panel["rocep1s0f0"]["tx_gbs"] is None and tui["f0"]["tx_gbs"] is None
+    assert panel["roceP2p1s0f0"] == pytest.approx(tui["P2p"])
 
 
 def test_the_panel_and_dgxm_top_agree_on_stamped_readings():
@@ -651,3 +687,25 @@ def test_the_panel_and_dgxm_top_agree_on_stamped_readings():
         {"rx_gbs": 2.0, "tx_gbs": 1.0}, {"rx_gbs": 2.0, "tx_gbs": 0}]
     for tui_rate, panel_rate in zip(tui, panel, strict=True):
         assert panel_rate["rocep1s0f0"] == pytest.approx(tui_rate["f0"])
+
+
+@pytest.mark.parametrize("stamp", ["t", "rails_t", "rails_m"])
+def test_a_reading_that_stopped_loses_its_rates_and_the_next_one_is_timed_from_it(stamp):
+    # The box answered at 0 s and 2.5 s and then no more, and answers again at
+    # 15 s. A rate from the reading at 2.5 s may stand for 7.5 s, no longer.
+    out = _run_fabric("""
+        const tracker = fabric.createRailRateTracker(7500);
+        const rates = (nowMs, rx, read) => {
+            const stats = {host: "box", rails: {r0: {rx_bytes: rx, tx_bytes: 0}}, t: nowMs / 1000, STAMP: read};
+            return fabric.hostRailRates(tracker, [{name: "box", stats}], nowMs).get("box").r0;
+        };
+        rates(0, 0, 0);
+        const first = rates(2500, 5e9, 2.5);
+        out = {first, held: rates(10000, 5e9, 2.5), late: rates(10001, 5e9, 2.5),
+               later: rates(12500, 5e9, 2.5), next: rates(15000, 30e9, 15)};
+        out.line = fabric.railLineParts(fabric.railRows({r0: out.late}, null)).map((part) => part.text).join("");
+    """.replace("STAMP", stamp))
+    assert out["held"] == out["first"] == {"rx_gbs": 2.0, "tx_gbs": 0}
+    assert out["late"] == out["later"] == {"rx_gbs": None, "tx_gbs": None}
+    assert out["line"] == "rails r0 rx - tx - GB/s"
+    assert out["next"] == {"rx_gbs": 2.0, "tx_gbs": 0}

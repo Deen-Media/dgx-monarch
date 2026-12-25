@@ -3,18 +3,37 @@
 Subgraph interfaces use their serialized virtual input/output node identities.
 Every instance gets separate execution IDs; source graph identities remain the
 aliases for unique instances. Shared definitions use explicit instance paths.
+
+An instance saves a value for each interface input the frontend draws as a
+widget, by position, or for each ``proxyWidgets`` entry when it has that older
+list. A widget with no saved value keeps the value of the inner widget it shows.
 """
 from __future__ import annotations
 
 import copy
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
+from itertools import accumulate, zip_longest
 from typing import Any
 from urllib.parse import quote
 
-from .widget_values import LINKED, MISSING, field_schema, layout_values, resolve_inputs
+from .widget_values import (
+    LINKED,
+    MISSING,
+    field_schema,
+    finalize_inputs,
+    layout_values,
+    resolve_inputs,
+    saved_primitive,
+)
 from .workflows import SCALAR_TYPES, WorkflowError, binding_id, graph_index, node_inputs
 
 _MISSING = MISSING
+# The older mapping names the instance's own interface input with this node id.
+_INTERFACE = "-1"
+# Helper widgets of the page that hold no input of the node.
+_PAGE_ONLY = frozenset({"control_after_generate", "control_filter_list"})
+_SAVE_AGAIN = "open and save the workflow again in a current ComfyUI, or import its Export (API)"
 
 
 @dataclass
@@ -28,6 +47,17 @@ class Context:
     host: dict[str, Any] | None = None
     children: dict[str, Context] = field(default_factory=dict)
     overrides: dict[tuple[str, str], Any] = field(default_factory=dict)
+    # This instance's saved widget values, by interface slot.
+    promoted: dict[int, Any] = field(default_factory=dict)
+    unique: bool = False
+    scope: str = field(init=False)
+
+    def __post_init__(self) -> None:
+        if self.parent is None:
+            self.scope = self.gid
+        else:
+            prefix = self.parent.scope if self.parent.path else "@instance/" + quote(self.parent.gid, safe="")
+            self.scope = prefix + "/" + quote(self.path[-1], safe="")
 
     def execution_id(self, nid: str) -> str:
         if not self.path:
@@ -35,11 +65,49 @@ class Context:
         return "__studio_subgraph__" + "/".join(quote(part, safe="") for part in (*self.path, nid))
 
     def binding(self, nid: str, name: str) -> str:
-        root = self
-        while root.parent is not None:
-            root = root.parent
-        scope = ("@instance/" + "/".join(quote(part, safe="") for part in (root.gid, *self.path))) if self.path else self.gid
-        return binding_id(scope, nid, name)
+        return binding_id(self.scope, nid, name)
+
+    def keys(self, nid: str, name: str) -> tuple[str, ...]:
+        """Only a single reachable instance can accept a definition edit."""
+        key = self.binding(nid, name)
+        if self.path and self.unique:
+            return key, binding_id(self.gid, nid, name)
+        return (key,)
+
+    def lookup(self, nid: str, edits: Mapping[str, Any], linked: set[str]) -> Callable[[str], Any]:
+        """Expand choices with this instance's edits, then its promoted defaults."""
+        def edit(name: str) -> Any:
+            if name in linked:
+                return MISSING
+            for key in self.keys(nid, name):
+                if key in edits:
+                    return edits[key]
+            return self.overrides.get((nid, name), MISSING)
+        return edit
+
+
+def _input_node(graph: Mapping[str, Any]) -> str:
+    return str(graph.get("inputNode", {}).get("id", "-10"))
+
+
+def _sockets(node: Mapping[str, Any]) -> list[dict[str, Any]]:
+    sockets = node.get("inputs", [])
+    if not isinstance(sockets, list) or any(not isinstance(socket, dict) for socket in sockets):
+        raise WorkflowError("Malformed subgraph input sockets")
+    return sockets
+
+
+def _proxies(host: Mapping[str, Any]) -> list[Any]:
+    """Return an instance's older widget list: [node id, widget name] entries, some with a deeper node id."""
+    properties = host.get("properties", {})
+    if not isinstance(properties, dict):
+        raise WorkflowError("Promoted widget properties must be an object")
+    proxies = properties.get("proxyWidgets") or []
+    if not isinstance(proxies, list):
+        raise WorkflowError("Promoted widget mappings must be an array")
+    if any(not isinstance(proxy, list) or len(proxy) not in (2, 3) or not isinstance(proxy[1], str) for proxy in proxies):
+        raise WorkflowError("Malformed promoted widget identity")
+    return proxies
 
 
 class Compiler:
@@ -48,21 +116,25 @@ class Compiler:
         self.info, self.values = info, values
         self.graphs = graph_index(workflow)
         self.contexts: list[Context] = []
+        self.slots: dict[str, list[int]] = {}
+        self.feeds: dict[str, dict[int, list[tuple[str, int]]]] = {}
+        expanded = 0
 
         def expand(gid: str, path: tuple[str, ...], ancestry: frozenset[str],
                    parent: Context | None = None, host: dict[str, Any] | None = None) -> Context:
+            nonlocal expanded
             if gid in ancestry or len(path) > 32:
                 raise WorkflowError("Recursive subgraph definitions cannot execute")
             graph = self.graphs[gid]
+            expanded += len(graph["nodes"])
+            if expanded > 10000:
+                raise WorkflowError("Expanded workflow exceeds 10000 nodes")
             context = Context(gid, graph["graph"], graph["nodes"], _link_rows(graph["graph"]), path, parent, host)
             self.contexts.append(context)
-            if sum(len(item.nodes) for item in self.contexts) > 10000:
-                raise WorkflowError("Expanded workflow exceeds 10000 nodes")
             for nid, node in context.nodes.items():
                 if node.get("mode", 0) in {2, 4}:
                     continue
-                child = node.get("subgraph")
-                child_id = str(child.get("id", f"{gid}/node/{nid}")) if isinstance(child, dict) else node["type"]
+                child_id = self.child_id(gid, nid, node)
                 if child_id in self.graphs:
                     context.children[nid] = expand(child_id, (*path, nid), ancestry | {gid}, context, node)
             return context
@@ -71,69 +143,155 @@ class Compiler:
         counts: dict[str, int] = {}
         for context in self.contexts:
             counts[context.gid] = counts.get(context.gid, 0) + 1
+        scopes = {context.scope: context.gid for context in self.contexts if context.path}
+        if scopes.keys() & counts.keys():
+            raise WorkflowError("Subgraph definition and instance binding identities overlap")
         for key in values:
-            if counts.get(key.rsplit(":", 2)[0], 0) > 1:
+            scope, *parts = key.rsplit(":", 2)
+            if counts.get(scope, 0) > 1:
                 raise WorkflowError("Shared subgraph binding is ambiguous; select an instance-specific binding")
-        self.counts = counts
+            if scope in scopes and ":".join([scopes[scope], *parts]) in values:
+                raise WorkflowError("Both instance and legacy values were supplied for the same input")
         for context in reversed(self.contexts):
+            context.unique = counts[context.gid] == 1
             self.promoted_values(context)
 
     def value(self, context: Context, nid: str, name: str, default: Any) -> Any:
-        specific, legacy = context.binding(nid, name), binding_id(context.gid, nid, name)
-        if specific in self.values and legacy in self.values and specific != legacy:
-            raise WorkflowError("Both instance and legacy values were supplied for the same input")
-        return self.values.get(specific, self.values.get(legacy, default))
+        keys = context.keys(nid, name)
+        return next((self.values[key] for key in keys if key in self.values), default)
 
-    def proxy_target(self, context: Context, nid: str, name: str, depth: int = 0) -> tuple[Context, str, str]:
+    @staticmethod
+    def child_id(gid: str, nid: str, node: Mapping[str, Any]) -> str:
+        """The definition an instance node would use; a plain node's type names none."""
+        child = node.get("subgraph")
+        return str(child.get("id", f"{gid}/node/{nid}")) if isinstance(child, dict) else str(node["type"])
+
+    def interfaces(self, gid: str) -> list[dict[str, Any]]:
+        interfaces = self.graphs[gid]["graph"].get("inputs", [])
+        if not isinstance(interfaces, list) or any(not isinstance(item, dict) for item in interfaces):
+            raise WorkflowError("Subgraph interface inputs must be objects in an array")
+        return interfaces
+
+    def fed(self, gid: str, slot: int) -> Iterator[tuple[str, dict[str, Any]]]:
+        """Yield each inner (node id, socket) an interface input feeds, in the frontend's order."""
+        if gid not in self.feeds:
+            from .workflow_compile import _link_rows
+            graph = self.graphs[gid]["graph"]
+            links = _link_rows(graph)
+            order = [str(link) for item in self.interfaces(gid) if isinstance(item.get("linkIds"), list)
+                     for link in item["linkIds"]]
+            feeds = self.feeds[gid] = {}
+            for link in dict.fromkeys([*order, *links]):
+                origin, origin_slot, target, index = links.get(link, ("", 0, "", 0))
+                if origin == _input_node(graph):
+                    feeds.setdefault(origin_slot, []).append((target, index))
+        for nid, index in self.feeds[gid].get(slot, []):
+            sockets = _sockets(self.graphs[gid]["nodes"].get(nid, {}))
+            if index < len(sockets):
+                yield nid, sockets[index]
+
+    def widget_slots(self, gid: str, above: frozenset[str] = frozenset()) -> list[int]:
+        """Return the interface slots an instance shows as widgets, in declaration order.
+
+        Those are the inputs that reach an inner widget, through nested instances
+        too. Its file marks that inner socket ``widget``. An input that feeds only
+        plain sockets, whatever its type, is a socket and saves no value.
+        """
+        if gid in above or len(above) > 32:
+            raise WorkflowError("Recursive subgraph definitions cannot execute")
+        if gid not in self.slots:
+            above = above | {gid}
+            self.slots[gid] = [slot for slot in range(len(self.interfaces(gid)))
+                               if any(self.is_widget(gid, nid, socket, above) for nid, socket in self.fed(gid, slot))]
+        return self.slots[gid]
+
+    def is_widget(self, gid: str, nid: str, socket: Mapping[str, Any], above: frozenset[str] = frozenset()) -> bool:
+        child = self.child_id(gid, nid, self.graphs[gid]["nodes"][nid])
+        if child in self.graphs:
+            return self.named_slot(child, socket.get("name"), above) is not None
+        return isinstance(socket.get("widget"), dict)
+
+    def named_slot(self, gid: str, name: Any, above: frozenset[str] = frozenset()) -> int | None:
+        """Return the slot of the interface widget with this name; ComfyUI keeps the names unique."""
+        interfaces = self.interfaces(gid)
+        return next((slot for slot in self.widget_slots(gid, above) if interfaces[slot].get("name") == name), None)
+
+    def proxy_target(self, context: Context, proxy: list[Any], depth: int = 0) -> tuple[Context, Any]:
+        """Return the context and key that hold a promoted value: an interface slot or (node, input)."""
+        nid, name = str(proxy[0]), proxy[1]
         if depth > 32:
             raise WorkflowError("Promoted widget nesting exceeds 32 levels")
+        if nid == _INTERFACE:
+            slot = self.named_slot(context.gid, name)
+            if slot is None:
+                raise WorkflowError("Promoted widget references a missing subgraph input")
+            return context, slot
         node = context.nodes.get(nid)
         if node is None:
             raise WorkflowError("Promoted widget references a missing node")
+        for socket in _sockets(node):
+            if socket.get("name") == name and socket.get("link") is not None:
+                origin, slot, *_ = context.links.get(str(socket["link"]), ("", 0))
+                if origin == _input_node(context.graph) and slot in self.widget_slots(context.gid):
+                    return context, slot
+                raise WorkflowError("Promoted widget cannot override a connected input")
+        if node.get("mode", 0) in {2, 4}:
+            return context, (nid, name)  # A node that does not run reads no value.
         if nid in context.children:
-            properties = node.get("properties", {})
-            if not isinstance(properties, dict):
-                raise WorkflowError("Promoted widget properties must be an object")
-            proxies = properties.get("proxyWidgets", [])
-            if not isinstance(proxies, list):
-                raise WorkflowError("Promoted widget mappings must be an array")
-            matches = [proxy for proxy in proxies if isinstance(proxy, list) and len(proxy) == 2 and proxy[1] == name]
-            if len(matches) != 1:
+            child = context.children[nid]
+            inner = [item for item in _proxies(node) if item[1] == name]
+            if self.named_slot(child.gid, name) is not None:
+                inner.append([_INTERFACE, name])
+            found = [self.proxy_target(child, item, depth + 1) for item in inner]
+            # A third part names a deeper node, which the widget name alone cannot find.
+            if len(proxy) == 3 or len({(target.path, key) for target, key in found}) != 1:
                 raise WorkflowError("Nested promoted widget requires one explicit matching widget mapping")
-            return self.proxy_target(context.children[nid], str(matches[0][0]), name, depth + 1)
+            return found[0]
+        if (node["type"], name) == ("PrimitiveNode", "value"):
+            return context, (nid, name)
         fields = {field: schema for field, schema, _ in node_inputs(self.info.get(node["type"], {}))}
         if name not in fields or fields[name]["type"] not in SCALAR_TYPES:
             raise WorkflowError("Promoted widget has no supported scalar type")
-        sockets = node.get("inputs", [])
-        if not isinstance(sockets, list) or any(not isinstance(socket, dict) for socket in sockets):
-            raise WorkflowError("Malformed promoted widget input sockets")
-        if any(socket.get("name") == name and socket.get("link") is not None for socket in sockets):
-            raise WorkflowError("Promoted widget cannot override a connected input")
-        return context, nid, name
+        return context, (nid, name)
 
     def promoted_values(self, context: Context) -> None:
+        """Read the instance's own widget values; an absent or null one leaves the inner value."""
         if context.host is None:
             return
-        values = context.host.get("widgets_values", [])
-        properties = context.host.get("properties", {})
-        if not isinstance(properties, dict):
-            raise WorkflowError("Promoted widget properties must be an object")
-        proxies = properties.get("proxyWidgets", [])
-        if not proxies:
-            return  # Scalar interface values are resolved by name in external_input.
-        if not isinstance(proxies, list) or not isinstance(values, list) or len(values) != len(proxies):
-            raise WorkflowError("Promoted subgraph widgets need an explicit, ordered typed mapping")
-        targets: set[tuple[tuple[str, ...], str, str]] = set()
-        for proxy, value in zip(proxies, values, strict=True):
-            if not isinstance(proxy, list) or len(proxy) != 2 or not isinstance(proxy[1], str):
-                raise WorkflowError("Malformed promoted widget identity")
-            nid, name = str(proxy[0]), proxy[1]
-            target, target_node, target_name = self.proxy_target(context, nid, name)
-            identity = (target.path, target_node, target_name)
-            if identity in targets:
+        try:
+            proxies, values = _proxies(context.host), context.host.get("widgets_values") or []
+            if proxies:
+                self.proxied_values(context, proxies, values)
+                return
+            interfaces, slots = self.interfaces(context.gid), self.widget_slots(context.gid)
+            if isinstance(values, dict):
+                names = [interfaces[slot].get("name") for slot in slots]
+                if unknown := set(values) - set(names):
+                    raise WorkflowError(f"Unknown named widgets: {sorted(unknown)}")
+                values = [values.get(name) for name in names]
+            if not isinstance(values, list):
+                raise WorkflowError("Serialized widget values must be an array or object")
+            if values and len(values) != len(slots):
+                raise WorkflowError(f"{len(values)} saved widget values do not match its {len(slots)} widgets; {_SAVE_AGAIN}")
+            for slot, value in zip_longest(slots, values):
+                if value is not None:
+                    context.promoted[slot] = value
+        except WorkflowError as exc:
+            raise WorkflowError(f"Subgraph node {'/'.join(context.path)}: {exc}") from exc
+
+    def proxied_values(self, context: Context, proxies: list[Any], values: Any) -> None:
+        if not isinstance(values, list) or len(values) > len(proxies):
+            raise WorkflowError(f"Promoted subgraph widgets need an explicit, ordered typed mapping; {_SAVE_AGAIN}")
+        targets: set[tuple[tuple[str, ...], Any]] = set()
+        for proxy, value in zip_longest(proxies, values):
+            if value is None or proxy[1] in _PAGE_ONLY or proxy[1].startswith("$$"):
+                continue
+            target, key = self.proxy_target(context, proxy)
+            if (target.path, key) in targets:
                 raise WorkflowError("Promoted widgets map more than one value to the same input")
-            targets.add(identity)
-            target.overrides[target_node, target_name] = copy.deepcopy(value)
+            targets.add((target.path, key))
+            store: dict[Any, Any] = target.promoted if isinstance(key, int) else target.overrides
+            store[key] = copy.deepcopy(value)
 
     def linked(self, context: Context, nid: str, index: int, socket: dict[str, Any], seen: frozenset[Any]) -> Any:
         if socket.get("link") is None:
@@ -144,8 +302,8 @@ class Compiler:
         return self.source(context, link[0], link[1], seen)
 
     def external_input(self, context: Context, slot: int, seen: frozenset[Any]) -> Any:
-        interfaces = context.graph.get("inputs", [])
-        if not isinstance(interfaces, list) or not 0 <= slot < len(interfaces):
+        interfaces = self.interfaces(context.gid)
+        if not 0 <= slot < len(interfaces):
             raise WorkflowError("Subgraph input slot is missing")
         interface = interfaces[slot]
         if context.parent is None or context.host is None:
@@ -156,15 +314,33 @@ class Compiler:
                 result = self.linked(context.parent, str(context.host["id"]), index, socket, seen)
                 if result is not _MISSING:
                     return result
-        # Promoted scalar interface widgets are serialized in declaration order.
-        scalar = [item for item in interfaces if item.get("type") in SCALAR_TYPES]
-        serialized = context.host.get("widgets_values", [])
-        if interface in scalar and not context.host.get("properties", {}).get("proxyWidgets"):
-            position = scalar.index(interface)
-            if isinstance(serialized, list) and position < len(serialized):
-                return copy.deepcopy(serialized[position])
-            if isinstance(serialized, dict) and interface.get("name") in serialized:
-                return copy.deepcopy(serialized[interface["name"]])
+        value = self.shown_value(context, slot)
+        if isinstance(value, list):
+            raise WorkflowError("A scalar widget cannot supply a link")
+        return value if value is _MISSING else copy.deepcopy(value)
+
+    def shown_value(self, context: Context, slot: int) -> Any:
+        """Return the value of an instance's widget, or ``MISSING`` when the input has no widget.
+
+        A widget with no saved value shows the first inner widget it reaches, and
+        ComfyUI sends that one value to everything the input feeds.
+        """
+        if slot in context.promoted:
+            return context.promoted[slot]
+        for nid, socket in self.fed(context.gid, slot):
+            name, child = socket.get("name"), context.children.get(nid)
+            if child is not None:
+                inner = self.named_slot(child.gid, name)
+                if inner is not None:
+                    return self.shown_value(child, inner)
+            elif self.is_widget(context.gid, nid, socket) and context.nodes[nid]["type"] in self.info:
+                definition = self.info[context.nodes[nid]["type"]]
+                saved = layout_values(context.nodes[nid], definition)
+                if name in saved:
+                    return saved[name]
+                for field_name, spec, _ in finalize_inputs(definition, saved, fill_defaults=True):
+                    if field_name == name:
+                        return field_schema(name, spec).get("default", _MISSING)
         return _MISSING
 
     def source(self, context: Context, nid: str, slot: int, seen: frozenset[Any]) -> Any:
@@ -172,8 +348,7 @@ class Compiler:
         if key in seen or len(seen) > 256:
             raise WorkflowError("Subgraph link cycle or excessive depth")
         seen = seen | {key}
-        input_node = str(context.graph.get("inputNode", {}).get("id", "-10"))
-        if context.parent is not None and nid == input_node:
+        if context.parent is not None and nid == _input_node(context.graph):
             return self.external_input(context, slot, seen)
         node = context.nodes.get(nid)
         if node is None:
@@ -204,13 +379,33 @@ class Compiler:
                 raise WorkflowError("Reroute needs one input")
             return self.linked(context, nid, 0, sockets[0], seen)
         if node["type"] == "PrimitiveNode":
-            serialized = node.get("widgets_values", [])
-            if slot != 0 or not isinstance(serialized, list) or not 1 <= len(serialized) <= 2:
+            from .workflow_compile import primitive_value
+
+            if slot != 0:
                 raise WorkflowError("Unsupported primitive serialization")
-            if len(serialized) == 2 and serialized[1] not in {"fixed", "increment", "decrement", "randomize"}:
-                raise WorkflowError("Unsupported primitive control")
-            return copy.deepcopy(self.value(context, nid, "value", serialized[0]))
+            saved = context.overrides.get((nid, "value"), saved_primitive(node))
+            return primitive_value(self.value(context, nid, "value", saved))
         return [context.execution_id(nid), slot]
+
+    @staticmethod
+    def ignored(name: str, received: Mapping[str, Any], live: Mapping[str, Any]) -> bool:
+        """Whether an input that only the inner node's own choice has may be left out.
+
+        ComfyUI drops a plain value that the chosen option does not declare. A wire
+        still reaches the node, which does not expect it, and a choice that is itself
+        wired selects no option, so Studio refuses both.
+        """
+        choices = accumulate(name.split(".")[:-1], "{}.{}".format)
+        return not isinstance(received[name], list) and not any(isinstance(live.get(choice), list) for choice in choices)
+
+    def dropped(self, context: Context, nid: str, name: str) -> bool:
+        """Whether an edit sets a choice this input belongs to.
+
+        That picks the choice on the inner node itself, and ComfyUI's page then
+        takes the inputs that only the old choice had off the node, wires and all.
+        """
+        choices = accumulate(name.split(".")[:-1], "{}.{}".format)
+        return any(key in self.values for choice in choices for key in context.keys(nid, choice))
 
     def compile(self) -> dict[str, Any]:
         from .workflow_compile import _validate_prompt
@@ -235,24 +430,38 @@ class Compiler:
                 if len(by_name) != len(sockets):
                     raise WorkflowError("Duplicate or unsupported subgraph input sockets")
 
-                def edit(name: str, context: Context = context, nid: str = nid) -> Any:
-                    return self.value(context, nid, name, context.overrides.get((nid, name), MISSING))
-
-                fields = resolve_inputs(definition, {**serialized, **dict.fromkeys(linked, LINKED)}, edit,
-                                        fill_defaults=True)
+                received = {name: self.linked(context, nid, index, item, frozenset())
+                            for name, (index, item) in by_name.items() if name in linked}
+                # A wire selects no dynamic option; the value of an instance's widget does.
+                live = {name: LINKED if value is _MISSING or isinstance(value, list) else value
+                        for name, value in received.items()}
+                lookup = context.lookup(nid, self.values, linked)
+                fields = resolve_inputs(definition, {**serialized, **live}, lookup, fill_defaults=True)
+                # The page fills a default only into a widget it draws, never into a bare socket. An inner
+                # node draws the inputs of its own dynamic choice, not of the one its instance holds.
+                drawn = resolve_inputs(definition, serialized, lookup, fill_defaults=True)
+                defaults = {name: own["default"] for name, spec, _ in drawn
+                            if "default" in (own := field_schema(name, spec)) and own["type"] in SCALAR_TYPES}
                 # Unlinked helper sockets carry nothing; an undeclared link cannot be typed.
-                if linked - {name for name, _, _ in fields}:
-                    raise WorkflowError("Duplicate or unsupported subgraph input sockets")
+                known = {name for name, _, _ in fields}
+                known.update(name for name, _, _ in drawn if name in linked and self.ignored(name, received, live))
+                # The file still has the sockets of the choice it saved, also where an edit picks another one.
+                known.update(name for name, _, _ in finalize_inputs(definition, serialized, fill_defaults=True)
+                             if self.dropped(context, nid, name))
+                if unknown := [name for name in by_name if name in linked and name not in known]:
+                    raise WorkflowError(
+                        f"Duplicate or unsupported subgraph input sockets: {context.execution_id(nid)}.{unknown[0]}")
                 inputs: dict[str, Any] = {}
                 for name, spec, _ in fields:
                     schema = field_schema(name, spec)
-                    key = context.binding(nid, name)
-                    index, socket = by_name.get(name, (-1, {}))
-                    value = self.linked(context, nid, index, socket, frozenset())
-                    if value is not _MISSING and key in self.values:
+                    value = received.get(name, _MISSING)
+                    if name in linked and any(key in self.values for key in context.keys(nid, name)):
                         raise WorkflowError("Connected input cannot be overridden")
                     if value is _MISSING:
-                        value = self.value(context, nid, name, context.overrides.get((nid, name), serialized.get(name, schema.get("default", _MISSING))))
+                        saved = serialized.get(name, defaults.get(name, _MISSING))
+                        value = self.value(context, nid, name, context.overrides.get((nid, name), saved))
+                        if isinstance(value, list) and schema["type"] in SCALAR_TYPES:
+                            raise WorkflowError("A scalar widget cannot supply a link")
                     if value is not _MISSING:
                         inputs[name] = copy.deepcopy(value)
                 execution_id = context.execution_id(nid)

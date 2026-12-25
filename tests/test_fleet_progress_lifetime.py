@@ -53,8 +53,10 @@ def receiver_factory(monkeypatch):
 
     def make(*, track_render=True):
         stepped = threading.Event()
+        # Fleet's own construction: one world-one job, one result leader.
         receiver = ProgressReceiver(
-            8, on_step=lambda _message: stepped.set(), track_render=track_render)
+            8, on_step=lambda _message: stepped.set(), track_render=track_render,
+            leaders=1)
         receivers.append(receiver)
         return receiver, stepped
 
@@ -258,6 +260,8 @@ def test_actual_fleet_dispatch_pairs_receiver_lifetime(
         with pytest.raises(failure_type) as raised:
             invoke()
         assert raised.value is failure
+    # The wave's one record describes its last job, so only a finished one writes it.
+    assert tracker.snapshot().get("last", {}).get("steps") == (8 if failure is None else None)
     assert starts == [1, 2]
     assert tracker.snapshot()["active_renders"] == 0
     assert tracker.snapshot()["active"] is False

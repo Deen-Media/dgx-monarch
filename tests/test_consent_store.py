@@ -252,6 +252,27 @@ def test_a_malformed_row_is_treated_as_absent(tmp_path):
     assert consent_store.list_active() == []
 
 
+def test_a_1_4_0_consent_for_a_lora_render_stays_listed_and_covers_nothing(tmp_path):
+    """1.4.0 keyed a consent by the checkpoint alone and stored ``loras`` 0 for a LoRA render.
+    A capacity consent it stored for a render without a LoRA still covers that render."""
+    from dgx_monarch.gate_ledger import combo_key
+
+    path, lora = _checkpoint(tmp_path), _checkpoint(tmp_path, "style.safetensors", b"lora")
+    kind, rows = "rescue-slab", {}
+    plain, with_lora = ({"combo_key": combo_key(os.path.basename(path), {"weight_dtype": "default"}, names),
+                         "weight_dtype": "default"} for names in ((), ("style.safetensors",)))
+    for context in (plain, with_lora):
+        row = _record(path, kind, memo_context=context, combo_key=context["combo_key"]).as_json()
+        for newer in ("grant_revision", "lora_paths", "lora_identities"):
+            row.pop(newer, None)
+        rows[consent_store.memo_key(kind, path, context)] = row
+    _write_memo_bytes(json.dumps({"schema": 2, "consents": rows}).encode())
+
+    assert [(row["kind"], row["stale"]) for row in consent_store.list_active()] == [(kind, False)] * 2
+    assert consent_store.lookup(kind, path, with_lora, lora_paths=(lora,)) is None
+    assert consent_store.lookup(kind, path, plain) is not None
+
+
 def test_schema_one_memos_are_invalidated_before_projection_or_regrant(tmp_path):
     path = _checkpoint(tmp_path)
     key = consent_store.memo_key("rescue-slab", path, CONTEXT)
@@ -336,6 +357,135 @@ def test_context_must_be_json_native_and_exact(tmp_path):
         consent_pending.consent_context("rescue-slab", combo_key="abc", weight_dtype=object())
 
 
+def _write_memo_bytes(body: bytes) -> None:
+    os.makedirs(os.path.dirname(consent_store.MEMO_PATH), exist_ok=True)
+    with open(consent_store.MEMO_PATH, "wb") as handle:
+        handle.write(body)
+
+
+def _errors(monkeypatch) -> list[str]:
+    seen: list[str] = []
+    monkeypatch.setattr(consent_store.log, "error", lambda message, *args: seen.append(message % args))
+    return seen
+
+
+_UNDECODABLE = {
+    "not json": b"{corrupt json",
+    "empty file": b"",
+    "not utf-8": b"\xff\xfe{}",
+    "a json list": b"[]",
+    "consents not an object": b'{"schema": %d, "consents": []}' % consent_store.SCHEMA,
+}
+
+
+@pytest.mark.parametrize("action", ["grant", "revoke", "toggle"])
+@pytest.mark.parametrize("body", list(_UNDECODABLE.values()), ids=list(_UNDECODABLE))
+def test_an_undecodable_memo_is_moved_aside_by_the_next_write(tmp_path, monkeypatch, body, action):
+    """Bytes read whole that do not decode hold no grant anyone can honor: the next
+    grant, revoke or toggle keeps them under a numbered name, says so, and goes on."""
+    errors = _errors(monkeypatch)
+    path = _checkpoint(tmp_path)
+    key = consent_store.memo_key("rescue-slab", path, CONTEXT)
+    _write_memo_bytes(body)
+
+    if action == "grant":
+        consent_store.grant(_record(path), key)
+        assert list(consent_store.read()["consents"]) == [key]
+    elif action == "revoke":
+        assert consent_store.revoke(key) is False
+        assert consent_store.read()["consents"] == {}
+    else:
+        consent_store.set_auto_rescue(True)
+        assert consent_store.auto_rescue() is True
+
+    aside = consent_store.MEMO_PATH + ".corrupt-1"
+    with open(aside, "rb") as handle:
+        assert handle.read() == body
+    assert len(errors) == 1, errors
+    assert consent_store.MEMO_PATH in errors[0] and aside in errors[0]
+    assert "every earlier grant is gone" in errors[0]
+
+
+def test_a_second_undecodable_memo_never_overwrites_the_first(tmp_path):
+    path = _checkpoint(tmp_path)
+    _write_memo_bytes(b"{first")
+    consent_store.grant(_record(path), consent_store.memo_key("rescue-slab", path, CONTEXT))
+    _write_memo_bytes(b"{second")
+    consent_store.set_auto_rescue(True)
+
+    with open(consent_store.MEMO_PATH + ".corrupt-1", "rb") as handle:
+        assert handle.read() == b"{first"
+    with open(consent_store.MEMO_PATH + ".corrupt-2", "rb") as handle:
+        assert handle.read() == b"{second"
+    assert consent_store.read()["consents"] == {} and consent_store.auto_rescue() is True
+
+
+def test_a_memo_that_cannot_be_read_refuses_every_write_and_names_the_step(tmp_path, monkeypatch):
+    """An OS error is not evidence the bytes are bad: nothing moves, nothing is written,
+    and the refusal names the file and what to do."""
+    path = _checkpoint(tmp_path)
+    key = consent_store.memo_key("rescue-slab", path, CONTEXT)
+    consent_store.grant(_record(path), key)
+    with open(consent_store.MEMO_PATH, "rb") as handle:
+        before = handle.read()
+    real_open = open
+
+    def unreadable(file, *args, **kwargs):
+        if str(file) == consent_store.MEMO_PATH:
+            raise PermissionError(13, "Permission denied")
+        return real_open(file, *args, **kwargs)
+
+    writes = (lambda: consent_store.grant(_record(path), "k" * 32), lambda: consent_store.revoke(key),
+              lambda: consent_store.set_auto_rescue(True),
+              lambda: consent_store.revoke_where(lambda _key, _record: True))
+    with monkeypatch.context() as patched:
+        patched.setattr("builtins.open", unreadable)
+        for write in writes:
+            with pytest.raises(consent_store.ConsentStoreError) as refused:
+                write()
+            text = str(refused.value)
+            assert consent_store.MEMO_PATH in text and "could not be read" in text
+            assert "nothing was changed" in text and "move it aside" in text
+        with pytest.raises(consent_store.ConsentStoreError):
+            consent_store.read_strict()
+
+    with open(consent_store.MEMO_PATH, "rb") as handle:
+        assert handle.read() == before
+    assert not os.path.exists(consent_store.MEMO_PATH + ".corrupt-1")
+    assert consent_store.lookup("rescue-slab", path, CONTEXT) is not None
+
+
+def test_a_read_only_caller_reports_an_undecodable_memo_and_sees_no_grant(tmp_path, monkeypatch):
+    errors = _errors(monkeypatch)
+    path = _checkpoint(tmp_path)
+    consent_store.grant(_record(path), consent_store.memo_key("rescue-slab", path, CONTEXT))
+    consent_store.set_auto_rescue(True)
+    _write_memo_bytes(b"{corrupt json")
+
+    assert consent_store.lookup("rescue-slab", path, CONTEXT) is None
+    assert consent_store.read()["consents"] == {} and consent_store.auto_rescue() is False
+    assert consent_store.list_active() == []
+    assert len(errors) == 1, errors  # once for these bytes, not once per read
+    assert consent_store.MEMO_PATH in errors[0] and "holds no grant" in errors[0]
+    assert consent_store.MEMO_PATH in (consent_store.memo_problem() or "")
+    with pytest.raises(consent_store.MemoUndecodableError):
+        consent_store.read_strict()
+    assert os.path.exists(consent_store.MEMO_PATH)  # a reader moves nothing
+
+    consent_store.grant(_record(path), consent_store.memo_key("rescue-slab", path, CONTEXT))
+    assert consent_store.memo_problem() is None
+
+
+def test_revoke_where_removes_every_matching_row_in_one_write(tmp_path):
+    path = _checkpoint(tmp_path)
+    for index in range(3):
+        consent_store.grant(_record(path, id=f"{index:032d}", unet_name=f"m{index % 2}"), f"key-{index}")
+    removed = consent_store.revoke_where(lambda _key, record: record.unet_name == "m0")
+    assert [(key, record.id) for key, record in removed] == [("key-0", "0" * 32), ("key-2", f"{2:032d}")]
+    assert list(consent_store.read()["consents"]) == ["key-1"]
+    assert consent_store.revoke_where(lambda _key, record: record.unet_name == "m0") == []
+
+
 def test_file_identity_matches_the_family_memo_definition(tmp_path):
     """The memo self-invalidates on the same rule the family memo uses. The
     function is a copy of actor/store_family.file_identity (the docstring of
@@ -361,3 +511,51 @@ def test_file_identity_matches_the_family_memo_definition(tmp_path):
         check=True, capture_output=True, text=True,
     )
     assert result.stdout.strip() == consent_store.file_identity(path)
+
+
+def test_descriptor_rejects_bool_version_and_deeply_nested_json():
+    from dgx_monarch import consent_descriptor
+
+    valid = consent_descriptor.ConsentDescriptor(
+        version=1, kind=consent_descriptor.KIND_RESCUE_SLAB,
+        consent_id="a" * 32, unet_name="m.safetensors",
+        file_identity="1:2:3:4:5", context_fingerprint="0" * 16,
+        family_hint="wan", measured={"need_gib": 1.0},
+        human_reason="needs slab", evidence=consent_descriptor.EVIDENCE_BYTE_VERIFIED,
+        panel_action="Allow", env_fallback=consent_descriptor.ENV_SLAB_RESCUE,
+        memo_context={"combo_key": "k"},
+    )
+    encoded = consent_descriptor.encode(valid)
+    assert consent_descriptor.parse(encoded) == valid
+    # Boolean True equals 1 in Python, but version must be an exact int.
+    bool_ver = encoded.replace('"version":1', '"version":true')
+    assert consent_descriptor.parse(bool_ver) is None
+    # Deeply nested JSON inside the descriptor must return None cleanly, never RecursionError.
+    deep = "[" * 1500 + "]" * 1500
+    nested = f"{consent_descriptor.DESCRIPTOR_BEGIN}{deep}{consent_descriptor.DESCRIPTOR_END}"
+    assert consent_descriptor.parse(nested) is None
+
+
+def test_memo_sync_error_distinguishes_post_replace_failure_from_pre_replace_failure(
+    tmp_path, monkeypatch,
+):
+    from dgx_monarch import consent_memo_file
+
+    path = _checkpoint(tmp_path)
+    rec = _record(path)
+    key = consent_store.record_key(rec)
+
+    def fail_sync(_path):
+        raise OSError(5, "parent sync failed")
+
+    monkeypatch.setattr(consent_memo_file, "fsync_parent", fail_sync)
+    with pytest.raises(consent_store.MemoSyncError):
+        consent_store.grant(rec, key)
+    # The replacement landed on disk even though parent directory sync failed.
+    assert consent_store.lookup(rec.kind, path, rec.memo_context) is not None
+
+    with pytest.raises(consent_store.MemoSyncError) as exc_info:
+        consent_store.remove_grant(key)
+    removed, stored = exc_info.value.outcome
+    assert removed is True and stored is not None and stored.id == rec.id and stored.grant_revision
+    assert consent_store.lookup(rec.kind, path, rec.memo_context) is None

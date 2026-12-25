@@ -5,7 +5,7 @@ import pytest
 
 from dgx_monarch.config import ClusterConfigError, load_cluster_config
 
-_HOST = '[[hosts]]\nname = "10.0.0.2"\n'
+_HOST = '[[hosts]]\nname = "192.0.2.2"\n'
 
 
 def _write(tmp_path: Path, text: str) -> Path:
@@ -19,19 +19,19 @@ def _write(tmp_path: Path, text: str) -> Path:
     [
         (
             'transport_security = "trusted_fabric"\n'
-            '[cluster]\nclient_bind = "tcp://10.0.0.1:0"\n'
+            '[cluster]\nclient_bind = "tcp://192.0.2.1:0"\n'
             f"{_HOST}",
             ("top level", "transport_security", "cluster"),
         ),
         (
-            '[cluster]\nclient_bnd = "tcp://10.0.0.1:0"\n'
+            '[cluster]\nclient_bnd = "tcp://192.0.2.1:0"\n'
             f"{_HOST}",
             ("[cluster]", "client_bnd", "client_bind"),
         ),
         (
-            '[cluster]\nclient_bind = "tcp://10.0.0.1:0"\n'
-            '[[hosts]]\nname = "10.0.0.2"\n'
-            '[[hosts]]\nname = "10.0.0.3"\ngpu_count = 2\n',
+            '[cluster]\nclient_bind = "tcp://192.0.2.1:0"\n'
+            '[[hosts]]\nname = "192.0.2.2"\n'
+            '[[hosts]]\nname = "192.0.2.3"\ngpu_count = 2\n',
             ("[[hosts]] entry 2", "gpu_count", "gpus"),
         ),
     ],
@@ -49,7 +49,7 @@ def test_unknown_keys_fail_at_their_exact_config_scope(
 def test_dormant_fabric_profile_is_validated_before_selection(tmp_path: Path):
     path = _write(
         tmp_path,
-        '[cluster]\nclient_bind = "tcp://10.0.0.1:0"\n'
+        '[cluster]\nclient_bind = "tcp://192.0.2.1:0"\n'
         'fabric_profile = "generic-ib"\n'
         f"{_HOST}"
         '[fabric.future]\nNOT_ALLOWED = "x"\n',
@@ -62,7 +62,7 @@ def test_dormant_fabric_profile_is_validated_before_selection(tmp_path: Path):
 def test_fabric_scope_accepts_only_profile_tables(tmp_path: Path):
     path = _write(
         tmp_path,
-        '[cluster]\nclient_bind = "tcp://10.0.0.1:0"\n'
+        '[cluster]\nclient_bind = "tcp://192.0.2.1:0"\n'
         f"{_HOST}"
         '[fabric]\nfuture = "not a table"\n',
     )
@@ -74,7 +74,7 @@ def test_fabric_scope_accepts_only_profile_tables(tmp_path: Path):
 def test_valid_dormant_fabric_profile_is_checked_but_not_applied(tmp_path: Path):
     path = _write(
         tmp_path,
-        '[cluster]\nclient_bind = "tcp://10.0.0.1:0"\n'
+        '[cluster]\nclient_bind = "tcp://192.0.2.1:0"\n'
         'fabric_profile = "generic-ib"\n'
         f"{_HOST}"
         '[fabric.future]\nNCCL_DEBUG = "INFO"\nUCX_TLS = "tcp"\n',

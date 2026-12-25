@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import sys
 import threading
+import time
 import uuid
 from types import SimpleNamespace
 
@@ -37,6 +38,7 @@ from dgx_monarch.nodes.common import MeshSpec, ModelSpec
 from dgx_monarch.nodes.skip_layer_guidance import DGXMonarchSkipLayerGuidance
 from dgx_monarch.refusal import RefusalClass
 from dgx_monarch.skip_layer_guidance import skip_layer_guidance_refusal_reason
+from rank_thread_helpers import take_torch_thread_count
 from test_flux3_comfy_exactness import _same, _StockKernelHarness
 from test_flux_pad_exclusion import _LOCAL, _install_stubs
 from test_moss_image_comfy_exactness import (  # noqa: F401  (fixture re-exported)
@@ -192,6 +194,7 @@ def test_the_carried_skip_runs_the_sharded_forward_to_stocks_bits(monkeypatch, m
     errors: list = [None] * WORLD
 
     def body(rank):
+        take_torch_thread_count()
         try:
             _LOCAL.rank = _PHASE.who = rank
             outputs[rank] = _step(ranks[rank], cond, uncond, x)
@@ -199,14 +202,47 @@ def test_the_carried_skip_runs_the_sharded_forward_to_stocks_bits(monkeypatch, m
             errors[rank] = exc
             harness.fabric.barrier.abort()
 
-    threads = [threading.Thread(target=body, args=(rank,)) for rank in range(WORLD)]
+    threads = [threading.Thread(target=body, args=(rank,), name=f"moss-skip-rank-{rank}") for rank in range(WORLD)]
+    started: list[threading.Thread] = []
+    try:
+        for thread in threads:
+            thread.start()
+            started.append(thread)
+    except BaseException as start_exc:
+        harness.fabric.barrier.abort()
+        cleanup_deadline = time.monotonic() + 5.0
+        for thread in started:
+            thread.join(timeout=max(0.0, cleanup_deadline - time.monotonic()))
+        stuck = [rank for rank, thread in enumerate(started) if thread.is_alive()]
+        if stuck:
+            raise AssertionError(
+                f"MOSS skip rank thread(s) stayed alive after partial startup failure: {stuck}"
+            ) from start_exc
+        raise
+    deadline = time.monotonic() + 120.0
     for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(timeout=120)
-    for error in errors:
-        if error is not None:
+        thread.join(timeout=max(0.0, deadline - time.monotonic()))
+    live = [rank for rank, thread in enumerate(threads) if thread.is_alive()]
+    if live:
+        harness.fabric.barrier.abort()
+        reap_deadline = time.monotonic() + 5.0
+        for thread in threads:
+            if thread.is_alive():
+                thread.join(timeout=max(0.0, reap_deadline - time.monotonic()))
+        live = [rank for rank, thread in enumerate(threads) if thread.is_alive()]
+    raised = [error for error in errors if error is not None]
+    if live:
+        primary = next((error for error in raised if not isinstance(error, threading.BrokenBarrierError)),
+                       raised[0] if raised else None)
+        msg = f"MOSS skip rank thread(s) did not finish within 120s: {live}"
+        if primary is not None:
+            raise AssertionError(msg) from primary
+        raise AssertionError(msg)
+    for error in raised:
+        if not isinstance(error, threading.BrokenBarrierError):
             raise error
+    for error in raised:
+        raise error
 
     # ComfyUI's function made its two calls on every rank, the cond call first.
     for rank in range(WORLD):

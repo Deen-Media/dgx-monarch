@@ -18,11 +18,13 @@ conditionings concatenate. See DESIGN.md §5.4.
 from __future__ import annotations
 
 import inspect
+from typing import Any
 
 import torch
 
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
+from . import qwen_image21_cache_agreement as cache_agreement
 from .attention_patches import assert_cfg_attention_output_patches_safe
 from .base import Adapter, UnsupportedModelError, cfg_rank, cfg_world
 
@@ -85,6 +87,14 @@ def _take_slice(value, batch: int, world: int, rank: int):
         sliced = [_take_slice(item, batch, world, rank) for item in value]
         return tuple(sliced) if isinstance(value, tuple) else sliced
     return value
+
+
+def _condition_count(transformer_options) -> int:
+    """How many conditionings comfy joined in this call: it labels each once.
+    Zero for a call without labels."""
+    labels = (transformer_options.get("cond_or_uncond")
+              if isinstance(transformer_options, dict) else None)
+    return len(labels) if isinstance(labels, (list, tuple)) else 0
 
 
 def _condition_chunk_slice(batch: int, world: int, rank: int, chunks: int) -> slice:
@@ -154,9 +164,24 @@ def _slice_transformer_options(value, batch: int, world: int, rank: int):
     return localized
 
 
+def _slice_prefix_cache(value: dict, batch: int, world: int, rank: int) -> dict:
+    """This rank's slots of ComfyUI's writable prefix cache (Qwen Image 2.1).
+
+    For each device it lists one slot per condition chunk, in row order. A slot
+    is a module sized for its chunk's whole latent batch, so the slots follow
+    the chunks, as ``cond_or_uncond`` does, and not the tensor rows.
+    """
+    return {
+        device: slots[_condition_chunk_slice(batch, world, rank, len(slots))]
+        for device, slots in value.items()
+    }
+
+
 def _slice_forward_argument(name: str, value, batch: int, world: int, rank: int):
     if name == "transformer_options":
         return _slice_transformer_options(value, batch, world, rank)
+    if name == "prefix_cache" and isinstance(value, dict):
+        return _slice_prefix_cache(value, batch, world, rank)
     return _take_slice(value, batch, world, rank)
 
 
@@ -192,12 +217,36 @@ def assert_cfg_parallel_supported(
     ))
 
 
+def pixel_space_pad_refused(cfg_cond_padding: str, shape: Any) -> bool:
+    """Whether cfg-parallel refuses to pad an unequal prompt pair on this latent grid.
+
+    A family that pads with a joint attention mask ("pad+mask") maps the mask
+    onto the latent grid, and a pixel-space grid (three channels: Chroma
+    Radiance's) has none. ``shape`` is the grid after stock's empty-latent fix
+    on the model's latent format, the one the sampler reads: the Worker passes
+    ``latent_outputs.fixed_latent_grid``'s shape before it pads
+    (actor/sampling.equalize_cond_lengths), and auto
+    ``latent_scale.rendered_latent_shape`` before it picks a cfg row
+    (nodes/common.resolve_topology), the same arithmetic on the format comfy's
+    detection names for the header. Where the driver cannot name a format it
+    falls back to the latent as built, and the two can then differ; the
+    Worker's refusal still stands there.
+    """
+    return (cfg_cond_padding == "pad+mask" and shape is not None and len(shape) > 1
+            and int(shape[1]) == 3)
+
+
 def refuse_pixel_space_pad_mask(family: str) -> None:
     """Pixel-space Chroma cannot map the joint pad mask onto a latent grid.
 
     Stock mask upscaling factorizes the joint [text, image] bias onto a latent
     grid; a pixel-space token layout has none, so the forward dies inside
-    einops instead of rendering. Refuse before dispatch with the remedy.
+    einops instead of rendering. Refuse on the Worker, before its first model
+    call, with the remedy. ``auto`` sends no pair the Worker would pad to a cfg
+    row, and the sampler's tag lets it read every entry (two entries, a
+    ControlNet, a timestep range or an area included; nodes/called_rows.py).
+    Only a conditioning the tag cannot read at all keeps cfg2 where the row
+    keeps an equal pair, and meets this refusal where its rows differ.
     """
     raise UnsupportedModelError(refusal(
         RefusalClass.PHYSICS,
@@ -211,7 +260,8 @@ def refuse_pixel_space_pad_mask(family: str) -> None:
 
 
 def assert_sp_quant_supported(adapter: Adapter, sp: int, quant_kind: str, *,
-                              cfg: int = 1, dual_model_cfg: bool = False) -> None:
+                              cfg: int = 1, dual_model_cfg: bool = False,
+                              read_from: str = "the loaded file", kind_note: str = "") -> None:
     """Refuse a quantization a family has measured wrong under sharding.
 
     ``sp_validated_quants`` is opt-in: families without it keep the default
@@ -230,10 +280,17 @@ def assert_sp_quant_supported(adapter: Adapter, sp: int, quant_kind: str, *,
         return
     family = getattr(adapter, "family", "model")
     reason = getattr(adapter, "sp_quant_refusal_reason", None) or (
-        f"{family} has no sharded-fidelity evidence for quant={quant_kind}; "
-        f"validated: {sorted(validated)}.")
+        f"{family} has no sharded-fidelity evidence for quant={quant_kind}.")
+    # The kind that was read comes first, whatever the family's reason says,
+    # with where it was read: a Worker reads the loaded file, and the driver,
+    # which refuses before dispatch where it can (nodes/model_patch_preflight.py),
+    # reads the header or the file's layer records. The two can differ: a
+    # block-scaled file's header reads fp8. ``kind_note`` is the driver's
+    # word, after the kind, that the reading covers more than one kind.
     raise UnsupportedModelError(refusal(
         RefusalClass.PHYSICS,
+        f"{family}: {read_from} reads as quant={quant_kind}{kind_note}, and on a layout that shards "
+        f"the tokens or the cfg batch this family admits only {', '.join(sorted(validated))}. "
         f"{reason} Use dp2 with an even batch, or mode=local with gpus_per_host=1, where "
         "ComfyUI's own forward runs.",
     ))
@@ -307,8 +364,16 @@ def make_cfg_parallel_wrapper(adapter: Adapter):
     assert_cfg_parallel_supported(adapter, 2)
 
     def cfg_parallel_wrapper(executor, *args, **kwargs):
+        from . import cfg_pad_rows, cfg_scale_calls
         from .cfg_dispatch import dispatch_in_progress
 
+        if cfg_pad_rows.TEXT_ROWS in kwargs:
+            # Every stamped call, sliced or dispatched, meets a forward that reads it.
+            cfg_pad_rows.assert_read(executor.class_obj, family)
+        else:
+            # And no call of a stamped render arrives with text but without its count.
+            given = inspect.signature(executor.original).bind_partial(*args, **kwargs).arguments
+            cfg_pad_rows.assert_not_lost(given.get("context", given.get("c_crossattn")), family)
         world = cfg_world()
         # A rank inside its own per-cond call owns every row of it.
         if world <= 1 or dispatch_in_progress():
@@ -318,49 +383,59 @@ def make_cfg_parallel_wrapper(adapter: Adapter):
         # executor.original is the bound comfy forward; binding the call to
         # its signature lets the slice rule see every argument by name no
         # matter how comfy passed it.
-        bound = inspect.signature(executor.original).bind_partial(*args, **kwargs)
+        signature = inspect.signature(executor.original)
+        bound = signature.bind_partial(*args, **kwargs)
+        # The variadic keyword parameter by its kind, whatever the forward calls it.
+        variadic = next((p.name for p in signature.parameters.values()
+                         if p.kind is inspect.Parameter.VAR_KEYWORD), None)
+
+        transformer_options = bound.arguments.get("transformer_options")
+        variadic_kwargs = bound.arguments.get(variadic) if variadic else None
+        if transformer_options is None and isinstance(variadic_kwargs, dict):
+            transformer_options = variadic_kwargs.get("transformer_options")
 
         batch = _leading_batch(bound.arguments.get("x"))
-        if batch is None or batch < world or batch % world != 0:
+        # A rank runs whole conditionings, so their number must divide as well:
+        # one conditioning of two latents is two rows and still one rank's work.
+        count = _condition_count(transformer_options)
+        if batch is None or batch < world or batch % world != 0 or count % world != 0:
             # Class P, so the driver retires the sample lease CONSUMED: the
-            # check reads x's leading batch and cfg_world() ahead of this
-            # call's slice and all-gather, every earlier call's all-gather has
-            # returned, and no rank packs a latent until the sampler returns.
-            # x's batch matches across ranks unless comfy's free-memory check
-            # splits a concatenable pair on one rank only (docs/VALIDATION.md).
+            # check reads x's leading batch, comfy's labels and cfg_world() ahead
+            # of this call's slice and all-gather, every earlier call's all-gather
+            # has returned, and no rank packs a latent until the sampler returns.
+            # Batch and labels match across ranks: comfy's free-memory check reads the
+            # leanest rank's figure on all of them (actor/cond_batch_agreement.py).
             #
-            # A batch of one comes from a CFG 1.0 sampler that drops the
-            # unconditional pass (topology.sampler_keeps_uncond_at_cfg1 is the
-            # one home of which samplers keep it), from that memory split, or
-            # from a pair that cfg_dispatch.conds_fold leaves on this path
-            # unread (a default cond, an area, mask, gligen patch, timestep
-            # window, hook group, different control objects, or conds it
-            # cannot read) when comfy runs it as separate calls.
+            # A call that does not split comes from a CFG 1.0 sampler that drops
+            # the unconditional pass, or from a step cfg_dispatch leaves on this
+            # path: three conditionings in one call, a cond it does not read (a
+            # default cond, a gligen patch), sides that differ in their hook groups
+            # or control objects, or under fsdp a list that would give the ranks
+            # different numbers of calls. A plain pair comfy runs as two calls,
+            # for low memory among other reasons, never gets here.
+            whole = f" of whole conditionings: it holds {count}" if batch and batch % world == 0 else ""
             raise UnsupportedModelError(refusal(
                 RefusalClass.PHYSICS,
                 f"cfg-parallel got a model call of batch={batch}, which does not split into "
-                f"{world} equal slices. ComfyUI batches cond+uncond into one call only when it "
-                "runs both passes and the two conditionings share a cross-attention shape. It "
-                "runs both above CFG 1.0, and at CFG 1.0 only under a cfg++ sampler, whose name "
-                "carries cfg_pp and which keeps the unconditional pass; every other sampler "
-                "drops that pass at CFG 1.0 and hands this wrapper one row. A blank or much "
-                "longer negative prompt forces separate calls that cfg-parallel cannot split. "
-                "On a pure cfg topology dgx-monarch equalizes the two prompt lengths "
-                "on every family that declares a padding rule; the adapter's "
-                "cfg_cond_padding says which. Otherwise raise CFG above 1.0 or "
-                "pick a cfg_pp sampler, keep the prompts comparable in length, or use a "
-                "ulysses or ring topology instead.",
+                f"{world} equal slices{whole}. ComfyUI batches cond+uncond into one call only when it "
+                "runs both passes, the two conditionings share a cross-attention shape and "
+                "free memory holds the pair. "
+                "At CFG 1.0 plain Euler skips the unconditional pass. A stock cfg_pp sampler "
+                "or alternative Euler can keep it. Prompts that ComfyUI runs as separate calls "
+                "render with each rank running its own. That path does not take a default "
+                "conditioning, a gligen patch, or two sides that differ in their hooks or "
+                "ControlNets, nor under fsdp a list that would give the ranks different numbers "
+                "of model calls. "
+                "Raise CFG above 1.0 or pick a cfg_pp sampler. For a list like these, or three "
+                "conditionings in one call, use a ulysses or ring topology.",
             ))
 
-        transformer_options = bound.arguments.get("transformer_options")
-        variadic_kwargs = bound.arguments.get("kwargs")
-        if transformer_options is None and isinstance(variadic_kwargs, dict):
-            transformer_options = variadic_kwargs.get("transformer_options")
         if isinstance(transformer_options, dict):
             assert_cfg_attention_output_patches_safe(transformer_options, family)
 
-        for name, value in list(bound.arguments.items()):
-            if name == "kwargs" and isinstance(value, dict):
+        batched = dict(bound.arguments)
+        for name, value in batched.items():
+            if name == variadic and isinstance(value, dict):
                 bound.arguments[name] = {
                     key: _slice_forward_argument(key, item, batch, world, rank)
                     for key, item in value.items()
@@ -369,6 +444,14 @@ def make_cfg_parallel_wrapper(adapter: Adapter):
                 bound.arguments[name] = _slice_forward_argument(
                     name, value, batch, world, rank)
 
-        return _all_gather_cfg(executor(*bound.args, **bound.kwargs))
+        call = {**batched, **(variadic_kwargs or {})}
+        with cfg_scale_calls.split_call(getattr(executor, "class_obj", None), adapter, call, world):
+            # Read from facts every rank shares, so all of them exchange or none does.
+            if "prefix_cache" in signature.parameters and cache_agreement.writable_cache_sets_the_reductions(
+                    executor.class_obj, transformer_options):
+                cache_agreement.agree_on_writable_cache(bound.arguments, world)
+            with cache_agreement.whole_call(executor, batched, transformer_options):
+                local = executor(*bound.args, **bound.kwargs)
+        return _all_gather_cfg(local)
 
     return cfg_parallel_wrapper

@@ -43,7 +43,7 @@ MEANINGS = (
     (r"^cell\.unets\.", "Diffusion model file on that loader node."),
     (r"^cell\.text_tokens\.", "Prompt length in tokens (the text itself is not recorded)."),
     (r"^cell\.reference\.", "Reference specification: kind, cell, comparison criterion (`bar`), preset and probe steps."),
-    (r"^cell\.label$", "The outcome the matrix predicted: render, or refuse:<class>."),
+    (r"^cell\.label$", "The outcome the matrix predicted: render, or `refuse:<class>`."),
     (r"^cell\.klass$", "image or video."), (r"^cell\.session$", "cluster (both hosts) or local (one GPU)."),
     (r"^cell\.preset$", "The topology preset the cell asked for."),
     (r"^cell\.artifact_quant$", "The checkpoint file's precision."),
@@ -66,13 +66,15 @@ MEANINGS = (
     (r"^started$", "Cell start time, the driver host's local clock."),
     (r"^graph_digest$", "Digest of the converted template graph, before the runner patches it for each leg."),
     (r"^legs\.[^.]+\.wall_s$", "Elapsed time in seconds, at the runner's 2 s polling resolution."),
-    (r"^legs\.[^.]+\.outcome$", "What the leg did: render, refuse:<class> (refuse:untyped for an untagged "
-                                 "refusal), crash, timeout, or cell-error (a harness error)."),
+    (r"^legs\.[^.]+\.outcome$", "What the leg did: render, `refuse:<class>` (`refuse:untyped` for an "
+                                 "untagged refusal), crash, timeout, or cell-error (a harness error)."),
     (r"^legs\.[^.]+\.exception_type$", "Exception class the leg ended on, empty for a render."),
     (r"^legs\.[^.]+\.message$", "The leg's error or refusal text, scrubbed: its last 8000 characters, or its "
                                 "first 2000 in records made before the runner change of 2026-09-03."),
     (r"^legs\.[^.]+\.frames$", "PNG frames the leg saved."),
     (r"^legs\.[^.]+\.memory\.[^.]+\.read_error$", "Why that host's meminfo could not be read on the leg."),
+    (r"^legs\.[^.]+\.memory\.memory_error$", "Why the leg has no memory samples: its sampler could not write "
+                                              "them, or did not stop."),
     (r"^legs\.", "Leg field as the runner wrote it."),
     (r"^reset\.", "The fleet reset before the cell: whether the fleet was kept or recycled, how long the "
                   "clear took and why."),
@@ -136,18 +138,57 @@ def kind(values: list[str]) -> str:
         return "int"
     if all(re.fullmatch(r"-?(\d+(\.\d*)?|\.\d+)(e-?\d+)?|nan|inf", v) for v in present):
         return "float"
-    if all(v.startswith("[") for v in present):
+    # A refusal message opens with a plain `[dgxm:...]` tag, so a leading
+    # bracket is not enough: every value must parse as that container.
+    if all(isinstance(_json_value(v), list) for v in present):
         return "JSON array"
-    if all(v.startswith("{") for v in present):
+    if all(isinstance(_json_value(v), dict) for v in present):
         return "JSON object"
     return "text"
 
 
-def render_columns(campaigns: dict[str, list[Row]]) -> str:
+def _json_value(text: str) -> object:
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
+class HeaderMismatch(ValueError):
+    """Two exports do not share one header, so one column page cannot describe both."""
+
+
+def shared_header(campaigns: dict[str, list[Row]], headers: dict[str, list[str]] | None = None) -> list[str]:
+    """Check the original ordered headers, including exports with no data rows.
+
+    One run of ``tools/campaign_stats.py`` writes every export over one header,
+    but the committed exports can come from different runs, and the column page
+    says they share one.
+    """
+    if headers is None:
+        headers = {name: list(rows[0]) for name, rows in campaigns.items() if rows}
+    if not headers:
+        return []
+    first, header = next(iter(headers.items()))
+    for name, other in headers.items():
+        if other == header:
+            continue
+        only_first = sorted(set(header) - set(other))
+        only_other = sorted(set(other) - set(header))
+        detail = "; ".join(part for part in (
+            f"only in {first}: {', '.join(only_first[:8])}" if only_first else "",
+            f"only in {name}: {', '.join(only_other[:8])}" if only_other else "") if part)
+        raise HeaderMismatch(
+            f"the exports {first} and {name} do not have the same header "
+            f"({detail or 'the same columns in another order'}); build every campaign in one run")
+    return header
+
+
+def render_columns(campaigns: dict[str, list[Row]], headers: dict[str, list[str]] | None = None) -> str:
     names = list(campaigns)
     kept = sorted({str(n) for rows in campaigns.values() for r in rows for n in _report().json_list(
         r.get("cell.loras.name", "")) if not re.fullmatch(r"lora_\d+(\.safetensors)?", str(n))})
-    header = list(next(iter(campaigns.values()))[0].keys()) if campaigns else []
+    header = shared_header(campaigns, headers)
     present = {c: {n: sum(1 for r in rows if r.get(c)) for n, rows in campaigns.items()} for c in header}
     out = ["# Campaign export columns", "",
            "Generated by `tools/campaign_stats.py`; do not edit by hand. It defines every column of the "
@@ -167,8 +208,8 @@ def render_columns(campaigns: dict[str, list[Row]]) -> str:
            "if six characters or longer, is replaced the same way.",
            "- **Machines.** Machine names read `head` and `sibling`, learned from the records: the head is the "
            "name its own journal lines carry, the sibling the other host key.",
-           "- **Paths and addresses.** Home directories read `~`, private and CGNAT addresses read `<ip>`, and "
-           "anything else that matches a `tools/leak_check.py` rule reads `<redacted>`. The tool scans every "
+           "- **Paths and addresses.** Home directories read `~`, private, link-local and CGNAT addresses read "
+           "`<ip>`, and anything else that matches a `tools/leak_check.py` rule reads `<redacted>`. The tool scans every "
            "output with those rules and refuses to write one that still matches.",
            "- **Prompts.** The records hold token counts and graph digests, never prompt text.", ""]
     if kept:
@@ -229,7 +270,10 @@ def summary_json(campaigns: dict[str, list[Row]]) -> str:
                 "nrms": _dist(rep.num(r.get("fidelity.nrms")) for r in members),
                 "max_abs": _dist(rep.num(r.get("fidelity.max_abs")) for r in members),
                 "identical": sum(1 for r in members if r.get("fidelity.identical") == "true"),
-                "scored": sum(1 for r in members if r.get("fidelity.nrms"))}
+                "scored": sum(1 for r in members if rep.num(r.get("fidelity.nrms")) is not None),
+                "missing": sum(1 for r in members
+                               if r.get("fidelity.bar") and rep.num(r.get("fidelity.nrms")) is None),
+                "skipped": sum(1 for r in members if rep.skipped_compare(r))}
             memory: dict = {}
             for leg in rep.LEGS:
                 for host in rep.HOSTS:
@@ -241,7 +285,9 @@ def summary_json(campaigns: dict[str, list[Row]]) -> str:
             entry["memory_floor_gib"] = {h: d for h in rep.HOSTS
                                          if (d := _dist(rep.num(r.get(f"memory_floor.readings.{h}")) for r in members))}
             entry["reset"] = {"clear_s": _dist(rep.num(r.get("reset.clear_s")) for r in members),
-                              "recycled": sum(1 for r in members if r.get("reset.recycle")),
+                              # The column holds the recycle's answer: "ok", or the failure as text.
+                              "recycled": sum(1 for r in members if r.get("reset.recycle") == "ok"),
+                              "recycle_failed": sum(1 for r in members if r.get("reset.recycle") not in (None, "", "ok")),
                               "fleet_kept": sum(1 for r in members if r.get("reset.fleet_kept") == "true")}
             finals = [v[-1] for r in members if (v := rep.json_list(r.get("ledger.verdict", "")))]
             entry["ledger"] = {"final_verdicts": dict(Counter(str(v) for v in finals)), "max_latent_diff": _dist(
@@ -296,7 +342,7 @@ def render(campaigns: dict[str, list[Row]]) -> dict[str, str]:
                 "[the column dictionary](../CAMPAIGN_COLUMNS.md) apply to every table here.", "",
                 "Families: " + ", ".join(f"[{fam}](#{_anchor(rep.family_title(fam, title))}) ({n})"
                                          for fam, n in families) + ".", "", *header[2:]]
-        page += rep.family_overview(prim, title)
+        page += rep.family_overview(prim, title, rep.CORRECTIONS.get(name, ()))
         page += ["## Data", "",
                  f"[Download all records](../../benchmark/reports/{name}_cells.csv.gz). "
                  "The export retains recipe settings, comparison references, timing, memory, refusal "

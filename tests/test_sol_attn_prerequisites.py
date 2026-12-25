@@ -46,7 +46,7 @@ def test_missing_metadata_and_inactive_markers(monkeypatch):
 def test_headers_follow_configured_interpreters_include_path(monkeypatch, tmp_path):
     import sysconfig
 
-    monkeypatch.setattr(sysconfig, "get_paths", lambda: {"include": str(tmp_path)})
+    monkeypatch.setattr(sysconfig, "get_paths", lambda *_args, **_kwargs: {"include": str(tmp_path)})
     assert probe.header_state() == "missing"
     (tmp_path / "Python.h").write_text("/* header */")
     assert probe.header_state() == "present"

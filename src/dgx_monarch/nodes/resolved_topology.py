@@ -4,11 +4,16 @@
 returns a ``ResolvedTopology``, which unpacks to the same three values and
 also carries ``facts``: the table row, the family, quant kind and latent
 megapixels auto matched on, the CFG and cfg++ flag it read, the cfg evidence
-row that admitted cfg2 or the cfg row skipped for missing evidence, and the
-batch. The render's progress record keeps them, so a reader of
+row that admitted cfg2 or the cfg row auto passed over (for missing evidence,
+or for an equal pair where it leaves ranks the batch cannot split), the
+batch, and whether the prompt pair's text rows differ. The render's progress record keeps them, so a reader of
 /dgxm/telemetry can audit the table against measured times. Nothing decides
 on them. A preset reads no checkpoint header, so it carries no facts,
 and neither does a test double that returns a plain tuple.
+
+``data_parallel_degree`` answers one question about that topology before the
+submit resolves it: how many ranks split the batch, for the render-site memory
+checks (``nodes/render_preflight``).
 """
 from __future__ import annotations
 
@@ -27,8 +32,9 @@ class TopologyFacts:
     cfg: float | None = None
     keeps_uncond: bool | None = None  # the cfg++ tag the latent carried
     evidence_row: int | None = None  # the record that admitted cfg-parallel
-    skipped_cfg_row: int | None = None  # a cfg row passed over for its evidence
+    skipped_cfg_row: int | None = None  # a cfg row passed over (AutoDecision.skipped_cfg)
     batch: int | None = None
+    pair_differs: bool | None = None  # the pair tag the latent carried (cfg_pair)
 
 
 class ResolvedTopology(tuple[Topology, bool, str]):
@@ -47,12 +53,42 @@ class ResolvedTopology(tuple[Topology, bool, str]):
         return (type(self), (*self, self.facts))
 
 
-_AUDIT_FIELDS = ("family", "cfg", "keeps_uncond", "evidence_row", "skipped_cfg_row", "batch")
+def data_parallel_degree(model: Any, request: Any, latent: Any) -> int:
+    """The data-parallel ranks that split this render's batch, or 1.
+
+    The submit's own resolution (``common._resolve_topology_for_latent``) on
+    the fleet the render will use, with the CFG as the sampler nodes put it in
+    the request. A batch of one splits over nothing, and a topology that cannot
+    be resolved yet answers 1: the whole batch on one rank, the larger price.
+    A batch the degree does not divide still answers the degree. The submit
+    refuses that render, and until then its slice is priced rounded up
+    (``render_memory_price.rank_latent_shape``).
+    """
+    from .. import box_names
+
+    try:
+        if int(latent["samples"].shape[0]) <= 1:
+            return 1
+        world = int(getattr(box_names.pricing_handle(model.mesh), "world", None) or model.mesh.world)
+        if world <= 1:
+            return 1
+        from .common import _resolve_topology_for_latent
+
+        guider = request.get("guider")
+        # A basic guider's spec names no CFG: its node runs the positive pass alone, at 1.0.
+        cfg = guider.get("cfg", 1.0) if isinstance(guider, dict) else request.get("cfg")
+        return max(int(_resolve_topology_for_latent(model, latent, cfg, world)[0].dp), 1)
+    except Exception:
+        return 1
+
+
+_AUDIT_FIELDS = ("family", "cfg", "keeps_uncond", "evidence_row", "skipped_cfg_row", "batch",
+                 "pair_differs")
 
 
 def auto_facts(decision: object, *, world: int, quant: str, megapixels: float,
                family: str, cfg: float | None, keeps_uncond: bool,
-               batch: int) -> TopologyFacts:
+               batch: int, pair_differs: bool = False) -> TopologyFacts:
     """What auto read and chose for one render, from its AutoDecision.
 
     World 1 consults no table row, whatever the decision's rule field holds,
@@ -70,7 +106,8 @@ def auto_facts(decision: object, *, world: int, quant: str, megapixels: float,
         row=getattr(rule, "row", None), quant=quant, megapixels=megapixels,
         family=family, cfg=None if cfg is None else float(cfg),
         keeps_uncond=bool(keeps_uncond), evidence_row=getattr(evidence, "row", None),
-        skipped_cfg_row=getattr(skipped, "row", None), batch=int(batch))
+        skipped_cfg_row=getattr(skipped, "row", None), batch=int(batch),
+        pair_differs=bool(pair_differs))
 
 
 def telemetry_facts(resolved: object) -> dict[str, Any]:

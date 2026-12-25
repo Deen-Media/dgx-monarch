@@ -178,3 +178,113 @@ def test_the_hog_reads_the_same_meminfo_field_the_sampler_does(monkeypatch, tmp_
     fake.write_text("MemAvailable:   2097152 kB\nSwapCached:     1048576 kB\n")
     monkeypatch.setattr(memhog, "MEMINFO_PATH", fake)
     assert memhog.mem_available_gib() == 2.0
+
+
+CUT = '{"t": 2.5, "leg": "m1-leg3", "head": {"MemAvail'
+
+
+@pytest.mark.parametrize("place", [1, 3])
+@pytest.mark.parametrize("damaged", [CUT + "\n", "7\n", "\x00\x00\n"],
+                         ids=["cut", "no object", "zeroed"])
+def test_a_damaged_row_is_counted_and_the_rows_around_it_are_read(place, damaged):
+    # A power cut leaves its last row half written, and a leg run again after
+    # it appends to the same file, so the damage can stand in the middle too.
+    lines = _lines(ROWS)
+    lines.insert(place, damaged)
+    stats = memsample.summarize(lines)
+    assert (stats["samples"], stats["unreadable"]) == (3, 1)
+    assert stats["boxes"] == memsample.summarize(_lines(ROWS))["boxes"]
+    assert "samples 3, legs m1-leg3, unreadable rows 1" in memsample.render_summary("x", stats)
+
+
+def test_the_summary_mode_reads_a_file_whose_last_row_was_cut_inside_a_character(tmp_path):
+    path = tmp_path / "leg.jsonl"
+    path.write_bytes("".join(_lines(ROWS)).encode() + b'{"leg": "\xc3')
+    assert "samples 3, legs m1-leg3, unreadable rows 1" in memsample.summary_for(path)
+
+
+def test_a_sampler_starts_its_first_row_on_a_line_of_its_own(tmp_path, monkeypatch):
+    from benchmark.sweep import run
+
+    path = tmp_path / "leg.jsonl"
+    path.write_text("".join(_lines(ROWS)) + CUT)
+    monkeypatch.setattr(run, "_mem_gib", lambda host: ({"MemAvailable": 5.0}, ""))
+    sampler = run.Sampler([""], path, label="m1-leg3")
+    # One row, then the stop, on this thread.
+    monkeypatch.setattr(sampler.stop, "wait", lambda seconds: sampler.stop.set())
+    sampler.run()
+    assert sampler.error == ""
+    assert json.loads(path.read_text().splitlines()[-1])["head"] == {"MemAvailable": 5.0}
+    stats = memsample.summarize(path.read_text().splitlines(keepends=True))
+    assert (stats["samples"], stats["unreadable"]) == (4, 1)
+    assert stats["boxes"]["head"]["MemAvailable"]["last"] == 5.0
+
+
+def test_a_sampler_that_cannot_write_its_file_ends_the_wait_and_exits_non_zero(
+        tmp_path, monkeypatch, capsys):
+    # --out names a folder. Its thread ends at once, and the command used to
+    # wait out the whole duration, print the error and exit 0.
+    polls = []
+
+    class Stop:
+        def set(self) -> None:
+            pass
+
+        def wait(self, seconds: float) -> bool:
+            polls.append(seconds)
+            samplers[0].join(timeout=30)
+            return len(polls) > 3
+
+    samplers = []
+
+    class Sampler(memsample.Sampler):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            samplers.append(self)
+
+    monkeypatch.setattr(memsample, "Sampler", Sampler)
+    monkeypatch.setattr(memsample.signal, "signal", lambda *_args: None)
+    monkeypatch.setattr(memsample, "hosts_for", lambda *_args: [""])
+    monkeypatch.setattr(memsample.threading, "Event",
+                        _first_then(Stop(), memsample.threading.Event))
+    assert memsample.main(["--out", str(tmp_path), "--duration-s", "3600"]) == 1
+    assert len(polls) == 1
+    assert "IsADirectoryError" in capsys.readouterr().err
+
+
+def test_a_disk_that_fills_during_a_leg_names_the_rows_it_left(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "leg.jsonl"
+    written = []
+
+    class Sampler(memsample.Sampler):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            self.stop.wait = lambda timeout=None: self.stop.is_set()  # no second between rows
+
+        def sample_once(self, handle) -> dict:
+            if len(written) == 2:
+                raise OSError(28, "No space left on device")
+            written.append(super().sample_once(handle))
+            return written[-1]
+
+    monkeypatch.setattr(memsample, "Sampler", Sampler)
+    monkeypatch.setattr(memsample.signal, "signal", lambda *_args: None)
+    monkeypatch.setattr(memsample, "hosts_for", lambda *_args: [""])
+    assert memsample.main(["--out", str(path), "--leg", "m1-leg3", "--duration-s", "60"]) == 1
+    said = capsys.readouterr().err
+    assert "No space left on device" in said
+    assert f"rows written before that are still in {path}" in said and "no memory record" not in said
+    assert "samples 2, legs m1-leg3" in memsample.summary_for(path)
+
+
+def _first_then(first, rest):
+    """A factory that hands out ``first`` once and calls ``rest`` after that."""
+    given = []
+
+    def make():
+        if not given:
+            given.append(first)
+            return first
+        return rest()
+
+    return make

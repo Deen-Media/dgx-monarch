@@ -6,9 +6,17 @@
 // precedence on load. Older saves use the Init node's widget-order history:
 // array length identifies each layout except disable_mmap (see INIT_ORDERS).
 //
+// The stock nodes in NAMED_STOCK save and restore the same map. Each gained a
+// widget that an older ComfyUI this project supports lacks, and the templates
+// follow master, so that ComfyUI reads their later values one slot off; the
+// map puts each back by name (src/dgx_monarch/stock_widget_drift.py).
+//
 // tests/test_init_widget_order.py pins the latest layout to INPUT_TYPES and
 // requires append-only widget additions.
 import { app } from "../../scripts/app.js";
+
+// tests/test_stock_widget_drift.py keeps this list equal to stock_widget_drift.NEWER.
+const NAMED_STOCK = ["CreateVideo", "Ideogram4Scheduler", "TextEncodeQwenImage21"];
 
 // Saved Init widget orders. Append new layouts by
 // copying the last row and appending the new widget; keep arrays literal for
@@ -71,11 +79,11 @@ function coerce(widget, value) {
 }
 
 function widgetDefaults(nodeData) {
-    const defaults = {};
+    const defaults = Object.create(null);
     for (const group of ["required", "optional"]) {
         for (const [name, spec] of Object.entries(nodeData.input?.[group] ?? {})) {
             const [type, config] = Array.isArray(spec) ? spec : [spec, undefined];
-            if (config && "default" in config) defaults[name] = config.default;
+            if (config && Object.hasOwn(config, "default")) defaults[name] = config.default;
             else if (Array.isArray(type)) defaults[name] = type[0];
         }
     }
@@ -100,15 +108,21 @@ function notifyMigration(node, detail) {
 app.registerExtension({
     name: "dgx_monarch.widget_drift",
     beforeRegisterNodeDef(nodeType, nodeData) {
-        if (!String(nodeData?.category ?? "").startsWith("DGX Monarch")) return;
+        if (!String(nodeData?.category ?? "").startsWith("DGX Monarch")
+            && !NAMED_STOCK.includes(nodeData?.name)) return;
         const defaults = widgetDefaults(nodeData);
 
         const onSerialize = nodeType.prototype.onSerialize;
         nodeType.prototype.onSerialize = function (o) {
             onSerialize?.apply(this, arguments);
             if (!this.widgets?.length) return;
-            o.dgxm_widgets = {};
-            for (const w of this.widgets) o.dgxm_widgets[w.name] = w.value;
+            const saved = {};
+            for (const w of this.widgets) {
+                Object.defineProperty(saved, w.name, {
+                    value: w.value, enumerable: true, writable: true, configurable: true,
+                });
+            }
+            o.dgxm_widgets = saved;
         };
 
         const onConfigure = nodeType.prototype.onConfigure;
@@ -116,26 +130,30 @@ app.registerExtension({
             onConfigure?.apply(this, arguments);
             const widgets = this.widgets ?? [];
             if (!widgets.length) return;
-            const byName = {};
+            const byName = Object.create(null);
             for (const w of widgets) byName[w.name] = w;
 
             const restore = (entries, why) => {
                 const named = new Set();
                 for (const [name, value] of entries) {
-                    const w = byName[name];
+                    const w = Object.hasOwn(byName, name) ? byName[name] : undefined;
                     if (!w) continue;
                     named.add(name);
                     const v = coerce(w, value);
                     if (v !== undefined) w.value = v;
-                    // A value the combo does not offer (a removed option, say)
-                    // may be a shifted value from the positional pass, so it
-                    // falls back to the default when widgetDefaults has one.
-                    else if (w.name in defaults) w.value = defaults[w.name];
+                    // The map names each value's own widget, so a choice this
+                    // ComfyUI does not list (a file it lacks, a sampler of
+                    // another node pack) stays as saved. ComfyUI then names it
+                    // and refuses the prompt, as it does for a stock node.
+                    else if (!why) w.value = value;
+                    // A value placed by position may belong to another widget,
+                    // so it falls back to the default.
+                    else if (Object.hasOwn(defaults, w.name)) w.value = defaults[w.name];
                 }
                 // Widgets the save never knew about got shifted values from
                 // the positional pass, so put their defaults back.
                 for (const w of widgets) {
-                    if (!named.has(w.name) && w.name in defaults) {
+                    if (!named.has(w.name) && Object.hasOwn(defaults, w.name)) {
                         w.value = defaults[w.name];
                     }
                 }

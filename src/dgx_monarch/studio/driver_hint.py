@@ -2,8 +2,8 @@
 
 Studio shows this text to a token holder and never runs it. The read happens
 once, before the event loop, and only reads files: it starts no process and
-opens no socket. A configuration it cannot use never stops the companion; the
-operations that need the configuration keep their own refusals.
+opens no socket. A configuration it cannot read or parse never stops the companion;
+the operations that need the configuration keep their own refusals.
 """
 from __future__ import annotations
 

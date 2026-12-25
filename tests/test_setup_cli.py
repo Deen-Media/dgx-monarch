@@ -58,8 +58,8 @@ class FakeOutcome:
 
 def _args(**changes) -> Namespace:
     values = {
-        "host": ["spark-a,10.0.0.2,1", "spark-b,10.0.0.3,1,alice,/srv/ComfyUI"],
-        "client_ip": "10.0.0.1",
+        "host": ["spark-a,192.0.2.2,1", "spark-b,192.0.2.3,1,alice,/srv/ComfyUI"],
+        "client_ip": "192.0.2.1",
         "setup_config_path": "/operator/config/cluster.toml",
         "profile": "safe",
         "fabric_profile": "generic-roce",
@@ -121,12 +121,12 @@ def test_full_host_spec_is_parsed_without_discovery():
         "name,::ffff:0.0.0.0",
         "name,::ffff:127.0.0.1",
         "name,::ffff:224.0.0.1",
-        "name,10.0.0.2,0",
-        "name,10.0.0.2,65",
-        "name,10.0.0.2,one",
-        "-oProxy,10.0.0.2",
-        "name,10.0.0.2,1,-root",
-        "name,10.0.0.2,1,user,path,extra",
+        "name,192.0.2.2,0",
+        "name,192.0.2.2,65",
+        "name,192.0.2.2,one",
+        "-oProxy,192.0.2.2",
+        "name,192.0.2.2,1,-root",
+        "name,192.0.2.2,1,user,path,extra",
     ],
 )
 def test_invalid_host_specs_fail_at_the_input_boundary(spec):
@@ -137,8 +137,8 @@ def test_invalid_host_specs_fail_at_the_input_boundary(spec):
 def test_hosts_are_collected_from_an_explicit_count_and_fields():
     responses = iter([
         "2",
-        "spark-a", "10.0.0.2", "", "", "/srv/a",
-        "spark-b", "10.0.0.3", "2", "alice", "",
+        "spark-a", "192.0.2.2", "", "", "/srv/a",
+        "spark-b", "192.0.2.3", "2", "alice", "",
     ])
     prompts = []
 
@@ -148,8 +148,8 @@ def test_hosts_are_collected_from_an_explicit_count_and_fields():
 
     hosts = setup_cli.collect_hosts(None, ask=ask)
     assert hosts == (
-        setup_command.CandidateHost("spark-a", "10.0.0.2", 1, "", "/srv/a"),
-        setup_command.CandidateHost("spark-b", "10.0.0.3", 2, "alice", ""),
+        setup_command.CandidateHost("spark-a", "192.0.2.2", 1, "", "/srv/a"),
+        setup_command.CandidateHost("spark-b", "192.0.2.3", 2, "alice", ""),
     )
     assert prompts[0].startswith("Host count")
     assert len(prompts) == 11
@@ -158,7 +158,7 @@ def test_hosts_are_collected_from_an_explicit_count_and_fields():
 def test_interactive_inventory_never_calls_a_discovery_helper(monkeypatch):
     # Setup never scans the LAN for hosts: every host is operator input (docs/INSTALL.md).
     assert not hasattr(setup_cli, "discover_hosts")
-    responses = iter(["1", "spark", "10.0.0.2", "1", "", ""])
+    responses = iter(["1", "spark", "192.0.2.2", "1", "", ""])
     hosts = setup_cli.collect_hosts([], ask=lambda _prompt: next(responses))
     assert len(hosts) == 1
 
@@ -166,7 +166,7 @@ def test_interactive_inventory_never_calls_a_discovery_helper(monkeypatch):
 def test_request_maps_every_namespace_field_and_boolean_acknowledgement(tmp_path: Path):
     receipt = tmp_path / "receipt.json"
     request = setup_cli.request_from_args(_args(
-        host=["spark-a,10.0.0.2,2,alice,/comfy/a"],
+        host=["spark-a,192.0.2.2,2,alice,/comfy/a"],
         setup_config_path=tmp_path / "cluster.toml",
         profile="advanced",
         fabric_profile="generic-ib",
@@ -184,8 +184,8 @@ def test_request_maps_every_namespace_field_and_boolean_acknowledgement(tmp_path
         receipt=receipt,
     ))
     assert request.hosts == (
-        setup_command.CandidateHost("spark-a", "10.0.0.2", 2, "alice", "/comfy/a"),)
-    assert request.client_ip == "10.0.0.1"
+        setup_command.CandidateHost("spark-a", "192.0.2.2", 2, "alice", "/comfy/a"),)
+    assert request.client_ip == "192.0.2.1"
     assert request.config_path == tmp_path / "cluster.toml"
     assert request.profile == "advanced"
     assert request.fabric_profile == "generic-ib"
@@ -222,8 +222,8 @@ def test_real_parser_namespace_maps_opt_in_setup_selections():
     namespace = parser.parse_args([
         "--config", "/operator/global.toml",
         "setup",
-        "--host", "spark-a,10.0.0.2",
-        "--client-ip", "10.0.0.1",
+        "--host", "spark-a,192.0.2.2",
+        "--client-ip", "192.0.2.1",
         "--acknowledge-trusted-fabric",
         "--privileged-process-inspection",
     ])
@@ -233,7 +233,7 @@ def test_real_parser_namespace_maps_opt_in_setup_selections():
     assert request.config_path == Path("/operator/global.toml")
 
     namespace = parser.parse_args([
-        "setup", "--host", "spark-a,10.0.0.2", "--client-ip", "10.0.0.1"])
+        "setup", "--host", "spark-a,192.0.2.2", "--client-ip", "192.0.2.1"])
     default_request = setup_cli.request_from_args(namespace)
     assert default_request.transport_security == ""
     assert default_request.privileged_process_inspection is False
@@ -253,10 +253,10 @@ def test_missing_explicit_client_ip_is_input_error_not_an_interface_scan():
 
 
 def test_interactive_inventory_also_asks_for_explicit_client_ip():
-    responses = iter(["1", "spark", "10.0.0.2", "1", "", "", "10.0.0.1"])
+    responses = iter(["1", "spark", "192.0.2.2", "1", "", "", "192.0.2.1"])
     request = setup_cli.request_from_args(
         _args(host=None, client_ip=None), ask=lambda _prompt: next(responses))
-    assert request.client_ip == "10.0.0.1"
+    assert request.client_ip == "192.0.2.1"
 
 
 @pytest.mark.parametrize(
@@ -267,7 +267,7 @@ def test_interactive_inventory_also_asks_for_explicit_client_ip():
         {"apply": "false"},
         {"artifact": [object()]},
         {"receipt": "relative.json"},
-        {"host": ["same,10.0.0.2", "same,10.0.0.3"]},
+        {"host": ["same,192.0.2.2", "same,192.0.2.3"]},
     ],
 )
 def test_namespace_values_are_strict(changes):
@@ -298,7 +298,7 @@ def test_terminal_builds_once_prints_exact_diff_then_applies_same_plan(monkeypat
 def test_json_is_one_object_and_never_contains_diff_paths_hosts_or_backend_prose(
     monkeypatch, capsys,
 ):
-    private = "/private/path secret-spark 10.0.0.2"
+    private = "/private/path secret-spark 192.0.2.2"
     plan = FakePlan(f"--- {private}\n+++ planned\n")
     outcome = FakeOutcome(plan, status="succeeded", receipt_written=True)
     _wire(monkeypatch, plan=plan, outcome=outcome)
@@ -349,6 +349,41 @@ def test_blocked_plan_includes_bounded_actions_in_terminal_and_json(monkeypatch,
     actions = payload["plan"]["remediations"]
     assert [item["blocker"] for item in actions] == blockers[:-1]
     assert all(set(item) == {"blocker", "action"} for item in actions)
+
+
+def test_each_plan_blocker_of_the_host_and_folder_checks_has_its_own_action(monkeypatch, capsys):
+    expected = {
+        "artifact_2_unreadable": "could not read all of it",
+        "config_folder_linked": "symbolic link",
+        "config_folder_unusable": "must own the folder",
+        "config_folder_writable_by_others": "chmod g-w,o-w",
+        "fabric_profile_not_inferred": "each has an active RDMA port",
+        "host_1_rdma_port_not_active": "RDMA port",
+        "host_2_probe_failed": "SSH session",
+        "host_3_transport_unavailable": "SSH session",
+        "profile_hardware_not_observed": "--profile balanced",
+    }
+    plan = FakePlan(blockers=[*expected, "artifact_1_mismatch"])
+    _wire(monkeypatch, plan=plan, outcome=FakeOutcome(plan))
+
+    assert setup_cli.run(_args(json=True)) == 0
+
+    actions = {item["blocker"]: item["action"] for item in json.loads(capsys.readouterr().out)["plan"]["remediations"]}
+    assert set(actions) == set(expected)
+    for blocker, words in expected.items():
+        assert words in actions[blocker]
+
+
+@pytest.mark.parametrize("fabric", ["dgx-spark-pare", "single-node"])
+def test_a_fabric_profile_setup_cannot_use_is_named_before_planning(monkeypatch, capsys, fabric):
+    _plan, _outcome, calls = _wire(monkeypatch)
+    assert setup_cli.run(_args(fabric_profile=fabric)) == 2
+    message = capsys.readouterr().err
+    assert "--fabric-profile must be one of dgx-spark-pair, generic-ib, generic-roce, single-node" in message
+    assert "single-node takes one host only" in message and "dgx-spark-pare" not in message
+    assert calls == []
+    one = setup_cli.request_from_args(_args(host=["spark-a,192.0.2.2"], fabric_profile="single-node"))
+    assert one.fabric_profile == "single-node"
 
 
 def test_json_apply_without_yes_refuses_before_planning(monkeypatch, capsys):
@@ -405,8 +440,11 @@ def test_planning_failures_have_stable_non_disclosing_json(
     assert "token=secret" not in output
 
 
-def test_cancelled_interactive_input_is_a_refusal(monkeypatch, capsys):
-    monkeypatch.setattr("builtins.input", lambda: (_ for _ in ()).throw(EOFError()))
+@pytest.mark.parametrize("error", [
+    EOFError(), RuntimeError("input(): lost sys.stdin"), OSError(9, "Bad file descriptor"),
+], ids=["at its end", "closed", "write only, as nohup gives it"])
+def test_cancelled_interactive_input_is_a_refusal(monkeypatch, capsys, error):
+    monkeypatch.setattr("builtins.input", lambda: (_ for _ in ()).throw(error))
     assert setup_cli.run(_args(host=None, client_ip=None, json=True)) == 2
     assert json.loads(capsys.readouterr().out)["error"]["code"] == "cancelled"
 
@@ -438,6 +476,20 @@ def test_requested_receipt_failure_is_failed_in_json(monkeypatch, tmp_path, caps
     payload = json.loads(capsys.readouterr().out)
     assert payload["status"] == "failed"
     assert payload["failure"] == "receipt_write_failed"
+
+
+def test_a_receipt_that_may_be_on_disk_is_named_with_its_path(monkeypatch, tmp_path, capsys):
+    plan = FakePlan()
+    receipt = tmp_path / "receipt.json"
+    _wire(monkeypatch, plan=plan, outcome=FakeOutcome(plan, status="succeeded", receipt_written=None))
+    assert setup_cli.run(_args(receipt=receipt)) == 1
+    output = capsys.readouterr().out
+    assert f"receipt: UNKNOWN (it may be on disk at {receipt}; check it before you run setup again)" in output
+    assert "receipt: FAILED" not in output
+    assert setup_cli.run(_args(json=True, receipt=receipt)) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "partial" and payload["receipt_written"] is None
+    assert payload["failure"] == "receipt_write_unknown"
 
 
 class TablePlan(FakePlan):

@@ -1,9 +1,10 @@
 import type { StoredRecord } from './contracts';
+import { writeBody } from './exactJson.ts';
 
 export const RECORD_BYTE_LIMIT = 8 * 1024 * 1024;
 export const RECORD_ROW_LIMIT = 2000;
 export function recordBytes(record: StoredRecord): number {
-  return new TextEncoder().encode(JSON.stringify(record)).byteLength + 1;
+  return new TextEncoder().encode(writeBody(record)).byteLength + 1;
 }
 
 /** A page can replace a full window; it never silently drops rows from that page. */

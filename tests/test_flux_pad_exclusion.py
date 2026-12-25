@@ -36,6 +36,7 @@ from dgx_monarch.adapters.flux_family import (
     FluxAdapter,
     LongCatAdapter,
 )
+from rank_thread_helpers import take_torch_thread_count
 
 ADAPTERS = [FluxAdapter, Flux2Adapter, LongCatAdapter]
 
@@ -66,6 +67,25 @@ _ACTIVE = None                 # the harness the installed stubs answer for
 
 def _rank() -> int:
     return getattr(_LOCAL, "rank", 0)
+
+
+def _a_ranks_rows_back(tensor: torch.Tensor, world: int, rank: int) -> torch.Tensor:
+    """What the head gather hands a rank: its rows of the whole axis, in a
+    tensor of their own.
+
+    The real exchange never hands a view of the whole axis. yunchang's
+    ``all_to_all_4D`` ends each direction with ``.contiguous().reshape(...)``
+    (yunchang/comm/all_to_all.py, lines 65 and 100 in 0.6.4), the pack returns
+    that tensor as it is (adapters/usp_full_axis.py:
+    ``return SeqAllToAll4D.apply(usp_attn.ulysses_pg, out, 1, 2)``) and reshapes
+    it (adapters/base.py: ``return out.reshape(b, -1, h * d)``), so the Linear
+    after an attention gets dense rows on a rank as it does in stock. A bare
+    ``chunk`` here would hand that Linear a slice of the whole axis, which at
+    a batch above 1 torch cannot fold into one GEMM and runs through another
+    kernel: a difference from stock that only the stand-in makes.
+    tests/test_gemm_layout_helpers.py holds this layout to the library's.
+    """
+    return tensor.chunk(world, dim=1)[rank].clone(memory_format=torch.contiguous_format)
 
 
 def test_a_zero_row_after_norm_and_modulation_is_not_a_zero_key():
@@ -148,12 +168,15 @@ class _Harness:
         return (torch.softmax(scores, dim=-1) @ v_h).transpose(1, 2)
 
 
-def _install_stubs(monkeypatch, harness: _Harness) -> None:
+def _install_stubs(monkeypatch, harness: _Harness, *, ring_world: int = 1) -> None:
     """Rank accessors and the xfuser/yunchang leaves, bound to this harness.
 
     The real xfuser probes for an accelerator at import, so it is stubbed in
     sys.modules. Only three leaves are fake: the all-to-all, the sequence-parallel
     all-gather, and the kernel. Everything between them is the shipped code.
+    ``ring_world`` is what the ring-degree accessor answers. At 2 the same
+    fabric stands in for pure ring2: xfuser's own call attends this rank's
+    queries against every rank's keys, the pads included.
     """
     global _ACTIVE
     _ACTIVE = harness
@@ -185,7 +208,7 @@ def _install_stubs(monkeypatch, harness: _Harness) -> None:
                 # runs the same kernel, which is what makes every rank
                 # deterministic and identical.
                 return torch.cat(_ACTIVE.fabric.exchange(tensor), dim=1)
-            return tensor.chunk(_ACTIVE.world, dim=1)[_rank()]
+            return _a_ranks_rows_back(tensor, _ACTIVE.world, _rank())
 
     class _StubSpGroup:
         @staticmethod
@@ -196,7 +219,7 @@ def _install_stubs(monkeypatch, harness: _Harness) -> None:
         "xfuser", "xfuser.core", "xfuser.core.distributed",
         "xfuser.core.long_ctx_attention", "yunchang", "yunchang.kernels",
         "yunchang.comm", "yunchang.comm.all_to_all")}
-    modules["xfuser.core.distributed"].get_ring_parallel_world_size = lambda: 1
+    modules["xfuser.core.distributed"].get_ring_parallel_world_size = lambda: ring_world
     modules["xfuser.core.distributed"].get_sp_group = lambda: _StubSpGroup()
     modules["xfuser.core.long_ctx_attention"].xFuserLongContextAttention = _StubUSP
     modules["yunchang.kernels"].AttnType = {"TORCH_FLASH": "TORCH_FLASH"}
@@ -399,6 +422,7 @@ def _drive(harness: _Harness, adapter_cls, model: _ToyFlux, streams,
     errors: list = [None] * harness.world
 
     def body(rank: int) -> None:
+        take_torch_thread_count()
         try:
             _LOCAL.rank = rank
             outputs[rank] = model.forward_orig(
@@ -484,6 +508,31 @@ def test_the_sharded_render_reproduces_the_unsharded_one_row_for_row(
     assert double_drop and single_drop
     joint = txt_len + img_len
     assert single_drop == list(range(joint, math.ceil(joint / world) * world))
+
+
+@pytest.mark.parametrize("adapter_cls", ADAPTERS)
+@pytest.mark.parametrize("txt_len,img_len", [(5, 8), (4, 9)])
+def test_every_block_is_handed_stocks_row_count_for_each_stream(
+    monkeypatch, comfy_layers_stub, adapter_cls, txt_len, img_len
+):
+    """Issue #54: a bound block fills each fused-norm call to stock's rows for
+    its stream (adapters/adaln_parity_blocks.py), so the forward hands every
+    double block the unpadded text and image rows and every single block the
+    joint rows, on every rank, whatever its window holds."""
+    from dgx_monarch.adapters.adaln_parity_blocks import NORM_ROWS
+
+    seen: list = []
+    for cls in (_ToyDoubleBlock, _ToySingleBlock):
+        def record(self, *args, _call=cls.__call__, **kwargs):
+            seen.append((type(self).__name__, dict(kwargs["transformer_options"][NORM_ROWS])))
+            return _call(self, *args, **kwargs)
+        monkeypatch.setattr(cls, "__call__", record)
+    model = _model_for(adapter_cls)
+    _sharded(monkeypatch, adapter_cls, model, _streams(txt_len, img_len), txt_len, img_len)
+    doubles = [rows for name, rows in seen if name == "_ToyDoubleBlock"]
+    singles = [rows for name, rows in seen if name == "_ToySingleBlock"]
+    assert doubles == [{"txt": txt_len, "img": img_len}] * (2 * len(model.double_blocks))
+    assert singles == [{"joint": txt_len + img_len}] * (2 * len(model.single_blocks))
 
 
 @pytest.mark.parametrize("adapter_cls", ADAPTERS)

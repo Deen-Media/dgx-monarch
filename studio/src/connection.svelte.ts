@@ -1,7 +1,8 @@
 import { ApiError, StudioClient } from './api';
 import { savedToken } from './sessionRecovery';
-import { launchToken, tokenFromInput } from './launchToken';
-import { driverWaiting, unreachableText } from './firstRun';
+import { leaveSession } from './sessionScope';
+import { launchToken, takeLaunchToken, tokenFromInput } from './launchToken';
+import { driverWaiting, STALE_LINK, unreachableText } from './firstRun';
 import { consumeEvents, boundedLog, formatTime, driverStatus } from './model';
 import type { Capabilities, Catalog, Snapshot, WorkflowEntry } from './contracts';
 
@@ -18,7 +19,7 @@ const restarted = (message: string) =>
 
 /** Owns companion transport and reconciled host state, never unsent draft edits. */
 export class Connection {
-  /** The token of the sign-in link this tab opened with, until a connect succeeds. */
+  /** The token of the last sign-in link this tab was given, until a connect succeeds. */
   private link = launchToken();
   /** The token this tab restored or last saw accepted; a 401 for it means a restart. */
   private accepted = savedToken(TOKEN_KEY);
@@ -175,6 +176,10 @@ export class Connection {
       } catch {
         // Authentication works in memory; mutation owners separately require durable identities.
       }
+      // The companion holds one owner token, so another token accepted in place of the held
+      // one means the held one is refused now: another session, as after Disconnect. The
+      // held token passing again, after a restart or a refusal, keeps everything.
+      if (this.accepted && token !== this.accepted) leaveSession();
       [this.accepted, this.link, this.fromLink] = [token, '', false];
       await this.refresh();
       if (generation !== this.generation) return;
@@ -254,6 +259,23 @@ export class Connection {
       : `Companion connected. The driver is ${driverStatus(driver)}. Management controls remain available.`;
   }
 
+  /**
+   * Sign in with a link pasted over the open page. Only its fragment differs from the page's own
+   * address, so the browser loads nothing, and the page itself must take the token out of the
+   * address bar. It does not reload: that would drop a chosen image or a painted mask.
+   */
+  observeLinks(connect: () => Promise<void>, fail: (cause: unknown) => void) {
+    const listener = () => {
+      if (!takeLaunchToken(location, history)) return;
+      const token = launchToken();
+      if (!token) return fail(new Error(STALE_LINK));
+      this.token = this.link = token;
+      void connect();
+    };
+    window.addEventListener('hashchange', listener);
+    return () => window.removeEventListener('hashchange', listener);
+  }
+
   observeVisibility() {
     const listener = () => {
       this.hidden = document.hidden;
@@ -306,5 +328,7 @@ export class Connection {
       telemetry: {},
       driver: {},
     };
+    // The viewer's choice, an upload receipt and drawn posters name this session's records.
+    leaveSession();
   }
 }
