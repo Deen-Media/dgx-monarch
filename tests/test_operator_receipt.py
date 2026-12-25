@@ -170,7 +170,6 @@ def test_notes_keep_a_file_name_with_several_dots_whole(name):
 @pytest.mark.parametrize("name", [
     "render.example.internal", "zeus.lab.example.com", "render.spark-b.json", "render.node7.lab.safetensors",
     "dgx.lab.log", "notes.zeus.md", "tool.zeus.py", "example.pt", "m.zeus.pt", "render.json.example",
-    "rig-192.0.2.5.json", "192.0.2.5.log",
     "zeus.example.com.log", "smoke-zeus.example.com.json", "ip-192-0-2-5.ec2.internal.log", "zeus.lab.bin",
     "zeus.example.com.2026-12-24.log", "zeus.example.com-2.json",
 ])
@@ -181,6 +180,25 @@ def test_notes_redact_a_dotted_name_that_reads_as_a_host_or_holds_an_address(nam
 @pytest.mark.parametrize("name, hidden", [("run_192.0.2.5.json", "0.2.5"), ("zeus.lab.log-host", "zeus.lab")])
 def test_notes_do_not_take_part_of_a_longer_word_for_a_file_name(name, hidden):
     assert hidden not in receipt.sanitize_note(f"{name} failed")
+
+
+@pytest.mark.parametrize("note", [
+    "192.0.2.5: up", "dial 192.0.2.5:8188 refused", "tcp:192.0.2.5:26600", "No route to 192.0.2.5.",
+    "rig-192.0.2.5.json failed", "192.0.2.5.log failed", "Connecting...192.0.2.5: refused", "::ffff:192.0.2.5",
+    "192.0.2.5/24", "192.0.2.5-192.0.2.5", "(192.0.2.5)", "http 192.0.2.5... timed out",
+])
+def test_notes_redact_an_address_whatever_stands_beside_it(note):
+    safe = receipt.sanitize_note(note)
+    assert "192.0.2.5" not in safe and "[network identity redacted]" in safe
+
+
+@pytest.mark.parametrize("note", [
+    "17:44:14 done", "took 0:03:12.5.", "ratio 16:9", "torch 2.9.1: ok", "driver 580.95.05: ok",
+    "ComfyUI 0.50.0.", "section 1.2.3.4.5: ok", "tag 580.300.20.1: ok", "read 12.5:3.4 GiB", "2026-12-24 17:44:14: up",
+    "driver at 127.0.0.1:8188", "Cannot listen on 127.0.0.1:8220: in use.", "listens on 0.0.0.0:8188",
+])
+def test_notes_keep_times_ratios_and_versions_beside_a_colon_or_a_full_stop(note):
+    assert receipt.sanitize_note(note) == note
 
 
 def test_notes_redact_unenumerated_dotted_namespace_values():

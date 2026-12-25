@@ -254,7 +254,7 @@ def test_studios_gate_inspection_hides_a_path_and_a_host_and_keeps_a_refusal_and
         "a.safetensors + /home/user/b.safetensors": "a.safetensors + [path redacted]",
         "a/" * 200 + "b.safetensors": "[path redacted]",
         "render.example.internal": "[network identity redacted]",
-        "rig-192.0.2.5.safetensors": "[network identity redacted]",
+        "rig-192.0.2.5.safetensors": "rig-[network identity redacted].safetensors",
     }
     ledger = GateLedger(str(tmp_path))
     kept = {"run_id": "", "refusal_type": "UnsupportedModelError/class-P guard=none",

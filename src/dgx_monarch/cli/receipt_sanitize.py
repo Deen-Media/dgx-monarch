@@ -46,9 +46,10 @@ _EXCEPTION_REPR = re.compile(
     r"\b[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Failure)\s*\([^)]*\)"
 )
 _IP_CANDIDATE = re.compile(
-    r"(?<![0-9A-Fa-f:.])(?:\d{1,3}(?:\.\d{1,3}){3}|"
-    r"[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,}"
-    r"(?:%[A-Za-z0-9_.-]+)?)(?![0-9A-Fa-f:.])"
+    # An IPv4 address may stand before a port, a colon or the end of a sentence, and after a colon or an ellipsis.
+    r"(?<!\d)(?<!\d\.)\d{1,3}(?:\.\d{1,3}){3}(?!\d|\.\d)|"
+    r"(?<![0-9A-Fa-f:.])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,}"
+    r"(?:%[A-Za-z0-9_.-]+)?(?![0-9A-Fa-f:.])"
 )
 _SAFE_DOTTED = frozenset({
     "dgx_monarch.cli", "torch.bfloat16", "torch.float16", "torch.float32", "torch.nn",
@@ -76,9 +77,11 @@ def _is_safe_dotted(candidate: str) -> bool:
 def _redact_ip(match: re.Match[str]) -> str:
     candidate = match.group(0)
     try:
-        ipaddress.ip_address(candidate.split("%", 1)[0])
+        address = ipaddress.ip_address(candidate.split("%", 1)[0])
     except ValueError:
         return candidate
+    if address.version == 4 and (address.is_loopback or address.is_unspecified):
+        return candidate  # every host has these, so they name none
     return "[network identity redacted]"
 
 
