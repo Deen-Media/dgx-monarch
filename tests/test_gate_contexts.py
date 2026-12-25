@@ -212,3 +212,24 @@ def test_auto_context_label_distinguishes_resolved_topologies_across_all_views(t
     plan = management_reports.gate_plan("gate.inspect", {"report_dir": str(tmp_path)})
     studio_labels = {row["context"] for row in plan["rows"]}
     assert studio_labels == summary_labels
+
+
+def test_studios_gate_inspection_names_the_same_models_as_the_gate_list_command(tmp_path, capsys):
+    from types import SimpleNamespace
+
+    from dgx_monarch.cli import main as cli_main
+    from dgx_monarch.gate_ledger import GateLedger
+    from dgx_monarch.studio import management_reports
+
+    models = ["anima-base-v1.0.safetensors", "kroma-v0.3.1-turbo-opd.safetensors",
+              "ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors", "m.safetensors"]
+    ledger = GateLedger(str(tmp_path))
+    for index, model in enumerate(models):
+        ledger.record(f"k{index}", "a", "c", "PASS", {"model": model}, json.loads(AUTO))
+    args = SimpleNamespace(gate_action="list", report_dir=str(tmp_path), timeout=60, host=None)
+    assert cli_main.cmd_gate(args) == 0
+    printed = capsys.readouterr().out.splitlines()
+    rows = management_reports.gate_plan("gate.inspect", {"report_dir": str(tmp_path)})["rows"]
+    assert [row["model"] for row in rows] == models
+    assert [f"{row['verdict']:12s} {row['model']:45s} loras={row.get('loras', '?')} comfy={row.get('comfy', '?')} "
+            f"{row.get('time', '')} [{row['context']}]" for row in rows] == printed

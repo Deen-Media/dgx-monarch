@@ -53,6 +53,12 @@ _IP_CANDIDATE = re.compile(
 _SAFE_DOTTED = frozenset({
     "dgx_monarch.cli", "torch.bfloat16", "torch.float16", "torch.float32", "torch.nn",
 })
+# No country or generic domain has one of these names, so a file's name keeps every dot in it, as a version has.
+_FILE_SUFFIXES = frozenset({"csv", "json", "log", "safetensors", "toml", "txt", "yaml", "yml"})
+# Two countries' domains: only a name of exactly two parts reads as a file.
+_FILE_SUFFIXES_THAT_ARE_DOMAINS = frozenset({"md", "py"})
+_HOST_PREFIXES = ("dgx", "host", "node", "spark", "worker")
+_IPV4_INSIDE = re.compile(r"(?<!\d)\d{1,3}(?:\.\d{1,3}){3}(?!\d)")
 
 
 def _is_safe_dotted(candidate: str) -> bool:
@@ -68,21 +74,23 @@ def _redact_ip(match: re.Match[str]) -> str:
     return "[network identity redacted]"
 
 
+def _names_file(match: re.Match[str], labels: list[str]) -> bool:
+    """Whether a dotted name is a file's: its ending is a file's and no part of it reads as a host's name."""
+    if any(label.startswith(_HOST_PREFIXES) for label in labels):
+        return False
+    if len(labels) == 2:
+        return labels[-1] in _FILE_SUFFIXES or labels[-1] in _FILE_SUFFIXES_THAT_ARE_DOMAINS
+    # The match can begin or end inside a longer word, so an address or a further part may stand just outside it.
+    start = re.search(r"[\w.-]*\Z", match.string[:match.start()])
+    whole = (start.group(0) if start else "") + match.group(0)
+    return (labels[-1] in _FILE_SUFFIXES and not _IPV4_INSIDE.search(whole)
+            and not re.match(r"[\w-]", match.string[match.end():]))
+
+
 def _redact_fqdn(match: re.Match[str]) -> str:
     """Preserve explicit file-like tokens while redacting arbitrary hosts."""
     candidate = match.group(0)
-    labels = candidate.lower().split(".")
-    benign_file_suffixes = {
-        "csv", "json", "log", "md", "py", "safetensors", "toml", "txt", "yaml", "yml",
-    }
-    host_prefixes = ("dgx", "host", "node", "spark", "worker")
-    if _is_safe_dotted(candidate):
-        return candidate
-    if (
-        len(labels) == 2
-        and labels[-1] in benign_file_suffixes
-        and not labels[0].startswith(host_prefixes)
-    ):
+    if _is_safe_dotted(candidate) or _names_file(match, candidate.lower().split(".")):
         return candidate
     return "[network identity redacted]"
 
