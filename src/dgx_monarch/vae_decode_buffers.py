@@ -96,6 +96,14 @@ def proof(entries: list[tuple[int, str, str, Any]]) -> str:
 _CAUGHT: Slot = (True, None, None, None, None, True)
 
 
+def _is_module_class(slot: Slot, refs: dict[int, Any]) -> bool:
+    """Whether ``slot`` is a class of modules, as in ``torch.nn.Module.half``."""
+    import torch
+
+    held: list[Any] = [refs.get(ref) for ref in slot[4] or ()]
+    return any(issubclass(type(cls), type) and issubclass(cls, torch.nn.Module) for cls in held)
+
+
 def _trace_taint(
     code: types.CodeType, ops: list[dis.Instruction], sources: frozenset[str], *,
     initial_locals: frozenset[str] = frozenset(), initial_containers: frozenset[str] = frozenset(),
@@ -118,6 +126,8 @@ def _trace_taint(
         return False, set(), False, False, False
     refs: dict[int, Any] = {} if held is None else held
     tainted_locals, inplace_locals, container_locals = set(initial_locals), set[str](), set(initial_containers)
+    own_locals = set[str]()  # other names for the module itself
+    methods = bound_methods | inst_methods
     is_code = type(code) is types.CodeType
     if self_local is not None and any(
         (op.opname in ("STORE_FAST", "STORE_FAST_MAYBE_NULL") and op.argval == self_local)
@@ -152,6 +162,8 @@ def _trace_taint(
                 container_locals.add(vs)
         if slot[1] == "inplace":
             inplace_locals.add(vs)
+        if slot[1] in ("self", "own"):
+            own_locals.add(vs)
         local_names.setdefault(vs, set()).update(slot[2].split(",") if slot[2] is not None else ("?",))
         local_refs.setdefault(vs, set()).update(slot[4] if slot[4] is not None else (_UNK_REF,))
 
@@ -164,7 +176,7 @@ def _trace_taint(
         lrefs = None if not rraw or rraw == {_UNK_REF} else frozenset(rraw)
         is_imp = vs in inplace_locals or _has_mut(lrefs) or bool(lnames and lnames & native_mut_attrs)
         has_named = bool(lnames and lnames != {"?"})
-        lk = "inplace" if is_imp else "other" if has_named else "self" if vs == self_local else None
+        lk = "inplace" if is_imp else "other" if has_named else "self" if vs == self_local else "own" if vs in own_locals else None
         return (vs in tainted_locals, lk, ",".join(sorted(lnames)) if has_named and lnames is not None else None, None, lrefs, vs in container_locals)
 
     off_to_idx = {op.offset: i for i, op in enumerate(ops)}
@@ -190,7 +202,7 @@ def _trace_taint(
                 work.append(target)
 
     for _ in range(max_outer):
-        before = (len(tainted_locals), len(inplace_locals), len(container_locals),
+        before = (len(tainted_locals), len(inplace_locals), len(container_locals), len(own_locals),
                   sum(len(v) for v in local_names.values()), sum(len(v) for v in local_refs.values()))
         in_state.clear()
         in_state[0], steps = ((), ()), 0
@@ -214,7 +226,7 @@ def _trace_taint(
                 _push(idx + 1, stk, kw_names)
                 continue
             given = given_c = False
-            if own_operators and (run := operator_calls(nm, op, stk, EMPTY_SLOT, own_operators, refs)):
+            if run := operator_calls(nm, op, stk, EMPTY_SLOT, own_operators, refs, methods):
                 passed_to.update(run)
                 ran = {name.removeprefix("c:") for name, _ in run}
                 mutates, stores = mutates or bool(ran & native_mut_attrs), stores or bool(ran & store_attrs or run & param_storers)
@@ -238,6 +250,9 @@ def _trace_taint(
             elif nm == "MAKE_FUNCTION" and idx and is_comprehension(body := ops[idx - 1].argval):
                 del stk[max(0, len(stk) - (2 if op.arg else 1)):]  # the code, and the cells that it reads
                 stk.append((any(_load_var(v)[0] for v in body.co_freevars), None, None, None, _reg(body), False))
+            elif nm == "MAKE_FUNCTION" and idx:  # known by its code
+                step(nm, op, stk, EMPTY_SLOT)
+                stk[-1] = (*stk[-1][:4], _reg(ops[idx - 1].argval), stk[-1][5])
             elif nm == "CALL" and op.arg == 0 and len(stk) >= 2 and len(made := stk[-2][4] or frozenset()) == 1 and is_comprehension(
                     body := refs.get(min(made))):
                 iterated = stk.pop()
@@ -293,7 +308,10 @@ def _trace_taint(
                 else:
                     rec_slot = stk.pop() if stk else EMPTY_SLOT
                 rec_t, rec_c = rec_slot[0], rec_slot[5]
-                if rec_t and is_inplace_attr(av):
+                its_own = is_super or rec_slot[1] in ("self", "own") or rec_slot[2] in known_py or (
+                    av in TAINT_OPS.converts and _is_module_class(rec_slot, refs))
+                if (rec_t and (is_inplace_attr(av) or av in TAINT_OPS.shared)) or av in TAINT_OPS.module_only or (
+                        its_own and av in TAINT_OPS.converts):
                     mutates = True
                 push_self = (nm == "LOAD_METHOD") or (
                     nm == "LOAD_ATTR" and sys.version_info >= (3, 12) and op.arg is not None and bool(op.arg & 1))
@@ -387,6 +405,8 @@ def _trace_taint(
                 called = {name for slot in (top1, top2) if slot[2] for name in slot[2].split(",")}
                 if ("type" in called and op.arg == 3) or "new_class" in called:
                     raise NoCensus(MADE_A_CLASS)
+                if ops[idx + 1].opname == "POP_TOP" and not called.isdisjoint(TAINT_OPS.converts):
+                    mutates = True  # a tensor would give a new one, so only a module is converted with the result dropped
                 if (ga := eval_getattr_call(top1, top2, ordered, refs, ro_rope_ids, sources, container_sources,
                                             native_mut_attrs, bound_methods, inst_methods)) is not None:
                     mutates = mutates or ga[0]
@@ -400,7 +420,8 @@ def _trace_taint(
                         allow_quant_linear=allow_quant_linear, refs=refs, store_attrs=store_attrs, ho_attrs=ho_attrs, mut_op_attrs=mut_op_attrs)
                     mutates, stores = mutates or c_mut, stores or c_sto
                     passed_to.update(c_slots)
-                    stk.append((res_t, None, None, None, None, res_c))
+                    of_super = "own" if "super" in (top1[2], top2[2]) else None  # Python 3.11 calls it by name
+                    stk.append((res_t, of_super, None, None, None, res_c))
             elif nm == "CALL_FUNCTION_EX":
                 kw_t = stk.pop()[0] if (op.arg and (op.arg & 1) and stk) else False
                 pos_t = stk.pop()[0] if stk else False
@@ -415,7 +436,7 @@ def _trace_taint(
             if given and stk and not nm.startswith(("STORE_", "DELETE_")):  # an own operator method gives back what it got
                 stk[-1] = (True, None, None, None, None, given_c or stk[-1][5])
             _push(idx + 1, stk, kw_names)
-        after = (len(tainted_locals), len(inplace_locals), len(container_locals),
+        after = (len(tainted_locals), len(inplace_locals), len(container_locals), len(own_locals),
                  sum(len(v) for v in local_names.values()), sum(len(v) for v in local_refs.values()))
         if after == before:
             break

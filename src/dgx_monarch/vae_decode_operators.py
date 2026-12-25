@@ -63,8 +63,16 @@ def _operands(nm: str, op: dis.Instruction, stk: list[Any], empty: Any) -> list[
     return []
 
 
+def _handed(given: list[Any], refs: dict[int, Any], methods: frozenset[str]) -> set[str]:
+    """The names of the functions among ``given``. Whoever is called with one and a buffer can run the one on the other."""
+    held = [refs.get(ref) for slot in given for ref in slot[4] or ()]
+    codes = [fn.__code__ if type(fn) is types.FunctionType else fn for fn in held]
+    named = {name for slot in given if slot[2] and not slot[0] for name in slot[2].split(",")}
+    return named & methods | {code.co_name for code in codes if type(code) is types.CodeType}
+
+
 def operator_calls(
-    nm: str, op: dis.Instruction, stk: list[Any], empty: Any, own: frozenset[str], refs: dict[int, Any],
+    nm: str, op: dis.Instruction, stk: list[Any], empty: Any, own: frozenset[str], refs: dict[int, Any], methods: frozenset[str],
 ) -> set[tuple[str, int | str]]:
     """The arguments of the decoder's ``own`` operator methods that ``op`` fills with a followed value."""
     if nm in ("CALL", "CALL_KW"):
@@ -72,12 +80,13 @@ def operator_calls(
         given = stk[-count:] if count else []
         if not any(slot[0] for slot in given):
             return set()
+        run = frozenset[str]()
         for slot in stk[-count - 2:-count]:
             called = [refs.get(ref) for ref in slot[4] or ()]
             if slot[2] in _LOOKUPS or any(
                     type(fn) is types.BuiltinFunctionType and not str(fn.__module__).startswith("torch") for fn in called):
-                return {(p + name, at) for name in own for at in (0, 1, 2, "*") for p in ("", "c:")}
-        return set()
+                run = own
+        return {(p + name, at) for name in (*run, *_handed(given, refs, methods)) for at in (0, 1, 2, "*") for p in ("", "c:")}
     out: set[tuple[str, int | str]] = set()
     for name, slots in _operands(nm, op, stk, empty):
         if name in own:

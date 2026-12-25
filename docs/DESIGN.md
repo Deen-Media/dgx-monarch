@@ -2294,10 +2294,29 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   operator is given what the operator is given (`vae_decode_operators.py`). A
   decoder that makes a class while it runs, with a `class` statement or a call
   of `type`, keeps the decode on the driver, because the census cannot read
-  the methods of such a class before.
+  the methods of such a class before. A library's write is known by what the
+  call is named or given: torch's trailing underscore, also in the code of a
+  Python function of torch, an `inplace` or `out` by name or by position, any
+  call of NumPy, whose arrays share the memory of the tensor they come from,
+  and a function of the decoder that writes and is handed over beside a
+  buffer. A decoder that moves or converts itself, as `self.to(...)` does, is
+  refused too, and so is one that calls `eval`, `train`, `to_empty` or
+  `share_memory`, which only a module has. `half`, `to` and the like give a
+  new tensor when a tensor is asked. So the census minds them on the module
+  itself, through `super()`, on a child that the code also calls, and wherever
+  the result is dropped, which would do nothing to a tensor; `apply` counts
+  there too.
   `tests/test_vae_decode_small_decoders.py` holds a few lines of Python for
   each of these cases, runs each, and compares what the run changed with what
   the census said.
+
+  By design the census does not see four kinds of write. A function of a
+  library that has none of these marks is taken to read only, unless it is one
+  of the few of torch that are known to write. A child module that is
+  converted and kept, as in `block = block.half()`, is taken for a tensor. A
+  class that is made by a call of the type of another class is read by the
+  names of its methods, and a lambda has none. And a write from outside the
+  decoder's code, by another thread or process, leaves no trace in it.
 
   A function from outside ComfyUI, torch and the few libraries the census
   trusts is never compared: it keeps the decode on the driver

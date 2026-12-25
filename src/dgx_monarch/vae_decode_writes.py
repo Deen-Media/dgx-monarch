@@ -68,7 +68,7 @@ def check_tensor_state(
         for code, ops in all_c:
             sub_c = [(sc, ops_by_code[sc]) for sc in nested(code) if sc is not code and sc in ops_by_code]
             s_loc = code.co_varnames[0] if (code is fn.__code__ and id(fn) in m_ids and code.co_argcount >= 1) else None
-            if not is_infra and not is_torch_mod and (fn_mut or code_has_tensor_write(code, ops)):
+            if not is_infra and not is_torch_mod and (fn_mut or code_has_tensor_write(code, ops) or not TAINT_OPS.shared.isdisjoint(code.co_names)):
                 any_writer = True
             param_jobs.append((fn, code, ops, sub_c, s_loc, fargs, cb, allow_ql, fn_mut, is_infra, is_torch_mod, cnames, fnames))
             if not is_torch_mod:
@@ -116,7 +116,8 @@ def check_tensor_state(
     while True:
         src_frozen, csrc_frozen, added = frozenset(sources), frozenset(c_sources), False
         for fn, code, ops, s_loc, fargs, cb, allow_ql in live_codes:
-            if not src_frozen.intersection(code.co_names) and not any(op.opname == "PUSH_EXC_INFO" for op in ops):
+            names = {*code.co_names, *(text for text in code.co_consts if type(text) is str)}  # getattr has it as a text
+            if (src_frozen | TAINT_OPS.converts).isdisjoint(names) and not any(op.opname == "PUSH_EXC_INFO" for op in ops):
                 continue
             mutates, passed_to, returns, stores, returns_c = _trace_taint(
                 code, ops, src_frozen, container_sources=csrc_frozen, known_py=known_py, param_escapers=esc_frozen,

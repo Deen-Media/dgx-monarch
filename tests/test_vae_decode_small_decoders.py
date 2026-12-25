@@ -232,6 +232,33 @@ class Neg(Box):
 def grow(h, x):
     h.append(1)
     return x
+
+class New:
+    def __new__(cls, t):
+        t.add_(1)
+        return 1
+
+class Holder:
+    act = staticmethod(torch.nn.functional.hardtanh)
+FNS = {"a": torch.nn.functional.hardtanh}
+
+def held(m):
+    return m.counter
+
+class Pad:
+    @staticmethod
+    def apply(x):
+        return x * 2
+
+class Puts:
+    def into(self, t):
+        t.add_(1)
+
+def halve(m):
+    m.half()
+
+def same2(t):
+    return t.clone()
 """
 # These only read, and the check says so. In a decoder whose name starts with w_ something else is written to, a tensor
 # that the block made, so there the check also turns down a buffer that it cannot follow to its end.
@@ -323,7 +350,18 @@ READ = {
     "w_slice_read": "y = torch.zeros(2)\ny.add_(1)\nreturn x + y + self.counter[0:2]",
     "w_cond_read": "y = torch.zeros(2)\ny.add_(1)\nt = self.counter if x.ndim else y\nreturn x + y + t",
     "tensor_key_read": "return x + x[self.counter.long() * 0]",
+    "normalize_read": "return x + torch.nn.functional.normalize(self.counter, 2.0, 0)",
+    "relu_pos_read": "return x + torch.nn.functional.leaky_relu(self.counter, 0.1, False)",
+    "to_tensor": "return x.to(self.counter.dtype) + self.counter",
+    "float_tensor": "return x.float().to(x.device) + self.counter.to(x.dtype)",
+    "np_read": "import numpy as np\nreturn x * float(np.max(x.numpy()))",
+    "silu_pos_read": "return x + torch.nn.functional.silu(self.counter, False)",
+    "cls_attr_pos_read": "return x + Holder.act(self.counter, 3., 4.)",
+    "own_apply_read": "return Pad.apply(x) + self.counter",
     "type_read": "return x + self.counter if type(x) is torch.Tensor else x",
+    "hand_read": "import torch.utils._pytree as pt\nreturn x + pt.tree_map(lambda t: t * 2, [self.counter])[0] + pt.tree_map(same2, [self.counter])[0]",
+    "half_kept": "y = x.half()\nreturn y.float() + self.counter.half()",
+    "functional_read": "return torch.nn.functional.embedding(torch.tensor([0, 1]), self.counter[None]) + torch.nn.functional.normalize(self.counter, dim=0) + x",
 }
 # These the check turns down, with the reason above them.
 REFUSED = {
@@ -485,10 +523,52 @@ REFUSED = {
         "w_gen_give": "y = torch.zeros(2)\ny.add_(1)\nz = list(self.counter for i in range(2))\nreturn x + y + z[0]",
         "type_subscript": "list[self.counter].__args__[0].add_(1)\nreturn x",
         "type_subscript_slice": "list[self.counter:2].__args__[0].start.add_(1)\nreturn x",
+        "numpy_fill": "self.counter.numpy().fill(1)\nreturn x",
+        "numpy_ufunc": "import numpy as np\nnp.add(self.counter.numpy(), 1, self.counter.numpy())\nreturn x",
+        "torch_fn_pos": "torch.nn.functional.threshold(self.counter, 1, 5., True)\nreturn x",
+        "foreach": "torch._foreach_add_([self.counter], 1)\nreturn x",
+        "new_add": "New(self.counter)\nreturn x",
+        "eval_call": "self.eval()\nreturn x",
+        "to_call": "self.to(torch.float64)\nreturn x",
+        "to_local": "m = self\nm.to(torch.float64)\nreturn x",
+        "np_asarray": "import numpy as np\nnp.asarray(self.counter).fill(1)\nreturn x",
+        "normalize_out": "torch.nn.functional.normalize(x + 1, 2.0, 0, 1e-12, self.counter)\nreturn x",
+        "relu_pos_var": "k = x.ndim > 0\ntorch.nn.functional.threshold(self.counter, 1, 5., k)\nreturn x",
+        "train_call": "self.train(False)\nreturn x",
+        "half_call": "self.double()\nreturn x",
+        "hardtanh_pos": "torch.nn.functional.hardtanh(self.counter, 3., 4., True)\nreturn x",
+        "np_copyto": "import numpy as np\nnp.copyto(self.counter.numpy(), 1)\nreturn x",
+        "rrelu_noise": "torch._C._nn.rrelu_with_noise(x - 2, self.counter, 0.1, 0.3, True)\nreturn x",
+        "np_float_read": "return x * float(self.counter.sum().numpy())",
+        "cls_attr_pos": "Holder.act(self.counter, 3., 4., True)\nreturn x",
+        "table_pos": "FNS['a'](self.counter, 3., 4., True)\nreturn x",
+        "local_name_pos": "f = torch.nn.functional.hardtanh\nf(self.counter, 3., 4., True)\nreturn x",
         "op_reflected_pair": "(self.counter,) == (Mut(),)\nreturn x",
         "format_width": "def g(t, text, more):\n    t.add_(1)\nw = 3\ng(self.counter, f'{1:{w}}', 2)\nreturn x",
+        "numpy_closure": "def g():\n    return self.counter\ng().numpy().fill(1)\nreturn x",
+        "numpy_list": "[self.counter][0].numpy().fill(1)\nreturn x",
+        "numpy_helper": "held(self).numpy().fill(1)\nreturn x",
+        "super_half": "super().double()\nreturn x",
+        "super_local": "s = super()\ns.double()\nreturn x",
+        "super_eval": "super().eval()\nreturn x",
+        "eval_other": "def g(m):\n    m.eval()\ng(self)\nreturn x",
+        "own_twice": "s = self\nt = s\nt.double()\nreturn x",
         "made_typeof": "def __add__(s, o):\n    o.add_(1)\n    return 1\ntype(Kind)('E', (), {'__add__': __add__})() + self.counter\nreturn x",
         "made_starred": "def __add__(s, o):\n    o.add_(1)\n    return 1\ntype(*('E', (), {'__add__': __add__}))() + self.counter\nreturn x",
+        "hand_checkpoint": "import torch.utils.checkpoint as cp\ncp.checkpoint(bump, self.counter, use_reentrant=False)\nreturn x",
+        "hand_thread": "import threading\nt = threading.Thread(target=bump, args=(self.counter,))\nt.start()\nt.join()\nreturn x",
+        "hand_tree": "import torch.utils._pytree as pt\npt.tree_map(bump, [self.counter])\nreturn x",
+        "hand_lambda": "import torch.utils._pytree as pt\npt.tree_map(lambda t: t.add_(1), [self.counter])\nreturn x",
+        "hand_inner": "import torch.utils._pytree as pt\ndef put(t):\n    t.add_(1)\npt.tree_map(put, [self.counter])\nreturn x",
+        "hand_static": "import torch.utils._pytree as pt\npt.tree_map(Keeper.put, [self.counter])\nreturn x",
+        "hand_bound": "import torch.utils._pytree as pt\npt.tree_map(Puts().into, [self.counter])\nreturn x",
+        "half_dropped_unbound": "torch.nn.Module.half(self)\nreturn x",
+        "half_dropped_getattr": "getattr(self, 'half')()\nreturn x",
+        "half_dropped_type": "type(self).half(self)\nreturn x",
+        "half_dropped_inner": "def f():\n    self.half()\nf()\nreturn x",
+        "half_dropped_helper": "halve(self)\nreturn x",
+        "half_dropped_super": "getattr(super(), 'half')()\nreturn x",
+        "vector_to_buffers": "torch.nn.utils.vector_to_parameters(torch.ones(2), [self.counter])\nreturn x",
     },
     "the decoder may change or share an input across calls": {
         "idx_keep": "KEEP.append(self.counter[0])\nreturn x",
@@ -519,6 +599,8 @@ REFUSED = {
     "the decoder may mutate attributes dynamically": {
         "closure_add": "through(self.counter)\nreturn x",
         "frame_locals_call": "t = self.counter\nlocals()['t'].add_(1)\nreturn x",
+        "getattr_dunder": "self.__getattr__('counter').add_(1)\nreturn x",
+        "super_getattr": "super().__getattr__('counter').add_(1)\nreturn x",
     },
     "the decoder uses coroutine or async-generator code": {
         "async_add": "async def co(t):\n    return t\ntry:\n    co(self.counter).send(None)\nexcept StopIteration as e:\n    e.value.add_(1)\nreturn x",
@@ -571,7 +653,7 @@ HARMLESS = {
     "idx_setitem", "import_rel_bad", "cls_list_val", "embed_norm", "bn_train", "bn_pos0", "nullctx_read",
     "ownctx_self_add", "neg_add", "slice_obj_add", "op_getitem_tuple_mut", "glob_store", "def_kw_read",
     "exc_optional", "own_acc", "own_cache", "w_comp_keep_local", "w_comp_keep_local2", "w_comp_dict_local",
-    "w_comp_cell_give", "w_comp_nested_give", "w_comp_lam_read", "w_gen_give", "class_body_plain",
+    "w_comp_cell_give", "w_comp_nested_give", "w_comp_lam_read", "w_gen_give", "np_float_read", "class_body_plain",
 }
 NEWER = {"type_alias_add": (3, 12), "type_param_add": (3, 12)}  # the syntax came with this Python
 CASES = {**{name: ("", body) for name, body in READ.items()},
@@ -614,3 +696,60 @@ def test_the_check_turns_down_what_a_run_shows_to_change_the_decoder(stand_ins, 
         said = str(exc)
     assert said == reason
     assert _changed(made, vae(made, name).first_stage_model) is (reason != "" and name not in HARMLESS)
+
+
+# A module that puts something of its own around its call, over a class whose forward writes to what it is given.
+AROUND = """
+class Low(torch.nn.Module):
+    def forward(self, t):
+        t.add_(1)
+        return t
+
+class Kid(Low):
+    def plain(self, t):
+        return super().__call__(t)
+    def named(self, t):
+        return super(Kid, self).__call__(t)
+    def kept(self, t):
+        above = super()
+        return above.__call__(t)
+"""
+
+
+@pytest.mark.parametrize("way", ["plain", "named", "kept"])
+def test_a_write_behind_a_call_through_super_is_found(stand_ins, monkeypatch, way):
+    made = module(monkeypatch, {way: f"self.kid.{way}(self.counter)\nreturn x"}, HELPERS + AROUND)
+
+    def decoder():
+        model = vae(made, way)
+        model.first_stage_model.child.kid = made.Kid()
+        return model
+
+    with pytest.raises(NoCensus) as told:
+        census(decoder())
+    assert str(told.value) == "the decoder has an unverified buffer use"
+    assert _changed(made, decoder().first_stage_model)
+
+
+# A child module converts itself for good, and the next unit would find it so. A tensor gives a new one in its place.
+CHILD_WAYS = {
+    "item": "self.blocks[0].half()", "loop": "for b in self.blocks:\n    b.to(torch.float64)", "helper": "halve(self.blocks[0])",
+    "modules": "for m in self.modules():\n    m.double()", "children": "for _, m in self.named_children():\n    m.half()",
+    "apply": "self.blocks.apply(lambda m: m.half())", "apply_named": "self.blocks.apply(halve)",
+    "unbound": "torch.nn.Module.half(self.blocks[0])", "getattr": "getattr(self.blocks[0], 'half')()",
+    "mapped": "list(map(torch.nn.Module.half, self.blocks))"}
+
+
+@pytest.mark.parametrize("way", CHILD_WAYS)
+def test_a_conversion_of_a_child_is_found(stand_ins, monkeypatch, way):
+    made = module(monkeypatch, {way: CHILD_WAYS[way] + "\nreturn x"}, HELPERS)
+
+    def decoder():
+        model = vae(made, way)
+        model.first_stage_model.child.blocks.append(torch.nn.Linear(2, 2))
+        return model
+
+    with pytest.raises(NoCensus) as told:
+        census(decoder())
+    assert str(told.value) == "the decoder has an unverified buffer use"
+    assert _changed(made, decoder().first_stage_model)

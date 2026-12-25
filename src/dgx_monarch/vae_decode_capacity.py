@@ -285,6 +285,12 @@ def _passed_owner_attrs(all_fns: Sequence[types.FunctionType]) -> set[str]:
     return attrs
 
 
+def _constructors(cls: Any) -> list[types.FunctionType]:
+    """The Python functions that a call of ``cls`` hands its arguments to. Python keeps ``__new__`` as a staticmethod."""
+    found = [mro_member(cls, "__init__"), mro_member(cls, "__new__")]
+    return [fn for fn in (f.__func__ if type(f) is staticmethod else f for f in found) if type(fn) is types.FunctionType]
+
+
 def collect_callee_aliases(
     classes: Sequence[type], mod_callees: dict[str, set[type]], all_fns: Sequence[types.FunctionType],
     g_bufs: frozenset[str], ro_rope_ids: frozenset[int] = frozenset(), safe_ids: frozenset[int] = frozenset(),
@@ -326,12 +332,11 @@ def collect_callee_aliases(
                 if type(inner) is types.FunctionType and id(inner) in all_fn_ids and (name != inner.__code__.co_name or shift):
                     fn_ext_aliases.setdefault(id(inner), []).append((name, shift))
                 elif issubclass(type(inner), type):
-                    for dunder in ("__init__", "__new__"):
-                        if type(mem := mro_member(inner, dunder)) is types.FunctionType and id(mem) in all_fn_ids:
+                    for mem in _constructors(inner):
+                        if id(mem) in all_fn_ids:
                             aliases.setdefault(id(mem), []).append(name)
-        for dunder in ("__init__", "__new__"):
-            if type(member := mro_member(cls, dunder)) is types.FunctionType:
-                aliases.setdefault(id(member), []).append(cls.__name__)
+        for member in _constructors(cls):
+            aliases.setdefault(id(member), []).append(cls.__name__)
     global_fn_ids, free_fn_names, bound_globals, seen_ns = set(), set(), set(), set()
     for fn in all_fns:
         if id(fn) not in class_fn_ids:
@@ -351,8 +356,8 @@ def collect_callee_aliases(
                 if type(v) is types.FunctionType and id(v) in all_fn_ids and (k != v.__code__.co_name or shift):
                     fn_ext_aliases.setdefault(id(v), []).append((k, shift))
                 elif issubclass(type(v), type):
-                    for dunder in ("__init__", "__new__"):
-                        if type(mem := mro_member(v, dunder)) is types.FunctionType and id(mem) in all_fn_ids:
+                    for mem in _constructors(v):
+                        if id(mem) in all_fn_ids:
                             aliases.setdefault(id(mem), []).append(k)
     prop_getters = {fid: names for fid, names in raw_props.items() if fid not in class_fn_ids and fid not in global_fn_ids}
     dual_props = {fid: names for fid, names in raw_props.items() if fid in class_fn_ids or fid in global_fn_ids}

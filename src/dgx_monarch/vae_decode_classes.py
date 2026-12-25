@@ -469,7 +469,7 @@ def check_class_state(
                 raise NoCensus("the decoder may mutate class state dynamically")
             if "getattr" in code.co_names and not is_reviewed and (lookup_strings(fn, code).intersection(DYNAMIC_MUTATOR_NAMES) or has_dynamic_getattr(code, ops)):
                 raise NoCensus("the decoder may mutate attributes dynamically")
-            if not is_reviewed and ({"setattr", "__setattr__", "__delattr__", "__getattribute__", "__globals__", "__builtins__",
+            if not is_reviewed and ({"setattr", "__setattr__", "__delattr__", "__getattribute__", "__getattr__", "__globals__", "__builtins__",
                   "globals", "locals", "exec", "__import__", "vars", "__dict__", "__annotations__", "__doc__", "__slots__",
                   "__defaults__", "__kwdefaults__", "__code__", "__closure__", "__type_params__", "__self__", "__func__",
                   "__firstlineno__", "__static_attributes__", "keywords", "__reduce__", "__reduce_ex__", "__getstate__", "__setstate__", "fget", "__get__"}.intersection(code.co_names)
