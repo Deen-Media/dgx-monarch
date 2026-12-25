@@ -675,6 +675,7 @@
       "test_what_the_driver_cannot_read_leaves_cfg2": "71489e2ac18f377a"
     },
     "tests/test_cfg2_unequal_pairs_comfy.py": {
+      "test_a_cogvideox_prompt_over_226_tokens_runs_one_gpus_two_calls": "0aefa67c9f7b2a1c",
       "test_a_flux2_pair_under_512_rows_keeps_stocks_text_positions": "f5b35ade6b506764",
       "test_a_list_of_uneven_calls_runs_with_whole_weights_and_refuses_under_fsdp": "4d23b38d323d8011",
       "test_a_pair_stock_splits_for_memory_runs_one_conditioning_a_rank": "bc99207b8d820f60",
@@ -683,6 +684,7 @@
       "test_an_unequal_pair_keeps_its_ranges_masks_and_areas": "60bcfda800eda3a4",
       "test_an_unequal_pair_runs_one_gpus_two_calls": "533b4fd8ead6b0be",
       "test_an_unequal_pair_with_a_reference_runs_one_gpus_two_calls": "a1bc4323a3424241",
+      "test_comfyui_pads_a_cogvideox_prompt_to_226_tokens_and_cuts_none": "4e15f6eae213b8fd",
       "test_hook_groups_on_both_sides_patch_each_ranks_own_calls": "f8390d56d2e50794",
       "test_the_calls_the_dispatch_reads_are_the_calls_stock_makes": "99e02875337d7b94"
     },
