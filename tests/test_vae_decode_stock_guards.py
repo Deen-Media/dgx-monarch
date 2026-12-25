@@ -3610,6 +3610,7 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
         "TrapInstNameEnum.ONE.__dict__[_TrapInstStr('_name_')] = 'ONE'\n",
         vars(enum_ext),
     )
+    enum_ext.SIDE_EFFECTS.clear()  # from Python 3.13 the dict compares the planted key as it takes it in
     monkeypatch.setitem(sys.modules, "ext_enum_table_probe", enum_ext)
     assert vae_decode_declarations.safe_enum_state(enum_ext.Mode313.ONE, enum_ext.Mode313) is not None
     assert vae_decode_declarations.safe_enum_state(enum_ext.IntKind.ONE, enum_ext.IntKind) is not None

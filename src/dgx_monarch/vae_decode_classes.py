@@ -233,7 +233,7 @@ def _is_torch_module_call(
     if call.opname != "CALL" or call.arg != 0:
         return False
     pos = call_idx - 1
-    if pos >= 0 and ops[pos].opname == "PRECALL":
+    if pos >= 0 and ops[pos].opname in ("PRECALL", "PUSH_NULL"):
         pos -= 1
     attrs: list[str] = []
     while pos >= 0 and (ops[pos].opname == "LOAD_ATTR" or (not attrs and ops[pos].opname == "LOAD_METHOD")):

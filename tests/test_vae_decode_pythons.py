@@ -5,6 +5,7 @@ in ``vae_decode_pythons.PROVEN``. Driver and Worker are one process here, and ea
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 from pathlib import Path
@@ -124,5 +125,8 @@ def test_ci_decodes_against_a_comfyui_release_on_every_version_of_the_list():
     assert sorted([*matrix["python"], *(more["python"] for more in matrix["include"] if more["comfy"] == "release")]) == listed
     (setup,) = [step for step in job["steps"] if "setup-python" in step.get("uses", "")]
     assert setup["with"]["python-version"] == "${{ matrix.python }}"
-    without = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["lint-and-unit"]
-    assert set(listed) <= set(without["strategy"]["matrix"]["python"])
+    # What needs no ComfyUI runs in ci.yml, or here where ci.yml has no such Python.
+    ordinary = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["lint-and-unit"]
+    (rest,) = [step for step in job["steps"] if "tests/test_vae_decode_*.py" in step.get("run", "")]
+    there = json.dumps(ordinary["strategy"]["matrix"]["python"])
+    assert rest["if"] == "${{ !contains(fromJSON('" + there + "'), matrix.python) }}"

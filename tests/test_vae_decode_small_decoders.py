@@ -568,6 +568,7 @@ REFUSED = {
         "own_twice": "s = self\nt = s\nt.double()\nreturn x",
         "format_spec": "f'{Fmt((self.counter,)):3}'\nreturn x",
         "format_spec_text": "w = 3\nf'{OwnTuple((self.counter,))!s:{w}}'\nreturn x",
+        "comp_cell_name": "t = 1\nf = lambda: t\n[(1, t.add_(1)) for t in (self.counter,)]\nreturn x * f()",
         "text_str": "str(OwnTuple((self.counter,)))\nreturn x",
         "text_format": "'{:3}'.format(Fmt((self.counter,)))\nreturn x",
         "text_percent_map": "'%(a)s' % {'a': OwnTuple((self.counter,))}\nreturn x",

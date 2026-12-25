@@ -2276,7 +2276,7 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
 
   The census reads the instructions that Python compiled the code to, and
   each minor version of Python compiles to other ones. So a decode splits on
-  Python 3.11 and 3.12 only: `vae_decode_pythons.PROVEN` lists the versions on
+  Python 3.11, 3.12 and 3.13 only: `vae_decode_pythons.PROVEN` lists the versions on
   which every case of this check is proven. The driver asks that list before it
   looks for a mesh, and a Worker before it loads the VAE. On any other
   version, one newer than this release included, the decode stays on the

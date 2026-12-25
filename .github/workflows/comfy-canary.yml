@@ -928,6 +928,8 @@ jobs:
         include:
           - comfy: release
             python: "3.11"
+          - comfy: release
+            python: "3.13"
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env: *which_comfy
@@ -990,3 +992,8 @@ jobs:
           tests/test_vae_decode_gpu_host.py
           tests/test_vae_decode_as_installed.py
           tests/test_vae_decode_worker_variable.py
+      # ci.yml runs the files that need no ComfyUI, on the Pythons that it has. On
+      # any other one that a decode splits on, they run here.
+      - name: The split decode's tests without ComfyUI, on a Python that ci.yml does not run (CPU)
+        if: ${{ !contains(fromJSON('["3.11", "3.12"]'), matrix.python) }}
+        run: pytest -q tests/test_vae_decode_*.py tests/test_vae_weight_*.py

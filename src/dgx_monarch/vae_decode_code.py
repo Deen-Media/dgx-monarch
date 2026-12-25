@@ -337,8 +337,7 @@ class _Reader:
             if kind is type and canonical(value, _DEFAULT_CLASSES):
                 self.defaults.append(value)
                 return "class:" + qualified(value)
-            # A wrapper may retain the unbound Tensor operation it replaces.
-            # This descriptor has no receiver state. Bound native methods do.
+            # A wrapper may retain the unbound Tensor operation it replaces. It has no receiver; a bound method has.
             if kind is types.MethodDescriptorType and attrs.get("Tensor") is not None:
                 base = vars(type)["__base__"].__get__(attrs["Tensor"])
                 if (value.__objclass__ is base
@@ -350,9 +349,10 @@ class _Reader:
                     return self.value(value)
             if value is self.vae and not self.following:  # ComfyUI prices a MiniMax H3 decode from the VAE's own fields
                 return "the VAE object"
+            if qualified(kind) == "typing._Sentinel" and value is vars(sys.modules["typing"]).get("_sentinel"):
+                return "typing's mark for no value"  # what typing.NamedTuple takes for its fields since Python 3.13
             raise NoCensus("a function captures an input that cannot be compared")
-        # Only built-in lists, pairs and strings reach repr. Preserve argument
-        # boundaries and insertion order even when values contain punctuation.
+        # Only built-in lists, pairs and strings reach repr, which keeps their order and bounds whatever they hold.
         return kind.__name__ + ":" + hashlib.sha256(repr(parts).encode()).hexdigest()
 
     def value(self, value: Any, depth: int = 0) -> str:

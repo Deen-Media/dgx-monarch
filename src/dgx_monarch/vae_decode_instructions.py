@@ -15,6 +15,7 @@ The standard library only.
 from __future__ import annotations
 
 import dis
+import sys
 import types
 from typing import Any
 
@@ -29,15 +30,17 @@ _STILL = frozenset(
 _MOVES: dict[str, tuple[int | None, int]] = {
     "ASYNC_GEN_WRAP": (1, 1), "BEFORE_ASYNC_WITH": (1, 2), "BEFORE_WITH": (1, 2), "BUILD_SLICE": (None, 1),
     "BUILD_STRING": (None, 1), "CALL_INTRINSIC_1": (1, 1), "CALL_INTRINSIC_2": (2, 1), "CHECK_EG_MATCH": (2, 2),
-    "CLEANUP_THROW": (3, 2), "END_SEND": (2, 1), "FORMAT_VALUE": (None, 1), "GET_AITER": (1, 1), "GET_ANEXT": (1, 2),
-    "GET_AWAITABLE": (1, 1), "LIST_TO_TUPLE": (1, 1), "MAKE_FUNCTION": (None, 1), "MATCH_CLASS": (3, 1),
-    "MATCH_KEYS": (2, 3), "PREP_RERAISE_STAR": (2, 1), "PUSH_EXC_INFO": (1, 2), "UNARY_INVERT": (1, 1),
-    "UNARY_NEGATIVE": (1, 1), "UNARY_POSITIVE": (1, 1),
+    "CLEANUP_THROW": (3, 2), "CONVERT_VALUE": (1, 1), "END_SEND": (2, 1), "FORMAT_SIMPLE": (1, 1), "FORMAT_VALUE": (None, 1),
+    "FORMAT_WITH_SPEC": (2, 1), "GET_AITER": (1, 1), "GET_ANEXT": (1, 2), "GET_AWAITABLE": (1, 1), "LIST_TO_TUPLE": (1, 1),
+    "MAKE_FUNCTION": (None, 1), "MATCH_CLASS": (3, 1), "MATCH_KEYS": (2, 3), "PREP_RERAISE_STAR": (2, 1),
+    "PUSH_EXC_INFO": (1, 2), "SET_FUNCTION_ATTRIBUTE": (2, 1), "UNARY_INVERT": (1, 1), "UNARY_NEGATIVE": (1, 1),
+    "UNARY_POSITIVE": (1, 1),
 }
 # What these give is new, or holds nothing of what they took: a number, a truth value, a name's binding.
 # CHECK_EXC_MATCH, GET_LEN and the two tests of a pattern leave the value that they look at on the stack.
 _FRESH: dict[str, tuple[int, int]] = {
-    "CHECK_EXC_MATCH": (1, 1), "DELETE_ATTR": (1, 0), "END_ASYNC_FOR": (2, 0), "END_FOR": (2, 0), "GET_LEN": (0, 1),
+    "CHECK_EXC_MATCH": (1, 1), "DELETE_ATTR": (1, 0), "END_ASYNC_FOR": (2, 0),
+    "END_FOR": (1 if sys.version_info >= (3, 13) else 2, 0), "GET_LEN": (0, 1),  # from 3.13 a POP_TOP after it drops the iterator
     "LOAD_ASSERTION_ERROR": (0, 1), "LOAD_CLOSURE": (0, 1),
     "MATCH_MAPPING": (0, 1), "MATCH_SEQUENCE": (0, 1), "POP_EXCEPT": (1, 0), "RETURN_GENERATOR": (0, 1),
     "WITH_EXCEPT_START": (0, 1),
@@ -47,15 +50,16 @@ _COMPARES = frozenset({"COMPARE_OP", "CONTAINS_OP", "IS_OP"})
 # These have a branch of their own in the trace (vae_decode_buffers.py) or in ``step`` below.
 _NAMED = frozenset(
     "BINARY_OP BINARY_SLICE BINARY_SUBSCR BUILD_CONST_KEY_MAP BUILD_LIST BUILD_MAP BUILD_SET BUILD_TUPLE CALL "
-    "CALL_FUNCTION_EX COPY DELETE_SUBSCR DICT_MERGE DICT_UPDATE FOR_ITER GET_ITER GET_YIELD_FROM_ITER IMPORT_FROM "
+    "CALL_FUNCTION_EX CALL_KW COPY DELETE_SUBSCR DICT_MERGE DICT_UPDATE FOR_ITER GET_ITER GET_YIELD_FROM_ITER IMPORT_FROM "
     "IMPORT_NAME JUMP_BACKWARD JUMP_BACKWARD_NO_INTERRUPT JUMP_FORWARD JUMP_IF_FALSE_OR_POP JUMP_IF_TRUE_OR_POP "
     "LIST_APPEND LIST_EXTEND LOAD_ATTR LOAD_CONST LOAD_DEREF LOAD_FAST LOAD_FAST_AND_CLEAR "
-    "LOAD_FAST_CHECK LOAD_FROM_DICT_OR_DEREF LOAD_FROM_DICT_OR_GLOBALS LOAD_GLOBAL LOAD_METHOD "
+    "LOAD_FAST_CHECK LOAD_FAST_LOAD_FAST LOAD_FROM_DICT_OR_DEREF LOAD_FROM_DICT_OR_GLOBALS LOAD_GLOBAL LOAD_METHOD "
     "LOAD_SUPER_ATTR MAP_ADD POP_JUMP_BACKWARD_IF_FALSE POP_JUMP_BACKWARD_IF_NONE POP_JUMP_BACKWARD_IF_NOT_NONE "
     "POP_JUMP_BACKWARD_IF_TRUE POP_JUMP_FORWARD_IF_FALSE POP_JUMP_FORWARD_IF_NONE POP_JUMP_FORWARD_IF_NOT_NONE "
     "POP_JUMP_FORWARD_IF_TRUE POP_JUMP_IF_FALSE POP_JUMP_IF_NONE POP_JUMP_IF_NOT_NONE POP_JUMP_IF_TRUE POP_TOP "
     "PUSH_NULL RAISE_VARARGS RERAISE RETURN_CONST RETURN_VALUE SEND SET_ADD SET_UPDATE STORE_ATTR STORE_DEREF "
-    "STORE_FAST STORE_GLOBAL STORE_SLICE STORE_SUBSCR SWAP UNARY_NOT UNPACK_EX UNPACK_SEQUENCE "
+    "STORE_FAST STORE_FAST_LOAD_FAST STORE_FAST_STORE_FAST STORE_GLOBAL STORE_SLICE STORE_SUBSCR SWAP TO_BOOL "
+    "UNARY_NOT UNPACK_EX UNPACK_SEQUENCE "
     "YIELD_VALUE".split())
 # What makes a class, and what only the body of one holds. Both hosts' code can be compared with them in it, and the trace
 # knows none of them: ``refuse_a_class_made_here`` turns such a decoder down.
@@ -157,8 +161,11 @@ def step(nm: str, op: dis.Instruction, stk: list[Any], empty: Any) -> None:
         count = (known if known is not None else 1 + bool(arg & 4) if nm == "FORMAT_VALUE"
                  else 1 + (arg & 0xF).bit_count() if nm == "MAKE_FUNCTION" else arg)
         slots = take(count)
+        if nm == "SET_FUNCTION_ATTRIBUTE" and arg == 8:  # its cells: what the function reads is followed in its own code
+            slots = slots[:1]
         has_t = any(s[0] for s in slots)
-        stk.extend([(has_t, None, None, None, None, has_t and (nm in ("BUILD_SLICE", "MATCH_CLASS", "MATCH_KEYS")
+        known_by = slots[0][4] if nm == "SET_FUNCTION_ATTRIBUTE" else None  # it is still that function
+        stk.extend([(has_t, None, None, None, known_by, has_t and (nm in ("BUILD_SLICE", "MATCH_CLASS", "MATCH_KEYS")
                                                               or any(s[0] and s[5] for s in slots)))] * given)
     elif nm not in _STILL:
         raise NoCensus(f"the decoder's code holds the Python instruction {nm}, which this check does not know")

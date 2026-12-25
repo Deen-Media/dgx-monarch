@@ -12,7 +12,7 @@ from typing import Any
 
 from .vae_decode_compare import PYTHON
 
-PROVEN: tuple[tuple[int, int], ...] = ((3, 11), (3, 12))
+PROVEN: tuple[tuple[int, int], ...] = ((3, 11), (3, 12), (3, 13))
 
 
 def listed() -> str:

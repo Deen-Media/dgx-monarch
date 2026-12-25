@@ -20,7 +20,8 @@ from vae_decode_witness import stand_ins as stand_ins
 pytestmark = pytest.mark.skipif(sys.version_info[:2] not in PROVEN, reason="no decode splits on this Python")
 
 # What a compiler of these versions can write, or a person by hand, and the check turns down.
-LEFT_OUT = {(3, 11): {"IMPORT_STAR", "PRINT_EXPR"}, (3, 12): {"INTERPRETER_EXIT", "RESERVED"}}
+LEFT_OUT = {(3, 11): {"IMPORT_STAR", "PRINT_EXPR"}, (3, 12): {"INTERPRETER_EXIT", "RESERVED"},
+            (3, 13): {"EXIT_INIT_CHECK", "INTERPRETER_EXIT", "RESERVED"}}
 
 
 @pytest.fixture
@@ -47,7 +48,9 @@ def test_the_decoder_as_compiled_is_read(decoder):
 def test_only_the_instructions_left_out_on_purpose_are_turned_down():
     turned_down = {}
     for name, number in dis.opmap.items():
-        if number > 255 or name.startswith("INSTRUMENTED_"):  # the compiler's own, and those a debugger puts in
+        # The compiler's own, those a debugger puts in, and one that only the running code of a JIT holds: ``co_code`` never
+        # shows it, and Python crashes when it is written into a code object by hand.
+        if number > 255 or name.startswith("INSTRUMENTED_") or name == "ENTER_EXECUTOR":
             continue
         with_it = _with(number, 3 if name in ("BINARY_OP", "CALL_INTRINSIC_1", "CALL_INTRINSIC_2") else 0)((lambda a: a).__code__)
         try:

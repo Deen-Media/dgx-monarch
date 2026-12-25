@@ -254,9 +254,9 @@ def test_both_canary_jobs_set_up_comfyui_the_same_way():
     assert all(more["comfy"] == "release" for more in each["matrix"].pop("include"))  # the other Pythons a decode splits on
     assert each == main["strategy"] and split["env"] == main["env"]
     steps = [{**step, "with": {"python-version": "3.12"}} if "setup-python" in step.get("uses", "") else step
-             for step in split["steps"][:-1]]
-    assert steps == main["steps"][:len(steps)]
-    assert split["steps"][-2]["name"] == "Install"
+             for step in split["steps"]]
+    ready = [step.get("name") for step in steps].index("Install") + 1
+    assert steps[:ready] == main["steps"][:ready]
 
 
 def test_the_driver_reading_and_the_load_renames_run_against_comfy():
