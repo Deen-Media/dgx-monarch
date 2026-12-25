@@ -10,7 +10,7 @@ from dgx_monarch.studio.management_reports import command_report
 
 
 def _status(setting):
-    siblings = {"hosts": [{"ready": True}], "mesh": {"state": "idle"}, "readiness": {"state": "ready"}}
+    siblings = {"hosts": [{"ready": True}], "mesh": {"state": "idle"}, "readiness": {"state": "ready", "lifecycle": {"worker_service": "running"}}}
     payload = {**siblings, "fp8_matrix_mult": setting, "unexpected": "ignored"}
     return command_report("status", json.dumps(payload).encode()), siblings
 

@@ -57,8 +57,11 @@ _SAFE_DOTTED = frozenset({
 _FILE_SUFFIXES = frozenset({
     "bin", "ckpt", "csv", "gguf", "json", "log", "pth", "safetensors", "sft", "toml", "txt", "yaml", "yml",
 })
-# Three countries' domains: only a name of exactly two parts reads as a file.
-_FILE_SUFFIXES_THAT_ARE_DOMAINS = frozenset({"md", "pt", "py"})
+# Only a model's file ends so, and its name may read as anything. A log or a report can carry a host's whole name.
+_MODEL_ONLY_SUFFIXES = frozenset({"ckpt", "gguf", "pth", "safetensors", "sft"})
+# Two countries' domains: only a name of exactly two parts reads as a file. pt is a third: only a field that
+# holds a model shows it.
+_FILE_SUFFIXES_THAT_ARE_DOMAINS = frozenset({"md", "py"})
 _MODEL_SUFFIXES = (".safetensors", ".sft", ".gguf", ".ckpt", ".pt", ".pth", ".bin")
 # An error type and its refusal class, as a gate row records them ("ActorError/class-C"), have a path's shape.
 _REFUSAL_CLASS = re.compile(r"[A-Za-z_][A-Za-z0-9_]*/(?:class-[CKPU]|untagged)")
@@ -85,6 +88,12 @@ def _names_file(match: re.Match[str], labels: list[str]) -> bool:
         return False
     if len(labels) == 2:
         return labels[-1] in _FILE_SUFFIXES or labels[-1] in _FILE_SUFFIXES_THAT_ARE_DOMAINS
+    # What stands before any other ending is judged on its own, also with a date or a number after the host's name.
+    # A model file's index keeps any name too.
+    stem = match.group(0).lower().rpartition(".")[0]
+    if (labels[-1] not in _MODEL_ONLY_SUFFIXES and not stem.endswith(".safetensors.index")
+            and _FQDN.search(stem)):
+        return False
     # The match can begin or end inside a longer word, so an address or a further part may stand just outside it.
     start = re.search(r"[\w.-]*\Z", match.string[:match.start()])
     whole = (start.group(0) if start else "") + match.group(0)
@@ -146,7 +155,9 @@ def sanitize_model_name(value: str) -> str:
     if value.startswith(("/", "~")):
         shown = sanitize_note(name)
         return f"[path redacted]/{name}" if shown == name and _is_model_file(name) else sanitize_note(value)
-    if not _is_model_file(name) or (slash and not all(map(_is_model_folder, folder.split("/")))):
+    if len(value) > 240 or _ABSOLUTE_PATH.search(value) or not _is_model_file(name):
+        return sanitize_note(value)
+    if slash and not all(map(_is_model_folder, folder.split("/"))):
         return sanitize_note(value)
     return value
 
@@ -156,7 +167,7 @@ def _is_model_file(name: str) -> bool:
 
 
 def _is_model_folder(name: str) -> bool:
-    return _FQDN.fullmatch(name) is None and _is_plain_name(name)
+    return _FQDN.search(name) is None and _is_plain_name(name)
 
 
 def _is_plain_name(name: str) -> bool:

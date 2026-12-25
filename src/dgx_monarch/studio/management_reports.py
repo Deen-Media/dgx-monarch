@@ -17,8 +17,8 @@ from .operation_receipts import last_check
 ROW_LIMIT = 4096
 
 
-# The gate ledger's own names for the version and the source of a row, which read as a host's name.
-_LEDGER_FIELDS = frozenset({"dgx_monarch", "dgx_source"})
+# The product's own field names that read as a host's: two of a gate row, and one of the readiness report.
+_OWN_FIELDS = frozenset({"dgx_monarch", "dgx_source", "worker_service"})
 
 
 def safe_report(value: Any, depth: int = 0) -> Any:
@@ -32,7 +32,7 @@ def safe_report(value: Any, depth: int = 0) -> Any:
     if isinstance(value, list):
         return [safe_report(item, depth + 1) for item in value[:ROW_LIMIT]]
     if isinstance(value, dict):
-        return {key if key in _LEDGER_FIELDS else sanitize_note(str(key)):
+        return {key if key in _OWN_FIELDS else sanitize_note(str(key)):
                 sanitize_model_name(item) if key == "model" and item and isinstance(item, str)
                 else safe_report(item, depth + 1) for key, item in list(value.items())[:256]}
     return None

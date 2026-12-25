@@ -250,6 +250,9 @@ def test_studios_gate_inspection_hides_a_path_and_a_host_and_keeps_a_refusal_and
         "krea/../../a.safetensors": "[path redacted]",
         "192.0.2.5/a.safetensors": "[network identity redacted][path redacted]",
         "nas.example.com/a.safetensors": "[path redacted]",
+        "nas.example.com_old/a.safetensors": "[path redacted]",
+        "a.safetensors + /home/user/b.safetensors": "a.safetensors + [path redacted]",
+        "a/" * 200 + "b.safetensors": "[path redacted]",
         "render.example.internal": "[network identity redacted]",
         "rig-192.0.2.5.safetensors": "[network identity redacted]",
     }
