@@ -161,6 +161,24 @@ def _library_own(value: Any, inside: tuple[Any, ...] = ()) -> bool:
     return is_plain_module(value) or not (callable(value) or hasattr(kind, "__get__"))
 
 
+def runs_uncompiled(mark: Any, fn: Any) -> bool:
+    """Whether ``mark`` is what torch keeps on ``fn`` after its first call: torch's own code that runs ``fn`` uncompiled.
+
+    ``torch._disable_dynamo`` makes it once, stores it as ``__dynamo_disable`` and calls it from then on. Only the
+    process that called ``fn`` has it, so a mark of this kind is no difference between two hosts.
+    """
+    source = sys.modules.get("torch._dynamo.eval_frame")
+    if (not is_plain_module(source) or type(mark) is not types.FunctionType or mark.__globals__ is not vars(source)
+            or mark.__code__ not in _file_code("torch._dynamo.eval_frame")
+            or mark.__code__.co_qualname != "DisableContext.__call__.<locals>._fn" or mark.__defaults__ or mark.__kwdefaults__):
+        return False
+    held = {name: gc.get_referents(cell) for name, cell in zip(mark.__code__.co_freevars, mark.__closure__ or (), strict=True)}
+    if held.keys() != {"fn", "self"} or any(len(values) != 1 for values in held.values()):
+        return False
+    (calls,), (context,) = held["fn"], held["self"]
+    return calls is fn and type(context) is vars(source).get("DisableContext") and vars(context).get("callback", fn) is None
+
+
 def _parts(member: Any) -> tuple[Any, ...]:
     if type(member) is staticmethod or type(member) is classmethod:
         return (member.__func__,)

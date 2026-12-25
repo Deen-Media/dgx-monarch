@@ -21,6 +21,7 @@ from typing import Any
 
 from .vae_decode_code import unwrapped
 from .vae_decode_declarations import TILED
+from .vae_decode_outside import runs_uncompiled
 from .vae_decode_reads import _same_constant, reviewed_use
 
 _SUPER_METHODS = frozenset({
@@ -352,7 +353,7 @@ def _disable_dynamo_inner(wrapper: Any, source: ModuleType) -> FunctionType | No
         return None
     if (recursive is not True or type(inner) is not FunctionType
             or vars(wrapper).get("__wrapped__") is not inner
-            or "__dynamo_disable" in vars(inner)):
+            or ("__dynamo_disable" in vars(inner) and not runs_uncompiled(vars(inner)["__dynamo_disable"], inner))):
         return None
     if not _verified_external_fn(inner, source, "torch.utils.checkpoint", "checkpoint",
                                  ("torch", "utils", "checkpoint.py"), decorator=b"@torch._disable_dynamo"):

@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+import torch.utils.checkpoint
 
 import vae_piece_helpers as change
 from dgx_monarch import vae_decode_piece, vae_decode_remote, vae_decode_telemetry
@@ -61,6 +62,13 @@ def test_an_equal_pair_splits_and_logs_what_the_piece_took(ltx, caplog):
     line, = (r.getMessage() for r in caplog.records if "VAE decode split" in r.getMessage())
     took = r"\d+\.\d\d s here, \d+\.\d\d s on rank 1"
     assert re.search(f"; test piece {took}$", line), line
+
+
+def test_a_process_that_has_trained_with_torchs_checkpoint_splits(ltx):
+    """LTX's decoder names that function, and torch leaves a mark on it at the first call, as ComfyUI's training nodes make."""
+    torch.utils.checkpoint.checkpoint(torch.square, torch.ones(2), use_reentrant=False)
+    image, stock, record = ltx()
+    assert record["split"] and record["remote"]["1"] and same_bytes(image, stock)
 
 
 @pytest.mark.parametrize("spoil", [

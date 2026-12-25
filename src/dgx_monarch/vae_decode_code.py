@@ -442,7 +442,8 @@ class _Reader:
                     digest.update(b"owner:" + qualified(held).encode() + b"\0")
                 else:
                     digest.update(self._capture(held, depth + 1).encode() + b"\0")
-            for attr, val in sorted(vars(fn).items()):
+            from .vae_decode_outside import runs_uncompiled
+            for attr, val in sorted((k, v) for k, v in vars(fn).items() if k != "__dynamo_disable" or not runs_uncompiled(v, fn)):
                 digest.update(f"attr:{attr}:".encode() + self._capture(val, depth + 1).encode() + b"\0")
         finally:
             self._parents.pop()
@@ -458,8 +459,7 @@ class _Reader:
         if type(value) is staticmethod or type(value) is classmethod:
             return f"{type(value).__name__}:" + self.callable(value.__func__)
         if type(value) is property:
-            return "property:" + ",".join(
-                "-" if part is None else self.callable(part) for part in (value.fget, value.fset, value.fdel))
+            return "property:" + ",".join("-" if part is None else self.callable(part) for part in (value.fget, value.fset, value.fdel))
         if type(value) is functools.cached_property:
             return "cached:" + self.callable(value.func)
         if issubclass(type(value), type):

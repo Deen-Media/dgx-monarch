@@ -534,10 +534,16 @@ def test_external_placement_consumers_reject_body_replacements_and_wrong_recursi
             assert reviewed_placement_consumer(wrapped_fake) is False
             assert reviewed_placement_consumer(fake_inner) is False
 
+        # torch's first call of it leaves this on it. Another function there is what torch would call in its place.
         with monkeypatch.context() as patch:
-            patch.setitem(vars(inner_cp), "__dynamo_disable", lambda *a, **k: None)
-            assert reviewed_placement_consumer(cp.checkpoint) is False
-            assert reviewed_placement_consumer(inner_cp) is False
+            patch.setitem(vars(inner_cp), "__dynamo_disable", torch._dynamo.disable(inner_cp, True, wrapping=False))
+            assert reviewed_placement_consumer(cp.checkpoint) is True
+            assert reviewed_placement_consumer(inner_cp) is True
+        for other in (lambda *a, **k: None, torch._dynamo.disable(fake_inner, True, wrapping=False)):
+            with monkeypatch.context() as patch:
+                patch.setitem(vars(inner_cp), "__dynamo_disable", other)
+                assert reviewed_placement_consumer(cp.checkpoint) is False
+                assert reviewed_placement_consumer(inner_cp) is False
 
 
 def test_dispatch_revalidates_after_planning_and_weighing(monkeypatch):

@@ -718,10 +718,22 @@ def test_the_check_turns_down_what_a_run_shows_to_change_the_decoder(stand_ins, 
     except NoCensus as exc:
         said = str(exc)
     assert said == reason
-    try:
-        assert _changed(made, vae(made, name).first_stage_model) is (reason != "" and name not in HARMLESS)
-    finally:  # the first call of torch's checkpoint leaves this on it, and the check then turns checkpoint down
-        vars(inspect.unwrap(torch.utils.checkpoint.checkpoint)).pop("__dynamo_disable", None)
+    assert _changed(made, vae(made, name).first_stage_model) is (reason != "" and name not in HARMLESS)
+
+
+def test_a_call_of_torchs_checkpoint_changes_nothing_for_a_decoder_that_names_it(stand_ins, monkeypatch):
+    """The first call leaves a function on torch's own, in this process alone. Training calls it."""
+    made = module(monkeypatch, {"names": "return torch.utils.checkpoint.checkpoint(self.base_scale, x, use_reentrant=False)"}, HELPERS)
+    inner = inspect.unwrap(torch.utils.checkpoint.checkpoint)
+    with monkeypatch.context() as patch:
+        patch.delitem(vars(inner), "__dynamo_disable", raising=False)
+        before = census(vae(made, "names"))
+        torch.utils.checkpoint.checkpoint(torch.square, torch.ones(2), use_reentrant=False)
+        assert "__dynamo_disable" in vars(inner) and census(vae(made, "names")) == before
+        # What torch makes of another function is not its own of this one, and torch would call it in its place.
+        patch.setitem(vars(inner), "__dynamo_disable", torch._dynamo.disable(made.bump, True, wrapping=False))
+        with pytest.raises(NoCensus):
+            census(vae(made, "names"))
 
 
 # A module that puts something of its own around its call, over a class whose forward writes to what it is given.
