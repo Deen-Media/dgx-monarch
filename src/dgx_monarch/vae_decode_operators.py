@@ -21,7 +21,8 @@ _ORDERS = ("__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__")
 TEXT = ("__format__", "__str__", "__repr__")
 _UNARY = {"UNARY_NEGATIVE": ("__neg__",), "UNARY_POSITIVE": ("__pos__",), "UNARY_INVERT": ("__invert__",),
           "CALL_INTRINSIC_1": ("__pos__",), "GET_ITER": ("__iter__", "__getitem__", "__len__"), "FOR_ITER": ("__next__", "__getitem__"),
-          "UNARY_NOT": ("__bool__", "__len__"), "TO_BOOL": ("__bool__", "__len__"), "BEFORE_WITH": ("__enter__", "__exit__")}
+          "UNARY_NOT": ("__bool__", "__len__"), "TO_BOOL": ("__bool__", "__len__"), "BEFORE_WITH": ("__enter__", "__exit__"),
+          "LOAD_SPECIAL": ("__enter__", "__exit__")}
 _KEYED = ("__hash__", "__eq__")
 METHODS = frozenset({f"__{p}{sign}__" for sign in _SIGNS.values() for p in ("", "r", "i")} | set(_ORDERS) | {
     "__getitem__", "__setitem__", "__delitem__", "__missing__", "__class_getitem__", "__contains__", "__exit__", *_KEYED, *TEXT,

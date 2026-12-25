@@ -2668,7 +2668,7 @@ templates already do. The Wan, HunyuanVideo and Kandinsky5 templates use VAE
 Decode and so keep their one-host decode. The MiniMax H3 templates split as
 shipped.
 
-**Which Python.** A VAE decode splits on Python 3.11, 3.12 and 3.13 only,
+**Which Python.** A VAE decode splits on Python 3.11, 3.12, 3.13 and 3.14 only,
 and on the same one of them on the driver and on every Worker host. The split
 compares the code that Python compiled on each host, and this release has
 proven that comparison on no other version.

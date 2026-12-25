@@ -24,7 +24,7 @@ from .vae_decode_code import NoCensus
 # Nothing on the stack that the check follows: these leave it as it is.
 _STILL = frozenset(
     "CACHE COPY_FREE_VARS DELETE_DEREF DELETE_FAST DELETE_GLOBAL EXTENDED_ARG KW_NAMES MAKE_CELL NOP "
-    "PRECALL RESUME".split())
+    "NOT_TAKEN PRECALL RESUME".split())
 # How many values each takes and gives. What it gives can hold what it took, so each given value is followed when a
 # taken one was. ``None``: as many as the argument says.
 _MOVES: dict[str, tuple[int | None, int]] = {
@@ -41,8 +41,9 @@ _MOVES: dict[str, tuple[int | None, int]] = {
 _FRESH: dict[str, tuple[int, int]] = {
     "CHECK_EXC_MATCH": (1, 1), "DELETE_ATTR": (1, 0), "END_ASYNC_FOR": (2, 0),
     "END_FOR": (1 if sys.version_info >= (3, 13) else 2, 0), "GET_LEN": (0, 1),  # from 3.13 a POP_TOP after it drops the iterator
-    "LOAD_ASSERTION_ERROR": (0, 1), "LOAD_CLOSURE": (0, 1),
-    "MATCH_MAPPING": (0, 1), "MATCH_SEQUENCE": (0, 1), "POP_EXCEPT": (1, 0), "RETURN_GENERATOR": (0, 1),
+    "LOAD_ASSERTION_ERROR": (0, 1), "LOAD_CLOSURE": (0, 1), "LOAD_COMMON_CONSTANT": (0, 1),
+    "MATCH_MAPPING": (0, 1), "MATCH_SEQUENCE": (0, 1), "POP_EXCEPT": (1, 0), "POP_ITER": (1, 0),
+    "RETURN_GENERATOR": (0, 1),
     "WITH_EXCEPT_START": (0, 1),
 }
 # A comparison gives a new value too. The check has always followed it when its left side was followed.
@@ -53,8 +54,8 @@ _NAMED = frozenset(
     "CALL_FUNCTION_EX CALL_KW COPY DELETE_SUBSCR DICT_MERGE DICT_UPDATE FOR_ITER GET_ITER GET_YIELD_FROM_ITER IMPORT_FROM "
     "IMPORT_NAME JUMP_BACKWARD JUMP_BACKWARD_NO_INTERRUPT JUMP_FORWARD JUMP_IF_FALSE_OR_POP JUMP_IF_TRUE_OR_POP "
     "LIST_APPEND LIST_EXTEND LOAD_ATTR LOAD_CONST LOAD_DEREF LOAD_FAST LOAD_FAST_AND_CLEAR "
-    "LOAD_FAST_CHECK LOAD_FAST_LOAD_FAST LOAD_FROM_DICT_OR_DEREF LOAD_FROM_DICT_OR_GLOBALS LOAD_GLOBAL LOAD_METHOD "
-    "LOAD_SUPER_ATTR MAP_ADD POP_JUMP_BACKWARD_IF_FALSE POP_JUMP_BACKWARD_IF_NONE POP_JUMP_BACKWARD_IF_NOT_NONE "
+    "LOAD_FAST_BORROW LOAD_FAST_BORROW_LOAD_FAST_BORROW LOAD_FAST_CHECK LOAD_FAST_LOAD_FAST LOAD_FROM_DICT_OR_DEREF LOAD_FROM_DICT_OR_GLOBALS LOAD_GLOBAL LOAD_METHOD "
+    "LOAD_SMALL_INT LOAD_SPECIAL LOAD_SUPER_ATTR MAP_ADD POP_JUMP_BACKWARD_IF_FALSE POP_JUMP_BACKWARD_IF_NONE POP_JUMP_BACKWARD_IF_NOT_NONE "
     "POP_JUMP_BACKWARD_IF_TRUE POP_JUMP_FORWARD_IF_FALSE POP_JUMP_FORWARD_IF_NONE POP_JUMP_FORWARD_IF_NOT_NONE "
     "POP_JUMP_FORWARD_IF_TRUE POP_JUMP_IF_FALSE POP_JUMP_IF_NONE POP_JUMP_IF_NOT_NONE POP_JUMP_IF_TRUE POP_TOP "
     "PUSH_NULL RAISE_VARARGS RERAISE RETURN_CONST RETURN_VALUE SEND SET_ADD SET_UPDATE STORE_ATTR STORE_DEREF "
@@ -68,9 +69,11 @@ KNOWN = _STILL | frozenset(_MOVES) | frozenset(_FRESH) | _COMPARES | _NAMED | _A
 # The instructions that do another thing for every argument, and the arguments read. A print at the prompt and an
 # ``import *`` are left out: no function holds them, and the first hands its value to a hook that nobody reads.
 _ARGUMENTS: dict[str, frozenset[int]] = {
-    "BINARY_OP": frozenset(range(26)),
+    "BINARY_OP": frozenset(range(27 if sys.version_info >= (3, 14) else 26)),  # 26 is a[b]
     "CALL_INTRINSIC_1": frozenset(range(3, 12)),
     "CALL_INTRINSIC_2": frozenset(range(1, 5)),
+    "LOAD_COMMON_CONSTANT": frozenset(range(5)),  # AssertionError, NotImplementedError, tuple, all, any
+    "LOAD_SPECIAL": frozenset(range(4)),  # __enter__, __exit__ and the same two for async with
 }
 _CONSTANTS = (type(None), bool, int, float, complex, str, bytes, type(Ellipsis), types.CodeType)
 
@@ -80,6 +83,9 @@ def _check_constant(value: Any, depth: int = 0) -> None:
     if (kind is tuple or kind is frozenset) and depth < 32:
         for item in value:
             _check_constant(item, depth + 1)
+    elif kind is slice and sys.version_info >= (3, 14):  # a slice of constants is one constant since then
+        for part in (value.start, value.stop, value.step):
+            _check_constant(part, depth + 1)
     elif not any(kind is known for known in _CONSTANTS):
         raise NoCensus(f"the decoder's code holds a constant of a kind that this check does not know ({kind.__name__})")
 
@@ -147,6 +153,10 @@ def step(nm: str, op: dis.Instruction, stk: list[Any], empty: Any) -> None:
         stk.append(empty)
     elif nm == "POP_TOP":
         take(1)
+    elif nm == "LOAD_SPECIAL":  # with: the method that the next CALL runs, and the object it belongs to
+        src, = take(1)
+        stk.extend([(src[0], "other", "__enter__", None, None, src[5]) if op.arg == 0 else (src[0], None, None, None, None, src[5]),
+                    (src[0], None, None, None, None, src[5])])
     elif nm in _COMPARES:
         take(1)
     elif nm in _FRESH:

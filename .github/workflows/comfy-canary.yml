@@ -930,6 +930,8 @@ jobs:
             python: "3.11"
           - comfy: release
             python: "3.13"
+          - comfy: release
+            python: "3.14"
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env: *which_comfy

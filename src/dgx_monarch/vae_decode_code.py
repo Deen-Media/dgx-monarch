@@ -38,7 +38,8 @@ _PLAIN = (type(None), bool, int, float, complex, str, bytes, type(Ellipsis))
 _DEPTH = 8
 # Compiler and type machinery metadata. Exclude only these named fields.
 _METADATA = frozenset({"__module__", "__doc__", "__qualname__", "__annotations__", "__dict__", "__weakref__",
-                       "__firstlineno__", "__static_attributes__", "__classcell__", "__slots__"})
+                       "__firstlineno__", "__static_attributes__", "__classcell__", "__slots__",
+                       "__annotate_func__", "__annotations_cache__", "__classdictcell__"})
 
 
 class NoCensus(Exception):
@@ -46,8 +47,7 @@ class NoCensus(Exception):
 
 
 def qualified(cls: type) -> str:
-    # Read class metadata from type itself. Do not call a custom metaclass
-    # or ask a non-string value to format itself.
+    # Read class metadata from type itself. Do not call a custom metaclass or ask a non-string value to format itself.
     module = vars(type)["__module__"].__get__(cls)
     name = vars(type)["__qualname__"].__get__(cls)
     if type(module) is not str or type(name) is not str:
@@ -132,11 +132,10 @@ def _owner_state(owner: Any) -> Any:
     cls = type(owner)
     if cls is not type and type(cls) is type and len(cls.__bases__) == 1 and cls.__base__ is object:
         namespace = vars(cls)
-        # A receiver setting stored on a class or behind a descriptor would
-        # not be represented by the instance dictionary.
+        # The instance dictionary does not show a receiver setting stored on a class or behind a descriptor.
         for name, member in namespace.items():
             if name not in ("__module__", "__dict__", "__weakref__", "__doc__", "__qualname__",
-                            "__firstlineno__", "__static_attributes__") and type(member) is not types.FunctionType:
+                            "__firstlineno__", "__static_attributes__", "__annotations_cache__") and type(member) is not types.FunctionType:
                 raise NoCensus("a bound method's class holds additional state")
         descriptor = namespace.get("__dict__")
         if (type(descriptor) is types.GetSetDescriptorType and descriptor.__objclass__ is cls
@@ -273,8 +272,7 @@ class _Reader:
             if stock_ok and reviewed_placement_consumer(fn):
                 continue
             check_placement(fn, omitted)
-        # Outer definitions remain part of the comparison. A declaration
-        # alone cannot justify exempting a placement read.
+        # Outer definitions remain part of the comparison. A declaration alone cannot justify exempting a placement read.
         for fn, _ in self._functions.values():
             if fn not in reached:
                 if stock_ok and reviewed_placement_consumer(fn):
@@ -374,6 +372,8 @@ class _Reader:
             return "dict:" + repr([(self.value(k, depth + 1), self.value(v, depth + 1)) for k, v in value.items()])
         if isinstance(value, (tuple, list)):
             return f"{cls.__name__}[" + ",".join(self.value(item, depth + 1) for item in value) + "]"
+        if cls is slice:  # from Python 3.14 a slice of constants is a constant of the code
+            return "slice[" + ",".join(self.value(item, depth + 1) for item in (value.start, value.stop, value.step)) + "]"
         if isinstance(value, (set, frozenset)):  # a set's order follows the hash seed
             return "set[" + ",".join(sorted(self.value(item, depth + 1) for item in value)) + "]"
         if cls is types.FunctionType:
@@ -483,8 +483,8 @@ class _Reader:
             previous, self._owner = self._owner, cls
             self._parents.append(id(cls))
             try:
-                for name, value in sorted(namespace.items()):
-                    text = self.defined(name, value)
+                for name, value in sorted(item for item in namespace.items() if item[0] != "__annotations_cache__"):
+                    text = self.code(value.__code__) if name == "__annotate_func__" and type(value) is types.FunctionType else self.defined(name, value)
                     if name not in _METADATA and any(type(value) is scalar for scalar in _PLAIN):
                         text = self._capture(value)
                     if text is not None:

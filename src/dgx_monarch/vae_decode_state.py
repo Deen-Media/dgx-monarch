@@ -80,7 +80,7 @@ def _pure_frozenset_contains(
             or not all(is_type(i, (type(None), bool, int, float, str, bytes)) for i in value)):
         return False
     lhs = ops[load_pos - 1]
-    return (lhs.opname == "LOAD_CONST" and is_type(lhs.argval, (type(None), bool, int, float, str, bytes))
+    return (lhs.opname in ("LOAD_CONST", "LOAD_SMALL_INT") and is_type(lhs.argval, (type(None), bool, int, float, str, bytes))
             and (et := _jump_targets(code)) is not None and not _has_interior_target(et, lhs.offset, ops[pos].offset))
 
 
@@ -99,7 +99,7 @@ def _selection(
             break
         if type(value) is list and len(loaded_locals(key)) == 1 and all(is_type(item, _PLAIN) for item in value):
             return  # Any index gives a plain item, and the list goes no further.
-        if key.opname != "LOAD_CONST":
+        if key.opname not in ("LOAD_CONST", "LOAD_SMALL_INT"):
             break
         if type(value) is dict or type(value) is OrderedDict:
             # No lookup could be trusted until every key is known inert.
@@ -464,7 +464,7 @@ def check_module_uses(
                 raise NoCensus("the decoder references an unverified restricted module attribute")
             consts: list[Any] = []
             for op in ops:
-                if op.opname == "LOAD_CONST":
+                if op.opname in ("LOAD_CONST", "LOAD_SMALL_INT"):
                     consts = [*consts, op.argval][-2:]
                     continue
                 if op.opname == "IMPORT_NAME":

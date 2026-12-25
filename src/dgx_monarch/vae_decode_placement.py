@@ -248,7 +248,7 @@ def _compiled_placement(path: Path, name: str, line: int, stamp: tuple[int, ...]
         source = b"class " + cls.encode() + b":\n" + indented
     unit = compile(lexical + source, str(path), "exec", flags=flags, dont_inherit=True)
     for _ in name.split("."):
-        unit, = (part for part in unit.co_consts if type(part) is CodeType)
+        unit, = (part for part in unit.co_consts if type(part) is CodeType and part.co_name != "__annotate__")
     return unit
 
 def _contextmanager_target(entry: Any, fn: FunctionType) -> bool:
@@ -301,7 +301,7 @@ def _compiled_external(path: Path, name: str, line: int, stamp: tuple[int, ...],
     if len(plain) > (1 << 17):
         return None
     unit = compile(lexical + plain, str(path), "exec", flags=flags, dont_inherit=True)
-    sub, = (part for part in unit.co_consts if type(part) is CodeType)
+    sub, = (part for part in unit.co_consts if type(part) is CodeType and part.co_name != "__annotate__")
     return sub
 
 

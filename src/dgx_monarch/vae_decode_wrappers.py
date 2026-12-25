@@ -241,7 +241,7 @@ def loaded_locals(ins: dis.Instruction) -> tuple[str, ...]:
 
 _PURE_PUSH_OPS = frozenset({
     "LOAD_FAST", "LOAD_FAST_BORROW", "LOAD_FAST_CHECK", "LOAD_FAST_LOAD_FAST", "LOAD_CONST",
-    "LOAD_GLOBAL", "LOAD_DEREF", "LOAD_NAME", "LOAD_SMALL_INT", "KW_NAMES", "PRECALL", "PUSH_NULL", "NOP", "RESUME",
+    "LOAD_FAST_BORROW_LOAD_FAST_BORROW", "LOAD_GLOBAL", "LOAD_DEREF", "LOAD_NAME", "LOAD_SMALL_INT", "KW_NAMES", "PRECALL", "PUSH_NULL", "NOP", "RESUME",
 })
 _EMPTY_BUILD_OPS = frozenset({"BUILD_LIST", "BUILD_TUPLE", "BUILD_MAP", "BUILD_SET"})
 
@@ -273,7 +273,7 @@ def is_direct_bound_call(ops: list[dis.Instruction], idx: int, entries: list[int
             continue
         if ((cur.opname == "CALL" and (method_load or allow_call) and depth == cur.arg)
                 or (cur.opname == "CALL_KW" and (method_load or allow_call) and depth == (cur.arg or 0) + 1)
-                or (cur.opname == "CALL_FUNCTION_EX" and not method_load and depth == (2 if (cur.arg or 0) & 1 else 1))):
+                or (cur.opname == "CALL_FUNCTION_EX" and not method_load and depth == (2 if (cur.arg or 0) & 1 or sys.version_info >= (3, 14) else 1))):
             return True
         if depth == 0 and cur.opname not in _PURE_PUSH_OPS and not (cur.opname in _EMPTY_BUILD_OPS and cur.arg == 0):
             return False

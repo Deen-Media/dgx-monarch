@@ -169,6 +169,8 @@ def _parts(member: Any) -> tuple[Any, ...]:
 
 def _members(owner: type) -> Iterator[tuple[str, Any]]:
     for name, member in vars(type)["__dict__"].__get__(owner).items():
+        if name in ("__annotate_func__", "__annotations_cache__"):  # Python 3.14 has the annotations in a function; no call runs it
+            continue
         yield from ((name, part) for part in map(unwrapped, _parts(member)))
 
 

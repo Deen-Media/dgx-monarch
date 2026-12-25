@@ -3395,8 +3395,8 @@ sections after them list every change.
   decode loop runs once on the driver with only its per-unit decode swapped,
   so the output is byte-identical to the one-host tiled decode: MiniMax H3
   through both nodes, and the Wan 2.1 and 2.2, HunyuanVideo 1.0 and 1.5 and LTX
-  video VAEs through VAE Decode (Tiled). A decode splits on Python 3.11,
-  3.12 and 3.13 only: the split compares the code that Python compiled on both hosts,
+  video VAEs through VAE Decode (Tiled). A decode splits on Python 3.11, 3.12,
+  3.13 and 3.14 only: the split compares the code that Python compiled on both hosts,
   and on another version, or where the hosts run two versions, the decode stays
   on the driver and the log says why. So does the decode of a decoder whose code
   holds a Python instruction that this check cannot follow, or may change one of

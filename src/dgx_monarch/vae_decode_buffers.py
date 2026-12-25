@@ -221,7 +221,7 @@ def _trace_taint(
                 if entry.start <= op.offset < entry.end and entry.target in off_to_idx:
                     pad = max(0, entry.depth - len(stk)) + int(entry.lasti)
                     _push(off_to_idx[entry.target], [*stk[:entry.depth], *([EMPTY_SLOT] * pad), _CAUGHT], ())
-            nm, av = op.opname, op.argval
+            nm, av = "BINARY_SUBSCR" if op.opname == "BINARY_OP" and op.argrepr == "[]" else op.opname, op.argval
             if nm in ("CACHE", "NOP", "EXTENDED_ARG", "RESUME", "PRECALL"):
                 _push(idx + 1, stk, kw_names)
                 continue
@@ -234,7 +234,7 @@ def _trace_taint(
                 given, given_c = bool(run & param_escapers), bool(run & param_c_escapers)
             if nm == "PUSH_NULL":
                 stk.append(NULL_SLOT)
-            elif nm == "LOAD_CONST":
+            elif nm in ("LOAD_CONST", "LOAD_SMALL_INT"):
                 kt: int | str | tuple[str | None, ...] | None = (
                     (None,) if av is None else FALSE_CONST if av is False else av if type(av) is int or type(av) is str
                     else tuple(str(x) for x in av) if type(av) is tuple and all(type(x) is str for x in av) else None)
@@ -424,7 +424,8 @@ def _trace_taint(
                     of_super = "own" if "super" in (top1[2], top2[2]) else None  # Python 3.11 calls it by name
                     stk.append((res_t, of_super, None, None, None, res_c))
             elif nm == "CALL_FUNCTION_EX":
-                kw_t = stk.pop()[0] if (op.arg and (op.arg & 1) and stk) else False
+                # From Python 3.14 the place of the keywords is always there.
+                kw_t = stk.pop()[0] if stk and (sys.version_info >= (3, 14) or (op.arg or 0) & 1) else False
                 pos_t = stk.pop()[0] if stk else False
                 top2, top1 = (stk.pop() if stk else EMPTY_SLOT), (stk.pop() if stk else EMPTY_SLOT)
                 fn_slot = top2 if top1[1] == "null" else (top1 if top2[1] == "null" else (top1 if top1[1] is not None else top2))
