@@ -54,9 +54,14 @@ _SAFE_DOTTED = frozenset({
     "dgx_monarch.cli", "torch.bfloat16", "torch.float16", "torch.float32", "torch.nn",
 })
 # No country or generic domain has one of these names, so a file's name keeps every dot in it, as a version has.
-_FILE_SUFFIXES = frozenset({"csv", "json", "log", "safetensors", "toml", "txt", "yaml", "yml"})
-# Two countries' domains: only a name of exactly two parts reads as a file.
-_FILE_SUFFIXES_THAT_ARE_DOMAINS = frozenset({"md", "py"})
+_FILE_SUFFIXES = frozenset({
+    "bin", "ckpt", "csv", "gguf", "json", "log", "pth", "safetensors", "sft", "toml", "txt", "yaml", "yml",
+})
+# Three countries' domains: only a name of exactly two parts reads as a file.
+_FILE_SUFFIXES_THAT_ARE_DOMAINS = frozenset({"md", "pt", "py"})
+_MODEL_SUFFIXES = (".safetensors", ".sft", ".gguf", ".ckpt", ".pt", ".pth", ".bin")
+# An error type and its refusal class, as a gate row records them ("ActorError/class-C"), have a path's shape.
+_REFUSAL_CLASS = re.compile(r"[A-Za-z_][A-Za-z0-9_]*/(?:class-[CKPU]|untagged)")
 _HOST_PREFIXES = ("dgx", "host", "node", "spark", "worker")
 _IPV4_INSIDE = re.compile(r"(?<!\d)\d{1,3}(?:\.\d{1,3}){3}(?!\d)")
 
@@ -95,6 +100,11 @@ def _redact_fqdn(match: re.Match[str]) -> str:
     return "[network identity redacted]"
 
 
+def _redact_relative_path(match: re.Match[str]) -> str:
+    candidate = match.group(0)
+    return candidate if _REFUSAL_CLASS.fullmatch(candidate) else "[path redacted]"
+
+
 def _redact_hostlike(match: re.Match[str]) -> str:
     candidate = match.group(0)
     return candidate if _is_safe_dotted(candidate) else "[network identity redacted]"
@@ -113,7 +123,7 @@ def sanitize_note(value: str) -> str:
     text = _KEYED_HOST.sub("[network identity redacted]", text)
     text = _IP_CANDIDATE.sub(_redact_ip, text)
     text = _ABSOLUTE_PATH.sub("[path redacted]", text)
-    text = _RELATIVE_PATH.sub("[path redacted]", text)
+    text = _RELATIVE_PATH.sub(_redact_relative_path, text)
     text = _FQDN.sub(_redact_fqdn, text)
     text = _HOSTLIKE.sub(_redact_hostlike, text)
     text = _WINDOWS_PATH.sub("[path redacted]", text)
@@ -125,3 +135,31 @@ def sanitize_note(value: str) -> str:
     if len(text) > 240:
         text = f"{text[:227].rstrip()} [truncated]"
     return text
+
+
+def sanitize_model_name(value: str) -> str:
+    """Clean a field that holds a model file's name by definition, so a subfolder and a word such as node- stay.
+
+    An absolute path keeps its last part at most. A value that is no plain file name is cleaned as a note is.
+    """
+    folder, slash, name = value.rpartition("/")
+    if value.startswith(("/", "~")):
+        shown = sanitize_note(name)
+        return f"[path redacted]/{name}" if shown == name and _is_model_file(name) else sanitize_note(value)
+    if not _is_model_file(name) or (slash and not all(map(_is_model_folder, folder.split("/")))):
+        return sanitize_note(value)
+    return value
+
+
+def _is_model_file(name: str) -> bool:
+    return name.lower().endswith(_MODEL_SUFFIXES) and _is_plain_name(name)
+
+
+def _is_model_folder(name: str) -> bool:
+    return _FQDN.fullmatch(name) is None and _is_plain_name(name)
+
+
+def _is_plain_name(name: str) -> bool:
+    """One part of a relative path, with no address, secret or assignment in it."""
+    return bool(name.strip(". ")) and len(name) <= 240 and not (
+        re.search(r"[\\:=@\x00-\x1f\x7f]", name) or _IPV4_INSIDE.search(name) or _KNOWN_SECRET.search(name))

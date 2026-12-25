@@ -159,6 +159,7 @@ def test_notes_redact_arbitrary_two_label_private_hosts():
 @pytest.mark.parametrize("name", [
     "anima-base-v1.0.safetensors", "kroma-v0.3.1-turbo-opd.safetensors",
     "ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors", "model.safetensors.index.json",
+    "m.sft", "m-v1.5.gguf", "m-v1.5.ckpt", "m-v1.5.pth", "m-v1.5.bin", "m.pt",
 ])
 def test_notes_keep_a_file_name_with_several_dots_whole(name):
     for note in (name, f"{name}: refused", f"The gate refused {name}."):
@@ -167,7 +168,8 @@ def test_notes_keep_a_file_name_with_several_dots_whole(name):
 
 @pytest.mark.parametrize("name", [
     "render.example.internal", "zeus.lab.example.com", "render.spark-b.json", "render.node7.lab.safetensors",
-    "dgx.lab.log", "notes.zeus.md", "tool.zeus.py", "render.json.example", "rig-192.0.2.5.json", "192.0.2.5.log",
+    "dgx.lab.log", "notes.zeus.md", "tool.zeus.py", "m.zeus.pt", "render.json.example",
+    "rig-192.0.2.5.json", "192.0.2.5.log",
 ])
 def test_notes_redact_a_dotted_name_that_reads_as_a_host_or_holds_an_address(name):
     assert receipt.sanitize_note(f"{name} failed") == "[network identity redacted] failed"
