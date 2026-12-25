@@ -1581,7 +1581,9 @@ even for a worker refusal that arrives after Monarch's remote traceback. Full
 provenance in the expanded row still holds the raw record. A Queue row also
 shows a 64 pixel thumbnail of the job's newest final output when the snapshot
 holds one, and nothing when it does not. The preview downloads once the row
-scrolls within 200 pixels of the visible area.
+scrolls within 200 pixels of the visible area. A browser that does not know
+the `scrollMargin` option of an IntersectionObserver downloads it when the row
+comes into view.
 
 A refusal that a consent can clear names the ComfyUI panel button that grants
 it. The samplers, Fleet KSampler, the UNET loaders and Identity Gate end the
