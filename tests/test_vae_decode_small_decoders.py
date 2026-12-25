@@ -6,11 +6,13 @@ every Python that a decode splits on, and one that only reads should pass.
 """
 from __future__ import annotations
 
+import inspect
 import sys
 import warnings
 
 import pytest
 import torch
+import torch.utils.checkpoint
 
 from dgx_monarch.vae_decode_census import census
 from dgx_monarch.vae_decode_code import NoCensus
@@ -713,7 +715,10 @@ def test_the_check_turns_down_what_a_run_shows_to_change_the_decoder(stand_ins, 
     except NoCensus as exc:
         said = str(exc)
     assert said == reason
-    assert _changed(made, vae(made, name).first_stage_model) is (reason != "" and name not in HARMLESS)
+    try:
+        assert _changed(made, vae(made, name).first_stage_model) is (reason != "" and name not in HARMLESS)
+    finally:  # the first call of torch's checkpoint leaves this on it, and the check then turns checkpoint down
+        vars(inspect.unwrap(torch.utils.checkpoint.checkpoint)).pop("__dynamo_disable", None)
 
 
 # A module that puts something of its own around its call, over a class whose forward writes to what it is given.
