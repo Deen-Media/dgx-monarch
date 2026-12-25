@@ -82,7 +82,8 @@ def printed_lines(output: bytes, hosts: Iterable[str] = (), *, total: int | None
     lines = [line for line in lines if line.strip()]
     labels = _labels(hosts)
     names = "|".join(re.escape(name) for name in sorted(labels, key=len, reverse=True))
-    known = re.compile(rf"(?<![\w.-])(?:{names})(?![\w-]|\.\w)")
+    # Not inside a Worker address, which the cleaner hides whole; an IPv6 address stands in brackets there.
+    known = re.compile(rf"(?<![\w.-])(?<!//)(?<!//\[)(?:{names})(?![\w-]|\.\w)")
     return {"lines": [sanitize_note(known.sub(lambda match: labels[match[0]], line[:LINE_CHARACTERS]))
                       for line in lines[-OUTPUT_LINES:]],
             "complete": not cut and len(lines) <= OUTPUT_LINES}
