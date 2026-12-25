@@ -31,7 +31,7 @@ from ..transfer_utils import (
     reconcile_error,
     safe_note,
 )
-from . import consent_waiver, fleet_price, model_patch_preflight, render_rows
+from . import cogvideo_sampling, consent_waiver, fleet_price, model_patch_preflight, render_rows
 from .abandoned_heal import HealOutcome, heal_abandoned_wedge_once
 from .common import ModelSpec, conditioning_for_wire
 from .fleet_cleanup import (
@@ -237,6 +237,7 @@ class DGXMonarchFleetKSampler:
         # INPUT_IS_LIST: every arg arrives as a list; widgets are 1-element.
         spec: ModelSpec = model[0]
         model_patch_preflight.preflight_shift_node(spec)  # before any dispatch (#128)
+        cogvideo_sampling.preflight_unit_input(spec)  # and CogVideoX without its sampling (#160)
         model_patch_preflight.preflight_lora_quant(spec)  # and a refused LoRA pair (#129)
         clip0 = clip[0]
         # Private topology hints are input-only. Fleet bypasses common's

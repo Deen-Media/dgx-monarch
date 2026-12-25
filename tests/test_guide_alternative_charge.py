@@ -42,6 +42,7 @@ _OUTPUTS = {
     "DGXMonarchDualModelGuider": (GUIDER_TYPE,),
     "DGXMonarchBasicScheduler": ("SIGMAS",),
     "DGXMonarchModelSamplingMiniMaxH3": (MODEL_TYPE,),
+    "DGXMonarchModelSamplingDiscrete": (MODEL_TYPE,),
     "ModelSamplingSD3": ("MODEL",),
     "SomeoneElsesModelPreview": (MODEL_TYPE, "IMAGE"),
 }

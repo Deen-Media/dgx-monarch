@@ -1030,6 +1030,15 @@ def _tail(sampler_key: str) -> list[dict]:
     ]
 
 
+# Both CogVideoX templates: the node, and why these settings.
+COGVIDEO_SAMPLING = (
+    "Keep Model Sampling Discrete (DGX Monarch) between the loader and the "
+    "sampler, at v_prediction with zsnr on: without it a KSampler renders noise "
+    "on this family, in ComfyUI on one GPU too (docs/TROUBLESHOOTING.md #160). "
+    "With it, euler on the simple scheduler takes the steps of the scheduler "
+    "that the 1.5 checkpoints ship, and 50 steps at cfg 6.0 are the model "
+    "card's. ")
+
 # Many template notes share these sentences. GATE states what the first-use
 # gate compares and what it costs, on every graph a DGX Monarch sampler drives,
 # Sampler Custom and the dual-model guider included: the ceremony renders on the
@@ -3837,14 +3846,13 @@ TEMPLATES = {
             {"key": "init", "type": "DGXMonarchInit", "pos": (0, 0),
              "widgets": {"topology": "auto", "mode": "auto", "auto_gate": "first_use"}},
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
-             "CogVideoX text to video at 720x480, 45 frames (about 2.8 s at 16 fps), "
-             "50 steps at cfg 6.0. This family pads every conditioning to a fixed "
+             "CogVideoX text to video at 1360x768, 45 frames (about 2.8 s at 16 fps), "
+             "50 steps at cfg 6.0. " + COGVIDEO_SAMPLING + "This family pads every conditioning to a fixed "
              "226 tokens, so the positive and the negative always match in length "
              "and cfg2 runs. The auto table has no cfg2 row for it, though, so auto "
              "picks uly2 at every resolution; for the CFG split, set the Init "
-             "topology to cfg2 by hand. The 1.5 card specifies 1360x768 for text to "
-             "video, and its image to video rule is short side 768, long side "
-             "between 768 and 1360 and divisible by 16. The latent frame count must "
+             "topology to cfg2 by hand. 1360x768 is the only size the vendor "
+             "supports for text to video with 1.5. The latent frame count must "
              "be even, because 1.5 patches two latent frames at once and the "
              "transformer pads an odd count by wrapping frame 0 around: pick 45, "
              "53, 61, 69, 77 or 85, which are 8 apart. The length box moves in steps "
@@ -3862,6 +3870,11 @@ TEMPLATES = {
             {"key": "unet", "type": "DGXMonarchUNETLoader", "pos": (1, 0),
              "widgets": {"unet_name": "CogVideoX_1_5_5b_T2V_bf16.safetensors"},
              "wire": {"mesh": ("init", 0)}},
+            # ComfyUI's own sampling for this family does not fit a KSampler
+            # (docs/TROUBLESHOOTING.md #160).
+            {"key": "sampling", "type": "DGXMonarchModelSamplingDiscrete", "pos": (2, 0),
+             "widgets": {"sampling": "v_prediction", "zsnr": True},
+             "wire": {"model": ("unet", 0)}},
             {"key": "clip", "type": "CLIPLoader", "pos": (0, 2),
              "widgets": {"clip_name": "t5xxl_fp16.safetensors", "type": "cogvideox"}},
             {"key": "pos", "type": "CLIPTextEncode", "pos": (1, 2),
@@ -3872,15 +3885,18 @@ TEMPLATES = {
              "widgets": {"text": "blurry, low quality, distorted, watermark, text"},
              "wire": {"clip": ("clip", 0)}},
             {"key": "latent", "type": "EmptyHunyuanLatentVideo", "pos": (2, 3),
-             "widgets": {"width": 720, "height": 480, "length": 45,
+             "widgets": {"width": 1360, "height": 768, "length": 45,
                          "batch_size": 1}},
             {"key": "ks", "type": "DGXMonarchKSampler", "pos": (3, 1),
              "widgets": {"steps": 50, "cfg": 6.0},
-             "wire": {"model": ("unet", 0), "positive": ("pos", 0),
+             "wire": {"model": ("sampling", 0), "positive": ("pos", 0),
                       "negative": ("neg", 0), "latent_image": ("latent", 0)}},
             {"key": "vae", "type": "VAELoader", "pos": (3, 3),
              "widgets": {"vae_name": "cogvideox_vae_bf16.safetensors"}},
-            {"key": "dec", "type": "VAEDecode", "pos": (4, 1),
+            # Tiled, as in the image to video template at this canvas.
+            {"key": "dec", "type": "VAEDecodeTiled", "pos": (4, 1),
+             "widgets": {"tile_size": 512, "overlap": 64, "temporal_size": 64,
+                         "temporal_overlap": 16},
              "wire": {"samples": ("ks", 0), "vae": ("vae", 0)}},
             {"key": "save", "type": "SaveImage", "pos": (5, 1),
              "widgets": {"filename_prefix": "dgx_monarch_cogvideox"},
@@ -3894,7 +3910,7 @@ TEMPLATES = {
              "widgets": {"topology": "auto", "mode": "auto", "auto_gate": "first_use"}},
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
              "CogVideoX image to video at 1360x768, 45 frames (about 2.8 s at 16 fps), "
-             "50 steps at cfg 6.0. Point Load Image at your own first frame; the "
+             "50 steps at cfg 6.0. " + COGVIDEO_SAMPLING + "Point Load Image at your own first frame; the "
              "shipped filename is a placeholder, and Image Scale puts it on the "
              "latent canvas before the VAE sees it. Comfy ships no CogVideoX image "
              "node, so the bridge is the stock Instruct Pix To Pix Conditioning "
@@ -3917,7 +3933,8 @@ TEMPLATES = {
              "the 1.5 one under nearly the same name. The ComfyUI-layout BF16 I2V "
              "auto/Ulysses path is HW-scoped: cold and warm 45-frame renders "
              "completed, and the decoded one-step probe read NRMS 0.015932 against "
-             "its local reference. Diffusers-layout loading and inpaint are not "
+             "its local reference; both predate the sampling node here, so they "
+             "show equal results and not a good picture. Diffusers-layout loading and inpaint are not "
              "covered. " + FRAMES +
              " " + GATE + " Expects CogVideoX_1_5_5b_I2V_bf16.safetensors in "
              "models/diffusion_models, t5xxl_fp16.safetensors in "
@@ -3929,6 +3946,11 @@ TEMPLATES = {
             {"key": "unet", "type": "DGXMonarchUNETLoader", "pos": (1, 0),
              "widgets": {"unet_name": "CogVideoX_1_5_5b_I2V_bf16.safetensors"},
              "wire": {"mesh": ("init", 0)}},
+            # ComfyUI's own sampling for this family does not fit a KSampler
+            # (docs/TROUBLESHOOTING.md #160).
+            {"key": "sampling", "type": "DGXMonarchModelSamplingDiscrete", "pos": (2, 0),
+             "widgets": {"sampling": "v_prediction", "zsnr": True},
+             "wire": {"model": ("unet", 0)}},
             {"key": "clip", "type": "CLIPLoader", "pos": (0, 2),
              "widgets": {"clip_name": "t5xxl_fp16.safetensors", "type": "cogvideox"}},
             {"key": "pos", "type": "CLIPTextEncode", "pos": (1, 2),
@@ -3972,7 +3994,7 @@ TEMPLATES = {
                          "batch_size": 1}},
             {"key": "ks", "type": "DGXMonarchKSampler", "pos": (3, 1),
              "widgets": {"steps": 50, "cfg": 6.0},
-             "wire": {"model": ("unet", 0), "positive": ("i2v", 0),
+             "wire": {"model": ("sampling", 0), "positive": ("i2v", 0),
                       "negative": ("i2v", 1), "latent_image": ("latent", 0)}},
             # A full-frame decode at this canvas prices well past a pair's unified
             # memory, so the tiled decoder is the shipped path.

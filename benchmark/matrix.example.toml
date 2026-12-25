@@ -52,6 +52,10 @@ negative = ""
 # shift 5 for Video Lite/Pro. Omit the field to preserve checkpoint defaults.
 # model_sampling_sd3_shift = 3.0
 
+# DGXMonarchModelSamplingDiscrete's two widgets, in place of the shift above.
+# CogVideoX renders noise without them and refuses (docs/TROUBLESHOOTING.md #160).
+# model_sampling_discrete = { sampling = "v_prediction", zsnr = true }
+
 # Optional render-time Skip Layer Guidance can live here or on an individual
 # case. This mirrors DGXMonarchSkipLayerGuidance (stock SkipLayerGuidanceDiTSimple
 # applied on every Worker) and is bound before topology resolution. A missing

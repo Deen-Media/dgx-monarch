@@ -93,3 +93,12 @@ def test_run_case_applies_the_skip_right_after_the_shift_and_before_topology():
     shift = calls.index("_apply_model_sampling_sd3")
     assert calls[shift + 1] == "_apply_skip_layer_guidance"
     assert calls.index("_apply_skip_layer_guidance") < calls.index("_resolve_topology_for_latent")
+
+
+def test_the_discrete_sampling_key_goes_through_its_carrier_node():
+    model = _model()
+    assert run_matrix._apply_model_sampling_discrete(model, {}) is model
+    patched = run_matrix._apply_model_sampling_discrete(
+        model, {"model_sampling_discrete": {"sampling": "v_prediction", "zsnr": True}})
+    assert patched.request_dict()["model_sampling"] == {
+        "kind": "discrete", "sampling": "v_prediction", "zsnr": True}

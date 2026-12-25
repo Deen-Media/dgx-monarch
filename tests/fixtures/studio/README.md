@@ -41,6 +41,10 @@ templates' model files and the Init node's `minimax_h3_image` family.
 On 2026-12-01 the fixture was rebuilt from the same recording when the
 WanDancer template began to use Concatenate Text (`StringConcatenate`), the
 one class it added.
+On 2026-12-25 one class was added by hand, `DGXMonarchModelSamplingDiscrete`,
+which the CogVideoX templates began to use and which is newer than the
+recording. Its schema is the node's own `INPUT_TYPES`, not a driver's answer;
+the next recording replaces it.
 `tests/test_studio_bundled_workflows.py`
 inspects and compiles every bundled workflow against it, so it covers the
 frontend's upload helper slots, V3 dynamic combos, union widgets and Autogrow

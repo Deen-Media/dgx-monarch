@@ -39,6 +39,9 @@
   "DGXMonarchModelSamplingMiniMaxH3": {
     "required": [["model", "DGXM_MODEL", null], ["shift_video", "FLOAT", 12.0], ["shift_audio", "FLOAT", 3.0]]
   },
+  "DGXMonarchModelSamplingDiscrete": {
+    "required": [["model", "DGXM_MODEL", null], ["sampling", "COMBO", "eps"], ["zsnr", "BOOLEAN", false]]
+  },
   "DGXMonarchQwenImage21Cache": {
     "required": [["model", "DGXM_MODEL", null], ["device", "COMBO", "off"], ["dtype", "COMBO", "default"]]
   },

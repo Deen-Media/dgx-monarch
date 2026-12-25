@@ -38,6 +38,7 @@ REASON = "the identity gate unloads every rank and loads it fresh before the fir
 
 # Read-only after import. Model transforms that keep the gate's combination.
 _PASSTHROUGH = frozenset({
+    "DGXMonarchModelSamplingDiscrete",
     "DGXMonarchModelSamplingMiniMaxH3", "DGXMonarchModelSamplingSD3",
     "DGXMonarchSkipLayerGuidance", "DGXMonarchMiniMaxH3ContextWindows",
     "DGXMonarchQwenImage21Cache",

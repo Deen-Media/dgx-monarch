@@ -202,7 +202,10 @@ def test_main_refuses_an_unapplied_key_before_any_case_runs(monkeypatch, tmp_pat
 @pytest.mark.parametrize("second", [
     'attention = "NOPE"', "reserve_vram_gb = -3", 'loras = "style.safetensors"',
     'loras = [{ name = "a.safetensors", weight = 0.5 }]', 'sampling_path = "other"',
-    "model_sampling_sd3_shift = -1", 'slg_single_layers = 22',
+    "model_sampling_sd3_shift = -1", 'model_sampling_discrete = { sampling = "v_prediction" }',
+    'model_sampling_discrete = { sampling = "flow", zsnr = true }',
+    'model_sampling_discrete = { sampling = "v_prediction", zsnr = true }\nmodel_sampling_sd3_shift = 3.0',
+    'slg_single_layers = 22',
 ])
 def test_main_refuses_a_value_a_later_case_cannot_render_before_any_case_runs(
         monkeypatch, tmp_path, capsys, second):

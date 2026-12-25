@@ -4854,6 +4854,11 @@ states its condition.
   Model (DGX Monarch), which the guider refuses there. Both loaders take the
   mesh of one Init node.
 
+**Model Sampling Discrete.** A stock `ModelSamplingDiscrete` swaps for Model
+Sampling Discrete (DGX Monarch), which takes the same two widgets in the same
+order, and each Worker applies ComfyUI's own node. CogVideoX needs it
+([#160](#160-a-cogvideox-render-is-noise-or-refuses-for-want-of-model-sampling-discrete-dgx-monarch)).
+
 **Skip Layer Guidance.** A stock `SkipLayerGuidanceDiTSimple` swaps for Skip
 Layer Guidance (DGX Monarch), which takes the same four widgets in the same
 order, so the swap keeps every value, and carries them to every Worker. The
@@ -11924,3 +11929,44 @@ same seed, batch size and sampler. Three cases still differ:
 CPU tests compare each rank with the one-GPU batch on every sampler ComfyUI
 registers except `dpm_adaptive`, and on the LCM Upscale node
 (`tests/test_dp_rows_comfy.py`). No pair render has been compared yet.
+
+## 160. A CogVideoX render is noise, or refuses for want of Model Sampling Discrete (DGX Monarch)
+
+**Symptom:** a CogVideoX video shows noise at any number of steps, in stock
+ComfyUI on one GPU too. Since 1.5.0 the same graph with DGX Monarch nodes stops
+before dispatch with a class P refusal: "`<checkpoint>` is a CogVideoX
+checkpoint. ComfyUI's own sampling for this family hands the model a latent
+about 4,500 times too large at the first step under an ordinary sampler, so
+this render would be noise, on one GPU too." The node with `sampling` at
+anything but `v_prediction` refuses too: at its default `eps` the render is
+worse noise than without it.
+
+**Cause:** ComfyUI samples CogVideoX with a class of its own,
+`V_PREDICTION_DDPM`, which hands the model the sampler's latent as it is and
+expects it at unit size. KSampler and every sampler that KSamplerSelect lists
+work on a latent that grows with the noise level, to about 4,500 at the first
+step. The model reads numbers far outside its training range, and the result
+stays close to the start noise. The class is the same in ComfyUI 0.45.0 and
+0.50.0. Both CogVideoX templates before 1.5.0 had this fault. Checks of the
+pair against one GPU could not find it, because both rendered the same noise.
+
+**Fix:** put Model Sampling Discrete (DGX Monarch) between the model loader (or
+the last LoRA loader) and the sampler, with `sampling` at `v_prediction` and
+`zsnr` on, or open the CogVideoX template again. In a stock graph, ComfyUI's
+ModelSamplingDiscrete with the same two settings does the same. `zsnr` is off
+by default in both nodes: with it off the video starts from too little noise
+and ends further from the right result (twice as far on the CPU test model),
+and the ComfyUI log carries a warning. Any sampler and scheduler of KSampler
+then works, except the scheduler `linear_quadratic`, which ends at almost
+nothing, and the sampler `dpm_adaptive`, which ends at about twice the right
+contrast. The templates use euler on simple at 50 steps and CFG 6.
+
+ComfyUI's VOIDSampler keeps the latent at unit size itself, so in stock ComfyUI
+it needs no such node, and with the node it renders wrong. The Workers cannot
+load its sampler object.
+
+The driver asks ComfyUI's class and not its version, so the refusal ends by
+itself once a ComfyUI release scales the input. A header the driver cannot
+read passes unchecked. CPU tests sample ComfyUI's own CogVideoX class over a
+model whose right answer is known (`tests/test_discrete_sampling_comfy.py`).
+No other family dgx-monarch supports uses that class.

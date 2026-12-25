@@ -1953,6 +1953,12 @@
       "waivable": true
     },
     {
+      "site": "nodes/cogvideo_sampling.py::preflight_unit_input::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "nodes/consent_projection.py::require_current_rescue::ArtifactBindingError#0",
       "class": "P",
       "guard": null,
