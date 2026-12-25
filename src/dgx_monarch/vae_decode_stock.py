@@ -361,55 +361,6 @@ def review_worker(worker: Any, vae: Any, spec: Any) -> None:
         raise NoCensus(f"unreviewed worker decode: {exc}") from exc
 
 
-def step_stack_op(nm: str, op: dis.Instruction, stk: list[Any], empty: Any) -> None:
-    """Apply a non-branching stack manipulation or fallback stack effect to ``stk``."""
-    if nm == "COPY":
-        pos_c = int(op.arg or 1)
-        stk.append(stk[-pos_c] if len(stk) >= pos_c else empty)
-    elif nm == "SWAP":
-        pos_s = int(op.arg or 2)
-        if len(stk) >= pos_s >= 2:
-            stk[-1], stk[-pos_s] = stk[-pos_s], stk[-1]
-    elif nm in ("BUILD_TUPLE", "BUILD_LIST", "BUILD_SET", "BUILD_MAP", "BUILD_CONST_KEY_MAP"):
-        n_pop = int(op.arg or 0) * (2 if nm == "BUILD_MAP" else 1) + (1 if nm == "BUILD_CONST_KEY_MAP" else 0)
-        items = [(stk.pop() if stk else empty)[0] for _ in range(n_pop)]
-        has_t = any(items)
-        stk.append((has_t, None, None, None, None, has_t))
-    elif nm in ("LIST_EXTEND", "SET_UPDATE", "DICT_UPDATE", "DICT_MERGE", "LIST_APPEND", "SET_ADD", "MAP_ADD"):
-        vals = [(stk.pop() if stk else empty)[0] for _ in range(2 if nm == "MAP_ADD" else 1)]
-        pos_u = int(op.arg or 1)
-        if any(vals) and len(stk) >= pos_u:
-            stk[-pos_u] = (True, None, None, None, None, True)
-    elif nm == "UNPACK_SEQUENCE":
-        src = stk.pop() if stk else empty
-        stk.extend([(src[0], None, None, None, None, src[5])] * int(op.arg or 0))
-    elif nm == "UNPACK_EX":
-        src = stk.pop() if stk else empty
-        arg = int(op.arg or 0)
-        item = (src[0], None, None, None, None, src[5])
-        star = (src[0], None, None, None, None, src[0])
-        stk.extend([item] * (arg >> 8) + [star] + [item] * (arg & 0xFF))
-    elif nm in ("GET_ITER", "GET_YIELD_FROM_ITER"):
-        src = stk.pop() if stk else empty
-        stk.append((src[0], None, None, None, None, src[5]))
-    elif nm in ("TO_BOOL", "UNARY_NOT"):
-        if stk:
-            stk.pop()
-        stk.append(empty)
-    elif nm == "POP_TOP":
-        if stk:
-            stk.pop()
-    else:
-        try:
-            eff = dis.stack_effect(op.opcode, op.arg) if op.opcode else 0
-        except ValueError:
-            eff = 0
-        if eff < 0:
-            del stk[max(0, len(stk) + eff):]
-        elif eff > 0:
-            stk.extend([empty] * eff)
-
-
 def buffer_index(held: dict[int, tuple[int, Any]], obj: Any) -> int:
     # Keep strong references until all aliases have been assigned. Never
     # send an address, or use it to infer the contents of a tensor.

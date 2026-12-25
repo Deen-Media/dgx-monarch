@@ -13,6 +13,7 @@ import pytest
 from dgx_monarch import client_lease, mesh, mesh_creation, mesh_factory
 from dgx_monarch.mesh_stop import PROC_STOP_DEFAULT_S, cleanup_stop_s
 from dgx_monarch.monarch_policy import MonarchPolicy
+from instruction_helpers import is_call, stores_local
 
 STOP_S = cleanup_stop_s()  # the creation cleanup's stop: 65 s at Monarch's defaults
 
@@ -127,7 +128,7 @@ def _instruction_after_ready_boundary(boundary: str) -> int:
         call = next(
             instruction
             for instruction in instructions[pop_load + 1 :]
-            if instruction.opname == "CALL"
+            if is_call(instruction)
         )
         return _next_instruction(instructions, call).offset
     raise AssertionError(f"unknown READY boundary: {boundary}")
@@ -621,8 +622,7 @@ def test_bind_evidence_interruption_cannot_release_cluster_transport(
     target = max(
         instruction.offset
         for instruction in dis.get_instructions(mesh.get_mesh)
-        if instruction.opname == "STORE_FAST"
-        and instruction.argval == "transport_releasable"
+        if stores_local(instruction, "transport_releasable")
         and instruction.positions.lineno is not None
         and "transport_releasable = False"
         in linecache.getline(mesh.__file__, instruction.positions.lineno)

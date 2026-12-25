@@ -30,6 +30,7 @@ from hypothesis import strategies as st
 from dgx_monarch.adapters import base, flux_family
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.flux_family import ChromaAdapter
+from rank_thread_helpers import take_torch_thread_count
 from test_flux_pad_exclusion import _a_ranks_rows_back
 
 
@@ -481,6 +482,7 @@ def _drive(harness: _Harness, model: _ToyChroma, streams) -> list[torch.Tensor]:
     errors: list = [None] * harness.world
 
     def body(rank: int) -> None:
+        take_torch_thread_count()
         try:
             _LOCAL.rank = rank
             outputs[rank] = model.forward_orig(

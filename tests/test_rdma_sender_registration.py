@@ -14,6 +14,7 @@ import torch
 import dgx_monarch.transfer as transfer
 import dgx_monarch.transfer_utils as transfer_utils
 from dgx_monarch.transfer import LatentReturn, read_latent_result
+from instruction_helpers import is_call
 from transfer_helpers import (  # noqa: F401  # autouse fixture import.
     _FakeFuture,
     _FakeRDMABuffer,
@@ -142,7 +143,7 @@ def test_python_constructor_native_call_store_gap_latches_process_poison(
         if instruction.opname == "LOAD_DEREF" and instruction.argval == "create_native")
     call = next(
         index for index in range(load, len(instructions))
-        if instructions[index].opname == "CALL")
+        if is_call(instructions[index]))
     target = instructions[call + 1].offset
     primary = ConstructorStop("native handle created before wrapper publication")
     monitoring = sys.monitoring
@@ -273,7 +274,7 @@ def test_single_read_future_internal_call_store_gap_never_drops_or_acks():
         index for index, instruction in enumerate(instructions)
         if instruction.opname == "LOAD_ATTR" and instruction.argval == "spawn_handle")
     call = next(index for index in range(load, len(instructions))
-                if instructions[index].opname == "CALL")
+                if is_call(instructions[index]))
     target = instructions[call + 1].offset
     primary = ReadStop("future status publication interrupted")
     monitoring = sys.monitoring
@@ -356,7 +357,7 @@ def test_concurrent_executor_exit_gap_never_drops_or_acks(monkeypatch):
         index for index, instruction in enumerate(instructions)
         if instruction.opname == "LOAD_ATTR" and instruction.argval == "shutdown")
     call = next(index for index in range(load, len(instructions))
-                if instructions[index].opname == "CALL")
+                if is_call(instructions[index]))
     target = instructions[call + 1].offset
     primary = ExitStop("executor shutdown publication interrupted")
     monitoring = sys.monitoring
@@ -630,7 +631,7 @@ def test_instruction_boundary_never_orphans_a_successful_registration(
     )
     calls = [
         index for index in range(load_index + 1, len(instructions))
-        if instructions[index].opname == "CALL"
+        if is_call(instructions[index])
     ]
     target = instructions[calls[1] + 1].offset
     primary = StopNow(f"{handoff} instruction interrupted")

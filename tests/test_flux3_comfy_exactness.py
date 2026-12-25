@@ -55,6 +55,7 @@ from dgx_monarch.adapters.flux3 import Flux3Adapter
 from dgx_monarch.adapters.stock_attention import default_attention_override
 from dgx_monarch.refusal import RefusalClass, parse_leading_refusal_tag
 from module_location_helpers import from_checkout
+from rank_thread_helpers import take_torch_thread_count
 from test_flux_pad_exclusion import _LOCAL, _a_ranks_rows_back, _Harness, _install_stubs, _rank
 
 WORLD = 2
@@ -219,6 +220,7 @@ def _sharded(monkeypatch, model, inputs, options, kernel, *, ring_world=1, harne
     errors: list = [None] * WORLD
 
     def body(rank):
+        take_torch_thread_count()
         try:
             _LOCAL.rank = rank
             with torch.no_grad():

@@ -1921,7 +1921,8 @@ sections after them list every change.
 - A Qwen Image 2.1 latent with more than one target is refused on Ulysses, which
   splits the rows of one image. The refusal comes on every rank before the first
   exchange, keeps the fleet, and says to use one target and one prompt for each
-  image. Such a latent ended in a Python error before.
+  image, or topology `cfg2` at a CFG above 1, which takes such a latent. Such a
+  latent ended in a Python error before.
 - A checkpoint or LoRA that pins ComfyUI 0.48.0's third attention kernel,
   comfy-kitchen's spark, which attends only a share of key blocks, is now
   named for what it is. The render record read it as `comfy_kitchen_sol` with
@@ -2075,7 +2076,9 @@ sections after them list every change.
   to meet it on a DGX Spark, with a Krea 2 or Flux 2 file. The Worker now calls
   the C library's own `memfd_create`. Where that is missing too, the load
   refuses, class P: it names the Python build and says that `slab_weights` off
-  loads the model. 1.4.0 has the same fault.
+  loads the model. 1.4.0 has the same fault. Where the system forbids the call,
+  as a sandbox can, the errors now say to turn `slab_weights` off before the
+  reset; they asked for the reset alone.
 
 ### Rendering
 
@@ -3392,10 +3395,15 @@ sections after them list every change.
   decode loop runs once on the driver with only its per-unit decode swapped,
   so the output is byte-identical to the one-host tiled decode: MiniMax H3
   through both nodes, and the Wan 2.1 and 2.2, HunyuanVideo 1.0 and 1.5 and LTX
-  video VAEs through VAE Decode (Tiled). A VAE with quantized layers, and any
+  video VAEs through VAE Decode (Tiled). A decode splits on Python 3.11 and
+  3.12 only: the split compares the code that Python compiled on both hosts,
+  and on another version, or where the hosts run two versions, the decode stays
+  on the driver and the log says why. So does the decode of a decoder whose code
+  holds a Python instruction that this check cannot follow, or may change one of
+  the decoder's own buffers or weights. A VAE with quantized layers, and any
   decode on a driver whose ComfyUI decodes on the CPU, stay on the driver. A
-  Worker loads the driver's VAE file, by the name Load VAE lists, in the
-  driver's dtype, decodes under the driver's attention and torch
+  Worker loads the driver's VAE file, by the name Load VAE lists,
+  in the driver's dtype, decodes under the driver's attention and torch
   backend flags, holds one decode VAE that `status()` reports and `clear_vram`
   drops, and declines any unit it cannot decode exactly, which the driver then
   decodes with one WARNING; a reply of any other shape or dtype than the stock

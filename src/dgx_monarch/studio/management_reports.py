@@ -5,7 +5,7 @@ import json
 from typing import Any
 
 from ..cli import gate_repair
-from ..cli.receipt_sanitize import sanitize_note
+from ..cli.receipt_sanitize import sanitize_model_name, sanitize_note
 from ..gate_audit import trust_rows
 from ..gate_contexts import context_label, latest_by_context
 from ..gate_ledger import GateLedger
@@ -17,18 +17,24 @@ from .operation_receipts import last_check
 ROW_LIMIT = 4096
 
 
+# The product's own field names that read as a host's: two of a gate row, and one of the readiness report.
+_OWN_FIELDS = frozenset({"dgx_monarch", "dgx_source", "worker_service"})
+
+
 def safe_report(value: Any, depth: int = 0) -> Any:
     """Bound report shape and use the existing disclosure-safe note sanitizer."""
     if depth > 10:
         return "[truncated]"
     if isinstance(value, str):
-        return sanitize_note(value)
+        return sanitize_note(value) if value else value  # an empty field hides nothing
     if value is None or type(value) in {bool, int, float}:
         return value
     if isinstance(value, list):
         return [safe_report(item, depth + 1) for item in value[:ROW_LIMIT]]
     if isinstance(value, dict):
-        return {sanitize_note(str(key)): safe_report(item, depth + 1) for key, item in list(value.items())[:256]}
+        return {key if key in _OWN_FIELDS else sanitize_note(str(key)):
+                sanitize_model_name(item) if key == "model" and item and isinstance(item, str)
+                else safe_report(item, depth + 1) for key, item in list(value.items())[:256]}
     return None
 
 

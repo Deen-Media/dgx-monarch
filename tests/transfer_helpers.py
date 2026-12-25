@@ -10,6 +10,7 @@ import dgx_monarch.transfer as transfer
 from dgx_monarch.mesh_lease import SetupBoundFuture
 from dgx_monarch.rdma_ownership import HandoffRegistry
 from dgx_monarch.transfer import read_latent_result
+from instruction_helpers import is_call
 
 
 @pytest.fixture(autouse=True)
@@ -48,7 +49,7 @@ def _call_instruction_offset(code, attribute, *, successor=False, after=0):
     load = loads[after]
     call = next(
         index for index in range(load + 1, len(instructions))
-        if instructions[index].opname == "CALL")
+        if is_call(instructions[index]))
     return instructions[call + int(successor)].offset
 
 

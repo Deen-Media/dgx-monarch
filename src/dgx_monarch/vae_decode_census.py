@@ -431,7 +431,7 @@ def _census(vae: Any, *, ignore_h3_shadow: Any = None) -> dict[str, str]:
         from .vae_decode_buffers import proof
 
         out["nonpersistent buffers"] = proof(graph.transient)
-    # Interpreter versions explain code differences but do not cause a refusal by themselves.
+    # A Worker on another minor version declines before it compares an entry (vae_decode_pythons.py).
     out[PYTHON] = ".".join(str(part) for part in sys.version_info[:3])
     return out
 

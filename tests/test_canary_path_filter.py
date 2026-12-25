@@ -249,8 +249,13 @@ def test_the_split_decode_job_runs_every_file_about_it_that_needs_comfyui():
 def test_both_canary_jobs_set_up_comfyui_the_same_way():
     jobs = _workflow()["jobs"]
     main, split = jobs["import-against-comfy"], jobs[_VAE_JOB]
-    assert split["strategy"] == main["strategy"] and split["env"] == main["env"]
-    assert split["steps"][:-1] == main["steps"][:len(split["steps"]) - 1]
+    each = {**split["strategy"], "matrix": dict(split["strategy"]["matrix"])}
+    assert each["matrix"].pop("python") == ["3.12"]
+    assert all(more["comfy"] == "release" for more in each["matrix"].pop("include"))  # the other Pythons a decode splits on
+    assert each == main["strategy"] and split["env"] == main["env"]
+    steps = [{**step, "with": {"python-version": "3.12"}} if "setup-python" in step.get("uses", "") else step
+             for step in split["steps"][:-1]]
+    assert steps == main["steps"][:len(steps)]
     assert split["steps"][-2]["name"] == "Install"
 
 

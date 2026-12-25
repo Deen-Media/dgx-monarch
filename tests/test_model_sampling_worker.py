@@ -23,6 +23,7 @@ from dgx_monarch.rdma_ownership import (
     HandoffRegistry,
 )
 from dgx_monarch.transfer import LatentReturn, read_latent_result
+from instruction_helpers import constant_return, is_call
 
 
 class NestedTensor:
@@ -483,7 +484,7 @@ def _call_after(code, attribute, *, last=False):
     start = loads[-1 if last else 0]
     call = next(
         index for index in range(start, len(instructions))
-        if instructions[index].opname == "CALL"
+        if is_call(instructions[index])
     )
     return instructions[call + 1].offset
 
@@ -742,10 +743,7 @@ def test_ack_instruction_boundaries_remain_retryable(boundary):
         )
         target = instructions[store + 1].offset
     else:
-        target = next(
-            instruction.offset for instruction in instructions
-            if instruction.opname == "RETURN_CONST" and instruction.argval == "released"
-        )
+        target = constant_return(instructions, "released").offset
     primary = StopNow(f"ACK {boundary} interrupted")
     _interrupt_instruction(
         code, target, lambda: registry.acknowledge(3, token), primary)

@@ -7,14 +7,17 @@ import hashlib
 import sys
 import types
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from typing import Any
 
-from .vae_decode_capacity import collect_callee_aliases, eval_taint_call, param_keys
-from .vae_decode_code import NoCensus, _Reader
-from .vae_decode_declarations import canonical_safe_callables, is_inplace_attr, is_native_tensor_mutator
+from .vae_decode_capacity import eval_taint_call
+from .vae_decode_code import NoCensus
+from .vae_decode_comprehension import comprehension_cells, is_comprehension
+from .vae_decode_declarations import is_inplace_attr, is_native_tensor_mutator
+from .vae_decode_instructions import MADE_A_CLASS, step
+from .vae_decode_operators import TEXT, operator_calls
 from .vae_decode_stock import buffer_fits as _fits
-from .vae_decode_stock import buffer_index, callable_slot_name, code_has_tensor_write, eval_attr_load, step_stack_op
+from .vae_decode_stock import buffer_index, callable_slot_name, eval_attr_load
 from .vae_decode_taint import (
     _UNK_REF,
     EMPTY_SLOT,
@@ -25,9 +28,6 @@ from .vae_decode_taint import (
     Slot,
     eval_getattr_call,
     merge_stack,
-    non_underscore_mut_spec,
-    passed_calls_mutator,
-    propagate_param_relays,
     resolve_attr,
     resolve_import,
 )
@@ -91,6 +91,19 @@ def proof(entries: list[tuple[int, str, str, Any]]) -> str:
     return digest.hexdigest()
 
 
+# What a handler catches may hold a buffer: an exception carries the values it was made with, the key that was missing,
+# the object without the attribute, a generator's last value and the frames it passed. So it is followed as one.
+_CAUGHT: Slot = (True, None, None, None, None, True)
+
+
+def _is_module_class(slot: Slot, refs: dict[int, Any]) -> bool:
+    """Whether ``slot`` is a class of modules, as in ``torch.nn.Module.half``."""
+    import torch
+
+    held: list[Any] = [refs.get(ref) for ref in slot[4] or ()]
+    return any(issubclass(type(cls), type) and issubclass(cls, torch.nn.Module) for cls in held)
+
+
 def _trace_taint(
     code: types.CodeType, ops: list[dis.Instruction], sources: frozenset[str], *,
     initial_locals: frozenset[str] = frozenset(), initial_containers: frozenset[str] = frozenset(),
@@ -105,13 +118,16 @@ def _trace_taint(
     native_mut_attrs: frozenset[str] = frozenset(), store_attrs: frozenset[str] = frozenset(),
     ho_attrs: Mapping[str, frozenset[int]] | None = None, mut_op_attrs: Mapping[str, frozenset[MutSpec]] | None = None,
     fn_globals: dict[str, Any] | None = None, canonical_builtins: bool = False, fn_args: dict[str, Any] | None = None,
-    allow_quant_linear: bool = False,
+    allow_quant_linear: bool = False, own_operators: frozenset[str] = frozenset(),
+    given_vars: Mapping[str, Slot] | None = None, held: dict[int, Any] | None = None,
 ) -> tuple[bool, set[tuple[str | None, int | str]], bool, bool, bool]:
     """CFG worklist returning ``(mutates, passed_to, returns, stores, returns_c)``."""
     if not ops:
         return False, set(), False, False, False
-    refs: dict[int, Any] = {}
+    refs: dict[int, Any] = {} if held is None else held
     tainted_locals, inplace_locals, container_locals = set(initial_locals), set[str](), set(initial_containers)
+    own_locals = set[str]()  # other names for the module itself
+    methods = bound_methods | inst_methods
     is_code = type(code) is types.CodeType
     if self_local is not None and any(
         (op.opname in ("STORE_FAST", "STORE_FAST_MAYBE_NULL") and op.argval == self_local)
@@ -139,12 +155,28 @@ def _trace_taint(
     def _has_mut(rset: frozenset[int] | None) -> bool:
         return rset is not None and any(rid != _UNK_REF and is_native_tensor_mutator(refs[rid], ro_rope_ids) for rid in rset)
 
+    def _store_var(vs: str, slot: Slot) -> None:
+        if slot[0]:
+            tainted_locals.add(vs)
+            if slot[5]:
+                container_locals.add(vs)
+        if slot[1] == "inplace":
+            inplace_locals.add(vs)
+        if slot[1] in ("self", "own"):
+            own_locals.add(vs)
+        local_names.setdefault(vs, set()).update(slot[2].split(",") if slot[2] is not None else ("?",))
+        local_refs.setdefault(vs, set()).update(slot[4] if slot[4] is not None else (_UNK_REF,))
+
+    cells = comprehension_cells(code) if is_code else frozenset[str]()
+    for vs, given_slot in (given_vars or {}).items():
+        _store_var(vs, given_slot)
+
     def _load_var(vs: str) -> Slot:
         lnames, rraw = local_names.get(vs), local_refs.get(vs)
         lrefs = None if not rraw or rraw == {_UNK_REF} else frozenset(rraw)
         is_imp = vs in inplace_locals or _has_mut(lrefs) or bool(lnames and lnames & native_mut_attrs)
         has_named = bool(lnames and lnames != {"?"})
-        lk = "inplace" if is_imp else "other" if has_named else "self" if vs == self_local else None
+        lk = "inplace" if is_imp else "other" if has_named else "self" if vs == self_local else "own" if vs in own_locals else None
         return (vs in tainted_locals, lk, ",".join(sorted(lnames)) if has_named and lnames is not None else None, None, lrefs, vs in container_locals)
 
     off_to_idx = {op.offset: i for i, op in enumerate(ops)}
@@ -170,7 +202,7 @@ def _trace_taint(
                 work.append(target)
 
     for _ in range(max_outer):
-        before = (len(tainted_locals), len(inplace_locals), len(container_locals),
+        before = (len(tainted_locals), len(inplace_locals), len(container_locals), len(own_locals),
                   sum(len(v) for v in local_names.values()), sum(len(v) for v in local_refs.values()))
         in_state.clear()
         in_state[0], steps = ((), ()), 0
@@ -187,12 +219,19 @@ def _trace_taint(
             stk = list(st_in)
             for entry in exc_entries:
                 if entry.start <= op.offset < entry.end and entry.target in off_to_idx:
-                    pad = max(0, entry.depth - len(stk)) + 1 + int(entry.lasti)
-                    _push(off_to_idx[entry.target], [*stk[:entry.depth], *([EMPTY_SLOT] * pad)], ())
+                    pad = max(0, entry.depth - len(stk)) + int(entry.lasti)
+                    _push(off_to_idx[entry.target], [*stk[:entry.depth], *([EMPTY_SLOT] * pad), _CAUGHT], ())
             nm, av = op.opname, op.argval
             if nm in ("CACHE", "NOP", "EXTENDED_ARG", "RESUME", "PRECALL"):
                 _push(idx + 1, stk, kw_names)
                 continue
+            given = given_c = False
+            if run := operator_calls(nm, op, stk, EMPTY_SLOT, own_operators, refs, methods):
+                passed_to.update(run)
+                ran = {name.removeprefix("c:") for name, _ in run}
+                mutates, stores = mutates or bool(ran & native_mut_attrs), stores or bool(ran & store_attrs or run & param_storers)
+                run = {(name, at) for name, at in run if name.removeprefix("c:") not in TEXT}  # those give a new text
+                given, given_c = bool(run & param_escapers), bool(run & param_c_escapers)
             if nm == "PUSH_NULL":
                 stk.append(NULL_SLOT)
             elif nm == "LOAD_CONST":
@@ -209,20 +248,35 @@ def _trace_taint(
                 if nm == "LOAD_FROM_DICT_OR_DEREF" and stk:
                     stk.pop()
                 stk.extend(_load_var(str(v)) for v in (av if type(av) is tuple else (av,)))
-            elif nm in ("STORE_FAST", "STORE_FAST_MAYBE_NULL", "STORE_FAST_STORE_FAST", "STORE_FAST_LOAD_FAST"):
+            elif nm == "MAKE_FUNCTION" and idx and is_comprehension(body := ops[idx - 1].argval):
+                del stk[max(0, len(stk) - (2 if op.arg else 1)):]  # the code, and the cells that it reads
+                stk.append((any(_load_var(v)[0] for v in body.co_freevars), None, None, None, _reg(body), False))
+            elif nm == "MAKE_FUNCTION" and idx:  # known by its code
+                step(nm, op, stk, EMPTY_SLOT)
+                stk[-1] = (*stk[-1][:4], _reg(ops[idx - 1].argval), stk[-1][5])
+            elif nm == "CALL" and op.arg == 0 and len(stk) >= 2 and len(made := stk[-2][4] or frozenset()) == 1 and is_comprehension(
+                    body := refs.get(min(made))):
+                iterated = stk.pop()
+                stk.pop()
+                b_mut, b_to, b_ret, b_sto, b_ret_c = _trace_taint(
+                    body, list(dis.get_instructions(body)), sources, container_sources=container_sources, known_py=known_py,
+                    param_escapers=param_escapers, param_c_escapers=param_c_escapers, param_storers=param_storers,
+                    anon_storers=anon_storers, bound_methods=bound_methods, inst_methods=inst_methods, bound_globals=bound_globals,
+                    self_local=self_local if self_local in body.co_freevars else None, safe_output_ids=safe_output_ids,
+                    ro_rope_ids=ro_rope_ids, py_under_ids=py_under_ids, traced_fn_ids=traced_fn_ids, native_mut_attrs=native_mut_attrs,
+                    store_attrs=store_attrs, ho_attrs=ho_attrs, mut_op_attrs=mut_op_attrs, fn_globals=fn_globals,
+                    canonical_builtins=canonical_builtins, allow_quant_linear=allow_quant_linear, own_operators=own_operators,
+                    given_vars={".0": iterated, **{v: _load_var(v) for v in body.co_freevars}}, held=refs)
+                mutates, stores = mutates or b_mut, stores or b_sto
+                passed_to.update(b_to)
+                stk.append((b_ret, None, None, None, None, b_ret_c))
+            elif nm in ("STORE_FAST", "STORE_FAST_MAYBE_NULL", "STORE_FAST_STORE_FAST", "STORE_FAST_LOAD_FAST") or (
+                    nm == "STORE_DEREF" and av in cells):
                 targets = (av[0],) if nm == "STORE_FAST_LOAD_FAST" and type(av) is tuple else (
                     av if nm == "STORE_FAST_STORE_FAST" and type(av) is tuple else (av,))
                 for v in targets:
                     if stk:
-                        slot, vs = stk.pop(), str(v)
-                        if slot[0]:
-                            tainted_locals.add(vs)
-                            if slot[5]:
-                                container_locals.add(vs)
-                        if slot[1] == "inplace":
-                            inplace_locals.add(vs)
-                        local_names.setdefault(vs, set()).update(slot[2].split(",") if slot[2] is not None else ("?",))
-                        local_refs.setdefault(vs, set()).update(slot[4] if slot[4] is not None else (_UNK_REF,))
+                        _store_var(str(v), stk.pop())
                 if nm == "STORE_FAST_LOAD_FAST" and type(av) is tuple:
                     stk.append(_load_var(str(av[1])))
             elif nm in ("LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS"):
@@ -255,7 +309,10 @@ def _trace_taint(
                 else:
                     rec_slot = stk.pop() if stk else EMPTY_SLOT
                 rec_t, rec_c = rec_slot[0], rec_slot[5]
-                if rec_t and is_inplace_attr(av):
+                its_own = is_super or rec_slot[1] in ("self", "own") or rec_slot[2] in known_py or (
+                    av in TAINT_OPS.converts and _is_module_class(rec_slot, refs))
+                if (rec_t and (is_inplace_attr(av) or av in TAINT_OPS.shared)) or av in TAINT_OPS.module_only or (
+                        its_own and av in TAINT_OPS.converts):
                     mutates = True
                 push_self = (nm == "LOAD_METHOD") or (
                     nm == "LOAD_ATTR" and sys.version_info >= (3, 12) and op.arg is not None and bool(op.arg & 1))
@@ -278,9 +335,11 @@ def _trace_taint(
                 if nm in ("STORE_SUBSCR", "STORE_SLICE") and stk and stk.pop()[0]:
                     stores = True
             elif nm in ("BINARY_SUBSCR", "BINARY_SLICE"):
+                key_t = any(key[0] for key in stk[-2 if nm == "BINARY_SLICE" else -1:])
                 del stk[max(0, len(stk) - (2 if nm == "BINARY_SLICE" else 1)):]
                 b_slot = stk.pop() if stk else EMPTY_SLOT
-                stk.append((b_slot[0], None, None, None, None, b_slot[5]))
+                kept = key_t and any(issubclass(type(refs.get(rid)), type) for rid in b_slot[4] or ())  # list[x] holds x
+                stk.append((b_slot[0] or kept, None, None, None, None, b_slot[5] or kept))
             elif nm == "BINARY_OP":
                 rhs, lhs = (stk.pop() if stk else EMPTY_SLOT), (stk.pop() if stk else EMPTY_SLOT)
                 is_c = (lhs[0] and lhs[5]) or (rhs[0] and rhs[5])
@@ -344,6 +403,11 @@ def _trace_taint(
                 kraw = stk.pop()[3] if nm == "CALL_KW" and stk else kw_names
                 kw_names, ordered = (), list(reversed([stk.pop() if stk else EMPTY_SLOT for _ in range(int(op.arg or 0))]))
                 top2, top1 = (stk.pop() if stk else EMPTY_SLOT), (stk.pop() if stk else EMPTY_SLOT)
+                called = {name for slot in (top1, top2) if slot[2] for name in slot[2].split(",")}
+                if ("type" in called and op.arg == 3) or "new_class" in called:
+                    raise NoCensus(MADE_A_CLASS)
+                if ops[idx + 1].opname == "POP_TOP" and not called.isdisjoint(TAINT_OPS.converts):
+                    mutates = True  # a tensor would give a new one, so only a module is converted with the result dropped
                 if (ga := eval_getattr_call(top1, top2, ordered, refs, ro_rope_ids, sources, container_sources,
                                             native_mut_attrs, bound_methods, inst_methods)) is not None:
                     mutates = mutates or ga[0]
@@ -357,7 +421,8 @@ def _trace_taint(
                         allow_quant_linear=allow_quant_linear, refs=refs, store_attrs=store_attrs, ho_attrs=ho_attrs, mut_op_attrs=mut_op_attrs)
                     mutates, stores = mutates or c_mut, stores or c_sto
                     passed_to.update(c_slots)
-                    stk.append((res_t, None, None, None, None, res_c))
+                    of_super = "own" if "super" in (top1[2], top2[2]) else None  # Python 3.11 calls it by name
+                    stk.append((res_t, of_super, None, None, None, res_c))
             elif nm == "CALL_FUNCTION_EX":
                 kw_t = stk.pop()[0] if (op.arg and (op.arg & 1) and stk) else False
                 pos_t = stk.pop()[0] if stk else False
@@ -368,133 +433,14 @@ def _trace_taint(
                     mutates = True
                 stk.append((any_t, None, None, None, None, any_t))
             else:
-                step_stack_op(nm, op, stk, EMPTY_SLOT)
+                step(nm, op, stk, EMPTY_SLOT)
+            if given and stk and not nm.startswith(("STORE_", "DELETE_")):  # an own operator method gives back what it got
+                stk[-1] = (True, None, None, None, None, given_c or stk[-1][5])
             _push(idx + 1, stk, kw_names)
-        after = (len(tainted_locals), len(inplace_locals), len(container_locals),
+        after = (len(tainted_locals), len(inplace_locals), len(container_locals), len(own_locals),
                  sum(len(v) for v in local_names.values()), sum(len(v) for v in local_refs.values()))
         if after == before:
             break
     else:
         return True, passed_to, True, True, True
     return mutates, passed_to, returns, stores, returns_c
-
-
-_INFRA_MODULES = frozenset({"comfy.model_management", "comfy.ops", "comfy.utils", "comfy_aimdo"})
-
-
-def check_tensor_state(
-    all_fns: Sequence[types.FunctionType], inactive: set[types.FunctionType], active_inits: Any, dead_methods: Any,
-    g_bufs: frozenset[str], classes: Sequence[type], mod_callees: dict[str, set[type]],
-    reviewed_use: Any, has_mutator: Any, nested: Any,
-) -> frozenset[str]:
-    """Reject in-place mutations or unchecked escapes of registered decoder buffers and parameters."""
-    from .vae_decode_reads import is_container_mutator, is_plain_module, walk_values
-    from .vae_decode_state import _arguments
-
-    safe_ids, ro_rope_ids, py_under_ids = canonical_safe_callables()
-    (fn_aliases, fn_ext_aliases, safe_mod_names, b_methods, i_methods, m_ids, prop_getters,
-     dual_props, b_globals, native_mut_attrs, store_attrs, ho_attrs, mut_op_attrs) = collect_callee_aliases(
-        classes, mod_callees, all_fns, g_bufs, ro_rope_ids, safe_ids)
-    ops_vars = vars(ops_mod) if is_plain_module(ops_mod := sys.modules.get("comfy.ops")) else None
-    t_kw: dict[str, Any] = {
-        "bound_methods": frozenset(b_methods), "inst_methods": frozenset(i_methods), "bound_globals": frozenset(b_globals),
-        "safe_output_ids": safe_ids, "ro_rope_ids": ro_rope_ids, "py_under_ids": py_under_ids,
-        "native_mut_attrs": frozenset(native_mut_attrs), "store_attrs": frozenset(store_attrs),
-        "ho_attrs": ho_attrs, "mut_op_attrs": mut_op_attrs,
-    }
-    def native_mut_chk(v: Any) -> bool:
-        return is_native_tensor_mutator(v, ro_rope_ids) or id(v) in ro_rope_ids
-    cls_has_native_mut = bool(native_mut_attrs) or any(
-        walk_values(list(vars(type)["__dict__"].__get__(c).values()), native_mut_chk) for c in classes)
-    any_writer, anon_mutators, anon_storers = cls_has_native_mut or bool(mut_op_attrs), cls_has_native_mut, False
-    param_mutators, param_escapers, param_c_escapers, param_storers = (set[tuple[str, int | str]]() for _ in range(4))
-    param_jobs, live_codes, traced_ids = list[tuple[Any, ...]](), list[tuple[Any, ...]](), set[int]()
-    for fn in all_fns:
-        fn_mod = str(fn.__globals__.get("__name__", ""))
-        if reviewed_use(fn, fn_mod) or fn in dead_methods or (fn in inactive and fn not in active_inits and fn.__code__.co_name == "__init__"):
-            continue
-        fn_mut, fn_native_mut = has_mutator(fn, is_container_mutator), has_mutator(fn, native_mut_chk)
-        is_infra = fn_mod in _INFRA_MODULES or fn_mod.startswith("comfy_aimdo.")
-        is_torch_mod = (fn_mod.startswith("torch.") and type(sys.modules.get(fn_mod)) is types.ModuleType
-                        and vars(sys.modules[fn_mod]) is fn.__globals__)
-        if not is_infra and not is_torch_mod and fn_native_mut:
-            any_writer = anon_mutators = True
-        elif not is_infra and not is_torch_mod and has_mutator(fn, lambda v: non_underscore_mut_spec(v) is not None):
-            any_writer = True
-        if is_torch_mod and id(fn) in safe_ids:
-            continue
-        traced_ids.add(id(fn))
-        allow_ql = ops_vars is not None and fn.__globals__ is ops_vars and fn.__code__.co_name in ("_try_quantized_linear_input_act", "linear_input_act")
-        cnames, fnames, fargs, cb = fn_aliases.get(id(fn), []), fn_ext_aliases.get(id(fn), []), _arguments(fn), _Reader.canonical_builtins(fn)
-        all_c = [(c, list(dis.get_instructions(c))) for c in nested(fn.__code__)]
-        ops_by_code = dict(all_c)
-        for code, ops in all_c:
-            sub_c = [(sc, ops_by_code[sc]) for sc in nested(code) if sc is not code and sc in ops_by_code]
-            s_loc = code.co_varnames[0] if (code is fn.__code__ and id(fn) in m_ids and code.co_argcount >= 1) else None
-            if not is_infra and not is_torch_mod and (fn_mut or code_has_tensor_write(code, ops)):
-                any_writer = True
-            param_jobs.append((fn, code, ops, sub_c, s_loc, fargs, cb, allow_ql, fn_mut, is_infra, is_torch_mod, cnames, fnames))
-            if not is_torch_mod:
-                live_codes.append((fn, code, ops, s_loc, fargs, cb, allow_ql))
-    known_py, traced_frozen = frozenset(safe_mod_names), frozenset(traced_ids)
-    for _ in range(max(len(param_jobs) + 4, 16)):
-        before = (len(param_mutators), len(param_escapers), len(param_c_escapers), len(param_storers), anon_mutators, anon_storers)
-        esc_f, cesc_f, sto_f = frozenset(param_escapers), frozenset(param_c_escapers), frozenset(param_storers)
-        param_relays: list[tuple[list[tuple[str, int | str]], set[tuple[str | None, int | str]]]] = []
-        for fn, code, ops, sub_c, s_loc, fargs, cb, allow_ql, fn_mut, is_infra, is_torch_mod, cnames, fnames in param_jobs:
-            kw_end = code.co_argcount + code.co_kwonlyargcount
-            n_params = kw_end + bool(code.co_flags & 0x04) + bool(code.co_flags & 0x08)
-            for p_idx, p_name in enumerate(code.co_varnames[:n_params]):
-                pkeys = param_keys(code, p_idx, p_name, cnames if code is fn.__code__ else [],
-                                   is_method=code is fn.__code__ and id(fn) in m_ids, fn_alias_names=fnames if code is fn.__code__ else ())
-                runs = [(pkeys, frozenset((p_name,)) if p_idx >= kw_end else frozenset())]
-                if p_idx < kw_end:
-                    runs.append(([("c:" + k[0], k[1]) for k in pkeys], frozenset((p_name,))))
-                for keys, init_c in runs:
-                    p_kw = dict(initial_locals=frozenset((p_name,)), initial_containers=init_c, known_py=known_py, param_escapers=esc_f,
-                                param_c_escapers=cesc_f, param_storers=sto_f, anon_storers=anon_storers, traced_fn_ids=traced_frozen,
-                                fn_globals=fn.__globals__, canonical_builtins=cb, fn_args=fargs, allow_quant_linear=allow_ql, **t_kw)
-                    r_mut, r_to, r_ret, r_sto, r_ret_c = _trace_taint(code, ops, frozenset(), self_local=s_loc, **p_kw)
-                    for sc, so in sub_c:
-                        if p_name in sc.co_freevars:
-                            sm, st, sr, ss, src = _trace_taint(sc, so, frozenset(), self_local=None, **p_kw)
-                            r_mut, r_ret, r_sto, r_ret_c = r_mut or sm, r_ret or sr, r_sto or ss, r_ret_c or src
-                            r_to.update(st)
-                    param_escapers.update(keys if r_ret else ())
-                    param_c_escapers.update(keys if r_ret_c else ())
-                    if r_sto or passed_calls_mutator(r_to, fn.__globals__, param_storers, anon_storers):
-                        param_storers.update(keys)
-                        anon_storers = anon_storers or (not is_infra and not is_torch_mod)
-                    if fn_mut or r_mut or passed_calls_mutator(r_to, fn.__globals__, param_mutators, anon_mutators):
-                        param_mutators.update(keys)
-                        anon_mutators = anon_mutators or (not is_infra and not is_torch_mod)
-                    param_relays.append((keys, r_to)) if r_to else None
-        propagate_param_relays(param_relays, param_mutators, param_storers, anon_mutators, anon_storers)
-        if (len(param_mutators), len(param_escapers), len(param_c_escapers), len(param_storers), anon_mutators, anon_storers) == before:
-            break
-    else:
-        raise NoCensus("the decoder has an unverified buffer use")
-    esc_frozen, cesc_frozen, sto_frozen = frozenset(param_escapers), frozenset(param_c_escapers), frozenset(param_storers)
-    sources, c_sources = set(g_bufs) | TAINT_OPS.accessors, set[str]()
-    while True:
-        src_frozen, csrc_frozen, added = frozenset(sources), frozenset(c_sources), False
-        for fn, code, ops, s_loc, fargs, cb, allow_ql in live_codes:
-            if not src_frozen.intersection(code.co_names):
-                continue
-            mutates, passed_to, returns, stores, returns_c = _trace_taint(
-                code, ops, src_frozen, container_sources=csrc_frozen, known_py=known_py, param_escapers=esc_frozen,
-                param_c_escapers=cesc_frozen, param_storers=sto_frozen, anon_storers=anon_storers, traced_fn_ids=traced_frozen,
-                self_local=s_loc, fn_globals=fn.__globals__, canonical_builtins=cb, fn_args=fargs, allow_quant_linear=allow_ql, **t_kw)
-            prop_names = prop_getters.get(id(fn)) if code is fn.__code__ else None
-            if (mutates or ((stores or passed_calls_mutator(passed_to, fn.__globals__, param_storers, anon_storers)
-                             or (returns and prop_names is None)) and any_writer)
-                    or passed_calls_mutator(passed_to, fn.__globals__, param_mutators, anon_mutators)):
-                raise NoCensus("the decoder has an unverified buffer use")
-            ret_props = prop_names if prop_names is not None else (dual_props.get(id(fn)) if code is fn.__code__ else None)
-            if returns and ret_props and (not ret_props <= sources or (returns_c and not ret_props <= c_sources)):
-                sources.update(ret_props)
-                c_sources.update(ret_props if returns_c else ())
-                added = True
-        if not added:
-            break
-    return frozenset(sources - TAINT_OPS.accessors)

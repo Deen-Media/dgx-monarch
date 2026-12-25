@@ -71,6 +71,12 @@ _CONTAINER_BUILTIN_IDS = frozenset(
 TAINT_OPS = types.SimpleNamespace(
     accessors=frozenset({"get_buffer", "buffers", "named_buffers", "get_parameter", "parameters", "named_parameters", "state_dict"}),
     meta=frozenset({"dtype", "device", "shape", "ndim", "numel", "size", "item", "is_cuda", "is_floating_point"}),
+    # NumPy's view of a tensor shares its memory, and its methods that write have no mark in their names.
+    shared=frozenset({"numpy", "__array__", "__array_interface__", "__dlpack__"}),
+    # On a module these change its own tensors or settings; a tensor gives a new one.
+    converts=frozenset({"to", "type", "float", "double", "half", "bfloat16", "cuda", "cpu", "train", "eval", "to_empty", "share_memory", "apply"}),
+    # Only a module has these, so they need no look at whose they are.
+    module_only=frozenset({"train", "eval", "to_empty", "share_memory"}),
     partial_inplace=frozenset({"rms_rope_", "rms_rope_split_half_", "linear_input_act_"}),
     pure_methods=frozenset({
         "view", "reshape", "to", "expand", "squeeze", "unsqueeze", "float", "half", "bfloat16", "double", "int", "long",
@@ -142,15 +148,40 @@ def ho_cb_pos(raw: Any, safe_ids: frozenset[int]) -> int | None:
     return None
 
 
+def _library_mut_def(v: Any) -> tuple[Any, MutSpec] | None:
+    """What a library function writes to by its own signature: ``out``, or its input when ``inplace`` is set. Any NumPy
+    function may write to what it is given, since an array shares the memory of the tensor it comes from."""
+    kind = type(v)
+    module = (v.__module__ if kind is types.FunctionType or kind is types.BuiltinFunctionType
+              else vars(type)["__module__"].__get__(v if issubclass(kind, type) else kind))
+    package = module.partition(".")[0] if type(module) is str else ""
+    if package == "numpy":
+        return None, ("", -1, (), False, None, ())
+    if kind is not types.FunctionType or package not in ("torch", "einops", "comfy_kitchen"):
+        return None
+    names = v.__code__.co_varnames[:v.__code__.co_argcount]
+    if "inplace" in names:
+        return False, ("inplace", names.index("inplace"), FALSE_CONST, True, None, ())
+    if "out" in names:
+        return None, ("out", -1, (), False, (names.index("out"),), ("out",))
+    # Its own code names a write, as ``vector_to_parameters`` does.
+    return (None, ("", -1, (), False, None, ())) if package == "torch" and any(map(is_inplace_attr, v.__code__.co_names)) else None
+
+
 def non_underscore_mut_spec(raw: Any) -> MutSpec | None:
-    """Return conditional mutation spec for non-underscore torch mutators, adjusted for partial chains."""
+    """Return conditional mutation spec for non-underscore library mutators, adjusted for partial chains."""
     v, p_args, p_kw = _unwrap_partial_chain(raw)
-    for mod_name, attr, safe_raw, spec in _COND_MUT_DEFS:
-        mod = sys.modules.get(mod_name)
-        if is_plain_module(mod) and (target := vars(mod).get(attr)) is not None and v is target:
+    found = [(vars(mod).get(attr), safe_raw, spec) for mod_name, attr, safe_raw, spec in _COND_MUT_DEFS
+             if is_plain_module(mod := sys.modules.get(mod_name))]
+    if (own := _library_mut_def(v)) is not None:
+        found.append((v, *own))
+    for target, safe_raw, spec in found:
+        if target is not None and v is target:
             flag_kw, flag_pos, safe_val, default_safe, target_pos, target_kws = spec
             n_p = len(p_args)
-            if (flag_kw in p_kw and p_kw[flag_kw] is not safe_raw) or (n_p > flag_pos and p_args[flag_pos] is not safe_raw):
+            if flag_pos < 0:
+                adj_pos, adj_def = -1, False
+            elif (flag_kw in p_kw and p_kw[flag_kw] is not safe_raw) or (n_p > flag_pos and p_args[flag_pos] is not safe_raw):
                 adj_pos, adj_def = -1, False
             elif flag_kw in p_kw or n_p > flag_pos:
                 adj_pos, adj_def = (1 << 20), True

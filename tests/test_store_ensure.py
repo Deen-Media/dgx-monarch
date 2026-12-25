@@ -15,6 +15,7 @@ import pytest
 
 from dgx_monarch.actor import model_store as ms
 from dgx_monarch.constants import TRANSITION_REUSE
+from instruction_helpers import stores_local
 from slab_lifetime_helpers import reset_slab_lifetime
 from store_ensure_helpers import (
     STACK,
@@ -351,7 +352,7 @@ def test_post_load_recovery_interrupt_retains_transaction_until_unload(
         instruction for instruction in dis.get_instructions(code)
         if instruction.opname == "LOAD_ATTR" and instruction.argval == "cleanup"
     )
-    assert (primary_target.opname, primary_target.argval) == ("STORE_FAST", "base")
+    assert stores_local(primary_target, "base")
     primary = LoadAbort("Comfy load return interrupted")
     recovery = RecoveryAbort("failed-load recovery interrupted")
 

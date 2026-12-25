@@ -28,6 +28,7 @@ from dgx_monarch.adapters.detect import FsdpLaunchQuantProof, detect_quant_from_
 from dgx_monarch.adapters.fsdp import WAN_FP32_INGRESS_PROFILE, fsdp_precision_profile_is_admitted
 from dgx_monarch.adapters.fsdp_islands import ALL_FP16_PROFILE, FP32_ISLANDS_PROFILE
 from dgx_monarch.safetensors_header import SafetensorsFileIdentity
+from instruction_helpers import is_call, stores_local
 from slab_lifetime_helpers import reset_slab_lifetime
 
 _FSDP_IDENTITY = SafetensorsFileIdentity(1, 2, 3, 4, 5)
@@ -42,7 +43,7 @@ def _instruction_after_named_call(code, name):
     )
     call_index = next(
         index for index in range(load_index + 1, len(instructions))
-        if instructions[index].opname == "CALL"
+        if is_call(instructions[index])
     )
     return instructions[call_index + 1]
 
@@ -720,14 +721,14 @@ def test_fsdp_pin_requires_linux_proc_fd_before_open_or_alias_creation(
 
 @pytest.mark.skipif(not hasattr(sys, "monitoring"), reason="requires Python 3.12")
 @pytest.mark.parametrize(
-    ("boundary", "expected_target"),
-    [("open", "STORE_FAST"), ("TemporaryDirectory", "STORE_FAST")],
+    ("boundary", "stored"),
+    [("open", "file_owner"), ("TemporaryDirectory", "directory_owner")],
 )
 def test_fsdp_pin_finalizable_acquisition_survives_call_store_interrupt(
     monkeypatch,
     tmp_path,
     boundary,
-    expected_target,
+    stored,
 ):
     from dgx_monarch.actor import fsdp_checkpoint_pin, store_detect
 
@@ -744,7 +745,7 @@ def test_fsdp_pin_finalizable_acquisition_survives_call_store_interrupt(
     monkeypatch.setattr(fsdp_checkpoint_pin, "_PIN_POISON_OWNERS", [])
     target = _instruction_after_named_call(
         fsdp_checkpoint_pin.pin_fsdp_checkpoint.__code__, boundary)
-    assert target.opname == expected_target
+    assert stores_local(target, stored)
     before = _fds_for_path(checkpoint)
     primary = PinAbort(f"{boundary} return interrupted")
 

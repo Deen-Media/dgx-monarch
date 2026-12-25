@@ -617,6 +617,9 @@ def test_usp_refuses_a_latent_with_several_targets_before_sequence_building():
         fake._forward(torch.empty(1, 64, 3, 2, 2), torch.zeros(1), torch.empty(1, 1, 1),
                       transformer_options=usp_options({}, object()))
     assert parse_leading_refusal_tag(str(error.value)).refusal_class is RefusalClass.PHYSICS
+    # test_several_images_in_one_latent_render_as_on_one_gpu holds this against ComfyUI's model.
+    assert str(error.value).endswith(
+        "At a CFG above 1, topology 'cfg2' also takes several images in one latent.")
     assert calls == []
 
 

@@ -26,6 +26,7 @@ from dgx_monarch.adapters.boogu import BooguAdapter
 from dgx_monarch.adapters.boogu_ulysses import double_block_options
 from dgx_monarch.adapters.stock_attention import default_attention_override
 from pad_rows_comfy_helpers import grant_ring_pad_waiver
+from rank_thread_helpers import take_torch_thread_count
 from test_flux_pad_exclusion import (
     _CONTEXT,
     _LOCAL,
@@ -226,6 +227,7 @@ def drive(monkeypatch, text_rows, grid, refs=(), *, world, pure_ulysses, batch=1
     errors: list = [None] * world
 
     def body(rank):
+        take_torch_thread_count()
         try:
             _LOCAL.rank = rank
             outputs[rank] = models[rank].forward(

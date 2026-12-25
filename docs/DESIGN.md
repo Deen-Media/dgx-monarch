@@ -2271,6 +2271,55 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   and values within depth and size limits. A directly referenced torch
   function can change the census even when its name stays the same.
 
+  The census reads the instructions that Python compiled the code to, and
+  each minor version of Python compiles to other ones. So a decode splits on
+  Python 3.11 and 3.12 only: `vae_decode_pythons.PROVEN` lists the versions on
+  which every case of this check is proven. The driver asks that list before it
+  looks for a mesh, and a Worker before it loads the VAE. On any other
+  version, one newer than this release included, the decode stays on the
+  driver. A Worker whose minor version is not the driver's declines too.
+
+  A decode may read the decoder's buffers and weights and may neither change
+  nor keep them, or the next unit would find others than on the driver. The
+  census follows them through the instructions (`vae_decode_buffers.py`), and
+  the list of what it can follow is closed (`vae_decode_instructions.py`): an
+  instruction, an argument of one that does many things, or a kind of constant
+  that the list does not name keeps the decode on the driver, and the reason
+  names it. On Python 3.11 a comprehension is a function of its own; the
+  census follows it where it stands (`vae_decode_comprehension.py`), so it
+  finds there what it finds on 3.12. What can carry a buffer out of sight
+  counts as that buffer: a key or a slice made of it, and any exception that a
+  handler of the decoder catches, since an exception holds the values it was
+  raised with. A method of the decoder's own classes that Python runs for an
+  operator is given what the operator is given (`vae_decode_operators.py`),
+  also where the code calls it by its name. Many ways lead to a method that
+  writes an object as a text, so any call that is given a buffer counts as one
+  that runs such a method. A decoder that makes a class while it runs, with a
+  `class` statement or a call of `type`, keeps the decode on the driver,
+  because the census cannot read the methods of such a class before. A
+  library's write is known by what the call is named or given: torch's
+  trailing underscore, also in the code of a Python function of torch, an
+  `inplace` or `out` by name or by position, any call of NumPy, whose arrays
+  share the memory of the tensor they come from, and a function of the decoder
+  that writes and is handed over beside a buffer. A decoder that moves or
+  converts itself, as `self.to(...)` does, is refused too, and so is one that
+  calls `eval`, `train`, `to_empty` or `share_memory`, which only a module
+  has. `half`, `to` and the like give a new tensor when a tensor is asked. So
+  the census minds them on the module itself, through `super()`, on a child
+  that the code also calls, and wherever the result is dropped, which would do
+  nothing to a tensor; `apply` counts there too.
+  `tests/test_vae_decode_small_decoders.py` holds a few lines of Python for
+  each of these cases, runs each, and compares what the run changed with what
+  the census said.
+
+  By design the census does not see four kinds of write. A function of a
+  library that has none of these marks is taken to read only, unless it is one
+  of the few of torch that are known to write. A child module that is
+  converted and kept, as in `block = block.half()`, is taken for a tensor. A
+  class that is made by a call of the type of another class is read by the
+  names of its methods, and a lambda has none. And a write from outside the
+  decoder's code, by another thread or process, leaves no trace in it.
+
   A function from outside ComfyUI, torch and the few libraries the census
   trusts is never compared: it keeps the decode on the driver
   (`vae_decode_outside.refuse`). A custom node can put one over a layer's
@@ -6359,6 +6408,16 @@ dgx-monarch/
 │   ├── vae_decode_attention.py # where a decoder binds its attention, and
 │   │                          #   which functions may be shared (stdlib leaf)
 │   ├── vae_decode_compare.py  # where two censuses differ (stdlib leaf)
+│   ├── vae_decode_pythons.py  # the Python versions a decode splits on
+│   │                          #   (stdlib leaf)
+│   ├── vae_decode_instructions.py # the closed list of Python instructions the
+│   │                          #   census can follow (stdlib leaf)
+│   ├── vae_decode_comprehension.py # a comprehension on Python 3.11, followed
+│   │                          #   where it stands (stdlib leaf)
+│   ├── vae_decode_operators.py # the methods Python runs for an operator
+│   │                          #   (stdlib leaf)
+│   ├── vae_decode_writes.py   # whether a decoder changes or keeps a buffer or
+│   │                          #   a weight of its own (stdlib leaf)
 │   ├── vae_decode_instance.py # a decoder object's own attributes, read without
 │   │                          #   running its code (stdlib leaf)
 │   ├── vae_decode_process.py  # memory and transfer settings that only one of

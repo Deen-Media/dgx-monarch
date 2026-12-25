@@ -20,6 +20,7 @@ import torch
 from checkout_dir_helpers import comfy_dir_configured, optional_comfy_dir
 from dgx_monarch.adapters.cfg_pad_rows import TEXT_ROWS
 from module_location_helpers import from_checkout
+from rank_thread_helpers import take_torch_thread_count
 
 
 def _comfy_dir() -> Path | None:
@@ -145,6 +146,7 @@ def _run_ranks(target, collective: _SimulatedUSP) -> None:
     errors: dict[int, BaseException] = {}
 
     def body(rank: int) -> None:
+        take_torch_thread_count()
         try:
             target(rank)
         except BaseException as exc:  # re-raised below, after the join

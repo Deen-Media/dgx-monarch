@@ -59,6 +59,7 @@ from dgx_monarch.adapters.moss_image_seams import is_identity_block_patch, vet_b
 from dgx_monarch.adapters.stock_attention import default_attention_override
 from dgx_monarch.refusal import RefusalClass, parse_leading_refusal_tag
 from module_location_helpers import from_checkout
+from rank_thread_helpers import take_torch_thread_count
 from test_flux3_comfy_exactness import _plain, _same, _StockKernelHarness
 from test_flux_pad_exclusion import _LOCAL, _install_stubs, _rank
 
@@ -171,6 +172,7 @@ def _sharded(monkeypatch, model, inputs, options, kernel, *, world=WORLD, ring_w
     errors: list = [None] * world
 
     def body(rank):
+        take_torch_thread_count()
         try:
             _LOCAL.rank = rank
             with torch.no_grad():

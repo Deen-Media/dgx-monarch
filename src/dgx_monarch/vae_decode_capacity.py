@@ -10,6 +10,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .vae_decode_code import NoCensus, _Reader, unwrapped
+from .vae_decode_comprehension import comprehension_cells
 from .vae_decode_declarations import is_inplace_attr, is_native_tensor_mutator
 from .vae_decode_reads import is_plain_module, reviewed_use
 from .vae_decode_stock import is_store_callable
@@ -245,13 +246,14 @@ def param_keys(
     return keys
 
 
-def _is_isinstance_arg2(ns: dict[str, Any], ops: list[dis.Instruction], i: int, j: int) -> bool:
+def _is_isinstance_arg2(ns: dict[str, Any], ops: list[dis.Instruction], i: int, j: int, cells: frozenset[str]) -> bool:
     if "isinstance" in ns or j + 1 >= len(ops) or ops[j + 1].opname != "CALL" or ops[j + 1].arg != 2:
         return False
     for k in range(i - 1, max(-1, i - 8), -1):
         if ops[k].opname in ("LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS") and ops[k].argval == "isinstance":
             return True
-        if ops[k].opname not in ("LOAD_FAST", "LOAD_FAST_BORROW", "LOAD_FAST_CHECK", "LOAD_ATTR", "BINARY_SUBSCR", "LOAD_CONST"):
+        if (ops[k].opname not in ("LOAD_FAST", "LOAD_FAST_BORROW", "LOAD_FAST_CHECK", "LOAD_ATTR", "BINARY_SUBSCR", "LOAD_CONST")
+                and not (ops[k].opname == "LOAD_DEREF" and ops[k].argval in cells)):
             return False
     return False
 
@@ -275,12 +277,18 @@ def _passed_owner_attrs(all_fns: Sequence[types.FunctionType]) -> set[str]:
                         j += 1
                         v = (vars(v).get(ops[j].argval) if is_plain_module(v)
                              else mro_member(v, ops[j].argval) if issubclass(type(v), type) else None)
-                    if (is_plain_module(v) or issubclass(type(v), type)) and not _is_isinstance_arg2(ns, ops, i, j):
+                    if (is_plain_module(v) or issubclass(type(v), type)) and not _is_isinstance_arg2(ns, ops, i, j, comprehension_cells(code)):
                         attrs.update(vars(v).keys() if is_plain_module(v) else (k for b in vars(type)["__mro__"].__get__(v) for k in vars(type)["__dict__"].__get__(b)))
                     i = j + 1
                     continue
                 i += 1
     return attrs
+
+
+def _constructors(cls: Any) -> list[types.FunctionType]:
+    """The Python functions that a call of ``cls`` hands its arguments to. Python keeps ``__new__`` as a staticmethod."""
+    found = [mro_member(cls, "__init__"), mro_member(cls, "__new__")]
+    return [fn for fn in (f.__func__ if type(f) is staticmethod else f for f in found) if type(fn) is types.FunctionType]
 
 
 def collect_callee_aliases(
@@ -324,12 +332,11 @@ def collect_callee_aliases(
                 if type(inner) is types.FunctionType and id(inner) in all_fn_ids and (name != inner.__code__.co_name or shift):
                     fn_ext_aliases.setdefault(id(inner), []).append((name, shift))
                 elif issubclass(type(inner), type):
-                    for dunder in ("__init__", "__new__"):
-                        if type(mem := mro_member(inner, dunder)) is types.FunctionType and id(mem) in all_fn_ids:
+                    for mem in _constructors(inner):
+                        if id(mem) in all_fn_ids:
                             aliases.setdefault(id(mem), []).append(name)
-        for dunder in ("__init__", "__new__"):
-            if type(member := mro_member(cls, dunder)) is types.FunctionType:
-                aliases.setdefault(id(member), []).append(cls.__name__)
+        for member in _constructors(cls):
+            aliases.setdefault(id(member), []).append(cls.__name__)
     global_fn_ids, free_fn_names, bound_globals, seen_ns = set(), set(), set(), set()
     for fn in all_fns:
         if id(fn) not in class_fn_ids:
@@ -349,8 +356,8 @@ def collect_callee_aliases(
                 if type(v) is types.FunctionType and id(v) in all_fn_ids and (k != v.__code__.co_name or shift):
                     fn_ext_aliases.setdefault(id(v), []).append((k, shift))
                 elif issubclass(type(v), type):
-                    for dunder in ("__init__", "__new__"):
-                        if type(mem := mro_member(v, dunder)) is types.FunctionType and id(mem) in all_fn_ids:
+                    for mem in _constructors(v):
+                        if id(mem) in all_fn_ids:
                             aliases.setdefault(id(mem), []).append(k)
     prop_getters = {fid: names for fid, names in raw_props.items() if fid not in class_fn_ids and fid not in global_fn_ids}
     dual_props = {fid: names for fid, names in raw_props.items() if fid in class_fn_ids or fid in global_fn_ids}
@@ -383,6 +390,7 @@ def check_async_and_dispatch(
     """Reject coroutine or async-generator code and custom torch dispatch hooks on non-library classes."""
     from .vae_decode_classes import _LIBRARY_CLASSES, is_canonical_outside
     from .vae_decode_code import canonical
+    from .vae_decode_instructions import refuse_a_class_made_here
 
     for fn in all_fns:
         for code in nested(fn.__code__):
@@ -391,6 +399,9 @@ def check_async_and_dispatch(
             if (code.co_name in _TORCH_DISPATCH_HOOKS or any(h in code.co_names for h in _TORCH_DISPATCH_HOOKS)
                     or any(type(c) is str and c in _TORCH_DISPATCH_HOOKS for c in code.co_consts)):
                 raise NoCensus("the decoder defines a custom torch dispatch hook")
+    for fn in all_fns:
+        for code in nested(fn.__code__):
+            refuse_a_class_made_here(code)
     for cls in all_classes:
         if is_canonical_outside(cls) or canonical(cls, _LIBRARY_CLASSES):
             continue

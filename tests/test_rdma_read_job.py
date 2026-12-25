@@ -14,6 +14,7 @@ import dgx_monarch.transfer as transfer
 from dgx_monarch.mesh_lease import SetupBoundFuture
 from dgx_monarch.rdma_ownership import HandoffRegistry
 from dgx_monarch.transfer import read_latent_result
+from instruction_helpers import is_call, loads_local
 from transfer_helpers import (  # noqa: F401  # autouse fixture import.
     _call_instruction_offset,
     _FakeRDMABuffer,
@@ -679,7 +680,7 @@ def test_prepare_call_boundaries_use_unread_settlement(seam):
         and instruction.argval == needle)
     call = next(
         index for index in range(load + 1, len(instructions))
-        if instructions[index].opname == "CALL")
+        if is_call(instructions[index]))
     if seam == "begin-read":
         assert instructions[call + 1].opname == "POP_TOP"
         target = instructions[call + 2].offset
@@ -794,7 +795,7 @@ def test_normal_run_thread_finally_boundaries_deliver_and_unroot(successor):
         and instruction.argval == "run_once")
     call = next(
         index for index in range(load + 1, len(instructions))
-        if instructions[index].opname == "CALL")
+        if is_call(instructions[index]))
     assert instructions[call + 1].opname == "POP_TOP"
     target = instructions[call + successor].offset
     boundary = StopNow(f"run-thread continuation {successor} interrupted")
@@ -841,7 +842,7 @@ def test_run_thread_first_protected_opcode_claims_unread_recovery():
         index for index, instruction in enumerate(instructions)
         if instruction.opname in {"LOAD_ATTR", "LOAD_METHOD"}
         and instruction.argval == "run_once")
-    assert instructions[load - 1].opname == "LOAD_FAST"
+    assert loads_local(instructions[load - 1], "self")
     target = instructions[load - 1].offset
     boundary = StopNow("run-thread entry interrupted")
     baseline = rdma_read_job.pending_job_count()
@@ -889,7 +890,7 @@ def test_claim_call_return_interruption_has_one_unread_winner():
         and instruction.argval == "_resolve_claim")
     call = next(
         index for index in range(load + 1, len(instructions))
-        if instructions[index].opname == "CALL")
+        if is_call(instructions[index]))
     target = instructions[call + 1].offset
     boundary = StopNow("claim return interrupted")
     monitoring = sys.monitoring
@@ -1004,7 +1005,7 @@ def test_finish_call_return_interruption_adopts_durable_outcome_once():
         and instruction.argval == "_finish_winner")
     call = next(
         index for index in range(load + 1, len(instructions))
-        if instructions[index].opname == "CALL")
+        if is_call(instructions[index]))
     target = instructions[call + 1].offset
     boundary = StopNow("finish return interrupted")
     monitoring = sys.monitoring

@@ -13,6 +13,7 @@ import pytest
 from dgx_monarch.actor import model_store as ms
 from dgx_monarch.actor.model_store import ModelStore
 from dgx_monarch.actor.store_detect import LivePrecisionEvidence
+from instruction_helpers import is_call
 from slab_lifetime_helpers import reset_slab_lifetime
 
 STACK = [{"name": "a.safetensors", "strength": 1.0}]
@@ -92,7 +93,7 @@ def _target_after_named_call(code, name, *, latest_source=False):
     )
     call_index = next(
         index for index in range(load_index + 1, len(instructions))
-        if instructions[index].opname == "CALL"
+        if is_call(instructions[index])
     )
     return instructions[call_index + 1]
 

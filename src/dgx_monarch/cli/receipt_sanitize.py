@@ -46,13 +46,28 @@ _EXCEPTION_REPR = re.compile(
     r"\b[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Failure)\s*\([^)]*\)"
 )
 _IP_CANDIDATE = re.compile(
-    r"(?<![0-9A-Fa-f:.])(?:\d{1,3}(?:\.\d{1,3}){3}|"
-    r"[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,}"
-    r"(?:%[A-Za-z0-9_.-]+)?)(?![0-9A-Fa-f:.])"
+    # An IPv4 address may stand before a port, a colon or the end of a sentence, and after a colon or an ellipsis.
+    r"(?<!\d)(?<!\d\.)\d{1,3}(?:\.\d{1,3}){3}(?!\d|\.\d)|"
+    r"(?<![0-9A-Fa-f:.])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,}"
+    r"(?:%[A-Za-z0-9_.-]+)?(?![0-9A-Fa-f:.])"
 )
 _SAFE_DOTTED = frozenset({
     "dgx_monarch.cli", "torch.bfloat16", "torch.float16", "torch.float32", "torch.nn",
 })
+# No country or generic domain has one of these names, so a file's name keeps every dot in it, as a version has.
+_FILE_SUFFIXES = frozenset({
+    "bin", "ckpt", "csv", "gguf", "json", "log", "pth", "safetensors", "sft", "toml", "txt", "yaml", "yml",
+})
+# Only a model's file ends so, and its name may read as anything. A log or a report can carry a host's whole name.
+_MODEL_ONLY_SUFFIXES = frozenset({"ckpt", "gguf", "pth", "safetensors", "sft"})
+# Two countries' domains: only a name of exactly two parts reads as a file. pt is a third: only a field that
+# holds a model shows it.
+_FILE_SUFFIXES_THAT_ARE_DOMAINS = frozenset({"md", "py"})
+_MODEL_SUFFIXES = (".safetensors", ".sft", ".gguf", ".ckpt", ".pt", ".pth", ".bin")
+# An error type and its refusal class, as a gate row records them ("ActorError/class-C"), have a path's shape.
+_REFUSAL_CLASS = re.compile(r"[A-Za-z_][A-Za-z0-9_]*/(?:class-[CKPU]|untagged)")
+_HOST_PREFIXES = ("dgx", "host", "node", "spark", "worker")
+_IPV4_INSIDE = re.compile(r"(?<!\d)\d{1,3}(?:\.\d{1,3}){3}(?!\d)")
 
 
 def _is_safe_dotted(candidate: str) -> bool:
@@ -62,29 +77,44 @@ def _is_safe_dotted(candidate: str) -> bool:
 def _redact_ip(match: re.Match[str]) -> str:
     candidate = match.group(0)
     try:
-        ipaddress.ip_address(candidate.split("%", 1)[0])
+        address = ipaddress.ip_address(candidate.split("%", 1)[0])
     except ValueError:
         return candidate
+    if address.version == 4 and (address.is_loopback or address.is_unspecified):
+        return candidate  # every host has these, so they name none
     return "[network identity redacted]"
+
+
+def _names_file(match: re.Match[str], labels: list[str]) -> bool:
+    """Whether a dotted name is a file's: its ending is a file's and no part of it reads as a host's name."""
+    if any(label.startswith(_HOST_PREFIXES) for label in labels):
+        return False
+    if len(labels) == 2:
+        return labels[-1] in _FILE_SUFFIXES or labels[-1] in _FILE_SUFFIXES_THAT_ARE_DOMAINS
+    # What stands before any other ending is judged on its own, also with a date or a number after the host's name.
+    # A model file's index keeps any name too.
+    stem = match.group(0).lower().rpartition(".")[0]
+    if (labels[-1] not in _MODEL_ONLY_SUFFIXES and not stem.endswith(".safetensors.index")
+            and _FQDN.search(stem)):
+        return False
+    # The match can begin or end inside a longer word, so an address or a further part may stand just outside it.
+    start = re.search(r"[\w.-]*\Z", match.string[:match.start()])
+    whole = (start.group(0) if start else "") + match.group(0)
+    return (labels[-1] in _FILE_SUFFIXES and not _IPV4_INSIDE.search(whole)
+            and not re.match(r"[\w-]", match.string[match.end():]))
 
 
 def _redact_fqdn(match: re.Match[str]) -> str:
     """Preserve explicit file-like tokens while redacting arbitrary hosts."""
     candidate = match.group(0)
-    labels = candidate.lower().split(".")
-    benign_file_suffixes = {
-        "csv", "json", "log", "md", "py", "safetensors", "toml", "txt", "yaml", "yml",
-    }
-    host_prefixes = ("dgx", "host", "node", "spark", "worker")
-    if _is_safe_dotted(candidate):
-        return candidate
-    if (
-        len(labels) == 2
-        and labels[-1] in benign_file_suffixes
-        and not labels[0].startswith(host_prefixes)
-    ):
+    if _is_safe_dotted(candidate) or _names_file(match, candidate.lower().split(".")):
         return candidate
     return "[network identity redacted]"
+
+
+def _redact_relative_path(match: re.Match[str]) -> str:
+    candidate = match.group(0)
+    return candidate if _REFUSAL_CLASS.fullmatch(candidate) else "[path redacted]"
 
 
 def _redact_hostlike(match: re.Match[str]) -> str:
@@ -105,7 +135,7 @@ def sanitize_note(value: str) -> str:
     text = _KEYED_HOST.sub("[network identity redacted]", text)
     text = _IP_CANDIDATE.sub(_redact_ip, text)
     text = _ABSOLUTE_PATH.sub("[path redacted]", text)
-    text = _RELATIVE_PATH.sub("[path redacted]", text)
+    text = _RELATIVE_PATH.sub(_redact_relative_path, text)
     text = _FQDN.sub(_redact_fqdn, text)
     text = _HOSTLIKE.sub(_redact_hostlike, text)
     text = _WINDOWS_PATH.sub("[path redacted]", text)
@@ -117,3 +147,33 @@ def sanitize_note(value: str) -> str:
     if len(text) > 240:
         text = f"{text[:227].rstrip()} [truncated]"
     return text
+
+
+def sanitize_model_name(value: str) -> str:
+    """Clean a field that holds a model file's name by definition, so a subfolder and a word such as node- stay.
+
+    An absolute path keeps its last part at most. A value that is no plain file name is cleaned as a note is.
+    """
+    folder, slash, name = value.rpartition("/")
+    if value.startswith(("/", "~")):
+        shown = sanitize_note(name)
+        return f"[path redacted]/{name}" if shown == name and _is_model_file(name) else sanitize_note(value)
+    if len(value) > 240 or _ABSOLUTE_PATH.search(value) or not _is_model_file(name):
+        return sanitize_note(value)
+    if slash and not all(map(_is_model_folder, folder.split("/"))):
+        return sanitize_note(value)
+    return value
+
+
+def _is_model_file(name: str) -> bool:
+    return name.lower().endswith(_MODEL_SUFFIXES) and _is_plain_name(name)
+
+
+def _is_model_folder(name: str) -> bool:
+    return _FQDN.search(name) is None and _is_plain_name(name)
+
+
+def _is_plain_name(name: str) -> bool:
+    """One part of a relative path, with no address, secret or assignment in it."""
+    return bool(name.strip(". ")) and len(name) <= 240 and not (
+        re.search(r"[\\:=@\x00-\x1f\x7f]", name) or _IPV4_INSIDE.search(name) or _KNOWN_SECRET.search(name))

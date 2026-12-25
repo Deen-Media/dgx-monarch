@@ -265,7 +265,8 @@ class QwenImage21Adapter(Adapter):
                     RefusalClass.PHYSICS,
                     "qwen_image21 Ulysses splits one target image, and this latent holds "
                     f"{x.shape[2]}. Use targets 1 in the text encode node and queue one "
-                    "prompt for each image.",
+                    "prompt for each image, which Ulysses takes. At a CFG above 1, "
+                    "topology 'cfg2' also takes several images in one latent.",
                 ))
             refs = validate_reference_count(ref_latents)
             B, _C, H, W = x.shape

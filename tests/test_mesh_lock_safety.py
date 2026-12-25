@@ -40,6 +40,7 @@ from dgx_monarch.mesh import (
     mark_defunct_on_supervision_failure,
 )
 from dgx_monarch.mesh_factory import WorkerSpawnError, spawn_worker_fleet
+from instruction_helpers import is_call, loads_local, stores_local
 
 
 class _Done:
@@ -695,15 +696,14 @@ def test_lost_cluster_attach_return_poisons_before_any_same_mode_retry(
     instructions = list(dis.get_instructions(spawn_worker_fleet))
     load_index = next(
         index for index, instruction in enumerate(instructions)
-        if instruction.opname == "LOAD_FAST"
-        and instruction.argval == "attach_cluster"
+        if loads_local(instruction, "attach_cluster")
     )
     call_index = next(
         index for index in range(load_index + 1, len(instructions))
-        if instructions[index].opname == "CALL"
+        if is_call(instructions[index])
     )
     target = instructions[call_index + 1]
-    assert target.opname == "STORE_FAST" and target.argval == "hosts"
+    assert stores_local(target, "hosts")
     interrupted = LostAttachReturn("cluster attach return instruction interrupted")
     monitoring = sys.monitoring
     tool_id = next(index for index in range(6)

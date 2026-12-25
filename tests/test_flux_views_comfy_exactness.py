@@ -52,6 +52,7 @@ from dgx_monarch.adapters import base
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.flux_family import Flux2Adapter, FluxAdapter, LongCatAdapter
 from module_location_helpers import from_checkout
+from rank_thread_helpers import take_torch_thread_count
 from test_flux3_comfy_exactness import _EXACT_GEMM, _same, _StockKernelHarness
 from test_flux_pad_exclusion import _LOCAL, _install_stubs, _rank
 
@@ -289,6 +290,7 @@ def _sharded(monkeypatch, comfy, model, inputs, kwargs, kernel, adapter=Flux2Ada
     errors: list = [None] * WORLD
 
     def body(rank):
+        take_torch_thread_count()
         try:
             _LOCAL.rank = rank
             with torch.no_grad():

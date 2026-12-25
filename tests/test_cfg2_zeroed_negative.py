@@ -42,6 +42,7 @@ from dgx_monarch.adapters import cfg_pad_rows
 from dgx_monarch.adapters import cfg_parallel as cfg_parallel_module
 from dgx_monarch.adapters.krea2 import Krea2Adapter
 from dgx_monarch.adapters.qwen_image21 import QwenImage21Adapter
+from rank_thread_helpers import take_torch_thread_count
 
 KEY = cfg_pad_rows.TEXT_ROWS
 
@@ -359,6 +360,7 @@ class _Pair:
         results, failures = [None, None], []
 
         def one(rank):
+            take_torch_thread_count()
             self.local.rank = rank
             try:
                 with torch.no_grad():

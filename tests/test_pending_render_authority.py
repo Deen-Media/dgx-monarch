@@ -16,6 +16,7 @@ from dgx_monarch.nodes.render_session import (
     RenderSession,
     claim_render_session,
 )
+from instruction_helpers import lines_of
 from render_sessions_helpers import (
     _Progress,
     _ready_real_handle,
@@ -239,7 +240,6 @@ def test_pending_transition_interruption_still_retires_authority(
 
 
 def test_abandon_trace_interruption_retries_every_post_publish_line(monkeypatch):
-    import dis
     import inspect
     import sys
 
@@ -265,17 +265,14 @@ def test_abandon_trace_interruption_retries_every_post_publish_line(monkeypatch)
         if "cancel_cause = cause" in line
     )
     retry_error = {
-        line for _offset, line in dis.findlinestarts(PendingRender._abandon_once.__code__)
+        line for line in lines_of(PendingRender._abandon_once.__code__)
         if retry_error_start <= line <= retry_error_end
     }
     retry_error.add(next(
         start + offset for offset, line in enumerate(source)
         if line.strip() == "cancel_error = None"
     ))
-    targets = sorted({
-        line for _offset, line in dis.findlinestarts(PendingRender._abandon_once.__code__)
-        if cleanup_start <= line <= cleanup_end
-    })
+    targets = [line for line in lines_of(PendingRender._abandon_once.__code__) if cleanup_start <= line <= cleanup_end]
 
     for target in targets:
         handle = SimpleNamespace(
@@ -340,7 +337,6 @@ def test_abandon_trace_interruption_retries_every_post_publish_line(monkeypatch)
 
 
 def test_result_post_start_line_interruption_still_retires_authority(monkeypatch):
-    import dis
     import inspect
     import sys
 
@@ -357,10 +353,7 @@ def test_result_post_start_line_interruption_still_retires_authority(monkeypatch
         start + offset for offset, line in enumerate(source)
         if line.strip() == 'phase = "finish"'
     )
-    targets = sorted({
-        line for _offset, line in dis.findlinestarts(PendingRender.result.__code__)
-        if collect_start <= line < collect_end
-    })
+    targets = [line for line in lines_of(PendingRender.result.__code__) if collect_start <= line < collect_end]
 
     for target in targets:
         handle = SimpleNamespace(

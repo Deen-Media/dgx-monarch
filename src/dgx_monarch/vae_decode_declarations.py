@@ -435,6 +435,7 @@ _UNCOND_MUT_OPS = frozenset({
     "batch_norm_update_stats", "batch_norm_gather_stats", "batch_norm_gather_stats_with_counts",
     "fused_moving_avg_obs_fake_quant", "_fused_moving_avg_obs_fq_helper", "_cummax_helper", "_cummin_helper",
     "_flash_attention_forward_no_dropout_inplace", "_cudnn_attention_forward_no_dropout_inplace",
+    "rrelu_with_noise", "fbgemm_linear_fp16_weight", "fbgemm_linear_fp16_weight_fp32_activation",
 })
 _BUILTIN_SAFE = frozenset({"len", "isinstance", "type", "id", "bool", "int", "float", "str"})
 _TORCH_SAFE = frozenset({"add", "zeros_like", "ones_like", "empty_like", "full_like", "randn_like", "cat", "stack",
@@ -445,7 +446,7 @@ _KITCHEN_RO_ROPE = frozenset({"rms_rope_", "rms_rope_split_half_"})
 _OPS_SAFE = frozenset({"linear_input_act", "linear_input_act_", "_try_quantized_linear_input_act", "_linear_residual", "cast_to_input"})
 
 def is_inplace_attr(name: Any) -> bool:
-    return type(name) is str and ((name.endswith("_") and not name.startswith("_")) or name == "data" or name in _INPLACE_DUNDERS)
+    return type(name) is str and ((name.endswith("_") and not name.endswith("__") and name != "_") or name == "data" or name in _INPLACE_DUNDERS)
 
 def is_native_tensor_mutator(val: Any, ro_rope_ids: frozenset[int] = frozenset()) -> bool:
     """True for native descriptors, builtins, or wrapped aliases that mutate a tensor or container in place."""

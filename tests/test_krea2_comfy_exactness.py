@@ -49,6 +49,7 @@ from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.krea2 import Krea2Adapter
 from gemm_layout_helpers import run_linears_in_single_steps, within_rounding
 from module_location_helpers import from_checkout
+from rank_thread_helpers import take_torch_thread_count
 from test_flux_pad_exclusion import _LOCAL, _Harness, _install_stubs, _rank
 
 WORLD = 2
@@ -208,6 +209,7 @@ def _run(monkeypatch, comfy_krea2, model, args, kwargs, *, pure_ulysses):
     errors: list = [None] * WORLD
 
     def body(rank):
+        take_torch_thread_count()
         try:
             _LOCAL.rank = rank
             with torch.no_grad():

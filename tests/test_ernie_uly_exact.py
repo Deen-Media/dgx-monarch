@@ -21,6 +21,7 @@ from dgx_monarch.adapters import base
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.ernie import ErnieAdapter
 from pad_rows_comfy_helpers import assert_ring_pad_refusal, grant_ring_pad_waiver
+from rank_thread_helpers import take_torch_thread_count
 from test_flux_pad_exclusion import (
     _CONTEXT,
     _LOCAL,
@@ -233,6 +234,7 @@ def _drive(harness, image, text, grid, *, pure_ulysses, blocks=2, forward_kwargs
     errors: list = [None] * harness.world
 
     def body(rank):
+        take_torch_thread_count()
         try:
             _LOCAL.rank = rank
             outputs[rank] = models[rank].forward(

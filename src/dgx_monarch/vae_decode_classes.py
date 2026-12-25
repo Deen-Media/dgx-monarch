@@ -12,12 +12,12 @@ from collections.abc import Sequence
 from enum import EnumType
 from typing import Any
 
-from .vae_decode_buffers import check_tensor_state
 from .vae_decode_code import _BUILTIN, _METADATA, _PLAIN, NoCensus, _outside, _Reader, canonical, qualified
 from .vae_decode_graph import TORCH_STORES, check_module_mutators, check_store_and_tensors
 from .vae_decode_reads import IMPORT, _nested, global_reads, is_plain_module, is_type, reviewed_use, top, walk_values
 from .vae_decode_state import _EXTERNAL_PACKAGES, _has_interior_target, _jump_targets, _mutable, _selection
 from .vae_decode_wrappers import loaded_locals, writes_local
+from .vae_decode_writes import check_tensor_state
 
 _STATE_LIBRARY_PACKAGES = _EXTERNAL_PACKAGES | frozenset({"numpy", "psutil", "comfy_aimdo"})
 
@@ -198,7 +198,8 @@ def _pure_empty_list_read(
     if entries is None:
         return False
     nxt = ops[idx + 1]
-    if nxt.opname in ("GET_ITER", "TO_BOOL", "POP_JUMP_IF_TRUE", "POP_JUMP_IF_FALSE"):
+    if nxt.opname in ("GET_ITER", "TO_BOOL", "POP_JUMP_IF_TRUE", "POP_JUMP_IF_FALSE", "POP_JUMP_FORWARD_IF_TRUE",
+                      "POP_JUMP_FORWARD_IF_FALSE", "POP_JUMP_BACKWARD_IF_TRUE", "POP_JUMP_BACKWARD_IF_FALSE"):
         return not _has_interior_target(entries, op.offset, nxt.offset)
     if idx < 2:
         return False
@@ -468,7 +469,7 @@ def check_class_state(
                 raise NoCensus("the decoder may mutate class state dynamically")
             if "getattr" in code.co_names and not is_reviewed and (lookup_strings(fn, code).intersection(DYNAMIC_MUTATOR_NAMES) or has_dynamic_getattr(code, ops)):
                 raise NoCensus("the decoder may mutate attributes dynamically")
-            if not is_reviewed and ({"setattr", "__setattr__", "__delattr__", "__getattribute__", "__globals__", "__builtins__",
+            if not is_reviewed and ({"setattr", "__setattr__", "__delattr__", "__getattribute__", "__getattr__", "__globals__", "__builtins__",
                   "globals", "locals", "exec", "__import__", "vars", "__dict__", "__annotations__", "__doc__", "__slots__",
                   "__defaults__", "__kwdefaults__", "__code__", "__closure__", "__type_params__", "__self__", "__func__",
                   "__firstlineno__", "__static_attributes__", "keywords", "__reduce__", "__reduce_ex__", "__getstate__", "__setstate__", "fget", "__get__"}.intersection(code.co_names)

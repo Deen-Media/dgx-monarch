@@ -22,6 +22,7 @@ from dgx_monarch.actor.slab_arena import (
     _OwnedDescriptor,
     _SlabHookRestore,
 )
+from instruction_helpers import is_call, loads_local, stores_local
 from slab_lifetime_helpers import record_memfds, reset_slab_lifetime, without_python_memfd
 
 
@@ -54,14 +55,13 @@ def _after_call(code, needle: str) -> int:
     instructions = list(dis.get_instructions(code))
     load_index = next(
         index for index, instruction in enumerate(instructions)
-        if instruction.argval == needle
-        and instruction.opname in {
-            "LOAD_ATTR", "LOAD_FAST", "LOAD_GLOBAL", "LOAD_METHOD",
-        }
+        if loads_local(instruction, needle)
+        or (instruction.argval == needle
+            and instruction.opname in {"LOAD_ATTR", "LOAD_GLOBAL", "LOAD_METHOD"})
     )
     call_index = next(
         index for index in range(load_index + 1, len(instructions))
-        if instructions[index].opname == "CALL"
+        if is_call(instructions[index])
     )
     return instructions[call_index + 1].offset
 
@@ -70,7 +70,8 @@ def _after_instruction(code, opname: str, argval: str) -> int:
     instructions = list(dis.get_instructions(code))
     index = next(
         index for index, instruction in enumerate(instructions)
-        if instruction.opname == opname and instruction.argval == argval
+        if (stores_local(instruction, argval) if opname == "STORE_FAST"
+            else instruction.opname == opname and instruction.argval == argval)
     )
     return instructions[index + 1].offset
 
@@ -259,8 +260,8 @@ def _last_call_of(code, name: str) -> int:
     """The instruction after the last call of the local ``name``."""
     instructions = list(dis.get_instructions(code))
     load = max(index for index, instruction in enumerate(instructions)
-               if instruction.argval == name and instruction.opname.startswith("LOAD_FAST"))
-    call = next(index for index in range(load + 1, len(instructions)) if instructions[index].opname == "CALL")
+               if loads_local(instruction, name))
+    call = next(index for index in range(load + 1, len(instructions)) if is_call(instructions[index]))
     return instructions[call + 1].offset
 
 

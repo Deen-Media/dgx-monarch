@@ -52,6 +52,9 @@ class _Lock:
         self.depth -= 1
         assert self.depth >= 0
 
+    def locked(self):  # threading.Condition takes this from its lock since 3.14
+        return self.depth > 0
+
     def __enter__(self):
         if self.before:
             run, self.before = self.before, None

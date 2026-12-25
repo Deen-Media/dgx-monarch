@@ -25,6 +25,7 @@ import test_flux_pad_exclusion as flux_harness
 from dgx_monarch.adapters import base
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.krea2 import Krea2Adapter
+from rank_thread_helpers import take_torch_thread_count
 from test_flux_pad_exclusion import (
     _CONTEXT,
     _LOCAL,
@@ -235,6 +236,7 @@ def _drive(harness, text, latent, *, pure_ulysses, blocks=2, attention_mask=None
     errors: list = [None] * harness.world
 
     def body(rank):
+        take_torch_thread_count()
         try:
             _LOCAL.rank = rank
             outputs[rank] = models[rank]._forward(latent, timesteps, text, attention_mask, None,

@@ -191,6 +191,7 @@ on:
       - "tests/module_location_helpers.py"
       - "tests/prompt_queue_helpers.py"
       - "tests/rank_exit_helpers.py"
+      - "tests/rank_thread_helpers.py"
       - "tests/test_driver_spend_price.py"
       - "tests/scale_rows_combo_helpers.py"
       - "tests/test_rank_readiness.py"
@@ -232,7 +233,7 @@ jobs:
   import-against-comfy:
     # The master entry keeps the job's original check name.
     name: import-against-comfy-${{ matrix.comfy }}
-    strategy: &each_comfy
+    strategy:
       # The pair is the signal, so one failing entry must not cancel the other.
       fail-fast: false
       matrix:
@@ -249,8 +250,7 @@ jobs:
       # The VAE decode job below repeats the steps that have a name with "&".
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - &python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - &clone_master
@@ -913,14 +913,26 @@ jobs:
           tests/test_worker_ephemeral_release.py
 
   vae-decode-split-against-comfy:
-    name: vae-decode-split-against-comfy-${{ matrix.comfy }}
-    strategy: *each_comfy
+    name: vae-decode-split-against-comfy-${{ matrix.comfy }}-py${{ matrix.python }}
+    strategy:
+      fail-fast: false
+      matrix:
+        comfy: [master, release]
+        python: ["3.12"]
+        # Each Python that a decode splits on (vae_decode_pythons.PROVEN) compiles
+        # a decoder to other instructions, and the split reads those. So every
+        # other one of them runs too, against the release.
+        include:
+          - comfy: release
+            python: "3.11"
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     env: *which_comfy
     steps:
       - *checkout
-      - *python
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
       - *clone_master
       - *clone_release
       - *install

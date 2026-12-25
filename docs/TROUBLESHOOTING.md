@@ -1964,6 +1964,12 @@ reset itself reports incomplete, leave the mesh blocked and inspect the driver
 and Worker service logs before using `dgxm restart` as the deployment-level
 recovery, once every other render on these Workers is finished or stopped.
 
+Where the message says that the system refused the shared memory file of a
+slab, as a sandbox that forbids `memfd_create` does, a reset alone brings the
+same error back at the next load. Set `slab_weights` to off on the Init node
+first, which loads the model without a slab and takes more memory, and then
+reset the mesh.
+
 ## 23. Status or dashboard polling seemed to destabilize Worker services
 
 **Symptom:** after running an older `dgxm status`, `dgxm doctor`, auto-heal, or
@@ -10729,6 +10735,7 @@ decode, or one unit of it, on the driver. The line names the reason:
 | `use VAE Decode (Tiled) to split it` | on this family VAE Decode runs untiled, a different result | use VAE Decode (Tiled) |
 | `stills at or under 1.2 MP` | a small still decodes in about a second | none |
 | `no live DGX Monarch mesh`, `has not finished setup` | no Init node ran in this ComfyUI process, or no render has set the mesh up | queue the graph with its Init node and sampler |
+| `this driver runs Python <a>, and this release checks a VAE decoder's code, which a split needs, on Python <b> only` | the split compares the code that Python compiled on both hosts, and this release has proven that on the versions it names ([MODELS](MODELS.md#worker-assisted-vae-decode)). When the Init node turns the split on, one WARNING says the same | none needed: the image is the same without the split. To split, run ComfyUI and the Workers on a version it names |
 | `no Worker rank sits on a GPU other than this driver's` | every rank shares the driver's GPU | none |
 | `did not come from a VAE loader file`, `outside ComfyUI's vae folders` | no Worker can name the VAE's bytes | load the VAE with Load VAE from `models/vae`; a file or folder there that is a symlink to other storage counts, under the name Load VAE lists |
 | `no Worker can prove it holds this VAE's weights: <cause>` | the driver could not map its VAE file onto the model ComfyUI built, so it has no digest to send. The cause names which check failed and at most one key of each kind: `is not a safetensors file`, `safetensors header cannot be read`, `with shape <a> where the file has <b>`, `as a <type>, not a tensor`, `does not hold N of the file's entries under their names ... and holds M the file does not supply` (a loader that renamed or converted a weight), `holds none of the file's entries`, `the VAE holds no weights to read`, `weights could not be read (its state is not a mapping)`, `weights could not be read (<error kind>: ...)`, `the VAE file could not be read (<error kind>: ...)`, `the VAE file ended inside its entry <key>` (a file cut short), `the VAE file changed while its entries were read`, `<entry> lies in memory in another order than the file has it` (a custom node, such as KJNodes' PatchTritonVAE with `channels_last`, rearranged the weights), `the digest of <folder>/<name> could not be taken (<error kind>: ...)` (an I/O error reading the file, for one), or `taking its digest failed (<error kind>: ...)`. Each cause that names an error kind also logs one WARNING. The digest's WARNING names the file by its folder and name, never its full path, once per file and error kind until a digest of that file is taken; for `taking its digest failed` the WARNING names the error's kind and message but no file, once per error kind, whichever VAE, until the driver next reads a VAE's source | none for a VAE whose loader renames its entries: it decodes on the driver. For rearranged weights, load the VAE again without that custom node; for a changed file, queue again once the copy finishes; for an I/O error or a file cut short, check the disk that holds the file; for an error of any other kind, report it with that WARNING line |
@@ -10842,6 +10849,12 @@ The WARNING names the rank and its first cause:
   other render on these Workers, then run `dgxm restart`. Then restart ComfyUI, or free ComfyUI's model and node
   cache, so that Load VAE builds the VAE again; a change on the driver's side
   needs the ComfyUI restart in any case.
+- `cannot decode with this driver's VAE code: this host runs Python <a>`, with
+  the versions this release checks or the driver's version after it: the Worker
+  runs another minor version of Python than the driver, so the compiled code of
+  the two cannot be compared. That VAE's later decodes stay on the driver, as
+  in the case before. Give both hosts the same Python, one that the split
+  supports ([MODELS](MODELS.md#worker-assisted-vae-decode)), set the Worker up again, and restart ComfyUI.
 - `ComfyUI's start option --<name> is not the same on both hosts`: the option
   changes how the decoder computes, and only one side has it. The Workers
   start without the driver's options, so the decode stays on the driver while
@@ -10896,6 +10909,7 @@ The image is the driver's own decode, with the change in it.
 | `torch cannot report one float32 precision` | code in the driver process set the precision of matrix products or convolutions in two ways that do not agree, such as `torch.set_float32_matmul_precision("medium")` and then `allow_tf32 = True`, or `fp32_precision` for convolutions alone. torch then reports none that a Worker could take over | restart ComfyUI without that code to split |
 | `the decoder reads unchecked placement state <name>` or `the decoder may inspect unchecked placement state dynamically` | a custom node wrapped a ComfyUI function that places weights, or this ComfyUI release changed one that DGX Monarch has not reviewed | start ComfyUI without that custom node, or update DGX Monarch |
 | `a node patched <names> on this VAE's patcher` | a node set an object patch on the VAE | none while that custom node patches the VAE; without it the decode splits |
+| `the decoder's code holds the Python instruction <name>` or `holds a constant of a kind`, then `which this check does not know` or `that this check does not know` | the decoder does something in Python whose effect on its buffers the check cannot follow, so it cannot show that the decode only reads them. No decoder that splits holds such code in ComfyUI 0.45.0 or 0.50.0; a newer ComfyUI can bring one | none needed: the image is the same without the split |
 | `its code cannot be read` or `the VAE's code could not be read` | the VAE calls an object whose code the census cannot digest, so no Worker can be held to it | none; the decode stays on the driver |
 
 A WARNING `VAE decode not split: planning the split failed (<error>), so the
