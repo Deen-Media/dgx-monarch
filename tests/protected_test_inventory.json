@@ -3339,7 +3339,7 @@
       "test_a_text_past_the_limit_is_cut_in_the_middle_and_stays_a_refusal": "85c97d20cbb6b491",
       "test_class_rules_hold_at_every_classified_site": "8f3e2e16cc9cbd30",
       "test_classified_refusal_sites_match_the_ledger": "0d40fac3ccbc25e5",
-      "test_every_declared_exception_is_classified_as_refusal_or_not": "4aaf701c2ed206de",
+      "test_every_declared_exception_is_classified_as_refusal_or_not": "7d635c520961f1c5",
       "test_every_waivable_guard_message_names_the_panel_and_the_env_fallback": "571691a1916f47e5",
       "test_guard_vocabulary_agrees_with_the_frozen_ledger_vocabulary": "991bc61dd0eaaf85",
       "test_guard_vocabulary_is_claimed_or_explicitly_reserved": "8b78a6739d873c69",
