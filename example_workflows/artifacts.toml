@@ -530,7 +530,7 @@ sha256 = "2407613050b809ffdff18a4ac99af83ea6b95443ecebdf80e064a79c825574a6"
 [[artifact]]
 file = "zeta-chroma-base-x0-pixel-no-dino.safetensors"
 dest = "diffusion_models"
-url = "https://huggingface.co/lodestones/Zeta-Chroma/resolve/38ddc5f3e26fbbcb0ee4ff374b3f5cc384376d4b/zeta-chroma-base-x0-pixel-no-dino.safetensors"
+url = "https://huggingface.co/lodestones/Zeta-Chroma/resolve/3a76053a0a4ce9b53c8c76739cccf91f69af2910/zeta-chroma-base-x0-pixel-no-dino.safetensors"
 size = 12997743224
 sha256 = "f405438286b72d9541a761c7c6de987ab37fd76bb951f4171be0da318f54b914"
 
