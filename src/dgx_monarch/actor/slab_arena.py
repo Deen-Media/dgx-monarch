@@ -20,6 +20,12 @@ log = logging.getLogger("dgx-monarch")
 _ALIGN = 256  # cuBLAS/vectorized-load friendly tensor alignment
 _MFD_CLOEXEC = 0x0001  # linux/memfd.h, for a Python that lacks os.MFD_CLOEXEC with os.memfd_create
 
+_NO_SHARED_MEMORY_FILE = (
+    "The system refused the shared memory file that slab weights are kept in (memfd_create). Where it "
+    "always refuses, as a sandbox can, a mesh reset alone cannot help. What works instead: set "
+    "slab_weights to off on the Init node, which loads the model without a slab and takes more memory, "
+    "and then reset the Attached mesh.")
+
 
 def _libc_memfd_create() -> Any:
     """The C library's own function, or ``None`` where it has none."""
@@ -236,6 +242,7 @@ class _Arena:
         self.closed = False
         self.close_uncertain = False
         self.acquisition_uncertain = False
+        self.system_refusal = ""
         self._provisional_poisoned_before: bool | None = None
         self._handoff = handoff
         if handoff is not None:
@@ -263,6 +270,10 @@ class _Arena:
             # survives any ambiguous mapping or descriptor cleanup outcome.
             if self.fd < 0:
                 self.acquisition_uncertain = True
+                if isinstance(error, OSError):  # the call's own answer, so say what clears it
+                    self.system_refusal = f"{error}. {_NO_SHARED_MEMORY_FILE}"
+                    error.strerror = f"{error.strerror}. {_NO_SHARED_MEMORY_FILE}"
+                    error.args = (error.errno, error.strerror)  # what a pickled copy is made from
                 try:
                     slab_lifetime.retain_failed_load_resource(self, error)
                 except BaseException as retain_error:
@@ -322,7 +333,8 @@ class _Arena:
     def close(self) -> None:
         if self.acquisition_uncertain:
             raise RuntimeError(
-                "slab arena memfd acquisition outcome is uncertain; reset the Attached mesh"
+                self.system_refusal
+                or "slab arena memfd acquisition outcome is uncertain; reset the Attached mesh"
             )
         if self.close_uncertain:
             raise RuntimeError(

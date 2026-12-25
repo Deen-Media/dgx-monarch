@@ -2076,7 +2076,9 @@ sections after them list every change.
   to meet it on a DGX Spark, with a Krea 2 or Flux 2 file. The Worker now calls
   the C library's own `memfd_create`. Where that is missing too, the load
   refuses, class P: it names the Python build and says that `slab_weights` off
-  loads the model. 1.4.0 has the same fault.
+  loads the model. 1.4.0 has the same fault. Where the system forbids the call,
+  as a sandbox can, the errors now say to turn `slab_weights` off before the
+  reset; they asked for the reset alone.
 
 ### Rendering
 

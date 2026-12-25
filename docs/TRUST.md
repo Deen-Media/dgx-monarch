@@ -1164,8 +1164,8 @@ copied from historical evidence.
   transaction owns failed-load cleanup. The transaction is
   [`store_load_ownership.py:17-99`](../src/dgx_monarch/actor/store_load_ownership.py#L17-L99 "anchor:FreshLoadOwnership"),
   built on exact process-root publication and confirmation in
-  [`slab_lifetime.py:84-91`](../src/dgx_monarch/actor/slab_lifetime.py#L84-L91 "anchor:prepublish_resource") and
-  [`slab_lifetime.py:112-128`](../src/dgx_monarch/actor/slab_lifetime.py#L112-L128 "anchor:confirm_prepublished_resource").
+  [`slab_lifetime.py:90-97`](../src/dgx_monarch/actor/slab_lifetime.py#L90-L97 "anchor:prepublish_resource") and
+  [`slab_lifetime.py:118-134`](../src/dgx_monarch/actor/slab_lifetime.py#L118-L134 "anchor:confirm_prepublished_resource").
   Instruction-boundary coverage includes
   [`test_store_ensure.py:31-83`](../tests/test_store_ensure.py#L31-L83 "anchor:test_partial_adoption_record_never_mistakes_an_empty_slot_for_publication"),
   [`test_store_ensure.py:263-316`](../tests/test_store_ensure.py#L263-L316 "anchor:test_fsdp_pin_call_return_interrupt_is_recovered_from_caller_handoff"),
@@ -1216,34 +1216,34 @@ copied from historical evidence.
   integration, ownership, refusal, status, platform binding, and release are
   [`comfy_bridge.py:162-268`](../src/dgx_monarch/actor/comfy_bridge.py#L162-L268 "anchor:slab_load"),
   [`comfy_bridge.py:271-330`](../src/dgx_monarch/actor/comfy_bridge.py#L271-L330 "anchor:load_diffusion_model_slab"),
-  [`model_store.py:234-321`](../src/dgx_monarch/actor/model_store.py#L234-L321 "anchor:ensure"),
+  [`model_store.py:234-322`](../src/dgx_monarch/actor/model_store.py#L234-L322 "anchor:ensure"),
   [`slab_lifetime.py:22-22`](../src/dgx_monarch/actor/slab_lifetime.py#L22-L22 "anchor:_RETAINED_FAILED_LOAD_SLABS"),
   [`slab_lifetime.py:28-28`](../src/dgx_monarch/actor/slab_lifetime.py#L28-L28 "anchor:_RETAINED_FAILED_LOAD_RESOURCES"),
   [`slab_lifetime.py:32-32`](../src/dgx_monarch/actor/slab_lifetime.py#L32-L32 "anchor:_FAILED_LOAD_CLEANUP_POISONED"),
   [`slab_lifetime.py:60-65`](../src/dgx_monarch/actor/slab_lifetime.py#L60-L65 "anchor:cleanup_pending"),
-  [`slab_lifetime.py:94-102`](../src/dgx_monarch/actor/slab_lifetime.py#L94-L102 "anchor:retain_failed_load_resource"),
-  [`slab_lifetime.py:131-162`](../src/dgx_monarch/actor/slab_lifetime.py#L131-L162 "anchor:_close_or_retain_after_explicit_unload"),
-  [`slab_lifetime.py:176-180`](../src/dgx_monarch/actor/slab_lifetime.py#L176-L180 "anchor:close_or_retain_after_explicit_unload"),
-  [`slab_lifetime.py:183-185`](../src/dgx_monarch/actor/slab_lifetime.py#L183-L185 "anchor:close_slab_or_retain_after_explicit_unload"),
+  [`slab_lifetime.py:100-108`](../src/dgx_monarch/actor/slab_lifetime.py#L100-L108 "anchor:retain_failed_load_resource"),
+  [`slab_lifetime.py:137-168`](../src/dgx_monarch/actor/slab_lifetime.py#L137-L168 "anchor:_close_or_retain_after_explicit_unload"),
+  [`slab_lifetime.py:182-186`](../src/dgx_monarch/actor/slab_lifetime.py#L182-L186 "anchor:close_or_retain_after_explicit_unload"),
+  [`slab_lifetime.py:189-191`](../src/dgx_monarch/actor/slab_lifetime.py#L189-L191 "anchor:close_slab_or_retain_after_explicit_unload"),
   [`fsdp_checkpoint_pin.py:26-75`](../src/dgx_monarch/actor/fsdp_checkpoint_pin.py#L26-L75 "anchor:PinnedFsdpCheckpoint"),
   [`fsdp_checkpoint_pin.py:112-123`](../src/dgx_monarch/actor/fsdp_checkpoint_pin.py#L112-L123 "anchor:fsdp_reuse_matches_proof"),
   [`fsdp_checkpoint_pin.py:126-134`](../src/dgx_monarch/actor/fsdp_checkpoint_pin.py#L126-L134 "anchor:_require_linux_proc_fd"),
   [`fsdp_checkpoint_pin.py:137-150`](../src/dgx_monarch/actor/fsdp_checkpoint_pin.py#L137-L150 "anchor:_retain_prepublished_pin"),
   [`fsdp_checkpoint_pin.py:153-189`](../src/dgx_monarch/actor/fsdp_checkpoint_pin.py#L153-L189 "anchor:_discard_partial_fsdp_pin"),
   [`fsdp_checkpoint_pin.py:192-275`](../src/dgx_monarch/actor/fsdp_checkpoint_pin.py#L192-L275 "anchor:pin_fsdp_checkpoint"),
-  [`slab_arena.py:62-90`](../src/dgx_monarch/actor/slab_arena.py#L62-L90 "anchor:_OwnedDescriptor"),
-  [`slab_arena.py:102-172`](../src/dgx_monarch/actor/slab_arena.py#L102-L172 "anchor:_SlabHookRestore"),
-  [`slab_arena.py:198-221`](../src/dgx_monarch/actor/slab_arena.py#L198-L221 "anchor:_finish_prepublished"),
-  [`slab_arena.py:224-353`](../src/dgx_monarch/actor/slab_arena.py#L224-L353 "anchor:_Arena"),
+  [`slab_arena.py:68-96`](../src/dgx_monarch/actor/slab_arena.py#L68-L96 "anchor:_OwnedDescriptor"),
+  [`slab_arena.py:108-178`](../src/dgx_monarch/actor/slab_arena.py#L108-L178 "anchor:_SlabHookRestore"),
+  [`slab_arena.py:204-227`](../src/dgx_monarch/actor/slab_arena.py#L204-L227 "anchor:_finish_prepublished"),
+  [`slab_arena.py:230-365`](../src/dgx_monarch/actor/slab_arena.py#L230-L365 "anchor:_Arena"),
   [`slab.py:87-156`](../src/dgx_monarch/actor/slab.py#L87-L156 "anchor:__init__"),
   [`slab.py:165-231`](../src/dgx_monarch/actor/slab.py#L165-L231 "anchor:_read_all"),
   [`slab.py:395-439`](../src/dgx_monarch/actor/slab.py#L395-L439 "anchor:close"),
-  [`slab_lifetime.py:203-252`](../src/dgx_monarch/actor/slab_lifetime.py#L203-L252 "anchor:release_after_explicit_unload"),
-  [`slab_lifetime.py:255-378`](../src/dgx_monarch/actor/slab_lifetime.py#L255-L378 "anchor:cleanup_failed_load"),
-  [`model_store.py:362-411`](../src/dgx_monarch/actor/model_store.py#L362-L411 "anchor:_drop"),
-  [`model_store.py:436-436`](../src/dgx_monarch/actor/model_store.py#L436-L436 "anchor:unload_all"),
-  [`model_store.py:438-447`](../src/dgx_monarch/actor/model_store.py#L438-L447 "anchor:release_retained_cleanup"), and
-  [`model_store.py:463-474`](../src/dgx_monarch/actor/model_store.py#L463-L474 "anchor:snapshot").
+  [`slab_lifetime.py:209-258`](../src/dgx_monarch/actor/slab_lifetime.py#L209-L258 "anchor:release_after_explicit_unload"),
+  [`slab_lifetime.py:261-384`](../src/dgx_monarch/actor/slab_lifetime.py#L261-L384 "anchor:cleanup_failed_load"),
+  [`model_store.py:363-412`](../src/dgx_monarch/actor/model_store.py#L363-L412 "anchor:_drop"),
+  [`model_store.py:437-437`](../src/dgx_monarch/actor/model_store.py#L437-L437 "anchor:unload_all"),
+  [`model_store.py:439-449`](../src/dgx_monarch/actor/model_store.py#L439-L449 "anchor:release_retained_cleanup"), and
+  [`model_store.py:465-476`](../src/dgx_monarch/actor/model_store.py#L465-L476 "anchor:snapshot").
   Retention, refusal, and recovery are covered by
   [`test_slab.py:242-265`](../tests/test_slab.py#L242-L265 "anchor:test_close_attempts_annex_after_primary_arena_failure"),
   [`test_slab.py:1124-1135`](../tests/test_slab.py#L1124-L1135 "anchor:test_close_retains_live_export_until_retry"),

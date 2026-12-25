@@ -232,8 +232,9 @@ class ModelStore:
         with coordinator_scope(fsdp_launch) as fsdp_plan:
             if slab_lifetime.cleanup_pending():
                 raise RuntimeError(
-                    "a previous model load could not be cleaned up; explicitly unload "
-                    "or reset the Attached mesh before loading or reusing a model"
+                    "a previous model load could not be cleaned up; "
+                    + (slab_lifetime.system_refusal()
+                       or "explicitly unload or reset the Attached mesh before loading or reusing a model")
                 )
             if slot in self._drop_failed:
                 raise RuntimeError(
@@ -443,7 +444,8 @@ class ModelStore:
             if not isinstance(exc, Exception):
                 raise
             raise RuntimeError(
-                "failed-load cleanup remains blocked; reset the Attached mesh"
+                "failed-load cleanup remains blocked; "
+                + (slab_lifetime.system_refusal() or "reset the Attached mesh")
             ) from exc
 
     def snapshot(self) -> dict:

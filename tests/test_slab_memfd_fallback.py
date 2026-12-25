@@ -11,7 +11,10 @@ import ctypes
 import errno
 import fcntl
 import os
+import pickle
 import platform
+import sys
+import types
 
 import pytest
 import torch
@@ -19,6 +22,7 @@ from safetensors.torch import save_file
 
 from dgx_monarch import residency_mode
 from dgx_monarch.actor import comfy_bridge, comfy_dynamic, slab_arena, slab_lifetime, worker_env
+from dgx_monarch.actor.model_store import ModelStore
 from dgx_monarch.actor.slab import WeightSlab
 from dgx_monarch.adapters.base import UnsupportedModelError
 from dgx_monarch.refusal import parse_refusal_tag
@@ -82,8 +86,46 @@ def test_an_error_of_the_call_is_the_systems_own(monkeypatch, own):
     handoff: list[slab_arena._Arena] = []
     with pytest.raises(OSError) as caught:
         slab_arena._Arena("n" * 300, 4096, handoff=handoff)
-    assert (caught.value.errno, caught.value.strerror) == (errno.EINVAL, os.strerror(errno.EINVAL))
+    assert caught.value.errno == errno.EINVAL
+    assert caught.value.strerror.startswith(os.strerror(errno.EINVAL) + ". ")
     assert handoff[0].acquisition_uncertain and slab_lifetime.cleanup_poisoned()
+
+
+@pytest.mark.parametrize("own", [True, False], ids=["Python's own", "the C library's"])
+def test_a_system_that_forbids_the_call_is_not_answered_with_a_reset_alone(checkpoint, monkeypatch, own):
+    """A sandbox refuses it with EPERM after every reset too. The load's own
+    error, the next load's and an unload's each name the setting that helps, and
+    that setting comes before the reset."""
+    def forbidden(*_args):
+        raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+
+    if own:
+        monkeypatch.setattr(os, "memfd_create", forbidden, raising=False)
+        monkeypatch.setattr(os, "MFD_CLOEXEC", 1, raising=False)
+    else:
+        monkeypatch.setattr(slab_arena, "_memfd_from_libc", lambda: forbidden)
+    with pytest.raises(PermissionError) as first:
+        WeightSlab(checkpoint[0])
+    with pytest.raises(RuntimeError, match="could not be cleaned up") as later:
+        ModelStore().ensure("model.safetensors", None, None)
+    # A ClearVRAM node at level hard asks for unload_all, a change of the Worker's settings for the other.
+    management = types.ModuleType("comfy.model_management")
+    management.unload_all_models = management.soft_empty_cache = lambda: None
+    comfy = types.ModuleType("comfy")
+    comfy.model_management = management
+    monkeypatch.setitem(sys.modules, "comfy", comfy)
+    monkeypatch.setitem(sys.modules, "comfy.model_management", management)
+    with pytest.raises(RuntimeError, match="cleanup remains blocked") as unload:
+        ModelStore().unload_all()
+    with pytest.raises(RuntimeError, match="cleanup remains blocked") as settings:
+        ModelStore().release_retained_cleanup()
+    assert first.value.errno == errno.EPERM
+    for error in (first.value, pickle.loads(pickle.dumps(first.value)), later.value,  # noqa: S301
+                  unload.value, settings.value):
+        text = str(error)
+        assert text.count(os.strerror(errno.EPERM)) == 1, text
+        assert 0 < text.index("a mesh reset alone cannot help") < text.index("slab_weights to off")
+        assert text.index("slab_weights to off") < text.index("then reset the Attached mesh")
 
 
 def test_with_neither_function_the_load_refuses_and_the_worker_stays_usable(checkpoint, monkeypatch):

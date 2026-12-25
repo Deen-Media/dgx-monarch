@@ -65,6 +65,12 @@ def cleanup_pending() -> bool:
     )
 
 
+def system_refusal() -> str:
+    """What clears a retained resource that the system refused to make, or ``""``."""
+    return next((text for owned, _error in _RETAINED_FAILED_LOAD_RESOURCES
+                 if (text := getattr(owned, "system_refusal", ""))), "")
+
+
 def _forget(slab: Any) -> None:
     for index, (owned, _error) in enumerate(_RETAINED_FAILED_LOAD_SLABS):
         if owned is slab:

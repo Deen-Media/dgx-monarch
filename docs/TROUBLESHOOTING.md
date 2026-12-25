@@ -1964,6 +1964,12 @@ reset itself reports incomplete, leave the mesh blocked and inspect the driver
 and Worker service logs before using `dgxm restart` as the deployment-level
 recovery, once every other render on these Workers is finished or stopped.
 
+Where the message says that the system refused the shared memory file of a
+slab, as a sandbox that forbids `memfd_create` does, a reset alone brings the
+same error back at the next load. Set `slab_weights` to off on the Init node
+first, which loads the model without a slab and takes more memory, and then
+reset the mesh.
+
 ## 23. Status or dashboard polling seemed to destabilize Worker services
 
 **Symptom:** after running an older `dgxm status`, `dgxm doctor`, auto-heal, or
