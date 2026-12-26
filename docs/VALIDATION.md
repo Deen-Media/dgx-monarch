@@ -544,12 +544,13 @@ rounds (NOT RUN below).
   found are in later commits than any of these builds.
 - **NOT RUN for the changes after 2026-11-16 (added 2026-12-22)**, each held by
   CPU tests until the release candidate runs on hardware:
-  - Every change merged after dev `30937bf`, the last build that ran. Among
+  - Every change merged after dev `30937bf`, but for what the
+    [first runs of the candidate](#first-candidate-runs-2026-12-26) cover. Among
     them are the fixes for a Reset pressed right after `dgxm restart`, for the
     Identity Gate node after one, for a Worker loop that freezes before its
     actor has started, and for a refused price that arrived after its deadline.
   - Stock xFuser 0.8.0 in a render, and `sync_ulysses` on it.
-  - The update from 1.4.0, and the browser checks on the rebuilt Studio bundle.
+  - The browser checks on the rebuilt Studio bundle.
   - NVFP4 edits on FLUX.3 Klein since the fused-norm parity change
     ([record](#evidence-flux-3-klein)).
   - A whole release test v5 on the release candidate.
@@ -636,6 +637,30 @@ one rendered.
 More Krea2 readings of the same builds are under
 [equal pairs](#equal-pairs-krea2-qwen-2026-11-24). Records: the private
 evidence directory, the run folders of these builds.
+
+<a id="first-candidate-runs-2026-12-26"></a>
+
+### First runs of the release candidate, 2026-12-25 and 2026-12-26
+
+**Two DGX Sparks with GB10 GPUs, dev `7c0b56ef`, torch 2.15.0+cu132 and
+torchmonarch 0.8.0 on both, the first Spark under a 2100 MHz clock cap.** More
+runs follow on the code that ships.
+
+| What ran | Result |
+|---|---|
+| `dgxm update` from 1.4.0, plain and with `--verify`, on both machines | Both moved to the new version, the health check was clean and a Krea2 render completed, each time. One more verified update, by the new version's own updater, worked too |
+| Removal of old versions after an update | Both machines kept the two newest versions and removed every other one. While an `sftp-server` was open, the update kept one old version and named the process, as it should |
+| `dgxm update` beside an open ComfyUI | Refused, nothing changed |
+| ComfyUI 0.45.0 to 0.50.0, back, and forward again | A small Krea2 render was equal to the one from before after the way back, and to the first one on 0.50.0 after the second way forward |
+| Every template and demo graph opened in a browser page of ComfyUI 0.50.0 | 118 of 118 opened with every node, value and link, and the 75 shipped templates did with Nodes 2.0 too |
+| One Worker-assisted VAE decode on `auto` for each of ten VAE files | All ten were split over both machines, and the check decode of the second Spark matched the first |
+| FLUX.2 Klein Base 9B in BF16 with an UltraTex LoRA, six views at 1024, one step: uly2 and uly2 with FSDP against one GPU | Latents equal |
+
+Two faults came to light, and later commits correct both. MiniMax H3's VAE gives
+other values in fp16 when it takes another number of tiles per call, and the two
+sides of a split decode did not agree on that number. And an INT8 file whose
+weights a Worker keeps in shared memory turned the Triton kernel off for every
+later model of that Worker, which made them slower and changed no picture.
 
 <a id="release-1-4-0-checks"></a>
 
@@ -3701,6 +3726,28 @@ nothing else differs between the two passes. The second still holds, because
 the quantizers that feed the GEMM, the CUTLASS kernel and the Python that
 calls them are the same code in both releases. What 0.2.41 does change, such
 as the NVFP4 quantizers, runs the same in a stock and a kernel pass.
+
+**comfy-kitchen 0.2.45 (2026-12-26).** ComfyUI 0.50.0 pins it. For all 12 stock
+kernels that the Triton kernel stands in for, 0.2.44 has other code than 0.2.41,
+and 0.2.45 has that of 0.2.44. So the check and a render comparison both ran, with
+torch 2.15.0 and Triton 3.9.0, the first Spark under its 2100 MHz clock cap.
+On dev `7c0b56ef`, `tests/test_int8_gemm_triton_equality.py` matched 240 of 240
+cases over the same 20 shapes, 228 of them on the Triton kernel. Then the layer
+shapes of the INT8 files on the test machines that a render gives to the kernel,
+72 of them at three row counts, matched in 2,592 of 2,592
+cases. The renders ran on the same commit with the two versions added to the set,
+stock against the kernel: 10 files on one GPU, 17 on the pair, Ideogram 4 also on
+cfg2, and MiniMax H3 at its 20 steps on the pair. MiniMax H3 and Wan Animate 2
+took 2 steps in the others. Every latent, sound included, and every frame was
+equal. Sampling the 20 steps of MiniMax H3 took <OURS_1> and <OURS_2> s with the
+kernel and <STOCK_1> and <STOCK_2> s without it, two runs each, without loading,
+on the slower machine.
+
+**comfy-kitchen 0.2.44 (2026-12-26).** ComfyUI 0.49 pins it. The same check
+matched 240 of 240 cases on it, and the same layer shapes 2,592 of
+2,592. No whole render ran on 0.2.44. Its 12 stock kernels, the kernels
+that quantize for them and the Python functions that call them are those of
+0.2.45, so it rests on the renders above.
 
 ## FP8 compute paths
 

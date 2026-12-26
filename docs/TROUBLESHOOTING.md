@@ -10550,7 +10550,7 @@ is on by default and steps aside for comfy-kitchen's stock CUTLASS kernel, for
 the whole process, when it cannot run. The WARNING names the reason, once per
 process:
 
-- `comfy-kitchen X is not in the validated set (0.2.37, 0.2.40, 0.2.41)`: the
+- `comfy-kitchen X is not in the validated set (0.2.37, 0.2.40, 0.2.41, 0.2.44, 0.2.45)`: the
   installed comfy-kitchen is a release the kernel was not proven exact on.
 - `Python.h is missing for this interpreter (...)`: Triton compiles a small C
   launcher against the headers of the Python that runs ComfyUI or the Worker.
@@ -10570,8 +10570,9 @@ copy of the headers reaches only the ComfyUI process: no actor inherits either
 variable, so the actors, local or on a Worker host, need the headers
 installed, and `dgxm doctor` judges each process that way. For another
 comfy-kitchen release, install the one ComfyUI's requirements name, or keep
-it: renders run on CUTLASS until a dgx-monarch release validates it. Correct a
-mistyped value.
+it: renders run on CUTLASS until a dgx-monarch release validates it. ComfyUI
+0.47 and 0.48 name 0.2.42 and 0.2.43, which are outside the set: update ComfyUI,
+or keep CUTLASS. Correct a mistyped value.
 
 To confirm which kernel runs, read the one INFO line each process writes. The
 ComfyUI process writes it when it loads the node pack, and each actor writes

@@ -719,11 +719,12 @@ do not provide a universal clock adjustment for other tables.
 ## INT8 GEMM: CUTLASS against the Triton kernel
 
 Warm legs of the 2026-10-28 and 29 kernel comparison (docs/VALIDATION.md, "INT8
-GEMM kernel comparison"): the same INT8 ConvRot cells on the same build, stock
-comfy-kitchen CUTLASS against kan11's Triton fused-dequant GEMM, every frame
-pixel-identical. Head capped at 2100 MHz; harness timing at 2 s granularity;
-cold legs left out because they include model loads whose disk state differed
-between the passes.
+GEMM kernel comparison"): the same INT8 ConvRot cells on the same build, the stock
+CUTLASS kernel of comfy-kitchen 0.2.40 against kan11's Triton fused-dequant GEMM,
+every frame pixel-identical. comfy-kitchen 0.2.44 and 0.2.45 have another stock
+kernel, which these tables do not cover. Head capped at 2100 MHz;
+harness timing at 2 s granularity; cold legs left out because they include model
+loads whose disk state differed between the passes.
 
 | model (INT8 ConvRot file) | layout | CUTLASS warm s | Triton warm s | change |
 |---|---|---|---|---|

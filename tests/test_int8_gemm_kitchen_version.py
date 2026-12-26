@@ -175,5 +175,11 @@ def test_the_compile_safe_wrapper_takes_the_installed_comfy_kitchens_own_calls(
 
 
 def test_the_docs_name_the_validated_set():
-    models = " ".join((REPO / "docs" / "MODELS.md").read_text(encoding="utf-8").split())
-    assert f"The validated comfy-kitchen releases are {_spoken(VALIDATED_KITCHEN)}." in models
+    """The model guide, the upgrade step and the entry on the WARNING each give the whole list."""
+    for name, words in (
+        ("MODELS.md", f"The validated comfy-kitchen releases are {_spoken(VALIDATED_KITCHEN)}."),
+        ("INSTALL.md", f"It runs with comfy-kitchen {_spoken(VALIDATED_KITCHEN)} only."),
+        ("TROUBLESHOOTING.md", f"is not in the validated set ({', '.join(VALIDATED_KITCHEN)})`"),
+    ):
+        text = " ".join((REPO / "docs" / name).read_text(encoding="utf-8").split())
+        assert words in text, f"docs/{name} does not say: {words}"

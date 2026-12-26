@@ -2470,7 +2470,7 @@
     "tests/test_int8_gemm_kitchen_version.py": {
       "test_comfyuis_requirements_pin_a_validated_comfy_kitchen": "3c08be001e5290dd",
       "test_the_compile_safe_wrapper_takes_the_installed_comfy_kitchens_own_calls": "f982173a89fa5a26",
-      "test_the_docs_name_the_validated_set": "715de0a24b873340",
+      "test_the_docs_name_the_validated_set": "ac963e6af85fce2b",
       "test_the_installed_comfy_kitchen_is_validated": "88cd4378f8944823",
       "test_the_requirements_check_reads_one_exact_pin": "6845e23a8c5a946e"
     },
@@ -2488,7 +2488,7 @@
       "test_an_imported_comfy_kitchen_is_wrapped_in_place_and_unwrapped_on_cutlass": "34ef821e5809d268",
       "test_an_operand_on_another_device_reaches_cutlass": "d1fafad608e9f4db",
       "test_an_unknown_value_runs_stock_cutlass_with_one_warning": "a36c7ad64fcaae0c",
-      "test_an_unvalidated_comfy_kitchen_keeps_stock_cutlass_with_one_warning": "cb600bee1a8e2810",
+      "test_an_unvalidated_comfy_kitchen_keeps_stock_cutlass_with_one_warning": "d457bea07a003e93",
       "test_apply_worker_args_switches_a_live_proc": "3fda490c550d2e6d",
       "test_bootstrap_proc_registers_the_hook_after_the_source_path": "0d41177e7a3e19cf",
       "test_cluster_toml_carries_the_key_to_the_worker_args": "665bffc619202b36",
@@ -2504,7 +2504,7 @@
       "test_the_import_hook_applies_the_mode_set_before_comfy_kitchen_loads": "c1fe55e449971513",
       "test_the_option_module_imports_only_the_standard_library": "fa2ea09646e08ca6",
       "test_the_schema_admits_exactly_the_two_modes": "99d5435c297e5f9e",
-      "test_the_validated_set_is_the_recorded_one": "53dc143a38033d62",
+      "test_the_validated_set_is_the_recorded_one": "d9752d2925075adc",
       "test_the_worker_never_writes_the_default_into_its_args": "7b238013fb6caac9",
       "test_the_wrapper_hands_on_a_keyword_comfy_kitchen_adds_later": "eeb79de87826317b",
       "test_triton_failing_to_load_keeps_stock_cutlass_with_one_warning": "45451f097785675a",

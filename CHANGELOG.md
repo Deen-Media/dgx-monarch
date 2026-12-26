@@ -100,9 +100,11 @@ holds the dated hardware records.
 - The prompt of the Wan Bernini-R template now starts with the fixed task sentence
   of ComfyUI's own graphs, so its picture changes with the same seed. Put that
   sentence in front of your own prompts too.
-- With comfy-kitchen 0.2.37, 0.2.40 or 0.2.41, INT8 ConvRot files run a Triton
-  kernel by default, with identical output; MiniMax H3 and Wan-Animate 2 ran 16
-  to 25 percent faster in the [comparison of 2026-10-28 and 29](docs/VALIDATION.md#int8-gemm-kernel-comparison-2026-10-28-and-29).
+- With comfy-kitchen 0.2.37, 0.2.40, 0.2.41, 0.2.44 or 0.2.45, INT8 ConvRot files
+  run a Triton kernel by default, with identical output. Against the stock kernel
+  of 0.2.40, MiniMax H3 and Wan-Animate 2 ran 16 to 25 percent faster in the
+  [comparison of 2026-10-28 and 29](docs/VALIDATION.md#int8-gemm-kernel-comparison-2026-10-28-and-29).
+  On 0.2.45 MiniMax H3 sampled <H3_PERCENT> percent faster on two Sparks.
   `int8_gemm = "cutlass"` with `DGXM_INT8_GEMM=cutlass` turns it off ([#138](docs/TROUBLESHOOTING.md#138-the-log-shows-an-int8-gemm-warning-and-int8-renders-run-stock-cutlass)).
 - `worker_vae_decode = "auto"` splits a video's VAE decode over the Workers; it
   is off by default, and a decode splits on Python 3.11, 3.12, 3.13 and 3.14 only ([#140](docs/TROUBLESHOOTING.md#140-a-vae-decode-did-not-split-over-the-workers)).
@@ -192,17 +194,17 @@ holds the dated hardware records.
 ### Limits
 
 - Native latent RDMA stays off by default. Not yet run on hardware: stock xFuser
-  0.8.0, the update from 1.4.0, the corrected CogVideoX 1.5 templates, the
-  Chroma template at shift 1, and every change after the last development build
-  that ran, on 2026-12-15, which CPU tests hold. All templates last ran on the
-  build of 2026-11-15. Not tested: a card with its own memory, a fresh ARM64
+  0.8.0, the corrected CogVideoX 1.5 templates, the Chroma template at shift 1,
+  and most changes after the development build of 2026-12-15, which CPU tests
+  hold. The update from 1.4.0 and first renders on ComfyUI 0.50.0 ran on a pair
+  on 2026-12-26. All templates last ran on the build of 2026-11-15. Not tested: a card with its own memory, a fresh ARM64
   pair and four machines. [VALIDATION](docs/VALIDATION.md) has the details.
 - Not compared with one GPU on this build: the changed pictures of padded Wan,
   Anima and Kandinsky 5 renders, of cfg2, of data parallelism and of most NVFP4
   files; Ideogram 4 and 4.6 on ComfyUI 0.48.0; masked MiniMax H3; and
   `sequential_steps`. Earlier builds were compared for the VAE decode split and
   for cfg2 on Krea2, Qwen-Image and Lens.
-- ComfyUI 0.47.0 to 0.50.0 pin later comfy-kitchen releases, where INT8 files
+- ComfyUI 0.47 and 0.48 pin comfy-kitchen 0.2.42 and 0.2.43, where INT8 files
   run CUTLASS with a WARNING instead of the new kernel. MOSS-Image INT8 files
   refuse a LoRA ([#129](docs/TROUBLESHOOTING.md#129-a-moss-image-int8-grouped-int8-or-convrot-w4a4-render-with-a-lora-refuses-on-every-topology)), and its
   grouped INT8 and ConvRot W4A4 files refuse a split layout.

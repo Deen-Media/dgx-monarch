@@ -2492,11 +2492,13 @@ output is identical: 156 of 156 synthetic kernel cases and 1530 of 1530
 rendered frames over 28 cells matched, and the option's own GPU check matched
 240 of 240 cases over 20 shapes
 ([VALIDATION](VALIDATION.md#int8-gemm-kernel-comparison-2026-10-28-and-29)).
-From 6144 rows up it holds about 175 TOPS on the wide linears, where CUTLASS
-loses more than half its throughput, so MiniMax H3 and Wan Animate 2 renders
-ran 16 to 25 percent faster, LTX 2.5 5 to 9 percent faster, and the small
-stills did not change
-([BENCHMARKS](BENCHMARKS.md#int8-gemm-cutlass-against-the-triton-kernel)).
+Its speed was measured against the stock kernel of comfy-kitchen 0.2.40. From
+6144 rows up it held about 175 TOPS on the wide linears, where CUTLASS lost more
+than half its throughput, so MiniMax H3 and Wan Animate 2 renders ran 16 to 25
+percent faster, LTX 2.5 5 to 9 percent faster, and the small stills did not
+change ([BENCHMARKS](BENCHMARKS.md#int8-gemm-cutlass-against-the-triton-kernel)).
+0.2.45 has another stock kernel. Against that one MiniMax H3 sampled <H3_PERCENT>
+percent faster on two Sparks.
 
 The kernel is on by default in the ComfyUI process and in every actor. It
 leaves on CUTLASS the fused-residual calls, rows under 128 and calls with K not
@@ -2525,16 +2527,23 @@ with either value, changes the identity-gate context of every render, as any
 - The first INT8 calls in each process compile the kernel, which takes
   seconds. Triton keeps the compiled kernel in its cache, so later processes
   load it.
-- The validated comfy-kitchen releases are 0.2.37, 0.2.40 and 0.2.41. On any
-  other release the kernel stays off, and the process runs stock CUTLASS and
-  logs one WARNING. A release joins the set once the GPU check in
+- The validated comfy-kitchen releases are 0.2.37, 0.2.40, 0.2.41, 0.2.44 and
+  0.2.45. On any other release the kernel stays off, and the process runs stock
+  CUTLASS and logs one WARNING. A release joins the set once the GPU check in
   `tests/test_int8_gemm_triton_equality.py` passes on it. A release that
   changes the INT8 path, meaning the quantizers that feed the GEMM, the CUTLASS
   kernel the Triton kernel stands in for or the Python that calls them, must
   also pass a render comparison like the recorded one. 0.2.41 changes none of
   them, and its INT8 and W4A8 machine code is byte-identical to that of 0.2.40.
   On 2026-11-05 the GPU check matched 240 of 240 cases on it, on the head under
-  its 2100 MHz cap, and the render comparison was not rerun
+  its 2100 MHz cap, and the render comparison was not rerun. For all 12 stock
+  kernels that the Triton kernel stands in for, 0.2.44 has other code than
+  0.2.41, and 0.2.45 has that of 0.2.44. The GPU check matched 240 of 240 cases
+  on 0.2.45 (2026-12-26) and on 0.2.44 (2026-12-26), the layer shapes that
+  the INT8 files on the test machines give the kernel matched on each, and the
+  render comparison passed on 0.2.45. 0.2.44 had no renders of its own: the
+  kernels, the quantizers and the Python functions that call them are the same
+  in both
   ([VALIDATION](VALIDATION.md#int8-gemm-kernel-comparison-2026-10-28-and-29)).
   `tests/test_int8_gemm_kitchen_version.py` fails when ComfyUI's requirements
   or the installed package move past the set.

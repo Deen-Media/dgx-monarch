@@ -1477,8 +1477,9 @@ Read this before the first update from 1.4.0, in this order. An install on
    comfy-kitchen's CUTLASS kernel. Triton builds a launcher against the
    Python headers, so check for them on the driver and on every Worker host,
    as [Install the node pack](#install-the-node-pack) shows. It runs with
-   comfy-kitchen 0.2.37, 0.2.40 and 0.2.41 only. ComfyUI 0.47.0 and later
-   install a newer one, where a process runs CUTLASS and logs a WARNING.
+   comfy-kitchen 0.2.37, 0.2.40, 0.2.41, 0.2.44 and 0.2.45 only. ComfyUI 0.47
+   and 0.48 install 0.2.42 and 0.2.43, where a process runs CUTLASS and logs a
+   WARNING.
    Where the headers are missing, install the system package for the
    interpreter's version, `python3.12-dev` on Ubuntu 24.04. Without them a
    process runs CUTLASS and logs one WARNING, and the new `INT8 GEMM` rows of

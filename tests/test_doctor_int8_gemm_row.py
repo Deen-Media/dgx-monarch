@@ -37,7 +37,7 @@ HOST_CASES = {
     "off by config": (_fields(kitchen="MISSING"), {"int8_gemm": "cutlass"}, OK,
                       "cutlass from [worker_args] int8_gemm: the actors there run stock CUTLASS"),
     "unvalidated kitchen": (_fields(kitchen="0.2.42"), None, WARN,
-                            "comfy-kitchen 0.2.42 is not in the validated set (0.2.37, 0.2.40, 0.2.41)"),
+                            "comfy-kitchen 0.2.42 is not in the validated set (0.2.37, 0.2.40, 0.2.41, 0.2.44, 0.2.45)"),
     "no kitchen": (_fields(kitchen="MISSING"), None, WARN,
                    "comfy-kitchen is not installed, so there is no INT8 GEMM to replace"),
     "unreadable kitchen": (_fields(kitchen="unknown"), None, WARN, "the comfy-kitchen version could not be read"),
@@ -45,7 +45,7 @@ HOST_CASES = {
     "no headers": (_fields(pyheaders="missing"), None, WARN, "in the Worker venv Python.h is missing"),
     "unreadable headers": (_fields(pyheaders="unknown"), None, WARN, "whether Python.h is present could not be read"),
     "everything missing": (_fields(kitchen="0.2.42", triton="MISSING", pyheaders="missing"), None, WARN,
-                           "(0.2.37, 0.2.40, 0.2.41); Triton is not installed; Python.h is missing"),
+                           "(0.2.37, 0.2.40, 0.2.41, 0.2.44, 0.2.45); Triton is not installed; Python.h is missing"),
     "blind": ({}, None, WARN, "unobserved: the INT8 GEMM probe did not answer on worker"),
 }
 
