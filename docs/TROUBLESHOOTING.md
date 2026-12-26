@@ -10568,11 +10568,13 @@ the Worker services, finish or stop every other render on these Workers, then
 run `dgxm restart`. Pointing CPATH or C_INCLUDE_PATH at a
 copy of the headers reaches only the ComfyUI process: no actor inherits either
 variable, so the actors, local or on a Worker host, need the headers
-installed, and `dgxm doctor` judges each process that way. For another
-comfy-kitchen release, install the one ComfyUI's requirements name, or keep
-it: renders run on CUTLASS until a dgx-monarch release validates it. ComfyUI
-0.47 and 0.48 name 0.2.42 and 0.2.43, which are outside the set: update ComfyUI,
-or keep CUTLASS. Correct a mistyped value.
+installed, and `dgxm doctor` judges each process that way. Correct a mistyped
+value.
+
+For another comfy-kitchen release, install the one ComfyUI's requirements name,
+or keep it: renders run on CUTLASS until a dgx-monarch release validates it.
+ComfyUI 0.47 and 0.48 name 0.2.42 and 0.2.43, which are outside the set: update
+ComfyUI, or keep CUTLASS.
 
 To confirm which kernel runs, read the one INFO line each process writes. The
 ComfyUI process writes it when it loads the node pack, and each actor writes

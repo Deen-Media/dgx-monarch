@@ -204,9 +204,10 @@ holds the dated hardware records.
 - Native latent RDMA stays off by default. Not yet run on hardware: stock xFuser
   0.8.0, the corrected CogVideoX 1.5 templates, the Chroma template at shift 1,
   and most changes after the development build of 2026-12-15, which CPU tests
-  hold. The update from 1.4.0 and first renders on ComfyUI 0.50.0 ran on a pair
-  on 2026-12-26. All templates last ran on the build of 2026-11-15. Not tested: a card with its own memory, a fresh ARM64
-  pair and four machines. [VALIDATION](docs/VALIDATION.md) has the details.
+  hold. On a pair the update from 1.4.0 ran on 2026-12-25 and the first renders
+  on ComfyUI 0.50.0 on 2026-12-26. All templates last ran on the build of
+  2026-11-15. Not tested: a card with its own memory, a fresh ARM64 pair and
+  four machines. [VALIDATION](docs/VALIDATION.md) has the details.
 - Not compared with one GPU on this build: the changed pictures of padded Wan,
   Anima and Kandinsky 5 renders, of cfg2, of data parallelism and of most NVFP4
   files; Ideogram 4 and 4.6 on ComfyUI 0.48.0; masked MiniMax H3; and

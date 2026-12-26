@@ -432,8 +432,9 @@ rounds (NOT RUN below).
   expander's picture stage, the empty expander's refusal, the edit template in
   the browser, the gate's two proof paths, cfg2 and dp2, the other text
   encoders, the sweep cells and a LoRA with a head-bank key
-  ([record](#minimax-h3-image)); the Worker-assisted VAE
-  decode split for LTX 2.3, a MiniMax H3 split with too little memory free
+  ([record](#minimax-h3-image)); an LTX 2.3 render with
+  the Worker-assisted VAE decode split, of which only the test piece has run; a
+  MiniMax H3 split with too little memory free
   on the driver or on the Worker, which should end on the driver, and whether
   its 2 GiB reply budget binds; the BF16 rescue on
   the pair under `DGXM_AUTO_RESCUE=1`, and through the Auto-allow toggle on
@@ -4142,7 +4143,8 @@ the key absent (590.1 s):
   telemetry row the check read carried no figures for this decode, so the
   record does not show how close the replies came to the 2 GiB budget.
 
-Not run: the LTX 2.3 row above; a MiniMax H3 split with too little memory free
+Not run: the renders of the LTX 2.3 row above, whose VAE file split only the
+test piece; a MiniMax H3 split with too little memory free
 on the driver or on the Worker; and whether the 2 GiB reply budget binds, read
 from the decode line's pauses and `render.vae_decode.peak_reply_gib`.
 With less than 512 MiB free the MiniMax H3 VAE takes fewer tiles per call, and
