@@ -212,6 +212,56 @@ def test_an_unequal_pair_runs_one_gpus_two_calls(comfy, monkeypatch, name, batch
     assert paths == ["dispatch", "dispatch"]
 
 
+# The latent channels of CogVideoX 1.5 with the start image's, and the width of its frame offset.
+COGVIDEO = {"text to video": (16, None), "image to video": (32, 16)}
+
+
+def _cogvideo(comfy, kind):
+    """ComfyUI's CogVideoX 1.5 at toy size. Its config class has another name than its model class."""
+    model_base, supported_models, _samplers, _helpers, model_patcher, _hooks = comfy
+    channels, offset = COGVIDEO[kind]
+    config = supported_models.CogVideoX_T2V({
+        "image_model": "cogvideox", "num_attention_heads": 2, "attention_head_dim": 16, "in_channels": channels,
+        "out_channels": 16, "time_embed_dim": 16, "ofs_embed_dim": offset, "text_embed_dim": TEXT_DIM, "num_layers": 2,
+        "patch_size": 2, "patch_size_t": 2, "use_rotary_positional_embeddings": True})
+    config.set_inference_dtype(torch.float32, None)
+    model = model_base.CogVideoX(config, image_to_video=kind == "image to video", device="cpu")
+    fill_parameters(model.diffusion_model, SEED)
+    patcher = model_patcher.ModelPatcher(model, torch.device("cpu"), torch.device("cpu"))
+    model.current_patcher = patcher
+    assert adapter_for(model, None).family == "cogvideo"
+    return patcher
+
+
+@pytest.mark.parametrize("batch", [1, 2])
+@pytest.mark.parametrize("rows", [(300, 226), (226, 300), (339, 227)], ids=str)
+@pytest.mark.parametrize("kind", COGVIDEO)
+def test_a_cogvideox_prompt_over_226_tokens_runs_one_gpus_two_calls(comfy, monkeypatch, kind, rows, batch):
+    """ComfyUI pads a CogVideoX text to 226 tokens and keeps a longer one, so the pair can differ in length. The
+    family's attention has no mask, so a pad would change the picture; the last lines show it."""
+    patcher, latent = _cogvideo(comfy, kind), (16, 4, 6, 6)
+    x, start = (torch.randn(count, *latent, generator=torch.Generator().manual_seed(seed))
+                for count, seed in ((batch, 3), (1, 4)))
+    extras = {"concat_latent_image": start} if kind == "image to video" else {}
+    sides = [_prompt(count, seed, **extras) for seed, count in enumerate(rows, 1)]
+    stock, stock_calls = _run(comfy, patcher, *sides, x, {})
+    assert len(stock_calls) == 2 and not same(stock[0], stock[1])
+    outputs, calls, paths = _two_ranks(comfy, monkeypatch, patcher, *sides, x)
+    _assert_stocks_calls(stock, stock_calls, outputs, calls)
+    assert paths == ["dispatch", "dispatch"]
+    padded = [[[torch.nn.functional.pad(text, (0, 0, 0, max(rows) - text.shape[1])), entry] for text, entry in side]
+              for side in sides]
+    assert [same(got, want) for got, want in zip(_run(comfy, patcher, *padded, x, {})[0], stock, strict=True)] == [
+        count == max(rows) for count in rows]
+
+
+def test_comfyui_pads_a_cogvideox_prompt_to_226_tokens_and_cuts_none():
+    with real_comfy("cogvideo-tokens", "comfy.text_encoders.cogvideo") as (_ops, encoder):
+        tokenizer = encoder.CogVideoXT5Tokenizer()
+        short, long = ([len(part) for part in tokenizer.tokenize_with_weights(text)] for text in ("a tiger", "a tiger " * 200))
+    assert short == [226] and len(long) == 1 and long[0] > 400
+
+
 def test_a_flux2_pair_under_512_rows_keeps_stocks_text_positions(comfy, monkeypatch):
     """ComfyUI pads both prompts to 512 rows at the front, so the pair folds
     into one call, and the ranks split that call. Nothing may move the shorter

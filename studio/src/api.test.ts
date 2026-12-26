@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseExactJSON, readExactJSON } from './exactJson.ts';
 import {
+  REFUSAL_BYTES,
   StudioClient,
   ApiError,
   checkImportFile,
@@ -297,16 +298,173 @@ test('a request without a limit waits for a review that takes minutes', async (t
 
 test('a refusal keeps its own words when it arrives as the time runs out', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  t.mock.method(globalThis, 'fetch', async () => ({
-    ok: false,
-    status: 409,
-    text: async () => {
+  const late = {
+    pull(controller: ReadableStreamDefaultController) {
       t.mock.timers.tick(20_000);
-      return '{"error":{"code":"stale_operation","message":"Configuration changed"}}';
+      controller.enqueue(
+        new TextEncoder().encode(
+          '{"error":{"code":"stale_operation","message":"Configuration changed"}}',
+        ),
+      );
+      controller.close();
     },
-  }));
+  };
+  t.mock.method(
+    globalThis,
+    'fetch',
+    async () => new Response(new ReadableStream(late, { highWaterMark: 0 }), { status: 409 }),
+  );
   await assert.rejects(new StudioClient('test-token').request('/jobs/j'), {
     message: 'Configuration changed',
     code: 'stale_operation',
   });
+});
+
+/** A refusal that sends one part for each read, and counts the bytes read and the cancels. */
+function refusalInParts(parts: Iterable<Uint8Array>, status: number) {
+  const seen = { read: 0, cancels: 0 };
+  const rest = parts[Symbol.iterator]();
+  const body = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        const { value, done } = rest.next();
+        if (done) return controller.close();
+        seen.read += value.byteLength;
+        controller.enqueue(value);
+      },
+      cancel() {
+        seen.cancels++;
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  return { response: new Response(body, { status }), seen };
+}
+/** A valid envelope of exactly this many bytes. */
+const envelope = (bytes: number) => {
+  const [head, tail] = ['{"error":{"code":"long","message":"', '"}}'];
+  return new TextEncoder().encode(head + 'x'.repeat(bytes - head.length - tail.length) + tail);
+};
+function* partsOf(bytes: Uint8Array, size: number) {
+  for (let at = 0; at < bytes.length; at += size) yield bytes.slice(at, at + size);
+}
+
+for (const [name, call] of [
+  ['request', (client: StudioClient) => client.request('/jobs/j')],
+  ['media', (client: StudioClient) => client.media('output')],
+  ['thumbnail', (client: StudioClient) => client.thumbnail('output')],
+] as const) {
+  const refused = (t: import('node:test').TestContext, response: Response) => {
+    t.mock.method(globalThis, 'fetch', async () => response);
+    return call(new StudioClient('test-token')).then(
+      () => assert.fail('the refusal was not reported'),
+      (error: unknown) => {
+        assert.ok(error instanceof ApiError);
+        return error;
+      },
+    );
+  };
+
+  test(`${name}: a refusal in parts without a Content-Length keeps its words`, async (t) => {
+    const text = 'Der Treiber läuft nicht. 驅動程式未執行。';
+    const bytes = new TextEncoder().encode(
+      JSON.stringify({ error: { code: 'driver_offline', message: text } }),
+    );
+    // Parts of one byte split every character that has more than one.
+    const { response, seen } = refusalInParts(partsOf(bytes, 1), 503);
+    assert.equal(response.headers.get('Content-Length'), null);
+    const error = await refused(t, response);
+    assert.deepEqual([error.status, error.code, error.message], [503, 'driver_offline', text]);
+    assert.deepEqual(seen, { read: bytes.length, cancels: 0 });
+  });
+
+  test(`${name}: a refusal of exactly the limit is read, one byte more is not`, async (t) => {
+    const whole = refusalInParts(partsOf(envelope(REFUSAL_BYTES), 4096), 400);
+    assert.equal((await refused(t, whole.response)).code, 'long');
+    assert.equal(whole.seen.cancels, 0);
+    const over = refusalInParts(partsOf(envelope(REFUSAL_BYTES + 1), 4096), 400);
+    const error = await refused(t, over.response);
+    assert.deepEqual([error.message, error.code], [statusMessage(400), undefined]);
+    assert.equal(over.seen.cancels, 1);
+  });
+
+  test(`${name}: a refusal without an end is cancelled one part past the limit`, async (t) => {
+    const part = new Uint8Array(4096).fill(120);
+    const { response, seen } = refusalInParts(
+      (function* () {
+        for (let sent = 0; sent < 64 * REFUSAL_BYTES; sent += part.length) yield part;
+      })(),
+      502,
+    );
+    const error = await refused(t, response);
+    assert.deepEqual([error.status, error.message], [502, statusMessage(502)]);
+    assert.deepEqual(seen, { read: REFUSAL_BYTES + part.length, cancels: 1 });
+  });
+
+  test(
+    `${name}: a refusal keeps its status when its cancel fails or never ends`,
+    { timeout: 5_000 },
+    async (t) => {
+      for (const cancel of [
+        () => Promise.reject(new Error('the connection is gone')),
+        () => new Promise<void>(() => {}),
+      ]) {
+        const body = new ReadableStream({
+          start: (controller) => controller.enqueue(new Uint8Array(REFUSAL_BYTES + 1)),
+          cancel,
+        });
+        const error = await refused(t, new Response(body, { status: 404 }));
+        assert.deepEqual([error.status, error.message], [404, statusMessage(404)]);
+      }
+    },
+  );
+
+  test(`${name}: a refusal without a body gives the status sentence`, async (t) => {
+    const response = new Response(null, { status: 404 });
+    assert.equal(response.body, null);
+    const error = await refused(t, response);
+    assert.deepEqual([error.status, error.message], [404, statusMessage(404)]);
+  });
+}
+
+/** A refusal whose body never comes, and a browser that drops it when the request is aborted. */
+function stalledRefusal(t: import('node:test').TestContext) {
+  let reading!: () => void;
+  const read = new Promise<void>((resolve) => (reading = resolve));
+  t.mock.method(globalThis, 'fetch', async (_input: string, { signal }: RequestInit) => {
+    const body = new ReadableStream(
+      {
+        pull(controller) {
+          signal!.addEventListener('abort', () => controller.error(signal!.reason));
+          reading();
+          return new Promise<void>(() => {});
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    return new Response(body, { status: 503 });
+  });
+  return read;
+}
+
+test('the time limit still ends a request whose refusal stops midway', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const reading = stalledRefusal(t);
+  const ended = assert.rejects(new StudioClient('test-token').request('/jobs/j'), {
+    message: 'The companion did not answer within 20 seconds. It may still finish this request.',
+  });
+  await reading;
+  t.mock.timers.tick(20_000);
+  await ended;
+});
+
+test('leaving the viewer still ends a media read whose refusal stops midway', async (t) => {
+  const reading = stalledRefusal(t);
+  const leave = new AbortController();
+  const ended = assert.rejects(new StudioClient('test-token').media('output', leave.signal), {
+    name: 'AbortError',
+  });
+  await reading;
+  leave.abort();
+  await ended;
 });

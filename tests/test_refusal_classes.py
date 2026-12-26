@@ -271,8 +271,9 @@ NOT_REFUSAL_CLASSES = frozenset({
     # And for a rank whose test piece differs from the driver's: it gets no
     # unit, and the unit board already holds the reason.
     "Unfit",
-    # And for a decoder that did not stay as it was in a decode: the unit or the
-    # rest of the decode runs on the driver, and the reason is noted.
+    # And for a decoder that changed in a decode, was moved in memory or cannot
+    # be compared: the unit or the rest of the decode runs on the driver, and the
+    # reason is noted.
     "Changed",
     "WorkerSpawnError",
     "_Abort",

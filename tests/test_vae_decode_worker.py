@@ -26,7 +26,7 @@ from vae_decode_wire_helpers import destination, environment
 
 def _request(*, model=None, **overrides):
     request = {
-        "schema": 2, **destination(), "census": vae_decode_census.census(model or _held().vae),
+        "schema": 3, **destination(), "census": vae_decode_census.census(model or _held().vae),
         "kind": "multidim", "unit": 3, "input": torch.zeros(1, 4, 2, 5, 5, dtype=torch.bfloat16),
         "vae": {"folder": "vae", "name": "wan_2.1_vae.safetensors", "signature": "sig", "metadata": None,
                 "dtype": "torch.bfloat16", "weight_fingerprint": "d" * 32},
@@ -45,7 +45,7 @@ def _worker(**overrides):
 @pytest.mark.parametrize("worker,request_overrides,expected", [
     (_worker(_setup_key=None), {}, "this rank has not completed setup"),
     (_worker(_active_worker_args={"comfy_managed": True}), {}, "comfy_managed residency is on"),
-    (_worker(), {"schema": 1}, "lacks the current decode proof"),
+    (_worker(), {"schema": 2}, "lacks the current decode proof"),
     (_worker(), {"kind": "audio"}, "names no known unit kind"),
     (_worker(), {"input": [1, 2, 3]}, "must arrive as a CPU tensor"),
     (_worker(), {"vae": {"folder": "vae", "name": "../../etc/passwd", "dtype": "torch.float32"}},
@@ -57,15 +57,18 @@ def _worker(**overrides):
 def test_a_unit_this_rank_cannot_decode_is_declined_not_raised(worker, request_overrides, expected):
     reply = vae_decode.run(worker, _request(**request_overrides))
     assert reply["ok"] is False and expected in reply["reason"]
-    assert reply["schema"] == 2 and reply["rank"] == 1 and "seconds" in reply
+    assert reply["schema"] == 3 and reply["rank"] == 1 and "seconds" in reply
 
 
 class _Fsm(torch.nn.Module):
     def decode(self, latent):
         return latent.float().repeat_interleave(2, dim=-1)
 
-    def _adaptive_decode(self, window):
+    def _decode_pixels(self, window):
         return window.repeat_interleave(4, dim=2)
+
+    def _adaptive_decode(self, window):
+        return self._decode_pixels(window)
 
 
 def _held(env=None):
@@ -94,7 +97,8 @@ def test_the_worker_refuses_a_matching_synthetic_unit_before_compute(monkeypatch
     held = _held()
     monkeypatch.setattr(vae_decode, "_resident", lambda worker, spec: (held, False))
     monkeypatch.setattr(vae_decode, "_run_unit", lambda *_: pytest.fail("unreviewed unit reached compute"))
-    request = _request(model=held.vae, kind=kind, output_dtype=None if kind == "h3_chunk" else "torch.float32")
+    of_the_kind = {"output_dtype": None, "tiles_per_call": [1]} if kind == "h3_chunk" else {}
+    request = _request(model=held.vae, kind=kind, **of_the_kind)
     reply = vae_decode.run(_worker(), request)
     assert reply["ok"] is False and "unreviewed" in reply["reason"] and "output" not in reply
     assert reply["census"] == vae_decode_census.digest(request["census"])
@@ -114,7 +118,7 @@ def test_a_decoded_unit_comes_back_on_the_wire_as_the_stock_function_returns_it(
                           "output", "loaded", "load_s", "seconds"}
     assert reply["output"].device.type == "cpu" and reply["output"].dtype == torch.float32
     assert torch.equal(reply["output"], latent.float().repeat_interleave(2, dim=-1))
-    worker, request = _worker(), _request(kind="h3_chunk", output_dtype=None, input=latent)
+    worker, request = _worker(), _request(kind="h3_chunk", output_dtype=None, input=latent, tiles_per_call=[1])
     worker_example(monkeypatch, worker, held.vae, request)
     chunk = vae_decode.run(worker, request)
     assert chunk["ok"] is True and chunk["output"].dtype == torch.bfloat16
@@ -229,7 +233,8 @@ def test_a_one_pass_minimax_h3_vae_declines_a_chunk(monkeypatch, comfy_stub, fla
     else:
         held.vae.not_video = True
     monkeypatch.setattr(vae_decode, "_resident", lambda worker, spec: (held, False))
-    reply = vae_decode.run(_worker(), _request(model=held.vae, kind="h3_chunk", output_dtype=None))
+    request = _request(model=held.vae, kind="h3_chunk", output_dtype=None, tiles_per_call=[1])
+    reply = vae_decode.run(_worker(), request)
     assert reply["ok"] is False and "has no chunk to decode" in reply["reason"]
     # A tile of the tiled-loop families never reads these flags.
     worker, request = _worker(), _request(model=held.vae)

@@ -23,6 +23,7 @@ from test_vae_decode_split_comfy import _Ranks, same_bytes
 from test_vae_decode_split_comfy import comfy as comfy
 from vae_attention_helpers import own_digest
 from vae_decode_witness import stand_ins as stand_ins
+from vae_decode_witness import tiles_counted
 
 
 def _handle():
@@ -211,6 +212,7 @@ def _real_h3_vae(stock_env):
     vae.device = torch.device("cpu")
     vae.output_device = torch.device("cpu")
     vae.vae_dtype = torch.float32
+    vae.memory_used_decode = lambda shape, dtype: 1 << 20  # the VAE's own constructor, which sets ComfyUI's, does not run
     return vae
 
 
@@ -616,6 +618,7 @@ def test_dispatch_revalidates_after_planning_and_weighing(monkeypatch):
         state["mutated"] = True
         return (1, 3, 2, 4, 4)
 
+    tiles_counted(monkeypatch)
     monkeypatch.setattr(vae_decode_plan, "h3_units", fake_h3_units)
     monkeypatch.setattr(vae_decode_plan, "h3_canvas_shape", fake_canvas_shape)
     assert route_h.split_h3(fsm, z) == "local-h3"
@@ -645,6 +648,7 @@ def test_the_first_image_is_freed_before_the_driver_decodes_every_unit_again(mon
         monkeypatch.setattr(vae_decode_route._Route, name, lambda *_args, value=value: value)
     monkeypatch.setattr(vae_decode_plan, "multidim_plan", lambda *_args, **_kwargs: [
         vae_decode_plan.Geometry(at, (1, 4, 2, 2), (16, 4, 2, 1)) for at in (0, 4)])
+    tiles_counted(monkeypatch)
     monkeypatch.setattr(vae_decode_plan, "h3_units", lambda _fsm, z: ([z, z], [z, z]))
     monkeypatch.setattr(vae_decode_plan, "h3_canvas_shape", lambda _fsm, _window: (1, 3, 2, 4, 4))
     vae = SimpleNamespace(first_stage_model=fsm, vae_dtype=torch.float32, vae_output_dtype=lambda: torch.float32)
@@ -679,6 +683,7 @@ def test_a_driver_that_changed_does_not_decode_twice_where_no_worker_gave_a_unit
     monkeypatch.setattr(vae_decode_route, "review_driver", changed)
     monkeypatch.setattr(vae_decode_plan, "multidim_plan", lambda *_args, **_kwargs: [
         vae_decode_plan.Geometry(at, (1, 4, 2, 2), (16, 4, 2, 1)) for at in (0, 4)])
+    tiles_counted(monkeypatch)
     monkeypatch.setattr(vae_decode_plan, "h3_units", lambda _fsm, z: ([z, z], [z, z]))
     monkeypatch.setattr(vae_decode_plan, "h3_canvas_shape", lambda _fsm, _window: (1, 3, 2, 4, 4))
     vae = SimpleNamespace(first_stage_model=fsm, vae_dtype=torch.float32, vae_output_dtype=lambda: torch.float32)

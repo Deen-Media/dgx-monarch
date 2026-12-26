@@ -19,7 +19,8 @@ Each Worker host also needs `/usr/bin/python3` at Python 3.9 or newer, because
 the Worker lifecycle helpers run on it rather than on the configured `python`;
 `dgxm doctor` checks it on every host ([CLUSTER.md](CLUSTER.md#hosts)).
 This release needs ComfyUI 0.45.0 or newer on the driver and on every
-Worker, and its hardware validation runs on 0.45.0. Records from before 1.5
+Worker. Its hardware validation ran on 0.45.0 and, since 2026-12-26, on 0.50.0
+([record](VALIDATION.md#first-candidate-runs-2026-12-26)). Records from before 1.5
 name the ComfyUI they ran on; the latest of them ran on `8a98ecf58` (v0.44.0
 code). On an older ComfyUI the node pack still imports, but a MiniMax H3 file
 with a stacked output head refuses under sequence parallelism
@@ -1261,10 +1262,11 @@ migration, and publishes by replacing the unit path, never by writing through
 a symlink. A hand-edited or older managed unit
 takes the manual path in [TROUBLESHOOTING #90](TROUBLESHOOTING.md#90-install-service-or-uninstall-refuses-an-existing-worker-unit), which also names
 both pre-marker shapes, every drop-in directory the check reads, and why
-install refuses a unit setup wrote.
+install refuses a unit that setup or a verified update wrote.
 
-The one exception is a unit `dgxm setup` wrote: `dgxm uninstall`, guided
-setup's only teardown, removes it, while `dgxm install-service` refuses it.
+The one exception is a unit that `dgxm setup` or `dgxm update --verify` wrote:
+`dgxm uninstall`, guided setup's only teardown, removes it, while
+`dgxm install-service` refuses it.
 Uninstall leaves setup's `~/.local/share/dgx-monarch/src` link into the release
 slot in place, and names it as `left behind:` with the command that removes it,
 `rm ~/.local/share/dgx-monarch/src`. Run that on every host that named it
@@ -1477,8 +1479,9 @@ Read this before the first update from 1.4.0, in this order. An install on
    comfy-kitchen's CUTLASS kernel. Triton builds a launcher against the
    Python headers, so check for them on the driver and on every Worker host,
    as [Install the node pack](#install-the-node-pack) shows. It runs with
-   comfy-kitchen 0.2.37, 0.2.40 and 0.2.41 only. ComfyUI 0.47.0 and later
-   install a newer one, where a process runs CUTLASS and logs a WARNING.
+   comfy-kitchen 0.2.37, 0.2.40, 0.2.41, 0.2.44 and 0.2.45 only. ComfyUI 0.47
+   and 0.48 install 0.2.42 and 0.2.43, where a process runs CUTLASS and logs a
+   WARNING.
    Where the headers are missing, install the system package for the
    interpreter's version, `python3.12-dev` on Ubuntu 24.04. Without them a
    process runs CUTLASS and logs one WARNING, and the new `INT8 GEMM` rows of
@@ -1667,6 +1670,19 @@ Read this before the first update from 1.4.0, in this order. An install on
       with one negative where a ControlNet, a hook, an area or a mask on one
       side only, a default conditioning, or gligen boxes could make cfg2 refuse
       ([TROUBLESHOOTING #97](TROUBLESHOOTING.md#97-a-cfg2-render-refuses-saying-the-model-call-does-not-split)).
+      Radiance takes Ulysses for every pair on a full-precision file loaded
+      without a cast, on an INT8 file, and on an FP8 file below 1.2 MP, so its
+      template moves from cfg2 to Ulysses. On its other files, below 1.64 MP, a
+      plain pair of different length takes Ulysses, and one of equal length
+      keeps cfg2.
+      On four Sparks with an odd batch, such as one picture, cfg2 would leave
+      two Sparks without work. `auto` still refuses a plain pair of different
+      length there if it takes cfg2 on two Sparks. The other pairs named here
+      take `uly2+ring2` or `uly4` in place of the refusal of 1.4.0, unless
+      Ulysses refuses what they carry. From 1.2 MP they run SAGE on Chroma,
+      Radiance and Krea 2 files that are FP8, MXFP8, NVFP4 or loaded as fp8,
+      unless cfg2 might refuse the pair
+      ([MODELS](MODELS.md#checking-the-four-spark-uly4-fold)).
       On four Sparks an odd batch whose rows pad takes `uly4` in place of
       `uly2+ring2`, so a render that ran there changes: on Qwen-Image,
       Ernie-Image, CogVideoX, Wan, Anima and Kandinsky 5, where 1.4.0 attended

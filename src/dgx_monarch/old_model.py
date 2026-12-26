@@ -274,7 +274,7 @@ def _left_bytes(quote: RankPrice, kept: frozenset[str]) -> int:
 
 
 def credited_sentence(where_: str, unet_name: str, quote: RankPrice, needed: float,
-                      weights: float, avail: float, short: float) -> str:
+                      weights: float, avail: float, short: str) -> str:
     """The fleet card's sentence for a credited price that still falls short.
 
     An in-place LoRA change keeps its own words and names the backup it credited,

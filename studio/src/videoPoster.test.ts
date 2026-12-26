@@ -37,22 +37,36 @@ interface FakeCanvas {
   width: number;
   height: number;
   drawn: unknown[][];
+  /** Whether the canvas was clear, for each JPEG made of it. */
+  posters: boolean[];
 }
-function decoder(options: { blob?: Blob | null; draw?: () => void; timeoutMs?: number } = {}) {
+/** `clear` is how many draws leave the canvas clear before one draws the frame, which is black. */
+function decoder(
+  options: { blob?: Blob | null; draw?: () => void; timeoutMs?: number; clear?: number } = {},
+) {
   const video = new FakeVideo(),
     revoked: string[] = [];
   const canvas: FakeCanvas & Record<string, unknown> = {
     width: 0,
     height: 0,
     drawn: [],
+    posters: [],
     getContext: () => ({
+      getImageData: (_x: number, _y: number, width: number, height: number) => {
+        const data = new Uint8ClampedArray(width * height * 4);
+        if (canvas.drawn.length > (options.clear ?? 0))
+          for (let at = 3; at < data.length; at += 4) data[at] = 255;
+        return { data };
+      },
       drawImage: (...args: unknown[]) => {
         options.draw?.();
         canvas.drawn.push(args);
       },
     }),
-    toBlob: (done: (blob: Blob | null) => void, type: string) =>
-      done(options.blob === undefined ? new Blob(['frame'], { type }) : options.blob),
+    toBlob: (done: (blob: Blob | null) => void, type: string) => {
+      canvas.posters.push(canvas.drawn.length <= (options.clear ?? 0));
+      done(options.blob === undefined ? new Blob(['frame'], { type }) : options.blob);
+    },
   };
   const pieces: Decoder = {
     video: () => video as unknown as HTMLVideoElement,
@@ -98,6 +112,49 @@ test('a decodable video gives a poster of its first frame and the length from it
     NO_THUMBNAIL + ' · 0:02',
     'the note is used only without a poster',
   );
+});
+
+test('a frame the canvas cannot draw yet is drawn again, and a black one is kept', async () => {
+  for (const clear of [0, 1, 3]) {
+    const { video, canvas, revoked, pieces } = decoder({ clear });
+    const drawn = drawPoster(clip, undefined, pieces);
+    [video.videoWidth, video.videoHeight] = [128, 96];
+    video.fire('loadeddata');
+    const result = await drawn;
+    assert.equal(result.problem, '');
+    assert.equal(result.lasting, true);
+    assert.equal(canvas.drawn.length, clear + 1);
+    assert.deepEqual(canvas.posters, [false], 'no poster is made of a clear canvas');
+    assert.deepEqual(revoked, ['blob:clip'], 'the video is held until its frame is drawn');
+  }
+});
+
+test('a transparent first frame becomes a poster after a second, and is kept', async () => {
+  const { video, canvas, revoked, pieces } = decoder({ clear: Infinity, timeoutMs: 5_000 });
+  const drawn = drawPoster(clip, undefined, pieces);
+  [video.videoWidth, video.videoHeight] = [128, 96];
+  const began = performance.now();
+  video.fire('loadeddata');
+  const result = await drawn;
+  assert.ok(performance.now() - began >= 990, 'Chrome gets its second to show the frame');
+  assert.deepEqual([result.problem, result.lasting], ['', true]);
+  assert.equal(result.poster?.type, 'image/jpeg');
+  assert.deepEqual([canvas.posters, revoked], [[true], ['blob:clip']], 'one poster, once');
+});
+
+test('a tile that goes away while its frame is drawn again stops the drawing', async () => {
+  const { video, canvas, revoked, pieces } = decoder({ clear: Infinity }),
+    controller = new AbortController();
+  const drawn = drawPoster(clip, controller.signal, pieces);
+  [video.videoWidth, video.videoHeight] = [128, 96];
+  video.fire('loadeddata');
+  controller.abort();
+  const result = await drawn;
+  assert.deepEqual([result.problem, result.lasting, result.poster], ['missing', false, null]);
+  const draws = canvas.drawn.length;
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(canvas.drawn.length, draws, 'nothing is drawn after the end');
+  assert.deepEqual([canvas.posters, revoked], [[], ['blob:clip']]);
 });
 
 test('only a decode or format failure says the video cannot play', async () => {

@@ -100,12 +100,22 @@ holds the dated hardware records.
 - The prompt of the Wan Bernini-R template now starts with the fixed task sentence
   of ComfyUI's own graphs, so its picture changes with the same seed. Put that
   sentence in front of your own prompts too.
-- With comfy-kitchen 0.2.37, 0.2.40 or 0.2.41, INT8 ConvRot files run a Triton
-  kernel by default, with identical output; MiniMax H3 and Wan-Animate 2 ran 16
-  to 25 percent faster in the [comparison of 2026-10-28 and 29](docs/VALIDATION.md#int8-gemm-kernel-comparison-2026-10-28-and-29).
+- With comfy-kitchen 0.2.37, 0.2.40, 0.2.41, 0.2.44 or 0.2.45, INT8 ConvRot files
+  run a Triton kernel by default, with identical output. Against the stock kernel
+  of 0.2.40, MiniMax H3 and Wan-Animate 2 ran 16 to 25 percent faster in the
+  [comparison of 2026-10-28 and 29](docs/VALIDATION.md#int8-gemm-kernel-comparison-2026-10-28-and-29).
+  The stock kernel of 0.2.45 is new and as fast: MiniMax H3 took the same time
+  with either on two Sparks.
   `int8_gemm = "cutlass"` with `DGXM_INT8_GEMM=cutlass` turns it off ([#138](docs/TROUBLESHOOTING.md#138-the-log-shows-an-int8-gemm-warning-and-int8-renders-run-stock-cutlass)).
 - `worker_vae_decode = "auto"` splits a video's VAE decode over the Workers; it
   is off by default, and a decode splits on Python 3.11, 3.12, 3.13 and 3.14 only ([#140](docs/TROUBLESHOOTING.md#140-a-vae-decode-did-not-split-over-the-workers)).
+  A MiniMax H3 decode splits only with enough free memory on the driver. On a
+  Spark that is about 13.1 GiB for 362 frames at 1344x768, or 8.6 GiB once the VAE
+  is loaded. A GPU with memory of its own needs less, not tested on hardware. A
+  Worker with too little memory to decode as many tiles at a time as the driver,
+  which can round differently, gets no more chunks of that decode. If the driver's
+  own memory runs short in the middle, the split ends there. With
+  `--use-split-cross-attention` or `--use-quad-cross-attention` nothing is split.
   Leave `fp8_matrix_mult` alone on GB10, where `"on"` renders plain FP8 files as
   noise ([#141](docs/TROUBLESHOOTING.md#141-fp8-renders-run-no-faster-than-bf16)).
 - One Spark now takes a MiniMax H3 clip of 362 frames at 1344x768; short clips
@@ -126,13 +136,15 @@ holds the dated hardware records.
   `compile_dit` keeps slab on families it leaves eager, and its cache across
   reboots ([#14](docs/TROUBLESHOOTING.md#14-first-render-pauses-9-s-with-compile_dit-on)). Cancel stops every Worker at one step, and the fleet and its
   loaded models stay for the next render.
-- On two Sparks `auto` takes Ulysses on Chroma, Krea 2, Qwen-Image and Boogu for
-  prompt pairs that 1.4.0 ran on cfg2 or refused there: a prompt and a negative
-  of the same length, several prompts on a side, or a ControlNet, an area, a
-  mask, a hook or a timestep range on either side. cfg2 was measured equal to
-  one GPU there only on plain pairs of different length. Step 19 of [INSTALL](docs/INSTALL.md#upgrading-from-140) names the files and sizes.
+- On two Sparks, for some files and sizes of Chroma, Krea 2, Qwen-Image and
+  Boogu, `auto` takes Ulysses for prompt pairs that 1.4.0 ran on cfg2 or refused
+  there: a prompt and a negative of the same length, several prompts on a side,
+  or a ControlNet, an area, a mask, a hook or a timestep range on either side.
+  cfg2 was measured equal to one GPU there only on plain pairs of different
+  length. Step 19 of [INSTALL](docs/INSTALL.md#upgrading-from-140) names the files and sizes.
 - cfg2 runs more lists of prompts ([#97](docs/TROUBLESHOOTING.md#97-a-cfg2-render-refuses-saying-the-model-call-does-not-split)). `auto` renders Radiance pairs that
-  1.4.0 refused, and on four Sparks takes `uly4` for MiniMax H3 and for odd
+  1.4.0 refused, and on two Sparks moves its template from cfg2 to Ulysses. On
+  four Sparks it takes `uly4` for MiniMax H3 and for odd
   batches of most families ([#49](docs/TROUBLESHOOTING.md#49-minimax-h3-ring2-refused-on-a-padded-packed-sequence)). On one GPU a checkpoint's own attention pins
   run without a waiver ([#117](docs/TROUBLESHOOTING.md#117-a-render-refuses-because-the-checkpoint-or-a-lora-pins-an-attention-kernel)).
 - New refusals: a padded ring on CogVideoX, Wan, Anima, Kandinsky 5, Qwen-Image,
@@ -190,17 +202,18 @@ holds the dated hardware records.
 ### Limits
 
 - Native latent RDMA stays off by default. Not yet run on hardware: stock xFuser
-  0.8.0, the update from 1.4.0, the corrected CogVideoX 1.5 templates, the
-  Chroma template at shift 1, and every change after the last development build
-  that ran, on 2026-12-15, which CPU tests hold. All templates last ran on the
-  build of 2026-11-15. Not tested: a card with its own memory, a fresh ARM64
-  pair and four machines. [VALIDATION](docs/VALIDATION.md) has the details.
+  0.8.0, the corrected CogVideoX 1.5 templates, the Chroma template at shift 1,
+  and most changes after the development build of 2026-12-15, which CPU tests
+  hold. On a pair the update from 1.4.0 ran on 2026-12-25 and the first renders
+  on ComfyUI 0.50.0 on 2026-12-26. All templates last ran on the build of
+  2026-11-15. Not tested: a card with its own memory, a fresh ARM64 pair and
+  four machines. [VALIDATION](docs/VALIDATION.md) has the details.
 - Not compared with one GPU on this build: the changed pictures of padded Wan,
   Anima and Kandinsky 5 renders, of cfg2, of data parallelism and of most NVFP4
   files; Ideogram 4 and 4.6 on ComfyUI 0.48.0; masked MiniMax H3; and
   `sequential_steps`. Earlier builds were compared for the VAE decode split and
   for cfg2 on Krea2, Qwen-Image and Lens.
-- ComfyUI 0.47.0 to 0.50.0 pin later comfy-kitchen releases, where INT8 files
+- ComfyUI 0.47 and 0.48 pin comfy-kitchen 0.2.42 and 0.2.43, where INT8 files
   run CUTLASS with a WARNING instead of the new kernel. MOSS-Image INT8 files
   refuse a LoRA ([#129](docs/TROUBLESHOOTING.md#129-a-moss-image-int8-grouped-int8-or-convrot-w4a4-render-with-a-lora-refuses-on-every-topology)), and its
   grouped INT8 and ConvRot W4A4 files refuse a split layout.

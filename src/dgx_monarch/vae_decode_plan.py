@@ -36,6 +36,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
+from . import vae_decode_h3_tiles as h3_tiles
 from .vae_decode_schedule import AfterPoll, UnitBoard
 
 
@@ -226,14 +227,17 @@ class _Replay:
         # remote result meets the dtype and channel count of a stock one.
         self._reference: tuple[Any, int] | None = None
 
-    def _turn(self, matches: Callable[[int], bool]) -> tuple[bool, Any]:
+    def _turn(self, matches: Callable[[int], bool], ends: Callable[[], str | None] = lambda: None) -> tuple[bool, Any]:
+        """The next unit, from a rank or not. ``ends`` says why the split ends before a unit of the plan, or None."""
         unit = self._next
         self._next += 1
         if self.broken is None:
             if unit >= self._count:
-                self._break(f"the stock loop asked for unit {unit + 1} of a {self._count}-unit plan")
+                self._break(f"the stock loop left the plan (it asked for unit {unit + 1} of {self._count})")
             elif not matches(unit):
-                self._break(f"unit {unit} differs from the plan")
+                self._break(f"the stock loop left the plan (unit {unit} differs)")
+            elif (why := ends()) is not None:
+                self._break(why)
         if self.broken is not None:
             self.unplanned += 1
             return False, None
@@ -335,12 +339,17 @@ def h3_canvas_shape(fsm: Any, window: Any) -> tuple[int, ...]:
 
 
 class H3Replay(_Replay):
-    """Stands in for ``MiniMaxH3VideoVAE._adaptive_decode`` during the stock ``decode_temporal``."""
+    """Stands in for ``MiniMaxH3VideoVAE._adaptive_decode`` during the stock ``decode_temporal``.
 
-    def __init__(self, board: UnitBoard, plan: list[Any], fsm: Any, *, max_wait_s: float,
+    ``tiles`` are the sizes every chunk is decoded in. Before a chunk that this driver would decode in others, the split ends.
+    """
+
+    def __init__(self, board: UnitBoard, plan: list[Any], fsm: Any, tiles: list[int], *, max_wait_s: float,
                  check_interrupt: Callable[[], None] | None = None) -> None:
         super().__init__(board, len(plan), max_wait_s=max_wait_s, check_interrupt=check_interrupt)
         self._plan = plan
+        self._fsm = fsm
+        self._tiles = tiles
         self._original = functools.partial(type(fsm)._adaptive_decode, fsm)
 
     def __call__(self, z: Any, frames: slice = slice(None)) -> Any:
@@ -351,7 +360,7 @@ class H3Replay(_Replay):
             return (frames == slice(None) and z.shape == planned.shape
                     and z.dtype == planned.dtype and bool(torch.equal(z, planned)))
 
-        remote, value = self._turn(matches)
+        remote, value = self._turn(matches, lambda: h3_tiles.changed(self._fsm, z, self._tiles))
         if remote:
             # The stock canvas lives on the decode device; so must this one.
             return value.to(device=z.device)

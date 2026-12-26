@@ -719,11 +719,12 @@ do not provide a universal clock adjustment for other tables.
 ## INT8 GEMM: CUTLASS against the Triton kernel
 
 Warm legs of the 2026-10-28 and 29 kernel comparison (docs/VALIDATION.md, "INT8
-GEMM kernel comparison"): the same INT8 ConvRot cells on the same build, stock
-comfy-kitchen CUTLASS against kan11's Triton fused-dequant GEMM, every frame
-pixel-identical. Head capped at 2100 MHz; harness timing at 2 s granularity;
-cold legs left out because they include model loads whose disk state differed
-between the passes.
+GEMM kernel comparison"): the same INT8 ConvRot cells on the same build, the stock
+CUTLASS kernel of comfy-kitchen 0.2.40 against kan11's Triton fused-dequant GEMM,
+every frame pixel-identical. comfy-kitchen 0.2.44 and 0.2.45 have another stock
+kernel, which these tables do not cover. Head capped at 2100 MHz;
+harness timing at 2 s granularity; cold legs left out because they include model
+loads whose disk state differed between the passes.
 
 | model (INT8 ConvRot file) | layout | CUTLASS warm s | Triton warm s | change |
 |---|---|---|---|---|
@@ -954,8 +955,9 @@ the split needs a driver started without it.
 The hardware compares and these timings ran on development builds from
 2026-10-31 to 2026-12-08 (LTX 2.3 and LTX 2.5's convolutional VAE are
 unchecked). The split of this release has been compared on the CPU only and has
-no timing yet. On 2026-12-08, with torch's attention, the
-124 frames of MiniMax H3 at 1344x768 split in 33.7 s on build `30937bf`.
+not been timed against a decode on the driver alone yet. On 2026-12-08, with
+torch's attention, the 124 frames of MiniMax H3 at 1344x768 split in 33.7 s on
+build `30937bf`.
 
 <a id="the-fsdp-round-capacity-path-not-speed"></a>
 

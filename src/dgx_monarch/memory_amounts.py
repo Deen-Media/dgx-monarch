@@ -8,6 +8,11 @@ def reported_shortfall_gib(value: int) -> str:
     return "less than 0.1" if 0 < 20 * value < _GIB else f"{value / _GIB:.1f}"
 
 
+def refused_gap_gib(headroom_gib: float) -> str:
+    """The gap of a refusal that carries its headroom in tenths only, where a zero stands for a small gap."""
+    return str(abs(float(headroom_gib)) or "less than 0.1")
+
+
 def shortfall_gib(value: int) -> str:
     """Round a suggested gain up so freeing the stated amount covers every byte."""
     if 20 * value < _GIB:

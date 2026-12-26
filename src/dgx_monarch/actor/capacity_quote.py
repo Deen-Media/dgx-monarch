@@ -26,6 +26,7 @@ from ..capacity_fit import (
 )
 from ..capacity_lora_change import change_bytes, slab_row
 from ..log import get_logger
+from ..memory_amounts import reported_shortfall_gib
 from . import actor_footprint, slab_posture, store_family
 from .rescue_offer import CAST_SLAB_REFUSAL, COLD_MEMO_CLAUSE, build_descriptor, rescue_blocker
 
@@ -320,9 +321,8 @@ def _managed(path: str, model_options: dict, pinned_staging: bool | None,
 
 def _shortfall(required: int, avail: int) -> str:
     """What a wall-priced refusal adds to its rung's own sentence."""
-    return (f", and this load needs {capacity_fit.gib(required)} GiB against "
-            f"{capacity_fit.gib(avail)} GiB of available unified memory, "
-            f"{capacity_fit.gib(required - avail)} GiB short")
+    return (f", and this load needs {capacity_fit.gib(required)} GiB against {capacity_fit.gib(avail)} GiB of "
+            f"available unified memory, {reported_shortfall_gib(required - avail)} GiB short")
 
 
 def _slab_rung(rung: str, reason: str, slab_fit: SlabFit, size: int,

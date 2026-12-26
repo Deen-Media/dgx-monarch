@@ -3,8 +3,10 @@
 from types import CodeType
 
 import pytest
+import torch
 
 from dgx_monarch import vae_decode_census as census
+from dgx_monarch import vae_decode_h3_tiles as h3_tiles
 from dgx_monarch import vae_decode_outside as outside
 from dgx_monarch import vae_decode_piece as piece
 from dgx_monarch import vae_decode_remote as remote
@@ -37,6 +39,12 @@ def comfys_own(monkeypatch, module, source):
     return made
 
 
+def tiles_counted(monkeypatch):
+    """Room on the driver and one tile in each call, for an example that has no MiniMax H3 VAE of ComfyUI's."""
+    monkeypatch.setattr(h3_tiles, "room", lambda *_args: (0, 0))
+    monkeypatch.setattr(h3_tiles, "tiles_per_call", lambda *_args: [1])
+
+
 def driver_example(monkeypatch, driver, peer, loop, operation, *, kind=MULTIDIM, endpoint=None, caller=None):
     """Check this example would stay local before exercising its protocol independently."""
     model = getattr(driver, "first_stage_model", None)
@@ -49,9 +57,13 @@ def driver_example(monkeypatch, driver, peer, loop, operation, *, kind=MULTIDIM,
     compute = getattr(peer, "compute", None)
     other = getattr(peer, "vae", None)
     pixels = getattr(model, "_decode_pixels", None) if kind == H3_CHUNK else None
+    if kind == H3_CHUNK:
+        tiles_counted(monkeypatch)
     if compute is not None or not hasattr(driver, "device"):
         # A simulated peer: tests/test_vae_decode_piece.py holds the comparison of the test piece.
         monkeypatch.setattr(piece, "decode_here", lambda _vae, _kind, latent: (compute or type(latent).clone)(latent))
+    if kind == H3_CHUNK and not hasattr(driver, "device"):
+        monkeypatch.setattr(driver, "device", torch.device("cpu"), raising=False)  # where the tiles of the piece are counted
 
     def review(vae, unit, original, function, *, route=None):
         assert vae is driver and unit == kind and original is loop

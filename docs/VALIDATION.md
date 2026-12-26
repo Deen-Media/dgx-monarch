@@ -432,9 +432,11 @@ rounds (NOT RUN below).
   expander's picture stage, the empty expander's refusal, the edit template in
   the browser, the gate's two proof paths, cfg2 and dp2, the other text
   encoders, the sweep cells and a LoRA with a head-bank key
-  ([record](#minimax-h3-image)); the Worker-assisted VAE
-  decode split for LTX 2.3, a MiniMax H3 decode with less than 512 MiB free
-  on one side, and whether its 2 GiB reply budget binds; the BF16 rescue on
+  ([record](#minimax-h3-image)); an LTX 2.3 render with
+  the Worker-assisted VAE decode split (only a split decode of an empty latent
+  has run, without a comparison); a MiniMax H3 split with too little memory free
+  on the driver or on the Worker, which should end on the driver, and whether
+  its 2 GiB reply budget binds; the BF16 rescue on
   the pair under `DGXM_AUTO_RESCUE=1`, and through the Auto-allow toggle on
   any layout; a Worker on ComfyUI 0.43 with context windows; the Studio checks
   the browser round could not make: a step count or a failure on the CPU
@@ -544,12 +546,13 @@ rounds (NOT RUN below).
   found are in later commits than any of these builds.
 - **NOT RUN for the changes after 2026-11-16 (added 2026-12-22)**, each held by
   CPU tests until the release candidate runs on hardware:
-  - Every change merged after dev `30937bf`, the last build that ran. Among
+  - Every change merged after dev `30937bf`, but for what the
+    [first runs of the candidate](#first-candidate-runs-2026-12-26) cover. Among
     them are the fixes for a Reset pressed right after `dgxm restart`, for the
     Identity Gate node after one, for a Worker loop that freezes before its
     actor has started, and for a refused price that arrived after its deadline.
   - Stock xFuser 0.8.0 in a render, and `sync_ulysses` on it.
-  - The update from 1.4.0, and the browser checks on the rebuilt Studio bundle.
+  - The browser checks on the rebuilt Studio bundle.
   - NVFP4 edits on FLUX.3 Klein since the fused-norm parity change
     ([record](#evidence-flux-3-klein)).
   - A whole release test v5 on the release candidate.
@@ -636,6 +639,30 @@ one rendered.
 More Krea2 readings of the same builds are under
 [equal pairs](#equal-pairs-krea2-qwen-2026-11-24). Records: the private
 evidence directory, the run folders of these builds.
+
+<a id="first-candidate-runs-2026-12-26"></a>
+
+### First runs of the release candidate, 2026-12-25 and 2026-12-26
+
+**Two DGX Sparks with GB10 GPUs, dev `7c0b56ef`, torch 2.15.0+cu132 and
+torchmonarch 0.8.0 on both, the first Spark under a 2100 MHz clock cap.** More
+runs follow on the code that ships.
+
+| What ran | Result |
+|---|---|
+| `dgxm update` from 1.4.0, plain and with `--verify`, on both machines | Both moved to the new version, the health check was clean and a Krea2 render completed, each time. One more verified update, by the new version's own updater, worked too |
+| Removal of old versions after an update | Both machines kept the two newest versions and removed every other one. While an `sftp-server` was open, the update kept one old version and named the process, as it should |
+| `dgxm update` beside an open ComfyUI | Refused, nothing changed |
+| ComfyUI 0.45.0 to 0.50.0, back, and forward again | A small Krea2 render was equal to the one from before after the way back, and to the first one on 0.50.0 after the second way forward |
+| Every template and demo graph opened in a browser page of ComfyUI 0.50.0 | 118 of 118 opened with every node, value and link, and the 75 shipped templates did with Nodes 2.0 too |
+| One Worker-assisted VAE decode on `auto` for each of ten VAE files | All ten were split over both machines, and the check decode of the second Spark matched the first |
+| FLUX.2 Klein Base 9B in BF16 with an UltraTex LoRA, six views at 1024, one step: uly2 and uly2 with FSDP against one GPU | Latents equal |
+
+Two faults came to light, and later commits correct both. MiniMax H3's VAE gives
+other values in fp16 when it takes another number of tiles per call, and the two
+sides of a split decode did not agree on that number. And an INT8 file whose
+weights a Worker keeps in shared memory turned the Triton kernel off for every
+later model of that Worker, which made them slower and changed no picture.
 
 <a id="release-1-4-0-checks"></a>
 
@@ -3702,6 +3729,30 @@ the quantizers that feed the GEMM, the CUTLASS kernel and the Python that
 calls them are the same code in both releases. What 0.2.41 does change, such
 as the NVFP4 quantizers, runs the same in a stock and a kernel pass.
 
+**comfy-kitchen 0.2.45 (2026-12-26).** ComfyUI 0.50.0 pins it. For all 12 stock
+kernels that the Triton kernel stands in for, 0.2.44 has other code than 0.2.41,
+and 0.2.45 has that of 0.2.44. So the check and a render comparison both ran, with
+torch 2.15.0 and Triton 3.9.0, the first Spark under its 2100 MHz clock cap.
+On dev `7c0b56ef`, `tests/test_int8_gemm_triton_equality.py` matched 240 of 240
+cases over the same 20 shapes, 228 of them on the Triton kernel. Then the layer
+shapes of the INT8 files on the test machines that a render gives to the kernel,
+72 of them at three row counts, matched in 2,592 of 2,592
+cases. The renders ran on a build with the two versions added and the correction
+for weights in the slab, stock against the kernel: 10 templates on one GPU, 17 on
+the pair, Ideogram 4 also on cfg2, and MiniMax H3 at its 20 steps on the pair.
+MiniMax H3 and Wan Animate 2 took 2 steps in the others. Krea 2 lay in the slab,
+so its linears ran the stock kernel in both passes; its layer shapes are among the
+2,592 cases. Every latent, sound included, and every frame was equal. Sampling
+the 20 steps of MiniMax H3 took 453.6 and 452.8 s with the kernel and 452.4 and
+454.4 s without it, two runs each, without loading, on the slower machine. So the
+kernel brings this model no gain on 0.2.45. On 0.2.40 it did.
+
+**comfy-kitchen 0.2.44 (2026-12-26).** ComfyUI 0.49 pins it. The same check
+matched 240 of 240 cases on it, and the same layer shapes 2,592 of
+2,592. No whole render ran on 0.2.44. Its 12 stock kernels, the kernels
+that quantize for them and the Python functions that call them are those of
+0.2.45, so it rests on the renders above.
+
 ## FP8 compute paths
 
 **Status: the 17 core cells ran on 2026-10-31 and the other 32 cells of the
@@ -4092,10 +4143,23 @@ the key absent (590.1 s):
   telemetry row the check read carried no figures for this decode, so the
   record does not show how close the replies came to the 2 GiB budget.
 
-Not run: the LTX 2.3 row above; a MiniMax H3 decode with less than 512 MiB
-free on one side, where the model batches fewer tiles per call and the bytes
-may differ; and whether the 2 GiB reply budget binds, read from the decode
-line's pauses and `render.vae_decode.peak_reply_gib`.
+Not run: the renders of the LTX 2.3 row above, whose VAE file has split only an
+empty latent, without a comparison; a MiniMax H3 split with too little memory free
+on the driver or on the Worker; and whether the 2 GiB reply budget binds, read
+from the decode line's pauses and `render.vae_decode.peak_reply_gib`.
+With less than 512 MiB free the MiniMax H3 VAE takes fewer tiles per call, and
+in fp16 that changes the result. On one GPU on 2026-12-26, one tile per call
+against calls of four and three gave other values in 56,470,835 of 86,704,128
+places of a chunk at 1344x768, by about 0.019 at most. A single frame decoded
+directly, one tile per call against a row of seven, gave 771,389 of 12,386,304,
+by about 0.016 at most. The larger calls gave equal bytes twice. In bf16 the
+same comparisons found no difference. Other numbers of tiles were not compared.
+The driver now splits only with enough free memory for its largest calls, and
+ends the split at the chunk where it would take smaller ones. A Worker declines
+a chunk that it would decode in other numbers of tiles. All of this has been
+tested on the CPU only, with a stand-in decoder. The amounts of memory in the
+guides are worked out from ComfyUI's code, not measured, and a GPU with memory
+of its own has not been tested.
 The split of this release has been compared on the CPU only, for every family.
 Neither the CPU tests nor the hardware checks show whether cuDNN and cuBLAS choose the same kernels
 on both boxes at other shapes, how fast a 173 MB reply crosses Monarch
@@ -4108,13 +4172,14 @@ from NVIDIA's documentation and this project's code. No GPU has shown it.
 TF32 concerns float32 only, and the VAEs that split decode in half precision
 unless ComfyUI starts with `--fp32-vae`.
 
-**The test piece, not measured.** The driver and each Worker compare one small
-decode before a Worker's first unit ([DESIGN.md](DESIGN.md), section 5.6). Two
-machines with equal hardware, driver and software are expected to agree in
-every bit of it. No GPU pair has shown that yet, for any family, and the time
-the piece takes, which the decode line prints, is not recorded either. The CPU
-tests show the comparison itself: a Worker that computes other values gets no
-unit, and an equal one splits.
+**The test piece.** The driver and each Worker compare one small decode before a
+Worker's first unit ([DESIGN.md](DESIGN.md), section 5.6). Two machines with
+equal hardware, driver and software are expected to agree in every bit of it.
+On 2026-12-26 two Sparks did, for ten VAE files
+([record](#first-candidate-runs-2026-12-26)). The piece took 0.01 to 0.36 s on
+the driver and 0.82 to 1.69 s on the second Spark. The CPU tests show the
+comparison itself: a Worker that computes other values gets no unit, and an
+equal one splits.
 
 ## ComfyUI 0.44.0 additions
 

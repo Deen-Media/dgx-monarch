@@ -248,6 +248,52 @@ def test_an_eligible_decode_opens_a_route(monkeypatch):
     assert route.census == {"tree": "t"} and _CENSUS_TAKEN[-1:] == [DECODE_TILED]
 
 
+_SPLIT = {
+    "minimax_h3": (_vae("comfy.ldm.minimax.vae.MiniMaxH3VideoVAE", handles_tiling=True, decoder=object(), ratio=16), DECODE),
+    "wan21": (_vae("comfy.ldm.wan.vae.WanVAE", formula=(4, 8, 8)), DECODE_TILED),
+    "wan22": (_vae("comfy.ldm.wan.vae2_2.WanVAE", formula=(4, 16, 16), channels=48), DECODE_TILED),
+    "hunyuan_video": (_vae("comfy.ldm.models.autoencoder.AutoencoderKL", formula=(4, 8, 8)), DECODE_TILED),
+    "hunyuan_video15": (_vae("comfy.ldm.models.autoencoder.AutoencodingEngine", formula=(4, 16, 16), channels=32,
+                             decoder=_fsm("comfy.ldm.hunyuan_video.vae_refiner.Decoder")), DECODE_TILED),
+    "ltx": (_vae("comfy.ldm.lightricks.vae.na_diffusion_decoder.CausalDiffusionVAE", formula=(8, 32, 32)), DECODE_TILED),
+}
+
+
+def _started_with(monkeypatch, *options):
+    """ComfyUI's parsed start options, as every module of the process reads them."""
+    names = {name: name in options for name in ("use_split_cross_attention", "use_quad_cross_attention")}
+    monkeypatch.setitem(sys.modules, "comfy.cli_args", SimpleNamespace(args=SimpleNamespace(**names)))
+
+
+@pytest.mark.parametrize("option", ["use_split_cross_attention", "use_quad_cross_attention"])
+@pytest.mark.parametrize("family", _SPLIT)
+def test_no_family_splits_under_an_option_that_goes_by_free_memory(monkeypatch, caplog, family, option):
+    caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
+    vae, entry = _SPLIT[family]
+    video = torch.empty(1, 16, 21, 60, 104)
+    _started_with(monkeypatch)
+    route = _open(monkeypatch, vae, video, entry)
+    assert route is not None and route.family.name == family and not caplog.records
+    _started_with(monkeypatch, option)
+    _CENSUS_TAKEN.clear()
+    assert _open(monkeypatch, vae, video, entry) is None and not _CENSUS_TAKEN
+    (line,) = [record.getMessage() for record in caplog.records]
+    assert f"VAE decode not split ({family}, " in line and f"runs with --{option.replace('_', '-')}. ComfyUI's attention" in line
+
+
+def test_turning_the_split_on_under_such_an_option_warns_once_and_promises_nothing(monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
+    monkeypatch.setattr(vae_decode_route, "install", lambda: None)
+    monkeypatch.setattr(vae_decode_route, "_ARMED", None)
+    _started_with(monkeypatch, "use_split_cross_attention")
+    handle = _handle()
+    for _ in range(2):  # the Init node runs again
+        vae_decode_route.arm(handle)
+    (line,) = caplog.records
+    assert line.levelno == logging.WARNING
+    assert "every decode stays on the driver: this driver's ComfyUI runs with --use-split-cross-attention" in line.getMessage()
+
+
 def test_remote_ranks_skip_the_drivers_own_gpu(monkeypatch):
     monkeypatch.setattr(vae_decode_remote, "_driver_gpu_index", lambda: 0)
     hosts = (SimpleNamespace(name="head"), SimpleNamespace(name="sibling"))
@@ -268,7 +314,7 @@ def test_the_wire_shape():
                    "dtype": "torch.bfloat16", "weight_fingerprint": "a" * 32}, environment(), torch.float32)
     assert set(base) == {"schema", "kind", "vae", "env", "output_dtype", "context"}
     base["census"] = evidence()["census"]
-    assert base["schema"] == 2 and base["kind"] == MULTIDIM and base["output_dtype"] == "torch.float32"
+    assert base["schema"] == 3 and base["kind"] == MULTIDIM and base["output_dtype"] == "torch.float32"
     assert vae_decode_remote.request_base(H3_CHUNK, {}, {}, None)["output_dtype"] is None
     sent = {}
 
@@ -298,12 +344,12 @@ def test_the_wire_shape():
 
 def test_a_reply_is_used_only_as_the_expected_tensor():
     accept = vae_decode_remote.acceptor(torch.float32, lambda unit: (1, 3, None, None), census="abc", **destination())
-    good = {"schema": 2, **destination(), "census": "abc", "ok": True, "unit": 2, "rank": 1, "host": "sibling", "output": torch.zeros(1, 3, 8, 9)}
+    good = {"schema": 3, **destination(), "census": "abc", "ok": True, "unit": 2, "rank": 1, "host": "sibling", "output": torch.zeros(1, 3, 8, 9)}
     assert accept(good, 2) is None
     assert "declined: not the driver's file" in accept({**good, "ok": False, "reason": "not the driver's file"}, 2)
     assert "returned torch.float16" in accept({**good, "output": torch.zeros(1, 3, 8, 9, dtype=torch.float16)}, 2)
     assert "returned shape (1, 4, 8, 9)" in accept({**good, "output": torch.zeros(1, 4, 8, 9)}, 2)
-    assert "without the current decode proof" in accept({**good, "schema": 1}, 2)
+    assert "without the current decode proof" in accept({**good, "schema": 2}, 2)
     assert "no CPU tensor" in accept({**good, "output": [1, 2]}, 2)
 
 
@@ -312,7 +358,7 @@ _REPLY_SHAPES = [(1, 3, 8, 9), (1, 3, 8, 9), (1, 3, 8, 9), (1, 3, 4, 4)]
 
 def _made_for(unit, label=None):
     """A Worker's reply holding the tensor made for ``unit``, labelled ``label`` (the unit itself by default)."""
-    return {"schema": 2, "ok": True, "census": "abc", **destination(), "host": "sibling", "unit": unit if label is None else label,
+    return {"schema": 3, "ok": True, "census": "abc", **destination(), "host": "sibling", "unit": unit if label is None else label,
             "output": torch.full(_REPLY_SHAPES[unit], float(unit))}
 
 
@@ -597,7 +643,7 @@ class _Sends:
             latent = inputs[unit]
             if not base.get("piece"):
                 self.built.append((unit, threading.current_thread().name))
-            return {"schema": 2, "ok": True, "unit": unit, "host": "sibling", "census": digest(base["census"]),
+            return {"schema": 3, "ok": True, "unit": unit, "host": "sibling", "census": digest(base["census"]),
                     **vae_decode_remote.address(handle, rank, base["context"]),
                     "output": self.compute(latent)}
         return send

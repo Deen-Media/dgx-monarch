@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
+from .vae_decode_h3_tiles import FIELD as H3_TILES
 from .vae_decode_piece import Piece
 from .vae_decode_schedule import UnitBoard, pump
 
@@ -38,16 +39,19 @@ def unit_wait_s() -> float:
 @contextmanager
 def pumps(self: Any, board: UnitBoard, kind: str, inputs: Any, output_dtype: Any,
           expected: Callable[[int], tuple[int | None, ...]], reply_dtype: Any,
-          source: dict[str, Any]) -> Iterator[None]:
+          source: dict[str, Any], tiles: list[int] | None = None) -> Iterator[None]:
     """Run one pump per usable rank while the block runs. A rank whose fleet is gone gets none.
 
     Each rank first decodes the test piece this driver decoded (vae_decode_piece.py).
+    ``tiles``, for MiniMax H3 only, goes out with every unit (vae_decode_h3_tiles.largest_groups).
     """
     from . import vae_decode_remote as remote
     from .vae_decode_census import digest, remember_difference
     base = remote.request_base(kind, source, self.env, output_dtype)
     base["census"], sent = dict(self.census), digest(self.census)
     differs = functools.partial(remember_difference, self.vae, sent)
+    if tiles is not None:
+        base[H3_TILES] = tiles
     send = remote.sender(self.handle, self.token, base, inputs)
     wait = remote.waiter(self.handle)
     bound = {}
@@ -66,7 +70,7 @@ def pumps(self: Any, board: UnitBoard, kind: str, inputs: Any, output_dtype: Any
     try:
         piece = Piece(self, kind, inputs, expected) if bound else None
         if piece is not None and piece.output is not None:
-            ask = remote.sender(self.handle, self.token, {**base, "piece": True, "output_dtype": None},
+            ask = remote.sender(self.handle, self.token, {**base, "piece": True, "output_dtype": None, **piece.tiles},
                                 {piece.unit: piece.latent})
             for rank, address in bound.items():
                 accept = remote.acceptor(reply_dtype, expected, census=sent, differs=differs, **address)

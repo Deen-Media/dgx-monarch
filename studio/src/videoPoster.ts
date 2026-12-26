@@ -23,6 +23,9 @@ export const UNPLAYABLE = 'Cannot play in this browser';
 export const POSTER_SIZE = 320;
 /** How long a video may take to show its first frame before the tile gives up on it. */
 export const FRAME_TIMEOUT_MS = 15_000;
+/** How soon to draw again when the canvas stayed clear, and for how long. */
+const REDRAW_MS = 20;
+const CLEAR_MS = 1_000;
 /** How long a download may run before the tile gives up on it and frees its turn. */
 export const DOWNLOAD_TIMEOUT_MS = 20_000;
 /** Videos that download and decode at once, so a page of videos does not start them all. */
@@ -84,6 +87,11 @@ const seconds = (value: number) => (Number.isFinite(value) && value > 0 ? value 
  * into a canvas no wider or taller than POSTER_SIZE. The element lets go of the video, and its
  * object URL is revoked, once the frame is drawn, the video fails, the signal aborts or the
  * timeout passes. A timeout or an abort is not lasting: the next look tries again.
+ *
+ * Chrome can fire `loadeddata` a moment before a canvas can draw the frame. The canvas then stays
+ * clear, and a JPEG of it is black, so a clear canvas is drawn again for up to CLEAR_MS. A canvas
+ * still clear by then shows a frame that is itself transparent, and is taken as it is. A frame
+ * that is itself black is opaque, and is taken at once.
  */
 export function drawPoster(
   blob: Blob,
@@ -122,14 +130,25 @@ export function drawPoster(
       const canvas = decoder.canvas();
       canvas.width = Math.max(1, Math.round(width * scale));
       canvas.height = Math.max(1, Math.round(height * scale));
-      try {
-        const context = canvas.getContext('2d');
-        if (!context) return finish(null, 'missing');
-        context.drawImage(video, 0, 0, canvas.width, canvas.height);
-        canvas.toBlob((poster) => finish(poster, poster ? '' : 'missing'), 'image/jpeg', 0.8);
-      } catch {
-        finish(null, 'missing');
-      }
+      const until = performance.now() + CLEAR_MS;
+      const draw = () => {
+        if (done) return;
+        try {
+          const context = canvas.getContext('2d', { willReadFrequently: true });
+          if (!context) return finish(null, 'missing');
+          context.drawImage(video, 0, 0, canvas.width, canvas.height);
+          const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
+          const clear = !data.some((value, index) => index % 4 === 3 && value > 0);
+          if (clear && performance.now() < until) {
+            setTimeout(draw, REDRAW_MS);
+            return;
+          }
+          canvas.toBlob((poster) => finish(poster, poster ? '' : 'missing'), 'image/jpeg', 0.8);
+        } catch {
+          finish(null, 'missing');
+        }
+      };
+      draw();
     });
     video.src = url;
   });

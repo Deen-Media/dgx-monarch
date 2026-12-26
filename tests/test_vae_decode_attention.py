@@ -92,6 +92,8 @@ def test_a_custom_nodes_attention_keeps_the_decode_on_the_driver(comfy, monkeypa
 
 @pytest.mark.parametrize("case", FAMILIES)
 def test_comfyuis_and_this_packages_attention_can_be_shared(comfy, monkeypatch, case):
+    """Their code can. Two options under which ComfyUI on a GPU takes three of them end the split before this check
+    (below). ComfyUI on a CPU, as here, takes the same three without an option."""
     from comfy.ldm.modules import attention
     from comfy.ldm.modules.diffusionmodules import model as vae_attention
 
@@ -217,3 +219,37 @@ def test_attention_that_answers_per_host_leaves_the_image_the_drivers(
     assert not record["split"] and not replies
     assert f"some_pack.nodes.attention, {OUTSIDE}" in record["reason"]
     assert sum("Worker-assisted VAE decode is off for this VAE" in line.getMessage() for line in caplog.records) == 1
+
+
+@pytest.mark.parametrize("option", ["--use-split-cross-attention", "--use-quad-cross-attention"])
+def test_under_an_option_that_goes_by_free_memory_the_driver_decodes_alone(
+        comfy, vae_file, vae_folder, wrappers, monkeypatch, caplog, option):
+    """ComfyUI's own parser and Load VAE's object. The mesh and the VAE's file are not even looked at."""
+    from comfy.cli_args import args, parser
+
+    name = option[2:].replace("-", "_")
+    assert getattr(parser.parse_args([option]), name) is True and getattr(args, name) is False
+    (vae_folder / "wan_small.safetensors").write_bytes(vae_file.read_bytes())
+    vae = load_vae("wan_small.safetensors")
+    latent = torch.randn(1, 16, 3, 12, 12, generator=torch.Generator().manual_seed(11))
+    with torch.inference_mode():
+        driver_only = vae.decode_tiled(latent, **TILED)  # nothing armed yet: the driver's own decode
+
+    reached: list[str] = []
+    monkeypatch.setattr(vae_decode_route, "_ARMED", (lambda: None, "cluster.toml"))
+    monkeypatch.setattr(vae_decode_route, "_decode_device", lambda _vae: "cuda")
+    monkeypatch.setattr(vae_decode_route, "armed_handle", lambda: reached.append("the mesh"))
+    monkeypatch.setattr(vae_decode_remote, "vae_source", lambda *_args, **_kwargs: reached.append("the VAE's file"))
+    monkeypatch.setattr(vae_decode_remote, "sender", lambda *_args: reached.append("a request"))
+    caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
+    with torch.inference_mode():
+        vae.decode_tiled(latent, **TILED)
+        assert reached == ["the mesh"]  # without the option the route goes on to it
+        reached.clear()
+        caplog.clear()
+        monkeypatch.setattr(args, name, True)
+        image = vae.decode_tiled(latent, **TILED)
+    assert same_bytes(image, driver_only) and not reached
+    said = [line.getMessage() for line in caplog.records if "VAE decode not split" in line.getMessage()]
+    assert said == [f"VAE decode not split (wan21, VAE Decode (Tiled)): this driver's ComfyUI runs with {option}. "
+                    "ComfyUI's attention then sizes its steps by free memory, and DGX Monarch splits no decode"]

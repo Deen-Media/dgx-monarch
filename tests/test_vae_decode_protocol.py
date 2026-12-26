@@ -50,7 +50,7 @@ def pair(monkeypatch):
 def test_a_unit_goes_to_the_selected_host_with_its_active_world(pair, monkeypatch, fleet, slot):
     from vae_decode_witness import worker_example
 
-    assert actor.SCHEMA == remote.SCHEMA == 2
+    assert actor.SCHEMA == remote.SCHEMA == 3
     hosts = [SimpleNamespace(name=name) for name in ("first", "second")]
     selected = []
 
@@ -145,7 +145,7 @@ def test_unreadable_evidence_stops_before_a_latent_is_prepared(pair, change, mon
 
 def test_a_tensor_cannot_be_used_without_an_expected_census():
     accept = remote.acceptor(torch.float32, lambda _: (1,), census=None, **destination())
-    reply = {"schema": 2, **destination(), "unit": 0, "ok": True, "output": torch.ones(1)}
+    reply = {"schema": 3, **destination(), "unit": 0, "ok": True, "output": torch.ones(1)}
     assert accept(reply, 0)
 
 

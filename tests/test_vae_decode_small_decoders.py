@@ -932,20 +932,27 @@ MOVES = {  # as ComfyUI moves a weight: new memory for the same object, or a new
 }
 
 
+OWN = {  # what the decoder changes itself in the same time: beside a moved weight, and in the same module's weights
+    "buffer counter": lambda block: block.counter.add_(1),
+    "weight scale": lambda block: setattr(block.scale, "data", block.scale.data.half()),
+}
+
+
 @pytest.mark.parametrize("what", MOVES)
-@pytest.mark.parametrize("counts", [False, True])
-def test_what_comfyui_moved_stays_there_and_only_the_decoders_own_change_is_undone(monkeypatch, what, counts):
+@pytest.mark.parametrize("own", [None, *OWN])
+def test_what_comfyui_moved_stays_there_and_only_the_decoders_own_change_is_undone(monkeypatch, what, own):
     """To put a moved weight back would take the memory that ComfyUI has just made free."""
     block = module(monkeypatch, {"any": "return x"}).Base()
     block.weight.data = torch.arange(4.0).reshape(2, 2)
+    block.register_parameter("scale", torch.nn.Parameter(torch.ones(2)))
     block.register_buffer("shared", torch.ones(1).expand(4))
-    values, own = {name: held.detach().clone() for name, held in block.state_dict().items()}, "buffer counter"
-    said = f"the decoder changed its own {own}" if counts else f"the decoder's {what.split(',')[0]} was moved in memory"
+    values = {name: held.detach().clone() for name, held in block.state_dict().items()}
+    said = f"the decoder changed its own {own}" if own else f"the decoder's {what.split(',')[0]} was moved in memory"
     with pytest.raises(Changed, match=said), decoder_kept(block, "a unit"):
         MOVES[what](block)
         moved = {name: (held, held.data_ptr()) for name, held in block.state_dict(keep_vars=True).items()}
-        if counts:
-            block.counter.add_(1)
+        if own:
+            OWN[own](block)
     after = block.state_dict(keep_vars=True)
     assert all(after[name] is held and held.data_ptr() == place for name, (held, place) in moved.items())
-    assert all(torch.equal(after[name], values[name]) for name in values)
+    assert all(after[name].dtype == values[name].dtype and torch.equal(after[name], values[name]) for name in values)

@@ -154,14 +154,14 @@ class _Ranks:
         if isinstance(failure, BaseException):
             raise failure
         if failure == "decline":
-            return {"schema": 2, **base, "ok": False, "unit": unit, "host": "sibling",
+            return {"schema": 3, **base, "ok": False, "unit": unit, "host": "sibling",
                     "reason": "this host's vae/x.safetensors is not the driver's file"}
         output = self.compute(latent)
         if failure == "dtype":
             output = output.to(torch.float16)
         if failure == "size":
             output = output[..., :-1].contiguous()  # right batch, channels and dtype; one column short
-        return {"schema": 2, **base, "ok": True, "unit": unit, "host": "sibling", "output": output}
+        return {"schema": 3, **base, "ok": True, "unit": unit, "host": "sibling", "output": output}
 
     def waiter(self, handle):
         return lambda future, timeout_s: future.result(timeout=timeout_s)

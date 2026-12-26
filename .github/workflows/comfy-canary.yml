@@ -146,6 +146,8 @@ on:
       - "tests/test_vae_decode_outside.py"
       - "tests/test_vae_decode_two_processes.py"
       - "tests/test_vae_decode_piece.py"
+      - "tests/test_vae_decode_h3_tiles.py"
+      - "tests/test_vae_decode_worker.py"
       - "tests/test_vae_decode_gpu_host.py"
       - "tests/test_vae_decode_as_installed.py"
       - "tests/test_vae_decode_worker_variable.py"
@@ -1007,6 +1009,7 @@ jobs:
           tests/test_vae_decode_outside.py
           tests/test_vae_decode_two_processes.py
           tests/test_vae_decode_piece.py
+          tests/test_vae_decode_h3_tiles.py
           tests/test_vae_decode_gpu_host.py
           tests/test_vae_decode_as_installed.py
           tests/test_vae_decode_worker_variable.py

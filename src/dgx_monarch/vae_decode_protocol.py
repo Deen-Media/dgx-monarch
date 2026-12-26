@@ -7,7 +7,7 @@ from typing import Any
 
 from .vae_decode_env import COMPARED, Decline, backend_flags, known_revision
 
-SCHEMA = 2
+SCHEMA = 3
 
 
 def address(handle: Any, slot: int, context: object) -> dict[str, Any]:

@@ -36,9 +36,9 @@ the per-channel weight scale and the bias in its epilogue. ``CProxy`` stands in
 for the extension module and runs that one call as the Triton kernel below.
 Fused-residual calls use another extension function and stay on CUTLASS, and
 the proxy hands CUTLASS itself the rows under ``MIN_M`` and every call with K
-not a multiple of 16 or a strided tensor, so those take the stock route,
-cuBLAS included when CUTLASS declines one. Every other attribute falls through
-to the real extension.
+not a multiple of 16, a strided tensor or a pointer CUDA does not know, so
+those take the stock route, cuBLAS included when CUTLASS declines one. Every
+other attribute falls through to the real extension.
 
 The kernel body and the proxy's decline rules are upstream's. Changes for
 dgx-monarch:
@@ -48,7 +48,7 @@ dgx-monarch:
   and every log line, and calls into this module.
 - The cublas mode and the fixed Python.h fallback directory are gone; a missing
   Python.h is one of ``int8_gemm.py``'s fallback reasons.
-- ``VALIDATED_KITCHEN`` admits 0.2.40 and 0.2.41 beside 0.2.37
+- ``VALIDATED_KITCHEN`` admits 0.2.40, 0.2.41, 0.2.44 and 0.2.45 beside 0.2.37
   (docs/VALIDATION.md, "INT8 GEMM kernel comparison").
 - A failed Triton build or launch reports through a callback instead of
   printing a traceback; the import hook calls back instead of applying a mode.
@@ -62,12 +62,18 @@ dgx-monarch:
   whose scale or bias vectors are strided (the kernel reads them at unit
   stride), or whose stream is not the one Triton launches on, so each keeps
   the stock route. Upstream checked none of these.
+- Before a launch the proxy asks CUDA about every pointer the kernel would get,
+  as Triton does, and a call with one that CUDA does not know keeps the stock
+  route and reports through a second callback. Upstream launched, Triton
+  refused the pointer, and the kernel stayed off for the rest of the process.
 
 The top level imports the standard library only: actors register the import
 hook before CUDA is initialized, and torch and Triton load inside functions.
 """
 from __future__ import annotations
 
+import ctypes
+import functools
 import importlib.abc
 import importlib.machinery
 import sys
@@ -81,8 +87,11 @@ TOP = "comfy_kitchen"
 # The comfy-kitchen releases this kernel was proven exact against. A release
 # outside the set keeps stock CUTLASS; tests/test_int8_gemm_kitchen_version.py
 # fails when ComfyUI's requirements or the installed package move past it.
-VALIDATED_KITCHEN = ("0.2.37", "0.2.40", "0.2.41")
+VALIDATED_KITCHEN = ("0.2.37", "0.2.40", "0.2.41", "0.2.44", "0.2.45")
 MIN_M = 128
+# cuda.h: the attribute Triton asks for, and CUDA's answer for memory it does not know.
+CU_POINTER_ATTRIBUTE_DEVICE_POINTER = 3
+CUDA_ERROR_INVALID_VALUE = 1
 
 
 def kitchen_version() -> str | None:
@@ -160,7 +169,7 @@ def build_triton_gemm() -> Callable[..., None]:
     return gemm
 
 
-_OWN_FIELDS = frozenset({"_real", "_gemm", "_on_failure", "_broken"})
+_OWN_FIELDS = frozenset({"_real", "_gemm", "_on_failure", "_on_unknown_pointer", "_broken"})
 
 
 def triton_launches_on(device: Any, stream: int) -> bool:
@@ -191,14 +200,55 @@ def _one_device_unit_stride(tx: Any, tw: Any, txs: Any, tws: Any, tb: Any, tout:
             and (not tb.numel() or tb.is_contiguous()))
 
 
+@functools.lru_cache(maxsize=1)
+def cuda_pointer_query() -> Callable[..., int] | None:
+    """The driver's ``cuPointerGetAttribute``, looked up once, or None where it cannot be found.
+
+    ``PyDLL`` keeps the GIL for the call, as Triton does for the same one. The
+    answer comes from a table in the driver, and giving the GIL away several
+    times per linear could cost a wait for another thread each time.
+    """
+    try:
+        query = ctypes.PyDLL("libcuda.so.1").cuPointerGetAttribute
+    except (OSError, AttributeError):
+        return None
+    query.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_uint64)
+    query.restype = ctypes.c_int
+    return query
+
+
+def cuda_knows_the_pointers(tx: Any, tw: Any, txs: Any, tws: Any, tb: Any, tout: Any) -> bool:
+    """Whether Triton would take every pointer of this call.
+
+    A Spark's GPU reads ordinary host memory, so a tensor over a mapping that
+    CUDA did not make can stand on a CUDA device and work in every other
+    kernel. Triton asks CUDA about each pointer before it launches and refuses
+    one that CUDA does not know. This asks the same question first. Any other
+    answer than "not known" is left to the launch, and so is a driver without
+    the function. Off CUDA nothing is asked, and an empty bias is never read.
+    """
+    if getattr(tx.device, "type", None) != "cuda":
+        return True
+    query = cuda_pointer_query()
+    if query is None:
+        return True
+    found = ctypes.c_uint64()
+    where = ctypes.addressof(found)
+    read = (tw, tws, tx, txs, tout) + ((tb,) if tb.numel() else ())
+    return all(query(where, CU_POINTER_ATTRIBUTE_DEVICE_POINTER, t.data_ptr()) != CUDA_ERROR_INVALID_VALUE
+               for t in read)
+
+
 class CProxy:
     """Stands in for comfy_kitchen.backends.cuda._C and takes over cutlass_int8_dequant."""
 
     def __init__(self, real: Any, gemm: Callable[..., None],
-                 on_failure: Callable[[BaseException], None]) -> None:
+                 on_failure: Callable[[BaseException], None],
+                 on_unknown_pointer: Callable[[], None] | None = None) -> None:
         self._real = real
         self._gemm = gemm
         self._on_failure = on_failure
+        self._on_unknown_pointer = on_unknown_pointer
         self._broken = False
 
     def __getattr__(self, name: str) -> Any:
@@ -211,6 +261,17 @@ class CProxy:
             raise AttributeError(name)
         return getattr(self._real, name)
 
+    def _pointers_known(self, *tensors: Any) -> bool:
+        """``cuda_knows_the_pointers``, reporting a no. It declines one call: ``_broken`` stays as it is."""
+        if cuda_knows_the_pointers(*tensors):
+            return True
+        if self._on_unknown_pointer is not None:
+            try:
+                self._on_unknown_pointer()
+            except Exception:
+                pass
+        return False
+
     def cutlass_int8_dequant(self, x, w, x_scale, w_scale, bias, out, dtype_code, stream):
         import torch
         tx, tw, txs, tws, tb, tout = (torch.from_dlpack(t) for t in (x, w, x_scale, w_scale, bias, out))
@@ -218,8 +279,8 @@ class CProxy:
         N = tw.shape[0] if tw.dim() == 2 else 0
         # Mirror CUTLASS eligibility (K % 16, contiguous) so anything CUTLASS would decline (and ck then
         # routes to cuBLAS) keeps the stock route; the Triton kernel itself would handle those too.
-        # The kernel's own needs keep the stock route too: one device, unit-stride vectors, and
-        # the stream the caller named.
+        # The kernel's own needs keep the stock route too: one device, unit-stride vectors, the
+        # stream the caller named, and, asked last, pointers that CUDA knows.
         if (self._broken or M < MIN_M or K % 16 or not (tx.is_contiguous() and tw.is_contiguous() and tout.is_contiguous())
                 or tx.dtype != torch.int8 or tw.dtype != torch.int8
                 or tw.dim() != 2 or tw.shape[1] != K or tuple(tout.shape) != (M, N)
@@ -228,7 +289,8 @@ class CProxy:
                 or tws.dtype != torch.float32 or tws.numel() not in (1, N)
                 or tb.numel() not in (0, N) or (tb.numel() and tb.dtype != tout.dtype)
                 or not _one_device_unit_stride(tx, tw, txs, tws, tb, tout)
-                or not triton_launches_on(tx.device, stream)):
+                or not triton_launches_on(tx.device, stream)
+                or not self._pointers_known(tx, tw, txs, tws, tb, tout)):
             return self._real.cutlass_int8_dequant(*(t.__dlpack__(stream=-1) for t in (tx, tw, txs, tws, tb, tout)),
                                                    dtype_code, stream)
         try:

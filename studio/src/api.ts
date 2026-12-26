@@ -5,6 +5,11 @@ export const API_VERSION = '1';
 export const DEFAULT_REQUEST_BYTES = 4 * 1024 * 1024;
 /** How long the page waits for an ordinary answer. The companion's own work is not stopped by it. */
 export const REQUEST_LIMIT_MS = 20_000;
+/**
+ * The most of a refusal's body the page reads. The companion's own refusals are a sentence or
+ * two; one that repeats names from a workflow is longer, and past this no reader could use it.
+ */
+export const REFUSAL_BYTES = 64 * 1024;
 export class ApiError extends Error {
   status: number;
   code?: string;
@@ -61,9 +66,8 @@ export class StudioClient {
         credentials: 'same-origin',
         cache: 'no-store',
       });
-      const text = await response.text();
-      if (!response.ok) throw refusal(response.status, readable(text));
-      return parse(text) as T;
+      if (!response.ok) throw refusal(response.status, await refusalBody(response));
+      return parse(await response.text()) as T;
     } catch (cause) {
       if (!controller.signal.aborted || cause instanceof ApiError) throw cause;
       // The browser's own words name an aborted operation, which nobody aborted.
@@ -87,7 +91,7 @@ export class StudioClient {
         signal,
       },
     );
-    if (!response.ok) throw refusal(response.status, readable(await response.text()));
+    if (!response.ok) throw refusal(response.status, await refusalBody(response));
     const limit = thumbnail ? 512 * 1024 : 64 * 1024 * 1024;
     const size = Number(response.headers.get('Content-Length') ?? 0);
     if (size > limit) {
@@ -147,10 +151,26 @@ export function statusMessage(status: number): string {
   return `The companion refused the request (HTTP ${status}).`;
 }
 
-/** A refusal's JSON envelope, or null when its body is not JSON. */
-function readable(text: string): unknown {
+/** A refusal's JSON envelope, or null when its body is missing, over REFUSAL_BYTES or not JSON. */
+async function refusalBody(response: Response): Promise<unknown> {
+  if (!response.body) return null;
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let received = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    received += value.byteLength;
+    if (received > REFUSAL_BYTES) {
+      // The status is known, so a cancel that fails or never ends must not hide it.
+      reader.cancel().catch(() => {});
+      return null;
+    }
+    text += decoder.decode(value, { stream: true });
+  }
   try {
-    return JSON.parse(text);
+    return JSON.parse(text + decoder.decode());
   } catch {
     return null;
   }

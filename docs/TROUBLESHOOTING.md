@@ -7031,8 +7031,8 @@ another kernel's name, so two boxes never run a render on two kernels.
 
 **Symptom:** the command refuses and names the refusal it hit.
 `REFUSED_FOREIGN_UNIT` reports that `dgxm-worker.service` is not this
-lifecycle's canonical unit. `REFUSED_SETUP_UNIT` reports that guided setup wrote
-the unit and points at `dgxm uninstall`. `REFUSED_FOREIGN_DROPIN` names the
+lifecycle's canonical unit. `REFUSED_SETUP_UNIT` reports that guided setup or a
+verified update wrote the unit and points at `dgxm uninstall`. `REFUSED_FOREIGN_DROPIN` names the
 files it found in a drop-in directory systemd reads for
 `dgxm-worker.service`, each name written from your home directory down, or in
 full for one systemd read from the runtime directory or one the user manager
@@ -7140,8 +7140,8 @@ render, such as a hand-hardened copy. Only bytes this lifecycle can reproduce
 prove ownership; a running process or listener cannot prove who owns the unit
 bytes.
 
-`install-service` also refuses a unit written by `dgxm setup`
-(`REFUSED_SETUP_UNIT`): its first line carries the setup token that remote
+`install-service` also refuses a unit written by `dgxm setup` or by
+`dgxm update --verify` (`REFUSED_SETUP_UNIT`): its first line carries the setup token that remote
 source sync reads before it writes, and publishing the canonical body would
 drop that token. `dgxm uninstall` does remove that unit, because uninstall is
 the only teardown guided setup has. Guided setup will not take over a
@@ -10550,7 +10550,7 @@ is on by default and steps aside for comfy-kitchen's stock CUTLASS kernel, for
 the whole process, when it cannot run. The WARNING names the reason, once per
 process:
 
-- `comfy-kitchen X is not in the validated set (0.2.37, 0.2.40, 0.2.41)`: the
+- `comfy-kitchen X is not in the validated set (0.2.37, 0.2.40, 0.2.41, 0.2.44, 0.2.45)`: the
   installed comfy-kitchen is a release the kernel was not proven exact on.
 - `Python.h is missing for this interpreter (...)`: Triton compiles a small C
   launcher against the headers of the Python that runs ComfyUI or the Worker.
@@ -10568,10 +10568,13 @@ the Worker services, finish or stop every other render on these Workers, then
 run `dgxm restart`. Pointing CPATH or C_INCLUDE_PATH at a
 copy of the headers reaches only the ComfyUI process: no actor inherits either
 variable, so the actors, local or on a Worker host, need the headers
-installed, and `dgxm doctor` judges each process that way. For another
-comfy-kitchen release, install the one ComfyUI's requirements name, or keep
-it: renders run on CUTLASS until a dgx-monarch release validates it. Correct a
-mistyped value.
+installed, and `dgxm doctor` judges each process that way. Correct a mistyped
+value.
+
+For another comfy-kitchen release, install the one ComfyUI's requirements name,
+or keep it: renders run on CUTLASS until a dgx-monarch release validates it.
+ComfyUI 0.47 and 0.48 name 0.2.42 and 0.2.43, which are outside the set: update
+ComfyUI, or keep CUTLASS.
 
 To confirm which kernel runs, read the one INFO line each process writes. The
 ComfyUI process writes it when it loads the node pack, and each actor writes
@@ -10587,6 +10590,10 @@ kernel on for comfy-kitchen 0.2.40 INT8 linears (int8_gemm=triton, from the
 default)` means the kernel is in place, unless a later `failed to compile or
 run` WARNING from the same process says it stepped aside; `stock comfy-kitchen
 0.2.40 CUTLASS kernel (int8_gemm=cutlass, ...)` means a setting turned it off.
+An INFO line that starts `INT8 GEMM: weights that DGX Monarch keeps in its
+shared memory block (slab_weights)` is no fault: a model held in the slab runs
+comfy-kitchen's own kernel with the same picture, and other models in that
+process keep the Triton kernel.
 The `INT8 GEMM` rows of
 `dgxm doctor` show the configured mode and, for each host, the Python headers,
 Triton and the comfy-kitchen release; doctor attaches no mesh, so it cannot
@@ -10755,6 +10762,9 @@ decode, or one unit of it, on the driver. The line names the reason:
 | `the dynamic loader` followed by `has not prepared this VAE`, `may write to this VAE's weights`, `keeps <entry> as <dtype> and a Worker as <dtype>` or `'s records are not those of this VAE`, and `the decoder may have an outstanding or lazy weight transfer` | ComfyUI's DynamicVRAM holds the VAE in a state in which no Worker can be shown to use the same weights. A plain Load VAE and VAE Decode (Tiled) does not cause it; a custom node that changes the loader, the VAE's patcher or its dtype can | none while that custom node changes the VAE; without it the decode splits |
 | `may transform weights` or `may transform a weight` | a pending wrapper or layer callback can change weights after loading | keep this decode on the driver while the transform is installed |
 | `decodes this VAE on the CPU` | the driver's ComfyUI runs with `--cpu-vae` or `--cpu`, and a Worker decodes on its GPU, a different result | none while the driver decodes on the CPU; drop the flag to split |
+| `this driver's ComfyUI runs with --use-split-cross-attention` or `--use-quad-cross-attention` | with these options ComfyUI's attention sizes its steps by free memory, and DGX Monarch then splits no decode. When the Init node turns the split on, one WARNING says the same | none needed: the driver decodes alone. To split, start ComfyUI without the option |
+| `a split of this MiniMax H3 decode needs <a> GiB free on this driver, and <b> GiB is free` | a split takes more of the driver's memory than a decode alone. With too little left ComfyUI would decode fewer tiles at a time, which can round differently in fp16, so the driver decoded without a split. On a Spark, where the GPU shares the host's memory, a split at 1344x768 in fp16 needs about 9.5 GiB for 124 frames and 13.1 GiB for 362 frames, or 5.0 and 8.6 GiB once a decode has loaded the VAE. A GPU with memory of its own needs less, which has not been tested on hardware | free memory on the driver's machine. A Spark's driver counts as free what is available less 7.6 GiB ([#12](#12-bf16--large-model-load-hangs-at-0-mb-usable-uma)), so there it takes about 17.1 and 20.7 GiB available, or 12.6 and 16.2 GiB once the VAE is loaded |
+| `this driver could not tell how it groups MiniMax H3's tiles` | ComfyUI's MiniMax H3 VAE or its reading of the free memory is not as this release knows it. The text in brackets is the error | none: it decodes on the driver |
 | `holds quantized layers` | Load VAE builds a quantized VAE's layers to compute in a dtype of its own, and a Worker builds them in the VAE dtype, so a Worker's decode could differ | none: it decodes on the driver |
 | `rank <n> could not be asked for a unit (Decline: the mesh was stopped while this decode was under way)` | a Worker was lost, or the mesh was stopped, between the start of the decode and its first unit | none for this image, which the driver decoded; the next render starts the mesh again |
 | `the mesh is busy or not ready` | another render session held the mesh | queue again once it ends |
@@ -10798,6 +10808,9 @@ The WARNING names the rank and its first cause:
   taken.
 - `carries no digest of the driver's VAE weights`: the driver is of an older
   build than the Worker; update both together.
+- `carries no readable list of the MiniMax H3 tiles the driver decodes in each
+  call`: the list is missing or cannot be read, which a driver of this version
+  never sends. Update the driver and the Workers together and restart them.
 - `differs from the driver's` (ComfyUI commit, torch, CUDA, comfy-kitchen, VAE
   class, `nvidia_driver`, `cudnn`, `cublas`, `cublaslt_workspace_size`,
   `replaced_kernels` or `variables`):
@@ -10841,6 +10854,19 @@ The WARNING names the rank and its first cause:
   and keeps that plan while the process lives. That Worker therefore takes no
   more units until it restarts: free memory on that host, finish or stop every
   other render on these Workers, then run `dgxm restart`.
+- `less memory is free on this driver than when the split began`: another
+  program took memory on the driver's machine in the middle of a MiniMax H3
+  decode. When memory runs low ComfyUI puts fewer tiles into one call, with a
+  split or without one, and in fp16 that can round differently. So with less
+  than about 1 GiB free the split ended before its next chunk, and the driver
+  decoded the rest. Free memory on the driver's machine.
+- `this host decodes MiniMax H3's tiles 1 at a time where the driver decodes
+  them 4 at a time`, or other numbers: with less than about 512 MiB free,
+  ComfyUI puts fewer tiles into one call, and in fp16 that can round
+  differently. That Worker got no more chunks of this decode, and the driver
+  and the other Workers decoded the rest. The chunks that it had delivered
+  before stay in the picture, because it decoded them as the driver does. Free
+  memory on that Worker's host.
 - `no answer for unit`, `TimeoutError` or a supervision error: the Worker was
   slow, stuck or gone; a dead actor evicts the fleet, and the next render
   respawns it.
@@ -10904,9 +10930,12 @@ The WARNING names the rank and its first cause:
   No Worker is asked in that decode.
 - `the test piece: <error>`: the Worker did not answer for the piece. The error
   is one of those above.
-- If a Worker answered without the current decode proof or code census,
-  update the driver and Workers together and restart them. A reply for
-  another rank, world size, decode or unit also leaves the work on the driver.
+- `the rank answered without the current decode proof; update the driver and the
+  Workers together` or `answered without the code census this driver sent`: the
+  Worker is of another build than the driver, older or newer. It decodes
+  nothing for this driver. Update the driver and the Workers together and
+  restart them. A reply for another rank, world size, decode or unit also
+  leaves the work on the driver.
 - If attention code or binding sites differ, the two hosts run different
   ComfyUI or DGX Monarch code. Update them together and restart both. An
   attention function from a custom node or an installed attention package is

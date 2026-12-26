@@ -79,14 +79,15 @@ Ulysses. Radiance skips them for
 a pair of different text rows, which
 cfg2 cannot pad on its pixel-space latent; the sampler records every entry's
 rows, so a pair of two entries, a ControlNet, a timestep range or an area is
-read too. A pair of two entries or with a ControlNet in which an entry ships
-a keep-mask cfg2 does not pad, and runs each side on its own GPU, so it keeps
-cfg2; so does a pair of combined prompts whose two sides hold the same rows.
+read too. A pair of two entries, or with a timestep range, an area or the same
+ControlNet on both sides, in which an entry ships a keep-mask cfg2 does not
+pad, and runs each side on its own GPU, so it keeps cfg2; so does a pair of
+combined prompts whose two sides hold the same rows.
 Where a mask hides a row, combined prompts take Ulysses, and one prompt with
 one negative keeps cfg2 only if both encode to the same number of text rows, or
 if a timestep range, an area, or the same ControlNet on both sides, is set. On a
-full-precision Radiance file loaded without a cast, `auto` takes Ulysses for
-every pair.
+full-precision Radiance file loaded without a cast, on an INT8 one, and on an
+FP8 one below 1.2 MP, `auto` takes Ulysses for every pair.
 A list of prompts that two Sparks may not be able to share takes Ulysses on
 every family, unless Ulysses refuses what the list carries, as references with
 the `index_timestep_zero` method or, on Qwen-Image and Boogu, a text mask that
@@ -102,6 +103,17 @@ boxes, with one prompt and one negative as well; among several prompts,
 reference images on some of them only or of more than one size; and lists that
 cfg2 refuses only when free memory is short. SAGE stays off for every list that
 skips a cfg2 row.
+On four Sparks with an odd batch, such as one picture, cfg2 would leave two
+Sparks without work. There `auto` refuses each LongCat pair without a
+ControlNet, and on the other families each plain pair of different text rows,
+that takes cfg2 on two Sparks; the refusal names the presets to choose from. An
+equal pair on those other families, one counted as equal, every Radiance pair
+and a LongCat pair with the same ControlNet on both sides take `uly2+ring2`, or
+[`uly4`](#checking-the-four-spark-uly4-fold) where their rows pad and that fold
+covers the family, unless Ulysses refuses what they carry. From 1.2 MP they run
+SAGE there on the FP8, MXFP8, NVFP4 and cast files of Chroma, Radiance and Krea
+2, unless cfg2 might refuse the pair. This project has not run these routes on
+four Sparks.
 Only a conditioning that record cannot read at all keeps cfg2 where the rows
 above keep an equal pair, and the Worker refuses it if its rows differ and no
 entry ships a keep-mask. Anima's cfg2 row was withdrawn on 2026-11-10, so
@@ -137,7 +149,7 @@ that match the tested configurations in its model details. See
 | Krea2 (RAW+Turbo) | ✓ | ★ | ★ | 🔒 | ✓ | **HW** | Auto cfg2 covers FP8 and BF16 from 1.2 to 2.36 MP; padded ring needs a waiver; reference-image graphs use single, on one GPU at batch 1. [Details](#model-krea2-raw-turbo) · [Workflow](../example_workflows/dgx-monarch-krea2-t2i.json) |
 | Kroma | ✓ | 🔒 | ★ | 🔒 | ✓ | **HW** | BF16 and local INT8, pure Ulysses; BF16 2x refinement. Manual `uly2+fsdp`, batch 1; `dp2+fsdp` batch 2 **CHECK**. LoRA untested. cfg2 is measured, not the same math: on the shipped zeroed negative it read one-step NRMS 0.009 to 0.011 against one GPU at 1152 and 1536 and full renders diverged (2026-10-16), so `auto` keeps Ulysses. Padded ring needs a waiver. [Details](#model-kroma) · [Workflow](../example_workflows/dgx-monarch-kroma-t2i.json) |
 | Chroma | ✓ | ★ | ★ | ✓ | ✓ | **HW** | NVFP4 is waiver-only; Ulysses rejects effective masks. Auto cfg2 covers a prompt and a negative of different text rows below 1.64 MP, as on the shipped graph; an equal pair is measured, not the same math (BF16 NRMS 0.034 on cfg2), so `auto` keeps Ulysses for it. Two kinds of pair stay on cfg2 below 1.64 MP: FP8 from 1.2 MP up, where Ulysses runs SAGE and is not bytes equal to one GPU, and an MXFP8, NVFP4 or cast file. At 1.64 MP and above every pair takes Ulysses. [Details](#model-chroma) · [Workflow](../example_workflows/dgx-monarch-chroma-t2i.json) |
-| Radiance | ✓ | ★ | ★ | ✓ | ✓ | **HW** | cfg2 requires equal-length prompts, so `auto` skips Chroma's cfg2 rows for a Radiance pair of different text rows, a ControlNet, a timestep range or an area included: such a pair takes Ulysses, as the shipped zeroed negative does. A pair of two entries or with a ControlNet in which an entry ships a keep-mask keeps cfg2, which runs it unpadded, and so does a pair of combined prompts whose two sides hold the same rows; where a mask hides a row, combined prompts take Ulysses. [Details](#model-radiance) · [Workflow](../example_workflows/dgx-monarch-radiance-t2i.json) |
+| Radiance | ✓ | ★ | ★ | ✓ | ✓ | **HW** | cfg2 requires equal-length prompts, so `auto` skips Chroma's cfg2 rows for a Radiance pair of different text rows, a ControlNet, a timestep range or an area included: such a pair takes Ulysses. A pair of two entries, or with a timestep range, an area or the same ControlNet on both sides, in which an entry ships a keep-mask keeps cfg2, which runs it unpadded, and so does a pair of combined prompts whose two sides hold the same rows; where a mask hides a row, combined prompts take Ulysses. [Details](#model-radiance) · [Workflow](../example_workflows/dgx-monarch-radiance-t2i.json) |
 | Ideogram4 | ✓ | ✓ | ★ | 🔒 | ✓ | **HW** | Explicit cfg2 splits the two checkpoints; sharded attention uses Torch Flash. The fp8_scaled pair is measured, not the same math as the BF16 pair: one-step NRMS 0.161 against it on one GPU, past the 0.10 floor, from the file's quantization, not the parallel method. [Details](#model-ideogram4) · [Workflow](../example_workflows/dgx-monarch-ideogram4-t2i.json) |
 | Flux 1 Dev | ✓ | 🔒 | ★ | ✓ | ✓ | **HW** | Padded ring is guarded; distilled checkpoints use CFG 1. Use converted LoRAs. [Details](#model-flux-1-dev) · [Workflow](../example_workflows/dgx-monarch-flux1-t2i.json) |
 | Flux 1 Schnell | ✓ | 🔒 | ★ | ✓ | ✓ | **HW** | CFG 1; Schnell-specific padded inputs remain unmeasured. [Details](#model-flux-1-schnell) · [Workflow](../example_workflows/dgx-monarch-flux1-t2i.json) |
@@ -229,7 +241,8 @@ NRMS 0.0104 to 0.040 on the pair, [equal pairs](VALIDATION.md#equal-pairs-krea2-
 Since 2026-11-24 such a pair leaves cfg2 only where its fallback is bytes
 equal to one GPU: on BF16 auto takes Ulysses (row 12, bytes equal), and on FP8
 it stays on cfg2, because its fallback is the SAGE route (one-step NRMS 0.030
-to 0.058). A cfg2 render of a plain equal pair writes a log line; when cfg2 was
+to 0.058); on four Sparks with an odd batch, where cfg2 cannot run, it takes
+SAGE. A cfg2 render of a plain equal pair writes a log line; when cfg2 was
 chosen by hand the browser also shows a notice, once per queued prompt. Nothing
 marks the sampler node. [Support matrix](#support-matrix) names the pairs that
 get neither. Only FP8-scaled was measured among the FP8 files;
@@ -396,8 +409,8 @@ fallback below 1.2 MP and keeps cfg2 from 1.2 to 1.64 MP, where Ulysses would
 run SAGE (one-step NRMS 0.057 to 0.078 against that reference). That is a rule,
 not a ranking: the 0.034 reading of an equal pair on cfg2 is BF16, and no FP8
 equal pair has been measured on both routes. An MXFP8, NVFP4 or cast file
-keeps cfg2 at every size below 1.64 MP, which logs a notice. At 1.64 MP and
-above, such as 1296 square (1.68 MP), auto selects Ulysses for every format,
+keeps cfg2 on two Sparks at every size below 1.64 MP, which logs a notice. At
+1.64 MP and above, such as 1296 square (1.68 MP), auto selects Ulysses for every format,
 with SAGE on FP8, which needs sageattention on each worker. 1280 square is
 1.638 MP, just below that size. The mask and NVFP4 guards still apply.
 
@@ -411,7 +424,7 @@ Detail status (`Radiance`): **HW**.
 
 **Tested configurations.** FP32 at 1024x1024 on Ulysses, ring2 and cfg2, including a 30-step render; Ulysses with odd-length text; FSDP against ordinary residency with the BF16 core and two replicated FP32 parameters.
 
-**Known limitations.** An explicit cfg2 preset refuses prompts of unequal lengths on the Worker, before its first model call, because the pad mask has no latent grid in pixel space, unless an entry ships its own keep-mask, or several combined prompts meet a negative of the same lengths, such as their Conditioning Zero Out copy: both leave the pair unpadded. Chroma's fixes and controls cover Radiance only on the paths tested on Radiance. Radiance shares Chroma's rows, but `auto` reads the pixel-space latent and skips the cfg2 rows for a prompt and a negative of different text rows, so such a pair takes Ulysses (uly2 on two GPUs), as the shipped zeroed negative does. The sampler records every entry's rows and keep-masks, so a pair of two entries, a ControlNet, a timestep range or an area is read as the Worker reads it, and such a pair with a keep-mask, or with the same rows on both sides, keeps cfg2, but combined prompts take Ulysses where a mask hides a row, and so does a pair with a ControlNet on one side only. A full-precision file loaded without a cast takes Ulysses for every pair. Only a conditioning that record cannot read at all keeps cfg2 where Chroma's rows keep an equal pair, and the Worker refuses it if its rows differ and no entry ships a keep-mask (pick uly2 for such a graph). Radiance cfg2 was compared at 1024 only. Two Radiance checkpoints in the dual-model guider refuse on cfg2 (class P) before the first step, because only Ideogram4 gives each rank one of the two; this release keeps that refusal. No render of two Radiance checkpoints has been compared with one GPU on any layout.
+**Known limitations.** An explicit cfg2 preset refuses prompts of unequal lengths on the Worker, before its first model call, because the pad mask has no latent grid in pixel space, unless an entry ships its own keep-mask, or several combined prompts meet a negative of the same lengths, such as their Conditioning Zero Out copy: both leave the pair unpadded. Chroma's fixes and controls cover Radiance only on the paths tested on Radiance. Radiance shares Chroma's rows, but `auto` reads the pixel-space latent and skips the cfg2 rows for a prompt and a negative of different text rows, so such a pair takes Ulysses (uly2 on two GPUs). The sampler records every entry's rows and keep-masks, so a pair of two entries, a ControlNet, a timestep range or an area is read as the Worker reads it, and such a pair with a keep-mask, or with the same rows on both sides, keeps cfg2, but combined prompts take Ulysses where a mask hides a row, and so does a pair with a ControlNet on one side only. A full-precision file loaded without a cast, an INT8 file, and an FP8 file below 1.2 MP take Ulysses for every pair, the shipped template's included. Only a conditioning that record cannot read at all keeps cfg2 where Chroma's rows keep an equal pair, and the Worker refuses it if its rows differ and no entry ships a keep-mask (pick uly2 for such a graph). Radiance cfg2 was compared at 1024 only. Two Radiance checkpoints in the dual-model guider refuse on cfg2 (class P) before the first step, because only Ideogram4 gives each rank one of the two; this release keeps that refusal. No render of two Radiance checkpoints has been compared with one GPU on any layout.
 
 **Test results.** [Comparisons and limits](VALIDATION.md#evidence-radiance).
 
@@ -2144,7 +2157,7 @@ Detail status (`CogVideoX 1.5 (i2v)`): **HW**.
 **Differences from the authors' pipeline.** The template has the authors' 1360x768, 50 steps and CFG 6. It differs in these points:
 
 - Frames: 45, and they publish 81. At 81 the latent frame count is odd: the authors put the extra frame in front and drop it afterwards, and ComfyUI repeats the first one at the end. At 45 neither happens.
-- CFG: constant, as in their diffusers example. In their own script it rises over the steps.
+- CFG: constant, as in their diffusers example. In their own script it changes from step to step, between 1 and 7.
 - Sampler: Euler on the simple scheduler. Their script samples with CogVideoX DPM.
 - Prompts: ComfyUI does not cut a long prompt, and they cut it at 226 tokens. The template has a written negative prompt, and theirs is empty.
 - Start image: ComfyUI takes the mean of the VAE's encoding, and they take a random sample of it. The template crops the image from the centre, and they resize it to the size.
@@ -2479,15 +2492,18 @@ output is identical: 156 of 156 synthetic kernel cases and 1530 of 1530
 rendered frames over 28 cells matched, and the option's own GPU check matched
 240 of 240 cases over 20 shapes
 ([VALIDATION](VALIDATION.md#int8-gemm-kernel-comparison-2026-10-28-and-29)).
-From 6144 rows up it holds about 175 TOPS on the wide linears, where CUTLASS
-loses more than half its throughput, so MiniMax H3 and Wan Animate 2 renders
-ran 16 to 25 percent faster, LTX 2.5 5 to 9 percent faster, and the small
-stills did not change
-([BENCHMARKS](BENCHMARKS.md#int8-gemm-cutlass-against-the-triton-kernel)).
+Its speed was measured against the stock kernel of comfy-kitchen 0.2.40. From
+6144 rows up it held about 175 TOPS on the wide linears, where CUTLASS lost more
+than half its throughput, so MiniMax H3 and Wan Animate 2 renders ran 16 to 25
+percent faster, LTX 2.5 5 to 9 percent faster, and the small stills did not
+change ([BENCHMARKS](BENCHMARKS.md#int8-gemm-cutlass-against-the-triton-kernel)).
+0.2.45 has another stock kernel, and that one is as fast: on two Sparks MiniMax
+H3 took the same time with either.
 
 The kernel is on by default in the ComfyUI process and in every actor. It
-leaves on CUTLASS the fused-residual calls, rows under 128 and calls with K not
-a multiple of 16 or a strided tensor. Each process logs one line, starting
+leaves on CUTLASS the fused-residual calls, rows under 128, calls with K not
+a multiple of 16 or a strided tensor, and weights that a Worker keeps in its
+slab (see Limits). Each process logs one line, starting
 `INT8 GEMM:`, that names the kernel it runs: the driver log for ComfyUI, the
 Worker journal for an actor.
 
@@ -2512,16 +2528,23 @@ with either value, changes the identity-gate context of every render, as any
 - The first INT8 calls in each process compile the kernel, which takes
   seconds. Triton keeps the compiled kernel in its cache, so later processes
   load it.
-- The validated comfy-kitchen releases are 0.2.37, 0.2.40 and 0.2.41. On any
-  other release the kernel stays off, and the process runs stock CUTLASS and
-  logs one WARNING. A release joins the set once the GPU check in
+- The validated comfy-kitchen releases are 0.2.37, 0.2.40, 0.2.41, 0.2.44 and
+  0.2.45. On any other release the kernel stays off, and the process runs stock
+  CUTLASS and logs one WARNING. A release joins the set once the GPU check in
   `tests/test_int8_gemm_triton_equality.py` passes on it. A release that
   changes the INT8 path, meaning the quantizers that feed the GEMM, the CUTLASS
   kernel the Triton kernel stands in for or the Python that calls them, must
   also pass a render comparison like the recorded one. 0.2.41 changes none of
   them, and its INT8 and W4A8 machine code is byte-identical to that of 0.2.40.
   On 2026-11-05 the GPU check matched 240 of 240 cases on it, on the head under
-  its 2100 MHz cap, and the render comparison was not rerun
+  its 2100 MHz cap, and the render comparison was not rerun. For all 12 stock
+  kernels that the Triton kernel stands in for, 0.2.44 has other code than
+  0.2.41, and 0.2.45 has that of 0.2.44. The GPU check matched 240 of 240 cases
+  on 0.2.45 (2026-12-26) and on 0.2.44 (2026-12-26), the layer shapes that
+  the INT8 files on the test machines give the kernel matched on each, and the
+  render comparison passed on 0.2.45. 0.2.44 had no renders of its own: the
+  kernels, the quantizers and the Python functions that call them are the same
+  in both
   ([VALIDATION](VALIDATION.md#int8-gemm-kernel-comparison-2026-10-28-and-29)).
   `tests/test_int8_gemm_kitchen_version.py` fails when ComfyUI's requirements
   or the installed package move past the set.
@@ -2530,6 +2553,12 @@ with either value, changes the identity-gate context of every render, as any
   ([INSTALL](INSTALL.md#install-the-node-pack)). Without them, or without
   Triton, the process runs stock CUTLASS and logs one WARNING
   ([TROUBLESHOOTING #138](TROUBLESHOOTING.md#138-the-log-shows-an-int8-gemm-warning-and-int8-renders-run-stock-cutlass)).
+- A model whose weights the Worker keeps in its slab ([`slab_weights`](CONCEPTS.md))
+  runs comfy-kitchen's own kernel, because Triton does not accept memory that
+  CUDA has neither allocated nor registered. The picture is the same, and the
+  render takes its CUTLASS time. The process says so in one INFO line that starts
+  `INT8 GEMM: weights that DGX Monarch keeps in its shared memory block`. Other
+  models in that process keep the Triton kernel.
 - `compile_dit` was off in every comparison, so compiled DiTs have not run
   with the kernel.
 - Two MiniMax H3 INT8 ConvRot files were not part of the comparison: the
@@ -2787,17 +2816,41 @@ Each decode logs whether it split and gives the reason when it stayed local
   it is full; the decode's line counts the pauses. The budget holds about
   twelve MiniMax H3 chunks at 1344x768 in fp16 or bf16, and a 362-frame clip
   leaves about ten on the Worker's side.
-- MiniMax H3's decoder batches up to four spatial tiles per call by the free
+- MiniMax H3's decoder takes up to four spatial tiles per call by the free
   memory it reads, and Comfy's tiled loop casts and blends in the order of its
-  own code. At 1344x768, with memory to spare on both hosts, the hardware
-  compares of two development builds matched, on 2026-11-01 with SageAttention
-  and on 2026-12-08 with torch's attention. The split of this release has been
-  compared on the CPU only, and a decode with less than 512 MiB free on one side
-  is unchecked.
-- With `--use-split-cross-attention` or `--use-quad-cross-attention` the
-  attention in the Wan, HunyuanVideo and MiniMax H3 VAEs picks its steps from
-  free memory, on one machine as on two. When less memory is free a decode can
-  then round differently, and no check sees that.
+  own code. In fp16 the result can depend on the number of tiles in a call. So
+  the driver splits only with enough free memory to take the largest number
+  through the whole decode, and a Worker declines a chunk that it would decode
+  in other numbers of tiles. The driver and the other Workers then decode the
+  rest.
+- On a Spark, where the GPU shares the host's memory, a MiniMax H3 split at
+  1344x768 in fp16 needs about 9.5 GiB free on the driver for 124 frames and
+  13.1 GiB for 362 frames, or 5.0 and 8.6 GiB once a decode has loaded the VAE.
+  ComfyUI counts all but 7.6 GiB of the available memory as free there. So have
+  about 17.1 GiB available for 124 frames and 20.7 GiB for 362 frames, or 12.6
+  and 16.2 GiB once the VAE is loaded. With less the driver decodes alone. That
+  is slower, and the log gives both amounts.
+- A GPU with memory of its own needs less, about 6.9 GiB free for either length,
+  or 2.4 GiB once the VAE is loaded. This has not been tested on hardware.
+- If another program takes the driver's memory in the middle of a MiniMax H3
+  decode, ComfyUI takes fewer tiles per call from there on, with a split or
+  without one. A split already ends when the driver has less than about 1 GiB
+  free before a chunk (954 MiB at 1344x768 in fp16), and the driver decodes the
+  rest. On a Spark that is about 8.5 GiB available.
+- ComfyUI alone rounds differently with little memory too: with less than about
+  512 MiB free, a MiniMax H3 decode in fp16 can differ slightly from the same
+  decode with more. From ComfyUI 0.50.0 on, the VAEs that decode a single H3
+  frame directly, such as MiniMax-H3-Image's, can do so only below about 140 MiB
+  for a row of seven tiles (1344 pixels) in fp16.
+- At 1344x768, with memory to spare on both hosts, the hardware compares of two
+  development builds matched, on 2026-11-01 with SageAttention and on
+  2026-12-08 with torch's attention. The split of this release has been compared
+  on the CPU only, and so has the check of the tiles in a call.
+- With `--use-split-cross-attention` or `--use-quad-cross-attention` no VAE
+  decode is split, and the log says so. The attention in the Wan, HunyuanVideo
+  and MiniMax H3 VAEs then picks its steps from free memory, which differs
+  between machines. On one GPU alone a decode can still round differently under
+  these options when less memory is free, and no check sees that.
 - On the pair a 124-frame MiniMax H3 decode at 1344x768 took 39.3 s split
   against about 77 s in the driver alone, both on 2026-10-31 on a development
   build with SageAttention. A 121-frame LTX 2.5 decode at
@@ -2809,7 +2862,7 @@ Each decode logs whether it split and gives the reason when it stayed local
   on the sibling, took 36.7 s against 40.9 s for the first. All these times come
   from development builds without this release's checks of the code, the weights
   and a test piece, which take time of their own. The split of this release has
-  no timing yet.
+  not been timed against a decode on the driver alone yet.
 
 ## Model-adoption quant artifact catalog
 
