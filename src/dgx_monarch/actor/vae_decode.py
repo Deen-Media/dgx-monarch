@@ -43,8 +43,8 @@ from ..vae_decode_code import NoCensus
 from ..vae_decode_env import Decline, adopted, describe, kitchen, mismatches, qualified
 from ..vae_decode_flags import chosen
 from ..vae_decode_h3_tiles import asked, held_to
+from ..vae_decode_host_memory import pretouched_cpu
 from ..vae_decode_piece import Changed, decoder_kept, random_state_kept
-from ..vae_decode_plan import pretouched_cpu
 from ..vae_decode_protocol import SCHEMA, require_envelope, require_evidence
 from ..vae_decode_pythons import unlike_driver, unproven
 from ..vae_decode_stock import review_worker

@@ -2,8 +2,10 @@
 
 A Worker takes the census of its VAE at every unit. A census may keep what follows from a code object or a file alone,
 such as the instruction list of a code object and the compiled text of a function in ComfyUI's file. That may not hide a
-change that someone makes between two units, so the first tests here change one thing at a time. The others count the work,
-not the seconds, so a check that starts to do the same work at every unit again is found on any machine.
+change that someone makes between two units, so the first tests here change one thing at a time. The next ones count the work,
+not the seconds, so a check that starts to do the same work at every unit again is found on any machine. The last ones
+hold how the checks read a weight or a buffer that is on the GPU: a copy into memory that the CPU has not written yet
+runs at about 0.1 GB/s on a DGX Spark.
 """
 from __future__ import annotations
 
@@ -15,13 +17,21 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from dgx_monarch import vae_decode_env, vae_decode_instructions, vae_decode_reads, vae_decode_remote
+from dgx_monarch import (
+    vae_decode_env,
+    vae_decode_host_memory,
+    vae_decode_instructions,
+    vae_decode_reads,
+    vae_decode_remote,
+)
 from dgx_monarch.actor import vae_decode
+from dgx_monarch.vae_decode_buffers import _read
 from dgx_monarch.vae_decode_census import NoCensus, census
 from dgx_monarch.vae_decode_declarations import DECLARATIONS, TILED
+from dgx_monarch.vae_decode_piece import DecoderState, _hosted
 from dgx_monarch.vae_decode_pythons import PROVEN
 from test_vae_decode_split_comfy import comfy as comfy  # the fixture a test asks for by name
-from test_vae_weight_fingerprint import _wan_file
+from test_vae_weight_fingerprint import _file, _wan_file
 from vae_decode_small_decoders import module, vae
 from vae_decode_wire_helpers import destination
 from vae_decode_witness import stand_ins as stand_ins
@@ -172,3 +182,54 @@ def test_a_worker_analyses_a_real_decoder_once_for_several_units(comfy, tmp_path
     finally:
         vae_decode.drop_resident(worker)
     assert work[0][1] and work[1:] == work[:1] * 3
+
+
+class _OnGpu(torch.Tensor):
+    """A tensor that says it is on a GPU. Its values are in host memory, so a test can have one on any machine."""
+
+    @property
+    def device(self):
+        return torch.device("cuda")
+
+
+@pytest.fixture
+def copied(monkeypatch):
+    """The size and the type of each tensor that is copied into pages the CPU has written before."""
+    stock, seen = vae_decode_host_memory.pretouched_cpu, []
+
+    def pretouched_cpu(tensor):
+        seen.append((tensor.numel(), tensor.dtype))
+        return stock(tensor)
+
+    monkeypatch.setattr(vae_decode_host_memory, "pretouched_cpu", pretouched_cpu)
+    return seen
+
+
+def test_the_digest_of_weights_on_the_gpu_is_that_of_the_same_weights_in_host_memory(tmp_path, monkeypatch, copied):
+    model = torch.nn.Linear(4, 3)
+    with torch.no_grad():
+        model.weight.copy_(torch.arange(12.0).reshape(3, 4) / 7)
+        model.bias.copy_(torch.tensor([1.0, -2.0, 0.1]))
+    path = _file(tmp_path, model)
+    known = "4f3df439fe5744ba6b4e566643bfcd4f"
+    vae = SimpleNamespace(first_stage_model=model, vae_dtype=torch.bfloat16)
+    assert vae_decode_env.weight_fingerprint(vae, path).digest == known
+    assert copied == []
+    placed = {name: value.as_subclass(_OnGpu) for name, value in model.state_dict().items()}
+    monkeypatch.setattr(model, "state_dict", lambda: placed)
+    monkeypatch.setattr(vae_decode_env, "FINGERPRINT_CHUNK_ELEMENTS", 5)
+    assert vae_decode_env.weight_fingerprint(vae, path).digest == known
+    # The bias, then the first chunk of the weight, which is longer. The two chunks after it use the same buffer again.
+    assert copied == [(3 * 2, torch.uint8), (5 * 2, torch.uint8)]
+
+
+def test_a_buffer_or_a_moved_weight_on_the_gpu_is_read_through_pages_the_cpu_has_written(copied):
+    values = torch.tensor([1.0, 2.0, 3.0])
+    held = values.as_subclass(_OnGpu)
+    assert _read(held, 12) == values.numpy().tobytes() and len(copied) == 1
+    assert torch.equal(_hosted(held), values) and len(copied) == 2
+    model = torch.nn.Module()
+    model.register_buffer("table", held)
+    DecoderState(model)
+    assert len(copied) == 4  # the copy it keeps, and one look whether the buffer can be compared with that copy
+    assert _read(values, 12) == values.numpy().tobytes() and torch.equal(_hosted(values), values) and len(copied) == 4

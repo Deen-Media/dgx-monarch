@@ -386,7 +386,8 @@ def test_the_worker_imports_no_driver_mesh_module_for_its_decode():
     leaf_modules = {
         "vae_decode_attention", "vae_decode_buffers", "vae_decode_capacity", "vae_decode_census", "vae_decode_classes",
         "vae_decode_code", "vae_decode_compare", "vae_decode_comprehension", "vae_decode_declarations", "vae_decode_env",
-        "vae_decode_flags", "vae_decode_graph", "vae_decode_history", "vae_decode_instance", "vae_decode_instructions",
+        "vae_decode_flags", "vae_decode_graph", "vae_decode_history", "vae_decode_host_memory", "vae_decode_instance",
+        "vae_decode_instructions",
         "vae_decode_loader", "vae_decode_operators", "vae_decode_outside", "vae_decode_placement",
         "vae_decode_process", "vae_decode_protocol", "vae_decode_reads",
         "vae_decode_state", "vae_decode_stock", "vae_decode_taint", "vae_decode_wrappers", "vae_decode_writes",
@@ -399,7 +400,7 @@ def test_the_worker_imports_no_driver_mesh_module_for_its_decode():
         assert not {name for name in own if name in ("vae_decode_remote", "vae_decode_route") or name.startswith("mesh")}
         external = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and not n.level}
         external.update(a.name for n in ast.walk(tree) for a in (n.names if isinstance(n, ast.Import) else ()))
-        inside = module in ("vae_decode_buffers", "vae_decode_flags")  # these two import torch in their functions only
+        inside = module in ("vae_decode_buffers", "vae_decode_flags", "vae_decode_host_memory")  # these import torch in their functions only
         assert {name.partition(".")[0] for name in external} <= sys.stdlib_module_names | ({"torch"} if inside else set()), (
             module, external)
         assert not [node for node in tree.body if isinstance(node, (ast.Import, ast.ImportFrom)) and "torch" in ast.unparse(node)]

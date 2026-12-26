@@ -110,7 +110,7 @@ def changed(fsm: Any, chunk: Any, sizes: list[int]) -> str | None:
 
 
 def cleared(output_buffer: Any) -> None:
-    """Write the picture's pages from the CPU before the decode copies into them (``vae_decode_plan.pretouched_cpu``)."""
+    """Write the picture's pages from the CPU before the decode copies into them (``vae_decode_host_memory.pretouched_cpu``)."""
     if output_buffer is not None and output_buffer.device.type == "cpu":
         output_buffer.zero_()
 

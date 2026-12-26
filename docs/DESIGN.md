@@ -6560,6 +6560,8 @@ dgx-monarch/
 │   │                          #   compare before a Worker's first unit
 │   ├── vae_decode_plan.py     # unit plans read off ComfyUI's own loops, and
 │   │                          #   their verified replays
+│   ├── vae_decode_host_memory.py # copies from the GPU into host pages that the
+│   │                          #   CPU has written before (stdlib leaf)
 │   ├── vae_decode_h3_tiles.py # how many MiniMax H3 tiles go into each call of
 │   │                          #   the decoder, the same on both sides, and the
 │   │                          #   memory a split needs for that on the driver
