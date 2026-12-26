@@ -10588,6 +10588,10 @@ kernel on for comfy-kitchen 0.2.40 INT8 linears (int8_gemm=triton, from the
 default)` means the kernel is in place, unless a later `failed to compile or
 run` WARNING from the same process says it stepped aside; `stock comfy-kitchen
 0.2.40 CUTLASS kernel (int8_gemm=cutlass, ...)` means a setting turned it off.
+An INFO line that starts `INT8 GEMM: weights that DGX Monarch keeps in its
+shared memory block (slab_weights)` is no fault: a model held in the slab runs
+comfy-kitchen's own kernel with the same picture, and other models in that
+process keep the Triton kernel.
 The `INT8 GEMM` rows of
 `dgxm doctor` show the configured mode and, for each host, the Python headers,
 Triton and the comfy-kitchen release; doctor attaches no mesh, so it cannot

@@ -2552,6 +2552,12 @@ with either value, changes the identity-gate context of every render, as any
   ([INSTALL](INSTALL.md#install-the-node-pack)). Without them, or without
   Triton, the process runs stock CUTLASS and logs one WARNING
   ([TROUBLESHOOTING #138](TROUBLESHOOTING.md#138-the-log-shows-an-int8-gemm-warning-and-int8-renders-run-stock-cutlass)).
+- A model whose weights the Worker keeps in its slab ([`slab_weights`](CONCEPTS.md))
+  runs comfy-kitchen's own kernel, because Triton does not accept memory that
+  CUDA has neither allocated nor registered. The picture is the same, and the
+  render takes its CUTLASS time. The process says so in one INFO line that starts
+  `INT8 GEMM: weights that DGX Monarch keeps in its shared memory block`. Other
+  models in that process keep the Triton kernel.
 - `compile_dit` was off in every comparison, so compiled DiTs have not run
   with the kernel.
 - Two MiniMax H3 INT8 ConvRot files were not part of the comparison: the

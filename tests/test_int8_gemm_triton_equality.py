@@ -8,7 +8,9 @@ it with torch.equal twice: called directly, and through ``CProxy``, the path a
 render takes. The shapes are the 2026-10-28 harness's 13 (MiniMax H3 at 29184
 rows per rank, Krea2 and Qwen stills, odd rows) and 7 more that reach the
 kernel's masked tiers, M at exactly 128, H3's odd 29221 rows and the
-Ideogram4 and Chroma linears of docs/BENCHMARKS.md.
+Ideogram4 and Chroma linears of docs/BENCHMARKS.md. A further check puts the
+weight, both scales and the bias in a real slab arena, whose memory CUDA does
+not know: those calls must run CUTLASS and leave the Triton kernel on.
 
 The check runs only on a CUDA device with comfy-kitchen installed, and only
 when ``DGXM_INT8_GEMM_EQUALITY_JSON`` names the report to write, so the CPU
@@ -192,3 +194,62 @@ def test_the_proxy_hands_cutlass_every_call_it_declines():
     # The fused-residual kernel is another extension function, untouched.
     if hasattr(real, "cutlass_int8_dequant_residual"):
         assert proxy.cutlass_int8_dequant_residual is real.cutlass_int8_dequant_residual
+
+
+def test_weights_in_a_slab_run_cutlass_and_leave_the_triton_kernel_on():
+    """The Worker's slab is ordinary host memory presented as a CUDA tensor: this GPU and CUTLASS
+    read it, and Triton refuses its pointer. Each such call must take the stock route with the
+    same bits, and a call after it on ordinary CUDA tensors must run Triton."""
+    if not torch.cuda.get_device_properties(0).is_integrated:
+        pytest.skip("only a GPU that shares the host's memory reads a slab")
+    from dgx_monarch.actor.slab_arena import _Arena
+    from dgx_monarch.actor.slab_wrap import wrap_u8
+
+    ckc, real, code_of = _kitchen()
+    device = torch.device("cuda", 0)
+    gemm = vendored.build_triton_gemm()
+    calls, failures, told = [], [], []
+
+    def counted(*args):
+        calls.append(1)
+        return gemm(*args)
+
+    assert vendored.cuda_pointer_query() is not None, "the driver library has no cuPointerGetAttribute"
+    proxy = vendored.CProxy(real, counted, failures.append, lambda: told.append(1))
+    operands = _operands(256, 384, 512, torch.bfloat16, True, False, 5, device)
+    ref = torch.zeros(256, 384, device=device, dtype=torch.bfloat16)
+    assert _call(real.cutlass_int8_dequant, ckc, code_of, *operands, ref)
+
+    arena = _Arena("dgxm-int8-gemm-check", 1 << 20)
+    try:
+        arena.confirm_handoff()
+
+        def in_slab(tensor):
+            nbytes = tensor.numel() * tensor.element_size()
+            at = arena.base + arena.place(nbytes)
+            wrap_u8(at, nbytes, cuda=False).view(tensor.dtype).copy_(tensor.reshape(-1).cpu())
+            return wrap_u8(at, nbytes, cuda=True).view(tensor.dtype).reshape(tensor.shape)
+
+        slab = [in_slab(tensor) for tensor in operands]
+        # Positions in x, weight, x_scale, weight_scale, bias.
+        for held in ((1,), (3,), (2,), (4,), (1, 3), (1, 2, 3), (1, 2, 3, 4)):
+            mixed = [slab[i] if i in held else operands[i] for i in range(5)]
+            assert all(arena.contains(mixed[i].data_ptr()) and mixed[i].is_cuda for i in held)
+            # Triton itself still refuses it. Once it does not, the proxy need not ask.
+            with pytest.raises(ValueError):
+                gemm(*mixed, torch.zeros_like(ref))
+            stock, through = torch.zeros_like(ref), torch.zeros_like(ref)
+            used = _call(real.cutlass_int8_dequant, ckc, code_of, *mixed, stock)
+            told.clear()
+            calls.clear()
+            proxy_used = _call(proxy.cutlass_int8_dequant, ckc, code_of, *mixed, through)
+            assert (used, proxy_used, calls, told) == (True, True, [], [1]), held
+            assert torch.equal(stock, ref) and torch.equal(through, stock), held
+            assert proxy._broken is False and failures == []
+            after = torch.zeros_like(ref)
+            assert _call(proxy.cutlass_int8_dequant, ckc, code_of, *operands, after)
+            assert calls == [1] and told == [1], "the next ordinary call must run Triton"
+            assert torch.equal(after, ref)
+    finally:
+        torch.cuda.synchronize()
+        arena.close()

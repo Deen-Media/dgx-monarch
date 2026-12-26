@@ -26,6 +26,9 @@ Rails, none of which raises into a render: a comfy-kitchen release outside
 load, or a value that names neither mode keeps stock CUTLASS for the process
 and logs one WARNING naming the reason. A kernel that fails to compile or run
 at a call hands that call and every later one to CUTLASS, with one WARNING.
+A call with a tensor in memory that CUDA does not know, as the weights in a
+Worker's slab are, goes to CUTLASS alone: Triton refuses such a pointer. The
+first one in a process logs one INFO line, and the kernel stays on for others.
 The mode in effect logs one INFO line naming the comfy-kitchen version and the
 mode, so the driver log and the Worker journal say which kernel runs. Every
 line starts with ``INT8 GEMM:``.
@@ -75,6 +78,8 @@ class _State:
         # The mode the last INFO line named, and every WARNING already logged.
         self.announced: str | None = None
         self.warned: set[str] = set()
+        # The line about weights in the slab is out.
+        self.slab_told = False
 
 
 _STATE = _State()
@@ -201,6 +206,18 @@ def _on_kernel_failure(exc: BaseException) -> None:
         _warn(reason, "stock CUTLASS for the rest of this process")
 
 
+def _on_unknown_pointer() -> None:
+    """The proxy's callback for each call Triton would refuse for its memory: one INFO line per process."""
+    if _STATE.slab_told:
+        return
+    with _LOCK:
+        if not _STATE.slab_told:
+            _STATE.slab_told = True
+            log.info("%s weights that DGX Monarch keeps in its shared memory block (slab_weights) run "
+                     "comfy-kitchen's own kernel, with the same numbers; other models keep the Triton kernel",
+                     PREFIX)
+
+
 def _apply_backend(backend: ModuleType) -> None:
     """Wrap or unwrap comfy-kitchen's CUDA extension to match the mode."""
     current = getattr(backend, "_C", None)
@@ -228,7 +245,7 @@ def _apply_backend(backend: ModuleType) -> None:
         _STATE.blocked = reason = f"Triton could not be loaded ({exc!r:.200})"
         _warn(reason)
         return
-    cast(Any, backend)._C = vendored.CProxy(real, gemm, _on_kernel_failure)
+    cast(Any, backend)._C = vendored.CProxy(real, gemm, _on_kernel_failure, _on_unknown_pointer)
     _announce(TRITON)
 
 

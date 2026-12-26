@@ -3,7 +3,8 @@
 The option (src/dgx_monarch/kernels/int8_gemm.py) wraps comfy-kitchen's CUDA
 extension so its INT8 GEMM runs the vendored Triton kernel. These tests pin
 what must hold without a GPU: the proxy's decline rules hand every call they
-exclude to CUTLASS untouched, the knob's values and sources, the version
+exclude to CUTLASS untouched, a call in memory CUDA does not know that keeps the
+kernel on for the next one, the knob's values and sources, the version
 guard, one WARNING and stock CUTLASS on every failure, the in-place wrap of an
 imported comfy-kitchen, the import hook for one imported later, and the order
 in which actors and the driver install it. The real kernel's equality with
@@ -273,7 +274,7 @@ def test_fused_residual_calls_and_other_attributes_stay_on_the_real_extension():
     with pytest.raises(AttributeError):
         proxy.__wrapped__  # noqa: B018
     half_built = object.__new__(vendored.CProxy)
-    for name in ("_real", "_gemm", "_on_failure", "_broken"):
+    for name in ("_real", "_gemm", "_on_failure", "_on_unknown_pointer", "_broken"):
         with pytest.raises(AttributeError):
             getattr(half_built, name)
 
@@ -327,6 +328,180 @@ def test_a_raising_failure_callback_never_reaches_the_render():
 
     proxy = vendored.CProxy(real, _Gemm(RuntimeError("no launcher")), boom)
     assert _call(proxy, _operands()) == "cutlass"
+
+
+# --- pointers CUDA does not know, as a slab's are ----------------------------------
+
+
+class _OnGpu(torch.Tensor):
+    """A CPU tensor that reports CUDA device 0, as the slab presents its host memory."""
+
+    @property
+    def device(self):  # type: ignore[override]
+        return torch.device("cuda", 0)
+
+    def __dlpack__(self, *args, **kwargs):  # the declined call hands on this very tensor
+        return self
+
+
+class _Driver:
+    """``cuPointerGetAttribute``'s stand-in: ``status`` for each address in ``unknown``, else success."""
+
+    def __init__(self) -> None:
+        self.asked: list[int] = []
+        self.unknown: set[int] = set()
+        self.status = 1  # CUDA_ERROR_INVALID_VALUE, the answer Triton refuses on
+
+    def __call__(self, where, attribute, pointer):
+        assert where, "CUDA writes its answer there"
+        assert attribute == 3, "CU_POINTER_ATTRIBUTE_DEVICE_POINTER, the one Triton asks for"
+        self.asked.append(pointer)
+        return self.status if pointer in self.unknown else 0
+
+
+@pytest.fixture
+def driver(monkeypatch):
+    """CUDA's side of a call on ``_on_gpu`` tensors, without CUDA."""
+    stand_in = _Driver()
+    monkeypatch.setattr(vendored, "cuda_pointer_query", lambda: stand_in)
+    monkeypatch.setattr(vendored, "triton_launches_on", lambda device, stream: True)
+    monkeypatch.setattr(torch, "from_dlpack", lambda tensor: tensor)
+    return stand_in
+
+
+def _on_gpu(bias=16):
+    return [tensor.as_subclass(_OnGpu) for tensor in _operands(bias=bias)]
+
+
+@pytest.mark.parametrize("index", range(6), ids=["x", "weight", "x_scale", "weight_scale", "bias", "out"])
+def test_a_pointer_cuda_does_not_know_sends_only_that_call_to_cutlass(driver, index):
+    real, calls = _stub_c()
+    gemm = _Gemm()
+    failures: list[BaseException] = []
+    proxy = vendored.CProxy(real, gemm, failures.append)
+    tensors = _on_gpu()
+    driver.unknown = {tensors[index].data_ptr()}
+    assert proxy.cutlass_int8_dequant(*tensors, 2, 0) == "cutlass"
+    assert gemm.calls == [], "Triton refuses this launch"
+    assert all(got is given for got, given in zip(calls[0], tensors, strict=False))
+    assert calls[0][6:] == (2, 0), "the dtype code and stream must pass through"
+    assert proxy._broken is False and failures == []
+    assert proxy.cutlass_int8_dequant(*_on_gpu(), 2, 0) is True
+    assert len(gemm.calls) == 1 and len(calls) == 1
+
+
+@pytest.mark.parametrize("bias", [0, 16])
+def test_cuda_is_asked_once_about_each_pointer_the_kernel_reads_or_writes(driver, bias):
+    real, _calls = _stub_c()
+    tensors = _on_gpu(bias=bias)
+    driver.unknown = {tensors[4].data_ptr()} if not bias else set()
+    assert vendored.CProxy(real, _Gemm(), lambda exc: None).cutlass_int8_dequant(*tensors, 2, 0) is True
+    read = [tensor for tensor in tensors if tensor.numel()]
+    assert len(read) == (6 if bias else 5), "an empty bias is never read"
+    assert sorted(driver.asked) == sorted(tensor.data_ptr() for tensor in read)
+
+
+def test_cuda_is_not_asked_off_cuda_or_about_a_call_declined_for_another_reason(driver):
+    real, calls = _stub_c()
+    gemm = _Gemm()
+    told: list[int] = []
+    proxy = vendored.CProxy(real, gemm, lambda exc: None, lambda: told.append(1))
+    on_cpu = _operands()
+    driver.unknown = {tensor.data_ptr() for tensor in on_cpu}
+    assert proxy.cutlass_int8_dequant(*on_cpu, 2, 0) is True
+    few_rows = [tensor.as_subclass(_OnGpu) for tensor in _operands(M=vendored.MIN_M - 1)]
+    driver.unknown |= {tensor.data_ptr() for tensor in few_rows}
+    assert proxy.cutlass_int8_dequant(*few_rows, 2, 0) == "cutlass"
+    assert len(gemm.calls) == 1 and len(calls) == 1
+    assert driver.asked == [] and told == []
+
+
+def test_without_the_drivers_function_the_kernel_launches_as_before(driver, monkeypatch):
+    monkeypatch.setattr(vendored, "cuda_pointer_query", lambda: None)
+    real, calls = _stub_c()
+    gemm = _Gemm()
+    assert vendored.CProxy(real, gemm, lambda exc: None).cutlass_int8_dequant(*_on_gpu(), 2, 0) is True
+    assert len(gemm.calls) == 1 and calls == []
+
+
+def test_any_other_answer_is_left_to_the_launch(driver):
+    """Only "not known" keeps a call off Triton; a launch that then fails is a failure as before."""
+    real, _calls = _stub_c()
+    gemm = _Gemm(RuntimeError("no context"))
+    failures: list[BaseException] = []
+    proxy = vendored.CProxy(real, gemm, failures.append)
+    tensors = _on_gpu()
+    driver.status, driver.unknown = 201, {tensors[1].data_ptr()}
+    assert proxy.cutlass_int8_dequant(*tensors, 2, 0) == "cutlass"
+    assert len(gemm.calls) == 1 and proxy._broken is True and failures == [gemm.error]
+
+
+def test_a_raising_pointer_callback_never_reaches_the_render(driver):
+    def boom():
+        raise ValueError("callback")
+
+    real, _calls = _stub_c()
+    tensors = _on_gpu()
+    driver.unknown = {tensors[1].data_ptr()}
+    proxy = vendored.CProxy(real, _Gemm(), lambda exc: None, boom)
+    assert proxy.cutlass_int8_dequant(*tensors, 2, 0) == "cutlass"
+    assert proxy._broken is False
+
+
+def test_the_drivers_function_is_looked_up_once_and_its_absence_is_no_error(monkeypatch):
+    import ctypes
+
+    opened: list[str] = []
+    function = types.SimpleNamespace()
+    libraries: list[object] = [types.SimpleNamespace(cuPointerGetAttribute=function), types.SimpleNamespace(),
+                               OSError("libcuda.so.1: cannot open shared object file")]
+
+    def load(name):
+        opened.append(name)
+        if isinstance(libraries[0], OSError):
+            raise libraries[0]
+        return libraries[0]
+
+    monkeypatch.setattr(ctypes, "PyDLL", load)
+    try:
+        vendored.cuda_pointer_query.cache_clear()
+        assert vendored.cuda_pointer_query() is function and vendored.cuda_pointer_query() is function
+        assert opened == ["libcuda.so.1"]
+        # A 64-bit address passed without a declared type would be cut to 32 bits.
+        assert function.argtypes == (ctypes.c_void_p, ctypes.c_int, ctypes.c_uint64)
+        assert function.restype is ctypes.c_int
+        for _absent in ("the function", "the library"):
+            del libraries[0]
+            opened.clear()
+            vendored.cuda_pointer_query.cache_clear()
+            assert vendored.cuda_pointer_query() is None and vendored.cuda_pointer_query() is None
+            assert opened == ["libcuda.so.1"]
+    finally:
+        vendored.cuda_pointer_query.cache_clear()
+
+
+def test_slab_weights_log_one_info_line_and_leave_the_kernel_on(option, lines, driver):
+    top, cuda, _real, calls, _ = _stub_kitchen()
+    assert int8_gemm.install_driver({}) == "triton"
+    for _ in range(3):
+        in_slab = _on_gpu()
+        driver.unknown = {in_slab[1].data_ptr(), in_slab[3].data_ptr()}
+        assert cuda._C.cutlass_int8_dequant(*in_slab, 2, 0) == "cutlass"
+        driver.unknown = set()
+        assert cuda._C.cutlass_int8_dequant(*_on_gpu(), 2, 0) is True
+    assert len(calls) == 3 and len(option.calls) == 3
+    assert isinstance(cuda._C, vendored.CProxy) and top.int8_linear._ck_compile_safe
+    assert int8_gemm.active_mode() == "triton"
+    # A new proxy in the same process does not say it again.
+    int8_gemm.install_driver({"DGXM_INT8_GEMM": "cutlass"})
+    int8_gemm.install_driver({})
+    in_slab = _on_gpu()
+    driver.unknown = {in_slab[1].data_ptr()}
+    assert cuda._C.cutlass_int8_dequant(*in_slab, 2, 0) == "cutlass"
+    assert {level for level, _ in lines} == {"INFO"}
+    assert [line for _, line in lines if "shared memory block" in line] == [
+        "INT8 GEMM: weights that DGX Monarch keeps in its shared memory block (slab_weights) run "
+        "comfy-kitchen's own kernel, with the same numbers; other models keep the Triton kernel"]
 
 
 # --- the knob: values, sources and precedence ------------------------------------
