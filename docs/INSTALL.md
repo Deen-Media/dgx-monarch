@@ -19,7 +19,8 @@ Each Worker host also needs `/usr/bin/python3` at Python 3.9 or newer, because
 the Worker lifecycle helpers run on it rather than on the configured `python`;
 `dgxm doctor` checks it on every host ([CLUSTER.md](CLUSTER.md#hosts)).
 This release needs ComfyUI 0.45.0 or newer on the driver and on every
-Worker, and its hardware validation runs on 0.45.0. Records from before 1.5
+Worker. Its hardware validation ran on 0.45.0 and, since 2026-12-26, on 0.50.0
+([record](VALIDATION.md#first-candidate-runs-2026-12-26)). Records from before 1.5
 name the ComfyUI they ran on; the latest of them ran on `8a98ecf58` (v0.44.0
 code). On an older ComfyUI the node pack still imports, but a MiniMax H3 file
 with a stacked output head refuses under sequence parallelism
@@ -1261,10 +1262,11 @@ migration, and publishes by replacing the unit path, never by writing through
 a symlink. A hand-edited or older managed unit
 takes the manual path in [TROUBLESHOOTING #90](TROUBLESHOOTING.md#90-install-service-or-uninstall-refuses-an-existing-worker-unit), which also names
 both pre-marker shapes, every drop-in directory the check reads, and why
-install refuses a unit setup wrote.
+install refuses a unit that setup or a verified update wrote.
 
-The one exception is a unit `dgxm setup` wrote: `dgxm uninstall`, guided
-setup's only teardown, removes it, while `dgxm install-service` refuses it.
+The one exception is a unit that `dgxm setup` or `dgxm update --verify` wrote:
+`dgxm uninstall`, guided setup's only teardown, removes it, while
+`dgxm install-service` refuses it.
 Uninstall leaves setup's `~/.local/share/dgx-monarch/src` link into the release
 slot in place, and names it as `left behind:` with the command that removes it,
 `rm ~/.local/share/dgx-monarch/src`. Run that on every host that named it

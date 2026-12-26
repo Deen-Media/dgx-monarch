@@ -7031,8 +7031,8 @@ another kernel's name, so two boxes never run a render on two kernels.
 
 **Symptom:** the command refuses and names the refusal it hit.
 `REFUSED_FOREIGN_UNIT` reports that `dgxm-worker.service` is not this
-lifecycle's canonical unit. `REFUSED_SETUP_UNIT` reports that guided setup wrote
-the unit and points at `dgxm uninstall`. `REFUSED_FOREIGN_DROPIN` names the
+lifecycle's canonical unit. `REFUSED_SETUP_UNIT` reports that guided setup or a
+verified update wrote the unit and points at `dgxm uninstall`. `REFUSED_FOREIGN_DROPIN` names the
 files it found in a drop-in directory systemd reads for
 `dgxm-worker.service`, each name written from your home directory down, or in
 full for one systemd read from the runtime directory or one the user manager
@@ -7140,8 +7140,8 @@ render, such as a hand-hardened copy. Only bytes this lifecycle can reproduce
 prove ownership; a running process or listener cannot prove who owns the unit
 bytes.
 
-`install-service` also refuses a unit written by `dgxm setup`
-(`REFUSED_SETUP_UNIT`): its first line carries the setup token that remote
+`install-service` also refuses a unit written by `dgxm setup` or by
+`dgxm update --verify` (`REFUSED_SETUP_UNIT`): its first line carries the setup token that remote
 source sync reads before it writes, and publishing the canonical body would
 drop that token. `dgxm uninstall` does remove that unit, because uninstall is
 the only teardown guided setup has. Guided setup will not take over a
