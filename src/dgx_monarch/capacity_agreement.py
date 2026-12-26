@@ -53,6 +53,7 @@ from .consent_descriptor import SlabResidencyRescueOffer
 from .delivery_faults import WorkerDeliveryError as WorkerDeliveryError
 from .gate_audit_evidence import measured_tag
 from .log import get_logger
+from .memory_amounts import refused_gap_gib
 from .mesh_safety import StockLoadCapacityError
 from .refusal import PanelAction, RefusalClass, refusal
 from .sigma_price import agree_sigma_load as agree_sigma_load
@@ -184,6 +185,7 @@ def _priced_sentence(answer: RankAnswer, quote: RankPrice, unet_name: str) -> st
         if len(text) > _MAX_REASON_CHARS:
             text = text[:_MAX_REASON_CHARS] + "..."
         return f"{where} refused: {text}."
+    short = refused_gap_gib(headroom)
     if measured.get("stack_read_bytes"):
         slot = "unconditional" if quote.slot == "uncond" else "conditional"
         return f"{where} refused the {slot} swap. {box_names.opening(stack_read.words(measured))}."
@@ -195,18 +197,18 @@ def _priced_sentence(answer: RankAnswer, quote: RankPrice, unet_name: str) -> st
         kind = "comfy-managed" if quote.rung == RUNG_COMFY_MANAGED else "sharded"
         return (f"{where} priced a {kind} load of {unet_name}: the load "
                 f"needs {needed} GiB against a {weights} GiB file, and {avail} "
-                f"GiB of unified memory is available, {abs(headroom)} GiB short.")
+                f"GiB of unified memory is available, {short} GiB short.")
     if quote.use_slab:
         kind, second_term = "slab", slab_second_term(measured)
     elif measured.get("credit_bytes"):  # the slot's own resident, credited (old_model.py)
-        return (old_model.credited_sentence(where, unet_name, quote, needed, weights, avail, abs(headroom))
+        return (old_model.credited_sentence(where, unet_name, quote, needed, weights, avail, short)
                 + bake_sentences(measured, name_the_term=True))
     else:
         kind, second_term = "stock", stock_second_term(measured)
     return (
         f"{where} priced a {kind} load of {unet_name}: the load needs "
         f"{needed} GiB, a {weights} GiB file {second_term}, and {avail} GiB of "
-        f"unified memory is available, {abs(headroom)} GiB short."
+        f"unified memory is available, {short} GiB short."
     ) + ("" if quote.use_slab else bake_sentences(measured))
 
 

@@ -15,6 +15,7 @@ from .. import capacity_fit
 from ..capacity_fit import SlabFit
 from ..gate_audit_evidence import measured_tag
 from ..log import get_logger
+from ..memory_amounts import reported_shortfall_gib
 from ..mesh_safety import StockLoadCapacityError
 from ..refusal import RefusalClass, refusal
 from ..transfer_utils import failure_summary, safe_call
@@ -83,9 +84,8 @@ def _stock_required_gib(fit: SlabFit) -> float:
     return capacity_fit.gib(capacity_fit.stock_required_bytes(fit.size_bytes))
 
 
-def _shortfall_gib(fit: SlabFit) -> float:
-    avail = fit.avail_bytes or 0
-    return round((fit.required_bytes - avail) / (1 << 30), 1)
+def _shortfall_gib(fit: SlabFit) -> str:
+    return reported_shortfall_gib(fit.required_bytes - (fit.avail_bytes or 0))
 
 
 def _lora_phrase(fit: SlabFit) -> str:
@@ -227,7 +227,7 @@ def admit_bake(active, unet_name: str, floor_bytes: int | None = None) -> None:
         f"{capacity_fit.gib(required)} GiB (a {capacity_fit.gib(patched)} GiB "
         f"duplicate plus the {capacity_fit.gib(floor)} "
         f"GiB floor the slab price charged) against {capacity_fit.gib(avail)} GiB of unified memory, "
-        f"{capacity_fit.gib(required - avail)} GiB short. What would fit: {_FREE_MEMORY}, "
+        f"{reported_shortfall_gib(required - avail)} GiB short. What would fit: {_FREE_MEMORY}, "
         "or a smaller LoRA stack (one that patches fewer of this model's weights helps most). "
         "This refusal is capacity-protective (class C, "
         "StockLoadCapacityError family); the base weights were loaded, the bake "

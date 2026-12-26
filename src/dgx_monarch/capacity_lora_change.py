@@ -21,6 +21,7 @@ from typing import Any
 
 from . import capacity_fit, capacity_lora_bake
 from .capacity_classic_bake import in_place_bake_bytes
+from .memory_amounts import refused_gap_gib
 
 IN_PLACE = "in_place_bytes"
 FRESH = "fresh_required_bytes"
@@ -111,14 +112,14 @@ def sentence(where: str, unet_name: str, block: dict) -> str:
             f"already holds: the change needs {block['required_gib']} GiB, "
             f"{capacity_fit.gib(int(block[IN_PLACE]))} GiB to read and bake the new stack and a {floor} GiB "
             f"floor for the rest of the box, and {block['mem_available_gib']} GiB of unified memory is "
-            f"available, {abs(block['headroom_gib'])} GiB short.")
+            f"available, {refused_gap_gib(block['headroom_gib'])} GiB short.")
 
 
 def remedy(block: dict | None) -> str:
     """What would let a short change fit, or nothing for any other row."""
     if not block or not block.get(IN_PLACE):
         return ""
-    return f"{abs(block['headroom_gib'])} GiB more free memory, or a smaller LoRA stack"
+    return f"{refused_gap_gib(block['headroom_gib'])} GiB more free memory, or a smaller LoRA stack"
 
 
 __all__ = ["FRESH", "IN_PLACE", "KEYS", "change_bytes", "in_place_block", "least_bytes", "remedy",

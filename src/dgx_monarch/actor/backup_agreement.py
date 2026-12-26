@@ -97,6 +97,7 @@ from typing import Any
 from .. import mesh_safety
 from ..config_schema import MAX_WORLD_SIZE
 from ..log import get_logger
+from ..memory_amounts import reported_shortfall_gib
 from ..refusal import RefusalClass, mark_rank, refusal
 from . import load_fault, lora_partial_load, partial_load_guard
 from .backup_room_words import NAMED_PEERS as NAMED_PEERS  # the refusal's words live there
@@ -350,9 +351,10 @@ def _refuse_room(margin_gib: float, rank: int, mine: Vote, state: str,
     else:
         own = (f"This rank read {max(0, mine.room + mine.pool) / _GIB:.1f} GiB of room (its idle device pool "
                f"counted) against {(mine.need or 0) / _GIB:.1f} GiB needed ({_need_words(mine.unmapped)})")
+    gap = reported_shortfall_gib(round(abs(margin_gib) * _GIB))
     if mine.rank == rank:
         log.warning("pair backup: this rank is the one short, so the fleet refuses (pair_backup_room): rank %d is "
-                    "%.1f GiB short after the ranks' decision (%s). %s", rank, abs(margin_gib), after, own)
+                    "%s GiB short after the ranks' decision (%s). %s", rank, gap, after, own)
     else:
         log.info("pair backup: rank %d is short, so the fleet refuses", rank)
     # The short rank's mark, so the driver names its box ahead of the words (worker_box).
@@ -360,7 +362,7 @@ def _refuse_room(margin_gib: float, rank: int, mine: Vote, state: str,
     raise PairBackupRoomError(refusal(
         RefusalClass.CAPACITY,
         "a LoRA stack is on a model the ranks loaded whole with lora_low_rss off, and after the ranks' "
-        f"decision ({after}) rank {rank} is {abs(margin_gib):.1f} GiB short of what sampling this latent "
+        f"decision ({after}) rank {rank} is {gap} GiB short of what sampling this latent "
         f"still needs above the 5 GiB host floor. {own}; each Worker's journal gives its own "
         f"figures. Nothing was sampled and no rank went on. What would fit: {fits}.",
         guard="pair_backup_room", waivable=False, troubleshooting=TROUBLESHOOTING) + mark)

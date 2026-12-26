@@ -13,6 +13,7 @@ from typing import Any
 from .. import capacity_fit, mesh_safety
 from ..gate_audit_evidence import measured_tag
 from ..lora_file_sizes import known_file_bytes
+from ..memory_amounts import refused_gap_gib
 from ..refusal import RefusalClass, refusal
 from . import capacity_quote, wall_remedy
 
@@ -32,8 +33,7 @@ def _measurement(size: int, files: int, available: int) -> dict[str, Any]:
 def words(block: dict) -> str:
     short = ""
     if block.get("fits") is False:
-        gap = abs(float(block["headroom_gib"])) or "less than 0.1"
-        short = f", {gap} GiB short"
+        short = f", {refused_gap_gib(block['headroom_gib'])} GiB short"
     return (f"to read the LoRA stack before the swap, the Worker needs at least {block['required_gib']} GiB "
             f"for the files it could size and the host floor, with {block['mem_available_gib']} GiB available{short}")
 

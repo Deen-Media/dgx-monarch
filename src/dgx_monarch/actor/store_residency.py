@@ -35,6 +35,7 @@ from ..capacity_fit import SlabFit, StockFit
 from ..consent_descriptor import ConsentDescriptor, SlabResidencyRescueOffer
 from ..gate_audit_evidence import measured_tag
 from ..log import get_logger
+from ..memory_amounts import reported_shortfall_gib
 from ..mesh_safety import StockLoadCapacityError
 from ..refusal import PanelAction, RefusalClass, refusal
 from ..residency_mode import PINNED_STAGING_FACTOR
@@ -392,7 +393,7 @@ def preload_capacity_check(
         RefusalClass.CAPACITY,
         f"comfy-managed residency cannot load {unet_name} here: the checkpoint "
         f"is {size / 2 ** 30:.1f} GiB and only {avail / 2 ** 30:.1f} GiB of unified "
-        f"memory is available, {(required - avail) / 2 ** 30:.1f} GiB short of what this "
+        f"memory is available, {reported_shortfall_gib(required - avail)} GiB short of what this "
         f"load needs. {staging}. What would fit: "
         f"{wall_remedy.managed(capacity_fit.preflight_wall_measured(size, avail, required, False))}. "
         "This refusal is capacity-protective (class C, "

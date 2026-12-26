@@ -48,6 +48,7 @@ from typing import Any
 
 from .. import driver_unload, mesh_safety, old_model, swap_credit
 from ..log import get_logger
+from ..memory_amounts import reported_shortfall_gib
 from ..mesh_runtime import fleet_key
 from . import graph_load_price, loader_graph, old_model_clear
 from .graph_live import live_nodes
@@ -107,10 +108,10 @@ class Relief:
                      f"load first, beside {old}" if self.may_wait else
                      f"But this graph's driver models load first, beside {old}")
             parts.append(
-                f"{freed}, and {new} is still {_gib(self.short_bytes)} GiB short after that."
+                f"{freed}, and {new} is still {reported_shortfall_gib(self.short_bytes)} GiB short after that."
                 if self.short_bytes else
                 f"{freed}, and that would make room for {new}. {first}, and they are "
-                f"{_gib(self.beside_short_bytes)} GiB short.")
+                f"{reported_shortfall_gib(self.beside_short_bytes)} GiB short.")
         if unloaded is not None:
             parts.append(unloaded.refusal_sentence())
         elif self.kept:

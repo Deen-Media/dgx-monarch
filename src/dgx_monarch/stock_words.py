@@ -73,7 +73,7 @@ def bake_sentences(measured: dict, *, name_the_term: bool = False) -> str:
 
 
 def hot_swap_sentence(where: str, unet_name: str, needed: float, weights: float,
-                      avail: float, short: float, backup: float = 0.0, stack: float = 0.0) -> str:
+                      avail: float, short: str, backup: float = 0.0, stack: float = 0.0) -> str:
     """The fleet card's sentence for a credited price that still falls short.
 
     The figure leaves out the held file, and the held backup when it was
