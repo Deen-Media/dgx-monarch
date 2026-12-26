@@ -2834,7 +2834,9 @@ Each decode logs whether it split and gives the reason when it stayed local
   or 2.4 GiB once the VAE is loaded. This has not been tested on hardware.
 - If another program takes the driver's memory in the middle of a MiniMax H3
   decode, ComfyUI takes fewer tiles per call from there on, with a split or
-  without one. A split ends at that chunk, and the driver decodes the rest.
+  without one. A split already ends when the driver has less than about 1 GiB
+  free before a chunk (954 MiB at 1344x768 in fp16), and the driver decodes the
+  rest. On a Spark that is about 8.5 GiB available.
 - ComfyUI alone rounds differently with little memory too: with less than about
   512 MiB free, a MiniMax H3 decode in fp16 can differ slightly from the same
   decode with more. From ComfyUI 0.50.0 on, the VAEs that decode a single H3

@@ -10854,9 +10854,10 @@ The WARNING names the rank and its first cause:
   other render on these Workers, then run `dgxm restart`.
 - `less memory is free on this driver than when the split began`: another
   program took memory on the driver's machine in the middle of a MiniMax H3
-  decode. ComfyUI then puts fewer tiles into one call, with a split or without
-  one, and in fp16 that can round differently. The split ended at that chunk,
-  and the driver decoded the rest. Free memory on the driver's machine.
+  decode. When memory runs low ComfyUI puts fewer tiles into one call, with a
+  split or without one, and in fp16 that can round differently. So with less
+  than about 1 GiB free the split ended before its next chunk, and the driver
+  decoded the rest. Free memory on the driver's machine.
 - `this host decodes MiniMax H3's tiles 1 at a time where the driver decodes
   them 4 at a time`, or other numbers: with less than about 512 MiB free,
   ComfyUI puts fewer tiles into one call, and in fp16 that can round

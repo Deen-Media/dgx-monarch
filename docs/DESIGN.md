@@ -2573,22 +2573,40 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
 
   The driver takes the sizes of its groups at that same moment, from ComfyUI's
   own loop, run over tiles without content. So ComfyUI's limits are not
-  repeated here. The request for each chunk carries them, and the request
-  for the test piece, which is smaller, carries its own. The Worker counts the
-  tiles in each call of its real decode. At the first size that differs it
-  declines the chunk, also when its memory ran short after the first row. That
-  Worker gets no more chunks of this decode, and the driver and the other
-  Workers go on. The chunks that it delivered before stay in the picture: they
-  were decoded in the driver's sizes.
+  repeated here. ComfyUI reads the free memory again for each row of tiles.
+  From the second row on it holds the chunk's canvas and the strip that two
+  rows share, about 186 MiB at 1344x768 in fp16. For these rows the driver
+  takes their bytes off its reading, and it allocates nothing for them.
 
-  Another program can take the driver's memory in the middle of a decode. So the
-  driver works its groups out again before each chunk. If they differ from the
-  ones it sent, the split ends there, and the driver decodes this chunk and all
-  later ones by itself, in the groups that ComfyUI then takes. Only chunks from
-  before that point come from a Worker. ComfyUI alone changes its groups in the
-  middle of a decode in the same way. A split holds the whole picture from the
-  start, so with the same loss of memory it can reach that point some chunks
-  earlier than ComfyUI alone.
+  The request for each chunk carries the sizes, and the request for the test
+  piece, which is smaller, carries its own. The Worker counts the tiles in each
+  call of its real decode. At the first size that differs it declines the
+  chunk, also when its memory ran short after the first row. That Worker gets
+  no more chunks of this decode, and the driver and the other Workers go on.
+  The chunks that it delivered before stay in the picture: they were decoded in
+  the driver's sizes.
+
+  Another program can take the driver's memory in the middle of a decode. So
+  the driver works its groups out again before each chunk. If they differ from
+  the ones it sent, the split ends there, and the driver decodes this chunk and
+  all later ones by itself, in the groups that ComfyUI then takes. That is also
+  so when the memory is enough for the first row of a chunk and not for the
+  next. Only chunks from before that point come from a Worker.
+
+  For this count the driver takes another 256 MiB off every reading. torch can
+  hand out larger blocks than it was asked for, and with the allocator
+  `backend:cudaMallocAsync` a block that was just freed can still count as
+  used. So a split ends with less than about 1 GiB free (954 MiB at 1344x768 in
+  fp16), although ComfyUI may still take its largest groups there. That costs
+  time and never changes the picture. The sizes that go out with the chunks are
+  counted without this margin. They are the same with it, because a split
+  starts only with 1 GiB and the price of a call free for each latent beside
+  the rest. The first is more than the largest groups and the margin need, and
+  the second more than the canvas.
+
+  ComfyUI alone changes its groups in the middle of a decode in the same way. A
+  split holds the whole picture from the start, so with the same loss of memory
+  it can reach that point some chunks earlier than ComfyUI alone.
 
   If ComfyUI was started with `--use-split-cross-attention` or
   `--use-quad-cross-attention`, its attention picks its steps from free memory

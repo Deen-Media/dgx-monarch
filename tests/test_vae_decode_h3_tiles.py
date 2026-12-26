@@ -7,8 +7,8 @@ Real are ComfyUI's VAE class with its loops, the requests, the Worker's whole
 endpoint and every check of the decoder on both sides. The decoder is a small
 stand-in whose result depends on the size of the call, since the CPU rounds
 each size alike. The driver's free memory shrinks as its picture is written,
-its weights are loaded and its replies wait. Skipped where ComfyUI is not
-importable.
+its weights are loaded, its replies wait and ComfyUI's loop holds a canvas.
+Skipped where ComfyUI is not importable.
 """
 from __future__ import annotations
 
@@ -16,11 +16,13 @@ import concurrent.futures
 import contextlib
 import functools
 import math
+import sys
 import threading
 from types import SimpleNamespace
 
 import pytest
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from dgx_monarch import (
     driver_uma_memory,
@@ -35,7 +37,7 @@ from dgx_monarch.actor import vae_decode
 from dgx_monarch.vae_decode_census import census
 from dgx_monarch.vae_decode_families import DECODE, DECODE_TILED, H3_CHUNK, MULTIDIM, Family
 from dgx_monarch.vae_decode_h3_tiles import tiles_per_call
-from dgx_monarch.vae_decode_plan import instance_attribute
+from dgx_monarch.vae_decode_plan import h3_canvas_shape, instance_attribute
 from dgx_monarch.vae_decode_schedule import UnitBoard
 from dgx_monarch.vae_decode_telemetry import DecodeRecord
 from test_vae_decode_split_comfy import _handle, _route, same_bytes
@@ -49,7 +51,9 @@ ROOM, SOME, LITTLE = 1 << 40, 300 << 20, 0  # free bytes: for the most tiles Com
 LATENT, TILES = (1, 24, 16, 40, 144), 2 * 5  # two rows of five tiles of 128 pixels
 CHUNKS, CANVAS = 5, (1, 3, 10, 160, 576)  # what one chunk of it decodes to
 REPLY = 4 * math.prod(CANVAS)  # in fp32, as the CPU decodes
-MIB, GIB, PRICE = 1 << 20, 1 << 30, 1 << 20  # PRICE stands for ComfyUI's price of one call of the decoder
+MIB, GIB = 1 << 20, 1 << 30
+NEARLY = 520 * MIB  # for the most tiles in the first row of a chunk and for three in the next, where the loop holds PRICE
+PRICE = 4 * 3 * 10 * 576 * (160 + 96)  # of one call of the decoder: here just the canvas and the 96 lines two rows share
 _OF_THIS_BOX = 32 << 30
 _DECODER = """
 class RoundsByCall(torch.nn.Module):
@@ -62,6 +66,16 @@ class RoundsByCall(torch.nn.Module):
 """
 
 
+def _held_by_the_loop(more=0):
+    """The bytes that ComfyUI's ``tiled_decode`` holds at this moment beside its latent, with ``more`` for each tensor. 0
+    while it does not run."""
+    frame = sys._getframe()
+    while frame is not None and frame.f_code.co_name != "tiled_decode":
+        frame = frame.f_back
+    held = {} if frame is None else dict(frame.f_locals)
+    return sum(value.nbytes + more for name, value in held.items() if name != "z" and isinstance(value, torch.Tensor))
+
+
 class _Machines:
     """``decode`` splits over both, and each side has a free memory of its own."""
 
@@ -69,7 +83,7 @@ class _Machines:
         self.comfy, self.patch = comfy, monkeypatch
         self.free, self.picture = ROOM, None  # the driver's, before the decode takes any
         self.fall = None  # (chunk, free): another program leaves the driver only that much from this chunk on
-        self.loads, self.begun, self.taken = 0, False, 0  # what its decoder takes, whether it has, replies in the picture
+        self.loads, self.begun, self.taken = 0, False, 0  # its weights to load, whether it has, replies in the picture
         self.workers, self.rows = {1: [[ROOM]]}, [ROOM]  # by rank, for one chunk after another, for one row after another
         self.wanted, self.asked, self.answered = 1, [], threading.Event()
         self.pool = concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix="worker")
@@ -100,9 +114,9 @@ class _Machines:
             written = 4 * int((~self.picture.isnan()).sum())
             chunk = int(self.picture.nan_to_num().movedim(2, 0).flatten(1).any(1).sum()) // self.step
         if self.fall is not None and chunk >= self.fall[0]:
-            return self.fall[1]
+            return self.fall[1] - _held_by_the_loop()
         waiting = sum(reply["ok"] for rank in self.workers for reply in self.units(rank)) - self.taken
-        return self.free - written - waiting * REPLY - (self.loads if self.begun or chunk else 0)
+        return self.free - written - waiting * REPLY - (self.loads if self.begun or chunk else 0) - _held_by_the_loop()
 
     def _memory(self, tmp_path):
         """This package's own reading for a Spark, which the checks know, over a host reading of nothing."""
@@ -175,7 +189,7 @@ class _Machines:
         self.workers, self.free, self.wanted = dict(enumerate(workers, 1)), free, wanted
         self.asked, self.answered = [], threading.Event()
         vae, latent = self.vae(), torch.randn((batch, *LATENT[1:]), generator=torch.Generator().manual_seed(4))
-        fsm, self.loads = vae.first_stage_model, PRICE + (0 if loaded else self.weights)
+        fsm, self.loads = vae.first_stage_model, 0 if loaded else self.weights
         fsm.model_loaded_weight_memory = self.weights if loaded else 0
         route = vae_decode_route._Route(
             _handle(len(workers) + 1), Family("minimax_h3", H3_CHUNK, frozenset({DECODE, DECODE_TILED})), vae,
@@ -233,9 +247,10 @@ def test_one_worker_declines_and_the_other_goes_on(machines):
 
 def test_a_driver_whose_groups_a_split_would_make_smaller_decodes_alone(machines):
     """Alone it writes its picture bit by bit and keeps the largest groups to the last chunk. A split writes the whole
-    picture first, and 1 MiB is missing then. The Worker has as much free, so both would agree on the smaller groups."""
-    free = machines.picture_bytes + 511 * MIB
-    alone, image, record = machines.decode([[511 * MIB]], free=free)
+    picture first, and one byte is missing then for the second row of tiles. The Worker has as little there, so both would
+    agree on the smaller groups."""
+    free = machines.picture_bytes + PRICE + 512 * MIB - 1
+    alone, image, record = machines.decode([[ROOM, 512 * MIB - 1]], free=free)
     assert same_bytes(image, alone), record
     assert same_bytes(alone, machines.decode([[ROOM]])[0])
     assert not record.split and not record.failures and not record.remote, record
@@ -259,6 +274,7 @@ def test_without_room_for_one_part_a_split_would_change_the_picture(machines, mo
     """Each part decides alone. No more is left beside them than ComfyUI's largest group asks for, and one reply waits
     at a time. So a byte that is missing when all of them are taken makes the driver's groups smaller."""
     monkeypatch.setattr(vae_decode_h3_tiles, "SPARE_BYTES", 512 * MIB)
+    monkeypatch.setattr(vae_decode_h3_tiles, "MARGIN_BYTES", 0)
     monkeypatch.setattr(vae_decode_remote, "REPLY_BUDGET_BYTES", 1)
     parts = {"weights": machines.weights, "one call": PRICE, "picture": machines.picture_bytes, "reply": REPLY}
     need = 512 * MIB + sum(parts.values())
@@ -271,7 +287,8 @@ def test_without_room_for_one_part_a_split_would_change_the_picture(machines, mo
     assert parts[part] > 0 and not same_bytes(image, alone), record
 
 
-@pytest.mark.parametrize("left", [SOME, LITTLE], ids=["a little less free", "much less free"])
+@pytest.mark.parametrize("left", [NEARLY, SOME, LITTLE],
+                         ids=["too little for the second row", "a little less free", "much less free"])
 def test_where_the_drivers_memory_falls_the_split_ends(machines, left):
     """The Worker has decoded chunks 1 to 4 in the largest groups by then. ComfyUI alone decodes 2 to 4 in smaller ones."""
     whole = machines.decode([[ROOM]])[0]
@@ -281,8 +298,18 @@ def test_where_the_drivers_memory_falls_the_split_ends(machines, left):
     assert [reply["ok"] for reply in machines.units(1)] == [True] * (CHUNKS - 1)
     assert sum(record.remote.values()) == 1 and record.local == CHUNKS - 1 and record.units == CHUNKS, record
     (failure,) = record.failures
-    assert failure == ("less memory is free on this driver than when the split began, and ComfyUI would now decode fewer of "
+    assert failure == ("less memory is free on this driver than when the split began, and ComfyUI could now decode fewer of "
                        "MiniMax H3's tiles at a time; this driver decoded the rest")
+
+
+@pytest.mark.parametrize("left, remote", [(700 * MIB, 1), (1536 * MIB, CHUNKS - 1)], ids=["700 MiB", "1.5 GiB"])
+def test_a_split_ends_early_within_the_margin_and_goes_on_above_it(machines, left, remote):
+    """With either amount ComfyUI alone takes the largest groups to the last chunk, so the picture is the same."""
+    whole = machines.decode([[ROOM]])[0]
+    machines.fall = (2, left)
+    alone, image, record = machines.decode([[ROOM]], wanted=CHUNKS - 1)
+    assert same_bytes(image, alone) and same_bytes(alone, whole), record
+    assert sum(record.remote.values()) == remote and len(record.failures) == (1 if remote == 1 else 0), record
 
 
 def test_an_error_in_the_count_before_a_chunk_ends_the_split_there(machines, monkeypatch):
@@ -401,7 +428,7 @@ def test_an_error_in_the_count_leaves_the_decode_to_the_driver(machines, monkeyp
     monkeypatch.setattr(vae_decode_h3_tiles, name, broken)
     alone, image, record = machines.decode([[ROOM]], wanted=0)
     assert same_bytes(image, alone) and not machines.asked
-    assert len(calls) == (call if call == 1 else call + CHUNKS)  # without a test piece the loop still counts before each chunk
+    assert len(calls) == (call if call == 1 else call + CHUNKS)  # without a test piece it still counts before each chunk
     assert not record.split and "no reading" in record.reason and not record.failures, record
 
 
@@ -463,7 +490,7 @@ def test_a_function_that_takes_the_place_of_the_count_is_met_before_the_next_chu
     assert not reply["ok"] and "holds a _decode_pixels of its own" in reply["reason"], reply["reason"]
 
 
-@pytest.mark.parametrize("free", [ROOM, SOME, LITTLE])
+@pytest.mark.parametrize("free", [ROOM, NEARLY, SOME, LITTLE])
 @pytest.mark.parametrize("shape", [(1, 24, 5, 8, 8), (1, 24, 5, 40, 144), (2, 24, 5, 36, 80), (1, 24, 1, 40, 144)], ids=str)
 def test_the_driver_counts_what_comfyuis_own_decode_does(machines, free, shape):
     """Of the driver's count alone. No Worker takes part."""
@@ -483,18 +510,82 @@ def test_the_driver_counts_what_comfyuis_own_decode_does(machines, free, shape):
     assert counted == calls and calls
 
 
-def test_the_count_makes_nothing_and_changes_nothing_in_the_vae(machines, monkeypatch):
+def _a_chunk_at_1344x768(comfy):
+    """The VAE with its real sizes, a chunk in fp16 without memory, and what sizes ComfyUI's own ``tiled_decode`` calls
+    the decoder with for it."""
+    fsm = comfy.minimax.MiniMaxH3VideoVAE(encoder=False, decoder=False)
+    chunk = torch.empty((1, 24, 7, 48, 84), dtype=torch.float16, device="meta")
+
+    def comfyuis():
+        calls = []
+
+        def decoded(part):
+            calls.append(part.shape[0])
+            return torch.empty((part.shape[0], 3, 28, 256, 256), dtype=part.dtype, device="meta")
+
+        with instance_attribute(fsm, "_decode_pixels", decoded):
+            assert fsm.tiled_decode(chunk).shape == h3_canvas_shape(fsm, chunk) == (1, 3, 28, 768, 1344)
+        return calls
+
+    return fsm, chunk, comfyuis
+
+
+@pytest.mark.parametrize("free, rows", [
+    (720, [[4, 3]] * 4),
+    (695, [[4, 3], [3, 3, 1], [4, 3], [4, 3]]),  # the first strip is 96 lines high, the others are 80
+    (690, [[4, 3]] + [[3, 3, 1]] * 3),
+    (600, [[4, 3]] + [[3, 3, 1]] * 3),
+    (530, [[4, 3]] + [[2, 2, 2, 1]] * 3),
+], ids=["720 MiB", "695 MiB", "690 MiB", "600 MiB", "530 MiB"])
+def test_each_row_counts_with_what_comfyuis_loop_holds_by_then(comfy, monkeypatch, free, rows):
+    """The canvas and the strip take up to 186 MiB from the second row on. 720 MiB is a control."""
+    from comfy import model_management
+
+    fsm, chunk, comfyuis = _a_chunk_at_1344x768(comfy)
+    monkeypatch.setattr(model_management, "get_free_memory", lambda _device: free * MIB - _held_by_the_loop())
+    assert tiles_per_call(fsm, chunk, chunk.device) == comfyuis() == [size for row in rows for size in row]
+
+
+@pytest.mark.parametrize("more", [0, 2 * MIB], ids=["as asked", "2 MiB more for each tensor"])
+def test_the_count_before_a_chunk_never_takes_larger_groups_than_comfyui(comfy, monkeypatch, more):
+    """At every reading from 480 to 1,000 MiB, also when torch hands out larger blocks than ComfyUI's loop asks for."""
+    from comfy import model_management
+
+    fsm, chunk, comfyuis = _a_chunk_at_1344x768(comfy)
+    largest, went_on = [4, 3] * 4, []
+    for free in range(480, 1001, 10):
+        monkeypatch.setattr(model_management, "get_free_memory",
+                            lambda _device, free=free: free * MIB - _held_by_the_loop(more))
+        own = comfyuis()
+        if vae_decode_h3_tiles.changed(fsm, chunk, largest) is None:
+            assert own == largest, free
+            went_on.append(free)
+        counted = tiles_per_call(fsm, chunk, chunk.device, vae_decode_h3_tiles.MARGIN_BYTES)
+        by_tile = [[size for size in calls for _ in range(size)] for calls in (counted, own)]
+        assert all(here <= there for here, there in zip(*by_tile, strict=True)), free
+    assert went_on == list(range(960, 1001, 10))  # 512 MiB for four tiles, 186 for the canvas and the strip, 256 of margin
+
+
+def test_a_loop_that_reads_the_free_memory_elsewhere_is_not_counted(machines, monkeypatch):
+    """Then the count would not take off what the loop holds, so the driver has no answer and decodes alone."""
+    fsm = machines.vae().first_stage_model
+    stock = type(fsm)._decode_tile_row
+    monkeypatch.setattr(type(fsm), "_decode_tile_row", lambda *args: stock(*args))
+    with pytest.raises(RuntimeError, match="did not read the free memory once for each row of tiles"):
+        tiles_per_call(fsm, torch.zeros(LATENT), torch.device("cpu"))
+
+
+def test_the_count_makes_nothing_and_changes_nothing_in_the_vae(machines):
     """Of the driver's count alone. No Worker takes part."""
     vae, seen = machines.vae(), []
-    fsm = vae.first_stage_model
+    fsm, latent = vae.first_stage_model, torch.zeros(LATENT)
     fsm.post_quant_conv = torch.nn.Conv3d(24, 24, 1)  # weights, where the real VAE has some
-    loop = type(fsm)._decode_tile_row
 
-    def watched(own, z_row, *columns):
-        assert own is not fsm  # what the count puts in the decoder's place, it puts on an object of its own
-        for tile in loop(own, z_row, *columns):
-            seen.extend((z_row, tile))
-            yield tile
+    class Watched(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            made = func(*args, **(kwargs or {}))
+            seen.extend(made if isinstance(made, (list, tuple)) else [made])
+            return made
 
     def held():
         owners = {"vae": vae, **dict(fsm.named_modules(prefix="model"))}
@@ -503,9 +594,9 @@ def test_the_count_makes_nothing_and_changes_nothing_in_the_vae(machines, monkey
 
     attributes, tensors = held()
     values = {name: (tensor._version, tensor.detach().clone()) for name, tensor in tensors.items()}
-    monkeypatch.setattr(type(fsm), "_decode_tile_row", watched)
-    assert sum(tiles_per_call(fsm, torch.zeros(LATENT), vae.device)) * 2 == len(seen) > 2
-    assert not any(tensor.numel() for tensor in seen)
+    with Watched():
+        assert sum(tiles_per_call(fsm, latent, vae.device)) == TILES
+    assert len(seen) > TILES and not any(tensor.numel() for tensor in seen)
     for before, after in zip((attributes, tensors), held(), strict=True):
         assert after.keys() == before.keys() and all(after[name] is before[name] for name in before)
     assert values and all(tensors[name]._version == version and same_bytes(tensors[name].detach(), value)

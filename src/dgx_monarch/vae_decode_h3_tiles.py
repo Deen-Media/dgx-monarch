@@ -11,7 +11,9 @@ with each chunk, and a Worker whose decode uses others declines that chunk. The
 driver counts again before each chunk (``changed``), and where another program
 has taken its memory, the split ends.
 ComfyUI's rule is not repeated here: the driver runs ComfyUI's own loop over
-tiles without content, and the Worker counts in its real decode.
+tiles without content, and the Worker counts in its real decode. ComfyUI reads
+the free memory again for each row of tiles, and from the second row on it holds
+the chunk's canvas by then. The count takes those bytes off each reading.
 """
 from __future__ import annotations
 
@@ -28,6 +30,10 @@ FIELD = "tiles_per_call"
 # group, four tiles of a clip, needs 4 x 128 MiB free for each (_decode_tile_row). Twice that leaves the other half for
 # what nobody counts, such as a reply while it arrives, and for a loop that asks for a little more one day.
 SPARE_BYTES = 1 << 30
+# Free bytes that the count before a chunk leaves out. torch can hand out larger blocks than it was asked for, and with the
+# allocator cudaMallocAsync a block that was just freed can still count as used. A count that is too low only ends the split
+# early, and the driver decodes the rest by itself.
+MARGIN_BYTES = 256 << 20
 _GIB = 1 << 30
 
 
@@ -36,7 +42,8 @@ def room(vae: Any, plan: list[Any], z: Any, output_buffer: Any) -> tuple[int, in
 
     Counted is all that the split and the decode still take on this driver, as if they took it at once: the weights that
     are not loaded yet, one call of the decoder as ComfyUI prices it, the picture and the replies that wait for their turn.
-    A decode without a split takes less, so with this room it has the largest groups too. What torch keeps idle on the
+    A decode without a split takes less, so with this room it has the largest groups too. The canvas that ComfyUI's loop
+    holds between two calls is smaller than the price of one, so it needs no part of its own. What torch keeps idle on the
     GPU is free for the decode there and not for host memory, so no more of it counts than the decode can use.
     """
     import torch
@@ -88,14 +95,18 @@ def largest_groups(route: Any, plan: list[Any], z: Any, output_buffer: Any) -> l
 
 
 def changed(fsm: Any, chunk: Any, sizes: list[int]) -> str | None:
-    """Why the split ends before ``chunk``, or None while this driver would still group its tiles in ``sizes``."""
+    """Why the split ends before ``chunk``, or None while this driver would still group its tiles in ``sizes``.
+
+    ``sizes`` were counted without the margin. They are the same with it, because ``room`` asked for 1 GiB and the price of
+    a call then: the first is more than the largest groups and the margin need, the second more than the canvas.
+    """
     try:
-        if tiles_per_call(fsm, chunk, chunk.device) == sizes:
+        if tiles_per_call(fsm, chunk, chunk.device, MARGIN_BYTES) == sizes:
             return None
     except Exception as exc:
         return f"this driver could not tell how it groups MiniMax H3's tiles ({type(exc).__name__}: {exc})"
-    return ("less memory is free on this driver than when the split began, and ComfyUI would now decode fewer of MiniMax H3's "
-            "tiles at a time")
+    return ("less memory is free on this driver than when the split began, and ComfyUI could now decode fewer of "
+            "MiniMax H3's tiles at a time")
 
 
 def cleared(output_buffer: Any) -> None:
@@ -104,29 +115,51 @@ def cleared(output_buffer: Any) -> None:
         output_buffer.zero_()
 
 
-def tiles_per_call(fsm: Any, latent: Any, device: Any) -> list[int]:
+def tiles_per_call(fsm: Any, latent: Any, device: Any, margin: int = 0) -> list[int]:
     """How many tiles this process would now put into each call of the decoder for ``latent``, in order.
 
     Nothing is decoded: the tiles have no channels, so they hold no value and
     take no memory. They lie on the decode ``device``, whose free memory counts.
+    When ComfyUI's ``tiled_decode`` starts a row after the first, it holds the
+    canvas and the strip that this row overlaps. Nothing is allocated for them
+    here either, since that could fail or push weights out: ComfyUI's function
+    runs with a reading that is less by their bytes, and by ``margin`` in every row.
     """
     import torch
+    from comfy import model_management
+
+    from .vae_decode_plan import h3_canvas_shape
 
     calls: list[int] = []
+    held, readings = 0, 0
 
     def count(part: Any) -> Any:
         calls.append(int(part.shape[0]))
         return part
 
+    def left(of: Any) -> int:
+        nonlocal readings
+        readings += 1
+        return int(model_management.get_free_memory(of)) - held
+
     batch, _channels, frames, height, width = latent.shape
     ratio = int(fsm.vae_ratio)
     empty = torch.empty((batch, 0, frames, height, width), dtype=latent.dtype, device=device)
     loop = types.SimpleNamespace(vae_ratio=fsm.vae_ratio, _decode_pixels=count)
-    starts, sizes, _ = fsm.split_tiles(height * ratio)
+    stock = type(fsm)._decode_tile_row
+    reading = types.SimpleNamespace(model_management=types.SimpleNamespace(get_free_memory=left))
+    decode_row = types.FunctionType(stock.__code__, {**stock.__globals__, "comfy": reading}, stock.__name__,
+                                    stock.__defaults__, stock.__closure__)
+    starts, sizes, overlaps = fsm.split_tiles(height * ratio)
     columns = fsm.split_tiles(width * ratio)[:2]
-    for start, size in zip(starts, sizes, strict=True):
-        for _tile in type(fsm)._decode_tile_row(loop, empty[..., start // ratio:(start + size) // ratio, :], *columns):
+    out, channels, length, lines, line = h3_canvas_shape(fsm, latent)
+    line *= out * channels * length * latent.element_size()  # the bytes of one line of the canvas, over all its frames
+    for row, (start, size) in enumerate(zip(starts, sizes, strict=True)):
+        held = margin + (line * (lines + overlaps[row - 1]) if row else 0)
+        for _tile in decode_row(loop, empty[..., start // ratio:(start + size) // ratio, :], *columns):
             pass
+        if readings != row + 1:
+            raise RuntimeError("ComfyUI did not read the free memory once for each row of tiles")
     return calls
 
 
