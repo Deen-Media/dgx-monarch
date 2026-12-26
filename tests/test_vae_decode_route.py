@@ -248,6 +248,52 @@ def test_an_eligible_decode_opens_a_route(monkeypatch):
     assert route.census == {"tree": "t"} and _CENSUS_TAKEN[-1:] == [DECODE_TILED]
 
 
+_SPLIT = {
+    "minimax_h3": (_vae("comfy.ldm.minimax.vae.MiniMaxH3VideoVAE", handles_tiling=True, decoder=object(), ratio=16), DECODE),
+    "wan21": (_vae("comfy.ldm.wan.vae.WanVAE", formula=(4, 8, 8)), DECODE_TILED),
+    "wan22": (_vae("comfy.ldm.wan.vae2_2.WanVAE", formula=(4, 16, 16), channels=48), DECODE_TILED),
+    "hunyuan_video": (_vae("comfy.ldm.models.autoencoder.AutoencoderKL", formula=(4, 8, 8)), DECODE_TILED),
+    "hunyuan_video15": (_vae("comfy.ldm.models.autoencoder.AutoencodingEngine", formula=(4, 16, 16), channels=32,
+                             decoder=_fsm("comfy.ldm.hunyuan_video.vae_refiner.Decoder")), DECODE_TILED),
+    "ltx": (_vae("comfy.ldm.lightricks.vae.na_diffusion_decoder.CausalDiffusionVAE", formula=(8, 32, 32)), DECODE_TILED),
+}
+
+
+def _started_with(monkeypatch, *options):
+    """ComfyUI's parsed start options, as every module of the process reads them."""
+    names = {name: name in options for name in ("use_split_cross_attention", "use_quad_cross_attention")}
+    monkeypatch.setitem(sys.modules, "comfy.cli_args", SimpleNamespace(args=SimpleNamespace(**names)))
+
+
+@pytest.mark.parametrize("option", ["use_split_cross_attention", "use_quad_cross_attention"])
+@pytest.mark.parametrize("family", _SPLIT)
+def test_no_family_splits_under_an_option_that_goes_by_free_memory(monkeypatch, caplog, family, option):
+    caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
+    vae, entry = _SPLIT[family]
+    video = torch.empty(1, 16, 21, 60, 104)
+    _started_with(monkeypatch)
+    route = _open(monkeypatch, vae, video, entry)
+    assert route is not None and route.family.name == family and not caplog.records
+    _started_with(monkeypatch, option)
+    _CENSUS_TAKEN.clear()
+    assert _open(monkeypatch, vae, video, entry) is None and not _CENSUS_TAKEN
+    (line,) = [record.getMessage() for record in caplog.records]
+    assert f"VAE decode not split ({family}, " in line and f"runs with --{option.replace('_', '-')}. ComfyUI's attention" in line
+
+
+def test_turning_the_split_on_under_such_an_option_warns_once_and_promises_nothing(monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
+    monkeypatch.setattr(vae_decode_route, "install", lambda: None)
+    monkeypatch.setattr(vae_decode_route, "_ARMED", None)
+    _started_with(monkeypatch, "use_split_cross_attention")
+    handle = _handle()
+    for _ in range(2):  # the Init node runs again
+        vae_decode_route.arm(handle)
+    (line,) = caplog.records
+    assert line.levelno == logging.WARNING
+    assert "every decode stays on the driver: this driver's ComfyUI runs with --use-split-cross-attention" in line.getMessage()
+
+
 def test_remote_ranks_skip_the_drivers_own_gpu(monkeypatch):
     monkeypatch.setattr(vae_decode_remote, "_driver_gpu_index", lambda: 0)
     hosts = (SimpleNamespace(name="head"), SimpleNamespace(name="sibling"))

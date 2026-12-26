@@ -2524,11 +2524,8 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   memory it goes on with a formula in smaller steps, which rounds differently.
   On a Worker that error ends the unit instead, and the driver decodes it
   (`actor/vae_decode.py`). The driver's own units go on with the sliced form
-  (`slice_attention`), as ComfyUI does on one machine. With ComfyUI's split
-  attention (`--use-split-cross-attention` or `--use-quad-cross-attention`)
-  the decoder's attention also picks its steps from free memory before any
-  error, on one machine as on two, and nothing here sees that. The Worker sees
-  the error through ComfyUI's `comfy.model_management.raise_non_oom`. A Worker
+  (`slice_attention`), as ComfyUI does on one machine. The Worker sees the
+  error through ComfyUI's `comfy.model_management.raise_non_oom`. A Worker
   without that function declines every unit, and the log names the function.
   Each reviewed `VAE.decode` calls it too, so under a ComfyUI without it every
   decode runs on the driver.
@@ -2592,6 +2589,17 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   middle of a decode in the same way. A split holds the whole picture from the
   start, so with the same loss of memory it can reach that point some chunks
   earlier than ComfyUI alone.
+
+  If ComfyUI was started with `--use-split-cross-attention` or
+  `--use-quad-cross-attention`, its attention picks its steps from free memory
+  before any error, and two machines can have different amounts free. DGX
+  Monarch then splits no decode, also not of the LTX decoders, which do not
+  use that attention: one option has one effect. The route reads the option
+  before it looks for the mesh or the VAE's file, and the log names it
+  (`vae_decode_flags.py`). It goes by the option and not by the function in
+  use, because ComfyUI on a CPU takes the same functions without an option.
+  One GPU alone still rounds differently with less free memory under these
+  options, and nothing here sees that.
 
   Three gaps stay open, and the decode goes on being split in each. The
   allocator `backend:cudaMallocAsync` counts no such errors, so a Worker that
@@ -6544,7 +6552,8 @@ dgx-monarch/
 │   ├── vae_decode_env.py      # what a Worker's decode shares with the
 │   │                          #   driver's: compared, or adopted for the decode
 │   ├── vae_decode_flags.py    # torch's settings that change what a decode
-│   │                          #   computes, read and set by name (leaf)
+│   │                          #   computes, read and set by name, and the
+│   │                          #   start options that end a split (leaf)
 │   ├── vae_decode_protocol.py # required evidence for each unit request
 │   ├── vae_decode_census.py   # the census of a VAE's code both sides take,
 │   │                          #   so a split runs only on the same code

@@ -2843,10 +2843,11 @@ Each decode logs whether it split and gives the reason when it stayed local
   development builds matched, on 2026-11-01 with SageAttention and on
   2026-12-08 with torch's attention. The split of this release has been compared
   on the CPU only, and so has the check of the tiles in a call.
-- With `--use-split-cross-attention` or `--use-quad-cross-attention` the
-  attention in the Wan, HunyuanVideo and MiniMax H3 VAEs picks its steps from
-  free memory, on one machine as on two. When less memory is free a decode can
-  then round differently, and no check sees that.
+- With `--use-split-cross-attention` or `--use-quad-cross-attention` no VAE
+  decode is split, and the log says so. The attention in the Wan, HunyuanVideo
+  and MiniMax H3 VAEs then picks its steps from free memory, which differs
+  between machines. On one GPU alone a decode can still round differently under
+  these options when less memory is free, and no check sees that.
 - On the pair a 124-frame MiniMax H3 decode at 1344x768 took 39.3 s split
   against about 77 s in the driver alone, both on 2026-10-31 on a development
   build with SageAttention. A 121-frame LTX 2.5 decode at

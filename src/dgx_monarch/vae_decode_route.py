@@ -22,6 +22,7 @@ from . import vae_decode_h3_tiles as h3_tiles
 from .log import get_logger
 from .vae_decode_code import NoCensus
 from .vae_decode_families import DECODE, DECODE_TILED, H3_CHUNK, MULTIDIM, Family, classify, small_still
+from .vae_decode_flags import sized_by_free_memory
 from .vae_decode_piece import Changed, DecoderState
 from .vae_decode_pumps import kept, pumps, unit_board, unit_wait_s
 from .vae_decode_pythons import unproven
@@ -69,7 +70,7 @@ def arm(handle: Any, config_path: str | None = None) -> None:
             _ARMED = (weakref.ref(handle), str(getattr(handle.config, "source", "") or "")) if on else None
         if on:
             install()
-            if previous is None and (why := unproven("this driver")):
+            if previous is None and (why := unproven("this driver") or sized_by_free_memory()):
                 log.warning("Worker-assisted VAE decode is on ([worker_args] %s = \"auto\"), but every decode stays on "
                             "the driver: %s", KNOB, why)
             elif previous is None:
@@ -226,7 +227,7 @@ def _open(vae: Any, samples: Any, entry: str) -> _Route | None:
         reason = (f"this driver decodes this VAE on the {device.upper()} (ComfyUI's --cpu-vae or --cpu), "
                   "and a Worker decodes on its GPU, a different result")
     elif family is not None:
-        reason = unproven("this driver")
+        reason = unproven("this driver") or sized_by_free_memory()
     handle = armed_handle() if not reason else None
     if not reason and handle is None:
         reason = "no live DGX Monarch mesh: the Init node attaches one and the first render sets it up"

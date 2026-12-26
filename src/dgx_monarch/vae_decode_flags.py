@@ -5,8 +5,9 @@ length of a unit, reads each one back and declines when one did not take
 (vae_decode_env.adopted). ``machine`` names what no process can take over from
 another: the GPU, its driver, the cuDNN and cuBLAS libraries, the kernels torch
 replaced at its import and the variables that torch or its libraries read. A
-Worker where one of them differs declines. Leaf module: torch is imported
-inside each function.
+Worker where one of them differs declines. ``sized_by_free_memory`` names a
+start option of ComfyUI under which nothing is split. Leaf module: torch is
+imported inside each function.
 """
 from __future__ import annotations
 
@@ -164,6 +165,20 @@ def machine(device: Any) -> dict[str, str]:
         kernel_module = None
     return {"gpu": gpu, "nvidia_driver": kernel_module[1] if kernel_module else "unreadable",
             "cudnn": str(torch.backends.cudnn.version()), "cublas": _cublas(), **chosen()}
+
+
+def sized_by_free_memory() -> str:
+    """Why this driver splits no decode, or nothing: the start options under which attention goes by free memory.
+
+    The option counts, not the function in use: ComfyUI on a CPU takes the same functions without any option. It counts
+    for every family, also for a decoder without that attention.
+    """
+    args = getattr(sys.modules.get("comfy.cli_args"), "args", None)
+    for option in ("--use-split-cross-attention", "--use-quad-cross-attention"):
+        if getattr(args, option[2:].replace("-", "_"), False):
+            return (f"this driver's ComfyUI runs with {option}. ComfyUI's attention then sizes its steps by free memory, "
+                    "and DGX Monarch splits no decode")
+    return ""
 
 
 def backend_flags() -> dict[str, Any]:

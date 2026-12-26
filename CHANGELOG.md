@@ -113,7 +113,8 @@ holds the dated hardware records.
   is loaded. A GPU with memory of its own needs less, not tested on hardware. A
   Worker with too little memory to decode as many tiles at a time as the driver,
   which can round differently, gets no more chunks of that decode. If the driver's
-  own memory runs short in the middle, the split ends there.
+  own memory runs short in the middle, the split ends there. With
+  `--use-split-cross-attention` or `--use-quad-cross-attention` nothing is split.
   Leave `fp8_matrix_mult` alone on GB10, where `"on"` renders plain FP8 files as
   noise ([#141](docs/TROUBLESHOOTING.md#141-fp8-renders-run-no-faster-than-bf16)).
 - One Spark now takes a MiniMax H3 clip of 362 frames at 1344x768; short clips
