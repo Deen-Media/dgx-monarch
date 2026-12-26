@@ -2501,8 +2501,9 @@ change ([BENCHMARKS](BENCHMARKS.md#int8-gemm-cutlass-against-the-triton-kernel))
 percent faster on two Sparks.
 
 The kernel is on by default in the ComfyUI process and in every actor. It
-leaves on CUTLASS the fused-residual calls, rows under 128 and calls with K not
-a multiple of 16 or a strided tensor. Each process logs one line, starting
+leaves on CUTLASS the fused-residual calls, rows under 128, calls with K not
+a multiple of 16 or a strided tensor, and weights that a Worker keeps in its
+slab (see Limits). Each process logs one line, starting
 `INT8 GEMM:`, that names the kernel it runs: the driver log for ComfyUI, the
 Worker journal for an actor.
 

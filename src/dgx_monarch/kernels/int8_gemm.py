@@ -2,8 +2,9 @@
 
 comfy-kitchen sends every INT8 linear on sm_80 and newer through one CUTLASS
 call. ``int8_gemm_triton`` (vendored, MIT) runs that call as a Triton kernel
-tuned for GB10 and leaves on CUTLASS the fused-residual calls, rows under 128
-and calls with K not a multiple of 16 or a strided tensor. docs/VALIDATION.md,
+tuned for GB10 and leaves on CUTLASS the fused-residual calls, rows under 128,
+calls with K not a multiple of 16 or a strided tensor, and weights in a
+Worker's slab. docs/VALIDATION.md,
 "INT8 GEMM kernel comparison", records the two kernels giving identical output,
 so the Triton kernel is on by default.
 
