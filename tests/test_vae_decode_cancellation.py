@@ -163,7 +163,7 @@ def test_only_verified_plain_declines_preserve_a_delivered_sibling(turns, kind):
     assert board.claim(7) == 2
     board.deliver(2, 7, "earlier")
     address = {"rank": 7, "world": 8, "context": "a" * 32}
-    reply = dict(schema=2, **address, unit=1, host="peer", ok=False, reason="no room")
+    reply = dict(schema=3, **address, unit=1, host="peer", ok=False, reason="no room")
     if kind == "matching":
         reply["census"] = "expected"
     elif kind == "wrong census":

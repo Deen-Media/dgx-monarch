@@ -108,6 +108,12 @@ holds the dated hardware records.
   `int8_gemm = "cutlass"` with `DGXM_INT8_GEMM=cutlass` turns it off ([#138](docs/TROUBLESHOOTING.md#138-the-log-shows-an-int8-gemm-warning-and-int8-renders-run-stock-cutlass)).
 - `worker_vae_decode = "auto"` splits a video's VAE decode over the Workers; it
   is off by default, and a decode splits on Python 3.11, 3.12, 3.13 and 3.14 only ([#140](docs/TROUBLESHOOTING.md#140-a-vae-decode-did-not-split-over-the-workers)).
+  A MiniMax H3 decode splits only with enough free memory on the driver. On a
+  Spark that is about 13.1 GiB for 362 frames at 1344x768, or 8.6 GiB once the VAE
+  is loaded. A GPU with memory of its own needs less, not tested on hardware. A
+  Worker with too little memory to decode as many tiles at a time as the driver,
+  which can round differently, gets no more chunks of that decode. If the driver's
+  own memory runs short in the middle, the split ends there.
   Leave `fp8_matrix_mult` alone on GB10, where `"on"` renders plain FP8 files as
   noise ([#141](docs/TROUBLESHOOTING.md#141-fp8-renders-run-no-faster-than-bf16)).
 - One Spark now takes a MiniMax H3 clip of 362 frames at 1344x768; short clips

@@ -738,7 +738,7 @@ def test_a_reply_counts_only_with_the_census_the_driver_sent():
     told: list[str] = []
     accept = vae_decode_remote.acceptor(torch.float32, lambda unit: (1, 3, 8), census="abc", differs=told.append,
                                         **destination())
-    good = {"schema": 2, **destination(), "ok": True, "unit": 0, "host": "sibling", "census": "abc",
+    good = {"schema": 3, **destination(), "ok": True, "unit": 0, "host": "sibling", "census": "abc",
             "output": torch.zeros(1, 3, 8)}
     assert accept(good, 0) is None
     without = {key: value for key, value in good.items() if key != "census"}
@@ -749,7 +749,7 @@ def test_a_reply_counts_only_with_the_census_the_driver_sent():
     assert "rank 1 on sibling cannot decode with this driver's VAE code" in other and told == [other]
     declined = accept({**good, "ok": False, "census": "", "reason": "a forward hook is set on first_stage_model"}, 0)
     assert "a forward hook is set on first_stage_model" in declined and told == [other, declined]
-    assert accept({**good, "schema": 1}, 0) is not None
+    assert accept({**good, "schema": 2}, 0) is not None
 
 
 # --- the driver's decode -------------------------------------------------------------------------
@@ -775,7 +775,7 @@ class _WorkerRank:
         def send(rank, unit):
             self.asked.append(unit)
             request = {**base, "unit": unit, "input": inputs[unit]}
-            reply = {"schema": 2, "unit": unit, "host": "sibling",
+            reply = {"schema": 3, "unit": unit, "host": "sibling",
                      **vae_decode_remote.address(handle, rank, base["context"])}
             try:
                 vae_decode._same_code(request, self.vae, reply)

@@ -42,6 +42,7 @@ from ..transfer_utils import failure_summary
 from ..vae_decode_code import NoCensus
 from ..vae_decode_env import Decline, adopted, describe, kitchen, mismatches, qualified
 from ..vae_decode_flags import chosen
+from ..vae_decode_h3_tiles import asked, held_to
 from ..vae_decode_piece import Changed, decoder_kept, random_state_kept
 from ..vae_decode_plan import pretouched_cpu
 from ..vae_decode_protocol import SCHEMA, require_envelope, require_evidence
@@ -91,6 +92,7 @@ class UnitRequest:
     env: dict
     weight_fingerprint: str = ""
     piece: bool = False  # the driver compares this decode and uses it for nothing else (vae_decode_piece.py)
+    tiles: list[int] | None = None  # MiniMax H3 only: how many the driver decodes in each call (vae_decode_h3_tiles.py)
 
 
 class VaeDecodeMixin:
@@ -140,7 +142,8 @@ def _validated(request: object) -> UnitRequest:
         kind=str(kind), unit=int(request.get("unit", -1)), input=tensor, folder=str(folder), name=name,
         signature=str(vae.get("signature", "")), metadata=metadata if isinstance(metadata, dict) else None,
         dtype=_dtype(vae.get("dtype")), output_dtype=None if output_dtype is None else _dtype(output_dtype),
-        env=env, weight_fingerprint=digest, piece=request.get("piece") is True)
+        env=env, weight_fingerprint=digest, piece=request.get("piece") is True,
+        tiles=asked(request) if kind == "h3_chunk" else None)
 
 
 def _available_bytes() -> int:
@@ -280,7 +283,7 @@ def _decode(worker: Any, held: ResidentVae, spec: UnitRequest) -> Any:
         with (_same_plans(vae.device), _one_formula(mm),
               device_context(vae.device) if device_context is not None else nullcontext()):
             try:
-                with decoder_kept(fsm, "a unit"):
+                with decoder_kept(fsm, "a unit"), held_to(fsm, spec.tiles):
                     out = _run_unit(fsm, spec, latent)
             except Changed as exc:
                 raise Decline(str(exc)) from exc

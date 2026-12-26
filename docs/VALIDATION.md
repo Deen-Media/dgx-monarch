@@ -433,8 +433,9 @@ rounds (NOT RUN below).
   the browser, the gate's two proof paths, cfg2 and dp2, the other text
   encoders, the sweep cells and a LoRA with a head-bank key
   ([record](#minimax-h3-image)); the Worker-assisted VAE
-  decode split for LTX 2.3, a MiniMax H3 decode with less than 512 MiB free
-  on one side, and whether its 2 GiB reply budget binds; the BF16 rescue on
+  decode split for LTX 2.3, a MiniMax H3 split with too little memory free
+  on the driver or on the Worker, which should end on the driver, and whether
+  its 2 GiB reply budget binds; the BF16 rescue on
   the pair under `DGXM_AUTO_RESCUE=1`, and through the Auto-allow toggle on
   any layout; a Worker on ComfyUI 0.43 with context windows; the Studio checks
   the browser round could not make: a step count or a failure on the CPU
@@ -4139,10 +4140,22 @@ the key absent (590.1 s):
   telemetry row the check read carried no figures for this decode, so the
   record does not show how close the replies came to the 2 GiB budget.
 
-Not run: the LTX 2.3 row above; a MiniMax H3 decode with less than 512 MiB
-free on one side, where the model batches fewer tiles per call and the bytes
-may differ; and whether the 2 GiB reply budget binds, read from the decode
-line's pauses and `render.vae_decode.peak_reply_gib`.
+Not run: the LTX 2.3 row above; a MiniMax H3 split with too little memory free
+on the driver or on the Worker; and whether the 2 GiB reply budget binds, read
+from the decode line's pauses and `render.vae_decode.peak_reply_gib`.
+With less than 512 MiB free the MiniMax H3 VAE takes fewer tiles per call, and
+in fp16 that changes the result. On one GPU on 2026-12-26, one tile per call
+against calls of four and three gave other values in 56,470,835 of 86,704,128
+places of a chunk at 1344x768, by about 0.019 at most. A single frame decoded
+directly, one tile per call against a row of seven, gave 771,389 of 12,386,304,
+by about 0.016 at most. The larger calls gave equal bytes twice. In bf16 the
+same comparisons found no difference. Other numbers of tiles were not compared.
+The driver now splits only with enough free memory for its largest calls, and
+ends the split at the chunk where it would take smaller ones. A Worker declines
+a chunk that it would decode in other numbers of tiles. All of this has been
+tested on the CPU only, with a stand-in decoder. The amounts of memory in the
+guides are worked out from ComfyUI's code, not measured, and a GPU with memory
+of its own has not been tested.
 The split of this release has been compared on the CPU only, for every family.
 Neither the CPU tests nor the hardware checks show whether cuDNN and cuBLAS choose the same kernels
 on both boxes at other shapes, how fast a 173 MB reply crosses Monarch

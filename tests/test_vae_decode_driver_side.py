@@ -35,7 +35,7 @@ from dgx_monarch.gate_artifacts import artifact_signature
 from dgx_monarch.vae_decode_families import DECODE, DECODE_TILED, classify
 from test_vae_decode_split_comfy import _handle, _Ranks, same_bytes
 from test_vae_decode_split_comfy import comfy as comfy  # the fixture tests ask for by name
-from vae_decode_witness import comfys_own
+from vae_decode_witness import comfys_own, tiles_counted
 from vae_decode_witness import stand_ins as stand_ins
 
 TILED = {"tile_x": 8, "tile_y": 8, "overlap": 2, "tile_t": 2, "overlap_t": 1}
@@ -878,7 +878,7 @@ def test_the_real_h3_class_splits_through_the_entry_wrapper_with_the_census_on_b
         def send(rank, unit):
             request = {**base, "unit": unit, "input": inputs[unit]}
             sent.append(request.get("census"))
-            reply = {"schema": 2, "unit": unit, "host": "sibling",
+            reply = {"schema": 3, "unit": unit, "host": "sibling",
                      **vae_decode_remote.address(handle, rank, base["context"])}
             try:
                 vae_decode._same_code(request, rank_vae, reply)
@@ -906,6 +906,7 @@ def test_the_real_h3_class_splits_through_the_entry_wrapper_with_the_census_on_b
     caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
     assert census(vae) == census(rank_vae)
     routed = vae_decode_route._entry_wrapper(_h3_entry, DECODE)
+    tiles_counted(monkeypatch)  # tests/test_vae_decode_h3_tiles.py holds the count
     # The hold goes on the class too, so both sides hold it and the census agrees.
     monkeypatch.setattr(comfy.minimax.MiniMaxH3VideoVAE, "_decode_pixels", held)
     reviewed_h3_chunk(vae, rank_vae, held)

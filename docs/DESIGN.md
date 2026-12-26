@@ -2541,6 +2541,58 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   unit, the rank declines that unit and every later one until the Workers
   restart. Its `status()` gives the count after its last unit.
 
+  A third is closed for MiniMax H3. ComfyUI decodes the tiles of a row in
+  groups of up to four, and in smaller ones when it reads less than 512 MiB
+  free on that machine at that moment. In fp16 the result can depend on the
+  size of the group. On one GPU, one tile at a time against groups of four and
+  three changed 56,470,835 of a chunk's 86,704,128 values, by about 0.019 at
+  most. The same groups twice gave equal bytes. In bf16 the same comparison
+  found no difference. Other sizes were not compared.
+
+  A split takes memory on the driver that a decode alone does not take at the
+  same moment. The whole picture is written once before the first chunk, up to
+  2 GiB of decoded chunks wait for their turn, and the test piece loads the
+  weights early. That could make the driver's own groups smaller than they are
+  without a split. So the driver first reads its free memory as ComfyUI does,
+  on the decode's own thread, before the split takes anything
+  (`vae_decode_h3_tiles.py`). It splits only if that covers all of this at
+  once: the weights that are not loaded yet, one call of the decoder at
+  ComfyUI's own price, the picture, the chunks that may wait, and 1 GiB more
+  for each latent of the batch. With less free the driver decodes alone, and
+  the log gives both amounts. With enough free it keeps ComfyUI's largest
+  groups from the first chunk to the last, as it would alone.
+
+  On a Spark, where the GPU shares the host's memory, this is about 9.5 GiB for
+  124 frames and 13.1 GiB for 362 frames at 1344x768 in fp16, and 5.0 and 8.6
+  GiB once a decode has loaded the weights. The encoder's 0.3 GiB count each
+  time, although no decode loads them, because ComfyUI does not say which
+  weights are loaded. A Spark's driver keeps another 7.6 GiB back. The picture
+  and the waiting chunks lie in host memory, which the memory that torch keeps
+  idle on the GPU cannot serve. So they must fit into what is free without it.
+
+  On a GPU with memory of its own the waiting chunks do not count, and the
+  picture counts only where ComfyUI's loop still has to make it on the GPU: in
+  VAE Decode (Tiled) with `--gpu-only`. This has not been tested on hardware.
+
+  The driver takes the sizes of its groups at that same moment, from ComfyUI's
+  own loop, run over tiles without content. So ComfyUI's limits are not
+  repeated here. The request for each chunk carries them, and the request
+  for the test piece, which is smaller, carries its own. The Worker counts the
+  tiles in each call of its real decode. At the first size that differs it
+  declines the chunk, also when its memory ran short after the first row. That
+  Worker gets no more chunks of this decode, and the driver and the other
+  Workers go on. The chunks that it delivered before stay in the picture: they
+  were decoded in the driver's sizes.
+
+  Another program can take the driver's memory in the middle of a decode. So the
+  driver works its groups out again before each chunk. If they differ from the
+  ones it sent, the split ends there, and the driver decodes this chunk and all
+  later ones by itself, in the groups that ComfyUI then takes. Only chunks from
+  before that point come from a Worker. ComfyUI alone changes its groups in the
+  middle of a decode in the same way. A split holds the whole picture from the
+  start, so with the same loss of memory it can reach that point some chunks
+  earlier than ComfyUI alone.
+
   Three gaps stay open, and the decode goes on being split in each. The
   allocator `backend:cudaMallocAsync` counts no such errors, so a Worker that
   runs with it sees nothing, and its `status()` says `not counted`. By default
@@ -2596,11 +2648,13 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   unbound Tensor operation held by a Python wrapper. It cannot establish
   the behavior of a native operation with its own receiver state.
 
-  The unit protocol requires schema 2 in both directions. The driver checks
-  the reply's success flag, rank, world size, unit, decode context and code
-  digest before accepting a tensor. Each Fleet host runs a separate world
-  of one. The driver derives a distinct context for each selected slot.
-  Older peers leave the unit on the driver. A Worker that reports different
+  The unit protocol requires schema 3 in both directions. Schema 3 came with
+  the tile sizes of MiniMax H3: a Worker of an older build would not read
+  them, so it has to decline the request. The driver checks the reply's
+  success flag, rank, world size, unit, decode context and code digest before
+  accepting a tensor. Each Fleet host runs a separate world of one. The
+  driver derives a distinct context for each selected slot. Older peers leave
+  the unit on the driver. A Worker that reports different
   code keeps that VAE local until the driver's census changes or it reloads
   the VAE.
 
@@ -2685,8 +2739,9 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   for a GPU, so the piece's result on a pair is a measurement
   ([VALIDATION.md](VALIDATION.md)). The piece cannot show a difference that
   depends on a unit's size or values, on free memory or on the time. MiniMax
-  H3 is the plain case: it decodes the tiles of a chunk in batches whose size
-  follows the free memory of its own machine. Nor can it show a fault that
+  H3 is the plain case: how many tiles it decodes at a time follows the free
+  memory of its own machine, and the piece is a single tile. That is why its
+  requests carry the driver's sizes. Nor can the piece show a fault that
   begins after it, in a later unit. The checks above and below therefore hold
   without it.
 - **A Worker's decode must use the driver's weights.** A Worker refuses a
@@ -2784,7 +2839,8 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
 
 Per unit, the wire carries the unit's latent as a CPU tensor in the VAE dtype,
 the VAE's file identity, dtype and header metadata, the output dtype and the
-driver's decode environment. The reply is the decoded unit in the dtype the
+driver's decode environment, and for a MiniMax H3 chunk how many tiles the
+driver decodes in each call. The reply is the decoded unit in the dtype the
 stock function returns, copied into CPU pages the Worker touched first
 (`vae_decode_remote.py`). Every decode logs one INFO line on the driver saying
 whether it split and over how many ranks, or that a cancel or an error stopped
@@ -6478,6 +6534,9 @@ dgx-monarch/
 │   │                          #   compare before a Worker's first unit
 │   ├── vae_decode_plan.py     # unit plans read off ComfyUI's own loops, and
 │   │                          #   their verified replays
+│   ├── vae_decode_h3_tiles.py # how many MiniMax H3 tiles go into each call of
+│   │                          #   the decoder, the same on both sides, and the
+│   │                          #   memory a split needs for that on the driver
 │   ├── vae_decode_schedule.py # the two-ended unit board: the driver takes the
 │   │                          #   front, the ranks the back (stdlib leaf)
 │   ├── vae_decode_families.py # which VAEs split, through which stock decode,

@@ -111,7 +111,7 @@ class _Peers(_Ranks):
             self.asked.append((rank, unit, base.get("piece", False), base["output_dtype"]))
             if not base.get("piece"):
                 return units(rank, unit)
-            reply = {**vae_decode_remote.address(handle, rank, base["context"]), "schema": 2, "unit": unit, "ok": True,
+            reply = {**vae_decode_remote.address(handle, rank, base["context"]), "schema": 3, "unit": unit, "ok": True,
                      "host": "sibling", "census": _digest(base["census"])}
             return self.pool.submit(lambda: {**reply, **self.piece(rank, inputs[unit])})
         return send
@@ -421,7 +421,7 @@ def test_the_piece_leaves_the_random_state_of_both_processes_alone(comfy, monkey
     flags = {"flags": vae_decode_env.backend_flags(), "attention": {}}
 
     def on_the_worker(value, piece):
-        spec = SimpleNamespace(kind=MULTIDIM, input=value, output_dtype=None, env=flags, piece=piece)
+        spec = SimpleNamespace(kind=MULTIDIM, input=value, output_dtype=None, env=flags, piece=piece, tiles=None)
         return vae_decode._decode(SimpleNamespace(uma_reserve_gb=0.0), SimpleNamespace(vae=vae), spec)
 
     pieces = {"driver": lambda: vae_decode_piece.decode_here(vae, MULTIDIM, latent), "worker": lambda: on_the_worker(latent, True)}

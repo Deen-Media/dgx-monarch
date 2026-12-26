@@ -2815,13 +2815,34 @@ Each decode logs whether it split and gives the reason when it stayed local
   it is full; the decode's line counts the pauses. The budget holds about
   twelve MiniMax H3 chunks at 1344x768 in fp16 or bf16, and a 362-frame clip
   leaves about ten on the Worker's side.
-- MiniMax H3's decoder batches up to four spatial tiles per call by the free
+- MiniMax H3's decoder takes up to four spatial tiles per call by the free
   memory it reads, and Comfy's tiled loop casts and blends in the order of its
-  own code. At 1344x768, with memory to spare on both hosts, the hardware
-  compares of two development builds matched, on 2026-11-01 with SageAttention
-  and on 2026-12-08 with torch's attention. The split of this release has been
-  compared on the CPU only, and a decode with less than 512 MiB free on one side
-  is unchecked.
+  own code. In fp16 the result can depend on the number of tiles in a call. So
+  the driver splits only with enough free memory to take the largest number
+  through the whole decode, and a Worker declines a chunk that it would decode
+  in other numbers of tiles. The driver and the other Workers then decode the
+  rest.
+- On a Spark, where the GPU shares the host's memory, a MiniMax H3 split at
+  1344x768 in fp16 needs about 9.5 GiB free on the driver for 124 frames and
+  13.1 GiB for 362 frames, or 5.0 and 8.6 GiB once a decode has loaded the VAE.
+  ComfyUI counts all but 7.6 GiB of the available memory as free there. So have
+  about 17.1 GiB available for 124 frames and 20.7 GiB for 362 frames, or 12.6
+  and 16.2 GiB once the VAE is loaded. With less the driver decodes alone. That
+  is slower, and the log gives both amounts.
+- A GPU with memory of its own needs less, about 6.9 GiB free for either length,
+  or 2.4 GiB once the VAE is loaded. This has not been tested on hardware.
+- If another program takes the driver's memory in the middle of a MiniMax H3
+  decode, ComfyUI takes fewer tiles per call from there on, with a split or
+  without one. A split ends at that chunk, and the driver decodes the rest.
+- ComfyUI alone rounds differently with little memory too: with less than about
+  512 MiB free, a MiniMax H3 decode in fp16 can differ slightly from the same
+  decode with more. From ComfyUI 0.50.0 on, the VAEs that decode a single H3
+  frame directly, such as MiniMax-H3-Image's, can do so only below about 140 MiB
+  for a row of seven tiles (1344 pixels) in fp16.
+- At 1344x768, with memory to spare on both hosts, the hardware compares of two
+  development builds matched, on 2026-11-01 with SageAttention and on
+  2026-12-08 with torch's attention. The split of this release has been compared
+  on the CPU only, and so has the check of the tiles in a call.
 - With `--use-split-cross-attention` or `--use-quad-cross-attention` the
   attention in the Wan, HunyuanVideo and MiniMax H3 VAEs picks its steps from
   free memory, on one machine as on two. When less memory is free a decode can

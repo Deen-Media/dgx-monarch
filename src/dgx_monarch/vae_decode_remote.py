@@ -14,9 +14,11 @@ VAE's dtype (the cast the stock decode function makes first), the VAE's folder,
 name, artifact signature, header metadata and dtype, a digest of its weights
 mapped onto its file (vae_decode_env.weight_fingerprint), the output dtype, the
 driver's decode environment (vae_decode_env.describe) and its census of the
-VAE's code (vae_decode_census.census), which the reply echoes. The reply carries the
-decoded unit as a CPU tensor in the dtype the stock function returns: the
-output dtype for a tile, the VAE dtype for an H3 chunk canvas.
+VAE's code (vae_decode_census.census), which the reply echoes. The request for
+a MiniMax H3 chunk also says how many tiles the driver decodes in each call
+(vae_decode_h3_tiles.py). The reply carries the decoded unit as a CPU
+tensor in the dtype the stock function returns: the output dtype for a tile,
+the VAE dtype for an H3 chunk canvas.
 """
 from __future__ import annotations
 

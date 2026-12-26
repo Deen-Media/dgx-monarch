@@ -18,6 +18,7 @@ from contextlib import ExitStack, contextmanager
 from typing import Any
 
 from . import driver_exit
+from . import vae_decode_h3_tiles as h3_tiles
 from .log import get_logger
 from .vae_decode_code import NoCensus
 from .vae_decode_families import DECODE, DECODE_TILED, H3_CHUNK, MULTIDIM, Family, classify, small_still
@@ -451,14 +452,15 @@ class _Route:
         if len(plan) < 2:
             self.note("the H3 decode is one temporal chunk here, so there is nothing to split")
             return original(z, output_buffer)
-        source = self._weighed()
-        if source is None:
+        tiles = h3_tiles.largest_groups(self, plan, z, output_buffer)
+        source = None if tiles is None else self._weighed()
+        if tiles is None or source is None:
             return original(z, output_buffer)
-        self._clear(output_buffer)
+        h3_tiles.cleared(output_buffer)
         try:
             shapes = [h3_canvas_shape(fsm, window) for window in plan]
             board = self._board(shapes, z.dtype)
-            replay = H3Replay(board, plan, fsm, max_wait_s=self._wait_s(), check_interrupt=_interrupt)
+            replay = H3Replay(board, plan, fsm, tiles, max_wait_s=self._wait_s(), check_interrupt=_interrupt)
         except Exception as exc:
             self.note(f"the H3 replay could not be prepared ({type(exc).__name__}: {exc})")
             return original(z, output_buffer)
@@ -472,7 +474,7 @@ class _Route:
         result = None  # as in split_multidim
         try:
             with instance_attribute(fsm, "_adaptive_decode", replay), \
-                    self._pumps(board, H3_CHUNK, inputs, None, shapes.__getitem__, None, source):
+                    self._pumps(board, H3_CHUNK, inputs, None, shapes.__getitem__, None, source, tiles):
                 result = original(z, output_buffer)
         finally:
             self._broken(replay)
@@ -480,20 +482,14 @@ class _Route:
         if self._kept(H3_CHUNK, own.get("decode_temporal"), own.get("_adaptive_decode"), board):
             return result
         del result
-        self._clear(output_buffer)
+        h3_tiles.cleared(output_buffer)
         return type(fsm).decode_temporal(fsm, z, output_buffer)
-
-    @staticmethod
-    def _clear(output_buffer: Any) -> None:
-        if output_buffer is not None and output_buffer.device.type == "cpu":
-            output_buffer.zero_()
 
     def _broken(self, replay: Any) -> None:
         if replay.broken is not None:
             self.record.local += replay.unplanned
             self.record.fallback += replay.unplanned
-            self.record.failures.append(f"the stock loop left the plan ({replay.broken}); "
-                                        "this driver decoded the rest")
+            self.record.failures.append(f"{replay.broken}; this driver decoded the rest")
 
 
 _DECODE_WRAPPER = DecodeWrapper(_entry_wrapper, _KEY, _latent, _open)

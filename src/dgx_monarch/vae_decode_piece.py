@@ -23,6 +23,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, NamedTuple
 
+from . import vae_decode_h3_tiles as h3_tiles
 from .vae_decode_families import H3_CHUNK
 from .vae_decode_schedule import PlainDecline, ReplyCheck, Send, UnitBoard, Wait, _summary
 
@@ -266,11 +267,14 @@ class Piece:
         self.seconds: dict[str, float] = route.record.piece_seconds
         self.latent: Any = None
         self.output: Any = None
+        self.tiles: dict[str, list[int]] = {}  # MiniMax H3 only: the piece is smaller than a chunk, so it has sizes of its own
         from .vae_decode_route import _interrupt
 
         started = time.perf_counter()
         try:
             self.latent = noise(inputs[0], expected(0), kind)
+            if kind == H3_CHUNK:
+                self.tiles[h3_tiles.FIELD] = h3_tiles.tiles_per_call(route.vae.first_stage_model, self.latent, route.vae.device)
             self.output = decode_here(route.vae, kind, self.latent)
         except Changed as exc:
             route.note(str(exc))

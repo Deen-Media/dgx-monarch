@@ -10760,6 +10760,8 @@ decode, or one unit of it, on the driver. The line names the reason:
 | `the dynamic loader` followed by `has not prepared this VAE`, `may write to this VAE's weights`, `keeps <entry> as <dtype> and a Worker as <dtype>` or `'s records are not those of this VAE`, and `the decoder may have an outstanding or lazy weight transfer` | ComfyUI's DynamicVRAM holds the VAE in a state in which no Worker can be shown to use the same weights. A plain Load VAE and VAE Decode (Tiled) does not cause it; a custom node that changes the loader, the VAE's patcher or its dtype can | none while that custom node changes the VAE; without it the decode splits |
 | `may transform weights` or `may transform a weight` | a pending wrapper or layer callback can change weights after loading | keep this decode on the driver while the transform is installed |
 | `decodes this VAE on the CPU` | the driver's ComfyUI runs with `--cpu-vae` or `--cpu`, and a Worker decodes on its GPU, a different result | none while the driver decodes on the CPU; drop the flag to split |
+| `a split of this MiniMax H3 decode needs <a> GiB free on this driver, and <b> GiB is free` | a split takes more of the driver's memory than a decode alone. With too little left ComfyUI would decode fewer tiles at a time, which can round differently in fp16, so the driver decoded without a split. On a Spark, where the GPU shares the host's memory, a split at 1344x768 in fp16 needs about 9.5 GiB for 124 frames and 13.1 GiB for 362 frames, or 5.0 and 8.6 GiB once a decode has loaded the VAE. A GPU with memory of its own needs less, which has not been tested on hardware | free memory on the driver's machine. A Spark's driver counts as free what is available less 7.6 GiB ([#12](#12-bf16--large-model-load-hangs-at-0-mb-usable-uma)), so there it takes about 17.1 and 20.7 GiB available, or 12.6 and 16.2 GiB once the VAE is loaded |
+| `this driver could not tell how it groups MiniMax H3's tiles` | ComfyUI's MiniMax H3 VAE or its reading of the free memory is not as this release knows it. The text in brackets is the error | none: it decodes on the driver |
 | `holds quantized layers` | Load VAE builds a quantized VAE's layers to compute in a dtype of its own, and a Worker builds them in the VAE dtype, so a Worker's decode could differ | none: it decodes on the driver |
 | `rank <n> could not be asked for a unit (Decline: the mesh was stopped while this decode was under way)` | a Worker was lost, or the mesh was stopped, between the start of the decode and its first unit | none for this image, which the driver decoded; the next render starts the mesh again |
 | `the mesh is busy or not ready` | another render session held the mesh | queue again once it ends |
@@ -10803,6 +10805,9 @@ The WARNING names the rank and its first cause:
   taken.
 - `carries no digest of the driver's VAE weights`: the driver is of an older
   build than the Worker; update both together.
+- `carries no readable list of the MiniMax H3 tiles the driver decodes in each
+  call`: the list is missing or cannot be read, which a driver of this version
+  never sends. Update the driver and the Workers together and restart them.
 - `differs from the driver's` (ComfyUI commit, torch, CUDA, comfy-kitchen, VAE
   class, `nvidia_driver`, `cudnn`, `cublas`, `cublaslt_workspace_size`,
   `replaced_kernels` or `variables`):
@@ -10846,6 +10851,18 @@ The WARNING names the rank and its first cause:
   and keeps that plan while the process lives. That Worker therefore takes no
   more units until it restarts: free memory on that host, finish or stop every
   other render on these Workers, then run `dgxm restart`.
+- `less memory is free on this driver than when the split began`: another
+  program took memory on the driver's machine in the middle of a MiniMax H3
+  decode. ComfyUI then puts fewer tiles into one call, with a split or without
+  one, and in fp16 that can round differently. The split ended at that chunk,
+  and the driver decoded the rest. Free memory on the driver's machine.
+- `this host decodes MiniMax H3's tiles 1 at a time where the driver decodes
+  them 4 at a time`, or other numbers: with less than about 512 MiB free,
+  ComfyUI puts fewer tiles into one call, and in fp16 that can round
+  differently. That Worker got no more chunks of this decode, and the driver
+  and the other Workers decoded the rest. The chunks that it had delivered
+  before stay in the picture, because it decoded them as the driver does. Free
+  memory on that Worker's host.
 - `no answer for unit`, `TimeoutError` or a supervision error: the Worker was
   slow, stuck or gone; a dead actor evicts the fleet, and the next render
   respawns it.
@@ -10909,9 +10926,12 @@ The WARNING names the rank and its first cause:
   No Worker is asked in that decode.
 - `the test piece: <error>`: the Worker did not answer for the piece. The error
   is one of those above.
-- If a Worker answered without the current decode proof or code census,
-  update the driver and Workers together and restart them. A reply for
-  another rank, world size, decode or unit also leaves the work on the driver.
+- `the rank answered without the current decode proof; update the driver and the
+  Workers together` or `answered without the code census this driver sent`: the
+  Worker is of another build than the driver, older or newer. It decodes
+  nothing for this driver. Update the driver and the Workers together and
+  restart them. A reply for another rank, world size, decode or unit also
+  leaves the work on the driver.
 - If attention code or binding sites differ, the two hosts run different
   ComfyUI or DGX Monarch code. Update them together and restart both. An
   attention function from a custom node or an installed attention package is

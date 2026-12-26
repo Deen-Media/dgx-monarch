@@ -268,7 +268,7 @@ def test_the_wire_shape():
                    "dtype": "torch.bfloat16", "weight_fingerprint": "a" * 32}, environment(), torch.float32)
     assert set(base) == {"schema", "kind", "vae", "env", "output_dtype", "context"}
     base["census"] = evidence()["census"]
-    assert base["schema"] == 2 and base["kind"] == MULTIDIM and base["output_dtype"] == "torch.float32"
+    assert base["schema"] == 3 and base["kind"] == MULTIDIM and base["output_dtype"] == "torch.float32"
     assert vae_decode_remote.request_base(H3_CHUNK, {}, {}, None)["output_dtype"] is None
     sent = {}
 
@@ -298,12 +298,12 @@ def test_the_wire_shape():
 
 def test_a_reply_is_used_only_as_the_expected_tensor():
     accept = vae_decode_remote.acceptor(torch.float32, lambda unit: (1, 3, None, None), census="abc", **destination())
-    good = {"schema": 2, **destination(), "census": "abc", "ok": True, "unit": 2, "rank": 1, "host": "sibling", "output": torch.zeros(1, 3, 8, 9)}
+    good = {"schema": 3, **destination(), "census": "abc", "ok": True, "unit": 2, "rank": 1, "host": "sibling", "output": torch.zeros(1, 3, 8, 9)}
     assert accept(good, 2) is None
     assert "declined: not the driver's file" in accept({**good, "ok": False, "reason": "not the driver's file"}, 2)
     assert "returned torch.float16" in accept({**good, "output": torch.zeros(1, 3, 8, 9, dtype=torch.float16)}, 2)
     assert "returned shape (1, 4, 8, 9)" in accept({**good, "output": torch.zeros(1, 4, 8, 9)}, 2)
-    assert "without the current decode proof" in accept({**good, "schema": 1}, 2)
+    assert "without the current decode proof" in accept({**good, "schema": 2}, 2)
     assert "no CPU tensor" in accept({**good, "output": [1, 2]}, 2)
 
 
@@ -312,7 +312,7 @@ _REPLY_SHAPES = [(1, 3, 8, 9), (1, 3, 8, 9), (1, 3, 8, 9), (1, 3, 4, 4)]
 
 def _made_for(unit, label=None):
     """A Worker's reply holding the tensor made for ``unit``, labelled ``label`` (the unit itself by default)."""
-    return {"schema": 2, "ok": True, "census": "abc", **destination(), "host": "sibling", "unit": unit if label is None else label,
+    return {"schema": 3, "ok": True, "census": "abc", **destination(), "host": "sibling", "unit": unit if label is None else label,
             "output": torch.full(_REPLY_SHAPES[unit], float(unit))}
 
 
@@ -597,7 +597,7 @@ class _Sends:
             latent = inputs[unit]
             if not base.get("piece"):
                 self.built.append((unit, threading.current_thread().name))
-            return {"schema": 2, "ok": True, "unit": unit, "host": "sibling", "census": digest(base["census"]),
+            return {"schema": 3, "ok": True, "unit": unit, "host": "sibling", "census": digest(base["census"]),
                     **vae_decode_remote.address(handle, rank, base["context"]),
                     "output": self.compute(latent)}
         return send
