@@ -15,6 +15,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any, cast
 
 from .vae_decode_code import _PLAIN, NoCensus, canonical
+from .vae_decode_instructions import instructions_of
 from .vae_decode_reads import IMPORT, _nested, global_reads, is_plain_module, is_type, reviewed_use, top
 from .vae_decode_wrappers import is_direct_bound_call, loaded_locals, writes_local
 
@@ -155,7 +156,7 @@ def receiver(fn: types.FunctionType, state: dict[str, Any], owner: type) -> list
         if name in method.__code__.co_cellvars:
             raise NoCensus("the decoder may rebind a method receiver")
         for code in _nested(method.__code__):
-            ops = list(dis.get_instructions(code))
+            ops = list(instructions_of(code))
             if any(writes_local(ins, name) for ins in ops):
                 raise NoCensus("the decoder may rebind a method receiver")
             for i, op in enumerate(ops):
@@ -178,7 +179,7 @@ def receiver(fn: types.FunctionType, state: dict[str, Any], owner: type) -> list
 
 
 def global_writes(fn: types.FunctionType) -> set[str]:
-    return {op.argval for code in _nested(fn.__code__) for op in dis.get_instructions(code)
+    return {op.argval for code in _nested(fn.__code__) for op in instructions_of(code)
             if op.opname in ("STORE_GLOBAL", "DELETE_GLOBAL")}
 
 
@@ -231,7 +232,7 @@ def captures(fn: types.FunctionType, *, entry: bool, owner: type | None) -> None
     for code in _nested(fn.__code__):
         if code is not fn.__code__ and not set(code.co_freevars).intersection(args):
             continue
-        ops = list(dis.get_instructions(code))
+        ops = list(instructions_of(code))
         for pos, op in enumerate(ops):
             if op.opname in ("STORE_DEREF", "DELETE_DEREF") and op.argval in code.co_freevars:
                 raise NoCensus("the decoder rebinds a captured value")
@@ -273,7 +274,7 @@ def table_use(fn: types.FunctionType, read: tuple[Any, ...], value: Any) -> None
         return
     matched = False
     for code in _nested(fn.__code__):
-        ops = list(dis.get_instructions(code))
+        ops = list(instructions_of(code))
         for pos, op in enumerate(ops):
             if op.opname not in ("LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS") or op.argval != read[0]:
                 continue
@@ -459,7 +460,7 @@ def check_module_uses(
                                              else [x for x in vars(v).values() if is_plain_module(x)]
                                              if is_type(v, (argparse.Namespace, types.SimpleNamespace)) else ())]
         for code in _nested(fn.__code__):
-            ops = list(dis.get_instructions(code))
+            ops = list(instructions_of(code))
             if not is_rev and _RESTRICTED_ATTRS.intersection(code.co_names):
                 raise NoCensus("the decoder references an unverified restricted module attribute")
             consts: list[Any] = []

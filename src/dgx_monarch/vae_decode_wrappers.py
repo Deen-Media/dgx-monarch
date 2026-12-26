@@ -1,10 +1,8 @@
 """Check the public VAE.decode entry and record tiled wrapper creation.
 
-Only the route and memory relief wrappers can sit in front of this one
-stock method. A Worker may have neither. Their order is fixed when both
-are installed. No other instance, method or class inherits this proof.
+Only the route and memory relief wrappers can sit in front of this one stock method. A Worker may have neither.
+Their order is fixed when both are installed. No other instance, method or class inherits this proof.
 """
-
 from __future__ import annotations
 
 import builtins
@@ -18,6 +16,8 @@ from bisect import bisect_right
 from dataclasses import dataclass
 from types import FunctionType, MappingProxyType, ModuleType
 from typing import Any, cast
+
+from .vae_decode_instructions import instructions_of
 
 # Only the wrapper owns its record. Even an annotation which later points
 # back at the wrapper cannot keep it or its defining import in this index.
@@ -400,7 +400,7 @@ def _only_super_class_cell(caller: types.FunctionType, targets: list[type], walk
         return False
     if any(sub is not co and "__class__" in sub.co_freevars for sub in nested(co)):
         return False
-    ops = list(dis.get_instructions(co))
+    ops = list(instructions_of(co))
     for i, op in enumerate(ops):
         if op.opname == "LOAD_DEREF" and op.argval == "__class__":
             if not (i >= 1 and ops[i - 1].opname == "LOAD_GLOBAL" and ops[i - 1].argval == "super"
@@ -493,7 +493,7 @@ def unsafe_init_ref(fn: types.FunctionType, code: types.CodeType, lookup_strings
         return False
     if code is not fn.__code__ or fn.__code__.co_name != "__init__" or not code.co_argcount:
         return True
-    self_name, ops = code.co_varnames[0], list(dis.get_instructions(code))
+    self_name, ops = code.co_varnames[0], list(instructions_of(code))
     if self_name in code.co_cellvars or any(writes_local(ins, self_name) for ins in ops):
         return True
     return any(op.argval == "__init__" and not _is_super_init_load(fn, code, ops, idx, self_name)

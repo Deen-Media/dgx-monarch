@@ -14,7 +14,6 @@ library and sibling ``vae_decode_*`` leaves only.
 from __future__ import annotations
 
 import builtins
-import dis
 import functools
 import sys
 import types
@@ -23,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from .vae_decode_instance import _bases, _members
+from .vae_decode_instructions import instructions_of
 from .vae_decode_reads import _nested, _same_constant, is_type, loaded_root, reviewed_use
 
 _CACHE = "comfy_execution.caching"
@@ -85,7 +85,7 @@ def _own_release(callback: Any) -> bool:
         seen.add((id(fn), name))
         if root is None or len(seen) > 64 or not _as_in_file(fn, name, Path(root)):
             return False
-        for step in (step for code in _nested(fn.__code__) for step in dis.get_instructions(code)):
+        for step in (step for code in _nested(fn.__code__) for step in instructions_of(code)):
             held: list[tuple[Any, str]] = []
             if step.opname == "LOAD_GLOBAL":
                 held = [(fn.__globals__.get(step.argval), step.argval)]

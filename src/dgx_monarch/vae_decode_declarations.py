@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import builtins
-import dis
 import functools
 import struct
 import sys
 import types
 from enum import Enum, EnumType, Flag, IntEnum, IntFlag, ReprEnum, StrEnum
 from typing import Any
+
+from .vae_decode_instructions import instructions_of
 
 # SHA-256 of each reviewed declaration after dedent, including
 # internal blank lines and the final newline. No other source is compiled.
@@ -405,7 +406,7 @@ def only_isinstance_ref(fn: types.FunctionType, cls: type) -> bool:
         stack.extend(c for c in code.co_consts if type(c) is types.CodeType)
         if not names.intersection(code.co_names):
             continue
-        ops = [op for op in dis.get_instructions(code) if op.opname not in ("CACHE", "NOP", "EXTENDED_ARG", "PRECALL")]
+        ops = [op for op in instructions_of(code) if op.opname not in ("CACHE", "NOP", "EXTENDED_ARG", "PRECALL")]
         for i, op in enumerate(ops):
             if op.argval not in names or op.opname == "LOAD_CONST":
                 continue

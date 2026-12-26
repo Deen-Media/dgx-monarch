@@ -6,12 +6,12 @@ leaves it (``as_constructed``). Leaf module: the standard library and
 """
 from __future__ import annotations
 
-import dis
 import sys
 import types
 from typing import Any
 
 from .vae_decode_code import NoCensus
+from .vae_decode_instructions import instructions_of
 
 STORES = ("_modules", "_parameters", "_buffers")
 _MISSING = object()
@@ -123,7 +123,7 @@ def _empty(obj: Any) -> bool:
     """A precision-only stand-in can declare a literal empty list of sites."""
     named = _lookup(type(obj), "named_modules")
     return (type(named) is types.FunctionType and not attributes(obj)
-            and [(i.opname, i.arg) for i in dis.get_instructions(named) if i.opname not in ("RESUME", "NOP")]
+            and [(i.opname, i.arg) for i in instructions_of(named) if i.opname not in ("RESUME", "NOP")]
             == [("BUILD_LIST", 0), ("RETURN_VALUE", None)])
 
 

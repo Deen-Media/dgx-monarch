@@ -12,6 +12,7 @@ from typing import Any
 from .vae_decode_code import NoCensus, _Reader, unwrapped
 from .vae_decode_comprehension import comprehension_cells
 from .vae_decode_declarations import is_inplace_attr, is_native_tensor_mutator
+from .vae_decode_instructions import instructions_of
 from .vae_decode_reads import is_plain_module, reviewed_use
 from .vae_decode_stock import is_store_callable
 from .vae_decode_taint import (
@@ -266,7 +267,7 @@ def _passed_owner_attrs(all_fns: Sequence[types.FunctionType]) -> set[str]:
         while stack:
             code = stack.pop()
             stack.extend(c for c in code.co_consts if type(c) is types.CodeType)
-            ops = [o for o in dis.get_instructions(code) if o.opname not in ("CACHE", "NOP", "EXTENDED_ARG", "PRECALL")]
+            ops = [o for o in instructions_of(code) if o.opname not in ("CACHE", "NOP", "EXTENDED_ARG", "PRECALL")]
             i = 0
             while i < len(ops):
                 op = ops[i]
@@ -347,7 +348,7 @@ def collect_callee_aliases(
                 global_fn_ids.add(id(v))
             elif type(v) is types.MethodType:
                 bound_globals.add(k)
-        non_inst.update(op.argval for op in dis.get_instructions(fn.__code__) if op.opname == "STORE_ATTR" and type(op.argval) is str)
+        non_inst.update(op.argval for op in instructions_of(fn.__code__) if op.opname == "STORE_ATTR" and type(op.argval) is str)
         for ns in (fn.__globals__, *(vars(m) for m in fn.__globals__.values() if is_plain_module(m))):
             if id(ns) in seen_ns:
                 continue
