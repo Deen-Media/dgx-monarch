@@ -2862,7 +2862,7 @@ Each decode logs whether it split and gives the reason when it stayed local
   on the sibling, took 36.7 s against 40.9 s for the first. All these times come
   from development builds without this release's checks of the code, the weights
   and a test piece, which take time of their own. The split of this release has
-  no timing yet.
+  not been timed against a decode on the driver alone yet.
 
 ## Model-adoption quant artifact catalog
 

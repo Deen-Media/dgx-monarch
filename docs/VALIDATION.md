@@ -433,8 +433,8 @@ rounds (NOT RUN below).
   the browser, the gate's two proof paths, cfg2 and dp2, the other text
   encoders, the sweep cells and a LoRA with a head-bank key
   ([record](#minimax-h3-image)); an LTX 2.3 render with
-  the Worker-assisted VAE decode split, of which only the test piece has run; a
-  MiniMax H3 split with too little memory free
+  the Worker-assisted VAE decode split (only a split decode of an empty latent
+  has run, without a comparison); a MiniMax H3 split with too little memory free
   on the driver or on the Worker, which should end on the driver, and whether
   its 2 GiB reply budget binds; the BF16 rescue on
   the pair under `DGXM_AUTO_RESCUE=1`, and through the Auto-allow toggle on
@@ -4143,8 +4143,8 @@ the key absent (590.1 s):
   telemetry row the check read carried no figures for this decode, so the
   record does not show how close the replies came to the 2 GiB budget.
 
-Not run: the renders of the LTX 2.3 row above, whose VAE file split only the
-test piece; a MiniMax H3 split with too little memory free
+Not run: the renders of the LTX 2.3 row above, whose VAE file has split only an
+empty latent, without a comparison; a MiniMax H3 split with too little memory free
 on the driver or on the Worker; and whether the 2 GiB reply budget binds, read
 from the decode line's pauses and `render.vae_decode.peak_reply_gib`.
 With less than 512 MiB free the MiniMax H3 VAE takes fewer tiles per call, and
@@ -4172,13 +4172,14 @@ from NVIDIA's documentation and this project's code. No GPU has shown it.
 TF32 concerns float32 only, and the VAEs that split decode in half precision
 unless ComfyUI starts with `--fp32-vae`.
 
-**The test piece, not measured.** The driver and each Worker compare one small
-decode before a Worker's first unit ([DESIGN.md](DESIGN.md), section 5.6). Two
-machines with equal hardware, driver and software are expected to agree in
-every bit of it. No GPU pair has shown that yet, for any family, and the time
-the piece takes, which the decode line prints, is not recorded either. The CPU
-tests show the comparison itself: a Worker that computes other values gets no
-unit, and an equal one splits.
+**The test piece.** The driver and each Worker compare one small decode before a
+Worker's first unit ([DESIGN.md](DESIGN.md), section 5.6). Two machines with
+equal hardware, driver and software are expected to agree in every bit of it.
+On 2026-12-26 two Sparks did, for ten VAE files
+([record](#first-candidate-runs-2026-12-26)). The piece took 0.01 to 0.36 s on
+the driver and 0.82 to 1.69 s on the second Spark. The CPU tests show the
+comparison itself: a Worker that computes other values gets no unit, and an
+equal one splits.
 
 ## ComfyUI 0.44.0 additions
 
