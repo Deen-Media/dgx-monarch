@@ -3736,13 +3736,15 @@ On dev `7c0b56ef`, `tests/test_int8_gemm_triton_equality.py` matched 240 of 240
 cases over the same 20 shapes, 228 of them on the Triton kernel. Then the layer
 shapes of the INT8 files on the test machines that a render gives to the kernel,
 72 of them at three row counts, matched in 2,592 of 2,592
-cases. The renders ran on the same commit with the two versions added to the set,
-stock against the kernel: 10 files on one GPU, 17 on the pair, Ideogram 4 also on
-cfg2, and MiniMax H3 at its 20 steps on the pair. MiniMax H3 and Wan Animate 2
-took 2 steps in the others. Every latent, sound included, and every frame was
-equal. Sampling the 20 steps of MiniMax H3 took <OURS_1> and <OURS_2> s with the
-kernel and <STOCK_1> and <STOCK_2> s without it, two runs each, without loading,
-on the slower machine.
+cases. The renders ran on a build with the two versions added and the correction
+for weights in the slab, stock against the kernel: 10 templates on one GPU, 17 on
+the pair, Ideogram 4 also on cfg2, and MiniMax H3 at its 20 steps on the pair.
+MiniMax H3 and Wan Animate 2 took 2 steps in the others. Krea 2 lay in the slab,
+so its linears ran the stock kernel in both passes; its layer shapes are among the
+2,592 cases. Every latent, sound included, and every frame was equal. Sampling
+the 20 steps of MiniMax H3 took 453.6 and 452.8 s with the kernel and 452.4 and
+454.4 s without it, two runs each, without loading, on the slower machine. So the
+kernel brings this model no gain on 0.2.45. On 0.2.40 it did.
 
 **comfy-kitchen 0.2.44 (2026-12-26).** ComfyUI 0.49 pins it. The same check
 matched 240 of 240 cases on it, and the same layer shapes 2,592 of

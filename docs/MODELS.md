@@ -2497,8 +2497,8 @@ Its speed was measured against the stock kernel of comfy-kitchen 0.2.40. From
 than half its throughput, so MiniMax H3 and Wan Animate 2 renders ran 16 to 25
 percent faster, LTX 2.5 5 to 9 percent faster, and the small stills did not
 change ([BENCHMARKS](BENCHMARKS.md#int8-gemm-cutlass-against-the-triton-kernel)).
-0.2.45 has another stock kernel. Against that one MiniMax H3 sampled <H3_PERCENT>
-percent faster on two Sparks.
+0.2.45 has another stock kernel, and that one is as fast: on two Sparks MiniMax
+H3 took the same time with either.
 
 The kernel is on by default in the ComfyUI process and in every actor. It
 leaves on CUTLASS the fused-residual calls, rows under 128, calls with K not

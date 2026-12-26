@@ -104,7 +104,8 @@ holds the dated hardware records.
   run a Triton kernel by default, with identical output. Against the stock kernel
   of 0.2.40, MiniMax H3 and Wan-Animate 2 ran 16 to 25 percent faster in the
   [comparison of 2026-10-28 and 29](docs/VALIDATION.md#int8-gemm-kernel-comparison-2026-10-28-and-29).
-  On 0.2.45 MiniMax H3 sampled <H3_PERCENT> percent faster on two Sparks.
+  The stock kernel of 0.2.45 is new and as fast: MiniMax H3 took the same time
+  with either on two Sparks.
   `int8_gemm = "cutlass"` with `DGXM_INT8_GEMM=cutlass` turns it off ([#138](docs/TROUBLESHOOTING.md#138-the-log-shows-an-int8-gemm-warning-and-int8-renders-run-stock-cutlass)).
 - `worker_vae_decode = "auto"` splits a video's VAE decode over the Workers; it
   is off by default, and a decode splits on Python 3.11, 3.12, 3.13 and 3.14 only ([#140](docs/TROUBLESHOOTING.md#140-a-vae-decode-did-not-split-over-the-workers)).
