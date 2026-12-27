@@ -11,6 +11,9 @@ import time
 # How long the last figure stands in for scans that run out of time.
 KEEP_S = 60.0
 
+# A smaller mapping is not counted.
+_LEAST_KB = 4 * 1024 * 1024
+
 
 def recent_figure(cache: dict, now: float) -> float | None:
     """The cached figure in GiB, or None when there is none or it was read more than ``KEEP_S`` before ``now``."""
@@ -24,6 +27,9 @@ def process_owner(pid: str) -> int:
 
 def scan_retained_pool_kb(deadline: float) -> int | None:
     """Sum the anonymous mappings of 4 GiB or more in this account's CUDA processes, in KiB.
+
+    A mapping counts without its ``LazyFree`` pages: the process has given them
+    back, and they stay in ``Rss`` until the kernel needs them.
 
     None when nvidia-smi fails. TimeoutError when the ``time.monotonic()``
     deadline passes: for this file the kernel walks every page the process maps,
@@ -47,15 +53,18 @@ def scan_retained_pool_kb(deadline: float) -> int | None:
             continue
         if process_owner(pid) != os.geteuid():
             continue
-        anon = False
+        anon, held = False, 0
         with open(f"/proc/{pid}/smaps") as fh:
             for line in fh:
                 if time.monotonic() >= deadline:
                     raise TimeoutError("the pool scan ran out of time")
                 if line[0].isdigit() or line[0] in "abcdef":
+                    total_kb += held if held >= _LEAST_KB else 0
                     anon = line.rstrip("\n").endswith(" 0") or line.split()[-1] == "0"
+                    held = 0
                 elif line.startswith("Rss:") and anon:
-                    kb = int(line.split()[1])
-                    if kb >= 4 * 1024 * 1024:
-                        total_kb += kb
+                    held = int(line.split()[1])
+                elif line.startswith("LazyFree:") and anon:
+                    held -= int(line.split()[1])
+        total_kb += held if held >= _LEAST_KB else 0
     return total_kb

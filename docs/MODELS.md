@@ -2728,7 +2728,8 @@ latent through the model at once, a different result from the tiled decode,
 so it stays on the driver; to split, use VAE Decode (Tiled), as the LTX
 templates already do. The Wan, HunyuanVideo and Kandinsky5 templates use VAE
 Decode and so keep their one-host decode. The MiniMax H3 templates split as
-shipped.
+shipped. LTX 2.5's convolutional VAE gains little from a split: one GPU takes
+about as long.
 
 **Which Python.** A VAE decode splits on Python 3.11, 3.12, 3.13 and 3.14 only,
 and on the same one of them on the driver and on every Worker host. The split

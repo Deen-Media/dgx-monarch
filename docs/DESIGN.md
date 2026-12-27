@@ -5606,10 +5606,10 @@ through ComfyUI's tile loop took 4.05 s with the purge delay alone, 1.69 s with
 both settings and 1.11 s with neither, and the pictures were equal. After 16 GiB
 were freed by three threads, MemAvailable was at most 0.2 GiB short with both
 settings, 0.4 GiB with the purge delay alone and 7.5 to 9.5 GiB with neither.
-Such pages still count in the driver's `RssAnon`, in `AnonPages` and, where a
-mapping holds 4 GiB or more, in the retained pool that the panel shows. They do
-not count in MemFree. `LazyFree` in `/proc/<pid>/smaps_rollup` gives their size.
-The prices read MemAvailable.
+Such pages still count in the driver's `RssAnon` and in `AnonPages`, and not in
+MemFree. `LazyFree` in `/proc/<pid>/smaps_rollup` gives their size. The retained
+pool that the panel shows leaves them out (`telemetry_pool.py`), and the prices
+read MemAvailable.
 
 What the GPU writes into such a page is safe: the write marks the page, and the
 kernel takes only pages that nobody has written since. Checked on 2026-12-27 on
