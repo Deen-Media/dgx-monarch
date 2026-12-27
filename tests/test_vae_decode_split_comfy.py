@@ -378,7 +378,6 @@ def test_a_decode_that_starts_at_exit_stays_here_unlogged(comfy, monkeypatch, ex
     monkeypatch.setattr(vae_decode_route, "armed_handle", lambda: looked.append(1))
     monkeypatch.setattr(vae_decode_route, "classify",
                         lambda _vae: (Family("test", MULTIDIM, frozenset({"decode_tiled"})), ""))
-    monkeypatch.setattr(vae_decode_route, "small_still", lambda _vae, _samples: None)
     monkeypatch.setattr(vae_decode_route, "_decode_device", lambda _vae: "cuda")
     kept: list[logging.LogRecord] = []
     keep = logging.Handler()

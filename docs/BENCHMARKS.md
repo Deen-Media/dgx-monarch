@@ -953,9 +953,9 @@ the development builds `746a229` and `4b71822` with `--use-sage-attention`.
 The release decodes MiniMax H3 video on the driver alone under that flag, so
 the split needs a driver started without it.
 The hardware compares and these timings ran on development builds from
-2026-10-31 to 2026-12-08 (LTX 2.3 and LTX 2.5's convolutional VAE are
-unchecked). The split of this release has been compared on the CPU only and has
-not been timed against a decode on the driver alone yet. On 2026-12-08, with
+2026-10-31 to 2026-12-08. The split of this release has been compared on the CPU
+only. The decode times of ten VAE files on 2026-12-27, split and on one Spark,
+are in [VALIDATION](VALIDATION.md#least-size-of-a-split-decode-2026-12-27). On 2026-12-08, with
 torch's attention, the 124 frames of MiniMax H3 at 1344x768 split in 33.7 s on
 build `30937bf`.
 

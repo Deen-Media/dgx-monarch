@@ -284,6 +284,20 @@ def _a_split_decode_is_tested_on_the_python_at_hand(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _a_split_decode_is_tested_at_any_size(request, monkeypatch):
+    """The tests of the split VAE decode use tiny latents, which stay on one Spark for a user.
+
+    From which size on a user's decode splits is ``vae_decode_families.LEAST_MEGAPIXELS``, which its own tests hold.
+    """
+    name = request.module.__name__
+    if name.startswith(("test_vae_decode", "test_vae_weight")) and name != "test_vae_decode_least_size":
+        from dgx_monarch import vae_decode_families
+
+        monkeypatch.setattr(vae_decode_families, "LEAST_MEGAPIXELS",
+                            dict.fromkeys(vae_decode_families.LEAST_MEGAPIXELS, 0.0))
+
+
+@pytest.fixture(autouse=True)
 def _a_stamped_cfg_pair_ends_with_the_test():
     """``cfg_pad_rows`` notes the render whose pair the cfg pad stamped: process state.
 

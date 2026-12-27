@@ -2113,7 +2113,7 @@ a mask or establish masked-row fidelity. See the
 "auto"` (absent means off, the default), the stock VAE Decode and VAE Decode
 (Tiled) nodes split a video decode over the Workers wherever the family
 allows ([MODELS.md](MODELS.md#worker-assisted-vae-decode)). The Init node arms
-it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
+it for the mesh it attaches (`vae_decode_route.py`). Nine rules hold it:
 
 - **The reference is ComfyUI's one-host tiled decode.** The split tests
   compare the output bytes with that reference. Tiled and untiled decodes differ, so
@@ -2128,6 +2128,17 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   it matches the first unit the driver decoded in dtype and channel count.
   Every other unit, and every unit after a mismatch, is decoded on the driver
   by the stock function.
+- **A split does not make a decode slower.** The checks before a split and the
+  first call to a Worker take about the same time for a short clip as for a long
+  one, so one Spark finishes a small decode as fast. Each decoder has a least
+  size, in megapixels of all frames together
+  (`vae_decode_families.LEAST_MEGAPIXELS`), and a smaller decode is not split.
+  The sizes are worked out from decodes timed on the pair
+  ([VALIDATION](VALIDATION.md#least-size-of-a-split-decode-2026-12-27)). They
+  count in the checks of the first split decode of a session, which are the
+  longest. The driver knows the size of a decode from the shape of the latent,
+  so a smaller one costs no check. LTX 2.3's VAE and LTX 2.5's convolutional VAE
+  were slower split at each size that was measured, so they are not split.
 - **The driver decodes its own share.** It takes units from the front of the
   loop as the loop reaches them; ranks on other GPUs claim units from the back
   (`vae_decode_schedule.py`). A rank that shares the driver's GPU takes none.

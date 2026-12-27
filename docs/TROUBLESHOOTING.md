@@ -10743,8 +10743,9 @@ alone, such as a later clip of a batch after a Worker was lost. The reason is
 one of those below.
 
 **Cause:** the split runs only where it can be byte-identical to ComfyUI's
-one-host tiled decode (DESIGN.md section 5.6), and every doubt keeps the
-decode, or one unit of it, on the driver. The line names the reason:
+one-host tiled decode (DESIGN.md section 5.6) and where two Sparks are faster
+than one. Every doubt keeps the decode, or one unit of it, on the driver. The
+line names the reason:
 
 | reason in the line | meaning | fix |
 |---|---|---|
@@ -10752,7 +10753,8 @@ decode, or one unit of it, on the driver. The line names the reason:
 | `CogVideoX tiles frames inside its spatial loop` | its tiles are not independent | none |
 | `draws unseeded noise` | this LTX VAE has no reproducible reference | none |
 | `use VAE Decode (Tiled) to split it` | on this family VAE Decode runs untiled, a different result | use VAE Decode (Tiled) |
-| `stills at or under 1.2 MP` | a small still decodes in about a second | none |
+| `this decode is small and one Spark is as fast` | the checks before a split take longer than the split would save. The line names the size of this decode and the size from which a decode with this VAE splits ([MODELS](MODELS.md#worker-assisted-vae-decode)) | none needed: a split would not be faster |
+| `one Spark decodes with this LTX VAE as fast as two do` | LTX 2.3's VAE and LTX 2.5's convolutional VAE gained nothing from a split at any size that was measured | none needed. LTX 2.5's other VAE, the diffusion decoder, splits |
 | `no live DGX Monarch mesh`, `has not finished setup` | no Init node ran in this ComfyUI process, or no render has set the mesh up | queue the graph with its Init node and sampler |
 | `this driver runs Python <a>, and this release checks a VAE decoder's code, which a split needs, on Python <b> only` | the split compares the code that Python compiled on both hosts, and this release has proven that on the versions it names ([MODELS](MODELS.md#worker-assisted-vae-decode)). When the Init node turns the split on, one WARNING says the same | none needed: the image is the same without the split. To split, run ComfyUI and the Workers on a version it names |
 | `no Worker rank sits on a GPU other than this driver's` | every rank shares the driver's GPU | none |

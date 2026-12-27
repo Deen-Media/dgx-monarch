@@ -4353,7 +4353,7 @@
     },
     "tests/test_vae_decode_split_comfy.py": {
       "test_a_cancel_in_an_h3_decoder_that_changes_itself_ends_the_decode_at_once": "a158471bddb8f916",
-      "test_a_decode_that_starts_at_exit_stays_here_unlogged": "2be6bfa611fea92f",
+      "test_a_decode_that_starts_at_exit_stays_here_unlogged": "5c86d97b2a6692e5",
       "test_a_decode_under_way_at_exit_decodes_here_and_logs_nothing": "3889d36dff20249b",
       "test_a_failing_rank_falls_back_with_the_stock_bytes": "59944683b7333b56",
       "test_a_mask_vaes_one_channel_tiles_come_from_the_workers": "b1b21b1e89582398",

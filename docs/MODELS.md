@@ -2710,26 +2710,46 @@ compared on the CPU only. The compares up to 2026-11-04 ran with
 `--use-sage-attention`, under which this release does not split MiniMax H3. On
 2026-12-08 MiniMax H3, Wan 2.2 TI2V 5B and HunyuanVideo 1.5 passed with torch's
 attention, which ComfyUI uses by default.
-LTX 2.3 and LTX 2.5's convolutional VAE are unchecked
+On 2026-12-27 ten VAE files passed on a development build, with LTX 2.3's and
+LTX 2.5's convolutional VAE among them
 ([VALIDATION](VALIDATION.md#worker-assisted-vae-decode)).
 
 | family | VAE files the templates load | splits under | unit | hardware byte compare |
 |---|---|---|---|---|
 | MiniMax H3 video | `minimax_h3_video_vae_fp16.safetensors` | VAE Decode and VAE Decode (Tiled), which run the same decode on this VAE | one temporal chunk, which the VAE tiles inside | passed 2026-12-08 on the development build `30937bf` with torch's attention: 124 of 124 frames at 1344x768, saved as PNG straight from the decoder. Passed 2026-11-01 on `4b71822` with `--use-sage-attention` too, under which this release does not split it |
-| Wan 2.1 (also Wan 2.2 14B, FlowRVS, SCAIL, WanDancer, Wan-Animate 2, and Qwen Image, Krea 2, Anima and Kroma stills above 1.2 MP) | `wan_2.1_vae.safetensors`, `Wan2_1_VAE_bf16.safetensors`, `wan21_flow_rvs_mask_vae_bf16.safetensors`, `qwen_image_vae.safetensors` | VAE Decode (Tiled) | one tile of the tiled decode | passed 2026-10-31 with `wan_2.1_vae.safetensors`, 33 of 33 frames. The other files are unchecked. |
+| Wan 2.1 (also Wan 2.2 14B, FlowRVS, SCAIL, WanDancer and Wan-Animate 2; the stills of Qwen Image, Krea 2, Anima and Kroma are too small to split) | `wan_2.1_vae.safetensors`, `Wan2_1_VAE_bf16.safetensors`, `wan21_flow_rvs_mask_vae_bf16.safetensors`, `qwen_image_vae.safetensors` | VAE Decode (Tiled) | one tile of the tiled decode | passed 2026-10-31 with `wan_2.1_vae.safetensors`, 33 of 33 frames, and 2026-12-27 on a development build with that file, `qwen_image_vae.safetensors` and `wan21_flow_rvs_mask_vae_bf16.safetensors`. `Wan2_1_VAE_bf16.safetensors` is unchecked. |
 | Wan 2.2 TI2V 5B | `wan2.2_vae.safetensors` | VAE Decode (Tiled) | one tile of the tiled decode | passed 2026-11-04 and 2026-12-08: 121 of 121 frames at 1280x704 |
 | HunyuanVideo 1.0 (also Kandinsky5 Video) | `hunyuan_video_vae_bf16.safetensors` | VAE Decode (Tiled) | one tile | passed 2026-11-03 through Kandinsky5 Video Lite: 33 of 33 frames |
 | HunyuanVideo 1.5 | `hunyuanvideo15_vae_fp16.safetensors` | VAE Decode (Tiled) | one tile | passed 2026-11-03 and 2026-12-08: 33 of 33 frames |
 | LTX 2.5, diffusion decoder | `ltx-2.5-video-vae-bf16.safetensors` | VAE Decode (Tiled) | one tile | passed 2026-10-31: 121 of 121 frames at 1280x704 |
-| LTX 2.3, and LTX 2.5's convolutional VAE | `LTX23_video_vae_bf16.safetensors`, `ltx-2.5-video-vae-conv-bf16.safetensors` | VAE Decode (Tiled) | one tile | NOT RUN: the 2026-11-03 LTX 2.3 attempt completed no split render |
+| LTX 2.3, and LTX 2.5's convolutional VAE | `LTX23_video_vae_bf16.safetensors`, `ltx-2.5-video-vae-conv-bf16.safetensors` | not split, since one Spark is as fast | none | passed 2026-12-27 on a development build that still split them: 49 of 49 frames with LTX 2.3 and 121 of 121 with LTX 2.5's convolutional VAE |
 
 **Which node.** On every family but MiniMax H3, VAE Decode runs the whole
 latent through the model at once, a different result from the tiled decode,
 so it stays on the driver; to split, use VAE Decode (Tiled), as the LTX
 templates already do. The Wan, HunyuanVideo and Kandinsky5 templates use VAE
 Decode and so keep their one-host decode. The MiniMax H3 templates split as
-shipped. LTX 2.5's convolutional VAE gains little from a split: one GPU takes
-about as long.
+shipped.
+
+**Which size.** A small decode is at least as fast on one Spark: before a split
+the two Sparks compare their decoders, and the first result has to travel. So a
+decode splits only from a size on, and a smaller one stays on the driver. The
+size is width x height x frames, in megapixels (MP), over all clips of a batch.
+The first split decode of a session has the longest checks, and the sizes count
+them in. They are worked out from the times of one clip for each VAE
+([VALIDATION](VALIDATION.md#least-size-of-a-split-decode-2026-12-27)). The size
+of the Wan 2.1 class is the largest of three, Qwen Image's, and a weak figure,
+since it is carried over from a small still:
+
+| decoder | splits from | the shortest such clip at a usual size |
+|---|--:|---|
+| Wan 2.1 | 24 MP | 61 frames at 832x480 |
+| Wan 2.2 TI2V 5B | 37 MP | 45 frames at 1280x704 |
+| HunyuanVideo 1.0 | 30 MP | 33 frames at 1280x720 |
+| HunyuanVideo 1.5 | 30 MP | 33 frames at 1280x720 |
+| LTX 2.5, diffusion decoder | 55 MP | 65 frames at 1280x704 |
+| LTX 2.3, and LTX 2.5's convolutional VAE | never | one Spark was as fast at every size measured |
+| MiniMax H3 | 121 MP | 124 frames at 1344x768 |
 
 **Which Python.** A VAE decode splits on Python 3.11, 3.12, 3.13 and 3.14 only,
 and on the same one of them on the driver and on every Worker host. The split
@@ -2740,12 +2760,13 @@ the decode takes as long as without the split.
 
 **What stays on the driver.** CogVideoX, whose tiles are not independent; an
 LTX VAE whose decode draws unseeded noise (timestep conditioning or injected
-noise), which has no reproducible reference; image VAEs of any class not in the table;
-a still at or under 1.2 MP, which decodes in about a second; a MiniMax H3
-still, which is one chunk; a VAE that came from a checkpoint rather than a VAE
-loader file, since no Worker can name its bytes; and every encode. On ComfyUI
-0.44.0 and later, so do the Sol-H3-VAE decoder, which decodes the whole clip
-in one pass, the p-h3-image VAE, which decodes one frame, and on 0.45.0 and
+noise), which has no reproducible reference; image VAEs of any class not in the
+table; a decode under its decoder's size in the table above, which includes
+every still of a usual size; a MiniMax H3 still, which is one chunk; a VAE that
+came from a checkpoint rather than a VAE loader file, since no Worker can name
+its bytes; and every encode. On ComfyUI 0.44.0 and later, so do the Sol-H3-VAE
+decoder, which decodes the whole clip in one pass, the p-h3-image VAE, which
+decodes one frame, and on 0.45.0 and
 later the MiniMax-H3-Image VAE, which decodes one frame too, and a VAE that went
 through the VAE Compute Dtype node with a dtype other than `default`: that
 node keeps the weights the loader built and changes only the compute dtype,
@@ -2862,8 +2883,11 @@ Each decode logs whether it split and gives the reason when it stayed local
   2026-11-03 a second split decode in the same session, with the VAE already
   on the sibling, took 36.7 s against 40.9 s for the first. All these times come
   from development builds without this release's checks of the code, the weights
-  and a test piece, which take time of their own. The split of this release has
-  not been timed against a decode on the driver alone yet.
+  and a test piece, which take time of their own. On 2026-12-27,
+  with these checks, a 362-frame MiniMax H3 decode took 71.3 s split against
+  118 s on one Spark
+  ([VALIDATION](VALIDATION.md#least-size-of-a-split-decode-2026-12-27) has the
+  other times).
 
 ## Model-adoption quant artifact catalog
 

@@ -30,7 +30,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from dgx_monarch import vae_decode_env, vae_decode_relief, vae_decode_remote, vae_decode_route
+from dgx_monarch import vae_decode_env, vae_decode_families, vae_decode_relief, vae_decode_remote, vae_decode_route
 from dgx_monarch.gate_artifacts import artifact_signature
 from dgx_monarch.vae_decode_families import DECODE, DECODE_TILED, classify
 from test_vae_decode_split_comfy import _handle, _Ranks, same_bytes
@@ -227,7 +227,8 @@ def test_the_latent_is_read_under_another_custom_nodes_plain_wrapper(comfy, vae_
     monkeypatch.setattr(vae_decode_route, "_open", recorded)
     (vae_folder / "wan_small.safetensors").write_bytes(vae_file.read_bytes())
     vae = load_vae("wan_small.safetensors")
-    # A still of 96x96 pixels: the split keeps it on the driver by the small-still rule.
+    # A still of 96x96 pixels, kept on the driver as a small decode: conftest.py sets the least sizes to 0.
+    monkeypatch.setitem(vae_decode_families.LEAST_MEGAPIXELS, "wan21", 1.0)
     still = torch.randn(1, 16, 1, 12, 12, generator=torch.Generator().manual_seed(9))
     caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
     with torch.inference_mode():
@@ -237,7 +238,7 @@ def test_the_latent_is_read_under_another_custom_nodes_plain_wrapper(comfy, vae_
         vae.decode_tiled(samples=still, **TILED)
     assert len(seen) == 4 and all(samples is still for samples in seen), [type(item) for item in seen]
     tiled = [line for line in not_split_lines(caplog) if "(wan21, VAE Decode (Tiled))" in line]
-    assert len(tiled) == 2 and all("stills at or under 1.2 MP" in line for line in tiled), tiled
+    assert len(tiled) == 2 and all("this decode is small and one Spark is as fast" in line for line in tiled), tiled
 
 
 def test_a_driver_vae_on_the_cpu_keeps_the_whole_decode(comfy, vae_file, vae_folder, wrappers, armed, monkeypatch, caplog):

@@ -21,7 +21,7 @@ from . import driver_exit
 from . import vae_decode_h3_tiles as h3_tiles
 from .log import get_logger
 from .vae_decode_code import NoCensus
-from .vae_decode_families import DECODE, DECODE_TILED, H3_CHUNK, MULTIDIM, Family, classify, small_still
+from .vae_decode_families import DECODE, DECODE_TILED, H3_CHUNK, MULTIDIM, Family, classify, too_small
 from .vae_decode_flags import sized_by_free_memory
 from .vae_decode_piece import Changed, DecoderState
 from .vae_decode_pumps import kept, pumps, unit_board, unit_wait_s
@@ -75,7 +75,7 @@ def arm(handle: Any, config_path: str | None = None) -> None:
                             "the driver: %s", KNOB, why)
             elif previous is None:
                 log.info("Worker-assisted VAE decode is on ([worker_args] %s = \"auto\"): stock VAE "
-                         "decodes split over the Workers where the family allows (docs/MODELS.md)", KNOB)
+                         "decodes split over the Workers where the VAE and the size allow (docs/MODELS.md)", KNOB)
         elif previous is not None:
             log.info("Worker-assisted VAE decode is off ([worker_args] %s); decodes stay on the driver", KNOB)
     except Exception as exc:
@@ -218,11 +218,10 @@ def _open(vae: Any, samples: Any, entry: str) -> _Route | None:
     if family is not None and entry not in family.entries:
         reason = ("VAE Decode runs the whole latent through the model at once on this family, a "
                   "different result from the tiled decode; use VAE Decode (Tiled) to split it")
-    elif family is not None and (pixels := small_still(vae, samples)) is not None:
-        reason = (f"a {pixels / 1e6:.2f} MP still decodes in about a second here; stills at or "
-                  "under 1.2 MP keep the one-host decode")
     elif family is not None and family.kind == H3_CHUNK and _frames(samples) == 1:
         reason = "a MiniMax H3 still is one temporal chunk, so there is nothing to split"
+    elif family is not None and (small := too_small(family, vae, samples)):
+        reason = small
     elif family is not None and (device := _decode_device(vae) or "cuda") != "cuda":
         reason = (f"this driver decodes this VAE on the {device.upper()} (ComfyUI's --cpu-vae or --cpu), "
                   "and a Worker decodes on its GPU, a different result")
