@@ -454,19 +454,73 @@ def test_two_live_loaders_of_one_slot_are_one_question_and_the_honest_reply_stan
 
 
 def test_the_arena_is_measured_from_the_first_load_and_never_moves(tmp_path):
-    status = tmp_path / "status"
+    status, rollup = tmp_path / "status", tmp_path / "smaps_rollup"
+    rollup.write_text("Rss:  40000000 kB\nLazyFree:  0 kB\n")
     status.write_text("Name:\tpython\nRssAnon:\t 4194304 kB\n")
-    assert actor_footprint.arena_bytes(str(status)) == 0      # no floor yet
+    assert actor_footprint.arena_bytes(str(status), str(rollup)) == 0      # no floor yet
     actor_footprint.note_first_load(str(status))
     status.write_text("RssAnon:\t 39845888 kB\n")             # 38 GiB now
     actor_footprint.note_first_load(str(status))              # a later load: no move
-    assert actor_footprint.arena_bytes(str(status)) == 34 * _GIB
+    assert actor_footprint.arena_bytes(str(status), str(rollup)) == 34 * _GIB
     status.write_text("no such line\n")
-    assert actor_footprint.arena_bytes(str(status)) == 0
+    assert actor_footprint.arena_bytes(str(status), str(rollup)) == 0
     actor_footprint.forget()
     actor_footprint.note_first_load(str(tmp_path / "missing"))
     status.write_text("RssAnon:\t 39845888 kB\n")
-    assert actor_footprint.arena_bytes(str(status)) == 0      # an unread floor stays unread
+    assert actor_footprint.arena_bytes(str(status), str(rollup)) == 0      # an unread floor stays unread
+
+
+def _held(tmp_path, *, anon_gib: float, freed_gib: float | None) -> int:
+    """arena_bytes of an actor that began with 0.5 GiB, from files as the kernel writes them."""
+    status, rollup = tmp_path / "status", tmp_path / "smaps_rollup"
+    actor_footprint.forget()
+    status.write_text(f"RssAnon:\t{2 ** 19:>9} kB\nRssFile:\t        8 kB\n")
+    actor_footprint.note_first_load(str(status))
+    status.write_text(f"RssAnon:\t{int(anon_gib * 2 ** 20):>9} kB\nRssFile:\t        8 kB\n")
+    row = "" if freed_gib is None else f"LazyFree:       {int(freed_gib * 2 ** 20):>8} kB\n"
+    rollup.write_text("00400000-ffffffffffff ---p 00000000 00:00 0    [rollup]\n"
+                      f"Rss:            {int(anon_gib * 2 ** 20):>8} kB\n{row}AnonHugePages:         0 kB\n")
+    return actor_footprint.arena_bytes(str(status), str(rollup))
+
+
+def test_pages_the_actor_already_gave_back_are_no_part_of_the_arena(tmp_path):
+    """RssAnon keeps a lazily freed page until the kernel takes it, though MemAvailable has it already."""
+    assert _held(tmp_path, anon_gib=17.5, freed_gib=0) == 17 * _GIB
+    assert _held(tmp_path, anon_gib=17.5, freed_gib=15) == 2 * _GIB
+    assert _held(tmp_path, anon_gib=17.5, freed_gib=17.25) == 0  # some of the floor's own are among them
+    # No such row, or no such file: nothing is known to come back.
+    assert _held(tmp_path, anon_gib=17.5, freed_gib=None) == 0
+    assert actor_footprint.arena_bytes(str(tmp_path / "status"), str(tmp_path / "missing")) == 0
+
+
+def test_the_slow_reading_is_left_out_within_the_margin(tmp_path, monkeypatch):
+    """For the rollup the kernel walks each mapped page. A clear and a reset must beat 2 GiB in any case."""
+    assert old_model.CLEAR_MARGIN_BYTES == actor_footprint.RESET_MARGIN_BYTES == 2 * _GIB
+    monkeypatch.setattr(actor_footprint, "lazily_freed_bytes",
+                        lambda *_a: pytest.fail("a figure within the margin read the rollup"))
+    assert _held(tmp_path, anon_gib=2.5, freed_gib=1) == 2 * _GIB
+    assert _held(tmp_path, anon_gib=0.25, freed_gib=0) == 0
+
+
+def test_no_card_and_no_sentence_promises_pages_the_actor_already_gave_back(tmp_path, monkeypatch):
+    """A slab resident is credited the arena alone, so here the arena decides."""
+    slab = _stock("refuse", size_gib=9.5, avail_gib=20.6, word="slab", resident_gib=9.5)
+    short = slab.measured["required_bytes"] - slab.measured["mem_available_bytes"]
+    assert 0 < short < 9.5 * _GIB
+    kept = _held(tmp_path, anon_gib=17.5, freed_gib=2)
+    with pytest.raises(old_model.OldModelRefusal):
+        decide([_answer(0, replace(slab, arena_bytes=kept)), _fits(1, box_names.SIBLING)], 2)
+    given_back = _held(tmp_path, anon_gib=17.5, freed_gib=16)
+    with pytest.raises(FleetCapacityError) as raised:
+        decide([_answer(0, replace(slab, arena_bytes=given_back)), _fits(1, box_names.SIBLING)], 2)
+    assert not isinstance(raised.value, old_model.OldModelRefusal)
+
+    # The Worker's own refusal, from the same two files.
+    read, files = actor_footprint.arena_bytes, (str(tmp_path / "status"), str(tmp_path / "smaps_rollup"))
+    monkeypatch.setattr(actor_footprint, "arena_bytes", lambda *_a: read(*files))
+    assert actor_footprint.ladder_clause(30 * _GIB, 25 * _GIB) == ""
+    assert _held(tmp_path, anon_gib=17.5, freed_gib=2) == 15 * _GIB
+    assert "still holds about 15.0 GiB" in actor_footprint.ladder_clause(30 * _GIB, 25 * _GIB)
 
 
 def test_the_floor_is_taken_before_the_first_load_drops_or_places_anything():

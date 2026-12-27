@@ -5600,7 +5600,12 @@ is still loaded on the head". The driver then works out what a clear of the
 attached mesh, the same teardown as Reset attached mesh, gives back on each
 short box: the file bytes of each stock resident, whose GPU copy an in-process
 drop returned on 2026-11-04, plus the actor's anonymous memory above what it
-held at its first load (`actor/actor_footprint.py`). A load cast to another
+held at its first load (`actor/actor_footprint.py`). Pages that the actor has
+given back but the kernel has not taken yet are left out: `RssAnon` still counts
+them, and MemAvailable has them already. Their size is `LazyFree` in
+`/proc/self/smaps_rollup`, which is read only when the figure is above the 2 GiB
+that a clear must beat anyway, because the kernel walks every mapped page for
+it. A load cast to another
 weight dtype is credited a lower bound of the copy its cast built (below):
 on 2026-11-05 the store's drop of a 26.6 GiB bf16-cast Wan 2.2 DiT raised the
 head from 58.7 to 88.5 GiB, and from 57.9 to 88.5 GiB on a warm re-queue. Where
