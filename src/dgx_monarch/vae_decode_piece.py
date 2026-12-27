@@ -25,6 +25,7 @@ from typing import Any, NamedTuple
 
 from . import vae_decode_h3_tiles as h3_tiles
 from .vae_decode_families import H3_CHUNK
+from .vae_decode_host_memory import in_host_memory, pretouched_cpu
 from .vae_decode_schedule import PlainDecline, ReplyCheck, Send, UnitBoard, Wait, _summary
 
 # About one square of 128 pixels and three latent frames, never more than a real unit. LTX's attention
@@ -85,7 +86,7 @@ def _row(held: Any) -> Any:
 
 def _hosted(held: Any) -> Any:
     """``held`` in host memory. It allocates nothing on the GPU, which may be full when a decoder is compared."""
-    return _row(held).cpu().as_strided(held.shape, held.stride())
+    return in_host_memory(_row(held)).as_strided(held.shape, held.stride())
 
 
 class Difference(NamedTuple):
@@ -132,7 +133,7 @@ class DecoderState:
         try:
             self._was[id(held)] = held.detach()
             if kind == "buffer":
-                self._values[id(held)] = _row(held.detach()).cpu().clone()
+                self._values[id(held)] = in_host_memory(_row(held.detach())).clone()
         except Exception:
             return False
         return self._moved(held, held) is None
@@ -230,8 +231,6 @@ def decode_here(vae: Any, kind: str, latent: Any) -> Any:
 
     ``Changed`` when the decoder does not stay as it was. The next decode starts from what it was before in any case.
     """
-    from .vae_decode_plan import pretouched_cpu
-
     fsm = vae.first_stage_model
     with random_state_kept(vae.device), decoder_kept(fsm, "the test piece"):
         placed = latent.to(vae.device)

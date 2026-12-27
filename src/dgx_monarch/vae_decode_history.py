@@ -19,6 +19,7 @@ from .vae_decode_code import _BUILTIN, _METADATA, _PLAIN, NoCensus, _outside, _R
 from .vae_decode_declarations import enum_descriptor_items, safe_enum_class, safe_enum_state
 from .vae_decode_graph import Graph, Settings, active_constructors
 from .vae_decode_instance import attributes
+from .vae_decode_instructions import instructions_of
 from .vae_decode_outside import cached, naming, refuse
 from .vae_decode_reads import _nested, bound, global_reads, is_type, reviewed_use, top
 from .vae_decode_state import _arguments, _selection, captures, global_writes, is_real_external_module, table_use
@@ -144,7 +145,7 @@ def _entry_reads(fn: types.FunctionType, buffers: set[str]) -> None:
     for code in _nested(fn.__code__):
         if {"vars", "__dict__"}.intersection(code.co_names):
             raise NoCensus("a decoder operation accesses mutable attribute storage")
-        ops = list(dis.get_instructions(code))
+        ops = list(instructions_of(code))
         for index, op in enumerate(ops):
             if op.opname in ("STORE_ATTR", "DELETE_ATTR"):
                 raise NoCensus("a decoder operation may change attributes between units")
@@ -185,7 +186,7 @@ def _deletions(fn: types.FunctionType, code: types.CodeType, tracked: set[str]) 
     # key and the positional two-argument call. CPython 3.11 also emits
     # PRECALL. Entry at the first instruction is safe, for example after a
     # loop. Entry after it could instead supply a different value or key.
-    ops = list(dis.get_instructions(code))
+    ops = list(instructions_of(code))
     handlers = getattr(dis.Bytecode(code), "exception_entries", None)
     if handlers is None:
         raise NoCensus("the decoder's exception targets cannot be read")
@@ -230,7 +231,7 @@ def _check_settings_uses(
                 watched = settings.names if writes else settings.containers.keys()
                 if _lookup_strings(fn, code).intersection(watched):
                     raise NoCensus("the decoder inspects instance settings dynamically")
-            ops = list(dis.get_instructions(code))
+            ops = list(instructions_of(code))
             if any(op.opname.startswith("MATCH_") for op in ops):
                 raise NoCensus("the decoder inspects instance settings via pattern matching")
             if not names:

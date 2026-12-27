@@ -34,6 +34,7 @@ from dgx_monarch.vae_decode_census import census
 from dgx_monarch.vae_decode_code import NoCensus
 from dgx_monarch.vae_decode_compare import differences
 from dgx_monarch.vae_decode_env import mismatches
+from dgx_monarch.vae_decode_families import megapixels
 from dgx_monarch.vae_decode_process import _as_in_file, _own_release, process_state
 from dgx_monarch.vae_decode_reads import loaded_root
 from dgx_monarch.vae_decode_schedule import UnitBoard
@@ -117,6 +118,8 @@ def _splits(comfy, vae, entry, latent, options, decodes=2):
     """Decode on one host, then split; the second time finds what the first one left behind."""
     expected = getattr(comfy.sd.VAE, entry).__wrapped__(vae, latent, **options)
     assert expected.isfinite().all() and expected.std() > 0
+    # The size that decides whether a decode splits is the size of the picture that ComfyUI returns.
+    assert megapixels(vae, latent) == expected.shape[:-1].numel() / 1e6
     for _decode in range(decodes):
         image = getattr(vae, entry)(latent, **options)
         record = vae_decode_telemetry.last()

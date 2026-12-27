@@ -468,6 +468,27 @@ def test_the_pool_counts_this_accounts_processes_alone_where_all_can_be_read(mon
     assert opened == [f"/proc/{pid}/smaps" for pid, uid in owner.items() if uid == os.geteuid()]
 
 
+@pytest.mark.parametrize(("mappings", "figure"), [
+    ([("0", 9, 3)], 6), ([("0", 9, 6)], 0), ([("0", 4, 0)], 4), ([("0", 9, 3), ("0", 5, 0), ("0", 5, 2)], 11),
+    ([("7 /weights", 9, 3), ("0", 5, 0)], 5), ([("0", 5, 0), ("7 /weights", 9, 3)], 5),
+], ids=["part of it is given back", "under 4 GiB is left", "just 4 GiB", "three mappings", "a file first", "a file last"])
+def test_the_pool_leaves_out_the_pages_a_process_has_given_back(monkeypatch, mappings, figure):
+    """``mappings``: the end of the first line, then ``Rss`` and ``LazyFree`` in GiB, in the kernel's order."""
+    import contextlib
+    import os
+
+    from dgx_monarch import telemetry_pool
+
+    lines = [line for end, rss, lazy in mappings for line in (
+        f"7f0000-7f1000 rw-p 00000000 00:00 {end}\n", f"Rss: {rss * 2**20} kB\n", f"Anonymous: {rss * 2**20} kB\n",
+        f"LazyFree: {lazy * 2**20} kB\n", "VmFlags: rd wr mr mw me ac\n")]
+    monkeypatch.setattr(telemetry_pool, "process_owner", lambda _pid: os.geteuid())
+    monkeypatch.setattr(telemetry_pool.subprocess, "run",
+                        lambda *_a, **_k: types.SimpleNamespace(stdout="101\n", returncode=0))
+    monkeypatch.setattr("builtins.open", lambda *_a, **_k: contextlib.nullcontext(iter(lines)))
+    assert telemetry_pool.scan_retained_pool_kb(float("inf")) == figure * 2**20
+
+
 def test_the_owner_of_a_process_whose_files_the_kernel_gives_to_root_is_its_account():
     """An own process whose map this account may not read must fail the scan, not drop out of it unseen."""
     import os

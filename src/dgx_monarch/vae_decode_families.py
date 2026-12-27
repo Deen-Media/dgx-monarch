@@ -18,18 +18,21 @@ Left out on purpose: CogVideoX tiles frames inside its spatial loop, so its
 tiles are not independent; an LTX VAE whose decode draws unseeded noise
 (timestep conditioning or injected noise) has no reproducible reference;
 image VAEs of any other class and every unknown class run the reference
-decode (Qwen Image's VAE is a Wan 2.1 VAE, so its larger stills split). So do two
+decode. So does a decode under its decoder's size in ``LEAST_MEGAPIXELS``, which
+one GPU finishes as fast: every usual still, those of Qwen Image's VAE (a Wan 2.1
+VAE) among them, and LTX's convolution decoder at any size. So do two
 MiniMax H3 decoders in ComfyUI 0.44.0 or newer: the Sol-H3-VAE decoder
 (``noncausal``) decodes the whole clip in one pass, with no temporal chunk for
 a Worker, and the p-h3-image VAE (``PH3ImageVAE``) decodes one frame, as does
 the MiniMax-H3-Image VAE (``MiniMaxH3ImageVAE``) of ComfyUI 0.45.0 or newer, which
 ComfyUI's loader flags ``not_video``. So does a MiniMax H3 VAE object on which
-another extension replaced ``decode_temporal`` or ``_adaptive_decode``: the
-split stands in for both on the object and calls the class's own, so it would
-decode past the replacement, and no Worker holds it.
+another extension replaced ``decode_temporal``, ``_adaptive_decode`` or
+``_finalize_pixels``: the split stands in for them on the object and calls the
+class's own, so it would decode past the replacement, and no Worker holds it.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -37,9 +40,18 @@ H3_CHUNK = "h3_chunk"
 MULTIDIM = "multidim"
 DECODE = "decode"  # VAEDecode
 DECODE_TILED = "decode_tiled"  # VAEDecodeTiled
-# Stills at or under this many output pixels decode in about a second on
-# one GB10; a split would add a transfer and buy nothing (issue #93).
-STILL_SPLIT_MIN_PIXELS = 1_200_000
+# From how many megapixels on, all frames together, a decode splits. Under it one Spark is as fast,
+# with the checks before the first split of a session counted in, so "auto" should make no decode slower.
+# docs/MODELS.md has the same figures, docs/VALIDATION.md the measurements behind them.
+LEAST_MEGAPIXELS = {
+    "wan21": 24.0,
+    "wan22": 37.0,
+    "hunyuan_video": 30.0,
+    "hunyuan_video15": 30.0,
+    "ltx": 55.0,  # the diffusion decoder of LTX 2.5
+    "ltx_conv": math.inf,  # LTX 2.3 and LTX 2.5's convolution decoder: no measured size gained
+    "minimax_h3": 121.0,
+}
 
 
 @dataclass(frozen=True)
@@ -53,16 +65,17 @@ class Family:
 
 _H3 = Family("minimax_h3", H3_CHUNK, frozenset({DECODE, DECODE_TILED}))
 _TILED = frozenset({DECODE_TILED})
+_LTX_CONV = "comfy.ldm.lightricks.vae.causal_video_autoencoder.VideoVAE"
 _CLASSES = {
     "comfy.ldm.wan.vae.WanVAE": "wan21",
     "comfy.ldm.wan.vae2_2.WanVAE": "wan22",
-    "comfy.ldm.lightricks.vae.causal_video_autoencoder.VideoVAE": "ltx",
+    _LTX_CONV: "ltx",
     "comfy.ldm.lightricks.vae.na_diffusion_decoder.CausalDiffusionVAE": "ltx",
 }
 _HUNYUAN15_DECODER = "comfy.ldm.hunyuan_video.vae_refiner.Decoder"
 _H3_CLASS = "comfy.ldm.minimax.vae.MiniMaxH3VideoVAE"
-# The two methods the split stands in for on a MiniMax H3 VAE object (vae_decode_route.py).
-_H3_SHADOWED = ("decode_temporal", "_adaptive_decode")
+# The methods the split stands in for on a MiniMax H3 VAE object (vae_decode_route.py, vae_decode_h3_tiles.py).
+_H3_SHADOWED = ("decode_temporal", "_adaptive_decode", "_finalize_pixels")
 _SUPPORTED = ("MiniMax H3, Wan 2.1 and 2.2, HunyuanVideo 1.0 and 1.5 and LTX video VAEs "
               "split (docs/MODELS.md)")
 
@@ -127,7 +140,7 @@ def classify(vae: Any) -> tuple[Family | None, str]:
     family = _CLASSES.get(name)
     if family == "wan22" and _formula(vae) != (4, 16, 16):
         family = None
-    if name.endswith("causal_video_autoencoder.VideoVAE") and (
+    if name == _LTX_CONV and (
             getattr(fsm, "timestep_conditioning", False)
             or any(getattr(module, "inject_noise", False) for module in fsm.modules())):
         return None, ("this LTX VAE's decode draws unseeded noise, so no two decodes match "
@@ -147,14 +160,28 @@ def classify(vae: Any) -> tuple[Family | None, str]:
     return Family(family, MULTIDIM, _TILED), ""
 
 
-def small_still(vae: Any, samples: Any) -> int | None:
-    """The output pixel count of a still at or under the split floor, else None."""
+def megapixels(vae: Any, samples: Any) -> float:
+    """The size of what this latent decodes to, all frames of all clips together."""
     shape = tuple(int(n) for n in getattr(samples, "shape", ()))
-    if len(shape) < 4 or (len(shape) == 5 and shape[2] > 1):
-        return None
+    if len(shape) < 4:
+        return 0.0
+    frames, ratio = shape[2] if len(shape) == 5 else 1, 8
     try:
         ratio = int(vae.spacial_compression_decode())
-    except Exception:
-        ratio = 8
-    pixels = shape[-2] * shape[-1] * ratio * ratio
-    return pixels if pixels <= STILL_SPLIT_MIN_PIXELS else None
+        frames = int(vae.upscale_ratio[0](frames)) if len(shape) == 5 else 1
+    except Exception:  # a VAE that does not say: at least this large
+        pass
+    return shape[0] * frames * shape[-2] * shape[-1] * ratio * ratio / 1e6
+
+
+def too_small(family: Family, vae: Any, samples: Any) -> str:
+    """Why one GPU is as fast for this decode, or "" for one that is large enough to split."""
+    conv = _qualified(type(getattr(vae, "first_stage_model", None))) == _LTX_CONV
+    least = LEAST_MEGAPIXELS.get("ltx_conv" if conv else family.name, 0.0)
+    if (size := megapixels(vae, samples)) >= least:
+        return ""
+    if least == math.inf:
+        return "one Spark decodes with this LTX VAE as fast as two do, at every size that was measured"
+    shown = math.floor(size * 10) / 10  # rounded down: a size just under the least must not read as the least
+    return (f"this decode is small and one Spark is as fast: it is {shown:.1f} MP, all frames together, "
+            f"and a decode with this VAE splits from {least:g} MP on")

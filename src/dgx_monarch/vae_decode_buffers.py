@@ -14,7 +14,8 @@ from .vae_decode_capacity import eval_taint_call
 from .vae_decode_code import NoCensus
 from .vae_decode_comprehension import comprehension_cells, is_comprehension
 from .vae_decode_declarations import is_inplace_attr, is_native_tensor_mutator
-from .vae_decode_instructions import MADE_A_CLASS, step
+from .vae_decode_host_memory import in_host_memory
+from .vae_decode_instructions import MADE_A_CLASS, instructions_of, step
 from .vae_decode_operators import TEXT, operator_calls
 from .vae_decode_stock import buffer_fits as _fits
 from .vae_decode_stock import buffer_index, callable_slot_name, eval_attr_load
@@ -39,7 +40,8 @@ _CHUNK, _TOTAL, _COUNT = 64 * 1024, 2 * 1024 * 1024, 256
 def _read(tensor: Any, size: int) -> bytes:
     import torch
 
-    raw = tensor.detach().clone(memory_format=torch.contiguous_format).reshape(-1).view(torch.uint8).cpu().numpy().tobytes()
+    held = tensor.detach().clone(memory_format=torch.contiguous_format).reshape(-1).view(torch.uint8)
+    raw = in_host_memory(held).numpy().tobytes()
     if len(raw) != size:
         raise NoCensus("a decoder buffer did not yield the expected number of bytes")
     return raw
@@ -259,7 +261,7 @@ def _trace_taint(
                 iterated = stk.pop()
                 stk.pop()
                 b_mut, b_to, b_ret, b_sto, b_ret_c = _trace_taint(
-                    body, list(dis.get_instructions(body)), sources, container_sources=container_sources, known_py=known_py,
+                    body, list(instructions_of(body)), sources, container_sources=container_sources, known_py=known_py,
                     param_escapers=param_escapers, param_c_escapers=param_c_escapers, param_storers=param_storers,
                     anon_storers=anon_storers, bound_methods=bound_methods, inst_methods=inst_methods, bound_globals=bound_globals,
                     self_local=self_local if self_local in body.co_freevars else None, safe_output_ids=safe_output_ids,

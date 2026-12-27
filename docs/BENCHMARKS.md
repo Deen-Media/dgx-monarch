@@ -939,6 +939,11 @@ seconds:
 |---|--:|--:|--:|--:|
 | Pair, 5 s, 124 frames, exact, pruned INT8 | 77 | 39.3 | 570.1 / 530.1 | 452.5 / 452.3 |
 
+This release gains less: on 2026-12-27, with torch's attention and the checks
+that a split now makes, 124 frames at 1344x768 took 34.9 s split against 40.4 s
+on one Spark in the first decode of a session, and 31.9 s against 37.7 s in the
+second ([VALIDATION](VALIDATION.md#least-size-of-a-split-decode-2026-12-27)).
+
 Two readings give the driver-alone decode. Execution fell by 37.7 s at equal
 sampling, and 37.7 s added to the split's 39.3 s makes 77 s. On the head's
 1 Hz memory trace, the driver's GPU memory rose as the decode began and fell
@@ -953,11 +958,11 @@ the development builds `746a229` and `4b71822` with `--use-sage-attention`.
 The release decodes MiniMax H3 video on the driver alone under that flag, so
 the split needs a driver started without it.
 The hardware compares and these timings ran on development builds from
-2026-10-31 to 2026-12-08 (LTX 2.3 and LTX 2.5's convolutional VAE are
-unchecked). The split of this release has been compared on the CPU only and has
-not been timed against a decode on the driver alone yet. On 2026-12-08, with
-torch's attention, the 124 frames of MiniMax H3 at 1344x768 split in 33.7 s on
-build `30937bf`.
+2026-10-31 to 2026-12-08. The split of this release has been compared on the CPU
+only. The decode times of ten VAE files on 2026-12-27, split and on one Spark,
+are in [VALIDATION](VALIDATION.md#least-size-of-a-split-decode-2026-12-27). On
+2026-12-08, with torch's attention, the 124 frames of MiniMax H3 at 1344x768
+split in 33.7 s on build `30937bf`.
 
 <a id="the-fsdp-round-capacity-path-not-speed"></a>
 

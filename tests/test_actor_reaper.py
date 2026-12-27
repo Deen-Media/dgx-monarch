@@ -9,14 +9,16 @@ procfs contents.
 from __future__ import annotations
 
 import errno
+import io
 import json
 import os
 import signal
+import types
 from pathlib import Path
 
 import pytest
 
-from dgx_monarch import worker_proc_id
+from dgx_monarch import telemetry_pool, worker_proc_id
 from dgx_monarch.cli import actor_ledger, actor_reaper
 from dgx_monarch.cli import proc_identity as pi
 
@@ -523,6 +525,25 @@ def test_pool_gib_sees_slab_residency_in_a_memfd_mapping(tmp_path):
     (root / "100" / "smaps_rollup").write_text(
         f"Rss:{59 * 2**20:>20} kB\nAnonymous:{9 * 2**20:>15} kB\n")
     assert pi.pool_gib(100, str(root)) == 50.0
+
+
+@pytest.mark.parametrize(("lazy_gib", "pool"), [(0, 6.0), (1, 5.0), (5, 0.0)])
+def test_the_sweep_and_the_panel_give_one_figure_for_a_pool_given_back_in_part(tmp_path, monkeypatch, lazy_gib, pool):
+    """A page given back stays in Rss until the kernel takes it. Neither figure may count it."""
+    root = make_proc_root(tmp_path)
+    make_proc(root, 100, anon_gib=6.0)
+    smaps = root / "100" / "smaps"
+    smaps.write_text("7f0000000000-7f0180000000 rw-p 00000000 00:00 0\n"
+                     f"Rss:{6 * 2**20:>20} kB\nAnonymous:{6 * 2**20:>14} kB\nLazyFree:{lazy_gib * 2**20:>15} kB\n"
+                     "7f1000000000-7f1000001000 r--p 00000000 103:02 77 /usr/lib/libc.so.6\n"
+                     f"Rss:{4:>20} kB\nLazyFree:{0:>15} kB\n")
+    text = smaps.read_text()
+    assert pi.pool_gib(100, str(root)) == pool
+    monkeypatch.setattr(telemetry_pool, "process_owner", lambda _pid: os.geteuid())
+    monkeypatch.setattr(telemetry_pool.subprocess, "run",
+                        lambda *_a, **_k: types.SimpleNamespace(stdout="100\n", returncode=0))
+    monkeypatch.setattr("builtins.open", lambda *_a, **_k: io.StringIO(text))
+    assert telemetry_pool.scan_retained_pool_kb(float("inf")) == pool * 2**20
 
 
 def test_missing_smaps_yields_zero_and_never_raises(tmp_path):

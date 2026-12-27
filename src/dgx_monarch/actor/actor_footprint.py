@@ -8,13 +8,16 @@ that allocated returns at once and the arena is mostly what other threads'
 frees kept). The arena
 is this process's anonymous memory now, less what it held at its first load,
 before any weight was placed: this box's own floor for a fresh actor, which the
-fresh actor a clear brings up pays again.
+fresh actor a clear brings up pays again. Pages that the actor has given back
+but the kernel has not taken yet (``LazyFree``) are left out: the process still
+counts them, but MemAvailable has them already, so an exit would not add them.
 
 The three advisory quote fields live here too. Older Workers may omit them.
 When present, a resident name also identifies the copy a price reuses or
 credits. A malformed name cannot stand in for a missing reading.
 
-Reads ``/proc/self/status`` only: no torch, no CUDA, no lock beyond its own.
+Reads ``/proc/self/status`` and ``/proc/self/smaps_rollup``: no torch, no CUDA,
+no lock beyond its own.
 """
 from __future__ import annotations
 
@@ -22,6 +25,7 @@ import threading
 from typing import Any
 
 STATUS_PATH = "/proc/self/status"
+ROLLUP_PATH = "/proc/self/smaps_rollup"
 _KIB = 1024
 # What a fresh actor takes back on its first load (lazy imports, kernel
 # caches); old_model.CLEAR_MARGIN_BYTES is the driver's copy of this figure.
@@ -38,16 +42,26 @@ _FRESH: dict[str, int | None] = {}
 _LOCK = threading.Lock()
 
 
-def anonymous_bytes(path: str = STATUS_PATH) -> int | None:
-    """This process's anonymous resident memory (``RssAnon``), or None."""
+def _row(path: str, name: str) -> int | None:
+    """The row ``name`` of a /proc file in bytes, or None."""
     try:
         with open(path) as handle:
             for line in handle:
-                if line.startswith("RssAnon:"):
+                if line.startswith(name + ":"):
                     return int(line.split()[1]) * _KIB
     except (OSError, ValueError, IndexError):
         return None
     return None
+
+
+def anonymous_bytes(path: str = STATUS_PATH) -> int | None:
+    """This process's anonymous resident memory (``RssAnon``), or None."""
+    return _row(path, "RssAnon")
+
+
+def lazily_freed_bytes(path: str = ROLLUP_PATH) -> int | None:
+    """The part of ``RssAnon`` that this process gave back and the kernel has not taken yet, or None."""
+    return _row(path, "LazyFree")
 
 
 def note_first_load(path: str = STATUS_PATH) -> None:
@@ -57,14 +71,31 @@ def note_first_load(path: str = STATUS_PATH) -> None:
             _FRESH["floor"] = anonymous_bytes(path)
 
 
-def arena_bytes(path: str = STATUS_PATH) -> int:
-    """Anonymous memory above the fresh floor, or 0 when either reading is missing."""
+def _above_floor(path: str = STATUS_PATH) -> int:
+    """Anonymous memory above the fresh floor, or 0 when a reading is missing."""
     with _LOCK:
         floor = _FRESH.get("floor")
-    if floor is None:
-        return 0
-    now = anonymous_bytes(path)
-    return 0 if now is None else max(now - floor, 0)
+    now = None if floor is None else anonymous_bytes(path)
+    return 0 if floor is None or now is None else max(now - floor, 0)
+
+
+def arena_bytes(path: str = STATUS_PATH, rollup: str = ROLLUP_PATH) -> int:
+    """Anonymous memory above the fresh floor that a reset would give back, or 0 when a reading is missing."""
+    held = _above_floor(path)
+    freed = lazily_freed_bytes(rollup) if held else None
+    return 0 if freed is None else max(held - freed, 0)
+
+
+def arena_alone_bytes() -> int:
+    """``arena_bytes`` for a price where a clear gives back nothing beside it, or 0 when it is within the margin.
+
+    A clear must beat the margin, so with one rank on the box such an arena
+    decides nothing. ``old_model`` adds the arenas of ranks that share a box, so
+    two of them may miss an offer. The rollup is then not read: for it the kernel
+    walks every page that the process maps, a slab's too, so the time grows with
+    its memory.
+    """
+    return 0 if 0 < _above_floor() <= RESET_MARGIN_BYTES else arena_bytes()
 
 
 def ladder_clause(required: int, available: int | None) -> str:

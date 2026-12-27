@@ -84,13 +84,13 @@ def assert_lora_quant_supported(family: str | None, quant_kind: str | None,
             "says which it is. This family's INT8 file with a LoRA rendered far from stock "
             "ComfyUI on the cluster on 2026-10-21, and no render has measured a ConvRot W4A4 "
             "file with one, so this release refuses the pair on every topology before any "
-            "weight moves, mode=local on one GPU included.")
+            "bake, mode=local on one GPU included.")
     elif quant_kind in LORA_UNMEASURED_QUANTS.get(family or "", ()):
         why = (
             f"{family}: no render has measured a LoRA ({names}) on a {str(quant_kind).upper()} "
             "file of this family. Its INT8 file with a LoRA rendered far from stock ComfyUI on "
             "the cluster on 2026-10-21, and nothing shows this kind does better, so this "
-            "release refuses the pair on every topology before any weight moves, mode=local on "
+            "release refuses the pair on every topology before any bake, mode=local on "
             "one GPU included, until a render measures it.")
     else:
         why = (
@@ -100,7 +100,7 @@ def assert_lora_quant_supported(family: str | None, quant_kind: str | None,
             "off rendered the Kromoss INT8 file with its DMD2 LoRA as far from its own default. "
             "The Workers now bake stock's cast-time weight instead (#145), which no hardware run "
             "has measured on this file yet, so this release still refuses the pair on every "
-            "topology before any weight moves, mode=local on one GPU included.")
+            "topology before any bake, mode=local on one GPU included.")
     # One raise for the three texts, each ending in the same remedy, bound at module
     # level so the class rule in tests/test_refusal_classes.py reads it.
     raise UnsupportedModelError(refusal(

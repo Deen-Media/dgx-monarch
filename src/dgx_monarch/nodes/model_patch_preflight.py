@@ -4,9 +4,12 @@ quantization kind a family has not measured on a sharded layout, for MOSS-Image 
 images and text attention bias, and for UltraTex view conditioning and an attention mask on
 the Flux family.
 
-Each runs once per render from nodes/render_submit.py, after the topology
-resolves and before any Worker call, so a refusal costs no dispatch. Each fails
-open where it cannot read its facts: the Worker belts (actor/guidance_render.py,
+Each runs from nodes/render_submit.py once the topology is resolved, before the
+render is sent. Those that take no topology also run before the first-use check,
+which can load the model on every Worker (attention_waiver_preflight.py). The
+others wait: the fleet's size, and so the topology, can change until then. A
+fixed layout can load the model in the loader node, before them all.
+Each fails open where it cannot read its facts: the Worker belts (actor/guidance_render.py,
 actor/context_windows_render.py, actor/model_sampling_render.py) still guard
 Skip Layer Guidance, the context windows and the H3 shift, the shift guard refuses only a config that
 says multiplier 1.0 outright, the model store refuses a LoRA on a refused
@@ -34,20 +37,27 @@ log = get_logger(__name__)
 
 
 def preflight_model_patches(model: Any, topo: Any, request: Mapping[str, Any]) -> None:
-    """The one driver entry: the skip and mask checks, then the shift, LoRA and sharded-kind checks on every model."""
+    """The one driver entry as the render is sent: the checks that take the topology, and those that take none."""
+    from . import auto_streams
+
     preflight_skip_layer_guidance(model, topo, request)
     preflight_effective_mask(model, topo, request)
+    preflight_without_topology(model, request)
+    preflight_sharded_quant(model, topo, request.get("uncond_model"))
+    auto_streams.preflight_explicit_ulysses_dual_heads(model, topo, request)
+
+
+def preflight_without_topology(model: Any, request: Mapping[str, Any], warn: bool = True) -> None:
+    """The checks that take no topology, on every model. They only read and raise; ``warn`` off keeps them silent."""
+    from . import cogvideo_sampling
+
     preflight_context_windows(model, request)
     preflight_shift_node(model)
     uncond = request.get("uncond_model")
     if uncond is not None:
         preflight_shift_node(uncond)
-    from . import auto_streams, cogvideo_sampling
-
-    cogvideo_sampling.preflight_unit_input(model, request.get("sampler_object"), uncond)
+    cogvideo_sampling.preflight_unit_input(model, request.get("sampler_object"), uncond, warn)
     preflight_lora_quant(model, uncond)
-    preflight_sharded_quant(model, topo, uncond)
-    auto_streams.preflight_explicit_ulysses_dual_heads(model, topo, request)
     if h3_guidance.missing_text(request.get("guider") or {}, unconditional=True):
         family = (_sniffed_family(model) if uncond is None else
                   _sniffed_family_of_request(uncond, family_select.override_for_model(model)))
@@ -436,7 +446,7 @@ def preflight_shift_node(model: Any) -> None:
         troubleshooting=128))
 
 
-def preflight_h3_sigma_shift(model: Any, request: Mapping[str, Any], latent: Any) -> None:
+def preflight_h3_sigma_shift(model: Any, request: Mapping[str, Any], latent: Any, warn: bool = True) -> None:
     """Refuse a MiniMax H3 shift the Workers cannot apply as stock does (#144).
 
     Two arms. ModelSamplingMiniMaxH3 (DGX Monarch) on a checkpoint that reads as
@@ -475,8 +485,9 @@ def preflight_h3_sigma_shift(model: Any, request: Mapping[str, Any], latent: Any
             RefusalClass.PHYSICS, f"{reason} Use the shifts the model's own workflow names "
             "(docs/MODELS.md).", troubleshooting=h3_sigma_shift.TROUBLESHOOTING))
     wire: Mapping[str, Any] = normalize_model_sampling(sampling) or {}
-    log.info("minimax_h3: one-frame image latent (p-h3-image) at shifts %s and %s",
-             wire.get("shift_video"), wire.get("shift_audio"))
+    if warn:
+        log.info("minimax_h3: one-frame image latent (p-h3-image) at shifts %s and %s",
+                 wire.get("shift_video"), wire.get("shift_audio"))
 
 
 def _sniffed_family_of_request(model: Mapping[str, Any], override: str | None) -> str | None:

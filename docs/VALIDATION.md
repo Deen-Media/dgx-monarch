@@ -432,9 +432,7 @@ rounds (NOT RUN below).
   expander's picture stage, the empty expander's refusal, the edit template in
   the browser, the gate's two proof paths, cfg2 and dp2, the other text
   encoders, the sweep cells and a LoRA with a head-bank key
-  ([record](#minimax-h3-image)); an LTX 2.3 render with
-  the Worker-assisted VAE decode split (only a split decode of an empty latent
-  has run, without a comparison); a MiniMax H3 split with too little memory free
+  ([record](#minimax-h3-image)); a MiniMax H3 split with too little memory free
   on the driver or on the Worker, which should end on the driver, and whether
   its 2 GiB reply budget binds; the BF16 rescue on
   the pair under `DGXM_AUTO_RESCUE=1`, and through the Auto-allow toggle on
@@ -4035,8 +4033,9 @@ HunyuanVideo 1.5 and for HunyuanVideo 1.0 through Kandinsky5 Video Lite on
 again for MiniMax H3, Wan 2.2 TI2V 5B and HunyuanVideo 1.5 with torch's
 attention. These compares ran on development builds; the split of this release
 has been compared on the CPU only.
-LTX 2.3 and LTX 2.5's convolutional VAE are unchecked, and the option stays off
-by default. (Correction,
+On 2026-12-27 ten VAE files passed, those of LTX 2.3 and LTX 2.5's
+convolutional VAE for the first time ([below](#least-size-of-a-split-decode-2026-12-27)).
+The option stays off by default. (Correction,
 2026-12-22: the CPU tests compare the decoder's float output byte for byte. The
 checks on the pair compared the saved PNG frames pixel for pixel, which are
 8-bit RGB, so they do not compare the float output.)
@@ -4143,8 +4142,73 @@ the key absent (590.1 s):
   telemetry row the check read carried no figures for this decode, so the
   record does not show how close the replies came to the 2 GiB budget.
 
-Not run: the renders of the LTX 2.3 row above, whose VAE file has split only an
-empty latent, without a comparison; a MiniMax H3 split with too little memory free
+<a id="least-size-of-a-split-decode-2026-12-27"></a>
+
+**From which size a split is faster, 2026-12-27.** On the development build
+`e6f8804` each graph rendered twice in one session with
+`worker_vae_decode = "auto"`, and twice in another session without it. Both
+hosts ran ComfyUI `908b255d8`, torch 2.15.0 and comfy-kitchen 0.2.45. In both
+sessions the driver ran with `--bf16-vae`, `--bf16-text-enc`, torch's attention
+and the two `MIMALLOC` settings of `scripts/comfy-driver.sh`, and the head was
+capped at 2100 MHz. Both sessions sampled the same latents, and every frame of
+both renders was pixel-identical. Times are seconds for the first and the second
+decode of a session:
+
+| VAE and clip | MP | one Spark | split | the split adds, first decode | splits from |
+|---|--:|--:|--:|--:|--:|
+| Wan 2.1, 832x480x33 | 13.2 | 6.3 / 5.3 | 5.9 / 4.4 | 3.9 | 17 MP |
+| FlowRVS's mask VAE (the Wan 2.1 class), 832x480x17 | 6.8 | 2.3 / 2.5 | 4.2 / 3.3 | 3.3 | 21 MP |
+| Qwen Image (the Wan 2.1 class), a still at 1536x1536 | 2.4 | 0.8 / 0.7 | 3.3 / 2.6 | 3.5 | 24 MP |
+| Wan 2.2 TI2V 5B, 1280x704x121 | 109.0 | 63.4 / 63.2 | 41.6 / 38.7 | 6.5 | 37 MP |
+| HunyuanVideo 1.0, 768x512x33 | 13.0 | 6.7 / 6.2 | 9.4 / 7.7 | 7.1 | 30 MP |
+| HunyuanVideo 1.5, 1280x720x33 | 30.4 | 25.1 / 25.2 | 23.8 / 20.4 | 11.3 | 30 MP, measured |
+| LTX 2.5, diffusion decoder, 1280x704x121 | 109.0 | 37.4 / 35.0 | 26.5 / 26.1 | 9.4 | 55 MP |
+| LTX 2.5, convolutional VAE, 1280x704x121 | 109.0 | 10.4 / 10.4 | 13.5 / 12.6 | 7.7 | never |
+| LTX 2.3, 1280x704x49 | 44.2 | 5.0 / 3.4 | 7.8 / 6.1 | 7.5 | never |
+| MiniMax H3, 1344x768x124 | 128.0 | 40.4 / 37.7 | 34.9 / 31.9 | 18.9 | 121 MP |
+
+- **One Spark.** No log line times a decode without a split. The figure is the
+  time from the end of sampling to the end of the prompt, less what the split
+  render needed there beside its decode.
+- **What a split adds.** The checks before the first request to the Worker, the
+  first call to it, and the time after the last unit. The checks begin up to
+  1.3 s before the clock of the split figure, so a split gains that much less
+  than the two columns say: for HunyuanVideo 1.5 nothing in the first decode.
+- **The size.** It is worked out in two ways, and the larger one counts, rounded
+  up. One is the size that takes one Spark twice as long as a split adds. The
+  other starts from the gain or loss of the measured clip and moves it by half
+  of one Spark's time per megapixel, as the second decode shows that time. Both
+  use the first decode, which loads the VAE on the Worker and has the longest
+  checks. A second decode gains from a smaller size on.
+- **Measured or calculated.** The size of HunyuanVideo 1.5 is measured: at 30.4
+  MP the first decode took the same time split and on one Spark, and the second
+  one was 3.9 s faster split. So that clip splits, and its size is 30 MP. The
+  other sizes are calculated from the clip in the table: MiniMax H3 from one
+  close to its size, Wan 2.2 and LTX 2.5 from a larger one, HunyuanVideo 1.0
+  and the three of the Wan 2.1 class from a smaller one.
+- **What was held fixed.** VAE Decode (Tiled) ran with tiles of 512, an overlap
+  of 64, and 64 frames at a time with an overlap of 8 (16 for LTX 2.5), and
+  MiniMax H3 ran through VAE Decode. Each size rests on one clip or still, one
+  per batch, and on a driver with `--bf16-vae` and the two `MIMALLOC` settings.
+  Not measured, and able to move a size: other tiles or overlaps, a decode with
+  few or uneven tiles, a batch of stills, a driver without `--bf16-vae` or
+  without those settings, and a VAE file that is not in the Worker's page cache.
+  A size that is wrong there costs seconds and changes no pixel.
+- **Wan 2.1.** One size holds for every VAE of its class: the largest of the
+  three in the table, 24 MP. It is Qwen Image's, and it is the weakest figure
+  here. It is carried over tenfold from a still that decodes in under a second,
+  so the rounding of the times alone moves it by 2 MP.
+- **MiniMax H3, 362 frames at 1344x768 (374 MP).** On the same build the decode
+  took 71.3 s split, 21 units with 11 on the driver and 10 on the Worker, against
+  118 s on one Spark, worked out as above. The prompt took 47:22 against 48:06.
+  All 362 frames were identical. The first decode of that session was a clip of
+  39 frames at 512x320 (6 MP): 19.5 s split against 2.8 s on one Spark. This
+  release decodes such a clip on the driver alone.
+- **Older rows.** The decodes of Wan 2.1 and HunyuanVideo 1.0 at 33 frames in
+  the tables of this section are under these sizes. This release decodes such
+  clips on the driver alone.
+
+Not run: a MiniMax H3 split with too little memory free
 on the driver or on the Worker; and whether the 2 GiB reply budget binds, read
 from the decode line's pauses and `render.vae_decode.peak_reply_gib`.
 With less than 512 MiB free the MiniMax H3 VAE takes fewer tiles per call, and

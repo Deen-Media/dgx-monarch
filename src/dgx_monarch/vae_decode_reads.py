@@ -9,7 +9,6 @@ import __future__
 
 import argparse
 import builtins
-import dis
 import functools
 import hashlib
 import importlib.util
@@ -24,6 +23,7 @@ from typing import Any, TypeGuard
 
 from .vae_decode_declarations import DECLARATIONS as _DECLARATIONS
 from .vae_decode_declarations import TILED as _TILED
+from .vae_decode_instructions import instructions_of
 
 IMPORT = "<import>"
 _ATTRIBUTE_LOADS = frozenset({"LOAD_ATTR", "LOAD_METHOD"})
@@ -64,7 +64,7 @@ def global_reads(code: types.CodeType) -> frozenset[tuple[Any, ...]]:
         chain: list[str] | None = None
         constants: list[Any] = []
         module: tuple[int, str] | None = None
-        for instruction in dis.get_instructions(current):
+        for instruction in instructions_of(current):
             name = instruction.opname
             if name in _PASSED_OVER:
                 continue
@@ -148,11 +148,11 @@ def bound(
     return place[0], place[1], value, namespace
 
 
-@functools.lru_cache(maxsize=64)
+@functools.lru_cache(maxsize=1024)  # with less room than a decoder needs, every check would compile them all again
 def _reviewed(path: Path, name: str, line: int, flags: int, stamp: tuple[int, ...],
               declaration: str = "") -> types.CodeType | None:
-    # Invalidate on file or metadata changes. The live function, namespace
-    # and current bytecode are independently compared on every visit.
+    # A kept result may depend on the arguments and the file alone, and ``stamp`` is read from the file at every visit.
+    # The live function, its namespace and its current bytecode are compared at every visit.
     with path.open("rb") as stream:
         raw = stream.read((1 << 20) + 1)
     if len(raw) > 1 << 20:

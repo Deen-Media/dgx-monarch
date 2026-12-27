@@ -135,6 +135,7 @@ on:
       - "tests/test_vae_decode_history.py"
       - "tests/vae_decode_wire_helpers.py"
       - "tests/vae_attention_helpers.py"
+      - "tests/vae_decode_small_decoders.py"
       - "tests/vae_decode_witness.py"
       - "tests/test_vae_decode_driver_side.py"
       - "tests/test_vae_decode_stock_guards.py"
@@ -147,6 +148,8 @@ on:
       - "tests/test_vae_decode_two_processes.py"
       - "tests/test_vae_decode_piece.py"
       - "tests/test_vae_decode_h3_tiles.py"
+      - "tests/test_vae_decode_h3_joining.py"
+      - "tests/test_vae_decode_repeated_checks.py"
       - "tests/test_vae_decode_worker.py"
       - "tests/test_vae_decode_gpu_host.py"
       - "tests/test_vae_decode_as_installed.py"
@@ -951,7 +954,7 @@ jobs:
           - comfy: release
             python: "3.14"
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 180
     env: *which_comfy
     steps:
       - *checkout
@@ -1010,6 +1013,8 @@ jobs:
           tests/test_vae_decode_two_processes.py
           tests/test_vae_decode_piece.py
           tests/test_vae_decode_h3_tiles.py
+          tests/test_vae_decode_h3_joining.py
+          tests/test_vae_decode_repeated_checks.py
           tests/test_vae_decode_gpu_host.py
           tests/test_vae_decode_as_installed.py
           tests/test_vae_decode_worker_variable.py

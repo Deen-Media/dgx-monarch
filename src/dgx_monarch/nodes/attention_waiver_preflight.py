@@ -19,7 +19,7 @@ from .. import (
 )
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
-from . import consent_waiver
+from . import consent_waiver, model_patch_preflight
 
 log = get_logger(__name__)
 
@@ -256,7 +256,10 @@ def preflight_before_gate(
     latent: Mapping[str, Any],
     cfg_value: float | None,
 ) -> None:
-    """Run driver-side attention waiver preflight before automatic Gate setup or loads."""
+    """Run the driver's model patch and attention waiver preflights before automatic Gate setup or loads."""
+    if isinstance(request, Mapping):  # these need no topology; the render asks again as it is sent, and logs then
+        model_patch_preflight.preflight_without_topology(model, {**request, "latent": latent}, False)
+        model_patch_preflight.preflight_h3_sigma_shift(model, request, latent, False)
     mesh = getattr(model, "mesh", None)
     handle = getattr(mesh, "handle", None)
     world = getattr(handle, "world", None)

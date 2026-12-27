@@ -53,7 +53,8 @@ only when every checkout runs this release. Numbers such as #90 link to
   move every host to it after the first update, not before. Worker setup refuses
   any other build ([#104](docs/TROUBLESHOOTING.md#104-worker-setup-refuses-the-installed-xfuser-or-doctor-warns-about-it)).
 - The INT8 kernel needs the Python headers on every host ([#138](docs/TROUBLESHOOTING.md#138-the-log-shows-an-int8-gemm-warning-and-int8-renders-run-stock-cutlass)). A driver you
-  start your own way needs `MIMALLOC_PURGE_DELAY=0` ([#146](docs/TROUBLESHOOTING.md#146-a-worker-keeps-a-dropped-models-host-memory-and-the-next-load-is-priced-short)).
+  start your own way needs `MIMALLOC_PURGE_DELAY=0` and
+  `MIMALLOC_PURGE_DECOMMITS=0` ([#146](docs/TROUBLESHOOTING.md#146-a-worker-keeps-a-dropped-models-host-memory-and-the-next-load-is-priced-short)).
 - Verified updates switch one host at a time, restore after a lost ssh session
   and name the cause when they stop ([#155](docs/TROUBLESHOOTING.md#155-a-verified-update-refuses-foreign-distribution-inventory-is-ambiguous)). Plain update refuses when it
   cannot tell whether a ComfyUI runs ([#70](docs/TROUBLESHOOTING.md#70-dgxm-update-gate-or-top-misses-a-comfyui-driver-on-a-custom-port)). `dgxm setup` names the real cause
@@ -107,8 +108,11 @@ holds the dated hardware records.
   The stock kernel of 0.2.45 is new and as fast: MiniMax H3 took the same time
   with either on two Sparks.
   `int8_gemm = "cutlass"` with `DGXM_INT8_GEMM=cutlass` turns it off ([#138](docs/TROUBLESHOOTING.md#138-the-log-shows-an-int8-gemm-warning-and-int8-renders-run-stock-cutlass)).
-- `worker_vae_decode = "auto"` splits a video's VAE decode over the Workers; it
-  is off by default, and a decode splits on Python 3.11, 3.12, 3.13 and 3.14 only ([#140](docs/TROUBLESHOOTING.md#140-a-vae-decode-did-not-split-over-the-workers)).
+- `worker_vae_decode = "auto"` splits a video's VAE decode over the Workers
+  where that is faster. Each decoder has a least size
+  ([MODELS](docs/MODELS.md#worker-assisted-vae-decode)). A smaller decode stays
+  on one Spark, as do LTX 2.3 and LTX 2.5's convolutional VAE. The option is off
+  by default, and a decode splits on Python 3.11, 3.12, 3.13 and 3.14 only ([#140](docs/TROUBLESHOOTING.md#140-a-vae-decode-did-not-split-over-the-workers)).
   A MiniMax H3 decode splits only with enough free memory on the driver. On a
   Spark that is about 13.1 GiB for 362 frames at 1344x768, or 8.6 GiB once the VAE
   is loaded. A GPU with memory of its own needs less, not tested on hardware. A

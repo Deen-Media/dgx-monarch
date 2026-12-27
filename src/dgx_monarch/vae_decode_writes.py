@@ -1,7 +1,6 @@
 """Whether a decoder changes or keeps one of its registered buffers or parameters: every function of it, to a fixed point."""
 from __future__ import annotations
 
-import dis
 import sys
 import types
 from collections.abc import Sequence
@@ -11,6 +10,7 @@ from .vae_decode_buffers import _trace_taint
 from .vae_decode_capacity import collect_callee_aliases, param_keys
 from .vae_decode_code import NoCensus, _Reader
 from .vae_decode_declarations import canonical_safe_callables, is_native_tensor_mutator
+from .vae_decode_instructions import instructions_of
 from .vae_decode_operators import METHODS
 from .vae_decode_stock import code_has_tensor_write
 from .vae_decode_taint import TAINT_OPS, non_underscore_mut_spec, passed_calls_mutator, propagate_param_relays
@@ -63,7 +63,7 @@ def check_tensor_state(
         traced_ids.add(id(fn))
         allow_ql = ops_vars is not None and fn.__globals__ is ops_vars and fn.__code__.co_name in ("_try_quantized_linear_input_act", "linear_input_act")
         cnames, fnames, fargs, cb = fn_aliases.get(id(fn), []), fn_ext_aliases.get(id(fn), []), _arguments(fn), _Reader.canonical_builtins(fn)
-        all_c = [(c, list(dis.get_instructions(c))) for c in nested(fn.__code__)]
+        all_c = [(c, list(instructions_of(c))) for c in nested(fn.__code__)]
         ops_by_code = dict(all_c)
         for code, ops in all_c:
             sub_c = [(sc, ops_by_code[sc]) for sc in nested(code) if sc is not code and sc in ops_by_code]

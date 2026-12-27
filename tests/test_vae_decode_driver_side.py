@@ -12,7 +12,8 @@ folder, goes through the installed decode wrappers on the CPU path:
 * a decode environment the driver cannot read ends the split, never the
   stock decode;
 * a VAE with quantized layers stays on the driver, since Load VAE builds them
-  in a compute dtype of its own and a Worker builds them in the VAE dtype.
+  in a compute dtype of its own and a Worker builds them in the VAE dtype;
+* a decode splits from its decoder's least size on, with the sizes a user has.
 
 Skipped where ComfyUI is not importable, as in the ordinary CI job.
 """
@@ -30,7 +31,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from dgx_monarch import vae_decode_env, vae_decode_relief, vae_decode_remote, vae_decode_route
+from dgx_monarch import vae_decode_env, vae_decode_families, vae_decode_relief, vae_decode_remote, vae_decode_route
 from dgx_monarch.gate_artifacts import artifact_signature
 from dgx_monarch.vae_decode_families import DECODE, DECODE_TILED, classify
 from test_vae_decode_split_comfy import _handle, _Ranks, same_bytes
@@ -39,6 +40,7 @@ from vae_decode_witness import comfys_own, tiles_counted
 from vae_decode_witness import stand_ins as stand_ins
 
 TILED = {"tile_x": 8, "tile_y": 8, "overlap": 2, "tile_t": 2, "overlap_t": 1}
+A_USERS_SIZES = vae_decode_families.LEAST_MEGAPIXELS  # conftest.py sets them to 0 for each test of this file
 
 
 @pytest.fixture
@@ -227,7 +229,8 @@ def test_the_latent_is_read_under_another_custom_nodes_plain_wrapper(comfy, vae_
     monkeypatch.setattr(vae_decode_route, "_open", recorded)
     (vae_folder / "wan_small.safetensors").write_bytes(vae_file.read_bytes())
     vae = load_vae("wan_small.safetensors")
-    # A still of 96x96 pixels: the split keeps it on the driver by the small-still rule.
+    # A still of 96x96 pixels, kept on the driver as a small decode: conftest.py sets the least sizes to 0.
+    monkeypatch.setitem(vae_decode_families.LEAST_MEGAPIXELS, "wan21", 1.0)
     still = torch.randn(1, 16, 1, 12, 12, generator=torch.Generator().manual_seed(9))
     caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
     with torch.inference_mode():
@@ -237,7 +240,33 @@ def test_the_latent_is_read_under_another_custom_nodes_plain_wrapper(comfy, vae_
         vae.decode_tiled(samples=still, **TILED)
     assert len(seen) == 4 and all(samples is still for samples in seen), [type(item) for item in seen]
     tiled = [line for line in not_split_lines(caplog) if "(wan21, VAE Decode (Tiled))" in line]
-    assert len(tiled) == 2 and all("stills at or under 1.2 MP" in line for line in tiled), tiled
+    assert len(tiled) == 2 and all("this decode is small and one Spark is as fast" in line for line in tiled), tiled
+
+
+def test_a_real_vae_splits_from_its_least_size_on(comfy, vae_file, vae_folder, wrappers, armed, monkeypatch, caplog):
+    """Wan 2.1 at 832x480: 57 frames are 22.7 MP and stay with ComfyUI's decode, 61 are 24.3 MP and split.
+
+    The latents go through the installed ``VAE.decode_tiled``. No tile is decoded, since a real one of this size takes
+    long on a CPU.
+    """
+    monkeypatch.setattr(vae_decode_families, "LEAST_MEGAPIXELS", A_USERS_SIZES)
+    (vae_folder / "wan_small.safetensors").write_bytes(vae_file.read_bytes())
+    vae = load_vae("wan_small.safetensors")
+    below, enough = (torch.zeros(1, 16, frames, 60, 104) for frames in (15, 16))
+    caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
+    with torch.inference_mode(), monkeypatch.context() as patch:
+        patch.setattr(comfy.sd.VAE, "decode_tiled_3d", lambda _self, samples, **_k: samples[:, :3])
+        assert vae.decode_tiled(below, **TILED).shape == (1, 15, 60, 104, 3)
+    (line,) = not_split_lines(caplog)
+    assert ("(wan21, VAE Decode (Tiled))" in line and "this decode is small and one Spark is as fast: it is 22.7 MP" in line
+            and "splits from 24 MP on" in line), line
+    # A driver with a GPU, and a route that says what it would split.
+    vae.device = torch.device("cuda", 0)
+    monkeypatch.setattr(vae_decode_env, "machine", lambda _device: {"gpu": "a GPU"})
+    monkeypatch.setattr(vae_decode_route._Route, "run", lambda route, _stock: (route.family.name, route.ranks))
+    with torch.inference_mode():
+        assert vae.decode_tiled(enough, **TILED) == ("wan21", [1])
+    assert len(not_split_lines(caplog)) == 1
 
 
 def test_a_driver_vae_on_the_cpu_keeps_the_whole_decode(comfy, vae_file, vae_folder, wrappers, armed, monkeypatch, caplog):
@@ -918,7 +947,7 @@ def test_the_real_h3_class_splits_through_the_entry_wrapper_with_the_census_on_b
     assert not_split_lines(caplog) == []
     assert len(taken) == 1 and taken[0][1] == "" and sent and all(entry == taken[0][0] for entry in sent)
     assert all(reply["ok"] and reply["census"] == digest(taken[0][0]) for reply in replies), replies
-    assert not {"decode_temporal", "_adaptive_decode"} & set(vars(fsm))  # the split took its stand-ins off
+    assert not {"decode_temporal", "_adaptive_decode", "_finalize_pixels"} & set(vars(fsm))  # the split took its stand-ins off
 
 
 class _Plus(torch.nn.Module):
@@ -944,13 +973,13 @@ def _as_bound_method(fsm, name):
     return types.MethodType(lambda self, *args, **kwargs: stock(self, *args, **kwargs) + 0.25, fsm)
 
 
-@pytest.mark.parametrize("name", ["decode_temporal", "_adaptive_decode"])
+@pytest.mark.parametrize("name", ["decode_temporal", "_adaptive_decode", "_finalize_pixels"])
 @pytest.mark.parametrize("form,store", [(_as_function, "__dict__"), (_as_bound_method, "__dict__"),
                                         (_Plus, "_modules")],
                          ids=["a plain function", "a bound method", "a callable module"])
 def test_an_h3_override_in_any_form_decodes_here_raises_nothing_and_stays(comfy, h3_mesh, monkeypatch, caplog,
                                                                          name, form, store):
-    """Another extension's own ``decode_temporal`` or ``_adaptive_decode`` on the real H3 object, held
+    """Another extension's own method on the real H3 object, one that the split stands in for, held
     each way torch allows. A function or a bound method lands in the instance ``__dict__``. A module
     lands in the module's child store, which ``__dict__`` does not show: Python then still calls the
     class's method, so it changes nothing, but the split could no longer set its own stand-in under

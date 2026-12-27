@@ -2113,7 +2113,7 @@ a mask or establish masked-row fidelity. See the
 "auto"` (absent means off, the default), the stock VAE Decode and VAE Decode
 (Tiled) nodes split a video decode over the Workers wherever the family
 allows ([MODELS.md](MODELS.md#worker-assisted-vae-decode)). The Init node arms
-it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
+it for the mesh it attaches (`vae_decode_route.py`). Ten rules hold it:
 
 - **The reference is ComfyUI's one-host tiled decode.** The split tests
   compare the output bytes with that reference. Tiled and untiled decodes differ, so
@@ -2128,6 +2128,17 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   it matches the first unit the driver decoded in dtype and channel count.
   Every other unit, and every unit after a mismatch, is decoded on the driver
   by the stock function.
+- **A split should not make a decode slower.** The checks before a split and the
+  first call to a Worker take about the same time for a short clip as for a long
+  one, so one Spark finishes a small decode as fast. Each decoder has a least
+  size, in megapixels of all frames together
+  (`vae_decode_families.LEAST_MEGAPIXELS`), and a smaller decode is not split.
+  The sizes are worked out from decodes timed on the pair
+  ([VALIDATION](VALIDATION.md#least-size-of-a-split-decode-2026-12-27)). They
+  count in the checks of the first split decode of a session, which are the
+  longest. The driver knows the size of a decode from the shape of the latent,
+  so a smaller one costs no check. LTX 2.3's VAE and LTX 2.5's convolutional VAE
+  were slower split at each size that was measured, so they are not split.
 - **The driver decodes its own share.** It takes units from the front of the
   loop as the loop reaches them; ranks on other GPUs claim units from the back
   (`vae_decode_schedule.py`). A rank that shares the driver's GPU takes none.
@@ -2202,13 +2213,13 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   the VAE dtype (`vae_decode_families.classify`), and every decode on a driver
   whose ComfyUI decodes the VAE on the CPU, since a Worker decodes on its GPU
   (`vae_decode_route._open`). So does a MiniMax H3 VAE object on which another
-  extension replaced `decode_temporal` or `_adaptive_decode`: the split stands
-  in for those two methods on the object and calls the class's own, so it
-  would decode past the replacement, and no Worker holds it. A child module
-  set under one of those names counts too: Python still calls the class's
-  method, but torch would refuse the split's own stand-in there. What the split
-  puts on a VAE object it takes off again, and it puts back what the object
-  held. The Worker resolves the file by the name Load VAE
+  extension replaced `decode_temporal`, `_adaptive_decode` or
+  `_finalize_pixels`: the split stands in for those methods on the object and
+  calls the class's own, so it would decode past the replacement, and no
+  Worker holds it. A child module set under one of those names counts too:
+  Python still calls the class's method, but torch would refuse the split's own
+  stand-in there. What the split puts on a VAE object it takes off again, and
+  it puts back what the object held. The Worker resolves the file by the name Load VAE
   lists, not by where a symlink under the vae folder points.
 - **A Worker's decode must run the driver's code.** A Worker decodes with the
   code its own process holds, so a change another extension made to the VAE's
@@ -2558,6 +2569,20 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   for each latent of the batch. With less free the driver decodes alone, and
   the log gives both amounts. With enough free it keeps ComfyUI's largest
   groups from the first chunk to the last, as it would alone.
+
+  While ComfyUI's loop runs in a split, the split also stands in for
+  `_finalize_pixels` on the object (`vae_decode_h3_tiles.joined_in_host_memory`).
+  It calls ComfyUI's own and gives the loop the finished part in host memory,
+  through one buffer that serves all parts. The loop's own copy from the GPU
+  goes into frames that are not one piece of memory, so torch takes it through
+  a host buffer of its own, which is slow on a Spark (`vae_decode_host_memory.py`).
+  For 124 frames at 1344x768 the copies took 13.7 s, before the driver's launch
+  set `MIMALLOC_PURGE_DECOMMITS=0` (section 5.9), and they take 0.06 s this
+  way, with the same bytes. A picture that is not fp32, as with
+  `--fp16-intermediates`, or not in host memory keeps the loop's own copy. The
+  stand-in is gone before the driver checks its code after the decode. The
+  buffer takes 201 MiB at 1344x768. The price of a call covers it together with
+  the canvas.
 
   On a Spark, where the GPU shares the host's memory, this is about 9.5 GiB for
   124 frames and 13.1 GiB for 362 frames at 1344x768 in fp16, and 5.0 and 8.6
@@ -5576,10 +5601,41 @@ next allocations. The cost is about 20 percent on a loop that does nothing but
 allocate and free host memory (0.44 s against 0.36 s for ten rounds of 16
 blocks of 128 MiB). Release test v5 ran on this setting on dev `07cc636`
 on 2026-11-15, as it did on `f297c70` and as v4 did, so its walls are
-renders with the setting in place
+renders with the purge delay in place
 ([VALIDATION](VALIDATION.md#release-test-v5-07cc636)); no pass read the
-same renders without it.
+same renders without it. These passes ran before the driver had its second
+setting, below.
 Each actor logs the value it started with in its `UMA posture` line.
+
+The driver's launch also sets `MIMALLOC_PURGE_DECOMMITS=0`. With the purge delay
+alone, a purge drops the pages (`MADV_DONTNEED`), so each tile of a VAE decode
+on one GPU was copied from the GPU into new pages, at about 0.1 GB/s on a Spark.
+With both, a purge leaves the pages in place until the kernel needs them
+(`MADV_FREE`). MemAvailable counts them at once, and torch can use them again.
+Measured on 2026-12-27 on one Spark with torch 2.15.0: six tiles of up to 104 MB
+through ComfyUI's tile loop took 4.05 s with the purge delay alone, 1.69 s with
+both settings and 1.11 s with neither, and the pictures were equal. After 16 GiB
+were freed by three threads, MemAvailable was at most 0.2 GiB short with both
+settings, 0.4 GiB with the purge delay alone and 7.5 to 9.5 GiB with neither.
+Such pages still count in the driver's `RssAnon` and in `AnonPages`, and not in
+MemFree. `LazyFree` in `/proc/<pid>/smaps_rollup` gives their size. The retained
+pool that the panel shows leaves them out (`telemetry_pool.py`), and the prices
+read MemAvailable.
+
+What the GPU writes into such a page is safe: the write marks the page, and the
+kernel takes only pages that nobody has written since. Checked on 2026-12-27 on
+one Spark (NVIDIA driver 580.196.07, kernel 7.0.0-1028-nvidia), while the kernel
+was made to take the probe's own free pages during and after the copies. In 8
+rounds of 104 MiB the kernel saw every page that the GPU wrote as written, and
+no byte was lost, while the pages beside them that nobody wrote were taken. In
+44 rounds of ComfyUI's tile loop each picture was equal to the same tiles taken
+through one kept buffer.
+
+No Worker gets this second setting. A split VAE decode copies there into pages
+that the CPU has written before (`vae_decode_host_memory.py`), so most decoders
+would gain nothing from it, and the Workers' memory figures in VALIDATION were
+read without it. The name is not on the Worker's allowlist, and a local actor
+takes only names from that list. A value that the driver inherits stands.
 
 **A model in the way offers a clear, not a credit.** A refusal priced over a
 Worker resident names the old model and its box: "the old model (flux1-dev)
@@ -5587,7 +5643,17 @@ is still loaded on the head". The driver then works out what a clear of the
 attached mesh, the same teardown as Reset attached mesh, gives back on each
 short box: the file bytes of each stock resident, whose GPU copy an in-process
 drop returned on 2026-11-04, plus the actor's anonymous memory above what it
-held at its first load (`actor/actor_footprint.py`). A load cast to another
+held at its first load (`actor/actor_footprint.py`). Pages that the actor has
+given back but the kernel has not taken yet are left out: `RssAnon` still counts
+them, and MemAvailable has them already. Their size is `LazyFree` in
+`/proc/self/smaps_rollup`. For that file the kernel walks every mapped page, a
+slab's too. So where the Worker holds no model, a slab or an FSDP shard, a price
+does not read it when the figure is within the 2 GiB that a clear must beat
+anyway, and reports 0: with one rank on the box that memory alone cannot make an
+offer. Two ranks that share a box may beat the 2 GiB together and then miss an
+offer. Beside a stock resident a small figure can decide too, so there a price
+reads the file for it. The sentence about that memory in a refusal that the
+Worker writes itself does so with any resident. A load cast to another
 weight dtype is credited a lower bound of the copy its cast built (below):
 on 2026-11-05 the store's drop of a 26.6 GiB bf16-cast Wan 2.2 DiT raised the
 head from 58.7 to 88.5 GiB, and from 57.9 to 88.5 GiB on a warm re-queue. Where
@@ -6560,9 +6626,12 @@ dgx-monarch/
 │   │                          #   compare before a Worker's first unit
 │   ├── vae_decode_plan.py     # unit plans read off ComfyUI's own loops, and
 │   │                          #   their verified replays
+│   ├── vae_decode_host_memory.py # copies from the GPU into host pages that the
+│   │                          #   CPU has written before (stdlib leaf)
 │   ├── vae_decode_h3_tiles.py # how many MiniMax H3 tiles go into each call of
-│   │                          #   the decoder, the same on both sides, and the
-│   │                          #   memory a split needs for that on the driver
+│   │                          #   the decoder, the same on both sides, the
+│   │                          #   memory a split needs for that on the driver,
+│   │                          #   and how finished chunks get into the picture
 │   ├── vae_decode_schedule.py # the two-ended unit board: the driver takes the
 │   │                          #   front, the ranks the back (stdlib leaf)
 │   ├── vae_decode_families.py # which VAEs split, through which stock decode,

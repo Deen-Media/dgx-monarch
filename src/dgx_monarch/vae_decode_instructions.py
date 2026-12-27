@@ -15,6 +15,7 @@ The standard library only.
 from __future__ import annotations
 
 import dis
+import functools
 import sys
 import types
 from typing import Any
@@ -91,6 +92,17 @@ def _check_constant(value: Any, depth: int = 0) -> None:
 
 
 MADE_A_CLASS = "the decoder makes a class while it decodes, and this check cannot read that class before"
+
+
+@functools.lru_cache(maxsize=4096)  # more than the decoders of a process have code objects
+def instructions_of(code: types.CodeType) -> tuple[dis.Instruction, ...]:
+    """``dis.get_instructions(code)``, made once for each code object.
+
+    A kept list may depend on the code object alone, which cannot change; equal code objects have equal lists.
+    Every check reads the rest again: which code a function has now, globals, defaults, closure cells, classes,
+    instances, hooks, tensors and settings.
+    """
+    return tuple(dis.get_instructions(code))
 
 
 def _names(code: types.CodeType) -> set[str]:

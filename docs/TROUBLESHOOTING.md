@@ -9918,8 +9918,8 @@ the quantized weights as stock's classic loader does, and stock with
 DynamicVRAM off rendered the Kromoss INT8 file with its DMD2 LoRA as far from
 its own default. The Workers now bake stock's cast-time weight instead (#145),
 which no hardware run has measured on this file yet, so this release still
-refuses the pair on every topology before any weight moves, mode=local on one
-GPU included. Render this graph in stock ComfyUI on one GPU instead, with its
+refuses the pair on every topology before any bake, mode=local on one GPU
+included. Render this graph in stock ComfyUI on one GPU instead, with its
 default DynamicVRAM loader, or remove the LoRA; a BF16 file with a LoRA is
 not refused. See docs/TROUBLESHOOTING.md #129."
 
@@ -9945,10 +9945,12 @@ covers every topology. The driver reads each checkpoint header before
 dispatch, for the model and for the unconditional model of a two-checkpoint
 guider, and Fleet KSampler runs the same check before its first dispatch. The
 model store refuses the same pair on every Worker before any LoRA build or
-bake, which covers a header the driver cannot read. On some topologies an
-older guard answers first with its own refusal: dp2 at batch 1, cfg2 with the
-skip on (#126), and `uly2+fsdp` and `cfg2+fsdp`, through the FSDP LoRA
-admission rule, refuse class P, and `ring2+fsdp` refuses class K. The INT8
+bake, which covers a header the driver cannot read. The model loader may have
+loaded the file, without the LoRA, before the driver refuses (#160 says when).
+On some topologies an older guard answers first with its own refusal: dp2 at
+batch 1, cfg2 with the skip on (#126), and `uly2+fsdp` and `cfg2+fsdp`,
+through the FSDP LoRA admission rule, refuse class P, and `ring2+fsdp` refuses
+class K. The INT8
 dispatch fix of the same release made INT8 uly2 without a LoRA bit-identical
 to a one-GPU render of the pin-stripped copy and does not change the bake.
 Other families' INT8 ConvRot files share the bake. On 2026-10-21, with
@@ -10743,8 +10745,9 @@ alone, such as a later clip of a batch after a Worker was lost. The reason is
 one of those below.
 
 **Cause:** the split runs only where it can be byte-identical to ComfyUI's
-one-host tiled decode (DESIGN.md section 5.6), and every doubt keeps the
-decode, or one unit of it, on the driver. The line names the reason:
+one-host tiled decode (DESIGN.md section 5.6) and where two Sparks are faster
+than one. Every doubt keeps the decode, or one unit of it, on the driver. The
+line names the reason:
 
 | reason in the line | meaning | fix |
 |---|---|---|
@@ -10752,7 +10755,8 @@ decode, or one unit of it, on the driver. The line names the reason:
 | `CogVideoX tiles frames inside its spatial loop` | its tiles are not independent | none |
 | `draws unseeded noise` | this LTX VAE has no reproducible reference | none |
 | `use VAE Decode (Tiled) to split it` | on this family VAE Decode runs untiled, a different result | use VAE Decode (Tiled) |
-| `stills at or under 1.2 MP` | a small still decodes in about a second | none |
+| `this decode is small and one Spark is as fast` | the checks before a split take longer than the split would save. The line names the size of this decode and the size from which a decode with this VAE splits ([MODELS](MODELS.md#worker-assisted-vae-decode)) | none needed: a split would not be faster |
+| `one Spark decodes with this LTX VAE as fast as two do` | LTX 2.3's VAE and LTX 2.5's convolutional VAE gained nothing from a split at any size that was measured | none needed. LTX 2.5's other VAE, the diffusion decoder, splits |
 | `no live DGX Monarch mesh`, `has not finished setup` | no Init node ran in this ComfyUI process, or no render has set the mesh up | queue the graph with its Init node and sampler |
 | `this driver runs Python <a>, and this release checks a VAE decoder's code, which a split needs, on Python <b> only` | the split compares the code that Python compiled on both hosts, and this release has proven that on the versions it names ([MODELS](MODELS.md#worker-assisted-vae-decode)). When the Init node turns the split on, one WARNING says the same | none needed: the image is the same without the split. To split, run ComfyUI and the Workers on a version it names |
 | `no Worker rank sits on a GPU other than this driver's` | every rank shares the driver's GPU | none |
@@ -10770,7 +10774,7 @@ decode, or one unit of it, on the driver. The line names the reason:
 | `the mesh is busy or not ready` | another render session held the mesh | queue again once it ends |
 | `one tile`, `one temporal chunk` | the decode has a single unit | none |
 | `the Sol-H3-VAE decoder decodes the whole clip in one pass`, `the p-h3-image VAE decodes single frames` | two MiniMax H3 VAEs in ComfyUI 0.44.0 or newer that this project does not split: one has no temporal chunks, the other decodes one frame ([MODELS](MODELS.md#model-minimax-h3-t2va-fl2va-ref2va-av)) | none: it decodes on the driver |
-| `another extension replaced decode_temporal` or `_adaptive_decode` `on this MiniMax H3 VAE object` | a custom node put its own function over one of the two methods the split stands in for; the split would decode past it and no Worker holds it, so the decode is that custom node's | none while that custom node patches the VAE; without it the decode splits |
+| `another extension replaced decode_temporal`, `_adaptive_decode` or `_finalize_pixels` `on this MiniMax H3 VAE object` | a custom node put its own function over one of the methods the split stands in for; the split would decode past it and no Worker holds it, so the decode is that custom node's | none while that custom node patches the VAE; without it the decode splits |
 | `the decoder changed its own buffer <name> while it decoded the test piece`, or `earlier in this decode`, or `in a pass that ended with an error`; also `weight <name>` or `part <name>` | the driver decodes a small test piece before a split, and compares its decoder before and after it, before each pass over the image, and after a pass that ended with an error, as when memory runs out and ComfyUI starts again in tiles. Something that the decoder keeps was not as before. Another machine would then decode from other values, so the driver decoded that pass and the later ones itself. A change by the test piece it put back first. No decoder that splits does this in ComfyUI 0.45.0 or 0.50.0; a newer ComfyUI can bring one | none needed: the image is the same without the split |
 | `the decoder's weight <name> was moved in memory while it decoded the test piece`, or `earlier in this decode`, or `in a pass that ended with an error`; also `buffer <name>` | the same comparison found equal values in another place. ComfyUI or a custom node moved them, as ComfyUI does to make room. The driver decoded that pass and the later ones itself, and left them where they are | none needed for this image. If it returns, free memory on the driver |
 | `the decoder's buffer <name> is of a kind that cannot be compared after a decode`; also `weight <name>` | the decoder keeps a tensor that this project cannot read before and after a decode, such as a sparse one. A change of it would then stay unseen. No decoder that splits in ComfyUI 0.45.0 or 0.50.0 has one | none needed: the image is the same without the split |
@@ -11204,8 +11208,8 @@ torch 2.15 ladder, and the 1 GiB all-reduce across both rails ran at about
 ## 144. A p-h3-image render or ModelSamplingMiniMaxH3 (DGX Monarch) refuses
 
 **Symptom:** a render fails before it samples with a class P refusal that
-names ModelSamplingMiniMaxH3 (DGX Monarch), either at the driver before any
-Worker call or on every rank after the load:
+names ModelSamplingMiniMaxH3 (DGX Monarch), either at the driver before the
+render is sent or on every rank after the load:
 
 ```
 [dgxm:P] this render samples a MiniMax H3 audio-video latent with one video frame, the image latent PH3ImageConditioning makes for p-h3-image, and nothing in the graph sets the MiniMax H3 shifts. ...
@@ -11375,8 +11379,10 @@ for a local actor, and `scripts/comfy-driver.sh` exports it for the driver,
 so a free on the thread that allocated the memory gives it back at once. A
 value the loop or the driver inherits stands, from a nohup start or your own
 unit; the Worker unit `dgxm update` installs starts from an empty environment. A driver
-started by hand or by your own unit needs the variable too; the Studio guide's
-unit example carries it.
+started by hand or by your own unit needs the variable too, and
+`MIMALLOC_PURGE_DECOMMITS=0` beside it, as the script sets it: the first alone
+slows the copies of a VAE decode on one GPU. The Studio guide's unit example
+carries both. A Worker takes only the first.
 
 **Check:** each actor's `UMA posture` journal line ends with
 `host_purge_delay=0`. With a model placed, the actor's anonymous memory then
@@ -11976,6 +11982,10 @@ about 4,500 times too large at the first step under an ordinary sampler, so
 this render would be noise, on one GPU too." The node with `sampling` at
 anything but `v_prediction` refuses too: at its default `eps` the render is
 worse noise than without it.
+With layout `auto` no Worker loads the checkpoint before the refusal. With a
+fixed layout the same holds while the first-use check of this model is still to
+come. Otherwise, for example with `auto_gate` at `off`, the model loader has
+loaded the checkpoint by then, and the refusal takes as long as that load.
 
 **Cause:** ComfyUI samples CogVideoX with a class of its own,
 `V_PREDICTION_DDPM`, which hands the model the sampler's latent as it is and

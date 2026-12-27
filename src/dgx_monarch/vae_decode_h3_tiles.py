@@ -14,6 +14,8 @@ ComfyUI's rule is not repeated here: the driver runs ComfyUI's own loop over
 tiles without content, and the Worker counts in its real decode. ComfyUI reads
 the free memory again for each row of tiles, and from the second row on it holds
 the chunk's canvas by then. The count takes those bytes off each reading.
+
+``joined_in_host_memory`` is how a split's finished chunks get into the picture.
 """
 from __future__ import annotations
 
@@ -24,6 +26,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from .vae_decode_env import Decline
+from .vae_decode_host_memory import in_host_memory_in_turn
 
 FIELD = "tiles_per_call"
 # Free bytes that a split asks for each latent of the batch, beyond everything that ``room`` counts. ComfyUI's largest
@@ -42,9 +45,11 @@ def room(vae: Any, plan: list[Any], z: Any, output_buffer: Any) -> tuple[int, in
 
     Counted is all that the split and the decode still take on this driver, as if they took it at once: the weights that
     are not loaded yet, one call of the decoder as ComfyUI prices it, the picture and the replies that wait for their turn.
-    A decode without a split takes less, so with this room it has the largest groups too. The canvas that ComfyUI's loop
-    holds between two calls is smaller than the price of one, so it needs no part of its own. What torch keeps idle on the
-    GPU is free for the decode there and not for host memory, so no more of it counts than the decode can use.
+    A decode without a split takes less, so with this room it has the largest groups too. What is held between two calls is
+    smaller than the price of one, so it needs no part of its own: for each pixel of a frame, 168 bytes for the canvas of
+    ComfyUI's loop in fp16 and 204 for the buffer of ``joined_in_host_memory``, where ComfyUI's price is 587 for 30 frames
+    or more. What torch keeps idle on the GPU is free for the decode there and not for host memory, so no more of it counts
+    than the decode can use.
     """
     import torch
     from comfy import model_management
@@ -98,7 +103,7 @@ def changed(fsm: Any, chunk: Any, sizes: list[int]) -> str | None:
     """Why the split ends before ``chunk``, or None while this driver would still group its tiles in ``sizes``.
 
     ``sizes`` were counted without the margin. They are the same with it, because ``room`` asked for 1 GiB and the price of
-    a call then: the first is more than the largest groups and the margin need, the second more than the canvas.
+    a call then: the first is more than the largest groups and the margin need, the second more than what the loop holds.
     """
     try:
         if tiles_per_call(fsm, chunk, chunk.device, MARGIN_BYTES) == sizes:
@@ -110,9 +115,43 @@ def changed(fsm: Any, chunk: Any, sizes: list[int]) -> str | None:
 
 
 def cleared(output_buffer: Any) -> None:
-    """Write the picture's pages from the CPU before the decode copies into them (``vae_decode_plan.pretouched_cpu``)."""
+    """Write the picture's pages from the CPU before the first chunk, so that it takes its memory then and not chunk by chunk.
+
+    This makes no copy from the GPU faster. ComfyUI's loop copies into a place that is not one piece of memory, and torch
+    takes such a copy through a host buffer of its own (``joined_in_host_memory``).
+    """
     if output_buffer is not None and output_buffer.device.type == "cpu":
         output_buffer.zero_()
+
+
+@contextmanager
+def joined_in_host_memory(fsm: Any, output_buffer: Any) -> Iterator[None]:
+    """Give ComfyUI's loop each finished part in host memory while the block runs, all through one buffer.
+
+    The loop copies a part from the GPU into its frames of the picture. They are not one piece of memory, so torch copies
+    through a host buffer of its own, and the driver's allocator settings make that slow
+    (vae_decode_host_memory.py). From here the loop copies on the CPU. The bytes are the same: ComfyUI's own
+    ``_finalize_pixels`` has made the part on the GPU, and both copies keep its type. The buffer is free again for the next
+    part, because the loop copies a part at once and keeps none; the check of the decoder's code admits no other loop.
+
+    A picture that is not in host memory, or not in fp32 as the parts are, stays with ComfyUI's own copy. For
+    ``--fp16-intermediates`` the GPU rounds there, and here the CPU would.
+    """
+    import torch
+
+    from .vae_decode_plan import instance_attribute
+
+    if output_buffer is None or output_buffer.device.type != "cpu" or output_buffer.dtype != torch.float32:
+        yield
+        return
+    finalize, read = fsm._finalize_pixels, in_host_memory_in_turn()
+
+    def finished(part: Any) -> Any:
+        out = finalize(part)
+        return read(out.contiguous().view(-1)).view(out.shape)
+
+    with instance_attribute(fsm, "_finalize_pixels", finished):
+        yield
 
 
 def tiles_per_call(fsm: Any, latent: Any, device: Any, margin: int = 0) -> list[int]:

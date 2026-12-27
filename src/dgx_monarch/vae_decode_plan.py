@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import vae_decode_h3_tiles as h3_tiles
+from .vae_decode_host_memory import pretouched_cpu
 from .vae_decode_schedule import AfterPoll, UnitBoard
 
 
@@ -62,21 +63,6 @@ def view_geometry(view: Any, base: Any) -> Geometry | None:
         return None
     return Geometry(int(view.storage_offset() - base.storage_offset()),
                     tuple(int(n) for n in view.shape), tuple(int(n) for n in view.stride()))
-
-
-def pretouched_cpu(tensor: Any) -> Any:
-    """Copy ``tensor`` into CPU pages the CPU has already written.
-
-    On GB10 a device-to-host copy into freshly allocated pageable memory runs
-    at about 0.1 GB/s until the CPU has touched the pages (issue #93, item 3),
-    so the destination is zero-filled from the CPU first. The copy is exact.
-    """
-    import torch
-
-    out = torch.empty(tuple(tensor.shape), dtype=tensor.dtype, device="cpu")
-    out.zero_()
-    out.copy_(tensor)
-    return out
 
 
 def host_latent(latent: Any, dtype: Any = None) -> Any:

@@ -14,6 +14,7 @@ from typing import Any
 
 from .vae_decode_code import _BUILTIN, _METADATA, _PLAIN, NoCensus, _outside, _Reader, canonical, qualified
 from .vae_decode_graph import TORCH_STORES, check_module_mutators, check_store_and_tensors
+from .vae_decode_instructions import instructions_of
 from .vae_decode_reads import IMPORT, _nested, global_reads, is_plain_module, is_type, reviewed_use, top, walk_values
 from .vae_decode_state import _EXTERNAL_PACKAGES, _has_interior_target, _jump_targets, _mutable, _selection
 from .vae_decode_wrappers import loaded_locals, writes_local
@@ -56,11 +57,10 @@ def stateless_callable_ok(value: Any, cls: type) -> bool:
     if self_arg in call_fn.__code__.co_cellvars or {"locals", "vars"}.intersection(call_fn.__code__.co_names):
         return False
     return not any(writes_local(op, self_arg) or self_arg in loaded_locals(op)
-                   for co in _nested(call_fn.__code__) for op in dis.get_instructions(co))
+                   for co in _nested(call_fn.__code__) for op in instructions_of(co))
 
-# The interpreter and installed dependency definitions are trusted. This is a
-# bounded list of the library types used by the supported video decoders.
-# Require the actual loaded object, including for a name imported under an alias.
+# The interpreter and installed dependency definitions are trusted. This is a bounded list of the library types used
+# by the supported video decoders. Require the actual loaded object, including for a name imported under an alias.
 _LIBRARY_CLASSES = frozenset({
     "contextlib.nullcontext", "functools.partial", "comfy_kitchen.tensor.base.QuantizedTensor",
     "torch.AcceleratorError", "torch.OutOfMemoryError", "torch.Tensor", "torch._C.Generator",
@@ -332,7 +332,7 @@ def _containers_readonly(
         for code in _nested(fn.__code__):
             if bad_names.intersection(code.co_names):
                 return False
-            for op in dis.get_instructions(code):
+            for op in instructions_of(code):
                 if (op.opname in ("IMPORT_NAME", "IMPORT_FROM", "STORE_SUBSCR", "DELETE_SUBSCR",
                                   "STORE_SLICE", "DELETE_SLICE", "STORE_GLOBAL", "DELETE_GLOBAL", "DELETE_ATTR")
                         or (op.opname == "STORE_ATTR" and not (inactive_ctor and code is fn.__code__))
@@ -460,7 +460,7 @@ def check_class_state(
         if (_has_mutator(fn, is_dynamic_attr_mutator) or _has_mutator(fn, lambda v: v is builtins.getattr)) and not is_reviewed:
             raise NoCensus("the decoder may mutate attributes dynamically")
         for code in _nested(fn.__code__):
-            ops, watched = list(dis.get_instructions(code)), set(class_mutables) | (set() if (attention_only or is_reviewed) else set(TORCH_STORES) | set(g_bufs))
+            ops, watched = list(instructions_of(code)), set(class_mutables) | (set() if (attention_only or is_reviewed) else set(TORCH_STORES) | set(g_bufs))
             if watched and any(k in code.co_names for k in ("getattr", "setattr", "vars", "__dict__")) and lookup_strings(fn, code).intersection(watched):
                 raise NoCensus("the decoder inspects mutable class state dynamically")
             if not attention_only and not is_reviewed:

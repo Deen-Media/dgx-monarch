@@ -38,6 +38,7 @@ from .vae_decode_code import NoCensus
 from .vae_decode_flags import PRECISION as _PRECISION
 from .vae_decode_flags import backend_flags, machine
 from .vae_decode_flags import set_flag as _set_flag
+from .vae_decode_host_memory import in_host_memory_in_turn
 from .vae_decode_loader import as_handed, handed, in_file_order
 
 log = get_logger("dgx_monarch.vae_decode")
@@ -335,7 +336,7 @@ def _weight_fingerprint(vae: Any, path: str, name: str) -> WeightDigest:
     compute = getattr(vae, "vae_dtype", None)
     if not isinstance(compute, torch.dtype) or not compute.is_floating_point:
         compute = None
-    digest = hashlib.sha256()
+    digest, in_host_memory = hashlib.sha256(), in_host_memory_in_turn()
     try:
         layers = handed(vae)
         for key in sorted(tensors):
@@ -349,8 +350,8 @@ def _weight_fingerprint(vae: Any, path: str, name: str) -> WeightDigest:
             with as_handed(layers[key]) if key in layers else nullcontext(tensor) as used:
                 flat = in_file_order(vae, key, used).detach().reshape(-1)
                 for start in range(0, count, FINGERPRINT_CHUNK_ELEMENTS):
-                    chunk = flat[start:start + FINGERPRINT_CHUNK_ELEMENTS].to(device="cpu", dtype=dtype)
-                    digest.update(chunk.contiguous().view(torch.uint8).numpy().tobytes())
+                    chunk = flat[start:start + FINGERPRINT_CHUNK_ELEMENTS].to(dtype)
+                    digest.update(in_host_memory(chunk.contiguous().view(torch.uint8)).numpy().tobytes())
     except NoCensus as exc:
         raise Decline(str(exc)) from exc
     except Exception as exc:

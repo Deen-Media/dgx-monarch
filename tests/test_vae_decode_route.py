@@ -1,10 +1,10 @@
 """Which decodes split, which stay on the driver, and what each says (no ComfyUI needed).
 
 The family table admits MiniMax H3 through both stock decode nodes and the
-Wan, HunyuanVideo and LTX video VAEs through VAE Decode (Tiled) only. A still at
-or under 1.2 MP, an unknown family, a VAE with no loader file, a mesh that is
-not set up and a mesh with no rank on another GPU all run the reference decode
-and log one INFO line naming why. The knob defaults to off. The wire carries
+Wan, HunyuanVideo and LTX video VAEs through VAE Decode (Tiled) only. A decode
+under its decoder's least size, an unknown family, a VAE with no loader file, a
+mesh that is not set up and a mesh with no rank on another GPU all run the
+reference decode and log one INFO line naming why. The knob defaults to off. The wire carries
 the unit's latent, the VAE's file identity and dtype, the output dtype and the
 driver's decode environment, and a reply is used only as an ``ok`` CPU tensor
 of the expected dtype and shape, for the unit that was asked. A unit's input
@@ -26,16 +26,14 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from dgx_monarch import vae_decode_remote, vae_decode_route, vae_decode_telemetry
+from dgx_monarch import vae_decode_families, vae_decode_remote, vae_decode_route, vae_decode_telemetry
 from dgx_monarch.vae_decode_census import digest
 from dgx_monarch.vae_decode_families import (
     DECODE,
     DECODE_TILED,
     H3_CHUNK,
     MULTIDIM,
-    STILL_SPLIT_MIN_PIXELS,
     classify,
-    small_still,
 )
 from dgx_monarch.vae_decode_schedule import BoardStats, RankFailure, UnitBoard, pump
 from dgx_monarch.vae_decode_telemetry import DecodeRecord
@@ -53,10 +51,12 @@ def _fsm(qualified, **attributes):
 
 
 def _vae(qualified, *, latent_dim=3, formula=None, channels=16, handles_tiling=False, not_video=False,
-         ratio=8, **fsm_attributes):
+         ratio=8, frames=None, **fsm_attributes):
+    step = formula[0] if formula else 1
     return SimpleNamespace(first_stage_model=_fsm(qualified, **fsm_attributes), latent_dim=latent_dim,
                            upscale_index_formula=formula, latent_channels=channels, handles_tiling=handles_tiling,
-                           not_video=not_video, spacial_compression_decode=lambda: ratio)
+                           not_video=not_video, spacial_compression_decode=lambda: ratio,
+                           upscale_ratio=(frames or (lambda latent: latent * step - step + 1), ratio, ratio))
 
 
 def test_the_family_table():
@@ -96,15 +96,6 @@ def test_the_family_table():
 def test_families_that_stay_on_the_driver_say_why(vae, expected):
     family, why = classify(vae)
     assert family is None and expected in why
-
-
-def test_the_small_still_rule():
-    vae = _vae("comfy.ldm.wan.vae.WanVAE", ratio=8)
-    assert small_still(vae, torch.empty(1, 16, 1, 128, 128)) == 1024 * 1024
-    assert small_still(vae, torch.empty(1, 16, 128, 128)) == 1024 * 1024
-    assert small_still(vae, torch.empty(1, 16, 1, 192, 192)) is None  # 2.36 MP
-    assert small_still(vae, torch.empty(1, 16, 5, 64, 64)) is None  # video
-    assert STILL_SPLIT_MIN_PIXELS == 1_200_000
 
 
 def test_the_knob_defaults_to_off():
@@ -198,7 +189,7 @@ _CENSUS_TAKEN: list[str] = []
 @pytest.mark.parametrize("case,expected", [
     ("unknown", "no split for comfy.ldm.models.autoencoder.AutoencodingEngine"),
     ("vae_decode_on_wan", "use VAE Decode (Tiled) to split it"),
-    ("small_still", "stills at or under 1.2 MP keep the one-host decode"),
+    ("small", "this decode is small and one Spark is as fast"),
     ("no_mesh", "no live DGX Monarch mesh"),
     ("not_set_up", "the mesh has not finished setup"),
     ("no_ranks", "no Worker rank sits on a GPU other than this driver's"),
@@ -214,8 +205,8 @@ def test_a_decode_that_stays_here_logs_one_info_line(monkeypatch, caplog, case, 
         vae = _vae("comfy.ldm.models.autoencoder.AutoencodingEngine", latent_dim=2)
     elif case == "vae_decode_on_wan":
         entry = DECODE
-    elif case == "small_still":
-        samples = torch.empty(1, 16, 1, 128, 128)
+    elif case == "small":  # the real sizes are in tests/test_vae_decode_least_size.py
+        monkeypatch.setitem(vae_decode_families.LEAST_MEGAPIXELS, "wan21", 100.0)
     elif case == "no_mesh":
         kwargs["handle"] = None
     elif case == "not_set_up":

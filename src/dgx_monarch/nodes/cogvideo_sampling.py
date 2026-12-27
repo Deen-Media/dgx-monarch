@@ -1,8 +1,11 @@
 """The driver's check that CogVideoX samples with the node it needs (docs/TROUBLESHOOTING.md #160).
 
-It runs once per render beside the other model patch checks
-(model_patch_preflight.py) and in Fleet KSampler, before any Worker call. It
-fails open where it cannot read the checkpoint's header or ComfyUI's class.
+It runs with the other model patch checks (model_patch_preflight.py), before the
+first-use check and again as the render is sent, and at the start of Fleet
+KSampler. With layout auto no Worker has loaded the model for this render by
+then. With a fixed layout the loader node has, unless it left the load to a
+first-use check that is still to come (loader_gate_defer.py). It fails open
+where it cannot read the checkpoint's header or ComfyUI's class.
 The header read is cached by path (adapters/detect.py).
 """
 from __future__ import annotations
@@ -62,7 +65,7 @@ def _reason(wire: Mapping[str, Any] | None) -> str:
             "was trained for v_prediction, so this render would be noise, on one GPU too.")
 
 
-def preflight_unit_input(model: Any, sampler: Any = None, uncond: Any = None) -> None:
+def preflight_unit_input(model: Any, sampler: Any = None, uncond: Any = None, warn: bool = True) -> None:
     """Refuse CogVideoX under an ordinary sampler unless the discrete sampling node gives it v_prediction (#160).
 
     ComfyUI's class for the family expects a latent of unit size, and an ordinary
@@ -82,7 +85,7 @@ def preflight_unit_input(model: Any, sampler: Any = None, uncond: Any = None) ->
         unet_name, sampling = model_patch_preflight._shift_target(target)
         wire: Any = normalize_model_sampling(sampling) if sampling_kind(sampling) == DISCRETE else None
         if wire is not None and wire["sampling"] == "v_prediction":
-            if not wire["zsnr"]:
+            if warn and not wire["zsnr"]:
                 log.warning(
                     "Model Sampling Discrete (DGX Monarch) has zsnr off on %s. CogVideoX was trained with it on; "
                     "with it off the video starts from too little noise and comes out further from the right "

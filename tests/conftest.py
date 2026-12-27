@@ -284,6 +284,20 @@ def _a_split_decode_is_tested_on_the_python_at_hand(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _a_split_decode_is_tested_at_any_size(request, monkeypatch):
+    """The tests of the split VAE decode use tiny latents, which stay on one Spark for a user.
+
+    From which size on a user's decode splits is ``vae_decode_families.LEAST_MEGAPIXELS``, which its own tests hold.
+    """
+    name = request.module.__name__
+    if name.startswith(("test_vae_decode", "test_vae_weight")) and name != "test_vae_decode_least_size":
+        from dgx_monarch import vae_decode_families
+
+        monkeypatch.setattr(vae_decode_families, "LEAST_MEGAPIXELS",
+                            dict.fromkeys(vae_decode_families.LEAST_MEGAPIXELS, 0.0))
+
+
+@pytest.fixture(autouse=True)
 def _a_stamped_cfg_pair_ends_with_the_test():
     """``cfg_pad_rows`` notes the render whose pair the cfg pad stamped: process state.
 
@@ -436,6 +450,18 @@ def _delivery_fault_record_starts_empty():
     delivery_faults.clear()
     yield
     delivery_faults.clear()
+
+
+@pytest.fixture(autouse=True)
+def _an_actors_fresh_floor_starts_unread():
+    """An actor reads its memory at its first load once and keeps it for its life (``actor/actor_footprint.py``).
+
+    A load in one test would leave this process's own figure, and a price in a
+    later test could then report 0 for the arena that the test put in.
+    """
+    from dgx_monarch.actor import actor_footprint
+
+    actor_footprint.forget()
 
 
 @pytest.fixture(autouse=True)

@@ -1503,15 +1503,16 @@ Read this before the first update from 1.4.0, in this order. An install on
    ([TROUBLESHOOTING #141](TROUBLESHOOTING.md#141-fp8-renders-run-no-faster-than-bf16)).
 8. Worker-assisted VAE decode is off by default. With
    `worker_vae_decode = "auto"` the stock VAE Decode and VAE Decode (Tiled)
-   nodes split a video decode over the Workers, byte-identical to the
-   one-host tiled decode. A decode splits on Python 3.11, 3.12, 3.13 and 3.14 only; on
-   another version it stays on the driver. Wan 2.1, Wan 2.2 TI2V 5B,
-   HunyuanVideo 1.0, HunyuanVideo 1.5, LTX 2.5 and MiniMax H3 (which this release does not split
+   nodes split a video decode over the Workers, byte-identical to the one-host
+   tiled decode. A decode too small to get faster stays on the driver, as do
+   LTX 2.3 and LTX 2.5's convolutional VAE. A decode splits on Python 3.11,
+   3.12, 3.13 and 3.14 only; on another version it stays on the driver. Wan
+   2.1, Wan 2.2 TI2V 5B, HunyuanVideo 1.0, HunyuanVideo 1.5, LTX 2.5 and
+   MiniMax H3 (which this release does not split
    under `--use-sage-attention`) passed the hardware compare. Those
    compares ran on development builds from 2026-10-31 to 2026-12-08; the split
    of this release has been compared on the CPU only.
-   LTX 2.3 and LTX 2.5's convolutional VAE are unchecked. For the decode a
-   Worker takes over the driver's float32 matmul precision; how torch keeps that
+   For the decode a Worker takes over the driver's float32 matmul precision; how torch keeps that
    setting was measured on 2.12.0 and 2.15.0, not on 2.13 and 2.14
    ([MODELS](MODELS.md#worker-assisted-vae-decode),
    [TROUBLESHOOTING #140](TROUBLESHOOTING.md#140-a-vae-decode-did-not-split-over-the-workers)).
@@ -1584,8 +1585,10 @@ Read this before the first update from 1.4.0, in this order. An install on
     ([TROUBLESHOOTING #5](TROUBLESHOOTING.md#5-loads-fail--oom-on-uma-boxes-dgx-spark-etc)).
     The Worker loop and `scripts/comfy-driver.sh` now set
     `MIMALLOC_PURGE_DELAY=0`, so a process on torch 2.15 gives freed host
-    memory back at once. A driver you start by hand or from your own unit
-    needs the variable too
+    memory back at once. The driver script also sets
+    `MIMALLOC_PURGE_DECOMMITS=0`, because the first setting alone slows a VAE
+    decode on one GPU. A driver you start by hand or from your own unit needs
+    both variables
     ([TROUBLESHOOTING #146](TROUBLESHOOTING.md#146-a-worker-keeps-a-dropped-models-host-memory-and-the-next-load-is-priced-short)).
 14. On a DGX Spark the driver's ComfyUI now reads free memory as MemAvailable
     less a 7.6 GiB floor, where it read the device figure that follows

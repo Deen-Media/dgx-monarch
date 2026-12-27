@@ -476,7 +476,8 @@ the key, and `dgxm status --json` always carries it.
 
 `worker_vae_decode = "auto"` turns on Worker-assisted VAE decode: the stock VAE
 Decode and VAE Decode (Tiled) nodes split a video decode over the Workers
-where the family allows ([MODELS.md](MODELS.md#worker-assisted-vae-decode)),
+where the VAE allows it and the decode is large enough to get faster
+([MODELS.md](MODELS.md#worker-assisted-vae-decode)),
 byte-identical to the one-host tiled decode. Absent or `"off"`, the default,
 every decode stays on the driver. It is the one key here only the driver
 reads: it never reaches an actor, so it stays out of the worker policy, every
