@@ -453,6 +453,18 @@ def _delivery_fault_record_starts_empty():
 
 
 @pytest.fixture(autouse=True)
+def _an_actors_fresh_floor_starts_unread():
+    """An actor reads its memory at its first load once and keeps it for its life (``actor/actor_footprint.py``).
+
+    A load in one test would leave this process's own figure, and a price in a
+    later test could then report 0 for the arena that the test put in.
+    """
+    from dgx_monarch.actor import actor_footprint
+
+    actor_footprint.forget()
+
+
+@pytest.fixture(autouse=True)
 def _native_return_latch_starts_clear(monkeypatch):
     """The latch lives as long as a driver process; each test starts as a fresh one."""
     from dgx_monarch import native_return_latch

@@ -87,11 +87,13 @@ def arena_bytes(path: str = STATUS_PATH, rollup: str = ROLLUP_PATH) -> int:
 
 
 def arena_alone_bytes() -> int:
-    """``arena_bytes`` where a clear would give back nothing beside it, or 0 when it is within the margin.
+    """``arena_bytes`` for a price where a clear gives back nothing beside it, or 0 when it is within the margin.
 
-    A clear and a reset must beat the margin, so there the arena alone decides
-    nothing. The rollup is then not read: for it the kernel walks every page
-    that the process maps, a slab's too, so the time grows with its memory.
+    A clear must beat the margin, so with one rank on the box such an arena
+    decides nothing. ``old_model`` adds the arenas of ranks that share a box, so
+    two of them may miss an offer. The rollup is then not read: for it the kernel
+    walks every page that the process maps, a slab's too, so the time grows with
+    its memory.
     """
     return 0 if 0 < _above_floor() <= RESET_MARGIN_BYTES else arena_bytes()
 

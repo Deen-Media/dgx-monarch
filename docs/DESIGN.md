@@ -5647,10 +5647,13 @@ held at its first load (`actor/actor_footprint.py`). Pages that the actor has
 given back but the kernel has not taken yet are left out: `RssAnon` still counts
 them, and MemAvailable has them already. Their size is `LazyFree` in
 `/proc/self/smaps_rollup`. For that file the kernel walks every mapped page, a
-slab's too. So a Worker without a stock resident does not read it when the
-figure is within the 2 GiB that a clear must beat anyway, and reports 0: there
-that memory alone cannot make an offer. Beside a stock resident it can, so the
-Worker then always reads the file. A load cast to another
+slab's too. So where the Worker holds no model, a slab or an FSDP shard, a price
+does not read it when the figure is within the 2 GiB that a clear must beat
+anyway, and reports 0: with one rank on the box that memory alone cannot make an
+offer. Two ranks that share a box may beat the 2 GiB together and then miss an
+offer. Beside a stock resident a small figure can decide too, so there a price
+reads the file for it. The sentence about that memory in a refusal that the
+Worker writes itself does so with any resident. A load cast to another
 weight dtype is credited a lower bound of the copy its cast built (below):
 on 2026-11-05 the store's drop of a 26.6 GiB bf16-cast Wan 2.2 DiT raised the
 head from 58.7 to 88.5 GiB, and from 57.9 to 88.5 GiB on a warm re-queue. Where
