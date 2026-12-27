@@ -29,7 +29,7 @@ OWNER_ENV_MARKER = "DGXM_PYTHONPATH="
 # state, so a process cannot observe its later ``os.environ`` updates there.
 DRIVER_ENV_MARKER = "DGXM_DRIVER="
 
-# telemetry.py pool_gib rule: a mapping counts only from 4 GiB up.
+# The rule of telemetry_pool.py: a mapping counts only from 4 GiB up, without its ``LazyFree`` pages.
 FAT_ANON_KB = 4 * 1024 * 1024
 _CLK_TCK = float(os.sysconf("SC_CLK_TCK") or 100)
 _PAGE_SIZE = float(os.sysconf("SC_PAGE_SIZE") or 4096)
@@ -468,12 +468,13 @@ def pool_gib(pid: int, proc_root: str = PROC_ROOT) -> float:
     releases its CUDA context. ``/memfd:`` mappings also count: slab residency
     holds weights in ``MAP_SHARED`` memory that reports no anonymous pages,
     and nothing closes the slab of an actor with no live owner, so that memory
-    returns only when the process exits.
+    returns only when the process exits. ``LazyFree`` pages do not count: the
+    process has given them back, and they stay in ``Rss`` until the kernel needs them.
     """
     text = _read_text(f"{proc_root}/{pid}/smaps")
     if not text:
         return 0.0
-    total_kb = 0
+    held: list[int] = []  # KiB of each mapping that counts
     anon = False
     for line in text.splitlines():
         if not line:
@@ -482,13 +483,13 @@ def pool_gib(pid: int, proc_root: str = PROC_ROOT) -> float:
             fields = line.split()
             path = fields[5] if len(fields) > 5 else ""
             anon = (not path and fields[4:5] == ["0"]) or path.startswith("/memfd:")
-        elif line.startswith("Rss:") and anon:
+            if anon:
+                held.append(0)
+        elif line.startswith(("Rss:", "LazyFree:")) and anon:
             fields = line.split()
             if len(fields) >= 2 and fields[1].isdigit():
-                kb = int(fields[1])
-                if kb >= FAT_ANON_KB:
-                    total_kb += kb
-    return round(total_kb / 2**20, 2)
+                held[-1] += int(fields[1]) if fields[0] == "Rss:" else -int(fields[1])
+    return round(sum(kb for kb in held if kb >= FAT_ANON_KB) / 2**20, 2)
 
 
 def established_counts(pids: list[int], proc_root: str = PROC_ROOT) -> dict[int, int]:

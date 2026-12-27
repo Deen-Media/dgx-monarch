@@ -307,7 +307,8 @@ failure the pool is unknown at once, until a scan completes. The next scan runs
 10 seconds later at the earliest. The scan leaves out the processes of other
 accounts, also when it runs as root, so their pools count as anon. Pages that a
 process has given back and the kernel has not taken yet are not in the pool
-either.
+either. Linux still counts them as anonymous, so they show as anon, but never
+beyond the used memory.
 Telemetry event tails have a fixed schema and hold at most 256 entries; text
 and list fields are bounded too, and non-finite JSON numbers become `null`.
 Worker telemetry reports setup cleanup only as the boolean
