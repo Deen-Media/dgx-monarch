@@ -79,9 +79,9 @@ def test_a_decode_splits_from_its_decoders_size_on(monkeypatch, caplog, name):
     _CENSUS_TAKEN.clear()
     assert _open(monkeypatch, vae, _latent(name, below), entry) is None and not _CENSUS_TAKEN
     (line,) = _lines(caplog)
-    size = megapixels(vae, _latent(name, below))
-    assert (f"this decode is small and one Spark is as fast: it is {size:.1f} MP, all frames together, and a decode "
-            f"with this VAE splits from {least:g} MP on") in line
+    tenths = int(megapixels(vae, _latent(name, below)) * 10)
+    assert (f"this decode is small and one Spark is as fast: it is {tenths // 10}.{tenths % 10} MP, all frames "
+            f"together, and a decode with this VAE splits from {least:g} MP on") in line
     route = _open(monkeypatch, vae, _latent(name, enough), entry)
     assert route is not None and route.family.name == name and _CENSUS_TAKEN == [entry]
     assert len(_lines(caplog)) == 1
@@ -105,7 +105,18 @@ def test_a_still_of_qwen_images_vae_stays_here(monkeypatch, caplog):
     vae, entry, *_sizes = DECODERS["wan21"]  # Qwen Image's VAE is of the same class
     assert _open(monkeypatch, vae, torch.empty(1, 16, 1, 166, 166, device="meta"), entry) is None
     (line,) = _lines(caplog)
-    assert "this decode is small and one Spark is as fast: it is 1.8 MP" in line
+    assert "this decode is small and one Spark is as fast: it is 1.7 MP" in line
+
+
+def test_a_size_just_under_the_least_does_not_read_as_the_least(monkeypatch, caplog):
+    """23.96 MP: rounded to the nearest tenth the line would say that 24.0 MP is under 24 MP."""
+    caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
+    vae, entry, *_sizes = DECODERS["wan21"]
+    latent = torch.empty(1, 16, 1, 599, 625, device="meta")
+    assert megapixels(vae, latent) == 23.96 and LEAST_MEGAPIXELS["wan21"] == 24.0
+    assert _open(monkeypatch, vae, latent, entry) is None
+    (line,) = _lines(caplog)
+    assert "it is 23.9 MP, all frames together, and a decode with this VAE splits from 24 MP on" in line
 
 
 def test_the_models_page_names_the_same_sizes():

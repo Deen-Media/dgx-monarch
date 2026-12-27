@@ -432,9 +432,7 @@ rounds (NOT RUN below).
   expander's picture stage, the empty expander's refusal, the edit template in
   the browser, the gate's two proof paths, cfg2 and dp2, the other text
   encoders, the sweep cells and a LoRA with a head-bank key
-  ([record](#minimax-h3-image)); an LTX 2.3 render with
-  the Worker-assisted VAE decode split (only a split decode of an empty latent
-  has run, without a comparison); a MiniMax H3 split with too little memory free
+  ([record](#minimax-h3-image)); a MiniMax H3 split with too little memory free
   on the driver or on the Worker, which should end on the driver, and whether
   its 2 GiB reply budget binds; the BF16 rescue on
   the pair under `DGXM_AUTO_RESCUE=1`, and through the Auto-allow toggle on
@@ -4188,6 +4186,14 @@ decode of a session:
   other sizes are calculated from the clip in the table: MiniMax H3 from one
   close to its size, Wan 2.2 and LTX 2.5 from a larger one, HunyuanVideo 1.0
   and the three of the Wan 2.1 class from a smaller one.
+- **What was held fixed.** VAE Decode (Tiled) ran with tiles of 512, an overlap
+  of 64, and 64 frames at a time with an overlap of 8 (16 for LTX 2.5), and
+  MiniMax H3 ran through VAE Decode. Each size rests on one clip or still, one
+  per batch, and on a driver with `--bf16-vae` and the two `MIMALLOC` settings.
+  Not measured, and able to move a size: other tiles or overlaps, a decode with
+  few or uneven tiles, a batch of stills, a driver without `--bf16-vae` or
+  without those settings, and a VAE file that is not in the Worker's page cache.
+  A size that is wrong there costs seconds and changes no pixel.
 - **Wan 2.1.** One size holds for every VAE of its class: the largest of the
   three in the table, 24 MP. It is Qwen Image's, and it is the weakest figure
   here. It is carried over tenfold from a still that decodes in under a second,

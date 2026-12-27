@@ -2873,21 +2873,23 @@ Each decode logs whether it split and gives the reason when it stayed local
   and MiniMax H3 VAEs then picks its steps from free memory, which differs
   between machines. On one GPU alone a decode can still round differently under
   these options when less memory is free, and no check sees that.
-- On the pair a 124-frame MiniMax H3 decode at 1344x768 took 39.3 s split
-  against about 77 s in the driver alone, both on 2026-10-31 on a development
-  build with SageAttention. A 121-frame LTX 2.5 decode at
-  1280x704 took 18.8 s split, in a prompt that ran 110.1 s against 120.1 s
-  without the split. Both split figures include the sibling building its
-  decode VAE, and each MiniMax H3 chunk carries about 173 MB of pixels back to
-  the driver ([BENCHMARKS](BENCHMARKS.md#worker-assisted-vae-decode)). On
-  2026-11-03 a second split decode in the same session, with the VAE already
-  on the sibling, took 36.7 s against 40.9 s for the first. All these times come
-  from development builds without this release's checks of the code, the weights
-  and a test piece, which take time of their own. On 2026-12-27,
-  with these checks, a 362-frame MiniMax H3 decode took 71.3 s split against
-  118 s on one Spark
+- On 2026-12-27 a 124-frame MiniMax H3 decode at 1344x768 took 34.9 s split
+  against 40.4 s on one Spark in the first decode of a session, and 31.9 s
+  against 37.7 s in the second. A 362-frame one took 71.3 s against 118 s. These
+  times include the checks of the code, the weights and a test piece. Both sides
+  ran with torch's attention and the launcher's memory settings
   ([VALIDATION](VALIDATION.md#least-size-of-a-split-decode-2026-12-27) has the
-  other times).
+  other VAEs, and how the times on one Spark were worked out).
+- Older development builds gave other times, without these checks. They do not
+  show what this release gains. On 2026-10-31, with SageAttention, the 124-frame
+  decode took 39.3 s split against about 77 s in the driver alone, and a
+  121-frame LTX 2.5 decode at 1280x704 took 18.8 s split, in a prompt that ran
+  110.1 s against 120.1 s without the split. Both split figures include the
+  sibling building its decode VAE, and each MiniMax H3 chunk carries about
+  173 MB of pixels back to the driver
+  ([BENCHMARKS](BENCHMARKS.md#worker-assisted-vae-decode)). On 2026-11-03 a
+  second split decode in the same session, with the VAE already on the sibling,
+  took 36.7 s against 40.9 s for the first.
 
 ## Model-adoption quant artifact catalog
 

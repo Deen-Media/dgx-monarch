@@ -41,7 +41,7 @@ MULTIDIM = "multidim"
 DECODE = "decode"  # VAEDecode
 DECODE_TILED = "decode_tiled"  # VAEDecodeTiled
 # From how many megapixels on, all frames together, a decode splits. Under it one Spark is as fast,
-# with the checks before the first split of a session counted in, so "auto" makes no decode slower.
+# with the checks before the first split of a session counted in, so "auto" should make no decode slower.
 # docs/MODELS.md has the same figures, docs/VALIDATION.md the measurements behind them.
 LEAST_MEGAPIXELS = {
     "wan21": 24.0,
@@ -182,5 +182,6 @@ def too_small(family: Family, vae: Any, samples: Any) -> str:
         return ""
     if least == math.inf:
         return "one Spark decodes with this LTX VAE as fast as two do, at every size that was measured"
-    return (f"this decode is small and one Spark is as fast: it is {size:.1f} MP, all frames together, "
+    shown = math.floor(size * 10) / 10  # rounded down: a size just under the least must not read as the least
+    return (f"this decode is small and one Spark is as fast: it is {shown:.1f} MP, all frames together, "
             f"and a decode with this VAE splits from {least:g} MP on")

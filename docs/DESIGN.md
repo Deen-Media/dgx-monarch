@@ -2113,7 +2113,7 @@ a mask or establish masked-row fidelity. See the
 "auto"` (absent means off, the default), the stock VAE Decode and VAE Decode
 (Tiled) nodes split a video decode over the Workers wherever the family
 allows ([MODELS.md](MODELS.md#worker-assisted-vae-decode)). The Init node arms
-it for the mesh it attaches (`vae_decode_route.py`). Nine rules hold it:
+it for the mesh it attaches (`vae_decode_route.py`). Ten rules hold it:
 
 - **The reference is ComfyUI's one-host tiled decode.** The split tests
   compare the output bytes with that reference. Tiled and untiled decodes differ, so
@@ -2128,7 +2128,7 @@ it for the mesh it attaches (`vae_decode_route.py`). Nine rules hold it:
   it matches the first unit the driver decoded in dtype and channel count.
   Every other unit, and every unit after a mismatch, is decoded on the driver
   by the stock function.
-- **A split does not make a decode slower.** The checks before a split and the
+- **A split should not make a decode slower.** The checks before a split and the
   first call to a Worker take about the same time for a short clip as for a long
   one, so one Spark finishes a small decode as fast. Each decoder has a least
   size, in megapixels of all frames together

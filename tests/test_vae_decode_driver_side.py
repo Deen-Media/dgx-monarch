@@ -12,7 +12,8 @@ folder, goes through the installed decode wrappers on the CPU path:
 * a decode environment the driver cannot read ends the split, never the
   stock decode;
 * a VAE with quantized layers stays on the driver, since Load VAE builds them
-  in a compute dtype of its own and a Worker builds them in the VAE dtype.
+  in a compute dtype of its own and a Worker builds them in the VAE dtype;
+* a decode splits from its decoder's least size on, with the sizes a user has.
 
 Skipped where ComfyUI is not importable, as in the ordinary CI job.
 """
@@ -39,6 +40,7 @@ from vae_decode_witness import comfys_own, tiles_counted
 from vae_decode_witness import stand_ins as stand_ins
 
 TILED = {"tile_x": 8, "tile_y": 8, "overlap": 2, "tile_t": 2, "overlap_t": 1}
+A_USERS_SIZES = vae_decode_families.LEAST_MEGAPIXELS  # conftest.py sets them to 0 for each test of this file
 
 
 @pytest.fixture
@@ -239,6 +241,32 @@ def test_the_latent_is_read_under_another_custom_nodes_plain_wrapper(comfy, vae_
     assert len(seen) == 4 and all(samples is still for samples in seen), [type(item) for item in seen]
     tiled = [line for line in not_split_lines(caplog) if "(wan21, VAE Decode (Tiled))" in line]
     assert len(tiled) == 2 and all("this decode is small and one Spark is as fast" in line for line in tiled), tiled
+
+
+def test_a_real_vae_splits_from_its_least_size_on(comfy, vae_file, vae_folder, wrappers, armed, monkeypatch, caplog):
+    """Wan 2.1 at 832x480: 57 frames are 22.7 MP and stay with ComfyUI's decode, 61 are 24.3 MP and split.
+
+    The latents go through the installed ``VAE.decode_tiled``. No tile is decoded, since a real one of this size takes
+    long on a CPU.
+    """
+    monkeypatch.setattr(vae_decode_families, "LEAST_MEGAPIXELS", A_USERS_SIZES)
+    (vae_folder / "wan_small.safetensors").write_bytes(vae_file.read_bytes())
+    vae = load_vae("wan_small.safetensors")
+    below, enough = (torch.zeros(1, 16, frames, 60, 104) for frames in (15, 16))
+    caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
+    with torch.inference_mode(), monkeypatch.context() as patch:
+        patch.setattr(comfy.sd.VAE, "decode_tiled_3d", lambda _self, samples, **_k: samples[:, :3])
+        assert vae.decode_tiled(below, **TILED).shape == (1, 15, 60, 104, 3)
+    (line,) = not_split_lines(caplog)
+    assert ("(wan21, VAE Decode (Tiled))" in line and "this decode is small and one Spark is as fast: it is 22.7 MP" in line
+            and "splits from 24 MP on" in line), line
+    # A driver with a GPU, and a route that says what it would split.
+    vae.device = torch.device("cuda", 0)
+    monkeypatch.setattr(vae_decode_env, "machine", lambda _device: {"gpu": "a GPU"})
+    monkeypatch.setattr(vae_decode_route._Route, "run", lambda route, _stock: (route.family.name, route.ranks))
+    with torch.inference_mode():
+        assert vae.decode_tiled(enough, **TILED) == ("wan21", [1])
+    assert len(not_split_lines(caplog)) == 1
 
 
 def test_a_driver_vae_on_the_cpu_keeps_the_whole_decode(comfy, vae_file, vae_folder, wrappers, armed, monkeypatch, caplog):
