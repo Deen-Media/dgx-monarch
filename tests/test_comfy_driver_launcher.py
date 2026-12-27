@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -571,6 +572,37 @@ def test_launcher_purges_host_memory_at_free_time() -> None:
 
     text = LAUNCHER.read_text(encoding="utf-8")
     assert f"export {HOST_ALLOCATOR_PURGE_ENV}=${{{HOST_ALLOCATOR_PURGE_ENV}:-{HOST_ALLOCATOR_PURGE_DEFAULT}}}" in text
+
+
+@pytest.mark.parametrize(("own", "expected"), [
+    ({}, {"MIMALLOC_PURGE_DELAY": "0", "MIMALLOC_PURGE_DECOMMITS": "0"}),
+    ({"MIMALLOC_PURGE_DECOMMITS": "1"}, {"MIMALLOC_PURGE_DELAY": "0", "MIMALLOC_PURGE_DECOMMITS": "1"}),
+    ({"MIMALLOC_PURGE_DELAY": "25"}, {"MIMALLOC_PURGE_DELAY": "25", "MIMALLOC_PURGE_DECOMMITS": "0"}),
+], ids=["defaults", "own_decommits", "own_delay"])
+def test_comfyui_starts_with_both_allocator_settings_unless_the_user_chose(tmp_path: Path, monkeypatch, own, expected):
+    for name in [name for name in os.environ if name.startswith("MIMALLOC_")]:
+        monkeypatch.delenv(name)
+    for name, value in own.items():
+        monkeypatch.setenv(name, value)
+    comfy, python, record = _checkout(tmp_path / "ComfyUI"), tmp_path / "python", tmp_path / "calls"
+    # "-" is the launcher's probe for a running driver, and 10 says that there is none.
+    python.write_text('#!/usr/bin/env bash\nif [ "${1:-}" = "-" ]; then cat > /dev/null; exit 10; fi\n'
+                      'env | grep "^MIMALLOC_" > "$DGXM_RECORD"\n')
+    python.chmod(0o755)
+
+    result = _run_launcher(comfy, python, record)
+
+    assert result.returncode == 0, result.stderr
+    assert dict(line.split("=", 1) for line in record.read_text().splitlines()) == expected
+
+
+def test_the_unit_example_carries_the_launchers_allocator_settings() -> None:
+    defaults = re.findall(r"^export (MIMALLOC_\w+)=\$\{\1:-(\w+)\}$", LAUNCHER.read_text(encoding="utf-8"), re.M)
+    assert [name for name, _ in defaults] == ["MIMALLOC_PURGE_DELAY", "MIMALLOC_PURGE_DECOMMITS"]
+    unit = next(line for line in (ROOT / "docs/STUDIO.md").read_text(encoding="utf-8").splitlines()
+                if line.startswith("Environment=CUDA_CACHE_MAXSIZE="))
+    given = dict(word.split("=", 1) for word in unit.removeprefix("Environment=").split())
+    assert {name: value for name, value in given.items() if name.startswith("MIMALLOC_")} == dict(defaults)
 
 
 def _desktop_string(raw: str) -> str:

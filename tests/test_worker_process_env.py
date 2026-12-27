@@ -262,6 +262,20 @@ def test_an_operator_purge_delay_stands_and_the_default_fills_in(monkeypatch, tm
     assert worker_process_env.HOST_ALLOCATOR_PURGE_DEFAULT == "0"
 
 
+@pytest.mark.parametrize("ambient", ["0", "1"])
+def test_the_driver_only_purge_setting_reaches_no_worker(monkeypatch, tmp_path: Path, ambient):
+    # scripts/comfy-driver.sh sets it for the driver alone (DESIGN, "Freed host memory goes back at once").
+    monkeypatch.setattr(worker_process_env.os, "umask", lambda mask: None)
+    managed = tmp_path / "managed-src"
+    managed.mkdir()
+    absent = {"HOME": str(tmp_path), "PATH": "/usr/bin"}
+    given = {**absent, "MIMALLOC_PURGE_DECOMMITS": ambient}
+    for environment in (absent, given):
+        worker_process_env.prepare_worker_process_environment(managed, environment)
+        assert {name: value for name, value in environment.items() if name.startswith("MIMALLOC_")} == {
+            "MIMALLOC_PURGE_DELAY": "0"}
+
+
 def test_sanitized_environment_is_inherited_by_child_process(tmp_path: Path):
     source = Path(__file__).parents[1] / "src"
     probe = """

@@ -2564,8 +2564,9 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   It calls ComfyUI's own and gives the loop the finished part in host memory,
   through one buffer that serves all parts. The loop's own copy from the GPU
   goes into frames that are not one piece of memory, so torch takes it through
-  a new host buffer, at about 0.1 GB/s on a Spark (`vae_decode_host_memory.py`).
-  For 124 frames at 1344x768 the copies took 13.7 s, and they take 0.06 s this
+  a host buffer of its own, which is slow on a Spark (`vae_decode_host_memory.py`).
+  For 124 frames at 1344x768 the copies took 13.7 s, before the driver's launch
+  set `MIMALLOC_PURGE_DECOMMITS=0` (section 5.9), and they take 0.06 s this
   way, with the same bytes. A picture that is not fp32, as with
   `--fp16-intermediates`, or not in host memory keeps the loop's own copy. The
   stand-in is gone before the driver checks its code after the decode. The
@@ -5589,10 +5590,41 @@ next allocations. The cost is about 20 percent on a loop that does nothing but
 allocate and free host memory (0.44 s against 0.36 s for ten rounds of 16
 blocks of 128 MiB). Release test v5 ran on this setting on dev `07cc636`
 on 2026-11-15, as it did on `f297c70` and as v4 did, so its walls are
-renders with the setting in place
+renders with the purge delay in place
 ([VALIDATION](VALIDATION.md#release-test-v5-07cc636)); no pass read the
-same renders without it.
+same renders without it. These passes ran before the driver had its second
+setting, below.
 Each actor logs the value it started with in its `UMA posture` line.
+
+The driver's launch also sets `MIMALLOC_PURGE_DECOMMITS=0`. With the purge delay
+alone, a purge drops the pages (`MADV_DONTNEED`), so each tile of a VAE decode
+on one GPU was copied from the GPU into new pages, at about 0.1 GB/s on a Spark.
+With both, a purge leaves the pages in place until the kernel needs them
+(`MADV_FREE`). MemAvailable counts them at once, and torch can use them again.
+Measured on 2026-12-27 on one Spark with torch 2.15.0: six tiles of up to 104 MB
+through ComfyUI's tile loop took 4.05 s with the purge delay alone, 1.69 s with
+both settings and 1.11 s with neither, and the pictures were equal. After 16 GiB
+were freed by three threads, MemAvailable was at most 0.2 GiB short with both
+settings, 0.4 GiB with the purge delay alone and 7.5 to 9.5 GiB with neither.
+Such pages still count in the driver's `RssAnon`, in `AnonPages` and, where a
+mapping holds 4 GiB or more, in the retained pool that the panel shows. They do
+not count in MemFree. `LazyFree` in `/proc/<pid>/smaps_rollup` gives their size.
+The prices read MemAvailable.
+
+What the GPU writes into such a page is safe: the write marks the page, and the
+kernel takes only pages that nobody has written since. Checked on 2026-12-27 on
+one Spark (NVIDIA driver 580.196.07, kernel 7.0.0-1028-nvidia), while the kernel
+was made to take the probe's own free pages during and after the copies. In 8
+rounds of 104 MiB the kernel saw every page that the GPU wrote as written, and
+no byte was lost, while the pages beside them that nobody wrote were taken. In
+44 rounds of ComfyUI's tile loop each picture was equal to the same tiles taken
+through one kept buffer.
+
+No Worker gets this second setting. A split VAE decode copies there into pages
+that the CPU has written before (`vae_decode_host_memory.py`), so most decoders
+would gain nothing from it, and the Workers' memory figures in VALIDATION were
+read without it. The name is not on the Worker's allowlist, and a local actor
+takes only names from that list. A value that the driver inherits stands.
 
 **A model in the way offers a clear, not a credit.** A refusal priced over a
 Worker resident names the old model and its box: "the old model (flux1-dev)

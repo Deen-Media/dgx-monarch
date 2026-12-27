@@ -1584,8 +1584,10 @@ Read this before the first update from 1.4.0, in this order. An install on
     ([TROUBLESHOOTING #5](TROUBLESHOOTING.md#5-loads-fail--oom-on-uma-boxes-dgx-spark-etc)).
     The Worker loop and `scripts/comfy-driver.sh` now set
     `MIMALLOC_PURGE_DELAY=0`, so a process on torch 2.15 gives freed host
-    memory back at once. A driver you start by hand or from your own unit
-    needs the variable too
+    memory back at once. The driver script also sets
+    `MIMALLOC_PURGE_DECOMMITS=0`, because the first setting alone slows a VAE
+    decode on one GPU. A driver you start by hand or from your own unit needs
+    both variables
     ([TROUBLESHOOTING #146](TROUBLESHOOTING.md#146-a-worker-keeps-a-dropped-models-host-memory-and-the-next-load-is-priced-short)).
 14. On a DGX Spark the driver's ComfyUI now reads free memory as MemAvailable
     less a 7.6 GiB floor, where it read the device figure that follows

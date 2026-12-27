@@ -141,7 +141,10 @@ INDUCTOR_CACHE_ENV = "TORCHINDUCTOR_CACHE_DIR"
 # allocates before the next price reads MemAvailable, so no positive delay
 # fires in that window: on torch 2.15.0 an actor kept 15 to 18 GiB of a placed
 # stock load (2026-11-06). Purge at free time instead. A value the loop
-# inherits stands.
+# inherits stands. The driver's launcher also sets MIMALLOC_PURGE_DECOMMITS=0,
+# which leaves purged pages in place until the kernel needs them. That name is
+# not allowed above, so no actor gets it (docs/DESIGN.md, "Freed host memory
+# goes back at once").
 HOST_ALLOCATOR_PURGE_ENV = "MIMALLOC_PURGE_DELAY"
 HOST_ALLOCATOR_PURGE_DEFAULT = "0"
 # Monarch appends a temporary directory and a proc id for each Unix socket.

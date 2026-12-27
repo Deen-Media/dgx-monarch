@@ -53,7 +53,8 @@ only when every checkout runs this release. Numbers such as #90 link to
   move every host to it after the first update, not before. Worker setup refuses
   any other build ([#104](docs/TROUBLESHOOTING.md#104-worker-setup-refuses-the-installed-xfuser-or-doctor-warns-about-it)).
 - The INT8 kernel needs the Python headers on every host ([#138](docs/TROUBLESHOOTING.md#138-the-log-shows-an-int8-gemm-warning-and-int8-renders-run-stock-cutlass)). A driver you
-  start your own way needs `MIMALLOC_PURGE_DELAY=0` ([#146](docs/TROUBLESHOOTING.md#146-a-worker-keeps-a-dropped-models-host-memory-and-the-next-load-is-priced-short)).
+  start your own way needs `MIMALLOC_PURGE_DELAY=0` and
+  `MIMALLOC_PURGE_DECOMMITS=0` ([#146](docs/TROUBLESHOOTING.md#146-a-worker-keeps-a-dropped-models-host-memory-and-the-next-load-is-priced-short)).
 - Verified updates switch one host at a time, restore after a lost ssh session
   and name the cause when they stop ([#155](docs/TROUBLESHOOTING.md#155-a-verified-update-refuses-foreign-distribution-inventory-is-ambiguous)). Plain update refuses when it
   cannot tell whether a ComfyUI runs ([#70](docs/TROUBLESHOOTING.md#70-dgxm-update-gate-or-top-misses-a-comfyui-driver-on-a-custom-port)). `dgxm setup` names the real cause

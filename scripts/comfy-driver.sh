@@ -374,6 +374,12 @@ export OMP_NUM_THREADS=${OMP_NUM_THREADS:-16}
 # dropped model's host copy stayed for the next capacity price. Purge at free
 # time, as the Workers do (dgx_monarch.cli.worker_process_env).
 export MIMALLOC_PURGE_DELAY=${MIMALLOC_PURGE_DELAY:-0}
+# In the driver a purge leaves the pages in place until the kernel needs them
+# (MADV_FREE). They count as available at once, and torch can use them again.
+# If each purge dropped them, the copy of every VAE tile from the GPU would go
+# into new pages, at about 0.1 GB/s on a DGX Spark. No Worker gets this setting
+# (docs/DESIGN.md, "Freed host memory goes back at once").
+export MIMALLOC_PURGE_DECOMMITS=${MIMALLOC_PURGE_DECOMMITS:-0}
 
 # NCCL_P2P_DISABLE is fine on one box but breaks cross-Spark NCCL, and doctor
 # fails NCCL_PROTO=LL on every layer. Worker fabric settings belong in cluster.toml.

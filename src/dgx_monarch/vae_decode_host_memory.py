@@ -4,7 +4,10 @@ On GB10 a device-to-host copy into freshly allocated pageable memory runs at
 about 0.1 GB/s until the CPU has touched the pages. Every copy here therefore
 goes into pages that the CPU has written before. The launcher and the Worker
 loop set ``MIMALLOC_PURGE_DELAY=0``, which gives freed host memory back at
-once, so each new tensor is made of new pages.
+once, so in a Worker each new tensor is made of new pages. The launcher also
+sets ``MIMALLOC_PURGE_DECOMMITS=0``. In the driver a new tensor can then get
+pages it has had before, and a copy into those runs at about 0.4 GB/s, still
+ten times slower than into pages in use.
 """
 from __future__ import annotations
 

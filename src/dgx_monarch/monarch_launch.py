@@ -83,7 +83,8 @@ def actor_bootstrap_command(config: Any, use_cluster: bool):
         local: dict[str, str | None] = {name: os.environ[name] for name in os.environ
                  if worker_environment_key_allowed(name)}
         # The worker loop gives cluster actors the host allocator's purge delay;
-        # a local actor takes the driver's value, or the same default.
+        # a local actor takes the driver's value, or the same default. The driver's
+        # MIMALLOC_PURGE_DECOMMITS is not an allowed name, so it stays out.
         local.setdefault(HOST_ALLOCATOR_PURGE_ENV, HOST_ALLOCATOR_PURGE_DEFAULT)
         local.update(environment)
         from importlib.metadata import distribution

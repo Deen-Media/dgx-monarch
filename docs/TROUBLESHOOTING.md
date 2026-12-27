@@ -11375,8 +11375,10 @@ for a local actor, and `scripts/comfy-driver.sh` exports it for the driver,
 so a free on the thread that allocated the memory gives it back at once. A
 value the loop or the driver inherits stands, from a nohup start or your own
 unit; the Worker unit `dgxm update` installs starts from an empty environment. A driver
-started by hand or by your own unit needs the variable too; the Studio guide's
-unit example carries it.
+started by hand or by your own unit needs the variable too, and
+`MIMALLOC_PURGE_DECOMMITS=0` beside it, as the script sets it: the first alone
+slows the copies of a VAE decode on one GPU. The Studio guide's unit example
+carries both. A Worker takes only the first.
 
 **Check:** each actor's `UMA posture` journal line ends with
 `host_purge_delay=0`. With a model placed, the actor's anonymous memory then

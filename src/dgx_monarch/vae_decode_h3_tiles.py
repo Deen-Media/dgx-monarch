@@ -129,7 +129,7 @@ def joined_in_host_memory(fsm: Any, output_buffer: Any) -> Iterator[None]:
     """Give ComfyUI's loop each finished part in host memory while the block runs, all through one buffer.
 
     The loop copies a part from the GPU into its frames of the picture. They are not one piece of memory, so torch copies
-    through a host buffer of its own, and with ``MIMALLOC_PURGE_DELAY=0`` that has new pages each time
+    through a host buffer of its own, and the driver's allocator settings make that slow
     (vae_decode_host_memory.py). From here the loop copies on the CPU. The bytes are the same: ComfyUI's own
     ``_finalize_pixels`` has made the part on the GPU, and both copies keep its type. The buffer is free again for the next
     part, because the loop copies a part at once and keeps none; the check of the decoder's code admits no other loop.

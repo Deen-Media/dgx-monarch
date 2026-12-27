@@ -365,6 +365,18 @@ def test_a_local_actor_purges_host_memory_at_free_time_unless_the_driver_chose(c
     assert cmd.env[HOST_ALLOCATOR_PURGE_ENV] == "25"
 
 
+@pytest.mark.parametrize("use_cluster", [False, True])
+def test_the_driver_only_purge_setting_reaches_no_actor(commands, monkeypatch, use_cluster):
+    """scripts/comfy-driver.sh sets it for the driver alone (DESIGN, "Freed host
+    memory goes back at once")."""
+    monkeypatch.setenv("MIMALLOC_PURGE_DELAY", "0")
+    monkeypatch.setenv("MIMALLOC_PURGE_DECOMMITS", "0")
+    cmd = launch.actor_bootstrap_command(config(), use_cluster)({"hosts": 0, "gpus": 0})
+    assert "MIMALLOC_PURGE_DECOMMITS" not in cmd.env
+    # A cluster actor inherits the Worker loop's environment, which the loop has filtered.
+    assert cmd.inherit_env is use_cluster
+
+
 def test_a_driver_refused_before_its_admission_still_keeps_the_torchmonarch_it_loaded(monkeypatch):
     """configure_policy imports monarch for its meter, and an export refusal
     can follow before the admission reads the version. A pin installed under
