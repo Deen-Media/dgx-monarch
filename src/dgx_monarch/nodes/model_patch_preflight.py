@@ -7,8 +7,8 @@ the Flux family.
 Each runs from nodes/render_submit.py once the topology is resolved, before the
 render is sent. Those that take no topology also run before the first-use check,
 which can load the model on every Worker (attention_waiver_preflight.py). The
-others wait: the fleet's size, and so the topology, can change until then. With
-a fixed layout the loader node has usually loaded the model before them all.
+others wait: the fleet's size, and so the topology, can change until then. A
+fixed layout can load the model in the loader node, before them all.
 Each fails open where it cannot read its facts: the Worker belts (actor/guidance_render.py,
 actor/context_windows_render.py, actor/model_sampling_render.py) still guard
 Skip Layer Guidance, the context windows and the H3 shift, the shift guard refuses only a config that

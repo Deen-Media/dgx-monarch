@@ -3,8 +3,9 @@
 It runs with the other model patch checks (model_patch_preflight.py), before the
 first-use check and again as the render is sent, and at the start of Fleet
 KSampler. With layout auto no Worker has loaded the model for this render by
-then. With a fixed layout the loader node comes first and has usually loaded it.
-It fails open where it cannot read the checkpoint's header or ComfyUI's class.
+then. With a fixed layout the loader node has, unless it left the load to a
+first-use check that is still to come (loader_gate_defer.py). It fails open
+where it cannot read the checkpoint's header or ComfyUI's class.
 The header read is cached by path (adapters/detect.py).
 """
 from __future__ import annotations

@@ -9918,8 +9918,8 @@ the quantized weights as stock's classic loader does, and stock with
 DynamicVRAM off rendered the Kromoss INT8 file with its DMD2 LoRA as far from
 its own default. The Workers now bake stock's cast-time weight instead (#145),
 which no hardware run has measured on this file yet, so this release still
-refuses the pair on every topology before any weight moves, mode=local on one
-GPU included. Render this graph in stock ComfyUI on one GPU instead, with its
+refuses the pair on every topology before any bake, mode=local on one GPU
+included. Render this graph in stock ComfyUI on one GPU instead, with its
 default DynamicVRAM loader, or remove the LoRA; a BF16 file with a LoRA is
 not refused. See docs/TROUBLESHOOTING.md #129."
 
@@ -9945,12 +9945,12 @@ covers every topology. The driver reads each checkpoint header before
 dispatch, for the model and for the unconditional model of a two-checkpoint
 guider, and Fleet KSampler runs the same check before its first dispatch. The
 model store refuses the same pair on every Worker before any LoRA build or
-bake, which covers a header the driver cannot read. With a fixed layout the
-model loader has usually loaded the file, without the LoRA, before the driver
-refuses. On some topologies an
-older guard answers first with its own refusal: dp2 at batch 1, cfg2 with the
-skip on (#126), and `uly2+fsdp` and `cfg2+fsdp`, through the FSDP LoRA
-admission rule, refuse class P, and `ring2+fsdp` refuses class K. The INT8
+bake, which covers a header the driver cannot read. The model loader may have
+loaded the file, without the LoRA, before the driver refuses (#160 says when).
+On some topologies an older guard answers first with its own refusal: dp2 at
+batch 1, cfg2 with the skip on (#126), and `uly2+fsdp` and `cfg2+fsdp`,
+through the FSDP LoRA admission rule, refuse class P, and `ring2+fsdp` refuses
+class K. The INT8
 dispatch fix of the same release made INT8 uly2 without a LoRA bit-identical
 to a one-GPU render of the pin-stripped copy and does not change the bake.
 Other families' INT8 ConvRot files share the bake. On 2026-10-21, with
@@ -11982,9 +11982,10 @@ about 4,500 times too large at the first step under an ordinary sampler, so
 this render would be noise, on one GPU too." The node with `sampling` at
 anything but `v_prediction` refuses too: at its default `eps` the render is
 worse noise than without it.
-With a fixed layout the model loader comes first and usually loads the
-checkpoint, so the refusal then takes as long as that load. With `auto` nothing
-is loaded before it.
+With layout `auto` no Worker loads the checkpoint before the refusal. With a
+fixed layout the same holds while the first-use check of this model is still to
+come. Otherwise, for example with `auto_gate` at `off`, the model loader has
+loaded the checkpoint by then, and the refusal takes as long as that load.
 
 **Cause:** ComfyUI samples CogVideoX with a class of its own,
 `V_PREDICTION_DDPM`, which hands the model the sampler's latent as it is and
