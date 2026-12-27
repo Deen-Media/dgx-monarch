@@ -843,7 +843,7 @@ stock's default DynamicVRAM loader applies the LoRA at cast time. This release
 bakes the weight that cast computes, not yet measured on this family
 ([TROUBLESHOOTING #145](TROUBLESHOOTING.md#145-a-lora-render-on-a-worker-differs-from-stock-comfyui)).
 SFT and Base with a LoRA rendered the same on uly2 and one GPU. An INT8 file
-with a LoRA refuses class P on every topology, before any weight moves: stock
+with a LoRA refuses class P on every topology, before any bake: stock
 ComfyUI's own classic loader, with DynamicVRAM off, bakes the LoRA into the
 INT8 weights and rendered the Kromoss INT8 file with its DMD2 LoRA about 1.0
 NRMS from its default, the bake dgx-monarch ran until this release, and the

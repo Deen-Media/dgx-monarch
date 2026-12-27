@@ -9945,7 +9945,9 @@ covers every topology. The driver reads each checkpoint header before
 dispatch, for the model and for the unconditional model of a two-checkpoint
 guider, and Fleet KSampler runs the same check before its first dispatch. The
 model store refuses the same pair on every Worker before any LoRA build or
-bake, which covers a header the driver cannot read. On some topologies an
+bake, which covers a header the driver cannot read. With a fixed layout the
+model loader has usually loaded the file, without the LoRA, before the driver
+refuses. On some topologies an
 older guard answers first with its own refusal: dp2 at batch 1, cfg2 with the
 skip on (#126), and `uly2+fsdp` and `cfg2+fsdp`, through the FSDP LoRA
 admission rule, refuse class P, and `ring2+fsdp` refuses class K. The INT8
@@ -11206,8 +11208,8 @@ torch 2.15 ladder, and the 1 GiB all-reduce across both rails ran at about
 ## 144. A p-h3-image render or ModelSamplingMiniMaxH3 (DGX Monarch) refuses
 
 **Symptom:** a render fails before it samples with a class P refusal that
-names ModelSamplingMiniMaxH3 (DGX Monarch), either at the driver before any
-Worker call or on every rank after the load:
+names ModelSamplingMiniMaxH3 (DGX Monarch), either at the driver before the
+render is sent or on every rank after the load:
 
 ```
 [dgxm:P] this render samples a MiniMax H3 audio-video latent with one video frame, the image latent PH3ImageConditioning makes for p-h3-image, and nothing in the graph sets the MiniMax H3 shifts. ...
@@ -11980,6 +11982,9 @@ about 4,500 times too large at the first step under an ordinary sampler, so
 this render would be noise, on one GPU too." The node with `sampling` at
 anything but `v_prediction` refuses too: at its default `eps` the render is
 worse noise than without it.
+With a fixed layout the model loader comes first and usually loads the
+checkpoint, so the refusal then takes as long as that load. With `auto` nothing
+is loaded before it.
 
 **Cause:** ComfyUI samples CogVideoX with a class of its own,
 `V_PREDICTION_DDPM`, which hands the model the sampler's latent as it is and
