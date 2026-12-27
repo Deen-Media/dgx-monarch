@@ -2202,13 +2202,13 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   the VAE dtype (`vae_decode_families.classify`), and every decode on a driver
   whose ComfyUI decodes the VAE on the CPU, since a Worker decodes on its GPU
   (`vae_decode_route._open`). So does a MiniMax H3 VAE object on which another
-  extension replaced `decode_temporal` or `_adaptive_decode`: the split stands
-  in for those two methods on the object and calls the class's own, so it
-  would decode past the replacement, and no Worker holds it. A child module
-  set under one of those names counts too: Python still calls the class's
-  method, but torch would refuse the split's own stand-in there. What the split
-  puts on a VAE object it takes off again, and it puts back what the object
-  held. The Worker resolves the file by the name Load VAE
+  extension replaced `decode_temporal`, `_adaptive_decode` or
+  `_finalize_pixels`: the split stands in for those methods on the object and
+  calls the class's own, so it would decode past the replacement, and no
+  Worker holds it. A child module set under one of those names counts too:
+  Python still calls the class's method, but torch would refuse the split's own
+  stand-in there. What the split puts on a VAE object it takes off again, and
+  it puts back what the object held. The Worker resolves the file by the name Load VAE
   lists, not by where a symlink under the vae folder points.
 - **A Worker's decode must run the driver's code.** A Worker decodes with the
   code its own process holds, so a change another extension made to the VAE's
@@ -2558,6 +2558,19 @@ it for the mesh it attaches (`vae_decode_route.py`). Eight rules hold it:
   for each latent of the batch. With less free the driver decodes alone, and
   the log gives both amounts. With enough free it keeps ComfyUI's largest
   groups from the first chunk to the last, as it would alone.
+
+  While ComfyUI's loop runs in a split, the split also stands in for
+  `_finalize_pixels` on the object (`vae_decode_h3_tiles.joined_in_host_memory`).
+  It calls ComfyUI's own and gives the loop the finished part in host memory,
+  through one buffer that serves all parts. The loop's own copy from the GPU
+  goes into frames that are not one piece of memory, so torch takes it through
+  a new host buffer, at about 0.1 GB/s on a Spark (`vae_decode_host_memory.py`).
+  For 124 frames at 1344x768 the copies took 13.7 s, and they take 0.06 s this
+  way, with the same bytes. A picture that is not fp32, as with
+  `--fp16-intermediates`, or not in host memory keeps the loop's own copy. The
+  stand-in is gone before the driver checks its code after the decode. The
+  buffer takes 201 MiB at 1344x768. The price of a call covers it together with
+  the canvas.
 
   On a Spark, where the GPU shares the host's memory, this is about 9.5 GiB for
   124 frames and 13.1 GiB for 362 frames at 1344x768 in fp16, and 5.0 and 8.6
@@ -6563,8 +6576,9 @@ dgx-monarch/
 │   ├── vae_decode_host_memory.py # copies from the GPU into host pages that the
 │   │                          #   CPU has written before (stdlib leaf)
 │   ├── vae_decode_h3_tiles.py # how many MiniMax H3 tiles go into each call of
-│   │                          #   the decoder, the same on both sides, and the
-│   │                          #   memory a split needs for that on the driver
+│   │                          #   the decoder, the same on both sides, the
+│   │                          #   memory a split needs for that on the driver,
+│   │                          #   and how finished chunks get into the picture
 │   ├── vae_decode_schedule.py # the two-ended unit board: the driver takes the
 │   │                          #   front, the ranks the back (stdlib leaf)
 │   ├── vae_decode_families.py # which VAEs split, through which stock decode,

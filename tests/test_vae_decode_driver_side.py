@@ -918,7 +918,7 @@ def test_the_real_h3_class_splits_through_the_entry_wrapper_with_the_census_on_b
     assert not_split_lines(caplog) == []
     assert len(taken) == 1 and taken[0][1] == "" and sent and all(entry == taken[0][0] for entry in sent)
     assert all(reply["ok"] and reply["census"] == digest(taken[0][0]) for reply in replies), replies
-    assert not {"decode_temporal", "_adaptive_decode"} & set(vars(fsm))  # the split took its stand-ins off
+    assert not {"decode_temporal", "_adaptive_decode", "_finalize_pixels"} & set(vars(fsm))  # the split took its stand-ins off
 
 
 class _Plus(torch.nn.Module):
@@ -944,13 +944,13 @@ def _as_bound_method(fsm, name):
     return types.MethodType(lambda self, *args, **kwargs: stock(self, *args, **kwargs) + 0.25, fsm)
 
 
-@pytest.mark.parametrize("name", ["decode_temporal", "_adaptive_decode"])
+@pytest.mark.parametrize("name", ["decode_temporal", "_adaptive_decode", "_finalize_pixels"])
 @pytest.mark.parametrize("form,store", [(_as_function, "__dict__"), (_as_bound_method, "__dict__"),
                                         (_Plus, "_modules")],
                          ids=["a plain function", "a bound method", "a callable module"])
 def test_an_h3_override_in_any_form_decodes_here_raises_nothing_and_stays(comfy, h3_mesh, monkeypatch, caplog,
                                                                          name, form, store):
-    """Another extension's own ``decode_temporal`` or ``_adaptive_decode`` on the real H3 object, held
+    """Another extension's own method on the real H3 object, one that the split stands in for, held
     each way torch allows. A function or a bound method lands in the instance ``__dict__``. A module
     lands in the module's child store, which ``__dict__`` does not show: Python then still calls the
     class's method, so it changes nothing, but the split could no longer set its own stand-in under

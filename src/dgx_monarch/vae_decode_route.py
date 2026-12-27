@@ -474,7 +474,7 @@ class _Route:
             return original(z, output_buffer)
         result = None  # as in split_multidim
         try:
-            with instance_attribute(fsm, "_adaptive_decode", replay), \
+            with h3_tiles.joined_in_host_memory(fsm, output_buffer), instance_attribute(fsm, "_adaptive_decode", replay), \
                     self._pumps(board, H3_CHUNK, inputs, None, shapes.__getitem__, None, source, tiles):
                 result = original(z, output_buffer)
         finally:
