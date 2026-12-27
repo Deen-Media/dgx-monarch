@@ -16,8 +16,8 @@ The three advisory quote fields live here too. Older Workers may omit them.
 When present, a resident name also identifies the copy a price reuses or
 credits. A malformed name cannot stand in for a missing reading.
 
-Reads ``/proc/self/status``, and ``/proc/self/smaps_rollup`` when the first one
-shows more than a reset's margin: no torch, no CUDA, no lock beyond its own.
+Reads ``/proc/self/status`` and ``/proc/self/smaps_rollup``: no torch, no CUDA,
+no lock beyond its own.
 """
 from __future__ import annotations
 
@@ -71,23 +71,29 @@ def note_first_load(path: str = STATUS_PATH) -> None:
             _FRESH["floor"] = anonymous_bytes(path)
 
 
-def arena_bytes(path: str = STATUS_PATH, rollup: str = ROLLUP_PATH) -> int:
-    """Anonymous memory above the fresh floor that a reset would give back, or 0 when a reading is missing.
-
-    For the rollup the kernel walks every page that the process maps, a slab's
-    too, so the time grows with its memory. A figure within the margin that a
-    clear and a reset must beat anyway is therefore returned as it is.
-    """
+def _above_floor(path: str = STATUS_PATH) -> int:
+    """Anonymous memory above the fresh floor, or 0 when a reading is missing."""
     with _LOCK:
         floor = _FRESH.get("floor")
-    if floor is None:
-        return 0
-    now = anonymous_bytes(path)
-    held = 0 if now is None else max(now - floor, 0)
-    if held <= RESET_MARGIN_BYTES:
-        return held
-    freed = lazily_freed_bytes(rollup)
+    now = None if floor is None else anonymous_bytes(path)
+    return 0 if floor is None or now is None else max(now - floor, 0)
+
+
+def arena_bytes(path: str = STATUS_PATH, rollup: str = ROLLUP_PATH) -> int:
+    """Anonymous memory above the fresh floor that a reset would give back, or 0 when a reading is missing."""
+    held = _above_floor(path)
+    freed = lazily_freed_bytes(rollup) if held else None
     return 0 if freed is None else max(held - freed, 0)
+
+
+def arena_alone_bytes() -> int:
+    """``arena_bytes`` where a clear would give back nothing beside it, or 0 when it is within the margin.
+
+    A clear and a reset must beat the margin, so there the arena alone decides
+    nothing. The rollup is then not read: for it the kernel walks every page
+    that the process maps, a slab's too, so the time grows with its memory.
+    """
+    return 0 if 0 < _above_floor() <= RESET_MARGIN_BYTES else arena_bytes()
 
 
 def ladder_clause(required: int, available: int | None) -> str:

@@ -192,6 +192,7 @@ def _resident_facts(worker: Any, store: Any, keys: dict[str, str | None] | None 
     """
     names: dict[str, str | None] = {}
     sizes: dict[str, int] = {}
+    beside = False  # whether a clear gives back a resident's copy too, so that a small arena can decide
     for slot, attr, peer in ((capacity_quote.SLOT_COND, "current", "uncond"),
                              (capacity_quote.SLOT_UNCOND, "uncond", "current")):
         stored = getattr(store, attr, None)
@@ -202,6 +203,7 @@ def _resident_facts(worker: Any, store: Any, keys: dict[str, str | None] | None 
         name = str(base_key[0]) if base_key else None
         names[slot] = name
         sizes[slot] = _resident_bytes(worker, stored, name) if name else 0
+        beside = beside or (sizes[slot] > 0 and getattr(stored, "slab", None) is None)
         if backups is not None:
             backups[slot] = _backup_bytes(worker, store, stored, slot) if name else 0
         if partials is not None:
@@ -214,7 +216,7 @@ def _resident_facts(worker: Any, store: Any, keys: dict[str, str | None] | None 
             drops[slot] = bool(name) and resident_ledger.drop_copies_nothing(stored, getattr(store, peer, None))
         del stored
     return {"resident_names": names, "resident_bytes": sizes,
-            "arena_bytes": actor_footprint.arena_bytes()}
+            "arena_bytes": actor_footprint.arena_bytes() if beside else actor_footprint.arena_alone_bytes()}
 
 
 def _with_resident_bytes(snapshot: Any, facts: dict[str, Any], keys: dict[str, str | None],
