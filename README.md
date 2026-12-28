@@ -25,7 +25,7 @@ DGX Monarch provides model loaders, samplers, memory controls, and 75 example wo
 - **Avoid unnecessary model copies.** Slab residency and low-RSS LoRA handling reduce duplicate weights in shared memory. Built-in checks compare these paths with stock residency before reuse.
 - **Start with a model workflow.** Choose a template, select your files, and queue it. Automatic selection chooses a supported GPU layout for the model; the model guide explains the manual options.
 - **See what the pair is doing.** The ComfyUI sidebar and `dgxm top` show memory use, render progress, connection state, and errors.
-- **Decode video on both GPUs (opt-in).** With `worker_vae_decode = "auto"` the stock VAE decode nodes split a video decode over the Workers, byte-identical to ComfyUI's tiled decode. A decode too small to get faster stays on one Spark. The option stays off by default. The compares on the pair, which Wan 2.1, LTX 2.5 and MiniMax H3 among others passed, ran on development builds from 2026-10-31 to 2026-12-08; the split of this release has been compared on the CPU only. ([Model support](docs/MODELS.md#worker-assisted-vae-decode)).
+- **Decode video on both GPUs (opt-in).** With `worker_vae_decode = "auto"` the stock VAE decode nodes split a video decode over the Workers, byte-identical to ComfyUI's tiled decode. A decode too small to get faster stays on one Spark. The option stays off by default. On 2026-12-27 the split of this release gave the same frames as one Spark for Wan 2.2 TI2V 5B, MiniMax H3, LTX 2.5 and HunyuanVideo 1.5; other families passed on development builds before it. ([Model support](docs/MODELS.md#worker-assisted-vae-decode)).
 
 ## Studio
 
@@ -115,7 +115,7 @@ Recorded renders on two DGX Sparks connected over ConnectX-7 200G:
 
 Krea2 and Ideogram4 timings are warm renders of matching graphs. Their separate one-step output checks matched one GPU; those checks do not prove equality at every step of a full render. Automatic selection now takes cfg2 for the Krea2 graph: on 2026-10-14 cfg2 was bit-identical to one GPU and ran the sampler 1.23× faster than Ulysses (36.3 s against 44.8 s; one GPU 72.9 s). Those are sampler times from [Campaign K](docs/BENCHMARKS.md#campaign-k-cfg2-against-uly2-2026-10-14-head-capped), with the first Spark capped at 2100 MHz, so compare them with each other, not with the table. H3 uses exact attention: the one-GPU timing is stock ComfyUI, while one Monarch worker took 42m 20s and matched the pair's output. Results depend on the settings and hardware; [benchmark details](docs/BENCHMARKS.md#selected-results) describe each comparison.
 
-**Qwen Image 2.1:** 12 model formats matched native ComfyUI output in one-step tests. Separate full 25-step generation and editing tests also matched, including ten-reference editing. A comparable speed measurement has not been recorded. [Qwen test results](docs/VALIDATION.md#evidence-qwen-image-2-1).
+**Qwen Image 2.1:** 12 model formats matched native ComfyUI output in one-step tests. Separate full 25-step generation and editing tests also matched, including ten-reference editing. With its prefix cache, 25 steps sampled in 15.7 s on two Sparks and 24.7 s on one. [Qwen test results](docs/VALIDATION.md#evidence-qwen-image-2-1).
 
 [Full benchmarks](docs/BENCHMARKS.md) include slower configurations. [Validation](docs/VALIDATION.md) explains output comparisons and remaining gaps. [Campaign results](docs/CAMPAIGN_RESULTS.md) provide the detailed measurements.
 

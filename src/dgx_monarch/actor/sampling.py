@@ -17,7 +17,7 @@ from ..cfg_pair import unpadded_because
 from ..log import get_logger
 from ..sampling_contract import custom_schedule_steps
 from ..transfer_utils import failure_summary, safe_call
-from . import cancel_agreement, dp_rows, latent_outputs
+from . import cancel_agreement, dp_rows, latent_outputs, render_stage
 from .model_sampling_render import (  # the per-render clone, beside the patch it carries
     model_sampling_render_clone as model_sampling_render_clone,
 )
@@ -469,6 +469,7 @@ def run_ksampler(
                 disable_pbar=True,
                 seed=seed,
             )
+        render_stage.note_sampled()
     finally:
         finish()
 
@@ -547,6 +548,7 @@ def run_custom(model_patcher, request: dict, uncond_patcher=None, progress_port=
                 denoise_mask=noise_mask, callback=wrapped_callback,
                 disable_pbar=True, seed=seed,
             )
+        render_stage.note_sampled()
     finally:
         finish()
 

@@ -312,8 +312,9 @@ Release test v5 ran whole on `07cc636` on 2026-11-15 and passed
 2026-11-16 then found faults in the driver's capacity prices, the consent
 reader, the Workers' backup vote, Studio and the tools. Their fixes follow
 `07cc636`, and release test v5 has not run on this code: it runs again
-before the release, and until then those fixes are held by CPU tests alone
-(NOT RUN below). The gate renders every shipped template at
+before the release, and until then those fixes are held by CPU tests and, where
+they reach, by the [runs of 2026-12-25 to 27](#candidate-runs-2026-12-27) (NOT RUN
+below). The gate renders every shipped template at
 one step on the pair, so on `07cc636` it showed that no shipped template
 changed status, first-use path or verdict with the apex review's fixes. Of
 the apex review's fixes themselves it ran
@@ -542,17 +543,18 @@ rounds (NOT RUN below).
   renders of five model families against one GPU and the equal-pair readings
   ([record](#equal-pairs-krea2-qwen-2026-11-24)). Fixes for faults those runs
   found are in later commits than any of these builds.
-- **NOT RUN for the changes after 2026-11-16 (added 2026-12-22)**, each held by
-  CPU tests until the release candidate runs on hardware:
-  - Every change merged after dev `30937bf`, but for what the
-    [first runs of the candidate](#first-candidate-runs-2026-12-26) cover. Among
-    them are the fixes for a Reset pressed right after `dgxm restart`, for the
-    Identity Gate node after one, for a Worker loop that freezes before its
-    actor has started, and for a refused price that arrived after its deadline.
-  - Stock xFuser 0.8.0 in a render, and `sync_ulysses` on it.
+- **Run on two Sparks from 2026-12-25 to 2026-12-27 for the changes after
+  2026-11-16 (added 2026-12-27)**: the
+  [first runs of the candidate](#first-candidate-runs-2026-12-26) and the
+  [runs of 2026-12-27](#candidate-runs-2026-12-27). They answer rows that this
+  list held until then: stock xFuser 0.8.0 in a render with `sync_ulysses` on
+  and off, NVFP4 edits on FLUX.3 Klein, a Reset pressed right after
+  `dgxm restart`, the Identity Gate node after one, and the price asked of a
+  frozen Worker.
+- **NOT RUN for the changes after 2026-11-16 (as of 2026-12-27)**, each held by
+  CPU tests:
+  - The fix for a Worker loop that freezes before its actor has started.
   - The browser checks on the rebuilt Studio bundle.
-  - NVFP4 edits on FLUX.3 Klein since the fused-norm parity change
-    ([record](#evidence-flux-3-klein)).
   - A whole release test v5 on the release candidate.
 - **NOT RUN for this release, because the machines are not at hand or the test
   would harm them.** What the CPU tests can show of these, they hold:
@@ -604,12 +606,12 @@ candidate.
 | `30937bf`, 2026-12-08 | The same after `dgxm restart` | Attached again in 12.4 and 12.6 s and rendered, 2 of 2 |
 | `525778e` and `c5d9084`, 2026-11-24 | The second Spark's Worker service restarted alone, then `dgxm restart` | The render refused in 1.1 s, and rendered after `dgxm restart`, 2 of 2 |
 | `c5d9084`, 2026-11-24 | A KSampler Pipeline after `dgxm restart` and after 40 s down, three runs each | Refused after about 6 s with "The Worker loops restarted; queue again", and rendered on the next queue, 6 of 6 |
-| `c5d9084`, 2026-11-24 | The Identity Gate node after `dgxm restart` | Failed after 51 to 53 s with the lost-contact error, 3 of 3; the next queue ran. The later fix has not run on hardware |
+| `c5d9084`, 2026-11-24 | The Identity Gate node after `dgxm restart` | Failed after 51 to 53 s with the lost-contact error, 3 of 3; the next queue ran. The later fix ran on [2026-12-27](#candidate-runs-2026-12-27) |
 | `30937bf`, 2026-12-08 | The second Spark's whole Worker service killed (signal 9 to its main process, the Worker loop) during a render | The render ended 22 to 23 s later with an error that says the driver lost contact with that Spark, and the next render rendered in the same ComfyUI, 3 of 3 |
 | `7e0a3b0`, 2026-12-01, and `30937bf`, 2026-12-08 | The second Spark's whole Worker service killed the same way during a fleet's bring-up | The render failed about 35 s after the kill. The next one rendered in the same ComfyUI, 4 of 5 and 3 of 3; in the other run on `7e0a3b0` two renders refused first |
 | `7e0a3b0`, 2026-12-01, and `30937bf`, 2026-12-08 | The second Spark's Worker loop frozen for 43 to 44 s right after the attach, before its actor started | FAIL, 2 of 2: the render failed after about 34 s, and all 16 renders queued after it in each session refused, the last one after a Reset. In one more run on `30937bf` the first render after `dgxm restart` rendered. The later fix has not run on hardware |
-| `c5d9084`, 2026-11-24, `7e0a3b0`, 2026-12-01, and `30937bf`, 2026-12-08 | The second Spark's Worker loop and actor frozen, then a render queued, whose price needs an answer from both | Refused 3 of 3, but late: after 94, 94 and 59 s, where the refusal names a 30 s deadline. The later fix has not run on hardware |
-| `30937bf`, 2026-12-08 | Reset pressed 3 s after `dgxm restart` | FAIL, 2 of 3: `proc_stop_timed_out` after 32 s, and every render queued after it in that session refused (1 and 15 renders). The third answered `recycled` in 5.5 s. The later fix has not run on hardware |
+| `c5d9084`, 2026-11-24, `7e0a3b0`, 2026-12-01, and `30937bf`, 2026-12-08 | The second Spark's Worker loop and actor frozen, then a render queued, whose price needs an answer from both | Refused 3 of 3, but late: after 94, 94 and 59 s, where the refusal names a 30 s deadline. The later fix ran on [2026-12-27](#candidate-runs-2026-12-27) |
+| `30937bf`, 2026-12-08 | Reset pressed 3 s after `dgxm restart` | FAIL, 2 of 3: `proc_stop_timed_out` after 32 s, and every render queued after it in that session refused (1 and 15 renders). The third answered `recycled` in 5.5 s. The later fix ran on [2026-12-27](#candidate-runs-2026-12-27) |
 | `30937bf`, 2026-12-08 | ComfyUI ended once each by Ctrl+C while idle, during a render and during a re-attach, and by SIGTERM while idle, with every process of both Worker services listed each second | Only the Worker loop was left on both Sparks 3 s after the idle Ctrl+C, 11 s after the one during a render and 111 s after the SIGTERM. During the re-attach no actor was running, and none started after |
 | `30937bf`, 2026-12-08 | Worker-assisted VAE decode on `auto` against the driver's own decode: Wan 2.2 TI2V, HunyuanVideo 1.5 and MiniMax H3 | Every frame identical: 121, 33 and 124 |
 | `7e0a3b0`, 2026-12-01 | One euler step on cfg2 against one GPU, for a prompt and a negative of different text rows: Krea2 RAW BF16 at 1280 square with a zeroed empty negative, with a real negative, and with a short negative at batch 2; Qwen-Image 2512 FP8 at 1216 square with a zeroed empty negative; Lens BF16 at 1344 square with the prompts of its template | Latents bytes equal, 5 of 5 |
@@ -643,8 +645,8 @@ evidence directory, the run folders of these builds.
 ### First runs of the release candidate, 2026-12-25 and 2026-12-26
 
 **Two DGX Sparks with GB10 GPUs, dev `7c0b56ef`, torch 2.15.0+cu132 and
-torchmonarch 0.8.0 on both, the first Spark under a 2100 MHz clock cap.** More
-runs follow on the code that ships.
+torchmonarch 0.8.0 on both, the first Spark under a 2100 MHz clock cap.** The
+runs on the later commits are [below](#candidate-runs-2026-12-27).
 
 | What ran | Result |
 |---|---|
@@ -661,6 +663,143 @@ other values in fp16 when it takes another number of tiles per call, and the two
 sides of a split decode did not agree on that number. And an INT8 file whose
 weights a Worker keeps in shared memory turned the Triton kernel off for every
 later model of that Worker, which made them slower and changed no picture.
+
+<a id="candidate-runs-2026-12-27"></a>
+
+### Runs of the release candidate, 2026-12-27
+
+**Two DGX Sparks with GB10 GPUs, dev `6f90cb91`, ComfyUI 0.50.0 (`908b255d8`),
+torch 2.15.0+cu132, torchmonarch 0.8.0 and comfy-kitchen 0.2.45 on both, the
+first Spark under a 2100 MHz clock cap and the second uncapped.** xFuser was
+the patched `0.7.0+dgxm.npuimport1`, but for the runs on stock 0.8.0 named
+below. Some family readings of the same day ran on dev `e6f88045`, and name it.
+"One GPU" is the same graph on one Spark's Worker, unless a row says ComfyUI's
+own nodes. Later commits hold fixes for seven faults that these runs found; the
+fixes have CPU tests, and a row or record says where one applies.
+
+The readings of the model families stand in their own records:
+[Krea2](#evidence-krea2-raw-turbo), [Chroma](#evidence-chroma),
+[Radiance](#evidence-radiance), [Ideogram 4](#evidence-ideogram4),
+[FLUX.3 Klein](#evidence-flux-3-klein), [Kromoss](#evidence-kromoss),
+[HunyuanImage 2.1](#evidence-hunyuanimage-2-1-refiner),
+[Qwen Image 2.1](#evidence-qwen-image-2-1), [Z-Image](#evidence-z-image-latent),
+[Anima](#evidence-anima), [Boogu](#evidence-boogu),
+[Kandinsky 5 Image](#evidence-kandinsky5-image),
+[Wan 2.2 TI2V 5B](#evidence-wan-2-2-ti2v-5b),
+[HunyuanVideo 1.5](#evidence-hunyuanvideo-1-5-sr),
+[CogVideoX](#evidence-cogvideox-1-5-t2v) and
+[MiniMax H3](#evidence-minimax-h3-t2va-fl2va-ref2va-av), with its
+[context windows and masks](#minimax-h3-masked-rows). So do
+[cfg2 with prompts of different length](#cfg2-uneven-pairs-2026-12-27),
+[data parallelism with samplers that add noise](#dp2-noise-2026-12-27), the
+[LTX noise mask](#ltx-calibration), the
+[split VAE decode](#least-size-of-a-split-decode-2026-12-27) and one render with
+[native latent return](#native-return-2026-12-27).
+
+<a id="xfuser-0-8-0-2026-12-27"></a>
+
+**Stock xFuser 0.8.0 against the patched 0.7.0.** Each graph ran three times on
+the pair: on the patched build, on the stock build, and on the patched build
+again. The latents of all three runs were bytes equal, and so were the two
+ranks of each:
+
+| Graph | Layout and kernel | One GPU |
+|---|---|---|
+| Chroma1-HD FP8 mixed, 1024 square, shift 1, CFG 1, one step | `uly2` | Bytes equal |
+| The same file, CFG 3.5, 26 steps | `uly2` | Not compared; bytes equal to the row below |
+| The same, and one step of it | `cfg2` | Not compared; the 26 steps bytes equal to the row above |
+| Krea2 Turbo FP8, 512 square, one and 8 steps | `ring2`, TORCH_CUDNN | Not compared |
+| The same, one step | `ring2`, TORCH_FLASH | Not compared |
+| MiniMax H3 pruned INT8 ConvRot, 512x320, 5 frames, one step | `uly2` | Bytes equal |
+| Chroma1-HD FP8 mixed, 1024 square, shift 1, CFG 3.5, one step, attention `FA` | `cfg2` | Not compared |
+
+With `sync_ulysses` off on stock 0.8.0, the Chroma latents on `uly2` were bytes
+equal to those with it on, at one step and at 26. The 26 Chroma steps took
+31.74, 31.30 and 31.14 s on `uly2` and 21.97, 21.82 and 21.88 s on `cfg2`, in
+the order of the runs, so the stock build is as fast.
+
+Three rows say nothing about the two builds, or found a fault:
+
+- Attention `FA` on `uly2` without the `flash_attn` package: stock 0.8.0 refuses
+  class P. The patched build has no such check, and the render failed with an
+  untagged error at the first attention call. A later commit looks for the
+  package itself on that build
+  ([#104](TROUBLESHOOTING.md#104-worker-setup-refuses-the-installed-xfuser-or-doctor-warns-about-it)).
+- Attention `TORCH_EFFICIENT` on `ring2`: Wan 2.1 14B FP8 at 832x480 and 81
+  frames, 16,380 tokens a rank, failed after the load on both builds, with a
+  size mismatch. torch's kernel rounds one of its two results up to a multiple
+  of 32 entries, and the ring merges by the other. A later commit cuts the added
+  entries. On one GB10 GPU the entries kept were as near to the exact value as
+  TORCH_FLASH's, within 0.032, at nine lengths from 16 to 16,384 tokens.
+- `compile_dit` on Krea2 Turbo FP8 at 1024 square, `uly2`, with an empty compile
+  folder each time: it rendered on both builds, with equal ranks. Each fresh
+  compile gives other numbers: against the first run, NRMS 0.022 at one step and
+  0.308 at 8 for the second run of the same patched build, 0.030 and 0.320 for
+  the stock build.
+
+**Everyday use and recovery.**
+
+| What ran | Result |
+|---|---|
+| Five templates exactly as shipped, layout `auto`, all their steps, first-use check on | All rendered. Seconds are the sampling: Krea2 at 1536 square on `cfg2` 31.6, LTX 2.5 text to video at 1280x704 and 121 frames on `uly2` 41.8, Kromoss Turbo with its LoRA on `uly2` 4.54, FLUX.3 Klein edit in BF16 on `uly2` 14.3, Chroma on `cfg2` 23.2 |
+| `dgxm down`, `up` and `restart` without a ComfyUI | Both Sparks healthy after each, `dgxm doctor` at 54 checks and no failure. `dgxm install-service` refused the unit that the verified update had written, and changed nothing |
+| Reset pressed 3 s after `dgxm restart` | `recycled`, and the next render rendered, 3 of 3. It answered about 8 s after the restart had returned |
+| Reset pressed during `dgxm restart` | The same, 2 of 2 |
+| Ctrl+C during `dgxm restart` | `dgxm status` named the state the Workers were left in, and one more `dgxm restart` repaired it |
+| `dgxm down` for 40 s and `dgxm up`, under an open ComfyUI | The next two renders in that ComfyUI rendered |
+| The Identity Gate after `dgxm restart`, under an open ComfyUI | The first render ended after 5.0 s with a class C error that says the Worker loops restarted. The same check, queued again, passed in 79.8 s, and a render after it rendered |
+| ComfyUI ended by SIGTERM during a render | It ended in 0.8 s. When it was looked at 70 s later, no actor process was left on either Spark and both Worker loops still ran. A new ComfyUI rendered, its first prompt in 50.6 s |
+| The second Spark's Worker service killed (signal 9) during a render | The render ended with the error that the driver lost contact with that Spark, and the next one rendered in the same ComfyUI, without `dgxm restart` |
+| The same service killed while nothing rendered | systemd started it again. The driver reported the lost contact after 28 s in this run, and its stop of the old render processes ended 74 s after the kill. The next render, queued at 81 s, attached again and rendered without `dgxm restart` |
+| The same service killed in two renders, one after the other | Both ended with that error, and the third rendered in the same ComfyUI, without `dgxm restart` |
+| The same service killed during the first-use check | The check recorded no verdict and named the lost Spark, and the render that had asked for it still rendered on a new fleet. The check, queued again, passed |
+| The second Spark's Worker loop frozen for 90 s during a render of 20 steps, 3 runs | The driver reported the lost contact after 10 s, and the render ended with that error 54 to 55 s after the freeze, while the loop was still frozen. The next render, queued 11 s after the loop ran again, rendered without `dgxm restart`, 3 of 3 |
+| The same with that Spark's render processes frozen too, 3 runs | The render ended with the same error after 63 s. A render queued 5 to 6 s after they ran again was refused within 1 s, since old render processes were still alive there. The next one, queued 28 to 29 s after, rendered without `dgxm restart`, 3 of 3 |
+| The same two frozen before a render was queued, which needs a price from both Sparks, 5 runs, 3 of them with three seeds at pipeline depth 2 | Refused class C after 12.6 to 13.0 s, with the second Spark named and nothing loaded. The next render, queued 3 s after they ran again, rendered without `dgxm restart`, 5 of 5 |
+| ComfyUI killed while the second Spark's render processes were frozen | `dgxm doctor` warned of one render process left on that Spark and gave its process id. After `dgxm restart` the warning was gone, and a new ComfyUI rendered |
+| The second Spark's Worker loop frozen while nothing rendered, then the first render of a ComfyUI | The attach waited for that Spark twice for 60 s. The render ended after 134 s with the error that the attach had failed because this Spark had not replied. By then the driver had restarted both Worker loops itself. ComfyUI was started again, and its first render rendered without the `dgxm restart` that the error had asked for. A later commit changes that error ([#1](TROUBLESHOOTING.md#1-attach-fails-with-mesh_attach_config_timeout)) |
+| A second ComfyUI, whose cluster file names a port on the second Spark where no Worker listens, queued a render while the first one rendered 60 steps | Its render failed after 7 s. It was told that "the Worker service is down" at that address, "and the automatic restart did not go ahead", because both addresses "are in use, with actors running. Finish or stop every other render on these Workers, then run `dgxm restart` and queue again; this ComfyUI session stays usable". Both Worker loops kept their process, and the first ComfyUI's render finished, as did its next one |
+| `compile_dit` with torch's compile folder on the second Spark made unwritable, so that only this Spark fails in the first step | FAIL: that Spark's Worker raised a `PermissionError` less than 3 s after its sampler began, but neither its journal nor the driver named it. The error came after 666 s and said only that the fleet had reported no progress for 600 s. The next render, without `compile_dit`, rendered. A later commit changes this ([#86](TROUBLESHOOTING.md#86-a-render-error-says-the-fleet-stalled-or-a-worker-refuses-with-a-poisoned-cuda-context)) |
+| Three interrupts of a render with a Reset between them, and one during a model load | The next render rendered each time |
+| One graph and seed three times: whole, cut in the middle of its 20 steps, whole again | The two whole latents were bytes equal |
+| The same graph in two ComfyUI sessions, one after the other | Latents bytes equal |
+| `dgxm status` once a second during a render | 97 answers, median 0.83 s, slowest 1.77 s. The render took 103.0 s, and 102.4 and 103.0 s without it |
+| A model file that only the first Spark has | One error that names the second Spark, the file and the folders it looked in, and the next render rendered |
+| More memory reserved than there is (100 GiB) | Refused class C, and the next render rendered |
+| A LoRA strength changed on a loaded model, Krea2 Turbo FP8 at 1024 square, one step | Three changes in 2.5, 2.5 and 3.1 s a prompt, where the first render took 24 to 47 s |
+| A classic LoRA bake short of memory, on two nearly full Sparks | Refused class C, and the refusal names 2.3 GiB for the bake (34.2 GiB needed, 33.1 and 33.4 free) |
+| Two model files with a LoRA baked into one, interrupted three times | The latents after it were bytes equal to those before |
+| A PASS of the first-use check for a BF16 file on `uly2+fsdp` with a LoRA | It served a second ComfyUI session. Fleet did not use it, as designed |
+| Two cluster files in one ComfyUI session, one after the other | Both rendered |
+| The benchmark tool's matrix of five cases, and its sweep stopped by Ctrl+C and called again | Passed. The sweep went on where it had stopped |
+
+**Memory: what a render was charged and what it took.** Free memory was read once a
+second, so a dip shorter than that can be missed. "Took" is the free memory before the
+render less the lowest during it. The figures are those of the second Spark, which runs
+no ComfyUI, and the renders had one or two steps:
+
+| Render | Charged, GiB | Took, GiB | Lowest free, GiB |
+|---|---:|---:|---:|
+| Krea2 Turbo FP8, 1536 square, `auto` (cfg2), on two nearly full Sparks | 27.8 | 22.2 | 8.8 |
+| FLUX.2 dev FP8-mixed, 1024 square, `auto` (uly2), on two nearly full Sparks | 49.4 | 43.3 | 9.3 |
+| Krea2 BF16 with a LoRA, classic bake, first render | 59.5 | 48.9 | 65.0 |
+| MiniMax-H3-Image pruned INT8, 2048 square, first render | 47.0 | 38.2 | 75.7 |
+| LTX 2.5 INT8 at 1280x704 and 121 frames, with two guides | 47.8 | 40.4 | 73.3 |
+| The same with a third guide on its own branch | 48.0 | 41.1 | 72.8 |
+| MiniMax H3 BF16 on `uly2+fsdp`, 1344x768, 124 frames, first render | 41.7 | 51.2 | 62.7 |
+
+The first two charges are the price of the whole render: the load, the memory that
+sampling needs and a reserve of 5 GiB. The others are the charge for the load alone,
+without the sampling and without a reserve.
+
+In the first row 1 GiB less than the price was refused, and the render ran with 3 GiB
+more than it. The first two renders stayed 0.7 and 1.1 GiB under their price without
+the reserve, and no page was swapped. Their loads alone were charged 17.2 and 38.0 GiB,
+so they took about 5 GiB more than that. The last row took 9.5 GiB more than its load
+was charged; torch's memory pool still held 8.5 GiB above its tensors after the render,
+which the charge for a load does not count. The other four took less than their load
+was charged.
+
 
 <a id="release-1-4-0-checks"></a>
 
@@ -932,6 +1071,21 @@ the pad now stamps each conditioning's own count and the forward cuts to it
 ([MODELS](MODELS.md#model-krea2-raw-turbo),
 [equal pairs](#equal-pairs-krea2-qwen-2026-11-24)).
 
+**Addition, 2026-12-27.** On dev `6f90cb91` and ComfyUI 0.50.0
+([the runs](#candidate-runs-2026-12-27)), against one GPU:
+
+| Render | Layout | Reading |
+|---|---|---|
+| Turbo FP8, a batch of two from one prompt, 1024 square, 2 steps of euler_cfg_pp, CFG 1 | `dp2` | Each row bytes equal to the same row rendered alone |
+| Turbo FP8, two prompts of 40 and 20 rows against a negative of 20, 1280 square, 2 steps, CFG 3.5 | `auto` took `uly2` by row 11, on TORCH_FLASH | Bytes equal |
+| RAW NVFP4, 1024 square, one step, CFG 3.5 | `uly2` | NRMS 0.0163, largest difference 0.485 |
+| RAW NVFP4 with lists of prompts, on `cfg2` | | [cfg2 with prompts of different length](#cfg2-uneven-pairs-2026-12-27) |
+| Turbo FP8, batch 2, samplers that add noise at each step | `dp2` | [Data parallelism](#dp2-noise-2026-12-27) |
+
+The shipped template at 1536 square took cfg2 under `auto` and sampled its 8
+steps in 31.6 s, the first-use check aside. With the sampler `euler` in place of
+its own, `auto` took uly2 and the same 8 steps sampled in 19.2 s.
+
 <a id="evidence-kroma"></a>
 
 ### Kroma
@@ -1187,7 +1341,16 @@ the limit. Neither isolated success removes the guard. An older test had inconsi
 **Addition, 2026-12-25.** Every reading here was taken at ComfyUI's default
 shift for this model, about 3.16. The template of 1.5.0 sets shift 1. The
 comparisons stand, because both sides of each had the same shift. No reading
-at shift 1 has been taken on two Sparks.
+at shift 1 had been taken on two Sparks on that day.
+
+**Addition, 2026-12-27.** At shift 1, on Chroma1-HD FP8 mixed at 1024 square
+(dev `6f90cb91`, ComfyUI 0.50.0): 4 of the template's 26 steps at CFG 3.5 on
+uly2 gave a latent bytes equal to the one of ComfyUI's own nodes on one GPU, with
+ComfyUI's ModelSamplingAuraFlow at shift 1. One step at CFG 1 on uly2 was bytes
+equal to one GPU too. All 26 steps gave bytes equal latents on uly2 and on cfg2;
+no one-GPU render of the 26 steps was compared. The template as shipped took cfg2
+under `auto`: 23.2 s of sampling, 34.6 s for the prompt. A padded canvas, 1040
+square, on ring2 refused class K and named the other ways.
 
 <a id="evidence-radiance"></a>
 
@@ -1198,7 +1361,18 @@ The pixel-space FP32 artifact measured one-step NRMS 0.036 on Ulysses,
 30-step render. The odd-text Ulysses test read 0.017. A native-workflow Ulysses probe matched its one-GPU reference exactly.
 FSDP versus resident output was identical: the BF16 core replicated two
 FP32 parameters and held 8.9 GiB per rank. Unequal cfg2 prompts refuse because
-stock mask upscaling does not support this pixel-space padding path.
+stock mask upscaling does not support this pixel-space padding path, unless an
+entry ships its own keep-mask, which leaves the pair unpadded.
+
+**Addition, 2026-12-27.** `chroma-radiance-x0` cast to FP8, 1024 square, 2 steps,
+CFG 3.5, a prompt of 140 text rows, against one GPU (dev `6f90cb91`, ComfyUI
+0.50.0):
+
+| Negative | Layout | Reading |
+|---|---|---|
+| One of 78 rows, with a mask that hides a row | `uly2`, by `auto` | Bytes equal |
+| Two, of 9 and 78 rows, with such a mask and without a mask | `uly2`, by `auto` | NRMS 0.0160, largest difference 0.1875, both times |
+| Two, with masks that hide nothing | `cfg2`, by `auto` | Bytes equal |
 
 <a id="evidence-ideogram4"></a>
 
@@ -1229,8 +1403,9 @@ Those two times are one 2-second polling interval apart, and the setting
 has no effect on the pinned xfuser 0.7.0, whose Ulysses all-to-all never
 receives it (see [Adapters](ADAPTERS.md#what-an-adapter-provides)).
 (Added 2026-12-22: stock xFuser 0.8.0, which a new 1.5.0 install takes, does
-not pass the setting on either, by its source; no hardware run has read it
-there.) The
+not pass the setting on either, by its source. A Chroma render read it there on
+2026-12-27, with bytes equal latents on and off:
+[record](#xfuser-0-8-0-2026-12-27).) The
 shipped workflow carried the setting off until 1.5.0 and leaves it on now, so
 that its setup matches the other shipped workflows'
 ([Models](MODELS.md#model-ideogram4)). Every record above was taken with it
@@ -1240,6 +1415,12 @@ the latent it gave with the setting off, three times, two of them from a
 fresh fleet. A move to another template and back rebuilt no setup, and the
 unconditional model stayed loaded across it
 ([the passes of 2026-11-11 to 13](#found-on-the-release-build)).
+
+**Addition, 2026-12-27.** On ComfyUI 0.50.0 and dev `e6f88045` the FP8 template as
+shipped was bytes equal to one GPU on uly2, with 25.2 s of sampling against 35.5.
+Its first-use check read INCONCLUSIVE, because the graph has nothing to compare.
+The same seed gives another picture on ComfyUI 0.50.0 than on 0.45.0, most likely
+because ComfyUI changed the model's code between them. Ideogram 4.6 has not run.
 
 <a id="evidence-flux-1-dev"></a>
 
@@ -1253,6 +1434,9 @@ BF16 FSDP matched resident output exactly. A two-LoRA FSDP test with
 `lora_low_rss` baked 76 keys and also matched its resident bake; this does
 not cover arbitrary LoRAs. Use CFG 1 for the distilled model and converted
 LoRAs rather than XLabs format. Padded ring/hybrid keeps its refusal.
+On cfg2, with a prompt and a negative of different length, BF16 was bytes equal
+to one GPU on 2026-12-27
+([record](#cfg2-uneven-pairs-2026-12-27)).
 
 <a id="evidence-flux-1-schnell"></a>
 
@@ -1287,6 +1471,10 @@ supported slab residency, explicit FSDP, or a smaller checkpoint. CFG2 and
 DP2 still place a full copy on each rank. FP8-mixed stock placement was
 measured after the placement repair: 77.0 seconds cold, 34.7 warm and a
 20.0 GiB available-memory minimum.
+
+**Addition, 2026-12-27.** FP8-mixed on cfg2, with a prompt and a negative of
+different length, was bytes equal to one GPU
+([record](#cfg2-uneven-pairs-2026-12-27)).
 
 <a id="evidence-flux-3-klein"></a>
 
@@ -1507,8 +1695,10 @@ one GPU where they had differed. The NVFP4 edit readings
 are inferred to be the same switch, larger after 4-bit rounding; the probe
 rendered BF16 only. (Correction, 2026-12-22: the five edit legs on `dab81e3`
 all loaded BF16 files and ran one step, four on uly2 and the base E1 on dp2,
-and matched stock BF16. NVFP4 edits have not run since the change, so no
-measurement shows them bit-identical.) The base model's cfg2
+and matched stock BF16. An NVFP4 edit first ran after the change on 2026-12-27:
+the step-distilled file, 2 steps on uly2, was bytes equal to one GPU, on dev
+`6f90cb91` and ComfyUI 0.50.0. The base model's NVFP4 edit has not run
+since.) The base model's cfg2
 edit reading of 0.020 has another
 cause: each of its calls stays on the same side of the branch as stock's, and
 it reads like the batch-fold difference under
@@ -2130,6 +2320,13 @@ on uly2 against stock at the first release and refuses class P (#129) from
 `9caa6aae660b`; stock ComfyUI with DynamicVRAM off renders that pair 0.9977
 from its own default.
 
+**Addition, 2026-12-27.** On ComfyUI 0.50.0 and dev `6f90cb91` the BF16 file with
+its 8-step DMD2 LoRA at 1.0, all 8 steps at 1024 square and CFG 1, gave latents
+bytes equal on uly2, on one GPU and with ComfyUI's own nodes. So did the same
+render without the LoRA. So the 0.36 to 0.37 above does not hold on this build and
+this ComfyUI; what closed the gap was not looked for. DMD2 at 0.8 and the DMD
+LoRA were not read again.
+
 <a id="evidence-p-h3-image"></a>
 
 ### p-h3-image
@@ -2246,7 +2443,9 @@ aligned to 48), and ComfyUI's token refiner divides the text's sum by its row
 count, so both prompts were modulated by a wrong pooled text: at 0.875 and 0.25
 of one GPU's value for that pair. The cfg2 readings of unequal pairs below
 predate the change. CPU tests with a toy model hold the new path to one GPU's
-calls at latent batches 1 and 2; no hardware reading covers it. No tested
+calls at latent batches 1 and 2, and on 2026-12-27 the FP8 Image file was bytes
+equal to one GPU on cfg2 and on cfg2+fsdp
+([record](#cfg2-uneven-pairs-2026-12-27)). No tested
 ComfyUI-loadable LoRA passed a hot-swap comparison; the checked Diffusers/PEFT
 artifact mapped zero patches. Earlier Image/refiner/Video/SR acceptance
 included seven local-to-DP2 equal references and 16 topology probes below 0.10,
@@ -2300,6 +2499,17 @@ INT8/INT4 caching is approximate relative to unquantized caching; same-policy
 agreement does not cover every cache/DiT precision combination. FSDP and
 unlisted workflows remain unmeasured.
 
+**Addition, 2026-12-27.** The prefix cache is not exact. BF16 at 25 steps on dev
+`e6f88045` and ComfyUI 0.50.0: with Qwen Image 2.1 Cache in the graph, two
+renders on one GPU read NRMS 0.0200 and 0.0461 against the same renders without
+it. The pair's latents with the cache were bytes equal to one GPU's with the
+cache, and the second render sampled in 15.7 s on the pair against 24.7 on one
+GPU. ComfyUI's own nodes with the cache were not run. On dev `6f90cb91` `auto` took
+uly2 for a BF16 render of 4 steps, with 61.3 and 80.0 GiB left on the Sparks after
+the load was charged. On cfg2,
+with a zeroed copy of the prompt as the negative, CFG 4, 4 steps and the cache
+on `auto`, the render read NRMS 0.0268 against one GPU without the cache.
+
 <a id="evidence-ernie-image"></a>
 
 ### Ernie-Image
@@ -2320,6 +2530,8 @@ Ulysses measured one-step NRMS 0.000 and completed a fresh 1536 render. Equal-to
 conditioning now dispatches separately, but that path has no family-specific
 hardware comparison. Effective attention masks refuse under sequence
 parallelism. BF16 and Turbo BF16 FSDP matched resident outputs in the recorded comparison.
+On 2026-12-27 (dev `6f90cb91`, ComfyUI 0.50.0) Turbo BF16 at 1024 square, 2 steps
+on uly2+fsdp, was bytes equal to one GPU with a prefetch depth of 1 and of 2.
 
 <a id="evidence-z-image-dct-pixelspace"></a>
 
@@ -2447,6 +2659,15 @@ So are two more pairs there, batch 4 at 1024 square and batch 1 at 2048
 square, and both stay identical with the driver's reading switched off
 ([the passes of 2026-11-11 to 13](#release-build-passes)).
 
+**Addition, 2026-12-27.** One step at CFG 4 on dev `6f90cb91` and ComfyUI 0.50.0, uly2
+against one GPU, on canvases that pad: 1040 square was bytes equal. 1040 square with 9
+frames, three latent frames, read NRMS 0.031 with a largest difference of 0.56, spread
+evenly over frames and rows. Most likely it is rounding: Anima splits its picture by
+height, so with several frames each Spark holds a part of every frame, and the attention
+got its keys Spark by Spark where one GPU has them frame by frame. A later commit gives
+them in one GPU's order ([ADAPTERS](ADAPTERS.md#anima-frame-order)); CPU tests hold it,
+and no render on two Sparks has read it yet.
+
 <a id="evidence-boogu"></a>
 
 ### Boogu
@@ -2466,7 +2687,9 @@ pair under `auto` took cfg2 by row 79 and matched one GPU exactly; the
 equal pair under `auto` took uly2 by row 78, with row 79 named as skipped, and
 matched one GPU exactly; and explicit cfg2 on the equal pair read NRMS
 0.01369 at one step and 0.2785 in full against one GPU, the figures of
-2026-11-07. The Anima fix of 2026-11-10 moved no Boogu latent.
+2026-11-07. The Anima fix of 2026-11-10 moved no Boogu latent. On 2026-12-27
+(dev `6f90cb91`, ComfyUI 0.50.0) FP8 at 1040 square, which pads on uly2, was bytes
+equal to one GPU at one step and CFG 4.
 
 <a id="evidence-pixeldit-pid"></a>
 
@@ -2492,6 +2715,8 @@ Trim-forward cfg2 matched DP2 exactly and completed 50 steps. The official sampl
 local references against DP2 and measured Ulysses, ring, asymmetric cfg,
 odd-token and Video Pro FSDP at maximum one-step NRMS 0.064. Those tests
 also exercised a Video Lite LoRA, whose warm bake matched a fresh session.
+On 2026-12-27 (dev `6f90cb91`, ComfyUI 0.50.0) the text to image file at 1040
+square, which pads on uly2, was bytes equal to one GPU at one step and CFG 3.5.
 
 ## Video and audio models
 
@@ -2696,6 +2921,28 @@ byte-identical to the stock tiled decode.
 | image to video on uly2 | a Load Image wired to `start_image`, 20 steps, on `uly2` and on one GPU | the first decoded frame follows the image and the two renders' frames match | PASS: frame 0 against the still reads correlation 0.9999 and a mean absolute difference of 0.3 of 255 on one GPU, on the pair and in stock, where a text render's frame 0 scores 0.05; the pair equals one GPU, 121 of 121, on one sha256. The pair took 270.1 s, one GPU 370.1 s |
 
 ring2, cfg2 and FSDP did not run on this model.
+
+**Addition, 2026-12-27.** Image to video at one step of `euler`, which does use the
+model, CFG 1 and shift 8, uly2 against one GPU on dev `6f90cb91` and ComfyUI 0.50.0:
+
+| Size | Reading |
+|---|---|
+| 1280x704, 121 frames | Bytes equal |
+| 1248x672, 17 frames, 4,095 rows, so one pad row | Bytes equal |
+| 1280x704, 41 frames | NRMS 0.0014, largest difference 0.0066 |
+
+<a id="wan-size-switch-2026-12-27"></a>
+
+The difference at 41 frames most likely comes from a switch in ComfyUI and not from the
+split's order or its pad row, since the other two sizes were bytes equal. By its
+source, ComfyUI's `modulate` (`comfy/ldm/wan/model.py`) computes a stream of
+16,777,216 numbers or more with comfy-kitchen's fused kernel and a shorter one
+with torch, and the two can round differently. At 41 frames one GPU holds 29.7
+million numbers and each of two Sparks 14.9 million, so they take different
+paths. By calculation that is so between about 25 and 45 frames at 1280x704 on
+this model, and on the 14B Wan models where the whole stream has 3,277 to 6,553
+rows, such as 9 and 13 frames at 832x480 or one picture at 1280x720. The 14B models were not
+measured there.
 
 <a id="evidence-wan-2-1-i2v"></a>
 
@@ -2905,8 +3152,9 @@ probe read NRMS 0.049519. SR does not inherit either result. Earlier testing
 included bounded 720p/1080p SR schedules, but SR FSDP remains unmeasured.
 FP16 Video and stored-byte FP8 SR FSDP admission is not a measured FSDP
 render. Since 1.5.0 cfg2 takes prompts of different length with extended
-text too, one prompt on each rank; that path has CPU tests and no hardware
-reading. Split-custom SR needs explicit topology.
+text too, one prompt on each rank; on 2026-12-27 FP16 Video was bytes equal to
+one GPU there ([record](#cfg2-uneven-pairs-2026-12-27)). Split-custom SR needs
+explicit topology.
 
 <a id="evidence-cogvideox-1-5-t2v"></a>
 
@@ -2953,9 +3201,36 @@ Sampling Discrete (DGX Monarch) that 1.5.0 adds, and that sampling gives noise
   The two templates have had the same sampler settings since 1.0.0.
 
 The comparisons stand for what they compared: a split render and its reference,
-both with the old sampling. They say nothing about the picture. The corrected
-templates have not been rendered on two Sparks. The T2V template now renders at
-1360x768, so the 720x480 readings above are at its old size.
+both with the old sampling. They say nothing about the picture. The T2V template
+now renders at 1360x768, so the 720x480 readings above are at its old size.
+
+**Addition, 2026-12-27.** Both corrected templates ran as shipped on two Sparks, on
+dev `e6f88045` and ComfyUI 0.50.0: `auto` took uly2, 1360x768, 45 frames, 50 steps.
+
+| Reading | Text to video | Image to video |
+|---|---:|---:|
+| Sampling, and seconds a step | 587.6 s, 11.8 | 582 s, 11.7 |
+| The whole prompt | 665 s | 671 s |
+| Correlation of neighbouring values in the latent | 0.99 | 0.98 |
+| After 4 of the 50 steps, NRMS against ComfyUI's own nodes on one GPU | 0.0016 | 0.0014 |
+
+So neither result is noise. The small difference from ComfyUI is, for text to video, the
+number type of the model's first two layers, and most likely for image to video too. With its dynamic memory on, ComfyUI computes them in the
+file's bfloat16; a Worker computes them in float32, as ComfyUI does with
+`--disable-dynamic-vram`. For text to video both forms were run on one GPU, and
+each was bytes equal to its counterpart. The 4 steps move the latent only a little, so
+against the work that the model did in them the difference is 0.089 for text to video
+and 0.072 for image to video.
+
+On dev `6f90cb91` one step at 720x496 and 53 frames with the text to video file,
+an odd number of picture rows, was bytes equal to one GPU on uly2. That is the first
+reading of the order descriptor above at an odd length.
+
+A 1.4.0 graph without the node was refused class P, with the node and
+[#160](TROUBLESHOOTING.md#160-a-cogvideox-render-is-noise-or-refuses-for-want-of-model-sampling-discrete-dgx-monarch)
+named: by Fleet after 0.5 s, before it called a Worker, and by KSampler on a layout
+named by hand only after the loader had loaded the file. KSampler with layout
+`auto` was not run.
 
 <a id="evidence-cogvideox-1-5-i2v"></a>
 
@@ -2970,8 +3245,14 @@ These renders used the old sampling, which gives noise
 **Addition, 2026-12-25.** The renders above also gave the model its start image
 about 2 times too weak: ComfyUI multiplies its latent by 0.7, where the vendor's
 configuration divides by it. The template of 1.5.0 corrects this. It is shown on
-the CPU with ComfyUI's own class (`tests/test_discrete_sampling_comfy.py`); its
-effect on the picture has not been measured on hardware.
+the CPU with ComfyUI's own class (`tests/test_discrete_sampling_comfy.py`).
+
+**Addition, 2026-12-27.** The template as it ships ran on two Sparks
+([times and comparison](#evidence-cogvideox-1-5-t2v)). Its first decoded picture is
+nearer to the start image than with the old strength: a mean absolute difference of
+9.0 of 255 against 16.5, on otherwise equal graphs. The pattern of the picture
+hardly changes, with a correlation to the start image of 0.996 against 0.999 with the
+old strength.
 
 <a id="evidence-cogvideox-1-5-inpaint"></a>
 
@@ -3068,6 +3349,27 @@ faster than exact-attention pair timing on that one prompt/seed/shape.
 A faster diagnostic used a different schedule and is excluded. Backend
 identity matters: without CUTLASS DSL the optional package may use Triton.
 See [H3 capacity](#h3-capacity) before choosing BF16 reference-to-video or guides.
+
+<a id="h3-2026-12-27"></a>
+
+**Addition, 2026-12-27**, on ComfyUI 0.50.0, text to video with sound, uly2 against one
+GPU. Video and audio latents were bytes equal in every row:
+
+| Render | Build | Frames |
+|---|---|---|
+| Pruned INT8 ConvRot, 512x320, 5 frames, one step, on both xFuser builds | `6f90cb91` | Not compared |
+| Pruned NVFP4, 1024x576, 124 frames (21,312 rows), one step | `6f90cb91` | Not compared |
+| Pruned INT8 ConvRot, 1344x768, 362 frames (15 seconds), 20 steps | `e6f88045` | Not compared with one GPU; 362 of 362 equal between the split and the unsplit decode of the pair |
+| [Context windows and masks](#minimax-h3-masked-rows) | `6f90cb91` | In their table |
+
+The 15 second clip sampled in 5,083 s on one Spark and in 2,733 s on two, 1.86 times
+faster ([BENCHMARKS](BENCHMARKS.md#minimax-h3-a-15-second-clip-on-one-gpu-and-on-two-2026-12-27)).
+On `e6f88045` one GPU was also compared with ComfyUI's own nodes, for a clip of 209
+frames at 512x320 with context windows at 8 steps: bytes equal with `sequential_steps`
+at 1 and at 8. On ComfyUI 0.45.0, on dev `7c0b56ef` on 2026-12-25, the latent with 0
+sequential steps was bytes equal to the one on 0.50.0, and `sequential_steps` refused
+class P, on one GPU and on the pair.
+
 ## Mage Flow T2I precision rows
 
 Independent native comparisons used 1024 square, batch 1,
@@ -3499,6 +3801,55 @@ equal pair has been measured on both routes, so it does not rank one above the
 other; row 15 keeps the FP8 pairs because no route they could take instead
 reads bytes equal to one GPU.
 
+<a id="cfg2-uneven-pairs-2026-12-27"></a>
+
+**cfg2 with prompts of different length, 2026-12-27, dgx-monarch `6f90cb91`,
+ComfyUI 0.50.0.** Each graph rendered on one GPU and on the pair, 2 steps of `euler`,
+latents compared as numbers:
+
+| File and size | Prompts | CFG | Layout | Against one GPU |
+|---|---|---:|---|---|
+| HunyuanImage 2.1 FP8, 1024 square | A long prompt against a short negative, and against an encoded empty one | 3.5 | `cfg2` and `cfg2+fsdp` | Bytes equal, all four |
+| The same | The encoded empty negative, and the template's zeroed one | 3.5 | `auto`, which took `uly2` | Bytes equal, both |
+| FLUX.1 dev BF16, 1024 square | A long prompt against a short negative | 4 | `cfg2` | Bytes equal |
+| FLUX.2 dev FP8-mixed, 1024 square | The same | 4 | `cfg2` | Bytes equal |
+| HunyuanVideo 1.5 FP16, 832x480, 33 frames | The same | 4 | `cfg2` | Bytes equal |
+| Krea2 RAW NVFP4, 1024 square | A prompt of 40 rows against a negative of 20 | 3.5 | `cfg2` | Bytes equal |
+| The same | Two prompts of 40 and 20 rows against two negatives of the same lengths | 3.5 | `cfg2` | NRMS 0.0395 |
+| The same | A prompt of 40 rows for the first 30 percent of the schedule and one of 20 for the rest, against a negative of 20 | 3.5 | `cfg2` | NRMS 0.0440 |
+
+Two prompts of 40 and 20 rows against one negative of 20 refused class P on `cfg2`
+([#97](TROUBLESHOOTING.md#97-a-cfg2-render-refuses-saying-the-model-call-does-not-split)),
+and the next render rendered. The two rows above zero hold a prompt and a negative of
+the same length, which one GPU computes in one call and cfg2 in two, as under
+[equal pairs](#equal-pairs-krea2-qwen-2026-11-24). On HunyuanImage 2.1 the zeroed and
+the encoded empty negative are two different inputs: their latents lie NRMS 0.436
+apart on one GPU, and just as far on the pair.
+
+<a id="dp2-noise-2026-12-27"></a>
+
+**Data parallelism and samplers that add noise, 2026-12-27, dgx-monarch `6f90cb91`,
+ComfyUI 0.50.0.** Krea2 Turbo FP8, a batch of two at 1024 square, CFG 1. With
+`euler_cfg_pp`, 2 steps, each row on dp2 was bytes equal to the same row rendered alone
+on one GPU. With a sampler that adds new noise at each step, 4 steps, dp2 was compared
+with the batch of two on one GPU:
+
+| Sampler | Row 0, NRMS | Row 1, NRMS |
+|---|---:|---:|
+| `euler_ancestral` | 0.157 | 0.164 |
+| `dpmpp_2m_sde` | 0.231 | 0.400 |
+| LCM Upscale | 0.022 | 0.022 |
+
+The second Spark added the noise that belongs to its row: row 1 lies further, 0.61, 0.76
+and 0.09, from the same row rendered on one GPU with the wrong noise that releases
+before 1.5.0 gave it
+([#159](TROUBLESHOOTING.md#159-a-data-parallel-render-of-an-earlier-seed-gives-another-picture-after-the-update)).
+What is left is most likely rounding: one GPU computes the two rows in one call and each
+Spark computes its row alone, and new noise at each step can make that small difference
+grow. So such a batch on dp2 has the same prompt and noise as on one GPU, but the
+pictures can differ. They were compared as numbers only, not looked at. A row rendered
+alone on one GPU was not compared with dp2 for these samplers.
+
 <a id="fused-adaln-switch-other-families"></a>
 
 ## Fused AdaLN kernel switch in other families (2026-11-07)
@@ -3578,6 +3929,9 @@ moved only the cells it was meant to move. Each one-GPU reference of the
 eight equals the reference saved on 2026-11-07 on ComfyUI `8a98ecf58`. The
 records are `out/review_round_2026-11-07/final_v045/r2_adaln/` in the
 validation tree.
+
+Wan has a switch of its own, which counts the numbers of a stream and not its rows
+([Wan 2.2 TI2V 5B](#wan-size-switch-2026-12-27)).
 
 ## INT8 GEMM kernel comparison (2026-10-28 and 29)
 
@@ -4031,10 +4385,11 @@ not split it), for
 HunyuanVideo 1.5 and for HunyuanVideo 1.0 through Kandinsky5 Video Lite on
 2026-11-03, and for Wan 2.2 TI2V 5B on 2026-11-04. On 2026-12-08 it passed
 again for MiniMax H3, Wan 2.2 TI2V 5B and HunyuanVideo 1.5 with torch's
-attention. These compares ran on development builds; the split of this release
-has been compared on the CPU only.
+attention. These compares ran on development builds.
 On 2026-12-27 ten VAE files passed, those of LTX 2.3 and LTX 2.5's
-convolutional VAE for the first time ([below](#least-size-of-a-split-decode-2026-12-27)).
+convolutional VAE for the first time ([below](#least-size-of-a-split-decode-2026-12-27)),
+and the split as this release has it passed for four families
+([below](#split-decode-6f90cb91)).
 The option stays off by default. (Correction,
 2026-12-22: the CPU tests compare the decoder's float output byte for byte. The
 checks on the pair compared the saved PNG frames pixel for pixel, which are
@@ -4208,6 +4563,35 @@ decode of a session:
   the tables of this section are under these sizes. This release decodes such
   clips on the driver alone.
 
+<a id="split-decode-6f90cb91"></a>
+
+**The split of this release, 2026-12-27.** Dev `6f90cb91` holds the least sizes of
+the table above. The same graphs, two decodes in one session with `"auto"` and two
+in another without it, sampled the same latents, and every frame was pixel-identical:
+
+| VAE and clip | Split, seconds, first / second decode | One Spark, worked out as above | Frames equal, each decode |
+|---|---:|---:|---:|
+| Wan 2.2 TI2V 5B, 1280x704x121 | 43.0 / 38.8 | 63.4 / 63.6 | 121 of 121 |
+| MiniMax H3, 1344x768x124 | 33.7 / 27.1 | 38.4 / 38.2 | 124 of 124 |
+| LTX 2.5, diffusion decoder, 1280x704x121 | 26.5 / 26.1 | 35.9 / 35.0 | 121 of 121 |
+| HunyuanVideo 1.5, 1280x720x33 | 32.6 / 20.6 | 26.0 / 25.3 | 33 of 33 |
+| The same in a second session | 33.1 / 21.5 | 26.4 / 25.1 | 33 of 33 |
+| LTX 2.3, 1280x704x49, and Wan 2.1, 832x480x33 | Not split, as the table says | | 49 of 49 and 33 of 33 |
+
+- **A slow first decode.** On a Spark whose memory is full of cached files, the first
+  split decode of a session can lose 6 to 10 seconds, most likely while the kernel makes
+  room. Near the least size it is then a little slower than one Spark, and the next
+  decodes are faster again. HunyuanVideo 1.5 showed it in both sessions: 32.6 and 33.1 s, where the
+  same decode took 23.8 s on `e6f88045`. Decode and saving of the frames together took
+  36.9 and 37.3 s, against 30.3 and 30.6 on one Spark, and at the second decode 24.4 and
+  25.4 s against 29.1 and 29.0.
+- **Memory refused in the middle.** A test node made ComfyUI's GPU memory run out once
+  in the middle of a MiniMax H3 decode of 124 frames. ComfyUI started again in tiles and
+  the second pass was split too. The decoder's output, before any saving, had the same
+  hash in four decodes: whole and refused, with the split and without it.
+- **A decoder that another node pack has changed.** On `e6f88045` a changed decoder class
+  or function on the driver kept the decode there, and all 121 frames were equal.
+
 Not run: a MiniMax H3 split with too little memory free
 on the driver or on the Worker; and whether the 2 GiB reply budget binds, read
 from the decode line's pauses and `render.vae_decode.peak_reply_gib`.
@@ -4220,11 +4604,10 @@ by about 0.016 at most. The larger calls gave equal bytes twice. In bf16 the
 same comparisons found no difference. Other numbers of tiles were not compared.
 The driver now splits only with enough free memory for its largest calls, and
 ends the split at the chunk where it would take smaller ones. A Worker declines
-a chunk that it would decode in other numbers of tiles. All of this has been
+a chunk that it would decode in other numbers of tiles. These two rules have been
 tested on the CPU only, with a stand-in decoder. The amounts of memory in the
 guides are worked out from ComfyUI's code, not measured, and a GPU with memory
 of its own has not been tested.
-The split of this release has been compared on the CPU only, for every family.
 Neither the CPU tests nor the hardware checks show whether cuDNN and cuBLAS choose the same kernels
 on both boxes at other shapes, how fast a 173 MB reply crosses Monarch
 messaging, or how much the pre-touched return buffers save.
@@ -4331,9 +4714,12 @@ These tests do not exercise FSDP or measure the masked peak. A padded ring
 refuses before the first block unless the operator explicitly waives the
 guard. A waiver admits known wrong attention and cannot count as a pass.
 The Gate may run the first request's mask. Its key excludes masks, so a
-PASS establishes neither mask coverage nor fidelity. The hardware checks
-below remain due. A one-step schedule caps four requested sequential steps
-at one.
+PASS establishes neither mask coverage nor fidelity. A one-step schedule caps
+four requested sequential steps at one.
+
+The hardware cells below ran on 2026-12-27 on dev `6f90cb91` and ComfyUI 0.50.0, with
+the pruned INT8 ConvRot DiT and TORCH_FLASH. The peak of a render that has both
+windows and a user's mask has not been measured.
 
 Each cell runs with the head capped (note its clock under load), the
 sampler's seed at 1031 with control after generate `fixed`, PNG frames
@@ -4344,10 +4730,10 @@ it).
 
 | cell | settings | a pass shows | status |
 |---|---|---|---|
-| carried window, one step | `dgx-monarch-minimax-h3-t2va.json` with both size widgets at 512x320 and both length widgets at 209 frames (62 latents), MiniMax H3 Context Windows (DGX Monarch) between the loader and the sampler at its defaults (124 frames with 39 of overlap, so two windows) with `sequential_steps` 4 and `carry_frames` 22, the sampler at 1 step; once with Init `mode=local`, `gpus_per_host=1`, then on topology `uly2` | both renders complete; on `uly2` both ranks report identical latents, and the video and audio latents and every PNG frame are those of the one-rank render | NOT RUN |
-| carried window, 8 steps | the same graph with the sampler at 8 steps | the same | NOT RUN |
-| a user's mask | `dgx-monarch-minimax-h3-t2va.json` with both size widgets at 512x320 and both length widgets at 39 frames, the sampler at 8 steps, and Set Latent Noise Mask between Empty MiniMax H3 Latent AV and the sampler; its mask is Mask Composite (`multiply`, x 0, y 0) of a Solid Mask of 1.0 at 512x320 (destination) and one of 0.0 at 256x320 (source), which keeps the left half and generates the right; once with Init `mode=local`, `gpus_per_host=1`, then on `uly2` | the same as the carried window cells | NOT RUN |
-| peak and time | the carried window graph at 1344x768 and 209 frames, 20 steps, `sequential_steps` 8 and `carry_frames` 22, on `uly2`, against the same graph at `sequential_steps` 0 | each rank's lowest MemAvailable and its allocator peak against the activation preflight's price in the driver log, and each render's sampling time | NOT RUN |
+| carried window, one step | `dgx-monarch-minimax-h3-t2va.json` with both size widgets at 512x320 and both length widgets at 209 frames (62 latents), MiniMax H3 Context Windows (DGX Monarch) between the loader and the sampler at its defaults (124 frames with 39 of overlap, so two windows) with `sequential_steps` 4 and `carry_frames` 22, the sampler at 1 step; once with Init `mode=local`, `gpus_per_host=1`, then on topology `uly2` | both renders complete; on `uly2` both ranks report identical latents, and the video and audio latents and every PNG frame are those of the one-rank render | PASS: both ranks on one latent, video and audio latents bytes equal to the one-rank render's, 209 of 209 frames pixel-identical |
+| carried window, 8 steps | the same graph with the sampler at 8 steps | the same | PASS: the same, 209 of 209 frames. Sampling took 51.8 s on one rank and 37.1 s on the pair |
+| a user's mask | `dgx-monarch-minimax-h3-t2va.json` with both size widgets at 512x320 and both length widgets at 39 frames, the sampler at 8 steps, and Set Latent Noise Mask between Empty MiniMax H3 Latent AV and the sampler; its mask is Mask Composite (`multiply`, x 0, y 0) of a Solid Mask of 1.0 at 512x320 (destination) and one of 0.0 at 256x320 (source), which keeps the left half and generates the right; once with Init `mode=local`, `gpus_per_host=1`, then on `uly2` | the same as the carried window cells | PASS for the latents, frames not compared: the video and the audio latent that both ranks report have the hashes of the one-rank render, and other hashes than the same render without the mask. The graph then stopped in ComfyUI's Separate AV Latent, `tuple index out of range`: Set Latent Noise Mask puts one mask on the joint latent and that node asks for one per part. The node is ComfyUI's own, and its code does the same without dgx-monarch (read, not run) |
+| peak and time | the carried window graph at 1344x768 and 209 frames, 20 steps, `sequential_steps` 8 and `carry_frames` 22, on `uly2`, against the same graph at `sequential_steps` 0 | each rank's lowest MemAvailable and its allocator peak against the activation preflight's price in the driver log, and each render's sampling time | Ran: 926.7 s of sampling with 8 sequential steps, 913.6 s with none. The render took 5.65 against 4.86 GiB on the second Spark after a small render had loaded the model, and 5.78 against 5.86 on the first. Lowest MemAvailable 77.9 against 78.8 GiB and 53.3 against 53.1. The driver log prints no price for a render that is admitted, so the peak was not held against it. `sequential_steps` is there for continuity between windows and saves no memory |
 
 ## ComfyUI 0.45.0
 
@@ -4371,7 +4757,7 @@ rows below was among them; the last ran later, in release test v5 on dev
 
 | behaviour | upstream change | what a run must show | status |
 |---|---|---|---|
-| MiniMax H3 t2va on uly2 | ede4e5f: the head's grids | `dgx-monarch-minimax-h3-t2va.json` at one step, seed 1031, on uly2 against one GPU on the same ComfyUI 0.45.0 tree, latents compared | NOT RUN |
+| MiniMax H3 t2va on uly2 | ede4e5f: the head's grids | `dgx-monarch-minimax-h3-t2va.json` at one step, seed 1031, on uly2 against one GPU on the same ComfyUI 0.45.0 tree, latents compared | NOT RUN on 0.45.0. On 0.50.0 one step on uly2 was bytes equal to one GPU ([2026-12-27](#h3-2026-12-27)) |
 | MiniMax H3 fl2va on uly2 | ede4e5f | `dgx-monarch-minimax-h3-guide.json` likewise | NOT RUN |
 | p-h3-image on uly2 | ede4e5f | `dgx-monarch-p-h3-image.json` at its 8 steps on uly2 against one GPU on 0.45.0 | NOT RUN |
 | The block-scope pops under the malloc graph | the scope stock passes on both trees | an H3 render on uly2 with comfy-managed residency on the Workers (the one Worker mode that turns ComfyUI's malloc graph on), once with exact attention and once with Sol-Attn; the Worker log's `Comfy model compiler graph breaks: N, rogues: M` line and peak memory against the same render before this change | NOT RUN |
@@ -5948,7 +6334,7 @@ control.
 | A comfy-managed pair render with no LoRA on a rank short of 1.5 times ComfyUI's estimate | NOT RUN. In 1.5 neither rank weighs ComfyUI's dynamic patcher's backup, as one GPU never did: no `pair backup` line and no `pair_backup_room` refusal. Held by CPU tests on stock ComfyUI's dynamic load |
 | A warm Worker's next render where its idle device pool covers the ask its room alone does not | NOT RUN. In 1.5 the pool counts in the short test, on one GPU and on the pair: the backup is kept and no `freed ComfyUI's weight backup` line shows. Held by CPU tests |
 | A classic LoRA stack change over a slot whose drop copies weights to the host first | NOT RUN. In 1.5 neither bake is chosen or priced with what that drop returns, so a higher reading never refuses what a lower one admitted. Held by CPU tests through the Worker's quote |
-| A strength change on a quantized file as a hot swap on the pair; a loader option changed on a held file | Neither ran as staged in the third pass: the first was refused at the swap's price for lack of room on the first Spark, the second at the driver's loader before any Worker priced it ([above](#in-place-bake-rows)) |
+| A strength change on a quantized file as a hot swap on the pair; a loader option changed on a held file | The first ran on [2026-12-27](#candidate-runs-2026-12-27). Neither ran as staged in the third pass: the first was refused at the swap's price for lack of room on the first Spark, the second at the driver's loader before any Worker priced it ([above](#in-place-bake-rows)) |
 
 ## Memory calibration
 
@@ -6326,12 +6712,31 @@ after a load with `slab_weights` and `lora_low_rss` at `auto`: 4.5 to 5.3 GiB
 in the text to video renders at 1280x704, against 1.8 in the `uly2` renders,
 where both were off. Its cause is not known. The price is at or above all 50
 readings of a Worker's own memory in text to video on shared renders without a
-LoRA. Image to video and guide renders held up to 1.1 GiB more than their
-price, which the loader's 5 GiB reserve covers. `cfg2`, a prompt and its
-negative in one call, and more than two Sparks pay the term as estimates: no
-record reads them. `dp2`, `single` and one GPU do not pay it, and neither does
+LoRA. Image to video and guide renders held up to 1.1 GiB more than the price
+in the table, which leaves out the noise mask that they set. The loader now adds
+0.6 GiB for that mask, and its 5 GiB reserve covers the rest. `cfg2` and a prompt
+and its negative in one call pay the term too, and the table below reads both. More
+than two Sparks pay it as an estimate: no record reads them. `dp2`, `single` and one GPU do not pay it, and neither does
 a render whose model the Workers already hold, because free memory has it by
 then. A model that ComfyUI manages does not pay it either.
+
+On 2026-12-27 dev `6f90cb91` and ComfyUI 0.50.0 read six more renders, text to video,
+121 frames, two steps, without a LoRA. The model was loaded first, and each Spark
+rendered twice; the figure is the higher one of the two Sparks:
+
+| Render | Preset | CFG | Held, GiB | Price, GiB |
+|---|---|---:|---:|---:|
+| LTX 2.3 FP8, 1280x704 | `uly2` | 1 | 12.47 | 15.70 |
+| The same with `slab_weights` and `lora_low_rss` off | `uly2` | 1 | 12.40 | 15.70 |
+| LTX 2.3 FP8, 1280x704, prompt and negative in one call | `uly2` | 3 | 13.68 | 17.90 |
+| The same, one clip a Spark | `cfg2` | 3 | 11.85 | 17.15 |
+| LTX 2.3 FP8, 1920x1088, prompt and negative in one call | `uly2` | 3 | 18.03 | 23.71 |
+| LTX 2.5 INT8 with sound, 1280x704 | `uly2` | 1 | 12.01 | 15.71 |
+
+Every price holds, by 3.2 to 5.7 GiB. The first two rows gave bytes equal latents, and
+both held 1.9 GiB of private memory, not the 4.5 to 5.3 GiB above; these renders ran
+without the first-use check. At CFG 3 the latents of `cfg2` and `uly2` lie NRMS 0.039 and 0.034 apart,
+for two seeds; neither was compared with one GPU.
 
 After changing models, a long 4K LTX render may need more memory than the price
 says; recycle the Workers first. A Worker that loaded a second model in one
@@ -6343,9 +6748,38 @@ class (LTX 2.3 and 2.5), less the same clip with no mask, in hidden rows (8,192
 bytes at the checkpoint's width) a video token. At sequence degree 1, 2 and 4
 it read 15.0, 16.0 and 17.0, and on a padded clip 22.0 at degree 2 and 18.5 at
 degree 4, the same on ComfyUI 0.45.0, 0.49.1 and master on 2026-12-23. The
-loader charges 15 at degree 1 and 17 above it, and on a padded clip 24 at
-degree 2 and 20.5 at degree 4. No memory reading on hardware backs these
-figures. The price also counts two clips where a sampler runs a negative beside
+loader takes 15 at degree 1 and 17 above it, and on a padded clip 24 at
+degree 2 and 20.5 at degree 4. For a mask with one value in every frame it takes
+5 at any degree: the widths that ComfyUI's code makes for every video token of
+the clip before it keeps one row a frame.
+
+On 2026-12-27 two DGX Sparks read what such masks take: LTX 2.5 INT8 ConvRot,
+text to video with audio, CFG 1.0, `uly2`, three steps, latents only, ComfyUI
+0.50.0. Each figure is how much lower the free memory of the Spark without the
+driver fell than in the same render without a mask. The painted mask was 0 in one
+quarter of every frame and 1 elsewhere, the solid one 1 everywhere:
+
+| Render | Video rows | Mask | Taken, GiB | Taken, rows a token | Charged, rows a token | Charged, GiB |
+|---|---:|---|---:|---:|---:|---:|
+| 1920x1088, 121 frames | 32,640 | painted | 4.35 | 17.5 | 18.7 | 4.66 |
+| 2560x1440, 121 frames | 57,600 | painted | 7.66 | 17.4 | 18.7 | 8.22 |
+| 1952x1120, 113 frames, padded | 32,025 | painted | 6.39 | 26.2 | 26.4 | 6.45 |
+| 1920x1088, 121 frames | 32,640 | solid | 1.05 | 4.2 | 5.5 | 1.37 |
+| 2560x1440, 121 frames | 57,600 | solid | 1.87 | 4.3 | 5.5 | 2.42 |
+
+The painted mask took more than the figures from the CPU, most likely because
+torch's memory pool keeps more than the bytes alive. So the loader charges LTX
+2.3 and 2.5 a tenth more than those figures, which covers all five readings of
+that Spark. On the Spark with the driver the padded mask took 6.60 GiB, 0.15 more
+than charged; the loader's reserve covers that. No reading backs degree 1, degree
+4 or LTX 2.3. The video-only LTXV does not pay the tenth. Its rows are narrower: a
+toy model of its class read 13 at degree 1, 10 at degree 2 and 9 at degree 4 on
+the CPU, on ComfyUI 0.49.1 and master on 2026-12-23, at least 13 percent under what
+is charged. With cross-attention AdaLN it read 19 at degree 1, which the 15 charged
+do not cover.
+No render of that model with a mask has been read.
+
+The price also counts two clips where a sampler runs a negative beside
 the prompt without audio: on the same three versions and date, one step of
 ComfyUI's own CFG guider on a toy model of its LTXAV class made one call of two
 clips at CFG 3 and at CFG 1.0 under `euler_cfg_pp`, and one of one clip at CFG
@@ -6944,7 +7378,7 @@ savings and ratios, and refuses a set that lacks either order. The mode has not
 yet run on hardware, so it has not reproduced these figures; a campaign that
 runs it gets its own dated record.
 
-**First-use phase split: recorded, NOT RUN.** The 1.989-2.139 s first native
+**First-use phase split: read in one render, NOT RUN in the qualifier.** The 1.989-2.139 s first native
 use above is one combined total. Each native return now records its phases. On
 the Worker actor, the result row carries `return_phases`: the child-process
 preflight (`rdma_preflight`: a fresh interpreter that applies the policy,
@@ -6960,10 +7394,10 @@ the total included. The qualifier's `--timing` mode stores both splits with
 each native call, and its summary carries the first-use split per stratum. The
 phases come from each process's shared phase record, so the split is exact
 only while one native return runs at a time, which is how the qualifier runs;
-a return that overlaps it in the same process can add its phases. The split
-measurement itself is **NOT RUN**: the next hardware leg takes it. Until then,
-the view that the child-process preflight rather than the fabric makes up most
-of the first-use cost is a hypothesis. Native return stays opt-in.
+a return that overlaps it in the same process can add its phases. The
+qualifier's own split is **NOT RUN**. In one render on 2026-12-27
+([below](#native-return-2026-12-27)) the child-process preflight and not the
+fabric made up most of the first-use cost. Native return stays opt-in.
 
 **October 13, 2026 UTC:** a separate RAW BF16 production-return experiment
 completed one positive denoising step at 2048×4096 without VAE decoding. It
@@ -6984,6 +7418,16 @@ Both native cells used fresh driver/actor processes; typed recycle, owned driver
 exit and paired passive idle checks preserved the persistent Workers. The
 scope is one positive step at the production return threshold, not a complete
 quality recipe, VAE fidelity, GPU zero-copy or a denoising speed benchmark.
+
+<a id="native-return-2026-12-27"></a>
+
+**December 27, 2026, dev `6f90cb91`, ComfyUI 0.50.0, torchmonarch 0.8.0:** one full
+render with `rdma_latent_return` on, Wan 2.2 TI2V 5B at 1280x704 and 121 frames, 20
+steps, CFG 5, on uly2. Its latent of 20.0 MiB was bytes equal to the one of the same
+render with the usual return, and so was every pixel of the 121 frames. This first
+native return took 2.23 s: 2.12 s of preflight, 0.06 s of registration and 0.05 s for
+the read and its ACK. The driver read it from the Worker on its own Spark, so this
+says nothing about a read from the second Spark, a later return or a gain in time.
 
 Native return stays **disabled by default**. Repeated large CPU-staged returns
 on an explicitly selected and qualified rail can benefit from native opt-in;

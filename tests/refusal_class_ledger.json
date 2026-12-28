@@ -1467,7 +1467,7 @@
       "waivable": false
     },
     {
-      "site": "adapters/usp_sequence_order.py::RankMajorJointOrder._refuse::UnsupportedModelError#0",
+      "site": "adapters/usp_sequence_order.py::_RankMajorOrder._refuse::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false

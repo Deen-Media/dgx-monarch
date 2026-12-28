@@ -167,9 +167,10 @@ def warn_lost_once(exc: BaseException, handle: Any) -> None:
     the line is logged only for an error carrying the lost-Worker words, whose
     group teardown fails at once on the dead actor, so that figure leaves the
     group phase out. A stall eviction never reaches it: collect_sample sends
-    a SampleStallError down its own branch, and that text names no Worker
-    mesh, so it carries no words. In a two-deep Pipeline render 1's error
-    comes at once and render 2's after the stop, so the line says both.
+    a SampleStallError down its own branch (and a RankFailedError, which logs
+    its own line), and that text names no Worker mesh, so it carries no words.
+    In a two-deep Pipeline render 1's error comes at once and render 2's after
+    the stop, so the line says both.
 
     The toast carries the same line. Monarch's fault hook sends one of its own
     at the failure when the whole Worker service was killed, in Monarch's

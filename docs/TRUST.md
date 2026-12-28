@@ -462,7 +462,7 @@ copied from historical evidence.
    can convert an INCONCLUSIVE into a PASS.
    Classification and verdict logic are
    [`mesh_safety.py:266-267`](../src/dgx_monarch/mesh_safety.py#L266-L267 "anchor:StockLoadCapacityError"),
-   [`mesh_safety.py:270-274`](../src/dgx_monarch/mesh_safety.py#L270-L274 "anchor:is_stock_load_capacity_error"),
+   [`mesh_safety.py:270-273`](../src/dgx_monarch/mesh_safety.py#L270-L273 "anchor:is_stock_load_capacity_error"),
    [`driver_footprint.py:103-103`](../src/dgx_monarch/driver_footprint.py#L103-L103 "anchor:DriverFootprintCapacityError"), and
    [`gate_verdict.py:78-124`](../src/dgx_monarch/nodes/gate_verdict.py#L78-L124 "anchor:publish_ceremony_verdict"). A driver-side
    refusal raised inside a first-use leg is covered by

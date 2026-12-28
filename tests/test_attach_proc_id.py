@@ -298,7 +298,7 @@ def test_a_reread_that_finds_no_id_after_a_failed_dial_does_not_dial_again(rig):
     assert len(rig.dials) == 1
     kind, _addresses, exc, detail = rig.raised[0]
     assert (kind, exc) == ("attach", first)
-    assert detail == {"reread": f"h1 ({ADDRESS_A}: nothing holds its listener)"}
+    assert detail == {"reread": f"h1 ({ADDRESS_A}: nothing holds its listener)", "restarted": None}  # auto_heal is off
     close = rig.log.traced("close")[0]
     assert (close["outcome"], close["stage"]) == ("poisoned", "attach_1_reread_refused")
     assert [fields.get("attempt") for fields in rig.log.traced("phase")

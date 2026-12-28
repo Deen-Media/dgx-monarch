@@ -8,7 +8,7 @@ from typing import Any
 from monarch.actor import concurrent_endpoint, endpoint
 
 from ..loader_options import validate_sample_request_weight_dtypes
-from . import dual_bake_receipts, dual_bake_use
+from . import dual_bake_receipts, dual_bake_use, sample_fleet
 
 
 def raise_if_sample_cancelled(cancel_event: threading.Event | None) -> None:
@@ -37,6 +37,7 @@ class CancellableSampleMixin:
         from .sampling import RenderCancelledError
 
         render_id = str(request.get("_dgxm_render_id", "")) if isinstance(request, dict) else ""
+        cancel_event: threading.Event | None = None
         try:
             with dual_bake_receipts.registration(self, request) as registration:
                 validate_sample_request_weight_dtypes(request)
@@ -74,6 +75,11 @@ class CancellableSampleMixin:
                     "host": socket.gethostname(),
                     "message": str(exc),
                 }
+            raise
+        except Exception as exc:
+            # A failure ahead of the body (a poisoned CUDA context, a refused receipt); the
+            # body tells its own before its cleanup, and marks the event so this adds nothing.
+            sample_fleet.tell_driver(self, progress_port, exc, cancel_event, began=False)
             raise
 
     @endpoint

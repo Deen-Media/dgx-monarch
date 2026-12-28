@@ -186,10 +186,15 @@ def make_usp_attention(attn_type_name: str, sync_ulysses: bool = True):
             f"unknown attention kernel {attn_type_name!r}; valid: {[a.name for a in AttnType]}"
         ) from exc
 
+    from .attention_capability import hold_unbuilt, require_flash_attention
+    chosen = {"attn_type": attn_type}
+    if attn_type_name == "TORCH_EFFICIENT":
+        from .efficient_attention import efficient_kernel
+        chosen = efficient_kernel(attn_type)
     try:
-        usp_attn = xFuserLongContextAttention(use_sync=sync_ulysses, attn_type=attn_type)
+        usp_attn = xFuserLongContextAttention(use_sync=sync_ulysses, **chosen)
+        require_flash_attention(attn_type_name)
     except ImportError as exc:
-        from .attention_capability import hold_unbuilt
         return hold_unbuilt(attn_type_name, exc)
     return _make_usp_attention_callable(usp_attn)
 

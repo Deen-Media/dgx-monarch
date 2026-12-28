@@ -17,7 +17,7 @@ from . import delivery_faults as _delivery_faults
 from . import mesh_residency as _mesh_residency
 from . import swap_credit as _swap_credit
 from .config import ClusterConfig
-from .error_utils import failure_summary
+from .rank_failure import names_remote_class
 
 FLEET_RESIDENCY_CAPABILITY = _mesh_residency.FLEET_RESIDENCY_CAPABILITY
 NORMAL_RENDER_RESIDENCY_CAPABILITY = _mesh_residency.NORMAL_RENDER_RESIDENCY_CAPABILITY
@@ -270,8 +270,7 @@ class StockLoadCapacityError(RuntimeError):
 def is_stock_load_capacity_error(exc: BaseException) -> bool:
     """Recognize local and Monarch-wrapped stock-load capacity refusals."""
     # Use the unique class name as the remote machine-readable marker.
-    return (isinstance(exc, StockLoadCapacityError)
-            or "StockLoadCapacityError" in failure_summary(exc))
+    return isinstance(exc, StockLoadCapacityError) or names_remote_class(exc, "StockLoadCapacityError")
 
 
 def mem_available_bytes() -> int | None:
@@ -439,10 +438,9 @@ def is_artifact_binding_error(exc: BaseException) -> bool:
     """Recognize local and Monarch-wrapped artifact binding failures."""
     # A Monarch-wrapped remote failure arrives as ActorError text, so the
     # class name is the marker. Never match free text: a third-party message
-    # that mentions "artifact snapshot" must not reroute the ceremony's errors.
-    return (
-        isinstance(exc, ArtifactBindingError)
-        or "ArtifactBindingError" in failure_summary(exc))
+    # that mentions "artifact snapshot" must not reroute the ceremony's errors,
+    # nor a rank's report, which names its class as words (rank_failure.py).
+    return isinstance(exc, ArtifactBindingError) or names_remote_class(exc, "ArtifactBindingError")
 
 
 def bounded_master_port(base_port: int, pid: int, generation: int,

@@ -434,9 +434,10 @@ def _timestep_widths(model, kind, mask, rows, batch=1):
 @pytest.mark.parametrize("name,uneven", [
     ("painted", True), ("one painted frame", True), ("spread guide", True),
     ("start image", False), ("solid", False), ("solid frames", False)])
-def test_the_mask_price_is_what_stock_holds(comfy_ltx, name, uneven):
-    """The loader charges a noise mask that differs inside a frame 15 hidden rows a video
-    token (``ltx25_calibration.LTX_MASK_ROW_BYTES``) and an even one nothing. ComfyUI's own
+def test_the_mask_price_is_what_stock_holds(monkeypatch, comfy_ltx, name, uneven):
+    """The loader charges a noise mask that differs inside a frame the 15 hidden rows a video
+    token that stock holds (``ltx25_calibration.LTX_MASK_ROW_BYTES``), and an even one the 5
+    that stock makes before it keeps one a frame (``LTX_EVEN_MASK_ROW_BYTES``). ComfyUI's own
     mask resize and timestep code, at a grid no size of the mask divides."""
     from comfy.utils import reshape_mask
 
@@ -459,10 +460,23 @@ def test_the_mask_price_is_what_stock_holds(comfy_ltx, name, uneven):
             mask[:, :, -1, ::2, ::2] = 0.0
     else:
         mask = reshape_mask(mask.reshape(-1, 1, 64, 96), (1, 8, frames, height, width))[:, :1]
+    # Every tensor stock makes one row a token, as it reaches the class that cuts it to frames.
+    compressed, made = comfy_ltx[2].CompressedTimestep, []
+    stock_init = compressed.__init__
+
+    def init(self, tensor, *args, **kwargs):
+        if tensor.shape[1] == rows:
+            made.append(tensor)
+        stock_init(self, tensor, *args, **kwargs)
+
+    monkeypatch.setattr(compressed, "__init__", init)
     held, read_uneven = _timestep_widths(_toy(comfy_ltx), "av", mask, rows)
     assert read_uneven is uneven
-    priced = ltx25_calibration.LTX_MASK_ROW_BYTES / (ltx25_calibration.LTX_VIDEO_DIM * 2)
+    hidden = ltx25_calibration.LTX_VIDEO_DIM * 2
+    priced = ltx25_calibration.LTX_MASK_ROW_BYTES / hidden
     assert held == (priced if uneven else priced / (height * width))
+    assert sum(tensor.shape[-1] for tensor in made) / V_DIM == (
+        priced if uneven else ltx25_calibration.LTX_EVEN_MASK_ROW_BYTES / hidden)
     # The video-only model has no per-frame form, and its rows are narrower.
     for cross_adaln, widths in ((False, 7), (True, 10)):
         held, _ = _timestep_widths(_toy_ltxv(comfy_ltx, cross_adaln), "v", mask, rows)

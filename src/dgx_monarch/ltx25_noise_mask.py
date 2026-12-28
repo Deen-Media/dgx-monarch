@@ -1,14 +1,16 @@
-"""Which LTX renders hold one timestep row a video token, read from the prompt graph.
+"""What a latent noise mask makes an LTX render hold, read from the prompt graph.
 
 ComfyUI keeps LTX 2.3 and 2.5's video modulation one row a latent frame while every
 frame of the latent noise mask holds one value, and one row a token once any frame holds
-two (``LTXAVModel._process_input``, ``has_spatial_mask``). The older video-only LTXV has
-no per-frame form: any noise mask gives it one row a token
-(``LTXBaseModel._prepare_timestep``). Every rank holds those rows for the whole clip, and
-``ltx25_activation`` charges them.
+two (``LTXAVModel._process_input``, ``has_spatial_mask``). Even then it makes a part of it
+one row a token first, and cuts that to one a frame after
+(``LTXAVModel._prepare_timestep``). The older video-only LTXV has no per-frame form: any
+noise mask gives it one row a token (``LTXBaseModel._prepare_timestep``). Every rank makes
+those rows for the whole clip, and ``ltx25_activation`` charges them.
 
-The walk goes back from each sampler's latent to its canvas. A mask that a later node
-replaces or drops charges nothing, and neither does one on the audio latent. A mask
+The walk goes back from each sampler's latent to its canvas. Image to video, guides and a
+frozen latent set a mask of their own, which is even. A mask on the audio latent gives the
+video one of ones. A mask that a later node replaces or drops charges nothing. A mask
 counts as uneven unless the graph shows it is even. A node this walk does not know ends
 it: a mask set after that node is counted and not charged, and one set before it is
 neither. Pure but for two safetensors headers: only a file says that its model is LTXV,
@@ -16,6 +18,7 @@ or that its IC-LoRA takes a reduced guide.
 """
 from __future__ import annotations
 
+import enum
 import functools
 import os
 from collections.abc import Iterator, Mapping
@@ -37,9 +40,11 @@ _SAMPLER_LATENT: Final = "latent_image"
 _CLEAR_VRAM: Final = "DGXMonarchClearVRAM"
 # ComfyUI's If/Else Switch and Soft Switch hand on one branch.
 _SWITCHES: Final[tuple[str, ...]] = ("ComfySwitchNode", "ComfySoftSwitchNode")
-# Nodes that only hand the latent on. Every other node above, bar the upsampler, which
-# drops the mask, leaves one on it.
-_NO_MASK_OF_ITS_OWN: Final[tuple[str, ...]] = ("LTXVConcatAVLatent", "LTXVSeparateAVLatent")
+_CONCAT: Final = "LTXVConcatAVLatent"
+_UPSAMPLER: Final = "LTXVLatentUpsampler"
+# Nodes that only hand the latent on, and the upsampler, which drops the mask. Every other
+# node above leaves a mask on it.
+_NO_MASK_OF_ITS_OWN: Final[tuple[str, ...]] = (_CONCAT, "LTXVSeparateAVLatent", _UPSAMPLER)
 # Nodes that start a latent with a mask on it, and nodes that set the mask they are given.
 _MASKED_STARTS: Final[tuple[str, ...]] = ("LTXVImgToVideo", "VAEEncodeForInpaint")
 _MASK_SETTERS: Final[tuple[str, ...]] = ("SetLatentNoiseMask", "VAEEncodeForInpaint")
@@ -52,6 +57,14 @@ LTX_EVEN_MASK_KEEPERS: Final[Mapping[str, str]] = {
     "BatchMasksNode": "mask", "ImageToMask": "image", "RepeatImageBatch": "image",
     "ImageBatch": "image", "BatchImagesNode": "image",
 }
+
+
+class Mask(enum.IntEnum):
+    """What the noise mask on a sampler's latent makes ComfyUI hold, the dearer the higher."""
+
+    NONE = 0
+    EVEN = 1            # one value in every frame: rows a token, made and cut to one a frame
+    UNEVEN = 2          # a timestep row for every video token
 
 
 def _inputs(node: object) -> Mapping[str, Any]:
@@ -107,46 +120,75 @@ def _upstream(
             name = "on_true" if choice else "on_false"
 
 
-def per_token_canvases(
+def masked_canvases(
     prompt: Mapping[str | int, Any], grids: Mapping[str | int, int], *,
     video_only: bool = False,
-) -> tuple[frozenset[str | int], int]:
-    """The canvases some sampler renders under one timestep row a token, and how many
-    such latents reach no canvas of ``grids``, which holds each canvas's rows a frame.
+) -> tuple[dict[str | int, Mask], int]:
+    """The canvases some sampler renders under a noise mask, each with the dearest one, and
+    how many such latents reach no canvas of ``grids``, which holds each canvas's rows a frame.
 
     A canvas is charged at its own size though the walk may pass an upsampler: the later
     stage holds more rows, so the charge stays below what it needs."""
-    masked: set[str | int] = set()
+    masked: dict[str | int, Mask] = {}
     unplaced: set[str | int] = set()
     for node in prompt.values():
         path = list(_upstream(prompt, node, _SAMPLER_LATENT))
         if not path:
             continue
         end = path[-1][0]
-        if _one_row_a_token(prompt, path, grids, video_only):
-            (masked if end in grids else unplaced).add(end)
-    return frozenset(masked), len(unplaced)
+        mask = mask_on(prompt, path, grids, video_only=video_only)
+        if mask and end in grids:
+            masked[end] = max(mask, masked.get(end, Mask.NONE))
+        elif mask:
+            unplaced.add(end)
+    return masked, len(unplaced)
 
 
-def _one_row_a_token(prompt: Mapping[str | int, Any], path: list[tuple[str | int, object]],
-                     grids: Mapping[str | int, int], video_only: bool) -> bool:
-    """Whether the latent that came down ``path``, nearest node first, is masked that way."""
+def mask_on(prompt: Mapping[str | int, Any], path: list[tuple[str | int, object]],
+            grids: Mapping[str | int, int], *, video_only: bool) -> Mask:
+    """The noise mask on the latent that came down ``path``, nearest node first."""
+    even = Mask.UNEVEN if video_only else Mask.EVEN        # LTXV holds a row a token under any mask
+    found = Mask.NONE
     for _key, node in path:
         kind = _kind(node)
-        if kind == "LTXVLatentUpsampler":
-            return False                                   # it drops the mask
-        if kind == "LTXVImgToVideoInplace" and _inputs(node).get("bypass") is True:
-            continue
-        if video_only:
-            if kind in _MASKED_STARTS or (kind in LTX_LATENT_INPUTS and kind not in _NO_MASK_OF_ITS_OWN):
+        if kind == _UPSAMPLER:
+            break                                          # it drops the mask
+        if kind in _MASK_SETTERS:                          # it replaces the mask
+            return even if _is_even(prompt, _inputs(node).get("mask")) else Mask.UNEVEN
+        if kind == "LTXVFreezeLatent":
+            return even
+        if ((kind == "LTXVAddGuide" and _lora_takes_a_reduced_guide(prompt, node))
+                or (kind == "LTXVAddLatentGuide" and _guide_is_smaller(prompt, node, grids, path[-1][0]))):
+            return Mask.UNEVEN  # ComfyUI spreads the guide's rows and masks the gaps between them
+        if _leaves_a_mask(node) or (kind == _CONCAT and _audio_is_masked(prompt, node)):
+            found = even        # one set before it stays under it
+    return found
+
+
+def _leaves_a_mask(node: object) -> bool:
+    """Whether the latent this node hands on has a noise mask, whatever came in."""
+    kind = _kind(node)
+    if kind == "LTXVImgToVideoInplace" and _inputs(node).get("bypass") is True:
+        return False
+    return kind in _MASKED_STARTS or (kind in LTX_LATENT_INPUTS and kind not in _NO_MASK_OF_ITS_OWN)
+
+
+def _audio_is_masked(prompt: Mapping[str | int, Any], concat: object) -> bool:
+    """Whether the audio latent joined here has a noise mask: ComfyUI then gives a video
+    without one a mask of ones.
+
+    Audio split off a joint latent has a mask wherever either part of that one had."""
+    waiting = [concat]
+    seen: set[str | int] = set()
+    while waiting:
+        for key, node in _upstream(prompt, waiting.pop(), "audio_latent"):
+            if key in seen or _kind(node) == _UPSAMPLER:
+                break
+            seen.add(key)
+            if _leaves_a_mask(node):
                 return True
-        elif kind in _MASK_SETTERS:                        # it replaces the mask
-            return not _is_even(prompt, _inputs(node).get("mask"))
-        elif kind == "LTXVFreezeLatent":
-            return False
-        elif ((kind == "LTXVAddGuide" and _lora_takes_a_reduced_guide(prompt, node))
-              or (kind == "LTXVAddLatentGuide" and _guide_is_smaller(prompt, node, grids, path[-1][0]))):
-            return True         # ComfyUI spreads the guide's rows and masks the gaps between them
+            if _kind(node) == _CONCAT:
+                waiting.append(node)
     return False
 
 
@@ -232,3 +274,11 @@ def _lora_takes_a_reduced_guide(prompt: Mapping[str | int, Any], guide: object) 
     loader = link_target(prompt, prompt[parameters], "iclora_model")
     name = _inputs(prompt[loader]).get("lora_name") if loader is not None else None
     return isinstance(name, str) and _file_facts("loras", name)[1] > 1
+
+
+def unplaced_mask_clauses(count: int) -> list[str]:
+    """Name the noise masks on a latent whose size the graph does not state, if any."""
+    if not count:
+        return []
+    return [f"{count} noise mask(s) sit on a latent whose "
+            "size this graph does not state and are not charged"]

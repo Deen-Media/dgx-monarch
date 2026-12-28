@@ -1509,9 +1509,9 @@ Read this before the first update from 1.4.0, in this order. An install on
    3.12, 3.13 and 3.14 only; on another version it stays on the driver. Wan
    2.1, Wan 2.2 TI2V 5B, HunyuanVideo 1.0, HunyuanVideo 1.5, LTX 2.5 and
    MiniMax H3 (which this release does not split
-   under `--use-sage-attention`) passed the hardware compare. Those
-   compares ran on development builds from 2026-10-31 to 2026-12-08; the split
-   of this release has been compared on the CPU only.
+   under `--use-sage-attention`) passed the hardware compare on development
+   builds from 2026-10-31 to 2026-12-08. The split of this release passed it on
+   2026-12-27 for Wan 2.2 TI2V 5B, MiniMax H3, LTX 2.5 and HunyuanVideo 1.5.
    For the decode a Worker takes over the driver's float32 matmul precision; how torch keeps that
    setting was measured on 2.12.0 and 2.15.0, not on 2.13 and 2.14
    ([MODELS](MODELS.md#worker-assisted-vae-decode),
@@ -1823,8 +1823,8 @@ Read this before the first update from 1.4.0, in this order. An install on
     a long or large clip that 1.4.0 admitted can refuse. By that price, two
     Sparks with 110 GiB free take up to 241 frames of a silent 3840x2176 text
     to video clip on LTX 2.3 FP8 with its BF16 text encoder, where it was 281,
-    and 113 at a CFG above 1, where it was 137. A painted noise mask, and the second clip that a
-    negative adds without audio, are charged too
+    and 113 at a CFG above 1, where it was 137. A noise mask, which a start image or a guide
+    sets too, and the second clip that a negative adds without audio, are charged too
     ([TROUBLESHOOTING #52](TROUBLESHOOTING.md#52-driver-side-footprint-preflight-refused-a-render)).
     The render memory check counts a model that Sparks sharing a render have
     yet to load. A 1024x1024 picture on two Sparks needs 26.9 GiB free for

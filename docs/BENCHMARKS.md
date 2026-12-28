@@ -17,7 +17,7 @@ comparison fields. Times below are seconds unless marked otherwise.
 | Ideogram4 | 36.0 s | 26.0 s | FP8-scaled dual-model, 1024x1024, 20 steps, CFG 7, Ulysses |
 | MiniMax H3 video/audio | 42:03 | 23:07 | INT8 ConvRot, 1280x720, 241 frames, 20 steps, CFG 1, exact-attention Ulysses; times are minutes:seconds |
 | MiniMax H3 image to video, 15 s | 83:31 | 50:30 | INT8 ConvRot with the Triton GEMM, 1344x768, 362 frames, 20 steps, CFG 1, exact attention; one GPU is one rank on the sibling with the driver on the head, a first render with the sample timeout raised; two GPUs is uly2, a second render that loaded the model again; times are minutes:seconds; head capped at 2100 MHz, sibling uncapped; [details](#minimax-h3-speed-and-memory-by-clip-length-2026-10-29-to-2026-10-30-head-capped) |
-| Qwen Image 2.1 | Not timed | Not timed | Matching native output recorded for 25-step T2I and editing; no comparable timing published here |
+| Qwen Image 2.1 | 24.7 s | 15.7 s | BF16, resolution 1024, 25 steps, CFG 1, Euler/simple, Qwen Image 2.1 Cache in the graph, Ulysses, 2026-12-27; sampling of the second render of a session, latents bytes equal on one GPU and two; first Spark capped at 2100 MHz. Not timed without the cache on two GPUs |
 | FLUX.3 Klein | 10.2 s | 6.7 s | Step-distilled BF16, 1024x1024, 16 steps, CFG 1, Euler, Ulysses; warm sampler walls, bit-identical to one GPU; head capped at 2100 MHz |
 | FLUX.3 Klein Base | 29.8 s | 20.0 s | BF16, 1024x1024, 25 steps, CFG 3.5, Euler, Ulysses; warm sampler walls, bit-identical to one GPU; head capped at 2100 MHz |
 | MOSS-Image | 90.0 s | 60.5 s | SFT BF16, 1024x1024, 50 steps, CFG 3, Euler/simple, layer-22 skip, Ulysses; warm sampler walls, bit-identical to one GPU; head capped at 2100 MHz |
@@ -55,7 +55,9 @@ latents and RGBA pixels against native ComfyUI. Qwen-Image 2512 timings below
 belong to a different model and do not establish a Qwen Image 2.1 speedup.
 
 Every Chroma time in this file was taken at ComfyUI's default shift, about 3.16.
-The template of 1.5.0 sets shift 1 and has not been timed.
+The template of 1.5.0 sets shift 1. On 2026-12-27, FP8 mixed at 1024 square on
+ComfyUI 0.50.0, its 26 steps sampled in 23.2 s as shipped, where `auto` takes cfg2,
+and in 31.1 to 31.7 s on uly2 with other prompts, whose cfg2 time was 21.8 to 22.0 s.
 
 ## Method
 
@@ -683,7 +685,9 @@ Reading the table:
 - **CogVideoX times are for the old graph.** Its rows ran without the sampling
   node the templates now carry, and the videos were noise
   ([TROUBLESHOOTING #160](TROUBLESHOOTING.md#160-a-cogvideox-render-is-noise-or-refuses-for-want-of-model-sampling-discrete-dgx-monarch)).
-  The corrected templates have not been timed. The text to video row is a
+  The corrected templates were timed on two Sparks on 2026-12-27, 50 steps at
+  1360x768 on uly2: text to video sampled in 587.6 s and took 665 s in all, image to
+  video 582 s and 671 s. One Spark was not timed. The text to video row is a
   reading of the old template at its old size: the template now renders at
   1360x768. The verdict says only that the pair matched one GPU.
 - **LTX gains less.** The LTX graphs run 1.13x to 1.42x.
@@ -925,6 +929,22 @@ without the chunking patches. Per step that is about 37 s against the pair's
 136 s at 362 frames, and 7 s against the pair's 26 s and one Spark's 42 s at
 124 frames: the 5090 holds about 3.6 times the pair's pace at both lengths.
 
+### MiniMax H3, a 15 second clip on one GPU and on two (2026-12-27)
+
+One graph on dev `e6f88045`, ComfyUI 0.50.0 and torch 2.15: text to video with
+sound, 1344x768, 362 frames, 20 steps, CFG 1, the pruned INT8 ConvRot file with
+torch's attention, the first Spark capped at 2100 MHz. A small render had loaded the
+model before each. Each layout ran once, and the latents of all three were bytes
+equal:
+
+| Layout | Sampling, s | Whole prompt | Lowest free memory, first / second Spark, GiB |
+|---|---:|---:|---:|
+| One Spark | 5,083 | 87:20 | 51.5 / not used |
+| Two Sparks, `uly2` | 2,730 | 48:06 | 40.8 / 69.9 |
+| Two Sparks, `uly2`, VAE decode split | 2,733 | 47:22 | 38.2 / 64.5 |
+
+Two Sparks sampled 1.86 times faster.
+
 ## Worker-assisted VAE decode
 
 On 2026-10-31 the pair rendered the 5 s exact cell from the tables above twice
@@ -958,8 +978,8 @@ the development builds `746a229` and `4b71822` with `--use-sage-attention`.
 The release decodes MiniMax H3 video on the driver alone under that flag, so
 the split needs a driver started without it.
 The hardware compares and these timings ran on development builds from
-2026-10-31 to 2026-12-08. The split of this release has been compared on the CPU
-only. The decode times of ten VAE files on 2026-12-27, split and on one Spark,
+2026-10-31 to 2026-12-08. The split of this release was compared on 2026-12-27, with
+equal frames ([VALIDATION](VALIDATION.md#split-decode-6f90cb91)). The decode times of ten VAE files on 2026-12-27, split and on one Spark,
 are in [VALIDATION](VALIDATION.md#least-size-of-a-split-decode-2026-12-27). On
 2026-12-08, with torch's attention, the 124 frames of MiniMax H3 at 1344x768
 split in 33.7 s on build `30937bf`.
@@ -1166,8 +1186,8 @@ Video, warm seconds:
 | Wan FlowRVS (1 step) | 4.0 | 4.0 | 4.0 | 4.0 | 4.0 | refused | any (tie) | 1.00x | 1.00x |
 
 The CogVideoX rows ran without the sampling node its templates now carry, and
-their videos were noise. The corrected templates have not been timed, and the
-text to video one now renders at 1360x768 instead of 720x480
+their videos were noise. The corrected templates have not been timed on four
+Sparks, and the text to video one now renders at 1360x768 instead of 720x480
 ([TROUBLESHOOTING #160](TROUBLESHOOTING.md#160-a-cogvideox-render-is-noise-or-refuses-for-want-of-model-sampling-discrete-dgx-monarch)).
 
 Wan SCAIL2's uly2+cfg2 render was the fastest, at 838.7 s, but failed the

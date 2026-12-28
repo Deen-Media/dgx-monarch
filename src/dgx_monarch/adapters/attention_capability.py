@@ -140,11 +140,22 @@ def assert_static_capability(kernel: str, family: str, head_dim: int | None) -> 
 # Kernels xFuser would not build in this process. Stock 0.8.0 checks for the
 # kernel's package as it builds the attention (hybrid/attn_layer.py
 # `_resolve_attn_type`); 0.7.0 built FA and FA3 without it and failed only where
-# the kernel ran. The check reads packages once, at xFuser's import, so the hold
-# lasts the process. Each value is the build's own error, for the refusal.
+# the kernel ran, so there require_flash_attention looks. Both read the packages
+# once, at import, so the hold lasts the process. Each value is the build's own error, for the refusal.
 _UNBUILT: dict[str, str] = {}
 _UNBUILT_NEEDS: Final[Mapping[str, str]] = MappingProxyType({
     "FA": "flash-attn 2.7.0 or newer", "FA3": "FlashAttention-3"})
+
+
+def require_flash_attention(kernel: str) -> None:
+    """ImportError for an FA or FA3 that xFuser 0.7.0 built without its package; yunchang says whether it is there."""
+    flag = {"FA": "HAS_FLASH_ATTN", "FA3": "HAS_FLASH_ATTN_HOPPER"}.get(kernel)
+    if flag is None:
+        return
+    from yunchang import globals as found
+
+    if not getattr(found, flag, True):
+        raise ImportError(f"{kernel} was chosen, but its package did not import in this process")
 
 
 def hold_unbuilt(kernel: str, exc: ImportError):
@@ -160,7 +171,7 @@ def hold_unbuilt(kernel: str, exc: ImportError):
         raise exc
     # xFuser's reason, not its advice: "Leave attn_type unset" is no choice the Init node offers.
     _UNBUILT[kernel] = str(exc).split(". ", 1)[0].strip().rstrip(".")[:400] or type(exc).__name__
-    log.warning("attention: xFuser did not build %s here (%s); a render that runs it refuses",
+    log.warning("attention: %s cannot run here (%s); a render that runs it refuses",
                 kernel, _UNBUILT[kernel])
 
     def unbuilt(*_args, **_kwargs):
@@ -236,8 +247,8 @@ def raise_if_unbuilt(kernel: str, head_dim: int | None) -> None:
         return
     raise UnsupportedModelError(refusal(
         RefusalClass.PHYSICS,
-        f"{kernel} cannot run the sharded attention on this Worker: xFuser builds it only with "
-        f"{_UNBUILT_NEEDS[kernel]} installed, and here it reported: {held}. To use {kernel}, "
+        f"{kernel} cannot run the sharded attention on this Worker: it needs "
+        f"{_UNBUILT_NEEDS[kernel]}, and the check here said: {held}. To use {kernel}, "
         f"install that into the Python of every Worker host ({sys.executable} here), {_NEW_PROCESS} "
         f"{carry} Run this workflow on a cfg or single topology instead (for a batch of one, single "
         "needs mode=local with gpus_per_host=1): neither installs the sharded attention.",

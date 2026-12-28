@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, NoReturn
 
+from .. import rank_failure
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
 from . import rank_readiness
@@ -70,6 +71,7 @@ def not_ready(local_error: Exception) -> NoReturn:
     log.warning(
         "dm-cfg2 residency load failed on this rank; refusing on every rank: %r",
         local_error)
+    rank_failure.note_journaled(local_error)
     # Best effort, for the reason rank_readiness.not_ready spells out: the box
     # that just ran short is the one whose exchange can fail to allocate, and
     # the typed cause has to outlive the flag.

@@ -65,10 +65,11 @@ def _terms(graph: dict, preset: str = "uly2", world: int = 2):
     return rig._terms(graph, sp=degree)
 
 
-def _clips(video: int, degree: int = 2, *, masked: int = 0, audio: int = 0) -> int:
-    """The price of ``video`` rows in all, ``masked`` of them a clip under a painted mask."""
-    return ltx25_activation.activation_bytes(
-        ltx25_activation.LTXRows(video=video, audio=audio, masked=masked, resolved=True), degree)
+def _clips(video: int, degree: int = 2, *, masked: int = 0, even: bool = False, audio: int = 0) -> int:
+    """The price of ``video`` rows in all, ``masked`` of them a clip under a painted mask, or all
+    of them under an ``even`` one."""
+    return ltx25_activation.activation_bytes(ltx25_activation.LTXRows(
+        video=video, audio=audio, masked=masked, even_mask=even, resolved=True), degree)
 
 
 def _guide(key: str, latent: str, positive=("7", 0), negative=("7", 1)) -> tuple:
@@ -86,7 +87,7 @@ def test_a_negative_beside_the_prompt_is_priced_as_a_second_clip(cfg):
 
 
 @pytest.mark.parametrize("canvas,one,two,masked_one,masked_two", [
-    (CLIP, 8.95, 11.15, 10.78, 14.81), (rig.CONFIG_4K, 27.17, 47.59, 44.10, 81.46)])
+    (CLIP, 8.95, 11.15, 10.96, 15.17), (rig.CONFIG_4K, 27.17, 47.59, 45.80, 84.84)])
 def test_the_figures_for_two_sparks(canvas, one, two, masked_one, masked_two):
     """The rows and the worker floor, in GiB. Two Sparks that share the render pay their fixed
     part beside that once, however many clips the call holds."""
@@ -135,14 +136,15 @@ def test_guides_and_a_mask_are_held_twice_too():
 
 
 def test_cropped_guides_are_not_held_by_the_next_sampler():
-    """The first stage renders a guide at CFG 1.0, the second the cropped latent with a negative."""
+    """The first stage renders a guide at CFG 1.0, the second the cropped latent with a negative.
+    Crop Guides leaves an even mask, which both clips of the second pay for."""
     graph = _graph(
         _guide("40", "10"),
         ("16", "DGXMonarchCFGGuider", {"model": ["3", 0], "positive": ["40", 0], "negative": ["40", 1], "cfg": 1.0}),
         ("21", "DGXMonarchSamplerCustom", {"guider": ["16", 0], "sampler": ["14", 0], "latent_image": ["40", 2]}),
         ("41", "LTXVCropGuides", {"positive": ["40", 0], "negative": ["40", 1], "latent": ["21", 0]}),
         latent="41", n15__positive=["41", 0], n15__negative=["41", 1])
-    assert _terms(graph).activation_bytes == _clips(2 * ROWS)
+    assert _terms(graph).activation_bytes == _clips(2 * ROWS, even=True)
 
 
 def test_dp_gives_a_rank_two_clips_for_each_of_its_own():
@@ -272,7 +274,7 @@ def test_a_pair_the_graph_does_not_show_is_named_and_not_charged(nodes, options)
 def test_nodes_that_append_frames_are_named(kind):
     named = "1 node(s) append keyframes or a guide latent whose frames are not charged"
     terms = _terms(_graph(("50", kind, {"latent": ["10", 0]}), latent="50", cfg=1.0))
-    assert terms.activation_bytes == _clips(ROWS) and named in terms.activation_note
+    assert terms.activation_bytes == _clips(ROWS, even=True) and named in terms.activation_note
     assert "append keyframes" not in _terms(_graph()).activation_note
 
 

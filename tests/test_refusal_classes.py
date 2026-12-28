@@ -149,6 +149,10 @@ NOT_REFUSAL_CLASSES = frozenset({
     # latch is host-local, so neither carries a refusal class tag (the lease
     # doctrine's rank-symmetry rule; actor/failure.py states it for the latch).
     "SampleStallError",
+    # A rank's own error that its peers' silence kept from the driver (rank_failure.py):
+    # its words cross as diagnosis on the progress port, with no class tag, so the
+    # driver never takes them for a refusal every rank answered with.
+    "RankFailedError",
     # Internal worker control-flow signal when an FSDP swap vote selects a
     # coordinated fresh reload before any in-place weight write (actor/fsdp_load_plan.py).
     "CoordinatedReload",

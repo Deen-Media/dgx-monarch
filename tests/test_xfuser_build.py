@@ -86,7 +86,7 @@ def test_a_render_that_would_run_fa_refuses_in_the_packs_words(monkeypatch):
     assert "FA cannot run the sharded attention on this Worker" in text
     assert "flash-attn 2.7.0 or newer" in text
     # xFuser's reason, without its advice: the Init node offers no unset attn_type.
-    assert ("it reported: xFuserLongContextAttention was asked for AttnType.FA, but flash-attn "
+    assert ("the check here said: xFuserLongContextAttention was asked for AttnType.FA, but flash-attn "
             "is not available here. ") in text
     assert "Leave attn_type unset" not in text and ".." not in text
     assert "Run this workflow on a cfg or single topology instead" in text
@@ -106,11 +106,33 @@ def test_the_fa_refusal_names_the_install_and_the_reset_that_reads_it(monkeypatc
     with pytest.raises(UnsupportedModelError) as raised:
         attention_capability.raise_if_unbuilt(kernel, 128)
     text = str(raised.value)
-    assert f"only with {package} installed" in text
+    assert f"it needs {package}, and the check here said: " in text
     assert (text.index(f"To use {kernel}, install that into the Python of every Worker host ({sys.executable} here)")
             < text.index("then click Reset attached mesh in the DGX Monarch panel or restart ComfyUI"))
     offered = text.split("carry head dimension 128", 1)[1].split(": ", 1)[1].split(". ", 1)[0].split(", ")
     assert offered == ["SAGE_AUTO", "SAGE_FP16", "SAGE_FP8", "TORCH_CUDNN", "TORCH_FLASH"]
+
+
+@pytest.mark.parametrize(("kernel", "flag"), [("FA", "HAS_FLASH_ATTN"), ("FA3", "HAS_FLASH_ATTN_HOPPER")])
+@pytest.mark.parametrize("present", [False, True])
+def test_a_build_that_does_not_look_for_the_package_refuses_the_same_way(monkeypatch, kernel, flag, present):
+    """The patched 0.7.0 builds FA without its package; a family that declares no head dimension is probed nowhere else."""
+    from xfuser.core import long_ctx_attention
+    from yunchang import globals as found
+
+    from dgx_monarch.adapters import attention_capability, base
+
+    monkeypatch.setattr(long_ctx_attention, "xFuserLongContextAttention", lambda **_kwargs: object())
+    monkeypatch.setattr(base, "_make_usp_attention_callable", lambda built: built)
+    monkeypatch.setattr(found, flag, present)
+    base.make_usp_attention(kernel, True)
+    if present:
+        attention_capability.assert_kernel_capability(kernel, "chroma", None)
+        return
+    with pytest.raises(UnsupportedModelError) as raised:
+        attention_capability.assert_kernel_capability(kernel, "chroma", None)
+    assert f"{kernel} cannot run the sharded attention on this Worker" in str(raised.value)
+    assert "its package did not import in this process" in str(raised.value)
 
 
 def test_any_other_kernel_that_will_not_build_still_fails_setup(monkeypatch):

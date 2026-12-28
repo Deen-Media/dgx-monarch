@@ -1465,8 +1465,8 @@ function replaces rather than stacks on a repeat call.
    edits, and uly2 text to image at 704 square and below, to the fused
    `adaln` kernel switch above. With the parity route the five edit legs of
    2026-10-16 matched stock, and text to image at 512 and 704 square matched
-   one GPU; those edit legs ran BF16 at one step, and NVFP4 edits have not run
-   since ([VALIDATION](VALIDATION.md#evidence-flux-3-klein)). On the CPU,
+   one GPU; those edit legs ran BF16 at one step, and an NVFP4 edit matched one
+   GPU on 2026-12-27 ([VALIDATION](VALIDATION.md#evidence-flux-3-klein)). On the CPU,
    `tests/test_flux3_comfy_exactness.py` builds ComfyUI's own `Flux3` at toy
    size in float32 and shows every kernel call of the two-rank forward
    receiving stock's q, k and v for its heads in stock order with no pad row,
@@ -1660,6 +1660,15 @@ function replaces rather than stacks on a repeat call.
    from 1024 to 2048 square, and the 8-step Kromoss graph with its DMD2
    LoRA 1.51x ([BENCHMARKS](BENCHMARKS.md#moss-image-one-gpu-and-uly2-2026-10-21-to-2026-10-22-head-capped)).
 
+   <a id="anima-frame-order"></a>
+   **Anima frame order.** Anima shards its grid on the height, so with several
+   frames each rank holds its picture rows of every frame, and Ulysses gathers
+   the tokens rank by rank where stock attends frame by frame. Pure Ulysses
+   puts them back in stock's order at its full-axis point
+   (`adapters/usp_sequence_order.py`, `RankMajorFrameOrder`), because the flash
+   kernel can round differently when the keys come in another order. One frame gathers in
+   stock's order already. Ring and hybrid keep the gathered order.
+
    **Anima text branch.** Stock `Anima.extra_conds` runs the Qwen3 rows
    through the `llm_adapter` and pads them to 512 rows once per
    conditioning, but only in inference mode. Outside it, the branch ComfyUI
@@ -1754,7 +1763,9 @@ function replaces rather than stacks on a repeat call.
    LTXAV, or any noise mask on the video-only LTXV, gives stock itself one row
    a token. The block loop shards that tensor like any other, but every rank
    holds the whole clip's rows, 15 hidden widths a token on LTXAV, and the
-   loader's price counts them (`ltx25_noise_mask.py`).
+   loader's price counts them (`ltx25_noise_mask.py`). Under a per-frame mask
+   stock still makes 5 of those widths for every token of the clip before it
+   keeps one row a frame, on every rank, and the price counts those too.
 
    Performance cost, sequence parallelism only. Per model call each rank runs
    every `rms_adaln` call and every gate projection over its stream's stock
@@ -1770,8 +1781,9 @@ function replaces rather than stacks on a repeat call.
    world - 1 after it. A per-frame timestep adds 2 x world copies during the
    call, for the filled scale and shift, and none after it. The LTX activation
    price (`ltx25_calibration.py`, block factor 27 against a fitted 21.5) covers
-   that at world 2; a larger world needs a refit. The rows of a noise mask that
-   varies inside a frame are a term of their own there, set from a CPU reading.
+   that at world 2; a larger world needs a refit. The rows that a noise mask
+   makes are terms of their own there, set from a CPU reading and checked on two
+   DGX Sparks at world 2.
    Where the topology leaves data-parallel ranks and they divide a video-only
    batch, the loader prices the clips one rank samples, at that topology's
    sequence degree (`ltx25_degree.py`). Any other batch is priced whole: under
@@ -1795,7 +1807,9 @@ function replaces rather than stacks on a repeat call.
    blocks call comfy-kitchen's fused AdaLN for a stream of 16,777,216 values
    (batch x tokens x width) or more and plain torch below that, so where one
    GPU's stream is above the limit and a rank's share is below it, the two run
-   different kernels and can round differently.
+   different kernels and can round differently. TI2V 5B at 1280x704 and 41 frames
+   read one-step NRMS 0.0014 there on 2026-12-27
+   ([VALIDATION](VALIDATION.md#wan-size-switch-2026-12-27)).
 
    **MiniMax H3 output head and block loop.** The H3 adapter rebinds only
    `_forward`, so stock's `forward` still runs it inside ComfyUI's malloc

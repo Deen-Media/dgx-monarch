@@ -90,8 +90,9 @@ opens a protocol-blind connection to a Monarch worker endpoint
 driver retries once in-process (the current pin evicts the stale attach
 session, meta-pytorch/monarch#4067). When the retry also fails, it restarts the
 Worker services so the next attempt starts clean, and that ComfyUI session
-refuses further attaches: restart ComfyUI (the fleet is already healthy). The
-retry dials each loop's id as read again after the first failure. It does not
+refuses further attaches. When that restart worked, the error says `The driver has
+already restarted the Worker service on every host`: restart ComfyUI, and no
+`dgxm restart` is needed. The retry dials each loop's id as read again after the first failure. It does not
 run when that reading finds no id, or when the attach is a released fleet's
 replacement and no loop moved: see
 [#2](#2-every-attach-times-out-after-one-failed-attach). A refusal that starts `no attach ran`
@@ -667,9 +668,13 @@ the actors. That needs no ComfyUI restart. A Worker service that died and came
 back serves a new id, and a ComfyUI that stayed up reaches it again when it
 came back within a day. When every service restarted, the first sampler render
 attaches again by itself (checked on the pair on 2026-11-24 and 2026-12-08).
-When only one did, that render refuses and names `dgxm restart`, to be run
-once every other render on these Workers is finished or stopped
-([#2](#2-every-attach-times-out-after-one-failed-attach)). When the attach to
+When only one did, a render that comes before the driver has noticed refuses and
+names `dgxm restart`, to be run once every other render on these Workers is
+finished or stopped ([#2](#2-every-attach-times-out-after-one-failed-attach)).
+The driver reports the loss, after about half a minute in one run with nothing
+rendering, and stops the old fleet; a render after that starts a new one. On
+2026-12-27 a render about 80 s after one idle Worker service was killed, and two,
+2 and 8 s after a render that such a kill had ended, all rendered. When the attach to
 the replacement fleet fails anyway, after an outage longer than a day, finish or
 stop every other render on these Workers, from any ComfyUI, then run
 `dgxm restart` so both Worker services restart together, unless the error
@@ -6734,11 +6739,27 @@ Entries 82 and 83 cover the guide encode and the hardware exclusion behind it.
 
 ## 86. A render error says the fleet stalled, or a worker refuses with a poisoned CUDA context
 
-**What happened.** A rank died inside the render: a sticky device fault (a
-misaligned address or illegal access class CUDA error), an out-of-memory kill,
-or any crash that never sends its reply. Its peer then blocks inside the next
-collective, so no rank answers and the driver's wait would otherwise sit
-silent until the hard timeout while the prompt queue holds.
+**What happened.** One Worker failed inside the render, and its peer waits for
+it inside a step that they share. An error that Python can catch (too little
+memory in a model call, a kernel or a custom node that raises, a folder it cannot
+write, a CUDA error) is reported to the driver at once, which names it. A Worker
+that sends nothing more, because its process was killed or its GPU kernel never
+returns, leaves the driver only silence, and its wait would otherwise last until
+the hard timeout while the prompt queue holds. That is a stall.
+
+**One Spark failed and the other waits for it.** The error begins with the box
+and that Worker's own error, for example `On the sibling, this render failed:
+PermissionError: ...`, and says which box needs that Worker and has not answered,
+or that every Worker failed and no answer came.
+The driver gave it 30 s and then stopped waiting, whatever the stall budget is.
+Fix the cause that the error names; the journal of the box that failed
+(`journalctl --user -u dgxm-worker.service`) names it too, with a traceback unless
+it is a refusal or a failed load. The next render starts new Workers and loads the
+model again. The ComfyUI log shows the cause first: the browser shows it once the
+old Workers have stopped, which takes about 40 s more on two Sparks, and up to 30 s
+more again in a KSampler Pipeline, which first lets its other renders end. On a
+layout that shares out a batch (`dp2`) no Worker waits for another once sampling
+has begun, so the healthy one finishes its own images before the error comes.
 
 **The stall error.** The driver compares the fleet's progress stream against a
 stall budget (default 600 s; `DGXM_SAMPLE_STALL_TIMEOUT_S` overrides it, and 0
@@ -6807,9 +6828,10 @@ packing its latent can still own the RDMA backing for it, so the driver keeps
 the lease abandoned rather than released. The mesh row and
 `SampleResultBusyError` say the sample may still own worker-side latent
 backing, and `LifecycleBusyError` says it may still own a result or RDMA
-descriptor of its setup generation. In three other cases the sample may still
+descriptor of its setup generation. In four other cases the sample may still
 be running: the driver stopped waiting after a collection timeout, an
-interrupt abandoned the render, or a worker died. Monarch reports a worker
+interrupt abandoned the render, a worker died, or one worker failed and another
+that needed it did not answer within 30 s. Monarch reports a worker
 death at once, while the other ranks may still be inside the sample, for
 example blocked in NCCL (DESIGN.md section 5.2).
 
@@ -8238,7 +8260,8 @@ build to 0.8.0 runs each gated combination's first-use Gate again, once.
 
 Stock 0.8.0 also checks, as it builds the attention, for the package an
 attention kernel needs: FA needs flash-attn 2.7.0 or newer and FA3 needs
-FlashAttention-3. The patched build did not check. With FA or FA3 chosen in
+FlashAttention-3. The patched build does not check, so there dgx-monarch looks
+for the package itself. With FA or FA3 chosen in
 the Init node and the package missing on a Worker, a cfg, dp or single render
 still sets up and renders, since it never runs that kernel, but a sequence
 parallel render refuses at load with `FA cannot run the sharded attention on
@@ -8251,8 +8274,9 @@ it, so a running Worker goes on refusing.
 
 The GPU import canary exercises the ring import.
 [VALIDATION.md](VALIDATION.md#dependency-and-setup-checks) holds the two-host
-constructor and fidelity controls of the patched build only; the controls that
-compare stock 0.8.0 with it on the pair have not run yet.
+constructor and fidelity controls of the patched build. On 2026-12-27 stock 0.8.0
+and the patched build gave bytes equal latents on two Sparks, on uly2, cfg2 and
+ring2 ([the runs](VALIDATION.md#xfuser-0-8-0-2026-12-27)).
 
 ## 105. Nodes 2.0 shows nodes and links but no input widgets
 
@@ -11115,8 +11139,9 @@ render.
   The loader needs a known canvas and window settings for every sampler
   through its model or guider. A second sampler without windows or a
   window widget on a link makes it charge the largest whole clip.
-  With `sequential_steps` above 0 both checks price the whole clip because
-  the masked window peak has not been measured.
+  With `sequential_steps` above 0 both checks price the whole clip. That is a
+  careful estimate: the one peak read, at 1344x768 and 209 frames, lay within
+  0.8 GiB of the same render without sequential steps.
 
 ### MiniMax H3 latent noise masks
 
@@ -11125,9 +11150,15 @@ A latent noise mask (`denoise_mask` from Set Latent Noise Mask, a nested
 context window steps) runs on the sharded MiniMax H3 forward at the per-row
 times stock uses. A padded ring still refuses class K unless waived, and a
 waiver permits known wrong attention outside proof. The Identity Gate key
-omits masks, so a PASS does not establish masked-row fidelity; hardware
-fidelity and masked peak memory checks remain due
+omits masks, so a PASS does not establish masked-row fidelity. On 2026-12-27
+renders with carried frames and with a user's mask gave the same latents on two
+Sparks as on one; the peak memory of a user's mask is not measured
 ([VALIDATION](VALIDATION.md#minimax-h3-masked-rows)).
+
+If you put Set Latent Noise Mask on the joint video and sound latent, ComfyUI's
+own Separate AV Latent stops after the render with `tuple index out of range`: it
+asks for one mask per part and finds one. That is so without DGX Monarch too, by
+ComfyUI's code.
 
 ### MiniMax H3 needs negative text
 
@@ -11307,8 +11338,10 @@ stock's cast gave the same bits in three separate processes. On the Workers
 running the fix, later that day, the same file with the LoRA on one rank was
 pixel-identical to stock at one step and at 8 (NRMS 0.0), and on the pair
 under `auto` (uly2) pixel-identical to one rank; each Worker logged the bake
-lines, its first quantized key dequantized to bf16. The Kromoss DMD LoRAs and
-MOSS-Image's INT8 files have not run on the new bake.
+lines, its first quantized key dequantized to bf16. On 2026-12-27 all 8 steps of
+Kromoss with its DMD2 LoRA at 1.0 were bytes equal to stock, on one GPU and on two
+Sparks. The other Kromoss LoRA and MOSS-Image's INT8 files have not run on the new
+bake.
 
 A key stock bakes at load itself keeps ComfyUI's classic bake, as it does in
 stock: a module of 16 KiB or less, a LoRA that resizes the weight, or a
@@ -11970,7 +12003,14 @@ same seed, batch size and sampler. Three cases still differ:
 
 CPU tests compare each rank with the one-GPU batch on every sampler ComfyUI
 registers except `dpm_adaptive`, and on the LCM Upscale node
-(`tests/test_dp_rows_comfy.py`). No pair render has been compared yet.
+(`tests/test_dp_rows_comfy.py`). On two Sparks, on 2026-12-27, a batch of two on
+Krea2 Turbo FP8 got the right noise in its second row, but the result still differed
+from the batch on one GPU, most likely by rounding: one GPU computes both pictures in
+one call and each Spark computes one, and a sampler that adds noise at each step can
+make a small difference grow. With `euler_ancestral` the latents lay NRMS 0.16 apart after 4
+steps, with `dpmpp_2m_sde` 0.23 and 0.40, with LCM Upscale 0.02
+([VALIDATION](VALIDATION.md#dp2-noise-2026-12-27)). The prompt and the noise are the
+same; the pictures were compared as numbers only, not looked at.
 
 ## 160. A CogVideoX render is noise, or refuses for want of Model Sampling Discrete (DGX Monarch)
 
@@ -11984,8 +12024,8 @@ anything but `v_prediction` refuses too: at its default `eps` the render is
 worse noise than without it.
 With layout `auto` no Worker loads the checkpoint before the refusal. With a
 fixed layout the same holds while the first-use check of this model is still to
-come. Otherwise, for example with `auto_gate` at `off`, the model loader has
-loaded the checkpoint by then, and the refusal takes as long as that load.
+come. Otherwise, for example with `auto_gate` at `off` or with BasicScheduler (DGX
+Monarch) in the graph, the model loader has loaded the checkpoint by then, and the refusal takes as long as that load.
 
 **Cause:** ComfyUI samples CogVideoX with a class of its own,
 `V_PREDICTION_DDPM`, which hands the model the sampler's latent as it is and
@@ -12028,4 +12068,6 @@ LatentMultiply at 2.04 and Hunyuan Latent Refiner in its place; open it again or
 rewire the graph that way. The factor belongs to the 1.5 image-to-video weights
 alone. The CogVideoX 1.0 image-to-video weights and the Fun 1.5 inpaint weights
 use the plain factor, so set LatentMultiply to 1.0 for them; nothing checks
-this for you. The effect on the picture has not been measured on hardware yet.
+this for you. On two Sparks, on 2026-12-27, the first picture of the decoded video
+lay nearer to the start image than with the old strength: a mean difference of 9.0
+of 255 against 16.5.

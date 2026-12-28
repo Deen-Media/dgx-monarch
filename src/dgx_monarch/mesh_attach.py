@@ -340,7 +340,7 @@ def _attach_and_retry(runtime: dict[str, Any], config: ClusterConfig, handoff: A
             runtime["_TRANSPORT_POISON"] = f"cluster attach failed: {evidence}"
             trace.closed("poisoned", stage="attach_2_failed", evidence=evidence)
             restarted = restart_after_failed_attach(config, exc, runtime["log"]) if config.auto_heal else None
-            runtime["_raise_attach"](addresses, exc, **_refused(restarted))
+            runtime["_raise_attach"](addresses, exc, restarted=restarted)
     runtime["log"].info(
         "attached %d host(s) in %.2fs", len(addresses),
         time.perf_counter() - started)
@@ -371,13 +371,8 @@ def _stop_after_attempt_1(runtime: dict[str, Any], config: ClusterConfig,
     if released:
         runtime["_raise_released_attach"](
             addresses, first_exc, auto_heal=config.auto_heal, restarted=restarted, **detail)
-    runtime["_raise_attach"](addresses, first_exc, **detail, **_refused(restarted))
+    runtime["_raise_attach"](addresses, first_exc, **detail, restarted=restarted)
     raise RuntimeError("the attach error hooks returned instead of raising") from first_exc
-
-
-def _refused(restarted: bool | str | None) -> dict[str, str]:
-    """What the attach error adds when the driver's own restart did not go ahead: the reason."""
-    return {"refused": restarted} if isinstance(restarted, str) else {}
 
 
 def heal_dead_loops(config: ClusterConfig, addresses: list[str], logger: Any) -> None:
