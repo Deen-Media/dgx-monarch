@@ -23,6 +23,7 @@ from typing import Any
 from .. import residency_mode
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
+from . import dual_model_guider, render_stage
 
 log = get_logger(__name__)
 
@@ -432,6 +433,7 @@ def make_prepare_sampling_guard(whole_model: bool = False):
             args[0] if args else kwargs.get("model"),
             args[1] if len(args) > 1 else kwargs.get("noise_shape"),
             args[2] if len(args) > 2 else kwargs.get("conds")))
+        prepares_again = dual_model_guider.prepares_again(args[0] if args else kwargs.get("model"))
         try:
             result = executor(*args, **kwargs)
         except Exception:
@@ -454,6 +456,7 @@ def make_prepare_sampling_guard(whole_model: bool = False):
             check(model, additional=additional)  # the call dev made, for a caller that wraps it
         else:
             check(model, additional=additional, agree=agree)
+        render_stage.note_guard_passed(last=not prepares_again)
         return result
 
     return wrapper

@@ -29,6 +29,7 @@ from __future__ import annotations
 import threading
 from typing import Any, NoReturn
 
+from .. import rank_failure
 from ..log import get_logger
 from ..refusal import RefusalClass, mark_rank, refusal
 from . import partial_load_guard
@@ -160,6 +161,7 @@ def not_ready(local_error: Exception) -> NoReturn:
     """
     log.warning(
         "load failed on this rank; refusing on every rank: %r", local_error)
+    rank_failure.note_journaled(local_error)
     # The flag is best effort; the raise after it is not. The fault this seam
     # was built for is a memory wall on this box, the state most likely to
     # break the exchange's own one-element tensor or its NCCL buffer. Letting

@@ -327,7 +327,8 @@ def mark_defunct_deliberate(handle, exc: BaseException, *,
 
     The stall guard (mesh_lease.collect_with_liveness) reaches a verdict the
     classifier cannot: no supervision event fired and the actor may still
-    answer health queries, but the fleet said nothing for the whole stall budget.
+    answer health queries, but the fleet said nothing for the whole stall budget,
+    or one rank reported a failure and its peers cannot answer (rank_failure.py).
     Publication uses the supervision path's machinery, so unconfirmed process state stays visible.
     """
     text = f"deliberate-eviction {failure_summary(exc)}"

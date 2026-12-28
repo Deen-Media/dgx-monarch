@@ -44,6 +44,7 @@ from .base import (
 )
 from .flux3 import _normal
 from .stock_attention import stock_attention_options
+from .usp_sequence_order import RankMajorFrameOrder
 
 log = get_logger(__name__)
 
@@ -80,7 +81,7 @@ def _pad_rows(t: int, h_orig: int, h_local: int, w: int) -> list[int]:
     return padded_row_indices([(h_orig * w, h_local * w)] * t)
 
 
-def _make_usp_attn_op(attn, pads: list | None = None):
+def _make_usp_attn_op(attn, pads: list | None = None, orders: list | None = None):
     """Adapt `(B, S, H, D)` q/k/v to USP and return `(B, S, H*D)`.
 
     The returned plain function is assigned to an instance attribute directly;
@@ -94,7 +95,8 @@ def _make_usp_attn_op(attn, pads: list | None = None):
     unknown keyword for an ordinary kernel, so forwarding it would let a
     ComfyUI change pass unapplied. ``pads[0]``, when set, holds the running
     forward's pad rows, which the attention excludes under pure Ulysses and
-    refuses on ring.
+    refuses on ring. ``orders[0]``, when set, brings the frames back into
+    stock's order there.
     """
 
     def usp_attn_op(q, k, v, transformer_options={}, preferred_attention=None,
@@ -108,6 +110,8 @@ def _make_usp_attn_op(attn, pads: list | None = None):
         v = v.transpose(1, 2)
         rows = pads[0] if pads is not None else None
         named = {"drop_rows": rows} if rows else {}
+        if orders is not None and orders[0] is not None:
+            named["sequence_order"] = orders[0]
         return attn(q, k, v, heads=heads, skip_reshape=True, **named)  # -> (B, S, H*D)
 
     return usp_attn_op
@@ -174,6 +178,7 @@ class AnimaAdapter(Adapter):
         # This forward's pad rows, set around its block loop and read by the
         # rebound self-attention op (one cell per bound model).
         pads: list[list[int] | None] = [None]
+        orders: list[RankMajorFrameOrder | None] = [None]
 
         def usp_forward(self, x, timesteps, context, fps=None, padding_mask=None, **kwargs):
             # Patchify, RoPE construction, and the output head use the full grid;
@@ -232,14 +237,18 @@ class AnimaAdapter(Adapter):
                 "tokens": scale_rows.Stream(((h_local * W, h_real * W),) * T),
                 "grid": scale_rows.Stream(((h_local, h_real),), axis=-3),
             }
+            # Several frames gather as each rank's part of every frame, and flash
+            # rounding depends on key order, so pure Ulysses puts them back in stock's.
+            order = RankMajorFrameOrder(T, h_local * W) if ctx.pure_ulysses and T > 1 else None
             # Restored after, so a forward re-entered from a patch keeps this one's rows named.
             saved_pads, pads[0] = pads[0], _pad_rows(T, h_orig, h_local, W) or None
+            saved_order, orders[0] = orders[0], order
             try:
                 with scale_rows.real_rows(_SCALE_ROLES, streams):
                     for block in self.blocks:
                         x_B_T_H_W_D = block(x_B_T_H_W_D, t_emb_B_T_D, context, **block_kwargs)
             finally:
-                pads[0] = saved_pads
+                pads[0], orders[0] = saved_pads, saved_order
 
             # The output head requires the full `(B, T, H, W, D)` grid.
             x_B_T_H_W_D = sp_gather(x_B_T_H_W_D, h_orig, dim=2)
@@ -248,7 +257,7 @@ class AnimaAdapter(Adapter):
                 x_B_T_H_W_D.to(context.dtype), t_emb_B_T_D, adaln_lora_B_T_3D=adaln_lora_B_T_3D)
             return self.unpatchify(x_B_T_H_W_O)[:, :, :orig_shape[-3], :orig_shape[-2], :orig_shape[-1]]
 
-        usp_attn_op = _make_usp_attn_op(attn, pads)
+        usp_attn_op = _make_usp_attn_op(attn, pads, orders)
         for block in diffusion_model.blocks:
             # Cross-attention and llm_adapter stay stock and replicated.
             block.self_attn.attn_op = usp_attn_op

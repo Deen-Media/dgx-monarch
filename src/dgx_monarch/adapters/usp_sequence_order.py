@@ -1,4 +1,4 @@
-"""Canonicalize one rank-major two-segment Ulysses full sequence.
+"""Canonicalize one rank-major Ulysses full sequence of several segments.
 
 The permutation, its inverse on the device and a host copy of the inverse
 depend only on the descriptor, the gathered row count and the device, so they
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from array import array
 from dataclasses import dataclass
-from typing import NamedTuple
+from typing import ClassVar, NamedTuple
 
 import torch
 
@@ -29,22 +29,21 @@ class _JointIndex(NamedTuple):
 _JOINT_INDEX: BoundedIndexCache[_JointIndex] = BoundedIndexCache(16)
 
 
-@dataclass(frozen=True)
-class RankMajorJointOrder:
-    """Two equally sharded segments gathered as rank-major local pairs.
+class _RankMajorOrder:
+    """What every descriptor shares; a subclass names its segments and their order.
 
-    A joint attention that concatenates each rank's own text and image shards
-    gives each rank ``[text_rank, image_rank]``. Ulysses' head all-to-all
-    gathers those chunks as ``[text0,image0,text1,image1]``; stock attends
-    ``[text0,text1,image0,image1]``, and flash rounding depends on key order.
-    This descriptor maps only that self-attention layout and carries the
-    inverse for output return. Lens subclasses it for its image-first order;
-    the cache builds every index from ``permutation``, so a subclass that
-    overrides it stays in step.
+    Subclasses are frozen dataclasses, so a descriptor is its own cache key.
     """
 
-    text_rows: int
-    image_rows: int
+    _LAYOUT: ClassVar[str]
+
+    def _segments(self) -> tuple[int, ...]:
+        """The rows of each segment that one rank holds, in its local order."""
+        raise NotImplementedError
+
+    def permutation(self, rows: int, device: torch.device) -> torch.Tensor:
+        """Indices mapping canonical order to the current rank-major order."""
+        raise NotImplementedError
 
     @staticmethod
     def _refuse(detail: str):
@@ -53,29 +52,19 @@ class RankMajorJointOrder:
 
         raise UnsupportedModelError(refusal(
             RefusalClass.PHYSICS,
-            f"joint Ulysses order cannot preserve this attention contract: {detail}. "
+            f"the Ulysses token order cannot preserve this attention contract: {detail}. "
             "Use topology 'single' (mode=local with gpus_per_host=1) for this render.",
         ))
 
     def _world(self, rows: int) -> int:
-        local = self.text_rows + self.image_rows
-        if self.text_rows < 1 or self.image_rows < 1 or local < 1 or rows % local:
-            self._refuse("the gathered sequence does not tile its local text/image pair")
+        segments = self._segments()
+        local = sum(segments)
+        if min(segments, default=0) < 1 or rows % local:
+            self._refuse(f"the gathered sequence does not tile its local {self._LAYOUT}")
         world = rows // local
         if world < 2:
             self._refuse("the Ulysses degree is less than two")
         return world
-
-    def permutation(self, rows: int, device: torch.device) -> torch.Tensor:
-        """Indices mapping canonical order to the current rank-major order."""
-        # Build on the device, not from Python lists of every row: those took 0.7 ms
-        # per double-block call on the CPU, against 0.02 ms here (docs/VALIDATION.md,
-        # Flux-family key order under pure Ulysses).
-        starts = torch.arange(self._world(rows), device=device).unsqueeze(1) * (
-            self.text_rows + self.image_rows)
-        text = starts + torch.arange(self.text_rows, device=device)
-        image = starts + self.text_rows + torch.arange(self.image_rows, device=device)
-        return torch.cat((text.reshape(-1), image.reshape(-1)))
 
     def inverse(self, permutation: torch.Tensor) -> torch.Tensor:
         inverse = torch.empty_like(permutation)
@@ -143,6 +132,60 @@ class RankMajorJointOrder:
         if found is not None and found.permutation is permutation:
             return output[:, found.inverse]
         return output[:, self.inverse(permutation)]
+
+
+@dataclass(frozen=True)
+class RankMajorJointOrder(_RankMajorOrder):
+    """Two equally sharded segments gathered as rank-major local pairs.
+
+    A joint attention that concatenates each rank's own text and image shards
+    gives each rank ``[text_rank, image_rank]``. Ulysses' head all-to-all
+    gathers those chunks as ``[text0,image0,text1,image1]``; stock attends
+    ``[text0,text1,image0,image1]``, and flash rounding depends on key order.
+    This descriptor maps only that self-attention layout and carries the
+    inverse for output return. Lens subclasses it for its image-first order;
+    the cache builds every index from ``permutation``, so a subclass that
+    overrides it stays in step.
+    """
+
+    text_rows: int
+    image_rows: int
+    _LAYOUT: ClassVar[str] = "text/image pair"
+
+    def _segments(self) -> tuple[int, ...]:
+        return self.text_rows, self.image_rows
+
+    def permutation(self, rows: int, device: torch.device) -> torch.Tensor:
+        """Indices mapping canonical order to the current rank-major order."""
+        # Build on the device, not from Python lists of every row: those took 0.7 ms
+        # per double-block call on the CPU, against 0.02 ms here (docs/VALIDATION.md,
+        # Flux-family key order under pure Ulysses).
+        starts = torch.arange(self._world(rows), device=device).unsqueeze(1) * (
+            self.text_rows + self.image_rows)
+        text = starts + torch.arange(self.text_rows, device=device)
+        image = starts + self.text_rows + torch.arange(self.image_rows, device=device)
+        return torch.cat((text.reshape(-1), image.reshape(-1)))
+
+
+@dataclass(frozen=True)
+class RankMajorFrameOrder(_RankMajorOrder):
+    """The frames of a video grid that is sharded on its height.
+
+    Each rank holds its picture rows of every frame, ``frames`` segments of
+    ``frame_rows`` tokens, and stock attends each whole frame in turn. A grid
+    of one frame gathers in stock's order and needs no descriptor.
+    """
+
+    frames: int
+    frame_rows: int
+    _LAYOUT: ClassVar[str] = "frames"
+
+    def _segments(self) -> tuple[int, ...]:
+        return (self.frame_rows,) * self.frames
+
+    def permutation(self, rows: int, device: torch.device) -> torch.Tensor:
+        by_rank = torch.arange(rows, device=device).view(self._world(rows), self.frames, self.frame_rows)
+        return by_rank.transpose(0, 1).reshape(-1)
 
 
 def joint_sequence_order(context, text_rows: int, image_rows: int):

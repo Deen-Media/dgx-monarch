@@ -286,7 +286,19 @@ def test_a_wedged_worker_that_nothing_uses_still_repairs_itself(fleet, driver, b
     text = _fail(driver, branch)
     assert fleet.stops == [ONE, TWO] and all(loop.startswith("new loop") for loop in fleet.loops.values())
     assert "did not go ahead" not in text
+    # Nothing is left for the user but a new ComfyUI: another restart could end a render that began since.
+    assert "`dgxm restart`" not in text and "Restart ComfyUI and" in text
     assert ("The worker loops were restarted together" in text) is (branch == "released-fleet")
+    assert ("The driver has already restarted the Worker service on every host" in text) is (branch != "released-fleet")
+
+
+@pytest.mark.parametrize("branch", BRANCHES)
+@pytest.mark.parametrize("answer", [False, None])
+def test_a_restart_that_failed_leaves_it_to_the_user(fleet, driver, monkeypatch, branch, answer):
+    monkeypatch.setattr(lifecycle, "restart", lambda *_args, **_kwargs: answer)
+    text = _fail(driver, branch)
+    assert "finish or stop every other render on these Workers, then run `dgxm restart`" in text
+    assert "has already restarted" not in text and "restarted together" not in text
 
 
 def test_a_loop_down_beside_a_running_render_refuses_and_leaves_the_session_usable(fleet, driver):

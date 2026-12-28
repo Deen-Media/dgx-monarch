@@ -190,6 +190,40 @@ def test_the_worker_quote_credits_the_base_its_own_store_holds(monkeypatch, tmp_
         capacity_fit.stock_required_bytes(BF16_BYTES) - BF16_BYTES + bake)
 
 
+@pytest.mark.parametrize("credit, dropped, words", [
+    (BF16_BYTES, "", "so nothing more was loaded on any rank."),
+    (BF16_BYTES, BASE, "so nothing more was loaded on any rank."),  # a baked base reloads: the drop never came
+    (BF16_BYTES, "earlier.safetensors", "so nothing more was loaded on any rank."),
+    (0, "", "so nothing was loaded on any rank."),
+])
+def test_a_refusal_beside_a_held_model_does_not_say_that_nothing_is_loaded(credit, dropped, words):
+    """The loader node loaded the bare file, and a refusal drops nothing."""
+    fit = StockFit(False, True, BF16_BYTES, int(30.0 * _GIB), credit_bytes=credit, dropped=dropped)
+    quote = cq.RankPrice(
+        verdict=cq.VERDICT_REFUSE, rung=cq.RUNG_EXPLICIT_STOCK, priced=True,
+        measured=dict(fit.measured()), would_load=cq.WOULD_LOAD_SWAP,
+        holds_resident={"cond": "stock", "uncond": None},
+        checkpoint_bytes=BF16_BYTES, slot="cond")
+    answers = [RankAnswer(rank, f"box{rank}", (quote,), box=box)
+               for rank, box in enumerate((box_names.HEAD, box_names.SIBLING))]
+    with pytest.raises(capacity_agreement.FleetCapacityError) as raised:
+        capacity_agreement.decide(answers, 2, unet_name=BASE, allow_clear=False)
+    assert words in str(raised.value)
+
+
+@pytest.mark.parametrize("snapshot, words", [(None, " Nothing more was loaded and nothing was quarantined."),
+                                              ({}, " Nothing was loaded and nothing was quarantined.")])
+def test_a_rescue_offer_beside_a_held_model_does_not_say_that_nothing_is_loaded(monkeypatch, snapshot, words):
+    row = _price(monkeypatch, lora_low_rss=True, slab_weights="auto", snapshot=snapshot,
+                 fit_probe=lambda _p, _o: StockFit(False, True, BF16_BYTES, int(30.0 * _GIB)))
+    assert row.verdict == cq.VERDICT_RESCUE and bool(row.measured.get("credit_bytes")) is (snapshot is None)
+    answers = [RankAnswer(rank, f"box{rank}", (row,), box=box)
+               for rank, box in enumerate((box_names.HEAD, box_names.SIBLING))]
+    with pytest.raises(Exception, match="capacity rescue available") as raised:
+        capacity_agreement.decide(answers, 2, unet_name=BASE, allow_clear=False)
+    assert words in str(raised.value)
+
+
 def test_a_credited_sentence_names_its_box_in_plain_words():
     """Every branch of the sentence, the credited one included, names the box
     the way the rest of the refusal does (box_names.py), never by host."""

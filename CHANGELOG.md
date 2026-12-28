@@ -128,8 +128,10 @@ holds the dated hardware records.
   slab residency ([#5](docs/TROUBLESHOOTING.md#5-loads-fail--oom-on-uma-boxes-dgx-spark-etc)).
 - A queue that 1.4.0 admitted can refuse, because more is priced: all the driver
   still has to load; a model that Sparks sharing a render have yet to load (Krea
-  2 FP8 at 1024x1024 needs 26.9 GiB free); and 6.75 GiB more for LTX on each
-  such Spark ([#52](docs/TROUBLESHOOTING.md#52-driver-side-footprint-preflight-refused-a-render), [#79](docs/TROUBLESHOOTING.md#79-a-cross-spark-render-refuses-because-the-ranks-disagree-about-weight-residency), [#82](docs/TROUBLESHOOTING.md#82-a-minimax-h3-guide-refuses-at-the-loader-node-for-its-encode)). A Spark's driver counts MemAvailable less
+  2 FP8 at 1024x1024 needs 26.9 GiB free); 6.75 GiB more for LTX on each such
+  Spark; and an LTX noise mask, which a start image or a guide sets too (0.6 GiB
+  at 1280x704 and 121 frames and 5.5 GiB at 3840x2176 for a mask with one value in
+  every frame, 2.0 and 18.6 GiB for a painted one) ([#52](docs/TROUBLESHOOTING.md#52-driver-side-footprint-preflight-refused-a-render), [#79](docs/TROUBLESHOOTING.md#79-a-cross-spark-render-refuses-because-the-ranks-disagree-about-weight-residency), [#82](docs/TROUBLESHOOTING.md#82-a-minimax-h3-guide-refuses-at-the-loader-node-for-its-encode)). A Spark's driver counts MemAvailable less
   7.6 GiB as free ([#12](docs/TROUBLESHOOTING.md#12-bf16--large-model-load-hangs-at-0-mb-usable-uma)).
 - A LoRA change is priced as a swap: on Wan-Animate 2 a new strength needs about
   8.7 GiB where it needed 38.6 GiB. With `lora_low_rss` off, a load is priced
@@ -165,20 +167,36 @@ holds the dated hardware records.
   builds (where the system refuses that call, a reset alone does not help: set
   `slab_weights` to off first, [#22](docs/TROUBLESHOOTING.md#22-a-previous-model-load-could-not-be-cleaned-up--model-reuse-is-blocked)); and many smaller faults of the memory
   checks, LoRA changes, Worker recovery and the Gate.
+- Fixed: attention `TORCH_EFFICIENT` on a ring layout could fail with a size
+  mismatch after the model had loaded, because torch's kernel rounds one of its
+  two results up to a multiple of 32 entries.
+- Fixed: Anima with several frames on Ulysses gave the attention its frames in
+  another order than one GPU does, and the result differed, most likely by rounding
+  (NRMS 0.031 after one step). Single pictures were not affected.
+- Fixed: attention `FA` or `FA3` without its package failed at the first attention
+  call on the patched xFuser build that 1.4.0 installed. A sequence-parallel render
+  now refuses at load and names what to choose instead ([#104](docs/TROUBLESHOOTING.md#104-worker-setup-refuses-the-installed-xfuser-or-doctor-warns-about-it)).
+- Fixed: the refusal of a LoRA change for want of memory said that nothing was
+  loaded on any rank, while the Workers still held the model file. It now says that
+  nothing more was loaded.
+- Fixed: when one of two Sparks failed in the middle of a render, the other waited
+  for it, and after ten minutes the error said only that the render had stalled. The
+  driver now stops waiting after 30 s, and the error names the Spark and its cause ([#86](docs/TROUBLESHOOTING.md#86-a-render-error-says-the-fleet-stalled-or-a-worker-refuses-with-a-poisoned-cuda-context)).
 
 ### Operations
 
 - A ComfyUI that stays up reaches a Worker again after up to a day ([#2](docs/TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach)). A
   lost Worker is named in plain words, and the next render starts a new fleet
   without a ComfyUI restart ([#4](docs/TROUBLESHOOTING.md#4-supervisionerror--process-exited-with-non-zero-code), [#69](docs/TROUBLESHOOTING.md#69-worker-bring-up-is-interrupted-during-spawn-rollback-or-client-lease-startup)). If the Worker service
-  of one host alone restarts between two renders, the next KSampler render refuses
-  and names `dgxm restart`, which clears it ([#2](docs/TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach)). A capacity quote does not wait
+  of one host alone restarts between two renders and the driver has not noticed it
+  yet, the next KSampler render refuses and names `dgxm restart`, which clears it ([#2](docs/TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach)). A capacity quote does not wait
   for the stop of a broken fleet.
 - Closing ComfyUI normally stops the actors without an error in the log. After
   SIGTERM, as `systemctl stop` sends it, or a kill, they stay until their lease
   ends. Queued renders print nothing, except one refusal if the process is still
   alive 30 s after a waiting render started ([#51](docs/TROUBLESHOOTING.md#51-a-worker-actor-outlives-its-client-and-holds-tens-of-gib)). `auto_heal` restarts
-  Workers only when no host has a live actor ([#1](docs/TROUBLESHOOTING.md#1-attach-fails-with-mesh_attach_config_timeout)).
+  Workers only when no host has a live actor. When it did so after a failed
+  attach, the error now asks for a restart of ComfyUI only ([#1](docs/TROUBLESHOOTING.md#1-attach-fails-with-mesh_attach_config_timeout)).
 - `dgxm up`, `down`, `restart`, `install-service` and `uninstall` exit 75 when a
   host did not confirm, and touch only Workers of your own account ([#76](docs/TROUBLESHOOTING.md#76-an-operator-workflow-refuses-reports-unknown-or-leaves-worker-services-stopped)).
   `dgxm restart` checks every host before it stops one. It still ends every
@@ -205,18 +223,21 @@ holds the dated hardware records.
 
 ### Limits
 
-- Native latent RDMA stays off by default. Not yet run on hardware: stock xFuser
-  0.8.0, the corrected CogVideoX 1.5 templates, the Chroma template at shift 1,
-  and most changes after the development build of 2026-12-15, which CPU tests
-  hold. On a pair the update from 1.4.0 ran on 2026-12-25 and the first renders
-  on ComfyUI 0.50.0 on 2026-12-26. All templates last ran on the build of
-  2026-11-15. Not tested: a card with its own memory, a fresh ARM64 pair and
-  four machines. [VALIDATION](docs/VALIDATION.md) has the details.
-- Not compared with one GPU on this build: the changed pictures of padded Wan,
-  Anima and Kandinsky 5 renders, of cfg2, of data parallelism and of most NVFP4
-  files; Ideogram 4 and 4.6 on ComfyUI 0.48.0; masked MiniMax H3; and
-  `sequential_steps`. Earlier builds were compared for the VAE decode split and
-  for cfg2 on Krea2, Qwen-Image and Lens.
+- Native latent RDMA stays off by default. Two Sparks ran the update from 1.4.0
+  on 2026-12-25, and renders on ComfyUI 0.50.0 on 2026-12-26 and 2026-12-27, stock
+  xFuser 0.8.0 and the corrected CogVideoX 1.5 and Chroma templates among them.
+  CPU tests alone hold the fixes made after these runs and one of Worker
+  recovery. All templates last ran on the build of 2026-11-15. Not tested: a card
+  with its own memory, a fresh ARM64 pair and four machines.
+  [VALIDATION](docs/VALIDATION.md#candidate-runs-2026-12-27) has the details.
+- These runs compared a part of the model families with one GPU, most of them at
+  one to four steps. Not compared on this build: among others LTX, the 14B Wan
+  models, Qwen-Image 2512, Lens, Ideogram 4.6 and most NVFP4 files.
+- Some renders on two Sparks still differ from one GPU, most likely by rounding,
+  among them a batch under data parallelism with a sampler that adds noise at each
+  step, where the picture can change ([#159](docs/TROUBLESHOOTING.md#159-a-data-parallel-render-of-an-earlier-seed-gives-another-picture-after-the-update)); cfg2 with a prompt and a negative of the same length; Krea2
+  NVFP4; Radiance with a list of negatives (NRMS 0.016); and Wan 2.2 TI2V 5B clips of about 25 to 45 frames
+  ([MODELS](docs/MODELS.md#model-wan-2-2-ti2v-5b)).
 - ComfyUI 0.47 and 0.48 pin comfy-kitchen 0.2.42 and 0.2.43, where INT8 files
   run CUTLASS with a WARNING instead of the new kernel. MOSS-Image INT8 files
   refuse a LoRA ([#129](docs/TROUBLESHOOTING.md#129-a-moss-image-int8-grouped-int8-or-convrot-w4a4-render-with-a-lora-refuses-on-every-topology)), and its

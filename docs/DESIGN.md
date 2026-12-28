@@ -10,9 +10,9 @@ update results and limits. The benchmark
 campaign covers a documented subset, not the full matrix. The package declares
 version 1.5.0 and moves the Monarch dependency from 0.7.0, which 1.2.0 moved
 to and which has local CPU, native-load and [exact-source paired hardware evidence](VALIDATION.md#gpu-checks-for-the-070-migration),
-to 0.8.0, which has local CPU and native-load evidence and
-[paired hardware runs on dev builds](VALIDATION.md#pair-runs-late-1-5-0), none
-of them the release candidate.
+to 0.8.0, which has local CPU and native-load evidence and paired hardware runs
+[on dev builds](VALIDATION.md#pair-runs-late-1-5-0) and on
+[the release candidate](VALIDATION.md#candidate-runs-2026-12-27).
 Clean cancellation remains unproven despite successful explicit recovery;
 native cancellation and fabric-failure recovery remain untested.
 [Release history](../CHANGELOG.md) records what changed since 1.2.0 and how to
@@ -131,7 +131,8 @@ distribution-boundary inventory.
    0.7.0 wheel still runs; the repository no longer builds it, and doctor and
    Worker setup accept only those two builds (`src/dgx_monarch/xfuser_build.py`).
    VALIDATION.md, dependency and setup checks, records the patched build's
-   controls; those comparing stock 0.8.0 with it on the pair have not run yet.
+   controls. On 2026-12-27 stock 0.8.0 gave bytes equal latents to it on the pair
+   ([VALIDATION](VALIDATION.md#xfuser-0-8-0-2026-12-27)).
 4. LICENSE-NOTES.md records dependency licenses and distribution boundaries.
    Contributors update it when those boundaries change.
 5. The registry identity is `dgx-monarch`. Node class names and categories use
@@ -548,7 +549,8 @@ local RDMA registration drop is confirmed, and every generation/token owner ACK
 is settled; replacement, recycle, and shutdown refuse a live transaction.
 A collection timeout ends the wait, not the work. An endpoint Future survives
 a timed-out `.get(timeout)` and can be observed again, which the stall guard
-relies on when it waits in slices (`mesh_lease.collect_with_liveness`); a
+and the grace after a failed rank's report (section 5.8) rely on when they wait
+in slices (`mesh_lease.collect_with_liveness`); a
 `returns_future` body, such as `ProcMesh.stop`, is cancelled by the same
 timeout. After the hard timeout the driver still requests cancellation and
 abandons the unread result rather than offering a retry, because the sample may
@@ -814,11 +816,19 @@ add 114,688 bytes a video row to every rank. A noise mask that varies inside a
 frame has no frame rows to keep: ComfyUI then holds one row a token itself, on
 every rank, and so does the video-only LTXV under any noise mask. The loader's
 activation price counts those rows where the graph shows such a mask
-(`ltx25_noise_mask.py`). It charges each rank 122,880 bytes a video token of
-the clip, 139,264 under sequence parallelism, and more there where the clip is
-padded. A mask whose graph shows one value in every frame adds nothing on LTX
-2.3 and 2.5. A mask that takes the rows on a latent whose size the graph does
-not state, such as a clip from VAE Encode, is not charged. A refusal at the
+(`ltx25_noise_mask.py`): 122,880 bytes a video token of the clip on each rank,
+139,264 under sequence parallelism, and more there where the clip is padded. A
+mask with one value in every frame costs LTX 2.3 and 2.5 40,960 bytes a token
+on each rank at any degree, for the rows that ComfyUI makes for every token
+before it keeps one a frame. Image to video, guides, a frozen latent and Crop
+Guides set such a mask, and Concat AV Latent gives the video one where only the
+audio has a mask. On LTX 2.3 and 2.5 the price adds a tenth to either figure
+for what torch's memory pool most likely keeps, as read with LTX 2.5 on two DGX
+Sparks
+([VALIDATION](VALIDATION.md#ltx-calibration)). The video-only LTXV does not pay
+that tenth, because its rows are narrower than the ones charged. A mask on a
+latent whose size the graph does not state, such as a clip from VAE Encode, is
+not charged. A refusal at the
 loader node names it beside the render activations; a load that is admitted
 does not mention it. A node the walk does not know hides a mask set before it.
 
@@ -1958,7 +1968,8 @@ a mask or establish masked-row fidelity. See the
   Its evidence is narrower than the custom-sampling gate above and establishes
   no render fidelity. The 0.7.0 `rdma_ibverbs_target` selector enabled the
   [recorded selected-rail qualification](VALIDATION.md#native-rdma), including
-  fresh integrity, ownership, recycle and reattach checks. One-step at-threshold sampling passed; cancellation and fabric-failure
+  fresh integrity, ownership, recycle and reattach checks. One-step at-threshold sampling passed, and so did
+  [one full render](VALIDATION.md#native-return-2026-12-27) on 2026-12-27; cancellation and fabric-failure
   recovery remain untested; native return stays off by default. [Validation](VALIDATION.md#native-rdma) retains the historical failed
   production-path check alongside the later qualification and scope limits.
 
@@ -3189,6 +3200,46 @@ nothing reads it.
   the stream: a pipelined render sends nothing until its turn, and the thread
   waits on the same receive, because a receive that timed out is still running
   and a second one could lose its message.
+- A rank of a fleet that fails inside a render reports it on that same port
+  (`rank_failure.py`), which waits for no other rank. Monarch answers a
+  collective call only once every rank has replied, and a rank whose peer raised
+  inside a step they share waits in that step's collective for good: on the pair
+  one rank's failed `torch.compile` cost a wait of 666 s that never named it. A
+  failure in the render's body is reported from `actor/sample_fleet.py`, after
+  the vote that a failure before sampling casts (a vote can wait for a peer that
+  still loads) and before that rank's own cleanup, whose cache release can wait
+  on the same collective; a failure ahead of the body, from the endpoint. The
+  report goes out once, never for a cancel, a render that succeeds or a fleet of
+  one rank, and a port that cannot send changes nothing about the error. It names
+  the ranks that need the failed one: every other rank until the partial-load
+  guard has passed on the render's last preparation (a rank that holds both
+  checkpoints of a dual-model render prepares twice), from there on only the
+  ranks that share its model calls, which data parallelism alone has none of, and
+  no rank once the sampler has returned. The rank's journal gets the error with
+  its traceback; a class-tagged refusal or a failed load gets one line. The pump
+  keeps the report for the driver's wait: no bar, `on_step` hook, leader count,
+  telemetry row or stall stamp sees it.
+- While a rank that needs a failed one has not reported a failure of its own, the
+  driver's wait gives it 30 s to answer (`rank_failure.GRACE_S`, whose comment
+  says why), counted from the latest report among those ranks. It usually
+  answers, by a vote or with the same error, and the Worker's own error comes out
+  as ever, with its type, its box and its fleet kept. Past the grace the wait
+  raises `RankFailedError`, which names the box, its error and each box that has
+  not answered, and the fleet is retired the way a stall retires it. This holds
+  with the stall guard off and in a pipeline's drain too. A failure that no rank
+  waits for sets no grace: under data parallelism the other groups finish their
+  own work, and then the error answers the call. Once every rank has reported, the
+  grace runs on any topology, from the last report: no rank is left that could
+  still render, and a cleanup can wait for good in `torch.cuda.synchronize` on an exchange
+  its rank had queued. The error then says that every Worker failed, with the
+  first reported cause. In any other silence the stall error names that cause.
+  The report is words, never
+  authority: its text carries no class tag and no consent block, no caller
+  retries on it, the readers that know a remote error by its class name skip it
+  (`mesh_safety.is_stock_load_capacity_error`, `is_artifact_binding_error`), and
+  an identity check reads `RankFailedError` as it reads any error a Worker
+  answers with, not as a fault of the fleet (`gate_retest.NOT_FLEET_FAULTS`),
+  because the path under test may have caused it.
 - One-time first-render costs announce themselves in the UI, not only in the
   console: NCCL bring-up, cold load and the identity ceremony each publish one
   notice through `first_render.notice()`, which writes the driver log, the
@@ -6453,6 +6504,8 @@ dgx-monarch/
 │   │   │                      #   ladder that raises one and the quote row
 │   │   ├── rank_readiness.py  # the post-load readiness flag every whole-model
 │   │   │                      #   topology crosses before the first collective
+│   │   ├── render_stage.py    # how far this rank's render has come, which
+│   │   │                      #   decides who a failure's report names
 │   │   ├── sample_protocol.py # the GPUWorker sample body `_sample_impl` runs
 │   │   ├── comfy_ephemeral.py # ComfyUI's end-of-node clean-up, after each
 │   │   │                      #   sample
@@ -6546,6 +6599,7 @@ dgx-monarch/
 │   ├── worker_proc_id.py      # per-start Worker proc id: derive, dial, refuse
 │   ├── worker_runtime.py      # each rank's torch/CUDA build against the
 │   │                          #   driver's, the rule Gate authority holds
+│   ├── rank_failure.py        # a failed rank's report, and the driver's grace
 │   ├── delivery_faults.py     # the fault hook's delivery failures and the price
 │   │                          #   wait that ends on one (stdlib leaf)
 │   ├── restart_reattach.py    # the render's re-attach after every Worker loop
@@ -7018,7 +7072,7 @@ Sparks, and passing CPU checks does not establish hardware acceptance.
 | Video rendering | Recorded for named configurations | LTX, Wan, HunyuanVideo, H3 and other video results are recorded in [Validation](VALIDATION.md). Completion, cross-rank agreement and reference fidelity remain separate results. |
 | Operator setup, repair and update | Passed for the recorded two-Spark scope | Setup, repair, stopped-Worker readiness and verified-update results are recorded in [operator checks](VALIDATION.md#operator-checks), with their limits and rollback evidence. |
 | Default-off messaging return | Passed for the boundary check | Zero-step production cases passed below, at and above 8 MiB and after fresh attach, with intact primary/denoised tensors and clean ownership. Section 5.6 records the scope; no denoising or native RDMA qualification follows. |
-| Native latent RDMA | Scoped selected-rail checks; one-step at-threshold sampling | Disabled by default. Section 5.6 and [Validation](VALIDATION.md#native-rdma) separate CPU-staged protocol checks, one-step sampling and untested recovery paths. Messaging or NCCL results do not qualify native return. |
+| Native latent RDMA | Scoped selected-rail checks; one-step at-threshold sampling; one full render | Disabled by default. Section 5.6 and [Validation](VALIDATION.md#native-rdma) separate CPU-staged protocol checks, one-step sampling, one full 20-step render and untested recovery paths. Messaging or NCCL results do not qualify native return. |
 | Fresh installation on two Sparks | Passed within the documented scope | A fresh agent installed Python, ComfyUI and Monarch, saved two distributed renders, and checked a safe setup rerun. Existing OS, drivers and model files were retained; see [fresh installation](VALIDATION.md#fresh-agent-installation). |
 | Full launch benchmark matrix | Incomplete | The campaign selected 2,632 of 7,192 cases; 35 selected cases lacked a usable reference and did not run. Published results cover the recorded subset. See [campaign limits](VALIDATION.md#campaign-summary). |
 

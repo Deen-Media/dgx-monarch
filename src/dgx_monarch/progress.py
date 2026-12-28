@@ -8,6 +8,7 @@ import threading
 import time
 from typing import Any, cast
 
+from . import rank_failure
 from .error_utils import prefer_error, raise_with_distinct_cause, reconcile_error
 from .log import get_logger
 
@@ -56,6 +57,10 @@ class ProgressReceiver:
     the owner closes the receiver and every message keeps the stall guard's
     stamp fresh. ``leaders`` lets an owner that knows its leader count stop
     the pump at the last done: Fleet passes 1, because a world-one job has one.
+
+    Any rank of a fleet that fails inside the render sends one report on the
+    same port (rank_failure.py). It is no step: the pump keeps it for the
+    driver's wait (``failures``) and shows it to no bar, hook or telemetry.
     """
 
     def __init__(self, total_steps: int, on_step=None, on_cancel=None, *,
@@ -93,10 +98,15 @@ class ProgressReceiver:
         # reads it through activity() to tell a slow step from a dead fleet
         # (mesh_lease.collect_with_liveness, docs/TROUBLESHOOTING.md #86).
         self._last_activity = time.monotonic()
+        self._failures: list[rank_failure.Report] = []
 
     def activity(self) -> float:
         """Monotonic time of the last progress message (or of construction)."""
         return self._last_activity
+
+    def failures(self) -> tuple[rank_failure.Report, ...]:
+        """The failures the ranks of this render reported, in the order they came."""
+        return tuple(self._failures)
 
     def __enter__(self):
         try:  # first-render notice tap: never allowed to break the bar
@@ -145,6 +155,11 @@ class ProgressReceiver:
                 future = None
                 if isinstance(msg, dict) and msg.get(_CLOSE):
                     return
+                if isinstance(msg, dict) and rank_failure.KEY in msg:
+                    report = rank_failure.read(msg)
+                    if report is not None:
+                        self._failures.append(report)
+                    continue
                 self._last_activity = time.monotonic()
                 if not isinstance(msg, dict):
                     continue

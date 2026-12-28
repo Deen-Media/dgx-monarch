@@ -61,6 +61,8 @@ _LTX_BF16_BYTES = 2
 #     text-encoder tier, and completed on hardware;
 #   * native 4K at 361 frames, 375,360 video rows, refuses at world 2 on both
 #     text-encoder tiers and in both graph execution orders.
+# Both 4K renders are text to video. Image to video sets an even noise mask, 5.5 GiB more at
+# 121 frames: with the DiT and the encoder in BF16 it needs 113.4 GiB free before the load.
 # The refusal threshold is text-encoder dependent. Before the encoder loads,
 # the int8 encoder is charged about 11.7 GiB less than bf16 (10.1 GiB less file
 # at loader_graph's 1.15 resident ratio); with it resident, the 4K rows the
@@ -90,12 +92,35 @@ LTX_REPLICATED_AUDIO_ROW_BYTES = 28_672      # 28 KiB
 #   LTXV, cross-attention AdaLN     19.0   14.5   12.0   17.5       13.8
 #   charged                         15     17     17     24         20.5
 #
-# So the charge is at or above every reading but one: video-only LTXV with cross-attention
-# AdaLN on one GPU. No memory reading on hardware backs these terms.
+# So these bytes are at or above every reading but one: video-only LTXV with cross-attention
+# AdaLN on one GPU.
+#
+# A NOISE MASK THAT IS EVEN IN EVERY FRAME, 2026-12-27. LTX 2.3 and 2.5 hold one row a frame
+# in the end, but _prepare_timestep makes 5 of the hidden rows for every token of the clip
+# first: the audio-video cross scale and shift, 4, and the cross gate, 1. CompressedTimestep
+# cuts them after. The embeddings on the way take up to 3 more for a moment. Every rank does
+# this, whatever the degree. LTXV has no such step: any mask costs it what the table says.
+#
+# WHAT TORCH'S POOL KEEPS ON TOP. Read on two DGX Sparks on 2026-12-27, LTX 2.5 INT8 on uly2:
+# the lowest free memory of the Spark without the driver, against the same render without a
+# mask, in hidden rows a video row:
+#
+#   video rows                      32,640   57,600   32,025, padded
+#   varies inside the frame         17.5     17.4     26.2
+#   the terms above                 17       17       24
+#   even                            4.2      4.3      not read
+#   the term above                  5        5        5
+#
+# A tenth on top, for what the pool most likely keeps, covers all five: 18.7, 26.4 and 5.5.
+# LTXV does not get it. It holds 7 of those rows, 10 with cross-attention AdaLN, against the
+# 15 charged, so the charge is 15 percent or more over the first table in every case but the
+# one named there.
 _LTX_HIDDEN_ROW_BYTES = LTX_VIDEO_DIM * _LTX_BF16_BYTES
 LTX_MASK_ROW_BYTES = 15 * _LTX_HIDDEN_ROW_BYTES        # 120 KiB
 LTX_MASK_FILL_ROW_BYTES = 2 * _LTX_HIDDEN_ROW_BYTES    # 16 KiB
 LTX_MASK_PAD_ROW_BYTES = 14 * _LTX_HIDDEN_ROW_BYTES    # 112 KiB, per rank row
+LTX_EVEN_MASK_ROW_BYTES = 5 * _LTX_HIDDEN_ROW_BYTES    # 40 KiB
+LTX_MASK_POOL_TENTHS = 11
 
 # 6.75 GiB, just under the 6.77 measured, so the margin lives in the slope
 # rather than in a term that does not grow with the request. A warm re-render
@@ -123,9 +148,10 @@ LTX_RANK_FLOOR_BYTES = 7_247_757_312
 # load, read the number again: it should then be near 4.5.
 #
 # 6.75 GiB puts the price at or above all 50 readings of a Worker's own memory in the first
-# two rows. Image to video and guide renders held up to 1.1 GiB more than their price, which
-# the loader's reserve covers. cfg2, two clips in one call and more than two Sparks are
-# estimates: no record reads them. Not covered: a second load in the same Workers, after
-# which a process kept up to 14.5 GiB of private memory. One constant of its own, so a
-# measurement can change it alone; that the floor has the same number is chance.
+# two rows. Image to video and guide renders held up to 1.1 GiB more than that price. The even
+# mask they set is charged now, 0.6 GiB there, and the loader's reserve covers the rest. cfg2,
+# two clips in one call and more than two Sparks are estimates: no record reads them. Not
+# covered: a second load in the same Workers, after which a process kept up to 14.5 GiB of
+# private memory. One constant of its own, so a measurement can change it alone; that the
+# floor has the same number is chance.
 LTX_SHARED_RENDER_BYTES = int(6.75 * 2 ** 30)

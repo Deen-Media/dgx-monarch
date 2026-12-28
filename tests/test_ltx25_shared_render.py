@@ -31,7 +31,7 @@ TEXT_TO_VIDEO = [
     ("LTX 2.5 INT8", CLIP, "auto", 6, 15.03),
     ("LTX 2.3 FP8", CLIP, "dp2", 6, 8.31),
 ]
-# Image to video, and guides for LTX 2.5: over their price, and under it with the reserve.
+# Image to video, and guides for LTX 2.5: over their price, and under it with half the reserve.
 IMAGE_TO_VIDEO = [
     ("LTX 2.3 FP8", CLIP, "auto", 4, 16.77),
     ("LTX 2.5 INT8", CLIP, "auto", 12, 16.88),
@@ -60,8 +60,13 @@ def test_the_price_is_at_or_above_what_a_worker_held(artifacts, model, canvas, p
 
 @pytest.mark.parametrize("model,canvas,preset,workers,held", IMAGE_TO_VIDEO)
 def test_the_loaders_reserve_covers_what_image_to_video_holds_more(artifacts, model, canvas, preset, workers, held):
-    """The price knows no image to video term, so the reserve has to hold the rest with room over."""
-    priced = _price(canvas, preset)[0] / GIB
+    """The price holds the noise mask that a start image sets. The reserve has to hold the rest with room over."""
+    graph = rig._graph(canvas, audio_canvas=False)
+    graph["10"]["class_type"] = "LTXVImgToVideo"
+    graph["20"] = {"class_type": "DGXMonarchSamplerCustom", "inputs": {"latent_image": ["10", 0]}}
+    degree = loader_graph.activation_sp_degree(rig._Mesh(preset, 2), "ltx")
+    priced = rig._terms(graph, sp=degree).activation_bytes / GIB
+    assert priced == pytest.approx(_price(canvas, preset)[0] / GIB + 0.59, abs=0.01)
     reserve = driver_footprint.reserve_bytes({}) / GIB
     assert priced < held < priced + reserve / 2, f"{model}: {held} GiB held by one of {workers} Workers"
 

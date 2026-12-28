@@ -24,13 +24,14 @@ from .ltx25_noise_mask import (
     _CLEAR_VRAM,
     _SAMPLER_LATENT,
     _SWITCHES,
+    Mask,
     _file_facts,
     _inputs,
     _kind,
-    _one_row_a_token,
     _resolve,
     _upstream,
     link_target,
+    mask_on,
 )
 from .topology import sampler_keeps_uncond_at_cfg1
 
@@ -64,11 +65,11 @@ _EMBEDDING: Final = "embedding:"
 @dataclass(frozen=True, slots=True)
 class CfgPair:
     """One sampler that holds two clips of ``canvas``, the guides its latent carries, and
-    whether its noise mask gives each video token a timestep row."""
+    its noise mask."""
 
     canvas: str | int
     guides: tuple[str | int, ...]
-    masked: bool
+    mask: Mask
 
 
 def cfg_pairs(prompt: Mapping[str | int, Any], grids: Mapping[str | int, int],
@@ -91,7 +92,7 @@ def cfg_pairs(prompt: Mapping[str | int, Any], grids: Mapping[str | int, int],
         sure = _holds_two_clips(prompt, node, [_kind(passed) for _key, passed in path[:-1]])
         if sure and known:
             pairs.append(CfgPair(path[-1][0], tuple(_guides(path)),
-                                 _one_row_a_token(prompt, path, grids, video_only=False)))
+                                 mask_on(prompt, path, grids, video_only=False)))
         elif sure is not False:
             unread += 1
     return pairs, unread

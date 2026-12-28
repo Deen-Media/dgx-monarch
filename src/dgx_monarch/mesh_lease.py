@@ -6,11 +6,16 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import cancel_landing, sample_drain
+from . import cancel_landing, rank_failure, sample_drain
 from . import mesh_lease_retirement as _retirement
 from .mesh_lease_retirement import _RetirementPlan, _safe_error, log
 from .mesh_session_finalizer import Delivery, SessionFinalizer
 from .rdma_receiver import ack_timeout_s, validate_ack_responses
+from .sample_drain import (  # noqa: F401  (tests read the first)
+    SAMPLE_STALL_DEFAULT_S,
+    SAMPLE_STALL_ENV,
+    stall_budget_s,
+)
 from .transfer_utils import prefer_error, raise_with_distinct_cause, reconcile_error
 from .transfer_utils import safe_note as _safe_note
 
@@ -379,10 +384,10 @@ def prepare_sample(handle: Any, token: Any) -> SetupBoundFuture | None:
 # collectable) and between slices compares the progress receiver's last
 # message stamp with a stall budget. When the fleet is silent for the whole
 # budget, the wait raises SampleStallError instead of holding the prompt queue
-# (docs/TROUBLESHOOTING.md #86).
+# (docs/TROUBLESHOOTING.md #86). A rank that raised instead of dying has said so
+# on the progress port, and the same slices end that wait far sooner, with the
+# cause (rank_failure.py).
 
-SAMPLE_STALL_ENV = "DGXM_SAMPLE_STALL_TIMEOUT_S"
-SAMPLE_STALL_DEFAULT_S = 600.0
 _STALL_SLICE_S = 20.0
 
 
@@ -390,31 +395,15 @@ class SampleStallError(RuntimeError):
     """The fleet stopped reporting progress for the whole stall budget."""
 
 
-def stall_budget_s() -> float:
-    """The configured stall budget; 0 or negative disables the guard, inf never stalls."""
-    import math
-    import os
-
-    raw = os.environ.get(SAMPLE_STALL_ENV)
-    if raw is None:
-        return SAMPLE_STALL_DEFAULT_S
-    try:
-        value = float(raw)
-    except ValueError:
-        value = math.nan
-    if math.isnan(value):  # nan compares false both ways: it would stall on the first slice
-        log.warning("ignoring non-numeric %s=%r; using the default stall budget", SAMPLE_STALL_ENV, raw)
-        return SAMPLE_STALL_DEFAULT_S
-    return value
-
-
 def collect_with_liveness(handle: Any, future: Any, timeout_s: float,
-                          activity_fn: Any = None, *, drain_deadline: float | None = None) -> Any:
-    """Await a sample future under both the hard timeout and the stall budget.
+                          activity_fn: Any = None, *, drain_deadline: float | None = None,
+                          failures_fn: Any = None) -> Any:
+    """Await a sample future under the hard timeout, the stall budget and a failed rank's report.
 
     ``activity_fn`` returns the monotonic stamp of the fleet's last progress
-    message (progress.ProgressReceiver.activity). Without one, or with the
-    budget disabled, this is exactly the plain off-loop get.
+    message (progress.ProgressReceiver.activity), ``failures_fn`` the failures
+    its ranks reported (its ``failures``), which end the wait with the stall budget
+    disabled too. With neither to watch, this is exactly the plain off-loop get.
     """
     import time as _time
 
@@ -422,8 +411,10 @@ def collect_with_liveness(handle: Any, future: Any, timeout_s: float,
 
     budget = stall_budget_s()
     if drain_deadline is not None:
-        return sample_drain.wait(future, timeout_s, activity_fn, drain_deadline, budget, _STALL_SLICE_S)
-    if activity_fn is None or budget <= 0:
+        return sample_drain.wait(future, timeout_s, activity_fn, drain_deadline, budget, _STALL_SLICE_S,
+                                 handle=handle, failures_fn=failures_fn)
+    guarded = activity_fn is not None and budget > 0
+    if not guarded and failures_fn is None:
         return mesh_runtime.get_off_loop(future, timeout_s, "dgxm-await-sample")
     # Measure idle from the later of the last progress message and the start
     # of this wait. A pipelined or deferred collect can begin long after the
@@ -437,13 +428,19 @@ def collect_with_liveness(handle: Any, future: Any, timeout_s: float,
         if remaining <= 0:
             # Let the canonical hard-timeout error surface unchanged.
             return mesh_runtime.get_off_loop(future, 0.0, "dgxm-await-sample")
+        grace = rank_failure.grace_left(handle, failures_fn, wait_start)
         try:
             return mesh_runtime.get_off_loop(
-                future, min(_STALL_SLICE_S, remaining), "dgxm-await-sample")
+                future, min(_STALL_SLICE_S, remaining, grace), "dgxm-await-sample")
         except TimeoutError:
+            rank_failure.raise_if_unanswered(handle, failures_fn, wait_start)
+            if not guarded:
+                continue
             idle = _time.monotonic() - max(float(activity_fn()), wait_start)
             if idle < budget:
                 continue
+            # A failure no peer waits for sets no grace, but it is the cause to name.
+            reported = rank_failure.first_cause(handle, failures_fn)
             raise SampleStallError(
                 f"render stalled: the fleet reported no progress for "
                 f"{idle:.0f}s (budget {budget:.0f}s; {SAMPLE_STALL_ENV} "
@@ -452,28 +449,29 @@ def collect_with_liveness(handle: Any, future: Any, timeout_s: float,
                 "stopped waiting instead of holding the prompt queue. The "
                 "mesh is marked defunct and the next render respawns the "
                 "workers. Each worker's journal shows what its rank was doing "
-                "(docs/TROUBLESHOOTING.md #86).") from None
+                f"(docs/TROUBLESHOOTING.md #86).{reported}") from None
 
 
 def collect_sample(handle: Any, future: Any, timeout_s: float,
-                   activity_fn: Any = None, *, drain_deadline: float | None = None) -> list:
+                   activity_fn: Any = None, *, drain_deadline: float | None = None,
+                   failures_fn: Any = None) -> list:
     """Collect a sample and evict an unusable fleet.
 
-    A stall uses ``mark_defunct_deliberate`` because no supervision event
-    occurred. Other failures follow ``MeshHandle._await_or_evict``.
+    A stall, and a failed rank its peers wait for, use ``mark_defunct_deliberate``
+    because no supervision event occurred. Other failures follow
+    ``MeshHandle._await_or_evict``.
     """
     from . import mesh_helpers
 
+    watched: dict[str, Any] = {name: value for name, value in (
+        ("drain_deadline", drain_deadline), ("failures_fn", failures_fn)) if value is not None}
     try:
-        if drain_deadline is None:
-            value_mesh = collect_with_liveness(handle, future, timeout_s, activity_fn)
-        else:
-            value_mesh = collect_with_liveness(handle, future, timeout_s, activity_fn, drain_deadline=drain_deadline)
-    except SampleStallError as exc:
+        value_mesh = collect_with_liveness(handle, future, timeout_s, activity_fn, **watched)
+    except (SampleStallError, rank_failure.RankFailedError) as exc:
         try:
             mesh_helpers.mark_defunct_deliberate(handle, exc, holding_lock=False)
         except BaseException as publication_exc:
-            log.warning("stall eviction publication failed: %r", publication_exc)
+            log.warning("eviction publication failed after %s: %r", type(exc).__name__, publication_exc)
         raise
     except Exception as exc:
         from . import worker_box

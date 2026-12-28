@@ -255,12 +255,13 @@ class MeshHandle:
             raise
 
     def collect_sample(self, future, timeout_s: float = 900.0,
-                       activity_fn=None, *, drain_deadline: float | None = None) -> list:
-        """Await a sample with lifecycle eviction; ``activity_fn`` arms the stall guard."""
+                       activity_fn=None, *, drain_deadline: float | None = None, failures_fn=None) -> list:
+        """Await a sample with eviction; ``activity_fn`` arms the stall guard, ``failures_fn`` reads failure reports."""
         from .runtime_diagnostics import phase
 
         with phase("collect"):
-            return mesh_lease.collect_sample(self, future, timeout_s, activity_fn, drain_deadline=drain_deadline)
+            return mesh_lease.collect_sample(
+                self, future, timeout_s, activity_fn, drain_deadline=drain_deadline, failures_fn=failures_fn)
 
     def cancel_sample(self, render_id: str, timeout_s: float = 10.0,
                       wait: bool = True) -> list:
@@ -672,8 +673,8 @@ def _heal_dead_loops(config: ClusterConfig, addresses: list[str]) -> None:
     mesh_attach.heal_dead_loops(config, addresses, log)
 
 
-def _raise_attach(addresses, exc, **detail: str):
-    mesh_attach.raise_attach(MeshAttachError, addresses, exc, **detail)
+def _raise_attach(addresses, exc, *, restarted=None, **detail: str):
+    mesh_attach.raise_attach(MeshAttachError, addresses, exc, restarted=restarted, **detail)
 
 
 def _raise_released_attach(addresses, exc, *, auto_heal: bool, restarted=None, **detail: str) -> None:

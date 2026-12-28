@@ -300,6 +300,8 @@ def _refuse_shortfall(refusing: list[tuple[RankAnswer, RankPrice]],
     blocker = blocker or next(filter(None, (capacity_lora_change.remedy(_block(quote)) or wall_remedy.for_row(quote)
                                             for _a, quote in refusing)), "")
     held = old_model.held_clause(refusing, offer)
+    # The loader node has loaded the bare file by the time its LoRA stack is priced.
+    more = max((capacity_lora_change.more_word(quote) for _answer, quote in refusing), default="")
     fitting = [f"{answer.where} took the {quote.rung} rung" if quote.rung
                else f"{answer.where} made no claim"
                for answer in answers for quote in answer.quotes
@@ -307,7 +309,7 @@ def _refuse_shortfall(refusing: list[tuple[RankAnswer, RankPrice]],
     raise FleetCapacityError(refusal(
         RefusalClass.CAPACITY,
         f"this render needs every rank to hold the model and {len(short)} of "
-        f"{world} cannot, so nothing was loaded on any rank. "
+        f"{world} cannot, so nothing {more}was loaded on any rank. "
         + " ".join(_priced_sentence(answer, quote, unet_name)
                    for answer, quote in refusing)
         + (f" {box_names.opening('; '.join(fitting))}." if fitting else "")
@@ -353,7 +355,8 @@ def _offer_rescue(answer: RankAnswer, quote: RankPrice,
         f"capacity rescue available for {descriptor.unet_name}: "
         f"{descriptor.human_reason} Every rank must hold this checkpoint and "
         f"{answer.where} is the leanest, so its price governs the fleet."
-        + (f" {held}" if held else "") + " Nothing was loaded and nothing was quarantined.",
+        + (f" {held}" if held else "")
+        + f" Nothing {capacity_lora_change.more_word(quote)}was loaded and nothing was quarantined.",
         guard=RESCUE_GUARD, waivable=True, troubleshooting=TROUBLESHOOTING,
         panel_action=PanelAction(label=spec.primary_label, env=spec.env_var),
     ) + (("\n" + "\n".join(tail)) if tail else ""))

@@ -9588,6 +9588,13 @@ def _assert_ltx_noise_mask_nodes_seam() -> None:
     assert not replaced.any(), "ltx noise mask nodes seam: SetLatentNoiseMask no longer replaces the mask"
     assert 'pop("noise_mask"' in inspect.getsource(nodes_lt_upsampler), (
         "ltx noise mask nodes seam: the latent upsampler no longer drops the mask")
+    # What leaves an even mask on a video that had none: Crop Guides, and a mask on the audio alone.
+    plain = {"samples": torch.zeros(1, 128, 2, 4, 4)}
+    sound = {"samples": torch.zeros(1, 8, 3, 16), "noise_mask": torch.zeros(1, 1, 3, 1)}
+    cropped = nodes_lt.LTXVCropGuides.execute([], [], plain).result[2]["noise_mask"]
+    joined = nodes_lt.LTXVConcatAVLatent.execute(plain, sound).result[0]["noise_mask"].unbind()[0]
+    assert bool((cropped == 1).all()) and bool((joined == 1).all()), (
+        "ltx noise mask nodes seam: Crop Guides or Concat AV Latent no longer gives the video a mask of ones")
     assert "audio_adaln_single.linear.weight" in inspect.getsource(detect_unet_config), (
         "ltx noise mask nodes seam: ComfyUI tells LTX 2.3 from LTXV by another key now")
     assert "reference_downscale_factor" in inspect.getsource(nodes_lt), (

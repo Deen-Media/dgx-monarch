@@ -175,6 +175,20 @@ def model_call_spans_world(topology: Any) -> bool:
         return True
 
 
+def ranks_that_share_calls(topology: Any, world: int, rank: int) -> tuple[int, ...]:
+    """The other ranks of the group that ``exchange_group_kind`` names, by arithmetic alone.
+
+    xFuser lays the data-parallel axis outermost ("tp-sp-pp-cfg-dp"), so a
+    group is a run of consecutive ranks. A rank that failed reads this, whose
+    process groups may be of no more use.
+    """
+    if not shards_model_calls(topology):
+        return ()
+    size = world if model_call_spans_world(topology) else max(1, world // int(topology.get("dp", 1) or 1))
+    start = rank // size * size
+    return tuple(peer for peer in range(start, min(start + size, world)) if peer != rank)
+
+
 def exchange_group_kind(topology: Any) -> str | None:
     """The group the exchange runs over under ``topology``: None for the default
     group, else the smallest xFuser group that holds the ranks sharing the call

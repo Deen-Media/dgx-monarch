@@ -122,5 +122,14 @@ def remedy(block: dict | None) -> str:
     return f"{refused_gap_gib(block['headroom_gib'])} GiB more free memory, or a smaller LoRA stack"
 
 
-__all__ = ["FRESH", "IN_PLACE", "KEYS", "change_bytes", "in_place_block", "least_bytes", "remedy",
+def more_word(quote: Any) -> str:
+    """The word that keeps "nothing was loaded" true for a row whose rank still holds a credited model.
+
+    A LoRA change is priced beside the copy that stays, or after a drop that a refusal never makes.
+    A rescue row holds the credit in ``measured``, beside the slab figures."""
+    blocks = [block for block in (quote.measured, quote.slab_measured) if isinstance(block, dict)]
+    return "more " if any(block.get(IN_PLACE) or block.get("credit_bytes") for block in blocks) else ""
+
+
+__all__ = ["FRESH", "IN_PLACE", "KEYS", "change_bytes", "in_place_block", "least_bytes", "more_word", "remedy",
            "sentence", "slab_row"]

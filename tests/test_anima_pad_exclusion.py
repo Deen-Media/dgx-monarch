@@ -14,9 +14,9 @@ its text adapter alone; the denoise forward the adapter replaces and the
 self-attention it reroutes are the base class's. Toy size, float32 (the widest
 dtype comfy-kitchen's RoPE kernel takes), NaN pad rows: the harness is
 tests/pad_rows_comfy_helpers.py. One frame chunked by H rows gathers in stock's
-key order, so there each self-attention call must receive stock's q, k and v;
-with several frames the gathered order is rank-major, so those runs compare
-the key count and the output.
+key order. Several frames gather rank-major, and pure Ulysses puts them back in
+stock's order (adapters/usp_sequence_order.py), because flash rounding depends
+on it. So each self-attention call must receive stock's q, k and v.
 """
 from __future__ import annotations
 
@@ -197,7 +197,6 @@ def test_pure_ulysses_attends_stock_keys_and_returns_stock_output(
     expected, stock_calls = _stock(comfy_cosmos, model, inputs)
     nan_pads(monkeypatch)
     outputs, harness = _sharded(monkeypatch, comfy_cosmos, model, inputs)
-    perm = _rank_major_perm(latent)
 
     assert len(stock_calls) == 2
     for rank in range(WORLD):
@@ -206,9 +205,9 @@ def test_pure_ulysses_attends_stock_keys_and_returns_stock_output(
         for (_entry, q, k, v), (stock_q, stock_k, stock_v) in zip(seen, stock_calls, strict=True):
             assert k.shape == stock_k.shape == (batch, _tokens(latent), HEADS * HEAD_DIM)
             assert not torch.isnan(k).any() and not torch.isnan(v).any()
-            assert same(q, stock_q[:, perm])
-            assert same(k, stock_k[:, perm])
-            assert same(v, stock_v[:, perm])
+            assert same(q, stock_q)
+            assert same(k, stock_k)
+            assert same(v, stock_v)
     assert torch.equal(outputs[0], outputs[1])
     assert not torch.isnan(outputs[0]).any()
     assert same(outputs[0], expected)
@@ -216,8 +215,9 @@ def test_pure_ulysses_attends_stock_keys_and_returns_stock_output(
 
 @pytest.mark.parametrize("latent", [(2, 8, 10), (2, 6, 10)], ids=["even-2f", "padded-2f"])
 def test_multiframe_rank_major_qkv_order_and_k_swap_control(monkeypatch, comfy_cosmos, latent):
-    """Independently labeled (T, H, W) coordinates verify multi-frame rank-major Q/K/V
-    permutation, restored output order, pad exclusion, and failure if K alone swaps."""
+    """Independently labeled (T, H, W) coordinates verify that several frames reach the
+    kernel in stock's Q/K/V order and not in the gathered rank-major one, the restored
+    output order, pad exclusion, and failure if K alone swaps."""
     model = _toy(comfy_cosmos)
     t_count, h_lat, w_lat = latent
     t_idx = torch.arange(t_count, dtype=torch.float32).view(1, 1, t_count, 1, 1)
@@ -244,11 +244,12 @@ def test_multiframe_rank_major_qkv_order_and_k_swap_control(monkeypatch, comfy_c
             harness.seen[rank], stock_calls, strict=True
         ):
             assert not torch.isnan(q).any() and not torch.isnan(k).any() and not torch.isnan(v).any()
-            assert same(q, stock_q[:, perm]) and same(k, stock_k[:, perm]) and same(v, stock_v[:, perm])
+            assert same(q, stock_q) and same(k, stock_k) and same(v, stock_v)
+            assert not same(k, stock_k[:, perm])
             # Distinct coordinate labels ensure permuting K alone breaks agreement.
             swapped_k = k.clone()
             swapped_k[:, [0, -1]] = swapped_k[:, [-1, 0]]
-            assert not same(swapped_k, stock_k[:, perm])
+            assert not same(swapped_k, stock_k)
     assert torch.equal(outputs[0], outputs[1])
     assert not torch.isnan(outputs[0]).any()
     assert same(outputs[0], expected)

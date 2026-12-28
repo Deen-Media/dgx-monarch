@@ -333,7 +333,7 @@ def test_permutation_round_trips_and_handles_an_empty_text_stream():
     ({"text_rows": 3, "image_rows": 5, "image_real": 11, "text_real": 5}, 16),  # real past pad
 ])
 def test_the_descriptor_refuses_a_layout_it_does_not_describe(fields, rows):
-    with pytest.raises(UnsupportedModelError, match="joint Ulysses order"):
+    with pytest.raises(UnsupportedModelError, match="the Ulysses token order"):
         LensJointOrder(**fields).permutation(rows, torch.device("cpu"))
 
 

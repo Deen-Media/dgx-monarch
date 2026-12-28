@@ -57,21 +57,27 @@ def run(config: ClusterConfig, logger: Any) -> bool | str | None:
 
 
 def raise_attach(error_type: type[RuntimeError], addresses: list[str], exc: BaseException,
-                 *, reread: str = "", refused: str = "") -> None:
+                 *, reread: str = "", restarted: bool | str | None = None) -> None:
     """Raise the stable operator-facing error after an ordinary attach fails for good.
 
     A released fleet fails fast through ``raise_released_attach`` instead.
     ``reread`` names the loops the reading after a failed first attempt found
-    no id for; then no second attempt ran. ``refused`` says why the driver's
-    own restart did not go ahead.
+    no id for; then no second attempt ran. ``restarted`` is the outcome of the
+    driver's own restart, as ``restart_after_failed_attach`` returned it: only
+    one that did not go ahead, failed or never ran leaves a restart to the user.
     """
     stop = (f"no second attempt ran, because the id reading after it found none for {reread}"
             if reread else "no further in-process retry runs")
-    remedy = (f"The automatic Worker restart did not go ahead, because {refused}. {REMEDY} and restart ComfyUI. "
-              "If attaches still fail, rule out version skew (`dgxm doctor`)" if refused else
-              "Rule out version skew first "
-              f"(`dgxm doctor`), then a wedged Worker service: {RESTART} and "
-              "restart ComfyUI before retrying")
+    then = "If attaches still fail, rule out version skew (`dgxm doctor`)"
+    if restarted is True:
+        remedy = ("The driver has already restarted the Worker service on every host. "
+                  f"Restart ComfyUI and render again. {then}")
+    elif isinstance(restarted, str):
+        remedy = (f"The automatic Worker restart did not go ahead, because {restarted}. "
+                  f"{REMEDY} and restart ComfyUI. {then}")
+    else:
+        remedy = (f"Rule out version skew first (`dgxm doctor`), then a wedged Worker service: {RESTART} and "
+                  "restart ComfyUI before retrying")
     raise error_type(
         f"attach to workers {addresses} failed ({failure_summary(exc)}); {stop}. "
         f"{remedy} (docs/TROUBLESHOOTING.md #1, #2)."

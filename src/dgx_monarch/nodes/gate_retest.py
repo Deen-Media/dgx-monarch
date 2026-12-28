@@ -84,6 +84,8 @@ NOT_FLEET_FAULTS = {
                                     "not a lost fleet",
     "SampleStallError": "the fleet said nothing for the stall budget, a verdict the driver "
                         "reached itself; the fast path may hang, so the denial stands",
+    "RankFailedError": "one Worker's own error inside a step, told while its peers could not answer: "
+                       "its answer about the call, and the path under test may have caused it",
 }
 
 

@@ -413,10 +413,10 @@ class PendingRender:
         try:
             self._start("collecting")
             phase = "collect"
-            activity = getattr(self._progress, "activity", None)
+            activity, failures = (getattr(self._progress, name, None) for name in ("activity", "failures"))
             limit = self._timeout if timeout_s is None else timeout_s
             effective = limit if drain_deadline is None else min(limit, self._timeout)
-            results = sample_drain.collect(self._handle, self._future, effective, activity, drain_deadline)
+            results = sample_drain.collect(self._handle, self._future, effective, activity, drain_deadline, failures)
             phase = "finish"
             cancel_exc = sample_drain.worker_cancel_error(results, handle=self._handle, topo=self._topo, future=self._future, render_id=self._render_id)
             if cancel_exc is not None:

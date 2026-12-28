@@ -349,6 +349,7 @@ _CEREMONY_CALL_GUARDS = {
     "mesh_session.py": ("bind", "require_mutation_authority", "activate", "track"),
     "mesh.py": ("ensure_live", "_await_or_evict", "call_all"),
     "mesh_lease.py": ("collect_with_liveness",),
+    "rank_failure.py": ("raise_if_unanswered",),
     "restart_reattach.py": ("refuse_if_restarted", "refuse_undelivered", "_refuse"),
     "restart_pinned.py": ("refuse_pinned",),
 }

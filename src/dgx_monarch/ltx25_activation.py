@@ -24,8 +24,10 @@ from typing import Any, Final
 
 from . import driver_footprint, mesh_safety
 from .ltx25_calibration import (
+    LTX_EVEN_MASK_ROW_BYTES,
     LTX_MASK_FILL_ROW_BYTES,
     LTX_MASK_PAD_ROW_BYTES,
+    LTX_MASK_POOL_TENTHS,
     LTX_MASK_ROW_BYTES,
     LTX_RANK_FLOOR_BYTES,
     LTX_REPLICATED_AUDIO_ROW_BYTES,
@@ -41,8 +43,8 @@ from .ltx25_degree import (
     shares_render,
     sp_degree_for_mesh,  # noqa: F401  (loader_graph pairs it with the charge below)
 )
+from .ltx25_noise_mask import Mask, masked_canvases, unplaced_mask_clauses, video_only_checkpoint
 from .ltx25_noise_mask import link_target as _link_target
-from .ltx25_noise_mask import per_token_canvases, video_only_checkpoint
 
 # Latent grid, from comfy's latent_formats.LTXV and EmptyLTXVLatentVideo.
 LTX_SPATIAL_DOWNSCALE: Final = 32
@@ -81,8 +83,9 @@ class LTXRows:
 
     ``degree`` divides them, and ``dp`` is how many ranks split the batch first.
     ``masked`` is one clip's video rows where the noise mask gives each its own
-    timestep row, else zero (``ltx25_noise_mask``). ``pair`` says that ``video`` counts a
-    clip of the prompt and one of the negative (``ltx25_cfg_pair``).
+    timestep row, else zero, and ``even_mask`` says that the mask holds one value in every
+    frame (``ltx25_noise_mask``). ``video_only`` says that the model is LTXV. ``pair`` says
+    that ``video`` counts a clip of the prompt and one of the negative (``ltx25_cfg_pair``).
     """
 
     video: int = 0
@@ -93,6 +96,8 @@ class LTXRows:
     guide_video: int = 0
     unattributed_guides: int = 0
     masked: int = 0
+    even_mask: bool = False
+    video_only: bool = False
     unplaced_masks: int = 0
     pair: bool = False
     unread_cfg: int = 0
@@ -155,20 +160,24 @@ def audio_rows(frames: int, frame_rate: object, batch: int = 1) -> int:
 
 
 def mask_bytes(rows: LTXRows, sp_degree: int) -> int:
-    """Per-rank bytes of a timestep row for every video token of the clip.
+    """Per-rank bytes of the timestep rows a noise mask makes for every video token of the clip.
 
-    A clip the degree does not divide is padded, and a rank then holds its own
-    rows apart from the whole clip's.
+    Under an even mask they do not change with the degree. Otherwise a clip the degree does
+    not divide is padded, and a rank then holds its own rows apart from the whole clip's.
+    What torch's pool keeps beside them is counted for LTX 2.3 and 2.5 alone.
     """
     degree = max(int(sp_degree), 1)
-    if not rows.masked:
+    if rows.even_mask:
+        held = rows.video * LTX_EVEN_MASK_ROW_BYTES
+    elif rows.masked:
+        held = rows.video * LTX_MASK_ROW_BYTES
+        if degree > 1:
+            held += rows.video * LTX_MASK_FILL_ROW_BYTES
+        if rows.masked % degree:
+            held += rows.video_per_rank(degree) * LTX_MASK_PAD_ROW_BYTES
+    else:
         return 0
-    held = rows.video * LTX_MASK_ROW_BYTES
-    if degree > 1:
-        held += rows.video * LTX_MASK_FILL_ROW_BYTES
-    if rows.masked % degree:
-        held += rows.video_per_rank(degree) * LTX_MASK_PAD_ROW_BYTES
-    return held
+    return held if rows.video_only else held * LTX_MASK_POOL_TENTHS // 10
 
 
 def floor_bytes(sp_degree: int) -> int:
@@ -375,19 +384,19 @@ def rows_from_prompt_graph(prompt: Any, sp_degree: int = 1, *,
         charged[lone_canvas] = (held[0] + loose[0], held[1] + loose[1])
 
     grids = {key: grid for key, (_batch, _clip, _latent_t, grid) in canvases.items()}
-    masked, unplaced = per_token_canvases(prompt, grids, video_only=video_only)
+    masks, unplaced = masked_canvases(prompt, grids, video_only=video_only)
     pairs, unread_cfg = cfg_pairs(prompt, grids, sp_degree)
     unpriced = sum(_is_class(node, LTX_UNPRICED_FRAME_CLASSES) for node in prompt.values())
     if unreadable_canvas or (not canvases and not best_audio):
         return LTXRows(unplaced_masks=unplaced)
-    base = best = LTXRows(audio=best_audio, unattributed_guides=unattributed,
+    base = best = LTXRows(audio=best_audio, video_only=video_only, unattributed_guides=unattributed,
                           unplaced_masks=unplaced, unread_cfg=unread_cfg, unpriced_frames=unpriced,
                           resolved=True, degree=sp_degree)
     # Each canvas at one clip, then each sampler that holds two, whose latent has no audio.
-    renders = [(key, *charged.get(key, (0, 0)), key in masked, best_audio, 1) for key in canvases]
-    renders += [(pair.canvas, len(pair.guides), sum(map(guide_frames, pair.guides)), pair.masked, 0, 2)
+    renders = [(key, *charged.get(key, (0, 0)), masks.get(key, Mask.NONE), best_audio, 1) for key in canvases]
+    renders += [(pair.canvas, len(pair.guides), sum(map(guide_frames, pair.guides)), pair.mask, 0, 2)
                 for pair in pairs]
-    for canvas_id, count, frames, per_token, audio, clips in renders:
+    for canvas_id, count, frames, mask, audio, clips in renders:
         batch, clip, latent_t, grid = canvases[canvas_id]
         # Batch stays out of the guide charge: a guide appends a batch-1 latent
         # and comfy's concatenate rejects any wider canvas.
@@ -396,7 +405,7 @@ def rows_from_prompt_graph(prompt: Any, sp_degree: int = 1, *,
         canvas = replace(
             base, video=clips * (batch // dp * clip + guide_video), audio=audio,
             latent_t=latent_t, frame_rows=grid, guides=count, guide_video=guide_video,
-            masked=clip + guide_video if per_token else 0,
+            masked=clip + guide_video if mask is Mask.UNEVEN else 0, even_mask=mask is Mask.EVEN,
             pair=clips > 1, degree=degree, dp=dp)
         # By price, not by rows: two batches of one graph can split differently.
         if activation_bytes(canvas, degree) > activation_bytes(best, best.degree):
@@ -423,21 +432,16 @@ def preflight_disabled() -> bool:
     return True
 
 
-def _unplaced_mask_clauses(rows: LTXRows) -> list[str]:
-    """Name the noise masks on a latent whose size the graph does not state, if any."""
-    if not rows.unplaced_masks:
-        return []
-    return [f"{rows.unplaced_masks} noise mask(s) sit on a latent whose "
-            "size this graph does not state and are not charged"]
-
-
 def _extras_clause(rows: LTXRows) -> str:
     """Name the mask and guide charges, and what geometry still escapes this leaf."""
     parts = []
+    mask = f"adds {mask_bytes(rows, rows.degree) / 2 ** 30:.1f} GiB"
     if rows.masked:
-        parts.append(f"the noise mask adds {mask_bytes(rows, rows.degree) / 2 ** 30:.1f} GiB, "
-                     "one timestep row for each video token of the clip on every rank")
-    parts += _unplaced_mask_clauses(rows)
+        parts.append(f"the noise mask {mask}, one timestep row for each video token of the clip on every rank")
+    if rows.even_mask:
+        parts.append(f"the noise mask, which a start image or a guide also sets, {mask} for timestep rows that "
+                     "every rank makes for each video token of the clip before it keeps one a frame")
+    parts += unplaced_mask_clauses(rows.unplaced_masks)
     if rows.pair:
         parts.append("the prompt and the negative run in one call, so every rank holds the clip twice")
     if rows.unread_cfg:
@@ -478,7 +482,7 @@ def graph_activation_bytes(prompt: Any, sp_degree: int, *,
                                       video_only=video_only_checkpoint(prompt))
         if not rows.resolved:
             return 0, "; ".join(["no LTX canvas node with readable geometry in this graph",
-                                 *_unplaced_mask_clauses(rows)])
+                                 *unplaced_mask_clauses(rows.unplaced_masks)])
         degree = rows.degree
         share = f" (one of {rows.dp} data-parallel shares of the batch)" if rows.dp > 1 else ""
         more = floor_bytes(degree) - LTX_RANK_FLOOR_BYTES

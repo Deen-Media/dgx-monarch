@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from dgx_monarch.adapters.base import UnsupportedModelError
-from dgx_monarch.adapters.usp_sequence_order import RankMajorJointOrder
+from dgx_monarch.adapters.usp_sequence_order import RankMajorFrameOrder, RankMajorJointOrder
 
 
 def test_rank_major_joint_order_round_trips_unequal_segments_and_pad_rows():
@@ -28,6 +28,28 @@ def test_permutation_lists_every_rank_text_then_every_rank_image():
                 + [rank * local + text_rows + row for rank in range(world) for row in range(image_rows)])
         got = RankMajorJointOrder(text_rows, image_rows).permutation(world * local, torch.device("cpu"))
         assert got.dtype == torch.long and got.tolist() == want
+
+
+@pytest.mark.parametrize(("frames", "height", "width", "world"), [(3, 5, 4, 2), (2, 8, 3, 4), (4, 3, 2, 2)])
+def test_frame_order_puts_every_frame_whole_and_remaps_its_pad_rows(frames, height, width, world):
+    """A grid cut on its height comes back frame by frame, each frame's pad rows at its end."""
+    local = -(-height // world)
+    token = {(rank, t, row, col): (t, rank * local + row, col) for rank in range(world)
+             for t in range(frames) for row in range(local) for col in range(width)}
+    gathered = [token[key] for key in sorted(token)]
+    pads = [index for index, (_t, row, _col) in enumerate(gathered) if row >= height]
+    q = torch.arange(len(gathered), dtype=torch.float32).reshape(1, -1, 1, 1)
+    order = RankMajorFrameOrder(frames, local * width)
+    canonical, _k, _v, drop, kv_drop, permutation = order.canonicalize(q, q, q, pads, pads, None)
+    assert [gathered[int(index)] for index in canonical.flatten()] == sorted(gathered)
+    assert drop == kv_drop == [index for index, (_t, row, _col) in enumerate(sorted(gathered)) if row >= height]
+    assert torch.equal(order.restore(canonical, permutation), q)
+
+
+def test_frame_order_refuses_a_sequence_that_its_frames_do_not_tile():
+    q = torch.zeros(1, 13, 1, 1)
+    with pytest.raises(UnsupportedModelError, match="does not tile its local frames"):
+        RankMajorFrameOrder(2, 3).canonicalize(q, q, q, None, None, None)
 
 
 def test_rank_major_joint_order_remaps_independent_equal_self_attention_pads():

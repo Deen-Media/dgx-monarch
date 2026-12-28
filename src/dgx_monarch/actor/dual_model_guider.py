@@ -34,6 +34,12 @@ _DUAL_COND_KEY = "dgxm_dual_cond"
 _HANDOFF_KEY = "dgx_monarch_dual_model_handoff"
 
 
+def prepares_again(patcher: Any) -> bool:
+    """Whether the render prepares its other checkpoint after ``patcher``: the registration ``handoff`` will move."""
+    staged = getattr(patcher, "get_additional_models_with_key", None)
+    return staged is not None and bool(staged(_DUAL_COND_KEY))
+
+
 def handoff(executor, *args, **kwargs):
     """Move the staged registration from the uncond to the cond, after the load.
 
